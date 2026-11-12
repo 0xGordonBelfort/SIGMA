@@ -55,7 +55,9 @@
 // either does the thing or says, out loud, which capability is missing.
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -175,6 +177,7 @@ import type {
   MarketTraits,
 } from "@/lib/marketplace/types";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PERSONAS } from "@/lib/mock-content";
 import { cn } from "@/lib/utils";
@@ -203,8 +206,23 @@ function gapReason(gaps: MarketGap[] | undefined, field: string): string | null 
   return gaps?.find((g) => g.field === field)?.reason ?? null;
 }
 
+/** THE VIEWER'S DEMO SWITCH, as this page sees it (founder 2026-11-12: the
+ *  page now also renders on a production route, /diamonds/collection/[slug],
+ *  inside the real app shell — where the app-wide rule holds: with the switch
+ *  OFF nothing fake renders). CollectionBody provides it once; every fixture
+ *  fallback and every sample chip reads it. /preview passes `demo` explicitly
+ *  so the design review there is unchanged.
+ *
+ *  Its own context, NOT DemoModeProvider: verify-beta-controls pins the (app)
+ *  layout as that provider's only mount. Defaults to false — fails closed. */
+const CollectionDemoCtx = createContext(false);
+function useCollectionDemo(): boolean {
+  return useContext(CollectionDemoCtx);
+}
+
 /** The sample-data chip. `source` decides whether it renders at all, so it
- *  cannot be left on a block that became real. */
+ *  cannot be left on a block that became real — and with the demo switch
+ *  OFF no fixture renders, so no chip does either. */
 function SampleChip({
   source,
   gaps,
@@ -217,7 +235,8 @@ function SampleChip({
   note?: string;
   className?: string;
 }) {
-  if (isReal(source)) return null;
+  const demo = useCollectionDemo();
+  if (!demo || isReal(source)) return null;
   const long = gaps?.length ? gaps.map((g) => `${g.field}: ${g.reason}`).join("\n\n") : undefined;
   const label =
     source === "empty"
@@ -1267,7 +1286,10 @@ function CollectionHeader({
     const url =
       typeof window === "undefined"
         ? ""
-        : `${window.location.origin}${window.location.pathname}?view=collection&collection=${encodeURIComponent(c.slug || c.id)}`;
+        : window.location.pathname.startsWith("/diamonds/collection/")
+          ? // The production route's own URL is already the canonical link.
+            `${window.location.origin}/diamonds/collection/${encodeURIComponent(c.slug || c.id)}`
+          : `${window.location.origin}${window.location.pathname}?view=collection&collection=${encodeURIComponent(c.slug || c.id)}`;
     void navigator.clipboard
       ?.writeText(url)
       .then(() => setShareNote("Link copied"))
@@ -1838,6 +1860,7 @@ function ItemControls({
   onView,
   insights,
   onInsights,
+  insightsAvailable = true,
   display,
   onDisplay,
 }: {
@@ -1852,6 +1875,9 @@ function ItemControls({
   onView: (v: ViewId) => void;
   insights: boolean;
   onInsights: (v: boolean) => void;
+  /** False hides the Insights button (its panel is all sample data, so it
+   *  is not offered with the demo switch off). */
+  insightsAvailable?: boolean;
   display: DisplaySettings;
   onDisplay: (d: DisplaySettings) => void;
 }) {
@@ -1985,6 +2011,7 @@ function ItemControls({
         {/* Insights OPENS THE ANALYTICS PANEL — the same one Pro mode shows.
             In the reference this control and that panel are the same feature,
             so wiring it to anything else would invent a second one. */}
+        {insightsAvailable && (
         <button
           type="button"
           aria-pressed={insights}
@@ -1999,6 +2026,7 @@ function ItemControls({
           <TrendingUp size={14} />
           Insights
         </button>
+        )}
       </div>
     </div>
   );
@@ -2132,6 +2160,7 @@ function FilterSidebar({
   priceNote: string | null;
   listingsNote: string | null;
 }) {
+  const demo = useCollectionDemo();
   const byCategory = useMemo(() => {
     const map = new Map<string, MarketTraitCard[]>();
     for (const card of traits?.cards ?? []) {
@@ -2243,8 +2272,8 @@ function FilterSidebar({
             {/* USD always, never the native coin: the input is the unit the
                 data is in, and the toggle only changes how it is RENDERED. */}
             <p className="m-0 text-[10.5px] leading-relaxed text-ink-500">
-              Entered in USD, which is the unit every figure is stored in. The
-              prices it filters are synthesized — see the chip.
+              Entered in USD, which is the unit every figure is stored in.
+              {demo && " The prices it filters are synthesized — see the chip."}
             </p>
           </div>
         </Section>
@@ -2919,10 +2948,12 @@ function ExploreTab({
   onOpen: (item: MarketItem) => void;
 }) {
   const res = useExplore(collectionKey, 12);
+  const demo = useCollectionDemo();
   // With no collection resolved there is nothing to ask for, so the fixture
-  // stands in and every rail below is marked by its own source stamp.
+  // stands in (demo switch on only) and every rail below is marked by its own
+  // source stamp.
   const payload: MarketExplore | null =
-    collectionKey == null ? FIXTURE_EXPLORE : (res.data?.explore ?? null);
+    collectionKey == null ? (demo ? FIXTURE_EXPLORE : null) : (res.data?.explore ?? null);
 
   // A read that FAILED, or a 200 whose body says the read failed, is an error
   // — never a fixture. Prices on these cards would read as a live market.
@@ -2954,7 +2985,8 @@ function ExploreTab({
   const rails = payload.rails.map((rail) => {
     if (rail.items.length > 0) return rail;
     const twin = FIXTURE_EXPLORE.rails.find((r) => r.key === rail.key);
-    if (!twin || rail.source !== "empty") return rail;
+    // Demo switch OFF: an empty rail stays empty and shows its empty state.
+    if (!demo || !twin || rail.source !== "empty") return rail;
     return { ...twin, title: rail.title, subtitle: rail.subtitle, gaps: [...rail.gaps, ...twin.gaps] };
   });
 
@@ -3424,7 +3456,10 @@ function TokenSwapPanel({
 /** How the peg was arrived at, in words. The user must be able to tell a peg
  *  DECLARED by a column from one INFERRED off a matching ticker — they are
  *  different claims and only one of them is evidence. */
-function pegHowLabel(how: "column" | "symbol-heuristic" | "none" | undefined): {
+function pegHowLabel(
+  how: "column" | "symbol-heuristic" | "none" | undefined,
+  demo: boolean
+): {
   label: string;
   tone: string;
   detail: string;
@@ -3448,7 +3483,8 @@ function pegHowLabel(how: "column" | "symbol-heuristic" | "none" | undefined): {
     label: "No peg resolved",
     tone: "border-ink-700 bg-ink-800 text-ink-400",
     detail:
-      "Nothing links a TokenLaunch to a Collection, and no launch matched this collection's symbol. The token below is the design fixture.",
+      "Nothing links a TokenLaunch to a Collection, and no launch matched this collection's symbol." +
+      (demo ? " The token below is the design fixture." : ""),
   };
 }
 
@@ -3464,13 +3500,14 @@ function TokensTab({
   nativeSymbol: string;
 }) {
   const res = usePeggedToken(collectionKey);
+  const demo = useCollectionDemo();
   const [tf, setTf] = useState<(typeof TF)[number]>(TF_SERVED);
   const [areaFill, setAreaFill] = useState(true);
   const [copied, setCopied] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
   const served: MarketPeggedToken | null =
-    collectionKey == null ? FIXTURE_TOKEN : (res.data?.token ?? null);
+    collectionKey == null ? (demo ? FIXTURE_TOKEN : null) : (res.data?.token ?? null);
   const how = collectionKey == null ? "none" : res.data?.how;
   // A failed read is an error. A 200 with no token is also a failed read —
   // the route sets `token: null` ONLY on a degraded read (a collection with
@@ -3503,7 +3540,7 @@ function TokensTab({
   const sells = t.sells7d;
   const buyShare =
     buys != null && sells != null && buys + sells > 0 ? (buys / (buys + sells)) * 100 : null;
-  const peg = pegHowLabel(how);
+  const peg = pegHowLabel(how, demo);
   const escrowGap = gapReason(t.gaps, "escrow404");
   const change7Gap = gapReason(t.gaps, "change7dPct");
 
@@ -3841,6 +3878,7 @@ function OffersTab({
   onCollectionOffer: (traitKey?: string | null) => void;
 }) {
   const res = useOffers(collectionKey);
+  const demo = useCollectionDemo();
   const [q, setQ] = useState("");
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [cancelled, setCancelled] = useState<string[]>([]);
@@ -3848,9 +3886,9 @@ function OffersTab({
 
   const served = res.data?.offers ?? null;
   const payload: MarketOffers | null =
-    collectionKey == null
+    demo && collectionKey == null
       ? FIXTURE_OFFERS
-      : served && served.book.length === 0 && served.source === "empty"
+      : demo && served && served.book.length === 0 && served.source === "empty"
         ? FIXTURE_OFFERS
         : served;
 
@@ -4159,6 +4197,7 @@ function HoldersTab({
   traits: MarketTraits | null;
 }) {
   const res = useHolders(collectionKey, 100);
+  const demo = useCollectionDemo();
   const [min, setMin] = useState("");
   const [max, setMax] = useState("");
   const [applied, setApplied] = useState<{ min: number; max: number } | null>(null);
@@ -4170,9 +4209,10 @@ function HoldersTab({
 
   const served = res.data?.holders ?? null;
   const payload: MarketHolders | null =
-    collectionKey == null
+    demo && collectionKey == null
       ? FIXTURE_HOLDERS
-      : served &&
+      : demo &&
+          served &&
           served.holders.length === 0 &&
           (served.source === "empty" || served.source === "mock")
         ? FIXTURE_HOLDERS
@@ -4855,6 +4895,7 @@ function ActivityTab({
   currency: Currency;
   onOpenItem: (item: MarketItem) => void;
 }) {
+  const demo = useCollectionDemo();
   const [events, setEvents] = useState<MarketActivityEvent[]>([]);
   const [paused, setPaused] = useState(false);
   const [filtersHidden, setFiltersHidden] = useState(false);
@@ -4889,9 +4930,9 @@ function ActivityTab({
 
   const served = res.data?.activity ?? null;
   const payload: MarketActivity | null =
-    collectionKey == null
+    demo && collectionKey == null
       ? FIXTURE_ACTIVITY
-      : served && served.rows.length === 0 && served.source === "empty" && events.length === 0
+      : demo && served && served.rows.length === 0 && served.source === "empty" && events.length === 0
         ? {
             ...FIXTURE_ACTIVITY,
             availableEvents: served.availableEvents,
@@ -5374,13 +5415,14 @@ function AnalyticsTab({
 }) {
   const [rangeDays, setRangeDays] = useState<(typeof ANALYTICS_RANGES)[number]>(30);
   const res = useAnalytics(collectionKey, rangeDays);
+  const demo = useCollectionDemo();
 
   const served = res.data?.analytics ?? null;
   const allEmpty = !!served && served.series.every((s) => s.points.length === 0);
   const payload: MarketAnalytics | null =
-    collectionKey == null
+    demo && collectionKey == null
       ? { ...FIXTURE_ANALYTICS, rangeDays }
-      : served && allEmpty && served.source === "empty"
+      : demo && served && allEmpty && served.source === "empty"
         ? { ...FIXTURE_ANALYTICS, rangeDays }
         : served;
 
@@ -5516,6 +5558,7 @@ function AboutTab({
   const c = collection;
   const [copied, setCopied] = useState<"address" | "id" | null>(null);
   const blockers = useBlockers();
+  const demo = useCollectionDemo();
   const socialsGap = gapReason(c.gaps, "socials");
   const royaltyGap = gapReason(c.gaps, "royaltyPct");
   const categoryGap = gapReason(c.gaps, "category");
@@ -5677,6 +5720,9 @@ function AboutTab({
         {/* WHAT IS NOT REAL YET, enumerated from the registry rather than
             remembered. If the route is unavailable this block says so instead
             of implying everything is wired. */}
+        {/* Demo switch OFF: this is a developer's punch list, not product
+            copy, so it goes with the rest of the sample surface. */}
+        {demo && (
         <aside className="w-full shrink-0 lg:w-[380px]">
           <div className="rounded-xl border border-ink-700 bg-ink-800 p-4">
             <div className="flex items-center gap-2 pb-1">
@@ -5730,6 +5776,7 @@ function AboutTab({
             )}
           </div>
         </aside>
+        )}
       </div>
     </div>
   );
@@ -6819,7 +6866,22 @@ function filterFixtureItems(opts: {
 const ITEMS_PAGE = 48;
 const ITEMS_MAX_TAKE = 200;
 
-function CollectionBody() {
+/** The collection page's body, shell-less. /preview mounts it inside a
+ *  fixture AppShell and reads `?collection=`; the production route
+ *  /diamonds/collection/[slug] mounts it inside the real (app) shell and
+ *  passes the slug as `collectionKey`, which wins over the query string. */
+export function CollectionBody({
+  collectionKey: routeKey,
+  demo: demoOverride,
+}: {
+  collectionKey?: string;
+  /** Forces the demo switch. /preview passes `true` (a design-review route
+   *  always shows its fixtures); the production route passes nothing and
+   *  gets the viewer's own switch from the (app) layout. */
+  demo?: boolean;
+} = {}) {
+  const viewerDemo = useDemoMode();
+  const demo = demoOverride ?? viewerDemo;
   const { setDockExtended, setDockOverride, dockOverride } = useDockUx();
   const { openNftSemi, portal } = useOpenNftSemi();
 
@@ -6829,7 +6891,7 @@ function CollectionBody() {
      The fixture is the last resort and only when the feed ANSWERED and was
      empty — never when it failed. */
   const search = useSearchParams();
-  const paramKey = search.get("collection");
+  const paramKey = routeKey ?? search.get("collection");
   const feed = useCollections({ take: 1, enabled: !paramKey });
   const collectionKey = paramKey ?? feed.data?.collections?.[0]?.id ?? null;
   const colRes = useCollection(collectionKey);
@@ -6837,7 +6899,7 @@ function CollectionBody() {
   const feedAnsweredEmpty =
     !paramKey && feed.loaded && (feed.data?.collections.length ?? 0) === 0;
   const collection: MarketCollection | null =
-    servedCollection ?? (feedAnsweredEmpty ? FIXTURE_COLLECTION : null);
+    servedCollection ?? (demo && feedAnsweredEmpty ? FIXTURE_COLLECTION : null);
 
   /** ⚠️ MOUNTED ONCE, HIGH, AND IT IS LOAD-BEARING. This owns the oracle
    *  subscription and pushes the live native/USD rate into money(), which
@@ -6900,8 +6962,9 @@ function CollectionBody() {
 
   const servedItems = itemsRes.data;
   const itemsFixtureMode =
-    collectionKey == null ||
-    (servedItems != null && servedItems.total === 0 && servedItems.source === "empty");
+    demo &&
+    (collectionKey == null ||
+      (servedItems != null && servedItems.total === 0 && servedItems.source === "empty"));
   const fixtureItems = useMemo(
     () =>
       filterFixtureItems({
@@ -6952,9 +7015,9 @@ function CollectionBody() {
   const traitsRes = useTraits(collectionKey);
   const servedTraits = traitsRes.data?.traits ?? null;
   const traits: MarketTraits | null =
-    collectionKey == null
+    demo && collectionKey == null
       ? FIXTURE_TRAITS
-      : servedTraits && servedTraits.cards.length === 0 && servedTraits.source === "empty"
+      : demo && servedTraits && servedTraits.cards.length === 0 && servedTraits.source === "empty"
         ? FIXTURE_TRAITS
         : servedTraits;
 
@@ -6964,7 +7027,8 @@ function CollectionBody() {
 
   const listingsNote =
     gapReason(itemsGaps, "listings") ??
-    (itemsSource != null && !isReal(itemsSource)
+    // Demo switch OFF: nothing on the page is synthesized, so no note says so.
+    (demo && itemsSource != null && !isReal(itemsSource)
       ? "There is no Listing model, so every price, listing and floor figure on this page is synthesized."
       : null);
 
@@ -6987,6 +7051,23 @@ function CollectionBody() {
     },
     [openNftSemi, collectionKey, collection?.slug]
   );
+
+  /** `?item=<index>` — the item share link off /preview (DockNftSemiView's
+   *  onShare) — reopens that item's semi once the collection resolves. Once
+   *  per page load, so closing it does not bring it back. */
+  const itemParam = search.get("item");
+  const openedFromLink = useRef(false);
+  useEffect(() => {
+    if (openedFromLink.current || !collection || itemParam == null) return;
+    const index = Number(itemParam);
+    if (!Number.isInteger(index) || index < 0) return;
+    openedFromLink.current = true;
+    openNftSemi({
+      collectionKey: collectionKey ?? collection.slug,
+      itemIndex: index,
+      sigmaLaunched: true,
+    });
+  }, [collection, collectionKey, itemParam, openNftSemi]);
 
   // The two row views hand off to the dense table; Pro does too.
   const asTable = pro || view === "rows" || view === "table";
@@ -7014,21 +7095,27 @@ function CollectionBody() {
    *  while it is open, the same way a token's semi modal is. Expanding
    *  hands it to the middle column instead and gives the dock back. */
   useEffect(() => {
-    if (!insights || insightsExpanded) {
+    // Every Insights / Pro figure is a DEMO_* fixture, so with the demo
+    // switch OFF the panel does not exist (its button is hidden too).
+    if (!demo || !insights || insightsExpanded) {
       releaseDockIfMine();
       return;
     }
     setDockExtended(true);
+    // The dock renders OUTSIDE this component's tree, so the panel needs its
+    // own copy of the demo context to keep its sample chips.
     const node = (
-      <InsightsDockMount
-        onExpand={() => setInsightsExpanded(true)}
-        onClose={() => setInsights(false)}
-      />
+      <CollectionDemoCtx.Provider value={demo}>
+        <InsightsDockMount
+          onExpand={() => setInsightsExpanded(true)}
+          onClose={() => setInsights(false)}
+        />
+      </CollectionDemoCtx.Provider>
     );
     myDockNode.current = node;
     setDockOverride(node);
     return () => releaseDockIfMine();
-  }, [insights, insightsExpanded, releaseDockIfMine, setDockExtended, setDockOverride]);
+  }, [demo, insights, insightsExpanded, releaseDockIfMine, setDockExtended, setDockOverride]);
 
   const colOffset = VIEWS.find((v) => v.id === view)?.cols ?? 0;
 
@@ -7046,6 +7133,7 @@ function CollectionBody() {
 
   if (!collection) {
     return (
+      <CollectionDemoCtx.Provider value={demo}>
       <div className="relative -mx-4 lg:-mt-4 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
         <BleedColumn className="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
           <div className="p-5">
@@ -7068,6 +7156,7 @@ function CollectionBody() {
           </div>
         </BleedColumn>
       </div>
+      </CollectionDemoCtx.Provider>
     );
   }
 
@@ -7078,6 +7167,7 @@ function CollectionBody() {
     // the banner". Taken on the OUTER wrapper, not the banner: a negative
     // margin on the scroll region's first child just gets clipped by its
     // overflow. The 16px comes back at the bottom of the column.
+    <CollectionDemoCtx.Provider value={demo}>
     <div className="relative -mx-4 lg:-mt-4 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
       <BleedColumn className="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
         <div
@@ -7191,10 +7281,11 @@ function CollectionBody() {
                   onView={setView}
                   insights={insights}
                   onInsights={setInsights}
+                  insightsAvailable={demo}
                   display={display}
                   onDisplay={setDisplay}
                 />
-                {insights && insightsExpanded ? (
+                {demo && insights && insightsExpanded ? (
                   // The expanded state: the panel takes the middle column,
                   // same three tabs, taller charts.
                   <div className="flex min-h-[560px] min-w-0 flex-1 flex-col pb-6">
@@ -7234,7 +7325,7 @@ function CollectionBody() {
                         onOpen={openNft}
                         display={display}
                         loading={itemsRes.loading}
-                        sample={!isReal(itemsSource)}
+                        sample={demo && !isReal(itemsSource)}
                         sampleSource={itemsSource}
                         sampleGaps={itemsGaps}
                         onMore={loadMore}
@@ -7243,7 +7334,7 @@ function CollectionBody() {
                       />
                     )}
                     {/* Pro keeps its own inline panel; Insights is in the dock. */}
-                    {pro && !insights && (
+                    {demo && pro && !insights && (
                       <ProPanel currency={currency} floorUsd={DEMO_COLLECTION.floorUsd} />
                     )}
                   </div>
@@ -7260,7 +7351,7 @@ function CollectionBody() {
             setOfferTrait(null);
             setOfferOpen(true);
           }}
-          sample={!isReal(itemsSource)}
+          sample={demo && !isReal(itemsSource)}
           sampleNote={listingsNote}
         />
         {offerOpen && (
@@ -7270,7 +7361,7 @@ function CollectionBody() {
             traits={traits}
             currency={currency}
             initialTraitKey={offerTrait}
-            offersGaps={offersForSheet.data?.offers?.gaps ?? FIXTURE_OFFERS.gaps}
+            offersGaps={offersForSheet.data?.offers?.gaps ?? (demo ? FIXTURE_OFFERS.gaps : undefined)}
             onClose={() => setOfferOpen(false)}
             onPlaced={() => offersForSheet.reload()}
           />
@@ -7288,6 +7379,7 @@ function CollectionBody() {
           opener has nowhere to render on a narrow viewport. */}
       {portal}
     </div>
+    </CollectionDemoCtx.Provider>
   );
 }
 
@@ -7303,7 +7395,8 @@ export function CollectionPreviewClient() {
         viewerBadges={[]}
         linkedAccounts={[]}
       >
-        <CollectionBody />
+        {/* A design-review route: always the fixtures, whatever the build. */}
+        <CollectionBody demo />
       </AppShell>
     </TerminalModeProvider>
   );

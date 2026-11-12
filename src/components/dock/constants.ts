@@ -131,8 +131,18 @@ export const FIXED_PANE_PREFIXES = [
  *  leave it out of the fixed-pane set — never let it inherit one. */
 const FIXED_PANE_EXACT = ["/diamonds"] as const;
 
+/** Fixed-pane SUBTREES under an exact-match fixed pane: every route below
+ *  one of these is a fixed pane, even though its parent's other children
+ *  are not. /diamonds/collection/[slug] is the production mount of the
+ *  OpenSea-style collection page (founder 2026-11-12) — the same body
+ *  /preview renders, which is BleedColumn plus its own internal overflow-y
+ *  region, so it needs <main> to never scroll, exactly as on /preview.
+ *  /diamonds/<id> and /diamonds/auctions/<id> stay documents (see above). */
+const FIXED_PANE_SUBTREES = ["/diamonds/collection"] as const;
+
 export function isFixedPanePath(pathname: string): boolean {
   if (FIXED_PANE_EXACT.some((p) => pathname === p)) return true;
+  if (FIXED_PANE_SUBTREES.some((p) => pathname.startsWith(`${p}/`))) return true;
   return FIXED_PANE_PREFIXES.filter(
     (p) => !(FIXED_PANE_EXACT as readonly string[]).includes(p)
   ).some((p) => pathname === p || pathname.startsWith(`${p}/`));
@@ -264,10 +274,13 @@ export function isMarketplaceDockPath(
   // collections, so the column should open on that list rather than falling
   // back to the generic feed stack (founder 2026-10-08).
   return (
-    pathname === "/preview" &&
-    (previewView === "marketplace" ||
-      previewView === "collection" ||
-      previewView === "nft")
+    (pathname === "/preview" &&
+      (previewView === "marketplace" ||
+        previewView === "collection" ||
+        previewView === "nft")) ||
+    // The production mount of the collection layer (founder 2026-11-12):
+    // the same page, so the same pinned Collections column on arrival.
+    pathname.startsWith("/diamonds/collection/")
   );
 }
 

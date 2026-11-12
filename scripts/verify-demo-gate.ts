@@ -279,6 +279,56 @@ section("§B2  The 2026-10-23 beta pass: new surfaces carry no fixture of their 
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+section("§B3  The collection page on its production route follows the switch");
+// CollectionPreviewClient.tsx lives under src/app/preview, so §A exempts it —
+// but since 2026-11-12 its body also renders at /diamonds/collection/[slug]
+// inside the (app) shell, where the switch rule holds. These pins are what
+// keeps its ~20 fixture fallbacks behind the viewer's switch there.
+{
+  const body = read("src/app/preview/CollectionPreviewClient.tsx");
+  const route = read("src/app/(app)/diamonds/collection/[slug]/page.tsx");
+  check(
+    "the production route mounts CollectionBody WITHOUT a demo override (it reads the viewer's switch)",
+    /<CollectionBody collectionKey=\{slug\} \/>/.test(route) && !/\bdemo\b/.test(route)
+  );
+  check(
+    "CollectionBody takes the viewer's switch unless told otherwise, and only /preview forces it on",
+    /const demo = demoOverride \?\? viewerDemo;/.test(body) && (body.match(/<CollectionBody demo \/>/g) ?? []).length === 1
+  );
+  check(
+    "the sample chip renders nothing with the switch off",
+    /const demo = useCollectionDemo\(\);\s*if \(!demo \|\| isReal\(source\)\) return null;/.test(body)
+  );
+  // `FIXTURE_ITEMS[i % …]` is the Pro panel's thumbnail lookup — that panel
+  // only mounts with the switch on (pinned below); `itemsFixtureMode` is
+  // itself `demo && …` (pinned here too).
+  check(
+    "the items grid's fixture mode is gated on the switch",
+    /const itemsFixtureMode =\s*demo &&/.test(body)
+  );
+  const fixtureBranches = [...body.matchAll(/^.*\?\s*(?:\{\s*\.\.\.)?FIXTURE_[A-Z]+\b(?!\[).*$/gm)].filter(
+    (m) => !/^\s*const itemsGaps = itemsFixtureMode \?/.test(m[0])
+  );
+  check(
+    "every FIXTURE_* fallback in a conditional is behind `demo`",
+    fixtureBranches.length >= 8 &&
+      fixtureBranches.every((m) => {
+        const at = m.index ?? 0;
+        const window = body.slice(Math.max(0, at - 260), at + m[0].length);
+        return /\bdemo\b/.test(window);
+      }),
+    "a `? FIXTURE_…` branch with no `demo` in its condition renders a fixture with the switch off"
+  );
+  check(
+    "Insights / Pro (all DEMO_* data) only exist with the switch on",
+    /if \(!demo \|\| !insights \|\| insightsExpanded\)/.test(body) &&
+      /\{demo && insights && insightsExpanded \?/.test(body) &&
+      /\{demo && pro && !insights &&/.test(body) &&
+      /insightsAvailable=\{demo\}/.test(body)
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // §C runs the libraries. tsx compiles this file to CJS, so the executed
 // sections run in the async tail below; each is fenced so a failing import
 // reports itself instead of hiding the checks after it.
