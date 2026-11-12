@@ -47,7 +47,7 @@ import {
   MAX_OFFER_DAYS,
   MAX_OFFER_QUANTITY,
   DEFAULT_OFFER_DAYS,
-  OFFER_GAPS,
+  offerGaps,
   type OfferRecord,
 } from "@/lib/marketplace/offers";
 import { identitiesForUsers, anonymousIdentity } from "@/lib/marketplace/identity";
@@ -228,7 +228,7 @@ async function load(
       toVM(r, (r.bidderUserId ? identities.get(r.bidderUserId) : null) ?? anonymousIdentity(null))
     ),
     source: offers.source,
-    gaps: OFFER_GAPS,
+    gaps: offerGaps(demo),
   };
 }
 
@@ -331,7 +331,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ key: string }>
       expiresIso: rec.expiresAt.toISOString(),
       // Carried on the WRITE response, not just the read, so the drawer can
       // tell the user the offer is not durable at the moment they place it.
-      gaps: OFFER_GAPS,
+      // Viewer copy, so it follows the VIEWER's switch — unlike the write
+      // above, which never does.
+      gaps: offerGaps(await getDemoMode()),
     });
   } catch (err) {
     console.error("[marketplace/offers] create failed:", err);
