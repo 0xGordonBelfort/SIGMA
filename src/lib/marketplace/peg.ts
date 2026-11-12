@@ -55,81 +55,25 @@ import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { seedHash } from "./art";
 import { resolveCollectionKey } from "./collection";
-import { GAP_404_ESCROW, GAP_404_PEG, mergeGaps } from "./gaps";
+import {
+  GAP_404_ESCROW,
+  GAP_404_PEG,
+  GAP_TOKEN_FDV,
+  GAP_TOKEN_CHANGE_7D,
+  GAP_TOKEN_VERIFIED,
+  mergeGaps,
+} from "./gaps";
 import type { MarketGap, MarketPeggedToken } from "./types";
 
 /* ════════════════════════════════════════════════════════════════════
    LOCAL GAPS
    ════════════════════════════════════════════════════════════════════ */
 
-// These two belong in ./gaps.ts with the rest of the registry and are declared
-// here only because that file is owned by another pass right now. They are
-// still honest at the surface — gaps travel INSIDE the payload, so the 404 tab
-// and `GET /api/marketplace/blockers` see them either way — but they are
-// missing from ALL_GAPS, which is the registry's drift risk. Move them.
-
-/** Fully-diluted valuation. TokenLaunch has no fdv column.
- *
- *  ⚠️ AND IT IS NOT DERIVABLE FROM WHAT IT DOES HAVE. FDV is
- *  lastPriceUsd × TOTAL supply; TokenLaunch caches `circulatingRaw`, which is
- *  circulating supply — that product is the MARKET CAP, which is already
- *  cached as `marketCapUsd`. Multiplying by circulating and calling the answer
- *  FDV would print market cap twice under two different labels, which is worse
- *  than an em dash because both numbers would look independent. */
-const GAP_TOKEN_FDV: MarketGap = {
-  field: "fdvUsd",
-  reason:
-    "TokenLaunch has no fdv column. MarketToken does (the DEX's listing table), " +
-    "but nothing links a launch to a MarketToken row and the market-token routes " +
-    "never read TokenLaunch, so the figure cannot be borrowed. It is also not " +
-    "derivable here: FDV needs TOTAL token supply and the launch row caches " +
-    "`circulatingRaw` (circulating), whose product with lastPriceUsd is the " +
-    "already-cached marketCapUsd.",
-  needs:
-    "TokenLaunch.totalSupplyRaw (the mint's total supply, which the program fixes " +
-    "at 1B) written by the indexer alongside circulatingRaw — then " +
-    "fdv = lastPriceUsd × totalSupplyRaw / 10^decimals, computed in the same " +
-    "aggregate sweep that already computes marketCapUsd.",
-  mocked: false,
-};
-
-/** 7-day price change. No column, and the tape cannot honestly supply it. */
-const GAP_TOKEN_CHANGE_7D: MarketGap = {
-  field: "change7dPct",
-  reason:
-    "No 7d change column exists anywhere in the schema — the indexer caches " +
-    "change24hPct only. It could be approximated from the oldest fill inside a 7d " +
-    "tape scan, but that is the price of the oldest trade IN THE SCANNED WINDOW, " +
-    "not the price 7 days ago: a token whose first trade was two days ago would " +
-    "report a 2d change under a 7d label, and a token whose 7d window overflows " +
-    "the row cap would report an arbitrary one. A mislabelled window is a " +
-    "fabricated figure, so this stays null.",
-  needs:
-    "Either a PriceSnapshot model (mint, at, priceUsd) written hourly by the " +
-    "indexer — which also unlocks the floor-history and sparkline-over-time " +
-    "surfaces — or a change7dPct column maintained in the aggregate sweep against " +
-    "a real 7-day-old anchor.",
-  mocked: false,
-};
-
-/** The pegged token's verification state. No column on TokenLaunch. */
-const GAP_TOKEN_VERIFIED: MarketGap = {
-  field: "peggedTokenVerified",
-  reason:
-    "TokenLaunch has no `verified` column (Collection does; a launch does not), " +
-    "and verification on Sigma is not a stored boolean anyway — it is a BADGE with " +
-    "goldCheck:true, bought per user or per org (see identity.ts isVerified). " +
-    "MarketPeggedToken.verified is a non-nullable boolean, so the fail-closed " +
-    "value is false. ⚠️ false here means 'no verification exists for a token on " +
-    "this platform yet', NOT 'we checked and it failed'. It is deliberately NOT " +
-    "borrowed from the collection's `verified` flag or from the creator's badges: " +
-    "an operator curating a drop, and a creator paying for a check, are different " +
-    "claims from 'this token is the real one'.",
-  needs:
-    "A curation signal for launches — TokenLaunch.verified (operator-set, like " +
-    "Collection.verified), or the token-level equivalent of the goldCheck badge.",
-  mocked: false,
-};
+// GAP_TOKEN_FDV, GAP_TOKEN_CHANGE_7D and GAP_TOKEN_VERIFIED used to be declared
+// here while ./gaps.ts was owned by another pass. They moved into the registry
+// on 2026-11-12 (GAP_TOKEN_FDV merged with the registry's GAP_PEG_FDV — same
+// field, `fdvUsd`) and are now in ALL_GAPS. Their developer notes moved with
+// them, as comments above each builder.
 
 /* ════════════════════════════════════════════════════════════════════
    STEP 1 OF 3 — RESOLVING THE MINT
@@ -495,7 +439,7 @@ function mockPeggedToken(input: {
     source: "mock",
     gaps: mergeGaps(
       [GAP_404_PEG(true)],
-      [GAP_404_ESCROW(), GAP_TOKEN_FDV, GAP_TOKEN_CHANGE_7D, GAP_TOKEN_VERIFIED]
+      [GAP_404_ESCROW(), GAP_TOKEN_FDV(), GAP_TOKEN_CHANGE_7D(), GAP_TOKEN_VERIFIED()]
     ),
   };
 }
@@ -529,7 +473,7 @@ function emptyPeggedToken(input: {
     source: "empty",
     gaps: mergeGaps(
       [GAP_404_PEG(false)],
-      [GAP_404_ESCROW(), GAP_TOKEN_FDV, GAP_TOKEN_CHANGE_7D, GAP_TOKEN_VERIFIED]
+      [GAP_404_ESCROW(), GAP_TOKEN_FDV(), GAP_TOKEN_CHANGE_7D(), GAP_TOKEN_VERIFIED()]
     ),
   };
 }
@@ -665,6 +609,6 @@ export async function getMarketPeggedToken(
     // "nobody has swapped" rather than "the mechanic does not exist".
     escrowedCount: null,
     source: "derived",
-    gaps: mergeGaps([GAP_404_ESCROW(), GAP_TOKEN_FDV, GAP_TOKEN_CHANGE_7D, GAP_TOKEN_VERIFIED]),
+    gaps: mergeGaps([GAP_404_ESCROW(), GAP_TOKEN_FDV(), GAP_TOKEN_CHANGE_7D(), GAP_TOKEN_VERIFIED()]),
   };
 }

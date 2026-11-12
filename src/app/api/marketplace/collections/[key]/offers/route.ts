@@ -51,6 +51,7 @@ import {
   type OfferRecord,
 } from "@/lib/marketplace/offers";
 import { identitiesForUsers, anonymousIdentity } from "@/lib/marketplace/identity";
+import { ROUTE_MESSAGES } from "@/lib/marketplace/copy";
 import { traitCounts } from "@/lib/marketplace/items";
 import { prisma } from "@/lib/prisma";
 import type {
@@ -396,7 +397,8 @@ export async function DELETE(req: Request, ctx: { params: Promise<{ key: string 
             ? "That offer belongs to someone else."
             : res.error === "NOT_ACTIVE"
               ? "That offer is no longer active."
-              : "No such offer. Offers do not survive a restart — see GAP_OFFERS.",
+              : // Dev: offers do not survive a restart — see GAP_OFFERS.
+                ROUTE_MESSAGES.offerNotFound,
       },
       { status }
     );

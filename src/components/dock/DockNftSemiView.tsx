@@ -384,6 +384,9 @@ function InlineFailure({
   onRetry: () => void;
   compact?: boolean;
 }) {
+  useEffect(() => {
+    if (code) console.warn(`[nft dock] couldn't load ${what}:`, code);
+  }, [what, code]);
   return (
     <div
       className={cn(
@@ -394,8 +397,10 @@ function InlineFailure({
     >
       <AlertTriangle size={13} className="mt-[1px] shrink-0 text-rose-300" />
       <span className="min-w-0 flex-1 text-[11px] font-bold leading-snug text-rose-200">
-        Couldn&apos;t load {what}.
-        {code ? <span className="font-mono font-normal text-rose-300/80"> {code}</span> : null}
+        Couldn&apos;t load {what}. Try again shortly.
+        {/* The machine code stays out of rendered text (no raw internals on
+            screen); it is still on the `code` prop for branching and is
+            logged for debugging. */}
       </span>
       <button
         type="button"
@@ -423,7 +428,7 @@ function SampleChip({
         "inline-flex shrink-0 items-center rounded-sm border border-amber-400/35 bg-amber-400/10 px-1.5 py-[1px] text-[9px] font-black uppercase tracking-[0.12em] text-amber-300",
         className
       )}
-      title={reason ?? "Sample data — nothing in the database backs this figure."}
+      title={reason ?? "Sample data — this figure isn't live."}
       data-testid="dock-nft-sample-chip"
     >
       Sample
@@ -1084,15 +1089,17 @@ function ListerHoldings({
         {!handle ? (
           // A synthesized listing has no lister, so there is nobody to audit.
           // Said out loud rather than drawn as an empty drawer.
+          // Dev: Sigma has no Listing model, so the price shown is synthesized
+          // from the item's own identity and carries no lister — and nothing
+          // links a mint to the item it minted, so we cannot name who holds
+          // this piece either. Blocked on GAP_LISTINGS and GAP_ITEM_MINT_LINK.
+          // `handle` is also null on REAL data (Demo off) when the creator
+          // identity resolves to an anonymous wallet or the user lookup fails,
+          // so the viewer copy must not claim the listing is a sample.
           <GapNotice
             gap={{
               field: "lister",
-              reason:
-                "This listing has no named seller. Sigma has no Listing model, so the price " +
-                "shown is synthesized from the item's own identity and carries no lister — " +
-                "and nothing links a mint to the item it minted, so we cannot name who holds " +
-                "this piece either.",
-              needs: "GAP_LISTINGS and GAP_ITEM_MINT_LINK.",
+              reason: "This listing has no named seller to show.",
               mocked: false,
             }}
             icon={<AlertTriangle size={12} />}
@@ -1785,9 +1792,10 @@ export function DockNftSemiView({
       }
       // 4 · FIXTURE FIRST.
       if (colIsFixture || itemIsFixture) {
+        // Dev: the collection or the item could not be read from the
+        // database, so the modal is showing the design fixture.
         say(
-          "This is SAMPLE data — the collection or the item could not be read from the database, " +
-            "so the modal is showing the design fixture. No transaction was created and nothing was charged."
+          "This is a sample, so it can't be bought. No transaction was created and nothing was charged."
         );
         return;
       }
@@ -2113,7 +2121,7 @@ export function DockNftSemiView({
                 {item.rank != null ? `#${item.rank.toLocaleString()}` : "Rarity —"}
               </span>
               {(colIsFixture || itemIsFixture) && (
-                <SampleChip reason="This block fell back to the design fixture because the live read returned nothing." />
+                <SampleChip reason="This couldn't load, so you're seeing a sample." />
               )}
             </span>
           }

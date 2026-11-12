@@ -104,6 +104,7 @@ import {
   GAP_ITEM_MINT_LINK,
   GAP_TRANSFERS,
   GAP_PORTFOLIO_BREADTH,
+  GAP_HOLDINGS_DEGRADED_READ,
   mergeGaps,
 } from "./gaps";
 import type {
@@ -117,15 +118,11 @@ import type {
 } from "./types";
 
 /* ════════════════════════════════════════════════════════════════════
-   GAPS THIS MODULE DISCOVERED  (destined for ./gaps.ts)
+   GAPS THIS MODULE DISCOVERED  (now in ./gaps.ts)
    ════════════════════════════════════════════════════════════════════
 
-   ⚠️ DECLARED LOCALLY ON PURPOSE, AND TEMPORARILY. gaps.ts is the registry and
-   these belong in it, but it is being edited concurrently by another pass, so
-   they are declared here with the field names reported back to the registry's
-   owner. `mergeGaps` de-duplicates by `field`, so the moment the registry
-   gains an entry with the same field name, that one wins and this literal can
-   be deleted with no call-site change.
+   These were declared locally while gaps.ts was being edited by another pass;
+   they moved into the registry on 2026-11-12.
 
    This block once held TWO entries. The other, `holdingsVisibility`, recorded
    that no policy said who may read whose balances — it was deleted when the
@@ -133,20 +130,9 @@ import type {
    remains is a missing ERROR CHANNEL: MarketHoldings carries one `source` and
    no `error` string, so a degraded read has nowhere to say so. */
 
-const GAP_HOLDINGS_DEGRADED_READ: MarketGap = {
-  field: "holdingsReadDegraded",
-  reason:
-    "MarketHoldings has one `source` and no `error` field, so a section whose read " +
-    "FAILED (RPC down, DAS down, oracle unreachable) serialises identically to a " +
-    "section that is genuinely empty. The house rule is that a client must be able " +
-    "to tell 'failed' from 'zero'; this gap is attached whenever a section degraded, " +
-    "which is the only channel the wire type currently provides.",
-  needs:
-    "Either `error: string | null` on Provenanced, or per-section provenance on " +
-    "MarketHoldings (nfts/tokens/diamonds each carrying their own source), so a " +
-    "failed leg is distinguishable from an empty one without reading the gap list.",
-  mocked: false,
-};
+// GAP_HOLDINGS_DEGRADED_READ (field "holdingsReadDegraded") is built in
+// ./gaps.ts — moved there 2026-11-12 so that file is the single writer of
+// viewer copy. Its developer note travels with it there.
 
 /* ════════════════════════════════════════════════════════════════════
    BUDGETS
@@ -894,7 +880,7 @@ export async function getMarketHoldings(
     // zero. With the on-chain diamonds flag off, "no diamonds" is not
     // something this drawer knows — so it says so rather than asserting it.
     nftLeg.degraded || tokenLeg.degraded || diamondLeg.degraded || diamondLeg.unconfigured
-      ? [GAP_HOLDINGS_DEGRADED_READ]
+      ? [GAP_HOLDINGS_DEGRADED_READ()]
       : []
   );
 

@@ -237,7 +237,9 @@ function SampleChip({
 }) {
   const demo = useCollectionDemo();
   if (!demo || isReal(source)) return null;
-  const long = gaps?.length ? gaps.map((g) => `${g.field}: ${g.reason}`).join("\n\n") : undefined;
+  // Viewer copy only: the machine `field` code never reaches the hover, and
+  // two gaps sharing a reason show it once.
+  const long = gaps?.length ? [...new Set(gaps.map((g) => g.reason))].join("\n\n") : undefined;
   const label =
     source === "empty"
       ? "Sample data"
@@ -271,6 +273,12 @@ function BlockError({
   onRetry: () => void;
   className?: string;
 }) {
+  // The CODE is the client contract (not a status number), but it is a
+  // machine code, so it is logged rather than rendered: no raw internals on
+  // screen.
+  useEffect(() => {
+    if (error) console.warn(`[collection] ${label} could not be loaded:`, error);
+  }, [label, error]);
   return (
     <div
       role="alert"
@@ -283,11 +291,10 @@ function BlockError({
       <AlertTriangle size={15} className="shrink-0 text-rose-300" />
       <span className="min-w-0 text-[12.5px] text-ink-200">
         <b className="font-extrabold text-white">{label} could not be loaded.</b>{" "}
-        {/* The CODE, which is the client contract — not a status number. */}
-        <span className="font-mono text-[11px] text-rose-200">{error ?? "FETCH_FAILED"}</span>
+        {/* Dev: nothing is shown in its place — sample rows on a failed read
+            would read as a live market. */}
         <span className="mt-0.5 block text-[11.5px] text-ink-400">
-          Nothing is shown in its place: sample rows on a failed read would read as a
-          live market.
+          Nothing is shown in its place. Try again shortly.
         </span>
       </span>
       <button
@@ -739,11 +746,13 @@ function fixtureItem(n: DemoNft, index: number): MarketItem {
 const FIXTURE_ITEMS: MarketItem[] = DEMO_COLLECTION.items_.map(fixtureItem);
 
 /** One gap object for every fixture block, so the chip's tooltip says the
- *  same thing the blockers report says. */
+ *  same thing the blockers report says. `reason` is VIEWER copy — it shows in
+ *  the "Not real data" hover. The developer detail for each fixture lives in
+ *  the comment beside its call; what each gap needs is in the gaps registry
+ *  (src/lib/marketplace/gaps.ts), which is the single source for that. */
 const FIXTURE_GAP = (field: string, reason: string): MarketGap => ({
   field,
   reason,
-  needs: "See GET /api/marketplace/blockers — the registry is the single source for this.",
   mocked: true,
 });
 
@@ -788,10 +797,11 @@ const FIXTURE_COLLECTION: MarketCollection = {
   traitCategories: DEMO_COLLECTION.traitCategories,
   source: "mock",
   gaps: [
+    // Dev: no collection answered — the collections feed returned nothing, so
+    // this page shows the design fixture rather than a row from Postgres.
     FIXTURE_GAP(
       "collection",
-      "No collection answered: the collections feed returned nothing, so this page is " +
-        "showing the design fixture rather than a row from Postgres."
+      "This collection isn't available, so you're looking at a sample."
     ),
   ],
 };
@@ -810,11 +820,12 @@ const FIXTURE_TRAITS: MarketTraits = {
   categories: DEMO_COLLECTION.traitCategories,
   source: "mock",
   gaps: [
+    // Dev: this collection has no TraitLayer / TraitValue rows, so the board is
+    // the design fixture. A generated collection's trait distribution IS real
+    // and renders straight through.
     FIXTURE_GAP(
       "traits",
-      "This collection has no TraitLayer / TraitValue rows, so the board below is the " +
-        "design fixture. A generated collection's trait distribution IS real and renders " +
-        "straight through."
+      "This collection has no traits yet, so these traits are a sample."
     ),
   ],
 };
@@ -833,10 +844,11 @@ const FIXTURE_HOLDERS: MarketHolders = {
     (DEMO_HOLDERS.slice(0, 10).reduce((s, h) => s + h.owned, 0) / DEMO_COLLECTION.items) * 100,
   source: "mock",
   gaps: [
+    // Dev: there are no Mint rows for this collection, so it has no owners to
+    // count. The cap table is the design fixture.
     FIXTURE_GAP(
       "holders",
-      "There are no Mint rows for this collection, so it has no owners to count. The cap " +
-        "table below is the design fixture."
+      "Nobody has minted from this collection yet, so these holders are a sample."
     ),
   ],
 };
@@ -870,10 +882,11 @@ const FIXTURE_ACTIVITY: MarketActivity = {
   nextCursor: null,
   source: "mock",
   gaps: [
+    // Dev: the mint feed for this collection is empty, so the tape is the design
+    // fixture. Of ten event kinds only Mint has a source at all.
     FIXTURE_GAP(
       "activity",
-      "The mint feed for this collection is empty, so the tape below is the design " +
-        "fixture. Of ten event kinds only Mint has a source at all."
+      "Nothing has happened in this collection yet, so this activity is a sample. Only mints are tracked for now."
     ),
   ],
 };
@@ -905,10 +918,11 @@ const FIXTURE_OFFERS: MarketOffers = {
   mine: [],
   source: "mock",
   gaps: [
+    // Dev: there is no Offer model. The book is the design fixture; a placed
+    // offer lives in the route's process memory and does not survive a restart.
     FIXTURE_GAP(
       "offers",
-      "There is no Offer model. The book below is the design fixture; a placed offer " +
-        "lives in the route's process memory and does not survive a restart."
+      "Offers are a preview — these are samples, and offers you place aren't binding and may disappear."
     ),
   ],
 };
@@ -933,11 +947,12 @@ const FIXTURE_TOKEN: MarketPeggedToken = {
   escrowedCount: null,
   source: "mock",
   gaps: [
+    // Dev: nothing links a TokenLaunch to a Collection — no column, no join
+    // table, no convention — and there are zero TokenLaunch rows. The token is
+    // the design fixture.
     FIXTURE_GAP(
       "peggedToken",
-      "Nothing links a TokenLaunch to a Collection — no column, no join table, no " +
-        "convention — and there are zero TokenLaunch rows. The token below is the design " +
-        "fixture."
+      "404 pairing isn't live yet — this token is a sample."
     ),
   ],
 };
@@ -947,7 +962,8 @@ const FIXTURE_EXPLORE: MarketExplore = {
     {
       key: "best-deals",
       title: "Best Deals",
-      subtitle: "Ranked on synthesized listing prices — no Listing model exists.",
+      // Dev: ranked on synthesized listing prices — no Listing model exists.
+      subtitle: "Ranked on sample prices — listings aren't live yet.",
       items: [...FIXTURE_ITEMS]
         .filter((n) => n.listed && n.lastSaleUsd != null)
         .sort(
@@ -961,7 +977,8 @@ const FIXTURE_EXPLORE: MarketExplore = {
     {
       key: "rarest",
       title: "Rarest Items for Sale",
-      subtitle: "Real rarity ranks; the 'for sale' half is synthesized.",
+      // Dev: real rarity ranks; the 'for sale' half is synthesized.
+      subtitle: "Rarest first. Which pieces are for sale is a sample until listings go live.",
       items: [...FIXTURE_ITEMS]
         .filter((n) => n.listed)
         .sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9))
@@ -972,7 +989,8 @@ const FIXTURE_EXPLORE: MarketExplore = {
     {
       key: "top-sales-7d",
       title: "Top Sales This Past Week",
-      subtitle: "No secondary-sale table exists — these are synthesized.",
+      // Dev: no secondary-sale table exists — these are synthesized.
+      subtitle: "Sample sales — resales aren't tracked yet.",
       items: [...FIXTURE_ITEMS]
         .filter((n) => n.lastSaleUsd != null)
         .sort((a, b) => (b.lastSaleUsd ?? 0) - (a.lastSaleUsd ?? 0))
@@ -983,7 +1001,8 @@ const FIXTURE_EXPLORE: MarketExplore = {
     {
       key: "recent-sales",
       title: "Recent Sales",
-      subtitle: "No secondary-sale table exists — these are synthesized.",
+      // Dev: no secondary-sale table exists — these are synthesized.
+      subtitle: "Sample sales — resales and transfers aren't tracked yet.",
       items: [...FIXTURE_ITEMS]
         .filter((n) => n.lastSaleAgoMin != null)
         .sort((a, b) => (a.lastSaleAgoMin ?? 0) - (b.lastSaleAgoMin ?? 0))
@@ -994,9 +1013,10 @@ const FIXTURE_EXPLORE: MarketExplore = {
   ],
   source: "mock",
   gaps: [
+    // Dev: this collection has no items to rank, so the rails are the design fixture.
     FIXTURE_GAP(
       "explore",
-      "This collection has no items to rank, so the rails below are the design fixture."
+      "This collection has no pieces to rank yet, so these are samples."
     ),
   ],
 };
@@ -1007,7 +1027,8 @@ const FIXTURE_ANALYTICS: MarketAnalytics = {
     {
       key: "volume",
       title: "Volume",
-      subtitle: "Primary MINT volume — not secondary sales. Fixture: no mints recorded.",
+      // Dev: primary MINT volume — not secondary sales. Fixture: no mints recorded.
+      subtitle: "Sample mint volume — no mints yet. Resale volume isn't tracked yet.",
       unit: "usd",
       points: Array.from({ length: 48 }, (_, i) => ({
         t: new Date(Date.now() - (47 - i) * 3_600_000).toISOString(),
@@ -1019,7 +1040,8 @@ const FIXTURE_ANALYTICS: MarketAnalytics = {
     {
       key: "sales",
       title: "Sales",
-      subtitle: "A count of primary MINTS, not of secondary sales. Fixture: no mints.",
+      // Dev: a count of primary MINTS, not of secondary sales. Fixture: no mints.
+      subtitle: "Sample mint count — no mints yet. Resales aren't tracked yet.",
       unit: "count",
       points: Array.from({ length: 48 }, (_, i) => ({
         t: new Date(Date.now() - (47 - i) * 3_600_000).toISOString(),
@@ -1031,7 +1053,9 @@ const FIXTURE_ANALYTICS: MarketAnalytics = {
     {
       key: "floor",
       title: "Floor price",
-      subtitle: "No source at all: a floor is the cheapest ACTIVE listing and there is no Listing model.",
+      // Dev: no source at all — a floor is the cheapest ACTIVE listing and there
+      // is no Listing model.
+      subtitle: "This floor is a sample — listings aren't live yet.",
       unit: "usd",
       points: DEMO_FLOOR.map((p, i) => ({
         t: new Date(Date.now() - (DEMO_FLOOR.length - 1 - i) * 3_600_000).toISOString(),
@@ -1043,7 +1067,8 @@ const FIXTURE_ANALYTICS: MarketAnalytics = {
     {
       key: "owners",
       title: "Owners",
-      subtitle: "Distinct owning wallets over time. Fixture: no mints recorded.",
+      // Dev: distinct owning wallets over time. Fixture: no mints recorded.
+      subtitle: "Sample owner count — nobody has minted yet.",
       unit: "count",
       points: Array.from({ length: 48 }, (_, i) => ({
         t: new Date(Date.now() - (47 - i) * 3_600_000).toISOString(),
@@ -1055,10 +1080,11 @@ const FIXTURE_ANALYTICS: MarketAnalytics = {
   ],
   source: "mock",
   gaps: [
+    // Dev: every series here sums Mint rows and this collection has none, so the
+    // charts are the design fixture.
     FIXTURE_GAP(
       "analytics",
-      "Every series here sums Mint rows and this collection has none, so the charts below " +
-        "are the design fixture."
+      "Nobody has minted from this collection yet, so these charts are samples."
     ),
   ],
 };
@@ -1253,7 +1279,8 @@ function CollectionHeader({
     if (!next) {
       // The route has no un-heart verb; the local flip stands and the next
       // load is the truth.
-      setSaveNote("Un-saving is not wired: the heart route has no delete verb.");
+      // Dev: un-saving is not wired — the heart route has no delete verb.
+      setSaveNote("Un-saving isn't available yet.");
       return;
     }
     setSavePending(true);
@@ -1263,8 +1290,12 @@ function CollectionHeader({
       });
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        // An explicit refusal: roll back and say what it was.
+        // An explicit refusal: roll back and say what it was. Unknown codes
+        // are logged, not rendered (no raw internals on screen).
         setSaved(false);
+        if (res.status !== 429 && body.error !== "OWN_COLLECTION" && body.error !== "UNAUTHORIZED") {
+          console.warn("[collection] save refused:", body.error ?? `HTTP_${res.status}`);
+        }
         setSaveNote(
           res.status === 429
             ? "1 heart per hour."
@@ -1272,7 +1303,7 @@ function CollectionHeader({
               ? "Can't heart your own collection."
               : body.error === "UNAUTHORIZED"
                 ? "Sign in to save a collection."
-                : `Couldn't save (${body.error ?? `HTTP_${res.status}`}).`
+                : "Couldn't save right now. Try again shortly."
         );
       }
     } catch {
@@ -1345,7 +1376,8 @@ function CollectionHeader({
           <SampleChip
             source={c.source}
             gaps={c.gaps}
-            note="This collection row did not come from Postgres."
+            // Dev: this collection row did not come from Postgres.
+            note="This collection is a sample."
           />
           <div className="flex items-center gap-1.5">
             <ActionIcon
@@ -1359,7 +1391,7 @@ function CollectionHeader({
               bubble={
                 <>
                   <b className="mb-1 block text-white">{c.name}</b>
-                  {c.about ?? "No description — Collection has no about column for this row."}
+                  {c.about ?? "No description yet."}
                 </>
               }
             >
@@ -1403,7 +1435,8 @@ function CollectionHeader({
                 c.website
                   ? null
                   : socialsGap ??
-                    "Collection has no website column, so there is nothing to link to"
+                    // Dev: Collection has no website column.
+                    "This collection has no website link yet"
               }
             >
               <Globe size={15} />
@@ -1412,7 +1445,7 @@ function CollectionHeader({
               label="X"
               href={c.x ? `https://x.com/${c.x}` : undefined}
               disabledReason={
-                c.x ? null : socialsGap ?? "Collection has no X column, so there is nothing to link to"
+                c.x ? null : socialsGap ?? /* Dev: Collection has no X column. */ "This collection has no X link yet"
               }
             >
               <XLogo size={13} />
@@ -1503,7 +1536,7 @@ function CollectionHeader({
             <MetaChip
               title={
                 c.royaltyPct == null
-                  ? royaltyGap ?? "Collection has no royalty column, so the creator fee is unknown."
+                  ? royaltyGap ?? /* Dev: Collection has no royalty column. */ "The creator fee isn't available for this collection yet."
                   : undefined
               }
             >
@@ -1675,33 +1708,41 @@ const SORT_KEYS: Record<Sort, MarketItemSort | null> = {
 /** Which gap field explains a label's refusal, so the tooltip quotes the
  *  PAYLOAD's own reason rather than a sentence invented here. The fallback is
  *  one line, kept here and nowhere else. */
+/* Developer notes behind each fallback (the handover detail; viewer copy is
+   the `fallback` string):
+   - Recently sold: no table records a sale between two users, so 'recently
+     sold' has no key. The items route refuses this sort by name.
+   - Recently transferred: nothing indexes NFT transfers (Mint.ownerWallet is
+     overwritten in place), so there is no transfer clock to sort on.
+   - Highest / Lowest last sale: last-sale price has no source —
+     Mint.priceMicroUsdAtMint is a PRIMARY mint price.
+   - Top offer: there is no Offer model, so no per-item top offer to order by.
+   - Oldest: the reverse of a creation order the route does not expose (only
+     recent-created), so it cannot be served. */
 const SORT_BLOCKED: Partial<Record<Sort, { field: string; fallback: string }>> = {
   "Recently sold": {
     field: "secondarySales",
-    fallback:
-      "No table records a sale between two users, so 'recently sold' has no key. The items route refuses this sort by name.",
+    fallback: "Sorting by last sale isn't available yet.",
   },
   "Recently transferred": {
     field: "transfers",
-    fallback:
-      "Nothing indexes NFT transfers (Mint.ownerWallet is overwritten in place), so there is no transfer clock to sort on.",
+    fallback: "Sorting by transfers isn't available yet.",
   },
   "Highest last sale": {
     field: "secondarySales",
-    fallback: "Last-sale price has no source: Mint.priceMicroUsdAtMint is a PRIMARY mint price.",
+    fallback: "Sorting by last sale isn't available yet.",
   },
   "Lowest last sale": {
     field: "secondarySales",
-    fallback: "Last-sale price has no source: Mint.priceMicroUsdAtMint is a PRIMARY mint price.",
+    fallback: "Sorting by last sale isn't available yet.",
   },
   "Top offer": {
     field: "offers",
-    fallback: "There is no Offer model, so there is no per-item top offer to order by.",
+    fallback: "Sorting by top offer isn't available yet.",
   },
   Oldest: {
     field: "transfers",
-    fallback:
-      "'Oldest' is the reverse of a creation order the route does not expose (only recent-created), so it cannot be served.",
+    fallback: "Sorting by oldest isn't available yet.",
   },
 };
 
@@ -2226,10 +2267,12 @@ function FilterSidebar({
                 {s === "Most rare" ? "Rarest first" : "Most common first"}
               </button>
             ))}
+            {/* Dev: a rank RANGE filter needs a `minRank` / `maxRank`
+                parameter on the items route, which does not exist — so this
+                orders rather than filters. */}
             <p className="m-0 pt-1 text-[10.5px] leading-relaxed text-ink-500">
-              Rarity ranks are real. A rank RANGE filter needs a `minRank` /
-              `maxRank` parameter on the items route, which does not exist — so
-              this orders rather than filters.
+              Rarity ranks are real. Filtering by a rank range isn't available
+              yet, so this sorts instead.
             </p>
           </div>
         </Section>
@@ -2273,7 +2316,8 @@ function FilterSidebar({
                 data is in, and the toggle only changes how it is RENDERED. */}
             <p className="m-0 text-[10.5px] leading-relaxed text-ink-500">
               Entered in USD, which is the unit every figure is stored in.
-              {demo && " The prices it filters are synthesized — see the chip."}
+              {/* Dev: the prices it filters are synthesized fixtures. */}
+              {demo && " The prices it filters are samples — see the chip."}
             </p>
           </div>
         </Section>
@@ -2417,7 +2461,9 @@ function SweepBar({
       return;
     }
     if (side === "Sell") {
-      setNote("Sweep-sell needs a listing you own and an accepted offer to fill. Neither is wired.");
+      // Dev: sweep-sell needs a listing you own and an accepted offer to fill.
+      // Neither is wired.
+      setNote("Sweep-selling isn't live yet.");
       return;
     }
     const indexes = (picked.length > 0 ? picked : pool.slice(0, 1)).map((n) => n.index);
@@ -2429,12 +2475,14 @@ function SweepBar({
     try {
       const quoted = await quoteBuy(collectionKey, indexes);
       if (!quoted.ok) {
-        setNote(quoted.message ?? `Quote failed (${quoted.error ?? "UNKNOWN"}).`);
+        // The machine code is logged, never rendered.
+        if (!quoted.message) console.warn("[collection sweep] quote failed:", quoted.error ?? "UNKNOWN");
+        setNote(quoted.message ?? "Couldn't price these items right now — try again.");
         return;
       }
       const quotes: MarketBuyQuote[] = quoted.data?.quotes ?? [];
       if (quotes.length === 0) {
-        setNote("The buy route returned no quotes for those items.");
+        setNote("Couldn't price those items right now — try again.");
         return;
       }
       // ONE refusal is enough to stop the sweep: a partial fill is not a
@@ -2708,7 +2756,7 @@ function ItemGrid({
           <SampleChip
             source={sampleSource ?? "mock"}
             gaps={sampleGaps}
-            note="Prices, listings and last sales on these cards are synthesized."
+            note="Prices, listings and last sales on these cards are samples."
           />
         )}
       </div>
@@ -3035,10 +3083,11 @@ const TF = ["15m", "1h", "1d", "7d", "30d", "1y", "All"] as const;
  *  pill would be a relabelled copy of this one, which is the mislabelled-
  *  window fabrication the loader refuses elsewhere. */
 const TF_SERVED: (typeof TF)[number] = "7d";
-const TF_REFUSAL =
-  "The peg payload carries ONE series: 48 normalised closes bucketed over a 7-day tape. " +
-  "Another window needs a per-range chart endpoint keyed on a resolved mint — showing this " +
-  "series under a different label would be a mislabelled window, which is a fabricated figure.";
+/* Dev: the peg payload carries ONE series — 48 normalised closes bucketed over
+   a 7-day tape. Another window needs a per-range chart endpoint keyed on a
+   resolved mint; showing this series under a different label would be a
+   mislabelled window, which is a fabricated figure. */
+const TF_REFUSAL = "Only the 7-day chart is available for now.";
 
 function TokenAreaChart({
   series,
@@ -3156,15 +3205,23 @@ function TokenSwapPanel({
           | null;
         if (!alive) return;
         if (!res.ok || !body?.launch?.phase) {
-          setPhaseError(
-            `The peg resolved a mint but no launch row answered (${body?.error ?? `HTTP_${res.status}`}), so the trade cannot be routed between the curve and the AMM.`
+          // Dev: the peg resolved a mint but no launch row answered (NOT_FOUND /
+          // QUERY_FAILED / HTTP_<status>), so the trade cannot be routed between
+          // the curve and the AMM. The code is logged, never rendered.
+          console.warn(
+            "[collection trade] launch lookup refused:",
+            body?.error ?? `HTTP_${res.status}`
           );
+          setPhaseError("Trading this token isn't available right now.");
           return;
         }
         setPhase(body.launch.phase);
       })
-      .catch(() => {
-        if (alive) setPhaseError("The launch lookup failed, so the trade cannot be routed.");
+      .catch((err) => {
+        // Dev: the /api/launchpad/[mint] fetch itself failed, so the trade
+        // cannot be routed between the curve and the AMM.
+        console.warn("[collection trade] launch lookup failed:", err);
+        if (alive) setPhaseError("Trading this token isn't available right now.");
       });
     return () => {
       alive = false;
@@ -3192,13 +3249,20 @@ function TokenSwapPanel({
     if (!mint) {
       return (
         pegGap ??
-        "No token is pegged to this collection, so there is nothing to trade. The peg link does not exist in the data model."
+        // Dev: the peg link does not exist in the data model.
+        "This collection isn't paired with a 404 token yet, so there is nothing to trade."
       );
     }
     if (phaseError) return phaseError;
     if (!phase) return null; // still resolving — the button says "Loading…"
     if (!trade.configured) {
-      return `The launchpad program is not configured in this environment (missing ${trade.missingEnvKeys.join(", ") || "program keys"}).`;
+      // Dev: the launchpad program is not configured in this environment —
+      // trade.missingEnvKeys names the missing keys. Those are env var names, so
+      // they go to the console, never into the viewer's copy.
+      if (trade.missingEnvKeys.length > 0) {
+        console.warn("[collection trade] launchpad not configured, missing:", trade.missingEnvKeys);
+      }
+      return "Trading this token isn't available right now.";
     }
     if (nativeRate == null) {
       return `The ${nativeSymbol}/USD oracle has not answered, so a USD amount cannot be sized into an on-chain leg. The figure is withheld rather than guessed.`;
@@ -3479,23 +3543,28 @@ function pegHowLabel(
     return {
       label: "Declared peg",
       tone: "border-green-400/40 bg-green-400/10 text-green-300",
-      detail: "A column on the collection names this launch as its 404 pair.",
+      // Dev: a column on the collection names this launch as its 404 pair.
+      detail: "The creator paired this token with the collection.",
     };
   }
   if (how === "symbol-heuristic") {
     return {
       label: "Inferred from ticker",
       tone: "border-amber-400/40 bg-amber-400/10 text-amber-300",
+      // Dev: no peg column exists, so this launch was matched by its TICKER
+      // against the collection's symbol.
       detail:
-        "No peg column exists, so this launch was matched by its TICKER against the collection's symbol. Two unrelated creators can pick the same symbol — this is a guess, not a link.",
+        "Matched by ticker only. Two unrelated creators can pick the same ticker — this is a guess, not a confirmed pairing.",
     };
   }
   return {
     label: "No peg resolved",
     tone: "border-ink-700 bg-ink-800 text-ink-400",
+    // Dev: nothing links a TokenLaunch to a Collection, and no launch matched
+    // this collection's symbol. With Demo on, the token is the design fixture.
     detail:
-      "Nothing links a TokenLaunch to a Collection, and no launch matched this collection's symbol." +
-      (demo ? " The token below is the design fixture." : ""),
+      "This collection isn't paired with a 404 token yet." +
+      (demo ? " The token below is a sample." : ""),
   };
 }
 
@@ -3625,7 +3694,9 @@ function TokensTab({
             type="button"
             aria-label="Telegram — unavailable"
             disabled
-            title="A launch has no telegram / socials columns that this payload can read, and MarketPeggedToken carries no links. There is nothing to open."
+            // Dev: a launch has no telegram / socials columns this payload can
+            // read, and MarketPeggedToken carries no links.
+            title="This token has no Telegram link yet."
             className="grid h-7 w-7 shrink-0 cursor-not-allowed place-items-center rounded-lg text-ink-700"
           >
             <Send size={14} />
@@ -3729,11 +3800,13 @@ function TokensTab({
                 );
               })}
             </div>
-            {/* The candle-interval chip. There are no candles. */}
+            {/* The candle-interval chip. There are no candles.
+                Dev: no OHLC series exists — the payload carries normalised
+                CLOSES only, so there is no interval to choose. */}
             <button
               type="button"
               disabled
-              title="No OHLC series exists: the payload carries normalised CLOSES only, so there is no interval to choose."
+              title="Only a price line is available for now."
               className="inline-flex h-8 cursor-not-allowed items-center gap-1 rounded-lg border border-ink-800 bg-ink-900 px-2 text-[11.5px] font-bold text-ink-700"
             >
               1h <ChevronDown size={12} />
@@ -3749,13 +3822,18 @@ function TokensTab({
                 Icon: BarChart3,
                 label: "Candles",
                 dead: true,
-                why: "No OHLC series exists — the payload carries normalised closes only, so candles cannot be drawn without inventing opens, highs and lows.",
+                // Dev: no OHLC series exists — the payload carries normalised
+                // closes only, so candles cannot be drawn without inventing
+                // opens, highs and lows.
+                why: "Only a price line is available for now.",
               },
               {
                 Icon: Users,
                 label: "Holders",
                 dead: true,
-                why: "Only a holder COUNT exists for a launch; nothing indexes the holder distribution over time, so there is no chart to draw.",
+                // Dev: only a holder COUNT exists for a launch; nothing indexes the
+                // holder distribution over time, so there is no chart to draw.
+                why: "Holder history isn't available yet.",
               },
             ].map(({ Icon, label, dead, why }) => (
               <button
@@ -3815,13 +3893,15 @@ function TokensTab({
               {fmtPct(t.change7dPct)}
             </span>
           </TokenMetric>
-          {/* THE 404 LEG ITSELF — escrow-based, not burn-based. */}
+          {/* THE 404 LEG ITSELF — escrow-based, not burn-based.
+              Dev: the 404 swap leg is escrow-based — the NFT is escrowed when
+              swapped for tokens and released when the tokens come back. No
+              escrow program or vault account exists yet. The fallback below is
+              GAP_404_ESCROW's viewer copy (FIXTURE_TOKEN carries no escrow404
+              gap, so Demo-on with no collection key lands here). */}
           <TokenMetric
             label="NFTs escrowed"
-            title={
-              escrowGap ??
-              "The 404 swap leg is escrow-based: the NFT is escrowed when swapped for tokens and released when the tokens come back. No escrow program or vault account exists yet."
-            }
+            title={escrowGap ?? "Swapping between this NFT and its token isn't live yet."}
           >
             {fmtCount(t.escrowedCount)}
           </TokenMetric>
@@ -4051,7 +4131,9 @@ function OffersTab({
             <SampleChip
               source={payload.source}
               gaps={payload.gaps}
-              note="There is no Offer model: this book is synthesized and a placed offer lives in process memory."
+              // Dev: there is no Offer model — this book is synthesized and a
+              // placed offer lives in process memory.
+              note="Offers are a preview — this book is a sample, and offers you place aren't binding."
             />
           </span>
           <span className="text-[12.5px] text-ink-400">
@@ -4534,7 +4616,8 @@ function HoldersTab({
                 applied || profilesOnly
                   ? "Widen the quantity range, or switch Profiles back to All — most real wallets have no Sigma account."
                   : (gapReason(payload.gaps, "holders") ??
-                    "There are no Mint rows for this collection, so there is nobody holding it yet. This is an answer, not a failure.")
+                    // Dev: there are no Mint rows for this collection.
+                    "Nobody has minted from this collection yet, so there are no holders. This is an answer, not a failure.")
               }
             />
           )}
@@ -4784,7 +4867,7 @@ function TraitsTab({
                     aria-checked={o === sort}
                     title={
                       o.includes("floor") || o === "Top offer"
-                        ? "Trait floors and top offers have no source, so every value is an em dash and this ordering has nothing to separate."
+                        ? "Trait floors and top offers aren't available yet, so this ordering has nothing to separate."
                         : undefined
                     }
                     onClick={() => {
@@ -4830,7 +4913,7 @@ function TraitsTab({
             <SampleChip
               source={traits.source}
               gaps={traits.gaps}
-              note="Counts and percentages are counted over real items; floors and offers have no source."
+              note="Counts and percentages are real; floors and offers aren't available yet."
             />
           )}
         </div>
@@ -4854,7 +4937,8 @@ function TraitsTab({
                   q
                     ? undefined
                     : (gapReason(traits.gaps, "traits") ??
-                      "This collection has no TraitLayer rows, so there is nothing to count.")
+                      // Dev: this collection has no TraitLayer rows.
+                      "This collection has no traits yet, so there is nothing to count.")
                 }
               />
             </div>
@@ -4969,7 +5053,7 @@ function ActivityTab({
   const unavailable = payload?.unavailableEvents ?? [];
   const unavailableReason =
     gapReason(payload?.gaps, "secondarySales") ??
-    "This schema never records that event, so a filter on it would always return nothing.";
+    "This event isn't tracked yet, so a filter on it would always return nothing.";
 
   return (
     <div className="flex gap-6 px-5 pb-8 pt-4" data-testid="activity-tab">
@@ -5021,8 +5105,8 @@ function ActivityTab({
           </div>
 
           <p className="m-0 pt-4 text-[10.5px] leading-relaxed text-ink-500">
-            {available.length} of {available.length + unavailable.length} event kinds have a
-            source in this schema. The rest are shown disabled rather than offered as a
+            {available.length} of {available.length + unavailable.length} event kinds are
+            tracked so far. The rest are shown disabled rather than offered as a
             filter that returns nothing.
           </p>
         </aside>
@@ -5199,7 +5283,7 @@ function ActivityTab({
               }
               reason={
                 events.length > 0
-                  ? "Clear the filter — only Mint events have a source in this schema."
+                  ? "Clear the filter — only mints are tracked for now."
                   : (gapReason(payload.gaps, "activity") ??
                     "No mints are recorded for this collection, so its tape has nothing in it yet.")
               }
@@ -5454,7 +5538,8 @@ function AnalyticsTab({
           <SampleChip
             source={payload.source}
             gaps={payload.gaps}
-            note="Every series here sums Mint rows, and this collection has none."
+            // Dev: every series here sums Mint rows, and this collection has none.
+            note="Nobody has minted from this collection yet, so these charts are samples."
           />
         )}
         <div className="ml-auto flex items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-950/60 p-0.5">
@@ -5682,7 +5767,10 @@ function AboutTab({
               reason={
                 !c.website && !c.x
                   ? (socialsGap ??
-                    "Collection has no website / x / discord columns, so there is nothing to link to. The row is shown rather than hidden, because an absent row reads as an oversight.")
+                    // Dev: Collection has no website / x / discord columns. The
+                    // row is shown rather than hidden, because an absent row
+                    // reads as an oversight.
+                    "This collection has no links yet.")
                   : undefined
               }
             >
@@ -5739,16 +5827,18 @@ function AboutTab({
             <div className="flex items-center gap-2 pb-1">
               <AlertTriangle size={14} className="shrink-0 text-amber-300" />
               <h3 className="m-0 text-[13.5px] font-extrabold text-white">
-                What is not real yet
+                What isn't live yet
               </h3>
             </div>
+            {/* Dev: straight from GET /api/marketplace/blockers — the registry
+                every loader stamps its gaps from. Each entry is viewer copy
+                only; the machine `field` stays a React key and is never shown. */}
             <p className="m-0 pb-3 text-[11px] leading-relaxed text-ink-400">
-              Straight from GET /api/marketplace/blockers — the registry every loader
-              stamps its gaps from.
+              These parts of the marketplace are previews.
             </p>
             {blockers.failed && !blockers.data ? (
               <BlockError
-                label="The blockers report"
+                label="This list"
                 error={blockers.error}
                 onRetry={blockers.reload}
               />
@@ -5762,25 +5852,19 @@ function AboutTab({
               <ul className="m-0 list-none space-y-2.5 p-0">
                 {blockers.data.blockers.map((g) => (
                   <li key={g.field} className="border-t border-ink-700/60 pt-2.5 first:border-t-0 first:pt-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11.5px] font-bold text-amber-300">
-                        {g.field}
-                      </span>
-                      {g.mocked && (
+                    {g.mocked && (
+                      <div className="flex items-center gap-2">
                         <span className="rounded-md bg-amber-400/15 px-1.5 text-[9.5px] font-bold uppercase tracking-[0.1em] text-amber-300">
-                          fixtures served
+                          sample
                         </span>
-                      )}
-                    </div>
+                      </div>
+                    )}
                     <p className="m-0 mt-1 text-[11px] leading-relaxed text-ink-300">{g.reason}</p>
-                    <p className="m-0 mt-1 text-[11px] leading-relaxed text-ink-500">
-                      <b className="font-bold text-ink-400">Needs:</b> {g.needs}
-                    </p>
                   </li>
                 ))}
                 {blockers.data.blockers.length === 0 && (
                   <li className="text-[12px] text-ink-400">
-                    The registry is empty — every capability this page reads is backed.
+                    Everything on this page is live.
                   </li>
                 )}
               </ul>
@@ -5924,8 +6008,10 @@ function CollectionOfferSheet({
                 for {duration}.
               </p>
               <p className="m-0 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] p-3 text-[11.5px] leading-relaxed text-amber-200">
+                {/* Dev: held in the server's process memory — no Offer model, no
+                    escrow; the book resets when the server restarts. */}
                 {offersGapReason ??
-                  "⚠️ It is held in the server's process memory: there is no Offer model and no escrow, so nothing was signed, nothing is reserved, and the book resets when the server restarts."}
+                  "⚠️ Offers are a preview: nothing was signed, none of your balance is reserved, and the offer may disappear."}
               </p>
             </div>
           ) : review ? (
@@ -6057,8 +6143,10 @@ function CollectionOfferSheet({
 
               {/* WHAT ACTUALLY HAPPENS WHEN YOU SIGN, before you sign. */}
               <p className="m-0 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] p-3 text-[11.5px] leading-relaxed text-amber-200">
+                {/* Dev: no Offer model and no escrow — this writes to the
+                    server's process memory. */}
                 {offersGapReason ??
-                  "There is no Offer model and no escrow: this writes to the server's process memory, signs nothing on a chain and reserves none of your balance."}
+                  "Offers are a preview: this signs nothing on a chain, reserves none of your balance, and the offer may disappear."}
               </p>
             </div>
           )}
@@ -6128,10 +6216,12 @@ type ProTab = (typeof PRO_TABS)[number];
 const CHART_W = 380;
 const CHART_H = 150;
 
+/* Dev: fixture series. A sale scatter needs a secondary-sale table, depth
+   needs a listing and offer book, and a floor line needs a Listing model —
+   none of the three exist, so these are the design fixtures rather than a flat
+   line at zero. */
 const PRO_CHART_NOTE =
-  "Fixture series. A sale scatter needs a secondary-sale table, depth needs a listing and " +
-  "offer book, and a floor line needs a Listing model — none of the three exist, so these " +
-  "are the design fixtures rather than a flat line at zero.";
+  "These charts are samples — resales, listings and offers aren't live yet.";
 
 /** Sales — a scatter of individual fills over a volume histogram, with a
  *  tooltip on every dot. Dots, not a line: these are discrete trades at
@@ -6161,7 +6251,7 @@ function SalesChart({ currency, tall = false }: { currency: Currency; tall?: boo
 
   return (
     <div className="relative">
-      <svg viewBox={`0 0 ${CHART_W} ${H}`} className="block w-full" role="img" aria-label="Individual sale prices over the last 7 days (fixture)">
+      <svg viewBox={`0 0 ${CHART_W} ${H}`} className="block w-full" role="img" aria-label="Individual sale prices over the last 7 days (sample)">
         {[0.25, 0.5, 0.75].map((f) => (
           <line key={f} x1="0" x2={CHART_W} y1={PLOT * f} y2={PLOT * f} stroke="#232723" strokeWidth="1" />
         ))}
@@ -6243,7 +6333,7 @@ function DepthChart({ currency, floorUsd }: { currency: Currency; floorUsd: numb
     ` L ${x(levels[levels.length - 1].priceUsd)} ${CHART_H} Z`;
   return (
     <div>
-      <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} className="block w-full" role="img" aria-label="Order depth by price level (fixture)">
+      <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} className="block w-full" role="img" aria-label="Order depth by price level (sample)">
         <path d={area(DEMO_DEPTH.bids)} fill="#4ADE80" opacity=".22" />
         <polyline points={DEMO_DEPTH.bids.map((l) => `${x(l.priceUsd)},${y(l.depth)}`).join(" ")} fill="none" stroke="#4ADE80" strokeWidth="1.6" />
         <path d={area(DEMO_DEPTH.asks)} fill="#F87171" opacity=".2" />
@@ -6268,7 +6358,7 @@ function FloorChart({ currency }: { currency: Currency }) {
   const pts = DEMO_FLOOR.map((s) => `${s.t * CHART_W},${y(s.priceUsd)}`).join(" ");
   return (
     <div>
-      <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} className="block w-full" role="img" aria-label="Collection floor price over the last 7 days (fixture)">
+      <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} className="block w-full" role="img" aria-label="Collection floor price over the last 7 days (sample)">
         {[0.25, 0.5, 0.75].map((f) => (
           <line key={f} x1="0" x2={CHART_W} y1={CHART_H * f} y2={CHART_H * f} stroke="#232723" strokeWidth="1" />
         ))}
@@ -6400,7 +6490,7 @@ function ProPanel({
               other to switch to, so it states the window instead of pretending
               to choose one. */}
           <span
-            title="These fixture series cover seven days. There is no other window to switch to until the underlying tables exist."
+            title="These sample charts cover seven days. Other windows arrive once trading is live."
             className="inline-flex h-6 cursor-help items-center gap-1 rounded-md border border-ink-700 px-2 text-[11px] font-bold text-ink-300"
           >
             7d
@@ -6409,7 +6499,7 @@ function ProPanel({
             type="button"
             aria-label="Panel options — unavailable"
             disabled
-            title="Nothing to configure: every series in this panel is a fixture, so there is no source, interval or venue to choose."
+            title="Nothing to configure: every chart in this panel is a sample."
             className="grid h-6 w-6 cursor-not-allowed place-items-center rounded-md text-ink-700"
           >
             <MoreHorizontal size={14} />
@@ -6678,7 +6768,9 @@ function MarketplaceFooter({
       {/* AGGREGATING is a claim, so it says what is actually aggregated. */}
       <span
         className="flex shrink-0 cursor-help items-center gap-1.5"
-        title="Sigma's own catalog only. Nothing aggregates another marketplace: there is no Listing model to aggregate into."
+        // Dev: nothing aggregates another marketplace — there is no Listing
+        // model to aggregate into.
+        title="Sigma's own catalog only. Listings from other marketplaces aren't shown."
       >
         <Zap size={12} className="text-green-400" />
         Sigma only
@@ -6718,14 +6810,17 @@ function MarketplaceFooter({
         </span>
         <span
           className="flex cursor-help items-center gap-1.5 font-bold tabular-nums text-white"
-          title="No balance reader is wired to this surface — the viewer's spendable balance lives behind the wallet session, not the marketplace payloads."
+          // Dev: no balance reader is wired to this surface — the viewer's
+          // spendable balance lives behind the wallet session, not the
+          // marketplace payloads.
+          title="Your balance isn't shown here yet."
         >
           <span className="inline-grid h-3.5 w-3.5 place-items-center rounded-sm bg-green-400/15 text-[8px] font-black text-green-300">Σ</span>
           {WITHHELD}
         </span>
         <span
           className="flex cursor-help items-center gap-1 text-ink-600"
-          title="No support route exists on this build."
+          title="Support isn't available here yet."
         >
           <LifeBuoy size={12} />
           Support
@@ -7050,7 +7145,9 @@ export function CollectionBody({
     gapReason(itemsGaps, "listings") ??
     // Demo switch OFF: nothing on the page is synthesized, so no note says so.
     (demo && itemsSource != null && !isReal(itemsSource)
-      ? "There is no Listing model, so every price, listing and floor figure on this page is synthesized."
+      ? // Dev: there is no Listing model, so every price, listing and floor
+        // figure on this page is synthesized.
+        "Listings aren't live yet — these prices are samples."
       : null);
 
   /** CLICKING AN ITEM OPENS THE SEMI MODAL IN THE DOCK, not the full page —

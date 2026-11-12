@@ -96,6 +96,7 @@ import {
   GAP_ROYALTY,
   mergeGaps,
 } from "./gaps";
+import { REFUSAL_PROSE } from "./copy";
 import type { MarketBuyQuote, MarketBuyResult, MarketGap } from "./types";
 
 /* ════════════════════════════════════════════════════════════════════
@@ -180,63 +181,45 @@ export const BUY_REFUSAL_CODES = [
 
 export type BuyRefusalCode = (typeof BUY_REFUSAL_CODES)[number];
 
-/** Human prose per code. These strings reach a Buy sheet, so each one names
- *  the ONE missing thing — the same discipline `mint/adapter.ts` applies to
- *  its refusal reasons, for the same reason: "not available" has never helped
- *  anyone decide what to do next. */
-const REFUSAL_PROSE: Record<BuyRefusalCode, string> = {
-  COLLECTION_NOT_FOUND: "That collection does not exist.",
-  ITEM_NOT_FOUND:
-    "That item has not been generated for this collection, so there is nothing to price.",
-  LISTINGS_UNAVAILABLE:
-    "The listing book could not be read, so we do not know whether this is for sale. " +
-    "This is a read failure, not a statement that the item is unlisted — try again.",
-  NOT_LISTED: "This item is not listed for sale.",
-  MOCK_LISTING:
-    "This price is a placeholder. Sigma has no Listing model yet, so the figure shown is " +
-    "synthesized from the item's own identity rather than read from an order someone placed. " +
-    "Buying against it would charge a real card for a made-up number.",
-  SELLER_UNKNOWN:
-    "There is no seller on this listing. A synthesized listing has no lister, and nothing " +
-    "links a mint to the item it minted, so we cannot name who holds this piece — there is " +
-    "no counterparty to buy it from.",
-  NO_FEE_MODEL:
-    "Sigma has not defined a marketplace fee for NFT sales, so the all-in total cannot be " +
-    "stated. The launchpad's tiered fee schedule prices token trades and does not apply here.",
-  NO_ROYALTY_SOURCE:
-    "This collection's creator royalty is not recorded anywhere, so the all-in total cannot " +
-    "be stated. It is unknown, not zero.",
-  GAS_UNAVAILABLE:
-    "The network fee for this purchase could not be priced, so the all-in total cannot be " +
-    "stated. The buyer pays it on this chain under the current coverage policy, so it is " +
-    "part of what they owe — try again in a moment.",
-  PRICE_MOVED:
-    "The price changed after you were quoted. Nothing was charged — request a new quote.",
-  QUOTE_EXPIRED:
-    "That quote is no longer on file. Prices are held for 60 seconds; request a new one.",
-  UNAUTHORIZED: "That quote belongs to a different account.",
-  NO_SETTLEMENT_PATH:
-    "There is no way to settle an NFT purchase yet. The mint adapters refuse on all three " +
-    "chains, there is no marketplace fill instruction, and auctions settle at proof-of-wallet " +
-    "only. Nothing was charged.",
-};
+/* Human prose per code lives in ./copy.ts as REFUSAL_PROSE (re-exported
+   below) — viewer copy only, founder 2026-11-12. These strings reach a Buy
+   sheet, so each one names the ONE missing thing in plain words.
 
-/** The `refusal` field on a quote is PROSE (see MarketBuyQuote), but a client
- *  needs to branch — a placeholder price disables the button differently from
- *  an unlisted item. So the prose is prefixed with its code in a stable
- *  `CODE: sentence` shape and this reads it back. Keeping one string rather
- *  than adding a field means `types.ts` — the shared wire contract, owned by
- *  no single surface — does not have to grow a column for it. */
-export function refusalCodeOf(refusal: string | null): BuyRefusalCode | null {
-  if (!refusal) return null;
-  const code = refusal.split(":", 1)[0]?.trim();
-  return (BUY_REFUSAL_CODES as readonly string[]).includes(code ?? "")
-    ? (code as BuyRefusalCode)
-    : null;
-}
+   DEVELOPER NOTES — the prose these codes used to carry, kept as the handover:
+   - ITEM_NOT_FOUND: the item has not been generated for this collection, so
+     there is nothing to price.
+   - LISTINGS_UNAVAILABLE: the listing book could not be read, so we do not
+     know whether this is for sale. A read failure, not a statement that the
+     item is unlisted.
+   - MOCK_LISTING: the price is a placeholder. There is no Listing model yet,
+     so the figure is synthesized from the item's own identity rather than read
+     from an order someone placed. Buying against it would charge a real card
+     for a made-up number.
+   - SELLER_UNKNOWN: a synthesized listing has no lister, and nothing links a
+     mint to the item it minted, so we cannot name who holds the piece — there
+     is no counterparty to buy it from.
+   - NO_FEE_MODEL: no marketplace fee is defined for NFT sales, so the all-in
+     total cannot be stated. The launchpad's tiered fee schedule prices token
+     trades and does not apply here.
+   - NO_ROYALTY_SOURCE: the creator royalty is not recorded anywhere; unknown,
+     not zero.
+   - GAS_UNAVAILABLE: the network fee could not be priced. The buyer pays it on
+     this chain under the current coverage policy, so it is part of what they
+     owe.
+   - NO_SETTLEMENT_PATH: the mint adapters refuse on all three chains, there is
+     no marketplace fill instruction, and auctions settle at proof-of-wallet
+     only.
+
+   `refusalCodeOf` used to parse a `CODE: prose` prefix back out of
+   `quote.refusal`. It had no callers (every client only checks the field is
+   non-null), and the prefix put a machine code on screen, so both were
+   removed: `quote.refusal` is prose only. If a client ever needs to branch on
+   the code, add a separate code field to MarketBuyQuote rather than
+   reintroducing the prefix. */
+export { REFUSAL_PROSE };
 
 function refusalText(code: BuyRefusalCode): string {
-  return `${code}: ${REFUSAL_PROSE[code]}`;
+  return REFUSAL_PROSE[code];
 }
 
 /* ════════════════════════════════════════════════════════════════════
