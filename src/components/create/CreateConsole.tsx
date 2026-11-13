@@ -89,6 +89,7 @@ import { availabilityForPair, HOLDERS_ON_PAIR_SENTENCE } from "@/lib/launchpad/p
 import { isPairMarket } from "@/lib/solana/launchSplit";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { responseErrorCopy, thrownErrorCopy } from "@/lib/mint/viewerError";
+import { collectionBrandHref } from "@/lib/collections/href";
 // Zero Capital's figures (docs/zero-capital-launch-2026-11-06.md §3, §8) —
 // read from constants so this door states the grant the chain mints and
 // nothing else. Dependency-free (no web3.js).
@@ -726,7 +727,11 @@ export function CreateConsole({
         setError(responseErrorCopy(data, "Couldn't create that."));
         return;
       }
-      const target = data?.slug ? `/collections/${data.slug}` : "/diamonds?tab=collections";
+      // The BRAND page on purpose, not collectionHref's market page: a freshly
+      // created collection is finished from here — the chain panel (deploy),
+      // the render panel and the public-mint switch live on the brand page
+      // and nowhere else, and the error below tells the creator to go there.
+      const target = data?.slug ? collectionBrandHref(data.slug) : "/diamonds?tab=collections";
       // The chain leg: mpl-core collection + sigma-nft-royalty initialize,
       // one wallet signature, verified and recorded by /confirm. A failure
       // here leaves a saved, off-chain row the creator finishes from its
