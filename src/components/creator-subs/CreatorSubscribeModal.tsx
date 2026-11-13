@@ -52,6 +52,9 @@ interface CheckoutInit {
   legs: { destination: string; amountAtomic: number; purpose: string }[];
   renewal: { currentPeriodEnd: string } | null;
   priceUsd: number;
+  /** Signed terms the confirm is checked against (null if the server
+   *  couldn't sign one — confirm then re-derives live terms). */
+  quote?: string | null;
 }
 
 export type CreatorSubscribeDemo =
@@ -88,6 +91,10 @@ export function CreatorSubscribeModal({
       : null
   );
   const [sig, setSig] = useState<string | null>(null);
+  // The quote the in-flight payment was built from — sent with every
+  // confirm (including "Retry verification") so a price/wallet change after
+  // the money moved can't strand it.
+  const [paidQuote, setPaidQuote] = useState<string | null>(null);
   const [periodEnd, setPeriodEnd] = useState<string | null>(null);
   const [priceUsd, setPriceUsd] = useState<number | null>(
     demo && "priceUsd" in demo ? demo.priceUsd : null
@@ -160,7 +167,7 @@ export function CreatorSubscribeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, demo]);
 
-  async function claim(signature: string, walletAddress: string) {
+  async function claim(signature: string, walletAddress: string, quote: string | null) {
     const res = await fetch(`/api/creator-subs/${creator.username}/checkout`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -168,6 +175,7 @@ export function CreatorSubscribeModal({
         signature,
         walletAddress,
         referral: referral.trim() || null,
+        ...(quote ? { quote } : {}),
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -191,7 +199,7 @@ export function CreatorSubscribeModal({
     setError(null);
     setPhase("sending");
     try {
-      await claim(sig, wallet.address);
+      await claim(sig, wallet.address, paidQuote);
     } catch (e) {
       setError(
         `${e instanceof Error ? e.message : "Verification failed."} Retry in a minute — the subscription is claimed by its signature and can never be charged twice.`
@@ -206,6 +214,7 @@ export function CreatorSubscribeModal({
     setError(null);
     setPhase("sending");
     let sentSig: string | null = null;
+    let quote: string | null = null;
     try {
       // 1) Server-quoted legs.
       const initRes = await fetch(
@@ -216,7 +225,7 @@ export function CreatorSubscribeModal({
         | null;
       if (!initRes.ok || !init || !Array.isArray(init.legs)) {
         throw new Error(
-          init?.error === "NOT_ENABLED"
+          init?.error === "NOT_ENABLED" || init?.error === "NOT_ENTITLED"
             ? "This creator isn't offering subscriptions right now."
             : init?.error === "CREATOR_WALLET_MISSING"
               ? "This creator hasn't set up their wallet yet."
@@ -226,6 +235,8 @@ export function CreatorSubscribeModal({
         );
       }
       setPriceUsd(init.priceUsd);
+      quote = init.quote ?? null;
+      setPaidQuote(quote);
 
       const sender = wallet.address;
       const signer = readWindowSigner();
@@ -317,7 +328,7 @@ export function CreatorSubscribeModal({
       }
 
       // 3) Claim.
-      await claim(s, sender);
+      await claim(s, sender, quote);
     } catch (e) {
       const message =
         e instanceof Error && e.message ? e.message : "Payment failed.";
@@ -348,7 +359,7 @@ export function CreatorSubscribeModal({
             setPhase("error");
             return;
           }
-          await claim(sentSig, wallet.address!);
+          await claim(sentSig, wallet.address!, quote);
           return;
         }
       } catch {

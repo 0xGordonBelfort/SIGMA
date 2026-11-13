@@ -113,13 +113,16 @@ const badgesByHandle = new Map(FRAT_POOL.map((u) => [u.handle, u.badges]));
 
 /** The mock cast's attestation, as the PAYOUT rule reads it. SERVER AUTHORITY:
  *  /api/frats and /api/frats/[id]/members count it toward the 3-verified
- *  payout unlock, so it stays on the BUILD flag and never reads a viewer's
- *  switch. Client surfaces use isVerifiedHandleShown below. */
+ *  payout unlock, so it never reads a viewer's switch. Client surfaces use
+ *  isVerifiedHandleShown below. */
 export function isVerifiedHandle(handle: string): boolean {
-  // The mock cast can only ATTEST under demo/dev — flag-off, no handle
-  // (including "you") gets invented verification; the real badge system
-  // becomes the only source of truth when it lands.
-  if (!DEMO_MODE && process.env.NODE_ENV !== "development") return false;
+  // ONLY a plain local `next dev` (no beta flag) lets the mock cast attest.
+  // It used to attest on every DEMO_MODE build too — and beta PRODUCTION
+  // runs with that flag, so any real user (switch off) could POST three
+  // persona handles that have no account and get a real frat displaying
+  // "payouts unlocked" with no verified teammate. A payout is money; on any
+  // deployed build only bound, badge-verified seats count.
+  if (!(!DEMO_MODE && process.env.NODE_ENV === "development")) return false;
   return castIsVerified(handle);
 }
 

@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { isAdminUser } from "@/lib/admin";
 import { canPostBounty } from "@/lib/bagwork/entitlement";
-import { getAuctions, toRawUnits, toDisplay } from "@/lib/auctions/getAuctions";
+import { getAuctions, getWonAuctions, toRawUnits, toDisplay } from "@/lib/auctions/getAuctions";
 import { getDemoMode } from "@/lib/demoModeServer";
 import type { AuctionCurrency } from "@/lib/auctions/types";
 
@@ -15,8 +15,13 @@ export const dynamic = "force-dynamic";
 // polling fallback behind the broadcast channels).
 export async function GET() {
   const [user, demo] = await Promise.all([getCurrentUser(), getDemoMode()]);
-  const auctions = await getAuctions(user?.id ?? null, demo);
-  return NextResponse.json({ auctions });
+  const [auctions, won] = await Promise.all([
+    getAuctions(user?.id ?? null, demo),
+    // The viewer's settled wins — the board is LIVE-only, so without this a
+    // winner had no way back to an auction once it ended (audit F183).
+    getWonAuctions(user?.id ?? null),
+  ]);
+  return NextResponse.json({ auctions, won });
 }
 
 // Amount ceilings mirror the bid route. HISTORY: an Int32-overflow guard for

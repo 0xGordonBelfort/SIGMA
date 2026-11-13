@@ -13,8 +13,10 @@ import "server-only";
 // user's. Surfacing any of it would reintroduce the gas line item the whole
 // design removes.
 
+import type { Connection } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
 import type { MintChain } from "@/lib/mint/chains";
+import { nativeToMicroUsd } from "@/lib/gas/usdQuote";
 
 export type RecordGasArgs = {
   /** Chain tx hash / signature. The idempotency key. */
@@ -83,6 +85,67 @@ export async function recordGasActual(args: RecordGasArgs): Promise<boolean> {
       args.surface ?? "unknown",
       "tx",
       args.txId,
+      "-",
+      err instanceof Error ? err.message : err
+    );
+    return false;
+  }
+}
+
+/**
+ * Record the LANDED fee of a Solana transaction a Sigma key paid for.
+ *
+ * Reads the confirmed transaction's `meta.fee` (base + priority, lamports)
+ * and prices it at the live SOL rate. Solana has no gas-price/gas-used split:
+ * the row carries the lamport fee as `nativeGasUsed` with a unit price of 1.
+ *
+ * NEVER THROWS, like recordGasActual — call it fire-and-forget after the
+ * user-facing action has already succeeded. An unreadable transaction or an
+ * unavailable SOL rate is logged and skipped rather than written as a guess.
+ */
+export async function recordSolanaGasFromSignature(args: {
+  connection: Connection;
+  signature: string;
+  surface: string;
+  /** What was folded into the user's figure for gas; null = nothing was. */
+  quotedMicroUsd?: bigint | null;
+}): Promise<boolean> {
+  try {
+    let fee: number | null = null;
+    // A just-confirmed signature can lag on getTransaction for a beat.
+    for (let attempt = 0; attempt < 3 && fee === null; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 2000));
+      const tx = await args.connection.getTransaction(args.signature, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      });
+      if (tx?.meta) fee = tx.meta.fee;
+    }
+    if (fee === null) {
+      console.error("[gas-ledger] could not read landed fee for", args.surface, "tx", args.signature);
+      return false;
+    }
+    const lamports = BigInt(fee);
+    const priced = await nativeToMicroUsd("SOLANA", lamports);
+    if (!priced.ok) {
+      console.error("[gas-ledger] SOL rate unavailable; not recording", args.surface, "tx", args.signature);
+      return false;
+    }
+    return await recordGasActual({
+      txId: args.signature,
+      chain: "SOLANA",
+      nativeGasUsed: lamports,
+      nativeGasPrice: 1n,
+      usdValueAtTx: priced.microUsd,
+      quotedMicroUsd: args.quotedMicroUsd ?? null,
+      surface: args.surface,
+    });
+  } catch (err) {
+    console.error(
+      "[gas-ledger] FAILED to read landed fee",
+      args.surface,
+      "tx",
+      args.signature,
       "-",
       err instanceof Error ? err.message : err
     );

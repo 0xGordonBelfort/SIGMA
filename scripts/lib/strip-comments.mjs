@@ -220,6 +220,23 @@ export function stripComments(src, path = "") {
         while (i < n && depth > 0) {
           const d = src[i];
           if (d === "\\") { i += 2; continue; }
+          // ⚠️ COMMENTS INSIDE THE INTERPOLATION MUST BE SKIPPED HERE TOO.
+          // This depth scan only finds the closing `}`; the recursive call
+          // below does the stripping. It used to read a `//` comment as code,
+          // so the apostrophe in `// usdOf's whole dollars` opened a phantom
+          // string that ran to the next `'` anywhere in the file, inverted
+          // parity, and leaked 18 comment lines of PumpMaxActionModal.tsx.
+          // A `{`/`}` or quote inside a comment is prose, not structure.
+          if (d === "/" && src[i + 1] === "/") {
+            while (i < n && src[i] !== "\n") i += 1;
+            continue;
+          }
+          if (d === "/" && src[i + 1] === "*") {
+            i += 2;
+            while (i < n && !(src[i] === "*" && src[i + 1] === "/")) i += 1;
+            i += 2;
+            continue;
+          }
           if (d === '"' || d === "'" || d === "`") {
             const q = d;
             i += 1;

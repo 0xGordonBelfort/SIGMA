@@ -3,10 +3,8 @@
 //     (page-index pagination over the ranked window — the trending
 //     route precedent — returning a typed `items` union of organic
 //     posts, attributed reposts, and injected discovery cards)
-// GET /api/posts?type=clips&cursor=<isoDate> -> chronological video/clip
-//     posts only (cursor pagination, the Clips tab)
 // POST /api/posts                            -> create
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, requireUser } from "@/lib/auth";
@@ -44,46 +42,11 @@ export async function GET(req: Request) {
   // request (fixture Q-card fallbacks in shapePosts, fixture spaces in For You).
   const demo = await getDemoMode();
 
-  // ── Clips: chronological cursor feed narrowed to video posts ──
-  if (url.searchParams.get("type") === "clips") {
-    const cursor = url.searchParams.get("cursor");
-    // An unparseable cursor becomes Invalid Date and blows up inside
-    // Prisma. Reject it rather than dropping the filter and serving page
-    // one dressed as page N — the comments route's INVALID_CURSOR rule.
-    const cursorAt = cursor ? new Date(cursor) : null;
-    if (cursorAt && Number.isNaN(cursorAt.getTime())) {
-      return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
-    }
-    const blockedAuthorIds = me ? await blockedAuthorIdsFor(me.id) : [];
-    // Top-level posts only — replies are served by /api/posts/[id]/comments.
-    const posts = await prisma.post.findMany({
-      where: {
-        parentPostId: null,
-        type: { in: ["VIDEO", "MIXED"] },
-        media: { some: { kind: "video" } },
-        ...(cursorAt ? { createdAt: { lt: cursorAt } } : {}),
-        ...(blockedAuthorIds.length
-          ? { authorId: { notIn: blockedAuthorIds } }
-          : {}),
-        // Protected accounts — same rule as the by-id surfaces
-        // (viewerMaySeePostsOf). The Clips tab is a discovery feed served to
-        // signed-out callers too, so it takes the strict reading: public
-        // authors plus the viewer's own clips, no follow list consulted.
-        // Followers still see those clips on the author's profile.
-        ...visibleAuthorWhere(me?.id ?? null),
-      },
-      orderBy: { createdAt: "desc" },
-      take: limit,
-      include: feedPostInclude(me?.id ?? null),
-    });
-    const shaped = await shapePosts(posts, me, demo);
-    return NextResponse.json({ posts: shaped });
-  }
-
   // ── Posts about a token (beta item 8, founder 2026-10-23): the token
   // profile's Posts tab, "first as marketing surface". Every top-level post
   // that quotes the launch (quotedLaunchMint), newest first, with the same
-  // block and protected-account rules as the Clips feed. Cursor-paged.
+  // block and protected-account rules as the other discovery reads (blocks
+  // either way, protected authors in the strict form). Cursor-paged.
   const launchMint = url.searchParams.get("launchMint")?.trim();
   if (launchMint) {
     if (launchMint.length > 64) {
@@ -167,6 +130,47 @@ const CreateSchema = z.object({
     .default([]),
 });
 
+/**
+ * Hosts post media may live on — our own upload bucket, the same env-derived
+ * exact list next.config's image remotePatterns uses. Post media reaches the
+ * client as a raw `<video src/poster>` for every feed reader (signed out
+ * included), so a URL on any other host made every viewer's browser fetch an
+ * attacker's file (IP + User-Agent leak, content that skipped the upload
+ * route's type checks), and a foreign image persisted as a broken card.
+ * Exact hostnames only, https only; no env → only the interim production
+ * bucket, i.e. fail closed.
+ */
+function ownMediaHosts(): Set<string> {
+  const hosts = new Set<string>(["sigmastudios.s3.us-east-2.amazonaws.com"]);
+  for (const base of [
+    process.env.NEXT_PUBLIC_S3_PUBLIC_URL,
+    process.env.EGRESS_HLS_PUBLIC_BASE,
+  ]) {
+    if (!base) continue;
+    try {
+      hosts.add(new URL(base).hostname);
+    } catch {
+      /* malformed base contributes nothing */
+    }
+  }
+  const bucket = process.env.AWS_S3_BUCKET?.trim();
+  const region = process.env.AWS_REGION?.trim();
+  if (bucket) {
+    if (region) hosts.add(`${bucket}.s3.${region}.amazonaws.com`);
+    hosts.add(`${bucket}.s3.amazonaws.com`);
+  }
+  return hosts;
+}
+
+function isOwnMediaUrl(raw: string, hosts: Set<string>): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" && hosts.has(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(req: Request) {
   let user;
   try {
@@ -182,6 +186,18 @@ export async function POST(req: Request) {
     body = CreateSchema.parse(await req.json());
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+  // Media must come from our own upload bucket (see ownMediaHosts).
+  if (body.media.length > 0) {
+    const hosts = ownMediaHosts();
+    const foreign = body.media.some(
+      (m) =>
+        !isOwnMediaUrl(m.url, hosts) ||
+        (m.thumbnailUrl !== undefined && !isOwnMediaUrl(m.thumbnailUrl, hosts))
+    );
+    if (foreign) {
+      return NextResponse.json({ error: "MEDIA_HOST_NOT_ALLOWED" }, { status: 400 });
+    }
   }
   // Quote posts may have empty body + no media (the quoted post itself is
   // content). Stream-share posts are similarly content-bearing on their own.
@@ -345,9 +361,17 @@ export async function POST(req: Request) {
     }
   }
 
-  // Quote post → notify the quoted author (resolved before the write).
+  // ── NOTIFICATIONS MUST OUTLIVE THE RESPONSE ──
+  // These used to be fire-and-forget. On a serverless runtime the function
+  // can be frozen the moment the response is sent, so the QUOTE / MENTION
+  // bells and the follower fan-out could silently never land (follow/route.ts
+  // documents the same bug and fixed it by awaiting). The single-recipient
+  // QUOTE bell is awaited; the mention + follower fan-outs (which page
+  // through followers) run in `after()`, which keeps the invocation alive
+  // until they finish without holding the author's response. A failure in
+  // any of them never fails the post.
   if (quotedAuthorId) {
-    createNotification({
+    await createNotification({
       recipientId: quotedAuthorId,
       actorId: user.id,
       type: "QUOTE",
@@ -355,23 +379,31 @@ export async function POST(req: Request) {
     }).catch(() => {});
   }
 
-  // @-mention fanout — everyone named in the body gets a MENTION bell
-  // (pref-gated inside createNotification). The quoted author is
-  // excluded: they were just rung with the richer QUOTE above.
-  fanoutMentions({
-    actorId: user.id,
-    postId: post.id,
-    body: post.body,
-    excludeIds: quotedAuthorId ? [quotedAuthorId] : [],
-  }).catch(() => {});
+  // Captured as consts: `user` is a `let`, which a closure cannot see
+  // narrowed.
+  const postBody = post.body;
+  const authorId = user.id;
+  const newPostId = post.id;
+  const quotedId = quotedAuthorId;
+  after(async () => {
+    // @-mention fanout — everyone named in the body gets a MENTION bell
+    // (pref-gated inside createNotification). The quoted author is
+    // excluded: they were just rung with the richer QUOTE above.
+    await fanoutMentions({
+      actorId: authorId,
+      postId: newPostId,
+      body: postBody,
+      excludeIds: quotedId ? [quotedId] : [],
+    }).catch(() => {});
 
-  // Reminder fanout — for top-level (non-reply) posts, notify followers who
-  // have notifyOn != NONE on this author.
-  fanoutNewPost({
-    authorId: user.id,
-    postId: post.id,
-    isReply: false,
-  }).catch(() => {});
+    // Reminder fanout — for top-level (non-reply) posts, notify followers
+    // who have notifyOn != NONE on this author.
+    await fanoutNewPost({
+      authorId,
+      postId: newPostId,
+      isReply: false,
+    }).catch(() => {});
+  });
 
   return NextResponse.json({ post });
 }

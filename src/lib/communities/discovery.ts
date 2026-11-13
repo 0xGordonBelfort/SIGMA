@@ -90,6 +90,10 @@ export interface CommunityCardVM {
   hue: number;
   /** Trending rank 1..N for the top tiles, null otherwise. */
   rank: number | null;
+  /** An ExternalCommunity — a room for a token that did NOT launch on Sigma
+   *  (created from the DEX trading view). No launch row backs it: no holder
+   *  gate, no indexer figures, no launch profile. Absent on Sigma cards. */
+  external?: true;
 }
 
 // Deterministic trending heuristic over REAL fields: mcap weighted by
@@ -143,7 +147,7 @@ type CardRow = Prisma.CommunityGetPayload<{ select: typeof CARD_SELECT }>;
 // 2026-10-17: "Every token gets a communities-page entry by default") — the
 // two flags change what a click OPENS, never whether the entry exists.
 export async function getCommunities(demo: boolean): Promise<CommunityCardVM[]> {
-  const [rows, liveStreams] = await Promise.all([
+  const [rows, liveStreams, externalRows] = await Promise.all([
     prisma.community.findMany({
       // ⚠️ THE ROBINHOOD NETWORK FILTER, THROUGH THE LAUNCH RELATION. One
       // database serves both Robinhood networks (src/lib/launchpad/
@@ -169,9 +173,30 @@ export async function getCommunities(demo: boolean): Promise<CommunityCardVM[]> 
       where: { status: "LIVE", ...REAL_SPACE_ONLY },
       select: { creatorId: true },
     }),
+    // Rooms for tokens that did not launch on Sigma (POST
+    // /api/communities/[mint]/create from the trading view). They were only
+    // reachable by direct link — nothing listed them here.
+    //
+    // Solana rows only. The card VM's chain is "solana" | "robinhood" and an
+    // absent chain reads as Solana downstream (CommunityMenu quotes it with
+    // Solana's graduation figures), so a Base / BSC / Ethereum / Hyperliquid
+    // room would be listed and quoted as a Solana token. Robinhood rows are
+    // excluded too: ExternalCommunity has no evmChainId, so the active-network
+    // rule (ROBINHOOD_NETWORK_FILTER) cannot be applied to them, and a
+    // testnet-made row would surface on production as a mainnet token. Those
+    // rooms stay reachable by direct link.
+    prisma.externalCommunity
+      .findMany({
+        where: { chain: "solana" },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+        select: { mint: true, chain: true, name: true, ticker: true, imageUrl: true, createdAt: true },
+      })
+      .catch(() => []),
   ]);
 
   const cards = await toCards(rows, new Set(liveStreams.map((s) => s.creatorId)));
+  cards.push(...externalCards(externalRows));
 
   // REAL ROWS ALWAYS WIN. Only when the query came back completely empty
   // AND the viewer's demo switch is on does the demo directory stand in —
@@ -232,6 +257,41 @@ export async function getCommunityCardsByMint(mints: readonly string[]): Promise
         })
       : [];
   return toCards(rows, new Set(liveStreams.map((s) => s.creatorId)));
+}
+
+/** Cards for external-token rooms: honest zeros where no launch row exists
+ *  (no indexer figures, no Sigma creator), always open, chat on. */
+function externalCards(
+  rows: { mint: string; chain: string; name: string; ticker: string; imageUrl: string | null; createdAt: Date }[]
+): CommunityCardVM[] {
+  const now = Date.now();
+  return rows.map((r) => {
+    const extras = demoExtrasFor(r.ticker);
+    return {
+      mint: r.mint,
+      name: r.name,
+      ticker: r.ticker,
+      imageUrl: r.imageUrl,
+      memberCount: 0,
+      holderCount: 0,
+      marketCapUsd: null,
+      change24hPct: 0,
+      ageDays: Math.max(0, Math.floor((now - r.createdAt.getTime()) / 86_400_000)),
+      gated: false,
+      chatEnabled: true,
+      // Only Solana rows reach here (see the query in getCommunities).
+      chain: "solana" as const,
+      creator: { handle: "", avatarUrl: null, isReal: false },
+      live: false,
+      badges: [],
+      hearts: 0,
+      diamonds: 0,
+      motif: extras.motif,
+      hue: extras.hue,
+      rank: null,
+      external: true,
+    };
+  });
 }
 
 /** The one mapping from a Community row to its card (both readers above). */

@@ -168,6 +168,11 @@ export function RewardTokenPicker({
             {!loading && tokens.length === 0 && q ? (
               <div className="px-3 py-4 text-center text-[12px] text-ink-500">No coins match “{q}”.</div>
             ) : null}
+            {!loading && tokens.length === 0 && !q ? (
+              <div className="px-3 py-4 text-center text-[12px] text-ink-500">
+                No platform coins can be held in bounty escrow yet — use SOL or USDC.
+              </div>
+            ) : null}
             {tokens.map((o) => (
               <Row key={o.mint} opt={o} selected={sameOpt(o, value)} onPick={pick} />
             ))}

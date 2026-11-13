@@ -13,9 +13,14 @@
 //   • Quote Post   → CreatePostModal with quotedLaunch (token Q-card embed →
 //                    POST /api/posts { quotedLaunchMint })
 //   • Send via DM  → useShareDM() → recipient picker → conversations API
-//   • Pin to Live Room → toast placeholder
-//     TODO: wire to the Live Room pin flow once a launcher exists outside
-//     the room (the pin action currently lives inside the room's drawer).
+//
+// "Pin to Live Room" is NOT offered here: it was a "coming soon" toast on
+// every card. The pin action lives inside the room's own drawer; bring the
+// item back once a host-side launcher exists outside the room shell.
+//
+// External-token communities (ExternalCommunity rows — no Sigma launch)
+// carry `external: true` and drop the two launch-backed items: the Q-card
+// quote needs a TokenLaunch, and /c/[mint]/profile is a launch profile.
 //
 // Lazy-armed like LiveCardMenu: a grid can render 200 communities, so until
 // the user opens a menu we render only the cheap ⋮ trigger.
@@ -23,7 +28,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { MoreVertical, Pencil, Pin, Quote, Send, User } from "lucide-react";
+import { MoreVertical, Pencil, Quote, Send, User } from "lucide-react";
 import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
 import { useShareDM } from "@/components/launchpad/useShareDM";
 import { CreatePostModal } from "@/components/post/CreatePostModal";
@@ -117,7 +122,6 @@ export function CommunityMenu({
 
 function CommunityMenuActive({
   community,
-  onToast,
 }: {
   community: CommunityCardVM;
   onToast: (msg: React.ReactNode) => void;
@@ -147,30 +151,22 @@ function CommunityMenuActive({
     });
   }
 
+  const external = community.external === true;
   const actions = [
-    {
-      label: "View profile",
-      icon: User,
-      onClick: () => router.push(`/c/${community.mint}/profile`),
-    },
+    ...(external
+      ? []
+      : [
+          {
+            label: "View profile",
+            icon: User,
+            onClick: () => router.push(`/c/${community.mint}/profile`),
+          },
+        ]),
     { label: "Post", icon: Pencil, onClick: () => setComposer("post") },
-    { label: "Quote Post", icon: Quote, onClick: () => setComposer("quote") },
+    ...(external
+      ? []
+      : [{ label: "Quote Post", icon: Quote, onClick: () => setComposer("quote") }]),
     { label: "Send via DM", icon: Send, onClick: sendDM },
-    {
-      label: "Pin to Live Room",
-      icon: Pin,
-      // TODO: wire to the Live Room pinned-bubbles flow when a host-side
-      // launcher exists outside the room shell.
-      onClick: () =>
-        onToast(
-          <>
-            <Pin size={13} className="text-green-300" />
-            <span>
-              Pinning <b>${community.ticker}</b> to Live Rooms is coming soon
-            </span>
-          </>
-        ),
-    },
   ];
 
   return (

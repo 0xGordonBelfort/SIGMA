@@ -15,7 +15,11 @@
 
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  getAssociatedTokenAddressSync,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from "@solana/spl-token";
 import { prisma } from "@/lib/prisma";
 import { getConnection } from "@/lib/solanaConfig";
 import { deriveSigmaVault, isSigmaConfigured } from "@/lib/solana/programs";
@@ -137,9 +141,18 @@ async function computeHolders(
     let devAta: string | null = null;
     if (creatorAddress) {
       try {
+        // Derive under the mint's own token program: post-pivot launches are
+        // Token-2022, whose ATA differs from the legacy SPL-Token one.
+        const mintAcct = await conn.getAccountInfo(mintPk);
+        const tokenProgram =
+          mintAcct && mintAcct.owner.equals(TOKEN_2022_PROGRAM_ID)
+            ? TOKEN_2022_PROGRAM_ID
+            : TOKEN_PROGRAM_ID;
         devAta = getAssociatedTokenAddressSync(
           mintPk,
-          new PublicKey(creatorAddress)
+          new PublicKey(creatorAddress),
+          false,
+          tokenProgram
         ).toBase58();
       } catch {
         devAta = null;

@@ -12,7 +12,7 @@
 // (Save to Drafts ghost + glowing Σ Post CTA). Every mechanic of the
 // previous modal is preserved:
 //   • dirty-check close → confirmation sheet (Save to drafts / Delete /
-//     Cancel); drafts backend still stubbed (see saveDraft TODO)
+//     Cancel); drafts persist to PostDraft (/api/drafts) — text + quote refs
 //   • audience picker (Everyone / Subscribers-only) rides the payload
 //   • up to 4 media, uploaded via /api/upload/post-media, then
 //     POST /api/posts { body, media, quotedPostId, quotedLaunchMint,
@@ -73,6 +73,19 @@ interface CreatePostModalProps {
    *  — e.g. a market share text from the cue-card ⋮ Quote Post, which
    *  has no quotable launch to embed. Ignored when initialDraft is set. */
   initialBody?: string | null;
+  /** Fired with the saved draft row after "Save to drafts" succeeds (POST
+   *  creates it, PATCH re-saves `initialDraft`). The /drafts list uses it to
+   *  show the new text and "Saved just now" without a reload. */
+  onDraftSaved?: (draft: SavedDraft) => void;
+}
+
+/** A PostDraft row as /api/drafts answers it (dates as ISO strings). */
+export interface SavedDraft {
+  id: string;
+  body: string | null;
+  quotedPostId: string | null;
+  quotedLaunchMint: string | null;
+  updatedAt: string;
 }
 
 interface PendingMedia {
@@ -232,6 +245,7 @@ export function CreatePostModal({
   quotedLaunch,
   initialDraft,
   initialBody,
+  onDraftSaved,
 }: CreatePostModalProps) {
   const [body, setBody] = useState("");
   const [media, setMedia] = useState<PendingMedia[]>([]);
@@ -415,8 +429,8 @@ export function CreatePostModal({
       setAudienceOpen(false);
       setReactSource(null);
     } else if (initialDraft) {
-      // Editing an existing draft → prefill the body. Media is not yet
-      // round-tripped through drafts (see TODO in saveDraft).
+      // Editing an existing draft → prefill the body. Drafts hold text +
+      // quote refs only (no media column), see saveDraft.
       setBody(initialDraft.body);
     } else if (initialBody) {
       // Plain prefill (no draft semantics) — cue-card market quotes.
@@ -494,11 +508,27 @@ export function CreatePostModal({
         }
       );
       if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(
           res.status === 401
             ? "Sign in to save drafts."
-            : "Couldn't save the draft. Try again."
+            : data.error === "DRAFT_LIMIT"
+              ? "You've reached the drafts limit. Delete a draft on the Drafts page, then save again."
+              : "Couldn't save the draft. Try again."
         );
+      }
+      // Both verbs answer `{ draft }` — the saved row.
+      const saved = (await res.json().catch(() => null)) as {
+        draft?: SavedDraft & { updatedAt: string | Date };
+      } | null;
+      if (saved?.draft && onDraftSaved) {
+        onDraftSaved({
+          id: saved.draft.id,
+          body: saved.draft.body ?? null,
+          quotedPostId: saved.draft.quotedPostId ?? null,
+          quotedLaunchMint: saved.draft.quotedLaunchMint ?? null,
+          updatedAt: new Date(saved.draft.updatedAt).toISOString(),
+        });
       }
       setConfirmOpen(false);
       onClose();
@@ -591,8 +621,8 @@ export function CreatePostModal({
           audience: audience === "SUBSCRIBERS" ? "EVERYONE" : audience,
           contentAudience:
             audience === "SUBSCRIBERS" ? "SUBSCRIBERS" : "PUBLIC",
-          // TODO: when drafts ship, also pass `draftId: initialDraft?.id`
-          // so the API can mark the source draft as posted/deleted.
+          // A post published from a draft does not carry the draft id: the
+          // /drafts list deletes the source draft itself in onCreated.
         }),
       });
       if (!res.ok) {

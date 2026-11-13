@@ -2,11 +2,15 @@
 
 // DiamondListModal — the "List" flow, opened from the header "List" button (and from
 // a Vault win's "List on Market"). A simple modal where the viewer lists a collectible
-// they own for sale: it wraps the existing DiamondSellForm (tier picker + SOL price).
-// FRONT-END ONLY — listing is product-gated; the form confirms locally.
+// they own for sale. With the on-chain market on (NEXT_PUBLIC_DIAMONDS_ONCHAIN) it is the
+// REAL list flow (DiamondListOnchainForm — preselects a just-won asset). With it off,
+// the tier-based DiamondSellForm only exists for the demo switch (it confirms locally);
+// a real viewer gets an honest "not open yet" panel instead of a form that would either
+// claim they own nothing or pretend to list.
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { Store, X } from "lucide-react";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { DiamondSellForm } from "./DiamondSellForm";
 import { DiamondListOnchainForm } from "./DiamondListOnchainForm";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
@@ -16,12 +20,19 @@ export function DiamondListModal({
   open,
   onClose,
   defaultTier,
+  defaultAssetId,
+  onListed,
 }: {
   open: boolean;
   onClose: () => void;
   /** Pre-select this tier (e.g. a Vault win); null/undefined = the form's own default. */
   defaultTier?: DiamondTier | null;
+  /** Pre-select this exact cNFT (the asset a Vault win delivered). On-chain form only. */
+  defaultAssetId?: string | null;
+  /** A real listing landed — refresh whatever shows listings. */
+  onListed?: () => void;
 }) {
+  const demo = useDemoMode();
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -61,9 +72,32 @@ export function DiamondListModal({
           <X size={18} />
         </button>
         {isDiamondsOnchain() ? (
-          <DiamondListOnchainForm onClose={onClose} />
-        ) : (
+          <DiamondListOnchainForm
+            onClose={onClose}
+            preferredAssetId={defaultAssetId ?? null}
+            preferredTier={defaultTier ?? null}
+            onListed={onListed}
+          />
+        ) : demo ? (
           <DiamondSellForm defaultTier={defaultTier} />
+        ) : (
+          <div className="mx-auto max-w-[560px]">
+            <div className="space-y-3 rounded-2xl border border-ink-700 bg-ink-800 p-6 text-center">
+              <Store size={26} className="mx-auto text-ink-400" />
+              <h2 className="text-lg font-extrabold text-white">Listing opens soon</h2>
+              <p className="text-sm text-ink-400">
+                The diamond marketplace isn&apos;t taking listings yet. Any diamond you win
+                stays in your wallet — you&apos;ll be able to list it here when the market opens.
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="mt-2 h-11 w-full rounded-xl bg-ink-700 text-[14px] font-bold text-white transition hover:bg-ink-600"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>,

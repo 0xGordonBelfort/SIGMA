@@ -49,6 +49,12 @@ const router = Router();
 // the registry) could never reach. Node is single-threaded, so this
 // synchronous claim closes the window; it is released in the `finally` below.
 const spawning = new Set<string>();
+// Tombstones for in-flight spawns that a /stop arrived for. /stop can't reach
+// a bot that isn't registered yet, so it used to answer wasRunning:false and
+// the spawn then completed and registered a ghost Max for a stream that had
+// just ended or toggled Co-Pilot off. The spawn checks this after start()
+// and stops instead of registering.
+const cancelledSpawns = new Set<string>();
 
 const SpawnSchema = z.object({
   streamId: z.string().min(1).max(200),
@@ -73,12 +79,15 @@ router.post("/spawn", requireInternalKey, async (req, res) => {
   // (the same host clicks "Go Live" twice before the first request resolves)
   // genuinely idempotent — registration happens only after the await below.
   if (getBot(streamId) || spawning.has(streamId)) {
+    // A newer spawn supersedes an earlier stop for the same in-flight start.
+    cancelledSpawns.delete(streamId);
     console.info(
       `[max-bot] spawn idempotent stream=${streamId} (already running)`
     );
     return res.json({ ok: true, alreadyRunning: true });
   }
 
+  cancelledSpawns.delete(streamId);
   spawning.add(streamId);
   const bot = new MaxBot({ streamId, roomName, metadata });
   try {
@@ -98,6 +107,14 @@ router.post("/spawn", requireInternalKey, async (req, res) => {
     // await settles, with no await between it and registerBot below, so no
     // other request can slip into the gap.
     spawning.delete(streamId);
+  }
+  if (cancelledSpawns.has(streamId)) {
+    cancelledSpawns.delete(streamId);
+    console.info(
+      `[max-bot] spawn cancelled by /stop during start stream=${streamId}`
+    );
+    void bot.stop().catch(() => {});
+    return res.json({ ok: true, cancelled: true });
   }
   registerBot(streamId, bot);
   console.info(
@@ -120,9 +137,11 @@ router.post("/stop", requireInternalKey, async (req, res) => {
       .json({ error: (err as Error).message });
   }
   const { streamId } = parsed;
-  const wasRunning = await stopAndDelete(streamId);
+  const pending = spawning.has(streamId);
+  if (pending) cancelledSpawns.add(streamId);
+  const wasRunning = (await stopAndDelete(streamId)) || pending;
   console.info(
-    `[max-bot] stop stream=${streamId} wasRunning=${wasRunning}`
+    `[max-bot] stop stream=${streamId} wasRunning=${wasRunning} pendingSpawn=${pending}`
   );
   return res.json({ ok: true, wasRunning });
 });
@@ -152,6 +171,11 @@ router.post("/speak", requireInternalKey, async (req, res) => {
     // should treat this as "Max can't speak right now" not as
     // a server fault.
     return res.status(404).json({ error: "BOT_NOT_RUNNING" });
+  }
+  // Registered but not connected (still starting, or mid-stop): speak()
+  // would reject and the utterance vanish while we reported success.
+  if (bot.lifecycle !== "ready") {
+    return res.status(409).json({ error: "BOT_NOT_READY", state: bot.lifecycle });
   }
 
   // Fire-and-forget at this layer — the bot's speak() resolves

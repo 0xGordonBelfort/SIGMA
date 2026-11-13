@@ -114,6 +114,86 @@ export async function gateFor(marketId: string, nowMs = Date.now()): Promise<Set
   return settlementGate({ ...m, openDisputes }, nowMs);
 }
 
+/**
+ * Settle a PAPER market's bets once it reaches FINAL.
+ *
+ * The resolution layer only ever wrote the MARKET columns (status,
+ * winningSide, voided); the only writers of a bet's WON / LOST / payout were
+ * the escrow claim and resolve mirrors. So a paper market that finalized left
+ * every bet OPEN — no winner, no realized P&L, nothing for the leaderboards.
+ * This is the paper twin of those mirrors, and it runs inside the same
+ * transaction as the FINAL write so the two cannot disagree:
+ *
+ *   void   → every OPEN bet REFUNDED, payout = its stake.
+ *   a side → the outcome labelled that side wins: its OPEN bets WON, payout =
+ *            shares (the AMM pays $1 a share — shares = stake / price at bet);
+ *            every other OPEN bet LOST, payout 0. winningOutcomeId is set.
+ *
+ * Play money: no balance is credited anywhere (the paper ledger has none);
+ * this records the outcome every reader settles from.
+ *
+ * Escrow markets are skipped — real money settles from the chain through the
+ * claim mirror. A side with no matching outcome label (a non-binary market,
+ * which the binary resolution layer should never finalize) settles nothing
+ * rather than guessing a winner. Only OPEN bets move, so a replay is a no-op.
+ */
+export async function settlePaperBets(
+  tx: Prisma.TransactionClient,
+  marketId: string,
+  now: Date = new Date()
+): Promise<{ settled: boolean; reason?: string }> {
+  const m = await tx.predictionMarket.findUnique({
+    where: { id: marketId },
+    select: {
+      escrowAddress: true,
+      engine: true,
+      resolutionState: true,
+      voided: true,
+      winningSide: true,
+      outcomes: { select: { id: true, label: true } },
+    },
+  });
+  if (!m) return { settled: false, reason: "NOT_FOUND" };
+  if (m.escrowAddress !== null || m.engine === "PARIMUTUEL") {
+    return { settled: false, reason: "ESCROW_MARKET" };
+  }
+  if (m.resolutionState !== "FINAL") return { settled: false, reason: "NOT_FINAL" };
+
+  if (m.voided) {
+    await tx.$executeRaw`
+      UPDATE "PredictionBet"
+         SET "status" = 'REFUNDED'::"PredictionBetStatus",
+             "payoutUsdc" = "stakeUsdc",
+             "settledAt" = ${now}
+       WHERE "marketId" = ${marketId} AND "status" = 'OPEN'::"PredictionBetStatus"`;
+    return { settled: true };
+  }
+
+  const side = m.winningSide;
+  const winner = side
+    ? m.outcomes.find((o) => o.label.trim().toUpperCase() === side)
+    : undefined;
+  if (!winner) return { settled: false, reason: "NO_WINNING_OUTCOME" };
+
+  await tx.$executeRaw`
+    UPDATE "PredictionBet"
+       SET "status" = 'WON'::"PredictionBetStatus",
+           "payoutUsdc" = "shares",
+           "settledAt" = ${now}
+     WHERE "marketId" = ${marketId}
+       AND "outcomeId" = ${winner.id}
+       AND "status" = 'OPEN'::"PredictionBetStatus"`;
+  await tx.predictionBet.updateMany({
+    where: { marketId, outcomeId: { not: winner.id }, status: "OPEN" },
+    data: { status: "LOST", payoutUsdc: 0, settledAt: now },
+  });
+  await tx.predictionMarket.update({
+    where: { id: marketId },
+    data: { winningOutcomeId: winner.id },
+  });
+  return { settled: true };
+}
+
 export type ProposeInput = {
   market: ResolutionMarket;
   side: PredictionSide | null;
@@ -186,41 +266,49 @@ export async function proposeOutcome(input: ProposeInput): Promise<
   const endsAt = windowSec > 0 ? new Date(now + windowSec * 1000) : null;
   const state = windowSec > 0 ? "PROPOSED" : "FINAL";
 
-  const res = await prisma.predictionMarket.updateMany({
-    // The state guard IS the concurrency control.
-    where: { id: input.market.id, resolutionState: "UNRESOLVED" },
-    data: {
-      oracleSource: source,
-      resolutionState: state,
-      proposedSide: input.isVoid ? null : input.side,
-      proposedVoid: input.isVoid,
-      proposedAt: new Date(now),
-      proposedById: input.proposedById,
-      proposedSource: input.source,
-      proposedEvidence: input.evidence,
-      disputeWindowSec: windowSec,
-      disputeWindowEndsAt: endsAt,
-      creatorBondRaw: input.bondRaw ?? undefined,
-      // FINAL here means settled — mirror it onto the settlement columns the
-      // rest of the app already reads, so a market that finalizes instantly
-      // does not need a second pass to look resolved.
-      ...(state === "FINAL"
-        ? {
-            // VOIDS ARE "CANCELLED", NOT "RESOLVED". There is no VOIDED
-            // variant in PredictionStatus, and the house convention — stated
-            // in the escrow resolve route — is CANCELLED (refunds) plus the
-            // `voided` boolean. Writing RESOLVED for a void would make a
-            // market voided through the dispute path classify differently from
-            // one voided on chain, for the same outcome. Payouts read the
-            // boolean so nothing mis-pays, but every status filter in the app
-            // would disagree with itself.
-            status: input.isVoid ? ("CANCELLED" as const) : ("RESOLVED" as const),
-            resolvedAt: new Date(now),
-            winningSide: input.isVoid ? null : input.side,
-            voided: input.isVoid,
-          }
-        : {}),
-    },
+  const res = await prisma.$transaction(async (tx) => {
+    const r = await tx.predictionMarket.updateMany({
+      // The state guard IS the concurrency control.
+      where: { id: input.market.id, resolutionState: "UNRESOLVED" },
+      data: {
+        oracleSource: source,
+        resolutionState: state,
+        proposedSide: input.isVoid ? null : input.side,
+        proposedVoid: input.isVoid,
+        proposedAt: new Date(now),
+        proposedById: input.proposedById,
+        proposedSource: input.source,
+        proposedEvidence: input.evidence,
+        disputeWindowSec: windowSec,
+        disputeWindowEndsAt: endsAt,
+        creatorBondRaw: input.bondRaw ?? undefined,
+        // FINAL here means settled — mirror it onto the settlement columns the
+        // rest of the app already reads, so a market that finalizes instantly
+        // does not need a second pass to look resolved.
+        ...(state === "FINAL"
+          ? {
+              // VOIDS ARE "CANCELLED", NOT "RESOLVED". There is no VOIDED
+              // variant in PredictionStatus, and the house convention — stated
+              // in the escrow resolve route — is CANCELLED (refunds) plus the
+              // `voided` boolean. Writing RESOLVED for a void would make a
+              // market voided through the dispute path classify differently from
+              // one voided on chain, for the same outcome. Payouts read the
+              // boolean so nothing mis-pays, but every status filter in the app
+              // would disagree with itself.
+              status: input.isVoid ? ("CANCELLED" as const) : ("RESOLVED" as const),
+              resolvedAt: new Date(now),
+              winningSide: input.isVoid ? null : input.side,
+              voided: input.isVoid,
+            }
+          : {}),
+      },
+    });
+    // An instant FINAL settles a paper market's bets in the same transaction
+    // (settlePaperBets skips escrow markets — the chain settles those).
+    if (r.count > 0 && state === "FINAL") {
+      await settlePaperBets(tx, input.market.id, new Date(now));
+    }
+    return r;
   });
   if (res.count === 0) {
     return { ok: false, code: "STATE_MOVED", message: "This market's resolution state changed. Reload and try again." };
@@ -250,20 +338,28 @@ export async function finalizeIfClean(
   });
   if (!m) return { finalized: false, reason: "NOT_FOUND" };
 
-  const res = await prisma.predictionMarket.updateMany({
-    where: {
-      id: marketId,
-      resolutionState: "PROPOSED",
-      disputeWindowEndsAt: { lte: new Date(nowMs) },
-    },
-    data: {
-      resolutionState: "FINAL",
-      // CANCELLED for a void — see proposeOutcome above.
-      status: m.proposedVoid ? "CANCELLED" : "RESOLVED",
-      resolvedAt: new Date(nowMs),
-      winningSide: m.proposedVoid ? null : m.proposedSide,
-      voided: m.proposedVoid,
-    },
+  const res = await prisma.$transaction(async (tx) => {
+    const r = await tx.predictionMarket.updateMany({
+      where: {
+        id: marketId,
+        resolutionState: "PROPOSED",
+        disputeWindowEndsAt: { lte: new Date(nowMs) },
+        // Never finalize an on-chain escrow market from the DB: its outcome
+        // is set by the chain and mirrored by /api/predictions/escrow/resolve.
+        escrowAddress: null,
+      },
+      data: {
+        resolutionState: "FINAL",
+        // CANCELLED for a void — see proposeOutcome above.
+        status: m.proposedVoid ? "CANCELLED" : "RESOLVED",
+        resolvedAt: new Date(nowMs),
+        winningSide: m.proposedVoid ? null : m.proposedSide,
+        voided: m.proposedVoid,
+      },
+    });
+    // Settle a paper market's bets with the FINAL write (no-op for escrow).
+    if (r.count > 0) await settlePaperBets(tx, marketId, new Date(nowMs));
+    return r;
   });
   return res.count > 0 ? { finalized: true } : { finalized: false, reason: "NOT_ELIGIBLE" };
 }
@@ -319,8 +415,12 @@ export async function canUserPropose(args: {
   userId: string;
   isAdmin: boolean;
   bondRaw: bigint | null;
+  /** Void proposals are the only kind the AUTOMATED stall path admits. */
+  isVoid?: boolean;
+  nowMs?: number;
 }) {
   const source = sourceFor(args.market);
+  const nowMs = args.nowMs ?? Date.now();
 
   // ── AN EMPTY POT NEEDS NO BOND, AND DEMANDING ONE IS A DEAD END ──
   //
@@ -340,6 +440,15 @@ export async function canUserPropose(args: {
     isCreator: args.market.createdById === args.userId,
     isAdmin: args.isAdmin,
     hasBond: potIsEmpty || (args.bondRaw ?? 0n) > 0n,
+    isVoid: args.isVoid,
+    // The stall void is a DB write; an on-chain market must settle on chain.
+    isOnChain: args.market.escrowAddress !== null || args.market.engine === "PARIMUTUEL",
+    // Only an UNRESOLVED market can be stalled; past its resolution time the
+    // gap is how long the automated resolver has failed to produce an answer.
+    stalledMs:
+      args.market.resolutionState === "UNRESOLVED"
+        ? Math.max(0, nowMs - args.market.resolvesAt.getTime())
+        : undefined,
   });
 }
 

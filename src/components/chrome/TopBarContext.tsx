@@ -738,7 +738,9 @@ export function ShellTopBar({
         searchInputRef={slots?.searchInputRef ?? baseSearchRef}
         // Cold deep links (shared URL opened in a fresh tab) have nothing to
         // pop — history.back() would be a silent no-op, so fall back to the
-        // app root instead of leaving a dead button.
+        // app's home (the For You feed) instead of leaving a dead button.
+        // NOT "/": that is the logged-out signup landing, and this bar only
+        // renders inside the signed-in (app) shell.
         onBack={
           slots?.onBack ??
           (() => {
@@ -746,7 +748,7 @@ export function ShellTopBar({
               window.history.back();
               return;
             }
-            router.push("/");
+            router.push("/feed");
           })
         }
         watchlist={slots?.watchlist ?? baseWatchlist}

@@ -15,6 +15,7 @@
 // on dock-bearing viewports, the in-page V2 below them).
 
 import { redirect } from "next/navigation";
+import { HashMarketRedirect } from "./HashMarketRedirect";
 
 export const metadata = {
   title: "Thesis Markets · Sigma",
@@ -29,8 +30,19 @@ export default async function PredictionMarketsPage({
   const market = typeof sp?.market === "string" ? sp.market : "";
   // Founder 2026-10-24: the surface is THESIS MARKETS now — token-conviction
   // bets, no oracle settlement, no external resolution — and the word
-  // "prediction" is gone from it on purpose. The old ?market= deep link
-  // lands on the tab; the board lists every open market.
-  void market;
-  redirect("/launchpad?tab=thesis");
+  // "prediction" is gone from it on purpose.
+  //
+  // The ?market=<id|slug> deep link is FORWARDED, never dropped: the feed's
+  // and dock's Bet buttons, the dock share URL and profile MARKET callouts all
+  // name one market, and the board loads that market on demand (launchpad
+  // page → getMarketCardByRef) and opens its ticket. Dropping it landed every
+  // one of those taps on a board without the market.
+  if (market) {
+    redirect(`/launchpad?tab=thesis&market=${encodeURIComponent(market)}`);
+  }
+  // The `#<slug>` form (quote posts, Expand → copy link, the cue card's
+  // fallback) never reaches the server — the fragment is client-only — so a
+  // tiny client hop reads it and forwards it the same way. With no fragment
+  // it lands on the tab itself.
+  return <HashMarketRedirect />;
 }

@@ -27,6 +27,7 @@ import { stripe, matrixPriceId } from "@/lib/stripe";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { resolveReferrer } from "@/lib/referral";
+import { appOrigin } from "@/lib/appOrigin";
 
 // Optional body — { referral } is the purchase-time referral entry
 // (code or @handle). The body may be absent entirely (legacy callers).
@@ -143,8 +144,11 @@ export async function POST(req: Request) {
           purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
         },
       },
-      success_url: `${process.env.NEXT_PUBLIC_APP_URL}/settings?matrix=success`,
-      cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/settings?matrix=cancel`,
+      // Guarded origin (src/lib/appOrigin.ts): a missing or dev-valued
+      // NEXT_PUBLIC_APP_URL must not send a paying customer to
+      // "undefined/…" or localhost after checkout.
+      success_url: `${appOrigin(req)}/settings?matrix=success`,
+      cancel_url: `${appOrigin(req)}/settings?matrix=cancel`,
     });
   } catch (err) {
     console.error("[matrix/checkout] stripe session create failed:", err);

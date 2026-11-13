@@ -4,29 +4,30 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { getBadgesForUsers } from "@/lib/badges";
-import { listLiveKitParticipants } from "@/lib/livekit";
+// LiveKit participant lookups share the Live page's module-level TTL cache
+// (12 s, in-flight promise dedupe) instead of keeping a second copy here, and
+// every lookup is raced against a time budget: shapePosts sits on the SSR path
+// of /feed, /profile, /bookmarks and /posts/[id], so a LiveKit stall must cost
+// a listener count, never the page. Same 1.5 s budget the For You discovery
+// path uses (src/lib/feed/scoring.ts).
+import { listParticipantsCached } from "@/lib/streams/liveParticipantsCache";
 
-// Module-level TTL cache for LiveKit participant lookups. Every feed
-// render hits LiveKit once per LIVE stream; listener counts staling by
-// up to TTL on timeline cards is imperceptible, and storing the
-// in-flight promise dedupes concurrent renders asking about the same
-// room. Keyed by roomName (1:1 with stream id).
-const PARTICIPANTS_TTL_MS = 12_000;
-const participantsCache = new Map<
-  string,
-  { at: number; promise: ReturnType<typeof listLiveKitParticipants> }
->();
-function listParticipantsCached(roomName: string) {
-  const hit = participantsCache.get(roomName);
-  if (hit && Date.now() - hit.at < PARTICIPANTS_TTL_MS) return hit.promise;
-  const promise = listLiveKitParticipants(roomName).catch((err) => {
-    // listLiveKitParticipants resolves [] on failure today; if that
-    // ever changes, don't pin a rejection in the cache for a full TTL.
-    participantsCache.delete(roomName);
-    throw err;
-  });
-  participantsCache.set(roomName, { at: Date.now(), promise });
-  return promise;
+const LIVEKIT_BUDGET_MS = 1_500;
+type LiveParticipants = Awaited<ReturnType<typeof listParticipantsCached>>;
+async function listParticipantsWithinBudget(
+  roomName: string
+): Promise<LiveParticipants> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      listParticipantsCached(roomName).catch(() => [] as LiveParticipants),
+      new Promise<LiveParticipants>((resolve) => {
+        t = setTimeout(() => resolve([] as LiveParticipants), LIVEKIT_BUDGET_MS);
+      }),
+    ]);
+  } finally {
+    if (t) clearTimeout(t);
+  }
 }
 import {
   FAKE_SIGMA_LAUNCHES,
@@ -116,6 +117,33 @@ export function visibleAuthorWhere(
     OR: allowed.length
       ? [{ author: { isPrivate: false } }, { authorId: { in: allowed } }]
       : [{ author: { isPrivate: false } }],
+  };
+}
+
+/**
+ * The where-clause for a viewer's OWN saved lists (bookmarks): the protected-
+ * account rule with the viewer's follow list passed in — the same reading
+ * POST /api/bookmarks applies through viewerMaySeePostsOf, so a follower's
+ * saved post of a protected account does not vanish from /bookmarks — plus
+ * the two-way Block filter, so an account blocked after the save stops being
+ * served there.
+ */
+export async function savedPostsWhere(
+  viewerId: string
+): Promise<Prisma.PostWhereInput> {
+  const [follows, blocked] = await Promise.all([
+    prisma.follow.findMany({
+      where: { followerId: viewerId },
+      select: { followingId: true },
+    }),
+    blockedAuthorIdsFor(viewerId),
+  ]);
+  return {
+    ...visibleAuthorWhere(
+      viewerId,
+      follows.map((f) => f.followingId)
+    ),
+    ...(blocked.length ? { authorId: { notIn: blocked } } : {}),
   };
 }
 
@@ -257,6 +285,9 @@ export interface ShapedPost {
   contentDisclosure: "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
   promotionalLabel: boolean;
   editedAt: string | null;
+  /** Set on a reply (the parent's id). Drives the ⋮ menu's "no pinning a
+   *  reply" rule; null on top-level posts. */
+  parentPostId?: string | null;
   stream: {
     id: string;
     title: string;
@@ -358,7 +389,8 @@ export async function shapePosts(
 
   // For each LIVE stream, ask LiveKit who's currently in the room so we can
   // render the listener count + a stacked avatar group on the timeline card.
-  // Calls run in parallel and tolerate failure (we just show 0 listeners).
+  // Calls run in parallel, are time-boxed, and tolerate failure (we just
+  // show 0 listeners).
   const liveStreams = streams.filter((s) => s.status === "LIVE");
   const listenerMap = new Map<
     string,
@@ -377,7 +409,7 @@ export async function shapePosts(
     // even if room metadata is malformed.
     const results = await Promise.all(
       liveStreams.map(async (s) => {
-        const participants = await listParticipantsCached(s.roomName);
+        const participants = await listParticipantsWithinBudget(s.roomName);
         const hostUserIds = new Set(s.hosts.map((h: any) => h.userId));
         const listeners = participants.filter(
           (p) => !p.isCreator && p.userId && !hostUserIds.has(p.userId)
@@ -666,6 +698,7 @@ export async function shapePosts(
       contentDisclosure: p.contentDisclosure ?? "NONE",
       promotionalLabel: !!p.promotionalLabel,
       editedAt: p.editedAt ? p.editedAt.toISOString() : null,
+      parentPostId: p.parentPostId ?? null,
       stream: linkedStream
         ? {
             id: linkedStream.id,

@@ -93,6 +93,9 @@ export async function POST() {
       escrowAddress: null,
       engine: { not: "PARIMUTUEL" },
       closesAt: { gt: new Date() },
+      // Never a THESIS market: those are real users' token-conviction bets,
+      // and synthetic volume would move their odds.
+      tokenMint: null,
     },
     select: { id: true, outcomes: { select: { id: true } } },
   });
@@ -112,11 +115,16 @@ export async function POST() {
   // from those — a `skip` over SIM_USERNAMES.length overshoots whenever
   // the seed is partial (or a sim account was renamed) and returns null,
   // reporting SIM_USER_MISSING while sim users are sitting right there.
+  // Selected by the reserved `@sim.local` email AS WELL AS the username: a
+  // real user can hold a name like "voltage", and a username match alone
+  // wrote synthetic bets under their account. The email suffix is the same
+  // marker simBetExclusion hides sim bets by, so the two agree.
   const simUsers = await prisma.user.findMany({
     where: {
       username: {
         in: SIM_USERNAMES,
       },
+      email: { endsWith: "@sim.local" },
     },
     orderBy: { id: "asc" },
     select: { id: true, username: true },

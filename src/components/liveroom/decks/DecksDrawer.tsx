@@ -3906,7 +3906,9 @@ export function MarketBubble({
 }: {
   market: DeckMarket;
   onOpen: (s: Subject) => void;
-  onMenu: (rect: DOMRect) => void;
+  /** Opens the ⋮ menu. Omitted → no ⋮ is drawn (a host with no menu to open,
+   *  e.g. the dock's creator audit, must not render a button that does nothing). */
+  onMenu?: (rect: DOMRect) => void;
 }) {
   const hue = hueFor(market.id, 220);
   const motif = motifFor(market.id);
@@ -3943,7 +3945,7 @@ export function MarketBubble({
         <span className="shrink-0 text-[10px] font-bold uppercase tracking-wide text-ink-500">
           {market.category}
         </span>
-        <InlineMenuButton onMenu={onMenu} frameless />
+        {onMenu ? <InlineMenuButton onMenu={onMenu} frameless /> : null}
       </div>
       <div className="mt-1.5 flex items-baseline gap-1.5">
         <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
@@ -5858,6 +5860,7 @@ function DeckVaultPanel({
       <DiamondListModal
         open={vault.listOpen}
         defaultTier={vault.listTier}
+        defaultAssetId={vault.listAssetId}
         onClose={vault.closeList}
       />
       <DiamondExplosion
@@ -5930,7 +5933,7 @@ function DiamondsMarket({
         <span className="text-ink-400">
           Vol{" "}
           <span className="font-bold text-green-300">
-            {dmSolUsd != null ? `$${(s.volume24hSol * dmSolUsd).toFixed(2)}` : "—"}
+            {dmSolUsd != null && s.volume24hSol != null ? `$${(s.volume24hSol * dmSolUsd).toFixed(2)}` : "—"}
           </span>
         </span>
         <span className="text-ink-600">·</span>
@@ -5954,7 +5957,7 @@ function DiamondsMarket({
               <NftCard
                 key={b.id}
                 bundle={b}
-                owned={isOwned(b.id)}
+                owned={isOwned(b.id, b.seller.wallet)}
                 onBuy={() => setBuyTarget(b)}
                 onMenu={(rect) => onMenu(rect, b)}
               />
@@ -6233,7 +6236,7 @@ export function DiamondChartView({
         <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
           24h Vol{" "}
           <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
-            {s && dcSolUsd != null ? `$${(s.volume24hSol * dcSolUsd).toFixed(0)}` : "—"}
+            {s && dcSolUsd != null && s.volume24hSol != null ? `$${(s.volume24hSol * dcSolUsd).toFixed(0)}` : "—"}
           </span>
         </span>
         <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
@@ -6500,8 +6503,9 @@ export function NftCard({
   bundle: DiamondBundleVM;
   owned: boolean;
   onBuy: () => void;
-  /** Opens the ⋮ actions menu (Post / Quote Post / Send via DM / Pin / Overlay). */
-  onMenu: (rect: DOMRect) => void;
+  /** Opens the ⋮ actions menu (Post / Quote Post / Send via DM / Pin / Overlay).
+   *  Omitted → no ⋮ is drawn (a host with no menu must not render a dead button). */
+  onMenu?: (rect: DOMRect) => void;
   /** Founder 2026-08-24 (the semi modals' diamond drawer): render the
    *  house breathing-gem animation instead of the placeholder NFT clip.
    *  Default false — the live-room drawer keeps its videos. */
@@ -6535,7 +6539,7 @@ export function NftCard({
             Owned
           </span>
         )}
-        <CardMenuButton onMenu={onMenu} />
+        {onMenu ? <CardMenuButton onMenu={onMenu} /> : null}
       </div>
 
       {/* Hover reveal — full metrics + Buy, OVERLAID on the card (never adds

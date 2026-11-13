@@ -9,7 +9,7 @@ import { effectiveCollectionStatus } from "@/lib/collections/getCollections";
 import { decodePaidMintTx, fetchRoyaltyConfig, isNftRoyaltyConfigured, mintFeeLamports, NFT_ROYALTY_NOT_CONFIGURED_CODE } from "@/lib/solana/nftCore";
 import { assetReadBack, awaitLanding, isDefinitiveRejection, markMintConfirmed, releaseMintReservation, settlePendingMint } from "@/lib/solana/nftMintSettle";
 import { nftMintAuthority } from "@/lib/solana/nftMintAuthority";
-import { quoteMintLamports, withinTolerance } from "@/lib/solana/nftMintQuote";
+import { mintPriceMicroUsdOrNull, quoteMintLamports, withinTolerance } from "@/lib/solana/nftMintQuote";
 import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
 
 /**
@@ -74,6 +74,20 @@ function pendingResponse(txSig: string) {
 }
 
 
+/** The creator price and Sigma fee a signed paid mint carries, read from the
+ *  transaction alone — for the resumed paths, which answer before the
+ *  RoyaltyConfig/treasury are fetched. Every transfer is from the buyer and
+ *  /submit only ever accepted fee == mintFeeLamports(price), so the pair is
+ *  recoverable without knowing the destinations: one transfer is the price
+ *  (its fee rounded to 0), two are the (price, fee) pair in either order. */
+function paidFromTransfers(transfers: { lamports: bigint }[]): { paidLamports: string; feeLamports: string } {
+  const [a, b] = transfers.map((t) => t.lamports);
+  if (a === undefined) return { paidLamports: "0", feeLamports: "0" };
+  if (b === undefined) return { paidLamports: a.toString(), feeLamports: "0" };
+  if (mintFeeLamports(b) === a && mintFeeLamports(a) !== b) return { paidLamports: b.toString(), feeLamports: a.toString() };
+  return { paidLamports: a.toString(), feeLamports: b.toString() };
+}
+
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   let user;
   try {
@@ -120,7 +134,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     where: { id },
     select: {
       id: true, onChain: true, chain: true, collectionMint: true, mintDelegate: true,
-      supply: true, minted: true, mintPriceMicroUsd: true, mintStartsAt: true, mintEndsAt: true,
+      supply: true, minted: true, mintPrice: true, mintPriceMicroUsd: true, mintStartsAt: true, mintEndsAt: true,
     },
   });
   if (!c) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
@@ -144,7 +158,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ error: "SEND_FAILED", message: "This mint did not land. Build a fresh one." }, { status: 409 });
   }
   if (seen?.status === "CONFIRMED") {
-    return NextResponse.json({ ok: true, alreadyRecorded: true, asset: seen.mintAddress, txSig: txId, itemIndex: seen.itemIndex });
+    // The same figures as a fresh success (audit F184): the client printed
+    // "paid 0.0000 SOL … undefined/undefined" for a resumed mint.
+    return NextResponse.json({ ok: true, alreadyRecorded: true, asset: seen.mintAddress, txSig: txId, itemIndex: seen.itemIndex, minted: c.minted, supply: c.supply, ...paidFromTransfers(decoded.transfers) });
   }
 
   const connection = serverConnection();
@@ -171,7 +187,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       });
       if (settled === "confirmed") {
         const now = await prisma.collection.findUnique({ where: { id: c.id }, select: { minted: true, supply: true } });
-        return NextResponse.json({ ok: true, alreadyRecorded: true, asset: seen.mintAddress, txSig: txId, itemIndex: seen.itemIndex, minted: now?.minted, supply: now?.supply });
+        return NextResponse.json({ ok: true, alreadyRecorded: true, asset: seen.mintAddress, txSig: txId, itemIndex: seen.itemIndex, minted: now?.minted ?? c.minted, supply: now?.supply ?? c.supply, ...paidFromTransfers(decoded.transfers) });
       }
       if (settled === "released") {
         return NextResponse.json({ error: "SEND_FAILED", message: "This mint did not land. Build a fresh one." }, { status: 409 });
@@ -221,8 +237,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   // client drops a tx on PRICE_MOVED while it may still be landing.
   let quote: Awaited<ReturnType<typeof quoteMintLamports>> | null = null;
   if (!seen) {
+    // A null USD price is not a free mint (audit F011) — see the quote route.
+    const priceMicroUsd = mintPriceMicroUsdOrNull(c);
+    if (priceMicroUsd === null) {
+      return NextResponse.json({ error: "NOT_USD_PRICED", message: "This drop isn't priced for a SOL mint." }, { status: 409 });
+    }
     try {
-      quote = await quoteMintLamports(c.mintPriceMicroUsd ?? 0n);
+      quote = await quoteMintLamports(priceMicroUsd);
     } catch {
       return NextResponse.json({ error: "QUOTE_UNAVAILABLE" }, { status: 503 });
     }

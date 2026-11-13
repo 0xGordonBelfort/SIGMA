@@ -11,6 +11,7 @@
 import { NextResponse } from "next/server";
 import { addOneMonth } from "@/lib/utils";
 import { z } from "zod";
+import type Stripe from "stripe";
 import { stripe, createDiscountCoupon, resolvePriceId } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
@@ -53,6 +54,56 @@ export async function POST(
   if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (org.ownerId !== user.id) {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  }
+
+  // ── NEVER START A SECOND SUBSCRIPTION ──
+  // A bound, still-live Stripe subscription means the org is already
+  // billed by card. A PAST_DUE org's "Renew with card" used to open a
+  // brand-new Checkout here while Stripe kept dunning the old
+  // subscription — two subscriptions, double billing the moment the old
+  // card recovered. Instead: an overdue org is sent to the OPEN invoice
+  // of the subscription it already has (paying it is the renewal), and
+  // anything else live is a 409. Only a canceled / expired subscription
+  // (or none) may start a fresh Checkout.
+  if (org.stripeSubscriptionId) {
+    let existing: Stripe.Subscription | null = null;
+    try {
+      existing = await stripe.subscriptions.retrieve(org.stripeSubscriptionId, {
+        expand: ["latest_invoice"],
+      });
+    } catch (err) {
+      // resource_missing → the bound id no longer exists at Stripe; any
+      // other failure is an outage, and guessing "dead" there is how the
+      // double subscription happens — fail closed.
+      const code = (err as { code?: string } | null)?.code;
+      if (code !== "resource_missing") {
+        console.error("[orgs/checkout] subscription lookup failed:", err);
+        return NextResponse.json(
+          { error: "Card checkout is temporarily unavailable — please try again." },
+          { status: 503 }
+        );
+      }
+    }
+    if (
+      existing &&
+      existing.status !== "canceled" &&
+      existing.status !== "incomplete_expired"
+    ) {
+      const invoice =
+        existing.latest_invoice && typeof existing.latest_invoice !== "string"
+          ? existing.latest_invoice
+          : null;
+      if (invoice && invoice.status === "open" && invoice.hosted_invoice_url) {
+        return NextResponse.json({
+          checkoutUrl: invoice.hosted_invoice_url,
+          payExistingInvoice: true,
+        });
+      }
+      return NextResponse.json(
+        { error: "SUBSCRIPTION_EXISTS" },
+        { status: 409 }
+      );
+    }
   }
 
   // Best-effort body parse — empty body is fine.
@@ -110,29 +161,16 @@ export async function POST(
   const basePrice = base.priceId;
   const seatPrice = seat.priceId;
 
-  // Initial seat count = max(1, current ACTIVE members) — the _count
-  // above is status-filtered, so removed members never bill a seat.
+  // Initial seat count = current ACTIVE members (the _count above is
+  // status-filtered, so removed members never bill a seat).
   //
-  // The floor of 1 is LOAD-BEARING and deliberately diverges from every
-  // other quote surface (usdc/route.ts, members/route.ts, the renewals cron,
-  // /api/me/subscriptions), all of which use the raw ACTIVE count with no
-  // floor. Orgs are created with no owner member row (api/orgs/route.ts), so
-  // 0 ACTIVE members is the normal state at purchase — and a Checkout Session
-  // line item at quantity 0 is treated as REMOVED, not as a zero-quantity
-  // item. Without the floor the subscription would come back with no
-  // ORG_SEAT item at all, so the webhook stores seatSubscriptionItem: null
-  // (lib/stripe-webhook.ts) and both members routes skip their
-  // stripe.subscriptionItems.update — nothing in this codebase ever creates
-  // that item afterwards, so the org would silently never be billed for a
-  // seat again. Quantity 0 is fine on an item that already EXISTS (the
-  // member-removal route sets exactly that), which is why only this
-  // create-time call needs the floor.
-  //
-  // Cost of the floor: a memberless org's first month is $108, not the $99
-  // the UI quotes. Removing it requires lazily creating the seat
-  // subscription item when the first member is added — do that first, not
-  // this line.
-  const seats = Math.max(1, org._count.members);
+  // A memberless org (the normal state at purchase — orgs are created with
+  // no owner member row) gets NO seat line item: a Checkout line item at
+  // quantity 0 is dropped, and the old max(1, n) floor billed $108 on a
+  // dashboard that quoted $99. The seat item is created lazily by the
+  // members route (syncOrgSeatQuantity in @/lib/org-seat-billing) the first
+  // time a member is added, so the seat still bills from then on.
+  const seats = org._count.members;
 
   // 2) Optional discount code → mint a one-shot Stripe coupon at the
   //    resolved percent OR flat amount off (createDiscountCoupon owns the
@@ -189,7 +227,7 @@ export async function POST(
       client_reference_id: user.id,
       line_items: [
         { price: basePrice, quantity: 1 },
-        { price: seatPrice, quantity: seats },
+        ...(seats > 0 ? [{ price: seatPrice, quantity: seats }] : []),
       ],
       metadata: {
         orgId: org.id,

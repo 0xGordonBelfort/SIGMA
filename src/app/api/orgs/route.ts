@@ -26,12 +26,12 @@ export async function GET() {
     prisma.organization.findMany({
       where: { ownerId: user.id },
       orderBy: { createdAt: "desc" },
-      include: { _count: { select: { members: true } } },
+      include: { _count: { select: { members: { where: { status: "ACTIVE" } } } } },
     }),
     prisma.organizationMember.findMany({
       where: { userId: user.id, status: "ACTIVE" },
       include: {
-        organization: { include: { _count: { select: { members: true } } } },
+        organization: { include: { _count: { select: { members: { where: { status: "ACTIVE" } } } } } },
       },
     }),
   ]);

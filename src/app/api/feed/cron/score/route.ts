@@ -5,7 +5,10 @@
 // computeFeedScore in src/lib/feed/scoring.ts:
 //
 //   score = LN(1 + likes + 2·reposts + 1.5·replies + bookmarks)
-//           · EXP(-ageHours / 24) + 0.5 when promoted
+//           · EXP(-ageHours / 24)
+//
+// No promoted boost: `promotionalLabel` is a free author toggle, not a paid
+// placement (see the header of src/lib/feed/scoring.ts).
 //
 // Replies (parentPostId != null) are excluded from scoring entirely.
 //
@@ -21,7 +24,6 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import {
-  FEED_PROMOTED_BOOST,
   FEED_SCORE_TAU_HOURS,
   FEED_SCORE_WINDOW_DAYS,
   FEED_WEIGHTS,
@@ -83,8 +85,7 @@ async function runScore() {
                 + (SELECT COUNT(*) FROM "Repost" r WHERE r."postId" = p."id") * ${FEED_WEIGHTS.repost}
                 + (SELECT COUNT(*) FROM "Post" c WHERE c."parentPostId" = p."id") * ${FEED_WEIGHTS.reply}
                 + (SELECT COUNT(*) FROM "Bookmark" b WHERE b."postId" = p."id") * ${FEED_WEIGHTS.bookmark})
-              * EXP(-GREATEST(0, EXTRACT(EPOCH FROM (NOW() - p."createdAt"))) / (3600.0 * ${FEED_SCORE_TAU_HOURS}))
-              + (CASE WHEN p."promotionalLabel" THEN ${FEED_PROMOTED_BOOST} ELSE 0 END),
+              * EXP(-GREATEST(0, EXTRACT(EPOCH FROM (NOW() - p."createdAt"))) / (3600.0 * ${FEED_SCORE_TAU_HOURS})),
             "feedScoredAt" = NOW()
         WHERE p."id" IN (${Prisma.join(ids)})
       `;

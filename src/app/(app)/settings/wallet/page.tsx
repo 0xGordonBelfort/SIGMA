@@ -11,9 +11,9 @@
 //   2. "Other wallets" section — the legacy manually-added BTC /
 //      ETH / DOGE / external Solana addresses. Display-only; they
 //      don't receive earnings or pay for subs. Clicking the chip
-//      copies the address. Adding new ones happens from the main
-//      /settings page (the existing form already supports it),
-//      so we just link to that here rather than duplicating inputs.
+//      copies the address. BTC / ETH / DOGE are edited right here
+//      (OtherWalletsEditor → PATCH /api/me). This used to link to
+//      /settings, where no such inputs exist — a dead end.
 //
 // The mental model the user should walk away with:
 //   "Sigma Wallet is where my money lives. Other wallets are
@@ -23,14 +23,13 @@
 // the current user via the auth helper to surface their saved
 // secondary addresses.
 
-import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ChevronRight, Wallet } from "lucide-react";
+import { Wallet } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth";
-import { Card } from "@/components/ui/Card";
 import { PrimaryWalletCard } from "@/components/wallet/PrimaryWalletCard";
 import { WalletMenu } from "@/components/profile/WalletMenu";
 import { BackToSettings } from "@/components/nav/BackToSettings";
+import { OtherWalletsEditor } from "./OtherWalletsEditor";
 
 export const dynamic = "force-dynamic";
 
@@ -86,12 +85,8 @@ export default async function WalletSettingsPage() {
           <div>
             <h2 className="text-sm font-bold text-white">Other wallets</h2>
             <p className="text-[12px] text-ink-400 leading-relaxed">
-              Display-only. These don't receive earnings or pay for
-              subscriptions. Add or edit from{" "}
-              <Link href="/settings" className="text-white underline">
-                Profile settings
-              </Link>
-              .
+              Display-only. These show on your profile but don&apos;t receive
+              earnings or pay for subscriptions.
             </p>
           </div>
           {hasSecondary && (
@@ -104,19 +99,13 @@ export default async function WalletSettingsPage() {
           )}
         </div>
 
-        {!hasSecondary && (
-          <Card className="px-4 py-5 text-[12px] text-ink-400 leading-relaxed">
-            No external wallets yet. Head to{" "}
-            <Link
-              href="/settings"
-              className="text-white underline inline-flex items-center gap-0.5"
-            >
-              Profile settings <ChevronRight size={12} />
-            </Link>{" "}
-            to add a Bitcoin, Ethereum, Dogecoin, or external Solana
-            address that shows up on your profile.
-          </Card>
-        )}
+        <OtherWalletsEditor
+          initial={{
+            bitcoinAddress: user.bitcoinAddress ?? null,
+            ethereumAddress: user.ethereumAddress ?? null,
+            dogecoinAddress: user.dogecoinAddress ?? null,
+          }}
+        />
       </section>
 
       {/* Footnote — calm explainer that ties Sigma Wallet to the

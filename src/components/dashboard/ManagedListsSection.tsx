@@ -286,6 +286,11 @@ function GrindListTab({ scope, launches }: { scope: "presale" | "collection"; la
       : [];
   const sample = demo && real.length === 0 ? DEMO_WHITELISTS.filter((l) => l.kind === scope) : [];
   const rows = real.length > 0 ? real : sample;
+  // ⚠️ EDITS ONLY ON THE SAMPLE. Nothing here persists (no whitelist table for
+  // these kinds yet), so on a REAL pre-sale an add / reorder / remove looked
+  // like it worked and vanished on reload. Real rows are read-only until a
+  // whitelist store exists; the labelled demo sample keeps the interaction.
+  const editable = sample.length > 0;
 
   const [openMint, setOpenMint] = useState<string | null>(null);
   const [curated, setCurated] = useState<Record<string, string[]>>({});
@@ -314,7 +319,10 @@ function GrindListTab({ scope, launches }: { scope: "presale" | "collection"; la
 
   const footer = (
     <p className="mt-3 border-t border-[#232723] pt-2.5 text-[11.5px] leading-snug text-ink-500">
-      Lists here are not saved yet — there&rsquo;s no whitelist to write to for{" "}
+      {editable
+        ? "Sample lists — edits here are not saved. "
+        : "Curated picks can\u2019t be added yet \u2014 "}
+      there&rsquo;s no whitelist to write to for{" "}
       {scope === "presale" ? "pre-sales" : "NFT collections"} so far. The grind side is unaffected: holders tag
       your hashtag on X and the leaderboard is pulled every 24 hours.
     </p>
@@ -382,7 +390,16 @@ function GrindListTab({ scope, launches }: { scope: "presale" | "collection"; la
             </button>
           </div>
           <div className="mb-3">
-            {adding ? (
+            {!editable ? (
+              <button
+                type="button"
+                disabled
+                title="Curated lists can't be saved yet"
+                className="inline-flex h-9 cursor-not-allowed items-center gap-1.5 rounded-xl border border-[#2b302b] bg-[#1e221e] px-3 text-[12.5px] font-bold text-white opacity-50"
+              >
+                <UserPlus size={14} /> Add accounts · not available yet
+              </button>
+            ) : adding ? (
               <AccountPicker
                 isAdded={(u) => list.includes(u.username)}
                 onPick={(u) => addUser(u.username)}

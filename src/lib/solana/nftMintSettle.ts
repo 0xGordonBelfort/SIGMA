@@ -215,9 +215,10 @@ export async function settlePendingMint(connection: Connection, row: PendingMint
  * Run from /api/collections/cron/reconcile-mints. Bounded per run; oldest
  * first so a backlog drains in order.
  *
- * Only buyer-paid rows are PENDING on Solana: the creator self-mint route
- * (/api/collections/[id]/mints) writes CONFIRMED directly, so this cannot
- * touch a row another flow owns. EVM rows are excluded by chain.
+ * Two flows leave Solana rows PENDING, both reserved before their send with
+ * the signature that can land: buyer-paid mints (/mint/submit) and, since
+ * audit F073 wave 2, the creator self-mint's reservation (POST /mints
+ * `reserve`). Both settle by the same rule. EVM rows are excluded by chain.
  */
 export async function reconcilePendingSolanaMints(
   connection: Connection,

@@ -6,7 +6,7 @@ import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { effectiveCollectionStatus } from "@/lib/collections/getCollections";
 import { fetchRoyaltyConfig, isNftRoyaltyConfigured, NFT_ROYALTY_NOT_CONFIGURED_CODE } from "@/lib/solana/nftCore";
 import { nftMintAuthorityAddress } from "@/lib/solana/nftMintAuthority";
-import { quoteMintLamports } from "@/lib/solana/nftMintQuote";
+import { mintPriceMicroUsdOrNull, quoteMintLamports } from "@/lib/solana/nftMintQuote";
 import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
 
 /**
@@ -42,7 +42,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
     where: { id },
     select: {
       id: true, name: true, onChain: true, chain: true, collectionMint: true, mintDelegate: true,
-      supply: true, minted: true, mintPriceMicroUsd: true, mintStartsAt: true, mintEndsAt: true, status: true,
+      supply: true, minted: true, mintPrice: true, mintPriceMicroUsd: true, mintStartsAt: true, mintEndsAt: true, status: true,
     },
   });
   if (!c) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
@@ -85,9 +85,18 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
     return NextResponse.json({ error: "TREASURY_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
   }
 
+  // A null USD price is NOT a free mint. Only a row whose legacy price is
+  // also zero (the console's blank-price collections) mints free; a drop
+  // priced in diamonds or legacy lamports has no SOL leg and is refused
+  // rather than handed out for the network fee alone.
+  const priceMicroUsd = mintPriceMicroUsdOrNull(c);
+  if (priceMicroUsd === null) {
+    return NextResponse.json({ error: "NOT_USD_PRICED", message: "This drop isn't priced for a SOL mint." }, { status: 409 });
+  }
+
   let q;
   try {
-    q = await quoteMintLamports(c.mintPriceMicroUsd ?? 0n);
+    q = await quoteMintLamports(priceMicroUsd);
   } catch {
     return NextResponse.json({ error: "QUOTE_UNAVAILABLE", message: "Live pricing is unavailable — try again in a moment." }, { status: 503 });
   }

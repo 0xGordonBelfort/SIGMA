@@ -35,8 +35,10 @@ export interface DiamondBundleVM {
 export interface DiamondMarketStats {
   /** Lowest listing price across the market, in SOL. */
   floorSol: number;
-  /** Total SOL traded in the last 24h. */
-  volume24hSol: number;
+  /** Total SOL traded in the last 24h. null = no volume source (the on-chain
+   *  market reads Listing PDAs only — settled sales leave no PDA to sum), so
+   *  surfaces render "—" rather than a "$0.00" that reads as a dead market. */
+  volume24hSol: number | null;
   /** Live listing count. */
   listings: number;
 }

@@ -6,7 +6,12 @@
 //      by /api/feed/cron/score. The formula here (computeFeedScore) is
 //      the JS mirror of the SQL the cron runs:
 //        score = log1p(likes + 2·reposts + 1.5·replies + bookmarks)
-//                · exp(-ageHours / 24) + promotedBoost
+//                · exp(-ageHours / 24)
+//      There is NO promoted boost: `promotionalLabel` is a free,
+//      author-set disclosure toggle (PATCH /api/posts/[id]), not a paid
+//      placement record, so a flat +0.5 outside the age decay let anyone
+//      pin any post near the top of For You for the whole 7-day window.
+//      A paid-promotion boost needs a real paid-placement record first.
 //      The materialized column exists so the candidate fetch can be a
 //      single indexed ORDER BY feedScore read.
 //   2. PER-VIEWER BOOSTS — applied at query time in buildForYouPage on
@@ -59,7 +64,6 @@ import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
 
 // ── Score formula constants (shared with the cron's SQL) ─────────────
 export const FEED_SCORE_TAU_HOURS = 24;
-export const FEED_PROMOTED_BOOST = 0.5;
 export const FEED_SCORE_WINDOW_DAYS = 7;
 export const FEED_WEIGHTS = {
   like: 1,
@@ -88,7 +92,6 @@ export function computeFeedScore(input: {
   replies: number;
   bookmarks: number;
   createdAt: Date | string;
-  promoted?: boolean;
   now?: number;
 }): number {
   const now = input.now ?? Date.now();
@@ -102,10 +105,7 @@ export function computeFeedScore(input: {
     input.reposts * FEED_WEIGHTS.repost +
     input.replies * FEED_WEIGHTS.reply +
     input.bookmarks * FEED_WEIGHTS.bookmark;
-  return (
-    Math.log1p(engagement) * Math.exp(-ageHours / FEED_SCORE_TAU_HOURS) +
-    (input.promoted ? FEED_PROMOTED_BOOST : 0)
-  );
+  return Math.log1p(engagement) * Math.exp(-ageHours / FEED_SCORE_TAU_HOURS);
 }
 
 // ── Response item union ──────────────────────────────────────────────
@@ -229,6 +229,26 @@ export async function buildForYouPage({
     candidates.set(p.id, p as unknown as PostRow);
   }
 
+  // BACKFILL. The ranked window is the last FEED_SCORE_WINDOW_DAYS only, so
+  // on a quiet week For You read "Quiet on Sigma" while profiles and
+  // bookmarks showed real posts. When the window comes up short, top the
+  // candidate set up with the newest posts from BEFORE it — same filters
+  // (blocks, protected accounts, top-level only). Their age decay ranks them
+  // under every in-window post, newest first among themselves.
+  if (candidates.size < CANDIDATE_WINDOW) {
+    const { createdAt: _window, ...outsideWhere } = baseWhere;
+    void _window;
+    const older = await prisma.post.findMany({
+      where: { ...outsideWhere, createdAt: { lt: since } },
+      orderBy: { createdAt: "desc" },
+      take: CANDIDATE_WINDOW - candidates.size,
+      select: feedScoringSelect,
+    });
+    for (const p of older) {
+      if (!candidates.has(p.id)) candidates.set(p.id, p as unknown as PostRow);
+    }
+  }
+
   // Reposts BY followed accounts — merged into the ranking as
   // attributed entries surfacing the ORIGINAL post.
   const followedReposts = followingIds.length
@@ -321,7 +341,6 @@ export async function buildForYouPage({
       replies: p._count?.replies ?? 0,
       bookmarks: p._count?.bookmarks ?? 0,
       createdAt: p.createdAt,
-      promoted: !!p.promotionalLabel,
       now,
     });
   const rankScoreOf = (p: PostRow) => {
@@ -589,12 +608,9 @@ async function fetchDiscoveryMarkets(
           m.marketNumber != null
             ? String(m.marketNumber).padStart(4, "0")
             : null,
-        diamondReward:
-          m.diamondRewardBase > 0
-            ? m.diamondRewardBase
-            : Number(m.diamondRewardPerDollar) > 0
-              ? Math.round(Number(m.diamondRewardPerDollar) * 25)
-              : null,
+        // No bet path pays the admin's diamond reward yet, so it is not
+        // advertised (same rule as /api/prediction-markets/open).
+        diamondReward: null,
         outcomes: m.outcomes.map((o) => ({
           id: o.id,
           label: o.label,

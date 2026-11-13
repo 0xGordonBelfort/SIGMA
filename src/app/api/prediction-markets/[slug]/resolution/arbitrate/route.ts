@@ -21,7 +21,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
-import { RESOLUTION_SELECT } from "@/lib/predictions/oracle/service";
+import { RESOLUTION_SELECT, settlePaperBets } from "@/lib/predictions/oracle/service";
 import { disputeSettlement } from "@/lib/predictions/oracle/policy";
 
 export const dynamic = "force-dynamic";
@@ -142,6 +142,9 @@ export async function POST(
               : market.creatorBondRaw - settle.proposerSlashedRaw,
         },
       });
+      // A paper market's bets settle with the ruling (WON / LOST / REFUNDED);
+      // escrow markets are skipped — the chain settles those.
+      await settlePaperBets(tx, market.id, now);
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "";

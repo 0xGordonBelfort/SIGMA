@@ -15,6 +15,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
+import { viewerMaySeePostsOf } from "@/lib/posts";
 
 // 11-emoji whitelist — same set the long-press picker shows on mobile
 // (REACTION_EMOJIS in src/components/post/ReactionButton.tsx — keep the
@@ -112,6 +113,13 @@ export async function POST(
   if (!target) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
+  // Protected-account read gate, same as repost / bookmark / quote / reply:
+  // a post the viewer may not read answers exactly like a deleted one, so the
+  // like route is no longer an existence oracle (200 vs 404), never leaks the
+  // per-emoji breakdown, and never rings a protected author's bell.
+  if (!(await viewerMaySeePostsOf(target.authorId, me.id))) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
 
   if (target.authorId !== me.id) {
     // Blocks refuse reactions in BOTH directions, same as replies / follows /
@@ -146,15 +154,16 @@ export async function POST(
   const count = await prisma.like.count({ where: { postId: id } });
   const breakdown = await readBreakdown(id);
   if (!existing) {
-    const post = target;
-    if (post) {
-      createNotification({
-        recipientId: post.authorId,
-        actorId: me.id,
-        type: "LIKE",
-        postId: id,
-      }).catch(() => {});
-    }
+    // Awaited, not fire-and-forget: on a serverless runtime the function can
+    // be frozen the moment the response is sent, so an un-awaited bell row
+    // (and its realtime broadcast) can silently never land. Same fix as
+    // follow/route.ts. A notification failure still never fails the like.
+    await createNotification({
+      recipientId: target.authorId,
+      actorId: me.id,
+      type: "LIKE",
+      postId: id,
+    }).catch(() => {});
   }
   return NextResponse.json({
     ok: true,

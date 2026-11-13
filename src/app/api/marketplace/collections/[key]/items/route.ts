@@ -116,6 +116,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string }> 
   // synthesized listing (so the price sorts / listed filter have anything to
   // act on) or nothing is listed.
   const demo = await getDemoMode();
+  // The creator sees their whole generated pool; everyone else only the
+  // revealed (minted) pieces — audit F073, see src/lib/marketplace/reveal.ts.
+  const viewer = await getCurrentUser().catch(() => null);
 
   try {
     const page = await getMarketItems(resolved.slug, {
@@ -130,6 +133,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string }> 
         q: searchParams.get("q") ?? undefined,
       },
       demo,
+      viewerId: viewer?.id ?? null,
       // The viewer CHOSE this sort, so one this collection cannot serve is
       // refused below rather than quietly served in another order.
       refuseUnservableSort: sortParam != null && sortParam !== "",

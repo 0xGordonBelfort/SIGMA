@@ -37,7 +37,16 @@ const bots = new Map<string, MaxBot>();
 /** Returns the bot for `streamId` if one is currently registered,
  *  else undefined. Cheap synchronous lookup. */
 export function getBot(streamId: string): MaxBot | undefined {
-  return bots.get(streamId);
+  const bot = bots.get(streamId);
+  // A bot that stopped itself (LiveKit dropped it → the Disconnected handler
+  // runs stop()) never left the map, so spawn answered "already running"
+  // forever and Max could not rejoin until the sidecar restarted. A dead
+  // entry is evicted here, on read, so every caller sees it as gone.
+  if (bot && (bot.lifecycle === "stopping" || bot.lifecycle === "stopped")) {
+    bots.delete(streamId);
+    return undefined;
+  }
+  return bot;
 }
 
 /** Register a freshly-created bot. Caller is responsible for

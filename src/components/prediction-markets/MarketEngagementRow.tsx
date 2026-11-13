@@ -747,8 +747,10 @@ export function MarketEngagementRow({
   }
   function handleReply(e: React.MouseEvent) {
     stop(e);
+    // Opens the reply surface only. A REPLY engagement is a WRITTEN reply
+    // (a row with its caption, a +1 on replyCount and the points it earns),
+    // so a bare tap must not record one — the counter counted taps.
     onReply?.();
-    postEngagement("REPLY");
   }
   function handleRepostMenuToggle(e: React.MouseEvent) {
     stop(e);
@@ -981,10 +983,17 @@ export function MarketEngagementRow({
             repost). Still suppressed via `hideReply` on surfaces where a
             compose input sits directly above the row; the remaining icons
             then spread evenly via the parent's justify-between. */}
-        {!hideReply && (
+        {/* Drawn only with somewhere to reply: the tap no longer records a
+            REPLY by itself, so without onReply it would be a dead button. */}
+        {/* No count: nothing writes a market REPLY engagement any more.
+            Every onReply target (the token's room, the post thread) takes
+            the written reply on a DIFFERENT subject, so replyCount is frozen
+            at its old tap-inflated value — showing it would be a dead number.
+            Draw it again only once a written market reply posts REPLY. */}
+        {!hideReply && onReply && (
           <EngagementButton
             icon={<MessageCircle size={iconSize} strokeWidth={2} />}
-            count={counts.replyCount}
+            count={0}
             active={false}
             activeClass="text-blue-300"
             label="Reply"

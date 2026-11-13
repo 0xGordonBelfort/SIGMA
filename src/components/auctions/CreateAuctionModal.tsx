@@ -193,6 +193,15 @@ export function CreateAuctionModal({
     };
   }, [onClose, busy]);
 
+  // NFT auctions priced in diamonds are platform-only until item escrow ships
+  // (POST /api/auctions → DIAMONDS_NFT_PLATFORM_ONLY). Offered to everyone,
+  // a non-admin seller filled all three steps and was refused at the last
+  // (audit F185) — so the option is off for them, with the reason in place.
+  const diamondsLocked = kind === "NFT" && !canLoot;
+  useEffect(() => {
+    if (diamondsLocked && currency === "DIAMONDS") setCurrency("SOL");
+  }, [diamondsLocked, currency]);
+
   // Loot boxes: force the diamond glyph + no image; NFTs keep the picker.
   useEffect(() => {
     if (kind === "LOOT_BOX") {
@@ -646,20 +655,33 @@ export function CreateAuctionModal({
                           { c: "SOL" as const, icon: Coins, label: "SOL" },
                           { c: "DIAMONDS" as const, icon: Gem, label: "Diamonds" },
                         ]
-                      ).map((o) => (
-                        <button
-                          key={o.c}
-                          type="button"
-                          onClick={() => setCurrency(o.c)}
-                          className={cn(
-                            "inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl text-[13px] font-bold transition-all duration-150 will-change-transform hover:-translate-y-0.5",
-                            currency === o.c ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]" : "text-ink-400 hover:text-white"
-                          )}
-                        >
-                          <o.icon size={14} /> {o.label}
-                        </button>
-                      ))}
+                      ).map((o) => {
+                        const off = o.c === "DIAMONDS" && diamondsLocked;
+                        return (
+                          <button
+                            key={o.c}
+                            type="button"
+                            disabled={off}
+                            onClick={() => setCurrency(o.c)}
+                            className={cn(
+                              "inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl text-[13px] font-bold transition-all duration-150 will-change-transform",
+                              off
+                                ? "cursor-not-allowed text-ink-600"
+                                : currency === o.c
+                                  ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)] hover:-translate-y-0.5"
+                                  : "text-ink-400 hover:-translate-y-0.5 hover:text-white"
+                            )}
+                          >
+                            <o.icon size={14} /> {o.label}
+                          </button>
+                        );
+                      })}
                     </div>
+                    {diamondsLocked ? (
+                      <p className="mt-1.5 text-[11.5px] leading-snug text-ink-500">
+                        Diamond pricing for NFTs is platform-only until item escrow ships — list in SOL.
+                      </p>
+                    ) : null}
                   </div>
 
                   {/* Start price */}

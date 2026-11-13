@@ -27,6 +27,7 @@ import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard, type LaunchCardData } from "@/lib/launchpad/serialize";
 import { getDemoMode } from "@/lib/demoModeServer";
+import { normalizeMintParam } from "@/lib/launchpad/mintParam";
 import {
   FAKE_SIGMA_LAUNCHES,
   liveFairLaunches,
@@ -53,7 +54,9 @@ export async function generateMetadata({
 }: {
   params: Promise<{ mint: string }>;
 }) {
-  const { mint } = await params;
+  // A checksummed 0x address (what explorers and the creator's success pane
+  // show) is lowercased — Robinhood rows are stored that way.
+  const mint = normalizeMintParam((await params).mint);
   if (!MINT_RE.test(mint)) return { title: "Token — Sigma" };
   const row = await prisma.tokenLaunch
     .findUnique({ where: { mint }, select: { name: true, ticker: true } })
@@ -96,7 +99,12 @@ export default async function TradeViewV2MintPage({
 }: {
   params: Promise<{ mint: string }>;
 }) {
-  const { mint } = await params;
+  // A checksummed 0x address (what explorers and the creator's success pane
+  // show) is lowercased for the TokenLaunch lookup — Robinhood rows are stored
+  // that way. The ?v2= hand-off below keeps the caller's ORIGINAL form: the
+  // external resolver matches MarketToken.tokenAddress exactly (checksummed).
+  const rawMint = (await params).mint;
+  const mint = normalizeMintParam(rawMint);
   // Malformed input is a 404 without touching the DB; anything plausible goes
   // to findUnique and lets the row's existence decide.
   if (!MINT_RE.test(mint)) notFound();
@@ -157,7 +165,7 @@ export default async function TradeViewV2MintPage({
     // Unknown to the DB and the fixture pools: hand off to the Terminal's
     // in-page ?v2= resolver (it API-fetches the mint and shows an honest
     // in-page "Token not found" panel with a way back) — never a 404 page.
-    redirect(`/launchpad?tab=dex&v2=${encodeURIComponent(mint)}`);
+    redirect(`/launchpad?tab=dex&v2=${encodeURIComponent(rawMint)}`);
   }
 
   const launch = serializeForCard(row);

@@ -122,8 +122,12 @@ export async function GET(req: Request) {
                 : null,
             gated: locked.has(n.post.id),
             isReply: !!n.post.parentPostId,
+            // The /notifications page's row shape (NotificationRowData)
+            // reads parentPostId; its "Load older" pages come from here.
+            parentPostId: n.post.parentPostId,
           }
         : null,
+      conversationId: n.conversationId,
       stream: n.stream
         ? {
             id: n.stream.id,

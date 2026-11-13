@@ -156,10 +156,15 @@ function ClockButton({
 export function BountyCard({
   bounty,
   busy = false,
+  cancelPending = false,
   onAction,
 }: {
   bounty: BountyVM;
   busy?: boolean;
+  /** A confirmed refund signature for this bounty is stashed in this
+   *  browser (the board scans localStorage) — the money already left the
+   *  escrow and only the DB record is missing. See Actions. */
+  cancelPending?: boolean;
   onAction: (action: BountyActionKind, bounty: BountyVM) => void;
 }) {
   const meta = statusMeta(bounty);
@@ -437,7 +442,7 @@ export function BountyCard({
           </span>
 
           <div className="flex shrink-0 items-center gap-2">
-            <Actions bounty={bounty} busy={busy} act={act} />
+            <Actions bounty={bounty} busy={busy} cancelPending={cancelPending} act={act} />
           </div>
         </div>
 
@@ -507,16 +512,47 @@ function AbandonIcon({ busy, onClick }: { busy: boolean; onClick: () => void }) 
 function Actions({
   bounty,
   busy,
+  cancelPending = false,
   act,
 }: {
   bounty: BountyVM;
   busy: boolean;
+  cancelPending?: boolean;
   act: (a: BountyActionKind) => () => void;
 }) {
   const spin = busy ? <Spinner /> : null;
   const vc = bounty.viewerClaim;
   // Your personal work window drives the clock (ACTIVE/SUBMITTED only).
   const clockIso = vc && (vc.status === "ACTIVE" || vc.status === "SUBMITTED") ? vc.expiresAt : null;
+
+  // ── A STASHED REFUND OUTRANKS EVERYTHING ELSE ON THE POSTER'S CARD ──
+  // The refund already confirmed on chain; only the DB record is missing.
+  // canCancel() demands zero live claims, but the very case that strands a
+  // refund is a worker claiming while it confirmed — so after any refetch the
+  // card showed "Review N" / "View claims" and the resume path was
+  // unreachable, leaving the row OPEN/FUNDED over an empty escrow. The cancel
+  // route records a signature-carrying refund whatever the claim state (and
+  // answers ALREADY_SETTLED on a row the claim route already mirrored to
+  // CANCELED/REFUNDED, which clears the stash), so offer it on exactly those
+  // two states. doSimpleAction skips the preflight when a stash exists.
+  if (
+    cancelPending &&
+    bounty.viewerIsPoster &&
+    (bounty.status === "OPEN" ||
+      (bounty.status === "CANCELED" && bounty.escrowStatus === "REFUNDED"))
+  ) {
+    return (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={act("cancel")}
+        title="Your refund already landed on chain — record it to close the listing"
+        className={cn(BTN, LIFT, PRIMARY)}
+      >
+        {spin ?? "Finish cancel"}
+      </button>
+    );
+  }
 
   // Poster's unfunded draft: the reward isn't in escrow, so nothing else is
   // actionable — Fund now (reopens the create modal at Review & Fund) or

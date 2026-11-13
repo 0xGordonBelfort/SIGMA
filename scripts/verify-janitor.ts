@@ -67,6 +67,19 @@ function graduatedMarket() {
   Buffer.from(MARKET_ACCOUNT_DISCRIMINATOR).copy(b, 0);
   b[161] = 1; // status = graduated
   b[162] = 1; // finalized
+  b[163] = 1; // migrated — GRADUATED means migrated into the DEX pool
+  return { data: b };
+}
+/** A curve that SOLD OUT (status graduated, finalized) but has NOT migrated —
+ *  awaiting graduate/migrate. aggregateSweep's rule (`status === "graduated"
+ *  && migrated`) calls this LIVE: GRADUATED routes every swap panel to a DEX
+ *  pool that does not exist yet. */
+function soldOutUnmigratedMarket() {
+  const b = Buffer.alloc(8 + 206);
+  Buffer.from(MARKET_ACCOUNT_DISCRIMINATOR).copy(b, 0);
+  b[161] = 1; // status = graduated
+  b[162] = 1; // finalized
+  // b[163] = 0 — not migrated
   return { data: b };
 }
 /** Right size, wrong discriminator — exists but does not decode. */
@@ -305,6 +318,24 @@ async function main() {
       gradWrite?.data.graduatedAt instanceof Date,
       "and it stamps graduatedAt in the same statement",
       JSON.stringify(gradWrite?.data ?? null)
+    );
+  }
+
+  console.log("\n── 4d'. A sold-out curve NOT yet migrated is LIVE, not GRADUATED ──");
+  {
+    const rows: FakeRow[] = [stale("soldout", MINTS[0])];
+    const p2 = fakePrisma(rows);
+    const conn = { getMultipleAccountsInfo: async () => [soldOutUnmigratedMarket()] } as never;
+    const failed = await flipStalePending(p2.client, conn);
+    check(failed === 0, "a sold-out, unmigrated market is not reaped", `got ${failed}`);
+    check(
+      p2.table[0].status === "LIVE",
+      "and is healed to LIVE — no DEX pool exists for GRADUATED to route to",
+      `ended as ${p2.table[0].status}`
+    );
+    check(
+      !p2.writes.some((w) => w.status === "GRADUATED" && w.matched.includes("soldout")),
+      "with no GRADUATED write for it"
     );
   }
 

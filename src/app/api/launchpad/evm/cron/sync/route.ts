@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { isCronAuthorized } from "@/lib/cronAuth";
 import { indexRobinhoodMarkets } from "@/lib/evm/indexMarkets";
 
 /**
@@ -11,6 +12,8 @@ import { indexRobinhoodMarkets } from "@/lib/evm/indexMarkets";
  * endpoint that writes prices is an open endpoint that writes wrong prices.
  */
 export const dynamic = "force-dynamic";
+// node:crypto (timingSafeEqual in cronAuth) and Prisma — never the edge runtime.
+export const runtime = "nodejs";
 export const maxDuration = 60;
 
 export async function GET(req: Request) {
@@ -22,7 +25,11 @@ export async function GET(req: Request) {
   if (!secret) {
     return NextResponse.json({ error: "CRON_SECRET_NOT_CONFIGURED" }, { status: 503 });
   }
-  if (req.headers.get("authorization") !== `Bearer ${secret}`) {
+  // The shared guard: constant-time bearer match (CRON_SECRET or
+  // SIGMA_INTERNAL_TOKEN) plus the signed-in-admin "run it now" fallback every
+  // other cron offers. The `!==` that stood here leaked how much of a guess
+  // matched and gave ops no manual trigger.
+  if (!(await isCronAuthorized(req))) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const result = await indexRobinhoodMarkets();

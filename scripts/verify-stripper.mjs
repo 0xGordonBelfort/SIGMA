@@ -88,6 +88,21 @@ t(
   "gone"
 );
 
+t(
+  // PumpMaxActionModal.tsx's Refund label: a `//` comment INSIDE `${}` whose
+  // apostrophe the interpolation's depth scan read as a string delimiter.
+  "an apostrophe in a // comment inside an interpolation opens no string",
+  "const l = `a ${\n  // usdOf's dollars\n  x ? 1 : 2\n}`;\n// gone\nconst KEEP = 'y';\n// also gone",
+  "KEEP",
+  "gone"
+);
+t(
+  "and a } inside an interpolation's comment does not close it early",
+  "const l = `a ${ /* } */ x } b`; // gone\nconst KEEP = 1;",
+  "KEEP",
+  "gone"
+);
+
 console.log("\n── 4. A `/` that starts no regex is division, not a regex ──");
 t(
   "a division on a continuation line does not eat the trailing comment",

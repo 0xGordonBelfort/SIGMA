@@ -5,19 +5,28 @@
 //   - The founder cannot freeze or delete themselves (prevents lockout).
 //   - The acting admin cannot freeze themselves either.
 //
+// Admin-on-admin freeze/delete is FOUNDER-ONLY: any admin row could otherwise
+// lock out or destroy every other admin (a promoted moderator, or one
+// compromised admin session, taking the rest of the team with it).
+//
 // DELETE additionally runs the SAME preconditions as self-serve deletion —
 // balance, withdrawal history, in-flight Vault scan, live Stripe billing — from
 // src/lib/accountDeletion.ts. It previously ran none of them.
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin, FOUNDER_EMAIL } from "@/lib/admin";
+import { requireAdmin, FOUNDER_EMAIL, isAdminUser } from "@/lib/admin";
 import {
   accountDeletionBlocker,
   cancelLiveStripeBilling,
+  setLiveStripeBillingPaused,
   deleteSupabaseAuthUser,
   deleteUserWithRestrictRelations,
 } from "@/lib/accountDeletion";
+
+function isFounder(u: { email: string }): boolean {
+  return !!FOUNDER_EMAIL && u.email.toLowerCase() === FOUNDER_EMAIL;
+}
 
 const PatchSchema = z.object({
   action: z.enum(["freeze", "unfreeze"]),
@@ -53,6 +62,15 @@ export async function PATCH(
       { status: 400 }
     );
   }
+  if (isAdminUser(target) && !isFounder(admin)) {
+    return NextResponse.json(
+      {
+        error: "CANNOT_TARGET_ADMIN",
+        detail: "Only the founder can freeze or delete another admin.",
+      },
+      { status: 403 }
+    );
+  }
 
   // Malformed or invalid bodies are the client's fault — surface a 400
   // instead of letting the ZodError bubble up as an opaque 500.
@@ -70,9 +88,26 @@ export async function PATCH(
         : { frozenAt: null, frozenById: null },
   });
 
+  // A frozen user can no longer reach any cancel control (getCurrentUser
+  // returns null, so the cancel route 401s), so their Stripe billing is
+  // paused for the length of the freeze and resumed on unfreeze. A Stripe
+  // failure does NOT undo the freeze — access control comes first — but it
+  // is reported so the operator can retry.
+  let billingError: string | null = null;
+  try {
+    await setLiveStripeBillingPaused(id, action === "freeze");
+  } catch (err) {
+    console.error(`[admin/users] Stripe pause/resume failed for ${id}:`, err);
+    billingError =
+      action === "freeze"
+        ? "Frozen, but their Stripe billing could not be paused. Retry the freeze, or pause it in Stripe."
+        : "Unfrozen, but their Stripe billing could not be resumed. Retry, or resume it in Stripe.";
+  }
+
   return NextResponse.json({
     ok: true,
     frozen: !!updated.frozenAt,
+    ...(billingError ? { billingError } : {}),
   });
 }
 
@@ -102,6 +137,15 @@ export async function DELETE(
     return NextResponse.json(
       { error: "CANNOT_TARGET_FOUNDER" },
       { status: 400 }
+    );
+  }
+  if (isAdminUser(target) && !isFounder(admin)) {
+    return NextResponse.json(
+      {
+        error: "CANNOT_TARGET_ADMIN",
+        detail: "Only the founder can freeze or delete another admin.",
+      },
+      { status: 403 }
     );
   }
 

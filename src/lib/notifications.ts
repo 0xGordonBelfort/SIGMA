@@ -192,6 +192,11 @@ async function createNotificationsBatch(args: {
   postId?: string | null;
   streamId?: string | null;
   calloutId?: string | null;
+  conversationId?: string | null;
+  /** Skip the global preference gate — only for audiences that opted in to
+   *  THIS specific notification (e.g. "Remind me" on a space). Blocks still
+   *  apply. */
+  ignorePref?: boolean;
 }) {
   // Don't notify yourself; don't write two rows if a caller hands us a dupe.
   const ids = [...new Set(args.recipientIds)].filter((id) => id !== args.actorId);
@@ -231,7 +236,7 @@ async function createNotificationsBatch(args: {
     return;
   }
 
-  const col = PREF_COLUMN[args.type];
+  const col = args.ignorePref ? null : PREF_COLUMN[args.type];
   if (col) {
     // Pref columns are non-nullable booleans, so "opted in" is `true` — the
     // same test createNotification makes one recipient at a time.
@@ -251,11 +256,77 @@ async function createNotificationsBatch(args: {
       postId: args.postId ?? null,
       streamId: args.streamId ?? null,
       calloutId: args.calloutId ?? null,
+      conversationId: args.conversationId ?? null,
     })),
     select: { id: true, recipientId: true },
   });
 
   await broadcastNotifications(rows);
+}
+
+/**
+ * MESSAGE bells for one DM send — paged and collapsed per thread.
+ *
+ * A recipient who already holds an UNREAD bell for this conversation gets
+ * that row refreshed (newest sender, newest time) instead of a new one, so a
+ * busy group rings once per thread until it's read rather than once per
+ * message. Everyone else gets a row through createNotificationsBatch (same
+ * block gate, one insert per page, bounded realtime bursts). Replaces a
+ * per-recipient createNotification fan-out that ran a block lookup, an insert
+ * and a realtime post per member, all concurrently, inside the send request.
+ */
+export async function notifyConversationMessage(args: {
+  conversationId: string;
+  actorId: string;
+  recipientIds: string[];
+}) {
+  const ids = [...new Set(args.recipientIds)].filter((id) => id !== args.actorId);
+  for (let i = 0; i < ids.length; i += FANOUT_PAGE) {
+    let page = ids.slice(i, i + FANOUT_PAGE);
+    // The block gate, applied BEFORE the refresh too: a refreshed row would
+    // otherwise put a blocked sender's name on the recipient's bell.
+    const blocks = await prisma.block.findMany({
+      where: {
+        OR: [
+          { blockerId: { in: page }, blockedId: args.actorId },
+          { blockerId: args.actorId, blockedId: { in: page } },
+        ],
+      },
+      select: { blockerId: true, blockedId: true },
+    });
+    if (blocks.length > 0) {
+      const barred = new Set(
+        blocks.map((b) => (b.blockerId === args.actorId ? b.blockedId : b.blockerId))
+      );
+      page = page.filter((id) => !barred.has(id));
+      if (page.length === 0) continue;
+    }
+    const open = await prisma.notification.findMany({
+      where: {
+        type: "MESSAGE",
+        conversationId: args.conversationId,
+        read: false,
+        recipientId: { in: page },
+      },
+      select: { id: true, recipientId: true },
+    });
+    if (open.length > 0) {
+      await prisma.notification.updateMany({
+        where: { id: { in: open.map((n) => n.id) } },
+        data: { actorId: args.actorId, createdAt: new Date() },
+      });
+    }
+    const covered = new Set(open.map((n) => n.recipientId));
+    const fresh = page.filter((id) => !covered.has(id));
+    if (fresh.length > 0) {
+      await createNotificationsBatch({
+        recipientIds: fresh,
+        actorId: args.actorId,
+        type: "MESSAGE",
+        conversationId: args.conversationId,
+      });
+    }
+  }
 }
 
 /**
@@ -285,26 +356,32 @@ async function forEachFollowerPage(
 }
 
 /**
- * Fan out REMINDER_POST notifications when a user creates a top-level post.
- * Recipients = anyone who has Follow.notifyOn != NONE for this author.
+ * Fan out REMINDER_POST notifications when a user posts.
+ *
+ * Top-level post → followers with notifyOn POSTS or POSTS_AND_REPLIES.
+ * Reply → ONLY followers who chose POSTS_AND_REPLIES ("+ replies" in the
+ * profile bell menu / notification settings). Before this, replies returned
+ * early and nothing read the distinction, so the "+ replies" level saved and
+ * behaved exactly like "Posts". `excludeIds` lets the reply route skip people
+ * already rung for this reply (the parent author's REPLY bell).
  */
 export async function fanoutNewPost(args: {
   authorId: string;
   postId: string;
   isReply: boolean;
+  excludeIds?: string[];
 }) {
-  // Only fan out for top-level posts. Replies use REPLY notifications,
-  // delivered separately to the parent author.
-  if (args.isReply) return;
-
+  const exclude = new Set(args.excludeIds ?? []);
   await forEachFollowerPage(
     {
       followingId: args.authorId,
-      notifyOn: { in: ["POSTS", "POSTS_AND_REPLIES"] },
+      notifyOn: args.isReply
+        ? { in: ["POSTS_AND_REPLIES"] }
+        : { in: ["POSTS", "POSTS_AND_REPLIES"] },
     },
     (followerIds) =>
       createNotificationsBatch({
-        recipientIds: followerIds,
+        recipientIds: followerIds.filter((id) => !exclude.has(id)),
         actorId: args.authorId,
         type: "REMINDER_POST",
         postId: args.postId,
@@ -382,6 +459,53 @@ export async function fanoutGoLive(args: {
       streamId: args.streamId,
     })
   );
+  // Then everyone who tapped "Remind me" on this space. Nothing read
+  // StreamReminder at go-live before, so a reminder only ever produced a
+  // timeline post. Same FOLLOW_LIVE row ("<host> is live", linked to the
+  // stream) — but NOT gated by the global notifFollowsLive pref: tapping
+  // Remind me on this specific space is an explicit opt-in. Followers who
+  // were already notified above are skipped so nobody gets two.
+  await fanoutStreamReminders(args);
+}
+
+async function fanoutStreamReminders(args: {
+  creatorId: string;
+  streamId: string;
+}) {
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await prisma.streamReminder.findMany({
+      where: { streamId: args.streamId },
+      select: { id: true, userId: true },
+      orderBy: { id: "asc" },
+      take: FANOUT_PAGE,
+      cursor: cursor ? { id: cursor } : undefined,
+      skip: cursor ? 1 : 0,
+    });
+    if (page.length === 0) return;
+    const ids = page.map((r) => r.userId);
+    const alreadyNotified = await prisma.follow.findMany({
+      where: {
+        followingId: args.creatorId,
+        followerId: { in: ids },
+        follower: { notifFollowsLive: true },
+      },
+      select: { followerId: true },
+    });
+    const skip = new Set(alreadyNotified.map((f) => f.followerId));
+    const recipients = ids.filter((id) => !skip.has(id));
+    if (recipients.length > 0) {
+      await createNotificationsBatch({
+        recipientIds: recipients,
+        actorId: args.creatorId,
+        type: "FOLLOW_LIVE",
+        streamId: args.streamId,
+        ignorePref: true,
+      });
+    }
+    if (page.length < FANOUT_PAGE) return;
+    cursor = page[page.length - 1].id;
+  }
 }
 
 /**

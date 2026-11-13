@@ -1,7 +1,8 @@
 // Switch the active session into a linked account.
 //
-// Reads the stored refresh token, asks Supabase for a fresh session,
-// and writes the new auth cookies via the SSR client. The client
+// Refreshes the stored token on an isolated client (validating the link and
+// rotating its own chain), then mints a SEPARATE session for the browser and
+// writes it into the auth cookies via the SSR client — see "TWO SESSIONS". The client
 // reloads after a 200 response — once cookies flip, getCurrentUser()
 // resolves to the linked account on every subsequent request.
 //
@@ -15,7 +16,11 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { createClient as createServerSupabase } from "@/lib/supabase/server";
+import { createClient as createIsolatedSupabase } from "@supabase/supabase-js";
+import {
+  createClient as createServerSupabase,
+  supabaseAdmin,
+} from "@/lib/supabase/server";
 import {
   decryptRefreshToken,
   encryptRefreshToken,
@@ -68,22 +73,51 @@ export async function POST(
     );
   }
 
-  const sb = await createServerSupabase();
+  // ── TWO SESSIONS, NOT ONE SHARED TOKEN ──
+  // This used to setSession() the stored token straight into the browser
+  // cookies AND write the rotated token back to this row. The cookie session
+  // and the stored link then shared ONE refresh token: the browser's next
+  // auto-refresh rotated it, the DB copy became an already-used token, and the
+  // link failed ("That link expired") from the second switch on — while
+  // presenting the stale token could trip Supabase's reuse detection on the
+  // live session.
+  //
+  // Now:
+  //   1. The stored token is refreshed on an ISOLATED client (no cookies, no
+  //      persistence). That proves the link is still valid and yields the
+  //      rotated token, which goes back to this row and is used by nothing
+  //      else — the stored chain stays exclusive to the link.
+  //   2. The browser gets its OWN, independent session for the same auth
+  //      user, minted server-side (admin generateLink → verifyOtp with the
+  //      token hash; no email is sent). Its refresh chain is separate, so
+  //      browser refreshes never touch the stored token.
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) {
+    return NextResponse.json({ error: "SWITCH_FAILED" }, { status: 503 });
+  }
+  const isolated = createIsolatedSupabase(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 
-  // Trade the stored refresh token for a fresh session on the linked
-  // account. Supabase's setSession with a refresh_token + expired
-  // access_token transparently mints a new access token.
   let switchError: string | null = null;
   let newRefreshToken: string | null = null;
+  let linkedEmail: string | null = null;
   try {
-    const { data, error } = await sb.auth.setSession({
-      access_token: "expired",
+    const { data, error } = await isolated.auth.refreshSession({
       refresh_token: plainRefreshToken,
     });
-    if (error || !data?.session) {
+    if (error || !data?.session || !data.user) {
       switchError = error?.message ?? "SWITCH_FAILED";
+    } else if (
+      row.linked?.supabaseId &&
+      data.user.id !== row.linked.supabaseId
+    ) {
+      // A token for a different auth user than the linked row names.
+      switchError = "LINK_USER_MISMATCH";
     } else {
       newRefreshToken = data.session.refresh_token;
+      linkedEmail = data.user.email ?? null;
     }
   } catch (e) {
     switchError = (e as Error).message;
@@ -96,8 +130,8 @@ export async function POST(
     );
   }
 
-  // Persist the rotated refresh token on this row + bump lastUsedAt
-  // so the avatar order in the switcher reflects recency.
+  // Persist the rotated refresh token FIRST (the old one is now spent), and
+  // bump lastUsedAt so the avatar order in the switcher reflects recency.
   await m.update({
     where: { id: row.id },
     data: {
@@ -105,6 +139,38 @@ export async function POST(
       lastUsedAt: new Date(),
     },
   });
+
+  if (!linkedEmail) {
+    return NextResponse.json(
+      { error: "SWITCH_FAILED", detail: "NO_EMAIL" },
+      { status: 409 }
+    );
+  }
+
+  // Mint the browser's independent session and write it into the cookies.
+  try {
+    const { data: link, error: linkErr } =
+      await supabaseAdmin.auth.admin.generateLink({
+        type: "magiclink",
+        email: linkedEmail,
+      });
+    const tokenHash = link?.properties?.hashed_token;
+    if (linkErr || !tokenHash) throw linkErr ?? new Error("NO_TOKEN_HASH");
+    const sb = await createServerSupabase();
+    const { data: verified, error: verifyErr } = await sb.auth.verifyOtp({
+      type: "magiclink",
+      token_hash: tokenHash,
+    });
+    if (verifyErr || !verified?.session) {
+      throw verifyErr ?? new Error("NO_SESSION");
+    }
+  } catch (e) {
+    console.error("[linked-accounts/switch] browser session mint failed:", e);
+    return NextResponse.json(
+      { error: "SWITCH_FAILED", detail: (e as Error).message },
+      { status: 502 }
+    );
+  }
 
   // NO REVERSE LINK IS CREATED HERE — deliberately.
   //
@@ -123,7 +189,7 @@ export async function POST(
   // Linking is an explicit, password-proving action, so hopping back is a
   // link the user can create themselves. Convenience does not justify issuing
   // a credential for an account whose owner never opted in.
-  // The SSR client already wrote the new cookies during setSession.
+  // The SSR client already wrote the new cookies during verifyOtp.
   // Touch the cookie store to make sure Next flushes them on this
   // response.
   await cookies();

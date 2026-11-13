@@ -32,6 +32,7 @@ import {
   Loader2,
   Bookmark,
   BookmarkCheck,
+  Ban,
 } from "lucide-react";
 
 const EDIT_WINDOW_MS = 10 * 60 * 1000;
@@ -49,7 +50,25 @@ const POST_ACTION_ERRORS: Record<string, string> = {
   DELETE_BLOCKED_BY_RELATION:
     "This post can't be deleted yet because other activity still points at it. Try again later.",
   DELETE_FAILED: "Couldn't delete this post. Try again.",
+  CANNOT_PIN_REPLY: "Replies can't be pinned to your profile.",
+  CANNOT_HIGHLIGHT_REPLY: "Replies can't be added to your highlights.",
+  // Block route (POST /api/users/[username]/block).
+  USER_NOT_FOUND: "That account no longer exists.",
+  CANNOT_BLOCK_SELF: "You can't block yourself.",
+  RATE_LIMITED: "Too many changes at once. Wait a moment and try again.",
 };
+
+/** The post fields a PATCH can change, as the route returns them (the full
+ *  Post row, dates as ISO strings). Mirrored to the card via onPostUpdated. */
+export interface PostMenuPatch {
+  body?: string | null;
+  editedAt?: string | null;
+  pinnedAt?: string | null;
+  highlightedAt?: string | null;
+  replyAudience?: ReplyAudience;
+  contentDisclosure?: ContentDisclosure;
+  promotionalLabel?: boolean;
+}
 
 /**
  * PortalDropdown — the ⋮ menu (and its two submenu panels), lifted OUT of the
@@ -224,6 +243,20 @@ interface PostActionsMenuProps {
    *  router.refresh(), which only re-runs server components and leaves those
    *  lists untouched. Server-rendered surfaces can ignore it. */
   onChanged?: (action: string) => void;
+  /** The author's handle — the block route is keyed by username. Without it
+   *  the Block item is not offered. */
+  authorUsername?: string;
+  /** True for a reply: replies cannot be pinned to a profile, so the Pin item
+   *  is hidden (the server refuses it with CANNOT_PIN_REPLY too). */
+  isReply?: boolean;
+  /** Fired after a successful PATCH with the post's new state as the server
+   *  saved it, so a card held in client state (FeedTabs) shows an edit — new
+   *  body and the "edited" tag — without a reload. */
+  onPostUpdated?: (patch: PostMenuPatch) => void;
+  /** Fired after the viewer blocks the author. Present = the Block item is
+   *  offered (non-authors, signed in, real rows); the parent removes the
+   *  author's cards from whatever list it holds. */
+  onAuthorBlocked?: () => void;
 }
 
 export function PostActionsMenu(props: PostActionsMenuProps) {
@@ -300,6 +333,31 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
       toast(apiErrorMessage(data, POST_ACTION_ERRORS, "That didn't save. Try again."));
       return false;
     }
+    // The route answers `{ post }` — the saved row. Hand its mutable fields to
+    // the card so a client-state feed shows the change (an edit's new body and
+    // "edited" tag above all) without waiting for a reload.
+    const saved = (await res.json().catch(() => null)) as {
+      post?: Record<string, unknown>;
+    } | null;
+    const row = saved?.post;
+    if (row && props.onPostUpdated) {
+      const str = (v: unknown) => (typeof v === "string" ? v : null);
+      props.onPostUpdated({
+        body: str(row.body),
+        editedAt: str(row.editedAt),
+        pinnedAt: str(row.pinnedAt),
+        highlightedAt: str(row.highlightedAt),
+        ...(typeof row.replyAudience === "string"
+          ? { replyAudience: row.replyAudience as ReplyAudience }
+          : {}),
+        ...(typeof row.contentDisclosure === "string"
+          ? { contentDisclosure: row.contentDisclosure as ContentDisclosure }
+          : {}),
+        ...(typeof row.promotionalLabel === "boolean"
+          ? { promotionalLabel: row.promotionalLabel }
+          : {}),
+      });
+    }
     setOpen(false);
     setSubmenu(null);
     // Track the change locally so THIS menu's labels are correct immediately.
@@ -329,6 +387,43 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
     props.onChanged?.(act);
     router.refresh();
     return true;
+  }
+
+  const [blocking, setBlocking] = useState(false);
+  async function handleBlock() {
+    const handle = props.authorUsername;
+    if (!handle || blocking) return;
+    if (
+      !confirm(
+        `Block @${handle}? They won't be able to follow you, reply to or react to your posts, or message you, and you won't see their posts. Any follow between you is removed.`
+      )
+    )
+      return;
+    setBlocking(true);
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(handle)}/block`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
+        toast(
+          apiErrorMessage(
+            data,
+            POST_ACTION_ERRORS,
+            `Couldn't block @${handle}. Try again.`
+          )
+        );
+        return;
+      }
+      setOpen(false);
+      toast(`Blocked @${handle}. Unblock any time in Settings.`);
+      props.onAuthorBlocked?.();
+      router.refresh();
+    } catch {
+      toast("Couldn't reach the server. Check your connection and try again.");
+    } finally {
+      setBlocking(false);
+    }
   }
 
   async function handleDelete() {
@@ -456,7 +551,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
               }}
             />
           )}
-          {isAuthor && (
+          {isAuthor && !props.isReply && (
             <MenuItem
               icon={<Pin size={14} />}
               label={isPinned ? "Unpin from profile" : "Pin to profile"}
@@ -468,7 +563,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
           {/* "Pin to Live Space" is intentionally absent — the item was a
               dead-end (console.log, menu stayed open). It returns when the
               pin-to-live-room flow is wired to a real API. */}
-          {isAuthor && (
+          {isAuthor && !props.isReply && (
             <MenuItem
               icon={<Star size={14} />}
               label={
@@ -520,6 +615,25 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
               }
             />
           )}
+          {/* Block — non-authors only, signed in, and only where the parent
+              can act on it (onAuthorBlocked) and the handle is known. */}
+          {!isAuthor &&
+            !!props.viewerUserId &&
+            !!props.authorUsername &&
+            props.onAuthorBlocked && (
+              <MenuItem
+                icon={
+                  blocking ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Ban size={14} />
+                  )
+                }
+                label={`Block @${props.authorUsername}`}
+                danger
+                onClick={() => void handleBlock()}
+              />
+            )}
         </PortalDropdown>
       )}
 

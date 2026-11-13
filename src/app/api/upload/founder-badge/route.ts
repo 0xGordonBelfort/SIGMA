@@ -1,7 +1,7 @@
 // Founder-only upload for the custom badge image rendered next to the gold checkmark.
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
-import { isAdminUser, FOUNDER_EMAIL } from "@/lib/admin";
+import { FOUNDER_EMAIL } from "@/lib/admin";
 import {
   readUploadedFile,
   uploadFileToS3,
@@ -16,8 +16,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
+  // FOUNDER_EMAIL only — badges.ts renders the founder badge for nobody
+  // else, so an admin upload was stored and never shown.
   const isFounder =
-    isAdminUser(user) || user.email.toLowerCase() === FOUNDER_EMAIL;
+    !!FOUNDER_EMAIL && user.email.toLowerCase() === FOUNDER_EMAIL;
   if (!isFounder) {
     return NextResponse.json(
       { error: "Only the founder can set a founder badge." },

@@ -53,8 +53,27 @@ export async function POST(
     },
   });
   if (!b) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
-  if (b.status !== "OPEN") return NextResponse.json({ error: "NOT_OPEN" }, { status: 409 });
-  if (b.escrowStatus !== "FUNDED") return NextResponse.json({ error: "NOT_FUNDED" }, { status: 409 });
+
+  // On-chain settle is gated on REAL custody (depositTxSig), matching the
+  // client's onChainEscrow flag — a DEMO_MODE-funded row (no deposit sig)
+  // stays DB-only even after the program is deployed.
+  const onChainFunded = isBagworkEscrowConfigured() && !!b.depositTxSig;
+
+  // ── A PAID SHARE UNDER A REFUNDED BOUNTY STILL SETTLES ──
+  // The program only lets the poster refund when approved == paid, so an
+  // APPROVED claim on a CANCELED/REFUNDED row is a redeem that LANDED on
+  // chain but whose DB mirror did not (cancel's recordingRefund and the
+  // claim route's refund mirror deliberately leave APPROVED claims alone).
+  // Refusing NOT_OPEN here would strand the worker's already-paid share
+  // outside leaderboards and payouts forever. So a signature-carrying POST
+  // on such a row is accepted; the signature is verified exactly as below,
+  // and the bounty itself is not moved to COMPLETED.
+  const settlingAfterRefund =
+    b.status === "CANCELED" && b.escrowStatus === "REFUNDED" && onChainFunded && !!body.signature;
+  if (!settlingAfterRefund) {
+    if (b.status !== "OPEN") return NextResponse.json({ error: "NOT_OPEN" }, { status: 409 });
+    if (b.escrowStatus !== "FUNDED") return NextResponse.json({ error: "NOT_FUNDED" }, { status: 409 });
+  }
 
   const claim = await prisma.bountyClaim.findFirst({
     where: { bountyId: id, claimerUserId: user.id, status: "APPROVED" },
@@ -62,10 +81,6 @@ export async function POST(
   });
   if (!claim) return NextResponse.json({ error: "NOT_APPROVED" }, { status: 409 });
 
-  // On-chain settle is gated on REAL custody (depositTxSig), matching the
-  // client's onChainEscrow flag — a DEMO_MODE-funded row (no deposit sig)
-  // stays DB-only even after the program is deployed.
-  const onChainFunded = isBagworkEscrowConfigured() && !!b.depositTxSig;
   let payoutTxSig: string | null = null;
 
   if (onChainFunded) {
@@ -121,9 +136,12 @@ export async function POST(
       });
 
       // Last slot paid → the listing completes and the escrow is fully released.
+      // Guarded on OPEN: a share settled after the poster's refund (see
+      // settlingAfterRefund) counts toward winnersPaid but must not rewrite
+      // a CANCELED/REFUNDED bounty as COMPLETED/RELEASED.
       if (updated.winnersPaid >= updated.winners) {
-        await tx.bounty.update({
-          where: { id },
+        const done = await tx.bounty.updateMany({
+          where: { id, status: "OPEN" },
           data: {
             status: "COMPLETED",
             escrowStatus: "RELEASED",
@@ -131,7 +149,7 @@ export async function POST(
             releaseTxSig: payoutTxSig,
           },
         });
-        return true;
+        return done.count > 0;
       }
       return false;
     });

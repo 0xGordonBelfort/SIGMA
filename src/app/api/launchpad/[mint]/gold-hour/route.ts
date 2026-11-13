@@ -31,6 +31,12 @@ import { getConnection } from "@/lib/solanaConfig";
 import { MAX_HOUR_UTC } from "@/lib/gold/encode";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
 import { readGoldConfig } from "@/lib/gold/read";
+import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+
+/** SigmaGoldToken's live hour — the one mutable thing on it (setGoldHour). */
+const GOLD_TOKEN_HOUR_ABI = [
+  { type: "function", name: "goldHourUtc", stateMutability: "view", inputs: [], outputs: [{ type: "uint8" }] },
+] as const;
 
 export const dynamic = "force-dynamic";
 
@@ -81,9 +87,58 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ mint: string 
     );
   }
 
+  // A Robinhood launch's hour lives on its SigmaGoldToken (`goldHourUtc`,
+  // moved only by the creator's setGoldHour). Read it back and refuse any
+  // other hour — the creator's authority alone let the page display an hour
+  // the contract does not waive.
+  if (row.chain === "robinhood") {
+    if (!isEvmMintParam(mint)) {
+      return NextResponse.json({ error: "BAD_MINT", message: "A Robinhood launch is keyed by its 0x token address." }, { status: 400 });
+    }
+    // The dashboard calls this the moment ITS receipt lands; this route's
+    // RPC node can be a block behind. Read up to 3 times, 1.5 s apart (the
+    // same lag allowance verifyMarketOnChain gives a fresh market), and only
+    // refuse once the chain still disagrees — or still can't be read — after
+    // the last try.
+    let chainHour: number | null = null;
+    let readError: string | null = null;
+    const { createPublicClient, http } = await import("viem");
+    const client = createPublicClient({ chain: robinhoodChain, transport: http() });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+      try {
+        chainHour = Number(
+          await client.readContract({
+            address: mint as `0x${string}`,
+            abi: GOLD_TOKEN_HOUR_ABI,
+            functionName: "goldHourUtc",
+          })
+        );
+        readError = null;
+        if (chainHour === hourUtc) break;
+      } catch (e) {
+        readError = (e as Error).message;
+      }
+    }
+    if (chainHour === null) {
+      return NextResponse.json(
+        { error: "CHAIN_UNREADABLE", message: `Could not read the Gold token's hour: ${readError ?? "unknown error"}` },
+        { status: 503 }
+      );
+    }
+    if (chainHour !== hourUtc) {
+      return NextResponse.json(
+        {
+          error: "HOUR_MISMATCH",
+          message: `The chain holds hour ${chainHour}; sign setGoldHour first, then record it.`,
+          chainHourUtc: chainHour,
+        },
+        { status: 409 }
+      );
+    }
+  }
+
   // Solana markets are verified against the program when it is configured.
-  // A Robinhood launch has no Solana GoldConfig (its hour lives in the EVM
-  // contract), so the mirror is written on the creator's authority alone.
   if (row.chain === "solana" && !isEvmMintParam(mint) && isGoldProgramConfigured()) {
     let chainHour: number | null;
     try {

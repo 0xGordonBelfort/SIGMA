@@ -152,8 +152,10 @@ console.log("\n── 2b. Graduation is read from the CHAIN, not the mirror ─�
   // graduate() never touches: frozen at the graduation price, rewritten every
   // sweep with a fresh updatedAt so nothing looked stale.
   check(
-    /chainGraduated = snap\.finalized \|\| snap\.status === "graduated";/.test(sweep),
-    "the sweep derives graduation from the decoded Market account"
+    // Moved deliberately (platform-fixes F211): graduated = status graduated
+    // AND migrated — `finalized` flips at curve SELLOUT, before any pool exists.
+    /chainGraduated = snap\.status === "graduated" && snap\.migrated;/.test(sweep),
+    "the sweep derives graduation from the decoded Market account (graduated AND migrated)"
   );
   check(
     /const isGraduated = chainGraduated \?\? launch\.status === "GRADUATED";/.test(sweep),
@@ -181,6 +183,27 @@ console.log("\n── 2b. Graduation is read from the CHAIN, not the mirror ─�
     /patch\.status = "GRADUATED";/.test(sweep) &&
       /is graduated on chain but the row says/.test(read("src/lib/launchpad/aggregateSweep.ts")),
     "and a desynced row is corrected and logged, not silently worked around"
+  );
+  check(
+    /else if \(!chainGraduated && launch\.status === "GRADUATED"\) \{[\s\S]{0,400}?patch\.status = "LIVE";/.test(sweep),
+    "and a row marked GRADUATED with no migrated pool is walked back to LIVE (F211)"
+  );
+  // The indexer applies the SAME rule (graduated AND migrated): neither the
+  // Graduated event nor the crash-recovery bootstrap may flip a row to
+  // GRADUATED before the DEX pool exists.
+  const indexer = strip(read("scripts/sigma-indexer.ts"));
+  check(
+    /status:\s*snapshot\.status === "graduated" && snapshot\.migrated\s*\?\s*"GRADUATED"\s*:\s*"LIVE"/.test(indexer) &&
+      !/status: snapshot\.finalized \? "GRADUATED"/.test(indexer),
+    "sigma-indexer bootstrap: GRADUATED only when graduated AND migrated, never at finalized"
+  );
+  const gradFn = indexer.slice(indexer.indexOf("async function handleGraduated"));
+  const gradBody = gradFn.slice(0, gradFn.indexOf("\nasync function ") > 0 ? gradFn.indexOf("\nasync function ", 10) : undefined);
+  check(
+    /migrated = !!snap && snap\.status === "graduated" && snap\.migrated;/.test(gradBody) &&
+      /\.\.\.\(migrated \? \{ status: "GRADUATED" as const \} : \{\}\)/.test(gradBody) &&
+      !/^\s*status: "GRADUATED",/m.test(gradBody),
+    "sigma-indexer handleGraduated: status flips only when the chain already says migrated"
   );
 }
 

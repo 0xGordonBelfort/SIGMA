@@ -11,6 +11,14 @@ import {
   isNativeEvmToken,
   type SigmaChain,
 } from "@/lib/wallets/chains";
+import { UNISWAP } from "@/lib/execution/sameChainSwap";
+
+/** One rule for "can this position be sold", shared with /api/positions/sell:
+ *  that route refuses a chain with no Uniswap deployment (NO_DEX_ON_CHAIN) and
+ *  a chain the deposit watcher does not scan (CHAIN_NOT_DEPOSIT_WATCHED). */
+function isSellableChain(chain: SigmaChain): boolean {
+  return !!UNISWAP[chain] && CHAINS[chain].depositsWatched;
+}
 
 // GET /api/positions — what the user actually holds from cross-chain buys.
 //
@@ -313,13 +321,16 @@ export async function GET() {
         balanceRaw: balance.toString(),
         firstBought: firstBought.toISOString(),
         kind: stranded ? ("stranded" as const) : ("token" as const),
-        /** Robinhood has no Uniswap deployment — the UI must not offer Sell. */
-        sellable: chain !== "robinhood",
+        /** The SAME rule /api/positions/sell enforces: an exchange to sell
+         *  into (UNISWAP) AND a deposit watcher to credit the proceeds. */
+        sellable: isSellableChain(chain),
         reason: stranded
           ? `Your order bridged but the final swap didn't run, so you're holding this on ${CHAINS[chain].label} instead of what you ordered. Selling it back to your balance is the fastest way out.`
-          : chain === "robinhood"
-            ? "No exchange has deployed on Robinhood Chain yet, so there is nothing here to sell into."
-            : undefined,
+          : !UNISWAP[chain]
+            ? `No exchange has deployed on ${CHAINS[chain].label} yet, so there is nothing here to sell into.`
+            : !CHAINS[chain].depositsWatched
+              ? `Selling on ${CHAINS[chain].label} is paused: proceeds there can't be credited to your balance yet.`
+              : undefined,
       });
     } catch (e) {
       // NEVER drop a position because a read failed — that reads as "your

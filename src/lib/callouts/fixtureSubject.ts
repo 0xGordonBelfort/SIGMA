@@ -110,11 +110,13 @@ export async function fixtureCalloutIds(): Promise<string[]> {
     .map((c) => c.id);
 }
 
-/** fixtureCalloutIds behind a 5-minute shared cache, for the bell's hot
- *  paths (the unread badge polls every 30 s per signed-in tab). The ids are
- *  real rows and the same for every viewer, so sharing them is safe; the
- *  feed, board and profile keep the uncached read, where a stale list would
- *  let a brand-new fixture call through for one window. */
+/** fixtureCalloutIds behind a 5-minute shared cache, for the hot paths: the
+ *  bell (the unread badge polls every 30 s per signed-in tab) and the
+ *  per-user points total in lib/points.ts (mini-profile, /api/points/me,
+ *  profile page), where a stale list shifts a display total for at most one
+ *  window. The ids are real rows and the same for every viewer, so sharing
+ *  them is safe; the callout feed and board keep the uncached read, where a
+ *  stale list would let a brand-new fixture call through for one window. */
 export const cachedFixtureCalloutIds = unstable_cache(fixtureCalloutIds, ["fixture-callout-ids"], {
   revalidate: 300,
 });

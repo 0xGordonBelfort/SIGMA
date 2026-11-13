@@ -8,13 +8,39 @@
 // throws must be unmistakable that the BET ITSELF SUCCEEDED, so a user
 // reading it in the bet sheet doesn't re-submit and double-spend.
 //
-// Transient (network / 5xx) failures are retried with a short backoff.
-// Deterministic 4xx rejections (e.g. POSITION_ALREADY_MIRRORED while
-// the betPda unique-drop migration is still pending) are not retried —
-// the answer won't change.
+// Transient (network / 5xx) failures are retried with a short backoff, and
+// so are the "not visible on chain yet" 4xx answers (NOT_YET_VISIBLE) — the
+// server may read through a lagging RPC. Deterministic 4xx rejections (e.g.
+// POSITION_ALREADY_MIRRORED while the betPda unique-drop migration is still
+// pending) are not retried — the answer won't change.
 
 const MIRROR_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 1_200;
+
+/** "The chain hasn't shown me that yet" answers. These are 4xx on the wire
+ *  but NOT deterministic: the wallet confirmed on its RPC, the server reads
+ *  through its own (possibly a different, lagging node), and the identical
+ *  request succeeds a few seconds later. Treating them as final stranded a
+ *  paid create_market or place_bet with no DB row and nothing to re-mirror
+ *  it. They get a longer, patient retry window instead. */
+const NOT_YET_VISIBLE = new Set([
+  "TX_NOT_FOUND", // verifyTx: getParsedTransaction returned null
+  "MARKET_NOT_ONCHAIN", // escrow/markets: the Market PDA isn't readable yet
+  "POSITION_NOT_FOUND", // escrow/bets: the Position PDA isn't readable yet
+  "NOT_CLAIMED_ONCHAIN", // escrow/claim: the position isn't marked claimed yet
+  "NOT_RESOLVED_ONCHAIN", // escrow/resolve: the market still reads OPEN
+]);
+/** Attempts for a not-yet-visible answer: 0 + 1.2 + 2.4 + … ≈ 18 s in all,
+ *  enough for a lagging node to catch up to "confirmed". */
+const LAG_ATTEMPTS = 6;
+
+/** Retry this response? 5xx / 429 always; a not-yet-visible 4xx while the
+ *  lag budget lasts; any other 4xx is the server's final answer. */
+function retryable(status: number, error: string | undefined, attempt: number): boolean {
+  if (status >= 500 || status === 429) return attempt + 1 < LAG_ATTEMPTS;
+  if (error && NOT_YET_VISIBLE.has(error)) return attempt + 1 < LAG_ATTEMPTS;
+  return false;
+}
 
 export interface MirrorBetPayload {
   escrowAddress: string;
@@ -28,7 +54,7 @@ export async function mirrorEscrowBet(
   payload: MirrorBetPayload
 ): Promise<void> {
   let lastDetail = "network error";
-  for (let attempt = 0; attempt < MIRROR_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < LAG_ATTEMPTS; attempt++) {
     if (attempt > 0) {
       await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * attempt));
     }
@@ -43,11 +69,11 @@ export async function mirrorEscrowBet(
         error?: string;
       } | null;
       lastDetail = body?.error ?? `HTTP ${res.status}`;
-      // 4xx = the server made a deterministic decision; retrying the
-      // identical request can't change it.
-      if (res.status < 500) break;
+      // A deterministic 4xx is final; a not-yet-visible one is chain lag.
+      if (!retryable(res.status, body?.error, attempt)) break;
     } catch {
       lastDetail = "network error";
+      if (attempt + 1 >= MIRROR_ATTEMPTS) break;
     }
   }
   throw new Error(
@@ -60,8 +86,9 @@ export async function mirrorEscrowBet(
 /**
  * Best-effort mirror POST for the NON-bet escrow legs: create, resolve, claim.
  *
- * Same retry rule as `mirrorEscrowBet` (transient network / 5xx only; a 4xx is
- * a deterministic answer), but it NEVER throws. That difference is deliberate:
+ * Same retry rule as `mirrorEscrowBet` (transient network / 5xx and the
+ * not-yet-visible 4xx answers; any other 4xx is a deterministic answer), but
+ * it NEVER throws. That difference is deliberate:
  * by the time these run the on-chain leg has settled, and the callers render a
  * success state off it — a thrown error would tell the user their PAID create
  * or their completed claim failed, which is false and invites a duplicate.
@@ -76,7 +103,7 @@ export async function postEscrowMirror(
   payload: unknown
 ): Promise<boolean> {
   let lastDetail = "network error";
-  for (let attempt = 0; attempt < MIRROR_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < LAG_ATTEMPTS; attempt++) {
     if (attempt > 0) {
       await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * attempt));
     }
@@ -91,9 +118,10 @@ export async function postEscrowMirror(
         error?: string;
       } | null;
       lastDetail = body?.error ?? `HTTP ${res.status}`;
-      if (res.status < 500) break;
+      if (!retryable(res.status, body?.error, attempt)) break;
     } catch {
       lastDetail = "network error";
+      if (attempt + 1 >= MIRROR_ATTEMPTS) break;
     }
   }
   console.error(

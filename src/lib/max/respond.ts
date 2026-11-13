@@ -45,6 +45,7 @@ import { ensureMaxAIUser } from "@/lib/max/bootstrap";
 import { MAX_AI_USER_ID } from "@/lib/max/identity";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { internalKey, internalUrl } from "@/lib/internalKey";
+import { spawnMaxBot } from "@/lib/max/bot-lifecycle";
 
 /* ── Tunables ───────────────────────────────────────────────────── */
 
@@ -196,6 +197,9 @@ async function runOrchestrator(
       // surface a typecheck error if the column name changes.
       coPilotEnabled: true,
       coPilotContext: true,
+      // For the speak path's re-spawn (see maybeSpeakViaMaxBot).
+      status: true,
+      roomName: true,
     },
   });
   if (!stream) {
@@ -440,7 +444,11 @@ async function runOrchestrator(
   // utterance is QUEUED, not when it finishes playing. We don't
   // wait — the next chat message could already be on its way. The
   // bot's internal FIFO handles ordering.
-  void maybeSpeakViaMaxBot(streamId, trimmed).catch((err) => {
+  void maybeSpeakViaMaxBot(streamId, trimmed, {
+    prisma,
+    live: stream.status === "LIVE",
+    roomName: stream.roomName,
+  }).catch((err) => {
     console.warn(
       `[max/respond] max-bot speak dispatch failed stream=${streamId}:`,
       err
@@ -475,10 +483,20 @@ async function runOrchestrator(
  *    • Worker not reachable → logs but doesn't throw upstream
  *    • Bot not running for this stream (404 BOT_NOT_RUNNING) →
  *      common during the lifecycle gap between stream LIVE and
- *      the spawn hook firing; logs at info level, not error. */
+ *      the spawn hook firing; logs at info level, not error.
+ *
+ *  Re-spawn on 404: Co-Pilot is ON (the orchestrator gated on it) but no
+ *  bot is running. Besides the lifecycle gap, that is the state the
+ *  bot's alone-watchdog leaves behind — it stops Max after minutes with
+ *  no humans, but nothing flips Stream.coPilotEnabled, so a host who
+ *  reconnects to the same LIVE room still sees Co-Pilot ON. Someone just
+ *  @mentioned Max, so a person is in the room: spawn (idempotent on the
+ *  worker) and retry the speak once. */
 async function maybeSpeakViaMaxBot(
   streamId: string,
-  text: string
+  text: string,
+  respawn?: { prisma: PrismaClient; live: boolean; roomName: string | null },
+  retried = false
 ): Promise<void> {
   const url = internalUrl(process.env.NEXT_PUBLIC_REALTIME_SERVER_URL);
   const enabled =
@@ -512,11 +530,54 @@ async function maybeSpeakViaMaxBot(
     const body = await res.text().catch(() => "");
     if (status === 404) {
       // BOT_NOT_RUNNING — orchestrator ran before the spawn hook
-      // landed (or after a manual /stop). Info-level: this is
-      // expected during the lifecycle transition window.
+      // landed, or the watchdog stopped Max in an empty room.
+      // Info-level: this is expected during the lifecycle window.
       console.info(
         `[max/respond → max-bot] bot not running stream=${streamId}`
       );
+      if (!retried && respawn?.live && respawn.roomName) {
+        // The `respawn` snapshot was taken before the model call, which
+        // takes seconds. If the host turned Co-Pilot OFF (or ended the
+        // room) in that window, the PUT's stopMaxBot is exactly why the
+        // bot is gone — re-spawning from the stale snapshot would leave a
+        // ghost Max in the LiveKit room while every tile says OFF. Re-read
+        // the row and only re-spawn if it is still LIVE with Co-Pilot ON.
+        let fresh: {
+          status: string;
+          coPilotEnabled: boolean;
+          roomName: string | null;
+        } | null = null;
+        try {
+          fresh = await respawn.prisma.stream.findUnique({
+            where: { id: streamId },
+            select: { status: true, coPilotEnabled: true, roomName: true },
+          });
+        } catch (readErr) {
+          console.warn(
+            `[max/respond → max-bot] re-spawn re-read failed stream=${streamId}:`,
+            readErr
+          );
+          return;
+        }
+        if (
+          !fresh ||
+          fresh.status !== "LIVE" ||
+          !fresh.coPilotEnabled ||
+          !fresh.roomName
+        ) {
+          console.info(
+            `[max/respond → max-bot] co-pilot off or room not live — dropping utterance stream=${streamId}`
+          );
+          return;
+        }
+        await spawnMaxBot({ streamId, roomName: fresh.roomName });
+        await maybeSpeakViaMaxBot(
+          streamId,
+          text,
+          { ...respawn, roomName: fresh.roomName },
+          true
+        );
+      }
       return;
     }
     console.warn(

@@ -301,6 +301,10 @@ interface LaunchCreateInlineProps {
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   onClose: () => void;
   onSubmit?: (payload: LaunchCreateSubmitPayload) => Promise<void> | void;
+  /** The chain to open on — /create hands a Robinhood pick across as
+   *  `?create=coin&chain=robinhood` so the creator is not dropped onto a
+   *  Solana form (audit F150). Defaults to Solana. */
+  initialChain?: "solana" | "robinhood";
 }
 
 const TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
@@ -624,6 +628,7 @@ export function LaunchCreateInline({
   kind,
   onClose,
   onSubmit,
+  initialChain = "solana",
 }: LaunchCreateInlineProps) {
   const sigma = useSigma();
   // USD-first: presale fee/graduation figures are stated in dollars at
@@ -644,12 +649,18 @@ export function LaunchCreateInline({
    *  Defaults to Solana: that is where every launch has been created until now,
    *  and a default that silently moved a creator's market to another chain
    *  would be the worst possible way to introduce this. */
-  const [launchChain, setLaunchChain] = useState<"solana" | "robinhood">("solana");
+  const [launchChain, setLaunchChain] = useState<"solana" | "robinhood">(initialChain);
   const [chainOptions, setChainOptions] = useState<LaunchChainOption[] | null>(null);
   /** Progress copy for the EVM path. Deliberately NOT `currentStep`: that is a
    *  typed union of the Solana pipeline's stages, and widening it to a free
    *  string would let any stage label typo through on both paths. */
   const [evmStep, setEvmStep] = useState<string | null>(null);
+  /** A Robinhood market that is LIVE on chain but whose record POST failed:
+   *  the exact body that was sent, kept so "Retry recording" re-posts it
+   *  (the art is already uploaded, the market already deployed — nothing is
+   *  signed or charged again). Null once recorded. */
+  const [pendingEvmRecord, setPendingEvmRecord] = useState<{ token: string; txHash: string; body: string } | null>(null);
+  const [retryingEvmRecord, setRetryingEvmRecord] = useState(false);
   const evmLaunch = useEvmLaunch();
 
   // Availability and the PER-CHAIN fee copy come from the server together.
@@ -733,6 +744,12 @@ export function LaunchCreateInline({
   // us to connect our own agent before we re-enable it.
   const DEGEN_COMING_SOON = true;
   const degen = false;
+  // The Tokenized agent is "Coming soon" too: its buyback, burn and withdraw
+  // are NON-EXECUTING stubs (src/lib/launchpad/agent.ts) with no custody key
+  // behind the deposit address, so offering it as a live toggle launched a
+  // badge for a mechanic that never runs. The card renders disabled and the
+  // flag stays false until a spend path exists.
+  const AGENT_COMING_SOON = true;
   // ── THE SPLIT (pivot §6.7) ────────────────────────────────────────────────
   // The creator leg is DIVIDED, not routed: three whole-bps shares — the team
   // wallet, the dev (the creator), holders through Gold — that must sum to
@@ -1974,6 +1991,12 @@ export function LaunchCreateInline({
    * wallet, and a Robinhood launch needs neither.
    */
   async function submitRobinhood(bigRedTrigger: EvmBigRedTrigger | null, bigRedTargetUsd: number | null) {
+    // A market from the last submit is live but unrecorded: submitting again
+    // would deploy (and pay for) a SECOND market. Point at the retry instead.
+    if (pendingEvmRecord) {
+      setError(evmRecordFailureMessage(pendingEvmRecord.token, null, true));
+      return;
+    }
     setSubmitting(true);
     setError(null);
     setSuccess(null);
@@ -2039,11 +2062,7 @@ export function LaunchCreateInline({
       });
 
       setEvmStep("Recording your launch…");
-      const saved = await fetch("/api/launchpad/evm/record", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({
+      const recordBody = JSON.stringify({
           chain: "robinhood",
           contractAddress: res.token,
           creatorAddress: res.creator,
@@ -2109,40 +2128,120 @@ export function LaunchCreateInline({
           // Solana metadata route does — one rule, one implementation, both
           // chains.
           referralWallet: teamWallet ?? undefined,
-        }),
-      });
-      if (!saved.ok) {
-        const body = (await saved.json().catch(() => null)) as { error?: string } | null;
-        // The market EXISTS on chain at this point. Say so, and give the
-        // address — telling a creator their launch "failed" when it is live
-        // and taking trades would be the worse error by far.
+        });
+      let saved: Response;
+      try {
+        saved = await postEvmRecord(recordBody);
+      } catch (netErr) {
+        // Network fault on the record POST: the market is live and the same
+        // body can still be recorded, so keep it for Retry recording.
+        setPendingEvmRecord({ token: res.token, txHash: res.txHash, body: recordBody });
         throw new Error(
-          `Your market is live at ${res.token}, but Sigma could not record it` +
-            `${body?.error ? ` (${body.error})` : ""}. Save that address.`
+          evmRecordFailureMessage(res.token, { message: netErr instanceof Error ? netErr.message : String(netErr) }, true)
         );
       }
-      // The 200 body carries the campaign verdict (§8.8). A missing key — the
-      // idempotent `alreadyRecorded` answer — or an unparseable body stays
-      // null = unknown; the pane must not read either as "registered".
-      const recorded = (await saved.json().catch(() => null)) as {
-        marketing?: { registered: boolean; reason?: string } | null;
-      } | null;
-      // `mint` carries the market's identity on whichever chain it lives on:
-      // a base58 mint on Solana, the ERC-20 address on Robinhood. Same field,
-      // same meaning — the success pane needs no chain branch.
-      setSuccess({
-        mint: res.token,
-        signature: res.txHash,
-        marketing: recorded?.marketing ?? null,
-        // Mirrors the hardcoded `marketingAllocationBps: 0` above.
-        marketingRequested: false,
-      });
+      if (!saved.ok) {
+        const body = (await saved.json().catch(() => null)) as { error?: string; message?: string } | null;
+        // The market EXISTS on chain at this point. Say so, give the address,
+        // and — when the refusal is the kind a retry can clear — keep the
+        // body so "Retry recording" can re-post it. Telling a creator their
+        // launch "failed" when it is live and taking trades would be the
+        // worse error by far; offering a retry that fails the same way every
+        // time is the next worst.
+        const retryable = isTransientEvmRecordFailure(saved.status, body);
+        if (retryable) setPendingEvmRecord({ token: res.token, txHash: res.txHash, body: recordBody });
+        throw new Error(evmRecordFailureMessage(res.token, body, retryable));
+      }
+      await finishEvmRecord(saved, res.token, res.txHash);
       setEvmStep(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Robinhood launch failed.");
       setEvmStep(null);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  /** POST a Robinhood launch's record body. One definition for the first try
+   *  and every retry, so a retry is the same request, byte for byte. */
+  function postEvmRecord(body: string): Promise<Response> {
+    return fetch("/api/launchpad/evm/record", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body,
+    });
+  }
+
+  /** Which record refusals a re-post of the SAME body can clear: RPC lag
+   *  (the route's chain read trails the receipt), a server or network fault,
+   *  an expired session, rate limiting. Everything else — TERMS_MISMATCH,
+   *  CREATOR_MISMATCH, the team-wallet verdicts, INVALID_BODY — is decided
+   *  by the body and the chain, so it fails identically every time. */
+  function isTransientEvmRecordFailure(status: number, body: { error?: string } | null): boolean {
+    if (status >= 500 || status === 401 || status === 429) return true;
+    const code = body?.error;
+    return code === "CHAIN_UNREACHABLE" || code === "NOT_A_SIGMA_MARKET";
+  }
+
+  function evmRecordFailureMessage(
+    token: string,
+    body: { error?: string; message?: string } | null,
+    retryable: boolean
+  ): string {
+    const reason = body?.message ? `: ${body.message}` : body?.error ? ` (${body.error})` : "";
+    return retryable
+      ? `Your market is live at ${token}, but Sigma could not record it${reason}. ` +
+          `Nothing was charged again — use Retry recording below, and save that address.`
+      : `Your market is live at ${token}, but Sigma refused to record it${reason}. ` +
+          `Retrying the same record will not help, so there is no retry here — save that address.`;
+  }
+
+  /** The recorded launch's success pane — the same for the first try and a
+   *  retry. */
+  async function finishEvmRecord(saved: Response, token: string, txHash: string) {
+    // The 200 body carries the campaign verdict (§8.8). A missing key — the
+    // idempotent `alreadyRecorded` answer — or an unparseable body stays
+    // null = unknown; the pane must not read either as "registered".
+    const recorded = (await saved.json().catch(() => null)) as {
+      marketing?: { registered: boolean; reason?: string } | null;
+    } | null;
+    setPendingEvmRecord(null);
+    // `mint` carries the market's identity on whichever chain it lives on:
+    // a base58 mint on Solana, the ERC-20 address on Robinhood. Same field,
+    // same meaning — the success pane needs no chain branch.
+    setSuccess({
+      mint: token,
+      signature: txHash,
+      marketing: recorded?.marketing ?? null,
+      // Mirrors the hardcoded `marketingAllocationBps: 0` in the body.
+      marketingRequested: false,
+    });
+  }
+
+  /** Re-post the kept record body for a market that is already live. */
+  async function retryEvmRecord() {
+    const pending = pendingEvmRecord;
+    if (!pending || retryingEvmRecord) return;
+    setRetryingEvmRecord(true);
+    try {
+      const saved = await postEvmRecord(pending.body);
+      if (!saved.ok) {
+        const body = (await saved.json().catch(() => null)) as { error?: string; message?: string } | null;
+        const retryable = isTransientEvmRecordFailure(saved.status, body);
+        // A deterministic refusal on retry ends the retry loop: drop the kept
+        // body (and with it the button and the submit block).
+        if (!retryable) setPendingEvmRecord(null);
+        setError(evmRecordFailureMessage(pending.token, body, retryable));
+        return;
+      }
+      setError(null);
+      await finishEvmRecord(saved, pending.token, pending.txHash);
+    } catch (e) {
+      // Network fault: the same body can still succeed.
+      setError(evmRecordFailureMessage(pending.token, { message: e instanceof Error ? e.message : String(e) }, true));
+    } finally {
+      setRetryingEvmRecord(false);
     }
   }
 
@@ -3640,10 +3739,14 @@ export function LaunchCreateInline({
               tone="green"
               title="Tokenized agent"
               subtitle="Automated buybacks and burns."
-              info="Turns your coin into an AI agent that uses the creator's share of the fee split to automatically buy back and burn supply over time."
+              info="Turns your coin into an AI agent that uses the creator's share of the fee split to buy back and burn supply over time. Coming soon — it isn't connected yet, so it can't be switched on."
               on={agentEnabled}
-              onToggle={() => setAgentEnabled((v) => !v)}
+              onToggle={() => {
+                if (!AGENT_COMING_SOON) setAgentEnabled((v) => !v);
+              }}
               accent={A}
+              disabled={AGENT_COMING_SOON}
+              badge="Coming soon"
             />
         {agentEnabled && (
           <div className="space-y-3">
@@ -4073,7 +4176,18 @@ export function LaunchCreateInline({
         {error && (
           <div className="rounded-2xl border border-rose-400/45 bg-rose-500/10 px-4 py-3 text-[12.5px] text-rose-200 font-semibold inline-flex items-start gap-2 w-full">
             <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-            <span>{error}</span>
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+            {pendingEvmRecord && (
+              <button
+                type="button"
+                onClick={() => void retryEvmRecord()}
+                disabled={retryingEvmRecord}
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 px-3 py-1.5 text-[12px] font-bold text-rose-100 ring-1 ring-inset ring-rose-400/40 transition hover:bg-rose-500/30 disabled:opacity-60"
+              >
+                {retryingEvmRecord ? <Loader2 size={12} className="animate-spin" /> : null}
+                {retryingEvmRecord ? "Recording…" : "Retry recording"}
+              </button>
+            )}
           </div>
         )}
         {submitting && evmStep && (

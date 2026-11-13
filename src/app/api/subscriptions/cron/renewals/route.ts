@@ -116,6 +116,11 @@ async function runRenewals() {
       method: "SOLANA",
       status: { in: ["ACTIVE", "GRACE_PERIOD"] },
       currentPeriodEnd: { gt: now, lte: tPlus24h },
+      // A cancelled sub is never nudged to pay. The cancel route leaves a
+      // USDC row ACTIVE with canceledAt stamped until its paid period ends,
+      // so without this a user who cancelled was told "your badge renews in
+      // 24h — renew". A later payment clears canceledAt (solana/create).
+      canceledAt: null,
       // Only fire once per period — renewalPromptedAt is reset on each
       // successful renewal. We treat any non-null value as "already
       // prompted for this period".
@@ -169,18 +174,27 @@ async function runRenewals() {
       status: "ACTIVE",
       currentPeriodEnd: { lte: now },
     },
-    select: { id: true },
+    select: { id: true, canceledAt: true },
     take: 500,
   });
+
+  // A row the user CANCELLED (canceledAt stamped, left ACTIVE to run out
+  // its paid period) ends here — straight to CANCELED. Rolling it into
+  // GRACE_PERIOD gave a cancelled user a free extra day of badge past the
+  // period they paid for, a catch-up window for a renewal they declined.
+  const canceledIds = overdue.filter((s) => s.canceledAt !== null).map((s) => s.id);
+  const lapsingIds = overdue.filter((s) => s.canceledAt === null).map((s) => s.id);
 
   // One statement, not 500 round-trips: every row takes the identical
   // status + grace window and the ids were just read under this same
   // clock, so the per-row loop bought no isolation — only latency.
+  // `status: "ACTIVE"` is re-asserted so a row a webhook moved in between
+  // is not dragged back.
   let graced = 0;
-  if (overdue.length) {
+  if (lapsingIds.length) {
     try {
       const rolled = await prisma.subscription.updateMany({
-        where: { id: { in: overdue.map((s) => s.id) } },
+        where: { id: { in: lapsingIds }, status: "ACTIVE", canceledAt: null },
         data: {
           status: "GRACE_PERIOD",
           gracePeriodEndsAt: new Date(now.getTime() + ONE_DAY_MS),
@@ -189,6 +203,18 @@ async function runRenewals() {
       graced = rolled.count;
     } catch (e) {
       console.error("[renewals] grace rollover failed", (e as Error).message);
+    }
+  }
+  let canceledAtPeriodEnd = 0;
+  if (canceledIds.length) {
+    try {
+      const ended = await prisma.subscription.updateMany({
+        where: { id: { in: canceledIds }, status: "ACTIVE", canceledAt: { not: null } },
+        data: { status: "CANCELED", gracePeriodEndsAt: null },
+      });
+      canceledAtPeriodEnd = ended.count;
+    } catch (e) {
+      console.error("[renewals] cancel-at-period-end failed", (e as Error).message);
     }
   }
 
@@ -311,6 +337,7 @@ async function runRenewals() {
     prompted,
     overdueScanned: overdue.length,
     graced,
+    canceledAtPeriodEnd,
     orgsPastDue,
     orgsFreeRenewed,
     orgRenewalQuotes,

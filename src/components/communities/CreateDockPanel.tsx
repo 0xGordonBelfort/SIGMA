@@ -27,7 +27,8 @@ import { cn } from "@/lib/utils";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { Avatar } from "@/components/ui/Avatar";
-import { BadgeRow } from "@/components/org/BadgeIcon";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { usePeopleSearch } from "@/components/messages/usePeoplePicker";
 import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
 import { demoExtrasFor } from "@/lib/communities/demo";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
@@ -125,15 +126,30 @@ export function FratCreateForm({
         ? `Payouts need ${PAYOUT_MIN_VERIFIED} Verified members registered.`
         : null;
 
-  // Demo-layer honesty: the canonical cast only surfaces for a viewer whose
-  // demo switch is on (or plain `next dev` without the beta flag);
-  // switch-off create shows an honestly-empty picker until a real
-  // user-search API exists.
-  const offerPool =
-    demo || (!DEMO_MODE && process.env.NODE_ENV === "development")
-      ? FRAT_POOL
-      : [];
-  const norm = q.trim().toLowerCase();
+  // Real people come from the shared user search (/api/users/search, the
+  // New Message picker's source — badges included, so the Verified counter
+  // reads real attestation). The canonical demo cast is ADDED on top only
+  // for a viewer whose demo switch is on (or plain `next dev` without the
+  // beta flag). Before, switch-off create offered nobody at all, so Create
+  // could never enable and no real frat could be made.
+  const demoCast =
+    demo || (!DEMO_MODE && process.env.NODE_ENV === "development");
+  const { results: searchResults, searching } = usePeopleSearch(q);
+  const offerPool = useMemo(() => {
+    const demoPool = demoCast ? FRAT_POOL : [];
+    const real: FratPickVM[] = searchResults.map((u) => ({
+      handle: u.username,
+      displayName: u.displayName ?? u.username,
+      avatarUrl: u.avatarUrl,
+      badges: (u as { badges?: UserBadge[] }).badges ?? [],
+    }));
+    const demoHandles = new Set(demoPool.map((u) => u.handle));
+    return [...demoPool, ...real.filter((u) => !demoHandles.has(u.handle))];
+  }, [demoCast, searchResults]);
+  // '@alice' is how the placeholder invites a search; handles are stored
+  // without the sigil (the server search strips it too), so strip it here
+  // or every real result is filtered out locally.
+  const norm = q.trim().toLowerCase().replace(/^[@$]+/, "");
   const pool = useMemo(
     () =>
       offerPool.filter(
@@ -417,9 +433,11 @@ export function FratCreateForm({
           })}
           {pool.length === 0 && (
             <p className="px-2.5 py-6 text-center text-[12.5px] text-ink-500">
-              {offerPool.length === 0
-                ? "Member search is coming online — no one to register yet."
-                : `No member matches “${q.trim()}”.`}
+              {!norm
+                ? "Search for teammates by @handle or name."
+                : searching
+                  ? "Searching…"
+                  : `No member matches “${q.trim()}”.`}
             </p>
           )}
         </div>

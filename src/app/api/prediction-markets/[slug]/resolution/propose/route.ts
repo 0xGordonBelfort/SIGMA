@@ -5,7 +5,9 @@
 // narrow — see canPropose in lib/predictions/oracle/policy.
 //
 // ⚠️ THE CREATOR CANNOT SIMPLY DECIDE, AND THAT IS THE POINT.
-//   AUTOMATED       — refused outright. A feed decides; nobody proposes.
+//   AUTOMATED       — refused outright. A feed decides; nobody proposes a
+//                     side. Moderation may propose a VOID (with a window)
+//                     once the resolver has stalled past AUTOMATED_STALL_MS.
 //   BONDED_CREATOR  — the creator may propose, but only against a bond that
 //                     is slashed if the call is overturned.
 //   DISPUTE_ONLY    — moderation proposes, and the window plus arbitration is
@@ -105,7 +107,13 @@ export async function POST(
     ? requiredBondFor(market)
     : null;
 
-  const permitted = await canUserPropose({ market, userId: user.id, isAdmin, bondRaw });
+  const permitted = await canUserPropose({
+    market,
+    userId: user.id,
+    isAdmin,
+    bondRaw,
+    isVoid: body.isVoid,
+  });
   if (!permitted.ok) {
     // 403 for "not you", 409 for "nobody, by design" — an AUTOMATED market
     // refusing every proposer is a state, not a permission problem.
@@ -141,6 +149,10 @@ export async function POST(
     source: body.source,
     evidence: body.evidence ?? "",
     bondRaw,
+    // A manual proposal on an AUTOMATED market (the stall void) is a human
+    // call, so it gets a dispute window like every other human call — never
+    // the instant-FINAL path reserved for an exact feed reading.
+    forceWindow: source === "AUTOMATED",
   });
   if (!result.ok) {
     const status = result.code === "TOO_EARLY" ? 425 : 409;

@@ -59,6 +59,17 @@ function mapStripeStatus(
   }
 }
 
+/** mapStripeStatus for the ORG rail. OrgStatus has no EXPIRED, so Stripe
+ *  "unpaid" lands on PAST_DUE (the org enum's overdue state). null = leave
+ *  the org's status untouched. Used by every org write so a redelivered
+ *  event can never hardcode ACTIVE over a CANCELED org. */
+function mapStripeOrgStatus(
+  status: Stripe.Subscription.Status
+): "ACTIVE" | "PAST_DUE" | "CANCELED" | null {
+  const m = mapStripeStatus(status);
+  return m === "EXPIRED" ? "PAST_DUE" : m;
+}
+
 /**
  * One-live-Matrix-sub-per-user backstop, enforced at the point money
  * actually binds to state. The checkout routes' 409 guard is check-then-
@@ -177,10 +188,71 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
           (i) => i.price.id === process.env.STRIPE_PRICE_ID_ORG_SEAT
         );
 
+        // Never orphan a previous subscription: if the org was bound to a
+        // DIFFERENT one, cancel it before overwriting the binding, or it
+        // keeps billing the owner every month alongside this one (the
+        // Matrix branch's duplicate-cancel, applied to orgs).
+        const priorOrg = await prisma.organization.findUnique({
+          where: { id: orgId },
+          select: { stripeSubscriptionId: true, status: true },
+        });
+        const priorSubId = priorOrg?.stripeSubscriptionId;
+        const sessionSubDead =
+          stripeSub.status === "canceled" || stripeSub.status === "incomplete_expired";
+        // An UNBOUND org that is ACTIVE is running on something other than
+        // card billing (the USDC confirm clears the Stripe columns in the
+        // same write that activates it). A redelivered session event for
+        // the subscription it left behind must not rebind it and stamp
+        // CANCELED over that ACTIVE status.
+        if (!priorSubId && priorOrg?.status === "ACTIVE" && sessionSubDead) {
+          console.warn(
+            `[stripe] org ${orgId}: checkout.session.completed for ${subId} ` +
+              `(${stripeSub.status}) while the org is ACTIVE with no card ` +
+              `binding; not rebinding.`
+          );
+          break;
+        }
+        if (priorSubId && priorSubId !== subId) {
+          // Which one is newer? A REDELIVERED session event for an older
+          // subscription must neither cancel nor unbind the newer one the
+          // org has since moved to — only an older binding is superseded.
+          // Only a subscription Stripe says does not exist counts as gone;
+          // any other lookup failure throws so Stripe redelivers, rather
+          // than overwriting the binding and orphaning a live subscription.
+          const prior = await stripe.subscriptions
+            .retrieve(priorSubId)
+            .catch((err: unknown) => {
+              if ((err as { code?: string } | null)?.code === "resource_missing") {
+                return null;
+              }
+              throw err;
+            });
+          if (prior && prior.created > stripeSub.created) {
+            console.warn(
+              `[stripe] org ${orgId}: stale checkout.session.completed for ` +
+                `${subId}; the org is bound to newer subscription ${priorSubId}.`
+            );
+            break;
+          }
+          if (prior && prior.status !== "canceled" && prior.status !== "incomplete_expired") {
+            await stripe.subscriptions.cancel(priorSubId).catch((e) => {
+              console.warn(
+                `[stripe] org ${orgId}: could not cancel superseded subscription ${priorSubId}:`,
+                e
+              );
+            });
+          }
+        }
+
+        // Status from the LIVE subscription we just retrieved, never a
+        // hardcoded ACTIVE: Stripe retries for days and does not order
+        // events, so a session event redelivered after
+        // customer.subscription.deleted would otherwise revive a CANCELED org.
+        const sessionOrgStatus = mapStripeOrgStatus(stripeSub.status);
         await prisma.organization.update({
           where: { id: orgId },
           data: {
-            status: "ACTIVE",
+            ...(sessionOrgStatus ? { status: sessionOrgStatus } : {}),
             stripeSubscriptionId: subId,
             stripeCustomerId: stripeSub.customer as string,
             baseSubscriptionItem: baseItem?.id ?? null,
@@ -331,12 +403,59 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
       // Binding here is safe against the late session event: that handler's
       // organization.update is an idempotent write to the same columns.
       if (!org) {
+        // A failed lookup of the org's CURRENT binding must reach Stripe as a
+        // 500 (so it redelivers) instead of being swallowed by the catch below:
+        // treating it as "bound is gone" would rebind the org to this invoice's
+        // subscription and orphan the live one (and its seat item).
+        let boundLookupError: unknown = null;
         try {
           const recovered = await stripe.subscriptions.retrieve(subId);
           const orgId = recovered.metadata?.orgId;
-          if (orgId) {
+          // A canceled / expired subscription is never (re)bound: its late
+          // invoice (a dunning invoice still collected, or a redelivery)
+          // would otherwise stamp CANCELED over an org that has since moved
+          // to USDC billing (whose confirm nulls stripeSubscriptionId).
+          const recoveredDead =
+            recovered.status === "canceled" ||
+            recovered.status === "incomplete_expired";
+          if (orgId && recoveredDead) {
+            console.warn(
+              `[stripe] org ${orgId}: invoice.paid for ${subId} ` +
+                `(${recovered.status}); not rebinding a dead subscription.`
+            );
+          }
+          if (orgId && !recoveredDead) {
             const byId = await prisma.organization.findUnique({ where: { id: orgId } });
-            if (byId) {
+            // Bind only when the org has no LIVE subscription of its own: an
+            // orphan's invoice must never steal the binding (and with it the
+            // seat item) from the subscription the org actually runs on.
+            let boundIsLive = false;
+            if (byId?.stripeSubscriptionId && byId.stripeSubscriptionId !== subId) {
+              // Same rule as checkout.session.completed: only a
+              // subscription Stripe says does not exist counts as gone; any
+              // other failure (transient Stripe / network error) aborts the
+              // event so Stripe redelivers, never a rebind.
+              const bound = await stripe.subscriptions
+                .retrieve(byId.stripeSubscriptionId)
+                .catch((err: unknown) => {
+                  if ((err as { code?: string } | null)?.code === "resource_missing") {
+                    return null;
+                  }
+                  boundLookupError = err;
+                  throw err;
+                });
+              boundIsLive =
+                !!bound &&
+                bound.status !== "canceled" &&
+                bound.status !== "incomplete_expired";
+              if (boundIsLive) {
+                console.warn(
+                  `[stripe] org ${byId.id}: invoice.paid for ${subId} while bound ` +
+                    `to live subscription ${byId.stripeSubscriptionId}; not rebinding.`
+                );
+              }
+            }
+            if (byId && !boundIsLive) {
               const customerId =
                 typeof invoice.customer === "string"
                   ? invoice.customer
@@ -356,6 +475,10 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
             }
           }
         } catch (e) {
+          // The bound-subscription lookup failed for a reason other than
+          // "does not exist": rethrow so the route returns 500 and Stripe
+          // retries, rather than ACKing with nothing written.
+          if (boundLookupError !== null && e === boundLookupError) throw e;
           // A failed recovery must not swallow the invoice — fall through to
           // the existing behaviour rather than throwing away the event.
           console.error(`[stripe] org self-heal failed for ${subId}:`, e);
@@ -364,10 +487,14 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
 
       if (org) {
         const stripeSub = await stripe.subscriptions.retrieve(subId);
+        // Same rule as the personal branch: the live Stripe status, mapped,
+        // never a hardcoded ACTIVE — a redelivered invoice.paid arriving
+        // after customer.subscription.deleted must not resurrect the org.
+        const paidOrgStatus = mapStripeOrgStatus(stripeSub.status);
         await prisma.organization.update({
           where: { id: org.id },
           data: {
-            status: "ACTIVE",
+            ...(paidOrgStatus ? { status: paidOrgStatus } : {}),
             currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
           },
         });
@@ -650,9 +777,7 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
       // "your payment is overdue" renewal card) rather than
       // PENDING_PAYMENT, which reads as "set up but not yet billed".
       // currentPeriodEnd still refreshes on every event.
-      const orgMapped = mapStripeStatus(sub.status);
-      const orgStatus =
-        orgMapped === "EXPIRED" ? ("PAST_DUE" as const) : orgMapped;
+      const orgStatus = mapStripeOrgStatus(sub.status);
       await prisma.organization
         .update({
           where: { stripeSubscriptionId: sub.id },

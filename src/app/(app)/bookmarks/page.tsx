@@ -5,7 +5,7 @@ import { demoBookmarkedPosts } from "@/lib/bookmarks/demoBookmarks";
 import {
   feedPostInclude,
   shapePosts,
-  visibleAuthorWhere,
+  savedPostsWhere,
   type ShapedPost,
 } from "@/lib/posts";
 import {
@@ -38,7 +38,7 @@ export default async function BookmarksPage() {
   // reference, not a licence to keep serving an author who has since turned
   // protection on.
   const bookmarks = await prisma.bookmark.findMany({
-    where: { userId: user.id, post: visibleAuthorWhere(user.id) },
+    where: { userId: user.id, post: await savedPostsWhere(user.id) },
     orderBy: { createdAt: "desc" },
     take: 50,
     include: { post: { include: feedPostInclude(user.id) } },

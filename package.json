@@ -15,7 +15,7 @@
     "clean": "rm -rf .next \".next/cache\" \".next/cache 2\" \".next/static 2\" \".next/types 2\" node_modules/.cache",
     "clean:dist": "rm -rf .next node_modules/.cache",
     "dist:size": "du -sh .next .next-* 2>/dev/null; du -sh .next-*/cache/webpack 2>/dev/null",
-    "db:push": "prisma db push",
+    "db:push": "node -e \"console.error('npm run db:push is RETIRED: prisma db push is never run against the shared database. Schema changes go through hand-applied, additive-only SQL reviewed by the founder.');process.exit(1)\"",
     "db:migrate": "prisma migrate dev",
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",

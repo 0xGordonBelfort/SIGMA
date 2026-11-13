@@ -19,6 +19,18 @@ export async function updateSession(request: NextRequest) {
 
   let supabaseResponse = NextResponse.next({ request });
 
+  // ── API ROUTES SKIP THE AUTH ROUND-TRIP HERE ──
+  // getUser() below is a network call to Supabase Auth, and its result is
+  // only used for the page redirects further down — no /api path is in
+  // protectedPaths or is an auth route. Every API handler resolves the user
+  // itself (getCurrentUser → the server client's own getUser, which also
+  // refreshes and re-writes the session cookies from inside the route
+  // handler), so running it here too doubled the Auth round-trips on every
+  // API call, polling routes included.
+  if (pathname === "/api" || pathname.startsWith("/api/")) {
+    return supabaseResponse;
+  }
+
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,

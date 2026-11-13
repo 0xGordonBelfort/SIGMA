@@ -30,7 +30,6 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import { Check, Copy, Globe2, Wallet } from "lucide-react";
 // `Wallet` is still used inside the Sigma Wallet card header below.
 // `Globe2` is the icon on the single "Browse Sigma" CTA. Other icons
@@ -45,17 +44,16 @@ import {
 } from "@/lib/ledger/useLedgerBalance";
 
 export function WelcomeScreen({
-  /** The handle already on the row, so the card is right even when the
-   *  screen is opened without the `?handle=` query the signup flow used
-   *  to append. The query still wins when present. */
+  /** The handle on the user's row — the ONLY source. A `?handle=` query
+   *  used to override it, so anyone could link someone to a screen saying
+   *  "your handle is @whatever". */
   fallbackHandle,
 }: {
   fallbackHandle?: string;
 }) {
   // USD-first: balance pills denominate in dollars at the live rate.
   const { price: wsSolUsd } = useSolUsd();
-  const params = useSearchParams();
-  const handle = (params.get("handle") ?? fallbackHandle ?? "").trim();
+  const handle = (fallbackHandle ?? "").trim();
   // `?fresh=1` means the user just signed up — first impression. We
   // could swap copy here for a returning-user scenario but for now
   // the screen reads well in both contexts.

@@ -32,6 +32,7 @@ import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { TIERS, TIER_LIST, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
 import { VAULT_COST_BY_TIER, VAULT_COST_MAX } from "@/lib/diamonds/vault";
 import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
+import { InlineError } from "@/components/wallet/PanelDashboardTab";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
   PortfolioData,
@@ -41,6 +42,8 @@ import type {
   ActivityKind,
   PortfolioPnlVM,
   PortfolioRewardsVM,
+  CollectibleVM,
+  NftCollectibleVM,
 } from "@/lib/portfolio/types";
 import type { PortfolioTab } from "./PortfolioTabs";
 
@@ -208,16 +211,25 @@ export function TokenRow({
         </div>
       ) : null}
       <div className="text-right">
-        <div className="text-[15px] font-extrabold tabular-nums text-white">
-          {formatUsd(holding.valueUsd)}
+        {/* An UNPRICED holding (no indexed price yet) is a real position
+            with an unknown value: "—", never a confident $0 / +0.0%. */}
+        <div
+          className="text-[15px] font-extrabold tabular-nums text-white"
+          title={holding.unpriced ? "Not priced yet" : undefined}
+        >
+          {holding.unpriced ? "\u2014" : formatUsd(holding.valueUsd)}
         </div>
         {/* ⚠️ A PERCENTAGE IS A METRIC, NOT A CAPTION. 11px semibold was the
             same weight as the muted notes beside it, so the figure people
             actually scan for read as secondary text. tabular-nums so a column
             of them aligns. Same change on the LP APR below. */}
-        <div className={cn("text-[13px] font-bold tabular-nums", deltaColor(holding.change24hPct))}>
-          {formatPct(holding.change24hPct)}
-        </div>
+        {holding.unpriced ? (
+          <div className="text-[13px] font-bold tabular-nums text-ink-500">not priced yet</div>
+        ) : (
+          <div className={cn("text-[13px] font-bold tabular-nums", deltaColor(holding.change24hPct))}>
+            {formatPct(holding.change24hPct)}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -364,15 +376,23 @@ export function LpRow({
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-bold text-white">{pos.ticker} pool</div>
         <div className="text-[12px] tabular-nums text-ink-400">
-          Share {pos.sharePct.toFixed(2)}% · {formatUsd(pos.feesEarnedUsd)} fees
+          Share {pos.sharePct.toFixed(2)}% ·{" "}
+          {pos.feesEarnedUsd == null
+            ? "fees not tracked yet"
+            : `${formatUsd(pos.feesEarnedUsd)} fees`}
         </div>
       </div>
       <div className="text-right">
         <div className="text-[15px] font-extrabold tabular-nums text-white">
           {formatUsd(pos.valueUsd)}
         </div>
-        <div className="text-[13px] font-bold tabular-nums text-green-400">
-          APR {pos.aprPct.toFixed(1)}%
+        <div
+          className={cn(
+            "text-[13px] font-bold tabular-nums",
+            pos.aprPct == null ? "text-ink-500" : "text-green-400"
+          )}
+        >
+          APR {pos.aprPct == null ? "\u2014" : `${pos.aprPct.toFixed(1)}%`}
         </div>
       </div>
       {withActions ? (
@@ -492,14 +512,66 @@ export function CollectibleCard({
   );
 }
 
+/* ── NFT card (a piece from a Sigma collection) ────────────────────── */
+
+const NFT_CHAIN_LABEL: Record<NftCollectibleVM["chain"], string> = {
+  solana: "Solana",
+  ethereum: "Ethereum",
+  robinhood: "Robinhood",
+};
+
+export function NftCollectibleCard({ nft }: { nft: NftCollectibleVM }) {
+  return (
+    <Link
+      href={nft.href}
+      className="group relative block overflow-hidden rounded-2xl border border-ink-700 transition-transform duration-150 ease-out will-change-transform hover:-translate-y-0.5"
+    >
+      <div className="aspect-square bg-ink-850">
+        {nft.imageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={nft.imageUrl}
+            alt={nft.name}
+            className="h-full w-full object-cover"
+            loading="lazy"
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center text-ink-500">
+            <Gem size={28} />
+          </div>
+        )}
+      </div>
+      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-3 pb-2.5 pt-6">
+        <div className="truncate text-[12px] font-bold text-white">{nft.name}</div>
+        <div className="truncate text-[11px] text-ink-400">
+          {nft.collectionName} · {NFT_CHAIN_LABEL[nft.chain]}
+        </div>
+      </div>
+    </Link>
+  );
+}
+
+/** One card for either collectible kind. */
+function AnyCollectibleCard({ c }: { c: CollectibleVM }) {
+  return c.kind === "nft" ? (
+    <NftCollectibleCard nft={c} />
+  ) : (
+    <CollectibleCard tier={c.tier} serial={c.serial} />
+  );
+}
+
 /* ── Panels ────────────────────────────────────────────────────────── */
 
 export function OverviewPanel({
   data,
   onTab,
+  onRetryCollectibles,
 }: {
   data: PortfolioData;
   onTab: (t: PortfolioTab) => void;
+  /** Set ONLY when the collectibles read failed on its own (the other legs
+   *  loaded): the strip shows that slice's error + Retry. */
+  onRetryCollectibles?: () => void;
 }) {
   const topTokens = data.tokens.slice(0, 3);
   const topLp = data.lpPositions.slice(0, 2);
@@ -637,10 +709,18 @@ export function OverviewPanel({
       {/* Diamonds & collectibles strip */}
       <section>
         <SectionHeader title="Diamonds & collectibles" />
+        {onRetryCollectibles && (
+          <div className="mb-3">
+            <InlineError
+              message="Couldn't load your collectibles."
+              onRetry={onRetryCollectibles}
+            />
+          </div>
+        )}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <GreenDiamondCard greenDiamonds={data.greenDiamonds} />
           {data.collectibles.slice(0, 3).map((c) => (
-            <CollectibleCard key={c.id} tier={c.tier} serial={c.serial} />
+            <AnyCollectibleCard key={c.id} c={c} />
           ))}
         </div>
       </section>
@@ -782,22 +862,34 @@ export function DiamondsPanel({ data }: { data: PortfolioData }) {
   );
 }
 
-export function CollectiblesPanel({ data }: { data: PortfolioData }) {
-  // "solana" is a FACT here, not a default: collectiblesFloorSol is SOL by construction (portfolio/types.ts) and
-  // CollectibleVM carries no chain.
-  // If an EVM leg is ever added to this surface, it needs its OWN rate.
+export function CollectiblesPanel({
+  data,
+  onRetryCollectibles,
+}: {
+  data: PortfolioData;
+  /** Set ONLY when the collectibles read failed on its own: the panel shows
+   *  the error + Retry instead of asserting "No NFTs yet". */
+  onRetryCollectibles?: () => void;
+}) {
+  // "solana" is a FACT here, not a default: collectiblesFloorSol is SOL by construction (portfolio/types.ts)
+  // — it is the DIAMOND floor. NFT pieces carry their own chain but no floor
+  // (no listing source values a held piece), so they never touch this rate.
+  // If an EVM floor is ever added to this surface, it needs its OWN rate.
   const usd = useUsdDisplay("solana");
-  const [filter, setFilter] = useState<DiamondTier | "all">("all");
+  const [filter, setFilter] = useState<DiamondTier | "all" | "nft">("all");
   const visible = useMemo(
     () =>
       filter === "all"
         ? data.collectibles
-        : data.collectibles.filter((c) => c.tier === filter),
+        : filter === "nft"
+          ? data.collectibles.filter((c) => c.kind === "nft")
+          : data.collectibles.filter((c) => c.kind !== "nft" && c.tier === filter),
     [data.collectibles, filter]
   );
 
-  const FILTERS: { key: DiamondTier | "all"; label: string }[] = [
+  const FILTERS: { key: DiamondTier | "all" | "nft"; label: string }[] = [
     { key: "all", label: "All" },
+    { key: "nft", label: "NFTs" },
     { key: "gold", label: "Gold" },
     { key: "blue", label: "Blue" },
     { key: "green", label: "Green" },
@@ -810,7 +902,7 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
         action={
           <span className="text-sm font-semibold text-ink-400">
             {/* A 0 floor is the unknown slot (no floor feed), not a price: "—". */}
-            {data.collectibles.length} owned · floor{" "}
+            {onRetryCollectibles ? "\u2014" : data.collectibles.length} owned · floor{" "}
             {data.collectiblesFloorSol > 0 ? usd.compact(data.collectiblesFloorSol) : "\u2014"}
           </span>
         }
@@ -818,7 +910,7 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
       <div className="mb-4 inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1">
         {FILTERS.map((f) => {
           const active = f.key === filter;
-          const rgb = f.key === "all" ? null : TIERS[f.key].rgb;
+          const rgb = f.key === "all" || f.key === "nft" ? null : TIERS[f.key].rgb;
           return (
             <button
               key={f.key}
@@ -841,17 +933,29 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
           );
         })}
       </div>
+      {onRetryCollectibles && (
+        <div className="mb-4">
+          <InlineError
+            message="Couldn't load your collectibles."
+            onRetry={onRetryCollectibles}
+          />
+        </div>
+      )}
       {visible.length > 0 ? (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
           {visible.map((c) => (
-            <CollectibleCard key={c.id} tier={c.tier} serial={c.serial} />
+            <AnyCollectibleCard key={c.id} c={c} />
           ))}
         </div>
-      ) : (
+      ) : onRetryCollectibles ? null : (
         <EmptyState
           icon={<Gem size={22} />}
-          title="No collectibles in this tier"
-          body="Win rare diamonds in The Vault, then they show up here."
+          title={filter === "nft" ? "No NFTs yet" : "No collectibles in this tier"}
+          body={
+            filter === "nft"
+              ? "Mint a piece from a Sigma collection and it shows up here."
+              : "Win rare diamonds in The Vault, then they show up here."
+          }
         />
       )}
     </section>
@@ -867,12 +971,20 @@ export function LiquidityPanel({ data }: { data: PortfolioData }) {
   const totalValue: number | null = anyUnvalued
     ? null
     : data.lpPositions.reduce((s, p) => s + (p.valueUsd ?? 0), 0);
-  const totalFees = data.lpPositions.reduce((s, p) => s + p.feesEarnedUsd, 0);
+  // Fees / APR are NULL where they are not tracked (the real /api/portfolio/lp
+  // has no fee-accrual read layer) — one untracked row makes both roll-ups
+  // unknown, the same rule as an unvalued position.
+  const anyUntracked = data.lpPositions.some(
+    (p) => p.feesEarnedUsd == null || p.aprPct == null
+  );
+  const totalFees: number | null = anyUntracked
+    ? null
+    : data.lpPositions.reduce((s, p) => s + (p.feesEarnedUsd ?? 0), 0);
   // Value-weighted blended APR — the honest way to roll up per-pool rates.
-  const blendedApr: number | null = anyUnvalued
+  const blendedApr: number | null = anyUnvalued || anyUntracked
     ? null
     : totalValue != null && totalValue > 0
-      ? data.lpPositions.reduce((s, p) => s + (p.valueUsd ?? 0) * p.aprPct, 0) /
+      ? data.lpPositions.reduce((s, p) => s + (p.valueUsd ?? 0) * (p.aprPct ?? 0), 0) /
         totalValue
       : 0;
   // Computed, not lpPositions[0] — the real /api/portfolio/lp sorts by value but
@@ -891,7 +1003,8 @@ export function LiquidityPanel({ data }: { data: PortfolioData }) {
         demo={data.demo}
         action={
           <span className="text-sm font-semibold text-ink-400">
-            {formatUsd(totalValue)} · {formatUsd(totalFees)} fees
+            {formatUsd(totalValue)} ·{" "}
+            {totalFees == null ? "fees not tracked yet" : `${formatUsd(totalFees)} fees`}
           </span>
         }
       />
@@ -901,13 +1014,13 @@ export function LiquidityPanel({ data }: { data: PortfolioData }) {
           <PnlCell
             label="Fees earned"
             value={formatUsd(totalFees)}
-            sub="to date"
+            sub={totalFees == null ? "not tracked yet" : "to date"}
             valueClass="text-green-400"
           />
           <PnlCell
             label="Blended APR"
             value={blendedApr == null ? "—" : `${blendedApr.toFixed(1)}%`}
-            sub="value-weighted"
+            sub={anyUntracked ? "not tracked yet" : "value-weighted"}
             valueClass="text-green-400"
           />
           <PnlCell

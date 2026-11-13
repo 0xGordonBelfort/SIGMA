@@ -10,6 +10,10 @@
 //   3. Type a grant amount + a short reason → Distribute, which
 //      POSTs to /api/points/gift (the same endpoint GiftPointsModal
 //      uses) and records a real PointGift row.
+//   4. Or switch the currency to GREEN DIAMONDS — the Vault's scan
+//      currency (User.greenDiamonds), a different ledger from Diamond
+//      Points — which POSTs to /api/diamonds/rewards/grant (same
+//      canGiftPoints gate, DiamondReward audit row, 24h mint ceiling).
 //
 // Visual language stays consistent with the rest of the redesigned
 // admin canvas: cue-card chrome, ink-900 wells, green focus + ring,
@@ -33,20 +37,56 @@ interface UserHit {
   createdAt: string;
 }
 
-export function DistributePointsPanel() {
+/** Server cap per gift (POST /api/points/gift: z.number().int().min(1).max(1000)). */
+const MAX_GRANT = 1000;
+/** Server cap per Green Diamond grant (POST /api/diamonds/rewards/grant: max 100_000). */
+const MAX_GREEN_GRANT = 100_000;
+
+type GrantCurrency = "points" | "green";
+
+/** Viewer copy for the two grant endpoints' error codes — never a raw code. */
+const GRANT_ERROR_COPY: Record<string, string> = {
+  FORBIDDEN: "This account isn't enabled to grant points.",
+  CANNOT_GIFT_SELF: "You can't grant to your own account.",
+  CANNOT_GRANT_SELF: "You can't grant to your own account.",
+  RECIPIENT_NOT_FOUND: "That account no longer exists.",
+  RECIPIENT_FROZEN: "That account is frozen — grants are paused for it.",
+  RATE_LIMITED: "Too many grants in a short time — try again in a bit.",
+  DAILY_GRANT_CAP: "You've reached the 24-hour Green Diamond grant ceiling.",
+  UNAUTHORIZED: "Your session expired — sign in again.",
+};
+
+export function DistributePointsPanel({
+  canGift,
+}: {
+  /** User.canGiftPoints — /api/points/gift 403s without it, and nothing in
+   *  the app can set it (DB-only). Admins without it used to get the full
+   *  tool and a bare "FORBIDDEN" on submit. */
+  canGift: boolean;
+}) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<UserHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [selected, setSelected] = useState<UserHit | null>(null);
 
+  const [currency, setCurrency] = useState<GrantCurrency>("points");
   const [grantAmount, setGrantAmount] = useState("100");
   const [grantReason, setGrantReason] = useState("");
   const [granting, setGranting] = useState(false);
   const [grantError, setGrantError] = useState<string | null>(null);
   const [history, setHistory] = useState<
-    { id: string; username: string; amount: number; reason: string; at: number }[]
+    {
+      id: string;
+      username: string;
+      amount: number;
+      reason: string;
+      at: number;
+      currency: GrantCurrency;
+    }[]
   >([]);
+  const maxGrant = currency === "green" ? MAX_GREEN_GRANT : MAX_GRANT;
+  const unit = currency === "green" ? "green" : "pts";
 
   // Debounced search so each keystroke doesn't fan out to the
   // API. Resets the selected row on a new search so the grant
@@ -135,14 +175,18 @@ export function DistributePointsPanel() {
   async function distribute() {
     if (!selected || granting) return;
     const amt = Number(grantAmount);
-    if (!Number.isFinite(amt) || amt <= 0) return;
+    if (!Number.isInteger(amt) || amt < 1 || amt > maxGrant) return;
+    const grantCurrency = currency;
     setGranting(true);
     setGrantError(null);
     try {
       // Same endpoint + error grammar as GiftPointsModal — records a
       // real PointGift row that computePointsForUser(s) sums in.
       const reason = grantReason.trim();
-      const res = await fetch("/api/points/gift", {
+      // Green Diamonds go to the Vault ledger's own audited grant route.
+      const endpoint =
+        grantCurrency === "green" ? "/api/diamonds/rewards/grant" : "/api/points/gift";
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -153,7 +197,15 @@ export function DistributePointsPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error ?? `Grant failed (${res.status})`);
+        const code = typeof data.error === "string" ? data.error : "";
+        throw new Error(
+          GRANT_ERROR_COPY[code] ??
+            (res.status === 429
+              ? GRANT_ERROR_COPY.RATE_LIMITED
+              : /\s/.test(code)
+                ? code
+                : `Grant failed (${res.status})`)
+        );
       }
       setHistory((prev) =>
         [
@@ -163,14 +215,18 @@ export function DistributePointsPanel() {
             amount: amt,
             reason: reason || "—",
             at: Date.now(),
+            currency: grantCurrency,
           },
           ...prev,
         ].slice(0, 5)
       );
-      setSelected({
-        ...selected,
-        points: selected.points != null ? selected.points + amt : null,
-      });
+      // The Points tile shows Diamond Points; a Green grant doesn't move it.
+      if (grantCurrency === "points") {
+        setSelected({
+          ...selected,
+          points: selected.points != null ? selected.points + amt : null,
+        });
+      }
       setGrantReason("");
     } catch (err) {
       setGrantError((err as Error).message);
@@ -182,9 +238,20 @@ export function DistributePointsPanel() {
   const grantNum = Number(grantAmount);
   const canGrant =
     !!selected &&
-    Number.isFinite(grantNum) &&
-    grantNum > 0 &&
+    Number.isInteger(grantNum) &&
+    grantNum >= 1 &&
+    grantNum <= maxGrant &&
     !granting;
+
+  if (!canGift) {
+    return (
+      <p className="text-[13px] text-ink-300 leading-relaxed">
+        Point grants are limited to accounts with the gift-points permission,
+        and this admin account doesn&apos;t have it. The founder can enable it
+        for you.
+      </p>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -305,19 +372,54 @@ export function DistributePointsPanel() {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-[110px_1fr_auto] gap-2 mt-4">
+          {/* Currency — Diamond Points (leaderboard) or Green Diamonds
+              (the Vault's scan currency). Two ledgers, two endpoints. */}
+          <div
+            role="radiogroup"
+            aria-label="Grant currency"
+            className="mt-4 inline-flex rounded-[7px] border border-ink-700/80 bg-ink-950 p-0.5"
+          >
+            {(
+              [
+                { key: "points", label: "Diamond Points" },
+                { key: "green", label: "Green Diamonds" },
+              ] as const
+            ).map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                role="radio"
+                aria-checked={currency === c.key}
+                onClick={() => {
+                  setCurrency(c.key);
+                  setGrantError(null);
+                }}
+                className={cn(
+                  "h-7 px-3 rounded-[5px] text-[11.5px] font-extrabold transition",
+                  currency === c.key
+                    ? "bg-green-500/15 text-green-300"
+                    : "text-ink-400 hover:text-white"
+                )}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-[110px_1fr_auto] gap-2 mt-2">
             <div className="relative">
               <input
                 type="number"
                 inputMode="numeric"
                 min={1}
+                max={maxGrant}
                 step={1}
                 value={grantAmount}
                 onChange={(e) => setGrantAmount(e.target.value)}
                 className="w-full h-10 rounded-[7px] bg-ink-950 border border-ink-700/80 px-3 pr-10 text-[13px] font-extrabold tabular-nums text-white text-right focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
               />
               <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-ink-400 uppercase tracking-wider pointer-events-none">
-                pts
+                {unit}
               </span>
             </div>
             <input
@@ -388,7 +490,8 @@ export function DistributePointsPanel() {
                 <Check size={12} className="text-green-300 shrink-0" />
                 <div className="flex-1 min-w-0 truncate">
                   <span className="text-white font-bold">
-                    +{h.amount.toLocaleString()} pts
+                    +{h.amount.toLocaleString()}{" "}
+                    {h.currency === "green" ? "Green Diamonds" : "pts"}
                   </span>
                   <span className="text-ink-400"> to </span>
                   <span className="text-white font-bold">@{h.username}</span>

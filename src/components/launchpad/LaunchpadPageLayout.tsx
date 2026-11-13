@@ -405,6 +405,9 @@ export function LaunchpadPageLayout({
     [liveFair, livePresales]
   );
   const [createOpen, setCreateOpen] = useState(false);
+  // The chain a ?create= deep link asked for (`&chain=robinhood` from
+  // /create) — read once with the param, before it is stripped (audit F150).
+  const [createChain, setCreateChain] = useState<"solana" | "robinhood">("solana");
   // Trigger for the Sigma Predictions suggest-market drawer, flipped
   // on when the universal left-nav Create menu routes here with
   // ?create=prediction. Reset by the child once consumed.
@@ -851,8 +854,10 @@ export function LaunchpadPageLayout({
   //   • callout    → Sigma Terminal board (calls are made on a token
   //                  you pick there; there's no subject-less composer)
   const createParam = searchParams.get("create");
+  const createChainParam = searchParams.get("chain");
   useEffect(() => {
     if (!createParam) return;
+    setCreateChain(createChainParam === "robinhood" ? "robinhood" : "solana");
     let targetTab: LaunchpadTab = "dex";
     if (createParam === "coin") {
       targetTab = "dex"; // non-presale tab ⇒ FAIR_LAUNCH kind
@@ -874,7 +879,7 @@ export function LaunchpadPageLayout({
     }
     setActiveTab(targetTab);
     router.replace(`/launchpad?tab=${targetTab}`, { scroll: false });
-  }, [createParam, router]);
+  }, [createParam, createChainParam, router]);
 
   /* ── Right rail (Q-card tabs only) + full-width board ──────────── */
   const { setRightRail, setWideMode } = useRightRailOverride();
@@ -1319,6 +1324,7 @@ export function LaunchpadPageLayout({
       <Suspense fallback={null}>
         <LaunchCreateInline
           kind={isPresaleTab ? "PUMP_MAX" : "FAIR_LAUNCH"}
+          initialChain={createChain}
           onClose={() => setCreateOpen(false)}
           onSubmit={(payload) => {
             // eslint-disable-next-line no-console

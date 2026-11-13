@@ -24,6 +24,7 @@
 // settings page used; no schema changes.
 
 import Link from "next/link";
+import { Suspense } from "react";
 import {
   ArrowUpRight,
   Bell,
@@ -36,8 +37,9 @@ import {
 } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { referralLink } from "@/lib/appOrigin";
 import { Avatar } from "@/components/ui/Avatar";
-import { isAdminUser, FOUNDER_EMAIL } from "@/lib/admin";
+import { FOUNDER_EMAIL } from "@/lib/admin";
 import { hasReferralProgramAccess } from "@/lib/referral";
 import {
   REFERRAL_SUB_PCT_MATRIX,
@@ -47,9 +49,11 @@ import {
 import { NotificationsSettings } from "./NotificationsSettings";
 import { AffiliateShareCard } from "./AffiliateShareCard";
 import { AccountEmailCard } from "./AccountEmailCard";
+import { PasswordSessionsCard } from "./PasswordSessionsCard";
 import { BlockedAccountsRow } from "./BlockedAccountsRow";
 import { DeleteAccountRow } from "./DeleteAccountRow";
 import { SubscriptionsPanel } from "./SubscriptionsPanel";
+import { MatrixReturnBanner } from "./MatrixReturnBanner";
 import { CreatorSubsCard } from "./CreatorSubsCard";
 import { StreamSetupCard } from "./StreamSetupCard";
 import { SigmaWalletSection } from "./SigmaWalletSection";
@@ -63,8 +67,10 @@ export default async function SettingsPage() {
   const user = await getCurrentUser();
   if (!user) return null;
 
+  // FOUNDER_EMAIL only — matches badges.ts, the one place the founder badge
+  // renders. isAdminUser here gave every admin an upload that showed nowhere.
   const isFounder =
-    isAdminUser(user) || user.email.toLowerCase() === FOUNDER_EMAIL;
+    !!FOUNDER_EMAIL && user.email.toLowerCase() === FOUNDER_EMAIL;
 
   /* ── Data fetches — same shape as the previous page so the
         existing components keep working unchanged. ────────────── */
@@ -224,6 +230,11 @@ export default async function SettingsPage() {
           panel owns its own header + card chrome. Wrapping it in a
           SettingsSection would put cards inside cards and double up
           the heading. */}
+      {/* Stripe checkout return flag (?matrix=…) — Suspense because it
+          reads useSearchParams in a dynamic page. */}
+      <Suspense fallback={null}>
+        <MatrixReturnBanner />
+      </Suspense>
       <SubscriptionsPanel
         membership={
           subAny
@@ -283,7 +294,7 @@ export default async function SettingsPage() {
           stay as a standalone card (because it's visual)." */}
       <SettingsSection
         title="Founder Badge"
-        subtitle="A custom square graphic next to your byline. Founder + organization-owner only."
+        subtitle="A custom square graphic next to your byline. Founder only — organization owners get theirs through their org."
       >
         <FounderBadgeCard
           initialBadgeUrl={(user as any).founderBadgeUrl ?? null}
@@ -305,9 +316,9 @@ export default async function SettingsPage() {
           than seven loose sections. */}
       <div className="space-y-2.5">
         {/* ── Security & Account Access ────────────────────────
-            AccountEmailCard is fully functional (server action wired).
-            "Password & sessions" doesn't have a sub-page yet, so it
-            renders as an in-development row instead of a dead link. */}
+            AccountEmailCard requests a confirmed email change.
+            PasswordSessionsCard changes the password and signs out other
+            devices (forgotten passwords: login → "Forgot password?"). */}
         <SettingsModalCard
           title="Security & Account Access"
           subtitle="Email, password, sessions, and account access."
@@ -315,12 +326,7 @@ export default async function SettingsPage() {
         >
           <div className="space-y-4">
             <AccountEmailCard initialEmail={user.email} />
-            <ModalComingSoonRow
-              title="Password & sessions"
-              subtitle="Update your password, sign out of devices remotely, and review your last 30 days of login activity."
-              tag="In development"
-              Icon={Shield}
-            />
+            <PasswordSessionsCard />
             {/* Danger zone — keep this row LAST in the section. Opens a
                 typed-handle confirm modal, then POSTs /api/me/delete. */}
             <DeleteAccountRow username={user.username} />
@@ -431,14 +437,16 @@ export default async function SettingsPage() {
         </SettingsModalCard>
 
         {/* ── Stream Setup ───────────────────────────────────────
-            Fully functional — StreamSetupCard owns its own RTMP
-            keys + multi-streaming destination toggles. The
+            NOT functional yet: no ingest service issues RTMP keys, so
+            StreamSetupCard says so (its derived key renders only in demo
+            mode) and the subtitle says "coming soon" instead of
+            promising multi-platform fan-out. The
             `id="stream-setup"` lets the LeftSidebar's
             `/settings#stream-setup` deep-link auto-open the modal. */}
         <SettingsModalCard
           id="stream-setup"
           title="Stream Setup"
-          subtitle="Plug Sigma into OBS or Streamlabs to fan out to YouTube, Twitch, TikTok Live, and X."
+          subtitle="Coming soon — stream into Sigma from OBS or Streamlabs."
           icon={<Radio size={16} />}
         >
           <StreamSetupCard userId={user.id} />
@@ -468,8 +476,8 @@ export default async function SettingsPage() {
             // and its "Share to Timeline" body published a link to a DIFFERENT
             // host than the nav pill, so the ?ref= was never attributed.
             referralUrl={
-              referralAccess
-                ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${user.referralCode}`
+              referralAccess && user.referralCode
+                ? await referralLink(user.referralCode)
                 : null
             }
             lifetimeEarningsCents={earnings._sum.amountUsdCents ?? 0}
@@ -479,11 +487,9 @@ export default async function SettingsPage() {
 
         {/* ── Additional Resources ─────────────────────────────
             Every row here is a real, working destination:
-              • "Help Center" → mailto:help@sigma.app — until the
-                in-product help search ships, an email to the help
-                team is the real working channel. The row presents
-                as a normal link row (with the ↗ arrow) so it
-                doesn't read as a placeholder.
+              • "Help & support" → /support, which lists the real
+                contact addresses (one domain: sigma.app). It used to
+                promise searchable guides that don't exist.
               • "Terms of Service" → /terms (a real page rendering
                 a plain-English summary of the TOS).
               • "Privacy Policy" → /settings/privacy (the policy
@@ -499,9 +505,9 @@ export default async function SettingsPage() {
         >
           <div className="space-y-2.5">
             <ModalLinkRow
-              href="mailto:help@sigma.app?subject=Help%20with%20Sigma"
-              title="Help Center"
-              subtitle="Search guides, facts, and getting-started walk-throughs."
+              href="/support"
+              title="Help & support"
+              subtitle="Guides aren't published yet — every way to reach the team, in one place."
               Icon={HelpCircle}
             />
             <ModalLinkRow

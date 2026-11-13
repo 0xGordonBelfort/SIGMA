@@ -42,6 +42,7 @@ import { deriveItemArt } from "./art";
 import { identitiesForWallets } from "./identity";
 import { listingSource, type Listing } from "./listings";
 import { chainToDisplay } from "./collection";
+import { isRevealed, revealScope, revealedIndexWhere } from "./reveal";
 import {
   GAP_ITEM_MINT_LINK,
   GAP_RARITY,
@@ -741,6 +742,10 @@ export interface GetItemsOpts {
    *  ItemsSortRefusedError instead of quietly ordering another way. Internal
    *  callers leave it off and keep their default ordering. */
   refuseUnservableSort?: boolean;
+  /** The signed-in viewer's id, when the caller has it. The collection's
+   *  creator sees the whole generated pool; everyone else sees only revealed
+   *  pieces (src/lib/marketplace/reveal.ts, audit F073). */
+  viewerId?: string | null;
 }
 
 /**
@@ -760,10 +765,17 @@ export async function getMarketItems(
   const col = await prisma.collection
     .findFirst({
       where: { OR: [{ id: collectionKey }, { slug: collectionKey.toLowerCase() }] },
-      select: { id: true, slug: true, name: true, supply: true, avatarUrl: true },
+      select: { id: true, slug: true, name: true, supply: true, avatarUrl: true, createdById: true, minted: true },
     })
     .catch(() => null);
   if (!col) return null;
+
+  // ⚠️ UNMINTED PIECES ARE NOT SERVED (audit F073). This loader is public and
+  // feeds the Items grid, Explore and the Traits board's sample mosaics; a
+  // rank-sorted read of the whole pool let a buyer see the next index's rank
+  // and art before minting it. Same rule as /generate and metadata.json.
+  const reveal = await revealScope(col, opts.viewerId);
+  const revealedWhere = { collectionId: col.id, ...revealedIndexWhere(reveal) };
 
   const skip = Math.max(0, Math.floor(opts.skip ?? 0));
   const take = Math.min(ITEMS_MAX_TAKE, Math.max(1, Math.floor(opts.take ?? ITEMS_PAGE_SIZE)));
@@ -795,7 +807,7 @@ export async function getMarketItems(
 
   const rows = await prisma.generatedItem
     .findMany({
-      where: { collectionId: col.id },
+      where: revealedWhere,
       orderBy,
       skip: inNode ? 0 : skip,
       take: inNode ? WINDOW : take,
@@ -814,6 +826,10 @@ export async function getMarketItems(
   const totalGenerated = await prisma.generatedItem
     .count({ where: { collectionId: col.id } })
     .catch(() => 0);
+  // What this viewer may page through — the revealed part of the pool.
+  const totalRevealed = reveal.all
+    ? totalGenerated
+    : await prisma.generatedItem.count({ where: revealedWhere }).catch(() => 0);
 
   // No generated pool at all: the collection's pieces, if it has any, are its
   // Mint rows (the mpl-core mint path writes no GeneratedItem). Serve those
@@ -879,7 +895,7 @@ export async function getMarketItems(
   // ── Node-side ordering, for the keys no column holds ──
   sortByListingInNode(items, sort);
 
-  const total = inNode ? items.length : totalGenerated;
+  const total = inNode ? items.length : totalRevealed;
   const page = inNode ? items.slice(skip, skip + take) : items;
 
   return {
@@ -905,13 +921,17 @@ export async function getMarketItems(
 export async function getMarketItem(
   collectionKey: string,
   index: number,
-  demo: boolean
+  demo: boolean,
+  /** The signed-in viewer's id, when known: the creator may open an
+   *  unminted piece; everyone else gets null for one (audit F073). */
+  viewerId?: string | null
 ): Promise<MarketItem | null> {
   const page = await getMarketItems(collectionKey, {
     skip: 0,
     take: 1,
     filter: { q: String(index + 1) },
     demo,
+    viewerId,
   });
   // The q filter matches on substring, so confirm the exact index rather than
   // trusting the first row — "#1" also matches "#11".
@@ -923,10 +943,16 @@ export async function getMarketItem(
   const col = await prisma.collection
     .findFirst({
       where: { OR: [{ id: collectionKey }, { slug: collectionKey.toLowerCase() }] },
-      select: { id: true, slug: true, name: true, supply: true, avatarUrl: true },
+      select: { id: true, slug: true, name: true, supply: true, avatarUrl: true, createdById: true, minted: true },
     })
     .catch(() => null);
   if (!col) return null;
+
+  // An unminted piece is not served by index either (audit F073): a direct
+  // read of items/<next index> would hand out its rank and art before mint.
+  // Answered as "no such item", the same as an index past the pool.
+  const reveal = await revealScope(col, viewerId);
+  if (!isRevealed(reveal, index)) return null;
 
   const row = await prisma.generatedItem
     .findUnique({

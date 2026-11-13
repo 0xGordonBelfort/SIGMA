@@ -4,13 +4,38 @@ import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
+import { blockedAuthorIdsFor, visibleAuthorWhere } from "@/lib/posts";
 
 export const dynamic = "force-dynamic";
 
 export default async function VideoPage() {
   const me = await getCurrentUser();
+  // The same two rules every feed read applies (GET /api/posts): a protected
+  // account's posts reach only itself and its followers, and nothing crosses
+  // a Block in either direction. This page queried posts directly and
+  // skipped both, so private accounts' and blocked users' videos were listed
+  // to anyone who opened /video.
+  const [followingIds, blockedIds] = me
+    ? await Promise.all([
+        prisma.follow
+          .findMany({
+            where: { followerId: me.id },
+            select: { followingId: true },
+          })
+          .then((rows) => rows.map((r) => r.followingId)),
+        blockedAuthorIdsFor(me.id),
+      ])
+    : [[] as string[], [] as string[]];
   const posts = await prisma.post.findMany({
-    where: { type: { in: ["VIDEO", "MIXED"] } },
+    where: {
+      type: { in: ["VIDEO", "MIXED"] },
+      AND: [
+        visibleAuthorWhere(me?.id ?? null, followingIds),
+        ...(blockedIds.length > 0
+          ? [{ authorId: { notIn: blockedIds } }]
+          : []),
+      ],
+    },
     orderBy: { createdAt: "desc" },
     take: 30,
     include: {

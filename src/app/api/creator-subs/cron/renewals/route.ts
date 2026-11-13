@@ -155,9 +155,12 @@ async function runCreatorSubRenewals() {
 
   try {
     // PASS A — the monthly charge trigger (T-24h nudge, no debit).
-    const prompts = await sendCreatorSubRenewalPrompts();
+    // `rethrow`: both lib functions swallow errors to all-zero counts by
+    // default (the badge cron's PASS D relies on that), which made the 500
+    // below unreachable — a DB fault after the probe answered 200 with zeros.
+    const prompts = await sendCreatorSubRenewalPrompts(undefined, { rethrow: true });
     // PASS B + C — grace rollover and lapse, both conditional updates.
-    const lifecycle = await runCreatorSubLifecycle();
+    const lifecycle = await runCreatorSubLifecycle({ rethrow: true });
 
     return NextResponse.json({
       ok: true,

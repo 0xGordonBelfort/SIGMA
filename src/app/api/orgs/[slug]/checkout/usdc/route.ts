@@ -8,7 +8,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { verifyUsdcPayment } from "@/lib/solana";
-import { affiliateCutCents } from "@/lib/stripe";
+import { affiliateCutCents, stripe } from "@/lib/stripe";
 import { bumpDiscountRedemption, isUserOrgWhitelisted } from "@/lib/org-billing";
 import {
   resolveDiscountCode,
@@ -62,6 +62,14 @@ export async function POST(
   if (!org) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (org.ownerId !== user.id) {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  }
+
+  // A card-billed org in good standing renews itself through Stripe — a
+  // USDC payment on top would be a second charge for the same month. An
+  // OVERDUE card org may switch rails here; the confirm below then cancels
+  // the Stripe subscription so its dunning can't undo the USDC renewal.
+  if (org.status === "ACTIVE" && org.stripeSubscriptionId) {
+    return NextResponse.json({ error: "BILLED_BY_CARD" }, { status: 409 });
   }
 
   // Single source of truth for every on-chain USDC payment in the app —
@@ -533,10 +541,41 @@ export async function PATCH(
     // the ACCESS default is harmless, badges key on GREEN_MATRIX only).
     await markSubscriptionKindOrg(subRow.id);
 
+    // RAIL SWITCH: an org that was billed by card (typically PAST_DUE after
+    // a failed charge) and has now paid in USDC must be unbound from its
+    // Stripe subscription. Left bound, that subscription's next dunning
+    // event (customer.subscription.updated → PAST_DUE) or final
+    // cancellation (→ CANCELED) rewrote this org row and took away the
+    // gold check, Δ seats and 2× diamonds the owner just paid for. The
+    // Stripe columns are nulled in the same write as the activation so no
+    // later event can find this org by that subscription id; the Stripe
+    // cancel is best-effort and logged loudly if it fails (it then needs
+    // a manual cancel in the dashboard — the org itself is already safe).
+    const priorStripeSub = org.stripeSubscriptionId;
     await prisma.organization.update({
       where: { id: org.id },
-      data: { status: "ACTIVE", currentPeriodEnd: monthFromNow },
+      data: {
+        status: "ACTIVE",
+        currentPeriodEnd: monthFromNow,
+        ...(priorStripeSub
+          ? {
+              stripeSubscriptionId: null,
+              baseSubscriptionItem: null,
+              seatSubscriptionItem: null,
+            }
+          : {}),
+      },
     });
+    if (priorStripeSub) {
+      await stripe.subscriptions.cancel(priorStripeSub).catch((e) => {
+        console.error(
+          `[orgs/checkout/usdc] org ${org.id} renewed in USDC but its Stripe ` +
+            `subscription ${priorStripeSub} could not be cancelled — cancel it ` +
+            `by hand or the card keeps being dunned:`,
+          e
+        );
+      });
+    }
 
     // Record the on-chain payment for ledger + affiliate-payout
     // purposes. `externalId` is the tx signature so the row is unique

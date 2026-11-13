@@ -30,6 +30,7 @@ import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import {
   accountDeletionBlocker,
+  embeddedWalletFundsBlock,
   cancelLiveStripeBilling,
   deleteUserWithRestrictRelations,
 } from "@/lib/accountDeletion";
@@ -37,6 +38,9 @@ import {
 const BodySchema = z.object({
   // Must equal the current username — typed confirmation gate.
   confirm: z.string().min(1),
+  // Explicit "I accept losing what is left in my Sigma Wallet" — see
+  // embeddedWalletFundsBlock. Absent/false ⇒ a non-empty wallet refuses.
+  acknowledgeWalletFunds: z.boolean().optional(),
 });
 
 export async function POST(req: Request) {
@@ -69,7 +73,15 @@ export async function POST(req: Request) {
   //
   // Checked BEFORE Stripe so billing is never destroyed for a deletion that
   // then refuses.
-  const blocked = await accountDeletionBlocker(user.id);
+  const blocked =
+    (await accountDeletionBlocker(user.id)) ??
+    // The Sigma Wallet is reachable only through this auth user. Last, so a
+    // hard blocker above is reported before asking for this acknowledgement.
+    (await embeddedWalletFundsBlock(
+      user.id,
+      user.embeddedWalletAddress,
+      parsed.data.acknowledgeWalletFunds === true
+    ));
   if (blocked) {
     return NextResponse.json(
       { error: blocked.error, detail: blocked.detail },

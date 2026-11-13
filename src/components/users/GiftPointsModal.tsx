@@ -43,6 +43,16 @@ const MIN_AMOUNT = STEP;
 const MAX_AMOUNT = 1000;
 const DEFAULT_AMOUNT = 100;
 
+/** /api/points/gift error codes → viewer copy. */
+const GIFT_ERROR_COPY: Record<string, string> = {
+  UNAUTHORIZED: "Your session expired — sign in again to gift points.",
+  FORBIDDEN: "Your account isn't enabled to gift points.",
+  CANNOT_GIFT_SELF: "You can't gift points to yourself.",
+  RECIPIENT_NOT_FOUND: "That account no longer exists.",
+  RECIPIENT_FROZEN: "This account is frozen — gifts are paused for it.",
+  RATE_LIMITED: "Too many gifts in a short time — try again in a bit.",
+};
+
 export function GiftPointsModal({
   recipient,
   onClose,
@@ -101,7 +111,16 @@ export function GiftPointsModal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error ?? `Gift failed (${res.status})`);
+        // Viewer copy per server code — never a raw code like RECIPIENT_FROZEN.
+        const code = typeof data.error === "string" ? data.error : "";
+        throw new Error(
+          GIFT_ERROR_COPY[code] ??
+            (res.status === 429
+              ? GIFT_ERROR_COPY.RATE_LIMITED
+              : /\s/.test(code)
+                ? code // a validation message (already a sentence)
+                : "The gift didn't go through — try again.")
+        );
       }
       onSent?.(amount);
       onClose();

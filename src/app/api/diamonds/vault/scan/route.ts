@@ -32,7 +32,7 @@
 //    UNIQUE, so the first scan to reserve a leaf claims it and awardDiamond hands the other the
 //    next candidate (no wasted transfer). awardDiamond also still confirms its own transaction
 //    SIGNATURE — not current ownership — so a sibling transfer is never mistaken for ours.
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -292,6 +292,10 @@ export async function POST(req: Request) {
           data: { reservedTxSigs: { push: sig } },
         });
       },
+      // The landed-fee gas ledger write (F256) runs after the response is sent.
+      // after() keeps the serverless function alive for it; a bare `void`
+      // promise would be frozen with the response and the row never written.
+      schedule: (task) => after(task),
     });
     if (!result) {
       return NextResponse.json({

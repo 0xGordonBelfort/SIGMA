@@ -153,6 +153,32 @@ function realEngagerSql(engagerCol: string): Prisma.Sql {
 }
 
 /**
+ * Referral counts per referrer, QUALITY-GATED: a referee only counts once
+ * they clear the same real-account bar as an engager (realEngagerSql). A
+ * bare signup through ?ref=@handle is otherwise a free POINTS.REFERRAL per
+ * throwaway email — the Affiliate row is written at bootstrap with no
+ * activity check — and these points convert to $SIGMA. Retroactive like
+ * the other gates; profile and leaderboard share this one query.
+ */
+async function countRealReferrals(
+  referrerIds: string[]
+): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  if (referrerIds.length === 0) return map;
+  const rows = await prisma.$queryRaw<Array<{ referrerId: string; n: number }>>(
+    Prisma.sql`
+      SELECT a."referrerId" AS "referrerId", COUNT(*)::int AS "n"
+      FROM "Affiliate" a
+      WHERE a."referrerId" = ANY(${referrerIds}::text[])
+        AND ${realEngagerSql('a."referredId"')}
+      GROUP BY a."referrerId"
+    `
+  );
+  for (const row of rows) map.set(row.referrerId, Number(row.n));
+  return map;
+}
+
+/**
  * Gated + capped engagement points for a set of users, computed entirely
  * in SQL (set-based — never per-row JS). Covers the six anti-farm
  * categories: likes / reposts / quotes / replies received, stream hearts
@@ -414,16 +440,11 @@ async function computePointsForUserUncached(
   // PointGift is awarded by admins (canGiftPoints = true) via the
   // POST /api/points/gift endpoint. Each row stores an `amount`
   // that gets summed straight into the recipient's balance — no
-  // multiplier, the gift IS the points. We use `(prisma as any)`
-  // for the new model so the call still type-checks before the
-  // generated Prisma client picks up the schema change on the next
-  // `prisma generate` (which happens automatically in `build`).
-  const giftsClient = (prisma as any).pointGift;
-  // CalloutReward — Diamond Points earned from 📣 calls (base + climb
-  // bonuses). Summed straight in, same as gifts. The `.catch` on the
-  // aggregate below keeps points working even before the Callout
-  // migration has been applied (missing table → 0).
-  const calloutRewardsClient = (prisma as any).calloutReward;
+  // multiplier, the gift IS the points. CalloutReward — Diamond Points
+  // earned from 📣 calls (base + climb bonuses), summed straight in the
+  // same way. Both models are in the generated client: typed reads, and
+  // a DB error FAILS the computation instead of silently zeroing a term
+  // (a dropped term would leak into the leaderboard and the snapshot).
 
   const [
     posts,
@@ -466,29 +487,43 @@ async function computePointsForUserUncached(
     prisma.post.count({
       where: { authorId: userId, quotedPostId: { not: null } },
     }),
-    prisma.affiliate.count({ where: { referrerId: userId } }),
+    // Quality-gated referral count (see countRealReferrals).
+    countRealReferrals([userId]).then((m) => m.get(userId) ?? 0),
     // Hearts the user has SENT across all streams
     prisma.streamHeart.aggregate({
       where: { senderId: userId },
       _sum: { count: true },
     }),
     // Sum of all admin-awarded point gifts the user has received.
-    // Defensive against the model not yet existing in the generated
-    // Prisma client (returns 0 in that case so the leaderboard still
-    // works in dev environments where `prisma generate` is stale).
-    giftsClient?.aggregate
-      ? giftsClient.aggregate({
-          where: { recipientId: userId },
+    prisma.pointGift.aggregate({
+      where: { recipientId: userId },
+      _sum: { amount: true },
+    }),
+    // Diamond Points from callouts.
+    //
+    // FIXTURE-SUBJECT CALLS ARE LEFT OUT, the same rows the ranked board
+    // drops (points-leaderboard.ts). Their multiple came off the seeded demo
+    // curve, so their CalloutReward rows are simulated points — the profile,
+    // nav and /api/points/me showed them while /leaderboard did not, so the
+    // two totals disagreed. Dynamic import: this module is also pulled into
+    // client bundles for formatPoints, and fixtureSubject reaches next/cache.
+    // A failed fixture read sums every reward, as the board does. The id
+    // list is the same for every user, so it is read through the 5-minute
+    // cached copy — this path runs on every cache miss of the mini-profile,
+    // /api/points/me and the profile page, and a stale list only shifts a
+    // display total for at most those 5 minutes.
+    import("@/lib/callouts/fixtureSubject")
+      .then((m) => m.cachedFixtureCalloutIds())
+      .catch(() => [] as string[])
+      .then((fixtureIds) =>
+        prisma.calloutReward.aggregate({
+          where: {
+            userId,
+            ...(fixtureIds.length > 0 ? { calloutId: { notIn: fixtureIds } } : {}),
+          },
           _sum: { amount: true },
         })
-      : Promise.resolve({ _sum: { amount: 0 } }),
-    // Diamond Points from callouts. `.catch` so a not-yet-migrated
-    // table degrades to 0 instead of breaking the whole points calc.
-    calloutRewardsClient?.aggregate
-      ? calloutRewardsClient
-          .aggregate({ where: { userId }, _sum: { amount: true } })
-          .catch(() => ({ _sum: { amount: 0 } }))
-      : Promise.resolve({ _sum: { amount: 0 } }),
+      ),
     // Gated + capped engagement categories, computed in SQL.
     computeGatedEngagementPoints([userId]),
     // The user's wallets (embedded Sigma wallet + legacy external).
@@ -652,16 +687,16 @@ export async function computePointsForUsers(
   // halving snapshot / any redemption math — see the RECORDED LIMITATION
   // note in computePointsForUser. All live-balance callers omit it.
   // { excludeCalloutIds } → leave those callouts' CalloutReward rows out of
-  // the sum. DISPLAY-ONLY: the ranked points board passes the fixture-subject
-  // callouts (src/lib/callouts/fixtureSubject.ts) so a simulated climb never
-  // ranks anyone; the ledger, the cron and every balance caller omit it.
+  // the sum. DISPLAY-ONLY: the ranked points board and the points search pass
+  // the fixture-subject callouts (src/lib/callouts/fixtureSubject.ts) so a
+  // simulated climb never ranks anyone. computePointsForUser applies the same
+  // exclusion itself, so profile, nav and board agree; the ledger keeps rows.
   opts?: { applyMultiplier?: boolean; excludeCalloutIds?: string[] }
 ): Promise<Map<string, number>> {
   if (userIds.length === 0) return new Map();
-  const giftsClient = (prisma as any).pointGift;
-  // CalloutReward — Diamond Points earned from 📣 calls. Summed straight in,
-  // same as gifts, so profile (computePointsForUser) and leaderboard agree.
-  const calloutRewardsClient = (prisma as any).calloutReward;
+  // PointGift + CalloutReward are summed straight in, same as
+  // computePointsForUser, so profile and leaderboard agree. Typed reads; a
+  // DB error fails the batch rather than zeroing a term.
   // Batch each metric with a groupBy. Hearts use _sum on the count column
   // since each StreamHeart row aggregates many taps from one (stream,user)
   // pair.
@@ -716,46 +751,30 @@ export async function computePointsForUsers(
       _count: { _all: true },
       where: { authorId: { in: userIds }, quotedPostId: { not: null } },
     }),
-    prisma.affiliate.groupBy({
-      by: ["referrerId"],
-      _count: { _all: true },
-      where: { referrerId: { in: userIds } },
-    }),
+    // Quality-gated referral counts (see countRealReferrals).
+    countRealReferrals(userIds),
     prisma.streamHeart.groupBy({
       by: ["senderId"],
       _sum: { count: true },
       where: { senderId: { in: userIds } },
     }),
-    // Sum of admin-awarded point gifts per recipient. Falls back to
-    // an empty array if the generated Prisma client doesn't yet know
-    // about the new PointGift model (matches the defensive pattern
-    // used in computePointsForUser above).
-    giftsClient?.groupBy
-      ? giftsClient.groupBy({
-          by: ["recipientId"],
-          _sum: { amount: true },
-          where: { recipientId: { in: userIds } },
-        })
-      : Promise.resolve([] as { recipientId: string; _sum: { amount: number | null } }[]),
-    // Diamond Points from callouts per user. `.catch` so a not-yet-migrated
-    // table degrades to 0 instead of breaking the whole leaderboard calc
-    // (matches the defensive pattern in computePointsForUser above).
-    calloutRewardsClient?.groupBy
-      ? calloutRewardsClient
-          .groupBy({
-            by: ["userId"],
-            _sum: { amount: true },
-            where: {
-              userId: { in: userIds },
-              ...(opts?.excludeCalloutIds?.length
-                ? { calloutId: { notIn: opts.excludeCalloutIds } }
-                : {}),
-            },
-          })
-          .catch(
-            () => [] as { userId: string; _sum: { amount: number | null } }[]
-          )
-      : Promise.resolve([] as { userId: string; _sum: { amount: number | null } }[]),
+    // Sum of admin-awarded point gifts per recipient.
+    prisma.pointGift.groupBy({
+      by: ["recipientId"],
+      _sum: { amount: true },
+      where: { recipientId: { in: userIds } },
+    }),
+    // Diamond Points from callouts per user.
+    prisma.calloutReward.groupBy({
+      by: ["userId"],
+      _sum: { amount: true },
+      where: {
+        userId: { in: userIds },
+        ...(opts?.excludeCalloutIds?.length
+          ? { calloutId: { notIn: opts.excludeCalloutIds } }
+          : {}),
+      },
+    }),
     // Gated + capped engagement categories, computed in SQL.
     computeGatedEngagementPoints(userIds),
     // Each user's Solana wallets (embedded + legacy) for trade matching.
@@ -790,8 +809,8 @@ export async function computePointsForUsers(
   for (const r of reposts) add(r.userId, r._count._all * POINTS.REPOST);
   for (const r of quotePosts)
     add(r.authorId, r._count._all * POINTS.QUOTE_POST);
-  for (const r of referrals)
-    add(r.referrerId, r._count._all * POINTS.REFERRAL);
+  for (const [referrerId, n] of referrals)
+    add(referrerId, n * POINTS.REFERRAL);
 
   // Hearts sent — milestone-bucketed (every 25 hearts earns
   // POINTS.HEARTS_SENT_PER_25, currently 1; both this batch path and the

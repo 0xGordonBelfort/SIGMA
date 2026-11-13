@@ -45,9 +45,17 @@ sigma_dex = "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
 # scripts/verify-launchpad-id-parity.ts now gates it.
 sigma_launchpad = "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"
 bounty_escrow = "j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"
-# Marketing allocation (X engagement vesting). MUST EQUAL `declare_id!` in programs/sigma-marketing/src/lib.rs.
+# ⚠️ RETIRED (fee-split pivot 2026-10-11, §6.2): sigma_marketing is NOT the live
+# marketing program. The marketing bolt-on (claim / settle / snapshot / paper-hands
+# tax) lives in the LAUNCHPAD (programs/sigma-launchpad/src/marketing/) and the
+# claimant row in sigma-gold — fix marketing bugs THERE, never in this copy. Still
+# a workspace member (members = programs/*) and still deployed on devnet, owning no
+# live allocation and called by nothing in src/ (src/lib/marketing/pda.ts:
+# RETIRED_SIGMA_MARKETING_PROGRAM_ID). MUST EQUAL `declare_id!` in programs/sigma-marketing/src/lib.rs.
 sigma_marketing = "Aj6URzsSQHM5HtYfQBSBphPHs1SD4UphTgJzKdFEa7mQ"
-# Paper-hands transfer hook on marketing-allocation mints. MUST EQUAL `declare_id!` in programs/sigma-paperhands/src/lib.rs.
+# ⚠️ RETIRED: the paper-hands rule is enforced by sigma-gold's composite hook now
+# (§6.3). Listed only because it is still built and the legacy-hook detector reads
+# its id to tell an old hooked mint from a FOREIGN hook. MUST EQUAL `declare_id!` in programs/sigma-paperhands/src/lib.rs.
 sigma_paperhands = "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2"
 # Gold transfer hook on Gold launch mints (holder reflections + the creator's hour). MUST EQUAL `declare_id!` in programs/sigma-gold/src/lib.rs.
 sigma_gold = "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz"

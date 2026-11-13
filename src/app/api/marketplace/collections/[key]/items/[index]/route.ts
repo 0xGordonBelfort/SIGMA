@@ -38,13 +38,14 @@ export async function GET(
     );
   }
 
-  await getCurrentUser();
+  // The creator may open an unminted piece; everyone else may not (F073).
+  const viewer = await getCurrentUser().catch(() => null);
   // The viewer's demo switch, per request: whether the item carries the
   // synthesized listing.
   const demo = await getDemoMode();
 
   try {
-    const item = await getMarketItem(resolved.slug, i, demo);
+    const item = await getMarketItem(resolved.slug, i, demo, viewer?.id ?? null);
     if (!item) {
       return NextResponse.json(
         { item: null, error: "NOT_FOUND", message: "No such item in this collection." },

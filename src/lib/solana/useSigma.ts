@@ -45,6 +45,7 @@ import {
   TransactionMessage,
   VersionedTransaction,
   LAMPORTS_PER_SOL,
+  type AccountInfo,
 } from "@solana/web3.js";
 import {
   ExtensionType,
@@ -78,10 +79,12 @@ import {
   LEGACY_TOKEN_PROGRAM_ID,
   ZERO_WHITELIST_ROOT,
   buildBuyInstruction,
+  buildClaimFeeVaultInstruction,
   buildClaimPresaleInstruction,
   buildCreateLaunchInstruction,
+  buildRefundPresaleInstruction,
+  deriveFeeVault,
   buildSellInstruction,
-  buildSetLaunchReferralInstruction,
   readLaunchReferral,
   // ── The fee split (pivot §6.2) ──
   // ── Zero Capital (docs/zero-capital-launch-2026-11-06.md §8.1) ──
@@ -129,7 +132,7 @@ import {
   type BigRedChainRead,
   type BigRedChainView,
 } from "./programs";
-import { deriveDexLpMint, deriveDexPool } from "./dexPrograms";
+import { DEX_PROGRAM_ID, deriveDexLpMint, deriveDexPool, isDexConfigured } from "./dexPrograms";
 import { loadSharedAlt } from "./sharedAlt";
 import {
   MARKETING_LAUNCH_COMPUTE_UNITS,
@@ -591,6 +594,45 @@ async function requireCreator(
   return new PublicKey(decoded.creator);
 }
 
+/* ── Presale refund window (refund_presale's own gate) ───────── */
+
+/** PRESALE_DEFAULT_DURATION_SECONDS (constants.rs) — the 30-day window a
+ *  PresaleFixed market gets when its create stored no explicit duration. */
+const PRESALE_DEFAULT_DURATION_SECONDS = 30n * 24n * 60n * 60n;
+
+/** The presale's deadline (unix seconds), mirroring lib.rs `presale_deadline`:
+ *  the i64 in whitelist_root[0..8] when non-zero, else trading_starts_at +
+ *  the default duration. */
+export function presaleDeadlineSec(market: SigmaMarketSnapshot): bigint {
+  const b = market.whitelistRoot;
+  let stored = 0n;
+  if (b && b.length >= 8) {
+    stored = Buffer.from(b.subarray(0, 8)).readBigInt64LE(0);
+  }
+  return stored !== 0n ? stored : market.tradingStartsAt + PRESALE_DEFAULT_DURATION_SECONDS;
+}
+
+/** True when refund_presale would accept: a PresaleFixed market still
+ *  Active, past its deadline, under its target (PresaleNotRefundable
+ *  otherwise). The contribution's own checks (amount > 0, unclaimed) are the
+ *  caller's. */
+export function presaleRefundOpen(market: SigmaMarketSnapshot, nowSec: bigint): boolean {
+  return (
+    market.launchMode === LAUNCH_MODE_PRESALE_FIXED &&
+    market.status === "active" &&
+    nowSec >= presaleDeadlineSec(market) &&
+    market.totalContributed < market.fixedRaiseTarget
+  );
+}
+
+/** One ["fee_vault", wallet] PDA's claimable balance. */
+export interface FeeVaultBalance {
+  venue: "launchpad" | "dex";
+  address: string;
+  /** Lamports above the vault's rent floor — what claim_fee_vault pays. */
+  claimable: bigint;
+}
+
 /* ── Mint facts every transfer depends on ────────────────────── */
 
 /**
@@ -601,10 +643,12 @@ async function requireCreator(
  * that names an account rather than the cause.
  *
  * A mint that does not exist or is not a mint is a TxError — the trade would
- * fail on chain anyway. An RPC failure falls back to legacy SPL Token with no
- * hook, which is exactly what every call site assumed before this read
- * existed, so a flaky node degrades a legacy trade to its previous behaviour
- * rather than blocking it.
+ * fail on chain anyway. An RPC failure is a retryable TxError (RPC_FAILED),
+ * NOT a guess: it used to fall back to legacy SPL Token with no hook, but
+ * every launch since the fee-split pivot is a Gold-hooked Token-2022 mint, so
+ * the guess built a transaction with the wrong token program, the wrong ATA
+ * and no hook accounts, and the user signed into an Anchor error naming an
+ * unrelated account. (The name is kept for its call sites.)
  */
 export async function readMintInfoOrLegacy(
   connection: Connection,
@@ -616,16 +660,10 @@ export async function readMintInfoOrLegacy(
     if (e instanceof MintNotFoundError || e instanceof NotAMintError) {
       throw new TxError({ message: e.message, code: e.code });
     }
-    console.warn(
-      `[sigma] could not read mint ${mint.toBase58()} (${(e as Error).message}); ` +
-        `assuming legacy SPL Token with no transfer hook.`
-    );
-    return {
-      tokenProgram: LEGACY_TOKEN_PROGRAM_ID,
-      hooked: false,
-      hookProgram: null,
-      decimals: LAUNCH_TOKEN_DECIMALS,
-    };
+    throw new TxError({
+      message: `RPC unreachable reading mint ${mint.toBase58()}: ${(e as Error).message}. Please retry.`,
+      code: "RPC_FAILED",
+    });
   }
 }
 
@@ -926,6 +964,19 @@ export interface UseSigmaApi {
 
   /** PRESALE_FIXED: claim pro-rata tokens after the presale graduates. */
   claimPresale: (mint: PublicKey) => Promise<SigmaTxResult>;
+  /** PRESALE_FIXED: take the connected wallet's contribution back after the
+   *  deadline passed under target (`refund_presale`). Refused before the
+   *  prompt when the window is not open or there is nothing to refund. */
+  refundPresale: (mint: PublicKey) => Promise<SigmaTxResult>;
+
+  /** The connected wallet's ["fee_vault", wallet] balances on BOTH venues —
+   *  where every SOL-market creator / team leg is credited (review H-1/M-1):
+   *  the launchpad id for curve trades, the DEX id for AMM swaps and Big Red's
+   *  inner swaps. The DEX row is absent while the DEX id is unconfigured. */
+  readFeeVaults: () => Promise<FeeVaultBalance[]>;
+  /** `claim_fee_vault` on one venue: drains the wallet's vault to its rent
+   *  floor. FEE_VAULT_EMPTY before the prompt when nothing is above it. */
+  claimFeeVault: (venue: "launchpad" | "dex") => Promise<SigmaTxResult>;
 
   /* ── The marketing bolt-on (pivot §6.2) ─────────────────────────────── */
 
@@ -981,26 +1032,6 @@ export interface UseSigmaApi {
     args: { root: Uint8Array; totalPoints: bigint; participantCount: number }
   ) => Promise<SigmaTxResult>;
 
-  /** `set_launch_referral` — creator-signed, ONE SHOT (spec §1.6). Names the
-   *  launch's referral partner: from then on 10 of the creator's own 50 bps
-   *  goes to that wallet on every curve trade, and the creator receives 40.
-   *  Sigma's 60 and the liquidity 20 are untouched and the trader pays the
-   *  same total.
-   *
-   *  The launch pipeline sends this right after the create confirms, beside
-   *  configure_big_red. Refused BEFORE the prompt when the wallet is the
-   *  creator's own (SELF_REFERRAL — the program's `SelfReferral`) or is not a
-   *  valid pubkey; a SECOND call fails in the runtime on the account already
-   *  existing, which is what makes it one-shot.
-   *
-   *  ⚠️ IT DOES NOT CHECK THE BADGE RULE, and cannot. Who may be named is a
-   *  product rule enforced by GET /api/launchpad/referral/check and re-checked
-   *  server-side before `TokenLaunch.referralWallet` is written. A program
-   *  cannot read a Sigma profile. */
-  setLaunchReferral: (
-    mint: PublicKey,
-    wallet: string
-  ) => Promise<SigmaTxResult>;
 
   /** Estimated tokens out (raw, bigint) for a buy of `solIn` SOL at
    *  current reserves — exact mirror of the on-chain curve math
@@ -1902,15 +1933,12 @@ export function useSigma(): UseSigmaApi {
       let minTokensOut = opts.minTokensOut ?? 0n;
 
       // ── DO NOT SEND MORE SOL THAN THE CURVE CAN STILL FILL ──
-      // The DEPLOYED buy() clamps tokens_out to the remaining supply without
-      // reducing the SOL leg, and keeps the difference: on the graduating buy
-      // of a FairLaunch a 5 SOL order took a fill worth 0.1067 SOL and charged
-      // all 5. minTokensOut cannot catch it, because quoteBuyTokensOut applies
-      // the same clamp — the floor is already below the fill.
-      //
-      // The program is fixed in this repo but that needs a REDEPLOY, so cap
-      // here meanwhile. This protects the app's own call sites only; a
-      // hand-built transaction still overpays until the redeploy lands.
+      // Defense in depth. An older buy() clamped tokens_out to the remaining
+      // supply without reducing the SOL leg (a 5 SOL graduating order once
+      // took a 0.1067 SOL fill and was charged all 5). The program now prices
+      // through curve::quote_buy with partial-fill re-pricing and devnet runs
+      // that build, so the chain already refunds the unfilled leg; this cap
+      // just keeps the app from asking for SOL the curve cannot use.
       try {
         // readQuoteInputs is the file's own market+fee reader (used by quoteBuy
         // just below) — reuse it rather than re-deriving either value here.
@@ -2193,53 +2221,101 @@ export function useSigma(): UseSigmaApi {
     [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
   );
 
-  /* ── The launch referral (spec §1.6) ──────────────────────── */
-  //
-  // One creator-signed transaction, sent once, right after the launch. It
-  // delegates 10 of the creator's own 50 bps to a partner for the life of the
-  // curve. Nothing here touches Sigma's leg or the liquidity leg, and the
-  // trader's total is unchanged — this only divides the creator's own cut.
-
-  const setLaunchReferral = useCallback(
-    async (mint: PublicKey, partner: string): Promise<SigmaTxResult> => {
+  const refundPresale = useCallback(
+    async (mint: PublicKey): Promise<SigmaTxResult> => {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
-      // A malformed address would otherwise throw a bare "Invalid public key
-      // input" from web3.js with no indication of which field was wrong.
-      let partnerKey: PublicKey;
+      const user = new PublicKey(wallet.address);
+      const [marketPda] = deriveSigmaMarket(mint);
+      const [contributionPda] = deriveSigmaContribution(marketPda, user);
+      let accts: (AccountInfo<Buffer> | null)[];
       try {
-        partnerKey = new PublicKey(partner);
-      } catch {
-        throw new TxError({
-          message: `"${partner}" is not a valid Solana address.`,
-          code: "BAD_REFERRAL_WALLET",
-        });
+        accts = await connection.getMultipleAccountsInfo([marketPda, contributionPda], "confirmed");
+      } catch (e) {
+        throw new TxError({ message: `RPC unreachable: ${(e as Error).message}`, code: "RPC_FAILED" });
       }
-      // The program's own two refusals, mirrored so they land before the
-      // wallet prompt rather than as an error code after a signature.
-      if (partnerKey.equals(new PublicKey(wallet.address))) {
-        throw new TxError({
-          message:
-            "A team wallet has to be a different wallet — naming your own would move your fee to itself.",
-          code: "SELF_REFERRAL",
-        });
+      const [marketAcct, contributionAcct] = accts;
+      const market = marketAcct ? decodeMarketAccount(marketAcct.data) : null;
+      if (!market) {
+        throw new TxError({ message: `No on-chain market for mint ${mint.toBase58()}.`, code: "MARKET_NOT_FOUND" });
       }
-      if (partnerKey.equals(PublicKey.default)) {
+      const contribution = contributionAcct ? decodeContributionAccount(contributionAcct.data) : null;
+      if (!contribution || contribution.amount <= 0n || contribution.claimed) {
+        throw new TxError({ message: "This wallet has no contribution to refund on this presale.", code: "NOTHING_TO_REFUND" });
+      }
+      if (!presaleRefundOpen(market, BigInt(Math.floor(Date.now() / 1000)))) {
         throw new TxError({
           message:
-            "That is the all-zero address. The team wallet cannot be changed later, so a wallet nobody holds would route your 0.10% nowhere for the life of the curve.",
-          code: "REFERRAL_WALLET_MISMATCH",
+            "Refunds open only after the presale's deadline passes without reaching its target.",
+          code: "PRESALE_NOT_REFUNDABLE",
         });
       }
-      const ix = buildSetLaunchReferralInstruction({
-        mint,
-        creator: new PublicKey(wallet.address),
-        wallet: partnerKey,
-      });
+      const ix = buildRefundPresaleInstruction({ mint, user });
       const signature = await sendInstructions([ix], wallet.address);
       return { signature, mint: mint.toBase58() };
     },
-    [wallet.address, sendInstructions]
+    [wallet.address, sendInstructions, connection]
+  );
+
+  /* ── Fee vaults (review H-1/M-1) ─────────────────────────── */
+  //
+  // Every SOL-market creator, team and legacy-referral leg is credited to a
+  // ["fee_vault", recipient] PDA — one under the launchpad id (curve trades),
+  // one under the DEX id (AMM swaps, Big Red's inner swaps) — never straight
+  // to the wallet. claim_fee_vault is the only way out.
+
+  const readFeeVaults = useCallback(async (): Promise<FeeVaultBalance[]> => {
+    if (!wallet.address) return [];
+    const owner = new PublicKey(wallet.address);
+    const venues: { venue: FeeVaultBalance["venue"]; programId: PublicKey }[] = [];
+    if (isSigmaConfigured()) venues.push({ venue: "launchpad", programId: SIGMA_PROGRAM_ID });
+    if (isDexConfigured()) venues.push({ venue: "dex", programId: DEX_PROGRAM_ID });
+    if (venues.length === 0) return [];
+    const addresses = venues.map((v) => deriveFeeVault(owner, v.programId)[0]);
+    let infos: (AccountInfo<Buffer> | null)[];
+    let rentFloor: number;
+    try {
+      [infos, rentFloor] = await Promise.all([
+        connection.getMultipleAccountsInfo(addresses, "confirmed"),
+        connection.getMinimumBalanceForRentExemption(0),
+      ]);
+    } catch (e) {
+      throw new TxError({ message: `RPC unreachable: ${(e as Error).message}`, code: "RPC_FAILED" });
+    }
+    return venues.map((v, i) => {
+      const lamports = BigInt(infos[i]?.lamports ?? 0);
+      const floor = BigInt(rentFloor);
+      return {
+        venue: v.venue,
+        address: addresses[i]!.toBase58(),
+        claimable: lamports > floor ? lamports - floor : 0n,
+      };
+    });
+  }, [connection, wallet.address]);
+
+  const claimFeeVault = useCallback(
+    async (venue: "launchpad" | "dex"): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      if (venue === "dex" && !isDexConfigured()) {
+        throw new TxError({
+          message: "The Sigma DEX is not configured in this environment (NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID).",
+          code: "DEX_NOT_CONFIGURED",
+        });
+      }
+      const row = (await readFeeVaults()).find((v) => v.venue === venue);
+      if (!row || row.claimable <= 0n) {
+        throw new TxError({ message: "Nothing to claim — this fee vault holds only its rent floor.", code: "FEE_VAULT_EMPTY" });
+      }
+      const ix = buildClaimFeeVaultInstruction({
+        recipient: new PublicKey(wallet.address),
+        programId: venue === "dex" ? DEX_PROGRAM_ID : SIGMA_PROGRAM_ID,
+      });
+      const signature = await sendInstructions([ix], wallet.address);
+      // Not a launch: `mint` carries the vault drained, for the caller's notice.
+      return { signature, mint: row.address };
+    },
+    [wallet.address, sendInstructions, readFeeVaults]
   );
 
   /* ── Big Red ────────────────────────────────────────────── */
@@ -2982,6 +3058,9 @@ export function useSigma(): UseSigmaApi {
     buy,
     sell,
     claimPresale,
+    refundPresale,
+    readFeeVaults,
+    claimFeeVault,
     // The marketing bolt-on (pivot §6.2)
     claimMarketing,
     settleMarketing,
@@ -2991,9 +3070,6 @@ export function useSigma(): UseSigmaApi {
     setMarketingMode,
     setMarketingMembers,
     publishCuratedSnapshot,
-    // The LEGACY launch referral (spec §1.6) — kept for legacy markets; the
-    // pipeline no longer sends it (the team wallet rides in the create).
-    setLaunchReferral,
     quoteBuy,
     quoteSell,
     readFirstBuyContext,

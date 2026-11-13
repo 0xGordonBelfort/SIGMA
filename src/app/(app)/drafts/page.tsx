@@ -7,6 +7,7 @@
 // the real CreatePostModal.
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
+import { MAX_DRAFTS } from "@/lib/draftLimits";
 import { DraftsList, type DraftRow } from "./DraftsList";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +21,7 @@ export default async function DraftsPage() {
   const rows = await prisma.postDraft.findMany({
     where: { userId: user.id },
     orderBy: { updatedAt: "desc" },
-    take: 50,
+    take: MAX_DRAFTS,
   });
 
   const drafts: DraftRow[] = rows.map((d) => ({

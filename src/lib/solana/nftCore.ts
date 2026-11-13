@@ -235,6 +235,58 @@ export async function fetchRoyaltyConfig(
   return decodeRoyaltyConfig(info.data);
 }
 
+/** Bytes of a RoyaltyConfig account (8 discriminator + INIT_SPACE). The
+ *  program keeps this much rent in the PDA and never attributes or pays it. */
+export const ROYALTY_CONFIG_ACCOUNT_SIZE = 8 + 32 * 3 + 2 + 8 + 8 + 1;
+
+/** Royalty lamports that have ARRIVED on the PDA but are not yet on either
+ *  ledger — what `split` would attribute. Mirrors the program's arithmetic:
+ *  balance − rent reserve − (claimable_treasury + claimable_creator). */
+export function unattributedRoyaltyLamports(
+  config: RoyaltyConfigAccount,
+  pdaLamports: bigint,
+  rentReserveLamports: bigint
+): bigint {
+  const over = pdaLamports - rentReserveLamports - config.claimableTreasury - config.claimableCreator;
+  return over > 0n ? over : 0n;
+}
+
+/** `split` — PERMISSIONLESS: attributes arrived royalty to the treasury and
+ *  creator ledgers by the config's own royalty_bps. Accounts in the
+ *  program's order: cranker (signer) · config (mut). Refused on chain with
+ *  NothingToSplit when nothing new arrived, so callers send it only when
+ *  unattributedRoyaltyLamports > 0. */
+export function buildRoyaltySplitInstruction(args: {
+  cranker: PublicKey;
+  collection: PublicKey;
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: requireNftRoyaltyProgram(),
+    keys: [
+      { pubkey: args.cranker, isSigner: true, isWritable: false },
+      { pubkey: royaltyConfigPda(args.collection), isSigner: false, isWritable: true },
+    ],
+    data: Buffer.from(instructionDiscriminator("split")),
+  });
+}
+
+/** `claim` — pays the SIGNER their own ledger (the recorded treasury or the
+ *  recorded creator; anyone else is refused NotAParty). Accounts in the
+ *  program's order: claimant (signer, mut) · config (mut). */
+export function buildRoyaltyClaimInstruction(args: {
+  claimant: PublicKey;
+  collection: PublicKey;
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: requireNftRoyaltyProgram(),
+    keys: [
+      { pubkey: args.claimant, isSigner: true, isWritable: true },
+      { pubkey: royaltyConfigPda(args.collection), isSigner: false, isWritable: true },
+    ],
+    data: Buffer.from(instructionDiscriminator("claim")),
+  });
+}
+
 /* ── mpl-core, built through umi and handed back as web3.js ─────────── */
 
 export const MPL_CORE_PROGRAM_PUBKEY = new PublicKey(MPL_CORE_PROGRAM_ID.toString());

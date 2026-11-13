@@ -2091,13 +2091,21 @@ function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
       <DockLaunchLinkTiles launch={l} subject="token" />
       {/* "Creator Rewards" tile removed (beta item 24): the contract is
           retired — Gold Standard, Big Red and Bagwork are current. */}
-      <HeaderGridIcon
-        tone="blue"
-        label="Liquidity"
-        desc="Add liquidity to the pool and earn a share of trading fees."
-        icon={<Droplet size={16} fill="currentColor" strokeWidth={1.5} />}
-        onClick={() => flashItemToast("Add liquidity — coming soon")}
-      />
+      {/* Liquidity opens the Terminal's real Add Liquidity flow for this
+          token's pool (?liquidityPool=<mint>, the deep link the token view
+          and the feed's liquidity repost already use; LiquiditySection
+          matches by mint). Only a GRADUATED Solana launch has a Sigma DEX
+          pool to add to, so the tile shows only there, never a "coming
+          soon" toast. New tab, like every link tile in the dock. */}
+      {l.phase === "graduated" && l.chain === "solana" ? (
+        <HeaderGridIcon
+          tone="blue"
+          label="Liquidity"
+          desc="Add liquidity to the pool and earn a share of trading fees."
+          href={`/launchpad?liquidityPool=${encodeURIComponent(l.mint)}`}
+          icon={<Droplet size={16} fill="currentColor" strokeWidth={1.5} />}
+        />
+      ) : null}
       {/* ♥ moved to the bottom engagement bar (round 44). The ◆ tile and
           the Bonding-curve tile BOTH moved up to the hero's control row
           (2026-08-07, founder) — see DockTokenHeaderStats. Stating either
@@ -2164,27 +2172,12 @@ function DockMarketActionRow({
       className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
       data-testid="dock-semi-market-icons"
     >
-      <HeaderGridIcon
-        tone="neutral"
-        label="Alerts"
-        desc="Get price & resolution alerts for this market."
-        icon={<Bell size={15} />}
-        onClick={() =>
-          flashItemToast("Price & resolution alerts — coming soon")
-        }
-      />
-      {/* NOT wired to useLocalFavorites, unlike its two siblings above: that
-          store is keyed by MINT and the bottom bar's Watchlist drawer resolves
-          every entry through GET /api/launchpad/[mint]. A market has no mint,
-          so filing its id there would plant a permanently-broken row in the
-          user's real watchlist. Honest toast until a market watchlist exists. */}
-      <HeaderGridIcon
-        tone="neutral"
-        label="Watchlist"
-        desc="Add this market to your watchlist."
-        icon={<Star size={15} />}
-        onClick={() => flashItemToast("Market watchlist — coming soon")}
-      />
+      {/* NO Alerts / Watchlist tiles on a market (audit F231). Both used to
+          flash "coming soon": nothing evaluates a market alert, and the
+          watchlist store (useLocalFavorites) is keyed by MINT and resolved
+          through GET /api/launchpad/[mint]. A market has no mint, so filing
+          its id there would plant a permanently-broken row in the user's real
+          watchlist. Add the tiles back when a market-keyed store exists. */}
       {/* ── Links. Same slot in the row the launch rows put theirs in
           (straight after Alerts/Watchlist, before the metric tiles), so
           the three dock headers share one grammar. ── */}
@@ -4317,18 +4310,20 @@ function DockDevAuditBody({
                             avatarUrl: h.vm.logoUrl ?? undefined,
                             message: `${creatorName} (${marketSubject ? "market creator" : `creator of $${l.ticker}`}) holds ${h.vm.balanceLabel} $${h.vm.ticker} (${formatUsd2(h.vm.valueUsd)})`,
                           }),
-                        onPinLiveRoom: () =>
-                          pinned.available
-                            ? pinned.pin({
+                        // Pin only where a live room can take it; otherwise the
+                        // item is OMITTED (standardItemActions drops a missing
+                        // handler) instead of a "coming soon" toast. Video
+                        // Overlay has no engine anywhere yet, so it is omitted.
+                        onPinLiveRoom: pinned.available
+                          ? () =>
+                              pinned.pin({
                                 id: `token:${h.vm.mint}`,
                                 kind: "token",
                                 label: `$${h.vm.ticker}`,
                                 sublabel: h.vm.name,
                                 data: held ?? h.vm,
                               })
-                            : flashItemToast(`Pin to Live Room — coming soon for $${h.vm.ticker}`),
-                        onVideoOverlay: () =>
-                          flashItemToast("Video Overlay — coming to Live Rooms"),
+                          : undefined,
                         onReactVideo: () => {
                           if (held) openReact(held);
                           else flashItemToast(`React — $${h.vm.ticker} isn't in the live window yet`);
@@ -4428,7 +4423,8 @@ function DockDevAuditBody({
                   <DockMarketBubble
                     market={toDeckMarket(m)}
                     onOpen={() => setDetail({ kind: "market", m })}
-                    onMenu={() => {}}
+                    // No onMenu: this drawer has no card menu to open, so the
+                    // bubble draws no menu button rather than one that does nothing.
                   />
                   {/* Thesis magnifier rides the bubble's bottom row, left of
                       its heart — clear of the category label top-right. */}
@@ -4478,9 +4474,9 @@ function DockDevAuditBody({
                   <DockNftCard
                     gemOnly
                     bundle={b}
-                    owned={account.isOwned(b.id)}
+                    owned={account.isOwned(b.id, b.seller.wallet)}
                     onBuy={() => setDetail({ kind: "diamond", b })}
-                    onMenu={() => {}}
+                    // No onMenu, so no dead menu button (see the market bubble above).
                   />
                 </div>
               ))}

@@ -13,6 +13,7 @@ import "server-only";
 // it client-side from /api/wallet/referrals-summary, and that stays true on
 // both surfaces.
 import { prisma } from "@/lib/prisma";
+import { referralLink } from "@/lib/appOrigin";
 import { affiliateCutCents, SUBSCRIPTION_PRICE_USD } from "@/lib/stripe";
 import { hasReferralProgramAccess } from "@/lib/referral";
 import {
@@ -33,6 +34,10 @@ export interface ReferralsScreenData {
   badgeRows: BadgeReferralRow[];
   pendingCents: number;
   paidCents: number;
+  /** Claimed rows whose transfer outcome is not yet settled (`processing`):
+   *  in flight, or an unknown-outcome claim awaiting review. Reported on
+   *  its own so accrued money never disappears from every total. */
+  processingCents: number;
 }
 
 export async function loadReferralsScreen(me: {
@@ -41,7 +46,7 @@ export async function loadReferralsScreen(me: {
 }): Promise<ReferralsScreenData> {
 
 
-  const [affiliates, namedSubIds, namedOrgIds, pendingAgg, paidAgg] =
+  const [affiliates, namedSubIds, namedOrgIds, pendingAgg, paidAgg, processingAgg] =
     await Promise.all([
       prisma.affiliate.findMany({
         where: { referrerId: me.id },
@@ -55,6 +60,10 @@ export async function loadReferralsScreen(me: {
       }),
       prisma.affiliatePayout.aggregate({
         where: { payeeId: me.id, status: "paid" },
+        _sum: { amountUsdCents: true },
+      }),
+      prisma.affiliatePayout.aggregate({
+        where: { payeeId: me.id, status: "processing" },
         _sum: { amountUsdCents: true },
       }),
     ]);
@@ -151,9 +160,9 @@ export async function loadReferralsScreen(me: {
   // the program is unlocked; a locked viewer still sees every earned figure
   // (perk-only lapse: accrual stops, earnings stay).
   const programAccess = await hasReferralProgramAccess(me.id);
-  const referralUrl = programAccess
-    ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${me.referralCode}`
-    : null;
+  // Origin guarded like appOrigin (a dev NEXT_PUBLIC_APP_URL never wins).
+  const referralUrl =
+    programAccess && me.referralCode ? await referralLink(me.referralCode) : null;
 
     return {
     referralUrl,
@@ -162,5 +171,6 @@ export async function loadReferralsScreen(me: {
     badgeRows,
     pendingCents: pendingAgg._sum.amountUsdCents ?? 0,
     paidCents: paidAgg._sum.amountUsdCents ?? 0,
+    processingCents: processingAgg._sum.amountUsdCents ?? 0,
   };
 }

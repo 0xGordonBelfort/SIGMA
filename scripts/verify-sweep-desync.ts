@@ -44,6 +44,7 @@ function marketAccount(opts: { graduated: boolean; virtualSol: bigint; virtualTo
   b.writeBigUInt64LE(opts.virtualToken, 81);
   b[161] = opts.graduated ? 1 : 0; // status
   b[162] = opts.graduated ? 1 : 0; // finalized
+  b[163] = opts.graduated ? 1 : 0; // migrated — "graduated" here means the pool is live
   return b;
 }
 
@@ -133,6 +134,33 @@ async function main() {
       patch.lastPriceUsd !== undefined,
       "and the curve price IS written, because the curve is still the venue"
     );
+  }
+
+  console.log("\n── 2b. Sold out (finalized) but not graduated/migrated ──");
+  {
+    // `finalized` flips at curve SELLOUT; the pool only exists after
+    // graduate + migrate. Promoting here routed every swap to dex.swap and a
+    // pool that did not exist yet (platform-fixes F211).
+    const acc = marketAccount({
+      graduated: false,
+      virtualSol: 85_000_000_000n,
+      virtualToken: 279_900_000_000_000n,
+    });
+    acc[162] = 1; // finalized, status still Active, not migrated
+    const patch = await computePatch(baseRow, 150, new Date(0), fakePrisma, fakeConnection(acc));
+    check(patch.status === undefined, "a sold-out, un-migrated curve is NOT promoted to GRADUATED", JSON.stringify(patch.status));
+    // The reverse: a row already written GRADUATED (pre-F211 indexer flipped at
+    // graduate()/sellout) while the chain has no migrated pool is walked back.
+    const gradAcc = Buffer.from(acc);
+    gradAcc[161] = 1; // status graduated, still not migrated
+    const back = await computePatch(
+      { ...baseRow, status: "GRADUATED" as never },
+      150,
+      new Date(0),
+      fakePrisma,
+      fakeConnection(gradAcc)
+    );
+    check(back.status === "LIVE", "a GRADUATED row with no migrated pool is reverted to LIVE", JSON.stringify(back.status));
   }
 
   console.log("\n── 3. The account cannot be read at all ──");

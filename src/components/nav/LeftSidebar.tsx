@@ -507,12 +507,10 @@ export function LeftSidebar({
        been REMOVED, so this row is now the only control bearing the word.
        /dashboard still resolves as a direct URL and still renders the
        creator hub; it simply has no entry point in the nav.
-       ⚠️ THE MERGE IS NOT FINISHED. /portfolio holds the holdings half
-       (overview · tokens · diamonds · collectibles · liquidity · activity);
-       the creator half (launches · Big Red · creator revenue · founder
-       tools) still lives at /dashboard. Until it lands, this label promises
-       more than the destination delivers — that gap is known and owned,
-       not an oversight. */
+       The merge is done: /portfolio renders both halves — Holdings
+       (overview · tokens · diamonds · collectibles · liquidity · activity)
+       and Creator (the hub, managed lists, creator revenue, founder tools)
+       behind its Holdings ⇄ Creator switch. */
     { href: "/portfolio", label: "Dashboard", icon: Wallet },
     // Clips is no longer in this list and never was a conditional row here:
     // round 27 relocated it into the bottom-right utility tile cluster (see

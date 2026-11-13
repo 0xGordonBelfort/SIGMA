@@ -1,10 +1,10 @@
 // List + create comments on a post. Comments are modeled as Posts with parentPostId set.
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { MENTION_RE } from "@/lib/notifications";
 import { getCurrentUser, requireUser } from "@/lib/auth";
-import { createNotification, fanoutMentions } from "@/lib/notifications";
+import { createNotification, fanoutMentions, fanoutNewPost } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import {
@@ -123,6 +123,17 @@ export async function GET(
           avatarUrl: true,
         },
       },
+      // Each reply is a Post with its own working like route, so the
+      // thread carries what a reply's heart needs (its count and the
+      // viewer's own reaction) and what the permalink's "Load more" needs
+      // to render a full card (media + the other counts).
+      media: { orderBy: { position: "asc" } },
+      likes: viewer
+        ? { where: { userId: viewer.id }, take: 1, select: { emoji: true } }
+        : false,
+      _count: {
+        select: { likes: true, bookmarks: true, reposts: true, replies: true },
+      },
     },
     // Over-fetch by one to learn whether another page exists without a
     // second count query.
@@ -142,7 +153,8 @@ export async function GET(
   });
   return NextResponse.json({
     comments: comments.map((c) =>
-      locked.has(c.id) ? { ...c, body: null, gated: true } : c
+      // A locked reply leaks nothing content-wise: body AND media go.
+      locked.has(c.id) ? { ...c, body: null, media: [], gated: true } : c
     ),
     nextCursor,
   });
@@ -262,23 +274,46 @@ export async function POST(
     },
   });
 
+  // Notifications must outlive the response: un-awaited, a serverless
+  // function frozen after the response drops them silently (follow/route.ts
+  // documents the same bug). The single REPLY bell is awaited; the mention
+  // and follower fan-outs run in after(), which keeps the invocation alive
+  // without holding the reply's response. None of them can fail the reply.
+  //
   // Notify the parent post's author that someone replied to them.
-  createNotification({
+  await createNotification({
     recipientId: parent.authorId,
     actorId: me.id,
     type: "REPLY",
     postId: comment.id,
   }).catch(() => {});
 
-  // @-mention fanout — everyone named in the reply gets a MENTION bell
-  // (pref-gated inside createNotification). The parent author is
-  // excluded: they were just rung with the richer REPLY above.
-  fanoutMentions({
-    actorId: me.id,
-    postId: comment.id,
-    body,
-    excludeIds: [parent.authorId],
-  }).catch(() => {});
+  // Captured as consts: `me` / `body` are `let`s, which a closure cannot
+  // see narrowed.
+  const actorId = me.id;
+  const replyBody = body;
+  const parentAuthorId = parent.authorId;
+  const replyId = comment.id;
+  after(async () => {
+    // @-mention fanout — everyone named in the reply gets a MENTION bell
+    // (pref-gated inside createNotification). The parent author is
+    // excluded: they were just rung with the richer REPLY above.
+    await fanoutMentions({
+      actorId,
+      postId: replyId,
+      body: replyBody,
+      excludeIds: [parentAuthorId],
+    }).catch(() => {});
+
+    // Followers who chose "Posts and replies" for this author hear about the
+    // reply too (fanoutNewPost's isReply audience is POSTS_AND_REPLIES only).
+    await fanoutNewPost({
+      authorId: actorId,
+      postId: replyId,
+      isReply: true,
+      excludeIds: [parentAuthorId],
+    }).catch(() => {});
+  });
 
   return NextResponse.json({ comment });
 }

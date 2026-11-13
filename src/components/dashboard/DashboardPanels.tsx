@@ -32,11 +32,12 @@ import {
 import { describeTxError } from "@/lib/solana/describeTxError";
 import { useEvmBigRed, type EvmBigRedRead } from "@/lib/evm/useEvmBigRed";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
+import { useEvmClaims, type EvmGoldRead, type EvmPoolBalance } from "@/lib/evm/useEvmClaims";
+import { CHAINS } from "@/lib/wallets/chains";
 import type { BigRedReadPayload } from "@/app/api/launchpad/[mint]/bigred/route";
 import {
   ArrowRight,
   BadgeCheck,
-  Bot,
   CandlestickChart,
   Coins,
   Droplets,
@@ -444,7 +445,7 @@ function TokenSelector({
  * for at launch; the chain's value is what fires. They agree unless a
  * configure was sent from outside the app, and the chain wins. */
 
-type BigRedBusy = null | "fire" | "topup" | "reclaim" | "configure" | "pull" | "redeem" | "withdraw" | "setpool";
+type BigRedBusy = null | "fire" | "topup" | "reclaim" | "configure" | "pull" | "sweep" | "redeem" | "withdraw" | "withdrawtokens" | "setpool";
 
 function lamportsToSol(raw: string): number {
   return Number(BigInt(raw)) / 1e9;
@@ -641,6 +642,9 @@ function BigRedCard({
   const usd = useUsdDisplay(launch.chain);
   const sigma = useSigma();
   const evm = useEvmBigRed();
+  // The READ alone in refresh's deps — a stable useCallback — never the whole
+  // hook object, so a re-render cannot re-trigger the chain read.
+  const evmReadVault = evm.read;
   const isSolana = launch.chain === "solana";
 
   const [read, setRead] = useState<BigRedReadPayload | null>(null);
@@ -660,7 +664,7 @@ function BigRedCard({
         const body = (await res.json()) as BigRedReadPayload;
         setRead(body);
       } else {
-        setEvmRead(await evm.read(launch.mint as `0x${string}`));
+        setEvmRead(await evmReadVault(launch.mint as `0x${string}`));
       }
     } catch (e) {
       setRead({
@@ -673,7 +677,7 @@ function BigRedCard({
     } finally {
       setLoading(false);
     }
-  }, [preview, isSolana, launch.mint, evm]);
+  }, [preview, isSolana, launch.mint, evmReadVault]);
 
   useEffect(() => {
     void refresh();
@@ -809,7 +813,14 @@ function BigRedCard({
           onConfigure={(enabled, buybackBps, targetSol) =>
             act(
               "configure",
-              () => sigma.configureBigRed(new PublicKey(launch.mint), { enabled, buybackBps, targetSol }),
+              async () => {
+                const r = await sigma.configureBigRed(new PublicKey(launch.mint), { enabled, buybackBps, targetSol });
+                // Mirror the chain onto the launch row so the AUTO keeper scans
+                // (or stops scanning) it. The route re-reads BigRedState itself;
+                // a failed sync is retried by the next configure, never fatal.
+                await fetch(`/api/launchpad/${launch.mint}/bigred`, { method: "POST" }).catch(() => undefined);
+                return r;
+              },
               enabled ? "Big Red configured on chain" : "Big Red disabled on chain"
             )
           }
@@ -839,7 +850,11 @@ function BigRedCard({
           onSetPool={(vault, pool) => act("setpool", () => evm.setPool(vault, pool), "Pool connected — the vault can fire")}
           onTopUp={(vault, wei) => act("topup", () => evm.topUp(vault, wei), "Vault topped up")}
           onPull={(vault) => act("pull", () => evm.pull(vault), "Accrued dev share pulled into the vault")}
+          onSweepPool={(vault) => act("sweep", () => evm.claimFromPool(vault), "Pool-accrued dev share swept into the vault")}
           onWithdraw={(vault, wei) => act("withdraw", () => evm.withdrawQuote(vault, wei), "Pot withdrawn to your wallet")}
+          onWithdrawTokens={(vault, raw) =>
+            act("withdrawtokens", () => evm.withdrawTokens(vault, raw), `Bought-back $${launch.ticker} withdrawn to your wallet`)
+          }
           onRedeem={(vault, shares) => act("redeem", () => evm.removeLiquidityToCreator(vault, shares), "LP redeemed to your wallet")}
         />
       )}
@@ -1189,8 +1204,8 @@ function SolanaBigRedCard(props: {
             title={
               v.state.enabled
                 ? v.state.autoFired
-                  ? "configure_big_red(enabled=false): your dev share goes to your wallet again; the pot becomes reclaimable. The automatic trigger has already fired (one-shot), so it is written as cleared"
-                  : "configure_big_red(enabled=false): your dev share goes to your wallet again; the pot becomes reclaimable"
+                  ? "configure_big_red(enabled=false): your dev share goes to your fee vault again (claim it from Your fee vaults); the pot becomes reclaimable. The automatic trigger has already fired (one-shot), so it is written as cleared"
+                  : "configure_big_red(enabled=false): your dev share goes to your fee vault again (claim it from Your fee vaults); the pot becomes reclaimable"
                 : enableBlocked
                   ? devShareIsZero
                     ? "This launch gives the dev 0 bps of the creator leg, so Big Red has nothing to redirect (the program refuses BigRedNothingToRedirect). The split was locked at creation"
@@ -1252,7 +1267,9 @@ function RobinhoodBigRedCard(props: {
   onSetPool: (vault: `0x${string}`, pool: `0x${string}`) => void;
   onTopUp: (vault: `0x${string}`, wei: bigint) => void;
   onPull: (vault: `0x${string}`) => void;
+  onSweepPool: (vault: `0x${string}`) => void;
   onWithdraw: (vault: `0x${string}`, wei: bigint) => void;
+  onWithdrawTokens: (vault: `0x${string}`, raw: bigint) => void;
   onRedeem: (vault: `0x${string}`, shares: bigint) => void;
 }) {
   const { usd, read, loading, busy, notice, walletAddress } = props;
@@ -1275,6 +1292,12 @@ function RobinhoodBigRedCard(props: {
   const buyback = v.buybackBps / 100;
   const lp = 100 - buyback;
   const potEth = Number(v.balanceWei) / 1e18;
+  const tokensHeld = Number(v.tokensHeldRaw) / 1e18;
+  const tokensHeldLabel = `${tokensHeld.toLocaleString("en-US", { maximumFractionDigits: tokensHeld >= 1000 ? 0 : 4 })} $${props.launch.ticker}`;
+  const accruedSub = [
+    v.claimableWei > 0n ? `${fmtNative(Number(v.claimableWei) / 1e18, "ETH")} on the curve` : null,
+    v.poolClaimableWei > 0n ? `${fmtNative(Number(v.poolClaimableWei) / 1e18, "ETH")} on the pool` : null,
+  ].filter(Boolean);
   const parseTopUp = (): bigint | null => {
     const n = Number(props.topUpInput);
     if (!Number.isFinite(n) || n <= 0) return null;
@@ -1290,7 +1313,9 @@ function RobinhoodBigRedCard(props: {
       : !isCreator
         ? "Only the token's creator can fire manually"
         : v.balanceWei === 0n
-          ? "The vault holds nothing to fire — pull accrued fees or top it up"
+          ? v.claimableWei > 0n || v.poolClaimableWei > 0n
+            ? "The vault holds nothing yet — pull or sweep the accrued fees into it first"
+            : "The vault holds nothing to fire — pull accrued fees or top it up"
           : "fire(manual) — buys back and seeds liquidity at the vault's split; the one-shot automatic trigger stays armed";
   // The keeper's own call, from here as the fallback: permissionless, closes the
   // one-shot. Its OWN button, so the creator keeps manual firing whatever the
@@ -1304,16 +1329,17 @@ function RobinhoodBigRedCard(props: {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
           Routes your <b className="text-ink-200">dev share of the creator leg (Robinhood)</b> into the SigmaBigRed
-          vault, which buys back your token and seeds liquidity on the Sigma pool — both delivered to your
-          wallet. The total trade fee never changes; Big Red only redirects your dev share. The split is
-          immutable on this chain: it was set at creation.
+          vault, which buys back your token and seeds liquidity on the Sigma pool. The bought-back tokens
+          and the LP shares stay in the vault until you withdraw them below. After graduation your dev share
+          accrues on the pool — sweep it into the vault before firing. The total trade fee never changes; Big
+          Red only redirects your dev share. The split is immutable on this chain: it was set at creation.
         </p>
         <span className="rounded-lg bg-green-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-green-400">
           Vault live
         </span>
       </div>
       <SplitBar buyback={buyback} lp={lp} />
-      <div className="mt-5 grid gap-3 sm:grid-cols-3">
+      <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
           label="Auto-fire trigger"
           value={v.autoTriggerMarketCapWei > 0n ? `${usd.compact(Number(v.autoTriggerMarketCapWei) / 1e18)} market cap` : "Manual only"}
@@ -1330,7 +1356,12 @@ function RobinhoodBigRedCard(props: {
               : undefined
           }
         />
-        <Stat label="Vault balance" value={usd.compact(potEth)} sub={`${fmtNative(potEth, "ETH")} · ${v.claimableWei > 0n ? `${fmtNative(Number(v.claimableWei) / 1e18, "ETH")} accrued, not yet pulled` : "all accrued fees pulled"}`} />
+        <Stat
+          label="Vault balance"
+          value={usd.compact(potEth)}
+          sub={`${fmtNative(potEth, "ETH")} · ${accruedSub.length > 0 ? `${accruedSub.join(" + ")} accrued, not yet in the vault` : "all accrued fees in the vault"}`}
+        />
+        <Stat label="Bought back, held" value={tokensHeldLabel} sub={v.tokensHeldRaw > 0n ? "In the vault — withdraw to your wallet" : "Nothing bought back yet"} />
         <Stat
           label="Pool"
           value={v.pool ? "Connected" : v.marketPool ? "Not connected" : "Not yet"}
@@ -1403,6 +1434,19 @@ function RobinhoodBigRedCard(props: {
           title={v.claimableWei === 0n ? "Nothing accrued on the curve for the vault right now" : "pull() — permissionless: moves the vault's accrued dev share from the curve into the vault"}
           onClick={() => props.onPull(v.vault)}
         />
+        {v.poolClaimableWei > 0n ? (
+          <ActionButton
+            icon={<Repeat2 size={15} />}
+            label={busy === "sweep" ? "Sweeping…" : "Sweep pool fees"}
+            disabled={busy !== null || !walletAddress || !v.pool}
+            title={
+              !v.pool
+                ? "Connect the pool first — the vault sweeps only the pool it is pointed at"
+                : "claimFromPool() — permissionless: moves the dev share the pool credited to the vault into the vault"
+            }
+            onClick={() => props.onSweepPool(v.vault)}
+          />
+        ) : null}
         <ActionButton
           icon={<Lock size={15} />}
           label={busy === "withdraw" ? "Withdrawing…" : "Reclaim"}
@@ -1417,6 +1461,19 @@ function RobinhoodBigRedCard(props: {
             disabled={busy !== null || !isCreator}
             title={!isCreator ? "Only the token's creator can redeem the vault's LP" : "removeLiquidityToCreator — redeems the LP the fires bought and sends both sides to your wallet"}
             onClick={() => props.onRedeem(v.vault, v.poolShares)}
+          />
+        ) : null}
+        {v.tokensHeldRaw > 0n ? (
+          <ActionButton
+            icon={<Coins size={15} />}
+            label={busy === "withdrawtokens" ? "Withdrawing…" : "Withdraw tokens"}
+            disabled={busy !== null || !isCreator}
+            title={
+              !isCreator
+                ? "Only the token's creator can withdraw the vault's tokens"
+                : `withdrawTokens(${tokensHeldLabel}) — sends the bought-back tokens to your wallet`
+            }
+            onClick={() => props.onWithdrawTokens(v.vault, v.tokensHeldRaw)}
           />
         ) : null}
       </div>
@@ -1572,7 +1629,9 @@ function BigRedContractsCard({ chain }: { chain: CreatorLaunchVM["chain"] }) {
           name="Sigma launchpad (SigmaBondingCurve)"
           note="Bonding curve + creator fees; deploys each launch's SigmaBigRed vault through its factory"
           id={evmLaunchpad}
-          href={(id) => `https://explorer.robinhood.com/address/${id}`}
+          // The registry's explorer for the ACTIVE network (testnet on beta),
+          // never a hardcoded host.
+          href={(id) => `${CHAINS.robinhood.explorerTxUrl.replace(/\/tx\/$/, "")}/address/${id}`}
           pending="Not deployed — NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM unset"
         />
       ) : (
@@ -1778,6 +1837,8 @@ export function EarningsPanel({
         </span>
       </div>
 
+      <RobinhoodPayoutsCard launches={data.launches.filter((l) => l.chain === "robinhood")} />
+
       {/* ── Creator revenue (round 31): recurring subscription income —
           the REAL settings card (GET/PUT /api/creator-subs/settings)
           reused verbatim, with its 93%-net split spelled out beside it. */}
@@ -1813,6 +1874,137 @@ export function EarningsPanel({
   );
 }
 
+/* ── Robinhood payouts ─────────────────────────────────────────────────
+ * The EVM venues never push a fee share: the curve and each graduated pool
+ * credit `claimable[...]` and wait for the owner to call claim(). This card
+ * reads those balances for the creator's embedded wallet and withdraws them —
+ * the curve once (one balance across every market: your dev share on each
+ * launch without Big Red, plus any launch naming you as its team wallet), and
+ * each graduated launch's pool on its own. A Big Red launch's dev share is the
+ * VAULT's, not yours — it is on the Big Red tab. */
+
+function fmtQuote(raw: bigint, quote: `0x${string}`): string {
+  if (quote.toLowerCase() === "0x0000000000000000000000000000000000000000") return fmtNative(Number(raw) / 1e18, "ETH");
+  const asset = quoteAssetsFor("robinhood").find((a) => a.address === quote.toLowerCase());
+  return asset ? `${fmtUnits(raw.toString(), asset.decimals)} ${asset.symbol}` : `${raw.toString()} (raw quote units)`;
+}
+
+function RobinhoodPayoutsCard({ launches }: { launches: CreatorLaunchVM[] }) {
+  const claims = useEvmClaims();
+  const { walletAddress, readCurveClaimable, readPoolClaimable, claimCurve, claimPool } = claims;
+  const [curveWei, setCurveWei] = useState<bigint | null>(null);
+  const [pools, setPools] = useState<Array<{ launch: CreatorLaunchVM; bal: EvmPoolBalance }>>([]);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const mintsKey = launches.map((l) => l.mint).join(",");
+
+  const refresh = useCallback(async () => {
+    if (!walletAddress || !claims.available) return;
+    try {
+      setCurveWei(await readCurveClaimable(walletAddress));
+      const evmLaunches = launches.filter((l) => /^0x[0-9a-fA-F]{40}$/.test(l.mint));
+      const reads = await Promise.all(
+        evmLaunches.map(async (l) => {
+          try {
+            const bal = await readPoolClaimable(l.mint as `0x${string}`, walletAddress);
+            return bal ? { launch: l, bal } : null;
+          } catch {
+            return null;
+          }
+        })
+      );
+      setPools(reads.filter((r): r is { launch: CreatorLaunchVM; bal: EvmPoolBalance } => r !== null));
+      setReadError(null);
+    } catch (e) {
+      setReadError(e instanceof Error ? e.message : String(e));
+    }
+    // `launches` is keyed by its mints: a new array with the same tokens must
+    // not re-read the chain.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [walletAddress, claims.available, readCurveClaimable, readPoolClaimable, mintsKey]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const run = async (key: string, fn: () => Promise<{ txHash: string }>, done: string) => {
+    setBusy(key);
+    setNotice(null);
+    try {
+      const r = await fn();
+      setNotice({ kind: "ok", text: `${done} · ${r.txHash.slice(0, 10)}…` });
+      await refresh();
+    } catch (e) {
+      setNotice({ kind: "err", text: describeActionError(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Nothing to say to a creator with no Robinhood launch and no curve balance.
+  if (launches.length === 0 && (curveWei === null || curveWei === 0n)) return null;
+
+  return (
+    <div className={cn(CARD, "mt-3 p-4")}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Coins size={15} className="text-ink-400" />
+        <span className="text-[13px] font-bold text-white">Robinhood payouts</span>
+        <span className="ml-auto text-[10px] font-bold uppercase tracking-wider text-ink-500">Claimable on chain</span>
+      </div>
+      {!claims.available ? (
+        <p className="mt-2 text-[12px] leading-relaxed text-ink-400">
+          {claims.unavailableReason ?? "The Robinhood launchpad is not deployed in this environment."}
+        </p>
+      ) : !walletAddress ? (
+        <p className="mt-2 text-[12px] leading-relaxed text-ink-400">
+          Your Sigma Robinhood wallet isn&apos;t connected yet — balances are credited to the wallet that created the launch.
+        </p>
+      ) : readError ? (
+        <p className="mt-2 text-[12px] leading-relaxed text-ink-400">Couldn&apos;t read your balances right now ({readError}).</p>
+      ) : (
+        <div className="mt-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl bg-ink-900/70 p-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] text-ink-500">Bonding curve · every launch, dev and team shares</div>
+              <div className="mt-0.5 text-[14px] font-bold tabular-nums text-white">
+                {curveWei === null ? "Reading…" : fmtNative(Number(curveWei) / 1e18, "ETH")}
+              </div>
+            </div>
+            <ActionButton
+              icon={<Coins size={15} />}
+              label={busy === "curve" ? "Claiming…" : "Claim"}
+              disabled={busy !== null || !curveWei}
+              title={!curveWei ? "Nothing accrued on the curve for your wallet" : "claim() — sends your whole curve balance to your wallet"}
+              onClick={() => void run("curve", claimCurve, "Curve fees claimed to your wallet")}
+            />
+          </div>
+          {pools.map(({ launch, bal }) => (
+            <div key={launch.mint} className="flex flex-wrap items-center gap-3 rounded-xl bg-ink-900/70 p-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] text-ink-500">${launch.ticker} pool · after graduation</div>
+                <div className="mt-0.5 text-[14px] font-bold tabular-nums text-white">{fmtQuote(bal.claimableRaw, bal.quote)}</div>
+              </div>
+              <ActionButton
+                icon={<Coins size={15} />}
+                label={busy === bal.pool ? "Claiming…" : "Claim"}
+                disabled={busy !== null || bal.claimableRaw === 0n}
+                title={bal.claimableRaw === 0n ? "Nothing accrued on this pool for your wallet" : "claim() on the pool — sends your balance to your wallet"}
+                onClick={() => void run(bal.pool, () => claimPool(bal.pool), `$${launch.ticker} pool fees claimed to your wallet`)}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+      {notice ? (
+        <div className={cn("mt-3 rounded-xl px-3 py-2 text-[12px]", notice.kind === "ok" ? "bg-green-400/10 text-green-300" : "bg-rose-500/10 text-rose-300")} role="status">
+          {notice.text}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /* ── Tools panel ───────────────────────────────────────────────────── */
 
 const TOOLS: {
@@ -1824,10 +2016,9 @@ const TOOLS: {
 }[] = [
   { icon: Radio, rgb: "251,113,133", title: "Go live", desc: "Start a stream or Space, accept Super Chats", href: "/streams/new" },
   { icon: TrendingUp, rgb: "74,222,128", title: "Thesis markets", desc: "Create and resolve markets on your token", href: "/prediction-markets" },
-  { icon: Bot, rgb: "96,165,250", title: "Tokenized agent", desc: "Configure your token's Max AI agent", href: PRESALES_SURFACED ? "/launchpad?create=presale" : "/launchpad?create=coin" },
-  { icon: Megaphone, rgb: "251,191,36", title: "Callouts", desc: "Broadcast a callout to your holders", href: "/launchpad" },
+  { icon: Megaphone, rgb: "251,191,36", title: "Callouts", desc: "Make a callout on a token", href: "/launchpad?create=callout" },
   { icon: Users, rgb: "167,139,250", title: "Organization", desc: "Manage your org profile and badge", href: "/orgs" },
-  { icon: Plus, rgb: "74,222,128", title: "Launch a token", desc: PRESALES_SURFACED ? "Create a new coin or pre-sale" : "Create a new coin", href: "/launchpad" },
+  { icon: Plus, rgb: "74,222,128", title: "Launch a token", desc: PRESALES_SURFACED ? "Create a new coin or pre-sale" : "Create a new coin", href: PRESALES_SURFACED ? "/launchpad?create=presale" : "/launchpad?create=coin" },
 ];
 
 export function ToolsPanel() {
@@ -2128,8 +2319,48 @@ export function GoldPanel({
   const [hour, setHour] = useState<number>(launch.goldHourUtc ?? 18);
   const [saving, setSaving] = useState(false);
   const [saveNote, setSaveNote] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  // What Sigma's row holds (TokenLaunch.goldHourUtc). Starts from the prop
+  // and moves only when the mirror PATCH succeeds, so a failed mirror leaves
+  // a visible "Sync to Sigma" action instead of a silently stale column.
+  const [mirroredHour, setMirroredHour] = useState<number | null>(launch.goldHourUtc ?? null);
+  const [syncing, setSyncing] = useState(false);
   const fmtH = (h: number) => `${String(h).padStart(2, "0")}:00`;
   const nowSecs = Math.floor(Date.now() / 1000);
+  // ── Robinhood: the hour lives on the SigmaGoldToken itself ──
+  // `goldHourUtc` is the live hour and `setGoldHour` (creator-only) moves it;
+  // the row's column only mirrors it, through the gold-hour route, which
+  // reads the token back before writing. undefined = loading; null = not
+  // readable as a Gold token.
+  const evmClaims = useEvmClaims();
+  const { readGold: readEvmGold, setGoldHour: setEvmGoldHour, walletAddress: evmWallet } = evmClaims;
+  const [evmGold, setEvmGold] = useState<EvmGoldRead | null | undefined>(undefined);
+  const [evmGoldError, setEvmGoldError] = useState<string | null>(null);
+  const evmMint = !solana && /^0x[0-9a-fA-F]{40}$/.test(launch.mint) ? (launch.mint as `0x${string}`) : null;
+
+  useEffect(() => {
+    let alive = true;
+    if (solana || preview || !evmMint || !evmClaims.available) {
+      setEvmGold(null);
+      return () => {
+        alive = false;
+      };
+    }
+    readEvmGold(evmMint, null)
+      .then((g) => {
+        if (!alive) return;
+        setEvmGold(g);
+        setEvmGoldError(null);
+        setHour(g.hourUtc);
+      })
+      .catch((e: Error) => {
+        if (!alive) return;
+        setEvmGoldError(e.message);
+        setEvmGold(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [solana, preview, evmMint, evmClaims.available, readEvmGold]);
 
   useEffect(() => {
     let alive = true;
@@ -2172,19 +2403,101 @@ export function GoldPanel({
         <EmptyState
           icon={<Coins size={22} />}
           title="Gold isn't enabled on this launch"
-          body="Gold is chosen at creation — the creator's fee leg reflects to enrolled holders, and one UTC hour a day it isn't charged at all. It can't be switched on after launch."
+          body={`Gold is chosen at creation — the creator's fee leg reflects to ${solana ? "enrolled holders" : "holders, pro-rata by balance"}, and one UTC hour a day it isn't charged at all. It can't be switched on after launch.`}
         />
       </div>
     );
   }
 
-  const chainHour = snap?.config.hourUtc ?? null;
+  const chainHour = solana ? (snap?.config.hourUtc ?? null) : (evmGold?.hourUtc ?? null);
   const dirty = chainHour !== null && hour !== chainHour;
   const endHour = (hour + 1) % 24;
-  const signer = readGoldSignerAddress();
-  const isCreator = !!snap && !!signer && snap.config.creator.toBase58() === signer;
+  const signer = solana ? readGoldSignerAddress() : evmWallet;
+  const chainCreator = solana ? (snap ? snap.config.creator.toBase58() : null) : (evmGold?.creator ?? null);
+  const hasChainRead = solana ? !!snap : !!evmGold;
+  const isCreator =
+    hasChainRead &&
+    signer != null &&
+    chainCreator != null &&
+    (solana ? chainCreator === signer : chainCreator.toLowerCase() === signer.toLowerCase());
+
+  /**
+   * Mirror an hour the chain already holds into Sigma's row. The route reads
+   * the chain back through its own RPC, which can trail the wallet's receipt
+   * by a block: a 409 HOUR_MISMATCH or a 503 CHAIN_UNREADABLE right after a
+   * confirmed write is lag, so it is retried with backoff before it is shown.
+   */
+  const mirrorHour = async (h: number): Promise<{ ok: true } | { ok: false; detail: string }> => {
+    const delays = [0, 2000, 4000];
+    let detail = "";
+    for (const wait of delays) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      let res: Response;
+      try {
+        res = await fetch(`/api/launchpad/${launch.mint}/gold-hour`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ hourUtc: h }),
+        });
+      } catch (e) {
+        detail = (e as Error).message;
+        continue;
+      }
+      if (res.ok) {
+        setMirroredHour(h);
+        return { ok: true };
+      }
+      const body = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
+      detail = body?.message ?? body?.error ?? String(res.status);
+      const transient = res.status === 503 || res.status >= 500 || (res.status === 409 && body?.error === "HOUR_MISMATCH");
+      if (!transient) break;
+    }
+    return { ok: false, detail };
+  };
+
+  const syncToSigma = async () => {
+    if (chainHour === null) return;
+    setSyncing(true);
+    setSaveNote(null);
+    try {
+      const r = await mirrorHour(chainHour);
+      setSaveNote(
+        r.ok
+          ? { tone: "ok", text: `Sigma's records now show ${fmtH(chainHour)}–${fmtH((chainHour + 1) % 24)} UTC.` }
+          : { tone: "err", text: `Not mirrored to Sigma's records: ${r.detail}` }
+      );
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const saveEvm = async () => {
+    if (!evmMint || !evmGold || !evmWallet) return;
+    setSaving(true);
+    setSaveNote(null);
+    try {
+      const { txHash } = await setEvmGoldHour(evmMint, hour);
+      // The chain moved; mirror it. The route reads goldHourUtc() back off
+      // the token and refuses anything else (lag is retried in mirrorHour).
+      const r = await mirrorHour(hour);
+      setEvmGold(await readEvmGold(evmMint, null));
+      if (!r.ok) {
+        setSaveNote({
+          tone: "err",
+          text: `Hour set on chain (${txHash.slice(0, 10)}…) but not mirrored to Sigma's records: ${r.detail}. Use Sync to Sigma to retry.`,
+        });
+      } else {
+        setSaveNote({ tone: "ok", text: `Window saved: ${fmtH(hour)}–${fmtH(endHour)} UTC (${txHash.slice(0, 10)}…)` });
+      }
+    } catch (e) {
+      setSaveNote({ tone: "err", text: describeActionError(e) });
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const save = async () => {
+    if (!solana) return saveEvm();
     if (!snap || !signer) return;
     setSaving(true);
     setSaveNote(null);
@@ -2195,18 +2508,13 @@ export function GoldPanel({
       // The chain moved; mirror it. A refusal here is reported, not hidden —
       // the hour IS set on chain either way, and the route says why it would
       // not record it.
-      const res = await fetch(`/api/launchpad/${launch.mint}/gold-hour`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ hourUtc: hour }),
-      });
+      const r = await mirrorHour(hour);
       const fresh = await readGoldRewards(goldConnection(), mintPk, null);
       setSnap(fresh);
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
+      if (!r.ok) {
         setSaveNote({
           tone: "err",
-          text: `Hour set on chain (${sig.slice(0, 8)}…) but not mirrored to Sigma's records: ${body?.message ?? body?.error ?? res.status}`,
+          text: `Hour set on chain (${sig.slice(0, 8)}…) but not mirrored to Sigma's records: ${r.detail}. Use Sync to Sigma to retry.`,
         });
       } else {
         setSaveNote({ tone: "ok", text: `Window saved: ${fmtH(hour)}–${fmtH(endHour)} UTC (${sig.slice(0, 8)}…)` });
@@ -2224,10 +2532,42 @@ export function GoldPanel({
 
       {/* Chain figures — or the honest reason there are none. */}
       {!solana ? (
-        <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
-          <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
-          This is a Robinhood launch: its Gold contract lives on the EVM side and its hour is set there. This panel reads Solana markets.
-        </div>
+        preview ? (
+          <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
+            <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
+            Preview data — there is no market on chain to read.
+          </div>
+        ) : !evmClaims.available ? (
+          <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
+            <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
+            {evmClaims.unavailableReason ?? "The Robinhood launchpad is not deployed in this environment."}
+          </div>
+        ) : evmGoldError ? (
+          <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
+            <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
+            Couldn&apos;t read this token&apos;s Gold contract on Robinhood Chain right now ({evmGoldError}).
+          </div>
+        ) : evmGold === undefined ? (
+          <div className={cn(CARD, "p-4 text-[12px] text-ink-500")}>Reading the chain…</div>
+        ) : evmGold === null ? (
+          <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
+            <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
+            This token&apos;s Gold contract could not be read on Robinhood Chain.
+          </div>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <MiniStat
+              label={
+                isGoldHour(nowSecs, evmGold.hourUtc)
+                  ? "Hour on chain · live now"
+                  : `Hour on chain · next in ${Math.floor(secondsUntilGoldHour(nowSecs, evmGold.hourUtc) / 3600)}h ${Math.floor((secondsUntilGoldHour(nowSecs, evmGold.hourUtc) % 3600) / 60)}m`
+              }
+              value={`${fmtH(evmGold.hourUtc)}–${fmtH((evmGold.hourUtc + 1) % 24)} UTC`}
+              valueClass="text-amber-300"
+            />
+            <MiniStat label="Not yet reflected to holders" value={fmtNative(Number(evmGold.freshWei) / 1e18, "ETH")} />
+          </div>
+        )
       ) : !configured ? (
         <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
           <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
@@ -2290,7 +2630,8 @@ export function GoldPanel({
           {goldSplit ? (
             <>
               The holders share of every creator fee on ${launch.ticker} — {holdersFeeLabelFor(launch.chain, goldSplit)} of
-              the {tradeFeeLabelFor(launch.chain)} total — reflects to enrolled holders in {solana ? "SOL" : "ETH"}. One
+              the {tradeFeeLabelFor(launch.chain)} total — reflects to{" "}
+              {solana ? "enrolled holders in SOL" : "holders, pro-rata by balance, in ETH"}. One
               hour every day that share <b className="text-ink-200">isn&apos;t charged at all</b>: traders pay{" "}
               {goldHourFeeLabelFor(launch.chain, goldSplit)}, the team wallet and you are paid as usual, and nobody
               receives the difference. Pick when.
@@ -2298,7 +2639,8 @@ export function GoldPanel({
           ) : (
             <>
               Every creator fee on ${launch.ticker} — the {creatorFeeLabelFor(launch.chain)} leg of the{" "}
-              {tradeFeeLabelFor(launch.chain)} total — reflects to enrolled holders in {solana ? "SOL" : "ETH"}.
+              {tradeFeeLabelFor(launch.chain)} total — reflects to{" "}
+              {solana ? "enrolled holders in SOL" : "holders, pro-rata by balance, in ETH"}.
               One hour every day the creator leg <b className="text-ink-200">isn&apos;t charged at all</b>: traders
               pay {goldHourFeeLabelFor(launch.chain)}, and nobody receives the difference. Pick when.
             </>
@@ -2359,17 +2701,30 @@ export function GoldPanel({
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={!snap || !isCreator || !dirty || saving}
+            disabled={!hasChainRead || !isCreator || !dirty || saving}
             onClick={save}
             className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-400/15 px-4 text-[13px] font-bold text-amber-300 ring-1 ring-inset ring-amber-400/40 transition hover:bg-amber-400/25 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Coins size={15} /> {saving ? "Saving…" : "Save window"}
           </button>
-          {snap && !signer ? <span className="text-[11px] text-ink-500">Connect the creator wallet to save.</span> : null}
-          {snap && signer && !isCreator ? (
-            <span className="text-[11px] text-ink-500">Only the creator wallet ({snap.config.creator.toBase58().slice(0, 4)}…) can move the hour.</span>
+          {hasChainRead && !signer ? <span className="text-[11px] text-ink-500">Connect the creator wallet to save.</span> : null}
+          {hasChainRead && signer && !isCreator && chainCreator ? (
+            <span className="text-[11px] text-ink-500">Only the creator wallet ({chainCreator.slice(0, solana ? 4 : 6)}…) can move the hour.</span>
           ) : null}
-          {snap && isCreator && !dirty ? <span className="text-[11px] text-ink-500">This is the hour on chain.</span> : null}
+          {hasChainRead && isCreator && !dirty ? <span className="text-[11px] text-ink-500">This is the hour on chain.</span> : null}
+          {/* The chain and Sigma's row disagree (a mirror that failed after a
+              confirmed setGoldHour). Re-mirror the chain's hour; no signing. */}
+          {hasChainRead && isCreator && !preview && chainHour !== null && mirroredHour !== chainHour ? (
+            <button
+              type="button"
+              disabled={syncing || saving}
+              onClick={syncToSigma}
+              title={`Sigma's records show ${mirroredHour === null ? "no hour" : `${fmtH(mirroredHour)} UTC`}; the chain holds ${fmtH(chainHour)} UTC.`}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold text-ink-200 ring-1 ring-inset ring-ink-700 transition hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {syncing ? "Syncing…" : "Sync to Sigma"}
+            </button>
+          ) : null}
           {saveNote ? (
             <span className={cn("text-[11px]", saveNote.tone === "ok" ? "text-green-400" : "text-rose-400")}>{saveNote.text}</span>
           ) : null}
@@ -2378,8 +2733,9 @@ export function GoldPanel({
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
           <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
           <span>
-            Saving signs <code>set_gold_hour</code> with your wallet; the program reads the window live, so it applies on the
-            very next trade. Sigma&apos;s records mirror the chain afterwards and never the other way round.
+            Saving signs <code>{solana ? "set_gold_hour" : "setGoldHour"}</code> with your wallet; the{" "}
+            {solana ? "program" : "Gold token"} reads the window live, so it applies on the very next trade. Sigma&apos;s
+            records mirror the chain afterwards and never the other way round.
           </span>
         </div>
       </div>

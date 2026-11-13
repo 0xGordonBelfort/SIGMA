@@ -10,10 +10,17 @@
 //   curl -s https://<domain>/api/build-info
 //   fetch('/api/build-info').then(r=>r.json()).then(console.log)   // in the tab
 //
-// Compare `commit` against what you expect to be live. Values are public git
-// metadata (short SHA + branch); nothing about the environment is exposed.
+// Compare `commit` against what you expect to be live — the short SHA is
+// the one PUBLIC field that identifies a build.
+//
+// `branch` and `message` are ADMIN-ONLY. The commit subject was public, and
+// subjects here describe what was just fixed ("…SSRF, headers, ops"), so
+// anyone could watch which vulnerabilities were patched and when on the
+// public beta. Signed-in admins still get both for deploy forensics.
 
 import { NextResponse } from "next/server";
+import { getCurrentUser } from "@/lib/auth";
+import { isAdminUser } from "@/lib/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -39,14 +46,26 @@ const COMMIT = firstNonEmpty(
 // `commit` is the field that identifies the build.
 const BOOTED_AT = new Date().toISOString();
 
-export function GET() {
+export async function GET() {
+  let admin = false;
+  try {
+    admin = isAdminUser(await getCurrentUser());
+  } catch {
+    admin = false;
+  }
   return NextResponse.json(
     {
       commit: COMMIT ? COMMIT.slice(0, 7) : "unknown (no git context)",
-      branch: firstNonEmpty(process.env.VERCEL_GIT_COMMIT_REF) ?? "unknown",
-      message:
-        firstNonEmpty(process.env.VERCEL_GIT_COMMIT_MESSAGE)?.split("\n")[0] ??
-        null,
+      ...(admin
+        ? {
+            branch:
+              firstNonEmpty(process.env.VERCEL_GIT_COMMIT_REF) ?? "unknown",
+            message:
+              firstNonEmpty(process.env.VERCEL_GIT_COMMIT_MESSAGE)?.split(
+                "\n"
+              )[0] ?? null,
+          }
+        : {}),
       env: firstNonEmpty(process.env.VERCEL_ENV) ?? "development",
       deploymentId: firstNonEmpty(process.env.VERCEL_DEPLOYMENT_ID) ?? null,
       serverBootedAt: BOOTED_AT,

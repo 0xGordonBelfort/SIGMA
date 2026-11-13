@@ -2,6 +2,8 @@
 //  - Listener can DELETE their own (cancel it)
 //  - Creator can DELETE any (dismiss it)
 //  - PATCH { action: 'promote' } promotes the requester into a co-host slot
+//  - PATCH { action: 'admit' } lets a requester into a request-access room
+//    to listen, without a stage slot (see PatchSchema)
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -56,7 +58,18 @@ export async function DELETE(
 // NOTE: the DELETE above resolves a request to CANCELED / DISMISSED. Neither
 // ever granted publish rights, so there is nothing to revoke in the live room.
 
-const PatchSchema = z.object({ action: z.enum(["promote"]) });
+// promote — put the requester on stage (StreamHost row + publish).
+// admit   — request-access rooms only: let the requester IN to listen. Writes
+//           the durable access grant (kind SPEAK, status PROMOTED — what the
+//           token route reads) WITHOUT a StreamHost row, so admitting a
+//           listener neither needs a free stage slot nor hands them a mic.
+//           Admission used to be possible only via promote, which capped a
+//           private space at three admitted people and put each one on stage.
+//           A "promote" sent for someone a private room has NOT admitted yet
+//           is answered as an admit: they can't hear the room, so the first
+//           Accept is their entry ticket; a later raise from inside is the
+//           stage request.
+const PatchSchema = z.object({ action: z.enum(["promote", "admit"]) });
 
 export async function PATCH(
   req: Request,
@@ -71,8 +84,9 @@ export async function PATCH(
   const { id, reqId } = await params;
   // Malformed or invalid bodies are the client's fault — surface a 400
   // instead of letting the ZodError bubble up as an opaque 500.
+  let action: z.infer<typeof PatchSchema>["action"];
   try {
-    PatchSchema.parse(await req.json());
+    ({ action } = PatchSchema.parse(await req.json()));
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
@@ -105,6 +119,66 @@ export async function PATCH(
     where: { streamId: id, userId: reqRow.userId, status: "PENDING" },
     data: { status: "PROMOTED", resolvedAt: new Date() },
   });
+
+  // ── ADMIT (request-access rooms) ──
+  if (reqRow.stream.requestAccessRequired) {
+    const isStageMember = reqRow.stream.hosts.some(
+      (h) => h.userId === reqRow.userId
+    );
+    const alreadyAdmitted =
+      isStageMember ||
+      (await prisma.speakRequest.findFirst({
+        where: {
+          streamId: id,
+          userId: reqRow.userId,
+          kind: "SPEAK",
+          status: "PROMOTED",
+        },
+        select: { id: true },
+      })) !== null;
+    if (action === "admit" || !alreadyAdmitted) {
+      if (!alreadyAdmitted) {
+        await prisma.$transaction([
+          // The grant itself — the same (stream, user, SPEAK) row the token
+          // route checks. Upsert: the pending request may be a HAND row.
+          prisma.speakRequest.upsert({
+            where: {
+              streamId_userId_kind: {
+                streamId: id,
+                userId: reqRow.userId,
+                kind: "SPEAK",
+              },
+            },
+            create: {
+              streamId: id,
+              userId: reqRow.userId,
+              kind: "SPEAK",
+              status: "PROMOTED",
+              resolvedAt: new Date(),
+            },
+            update: { status: "PROMOTED", resolvedAt: new Date() },
+          }),
+          settleOpenRequests,
+        ]);
+      } else {
+        await settleOpenRequests;
+      }
+      await supabaseAdmin
+        .channel(`stream:${id}:requests`)
+        .send({
+          type: "broadcast",
+          event: "request_resolved",
+          payload: { id: reqId, admittedUserId: reqRow.userId },
+        })
+        .catch(() => {});
+      return NextResponse.json({ ok: true, admitted: true });
+    }
+  } else if (action === "admit") {
+    return NextResponse.json(
+      { error: "NOT_REQUEST_ACCESS_ROOM" },
+      { status: 400 }
+    );
+  }
 
   // Already on stage (accepted an invite meanwhile, or promoted from another
   // request row): settle the requests and make sure the running room lets

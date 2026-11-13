@@ -9,9 +9,9 @@
 // Each surface supplies its own handlers (wired to the EXISTING flows —
 // repost/post composer, quote modal, share-DM picker, the pin flow where
 // one exists, ReactStudioLauncher); "Video Overlay" has no live-room
-// overlay launcher outside the room shell yet, so surfaces stub it with
-// the consistent house toast below (flagged for wiring when the overlay
-// flow gets an external launcher).
+// overlay launcher outside the room shell yet, so a surface either stubs it
+// with the house toast below or omits the handler (the item is then left
+// out of the menu).
 
 import type { ItemAction } from "./ItemActionsMenu";
 import {
@@ -33,8 +33,12 @@ export interface StandardMenuHandlers {
   onPost?: () => void;
   onQuotePost?: () => void;
   onSendDM: () => void;
-  onPinLiveRoom: () => void;
-  onVideoOverlay: () => void;
+  /** Optional for the same reason: a surface with no live room to pin to,
+   *  or no overlay launcher (Video Overlay has none outside the room shell),
+   *  omits the handler and the item is left out instead of toasting
+   *  "coming soon". */
+  onPinLiveRoom?: () => void;
+  onVideoOverlay?: () => void;
   onReactVideo: () => void;
 }
 

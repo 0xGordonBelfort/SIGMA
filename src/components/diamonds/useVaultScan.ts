@@ -14,7 +14,7 @@
 // The draw and the SPEND stay server-authoritative. Nothing here decides an outcome,
 // and `scan` REJECTS on any failure so DiamondVault shows its own real error panel
 // instead of a reveal the server never authorised.
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
   VAULT_COST_MAX,
@@ -69,6 +69,9 @@ export interface VaultScanWiring {
    *  pre-selected to a just-won tier from DiamondVault's onSell. */
   listOpen: boolean;
   listTier: DiamondTier | null;
+  /** The exact cNFT to preselect — set when the List modal is opened for the tier this
+   *  surface's last scan actually delivered. null from the header "List" button. */
+  listAssetId: string | null;
   openList: (tier: DiamondTier | null) => void;
   closeList: () => void;
 }
@@ -94,6 +97,9 @@ export function useVaultScan({
   const [tier, setTier] = useState<VaultCostTier>(initialTier);
   const [listOpen, setListOpen] = useState(false);
   const [listTier, setListTier] = useState<DiamondTier | null>(null);
+  const [listAssetId, setListAssetId] = useState<string | null>(null);
+  // The last win this surface delivered — lets "List" after a reveal preselect the asset.
+  const lastDelivered = useRef<{ tier: DiamondTier; assetId: string } | null>(null);
   // One explosion instance, driven by an ever-incrementing trigger + a colour/size.
   const [burstTrigger, setBurstTrigger] = useState(0);
   const [burstColor, setBurstColor] = useState(GREEN_RGB);
@@ -157,11 +163,37 @@ export function useVaultScan({
           throw new Error(SCAN_ERROR_COPY[code] ?? "Scan failed");
         }
         if (typeof j.newBalance === "number") setBalance(j.newBalance);
-        // A refunded win (out of stock / transfer failed) delivered nothing → treat as a miss.
-        const delivered = j.outcome !== "nothing" && typeof j.assetId === "string" && !j.refunded;
-        if (delivered) onDelivered?.(j.assetId as string);
+        // A refunded WIN (out of stock / transfer failed): the draw was a win the
+        // dispenser couldn't deliver, and the server credited the spend back. It is
+        // NOT a miss — rendering it as "no anomaly detected" would tell the winner
+        // their account failed the scan. Surface it through the Vault's error panel
+        // ("… · your diamonds are safe" / "DIAMONDS REFUNDED"), which is exactly
+        // what happened. The server's newBalance is already the refunded figure, so
+        // the optimistic restore must not add the spend a second time.
+        if (j.refunded) {
+          if (typeof j.newBalance === "number") restored = true;
+          else restore();
+          const won =
+            j.outcome === "gold" || j.outcome === "blue" || j.outcome === "green"
+              ? TIERS[j.outcome as DiamondTier].label
+              : null;
+          const why =
+            j.reason === "OUT_OF_STOCK"
+              ? "the Vault is out of stock"
+              : "delivery to your wallet failed";
+          throw new Error(
+            `${won ? `You won a ${won}, but ` : ""}${why} — your ${(quoted ?? spend).toLocaleString()} Green Diamonds were refunded`
+          );
+        }
+        const delivered = j.outcome !== "nothing" && typeof j.assetId === "string";
+        if (delivered) {
+          if (j.outcome === "gold" || j.outcome === "blue" || j.outcome === "green") {
+            lastDelivered.current = { tier: j.outcome, assetId: j.assetId as string };
+          }
+          onDelivered?.(j.assetId as string);
+        }
         return {
-          outcome: (j.refunded ? "nothing" : j.outcome) as VaultOutcome,
+          outcome: j.outcome as VaultOutcome,
           assetId: delivered ? (j.assetId as string) : null,
         };
       } catch (e) {
@@ -182,6 +214,8 @@ export function useVaultScan({
 
   const openList = useCallback((t: DiamondTier | null) => {
     setListTier(t);
+    const won = lastDelivered.current;
+    setListAssetId(t && won && won.tier === t ? won.assetId : null);
     setListOpen(true);
   }, []);
   const closeList = useCallback(() => setListOpen(false), []);
@@ -203,6 +237,7 @@ export function useVaultScan({
     burst,
     listOpen,
     listTier,
+    listAssetId,
     openList,
     closeList,
   };

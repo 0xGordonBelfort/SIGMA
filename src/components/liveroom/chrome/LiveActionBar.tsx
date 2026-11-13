@@ -214,7 +214,9 @@ export function LiveActionBar({
   onOpenSuperChat: () => void;
   /** Starts the clip recording flow with the chosen mode. The Video/Screen
    *  choice is picked IN-PLACE inside the Plus popover (no separate modal). */
-  onOpenCreateClip: (mode: ClipMode) => void;
+  /** Omit to hide Create Clip (real rooms: no capture exists yet, so a REC
+   *  timer would record nothing). */
+  onOpenCreateClip?: (mode: ClipMode) => void;
   /** Opens the Presale + Predictions panel. (No longer wired to a
    *  bar button — the rightmost slot now opens Decks — but kept so the
    *  panel remains reachable programmatically.) */
@@ -750,7 +752,7 @@ function PlusMenuButton({
   onSuperChat,
 }: {
   onPickEmoji: (emoji: string) => void;
-  onCreateClip: (mode: ClipMode) => void;
+  onCreateClip?: (mode: ClipMode) => void;
   size?: "sm" | "md";
   /** When false, ✋ is filtered out of the emoji grid (listeners
    *  can't raise their hand from this picker). */
@@ -851,19 +853,23 @@ function PlusMenuButton({
                   </span>
                   <span>Emoji</span>
                 </button>
-                <div
-                  className="h-px bg-white/10 my-0.5"
-                  role="separator"
-                  aria-hidden
-                />
-                <button
-                  type="button"
-                  onClick={() => setPhase("clip")}
-                  className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg hover:bg-white/10 active:scale-[0.99] transition text-[13px] font-bold text-white"
-                >
-                  <Clapperboard size={15} className="text-red-400" />
-                  <span>Create Clip</span>
-                </button>
+                {onCreateClip && (
+                  <>
+                    <div
+                      className="h-px bg-white/10 my-0.5"
+                      role="separator"
+                      aria-hidden
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPhase("clip")}
+                      className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg hover:bg-white/10 active:scale-[0.99] transition text-[13px] font-bold text-white"
+                    >
+                      <Clapperboard size={15} className="text-red-400" />
+                      <span>Create Clip</span>
+                    </button>
+                  </>
+                )}
                 {onSuperChat && (
                   <>
                     <div
@@ -891,7 +897,7 @@ function PlusMenuButton({
                 )}
               </div>
             )}
-            {phase === "clip" && (
+            {phase === "clip" && onCreateClip && (
               /* In-place page swap — the Video / Screen choice stays INSIDE
                  this same small popover (no second modal). */
               <div className="flex flex-col gap-1">

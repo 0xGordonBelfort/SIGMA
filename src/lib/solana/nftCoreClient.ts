@@ -24,11 +24,25 @@
 
 import { ViewerError, responseErrorCopy } from "@/lib/mint/viewerError";
 import { Connection, PublicKey, Transaction, type Keypair } from "@solana/web3.js";
+import bs58 from "bs58";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { PLATFORM_TREASURY, deriveSigmaConfig } from "@/lib/solana/programs";
 import { decodeConfigAccount } from "@/lib/solana/marketDecode";
 import { readWindowSigner } from "@/lib/solana/useSigma";
-import { buildCreateCollectionTx, buildEnablePublicMintTx, buildMintAssetTx, buildPaidMintTx, isNftRoyaltyConfigured } from "@/lib/solana/nftCore";
+import {
+  ROYALTY_CONFIG_ACCOUNT_SIZE,
+  SIGMA_NFT_ROYALTY_PROGRAM_ID,
+  buildCreateCollectionTx,
+  buildEnablePublicMintTx,
+  buildMintAssetTx,
+  buildPaidMintTx,
+  buildRoyaltyClaimInstruction,
+  buildRoyaltySplitInstruction,
+  decodeRoyaltyConfig,
+  isNftRoyaltyConfigured,
+  royaltyConfigPda,
+  unattributedRoyaltyLamports,
+} from "@/lib/solana/nftCore";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -98,7 +112,15 @@ function isStaleBlockhash(e: unknown): boolean {
   return /Blockhash not found|block height exceeded|has expired/i.test(m);
 }
 
-async function signSendConfirm(connection: Connection, tx: Transaction, coSigners: Keypair[]): Promise<string> {
+/** `beforeSend` runs once per attempt, after the wallet signed and before the
+ *  bytes go out, with the signature that attempt will land under and the
+ *  exact signed bytes. A throw from it aborts with nothing sent. */
+async function signSendConfirm(
+  connection: Connection,
+  tx: Transaction,
+  coSigners: Keypair[],
+  beforeSend?: (sig: string, signed: Uint8Array) => Promise<void>
+): Promise<string> {
   const signer = requireSigner();
   const feePayer = new PublicKey(signer.address);
   // The instructions are the transaction; a fresh Transaction is assembled
@@ -123,6 +145,11 @@ async function signSendConfirm(connection: Connection, tx: Transaction, coSigner
       // Old: `Wallet refused to sign: ${raw}` — the wallet's raw text.
       console.warn("[nftCoreClient] wallet refused to sign:", e);
       throw new NftPathError("SIGN_REJECTED", "Your wallet didn't sign, so nothing was sent.");
+    }
+    if (beforeSend) {
+      const own = signed.signature;
+      if (!own) throw new NftPathError("SIGN_REJECTED", "Your wallet didn't sign, so nothing was sent.");
+      await beforeSend(bs58.encode(own), signed.serialize());
     }
     let sig: string;
     try {
@@ -187,6 +214,21 @@ async function postRecorded<T>(url: string, body: unknown): Promise<T> {
     await sleep(2000 + attempt * 1000);
   }
   throw lastErr ?? new NftPathError("SERVER", "The server couldn't confirm that — try again shortly.");
+}
+
+/** POST once: a reservation refusal is final (nothing was sent), so there is
+ *  nothing to retry here — the viewer presses Mint again. */
+async function postReservation(url: string, body: unknown): Promise<void> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
+  if (res.ok) return;
+  if (!data?.message) console.error("[nftCoreClient]", url, res.status, data?.error ?? "");
+  throw new NftPathError(data?.error ?? "SERVER", responseErrorCopy(data, "Couldn't hold that piece for you — nothing was sent. Try again."));
 }
 
 /* ── pending-step memory ─────────────────────────────────────────────── */
@@ -299,33 +341,151 @@ export async function mintNextAsset(args: {
 
   const pending = readPending<PendingMint>(mintKey(args.collectionId));
   if (pending) {
-    const rec = await postRecorded<{ ok: true; itemIndex: number; minted: number; supply: number }>(
-      `/api/collections/${args.collectionId}/mints`,
-      { mintAddress: pending.asset, txSig: pending.txSig, itemIndex: pending.itemIndex }
-    );
-    clearPending(mintKey(args.collectionId));
+    const rec = await recordCreatorMint(args.collectionId, pending);
     return { asset: pending.asset, txSig: pending.txSig, itemIndex: rec.itemIndex, minted: rec.minted, supply: rec.supply };
   }
 
-  const uri = `${canonicalOrigin()}/api/collections/${args.collectionId}/items/${args.itemIndex}/metadata.json`;
+  // The NEXT index from the server, read right before building (audit F074):
+  // `args.itemIndex` is a server-rendered prop that a public buyer's
+  // reservation may already have moved past, and an asset minted at a taken
+  // index is a duplicate on chain that /mints can only refuse.
+  const itemIndex = await nextItemIndex(args.collectionId, args.itemIndex);
+  const uri = `${canonicalOrigin()}/api/collections/${args.collectionId}/items/${itemIndex}/metadata.json`;
   const built = await buildMintAssetTx({
     connection,
     authority,
     owner: authority,
     collection: new PublicKey(args.collectionMint),
-    name: `${args.name} #${args.itemIndex}`,
+    name: `${args.name} #${itemIndex}`,
     uri,
   });
-  const txSig = await signSendConfirm(connection, built.tx, [built.assetKeypair]);
   const asset = built.asset.toBase58();
-  writePending(mintKey(args.collectionId), { asset, txSig, itemIndex: args.itemIndex } satisfies PendingMint);
+  // RESERVE BEFORE SENDING (audit F073 wave 2), as the paid path does: the
+  // index moves under the counter and a PENDING row names this asset, so its
+  // metadata.json serves the real traits and art the moment an indexer reads
+  // it, and a landed asset whose record below never arrives is still settled
+  // by the reconcile cron. Re-posted per signing attempt (a stale-blockhash
+  // retry signs again under a new signature).
+  // The attempt the server currently holds the index for, if any.
+  let held: { sig: string; signed: Uint8Array } | null = null;
+  let txSig: string;
+  try {
+    txSig = await signSendConfirm(connection, built.tx, [built.assetKeypair], async (sig, signed) => {
+      await postReservation(`/api/collections/${args.collectionId}/mints`, {
+        reserve: true,
+        mintAddress: asset,
+        txSig: sig,
+        itemIndex,
+        owner: authority.toBase58(),
+      });
+      held = { sig, signed };
+    });
+  } catch (e) {
+    // The send failed AFTER a reservation (preflight rejection, on-chain
+    // error, expiry, or a send/confirm error): ask for the index back now
+    // (audit F073 wave 3). Left to the reconcile cron, the index stayed held
+    // for 5 minutes; a second Mint inside that window took N+1 and the
+    // cron's later release of N left a permanent hole. The server releases
+    // only on proof the transaction did not and cannot land, so asking on
+    // every failure is safe.
+    const h = held as { sig: string; signed: Uint8Array } | null;
+    if (h) await releaseCreatorReservation(args.collectionId, asset, h.sig, h.signed);
+    throw e;
+  }
+  const landed = { asset, txSig, itemIndex } satisfies PendingMint;
+  writePending(mintKey(args.collectionId), landed);
 
-  const rec = await postRecorded<{ ok: true; itemIndex: number; minted: number; supply: number }>(
-    `/api/collections/${args.collectionId}/mints`,
-    { mintAddress: asset, txSig, itemIndex: args.itemIndex }
-  );
-  clearPending(mintKey(args.collectionId));
+  const rec = await recordCreatorMint(args.collectionId, landed);
   return { asset, txSig, itemIndex: rec.itemIndex, minted: rec.minted, supply: rec.supply };
+}
+
+/** POSTs the release of a reserved creator mint whose send failed (see
+ *  releaseCreatorMint in /api/collections/[id]/mints). The first ask is
+ *  awaited, so a provable failure (preflight rejection, on-chain error) frees
+ *  the index before the viewer can press Mint again. NOT_SETTLED means the
+ *  transaction could still land (its blockhash is live and it simulates
+ *  clean); the ask repeats in the background until the blockhash has
+ *  expired. Never throws — the reconcile cron is the backstop for a closed
+ *  tab or a server that could not read the chain. */
+async function releaseCreatorReservation(collectionId: string, asset: string, sig: string, signed: Uint8Array): Promise<void> {
+  const body = JSON.stringify({
+    release: true,
+    mintAddress: asset,
+    txSig: sig,
+    tx: Buffer.from(signed).toString("base64"),
+  });
+  const ask = async (): Promise<"done" | "again"> => {
+    try {
+      const res = await fetch(`/api/collections/${collectionId}/mints`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "same-origin",
+        body,
+      });
+      if (res.ok) return "done";
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      // NOT_SETTLED: could still land. 5xx / 429: the server could not judge.
+      if (data?.error === "NOT_SETTLED" || res.status >= 500 || res.status === 429) return "again";
+      console.warn("[nftCoreClient] reservation release refused:", res.status, data?.error ?? "");
+      return "done";
+    } catch {
+      return "again";
+    }
+  };
+  if ((await ask()) === "done") return;
+  // A blockhash lives ~60–90 s; asking for ~2 minutes covers it.
+  void (async () => {
+    for (let i = 0; i < 8; i++) {
+      await sleep(15_000);
+      if ((await ask()) === "done") return;
+    }
+  })();
+}
+
+/** The live `minted` counter, which IS the next index. Falls back to the
+ *  caller's figure only when the read itself fails (the server re-checks the
+ *  index on record either way). */
+async function nextItemIndex(collectionId: string, fallback: number): Promise<number> {
+  try {
+    const res = await fetch(`/api/collections/${collectionId}/mints`, { cache: "no-store", credentials: "same-origin" });
+    const data = (await res.json().catch(() => null)) as { minted?: number; supply?: number } | null;
+    if (res.ok && typeof data?.minted === "number") {
+      if (typeof data.supply === "number" && data.minted >= data.supply) {
+        throw new NftPathError("SOLD_OUT", "Every item in this drop is minted.");
+      }
+      return data.minted;
+    }
+  } catch (e) {
+    if (e instanceof NftPathError) throw e;
+  }
+  return fallback;
+}
+
+/** Codes /mints answers that a re-post of the SAME asset can never turn into
+ *  a success. The pending record is dropped on them, or every later tap would
+ *  re-post it and the creator's Mint button would be stuck on that error in
+ *  this browser for good (audit F074). */
+const TERMINAL_RECORD_CODES = /^(ALREADY_RECORDED|SOLD_OUT|URI_MISMATCH|INDEX_BEYOND_SUPPLY|INDEX_MISMATCH|WRONG_COLLECTION|NOT_AN_ASSET|TX_MISMATCH|TX_FAILED)$/;
+
+async function recordCreatorMint(collectionId: string, p: PendingMint): Promise<{ itemIndex: number; minted: number; supply: number }> {
+  try {
+    const rec = await postRecorded<{ ok: true; itemIndex: number; minted: number; supply: number }>(
+      `/api/collections/${collectionId}/mints`,
+      { mintAddress: p.asset, txSig: p.txSig, itemIndex: p.itemIndex }
+    );
+    clearPending(mintKey(collectionId));
+    return rec;
+  } catch (e) {
+    if (e instanceof NftPathError && TERMINAL_RECORD_CODES.test(e.code)) {
+      clearPending(mintKey(collectionId));
+      if (e.code === "ALREADY_RECORDED") {
+        // Either the first record landed and its answer was lost, or another
+        // mint took this index first. Both leave nothing to retry here.
+        throw new NftPathError("ALREADY_RECORDED", "That mint is already recorded, or its piece was taken first. Refresh the page and mint again.");
+      }
+    }
+    throw e;
+  }
 }
 
 /* ── public (buyer-paid) minting ─────────────────────────────────────── */
@@ -417,7 +577,7 @@ export async function buyMint(args: { collectionId: string; name: string }): Pro
       // dropped so the buyer can build a fresh one; anything else surfaces —
       // MINT_PENDING above all: that tx may still land, and building another
       // would charge the buyer twice.
-      if (e instanceof NftPathError && /INDEX_STALE|PRICE_MOVED|SEND_FAILED|TX_SHAPE|UNSIGNED|SOLD_OUT|NOT_LIVE|MINT_ENDED/.test(e.code)) {
+      if (e instanceof NftPathError && /INDEX_STALE|PRICE_MOVED|SEND_FAILED|TX_SHAPE|UNSIGNED|SOLD_OUT|NOT_LIVE|MINT_ENDED|NOT_USD_PRICED/.test(e.code)) {
         clearPending(buyKey(args.collectionId));
       } else throw e;
     }
@@ -506,4 +666,76 @@ async function submitBuy(collectionId: string, txBase64: string): Promise<BuyMin
     paidLamports: BigInt(r.paidLamports ?? "0"),
     feeLamports: BigInt(r.feeLamports ?? "0"),
   };
+}
+
+
+/* ── Resale royalties: read the splitter, split, claim ─────────────────── */
+
+/** What the connected wallet can collect from a collection's royalty
+ *  splitter. Every resale royalty lands on the RoyaltyConfig PDA (the sole
+ *  creator on the mpl-core Royalties plugin); `split` attributes it to the
+ *  two ledgers and `claim` pays the signer theirs. `role` is null when the
+ *  wallet is neither the recorded creator nor the recorded treasury — the
+ *  program refuses anyone else (NotAParty). */
+export type RoyaltyView = {
+  role: "creator" | "treasury" | null;
+  /** Already on this wallet's ledger. */
+  claimableLamports: bigint;
+  /** Arrived on the PDA, not yet split — this wallet's share of it. */
+  pendingShareLamports: bigint;
+  royaltyBps: number;
+};
+
+async function readRoyaltyState(connection: Connection, collection: PublicKey) {
+  if (!isNftRoyaltyConfigured()) {
+    throw new NftPathError("ROYALTY_NOT_CONFIGURED", "Royalties aren't available on this network yet.");
+  }
+  const info = await connection.getAccountInfo(royaltyConfigPda(collection), "confirmed");
+  const config = info && info.owner.equals(SIGMA_NFT_ROYALTY_PROGRAM_ID) ? decodeRoyaltyConfig(info.data) : null;
+  if (!info || !config) {
+    throw new NftPathError("NO_ROYALTY_CONFIG", "This collection has no royalty splitter on chain.");
+  }
+  const rent = BigInt(await connection.getMinimumBalanceForRentExemption(ROYALTY_CONFIG_ACCOUNT_SIZE, "confirmed"));
+  const unattributed = unattributedRoyaltyLamports(config, BigInt(info.lamports), rent);
+  return { config, unattributed };
+}
+
+/** Read the splitter for the connected wallet. The pending share mirrors the
+ *  program's split_amount: the treasury takes 100 / (100 + royalty_bps) of
+ *  what arrived (floor) and the creator the rest. */
+export async function readRoyalties(collectionMint: string): Promise<RoyaltyView> {
+  const signer = requireSigner();
+  const connection = new Connection(SOLANA_RPC_URL, "confirmed");
+  const me = new PublicKey(signer.address);
+  const { config, unattributed } = await readRoyaltyState(connection, new PublicKey(collectionMint));
+  const role = me.equals(config.creator) ? "creator" : me.equals(config.treasury) ? "treasury" : null;
+  const total = BigInt(100 + config.royaltyBps);
+  const toSigma = (unattributed * 100n) / total;
+  const toCreator = unattributed - toSigma;
+  return {
+    role,
+    claimableLamports: role === "creator" ? config.claimableCreator : role === "treasury" ? config.claimableTreasury : 0n,
+    pendingShareLamports: role === "creator" ? toCreator : role === "treasury" ? toSigma : 0n,
+    royaltyBps: config.royaltyBps,
+  };
+}
+
+/** One signature: `split` (only when something new arrived — the program
+ *  refuses an empty split) then `claim`, paying the connected wallet its own
+ *  ledger. The chain is re-read afterwards so the caller shows what is left,
+ *  not what it assumed. */
+export async function claimRoyalties(args: { collectionMint: string }): Promise<{ txSig: string; after: RoyaltyView }> {
+  const signer = requireSigner();
+  const connection = new Connection(SOLANA_RPC_URL, "confirmed");
+  const me = new PublicKey(signer.address);
+  const collection = new PublicKey(args.collectionMint);
+  const { config, unattributed } = await readRoyaltyState(connection, collection);
+  if (!me.equals(config.creator) && !me.equals(config.treasury)) {
+    throw new NftPathError("NOT_A_PARTY", "Only the collection's creator wallet or Sigma's treasury can claim these royalties.");
+  }
+  const tx = new Transaction();
+  if (unattributed > 0n) tx.add(buildRoyaltySplitInstruction({ cranker: me, collection }));
+  tx.add(buildRoyaltyClaimInstruction({ claimant: me, collection }));
+  const txSig = await signSendConfirm(connection, tx, []);
+  return { txSig, after: await readRoyalties(args.collectionMint) };
 }

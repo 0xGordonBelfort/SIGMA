@@ -15,6 +15,7 @@ import {
   disputeSettlement,
   disputeWindowSecFor,
   oracleSourceFor,
+  AUTOMATED_STALL_MS,
   DISPUTE_WINDOW_DEFAULT_SEC,
   DISPUTE_WINDOW_MAX_SEC,
   DISPUTE_WINDOW_MIN_SEC,
@@ -85,6 +86,46 @@ ok(
 ok(
   "AUTOMATED: even an ADMIN is refused",
   canPropose({ source: "AUTOMATED", isCreator: false, isAdmin: true, hasBond: true }).ok === false
+);
+// The stall void (audit F001): an AUTOMATED market whose resolver refuses
+// forever must still have a settlement path — but only a VOID, only by an
+// admin, only after the stall threshold. A side is never proposable by hand.
+ok(
+  "AUTOMATED: an ADMIN VOID before the stall threshold is refused",
+  canPropose({ source: "AUTOMATED", isCreator: false, isAdmin: true, hasBond: true, isVoid: true, stalledMs: AUTOMATED_STALL_MS - 1, isOnChain: false }).ok === false
+);
+ok(
+  "AUTOMATED: an ADMIN VOID past the stall threshold is admitted",
+  canPropose({ source: "AUTOMATED", isCreator: false, isAdmin: true, hasBond: true, isVoid: true, stalledMs: AUTOMATED_STALL_MS, isOnChain: false }).ok === true
+);
+// An escrow market's DB row stays UNRESOLVED until the chain's resolve is
+// mirrored; a DB void there would finalize CANCELLED while the Market PDA is
+// still Open. The stall void is off-chain only.
+ok(
+  "AUTOMATED: an ADMIN VOID on an ON-CHAIN (escrow) market past the stall is refused",
+  canPropose({ source: "AUTOMATED", isCreator: false, isAdmin: true, hasBond: true, isVoid: true, stalledMs: AUTOMATED_STALL_MS * 10, isOnChain: true }).ok === false
+);
+ok(
+  "AUTOMATED: an ADMIN VOID with on-chain-ness unknown is refused (fails closed)",
+  canPropose({ source: "AUTOMATED", isCreator: false, isAdmin: true, hasBond: true, isVoid: true, stalledMs: AUTOMATED_STALL_MS * 10 }).ok === false
+);
+ok(
+  "canUserPropose passes isOnChain from escrowAddress / PARIMUTUEL",
+  /isOnChain:\s*args\.market\.escrowAddress !== null \|\| args\.market\.engine === "PARIMUTUEL"/.test(
+    readFileSync(new URL("../src/lib/predictions/oracle/service.ts", import.meta.url), "utf8")
+  )
+);
+ok(
+  "AUTOMATED: an ADMIN SIDE past the stall threshold is still refused",
+  canPropose({ source: "AUTOMATED", isCreator: false, isAdmin: true, hasBond: true, isVoid: false, stalledMs: AUTOMATED_STALL_MS * 10 }).ok === false
+);
+ok(
+  "AUTOMATED: the CREATOR's VOID past the stall threshold is refused",
+  canPropose({ source: "AUTOMATED", isCreator: true, isAdmin: false, hasBond: true, isVoid: true, stalledMs: AUTOMATED_STALL_MS * 10 }).ok === false
+);
+ok(
+  "AUTOMATED: an unknown stall never opens the void path",
+  canPropose({ source: "AUTOMATED", isCreator: false, isAdmin: true, hasBond: true, isVoid: true }).ok === false
 );
 ok(
   "BONDED_CREATOR: creator WITHOUT a bond is refused",

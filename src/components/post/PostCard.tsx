@@ -201,6 +201,13 @@ export interface PostCardData {
   contentDisclosure?: "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
   promotionalLabel?: boolean;
   editedAt?: string | null;
+  /** Set when this post is a REPLY. Replies cannot be pinned to a profile
+   *  (the profile's pinned lookup reads top-level posts only), so the ⋮
+   *  menu hides "Pin to profile" for them. */
+  parentPostId?: string | null;
+  /** Set when this entry surfaced through someone's REPOST (feeds, and the
+   *  reposter's own profile timeline) — renders the "@x reposted" line. */
+  repostedBy?: { username: string; displayName: string | null } | null;
   /** Creator subscriptions (phase 3): the post's content audience —
    *  "SUBSCRIBERS" shows the pill even on readable (author/subscriber)
    *  views. */
@@ -230,13 +237,29 @@ const FIXTURE_POST_ID_PREFIXES = [
 // column 2-3x per appended page; post objects keep their identity across
 // appends and FeedTabs pins onDeleted, so memo limits those renders to
 // the NEW page's cards. Callers passing inline props simply opt out.
+/** The fields the ⋮ menu can change on a post (edit, disclosure, label,
+ *  pin, highlight, reply audience), mirrored from the PATCH response. */
+export type PostLocalPatch = Partial<
+  Pick<
+    PostCardData,
+    | "body"
+    | "editedAt"
+    | "contentDisclosure"
+    | "promotionalLabel"
+    | "pinnedAt"
+    | "highlightedAt"
+    | "replyAudience"
+  >
+>;
+
 export const PostCard = memo(function PostCard({
-  post,
+  post: postProp,
   onQuoteRequested,
   embedded,
   viewerUserId,
   pinnedHeader,
   onDeleted,
+  onAuthorBlocked,
 }: {
   post: PostCardData;
   /** Called when the user wants to quote this post — host should open the composer */
@@ -249,7 +272,18 @@ export const PostCard = memo(function PostCard({
   pinnedHeader?: boolean;
   /** Called after a successful delete so client-side feeds can drop the row. */
   onDeleted?: (postId: string) => void;
+  /** Called after the viewer blocks this post's author from the ⋮ menu, so
+   *  client-side feeds can drop EVERY card by that author. Without it the
+   *  card falls back to `onDeleted` and removes only itself. */
+  onAuthorBlocked?: (authorId: string) => void;
 }) {
+  // Edits made from the ⋮ menu (body + editedAt, disclosure, label, pin…).
+  // Client-state feeds (FeedTabs) hold their post objects in useState and
+  // router.refresh() never re-seeds them, so without this mirror a saved edit
+  // left the OLD text on screen with no "edited" tag — and reopening Edit
+  // pre-filled the stale body.
+  const [localPatch, setLocalPatch] = useState<PostLocalPatch | null>(null);
+  const post: PostCardData = localPatch ? { ...postProp, ...localPatch } : postProp;
   const quoteCtx = useQuoteCompose();
   // If parent didn't pass an explicit handler, fall back to the global compose context
   const handleQuoteRequest =
@@ -660,6 +694,7 @@ export const PostCard = memo(function PostCard({
         )}
         {!post.gated && post.media.length > 0 && (
           <div className="mt-2 rounded-xl overflow-hidden border border-ink-600 aspect-video relative bg-ink-800">
+            <DisclosureMediaCover disclosure={post.contentDisclosure}>
             {post.media[0].kind === "video" ? (
               <video
                 src={post.media[0].url}
@@ -681,6 +716,7 @@ export const PostCard = memo(function PostCard({
                 className="object-cover"
               />
             )}
+            </DisclosureMediaCover>
           </div>
         )}
       </div>
@@ -689,6 +725,18 @@ export const PostCard = memo(function PostCard({
 
   return (
     <article className="border-b border-ink-600 px-4 py-3 hover:bg-ink-800/30 transition">
+      {!embedded && post.repostedBy && (
+        <div className="ml-14 -mt-0.5 mb-1 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-ink-400">
+          <Repeat2 size={11} />
+          <Link
+            href={`/profile/${post.repostedBy.username}`}
+            className="hover:text-white hover:underline"
+          >
+            {post.repostedBy.displayName ?? `@${post.repostedBy.username}`}
+          </Link>{" "}
+          reposted
+        </div>
+      )}
       {pinnedHeader && (
         <div className="ml-14 -mt-0.5 mb-1 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-ink-400">
           <Pin size={11} /> Pinned post
@@ -782,7 +830,7 @@ export const PostCard = memo(function PostCard({
               {post.promotionalLabel && (
                 <DisclosurePill
                   icon={<DollarSign size={11} />}
-                  label="Promoted · Paid content"
+                  label="Paid promotion · Disclosed by author"
                   className="border-ink-400 text-ink-200 bg-ink-800"
                 />
               )}
@@ -975,6 +1023,10 @@ export const PostCard = memo(function PostCard({
           )}
 
           {!post.gated && !isQcard && post.media.length > 0 && (
+            <DisclosureMediaCover
+              disclosure={post.contentDisclosure}
+              className="mt-3 rounded-2xl overflow-hidden border border-ink-600 aspect-video"
+            >
             <div
               className={cn(
                 "mt-3 grid gap-1 rounded-2xl overflow-hidden border border-ink-600",
@@ -1009,6 +1061,7 @@ export const PostCard = memo(function PostCard({
                 </div>
               ))}
             </div>
+            </DisclosureMediaCover>
           )}
 
           {/* Reaction summary — Facebook-style chip row showing the
@@ -1117,6 +1170,21 @@ export const PostCard = memo(function PostCard({
                 <PostActionsMenu
                   postId={post.id}
                   authorId={post.author.id}
+                  authorUsername={post.author.username}
+                  isReply={!!post.parentPostId}
+                  onPostUpdated={(next) =>
+                    setLocalPatch((cur) => ({ ...(cur ?? {}), ...next }))
+                  }
+                  // Blocking is only offered on real rows (a fixture author
+                  // has no User row for the block route to resolve).
+                  onAuthorBlocked={
+                    isFixturePost
+                      ? undefined
+                      : () => {
+                          if (onAuthorBlocked) onAuthorBlocked(post.author.id);
+                          else onDeleted?.(post.id);
+                        }
+                  }
                   body={post.body}
                   createdAt={post.createdAt}
                   viewerUserId={viewerUserId}
@@ -1196,13 +1264,22 @@ export function GatedContentWall({ post }: { post: PostCardData }) {
             <span className="text-green-300"> · ${post.gate.priceUsd}/mo</span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => setSubOpen(true)}
-          className="h-8 px-3.5 rounded-full bg-green-500 hover:bg-green-400 text-black text-[12px] font-extrabold transition active:scale-[0.97]"
-        >
-          Subscribe to @{post.author.username}
-        </button>
+        {/* A null price means the creator is not selling right now (subs
+            disabled or their badge lapsed) — checkout would refuse, so no
+            Subscribe CTA. */}
+        {post.gate?.priceUsd != null ? (
+          <button
+            type="button"
+            onClick={() => setSubOpen(true)}
+            className="h-8 px-3.5 rounded-full bg-green-500 hover:bg-green-400 text-black text-[12px] font-extrabold transition active:scale-[0.97]"
+          >
+            Subscribe to @{post.author.username}
+          </button>
+        ) : (
+          <div className="text-[11.5px] text-ink-400">
+            @{post.author.username} isn&apos;t taking new subscribers right now.
+          </div>
+        )}
       </div>
       <CreatorSubscribeModal
         creator={{
@@ -1218,6 +1295,65 @@ export function GatedContentWall({ post }: { post: PostCardData }) {
           if (typeof window !== "undefined") window.location.reload();
         }}
       />
+    </div>
+  );
+}
+
+/**
+ * Media behind an author's SENSITIVE / GRAPHIC disclosure is covered until
+ * the reader chooses to see it. Covered = the media is NOT mounted at all
+ * (no image fetch, no video load), so the disclosure actually protects the
+ * reader instead of being a label above fully rendered media. Every other
+ * disclosure passes the children straight through.
+ *
+ * `className` sizes the cover box when the wrapper has no sized parent (the
+ * main media grid); inside an already-sized frame (the quote embed) it fills
+ * the frame.
+ */
+function DisclosureMediaCover({
+  disclosure,
+  className,
+  children,
+}: {
+  disclosure?: "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const [revealed, setRevealed] = useState(false);
+  const covered =
+    (disclosure === "SENSITIVE" || disclosure === "GRAPHIC") && !revealed;
+  if (!covered) return <>{children}</>;
+  const graphic = disclosure === "GRAPHIC";
+  return (
+    <div
+      className={cn(
+        "relative flex flex-col items-center justify-center gap-2 bg-ink-900 px-4 text-center",
+        className ?? "absolute inset-0"
+      )}
+      // The cover sits inside cards whose frame navigates on click.
+      onClick={(e) => e.stopPropagation()}
+    >
+      {graphic ? (
+        <AlertTriangle size={20} className="text-red-300" />
+      ) : (
+        <Eye size={20} className="text-amber-300" />
+      )}
+      <p className="text-[13px] font-semibold text-white">
+        {graphic ? "Graphic content" : "Sensitive content"}
+      </p>
+      <p className="text-[12px] text-ink-400">
+        The author marked this media as {graphic ? "graphic" : "sensitive"}.
+      </p>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setRevealed(true);
+        }}
+        className="mt-1 rounded-full border border-ink-500 px-3 py-1 text-[12px] font-semibold text-white hover:bg-ink-800"
+      >
+        Show
+      </button>
     </div>
   );
 }

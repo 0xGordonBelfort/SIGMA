@@ -6,11 +6,14 @@
 //        (no add / remove via this route — outcome topology
 //        changes are out of scope for a market that already has
 //        bets against it).
-// DELETE: hard-delete the market + all child rows (outcomes, bets,
-//         snapshots, engagements) via the cascade rules on the
-//         schema. Use sparingly — admin should prefer
-//         status: REJECTED for moderation, DELETE for genuine
-//         cleanup of test markets.
+// DELETE: hard-delete the market + child rows (outcomes, snapshots,
+//         engagements) via the cascade rules on the schema — REFUSED
+//         when any bet or an escrow account exists. Use sparingly —
+//         DELETE is for genuine cleanup of test markets. Moderation of a
+//         market nobody has bet on and that has no escrow is
+//         status: REJECTED (or POST .../reject); a market holding bets
+//         or escrow can't be hidden or deleted and is voided / cancelled
+//         through the resolution flow instead.
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -91,6 +94,72 @@ export async function PATCH(
     );
   }
   const data = parsed.data;
+
+  const current = await prisma.predictionMarket.findUnique({
+    where: { id },
+    select: {
+      status: true,
+      escrowAddress: true,
+      _count: { select: { bets: true } },
+    },
+  });
+  if (!current) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
+  // ── SETTLEMENT STATES ARE NOT EDITABLE HERE ──
+  // A status move into RESOLVED from this form sets no winner and runs no
+  // settlement, so claims then refuse forever; a move OUT of PROPOSED /
+  // DISPUTED / RESOLVED / CANCELLED reopens a market whose payouts or refunds
+  // are already decided. Those go through the oracle / resolve paths. The
+  // edit form re-sends the unchanged status on every save, so only an actual
+  // CHANGE is checked.
+  const SETTLEMENT = ["PROPOSED", "DISPUTED", "RESOLVED", "CANCELLED"];
+  if (data.status !== undefined && data.status !== current.status) {
+    if (SETTLEMENT.includes(current.status) || data.status === "RESOLVED") {
+      return NextResponse.json(
+        {
+          error: "STATUS_LOCKED",
+          message:
+            data.status === "RESOLVED"
+              ? "Resolve markets through the resolution flow — it records the winner and settles bets."
+              : `This market is ${current.status.toLowerCase()}; its status can't be changed from the editor.`,
+        },
+        { status: 409 }
+      );
+    }
+    // Hiding a market that holds money strands it: REJECTED / SUGGESTED drop
+    // it from every feed, the deep link and engagement, while its bets stay
+    // OPEN with no refund path and an escrow market's on-chain funds lose
+    // their DB surface — the same stranding DELETE refuses.
+    const HIDDEN = ["REJECTED", "SUGGESTED"];
+    const holdsMoney =
+      current._count.bets > 0 || current.escrowAddress != null;
+    if (HIDDEN.includes(data.status) && holdsMoney) {
+      return NextResponse.json(
+        {
+          error: "STATUS_LOCKED",
+          message:
+            "This market has bets or an escrow account, so it can't be hidden. Once it reaches its resolution time, void it through the resolution flow instead.",
+        },
+        { status: 409 }
+      );
+    }
+  }
+
+  // ── LIVE ODDS AND VOLUME BELONG TO THE ENGINE ONCE ANYONE HAS BET ──
+  // The edit form re-sends every outcome's currentPrice / volumeUsdc as they
+  // were when the modal opened, which rolled back volume and prices accrued
+  // since. With bets on the market those two fields are dropped; labels and
+  // team styling still save.
+  const engineOwned = current._count.bets > 0;
+  if (engineOwned && data.outcomes) {
+    data.outcomes = data.outcomes.map((o) => ({
+      ...o,
+      currentPrice: undefined,
+      volumeUsdc: undefined,
+    }));
+  }
 
   // Slug uniqueness — friendly error rather than a 500.
   if (data.slug) {
@@ -189,7 +258,11 @@ export async function PATCH(
       return market;
     });
 
-    return NextResponse.json({ ok: true, id: updated.id });
+    return NextResponse.json({
+      ok: true,
+      id: updated.id,
+      ...(engineOwned ? { engineFieldsIgnored: true } : {}),
+    });
   } catch (err) {
     console.error(
       "[admin/prediction-markets PATCH] failed:",
@@ -212,6 +285,37 @@ export async function DELETE(
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
   const { id } = await params;
+  // Bets cascade with the market (PredictionBet.market onDelete: Cascade), so
+  // deleting a market with stakes erases users' money and the record their
+  // claims settle against. Refused — cancel / void it through the resolution
+  // flow instead (rejecting is refused too once bets exist).
+  const betCount = await prisma.predictionBet.count({ where: { marketId: id } });
+  if (betCount > 0) {
+    return NextResponse.json(
+      {
+        error: "HAS_BETS",
+        message: `This market has ${betCount} bet${betCount === 1 ? "" : "s"} and can't be deleted. Once it reaches its resolution time, cancel or void it through the resolution flow instead.`,
+      },
+      { status: 409 }
+    );
+  }
+  // An escrow market is an on-chain account holding (or having held) real
+  // funds; its row is the mirror every resolve / claim settles against.
+  // Never hard-deleted, bets or not, and never hidden (PATCH and reject both
+  // refuse) — it is cancelled / voided through the resolution flow.
+  const escrow = await prisma.predictionMarket.findUnique({
+    where: { id },
+    select: { escrowAddress: true },
+  });
+  if (escrow?.escrowAddress) {
+    return NextResponse.json(
+      {
+        error: "ESCROW_MARKET",
+        message: "This market is backed by an on-chain escrow and can't be deleted. Once it reaches its resolution time, cancel or void it through the resolution flow instead.",
+      },
+      { status: 409 }
+    );
+  }
   try {
     await prisma.predictionMarket.delete({ where: { id } });
     return NextResponse.json({ ok: true });

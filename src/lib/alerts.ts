@@ -214,7 +214,61 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
       updatedAt: true,
     },
   });
-  const byMint = new Map(launches.map((l) => [l.mint, l]));
+  // Shape every source to one row type: the sweep reads `updatedAt` as
+  // "when this figure was last refreshed" for the staleness rule.
+  type Priced = {
+    lastPriceUsd: Prisma.Decimal | null;
+    marketCapUsd: Prisma.Decimal | null;
+    change24hPct: Prisma.Decimal | null;
+    updatedAt: Date;
+  };
+  const byMint = new Map<string, Priced>(launches.map((l) => [l.mint, l]));
+
+  // ── EXTERNAL TOKENS: the screener's index, not silence ──
+  // The bell is mounted on TradeView V2 for ANY token, external DEX pairs
+  // included, and POST /api/alerts arms them — but this sweep only read
+  // TokenLaunch, so every external alert was skipped forever while its bell
+  // showed "Alerts (1)". A mint with no launch row is now priced from
+  // MarketToken (the DexScreener sync the screener reads), keyed the way
+  // resolveExternalToken keys it: "chain:address" exactly, a bare address
+  // by its deepest pool. Its freshness is the sync's lastSyncedAt, so the
+  // same staleness rule applies and a stalled sync fires nothing.
+  const external = mints.filter((m) => !byMint.has(m));
+  if (external.length > 0) {
+    const split = external.map((m) => {
+      const colon = m.indexOf(":");
+      return colon > 0
+        ? { key: m, chain: m.slice(0, colon), address: m.slice(colon + 1) }
+        : { key: m, chain: null as string | null, address: m };
+    });
+    const tokens = await prisma.marketToken.findMany({
+      where: { tokenAddress: { in: [...new Set(split.map((x) => x.address))] } },
+      select: {
+        chain: true,
+        tokenAddress: true,
+        priceUsd: true,
+        marketCapUsd: true,
+        change24hPct: true,
+        liquidityUsd: true,
+        lastSyncedAt: true,
+      },
+    });
+    for (const x of split) {
+      const candidates = tokens.filter(
+        (t) => t.tokenAddress === x.address && (x.chain === null || t.chain === x.chain)
+      );
+      if (candidates.length === 0) continue;
+      const best = candidates.reduce((a, b) =>
+        Number(b.liquidityUsd ?? 0) > Number(a.liquidityUsd ?? 0) ? b : a
+      );
+      byMint.set(x.key, {
+        lastPriceUsd: best.priceUsd,
+        marketCapUsd: best.marketCapUsd,
+        change24hPct: best.change24hPct,
+        updatedAt: best.lastSyncedAt,
+      });
+    }
+  }
 
   // Every armed row gets its lastCheckedAt stamped, INCLUDING the ones we
   // refuse to evaluate — "checked and had no data" and "never checked"

@@ -236,8 +236,6 @@ const LIVE_COUPLED: Record<string, string> = {
     "indexer/sidecar default. The indexer must watch the program the flag SERVES (v1); v2 emits no logs until the flag flips.",
   "scripts/ops/install-launchd.sh":
     "same default, baked into the launchd plist. Same reason.",
-  "src/lib/tokens/contractRegistry.ts":
-    "deployment registry — id paired with its deploy tx and slot. A record of a deploy that happened.",
   "src/app/audit/findings.ts":
     "audit finding evidence, quoted verbatim from the tree as it was. Rewriting quoted evidence would falsify the record.",
 };

@@ -284,7 +284,7 @@ export function CreateConsole({
   });
   const [handleState, setHandleState] = useState<HandleState>({
     kind: "idle",
-    message: "3–20 characters, letters, numbers and underscores.",
+    message: "Optional — leave blank to keep your current handle. 3–20 characters, letters, numbers and underscores.",
   });
   // The launch timer, in hours. Opens on 0 (founder 2026-11-08: "default the
   // launch timer to zero hours"); its range follows the marketing switch —
@@ -319,6 +319,15 @@ export function CreateConsole({
   useSolUsd();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** A neutral, non-error line under the button ("Wallet connected — press
+   *  Create again"). */
+  const [notice, setNotice] = useState<string | null>(null);
+  /** Set when a create LANDED but something after it did not (Big Red
+   *  unarmed, metadata lost, campaign refused, profile not saved, collection
+   *  left off chain). The page stops here and says so instead of navigating
+   *  away as if everything worked (audit F034); the creator continues with
+   *  the link. Also disables the button: the thing already exists. */
+  const [created, setCreated] = useState<{ href: string; label: string; warnings: string[] } | null>(null);
 
   /** Server-reported deploy readiness, the SAME source CreateCollectionModal
    *  reads (GET /api/mint/chains → adapterReadiness()). It does not change
@@ -363,7 +372,7 @@ export function CreateConsole({
     if (!q) {
       setHandleState({
         kind: "idle",
-        message: "3–20 characters, letters, numbers and underscores.",
+        message: "Optional — leave blank to keep your current handle. 3–20 characters, letters, numbers and underscores.",
       });
       return;
     }
@@ -591,6 +600,33 @@ export function CreateConsole({
   // days by the founder's instruction; a value the program would refuse is
   // stopped HERE, before a grinded mint is claimed, never sent and failed.
   const timerOk = !solanaCoin || launchHours <= LAUNCH_TIMER_CHAIN_MAX_HOURS;
+  // Gold Standard IS a holders share (+ the Golden Hour). Sliding holders
+  // back to 0 after picking it launched a dev-only split with no Gold config,
+  // permanently — the split has no setter (audit F036).
+  const goldOk = !solanaCoin || contract !== "gold" || split.holders > 0;
+  // The collection route's own schema: supply a positive integer, price a
+  // finite non-negative USD figure (blank = free). An empty supply went out as
+  // 0 and came back a bare INVALID_BODY (audit F149).
+  // The ceilings mirror POST /api/collections' MAX_SUPPLY and MAX_AMOUNT
+  // (not exported from a route file), so 200000 is refused here with a
+  // reason instead of a bare INVALID_BODY (audit F149, wave 2).
+  const supplyNum = Number(supply);
+  const priceNum = price.trim() === "" ? 0 : Number(price);
+  const nftFieldsOk =
+    kind !== "nfts" ||
+    (Number.isInteger(supplyNum) &&
+      supplyNum >= 1 &&
+      supplyNum <= NFT_MAX_SUPPLY &&
+      Number.isFinite(priceNum) &&
+      priceNum >= 0 &&
+      priceNum <= NFT_MAX_PRICE_USD);
+  // Only the Solana coin and the collection submits write the Sigma page
+  // (saveSigmaPage); the Robinhood coin and pre-sale hand off to the
+  // Terminal composer, which never sees these fields (wave 2 of F035).
+  const savesPage = solanaCoin || (kind === "nfts" && chain === "SOLANA");
+  // The @handle is OPTIONAL: leave it blank to keep your current one. A typed
+  // handle must check out, because it is claimed on submit (audit F035).
+  const handleOk = handle.trim() === "" || handleState.kind === "ok";
 
   const fieldsReady =
     name.trim().length > 0 &&
@@ -599,14 +635,16 @@ export function CreateConsole({
     // The banner is a REQUIRED second slot, not a nicety: this is the
     // creator's page as much as the token's.
     !!bannerUrl &&
-    handleState.kind === "ok" &&
+    handleOk &&
     coinFieldsOk &&
     splitBalanced &&
     teamWalletOk &&
     marketingOk &&
     firstBuyOk &&
     bigRedOk &&
-    timerOk;
+    timerOk &&
+    goldOk &&
+    nftFieldsOk;
 
   /* ⚠️ WHAT EACH TAB CAN ACTUALLY CREATE TODAY, AND WHY.
 
@@ -627,7 +665,18 @@ export function CreateConsole({
      place — next to the button, not buried in a panel. */
   const submitState: { enabled: boolean; reason?: string; href?: string } =
     kind === "nfts"
-      ? { enabled: true }
+      ? chain === "SOLANA"
+        ? { enabled: true }
+        : {
+            // The route has no EVM collection path yet, and this used to drop
+            // the Robinhood pick and save a chainless SOL row as a success
+            // (audits F031/F039). Said here instead of silently converted.
+            enabled: false,
+            reason:
+              chain === null
+                ? "Pick a chain."
+                : "Robinhood collections can't be created yet — the EVM mint path isn't live. Pick Solana to create one now.",
+          }
       : solanaCoin
         ? contract === null
           ? { enabled: false, reason: "Pick a contract." }
@@ -636,6 +685,14 @@ export function CreateConsole({
             : contract === "zerocap" && !isZerocapProgramConfiguredRaw()
               ? { enabled: false, reason: ZEROCAP_NOT_DEPLOYED_HERE }
               : { enabled: true }
+      : kind === "presale" && chain === "ROBINHOOD"
+        ? {
+            // The Terminal composer refuses a Robinhood pre-sale ("presale
+            // mode"), so handing the creator over would only fail at the end
+            // of a second form (audit F146).
+            enabled: false,
+            reason: "Robinhood pre-sales aren't available yet — pick Solana for a pre-sale.",
+          }
       : kind === "coins" || kind === "presale"
         ? {
             enabled: false,
@@ -646,7 +703,9 @@ export function CreateConsole({
             href:
               kind === "presale"
                 ? "/launchpad?create=presale"
-                : "/launchpad?create=coin",
+                : // The chain rides along so the composer opens on Robinhood,
+                  // not on its Solana default (audit F150).
+                  `/launchpad?create=coin${chain === "ROBINHOOD" ? "&chain=robinhood" : ""}`,
           }
         : {
             enabled: false,
@@ -654,7 +713,7 @@ export function CreateConsole({
               "The 404 contract isn't deployed yet, so a hybrid can't be created from anywhere today.",
           };
 
-  const canSubmit = !locked && fieldsReady && submitState.enabled && !busy;
+  const canSubmit = !locked && fieldsReady && submitState.enabled && !busy && !created;
 
   const submitLabel = useMemo(() => {
     if (kind === "coins") return "Create token";
@@ -674,8 +733,26 @@ export function CreateConsole({
    *  (This used to say `chain` was deliberately not sent because every chain
    *  409'd — the Bubblegum-tree readiness story. Solana is mpl-core now.) */
   async function submitCollection() {
-    setBusy(true);
     setError(null);
+    setNotice(null);
+    // Only Solana reaches here (submitState). The collection is created on
+    // chain right after the row, signed by the Sigma wallet — so with no
+    // signer yet, connect instead of silently saving a DB-only row that reads
+    // LIVE and can never mint (audit F039).
+    if (!readWindowSigner()) {
+      if (!sigma.ready) {
+        try {
+          await sigma.connect();
+          setNotice("Wallet connected — press Create collection again.");
+        } catch (err) {
+          setError(thrownErrorCopy(err, "Wallet connect failed — try again."));
+        }
+      } else {
+        setNotice("Your Sigma wallet is still getting ready — press Create collection again in a moment.");
+      }
+      return;
+    }
+    setBusy(true);
     try {
       const res = await fetch("/api/collections", {
         method: "POST",
@@ -699,13 +776,16 @@ export function CreateConsole({
           // did not store), and checked by /confirm against what is signed.
           royaltyBps,
           // A Solana collection is created on chain right after the row,
-          // signed by the connected Sigma wallet. Other chains stay DB-only
-          // rows (their mint paths are not built).
-          chain: chain === "SOLANA" && readWindowSigner() ? "SOLANA" : undefined,
+          // signed by the connected Sigma wallet (checked above). No other
+          // chain reaches this function — submitState refuses them.
+          chain: "SOLANA",
           currency: "SOL",
           mintPrice: 0,
-          priceUsd: price ? Number(price) : undefined,
-          supply: supply ? Number(supply) : 0,
+          // ALWAYS sent: blank means an explicit free mint. A missing USD
+          // price is refused by the paid mint (NOT_USD_PRICED), never read
+          // as free (audit F011).
+          priceUsd: priceNum,
+          supply: supplyNum,
           compressed: false,
           startsInMins: 0,
           durationMins: 7 * 24 * 60,
@@ -737,22 +817,68 @@ export function CreateConsole({
       // here leaves a saved, off-chain row the creator finishes from its
       // page (CollectionChainPanel) — so the error says where to go rather
       // than pretending nothing was created.
+      const warnings: string[] = [];
       if (data?.onchain?.status === "SIGNATURE_REQUIRED" && readWindowSigner() && data?.collectionId) {
         try {
           await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps });
         } catch (e) {
-          setError(
-            ["Saved, but the on-chain step didn't land.", thrownErrorCopy(e, ""), `Finish it from the collection page: ${target}`].filter(Boolean).join(" ")
+          // The row exists either way — the button stays off (created) so a
+          // second press cannot make a duplicate.
+          warnings.push(
+            ["Saved, but the on-chain step didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
           );
-          return;
         }
+      } else if (data?.onchain?.status === "OFF") {
+        // The route saved the row but could not put it on chain here (no
+        // Solana RPC on this deployment). Not a success to navigate past.
+        warnings.push(
+          `Saved, but not on chain yet${data.onchain.reason ? `: ${data.onchain.reason}` : "."} Finish it from the collection page once minting is available.`
+        );
       }
-      window.location.href = target;
+      const pageWarning = await saveSigmaPage();
+      if (pageWarning) warnings.push(pageWarning);
+      finishCreate(target, "Go to your collection", warnings);
     } catch {
       setError("Couldn't reach the server.");
     } finally {
       setBusy(false);
     }
+  }
+
+  /** The "Your Sigma page" half of the form, saved after a create lands
+   *  (audit F035): the handle (when one was typed and checked), the bio, and
+   *  the two graphics — the main graphic is the profile picture and the
+   *  banner the page banner, as the form says. Returns a warning to show, or
+   *  null. TikTok and Instagram have no column yet and are not sent. */
+  async function saveSigmaPage(): Promise<string | null> {
+    const patch: Record<string, string> = {};
+    const h = handle.trim();
+    if (h && handleState.kind === "ok") patch.username = h;
+    if (bio.trim()) patch.bio = bio.trim();
+    if (artUrl) patch.avatarUrl = artUrl;
+    if (bannerUrl) patch.bannerUrl = bannerUrl;
+    if (Object.keys(patch).length === 0) return null;
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) return null;
+      const data = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
+      return `Your Sigma page wasn't updated (${responseErrorCopy(data, "the profile save was refused")}). Set it from your profile settings.`;
+    } catch {
+      return "Your Sigma page wasn't updated — set it from your profile settings.";
+    }
+  }
+
+  /** Navigate on a clean create; otherwise stop on the warnings (audit F034). */
+  function finishCreate(href: string, label: string, warnings: string[]) {
+    if (warnings.length === 0) {
+      window.location.href = href;
+      return;
+    }
+    setCreated({ href, label, warnings });
   }
 
   /** THE SOLANA COIN PATH — the Terminal composer's submit, basic.
@@ -768,13 +894,21 @@ export function CreateConsole({
   async function submitCoin() {
     if (!solanaCoin || contract === null || contract === "bagwork") return;
     setError(null);
+    setNotice(null);
     if (!sigma.ready) {
       try {
         await sigma.connect();
+        // The hook's `ready` lands on the next render, not in this closure,
+        // so say what to do next instead of returning in silence (F151).
+        setNotice("Wallet connected — press Create token again.");
       } catch (err) {
         // Old: `Wallet connect failed: ${raw}` — the wallet's raw text.
         setError(thrownErrorCopy(err, "Wallet connect failed — try again."));
       }
+      return;
+    }
+    if (contract === "gold" && split.holders === 0) {
+      setError("Gold Standard needs a holders share above 0.");
       return;
     }
     const splitInput: LaunchSplitInput = { teamBps: split.team, devBps: split.dev, holdersBps: split.holders };
@@ -866,7 +1000,32 @@ export function CreateConsole({
         sigma,
         setLaunchStep
       );
-      window.location.href = `/c/${result.mint}`;
+      // The pipeline REPORTS these rather than throwing — the coin exists
+      // either way — so read them before leaving (audit F034). Same words as
+      // the Terminal composer's success box.
+      const warnings: string[] = [];
+      if (result.metadataFailed) {
+        warnings.push(
+          `Your coin is on chain and its transaction confirmed — but its name, art and links didn't save. Don't re-create it; the coin exists. Send this mint to support to have the details attached: ${result.mint}`
+        );
+      }
+      if (result.bigRed && "error" in result.bigRed) {
+        warnings.push(
+          `Your coin is live, but Big Red wasn't configured on chain${result.bigRed.code ? ` (${result.bigRed.code})` : ""}: ${result.bigRed.error} You can arm it from your dashboard — nothing accrues to the vault until then.`
+        );
+      }
+      if (marketing && result.marketing && result.marketing.registered === false) {
+        warnings.push(
+          `Pre-launch marketing was not registered${result.marketing.reason ? ` (${result.marketing.reason})` : ""}.`
+        );
+      }
+      const pageWarning = await saveSigmaPage();
+      if (pageWarning) warnings.push(pageWarning);
+      if (warnings.length > 0) {
+        setBusy(false);
+        setLaunchStep(null);
+      }
+      finishCreate(`/c/${result.mint}`, "Go to your coin", warnings);
     } catch (e) {
       setError(
         e instanceof PipelineError
@@ -1085,6 +1244,7 @@ export function CreateConsole({
             socials={socials}
             setSocials={setSocials}
             handleState={handleState}
+            savesPage={savesPage}
           />
 
           {/* The grind hashtag now lives INSIDE "How the grind is scored"
@@ -1296,7 +1456,13 @@ export function CreateConsole({
                             ? "The opening buy must be a SOL amount, or left empty."
                             : solanaCoin && !timerOk
                               ? `The program accepts a launch timer of up to ${LAUNCH_TIMER_CHAIN_MAX_HOURS} hours today — bring it down to launch, or wait for the longer window to ship on chain.`
-                              : `Name, ${kind === "coins" ? "ticker" : "symbol"}, both graphics and an available @handle are required.`}
+                              : solanaCoin && !goldOk
+                                ? "Gold Standard needs a holders share above 0."
+                                : !nftFieldsOk
+                                  ? `Supply must be a whole number from 1 to ${NFT_MAX_SUPPLY.toLocaleString()}, and the price a dollar amount (blank for free).`
+                                  : !handleOk
+                                    ? "Pick an available @handle, or leave it blank to keep your current one."
+                                    : `Name, ${kind === "coins" ? "ticker" : "symbol"} and both graphics are required.`}
               </span>
             ) : null}
           </div>
@@ -1309,6 +1475,30 @@ export function CreateConsole({
               <AlertTriangle size={12} className="mt-px shrink-0" />
               {error}
             </p>
+          ) : null}
+          {notice ? (
+            <p role="status" className="mt-2.5 text-[12.5px] leading-snug text-[#8a938a]">
+              {notice}
+            </p>
+          ) : null}
+          {created ? (
+            <div role="alert" className="mt-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-3">
+              <p className="text-[12.5px] font-extrabold text-amber-100">Created — with something to finish.</p>
+              <ul className="mt-1.5 space-y-1.5">
+                {created.warnings.map((w) => (
+                  <li key={w} className="flex items-start gap-1.5 text-[12px] leading-snug text-amber-200">
+                    <AlertTriangle size={12} className="mt-px shrink-0" />
+                    {w}
+                  </li>
+                ))}
+              </ul>
+              <a
+                href={created.href}
+                className="mt-2.5 inline-flex font-bold text-green-400 underline-offset-2 hover:underline"
+              >
+                {created.label} →
+              </a>
+            </div>
           ) : null}
         </fieldset>
         </form>
@@ -1459,6 +1649,10 @@ function CoinMechanics({
  *  ahead of their implementation; the royalty line says so rather than
  *  implying a control exists. */
 const NFT_MARKET_FEE_LABEL = "1.00%";
+/** POST /api/collections' MAX_SUPPLY and MAX_AMOUNT (src/app/api/collections/
+ *  route.ts) — mirrored, since a route file exports no constants. */
+const NFT_MAX_SUPPLY = 100_000;
+const NFT_MAX_PRICE_USD = 1e15;
 const NFT_ROYALTY_MAX_LABEL = "5%";
 
 function NftMechanics({
@@ -1700,13 +1894,14 @@ function NftFields({
         <p className="mt-2 text-[12.5px] leading-snug text-[#6f776f]">
           {artwork === "generative"
             ? "Upload one layer per trait type — background, body, accessory — with a weight on each value. Heavier values appear more often, and the rarity percentage is worked out across the layer, so you can add a value later without restating the rest."
-            : "Upload one image per item."}
+            : "There is no per-item upload yet, so every item carries the main graphic above as its art. For distinct pieces, use generative layers."}
         </p>
         <p className="mt-2 border-t border-[#232723] pt-2 text-[12px] leading-snug text-[#6f776f]">
           Layers and traits are set on the collection once it exists — create
-          it here, upload the layers, then generate. Generating assigns traits
-          and ranks rarity instantly; compositing the images is a separate
-          batch job, so the art appears after it finishes.
+          it here, then upload the layers and generate from the collection&rsquo;s
+          page (Trait layers). Generating assigns traits and ranks rarity
+          instantly; compositing the images is a separate batch job, so the art
+          appears after it finishes.
         </p>
       </div>
     </>
@@ -2188,6 +2383,7 @@ function AccountSetup({
   socials,
   setSocials,
   handleState,
+  savesPage,
 }: {
   artUrl: string | null;
   setArtUrl: (v: string | null) => void;
@@ -2200,14 +2396,18 @@ function AccountSetup({
   socials: Socials;
   setSocials: (v: Socials) => void;
   handleState: HandleState;
+  /** False on the handoff paths (Robinhood coin, pre-sale), which never run
+   *  saveSigmaPage — the copy must not promise a save that does not happen. */
+  savesPage: boolean;
 }) {
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <div className="mb-2.5">
         <FieldLabel>Your Sigma page</FieldLabel>
         <p className="-mt-0.5 text-[12.5px] text-[#6f776f]">
-          Set up alongside the launch. The main graphic is also your profile
-          picture.
+          {savesPage
+            ? "Saved to your profile when the create lands. The main graphic is also your profile picture."
+            : "Not carried over on this path — the Terminal composer opens without these. Set your page from your profile settings."}
         </p>
       </div>
 
@@ -2348,6 +2548,11 @@ function AccountSetup({
             </Field>
           ))}
         </div>
+        {/* Said, not implied (audit F035): there is no column for these two
+            yet, so they are not saved anywhere. */}
+        <p className="mt-2 text-[12px] leading-snug text-[#6f776f]">
+          TikTok and Instagram aren&rsquo;t saved yet — there&rsquo;s nowhere to store them on Sigma today.
+        </p>
       </div>
     </div>
   );

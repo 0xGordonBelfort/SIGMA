@@ -2,10 +2,12 @@
 
 // Bag Work — the poster's review queue (multi-winner). Lists a bounty's live
 // claims with submissions first; each SUBMITTED entry can be approved
-// individually until the winner slots run out. Standard Sigma modal shell.
+// individually until the winner slots run out, or DECLINED (two-tap) — a
+// submission nobody reviews never expires and would block cancel forever.
+// Standard Sigma modal shell.
 
 import { useCallback, useEffect, useState } from "react";
-import { X, ArrowUpRight, Check, Loader2, Trophy } from "lucide-react";
+import { X, ArrowUpRight, Check, Loader2, Trophy, Ban } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/lib/utils";
@@ -73,6 +75,8 @@ export function SubmissionsModal({
   // Approve click then signs approve_claim (poster) BEFORE the DB mirror.
   const [onChainEscrow, setOnChainEscrow] = useState(false);
   const [signing, setSigning] = useState(false);
+  // Two-tap decline: first tap arms this row, second tap declines.
+  const [armedDeclineId, setArmedDeclineId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -138,7 +142,7 @@ export function SubmissionsModal({
           // A ticket that already exists (retry after a failed DB mirror) is
           // fine — the server verifies chain state, not this signature.
           const msg = txErr instanceof Error ? txErr.message : String(txErr);
-          if (!/already in use|custom program error: 0x0\b/i.test(msg)) throw txErr;
+          if (!/already in use|custom program error: 0x0\b|"Custom":0\b/i.test(msg)) throw txErr;
         } finally {
           setSigning(false);
         }
@@ -173,6 +177,43 @@ export function SubmissionsModal({
       setError(e instanceof Error ? e.message : "Approve failed.");
     } finally {
       setSigning(false);
+      setBusyId(null);
+    }
+  }
+
+  async function decline(claimId: string) {
+    if (busyId) return;
+    if (armedDeclineId !== claimId) {
+      setArmedDeclineId(claimId);
+      return;
+    }
+    setArmedDeclineId(null);
+    setBusyId(claimId);
+    setError(null);
+    try {
+      const res = await fetch(`/api/bagwork/bounties/${bounty.id}/decline`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ claimId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          ({
+            NOT_OPEN: "This bounty is closed.",
+            NOT_POSTER: "Only the poster can decline.",
+            CLAIM_NOT_FOUND: "That claim no longer exists.",
+            NOT_SUBMITTED: "That submission was withdrawn or already handled.",
+            APPROVED_ONCHAIN: "You already approved this worker on chain — tap Approve to finish.",
+            RATE_LIMITED: "Slow down a moment, then try again.",
+          } as Record<string, string>)[data.error as string] ?? data.message ?? data.error ?? "Decline failed."
+        );
+      }
+      onChanged();
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Decline failed.");
+    } finally {
       setBusyId(null);
     }
   }
@@ -262,6 +303,24 @@ export function SubmissionsModal({
                         >
                           {busyId === c.id ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} strokeWidth={3} />}
                           {busyId === c.id && signing ? "Signing…" : "Approve"}
+                        </button>
+                      ) : null}
+                      {c.status === "SUBMITTED" ? (
+                        <button
+                          type="button"
+                          disabled={busyId !== null}
+                          onClick={() => decline(c.id)}
+                          onBlur={() => setArmedDeclineId((cur) => (cur === c.id ? null : cur))}
+                          title="Turn this submission down — the worker can't re-claim this bounty"
+                          className={cn(
+                            "inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11.5px] font-bold ring-1 ring-inset transition-all duration-150 will-change-transform hover:-translate-y-px active:scale-[0.97] disabled:opacity-50 disabled:pointer-events-none",
+                            armedDeclineId === c.id
+                              ? "bg-rose-500 text-white ring-rose-400/40 hover:bg-rose-400"
+                              : "bg-ink-800 text-ink-300 ring-white/5 hover:bg-ink-700 hover:text-white"
+                          )}
+                        >
+                          <Ban size={12} strokeWidth={2.6} />
+                          {armedDeclineId === c.id ? "Confirm decline" : "Decline"}
                         </button>
                       ) : null}
                     </div>

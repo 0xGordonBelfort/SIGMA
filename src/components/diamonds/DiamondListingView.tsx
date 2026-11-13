@@ -46,7 +46,7 @@ export function DiamondListingView({
 
   // Shared account (same wallet as the grid) + the same buy modal.
   const { isOwned, spendFor, buy } = useDiamondAccount();
-  const owned = isOwned(listing.id);
+  const owned = isOwned(listing.id, listing.seller.wallet);
   // This page is about ONE listing, so every balance/affordability surface here keys
   // on how THAT listing settles (real cNFT → wallet SOL; demo fallback → demo balance).
   const { solBalance, walletConnected, balanceLoading, feeBufferSol } = spendFor(listing);

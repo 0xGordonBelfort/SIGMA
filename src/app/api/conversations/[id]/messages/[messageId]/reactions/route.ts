@@ -9,6 +9,7 @@ import { prisma } from "@/lib/prisma";
 import { dmBlockedAgainstOthers } from "@/lib/messages/dmBlocks";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { sendSignal } from "@/lib/messages/dmSignal";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { DM_REACTION_EMOJIS, summarizeReactions } from "@/lib/messages/shapeDm";
 
@@ -84,14 +85,7 @@ export async function POST(
   const mine = rows.some((r) => r.userId === user.id && r.emoji === data.emoji);
 
   // Signal only — the id; readers fetch the message over the authed GET.
-  await supabaseAdmin
-    .channel(`dm:${id}`)
-    .send({
-      type: "broadcast",
-      event: "message",
-      payload: { type: "message_updated", messageId: row.id },
-    })
-    .catch(() => {});
+  await sendSignal(supabaseAdmin.channel(`dm:${id}`), "message", { type: "message_updated", messageId: row.id });
 
   return NextResponse.json({ reactions, mine });
 }

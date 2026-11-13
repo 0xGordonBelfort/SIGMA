@@ -7,6 +7,7 @@ import Link from "next/link";
 import {
   ArrowLeft,
   Loader2,
+  LogOut,
   MoreHorizontal,
   Pin,
   PinOff,
@@ -600,6 +601,27 @@ export function ConversationThread({
     setReplyTarget(m);
   }
 
+  // Leave a group (DELETE …/participants/me). Self-only; the thread then
+  // disappears from the inbox and its bells are cleared server-side.
+  const [leaving, setLeaving] = useState(false);
+  async function leaveGroup() {
+    if (leaving) return;
+    if (!confirm("Leave this group? You'll stop getting its messages, and only a member can add you back.")) {
+      return;
+    }
+    setLeaving(true);
+    try {
+      const res = await fetch(`/api/conversations/${conversationId}/participants/me`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      window.location.assign("/messages");
+    } catch {
+      setLeaving(false);
+      alert("Couldn't leave the group. Try again.");
+    }
+  }
+
   // Identity block of a 1:1 thread header. Normally a link to the other
   // person's profile — but a DEMO_MODE fixture persona has no User row (the
   // database is frozen), so /profile/<handle> notFound()s. A header that
@@ -677,6 +699,19 @@ export function ConversationThread({
                 className="ml-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-green-400/50 bg-green-400/10 text-green-400 transition hover:bg-green-400/20"
               >
                 <UserPlus size={18} />
+              </button>
+            )}
+            {!isDemoThread && (
+              <button
+                type="button"
+                onClick={leaveGroup}
+                disabled={leaving}
+                aria-label="Leave group"
+                title="Leave group"
+                data-testid="dm-group-leave"
+                className="ml-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-ink-700 text-ink-300 transition hover:border-red-400/50 hover:bg-red-500/10 hover:text-red-400 disabled:opacity-60"
+              >
+                {leaving ? <Loader2 size={16} className="animate-spin" /> : <LogOut size={16} />}
               </button>
             )}
             {membersOpen && (

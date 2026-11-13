@@ -11,10 +11,15 @@ import {
   visibleAuthorWhere,
 } from "@/lib/posts";
 import { getDemoMode } from "@/lib/demoModeServer";
+import { MENTION_RE } from "@/lib/notifications";
 import { PostCard } from "@/components/post/PostCard";
 import { CommentThread } from "./CommentThread";
 
 export const dynamic = "force-dynamic";
+
+/** Replies rendered server-side; the thread's "Load more" walks the rest
+ *  through GET /api/posts/[id]/comments. */
+const SSR_REPLIES = 200;
 
 export default async function PostDetailPage({
   params,
@@ -72,7 +77,7 @@ export default async function PostDetailPage({
               : {}),
           },
           orderBy: { createdAt: "asc" },
-          take: 200,
+          take: SSR_REPLIES,
           include: {
             author: {
               select: {
@@ -121,6 +126,38 @@ export default async function PostDetailPage({
     demo
   );
 
+  // Who may reply — the same rule POST /api/posts/[id]/comments enforces
+  // (the author always may; FOLLOWERS = people the author follows; MENTIONED
+  // = handles @-named in the post, parsed with the fan-out's own MENTION_RE).
+  // Resolved here so the composer is not offered to a viewer the route would
+  // refuse with a machine code.
+  let replyRestriction: "FOLLOWERS" | "MENTIONED" | null = null;
+  if (me && me.id !== postRow.authorId) {
+    if (postRow.replyAudience === "FOLLOWERS") {
+      const followedByAuthor = await prisma.follow
+        .findUnique({
+          where: {
+            followerId_followingId: {
+              followerId: postRow.authorId,
+              followingId: me.id,
+            },
+          },
+          select: { followerId: true },
+        })
+        .catch(() => null);
+      if (!followedByAuthor) replyRestriction = "FOLLOWERS";
+    } else if (postRow.replyAudience === "MENTIONED") {
+      const mentioned = new Set(
+        [...(postRow.body ?? "").matchAll(MENTION_RE)].map((m) =>
+          m[1].toLowerCase()
+        )
+      );
+      if (!mentioned.has(me.username.toLowerCase())) {
+        replyRestriction = "MENTIONED";
+      }
+    }
+  }
+
   return (
     <div className="-mx-4">
       {/* Sticky header — back arrow + page label.
@@ -159,6 +196,10 @@ export default async function PostDetailPage({
         // The STORED reply total: the thread is block-filtered, so an empty
         // list beside a non-zero total means none can be shown, not none.
         totalReplies={shapedTop.counts.comments}
+        // A full first page means the thread may continue past it.
+        initialHasMore={commentRows.length === SSR_REPLIES}
+        replyRestriction={replyRestriction}
+        authorUsername={shapedTop.author.username}
       />
     </div>
   );

@@ -390,6 +390,7 @@ export function marketTokenToDexRow(
     // none for an external pair.
     features: featuresFor(sigma, chain),
     dexUrl: t.dexUrl,
+    tokenAddress: t.tokenAddress,
   };
 }
 
@@ -486,6 +487,11 @@ export interface DexRow {
    *  on synthesized ones — an external token has no Sigma trade view, so
    *  this is where its row can honestly send you. */
   dexUrl?: string | null;
+  /** The BARE on-chain token address (base58 on Solana, 0x on the EVM
+   *  chains). `launch.mint` is a chain-scoped row identity
+   *  (`<chain>:<address>`) that no trade path can parse, so the quick buy
+   *  reads this instead. Absent on synthesized rows. */
+  tokenAddress?: string | null;
 }
 
 /** 50 unique tickers. Uniqueness is mandatory — the mint derives from the

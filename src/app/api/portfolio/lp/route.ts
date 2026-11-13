@@ -3,8 +3,9 @@
 // token balance and the pool state on-chain, and derives the position value +
 // pool share. Empty when the wallet provides no liquidity anywhere.
 //
-// feesEarnedUsd / aprPct are 0 for now — per-position fee accrual isn't tracked
-// yet (would need an LP-events indexer); value + share are real.
+// feesEarnedUsd / aprPct are NULL — per-position fee accrual isn't tracked
+// yet (would need an LP-events indexer), and the row renders "—" rather than a
+// confident "$0 fees · APR 0.0%"; value + share are real.
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
@@ -163,8 +164,8 @@ export async function GET(req: Request) {
           isQuotePool,
         }),
         sharePct: share * 100,
-        feesEarnedUsd: 0,
-        aprPct: 0,
+        feesEarnedUsd: null,
+        aprPct: null,
       });
     } catch {
       // skip this pool on any read/decode error
