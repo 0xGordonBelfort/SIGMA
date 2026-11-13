@@ -53,6 +53,12 @@ const PREF_COLUMN: Record<NotificationType, keyof PrefShape | null> = {
   // exhaustive over NotificationType.
   SUBSCRIPTION_PAYMENT_FAILED: null,
   SUBSCRIPTION_RENEWAL_DUE: null,
+  // An org's subscription lapsed (F142) — a system notice like the two
+  // above, no global pref.
+  ORG_SUBSCRIPTION_LAPSED: null,
+  // A follow request on a private account (F131) is actionable (approve /
+  // deny), so it is always delivered rather than muted by notifNewFollower.
+  FOLLOW_REQUEST: null,
 };
 
 type PrefShape = {
