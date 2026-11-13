@@ -1631,12 +1631,17 @@ function main() {
     // MinTokensOutZero (6114), never a renumbering; §B of
     // verify-deployed-idl-parity proves the deployed tail still leads.
     const ZEROCAP_ERRORS = ["ZeroCapAccountsMissing"];
+    // 6116 — audit #20 (2026-11-12): AdminKeyIsDefault, the refusal of the
+    // all-zero pubkey by initialize_config / update_config (platform_treasury)
+    // and set_marketing_authority. MOVED BY DESIGN — one more append after
+    // ZeroCapAccountsMissing (6115), never a renumbering.
+    const AUDIT_2026_11_12_ERRORS = ["AdminKeyIsDefault"];
     const tailAt = lpErrors.indexOf("BagworkAccumulatorShort");
     const lpTail = tailAt < 0 ? [] : lpErrors.slice(tailAt + 1);
     check(
       tailAt === 61 &&
-        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS]),
-      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115) — in §6.5's, the 2026-10-17, the 2026-11-01 review's and the 2026-11-06 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
+        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS, ...AUDIT_2026_11_12_ERRORS]),
+      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115), then audit #20's one (AdminKeyIsDefault 6116) — in §6.5's, the 2026-10-17, the 2026-11-01 review's, the 2026-11-06 design's and the 2026-11-12 audit's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
       `appended: ${lpTail.join(", ")}`
     );
     // ── The launchpad's INSTRUCTION roster, exact (as verify-gold pins gold's) ──

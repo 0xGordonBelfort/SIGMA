@@ -158,7 +158,7 @@ contract PoolUnreferredSplitTest is Test {
 
     /// One bps of the fee, with the no-dust fixture guard that makes it
     /// meaningful. Lets an expectation be written as `_unit(fee) * <constant>`.
-    function _unit(uint256 fee) internal returns (uint256) {
+    function _unit(uint256 fee) internal view returns (uint256) {
         assertEq(fee % pool.SWAP_FEE_BPS(), 0, "fixture: the fee must divide by the rate exactly");
         return fee / pool.SWAP_FEE_BPS();
     }

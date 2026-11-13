@@ -244,8 +244,10 @@
         "account owned by the Bounty PDA.",
         "",
         "`winners` fixes the slot count; each winner's share is",
-        "floor(amount / winners), snapshotted here. `refund_after` (unix time,",
-        "0 = disabled) is when `refund` turns permissionless."
+        "floor(amount / winners), snapshotted here. For native SOL that share",
+        "must be at least `Rent::minimum_balance(0)` (`ShareBelowRentFloor`), or",
+        "a fresh claimer wallet could never receive it. `refund_after` (unix",
+        "time, required, ≤ 1 year out) is when `refund` turns permissionless."
       ],
       "discriminator": [
         122,
@@ -1182,6 +1184,11 @@
       "code": 6016,
       "name": "MathOverflow",
       "msg": "Math overflow"
+    },
+    {
+      "code": 6017,
+      "name": "ShareBelowRentFloor",
+      "msg": "A native-SOL winner share must be at least the rent-exempt minimum for an empty account"
     }
   ],
   "types": [

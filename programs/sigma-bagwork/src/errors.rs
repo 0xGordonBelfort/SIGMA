@@ -69,4 +69,14 @@ pub enum BagworkError {
     NotAVenueAccount,
     #[msg("math overflow")]
     MathOverflow,
+    // ── Appended by the 2026-11 on-chain audit (#7). Codes are wire: append
+    //    below this line only, never reorder or insert above it. ──
+    /// A wallet-side token account Token-2022 could re-own with
+    /// `SetAuthority(AccountOwner)` without this hook running: one without
+    /// `ImmutableOwner` in a movement, or anything but the wallet's canonical
+    /// ATA at `enroll`. Rows are keyed by owner, so such an account would let
+    /// a balance be counted by two wallets and the wall and the line be
+    /// walked around by handing the account over instead of sending from it.
+    #[msg("this wallet's token account can change owners without a transfer: use the wallet's associated token account (ImmutableOwner) for this mint")]
+    ReassignableTokenAccount,
 }

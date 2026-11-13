@@ -50,7 +50,8 @@ pub struct MarketResolved {
 #[event]
 pub struct MarketVoided {
     pub market: Pubkey,
-    /// 0 = oracle stale/uncertain, 1 = one-sided pool.
+    /// 0 = the pinned Pyth settlement print was unreliable (wide conf /
+    /// non-positive), 1 = one-sided pool, 2 = expired unresolved (void_expired).
     pub reason: u8,
     pub resolved_at: i64,
 }

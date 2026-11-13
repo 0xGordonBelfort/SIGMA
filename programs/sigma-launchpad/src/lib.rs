@@ -47,7 +47,7 @@ use anchor_spl::associated_token::AssociatedToken;
 // them. The type swap and the call swap are one change, not two.
 use anchor_spl::token_interface::{
     self as token_interface, Mint, TokenAccount, TokenInterface, MintTo, SetAuthority,
-    TransferChecked, Transfer as SplTransfer,
+    TransferChecked,
 };
 // AuthorityType comes from spl_token_2022 now: `token_interface::set_authority`
 // takes THAT enum. Importing spl_token's is a type error, not a silent mismatch.
@@ -1141,11 +1141,10 @@ macro_rules! create_launch_split_body {
     // 4. The marketing allocation: the ledger, then the bucket minted on
     //    top of the curve supply into the vault the market PDA controls.
     let now = Clock::get()?.unix_timestamp;
-    let mut marketing_reserved: u64 = 0;
     if marketing_on {
         let alloc = ctx.accounts.marketing_allocation.as_mut().ok_or(LaunchpadError::MarketingAllocationMissing)?;
         let vault = ctx.accounts.marketing_vault.as_ref().ok_or(LaunchpadError::MarketingAllocationMissing)?;
-        marketing_reserved = marketing::reserved_for(marketing_bps)?;
+        let marketing_reserved = marketing::reserved_for(marketing_bps)?;
         let alloc_bump = ctx.bumps.marketing_allocation.ok_or(LaunchpadError::MarketingAllocationMissing)?;
         let vault_bump = ctx.bumps.marketing_vault.ok_or(LaunchpadError::MarketingAllocationMissing)?;
         marketing::init_allocation(
@@ -1297,7 +1296,7 @@ fn create_launch_split_v3_impl(
 /// the others (docs/zero-capital-launch-2026-11-06.md §8.1).
 #[allow(clippy::too_many_arguments)]
 fn create_launch_zerocap_impl(
-    mut ctx: Context<CreateLaunchZerocap>,
+    ctx: Context<CreateLaunchZerocap>,
     mode: LaunchMode,
     whitelist_root: [u8; 32],
     delay_seconds: u32,
@@ -1349,6 +1348,10 @@ pub mod sigma_launchpad {
             trade_fee_bps == 0 || trade_fee_bps >= CREATOR_FEE_BPS,
             LaunchpadError::FeeBelowCreatorSlice
         );
+        // Audit #20: the same refusal as update_config, at the one-time init
+        // (a zero authority would leave the config with no key that can sign).
+        require_keys_neq!(authority, Pubkey::default(), LaunchpadError::AdminKeyIsDefault);
+        require_keys_neq!(platform_treasury, Pubkey::default(), LaunchpadError::AdminKeyIsDefault);
         let c = &mut ctx.accounts.config;
         c.authority = authority;
         c.platform_treasury = platform_treasury;
@@ -1375,6 +1378,10 @@ pub mod sigma_launchpad {
     ) -> Result<()> {
         let c = &mut ctx.accounts.config;
         if let Some(v) = platform_treasury {
+            // Audit #20: every fee site pins `address = config.platform_treasury`,
+            // so a zero key here would route the house leg to the System
+            // Program's address on every trade until the next update.
+            require_keys_neq!(v, Pubkey::default(), LaunchpadError::AdminKeyIsDefault);
             c.platform_treasury = v;
         }
         if let Some(v) = trade_fee_bps {
@@ -2111,6 +2118,17 @@ pub mod sigma_launchpad {
         delay_seconds: u32,
         tax_bps: u16,
     ) -> Result<()> {
+        // REFUSED ON CHAIN (audit 2026-11, #7.5): this instruction takes no
+        // split and writes no LaunchSplit, so a sigma_bagwork-hooked mint it
+        // created would trade with its creator leg unsplit — the shape
+        // `SplitMissing` exists to refuse (docs/fee-split-pivot-2026-10-11.md
+        // §6; verify-fee-invariants §4d already keeps every client surface
+        // off it). Until the Bagwork split append lands, the wire stays (same
+        // accounts and args — the GoldRetiredUseSplit pattern) and the body
+        // refuses before any CPI or account write.
+        if true {
+            return Err(LaunchpadError::SplitMissing.into());
+        }
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         require!(
             (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,

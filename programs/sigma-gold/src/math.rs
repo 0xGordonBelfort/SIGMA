@@ -100,6 +100,76 @@ pub fn apply_transfer(
     }
 }
 
+/// Which sides of a hooked transfer move TRACKED balance (audit #6).
+///
+/// Holder rows are keyed by OWNER, but a Token-2022 account that is not the
+/// owner's canonical ATA can be re-owned with `SetAuthority(AccountOwner)`
+/// without the hook ever running. Counting such accounts let a wallet move
+/// tokens into a side account (a self-move, tracked unchanged), hand the
+/// account to a second wallet, and have the hook credit the second wallet
+/// when it moved them on — the same tokens tracked twice, reflections
+/// inflated. So a side is tracked only when its token account IS the owner's
+/// canonical ATA (which Token-2022 creates `ImmutableOwner`): tracked balance
+/// is always exactly the enrolled wallet's ATA balance, the figure `enroll`
+/// starts from.
+///
+///   ATA     → ATA     (different owners)  debit source, credit destination
+///   ATA     → non-ATA                     debit source only (any owner)
+///   non-ATA → ATA                         credit destination only (any owner)
+///   non-ATA → non-ATA                     checkpoint only
+///   ATA     → ATA     (same owner)        checkpoint only (cannot happen:
+///                                         one ATA per owner and mint)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackedSides {
+    pub debit_source: bool,
+    pub credit_destination: bool,
+}
+
+pub fn tracked_sides(src_is_ata: bool, dst_is_ata: bool, same_owner: bool) -> TrackedSides {
+    if same_owner && src_is_ata && dst_is_ata {
+        return TrackedSides { debit_source: false, credit_destination: false };
+    }
+    TrackedSides { debit_source: src_is_ata, credit_destination: dst_is_ata }
+}
+
+/// The hook's holder half for two DIFFERENT owners (two distinct rows).
+/// A side that is not tracked is still checkpointed, so the index stamp
+/// moves exactly as it would have.
+pub fn apply_hooked_transfer(
+    c: &mut GoldConfig,
+    sides: TrackedSides,
+    src: Option<&mut HolderState>,
+    dst: Option<&mut HolderState>,
+    amount: u64,
+) {
+    let src = match src {
+        Some(h) if !sides.debit_source => {
+            checkpoint(c, h);
+            None
+        }
+        other => other,
+    };
+    let dst = match dst {
+        Some(h) if !sides.credit_destination => {
+            checkpoint(c, h);
+            None
+        }
+        other => other,
+    };
+    apply_transfer(c, src, dst, amount);
+}
+
+/// The hook's holder half when source and destination share an owner (one
+/// row): ATA → side account releases, side account → ATA tracks, anything
+/// else only checkpoints.
+pub fn apply_own_move(c: &mut GoldConfig, sides: TrackedSides, h: &mut HolderState, amount: u64) {
+    match (sides.debit_source, sides.credit_destination) {
+        (true, false) => apply_transfer(c, Some(h), None, amount),
+        (false, true) => apply_transfer(c, None, Some(h), amount),
+        _ => checkpoint(c, h),
+    }
+}
+
 /// What a claim pays and how the books move: `pending` capped at what the
 /// vault can spare (the floors in `sync` guarantee Σ pending ≤ available, so
 /// the cap only ever binds on a vault someone drained by other means), and
@@ -435,6 +505,116 @@ mod tests {
         assert_eq!(a.acc_paid, c.acc_per_share, "stamped, so a later balance earns from here");
         checkpoint(&c, &mut b);
         within_dust(b.pending, 100, "the sole balance-holder's 100");
+    }
+
+    /* ── Audit #6: tracked balance follows the canonical ATA only ── */
+
+    /// A tiny ledger of Token-2022 accounts: (owner, is_canonical_ata, amount).
+    /// `hook` runs the same branch `execute` runs for a transfer between two
+    /// of them; `set_authority` re-owns a NON-ATA account with no hook (what
+    /// Token-2022 allows on an account without ImmutableOwner).
+    struct Acct {
+        owner: usize,
+        ata: bool,
+        amount: u64,
+    }
+
+    fn hook(
+        c: &mut GoldConfig,
+        rows: &mut [HolderState],
+        accts: &mut [Acct],
+        from: usize,
+        to: usize,
+        amount: u64,
+    ) {
+        accts[from].amount -= amount;
+        accts[to].amount += amount;
+        let (so, dso) = (accts[from].owner, accts[to].owner);
+        let sides = tracked_sides(accts[from].ata, accts[to].ata, so == dso);
+        if so == dso {
+            apply_own_move(c, sides, &mut rows[so], amount);
+        } else {
+            let (a, b) = if so < dso {
+                let (l, r) = rows.split_at_mut(dso);
+                (&mut l[so], &mut r[0])
+            } else {
+                let (l, r) = rows.split_at_mut(so);
+                (&mut r[0], &mut l[dso])
+            };
+            apply_hooked_transfer(c, sides, Some(a), Some(b), amount);
+        }
+    }
+
+    #[track_caller]
+    fn tracked_equals_ata(c: &GoldConfig, rows: &[HolderState], accts: &[Acct]) {
+        let mut sum = 0;
+        for (i, r) in rows.iter().enumerate() {
+            let ata: u64 = accts.iter().filter(|a| a.owner == i && a.ata).map(|a| a.amount).sum();
+            assert_eq!(r.tracked_balance, ata, "wallet {i}: tracked must equal its real ATA balance");
+            sum += ata;
+        }
+        assert_eq!(c.eligible_supply, sum, "eligible supply is exactly the enrolled ATAs");
+    }
+
+    #[test]
+    fn tracked_sides_table() {
+        let t = |d, cr| TrackedSides { debit_source: d, credit_destination: cr };
+        assert_eq!(tracked_sides(true, true, false), t(true, true), "ATA → ATA moves both");
+        assert_eq!(tracked_sides(true, false, false), t(true, false), "ATA → side account debits");
+        assert_eq!(tracked_sides(true, false, true), t(true, false), "own ATA → own side account debits");
+        assert_eq!(tracked_sides(false, true, false), t(false, true), "side account → ATA credits");
+        assert_eq!(tracked_sides(false, true, true), t(false, true), "own side account → own ATA credits");
+        assert_eq!(tracked_sides(false, false, false), t(false, false));
+        assert_eq!(tracked_sides(false, false, true), t(false, false));
+        assert_eq!(tracked_sides(true, true, true), t(false, false), "same owner, both canonical: checkpoint");
+    }
+
+    #[test]
+    fn set_authority_loop_cannot_inflate_tracked_balance() {
+        // Wallet 0 holds 1,000 in its ATA; wallet 1 is enrolled at zero.
+        let mut c = config();
+        let mut rows = vec![enroll(&mut c, 1_000), enroll(&mut c, 0)];
+        let mut accts = vec![
+            Acct { owner: 0, ata: true, amount: 1_000 }, // 0: wallet 0's ATA
+            Acct { owner: 1, ata: true, amount: 0 },     // 1: wallet 1's ATA
+            Acct { owner: 0, ata: false, amount: 0 },    // 2: T, a side account
+        ];
+        tracked_equals_ata(&c, &rows, &accts);
+        for round in 0..5 {
+            // Whoever holds the tokens parks them in T, re-owns T to the
+            // other wallet, and that wallet pulls them into its ATA.
+            let (holder, other) = if round % 2 == 0 { (0, 1) } else { (1, 0) };
+            accts[2].owner = holder;
+            hook(&mut c, &mut rows, &mut accts, holder, 2, 1_000);
+            tracked_equals_ata(&c, &rows, &accts);
+            accts[2].owner = other; // SetAuthority(AccountOwner): no hook
+            hook(&mut c, &mut rows, &mut accts, 2, other, 1_000);
+            tracked_equals_ata(&c, &rows, &accts);
+        }
+        // Cross-owner via the side account: T owned by wallet 1, sent into
+        // wallet 0's ATA — the destination is credited, nothing is doubled.
+        accts[2].owner = 0;
+        hook(&mut c, &mut rows, &mut accts, 1, 2, 400); // ATA(1) → T (wallet 0's): debit only
+        tracked_equals_ata(&c, &rows, &accts);
+        accts[2].owner = 1; // SetAuthority back to wallet 1
+        hook(&mut c, &mut rows, &mut accts, 2, 0, 400); // T (wallet 1) → ATA(0)
+        tracked_equals_ata(&c, &rows, &accts);
+        assert_eq!(c.eligible_supply, 1_000, "never more than the real supply");
+    }
+
+    #[test]
+    fn untracked_sides_are_still_checkpointed() {
+        let mut c = config();
+        let mut a = enroll(&mut c, 10);
+        let mut b = enroll(&mut c, 0);
+        sync(&mut c, 100);
+        // Side account (a) → side account (b): nothing tracked, both stamped.
+        apply_hooked_transfer(&mut c, tracked_sides(false, false, false), Some(&mut a), Some(&mut b), 5);
+        within_dust(a.pending, 100, "a earned its income before the move");
+        assert_eq!(a.tracked_balance, 10);
+        assert_eq!(a.acc_paid, c.acc_per_share);
+        assert_eq!(b.acc_paid, c.acc_per_share);
+        assert_eq!(c.eligible_supply, 10);
     }
 
     #[test]

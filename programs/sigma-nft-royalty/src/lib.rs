@@ -73,7 +73,10 @@
 //!
 //!   * `initialize` is signed by the creator and fixes `royalty_bps` for good.
 //!     A creator cannot be re-priced after launch and a buyer cannot be
-//!     surprised after purchase.
+//!     surprised after purchase. The signer must be the collection's
+//!     `mpl-core` update authority (audit #9), so nobody else can initialize
+//!     — squat — the config for a collection that is not theirs. The
+//!     `treasury` is still caller-supplied and recorded as given.
 //!   * `split` is **permissionless** and moves no lamports out — it only
 //!     attributes what has arrived to the two ledgers. Anyone may crank it;
 //!     nobody can steer it.
@@ -146,6 +149,17 @@ pub const MAX_ROYALTY_BPS: u16 = 500;
 
 pub const ROYALTY_SEED: &[u8] = b"royalty";
 
+/// The `mpl-core` program (`MPL_CORE_PROGRAM_ID` in
+/// `@metaplex-foundation/mpl-core`, the same id on every cluster). `initialize`
+/// requires the collection account to be owned by it.
+pub const MPL_CORE_PROGRAM_ID: Pubkey = pubkey!("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
+
+/// `mpl-core`'s `Key::CollectionV1` discriminant — the account's first byte.
+/// Verified against the installed crate's generated serializer
+/// (`dist/src/generated/types/key.js`: Uninitialized 0, AssetV1 1,
+/// HashedAssetV1 2, PluginHeaderV1 3, PluginRegistryV1 4, CollectionV1 5).
+pub const MPL_CORE_KEY_COLLECTION_V1: u8 = 5;
+
 #[program]
 pub mod sigma_nft_royalty {
     use super::*;
@@ -158,6 +172,24 @@ pub mod sigma_nft_royalty {
             royalty_bps <= MAX_ROYALTY_BPS,
             RoyaltyError::RoyaltyTooHigh
         );
+
+        // Audit #9: without this anyone could initialize the config for
+        // someone else's collection first — fixing the royalty, the creator
+        // ledger and the treasury before the real creator's transaction lands.
+        // The collection must be a live mpl-core CollectionV1 whose update
+        // authority is the signing creator. The app creates the collection
+        // (createCollectionV1, updateAuthority = creator) earlier in the SAME
+        // transaction, so the account is already owned and populated here.
+        {
+            let col = ctx.accounts.collection.to_account_info();
+            let data = col.try_borrow_data()?;
+            let ua = collection_update_authority(col.owner, &data)?;
+            require_keys_eq!(
+                ua,
+                ctx.accounts.creator.key(),
+                RoyaltyError::NotCollectionUpdateAuthority
+            );
+        }
 
         let c = &mut ctx.accounts.config;
         c.collection = ctx.accounts.collection.key();
@@ -297,9 +329,11 @@ impl RoyaltyConfig {
 pub struct Initialize<'info> {
     #[account(mut)]
     pub creator: Signer<'info>,
-    /// CHECK: the mpl-core collection this split belongs to. Used as a seed
-    /// only — this program reads nothing out of it, so its shape is the
-    /// client's problem and a wrong key simply yields a config nobody names.
+    /// CHECK: the mpl-core collection this split belongs to — the config's
+    /// seed. `initialize` requires it to be owned by `MPL_CORE_PROGRAM_ID`,
+    /// to carry `Key::CollectionV1`, and to name the signing creator as its
+    /// update authority (`collection_update_authority`), so nobody can
+    /// squat the config for another creator's collection.
     pub collection: UncheckedAccount<'info>,
     /// CHECK: Sigma's treasury, the destination of the 1% leg. Recorded, not
     /// signed — it never has to be present again.
@@ -379,6 +413,33 @@ pub enum RoyaltyError {
     WouldBreakRentExemption,
     #[msg("math overflow")]
     MathOverflow,
+    // ── APPENDED (audit #9). Only ever add variants at the END: the ordinals
+    //    above are what deployed clients decode.
+    #[msg("the collection account is not owned by the mpl-core program")]
+    CollectionNotMplCore,
+    #[msg("the collection account is not an mpl-core CollectionV1")]
+    NotACollectionV1,
+    #[msg("the signer is not the collection's update authority")]
+    NotCollectionUpdateAuthority,
+}
+
+/// Read the update authority out of an `mpl-core` `CollectionV1` account.
+///
+/// Layout (`getCollectionV1AccountDataSerializer` in the installed
+/// `@metaplex-foundation/mpl-core`): `key: Key` (1-byte scalar enum) ·
+/// `update_authority: Pubkey` (32 bytes — a plain pubkey on a collection,
+/// unlike an asset's `UpdateAuthority` enum) · `name: String` · `uri: String`
+/// · `num_minted: u32` · `current_size: u32`, then any plugin data. Only the
+/// first 33 bytes are read. Pure, so the tests below can pin it.
+pub fn collection_update_authority(owner: &Pubkey, data: &[u8]) -> Result<Pubkey> {
+    require_keys_eq!(*owner, MPL_CORE_PROGRAM_ID, RoyaltyError::CollectionNotMplCore);
+    require!(
+        data.len() >= 33 && data[0] == MPL_CORE_KEY_COLLECTION_V1,
+        RoyaltyError::NotACollectionV1
+    );
+    let mut ua = [0u8; 32];
+    ua.copy_from_slice(&data[1..33]);
+    Ok(Pubkey::new_from_array(ua))
 }
 
 /// Divide `unattributed` lamports between Sigma's leg and the creator's.
@@ -511,6 +572,95 @@ mod tests {
         let sigma_gets_bps = total * rounded_pct / 100; // 102
         assert_eq!(sigma_gets_bps, 102);
         assert_ne!(sigma_gets_bps, SIGMA_TRADE_FEE_BPS as u32);
+    }
+
+    // ── Audit #9: initialize cannot be squatted ────────────────────────────
+
+    /// A CollectionV1 account as mpl-core writes it: key, update authority,
+    /// borsh name + uri, num_minted, current_size.
+    fn collection_v1(update_authority: &Pubkey) -> Vec<u8> {
+        let mut d = vec![MPL_CORE_KEY_COLLECTION_V1];
+        d.extend_from_slice(update_authority.as_ref());
+        for s in ["Sigma", "https://example.invalid/c.json"] {
+            d.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            d.extend_from_slice(s.as_bytes());
+        }
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d
+    }
+
+    fn code(e: anchor_lang::error::Error) -> u32 {
+        match e {
+            anchor_lang::error::Error::AnchorError(a) => a.error_code_number,
+            other => panic!("expected an AnchorError, got {other:?}"),
+        }
+    }
+
+    fn ord(e: RoyaltyError) -> u32 {
+        anchor_lang::error::ERROR_CODE_OFFSET + e as u32
+    }
+
+    #[test]
+    fn mpl_core_id_is_the_published_one() {
+        assert_eq!(
+            MPL_CORE_PROGRAM_ID.to_string(),
+            "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
+        );
+        assert_eq!(MPL_CORE_KEY_COLLECTION_V1, 5);
+    }
+
+    #[test]
+    fn reads_the_update_authority_of_a_real_layout() {
+        let creator = Pubkey::new_unique();
+        let ua = collection_update_authority(&MPL_CORE_PROGRAM_ID, &collection_v1(&creator)).unwrap();
+        assert_eq!(ua, creator);
+    }
+
+    #[test]
+    fn refuses_a_collection_not_owned_by_mpl_core() {
+        let creator = Pubkey::new_unique();
+        // A random keypair's address is System-owned (or unowned) — the
+        // squatter's cheapest move, and what the old tests passed.
+        let e = collection_update_authority(&anchor_lang::system_program::ID, &[])
+            .unwrap_err();
+        assert_eq!(code(e), ord(RoyaltyError::CollectionNotMplCore));
+        // A look-alike account owned by any other program is refused too.
+        let e = collection_update_authority(&crate::ID, &collection_v1(&creator)).unwrap_err();
+        assert_eq!(code(e), ord(RoyaltyError::CollectionNotMplCore));
+    }
+
+    #[test]
+    fn refuses_an_mpl_core_account_that_is_not_a_collection() {
+        let creator = Pubkey::new_unique();
+        let mut asset = collection_v1(&creator);
+        asset[0] = 1; // Key::AssetV1
+        let e = collection_update_authority(&MPL_CORE_PROGRAM_ID, &asset).unwrap_err();
+        assert_eq!(code(e), ord(RoyaltyError::NotACollectionV1));
+        let e = collection_update_authority(&MPL_CORE_PROGRAM_ID, &[5u8; 32]).unwrap_err();
+        assert_eq!(code(e), ord(RoyaltyError::NotACollectionV1), "too short");
+        let e = collection_update_authority(&MPL_CORE_PROGRAM_ID, &[]).unwrap_err();
+        assert_eq!(code(e), ord(RoyaltyError::NotACollectionV1), "empty (closed / uninitialised)");
+    }
+
+    #[test]
+    fn a_squatter_reads_someone_elses_authority() {
+        // What `initialize` compares against the signer: the real creator's
+        // key, never the squatter's.
+        let creator = Pubkey::new_unique();
+        let squatter = Pubkey::new_unique();
+        let ua = collection_update_authority(&MPL_CORE_PROGRAM_ID, &collection_v1(&creator)).unwrap();
+        assert_ne!(ua, squatter);
+    }
+
+    #[test]
+    fn error_roster_is_append_only() {
+        // The six original variants keep their deployed ordinals.
+        assert_eq!(ord(RoyaltyError::RoyaltyTooHigh), 6000);
+        assert_eq!(ord(RoyaltyError::MathOverflow), 6005);
+        assert_eq!(ord(RoyaltyError::CollectionNotMplCore), 6006);
+        assert_eq!(ord(RoyaltyError::NotACollectionV1), 6007);
+        assert_eq!(ord(RoyaltyError::NotCollectionUpdateAuthority), 6008);
     }
 
     // ── The royalty ceiling ─────────────────────────────────────────────────

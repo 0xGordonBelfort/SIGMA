@@ -17,10 +17,27 @@ use anchor_lang::prelude::*;
 pub const GRANT_BPS: u16 = 300;
 pub const BPS: u64 = 10_000;
 
-/// Floor on `unlock_window_seconds` so localnet can sleep through a window
-/// (there is no clock warp there). NOT a production value — the doc (§8 F2c)
-/// recommends 3_600; the authority sets it.
-pub const MIN_UNLOCK_WINDOW_SECONDS: i64 = 2;
+/// Floor on `unlock_window_seconds`.
+///
+/// DEFAULT (every deployable build): 3_600 s — the doc's (§8 F2c) production
+/// recommendation, now the floor rather than advice, so an authority typo or a
+/// stale script cannot stamp grants with a seconds-long "sustained" hold that
+/// a single block's price spike satisfies. FLAGGED FOR THE FOUNDER: 3_600 is
+/// the engineering default (audit #10), not a decided business number.
+///
+/// `--features localnet` ONLY (scripts/test-localnet.sh builds zerocap with
+/// it): 2 s, so the localnet suites can sleep through a window — there is no
+/// clock warp on a real validator. Never deploy a `localnet` build.
+///
+/// ⚠️ `record_grant` re-checks the rule against the CONFIG, so a deployed
+/// config carrying a window below this floor makes every Zero Capital create
+/// fail `BadWindow` until `set_unlock` raises it. Raise the config's window
+/// BEFORE upgrading to a default build.
+pub const MIN_UNLOCK_WINDOW_SECONDS: i64 = if cfg!(feature = "localnet") { LOCALNET_MIN_UNLOCK_WINDOW_SECONDS } else { DEFAULT_MIN_UNLOCK_WINDOW_SECONDS };
+/// The deployable floor (no `localnet` feature). Founder to confirm 3_600.
+pub const DEFAULT_MIN_UNLOCK_WINDOW_SECONDS: i64 = 3_600;
+/// The `--features localnet` floor — what tests/zerocap*.ts mirror.
+pub const LOCALNET_MIN_UNLOCK_WINDOW_SECONDS: i64 = 2;
 /// Ceiling on the window: an authority typo cannot lock a grant for years.
 /// Graduation still unlocks regardless.
 pub const MAX_UNLOCK_WINDOW_SECONDS: i64 = 30 * 24 * 60 * 60;

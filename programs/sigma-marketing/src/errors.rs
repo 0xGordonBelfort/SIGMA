@@ -69,4 +69,20 @@ pub enum MarketingError {
     /// — the care has to be taken here.
     #[msg("A replacement snapshot cannot shrink total_points or participant_count")]
     SnapshotNotMonotonic,
+    /// 6021, APPENDED 2026-11-12 (audit #20). `initialize_config` /
+    /// `set_authority` refuse the default pubkey. Same wire caution as 6020.
+    #[msg("The authority cannot be the default (all-zero) pubkey")]
+    AuthorityIsDefault,
+}
+
+#[cfg(test)]
+mod audit_2026_11_12_tests {
+    use super::MarketingError;
+
+    /// Audit #20: appended after SnapshotNotMonotonic (6020).
+    #[test]
+    fn authority_is_default_is_appended_at_6021() {
+        assert_eq!(u32::from(MarketingError::SnapshotNotMonotonic), 6020);
+        assert_eq!(u32::from(MarketingError::AuthorityIsDefault), 6021);
+    }
 }

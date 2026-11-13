@@ -78,6 +78,8 @@ pub mod sigma_marketing {
     /// upgrade authority, so the config slot can't be front-run on a fresh
     /// deploy. `authority` is the snapshot publisher (the poll's keeper key).
     pub fn initialize_config(ctx: Context<InitializeConfig>, authority: Pubkey) -> Result<()> {
+        // Audit #20: a zero authority could never sign a snapshot or a handover.
+        require_keys_neq!(authority, Pubkey::default(), MarketingError::AuthorityIsDefault);
         let c = &mut ctx.accounts.config;
         c.authority = authority;
         c.paused = false;
@@ -87,6 +89,9 @@ pub mod sigma_marketing {
 
     /// Authority-only handover (e.g. rotating the keeper key).
     pub fn set_authority(ctx: Context<AdminConfig>, new_authority: Pubkey) -> Result<()> {
+        // Audit #20: handing the config to the default pubkey bricks it — no
+        // key can sign as the System Program's address.
+        require_keys_neq!(new_authority, Pubkey::default(), MarketingError::AuthorityIsDefault);
         ctx.accounts.config.authority = new_authority;
         Ok(())
     }

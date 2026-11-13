@@ -320,4 +320,23 @@ pub enum LaunchpadError {
     // APPEND ONLY below `ZeroCapAccountsMissing`. ──
     #[msg("a Zero Capital launch needs the zerocap config, grant and vault accounts on the wire")]
     ZeroCapAccountsMissing,
+    // ── 6116 — audit #20 (2026-11-12): an admin setter handed the default
+    // pubkey (an uninitialised client field) would point the treasury or the
+    // snapshot publisher at the System Program's address — fees burned, the
+    // publisher unrecoverable. APPEND ONLY below `AdminKeyIsDefault`. ──
+    #[msg("an authority or treasury cannot be set to the default (all-zero) pubkey")]
+    AdminKeyIsDefault,
+}
+
+#[cfg(test)]
+mod audit_2026_11_12_tests {
+    use super::LaunchpadError;
+
+    /// Audit #20: the appended refusal sits at 6116, right after
+    /// ZeroCapAccountsMissing (6115) — an append, never a renumbering.
+    #[test]
+    fn admin_key_is_default_is_appended_at_6116() {
+        assert_eq!(u32::from(LaunchpadError::ZeroCapAccountsMissing), 6115);
+        assert_eq!(u32::from(LaunchpadError::AdminKeyIsDefault), 6116);
+    }
 }
