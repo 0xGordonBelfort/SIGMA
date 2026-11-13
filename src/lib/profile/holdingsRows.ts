@@ -21,6 +21,7 @@ import type {
   ProfileHoldingRow,
   ProfileNftRow,
 } from "@/components/profile/ProfileHoldings";
+import { collectionHref } from "@/lib/collections/href";
 
 /**
  * Token positions.
@@ -84,10 +85,10 @@ export function nftRowsFrom(nfts: MarketHoldingNft[]): ProfileNftRow[] {
        *  is no Listing model to derive one from. Never 0. */
       valueUsd: null,
       listed: n.listed ? 1 : 0,
-      /** A SHIPPED route. Deliberately not the marketplace's own item page,
-       *  which lives on the dev-only /preview mount and would 404 for a real
-       *  visitor to a profile. */
-      href: `/collections/${n.collectionSlug}`,
+      /** The collection link every surface uses (founder 2026-11-12): a real
+       *  collection opens its market page, /diamonds/collection/<slug>, in the
+       *  real app shell; a sample slug opens its brand page. */
+      href: collectionHref(n.collectionSlug),
     });
   }
   return [...byCollection.values()].sort(

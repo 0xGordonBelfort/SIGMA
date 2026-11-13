@@ -27,7 +27,7 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DigitalClock } from "@/components/bagwork/DigitalClock";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import type { CollectionVM } from "@/lib/collections/types";
-import { collectionHref } from "@/lib/collections/landingFixtures";
+import { collectionHref } from "@/lib/collections/href";
 import { useCollectionHeart } from "./useCollectionHeart";
 import { CollectionShareMenu } from "./CollectionShareMenu";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";

@@ -20,6 +20,7 @@ import { Loader2, RotateCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCollections, type CollectionCardish } from "@/lib/marketplace/client";
 import { money } from "@/lib/marketplace/money";
+import { collectionHref } from "@/lib/collections/href";
 
 /** The route's ceiling for one page. */
 const TAKE = 100;
@@ -128,7 +129,7 @@ export function DexNftList({ searchQuery = "" }: { searchQuery?: string }) {
         {rows.map((r) => (
           <Link
             key={r.id}
-            href={`/collections/${encodeURIComponent(r.slug)}`}
+            href={collectionHref(r.slug)}
             className={cn(
               ROW_GRID,
               "rounded-xl border border-white/[0.06] bg-ink-800 px-3 py-2 transition-colors hover:border-white/15 hover:bg-ink-700/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"

@@ -88,7 +88,8 @@ import {
 } from "@/lib/marketplace/client";
 import { money, count as fmtCount, WITHHELD } from "@/lib/marketplace/money";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
-import { LANDING_FIXTURE_ROWS, collectionHref } from "@/lib/collections/landingFixtures";
+import { LANDING_FIXTURE_ROWS } from "@/lib/collections/landingFixtures";
+import { collectionHref } from "@/lib/collections/href";
 
 /** The pill row (founder 2026-10-08). Two deliberate absences: Photography,
  *  dropped for now, and DIAMONDS — those have their own tab and their own
