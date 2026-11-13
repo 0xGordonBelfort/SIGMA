@@ -524,10 +524,10 @@ contract SigmaMarket {
     }
 
     /// @notice Seed the locked pool, deployed through the pool factory so a
-    ///         wrong destination is not expressible. Authority-only — the
-    ///         factory's authority, read live.
+    ///         wrong destination is not expressible. PERMISSIONLESS (founder
+    ///         spec 2026-11-13: match pump.fun): anyone may call it once the
+    ///         market has graduated; the caller chooses nothing. No pause check.
     function migrate(address token_) external nonReentrant onlyToken(token_) returns (address pool_) {
-        if (msg.sender != ISigmaLaunchFactoryLive(factory).authority()) revert NotAuthority();
         pool_ = _deployPool();
         _migrateInto(pool_);
     }
