@@ -1,0 +1,333 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPublicClient, http, type PublicClient } from "viem";
+
+import { usePrivySdkStatus, usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
+import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
+import { evmSponsorshipEnabled } from "@/lib/gas/policy";
+import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+import { evmRpcUrl } from "@/lib/wallets/evmRpc";
+import { CHAINS } from "@/lib/wallets/chains";
+import { EVM_LAUNCHPAD_CHAIN_ID, launchpadAddress } from "@/lib/evm/launchpadConfig";
+import {
+  EvmTradeError,
+  decodeTradeError,
+  executeBuy,
+  executeSell,
+  quoteBuy as coreQuoteBuy,
+  quoteSell as coreQuoteSell,
+  readTokenBalance,
+  readTokenDecimals,
+  resolveVenue,
+  tokensForWei as coreTokensForWei,
+  venueRefusal,
+  type EvmVenue,
+  type TxRequest,
+} from "@/lib/evm/evmTradeCore";
+
+/**
+ * Trade a Robinhood bonding-curve token from the user's Sigma embedded EVM
+ * wallet, paying native ETH. The React half; the logic is in evmTradeCore.ts
+ * (proven against a fork of testnet 46630 by scripts/evm/trade-fork-proof.ts).
+ *
+ * ── THE EMBEDDED WALLET ONLY ──
+ * Same rule as useEvmLaunch: `findEmbeddedWallet(linkedWallets, "ethereum")`,
+ * never "the first ethereum wallet" (Privy orders most-recently-connected
+ * first, so that would be whichever external wallet was linked last).
+ *
+ * ── PHASE 1 ──
+ * Curve only. A migrated token resolves to `{ kind: "pool" }` and buy/sell
+ * refuse with POOL_NOT_YET until phase 2 wires the pool.
+ */
+
+export { EvmTradeError };
+export type { EvmVenue };
+
+/**
+ * Why `walletAddress` is (or isn't) there, so the ticket never promises a
+ * wallet setup that will not finish:
+ *  • "ready"       — the embedded EVM wallet is known.
+ *  • "loading"     — the Privy SDK is still coming up, or signed in and the
+ *                    embedded wallet hasn't been linked yet.
+ *  • "signed-out"  — Privy is up and nobody is signed in.
+ *  • "unavailable" — the Privy SDK failed to load or is disabled here
+ *                    (NEXT_PUBLIC_PRIVY_APP_ID unset): no wallet will arrive.
+ */
+export type EvmWalletStatus = "ready" | "loading" | "signed-out" | "unavailable";
+
+export interface EvmTrade {
+  /** launchpadAddress() non-null in this environment. */
+  configured: boolean;
+  /** The Sigma embedded EVM wallet, or null. */
+  walletAddress: `0x${string}` | null;
+  /** Additive to the phase-1 contract: why walletAddress is null, if it is. */
+  walletStatus: EvmWalletStatus;
+  /** null while loading. */
+  venue: EvmVenue | null;
+  nativeBalanceWei: bigint | null;
+  tokenBalanceRaw: bigint | null;
+  tokenDecimals: number;
+  explorerTxUrl: (hash: string) => string;
+  refresh: () => void;
+  /** Tokens out, net of fees, quoted for this user (creator-aware). */
+  quoteBuy: (weiIn: bigint) => Promise<bigint>;
+  /** Wei out, net of fees. */
+  quoteSell: (tokensRaw: bigint) => Promise<bigint>;
+  /** Spot sizing for a USD-sized sell. */
+  tokensForWei: (weiIn: bigint) => Promise<bigint>;
+  buy: (weiIn: bigint, slippagePct: number) => Promise<{ hash: `0x${string}` }>;
+  /** Approves the EXACT amount first when the allowance is short. */
+  sell: (tokensRaw: bigint, slippagePct: number) => Promise<{ hash: `0x${string}` }>;
+}
+
+const POLL_MS = 15_000;
+const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+/** One public client for the app, on the registry's Robinhood RPC. */
+let sharedClient: PublicClient | null = null;
+function publicClient(): PublicClient {
+  if (!sharedClient) {
+    sharedClient = createPublicClient({
+      chain: robinhoodChain,
+      transport: http(evmRpcUrl("robinhood"), { batch: true }),
+    }) as PublicClient;
+  }
+  return sharedClient;
+}
+
+export function useEvmTrade(token: { mint: string; ticker?: string | null; enabled: boolean }): EvmTrade {
+  const { sendEvmEoaTransaction, linkedWallets, ready: privyReady, authenticated } = usePrivySnapshot();
+  const sdkStatus = usePrivySdkStatus();
+  const curve = launchpadAddress();
+  const configured = curve !== null;
+  const enabled = token.enabled;
+  const mint = token.mint;
+  const tokenAddress = ADDRESS_RE.test(mint) ? (mint as `0x${string}`) : null;
+
+  const walletAddress = useMemo(() => {
+    const addr = findEmbeddedWallet(linkedWallets, "ethereum")?.address;
+    return addr && ADDRESS_RE.test(addr) ? (addr as `0x${string}`) : null;
+  }, [linkedWallets]);
+
+  const walletStatus: EvmWalletStatus = walletAddress
+    ? "ready"
+    : sdkStatus === "failed" || sdkStatus === "disabled"
+      ? "unavailable"
+      : sdkStatus === "loading" || !privyReady
+        ? "loading"
+        : authenticated
+          ? "loading"
+          : "signed-out";
+
+  const [venue, setVenue] = useState<EvmVenue | null>(null);
+  const [nativeBalanceWei, setNativeBalanceWei] = useState<bigint | null>(null);
+  const [tokenBalanceRaw, setTokenBalanceRaw] = useState<bigint | null>(null);
+  const [tokenDecimals, setTokenDecimals] = useState<number>(18);
+  const [tick, setTick] = useState(0);
+  const refresh = useCallback(() => setTick((t) => t + 1), []);
+
+  // Reset when the token or wallet changes so a stale venue/balance from the
+  // previous token is never shown against a new one.
+  useEffect(() => {
+    setVenue(null);
+    setNativeBalanceWei(null);
+    setTokenBalanceRaw(null);
+  }, [mint, walletAddress]);
+
+  // Decimals: launch tokens are 18, but read rather than assume.
+  useEffect(() => {
+    if (!enabled || !tokenAddress || !configured) return;
+    let live = true;
+    readTokenDecimals(publicClient(), tokenAddress)
+      .then((d) => live && setTokenDecimals(d))
+      .catch(() => {
+        /* keep 18 */
+      });
+    return () => {
+      live = false;
+    };
+  }, [enabled, tokenAddress, configured]);
+
+  // Venue + balances: on mount, every POLL_MS, and on refresh().
+  // The in-flight guard is LOCAL to each effect run: a mint/wallet change or a
+  // refresh() starts its own load at once instead of being swallowed by an
+  // older run's still-pending poll (whose result `live` then discards).
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    let running = false;
+    const load = async () => {
+      if (running) return;
+      running = true;
+      const client = publicClient();
+      try {
+        const [v, nativeBal, tokenBal] = await Promise.all([
+          resolveVenue(client, curve, mint).catch(
+            (): EvmVenue => ({
+              kind: "unavailable",
+              reason: "Couldn't reach the Robinhood network to load this market. Retrying.",
+            })
+          ),
+          walletAddress ? client.getBalance({ address: walletAddress }).catch(() => null) : Promise.resolve(null),
+          walletAddress && tokenAddress && configured
+            ? readTokenBalance(client, tokenAddress, walletAddress).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (!live) return;
+        setVenue(v);
+        if (nativeBal !== null) setNativeBalanceWei(nativeBal);
+        if (tokenBal !== null) setTokenBalanceRaw(tokenBal);
+      } finally {
+        running = false;
+      }
+    };
+    void load();
+    const id = setInterval(load, POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(id);
+    };
+  }, [enabled, curve, mint, tokenAddress, walletAddress, configured, tick]);
+
+  const explorerTxUrl = useCallback((hash: string) => `${CHAINS.robinhood.explorerTxUrl}${hash}`, []);
+
+  /** The curve to read from, or a decoded refusal. */
+  const requireCurveToken = useCallback((): { curve: `0x${string}`; token: `0x${string}` } => {
+    if (!curve) {
+      throw new EvmTradeError(
+        "LAUNCHPAD_NOT_DEPLOYED",
+        "Robinhood trading isn't available in this environment yet: the launchpad contract isn't deployed here."
+      );
+    }
+    if (!tokenAddress) throw new EvmTradeError("BAD_TOKEN", "This isn't a Robinhood token address.");
+    return { curve, token: tokenAddress };
+  }, [curve, tokenAddress]);
+
+  const requireWallet = useCallback((): `0x${string}` => {
+    if (!walletAddress) {
+      throw new EvmTradeError(
+        "NO_EVM_WALLET",
+        "No Sigma EVM wallet is available yet. Robinhood trades are signed by your Sigma embedded wallet."
+      );
+    }
+    return walletAddress;
+  }, [walletAddress]);
+
+  const quoteBuy = useCallback(
+    async (weiIn: bigint): Promise<bigint> => {
+      const { curve: c, token: t } = requireCurveToken();
+      if (weiIn <= 0n) return 0n;
+      // Quote for the real buyer when known (the creator pays no snipe tax);
+      // the zero address quotes as any other buyer.
+      const buyer = walletAddress ?? "0x0000000000000000000000000000000000000000";
+      try {
+        return (await coreQuoteBuy(publicClient(), c, t, weiIn, buyer)).tokensOut;
+      } catch (e) {
+        throw decodeTradeError(e);
+      }
+    },
+    [requireCurveToken, walletAddress]
+  );
+
+  const quoteSell = useCallback(
+    async (tokensRaw: bigint): Promise<bigint> => {
+      const { curve: c, token: t } = requireCurveToken();
+      if (tokensRaw <= 0n) return 0n;
+      try {
+        return (await coreQuoteSell(publicClient(), c, t, tokensRaw)).weiOut;
+      } catch (e) {
+        throw decodeTradeError(e);
+      }
+    },
+    [requireCurveToken]
+  );
+
+  const tokensForWei = useCallback(
+    async (weiIn: bigint): Promise<bigint> => {
+      const { curve: c, token: t } = requireCurveToken();
+      if (weiIn <= 0n) return 0n;
+      try {
+        return await coreTokensForWei(publicClient(), c, t, weiIn);
+      } catch (e) {
+        throw decodeTradeError(e);
+      }
+    },
+    [requireCurveToken]
+  );
+
+  const send = useCallback(
+    (from: `0x${string}`) =>
+      async (tx: TxRequest): Promise<`0x${string}`> =>
+        sendEvmEoaTransaction({
+          evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
+          address: from,
+          to: tx.to,
+          data: tx.data,
+          value: tx.value,
+          // Ask for sponsorship ONLY when configured: Privy rejects sponsor:true
+          // when smart wallets are off rather than falling back to user-pays.
+          sponsor: evmSponsorshipEnabled(),
+        }),
+    [sendEvmEoaTransaction]
+  );
+
+  const buy = useCallback(
+    async (weiIn: bigint, slippagePct: number): Promise<{ hash: `0x${string}` }> => {
+      const { curve: c, token: t } = requireCurveToken();
+      const from = requireWallet();
+      // Refuse a known non-curve venue before any read; executeBuy re-resolves
+      // against the chain anyway so a stale venue cannot slip through.
+      const pre = venue && venueRefusal(venue, "buy");
+      if (pre) throw pre;
+      try {
+        const r = await executeBuy(
+          { client: publicClient(), curve: c, token: t, account: from, send: send(from), sponsored: evmSponsorshipEnabled() },
+          weiIn,
+          slippagePct
+        );
+        return { hash: r.hash };
+      } finally {
+        refresh();
+      }
+    },
+    [requireCurveToken, requireWallet, venue, send, refresh]
+  );
+
+  const sell = useCallback(
+    async (tokensRaw: bigint, slippagePct: number): Promise<{ hash: `0x${string}` }> => {
+      const { curve: c, token: t } = requireCurveToken();
+      const from = requireWallet();
+      const pre = venue && venueRefusal(venue, "sell");
+      if (pre) throw pre;
+      try {
+        const r = await executeSell(
+          { client: publicClient(), curve: c, token: t, account: from, send: send(from), sponsored: evmSponsorshipEnabled() },
+          tokensRaw,
+          slippagePct
+        );
+        return { hash: r.hash };
+      } finally {
+        refresh();
+      }
+    },
+    [requireCurveToken, requireWallet, venue, send, refresh]
+  );
+
+  return {
+    configured,
+    walletAddress,
+    walletStatus,
+    venue: enabled ? venue : null,
+    nativeBalanceWei,
+    tokenBalanceRaw,
+    tokenDecimals,
+    explorerTxUrl,
+    refresh,
+    quoteBuy,
+    quoteSell,
+    tokensForWei,
+    buy,
+    sell,
+  };
+}

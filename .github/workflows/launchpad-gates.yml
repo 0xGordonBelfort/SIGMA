@@ -159,5 +159,9 @@ jobs:
         run: npm run harness:bigred
       - name: Solana <-> EVM curve parity
         run: npm run verify:curve-parity
+      - name: app trade ABI matches the compiled contracts
+        run: npm run verify:trade-abi
+      - name: Robinhood trade path on an anvil fork of testnet
+        run: npx tsx scripts/evm/trade-fork-proof.ts
       - name: Robinhood network filter
         run: npm run verify:robinhood-network

@@ -1799,7 +1799,12 @@ function DexRowItem({
   // Only a Sigma-launched Solana token has a quick-buy path from this table
   // (see onBuy). External pairs on every chain show a dimmed chip.
   const quickBuyable = isSigma && row.chain === "solana" && !!row.tokenAddress;
-  const externalBuyMessage = `Quick buy for ${dexChainMeta(row.chain).label} pairs launched outside Sigma isn’t live yet — nothing was charged.`;
+  // A Sigma-launched Robinhood row is NOT "launched outside Sigma" — that copy
+  // was false for it. Phase 1 trades Robinhood on the token page only.
+  const externalBuyMessage =
+    isSigma && row.chain === "robinhood"
+      ? `Trading a Robinhood token here isn’t available yet — open the token page to trade it. Nothing was charged.`
+      : `Quick buy for ${dexChainMeta(row.chain).label} pairs launched outside Sigma isn’t live yet — nothing was charged.`;
   const disarmBuy = useCallback(() => {
     setBuyArmed(false);
     if (buyArmTimer.current != null) {
