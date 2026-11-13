@@ -8,8 +8,19 @@
   placeholders only.
 
   Realtime loads its OWN secrets via `import "dotenv/config"` from server/.env
-  (its WorkingDirectory), so NO secret env vars are injected here — only PATH.
-  PORT defaults to 4000 inside server/.env.
+  (its WorkingDirectory), so NO secret env vars are injected here — only PATH
+  and NODE_ENV. PORT defaults to 4000 inside server/.env.
+
+  PRODUCTION BUILD, NOT THE DEV WATCHER. This agent used to run `npm run dev`,
+  i.e. `tsx watch src/index.ts`: the TypeScript compiler-in-the-loop plus a
+  file watcher that RESTARTS the server whenever anything under server/src
+  changes on disk (a `git pull`, a branch switch in this checkout) — dropping
+  every live LiveKit/Max-bot session mid-room — with NODE_ENV unset. It now
+  runs `npm run start` (`node dist/index.js`) with NODE_ENV=production.
+  scripts/ops/install-launchd.sh builds server/dist (npm ci + npm run build)
+  BEFORE it loads this agent, so a fresh install cannot point at a missing
+  dist/. The flip side: code changes no longer go live by themselves — re-run
+  install-launchd.sh (rebuilds, then reloads) to deploy new server code.
 
   ⚠️ Under launchd the process env is EXACTLY what is below plus server/.env.
   It does NOT inherit the repo-root .env the way scripts/ops/run-sidecars.sh
@@ -29,7 +40,7 @@
   <array>
     <string>__NPM_BIN__</string>
     <string>run</string>
-    <string>dev</string>
+    <string>start</string>
   </array>
 
   <!-- cwd = server/ so `import "dotenv/config"` finds server/.env -->
@@ -40,6 +51,10 @@
   <dict>
     <key>PATH</key>
     <string>__PATH__</string>
+    <!-- Set HERE, not in server/.env: dotenv never overrides an already-set
+         value, so this cannot be undone by a stray NODE_ENV line there. -->
+    <key>NODE_ENV</key>
+    <string>production</string>
   </dict>
 
   <key>RunAtLoad</key>

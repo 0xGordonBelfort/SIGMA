@@ -16,7 +16,8 @@
 //   • audience picker (Everyone / Subscribers-only) rides the payload
 //   • up to 4 media, uploaded via /api/upload/post-media, then
 //     POST /api/posts { body, media, quotedPostId, quotedLaunchMint,
-//     audience } → onCreated → close → feed reload
+//     audience } → onCreated(post) → close → `sigma:post-created` window
+//     event (FeedTabs prepends it; no page reload — see submit())
 //   • quote modes: quotedPost (embedded PostCard) / quotedLaunch
 //     (LaunchCueCard Q-card); draft prefill via initialDraft
 //
@@ -50,11 +51,14 @@ import { reactionSourceFromPost } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { cn } from "@/lib/utils";
+import { toast } from "@/lib/ui/toast";
 
 interface CreatePostModalProps {
   open: boolean;
   onClose: () => void;
-  onCreated?: () => void;
+  /** Fired with the created post, already in PostCardData shape. Callers
+   *  that ignore the argument (`() => …`) keep working. */
+  onCreated?: (post: PostCardData | null) => void;
   /** When set, modal is in "quote post" mode and embeds this post. */
   quotedPost?: PostCardData | null;
   /** When set, the modal quotes a TOKEN — embeds the launch as a Q-card
@@ -191,6 +195,33 @@ function postErrorMessage(code: unknown): string {
         ? code
         : "Failed to post";
   }
+}
+
+/** POST /api/posts answers with the raw Prisma row (author + media
+ *  included, no counts/viewer/quote embeds). Fill in what a brand-new post
+ *  is known to have so PostCard renders it like a fetched one: zero
+ *  engagement, nothing liked by the viewer, and the quote embed the composer
+ *  is already holding (the server only returns quotedPostId /
+ *  quotedLaunchMint, which PostCard does not resolve on its own). */
+function toCreatedPostCard(
+  raw: PostCardData,
+  quoted: { post?: PostCardData | null; launch?: FakeSigmaLaunch | null; subscribersOnly: boolean }
+): PostCardData {
+  return {
+    ...raw,
+    media: raw.media ?? [],
+    quotedPost: raw.quotedPost ?? quoted.post ?? null,
+    quotedLaunch: raw.quotedLaunch ?? quoted.launch ?? null,
+    audience: quoted.subscribersOnly ? "SUBSCRIBERS" : raw.audience ?? "PUBLIC",
+    counts: raw.counts ?? { likes: 0, comments: 0, bookmarks: 0, reposts: 0 },
+    viewer: raw.viewer ?? {
+      liked: false,
+      bookmarked: false,
+      reposted: false,
+      reactionEmoji: null,
+    },
+    reactions: raw.reactions ?? [],
+  };
 }
 
 export function CreatePostModal({
@@ -568,10 +599,33 @@ export function CreatePostModal({
         const data = await res.json().catch(() => ({}));
         throw new Error(postErrorMessage(data.error));
       }
-      onCreated?.();
+      // NO window.location.reload() here any more. The composer is mounted
+      // app-wide (AppShell) and inside live rooms, so the reload that used
+      // to "refresh the feed" also tore down a LiveKit session, a trade view
+      // or whatever else the poster was in the middle of. Instead the
+      // created post is handed to whoever is listening: the caller through
+      // onCreated, and any mounted feed through a window event
+      // ("sigma:post-created" — FeedTabs prepends it, deduped by id).
+      const data = (await res.json().catch(() => null)) as {
+        post?: PostCardData;
+      } | null;
+      const created = data?.post
+        ? toCreatedPostCard(data.post, {
+            post: quotedPost,
+            launch: quotedLaunch,
+            subscribersOnly: audience === "SUBSCRIBERS",
+          })
+        : null;
+      onCreated?.(created);
       onClose();
-      // Reload the feed (simple approach)
-      if (typeof window !== "undefined") window.location.reload();
+      if (created && typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent<PostCardData>("sigma:post-created", { detail: created })
+        );
+      }
+      // The reload used to be the only "it worked" signal; off the feed
+      // (a live room, a token page) nothing else would show it.
+      toast("Posted");
     } catch (e) {
       setError((e as Error).message);
     } finally {

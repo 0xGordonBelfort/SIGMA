@@ -11,7 +11,7 @@
     "dev:clean": "npm run clean && next dev",
     "build": "prisma generate && tsx scripts/verify-dex-droplet.ts && next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint .",
     "clean": "rm -rf .next \".next/cache\" \".next/cache 2\" \".next/static 2\" \".next/types 2\" node_modules/.cache",
     "clean:dist": "rm -rf .next node_modules/.cache",
     "dist:size": "du -sh .next .next-* 2>/dev/null; du -sh .next-*/cache/webpack 2>/dev/null",
@@ -180,6 +180,7 @@
   },
   "devDependencies": {
     "@coral-xyz/anchor": "^0.31.1",
+    "@eslint/eslintrc": "^3.3.7",
     "@ethereumjs/common": "^4.4.0",
     "@ethereumjs/tx": "^5.4.0",
     "@ethereumjs/util": "^9.1.0",

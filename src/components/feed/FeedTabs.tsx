@@ -560,6 +560,24 @@ export function FeedTabs({
     []
   );
 
+  // A post created anywhere in the app (AppShell's composer, a live room's
+  // share sheet, drafts) arrives as "sigma:post-created" — dispatched by
+  // CreatePostModal in place of the window.location.reload() it used to do.
+  // Prepend it to For You (deduped by id: the next ranked page may carry it
+  // too, and dedupeFeedItems keeps the FIRST occurrence, i.e. this one).
+  // NOT Following: /api/posts/following only returns posts by accounts the
+  // viewer follows, never their own, so inserting it there would be a post
+  // that vanishes on the next load.
+  useEffect(() => {
+    const onCreated = (e: Event) => {
+      const post = (e as CustomEvent<PostCardData | null>).detail;
+      if (!post?.id) return;
+      setForYouItems((cur) => dedupeFeedItems([{ kind: "post", post }, ...cur]));
+    };
+    window.addEventListener("sigma:post-created", onCreated);
+    return () => window.removeEventListener("sigma:post-created", onCreated);
+  }, []);
+
   async function loadForYou() {
     if (forYouCursor === null || forYouDone || forYouLoading) return;
     setForYouLoading(true);

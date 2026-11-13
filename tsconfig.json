@@ -35,7 +35,8 @@
     ".next-3070/types/**/*.ts",
     ".next-3090/types/**/*.ts",
     ".next/types/**/*.ts",
-    "next-env.d.ts"
+    "next-env.d.ts",
+    ".next-audit/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

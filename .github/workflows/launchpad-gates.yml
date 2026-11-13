@@ -59,6 +59,14 @@ jobs:
       # server/src/routes/max-bot.ts sat on main un-parsable because of that.
       - name: type check (realtime sidecar)
         run: npm ci --prefix server && npx --prefix server tsc --noEmit -p server/tsconfig.json
+      # ESLint (flat config: eslint.config.mjs; `next lint` is deprecated in
+      # 15.5). NON-BLOCKING on purpose: the first run measured a baseline of
+      # 509 errors / 392 warnings across 1,717 files (2026-11-12), and gating
+      # on that would turn every PR red over old code. Drop continue-on-error
+      # once the baseline is clean so lint becomes a real gate.
+      - name: lint (non-blocking until the baseline is clean)
+        run: npm run lint
+        continue-on-error: true
 
   program-tests:
     runs-on: ubuntu-latest

@@ -9,8 +9,10 @@
 //
 // Tracked as F054 in src/app/audit/findings.ts: delete-vs-wire is a deferred
 // product decision, so this is left in place UNWIRED rather than removed. It
-// is also UNAUTHENTICATED and unthrottled — each anonymous POST spends one
-// Solana RPC round trip plus a DB read. Gate it before advertising it.
+// is UNAUTHENTICATED. Audit #33 (2026-11-12) bounded it: a per-IP rate limit,
+// and the TokenLaunch existence check now runs BEFORE the RPC read, so a loop
+// of random base58 mints costs a 404 and a DB lookup, never provider quota.
+// (POST, so no CDN Cache-Control — POST responses are not edge-cached.)
 //
 // POST { mint: string, side: "buy" | "sell", amount: string }
 //   • side "buy":  amount = SOL in, in LAMPORTS (base-10 integer string)
@@ -45,10 +47,15 @@ import {
   quoteSellSolOut,
 } from "@/lib/solana/marketDecode";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = rateLimit(`terminal:quote:${ip}`, { max: 60, windowMs: 60_000 });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   let body: unknown;
   try {
     body = await req.json();
@@ -97,6 +104,33 @@ export async function POST(req: Request) {
   // Snipe-fee inputs, known only from the on-chain Market (the DB fallback
   // quotes the post-window fill). The caller is anonymous → never the creator.
   let buyOpts: { elapsedSeconds: bigint; isCreator: boolean } | undefined;
+
+  // Known-mint gate FIRST (as /api/terminal/holders does): only a mint Sigma
+  // launched may spend an RPC read. The same row is the degraded fallback's
+  // reserve source below, so this is not an extra query.
+  let row: {
+    virtualSolLamports: bigint;
+    virtualTokenRaw: bigint;
+    kind: string;
+    status: string;
+  } | null;
+  try {
+    row = await prisma.tokenLaunch.findUnique({
+      where: { mint: mintPk.toBase58() },
+      select: {
+        virtualSolLamports: true,
+        virtualTokenRaw: true,
+        kind: true,
+        status: true,
+      },
+    });
+  } catch (e) {
+    console.error("[terminal/quote] launch lookup failed:", e);
+    return NextResponse.json({ error: "QUOTE_UNAVAILABLE" }, { status: 502 });
+  }
+  if (!row) {
+    return NextResponse.json({ error: "MARKET_NOT_FOUND" }, { status: 404 });
+  }
 
   if (isSigmaConfigured()) {
     const [marketPda] = deriveSigmaMarket(mintPk);
@@ -150,45 +184,32 @@ export async function POST(req: Request) {
   }
 
   if (!reserves) {
-    // Program unset / market account missing → DB-mirrored reserves.
-    try {
-      const row = await prisma.tokenLaunch.findUnique({
-        where: { mint: mintPk.toBase58() },
-        select: {
-          virtualSolLamports: true,
-          virtualTokenRaw: true,
-          kind: true,
-          status: true,
-        },
-      });
-      if (!row || row.virtualSolLamports <= 0n || row.virtualTokenRaw <= 0n) {
-        return NextResponse.json(
-          { error: "MARKET_NOT_FOUND" },
-          { status: 404 }
-        );
-      }
-      // Mirror the on-chain gates: presales never get curve quotes, and a
-      // graduated curve is locked. (DB kind can't distinguish the whitelist
-      // curve from PresaleFixed — both mirror as PUMP_MAX — so reject both;
-      // the on-chain path is authoritative whenever the program is set.)
-      if (row.kind === "PUMP_MAX") {
-        return NextResponse.json({ error: "PRESALE_MARKET" }, { status: 409 });
-      }
-      if (row.status === "GRADUATED") {
-        return NextResponse.json(
-          { error: "MARKET_FINALIZED" },
-          { status: 409 }
-        );
-      }
-      reserves = {
-        virtualSol: row.virtualSolLamports,
-        virtualToken: row.virtualTokenRaw,
-        realTokenReserves: row.virtualTokenRaw,
-      };
-    } catch (e) {
-      console.error("[terminal/quote] DB fallback failed:", e);
-      return NextResponse.json({ error: "QUOTE_UNAVAILABLE" }, { status: 502 });
+    // Program unset / market account missing → DB-mirrored reserves (the row
+    // read by the known-mint gate above).
+    if (row.virtualSolLamports <= 0n || row.virtualTokenRaw <= 0n) {
+      return NextResponse.json(
+        { error: "MARKET_NOT_FOUND" },
+        { status: 404 }
+      );
     }
+    // Mirror the on-chain gates: presales never get curve quotes, and a
+    // graduated curve is locked. (DB kind can't distinguish the whitelist
+    // curve from PresaleFixed — both mirror as PUMP_MAX — so reject both;
+    // the on-chain path is authoritative whenever the program is set.)
+    if (row.kind === "PUMP_MAX") {
+      return NextResponse.json({ error: "PRESALE_MARKET" }, { status: 409 });
+    }
+    if (row.status === "GRADUATED") {
+      return NextResponse.json(
+        { error: "MARKET_FINALIZED" },
+        { status: 409 }
+      );
+    }
+    reserves = {
+      virtualSol: row.virtualSolLamports,
+      virtualToken: row.virtualTokenRaw,
+      realTokenReserves: row.virtualTokenRaw,
+    };
   }
 
   const outAmount =

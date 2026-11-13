@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { maxCombinations } from "@/lib/mint/traits/generate";
+import { isOwnUploadUrl } from "@/lib/validation/url";
 
 export const dynamic = "force-dynamic";
 
@@ -22,9 +23,20 @@ export const dynamic = "force-dynamic";
 // generated collection describing traits that no longer exist, with rarity
 // computed against a distribution that no longer applies. Regenerate instead.
 
+const TRAIT_IMAGE_NOT_UPLOADED = "TRAIT_IMAGE_NOT_UPLOADED";
+
 const ValueSchema = z.object({
   name: z.string().trim().min(1).max(48),
-  imageUrl: z.string().url().max(600),
+  /** MUST be a Sigma upload (NEXT_PUBLIC_S3_PUBLIC_URL/<key>, what every
+   *  /api/upload/* route returns). The render worker fetches this server-side,
+   *  so an arbitrary URL was a blind SSRF into whatever the worker can reach
+   *  (cloud metadata, internal hosts) — audit #27. render.ts re-checks it for
+   *  rows written before this guard. */
+  imageUrl: z
+    .string()
+    .url()
+    .max(600)
+    .refine(isOwnUploadUrl, { message: TRAIT_IMAGE_NOT_UPLOADED }),
   /** RELATIVE weight, not a percentage. Must be > 0 — a zero-weight value can
    *  never be selected, and carrying an unselectable option silently is worse
    *  than refusing it. Mirrored by a CHECK on the column. */
@@ -117,12 +129,28 @@ export async function PUT(
   const owned = await ownedCollection(id, user.id);
   if (owned.err) return owned.err;
 
-  let body: z.infer<typeof PutSchema>;
+  let raw: unknown;
   try {
-    body = PutSchema.parse(await req.json());
+    raw = await req.json();
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+  const parsed = PutSchema.safeParse(raw);
+  if (!parsed.success) {
+    // Named separately so the creator learns WHY: the art has to be uploaded
+    // through Sigma first, not linked from elsewhere.
+    if (parsed.error.issues.some((i) => i.message === TRAIT_IMAGE_NOT_UPLOADED)) {
+      return NextResponse.json(
+        {
+          error: TRAIT_IMAGE_NOT_UPLOADED,
+          message: "Trait images must be uploaded to Sigma. External image links are not accepted.",
+        },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+  const body = parsed.data;
 
   // Duplicates would hit the unique indexes mid-transaction and surface as an
   // opaque P2002. Caught here so the creator is told which name collided.

@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
+import { httpUrl } from "@/lib/validation/url";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
 
 const SubmitSchema = z.object({
-  submissionUrl: z.string().url().max(500).optional(),
+  // http(s) only — the bounty owner opens this link (#44).
+  submissionUrl: httpUrl({ maxLength: 500 }).optional(),
   submissionNote: z.string().trim().max(1000).optional(),
 });
 

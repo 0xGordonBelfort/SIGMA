@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { Camera, Loader2, X, Calendar, Save, Zap } from "lucide-react";
 import { Input, Textarea } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { apiErrorMessage, type ApiErrorBody } from "@/lib/ui/toast";
 
 interface EditStreamFormProps {
   stream: {
@@ -19,6 +20,19 @@ interface EditStreamFormProps {
   };
   justCreated?: boolean;
 }
+
+/** PATCH /api/streams/[id] machine codes → readable copy. The inline error
+ *  line used to print the raw code ("ONLY_SCHEDULED_CAN_GO_LIVE"). */
+const STREAM_EDIT_ERRORS: Record<string, string> = {
+  UNAUTHORIZED: "You've been signed out. Sign in again, then retry.",
+  NOT_FOUND: "This space no longer exists.",
+  FORBIDDEN: "Only the host can edit this space.",
+  INVALID_BODY: "Some of these details aren't valid. Check them and try again.",
+  BAD_REQUEST: "Some of these details aren't valid. Check them and try again.",
+  ONLY_SCHEDULED_CAN_BE_EDITED: "This space has already started, so it can't be edited here.",
+  ONLY_SCHEDULED_CAN_GO_LIVE: "This space has already started or ended.",
+  ALREADY_LIVE: "This space is already live.",
+};
 
 // Pull initial date + time picker values from a UTC ISO string in the
 // viewer's local timezone. Returns "" / "" if not scheduled yet.
@@ -86,21 +100,29 @@ export function EditStreamForm({ stream, justCreated }: EditStreamFormProps) {
     }
 
     setSaving(true);
-    const res = await fetch(`/api/streams/${stream.id}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        action: "edit",
-        title,
-        description,
-        backgroundUrl: backgroundUrl ?? null,
-        ...(scheduledForIso ? { scheduledFor: scheduledForIso } : {}),
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`/api/streams/${stream.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "edit",
+          title,
+          description,
+          backgroundUrl: backgroundUrl ?? null,
+          ...(scheduledForIso ? { scheduledFor: scheduledForIso } : {}),
+        }),
+      });
+    } catch {
+      // A network throw used to leave the button spinning forever.
+      setSaving(false);
+      setError("Couldn't reach the server. Check your connection and try again.");
+      return;
+    }
     setSaving(false);
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error ?? "Save failed");
+      const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
+      setError(apiErrorMessage(data, STREAM_EDIT_ERRORS, "Couldn't save your changes. Try again."));
       return;
     }
     setSavedAt(Date.now());
@@ -110,15 +132,22 @@ export function EditStreamForm({ stream, justCreated }: EditStreamFormProps) {
     if (!confirm("Start this space now? Followers will be notified.")) return;
     setError(null);
     setGoingLive(true);
-    const res = await fetch(`/api/streams/${stream.id}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "goLive" }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`/api/streams/${stream.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "goLive" }),
+      });
+    } catch {
+      setGoingLive(false);
+      setError("Couldn't reach the server. Check your connection and try again.");
+      return;
+    }
     setGoingLive(false);
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error ?? "Could not start the space");
+      const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
+      setError(apiErrorMessage(data, STREAM_EDIT_ERRORS, "Couldn't start the space. Try again."));
       return;
     }
     router.replace(`/streams/${stream.id}`);

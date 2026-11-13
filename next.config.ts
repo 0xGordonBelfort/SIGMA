@@ -4,9 +4,16 @@ import type { NextConfig } from "next";
 // upload/egress paths stamp into the URLs they hand out (src/lib/s3.ts's
 // NEXT_PUBLIC_S3_PUBLIC_URL, lib/streams/egress.ts's EGRESS_HLS_PUBLIC_BASE),
 // so the image allowlist below can't drift from where the bytes are written.
+//
+// The upload bucket itself (AWS_S3_BUCKET + AWS_REGION, both REQUIRED by
+// src/lib/s3.ts) is added as an EXACT virtual-hosted hostname too, so a build
+// whose public-URL env points at a CDN still renders rows stamped with the
+// raw bucket URL. Exact names only — never a wildcard.
+const s3Bucket = process.env.AWS_S3_BUCKET?.trim();
+const s3Region = process.env.AWS_REGION?.trim();
 const mediaImageHosts = Array.from(
-  new Set(
-    [process.env.NEXT_PUBLIC_S3_PUBLIC_URL, process.env.EGRESS_HLS_PUBLIC_BASE].flatMap(
+  new Set([
+    ...[process.env.NEXT_PUBLIC_S3_PUBLIC_URL, process.env.EGRESS_HLS_PUBLIC_BASE].flatMap(
       (base) => {
         if (!base) return [];
         try {
@@ -15,9 +22,171 @@ const mediaImageHosts = Array.from(
           return []; // malformed base → contribute nothing rather than crash the build
         }
       }
-    )
-  )
+    ),
+    // Interim exact fallback: the production bucket existing rows point at.
+    // An exact hostname is not an open proxy (unlike `*.amazonaws.com`), and
+    // it keeps avatars rendering if the env above is missing on a build.
+    "sigmastudios.s3.us-east-2.amazonaws.com",
+    ...(s3Bucket
+      ? [
+          ...(s3Region ? [`${s3Bucket}.s3.${s3Region}.amazonaws.com`] : []),
+          `${s3Bucket}.s3.amazonaws.com`,
+        ]
+      : []),
+  ])
 );
+
+// Fail CLOSED: with no media env the allowlist is simply empty for our bucket
+// (the old fallback was `*.amazonaws.com` — every bucket on the internet, an
+// open image proxy billed to us). We WARN rather than throw, even on a
+// production build, because this env can't be confirmed from the repo
+// (Vercel env pulls are redacted) and a throw would block every deploy.
+// Beware the cost of a miss: next/image THROWS on an unconfigured hostname
+// (see the dexscreener note below), so S3 avatars would error, not degrade.
+// Flip this to a throw once NEXT_PUBLIC_S3_PUBLIC_URL (or AWS_S3_BUCKET) is
+// confirmed on every Vercel environment.
+if (mediaImageHosts.length === 0) {
+  console.warn(
+    `[next.config] No media image host configured (NEXT_PUBLIC_S3_PUBLIC_URL / EGRESS_HLS_PUBLIC_BASE / AWS_S3_BUCKET all unset)` +
+      (process.env.VERCEL_ENV === "production" ? " on a PRODUCTION build" : "") +
+      ` — S3-hosted images will not load through next/image.`
+  );
+}
+
+// ─── Security headers ────────────────────────────────────────────────────────
+//
+// Origin (scheme://host[:port]) of an env URL, or nothing. ORIGIN ONLY on
+// purpose: RPC URLs carry API keys in their path/query (the Helius leak), and
+// a response header is readable by anyone — the key must never reach it.
+function envOrigins(...values: (string | undefined)[]): string[] {
+  return values.flatMap((v) => {
+    if (!v) return [];
+    try {
+      const u = new URL(v);
+      const out = [u.origin];
+      // A websocket endpoint and its https twin are the same server; connect
+      // to either is plausible from one env (LiveKit, Supabase realtime).
+      if (u.protocol === "wss:") out.push(`https://${u.host}`);
+      if (u.protocol === "https:") out.push(`wss://${u.host}`);
+      return out;
+    } catch {
+      return [];
+    }
+  });
+}
+
+const isDev = process.env.NODE_ENV === "development";
+
+// Every third-party origin the BROWSER talks to, collected by grepping src/
+// (server-only callers such as api.anthropic.com / api.x.com are left out).
+// Shipped as Report-Only: it enforces nothing yet, it only reports, so a
+// missed origin costs a console line, not a broken page. Tighten from the
+// reports, then switch the header name to enforce.
+const connectSrc = [
+  "'self'",
+  ...envOrigins(
+    process.env.NEXT_PUBLIC_SUPABASE_URL,
+    process.env.NEXT_PUBLIC_LIVEKIT_URL,
+    process.env.NEXT_PUBLIC_REALTIME_SERVER_URL,
+    process.env.NEXT_PUBLIC_SOLANA_RPC_URL,
+    process.env.NEXT_PUBLIC_SOLANA_WS_URL,
+    process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL,
+    process.env.NEXT_PUBLIC_SOLANA_MAINNET_WS_URL,
+    process.env.NEXT_PUBLIC_DIAMONDS_DAS_RPC_URL,
+    process.env.NEXT_PUBLIC_JITO_RELAY_URL,
+    process.env.NEXT_PUBLIC_BLOXROUTE_RELAY_URL,
+    process.env.NEXT_PUBLIC_S3_PUBLIC_URL,
+    process.env.EGRESS_HLS_PUBLIC_BASE
+  ),
+  // Our own bucket: presigned PUT uploads go straight from the browser.
+  ...mediaImageHosts.map((h) => `https://${h}`),
+  "https://*.supabase.co",
+  "wss://*.supabase.co",
+  "https://*.livekit.cloud",
+  "wss://*.livekit.cloud",
+  // Solana public RPC fallbacks (solanaConfig) + Helius.
+  "https://api.devnet.solana.com",
+  "wss://api.devnet.solana.com",
+  "https://api.testnet.solana.com",
+  "wss://api.testnet.solana.com",
+  "https://api.mainnet-beta.solana.com",
+  "wss://api.mainnet-beta.solana.com",
+  "https://*.helius-rpc.com",
+  "wss://*.helius-rpc.com",
+  // EVM RPCs (viem public clients).
+  "https://rpc.mainnet.chain.robinhood.com",
+  "https://rpc.testnet.chain.robinhood.com",
+  "https://eth.drpc.org",
+  "https://base.drpc.org",
+  "https://bsc-rpc.publicnode.com",
+  "https://rpc.hyperliquid.xyz",
+  // Privy auth + embedded wallets, and the WalletConnect relay Privy uses.
+  "https://auth.privy.io",
+  "https://*.privy.io",
+  "https://*.rpc.privy.systems",
+  "wss://relay.walletconnect.com",
+  "wss://relay.walletconnect.org",
+  "https://*.walletconnect.com",
+  "https://*.walletconnect.org",
+  "https://pulse.walletconnect.org",
+  "https://api.web3modal.org",
+  "wss://www.walletlink.org",
+  // Market data / bridging / pricing.
+  "https://api.dexscreener.com",
+  "https://api.coingecko.com",
+  "https://api.relay.link",
+  "https://dln.debridge.finance",
+  "https://stats-api.dln.trade",
+  "https://hermes.pyth.network",
+  "https://api-mainnet.magiceden.dev",
+  // next dev: HMR socket + a local validator / realtime server.
+  ...(isDev ? ["ws:", "http://localhost:*", "http://127.0.0.1:*"] : []),
+];
+
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  // Next's bootstrap is inline (no nonce wiring yet) → 'unsafe-inline'.
+  // 'unsafe-eval' ONLY in dev: React Refresh / webpack eval source maps need
+  // it, a production bundle does not. Cloudflare Turnstile is Privy's captcha.
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://challenges.cloudflare.com`,
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  // <img> is everywhere with user- and market-supplied URLs (token logos,
+  // avatars, IPFS gateways) — next/image is the allowlisted path; plain img
+  // stays any-https so this header never has to chase every logo CDN.
+  "img-src 'self' data: blob: https:",
+  // hls.js plays through MediaSource blobs; clips come from our bucket/CDN.
+  "media-src 'self' data: blob: https:",
+  `connect-src ${Array.from(new Set(connectSrc)).join(" ")}`,
+  // Privy's auth iframe, WalletConnect verify, Turnstile, the Moralis chart
+  // embed in the stream trade view (TradeViewLayout), and our own /feed
+  // screen-share iframe ('self').
+  "frame-src 'self' https://auth.privy.io https://verify.walletconnect.com https://verify.walletconnect.org https://challenges.cloudflare.com https://moralis.com",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  // NOTE: frame-ancestors is IGNORED in a Report-Only policy; X-Frame-Options
+  // below is what actually stops framing today.
+  "frame-ancestors 'self'",
+].join("; ");
+
+const securityHeaders = [
+  // Two years, subdomains included. NO `preload`: submitting to the browser
+  // preload list is effectively irreversible and is the founder's call.
+  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  // SAMEORIGIN, not DENY: the live room frames our own /feed (ContentSlot).
+  { key: "X-Frame-Options", value: "SAMEORIGIN" },
+  // Live rooms need camera + mic (getUserMedia) and screen share
+  // (getDisplayMedia); nothing in src uses geolocation. Features not listed
+  // (clipboard, web-share, fullscreen — all used) keep their browser defaults.
+  {
+    key: "Permissions-Policy",
+    value: "camera=(self), microphone=(self), display-capture=(self), geolocation=()",
+  },
+  { key: "Content-Security-Policy-Report-Only", value: contentSecurityPolicy },
+];
 
 const nextConfig: NextConfig = {
   // Per-server build directory.
@@ -37,6 +206,10 @@ const nextConfig: NextConfig = {
     ? { turbopack: { root: process.env.NEXT_TURBOPACK_ROOT } }
     : {}),
   reactStrictMode: true,
+  // eslint.config.mjs is new (audit #32) and the measured baseline is not yet
+  // clean; `next build` lints whenever a config exists, so without this every
+  // Vercel build would fail. CI runs `npm run lint` non-blocking instead.
+  eslint: { ignoreDuringBuilds: true },
   images: {
     formats: ["image/avif", "image/webp"],
     remotePatterns: [
@@ -45,9 +218,8 @@ const nextConfig: NextConfig = {
       // resized and cached through /_next/image: an open image proxy that bills
       // us for a stranger's bandwidth and serves arbitrary third-party pictures
       // from our own domain. Keep this env-derived; do not widen it back.
-      ...(mediaImageHosts.length > 0 ? mediaImageHosts : ["*.amazonaws.com"]).map(
-        (hostname) => ({ protocol: "https" as const, hostname })
-      ),
+      // Empty when no media env is set — fail closed (see the warning above).
+      ...mediaImageHosts.map((hostname) => ({ protocol: "https" as const, hostname })),
       { protocol: "https", hostname: "*.supabase.co" },
       { protocol: "https", hostname: "*.livekit.cloud" },
       // DEV-ONLY: placeholder host for fake live-spaces preview cards
@@ -78,6 +250,9 @@ const nextConfig: NextConfig = {
       // (which uses next/image) opened.
       { protocol: "https", hostname: "cdn.dexscreener.com" },
     ],
+  },
+  async headers() {
+    return [{ source: "/(.*)", headers: securityHeaders }];
   },
   experimental: {
     serverActions: { bodySizeLimit: "10mb" },

@@ -32,11 +32,26 @@ import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 import { getConnection } from "@/lib/solanaConfig";
 import { deriveSigmaVault, isSigmaConfigured } from "@/lib/solana/programs";
 import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
 
 const CACHE_TTL_MS = 30_000;
 const TOP_N = 20;
+
+// Per-IP ceiling on the paths that can spend DB reads + three RPC calls (audit
+// #33). Cache hits are answered before it — they cost nothing. Per-instance
+// only; see the caveat at the top of src/lib/rateLimit.ts.
+const MISS_LIMIT = { max: 120, windowMs: 60_000 };
+
+// Public, identical for every caller (holder identities are public profile
+// fields), so the CDN may hold it briefly — under the in-memory TTL.
+const PUBLIC_CACHE = { "cache-control": "public, s-maxage=15, stale-while-revalidate=30" };
+
+/** Error payloads are never cached here (putCache) and never at the edge. */
+function respond(payload: Payload) {
+  return NextResponse.json(payload, payload.error ? undefined : { headers: PUBLIC_CACHE });
+}
 
 export interface HolderRow {
   rank: number;
@@ -80,7 +95,7 @@ function putCache(mint: string, payload: Payload) {
 }
 
 export async function GET(
-  _req: Request,
+  req: Request,
   ctx: { params: Promise<{ mint: string }> }
 ) {
   const { mint } = await ctx.params;
@@ -104,9 +119,13 @@ export async function GET(
   }
   const hit = cache.get(mint);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
-    return NextResponse.json(hit.payload);
+    return respond(hit.payload);
   }
   if (hit) cache.delete(mint);
+
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = rateLimit(`launchpad:holders:${ip}`, MISS_LIMIT);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Only spend an RPC read on a mint we actually know about — otherwise anyone
   // can burn provider quota with a loop of random base58 strings.
@@ -121,13 +140,13 @@ export async function GET(
   }
 
   const existing = inflight.get(mint);
-  if (existing) return NextResponse.json(await existing);
+  if (existing) return respond(await existing);
 
   const job = computeHolders(mint).finally(() => inflight.delete(mint));
   inflight.set(mint, job);
   const payload = await job;
   putCache(mint, payload);
-  return NextResponse.json(payload);
+  return respond(payload);
 }
 
 async function computeHolders(mint: string): Promise<Payload> {

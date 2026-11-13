@@ -93,6 +93,10 @@ import {
 // migrated" and this cron answered 200 through a two-day outage.
 import { pgTableExistsStrict } from "@/lib/pgProbe";
 
+// Explicit cap (the other crons' 60 s) rather than the plan default, so a
+// slow sweep is cut at a known bound and the next tick picks up the rest.
+export const maxDuration = 60;
+
 function bearerTokenMatches(authHeader: string, token: string): boolean {
   const provided = Buffer.from(authHeader);
   const expected = Buffer.from(`Bearer ${token}`);

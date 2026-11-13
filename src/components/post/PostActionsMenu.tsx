@@ -15,6 +15,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
+import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
 import {
   MoreHorizontal,
   Pencil,
@@ -34,6 +35,21 @@ import {
 } from "lucide-react";
 
 const EDIT_WINDOW_MS = 10 * 60 * 1000;
+
+/** /api/posts/[id] machine codes → readable copy. These used to reach a native
+ *  alert() verbatim ("Couldn't delete: DELETE_BLOCKED_BY_RELATION"). */
+const POST_ACTION_ERRORS: Record<string, string> = {
+  UNAUTHORIZED: "You've been signed out. Sign in again, then retry.",
+  FORBIDDEN: "Only the author can change this post.",
+  NOT_FOUND: "This post no longer exists.",
+  INVALID_BODY: "That change couldn't be saved. Try again.",
+  VALUE_REQUIRED: "Pick an option first.",
+  EDIT_WINDOW_CLOSED: "Posts can only be edited in the first 10 minutes.",
+  BODY_REQUIRED: "A post can't be empty.",
+  DELETE_BLOCKED_BY_RELATION:
+    "This post can't be deleted yet because other activity still points at it. Try again later.",
+  DELETE_FAILED: "Couldn't delete this post. Try again.",
+};
 
 /**
  * PortalDropdown — the ⋮ menu (and its two submenu panels), lifted OUT of the
@@ -73,6 +89,7 @@ const EDIT_WINDOW_MS = 10 * 60 * 1000;
  * their defaults reproduce the ⋮ menu's original above/right/w-64 placement
  * byte-for-byte, so this menu is unchanged.
  */
+
 export function PortalDropdown({
   anchorRef,
   menuRef,
@@ -279,8 +296,8 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      alert(data.error ?? "Action failed");
+      const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
+      toast(apiErrorMessage(data, POST_ACTION_ERRORS, "That didn't save. Try again."));
       return false;
     }
     setOpen(false);
@@ -323,10 +340,16 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
       if (!res.ok) {
         // Surface the actual server message — silent "Delete failed" hid real
         // bugs (auth, foreign-key violations, etc).
-        const data = await res.json().catch(() => ({}));
-        const reason =
-          data?.error ?? `HTTP ${res.status} ${res.statusText || ""}`.trim();
-        alert(`Couldn't delete: ${reason}`);
+        // The server classifies the failure into a code (it no longer echoes
+        // driver messages); map that to copy rather than printing the code.
+        const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
+        toast(
+          apiErrorMessage(
+            data,
+            POST_ACTION_ERRORS,
+            `Couldn't delete this post (error ${res.status}). Try again.`
+          )
+        );
         return;
       }
       setOpen(false);
@@ -343,8 +366,8 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
         return;
       }
       router.refresh();
-    } catch (e) {
-      alert(`Couldn't delete: ${(e as Error).message}`);
+    } catch {
+      toast("Couldn't reach the server. Check your connection and try again.");
     }
   }
 

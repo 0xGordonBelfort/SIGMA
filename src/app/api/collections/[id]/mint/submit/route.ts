@@ -6,7 +6,8 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { effectiveCollectionStatus } from "@/lib/collections/getCollections";
-import { decodePaidMintTx, fetchCoreAsset, fetchRoyaltyConfig, mintFeeLamports } from "@/lib/solana/nftCore";
+import { decodePaidMintTx, fetchRoyaltyConfig, isNftRoyaltyConfigured, mintFeeLamports, NFT_ROYALTY_NOT_CONFIGURED_CODE } from "@/lib/solana/nftCore";
+import { assetReadBack, awaitLanding, isDefinitiveRejection, markMintConfirmed, releaseMintReservation, settlePendingMint } from "@/lib/solana/nftMintSettle";
 import { nftMintAuthority } from "@/lib/solana/nftMintAuthority";
 import { quoteMintLamports, withinTolerance } from "@/lib/solana/nftMintQuote";
 import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
@@ -33,26 +34,45 @@ import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
  * row with this transaction's id as txHash and `minted` incremented, in one
  * DB transaction under the CHECK (minted <= supply) and the partial unique
  * index on (collectionId, itemIndex). Two buyers racing for the same index
- * cannot both reserve it; the loser is told INDEX_STALE and rebuilds. If the
- * send then fails, the reservation is released (row FAILED, counter
- * decremented). Re-posting the same signed transaction is idempotent: the
- * row's txHash finds it, and a CONFIRMED row answers ok without re-sending.
+ * cannot both reserve it; the loser is told INDEX_STALE and rebuilds.
+ * Re-posting the same signed transaction is idempotent: the row's txHash
+ * finds it, and a CONFIRMED row answers ok without re-sending.
+ *
+ * ── RELEASE ONLY ON A DEFINITIVE NOT-LANDED (audit #14) ──
+ * The reservation is given back (row FAILED, counter decremented) ONLY when
+ * the transaction provably did not land: refused at preflight, or on chain
+ * with an error. A timeout, an RPC/network error, an expired blockhash with
+ * no status yet, or a read-back that lags is UNKNOWN: the row stays PENDING
+ * and the buyer gets 202 { pending: true, txSig }. A re-post resolves a
+ * PENDING row by signature status BEFORE re-sending, and
+ * /api/collections/cron/reconcile-mints settles whatever is left once no
+ * blockhash could still be alive (src/lib/solana/nftMintSettle.ts). Releasing
+ * on an unknown outcome handed a landed buyer's index to the next buyer.
+ *
+ * ── THE MINT WINDOW (audit #28) ──
+ * A NEW reservation requires the drop to be LIVE (not upcoming, not past
+ * mintEndsAt, not sold out). An already-reserved PENDING row may finish after
+ * the window closes: its buyer signed and paid inside it, and the last piece's
+ * own row reads minted == supply, so gating it would break recovery.
  *
  * The mint authority signs nothing but this: no transfer, no payer role.
  */
 export const dynamic = "force-dynamic";
+// The confirm wait below is budgeted to fit inside this; matching the crons.
+export const maxDuration = 60;
+const CONFIRM_BUDGET_MS = 30_000;
 
 const BodySchema = z.object({ tx: z.string().min(100).max(8000) });
 
-async function releaseReservation(mintId: string, collectionId: string) {
-  // itemIndex goes back to NULL with the counter: the partial unique index on
-  // (collectionId, itemIndex) would otherwise hold the piece for a FAILED row
-  // forever, and every later mint of that index would be refused.
-  await prisma.$transaction([
-    prisma.mint.update({ where: { id: mintId }, data: { status: "FAILED", itemIndex: null } }),
-    prisma.collection.update({ where: { id: collectionId }, data: { minted: { decrement: 1 } } }),
-  ]);
+const PENDING_MESSAGE = "Your mint was sent and is still confirming — check back in a moment.";
+
+function pendingResponse(txSig: string) {
+  // 202: accepted, outcome not yet known. The client keeps the signed bytes
+  // and re-posts them; it must NOT treat this as a failure (it would build and
+  // charge a second mint).
+  return NextResponse.json({ pending: true, txSig, message: PENDING_MESSAGE }, { status: 202 });
 }
+
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   let user;
@@ -106,13 +126,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!c) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (!c.onChain || c.chain !== "SOLANA" || !c.collectionMint) return NextResponse.json({ error: "NOT_ON_CHAIN" }, { status: 409 });
   if (c.mintDelegate !== authority.publicKey.toBase58()) return NextResponse.json({ error: "PUBLIC_MINT_OFF" }, { status: 409 });
-  // The mint window, checked here too — the quote is advice, not a gate.
-  if (effectiveCollectionStatus(c) === "UPCOMING") {
-    return NextResponse.json({ error: "NOT_LIVE", message: "This drop is not open right now." }, { status: 409 });
+  // The mint window is checked in the NEW-reservation branch below (audit
+  // #28), not here: a re-post of an already-reserved PENDING row must be able
+  // to finish even after the window closes or the drop reads sold out.
+  if (!isNftRoyaltyConfigured()) {
+    // Audit #9: no royalty program id for this cluster (mainnet with no
+    // _MAINNET env). Visibly off rather than addressed at the devnet id.
+    console.error("[collections/mint/submit] sigma-nft-royalty program not configured on this cluster");
+    return NextResponse.json({ error: NFT_ROYALTY_NOT_CONFIGURED_CODE, message: "Minting isn't available right now — try again shortly." }, { status: 503 });
   }
 
   // Idempotent re-post of a transaction already seen.
-  const seen = await prisma.mint.findUnique({ where: { txHash: txId }, select: { id: true, status: true, itemIndex: true, mintAddress: true, collectionId: true } });
+  const seen = await prisma.mint.findUnique({ where: { txHash: txId }, select: { id: true, status: true, itemIndex: true, mintAddress: true, collectionId: true, createdAt: true } });
   if (seen && seen.collectionId !== c.id) return NextResponse.json({ error: "TX_MISMATCH" }, { status: 409 });
   if (seen?.status === "FAILED") {
     // Its reservation was released; the signed blockhash is likely stale too.
@@ -129,6 +154,38 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ error: "RPC_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
   }
   const collection = new PublicKey(c.collectionMint);
+
+  // ── a PENDING row: resolve by signature BEFORE re-sending ──
+  // Its transaction may already have landed (the earlier answer was 202, or
+  // the response never reached the buyer). Settle it from the chain first;
+  // only a not-yet-seen signature is re-sent below.
+  if (seen?.status === "PENDING" && seen.mintAddress) {
+    try {
+      const settled = await settlePendingMint(connection, {
+        id: seen.id,
+        collectionId: c.id,
+        txHash: txId,
+        mintAddress: seen.mintAddress,
+        collectionMint: c.collectionMint,
+        createdAt: seen.createdAt,
+      });
+      if (settled === "confirmed") {
+        const now = await prisma.collection.findUnique({ where: { id: c.id }, select: { minted: true, supply: true } });
+        return NextResponse.json({ ok: true, alreadyRecorded: true, asset: seen.mintAddress, txSig: txId, itemIndex: seen.itemIndex, minted: now?.minted, supply: now?.supply });
+      }
+      if (settled === "released") {
+        return NextResponse.json({ error: "SEND_FAILED", message: "This mint did not land. Build a fresh one." }, { status: 409 });
+      }
+      // Still unseen. If its blockhash is already dead a re-send cannot land;
+      // answer pending and let the reconciler settle it once it is old enough.
+      const live = await connection.isBlockhashValid(tx.recentBlockhash!, { commitment: "confirmed" });
+      if (!live.value) return pendingResponse(txId);
+    } catch (err) {
+      console.error("[collections/mint/submit] status lookup failed:", err instanceof Error ? err.message : err);
+      return pendingResponse(txId);
+    }
+  }
+
   const [config, treasury] = await Promise.all([fetchRoyaltyConfig(connection, collection), expectedTreasury(connection)]);
   if (!config) return NextResponse.json({ error: "ROYALTY_CONFIG_MISSING" }, { status: 409 });
   if (!treasury) {
@@ -158,17 +215,23 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const toTreasury = decoded.transfers.filter((t) => t.to.equals(treasury)).reduce((a, t) => a + t.lamports, 0n);
   const elsewhere = decoded.transfers.filter((t) => !t.to.equals(config.creator) && !t.to.equals(treasury));
   if (elsewhere.length > 0) return NextResponse.json({ error: "TRANSFER_TO", message: "A payment goes somewhere other than the creator or Sigma." }, { status: 409 });
-  let quote;
-  try {
-    quote = await quoteMintLamports(c.mintPriceMicroUsd ?? 0n);
-  } catch {
-    return NextResponse.json({ error: "QUOTE_UNAVAILABLE" }, { status: 503 });
-  }
-  if (!withinTolerance(toCreator, quote.priceLamports)) {
-    return NextResponse.json(
-      { error: "PRICE_MOVED", message: "SOL moved more than 3% since the quote. Rebuild the mint." },
-      { status: 409 }
-    );
+  // The live price is checked for a NEW reservation only. A seen PENDING row
+  // is the identical signed message (same txId), already priced and accepted;
+  // re-pricing it against a later SOL rate could answer PRICE_MOVED, and the
+  // client drops a tx on PRICE_MOVED while it may still be landing.
+  let quote: Awaited<ReturnType<typeof quoteMintLamports>> | null = null;
+  if (!seen) {
+    try {
+      quote = await quoteMintLamports(c.mintPriceMicroUsd ?? 0n);
+    } catch {
+      return NextResponse.json({ error: "QUOTE_UNAVAILABLE" }, { status: 503 });
+    }
+    if (!withinTolerance(toCreator, quote.priceLamports)) {
+      return NextResponse.json(
+        { error: "PRICE_MOVED", message: "SOL moved more than 3% since the quote. Rebuild the mint." },
+        { status: 409 }
+      );
+    }
   }
   if (toTreasury !== mintFeeLamports(toCreator)) {
     return NextResponse.json({ error: "FEE_MISMATCH", message: "The platform fee is not 1% of the price paid." }, { status: 409 });
@@ -180,6 +243,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     mintId = seen.id; // a PENDING row from an earlier attempt of this same tx
     if (seen.itemIndex !== itemIndex) return NextResponse.json({ error: "INDEX_MISMATCH" }, { status: 409 });
   } else {
+    // Audit #28: a NEW reservation only inside the mint window. The status
+    // helper folds "window closed" into SOLD_OUT (CollectionVM has no ENDED),
+    // so the closed-with-supply-left case is told apart here.
+    const status = effectiveCollectionStatus(c);
+    if (status !== "LIVE") {
+      const ended = status === "SOLD_OUT" && c.minted < c.supply;
+      const error = status === "UPCOMING" ? "NOT_LIVE" : ended ? "MINT_ENDED" : "SOLD_OUT";
+      const message =
+        error === "NOT_LIVE" ? "This drop is not open right now." : error === "MINT_ENDED" ? "This drop's mint window has closed." : "Every item in this drop is minted.";
+      return NextResponse.json({ error, message }, { status: 409 });
+    }
     if (itemIndex !== c.minted) {
       return NextResponse.json({ error: "INDEX_STALE", message: "Another mint landed first — rebuild for the next piece.", next: c.minted }, { status: 409 });
     }
@@ -192,7 +266,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             mintAddress: cr.asset.toBase58(),
             itemIndex,
             ownerWallet: buyer.toBase58(),
-            priceMicroUsdAtMint: quote.priceMicroUsd,
+            priceMicroUsdAtMint: quote!.priceMicroUsd,
             status: "PENDING",
             txHash: txId,
           },
@@ -211,46 +285,79 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   // ── co-sign and send ──
+  // From here the reservation exists. It is released ONLY on a definitive
+  // not-landed; every unknown outcome leaves it PENDING and answers 202.
   try {
     tx.partialSign(authority);
     const raw = tx.serialize();
-    let sig: string;
+    // A RE-send (a PENDING row's tx) skips preflight: an earlier copy may be
+    // landing right now, and its simulation would then fail on the asset
+    // account it already created — a false "definitive" rejection that would
+    // release a landed mint. Without preflight no send error is definitive;
+    // awaitLanding decides.
+    const resend = seen?.status === "PENDING";
     try {
-      sig = await connection.sendRawTransaction(raw, { skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 3 });
+      await connection.sendRawTransaction(raw, { skipPreflight: resend, preflightCommitment: "confirmed", maxRetries: 3 });
     } catch (e) {
-      if (/Blockhash not found/i.test((e as Error).message)) {
-        sig = await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 3 });
-      } else throw e;
+      const msg = (e as Error)?.message ?? String(e);
+      if (/already been processed|AlreadyProcessed/i.test(msg)) {
+        // landed already — fall through to the wait, which will see it
+      } else if (/Blockhash not found/i.test(msg)) {
+        // A load-balanced node's flake; let the cluster judge. An error from
+        // the un-preflighted send proves nothing either way.
+        await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 3 }).catch((e2) => {
+          console.error("[collections/mint/submit] resend (no preflight) errored; outcome unknown:", (e2 as Error)?.message ?? e2);
+        });
+      } else if (!resend && isDefinitiveRejection(e)) {
+        // Refused at preflight: never forwarded, cannot land. Give it back.
+        // (log line pinned by scripts/verify-viewer-copy.ts)
+        console.error("[collections/mint/submit] send failed:", msg);
+        await releaseMintReservation(mintId, c.id).catch((re) => console.error("[collections/mint/submit] release failed:", re));
+        // The code SEND_FAILED stays: nftCoreClient drops the pending tx on it.
+        return NextResponse.json({ error: "SEND_FAILED", message: "This mint couldn't be confirmed — try again shortly." }, { status: 409 });
+      } else {
+        // Network error, 429, node behind…: it may have been forwarded.
+        console.error("[collections/mint/submit] send errored; outcome unknown:", msg);
+      }
     }
-    const bh = await connection.getLatestBlockhash("confirmed");
-    const conf = await connection.confirmTransaction({ signature: sig, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight }, "confirmed");
-    if (conf.value.err) throw new Error(`failed on chain: ${JSON.stringify(conf.value.err)}`);
-    const asset = await fetchCoreAsset(connection, cr.asset);
-    if (!asset || !asset.owner.equals(buyer) || !asset.collection?.equals(collection)) {
-      throw new Error("asset read-back does not match the buyer and collection");
+
+    // Wait against the transaction's OWN blockhash — see awaitLanding.
+    const landing = await awaitLanding(connection, txId, tx.recentBlockhash!, CONFIRM_BUDGET_MS);
+    if (landing.kind === "failed") {
+      // On chain with an error: it landed and minted nothing. Definitive.
+      console.error("[collections/mint/submit] failed on chain:", txId, JSON.stringify(landing.err));
+      await releaseMintReservation(mintId, c.id).catch((re) => console.error("[collections/mint/submit] release failed:", re));
+      return NextResponse.json({ error: "SEND_FAILED", message: "This mint failed on chain. Nothing was minted — build a fresh one." }, { status: 409 });
     }
-    const updated = await prisma.mint.update({ where: { id: mintId }, data: { status: "CONFIRMED" }, select: { collection: { select: { minted: true, supply: true } } } });
+    if (landing.kind !== "confirmed") {
+      // timeout, or blockhash expired with no status yet (a lagging node can
+      // say that about a landed tx): unknown. The reconciler settles it.
+      console.warn("[collections/mint/submit] outcome unknown, left PENDING:", txId, landing.kind);
+      return pendingResponse(txId);
+    }
+    if (!(await assetReadBack(connection, cr.asset, collection, buyer))) {
+      // Confirmed, but this node cannot show the asset yet. Not a failure.
+      console.warn("[collections/mint/submit] confirmed but read-back not yet visible, left PENDING:", txId);
+      return pendingResponse(txId);
+    }
+    await markMintConfirmed(mintId);
+    const updated = await prisma.collection.findUnique({ where: { id: c.id }, select: { minted: true, supply: true } });
     return NextResponse.json({
       ok: true,
       asset: cr.asset.toBase58(),
-      txSig: sig,
+      txSig: txId,
       itemIndex,
-      minted: updated.collection.minted,
-      supply: updated.collection.supply,
+      minted: updated?.minted,
+      supply: updated?.supply,
       paidLamports: toCreator.toString(),
       feeLamports: toTreasury.toString(),
     });
   } catch (err) {
-    // The send did not land (or could not be shown to have): give the index
-    // back. If it DID land and only the read-back failed, the next re-post
-    // of the same tx finds the PENDING row and tries again.
-    const msg = err instanceof Error ? err.message : String(err);
-    const landed = /already been processed|AlreadyProcessed/i.test(msg);
-    if (!landed) await releaseReservation(mintId, c.id).catch(() => undefined);
-    console.error("[collections/mint/submit] send failed:", msg);
-    // Old: `message: msg.slice(0, 300)` — the raw RPC / exception text went to
-    // the buyer. It is logged above; the buyer gets fixed copy. The code
-    // SEND_FAILED stays: nftCoreClient drops the pending tx on it.
-    return NextResponse.json({ error: "SEND_FAILED", message: "This mint couldn't be confirmed — try again shortly." }, { status: 409 });
+    // Anything unexpected after the reservation (an RPC throw inside the wait,
+    // a DB blip marking CONFIRMED) is UNKNOWN, never a release: the old code
+    // released here, and a tx that had landed lost its index to the next
+    // buyer. Logged; the buyer re-posts or the reconciler settles it.
+    console.error("[collections/mint/submit] outcome unknown:", err instanceof Error ? err.message : String(err));
+    return pendingResponse(txId);
   }
 }

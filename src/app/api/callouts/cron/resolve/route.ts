@@ -35,6 +35,9 @@ import {
 export const dynamic = "force-dynamic";
 // isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
 export const runtime = "nodejs";
+// Explicit cap (the other crons' 60 s) rather than the plan default, so a
+// slow sweep is cut at a known bound and the next tick picks up the rest.
+export const maxDuration = 60;
 
 async function runResolve() {
   // REAL PRICES (founder 2026-08-30). This used to no-op entirely off

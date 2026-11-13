@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
+import { httpUrl } from "@/lib/validation/url";
 
 function slugify(name: string) {
   return name
@@ -44,8 +45,9 @@ export async function GET() {
 const CreateSchema = z.object({
   name: z.string().min(2).max(80),
   description: z.string().max(280).optional(),
-  websiteUrl: z.string().url().optional().or(z.literal("")),
-  badgeUrl: z.string().url().optional().or(z.literal("")),
+  // http(s) only — these render as links/images for every visitor (#44).
+  websiteUrl: httpUrl().optional().or(z.literal("")),
+  badgeUrl: httpUrl().optional().or(z.literal("")),
 });
 
 export async function POST(req: Request) {

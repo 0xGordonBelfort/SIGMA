@@ -28,7 +28,7 @@ import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { PLATFORM_TREASURY, deriveSigmaConfig } from "@/lib/solana/programs";
 import { decodeConfigAccount } from "@/lib/solana/marketDecode";
 import { readWindowSigner } from "@/lib/solana/useSigma";
-import { buildCreateCollectionTx, buildEnablePublicMintTx, buildMintAssetTx, buildPaidMintTx } from "@/lib/solana/nftCore";
+import { buildCreateCollectionTx, buildEnablePublicMintTx, buildMintAssetTx, buildPaidMintTx, isNftRoyaltyConfigured } from "@/lib/solana/nftCore";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -242,6 +242,14 @@ export async function createCollectionOnChain(args: {
   if (pending && pending.royaltyBps === args.royaltyBps) {
     ({ collectionMint, createTxSig } = pending);
   } else {
+    if (!isNftRoyaltyConfigured()) {
+      // Audit #9: no sigma-nft-royalty id for this cluster (mainnet without
+      // the _MAINNET env). Refuse before the wallet prompt instead of creating
+      // a collection whose royalty creator is a PDA of a program that is not
+      // there. A landed-but-unrecorded create (above) may still be recorded.
+      console.error("[nftCoreClient] sigma-nft-royalty program not configured on this cluster");
+      throw new NftPathError("ROYALTY_NOT_CONFIGURED", "Creating on chain isn't available right now — try again shortly.");
+    }
     const treasury = await requireTreasury(connection);
     const uri = `${canonicalOrigin()}/api/collections/${args.collectionId}/metadata.json`;
     const built = await buildCreateCollectionTx({
@@ -405,9 +413,11 @@ export async function buyMint(args: { collectionId: string; name: string }): Pro
       return r;
     } catch (e) {
       // A transaction the server will never accept (index taken, price moved,
-      // blockhash expired) is dropped so the buyer can build a fresh one;
-      // anything else surfaces.
-      if (e instanceof NftPathError && /INDEX_STALE|PRICE_MOVED|SEND_FAILED|TX_SHAPE|UNSIGNED/.test(e.code)) {
+      // definitively not landed, drop closed before it was reserved) is
+      // dropped so the buyer can build a fresh one; anything else surfaces —
+      // MINT_PENDING above all: that tx may still land, and building another
+      // would charge the buyer twice.
+      if (e instanceof NftPathError && /INDEX_STALE|PRICE_MOVED|SEND_FAILED|TX_SHAPE|UNSIGNED|SOLD_OUT|NOT_LIVE|MINT_ENDED/.test(e.code)) {
         clearPending(buyKey(args.collectionId));
       } else throw e;
     }
@@ -454,17 +464,39 @@ export async function buyMint(args: { collectionId: string; name: string }): Pro
   return r;
 }
 
+type SubmitBuyResponse =
+  | { pending: true; txSig: string; message?: string }
+  | {
+      pending?: undefined;
+      ok: true;
+      asset: string;
+      txSig: string;
+      itemIndex: number;
+      minted: number;
+      supply: number;
+      paidLamports?: string;
+      feeLamports?: string;
+    };
+
+/** POST the signed mint. A 202 { pending: true } means the server sent it but
+ *  could not yet show whether it landed (audit #14): that is NOT a failure.
+ *  Re-post the SAME bytes a few times — the server resolves a PENDING row by
+ *  its signature status before re-sending — and if it is still unsettled,
+ *  throw MINT_PENDING with the signed bytes kept in localStorage, so the next
+ *  Mint tap resumes this transaction instead of building (and charging) a
+ *  second one. */
 async function submitBuy(collectionId: string, txBase64: string): Promise<BuyMintResult> {
-  const r = await postRecorded<{
-    ok: true;
-    asset: string;
-    txSig: string;
-    itemIndex: number;
-    minted: number;
-    supply: number;
-    paidLamports?: string;
-    feeLamports?: string;
-  }>(`/api/collections/${collectionId}/mint/submit`, { tx: txBase64 });
+  let r: SubmitBuyResponse | null = null;
+  // Two posts at most: each can block up to the server's ~30 s confirm
+  // budget, so more would leave the buyer on a spinner for minutes.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await sleep(4000);
+    r = await postRecorded<SubmitBuyResponse>(`/api/collections/${collectionId}/mint/submit`, { tx: txBase64 });
+    if (!r.pending) break;
+  }
+  if (!r || r.pending) {
+    throw new NftPathError("MINT_PENDING", "Your mint was sent and is still confirming. Tap Mint again in a minute to check — you won't be charged twice.");
+  }
   return {
     asset: r.asset,
     txSig: r.txSig,

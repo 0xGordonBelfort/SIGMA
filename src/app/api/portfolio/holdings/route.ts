@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 import type { TokenHoldingVM } from "@/lib/portfolio/types";
 import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 
@@ -40,6 +41,16 @@ function tintFor(mint: string): string {
 }
 
 export async function GET(req: Request) {
+  // Audit #33: each call costs one getParsedTokenAccountsByOwner per wallet on the account.
+  // Session-scoped already (resolvePortfolioOwners), so this only bounds a
+  // runaway client or a signed-in loop. Keyed by IP, ahead of the session read,
+  // so an anonymous flood is turned away without touching the DB either.
+  // Per-instance only — see src/lib/rateLimit.ts. User-specific data: no
+  // public Cache-Control.
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = rateLimit(`portfolio:holdings:${ip}`, { max: 60, windowMs: 60_000 });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   // The subject is the signed-in ACCOUNT, not a client-supplied address — see
   // src/lib/portfolio/owners.ts for why the total was previously incoherent.
   const res_ = await resolvePortfolioOwners(req);

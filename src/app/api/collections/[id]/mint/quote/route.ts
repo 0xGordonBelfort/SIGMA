@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { effectiveCollectionStatus } from "@/lib/collections/getCollections";
-import { fetchRoyaltyConfig } from "@/lib/solana/nftCore";
+import { fetchRoyaltyConfig, isNftRoyaltyConfigured, NFT_ROYALTY_NOT_CONFIGURED_CODE } from "@/lib/solana/nftCore";
 import { nftMintAuthorityAddress } from "@/lib/solana/nftMintAuthority";
 import { quoteMintLamports } from "@/lib/solana/nftMintQuote";
 import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
@@ -61,6 +61,13 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   const status = effectiveCollectionStatus(c);
   if (status !== "LIVE") {
     return NextResponse.json({ error: status === "SOLD_OUT" ? "SOLD_OUT" : "NOT_LIVE", message: status === "SOLD_OUT" ? "Every item in this drop is minted." : "This drop is not open right now." }, { status: 409 });
+  }
+
+  if (!isNftRoyaltyConfigured()) {
+    // Audit #9: no sigma-nft-royalty id for this cluster (mainnet without the
+    // _MAINNET env) — the paid mint is visibly off, never pointed at devnet's.
+    console.error("[collections/mint/quote] sigma-nft-royalty program not configured on this cluster");
+    return NextResponse.json({ error: NFT_ROYALTY_NOT_CONFIGURED_CODE, message: "Minting isn't available right now — try again shortly." }, { status: 503 });
   }
 
   const connection = serverConnection();

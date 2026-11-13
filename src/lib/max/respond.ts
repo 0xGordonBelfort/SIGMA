@@ -44,6 +44,7 @@ import { routeReply } from "@/lib/max/router";
 import { ensureMaxAIUser } from "@/lib/max/bootstrap";
 import { MAX_AI_USER_ID } from "@/lib/max/identity";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { internalKey, internalUrl } from "@/lib/internalKey";
 
 /* ── Tunables ───────────────────────────────────────────────────── */
 
@@ -429,8 +430,9 @@ async function runOrchestrator(
   //      Max-bot worker is reachable)
   //   2. MAX_BOT_AUDIO_ENABLED is "1" / "true" (deliberate opt-in
   //      so deploys without the worker stay on text-only Layer 4)
-  //   3. A SUPABASE_SERVICE_ROLE_KEY OR INTERNAL_API_KEY is set so
-  //      the worker's `requireInternalKey` middleware accepts us
+  //   3. INTERNAL_API_KEY is set so the worker's `requireInternalKey`
+  //      middleware accepts us (no SUPABASE_SERVICE_ROLE_KEY fallback —
+  //      see src/lib/internalKey.ts)
   // If any of those is missing, we silently skip — text reply is
   // still posted and the audience reads it in chat, just no audio.
   //
@@ -478,24 +480,23 @@ async function maybeSpeakViaMaxBot(
   streamId: string,
   text: string
 ): Promise<void> {
-  const url = process.env.NEXT_PUBLIC_REALTIME_SERVER_URL;
+  const url = internalUrl(process.env.NEXT_PUBLIC_REALTIME_SERVER_URL);
   const enabled =
     process.env.MAX_BOT_AUDIO_ENABLED === "1" ||
     process.env.MAX_BOT_AUDIO_ENABLED === "true";
-  const internalKey =
-    process.env.INTERNAL_API_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !enabled || !internalKey) {
+  const sidecarKey = internalKey();
+  if (!url || !enabled || !sidecarKey) {
     // Quiet skip — this is the normal state for deploys that
     // haven't stood up the realtime worker yet.
     return;
   }
   let res: Response;
   try {
-    res = await fetch(`${url.replace(/\/+$/, "")}/max-bot/speak`, {
+    res = await fetch(`${url}/max-bot/speak`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-internal-key": internalKey,
+        "x-internal-key": sidecarKey,
       },
       body: JSON.stringify({ streamId, text }),
     });
