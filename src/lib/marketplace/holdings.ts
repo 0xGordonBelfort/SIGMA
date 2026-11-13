@@ -64,8 +64,9 @@
 // WHAT IS REAL IN HERE
 // ═════════════════════════════════════════════════════════════════════════════
 //   REAL   the subject's identity + badges; NFT positions per collection
-//          (groupBy over the Mint catalog); the MarketItems attached where EVM
-//          attribution exists; the diamond balance; diamond NFT positions from
+//          (groupBy over the Mint catalog); the MarketItems attached wherever
+//          a held mint can be placed at an index (Mint.itemIndex, or the EVM
+//          tokenId convention for older rows); the diamond balance; diamond NFT positions from
 //          DAS; the per-tier diamond floor (cheapest ACTIVE listing PDA) priced
 //          through the SOL/USD oracle; the viewer's own token balances, prices,
 //          24h change and sparkline shape.
@@ -74,10 +75,10 @@
 //          null, never 0, and never the synthesized ask. `listed` is read off
 //          the item (the mock listing source) so the drawer and the grid cannot
 //          disagree, and it is stamped mocked.
-//   NOT    which PIECE a Solana holder owns. Nothing links Mint to
-//          GeneratedItem, so a row that must carry a MarketItem can only be
-//          built where Mint.tokenId gives the index — see the attribution
-//          section below.
+//   NOT    which PIECE a holder owns when the mint row names no index — a
+//          Solana mint written before Mint.itemIndex existed, or an EVM row
+//          with no usable tokenId. Those are counted, not rendered — see the
+//          attribution section below.
 
 import "server-only";
 
@@ -96,8 +97,14 @@ import { TIERS, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
 
 import type { DiamondNft } from "@/lib/diamonds/onchain/types";
 
-import { identityForUser, profileHref } from "./identity";
-import { getMarketItem } from "./items";
+import { identityForUser, identitiesForWallets, profileHref } from "./identity";
+import {
+  getMarketItem,
+  buildMintedItem,
+  indexForMintedPiece,
+  type MintedPiece,
+} from "./items";
+import { listingSource, type Listing } from "./listings";
 import {
   GAP_FLOOR,
   GAP_LISTINGS,
@@ -173,17 +180,11 @@ const SERIES_ROW_CAP = 5000;
  *  rate is derived from the fill and needs the token's decimals. */
 const TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 
-/** How a 1-based ERC-721 token id becomes a 0-based item index.
- *
- *  ⚠️ DUPLICATED FROM items.ts ON PURPOSE — the constant there is private and
- *  this pass may not edit that file. Same source, same claim:
- *  SigmaNFTCollection.sol:156 mints with `uint256 tokenId = ++totalMinted;` (a
- *  PRE-increment), so the first token minted is id 1, while
- *  GeneratedItem.index is 0-based. Off by one here puts the wrong piece in a
- *  holder's drawer, silently, because both numbers are plausible. Exporting it
- *  from items.ts and importing it here is the correct fix and is reported as a
- *  follow-up. */
-const EVM_TOKEN_ID_BASE = 1;
+// EVM_TOKEN_ID_BASE (the 1-based ERC-721 id → 0-based index offset) is no
+// longer duplicated here — it used to be, with a note asking for it to be
+// shared. Placement now goes through items.ts' indexForMintedPiece, which
+// owns the constant (via itemIndexForTokenId), so the drawer and the grid put
+// a held piece at one index by one rule.
 
 /* ════════════════════════════════════════════════════════════════════
    THE SUBJECT
@@ -259,21 +260,36 @@ interface NftLeg {
 }
 
 /**
- * The subject's NFT positions, rarest first.
+ * The subject's NFT positions, rarest first, newest mint where there is no rank.
  *
- * ⚠️ A ROW REQUIRES AN ITEM, AND MOST MINTS CANNOT PRODUCE ONE.
+ * ⚠️ A ROW REQUIRES AN ITEM, SO A ROW NEEDS A PLACED PIECE.
  * MarketHoldingNft carries `item: MarketItem` — not nullable — so a holding
- * row can only exist where we know WHICH piece is held. Nothing links Mint to
- * GeneratedItem (no generatedItemId, no itemIndex), and the only available
- * bridge is the ERC-721 convention that Mint.tokenId equals the item index.
- * That covers EVM and nothing at all on Solana.
+ * row can only exist where we know WHICH piece is held. A held mint is placed
+ * exactly as the collection grid places it (items.ts indexForMintedPiece):
+ *   1. Mint.itemIndex when the row recorded one — any chain. The Solana
+ *      mpl-core mint path writes it, parsed from the asset's own uri.
+ *   2. else, on ETHEREUM/ROBINHOOD only, the ERC-721 tokenId convention
+ *      (index = tokenId − EVM_TOKEN_ID_BASE, inside the supply). This is the
+ *      only rule older EVM rows ever had, and they still resolve through it.
+ * A mint with neither still cannot be placed and is counted as unattributed —
+ * the only case GAP_ITEM_MINT_LINK is attached for.
  *
- * The alternative — attaching an arbitrary item from the collection so the row
- * renders — is refused for the same reason items.ts refuses to guess an owner:
- * it would put a specific piece, with its rank and its traits, in a person's
- * drawer when they may own a different one. So the aggregate is served where it
- * can be (the per-collection count is a sound groupBy), the attributable rows
- * are rendered, and the remainder is counted and reported rather than faked.
+ * Each placed piece's item comes from getMarketItem, so a held piece is the
+ * object the grid and the modal render. When that lookup finds no item (a
+ * collection whose generated pool has no row at that index, or a failed
+ * lookup), the row falls back to the mint record itself through items.ts'
+ * buildMintedItem — the same mapper the minted-only grid uses — rather than
+ * being dropped. Nothing is borrowed from another piece: the fallback carries
+ * the mint's own collection, index, asset id, owner, chain, time and price.
+ * When the lookup DOES find an item, its mint fields (owner, minted, chain,
+ * asset id, time, price) are still stamped from the held mint through the same
+ * mapper: the generated path joins those by the EVM tokenId convention only,
+ * so a Solana piece inside a generated pool would otherwise read as unminted.
+ *
+ * Attaching an arbitrary item from the collection so an UNPLACED mint renders
+ * is still refused for the same reason items.ts refuses to guess an owner: it
+ * would put a specific piece, with its rank and its traits, in a person's
+ * drawer when they may own a different one.
  */
 async function loadNftLeg(subject: Subject, rowCap: number, demo: boolean): Promise<NftLeg> {
   if (subject.identityWallets.length === 0) {
@@ -308,91 +324,265 @@ async function loadNftLeg(subject: Subject, rowCap: number, demo: boolean): Prom
   const totalHeld = grouped.reduce((n, g) => n + g._count._all, 0);
   const collectionIds = held.map((h) => h.collectionId);
 
-  const [collections, attributableMints] = await Promise.all([
+  type HeldCollection = {
+    id: string;
+    slug: string;
+    name: string;
+    supply: number;
+    avatarUrl: string | null;
+  };
+
+  const [collections, placeableMints, unplaceableCount] = await Promise.all([
     prisma.collection
       .findMany({
         where: { id: { in: collectionIds } },
-        select: { id: true, slug: true, name: true, supply: true },
+        select: { id: true, slug: true, name: true, supply: true, avatarUrl: true },
       })
-      .catch(() => [] as { id: string; slug: string; name: string; supply: number }[]),
-    // The attribution join. EVM only, stated as a chain filter rather than
-    // relying on tokenId being null on Solana — items.ts makes the same call
-    // and the two must not drift.
+      .catch(() => [] as HeldCollection[]),
+    // The attribution scan: every held mint that COULD be placed — a recorded
+    // index on any chain, or an unrecorded EVM row with a tokenId. The EVM
+    // half is stated as a chain filter rather than relying on tokenId being
+    // null on Solana, exactly as readMintedPieces' itemIndex match states it;
+    // the two must not drift. Selects MintedPiece's Mint columns so a row can
+    // fall back to the mint record through buildMintedItem.
     prisma.mint
       .findMany({
         where: {
           ownerWallet: { in: subject.identityWallets },
           collectionId: { in: collectionIds },
           status: "CONFIRMED",
-          tokenId: { not: null },
-          chain: { in: ["ETHEREUM", "ROBINHOOD"] },
+          OR: [
+            { itemIndex: { not: null } },
+            {
+              itemIndex: null,
+              tokenId: { not: null },
+              chain: { in: ["ETHEREUM" as const, "ROBINHOOD" as const] },
+            },
+          ],
         },
-        select: { collectionId: true, tokenId: true, mintedAt: true },
-        orderBy: { mintedAt: "desc" },
+        select: {
+          id: true,
+          collectionId: true,
+          chain: true,
+          itemIndex: true,
+          mintAddress: true,
+          tokenId: true,
+          ownerWallet: true,
+          mintedAt: true,
+          priceMicroUsdAtMint: true,
+        },
+        orderBy: [{ mintedAt: "desc" }, { id: "desc" }],
         take: MINT_SCAN_CAP,
       })
       .catch(() => []),
+    // The complement of the scan's filter, over EVERY held collection (not
+    // just the top NFT_COLLECTION_CAP): held mints with no recorded index and
+    // no EVM tokenId to derive one from. These are the pieces that cannot be
+    // placed by any rule — what GAP_ITEM_MINT_LINK is for. Counted DB-side so
+    // the collection and scan caps never turn a placeable piece into a gap.
+    // Null on a failed read; the caller then falls back to the old arithmetic.
+    prisma.mint
+      .count({
+        where: {
+          ownerWallet: { in: subject.identityWallets },
+          status: "CONFIRMED",
+          itemIndex: null,
+          OR: [
+            { tokenId: null },
+            { chain: { notIn: ["ETHEREUM" as const, "ROBINHOOD" as const] } },
+          ],
+        },
+      })
+      .catch(() => null),
   ]);
 
-  const byId = new Map(collections.map((c) => [c.id, c]));
+  const byId = new Map<string, HeldCollection>(collections.map((c) => [c.id, c]));
 
-  /** (collectionId, index) pairs we can prove, newest mint first, deduped —
-   *  a holder can appear twice for one tokenId only through bad data, and a
-   *  duplicated row in the drawer reads as double ownership. */
+  /** (collection, index) pairs we can place, newest mint first, deduped — a
+   *  holder can appear twice for one index only through bad data, and a
+   *  duplicated row in the drawer reads as double ownership. Recorded indexes
+   *  are placed before tokenId-derived ones, so on a collision the recorded
+   *  row keeps the index — the grid's own tie rule (getMintedMarketItems). */
   const seen = new Set<string>();
-  const attributable: { collection: (typeof collections)[number]; index: number }[] = [];
-  for (const m of attributableMints) {
+  const attributable: { collection: HeldCollection; index: number; piece: MintedPiece }[] = [];
+  /** Scanned EVM rows whose tokenId is not an index of the collection (out of
+   *  supply, not a plain integer): in the scan, yet unplaceable. */
+  let badTokenIds = 0;
+  const recordedFirst = [
+    ...placeableMints.filter((m) => m.itemIndex != null),
+    ...placeableMints.filter((m) => m.itemIndex == null),
+  ];
+  for (const m of recordedFirst) {
     const col = byId.get(m.collectionId);
-    if (!col || !m.tokenId) continue;
-    // Same validation as items.ts: a uint256 is a decimal string and a
-    // tokenId of 10^30 is valid on chain without being an item index.
-    if (!/^\d{1,9}$/.test(m.tokenId)) continue;
-    const index = Number(m.tokenId) - EVM_TOKEN_ID_BASE;
-    if (!Number.isInteger(index) || index < 0 || index >= col.supply) continue;
+    if (!col) continue;
+    // Art is joined only for fallback rows, below; placement needs none.
+    const piece: MintedPiece = {
+      id: m.id,
+      chain: m.chain,
+      itemIndex: m.itemIndex,
+      mintAddress: m.mintAddress,
+      tokenId: m.tokenId,
+      ownerWallet: m.ownerWallet,
+      mintedAt: m.mintedAt,
+      priceMicroUsdAtMint: m.priceMicroUsdAtMint,
+      imageUrl: null,
+      rarityRank: null,
+    };
+    const index = indexForMintedPiece(piece, col.supply);
+    if (index == null) {
+      badTokenIds++;
+      continue;
+    }
     const key = `${col.id}:${index}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    attributable.push({ collection: col, index });
+    attributable.push({ collection: col, index, piece });
   }
+  // Back to newest-first across both halves, so the row cap keeps the pieces
+  // the holder most recently minted.
+  attributable.sort(
+    (a, b) => b.piece.mintedAt.getTime() - a.piece.mintedAt.getTime() || (a.piece.id < b.piece.id ? 1 : -1)
+  );
+  const budgeted = attributable.slice(0, rowCap);
 
   // One getMarketItem per row, so a held piece is byte-for-byte the object the
   // grid and the modal render. Resolved in parallel — the cap is what keeps
-  // that bounded, and a single failed lookup drops its row rather than the leg.
-  const rows = await Promise.all(
-    attributable.slice(0, rowCap).map(async (t) => {
-      const item = await getMarketItem(t.collection.slug, t.index, demo).catch(() => null);
-      if (!item) return null;
-      const row: MarketHoldingNft = {
-        collectionId: t.collection.id,
-        collectionName: t.collection.name,
-        collectionSlug: t.collection.slug,
-        item,
-        // ⚠️ NULL, NOT THE ITEM'S PRICE. `priceUsd` on the item comes from the
-        // synthesized listing source; valuing somebody's holdings at it would
-        // put a fabricated dollar figure on a money surface, which is the one
-        // failure this whole module is written to avoid. A held NFT has no
-        // value until a floor exists — GAP_FLOOR.
-        valueUsd: null,
-        // Read off the item rather than re-derived, so the drawer and the grid
-        // cannot disagree about whether a piece is listed. Mock today; stamped.
-        listed: item.listed,
-      };
-      return row;
-    })
+  // that bounded. A failed or empty lookup falls back to the mint record.
+  const resolved = await Promise.all(
+    budgeted.map(async (t) => ({
+      t,
+      item: await getMarketItem(t.collection.slug, t.index, demo).catch(() => null),
+    }))
   );
 
-  const nfts = rows.filter((r): r is MarketHoldingNft => r !== null);
+  // The held mints' owners, for both the fallback and the overlay below. These
+  // are the subject's own wallets, so one read covers every row.
+  const identities =
+    budgeted.length > 0
+      ? await identitiesForWallets(budgeted.map((t) => t.piece.ownerWallet)).catch(
+          () => new Map<string, MarketIdentity>()
+        )
+      : new Map<string, MarketIdentity>();
+  const now = Date.now();
+  const mintedCtx = (col: HeldCollection, listings: Map<number, Listing>) => ({
+    collectionId: col.id,
+    collectionKey: col.slug,
+    collectionName: col.name,
+    now,
+    listings,
+    identities,
+    avatarUrl: col.avatarUrl ?? null,
+  });
+
+  // ── OVERLAY: a found item carries THIS holder's mint ──
+  // getMarketItem's generated path joins owner/minted/chain/asset through
+  // items.ts' mintsByItemIndex, which is the EVM tokenId convention only. A
+  // Solana mint-path piece recorded at an index inside a generated pool (or an
+  // EVM row whose recorded itemIndex differs from tokenId − 1) would otherwise
+  // sit in its holder's drawer as unminted and ownerless — or owned by
+  // someone else. The row IS the held mint, so its mint fields come off the
+  // mint record, through the same mapper as the fallback (buildMintedItem).
+  // Everything else — art, traits, rank, listing — stays the found item's.
+  // For an EVM tokenId row the grid already joined to this mint, the stamped
+  // values are the ones the item already had.
+  for (const r of resolved) {
+    if (r.item === null) continue;
+    const { collection: col, index, piece } = r.t;
+    const fromMint = buildMintedItem(piece, index, mintedCtx(col, new Map<number, Listing>()));
+    r.item = {
+      ...r.item,
+      owner: fromMint.owner,
+      minted: fromMint.minted,
+      mintedIso: fromMint.mintedIso,
+      mintPriceUsd: fromMint.mintPriceUsd,
+      chain: fromMint.chain,
+      assetId: fromMint.assetId,
+    };
+  }
+
+  // ── FALLBACK: the minted piece record itself ──
+  // Built with items.ts' buildMintedItem and the same inputs the grid gives
+  // it: the GeneratedItem art at that index if one exists, the request's
+  // listing source, and the owner's public identity.
+  const fallbacks = resolved.filter((r) => r.item === null).map((r) => r.t);
+  if (fallbacks.length > 0) {
+    const [art, listingsByCollection] = await Promise.all([
+      prisma.generatedItem
+        .findMany({
+          where: {
+            OR: fallbacks.map((f) => ({ collectionId: f.collection.id, index: f.index })),
+          },
+          select: { collectionId: true, index: true, imageUrl: true, rarityRank: true },
+        })
+        .catch(() => [] as { collectionId: string; index: number; imageUrl: string | null; rarityRank: number }[]),
+      Promise.all(
+        [...new Set(fallbacks.map((f) => f.collection.id))].map(async (collectionId) => {
+          const col = byId.get(collectionId)!;
+          const indexes = fallbacks.filter((f) => f.collection.id === collectionId).map((f) => f.index);
+          const listings = await listingSource(async () => col.supply, demo)
+            .forItems(collectionId, indexes)
+            .catch(() => new Map<number, Listing>());
+          return [collectionId, listings] as const;
+        })
+      ).then((pairs) => new Map(pairs)),
+    ]);
+    const artByKey = new Map(art.map((a) => [`${a.collectionId}:${a.index}`, a]));
+    for (const r of resolved) {
+      if (r.item !== null) continue;
+      const { collection: col, index, piece } = r.t;
+      const a = artByKey.get(`${col.id}:${index}`);
+      r.item = buildMintedItem(
+        { ...piece, imageUrl: a?.imageUrl ?? null, rarityRank: a?.rarityRank ?? null },
+        index,
+        mintedCtx(col, listingsByCollection.get(col.id) ?? new Map<number, Listing>())
+      );
+    }
+  }
+
+  const rows = resolved.map(({ t, item }) => {
+    // Every entry has an item by here: getMarketItem's, or the fallback's.
+    const it = item!;
+    const row: MarketHoldingNft = {
+      collectionId: t.collection.id,
+      collectionName: t.collection.name,
+      collectionSlug: t.collection.slug,
+      item: it,
+      // ⚠️ NULL, NOT THE ITEM'S PRICE. `priceUsd` on the item comes from the
+      // synthesized listing source; valuing somebody's holdings at it would
+      // put a fabricated dollar figure on a money surface, which is the one
+      // failure this whole module is written to avoid. A held NFT has no
+      // value until a floor exists — GAP_FLOOR.
+      valueUsd: null,
+      // Read off the item rather than re-derived, so the drawer and the grid
+      // cannot disagree about whether a piece is listed. Mock today; stamped.
+      listed: it.listed,
+    };
+    return { row, mintedAt: t.piece.mintedAt.getTime() };
+  });
+
   // Rarest first within the drawer: with no price to rank by, rarity is the
-  // only defensible ordering, and it is real (GeneratedItem.rarityRank).
-  nfts.sort((a, b) => (a.item.rank ?? Number.MAX_SAFE_INTEGER) - (b.item.rank ?? Number.MAX_SAFE_INTEGER));
+  // only defensible ordering where it exists (GeneratedItem.rarityRank).
+  // Unranked pieces — every minted-only piece — trail, newest mint first.
+  rows.sort(
+    (a, b) =>
+      (a.row.item.rank ?? Number.MAX_SAFE_INTEGER) - (b.row.item.rank ?? Number.MAX_SAFE_INTEGER) ||
+      b.mintedAt - a.mintedAt
+  );
+  const nfts = rows.map((r) => r.row);
 
   return {
     nfts,
-    // Measured against what COULD be attributed, not against what was
-    // rendered: subtracting the capped row count would blame the gap for the
-    // budget. `attributable` is itself a floor (the mint scan is capped), so
-    // this undercounts rather than overstating the blocker.
-    unattributed: Math.max(0, totalHeld - attributable.length),
+    // Only mints that cannot be placed by any rule: the DB-side count of rows
+    // with no recorded index and no EVM tokenId (every held collection), plus
+    // scanned EVM rows whose tokenId is not an index of their collection. A
+    // placeable piece outside NFT_COLLECTION_CAP or past MINT_SCAN_CAP, or a
+    // row cut by rowCap, is NOT counted — the caps are a budget, not a blocker.
+    // Bad tokenIds outside the scan are missed, so this is a floor. If the
+    // count read failed, fall back to total − placed (which can overstate).
+    unattributed:
+      unplaceableCount === null
+        ? Math.max(0, totalHeld - attributable.length)
+        : unplaceableCount + badTokenIds,
     degraded: false,
   };
 }
