@@ -53,6 +53,13 @@
 //       source "db", named "<its name> #…" (not the empty answer that let the
 //       page show another collection's fixture grid under its header); the
 //       GeneratedItem path is unchanged when rows exist (founder 2026-11-12)
+//   §K  executed: getMarketHoldings against an in-memory prisma — a Solana
+//       mint-path piece (Mint.itemIndex, no GeneratedItem pool) is one row in
+//       its holder's drawer, the grid's own card, no itemOwnership gap, and
+//       the profile row links through collectionHref; an EVM legacy piece
+//       (tokenId only) is still the generated item; a placed piece with no
+//       item match is built from the mint record; a mint with neither index
+//       nor tokenId is counted, not rendered (founder 2026-11-12)
 //   §F  self-test: the denylist catches the OLD copy, and passes plain words
 //       like "USD", "NFT", "404", "@handles" — so it can neither silently pass
 //       everything nor block the copy it is meant to allow
@@ -1017,84 +1024,112 @@ async function sectionI() {
 // it answered `source: "empty"` and the page filled the grid with the demo
 // fixture (Demo on) or "No items yet" (Demo off) under a header that named a
 // collection with a real minted piece. The loader now serves those Mint rows.
+// The in-memory prisma §J and §K both load the REAL loaders against. Only the
+// operators those loaders use are understood; anything else throws, so a
+// loader change that leans on an unmodelled operator fails loudly instead of
+// silently matching every row.
+type MemRow = Record<string, unknown>;
+type MemCall = { model: string; op: string; where: MemRow; orderBy: unknown };
+function memoryPrisma<K extends string>(T: Record<K, MemRow[]>) {
+  type OrderSpec = "asc" | "desc" | { sort: "asc" | "desc"; nulls?: "first" | "last" };
+  const calls: MemCall[] = [];
+  const matches = (r: MemRow, where: MemRow = {}): boolean =>
+    Object.entries(where).every(([k, v]) => {
+      if (k === "OR") return (v as MemRow[]).some((w) => matches(r, w));
+      if (v === null) return r[k] == null;
+      if (typeof v === "object" && !(v instanceof Date)) {
+        const c = v as { in?: unknown[]; notIn?: unknown[]; not?: unknown; equals?: unknown; mode?: string };
+        if ("in" in c) return (c.in ?? []).includes(r[k]);
+        if ("notIn" in c) return !(c.notIn ?? []).includes(r[k]);
+        if ("not" in c) return c.not === null ? r[k] != null : r[k] !== c.not;
+        if ("equals" in c) {
+          return c.mode === "insensitive"
+            ? String(r[k]).toLowerCase() === String(c.equals).toLowerCase()
+            : r[k] === c.equals;
+        }
+        throw new Error(`stub prisma: unsupported where on ${k}: ${JSON.stringify(v)}`);
+      }
+      return r[k] === v;
+    });
+  const cmp = (x: unknown, y: unknown) => {
+    const n = (v: unknown) => (v instanceof Date ? v.getTime() : typeof v === "bigint" ? Number(v) : v) as number | string;
+    return n(x) < n(y) ? -1 : n(x) > n(y) ? 1 : 0;
+  };
+  // Postgres semantics: NULLS LAST ascending, NULLS FIRST descending, unless
+  // the spec says otherwise.
+  const ordered = (rows: MemRow[], orderBy: unknown) => {
+    const keys = ([orderBy].flat().filter(Boolean) as Record<string, OrderSpec>[]).map((o) => {
+      const [k, spec] = Object.entries(o)[0];
+      const dir = typeof spec === "string" ? spec : spec.sort;
+      const nulls = (typeof spec === "object" && spec.nulls) || (dir === "asc" ? "last" : "first");
+      return { k, dir, nulls };
+    });
+    return [...rows].sort((a, b) => {
+      for (const { k, dir, nulls } of keys) {
+        const x = a[k];
+        const y = b[k];
+        if (x == null && y == null) continue;
+        if (x == null || y == null) return (x == null) === (nulls === "first") ? -1 : 1;
+        const c = cmp(x, y) * (dir === "desc" ? -1 : 1);
+        if (c !== 0) return c;
+      }
+      return 0;
+    });
+  };
+  const model = (name: K) => {
+    const pick = (op: string, a: { where?: MemRow; orderBy?: unknown } = {}) => {
+      calls.push({ model: name, op, where: a.where ?? {}, orderBy: a.orderBy });
+      return ordered(T[name].filter((r) => matches(r, a.where)), a.orderBy);
+    };
+    return {
+      findMany: async (a: { where?: MemRow; orderBy?: unknown; skip?: number; take?: number } = {}) => {
+        const rows = pick("findMany", a);
+        const skip = a.skip ?? 0;
+        return rows.slice(skip, a.take == null ? undefined : skip + a.take);
+      },
+      count: async (a: { where?: MemRow } = {}) => pick("count", a).length,
+      findFirst: async (a: { where?: MemRow; orderBy?: unknown } = {}) => pick("findFirst", a)[0] ?? null,
+      findUnique: async (a: { where?: MemRow } = {}) => {
+        // The only compound key items.ts reads: GeneratedItem (collectionId, index).
+        const w = (a.where ?? {}) as { collectionId_index?: MemRow };
+        return pick("findUnique", { where: w.collectionId_index ?? w })[0] ?? null;
+      },
+      // holdings.ts' per-collection position count: by one key, _count._all.
+      groupBy: async (a: { by: string[]; where?: MemRow }) => {
+        if (a.by.length !== 1) throw new Error(`stub prisma: groupBy on ${a.by.join(",")}`);
+        const key = a.by[0];
+        const counts = new Map<unknown, number>();
+        for (const r of pick("groupBy", a)) counts.set(r[key], (counts.get(r[key]) ?? 0) + 1);
+        return [...counts].map(([v, n]) => ({ [key]: v, _count: { _all: n } }));
+      },
+    };
+  };
+  const prisma = Object.fromEntries((Object.keys(T) as K[]).map((k) => [k, model(k)])) as Record<
+    K,
+    ReturnType<typeof model>
+  > & { $queryRaw: () => Promise<unknown[]> };
+  // traitCounts' aggregate. No trait data is needed for these scenarios.
+  prisma.$queryRaw = async () => [];
+  return { prisma, calls };
+}
+function stubModule(rel: string, exports: Record<string, unknown>) {
+  const p = require.resolve(join(ROOT, "src", rel));
+  require.cache[p] = { id: p, filename: p, loaded: true, exports } as unknown as NodeJS.Module;
+}
+function stubServerOnly() {
+  const so = require.resolve("server-only");
+  require.cache[so] = { id: so, filename: so, loaded: true, exports: {} } as unknown as NodeJS.Module;
+}
+
 async function sectionJ() {
   section("§J  The items loader, executed: a minted-only collection's grid is its own Mint rows");
   const before = new Set(Object.keys(require.cache));
   try {
-    type Row = Record<string, unknown>;
-    type OrderSpec = "asc" | "desc" | { sort: "asc" | "desc"; nulls?: "first" | "last" };
+    type Row = MemRow;
     const T: Record<"collection" | "generatedItem" | "mint", Row[]> = { collection: [], generatedItem: [], mint: [] };
-    const calls: { model: string; op: string; where: Row; orderBy: unknown }[] = [];
-    const matches = (r: Row, where: Row = {}): boolean =>
-      Object.entries(where).every(([k, v]) => {
-        if (k === "OR") return (v as Row[]).some((w) => matches(r, w));
-        if (v === null) return r[k] == null;
-        if (typeof v === "object" && !(v instanceof Date)) {
-          const c = v as { in?: unknown[]; not?: unknown };
-          if ("in" in c) return (c.in ?? []).includes(r[k]);
-          if ("not" in c) return c.not === null ? r[k] != null : r[k] !== c.not;
-          throw new Error(`stub prisma: unsupported where on ${k}: ${JSON.stringify(v)}`);
-        }
-        return r[k] === v;
-      });
-    const cmp = (x: unknown, y: unknown) => {
-      const n = (v: unknown) => (v instanceof Date ? v.getTime() : typeof v === "bigint" ? Number(v) : v) as number | string;
-      return n(x) < n(y) ? -1 : n(x) > n(y) ? 1 : 0;
-    };
-    // Postgres semantics: NULLS LAST ascending, NULLS FIRST descending, unless
-    // the spec says otherwise.
-    const ordered = (rows: Row[], orderBy: unknown) => {
-      const keys = ([orderBy].flat().filter(Boolean) as Record<string, OrderSpec>[]).map((o) => {
-        const [k, spec] = Object.entries(o)[0];
-        const dir = typeof spec === "string" ? spec : spec.sort;
-        const nulls = (typeof spec === "object" && spec.nulls) || (dir === "asc" ? "last" : "first");
-        return { k, dir, nulls };
-      });
-      return [...rows].sort((a, b) => {
-        for (const { k, dir, nulls } of keys) {
-          const x = a[k];
-          const y = b[k];
-          if (x == null && y == null) continue;
-          if (x == null || y == null) return (x == null) === (nulls === "first") ? -1 : 1;
-          const c = cmp(x, y) * (dir === "desc" ? -1 : 1);
-          if (c !== 0) return c;
-        }
-        return 0;
-      });
-    };
-    const model = (name: keyof typeof T) => {
-      const pick = (op: string, a: { where?: Row; orderBy?: unknown } = {}) => {
-        calls.push({ model: name, op, where: a.where ?? {}, orderBy: a.orderBy });
-        return ordered(T[name].filter((r) => matches(r, a.where)), a.orderBy);
-      };
-      return {
-        findMany: async (a: { where?: Row; orderBy?: unknown; skip?: number; take?: number } = {}) => {
-          const rows = pick("findMany", a);
-          const skip = a.skip ?? 0;
-          return rows.slice(skip, a.take == null ? undefined : skip + a.take);
-        },
-        count: async (a: { where?: Row } = {}) => pick("count", a).length,
-        findFirst: async (a: { where?: Row; orderBy?: unknown } = {}) => pick("findFirst", a)[0] ?? null,
-        findUnique: async (a: { where?: Row } = {}) => {
-          // The only compound key items.ts reads: GeneratedItem (collectionId, index).
-          const w = (a.where ?? {}) as { collectionId_index?: Row };
-          return pick("findUnique", { where: w.collectionId_index ?? w })[0] ?? null;
-        },
-      };
-    };
-    const prisma = {
-      collection: model("collection"),
-      generatedItem: model("generatedItem"),
-      mint: model("mint"),
-      // traitCounts' aggregate. No trait data is needed for these scenarios.
-      $queryRaw: async () => [],
-    };
-    const stub = (rel: string, exports: Record<string, unknown>) => {
-      const p = require.resolve(join(ROOT, "src", rel));
-      require.cache[p] = { id: p, filename: p, loaded: true, exports } as unknown as NodeJS.Module;
-    };
-    const so = require.resolve("server-only");
-    require.cache[so] = { id: so, filename: so, loaded: true, exports: {} } as unknown as NodeJS.Module;
+    const { prisma, calls } = memoryPrisma(T);
+    const stub = stubModule;
+    stubServerOnly();
     stub("lib/prisma", { prisma });
     const OWNER = "GateOwnerWa11et1111111111111111111111111111";
     stub("lib/marketplace/identity", {
@@ -1268,6 +1303,320 @@ async function sectionJ() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// §K runs BEFORE §G and after §J, and cleans up after itself the same way: it
+// loads the REAL holdings loader (getMarketHoldings → loadNftLeg → the REAL
+// items loader) against an in-memory prisma, then drops every module it put
+// in the require cache.
+//
+// WHY (founder 2026-11-12): "Fix the holdings mismatch. Pieces minted through
+// the mint path have no generated item to match against, so the holdings
+// endpoint drops them and max shows zero NFTs." loadNftLeg placed a held mint
+// only through the EVM tokenId convention and never read Mint.itemIndex, so
+// every Solana mint-path piece was unattributed: no row, and the itemOwnership
+// gap. It now places by items.ts' indexForMintedPiece (recorded itemIndex on
+// any chain, else the EVM tokenId rule) and, when getMarketItem finds no item
+// at that index, builds the row from the mint record with buildMintedItem.
+async function sectionK() {
+  section("§K  The holdings loader, executed: a piece minted through the mint path is in its holder's drawer");
+  const before = new Set(Object.keys(require.cache));
+  try {
+    const T: Record<"user" | "wallet" | "collection" | "generatedItem" | "mint" | "tokenLaunch", MemRow[]> = {
+      user: [],
+      wallet: [],
+      collection: [],
+      generatedItem: [],
+      mint: [],
+      tokenLaunch: [],
+    };
+    const { prisma } = memoryPrisma(T);
+    stubServerOnly();
+    stubModule("lib/prisma", { prisma });
+    // The token leg reads Wallet rows (none here → a real zero, no RPC); the
+    // diamond leg is off (unconfigured). Their chain clients are stubbed so a
+    // stray call throws instead of reaching a network.
+    const offline = () => {
+      throw new Error("§K: no network in this gate");
+    };
+    stubModule("lib/auth", { getCurrentUser: async () => null, requireUser: offline });
+    stubModule("lib/solanaConfig", { getConnection: offline });
+    stubModule("lib/launchpad/solUsdOracle", { fetchSolUsd: offline });
+    stubModule("lib/diamonds/onchain/config", { isDiamondsOnchain: () => false });
+    stubModule("lib/diamonds/onchain/dasClient", { getAssetsByOwner: offline, collectDiamonds: offline });
+    stubModule("lib/diamonds/onchain/market", { fetchOnchainMarket: offline });
+    const W = {
+      max: "GateMaxWa11et11111111111111111111111111111111",
+      evm: "0x6a7e000000000000000000000000000000000e7a",
+      orphan: "GateOrphanWa11et1111111111111111111111111111",
+    };
+    const handleOf = new Map<string, string>([
+      [W.max, "gatemax"],
+      [W.evm, "gateevm"],
+      [W.orphan, "gateorphan"],
+    ]);
+    stubModule("lib/marketplace/identity", {
+      identitiesForWallets: async (ws: (string | null | undefined)[]) =>
+        new Map(
+          ws
+            .filter((w): w is string => !!w && handleOf.has(w))
+            .map((w) => [w, { handle: handleOf.get(w), wallet: w, href: `/profile/${handleOf.get(w)}` }])
+        ),
+      identityForUser: async (id: string) => ({ handle: id, href: `/profile/${id}` }),
+      anonymousIdentity: () => ({ handle: null }),
+      profileHref: (h: string | null | undefined) => (h ? `/profile/${h}` : null),
+    });
+    const holdings = await import("../src/lib/marketplace/holdings");
+    // Through require, NOT import(): §J already import()ed items.ts, and the
+    // ESM module map keeps that instance (bound to §J's prisma) after the
+    // require cache is cleaned. require answers the instance holdings.ts just
+    // loaded against THIS prisma.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const items = require("../src/lib/marketplace/items") as typeof import("../src/lib/marketplace/items");
+    const { nftRowsFrom } = await import("../src/lib/profile/holdingsRows");
+
+    T.user.push(
+      { id: "gatemax", username: "gatemax", greenDiamonds: BigInt(0), embeddedWalletAddress: W.max, walletAddress: null },
+      { id: "gateevm", username: "gateevm", greenDiamonds: BigInt(0), embeddedWalletAddress: null, walletAddress: W.evm },
+      { id: "gateorphan", username: "gateorphan", greenDiamonds: BigInt(0), embeddedWalletAddress: W.orphan, walletAddress: null }
+    );
+    const at = (min: number) => new Date(Date.UTC(2026, 10, 10, 0, min));
+    // A — the founder's case: a Solana mint-path collection, no GeneratedItem
+    // pool, one CONFIRMED mint at Mint.itemIndex 0 owned by the subject.
+    const A = { id: "gate-hold-minted", slug: "gate-hold-mint-path", name: "Gate Mint Path Test", supply: 10, avatarUrl: "https://gate.example/hold.png" };
+    // B — an EVM collection WITH a generated pool; a legacy row (tokenId "3",
+    // no itemIndex) must stay the generated item at index 2.
+    const B = { id: "gate-hold-evm", slug: "gate-hold-evm", name: "Gate Hold Evm", supply: 4, avatarUrl: null };
+    // C — a mint with neither itemIndex nor tokenId: real, unplaceable.
+    const C = { id: "gate-hold-orphan", slug: "gate-hold-orphan", name: "Gate Hold Orphan", supply: 10, avatarUrl: null };
+    // D — a PARTIAL generated pool (indexes 0–3) and a Solana mint recorded at
+    // index 6: getMarketItem has no item there, so the row must be the mint
+    // record itself (the fallback), not dropped.
+    const D = { id: "gate-hold-partial", slug: "gate-hold-partial", name: "Gate Hold Partial", supply: 10, avatarUrl: "https://gate.example/partial.png" };
+    T.collection.push(A, B, C, D);
+    const mint = (collectionId: string, chain: string, itemIndex: number | null, tokenId: string | null, owner: string, n: number) => ({
+      id: `${collectionId}-mint-${n}`,
+      collectionId,
+      chain,
+      status: "CONFIRMED",
+      itemIndex,
+      mintAddress: chain === "SOLANA" ? `GateHoldAsset${n}` : null,
+      tokenId,
+      ownerWallet: owner,
+      mintedAt: at(n),
+      priceMicroUsdAtMint: BigInt(1_250_000),
+    });
+    T.mint.push(
+      mint(A.id, "SOLANA", 0, null, W.max, 1),
+      mint(B.id, "ROBINHOOD", null, "3", W.evm, 2),
+      mint(D.id, "SOLANA", 6, null, W.evm, 3),
+      mint(C.id, "SOLANA", null, null, W.orphan, 4)
+    );
+    const genRanks = [3, 1, 4, 2];
+    for (const col of [B, D]) {
+      genRanks.forEach((rank, index) =>
+        T.generatedItem.push({
+          id: `${col.id}-gen-${index}`,
+          collectionId: col.id,
+          index,
+          traits: {},
+          rarityScore: 10 - rank,
+          rarityRank: rank,
+          imageUrl: `https://gate.example/${col.id}/${index}.png`,
+          createdAt: at(index),
+        })
+      );
+    }
+    // Minute-relative fields are read off Date.now(); everything else must match.
+    const shape = (it: unknown) =>
+      JSON.stringify(it, (k, v) => (/AgoMin$/.test(k) ? undefined : typeof v === "bigint" ? String(v) : v));
+    const fields = (h: Awaited<ReturnType<typeof holdings.getMarketHoldings>>) => (h?.gaps ?? []).map((g) => g.field);
+
+    // (a) the founder's case
+    for (const demo of [false, true]) {
+      const h = await holdings.getMarketHoldings("gatemax", { demo });
+      const row = h?.nfts[0];
+      check(
+        `(a) Demo ${demo ? "on" : "off"}: a Solana mint-path piece (Mint.itemIndex 0, no GeneratedItem pool) → exactly one NFT row, "${A.name} #1", in its own collection`,
+        h != null &&
+          h.nfts.length === 1 &&
+          row?.collectionSlug === A.slug &&
+          row.collectionId === A.id &&
+          row.collectionName === A.name &&
+          row.item.name === `${A.name} #1` &&
+          row.item.index === 0 &&
+          row.item.id === `${A.id}:0` &&
+          row.valueUsd === null &&
+          row.listed === row.item.listed,
+        JSON.stringify(h && { nfts: h.nfts.map((n) => [n.collectionSlug, n.item.name, n.item.id]) })
+      );
+    }
+    {
+      const h = await holdings.getMarketHoldings("@GateMax", { demo: false });
+      const it = h?.nfts[0]?.item;
+      check(
+        "(a) …its item is the mint record's: asset id, owner, chain, mint time and price",
+        it?.assetId === "GateHoldAsset1" &&
+          it.owner?.handle === "gatemax" &&
+          it.chain === "Solana" &&
+          it.minted === true &&
+          it.mintedIso === at(1).toISOString() &&
+          it.mintPriceUsd === 1.25 &&
+          it.imageUrl === A.avatarUrl,
+        JSON.stringify(it)
+      );
+      const page = await items.getMarketItems(A.slug, { demo: false });
+      const card = page?.items.find((i) => i.index === 0);
+      check(
+        "(a) …and it is the collection grid's own card (the grid answers source \"db\"): one object, same shape",
+        page?.source === "db" && card != null && it != null && shape(card) === shape(it),
+        `grid ${page?.source}: ${shape(card)}\nrow: ${shape(it)}`
+      );
+      check(
+        "(a) …with NO itemOwnership gap (the piece is placed)",
+        h != null && !fields(h).includes("itemOwnership"),
+        JSON.stringify(fields(h))
+      );
+      const rows = nftRowsFrom(h?.nfts ?? []);
+      check(
+        `(a) …and the profile Holdings row links through collectionHref: "/diamonds/collection/${A.slug}"`,
+        rows.length === 1 &&
+          rows[0].collectionSlug === A.slug &&
+          rows[0].count === 1 &&
+          rows[0].href === `/diamonds/collection/${A.slug}`,
+        JSON.stringify(rows)
+      );
+    }
+
+    // (b) EVM legacy + (d) the fallback, one holder
+    {
+      const h = await holdings.getMarketHoldings("gateevm", { demo: false });
+      const evm = h?.nfts.find((n) => n.collectionId === B.id);
+      check(
+        "(b) An EVM legacy piece (tokenId \"3\", no itemIndex) in a collection WITH a generated pool → the generated item at index 2, unchanged",
+        evm != null &&
+          evm.item.id === `${B.id}-gen-2` &&
+          evm.item.index === 2 &&
+          evm.item.name === `${B.name} #3` &&
+          evm.item.rank === genRanks[2] &&
+          evm.item.imageUrl === `https://gate.example/${B.id}/2.png` &&
+          evm.item.owner?.handle === "gateevm" &&
+          evm.item.assetId === "3" &&
+          evm.collectionSlug === B.slug,
+        JSON.stringify(evm)
+      );
+      const generated = await items.getMarketItem(B.slug, 2, false);
+      check(
+        "(b) …byte-for-byte the item getMarketItem serves for that index",
+        generated != null && evm != null && shape(generated) === shape(evm.item),
+        `${shape(generated)}\n${shape(evm?.item)}`
+      );
+      const part = h?.nfts.find((n) => n.collectionId === D.id);
+      const direct = await items.getMarketItem(D.slug, 6, false);
+      check(
+        "(d) No item match (a partial generated pool, the mint recorded at index 6): getMarketItem answers null, and the row is built from the mint record itself",
+        direct === null &&
+          part != null &&
+          part.collectionSlug === D.slug &&
+          part.item.id === `${D.id}:6` &&
+          part.item.name === `${D.name} #7` &&
+          part.item.assetId === "GateHoldAsset3" &&
+          part.item.owner?.handle === "gateevm" &&
+          part.item.chain === "Solana" &&
+          part.item.minted === true &&
+          part.item.mintedIso === at(3).toISOString() &&
+          part.item.imageUrl === D.avatarUrl &&
+          part.valueUsd === null,
+        JSON.stringify({ direct, part })
+      );
+      check(
+        "(b)+(d) …two rows, ranked piece first, and no itemOwnership gap",
+        h != null &&
+          h.nfts.length === 2 &&
+          h.nfts[0].collectionId === B.id &&
+          !fields(h).includes("itemOwnership"),
+        JSON.stringify(h && { nfts: h.nfts.map((n) => n.item.id), gaps: fields(h) })
+      );
+    }
+
+    // (c) unplaceable
+    {
+      const h = await holdings.getMarketHoldings("gateorphan", { demo: false });
+      check(
+        "(c) A mint with neither itemIndex nor tokenId is not rendered, and is counted: the itemOwnership gap is attached",
+        h != null && h.nfts.length === 0 && fields(h).includes("itemOwnership") && h.source === "derived",
+        JSON.stringify(h && { nfts: h.nfts.length, gaps: fields(h), source: h.source })
+      );
+    }
+
+    // (e) a Solana mint RECORDED at an index inside a generated pool:
+    // getMarketItem finds the generated item, whose generated-path owner join
+    // is EVM tokenId only. The row must still carry the held mint's owner,
+    // asset, chain, time and price — and keep the generated art and rank.
+    {
+      const E = { id: "gate-hold-solpool", slug: "gate-hold-solpool", name: "Gate Hold Sol Pool", supply: 4, avatarUrl: null };
+      T.collection.push(E);
+      genRanks.forEach((rank, index) =>
+        T.generatedItem.push({
+          id: `${E.id}-gen-${index}`,
+          collectionId: E.id,
+          index,
+          traits: {},
+          rarityScore: 10 - rank,
+          rarityRank: rank,
+          imageUrl: `https://gate.example/${E.id}/${index}.png`,
+          createdAt: at(index),
+        })
+      );
+      const solW = "GateSolPoolWa11et111111111111111111111111111";
+      handleOf.set(solW, "gatesolpool");
+      T.user.push({ id: "gatesolpool", username: "gatesolpool", greenDiamonds: BigInt(0), embeddedWalletAddress: solW, walletAddress: null });
+      T.mint.push(mint(E.id, "SOLANA", 1, null, solW, 5));
+      const h = await holdings.getMarketHoldings("gatesolpool", { demo: false });
+      const row = h?.nfts[0];
+      check(
+        "(e) A Solana mint recorded at index 1 INSIDE a generated pool → the generated piece at index 1, carrying the held mint: owner, minted, asset, chain, time, price",
+        h != null &&
+          h.nfts.length === 1 &&
+          row?.collectionSlug === E.slug &&
+          row.item.id === `${E.id}-gen-1` &&
+          row.item.index === 1 &&
+          row.item.rank === genRanks[1] &&
+          row.item.imageUrl === `https://gate.example/${E.id}/1.png` &&
+          row.item.owner?.handle === "gatesolpool" &&
+          row.item.minted === true &&
+          row.item.assetId === "GateHoldAsset5" &&
+          row.item.chain === "Solana" &&
+          row.item.mintedIso === at(5).toISOString() &&
+          row.item.mintPriceUsd === 1.25 &&
+          row.valueUsd === null &&
+          !fields(h).includes("itemOwnership"),
+        JSON.stringify(h && { nfts: h.nfts, gaps: fields(h) })
+      );
+    }
+
+    // (f) the caps are a budget, not a blocker: placeable pieces spread over
+    // more collections than NFT_COLLECTION_CAP (8) never raise the gap.
+    {
+      const manyW = "GateManyWa11et1111111111111111111111111111111";
+      handleOf.set(manyW, "gatemany");
+      T.user.push({ id: "gatemany", username: "gatemany", greenDiamonds: BigInt(0), embeddedWalletAddress: manyW, walletAddress: null });
+      for (let n = 0; n < 9; n++) {
+        const col = { id: `gate-hold-many-${n}`, slug: `gate-hold-many-${n}`, name: `Gate Hold Many ${n}`, supply: 10, avatarUrl: null };
+        T.collection.push(col);
+        T.mint.push(mint(col.id, "SOLANA", 0, null, manyW, 10 + n));
+      }
+      const h = await holdings.getMarketHoldings("gatemany", { demo: false });
+      check(
+        "(f) Nine collections, every held mint recorded at an index → rows for the capped eight, and NO itemOwnership gap",
+        h != null && h.nfts.length === 8 && !fields(h).includes("itemOwnership"),
+        JSON.stringify(h && { nfts: h.nfts.length, gaps: fields(h) })
+      );
+    }
+  } finally {
+    for (const k of Object.keys(require.cache)) if (!before.has(k)) delete require.cache[k];
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // §G runs LAST: it stubs the offers route's I/O modules in the require cache,
 // and nothing after it may load the real ones.
 async function sectionG() {
@@ -1368,6 +1717,7 @@ void (async () => {
     ["§H", sectionH],
     ["§I", sectionI],
     ["§J", sectionJ],
+    ["§K", sectionK],
     ["§G", sectionG],
   ] as const) {
     try {

@@ -382,8 +382,9 @@ export async function readMintedPieces(
  *  (0-based, the same index the asset's metadata uri names), else — for an
  *  older EVM row written before that column existed — the ERC-721 tokenId
  *  convention the rest of this loader uses. Null when neither applies: the
- *  piece is real but cannot be placed. */
-function indexForMintedPiece(p: MintedPiece, supply: number): number | null {
+ *  piece is real but cannot be placed. Exported so the σ holdings drawer
+ *  places a held piece by the same rule the grid does. */
+export function indexForMintedPiece(p: MintedPiece, supply: number): number | null {
   if (p.itemIndex != null) return p.itemIndex;
   if (p.chain === "ETHEREUM" || p.chain === "ROBINHOOD") {
     return itemIndexForTokenId(p.tokenId, supply);
@@ -461,7 +462,7 @@ function buildItem(
 /** What buildMintedItem needs: the generated path's context minus the
  *  generated-only joins, plus the collection's avatar (the minted asset's own
  *  image when no generated piece backs it). */
-type MintedBuildCtx = Omit<BuildCtx, "counts" | "traitTotal" | "mints"> & {
+export type MintedBuildCtx = Omit<BuildCtx, "counts" | "traitTotal" | "mints"> & {
   avatarUrl: string | null;
 };
 
@@ -490,8 +491,10 @@ export class ItemsSortRefusedError extends Error {
  *    • the owner IS known per piece here (the row names its item), so it is
  *      resolved directly rather than through the EVM tokenId join;
  *    • listing fields come from the request's listing source, exactly as for
- *      a generated item. */
-function buildMintedItem(
+ *      a generated item.
+ *  Exported for the σ holdings drawer's fallback row, so a held piece and its
+ *  grid card are built by one mapper. */
+export function buildMintedItem(
   p: MintedPiece,
   index: number,
   ctx: MintedBuildCtx
