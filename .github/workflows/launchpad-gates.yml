@@ -54,6 +54,11 @@ jobs:
         run: npm run test:anchor:types
         env:
           NODE_OPTIONS: --max-old-space-size=6144
+      # server/ (the realtime + Max-bot sidecar) is excluded from the root
+      # tsconfig, so nothing above compiles it. An orphaned `} finally {` in
+      # server/src/routes/max-bot.ts sat on main un-parsable because of that.
+      - name: type check (realtime sidecar)
+        run: npm ci --prefix server && npx --prefix server tsc --noEmit -p server/tsconfig.json
 
   program-tests:
     runs-on: ubuntu-latest

@@ -79,6 +79,7 @@ router.post("/spawn", requireInternalKey, async (req, res) => {
     return res.json({ ok: true, alreadyRunning: true });
   }
 
+  spawning.add(streamId);
   const bot = new MaxBot({ streamId, roomName, metadata });
   try {
     await bot.start();
@@ -91,7 +92,6 @@ router.post("/spawn", requireInternalKey, async (req, res) => {
       error:
         err instanceof Error ? err.message : "spawn_failed",
     });
-  }
   } finally {
     // Always release the claim — a failed start must not wedge the stream into
     // permanent "already running". This runs synchronously right after the
