@@ -94,8 +94,8 @@ jobs:
       # the tracked files back; cargo never writes to either directory.
       - name: restore the committed target/idl and target/deploy
         run: git checkout -- target/idl target/deploy
-      - name: cargo test (launchpad, DEX, Gold)
-        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold
+      - name: cargo test (launchpad, DEX, Gold, NFT auction)
+        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold -p sigma-nft-auction
 
       # verify-client-ordinals checks every client builder against the IDLs.
       # The root programs' IDLs are committed under target/idl; the diamonds

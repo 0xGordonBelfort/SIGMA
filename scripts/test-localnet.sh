@@ -201,7 +201,12 @@ fi
 # sigma_zerocap joined 2026-11-06 (Zero Capital): the launchpad's
 # create_launch_zerocap CPIs it, so a validator without it fails inside the
 # create with "program does not exist" rather than in zerocap.ts's own specs.
-PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty sigma_zerocap)
+# sigma_nft_auction joined 2026-11-14 (docs/auction-settlement-scope-2026-11-14.md):
+# it CPIs mpl-core for custody and delivery and pays into sigma_nft_royalty, so
+# both of those must be on the same validator. mpl-core is not ours: it is loaded
+# below from tests/fixtures/mpl_core.so, a `solana program dump` of the devnet
+# build the app mints against (2026-11-14, sha256 7e033fd2…67cf7).
+PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty sigma_zerocap sigma_nft_auction)
 PROGRAMS=()
 for NAME in "${PROGRAM_NAMES[@]}"; do
   IDL="target/idl/${NAME}.json"
@@ -229,6 +234,11 @@ for e in "${PROGRAMS[@]}"; do
   [ -f "$SO" ] || die "missing $SO — run \`anchor build\` first"
   ARGS+=(--upgradeable-program "$ID" "$SO" "$AUTHORITY")
 done
+# Third-party programs at their real ids, not upgradeable by us (no init gate to
+# satisfy). Metaplex Core: custody and delivery for sigma_nft_auction.
+MPL_CORE_ID="CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d"
+[ -f tests/fixtures/mpl_core.so ] || die "missing tests/fixtures/mpl_core.so"
+ARGS+=(--bpf-program "$MPL_CORE_ID" tests/fixtures/mpl_core.so)
 
 step "1 · validator"
 # Safe ONLY because we hold the lock: with exclusion established, any validator

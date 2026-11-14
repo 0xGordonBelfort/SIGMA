@@ -112,6 +112,11 @@ sigma_nft_royalty = "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V"
 # unlock retuned via scripts/set-zerocap-unlock.ts). Not on mainnet. The id is
 # now FIXED: moving it orphans the deployed program.
 sigma_zerocap = "4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2"
+# sigma_nft_auction — escrowed mpl-core auctions (docs/auction-settlement-scope-
+# 2026-11-14.md). MUST EQUAL `declare_id!` in programs/sigma-nft-auction/src/lib.rs.
+# Keypair generated 2026-11-14 and kept in ~/.sigma-keys/ beside the others,
+# never in git. NOT DEPLOYED anywhere yet (localnet only).
+sigma_nft_auction = "Cjne8t7nYrCqqLKsKqRy7MtQsDvZetvUHWsvjLDVCy6f"
 
 [programs.devnet]
 prediction_escrow = "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
