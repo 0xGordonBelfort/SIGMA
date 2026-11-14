@@ -2,7 +2,7 @@
 
 Checked against the working tree at cd12a94a. That is one comment-only commit past 5841d7b3 and only touches SigmaPool.sol. This is read-only scoping: nothing here has been applied.
 
-**Founder decisions recorded 2026-11-14.** §8 now holds the answers, not recommendations, and §3–§7 and §9 follow them. Three points still need a word from the founder before P1: §8a conflicts A and B, and the reading of decision 9.
+**Founder decisions recorded 2026-11-14.** §8 now holds the answers, not recommendations, and §3–§7 and §9 follow them. The follow-ups (§8a conflicts A and B, and the reading of decision 9 in §8b) were also answered on 2026-11-14. Nothing is open.
 
 ## 1. What exists today
 
@@ -129,7 +129,7 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 - DIAMONDS stays custodial and off-chain. NFT auctions priced in DIAMONDS stay admin-only (`route.ts:120-129`). Points cannot be escrowed on-chain.
 - Pre-gate rows keep settling unchanged, as `settle.ts:15-23` intends.
 - For new rows only, marked `settlementMode = 'DIAMONDS_V2'`:
-  - Deduct a 100 bps DIAMONDS fee (decision 9). The reading and the fee's destination are open: see §8b.
+  - Deduct one 100 bps DIAMONDS fee from the price and burn it (decision 9, §8b).
   - Write `deliveredAt` when the platform actually delivers: a loot-box reveal or a cNFT transfer. A `claimedAt` stamp is not delivery.
   - A lapsed claim refunds the winner (decision 9). Add a lapse sweep, scoped strictly to `settlementMode = 'DIAMONDS_V2' AND deliveredAt IS NULL AND refundedAt IS NULL`. A broader predicate would refund legacy rows whose seller was already paid, minting diamonds.
 - F206 is recorded as closed-no-defect. Reopening it is optional, not required.
@@ -138,7 +138,6 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 ## 5. Phases
 
 - **P0, no chain work.**
-  - Resolve §8a and §8b.
   - Delete the SOL memo NFT auction path from the code (decision 10): the SOL branch of `[id]/bid`, the memo verification in `[id]/list`, `bidTx.ts`, and the SOL-memo copy in the UI. Checked 2026-11-14 (read-only): the shared DB holds **zero** `Auction` rows and zero `AuctionBid` rows, so nothing is live and no row is touched. The enum values stay, because DB changes are additive only.
   - Audit the ENDED readers.
   - Change the reveal rule for auctioned items (decision 6, §8a conflict A).
@@ -216,13 +215,13 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 10. **SOL memo NFT auction path.** Deleted from the code entirely. Nothing is live: zero `Auction` rows, checked 2026-11-14.
 11. **Big Red.** Trading only; it has nothing to do with NFTs.
 
-## 8a. Conflicts the answers create (need a word before P1)
+## 8a. Conflicts the answers created (RESOLVED 2026-11-14)
 
 **A — Decision 6 against today's reveal rule.** `src/lib/marketplace/reveal.ts` reveals an item once it is minted, and an item has to be minted before it can be auctioned. So under today's rule, every auctioned item is already public before the first bid. "Reveal at settlement, never before" therefore needs a new rule: an item listed in a live escrow auction stays hidden from everyone, including the seller's public page, until `settle` lands. That rule is served off-chain by Sigma.
 
 `ImmutableMetadata` cannot express a later reveal, because it locks the on-chain URI forever. The reveal therefore has to be what the JSON behind that fixed URI returns. That is the residual in §6: buyers trust Sigma's server for the hidden content. The two ways to remove that trust are a content-hash commitment in the auction account at listing, checked at reveal, or no hidden reveal at all.
 
-*Proposal:* hide auctioned items until settled, record a SHA-256 of the final metadata JSON in the `Auction` PDA at `create_auction`, and have the reveal route serve only JSON matching that hash. It is one 32-byte field and stays inside the decision.
+**Decided:** auctioned items stay hidden until settled. `create_auction` records a SHA-256 of the final metadata JSON in the `Auction` PDA (`metadata_hash: [u8; 32]`), and the reveal route serves only JSON whose hash matches it.
 
 **B — Decision 7 leaves no exit when delivery is permanently blocked.** The create-time checks stop the seller from blocking delivery. The asset sits in the program's custody, and the permanent plugins can only be added when an asset is created. But the **collection's update authority** can still add an authority-managed or external plugin, such as an Oracle that vetoes transfers, to the collection mid-auction. That authority is the creator, or Sigma's `UpdateDelegate` mint key.
 
@@ -233,15 +232,15 @@ If that happens, every retry fails until the plugin is removed, and the winner's
 - (b) Also require at listing that the collection's update authority is a key Sigma controls, so a creator cannot add a blocking plugin. This is stricter and stays within decision 7.
 - (c) A refund-only exit after a long timeout, such as 30 days. That would partly reverse decision 7.
 
-*Recommendation:* (a) plus an alert. The founder's call.
+**Decided: (a).** Settle retries forever and raises an alert on a permanent delivery block. The residual is disclosed. No refund exit and no Sigma-held collection authority requirement.
 
-## 8b. To confirm: the reading of decision 9
+## 8b. The reading of decision 9 (RESOLVED 2026-11-14)
 
 "100 bps on DIAMONDS either direction" can be read two ways:
 - **(i)** One 100 bps fee on every DIAMONDS auction sale, whatever is sold (NFT or loot box), taken out of the price, so the seller receives 99%. This matches decision 2's "taken out of the price" and the firm "never on top" fee model.
 - **(ii)** 100 bps charged on each side, buyer and seller.
 
-The scope assumes (i). Decision 9 also does not say where the fee goes. The earlier recommendation was to burn it as a sink; the alternative is the treasury.
+**Decided: (i), burned as a sink.** One 100 bps fee is taken out of the price, so the seller receives 99%. The fee diamonds are burned, not credited to anyone.
 
 ## 9. Out of scope
 
