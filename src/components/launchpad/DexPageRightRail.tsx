@@ -42,6 +42,7 @@ import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { DEFAULT_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 
 export interface DexPageRightRailProps {
   selectedToken: FakeSigmaLaunch | null;
@@ -395,7 +396,7 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
     return numeric * token.priceUsd; // tokens in → $ out
   }, [side, numeric, token.priceUsd, validInput]);
 
-  const SLIPPAGE_DEFAULT = 1.0;
+  const SLIPPAGE_DEFAULT = DEFAULT_SLIPPAGE_PCT;
   const [slippage, setSlippage] = useState<number>(SLIPPAGE_DEFAULT);
 
   // Submit state — drives the CTA's busy spinner + the success/error

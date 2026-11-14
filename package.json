@@ -50,6 +50,7 @@
     "sync:market-tokens": "tsx --env-file=.env scripts/sync-market-tokens.ts",
     "verify:money-ready": "tsx --env-file=.env scripts/verify-chain-money-readiness.ts",
     "compile:evm": "node scripts/evm/compile.mjs",
+    "verify:trade-abi": "tsx scripts/evm/verify-trade-abi.ts",
     "verify:curve-parity": "node scripts/evm/verify-curve-parity.mjs",
     "verify:market-sizes": "node scripts/evm/verify-market-sizes.mjs",
     "deploy:evm:launchpad": "tsx scripts/evm/deploy-launchpad.ts",

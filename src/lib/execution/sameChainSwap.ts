@@ -33,6 +33,7 @@ import { createPublicClient, http, encodeFunctionData } from "viem";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { assetFor } from "@/lib/ledger/assets";
 import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+import { DEFAULT_SLIPPAGE_BPS } from "@/lib/trading/slippage";
 
 /** Uniswap V3 deployments. Every address VERIFIED by reading its bytecode on
  *  the chain itself — an address with no code silently makes every quote fail
@@ -189,7 +190,7 @@ export async function buildSellToStable(args: {
   slippageBps?: number;
 }): Promise<SwapQuote> {
   const { chain, owner, token } = args;
-  const slippageBps = args.slippageBps ?? 100; // 1%
+  const slippageBps = args.slippageBps ?? DEFAULT_SLIPPAGE_BPS; // the platform default, every chain
 
   const uni = UNISWAP[chain];
   if (!uni) {
