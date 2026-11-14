@@ -64,7 +64,7 @@ Checked against the working tree at cd12a94a. That is one comment-only commit pa
   - Hard bounds are compiled constants: duration 3,600 s to 30 days (matching `route.ts:53`), anti-snipe 120 s, a hard cap on extensions, and `MIN_BID_LAMPORTS` at or above the rent-exempt minimum (about 890,880 lamports).
   - There are no gas, tip or fee-payer fields.
 - **`Auction` PDA `["auction", asset, nonce]`.** The nonce lets an asset be re-auctioned without its PDA address colliding.
-  - Fields: seller, asset, collection, royalty_config, start, min_increment, reserve, end_ts, hard_end_ts, top_bidder, top_bid, bid_count, `royalty_bps` snapshot, state, bump.
+  - Fields: seller, asset, collection, royalty_config, start, min_increment, reserve, end_ts, hard_end_ts, top_bidder, top_bid, bid_count, `royalty_bps` snapshot, state, `metadata_hash` ([u8; 32], §8a A), bump.
   - The bid lamports sit in this PDA above its rent.
 - **`Credit` PDA `["credit", owner]`.** A global pull ledger per wallet, not per auction, so a bidder who never withdraws cannot block a later auction of the same asset.
 
