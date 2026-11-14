@@ -61,10 +61,10 @@ Checked against the working tree at cd12a94a. That is one comment-only commit pa
 - **`AuctionConfig` PDA `["config"]`.**
   - Fields: `config_authority`, a key separate from the upgrade authority; `treasury`, which only the config authority can set; and `paused_new`, which gates `create_auction` only.
   - The quote asset is the chain's native token, a compiled constant: SOL on Solana (decision 1). There is no settable allow-list. The app shows every price in USD and converts to SOL at display and entry time. Start, reserve and increment are entered in USD and fixed in lamports when the auction is created.
-  - Hard bounds are compiled constants: duration 3,600 s to 30 days (matching `route.ts:53`), anti-snipe 120 s, a hard cap on extensions, and `MIN_BID_LAMPORTS` at or above the rent-exempt minimum (about 890,880 lamports).
+  - Bounds (as built, 41283cca): the listing floor (default 3,600 s, matching `route.ts:53`) and the anti-snipe window (default 120 s) are config values within compiled bounds (floor ≥ 2 s so localnet can sleep through an auction; window 0–600 s). Each listing snapshots its anti-snipe window. Maximum duration 30 days, the hard end at original end + 24 h, and the 0.001 SOL start floor are compiled.
   - There are no gas, tip or fee-payer fields.
 - **`Auction` PDA `["auction", asset, nonce]`.** The nonce lets an asset be re-auctioned without its PDA address colliding.
-  - Fields: seller, asset, collection, royalty_config, start, min_increment, reserve, end_ts, hard_end_ts, top_bidder, top_bid, bid_count, `royalty_bps` snapshot, state, `metadata_hash` ([u8; 32], §8a A), bump.
+  - Fields: seller, asset, collection, royalty_config, nonce, start, min_increment, reserve, start_ts, end_ts, hard_end_ts, top_bidder, top_bid, bid_count, `royalty_bps` snapshot, `anti_snipe_secs` snapshot, `metadata_hash` ([u8; 32], §8a A), bump.
   - The bid lamports sit in this PDA above its rent.
 - **`Credit` PDA `["credit", owner]`.** A global pull ledger per wallet, not per auction, so a bidder who never withdraws cannot block a later auction of the same asset.
 
@@ -89,7 +89,8 @@ Checked against the working tree at cd12a94a. That is one comment-only commit pa
    - No sale: the asset goes back to the seller and the top bid is credited to the bidder.
    - Settle emits events.
 5. **`cancel`.** Seller only, and only while `bid_count == 0`.
-6. **No `abort_undeliverable` (decision 7).** If `settle` fails because delivery is blocked, the transaction reverts as a whole. The bid stays escrowed, the seller is not paid, and the auction stays `Ended`. The crank retries `settle` automatically on every run until it lands. Anyone can also retry it at any time, because settle is permissionless. A run that has failed many times raises an alert; it does not stop retrying. See §8a conflict B for the case where the block is permanent.
+6. **`refund_unsold` (added after the adversarial review).** Permissionless after `end_ts`, only when the reserve was NOT met: it credits the losing top bid to its bidder's ledger with no asset transfer, so that refund never waits on the asset's return to the seller. It is not an abort: a sale can never be refunded.
+7. **No `abort_undeliverable` (decision 7).** If `settle` fails because delivery is blocked, the transaction reverts as a whole. The bid stays escrowed, the seller is not paid, and the auction account stays open (there is no state field: an open account past `end_ts` is an unsettled auction). The crank retries `settle` automatically on every run until it lands. Anyone can also retry it at any time, because settle is permissionless. A run that has failed many times raises an alert; it does not stop retrying. See §8a conflict B for the case where the block is permanent.
 
    Payment and delivery happen together in one transaction, so a blocked delivery can never pay the seller without delivering the asset.
 
