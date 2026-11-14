@@ -1,7 +1,7 @@
 //! Sigma NFT auctions — escrowed English auctions for Sigma's mpl-core NFTs.
 //!
 //! Scope: docs/auction-settlement-scope-2026-11-14.md (founder decisions §8,
-//! §8a, §8b, all recorded 2026-11-14). v1 is Solana, SOL, mpl-core only.
+//! §8a, §8b, all recorded 2026-11-14). The doc lands with PR #77. v1 is Solana, SOL, mpl-core only.
 //!
 //! ## What "settled" means here
 //!
@@ -13,8 +13,8 @@
 //! 3. Every outbid bidder can always recover their SOL. It is credited to a
 //!    pull ledger (`Credit`) and never pushed, so an empty, closed or odd
 //!    wallet cannot block anyone else.
-//! 4. Neither Sigma nor the seller can redirect escrowed SOL, take the escrowed
-//!    asset, or pick the outcome of a live auction. The config authority can
+//! 4. Neither the config authority nor the seller can redirect escrowed SOL,
+//!    take the escrowed asset, or pick the outcome of a live auction. The config authority can
 //!    pause NEW listings, rotate itself, name the treasury that new listings
 //!    must match, and tune two NEW-listing parameters. Nothing else. No
 //!    instruction lets it touch an escrowed asset or escrowed SOL.
@@ -26,6 +26,10 @@
 //!    winning bid escrowed until it is removed. It cannot move any lamport or
 //!    the asset elsewhere. A bidder who lost on the reserve is not held behind
 //!    it: `refund_unsold` returns their bid with no asset transfer.
+//!    Also accepted (scope §6, decision 5): whoever holds the UPGRADE
+//!    authority can replace this program and so reach the escrow. That is a
+//!    property of every upgradeable program, not something this code can
+//!    prevent.
 //!
 //! ## Founder decisions this file encodes
 //!
@@ -42,7 +46,8 @@
 //! - §8.6 / §8a A: `ImmutableMetadata` with authority `None`, so nobody can
 //!   ever remove it, is a hard listing gate. The listing
 //!   records a SHA-256 of the final metadata JSON (`metadata_hash`). The app's
-//!   reveal route serves only JSON that matches it, and only after settlement.
+//!   reveal route WILL serve only JSON that matches it, only after settlement
+//!   (P0 app work, not built yet: today nothing off-chain checks the hash).
 //! - §8.7 / §8a B: there is NO abort instruction. A blocked delivery makes
 //!   `settle` revert as a whole, so the bid stays escrowed and the seller is
 //!   unpaid. Settle is permissionless and is retried until it lands; the
