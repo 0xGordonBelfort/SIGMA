@@ -598,7 +598,9 @@ export function FratRoom({
               ? "Only the frat's founder can link a token."
               : e.message === "UNAUTHORIZED"
                 ? "Sign in to link a token."
-                : `$${t.ticker} didn't link — try again`
+                : e.message === "FIXTURE_MINT"
+                  ? `$${t.ticker} is a demo token — pick a live launch to link.`
+                  : `$${t.ticker} didn't link — try again`
           );
         });
       return;

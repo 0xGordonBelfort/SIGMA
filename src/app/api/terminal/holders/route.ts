@@ -15,10 +15,15 @@
 
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  getAssociatedTokenAddressSync,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from "@solana/spl-token";
 import { prisma } from "@/lib/prisma";
 import { getConnection } from "@/lib/solanaConfig";
 import { deriveSigmaVault, isSigmaConfigured } from "@/lib/solana/programs";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +41,16 @@ interface HoldersResult {
 }
 
 const CACHE_TTL_MS = 30_000;
+
+// Per-IP ceiling on the paths that can spend a DB read + two RPC calls (audit
+// #33). Cache hits are answered before it — they cost nothing, and a shared
+// NAT browsing the board should not be throttled on them. Per-instance only;
+// see the caveat at the top of src/lib/rateLimit.ts.
+const MISS_LIMIT = { max: 120, windowMs: 60_000 };
+
+// Same data for every caller, so the CDN may hold it briefly. Kept under the
+// in-memory TTL so the edge never serves something older than this route would.
+const PUBLIC_CACHE = { "cache-control": "public, s-maxage=15, stale-while-revalidate=30" };
 // The key is caller-supplied, so an unbounded Map grows without limit under a
 // loop of random (but well-formed) mints. /api/launchpad/[mint]/holders hit the
 // same problem first; this mirrors its bounds.
@@ -69,9 +84,13 @@ export async function GET(req: Request) {
   const key = mintPk.toBase58();
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
-    return NextResponse.json(hit.payload);
+    return NextResponse.json(hit.payload, { headers: PUBLIC_CACHE });
   }
   if (hit) cache.delete(key);
+
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = rateLimit(`terminal:holders:${ip}`, MISS_LIMIT);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Only spend RPC on a mint we actually know about. The board this serves is
   // entirely TokenLaunch-backed, so anything else is an unauthenticated caller
@@ -86,7 +105,8 @@ export async function GET(req: Request) {
 
   const existing = inflight.get(key);
   if (existing) {
-    return NextResponse.json((await existing).payload);
+    const r = await existing;
+    return NextResponse.json(r.payload, r.cacheable ? { headers: PUBLIC_CACHE } : undefined);
   }
   const job = computeHolders(mintPk, launch.creatorAddress).finally(() =>
     inflight.delete(key)
@@ -94,7 +114,11 @@ export async function GET(req: Request) {
   inflight.set(key, job);
   const result = await job;
   if (result.cacheable) putCache(key, result.payload);
-  return NextResponse.json(result.payload);
+  // A failed read is a placeholder, not an answer — never let the edge pin it.
+  return NextResponse.json(
+    result.payload,
+    result.cacheable ? { headers: PUBLIC_CACHE } : undefined
+  );
 }
 
 async function computeHolders(
@@ -117,9 +141,18 @@ async function computeHolders(
     let devAta: string | null = null;
     if (creatorAddress) {
       try {
+        // Derive under the mint's own token program: post-pivot launches are
+        // Token-2022, whose ATA differs from the legacy SPL-Token one.
+        const mintAcct = await conn.getAccountInfo(mintPk);
+        const tokenProgram =
+          mintAcct && mintAcct.owner.equals(TOKEN_2022_PROGRAM_ID)
+            ? TOKEN_2022_PROGRAM_ID
+            : TOKEN_PROGRAM_ID;
         devAta = getAssociatedTokenAddressSync(
           mintPk,
-          new PublicKey(creatorAddress)
+          new PublicKey(creatorAddress),
+          false,
+          tokenProgram
         ).toBase58();
       } catch {
         devAta = null;

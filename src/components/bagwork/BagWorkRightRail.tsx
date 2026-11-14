@@ -134,7 +134,7 @@ export function BagWorkRightRail({
                 a <span className="font-semibold text-white">$99 Gold org</span>, or a team <span className="font-semibold text-white">Δ</span> seat.
               </p>
               <Link
-                href="/subscribe"
+                href="/renew?kind=matrix"
                 className="mt-3 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-full bg-green-500 text-sm font-bold text-black transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.98]"
               >
                 Get posting access <ArrowUpRight size={15} />

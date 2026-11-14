@@ -4,6 +4,7 @@ import { requireUser, getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { generateCollection, type LayerSpec } from "@/lib/mint/traits/generate";
+import { revealScope, revealedIndexWhere } from "@/lib/marketplace/reveal";
 
 export const dynamic = "force-dynamic";
 
@@ -213,14 +214,33 @@ export async function GET(
   // 48 default, 200 ceiling. The ceiling is the load-bearing half: without it
   // a caller could ask for take=10000 and pull an entire collection's metadata
   // into one response, which is the thing pagination exists to prevent.
-  const take = Math.min(Math.max(Number(searchParams.get("take") ?? 48), 1), 200);
-  const skip = Math.max(Number(searchParams.get("skip") ?? 0), 0);
+  // `|| default`: Number("x") is NaN, which Math.min/max pass straight to
+  // Prisma's take/skip and a 500 (audit F186) — same guard as /minted.
+  const take = Math.min(Math.max(Number(searchParams.get("take") ?? 48) || 48, 1), 200);
+  const skip = Math.max(Number(searchParams.get("skip") ?? 0) || 0, 0);
 
   const viewer = await getCurrentUser();
+  const c = await prisma.collection.findUnique({
+    where: { id },
+    select: { id: true, createdById: true, minted: true, supply: true },
+  });
+  if (!c) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  // ⚠️ UNMINTED PIECES STAY HIDDEN UNTIL MINT-OUT (audit F073). The paid mint
+  // hands out the next sequential index, so a public rarity table of unminted
+  // pieces let a buyer poll the quote until a top-ranked index came up and
+  // mint only that one — and lifted the art before mint. The creator sees the
+  // whole pool; everyone else sees what is minted (index < minted: indexes are
+  // handed out in order and a reservation increments the counter), and the
+  // full table once the drop is minted out.
+  // The rule lives in src/lib/marketplace/reveal.ts, shared with the
+  // marketplace item loader and metadata.json.
+  const scope = await revealScope(c, viewer?.id);
+  const revealAll = scope.all;
+  const where = { collectionId: id, ...revealedIndexWhere(scope) };
   const [total, items] = await Promise.all([
-    prisma.generatedItem.count({ where: { collectionId: id } }),
+    prisma.generatedItem.count({ where }),
     prisma.generatedItem.findMany({
-      where: { collectionId: id },
+      where,
       // Rarest first — the ordering a preview grid is actually read in.
       orderBy: { rarityRank: "asc" },
       skip,
@@ -247,5 +267,7 @@ export async function GET(
       imageUrl: i.imageUrl,
     })),
     signedIn: !!viewer,
+    // False while unminted pieces are withheld from this viewer.
+    revealed: revealAll,
   });
 }

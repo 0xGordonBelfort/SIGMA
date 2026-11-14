@@ -166,3 +166,30 @@ export class UnsafeRouteError extends Error {
     this.name = "UnsafeRouteError";
   }
 }
+
+/**
+ * Thrown by a provider's build() when the sender's on-chain sell-token balance
+ * cannot cover the order. Not an unsafe route: the bytes are fine, the wallet
+ * is short. The quote route maps it to INSUFFICIENT_CUSTODY_ON_CHAIN.
+ */
+export class InsufficientSellBalanceError extends Error {
+  constructor(
+    readonly haveRaw: bigint,
+    readonly needRaw: bigint
+  ) {
+    super(`sender holds ${haveRaw} of the sell token, the order needs ${needRaw}`);
+    this.name = "InsufficientSellBalanceError";
+  }
+}
+
+/**
+ * Thrown by a provider's build() when a chain read its safety check depends on
+ * (RPC account read, simulation call) could not be made. Transient; the quote
+ * route maps it to a 503 CUSTODY_PREFLIGHT_UNAVAILABLE.
+ */
+export class RoutePreflightUnavailableError extends Error {
+  constructor(message: string) {
+    super(`route preflight unavailable: ${message}`);
+    this.name = "RoutePreflightUnavailableError";
+  }
+}

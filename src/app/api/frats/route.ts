@@ -168,9 +168,9 @@ export async function POST(req: Request) {
       if (uid) {
         if (isSyndicateEligible(badgeMap.get(uid) ?? [])) verified += 1;
       } else if (isVerifiedHandle(h)) {
-        // Demo-cast attestation — isVerifiedHandle is itself gated to
-        // DEMO_MODE/dev and returns false for everyone in a flag-off
-        // deploy, so production stays strictly real-badge.
+        // Demo-cast attestation — isVerifiedHandle is gated to a plain
+        // local `next dev` and returns false on every deployed build
+        // (DEMO_MODE beta included), so deploys stay strictly real-badge.
         verified += 1;
       }
     }

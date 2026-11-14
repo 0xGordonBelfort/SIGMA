@@ -43,6 +43,13 @@ export default async function MerchPage() {
           your connected Solana wallet, or{" "}
           <span className="text-white font-semibold">card</span> via Stripe.
         </p>
+        {/* Said at the top, not only on each disabled button (audit F076):
+            with checkout off nothing on this page can be bought. */}
+        {!checkoutEnabled ? (
+          <p className="mt-2 text-[12.5px] font-semibold text-amber-300">
+            Checkout opens soon — nothing here can be purchased yet.
+          </p>
+        ) : null}
       </header>
 
       {items.length === 0 ? (

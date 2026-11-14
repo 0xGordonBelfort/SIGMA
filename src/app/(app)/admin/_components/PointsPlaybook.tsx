@@ -21,7 +21,6 @@
 import { useState } from "react";
 import {
   Award,
-  Check,
   Coins,
   Heart,
   MessageSquare,
@@ -34,7 +33,6 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
 import {
   POINTS,
   TRADE_DIAMONDS_PER_USD,
@@ -217,14 +215,11 @@ export function PointsPlaybook() {
       )
   );
   const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
 
   function update(id: string, raw: string) {
     const n = Math.max(0, Math.min(100_000, Number(raw) || 0));
     setValues((prev) => ({ ...prev, [id]: n }));
     setDirty(true);
-    setSaved(false);
   }
 
   function reset() {
@@ -232,23 +227,13 @@ export function PointsPlaybook() {
       Object.fromEntries(DEFAULT_PLAYBOOK.map((a) => [a.id, a.defaultValue]))
     );
     setDirty(false);
-    setSaved(false);
   }
 
-  function save() {
-    // NOT A SAVE. There is no PointsConfig table and no
-    // /api/admin/points-config route — this has always been a setTimeout plus
-    // a console.info, and the "Saved" tick was indistinguishable from a real
-    // write. The copy now says local-only instead of implying persistence.
-    setSaving(true);
-    window.setTimeout(() => {
-      setSaving(false);
-      setDirty(false);
-      setSaved(true);
-      // eslint-disable-next-line no-console
-      console.info("[PointsPlaybook] local only — not persisted:", values);
-    }, 400);
-  }
+  // NO SAVE BUTTON. There is no PointsConfig table and no
+  // /api/admin/points-config route. The old "Save playbook" was a setTimeout
+  // that showed a green "✓ Saved" tick for a write that never happened, while
+  // the platform kept using the compiled rates in src/lib/points.ts. Until a
+  // table + route exist, edits here are a local sketch and the footer says so.
 
   return (
     <div className="space-y-5">
@@ -283,11 +268,7 @@ export function PointsPlaybook() {
         <div className="text-[11.5px] text-ink-400">
           {dirty ? (
             <span className="text-amber-300 font-bold">
-              Unsaved changes
-            </span>
-          ) : saved ? (
-            <span className="text-green-300 font-bold inline-flex items-center gap-1">
-              <Check size={12} /> Saved
+              Sketch only — these edits are not saved and change nothing.
             </span>
           ) : (
             "Local only — no PointsConfig table exists yet. Wired rates come from src/lib/points.ts."
@@ -297,31 +278,10 @@ export function PointsPlaybook() {
           <button
             type="button"
             onClick={reset}
-            disabled={saving}
+            disabled={!dirty}
             className="text-[12px] font-bold text-ink-300 hover:text-white px-3 py-1.5 rounded-full border border-ink-700/70 hover:border-ink-600 bg-ink-900/40 hover:bg-ink-900/70 transition disabled:opacity-50"
           >
             Reset
-          </button>
-          <button
-            type="button"
-            onClick={save}
-            disabled={!dirty || saving}
-            className={cn(
-              "text-[12px] font-extrabold tracking-tight px-4 py-1.5 rounded-full transition inline-flex items-center gap-1.5",
-              dirty && !saving
-                ? "bg-gradient-to-b from-green-400 to-green-500 text-black border border-green-300/60 hover:from-green-300 hover:to-green-400"
-                : "bg-ink-900/60 text-ink-500 border border-ink-700/70 cursor-not-allowed"
-            )}
-            style={
-              dirty && !saving
-                ? {
-                    boxShadow:
-                      "0 6px 16px -6px rgba(74, 222, 128, 0.55), 0 1px 0 0 rgba(255,255,255,0.25) inset",
-                  }
-                : undefined
-            }
-          >
-            {saving ? "Saving…" : "Save playbook"}
           </button>
         </div>
       </div>

@@ -1,7 +1,13 @@
 "use client";
 
-// Diamonds — the Marketplace tab landing (the /diamonds front door), shared
-// by the REAL DiamondsView and the :3040 design preview. Sections: Diamonds
+// ⚠️ NOT MOUNTED ANYWHERE (audit F187). DiamondsView stopped rendering this
+// landing (see the note in components/diamonds/DiamondsView.tsx) and no route
+// imports it; it is kept as a design reference only. The live mint path is the
+// collection page (PublicMintButton → /api/collections/[id]/mint/quote|submit,
+// CollectionChainPanel → /mints) — wire nothing new through this file.
+//
+// Diamonds — the Marketplace tab landing (the /diamonds front door), once
+// shared by DiamondsView and the :3040 design preview. Sections: Diamonds
 // rail (individual diamonds, pure art at rest, hover chrome), Currently
 // Minting carousel (MintingCueCard), and the frameless full-bleed
 // Collections table. One rows state feeds everything; hearts lift via
@@ -657,8 +663,8 @@ export function DiamondsMarketplaceLanding({
   // that is the intended toy behaviour. On a REAL collection it is a display
   // fiction about someone's live drop: the progress bar and the "x/y minted"
   // figure would climb on a mint that never happened, and revert on reload.
-  // There is no mint endpoint yet, so the honest behaviour for a real row is
-  // to do nothing.
+  // A real row mints on its collection page (PublicMintButton), not from this
+  // unmounted card, so the honest behaviour here for a real row is nothing.
   const onMint = useCallback((c: CollectionVM) => {
     if (!c.demo) return;
     setRows((rs) =>

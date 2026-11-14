@@ -72,16 +72,62 @@ import {
 } from "@metaplex-foundation/mpl-core";
 import { toWeb3JsInstruction, toWeb3JsKeypair } from "@metaplex-foundation/umi-web3js-adapters";
 import { instructionDiscriminator } from "@/lib/solana/programs";
+import { pickProgramId } from "@/lib/solana/programIds";
+import { IS_MAINNET } from "@/lib/solanaConfig";
 
 /* ── The royalty program ─────────────────────────────────────────────── */
 
 /** `declare_id!` in programs/sigma-nft-royalty/src/lib.rs — the keypair in
- *  ~/.sigma-keys/sigma_nft_royalty-keypair.json, deployed to devnet
- *  2026-10-18. Overridable for a cluster that deploys it elsewhere. */
-export const SIGMA_NFT_ROYALTY_PROGRAM_ID = new PublicKey(
-  process.env.NEXT_PUBLIC_SIGMA_NFT_ROYALTY_PROGRAM_ID?.trim() ||
-    "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V"
+ *  ~/.sigma-keys/sigma_nft_royalty-keypair.json, deployed to DEVNET
+ *  2026-10-18. Only a devnet default: it does not exist on mainnet. */
+const DEVNET_NFT_ROYALTY_PROGRAM_ID = "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V";
+
+function parseRoyaltyProgramId(raw: string | null): PublicKey {
+  if (!raw) return PublicKey.default;
+  try {
+    return new PublicKey(raw);
+  } catch {
+    console.warn(`[nftCore] NEXT_PUBLIC_SIGMA_NFT_ROYALTY_PROGRAM_ID="${raw}" is not a pubkey; royalty path OFF.`);
+    return PublicKey.default;
+  }
+}
+
+/** The royalty program for THIS cluster, resolved through pickProgramId
+ *  (src/lib/solana/programIds.ts). Audit #9: this used to be
+ *  `env || "EytkXB53…"`, so a mainnet build with the env unset addressed the
+ *  DEVNET id — collections created against an account that does not exist
+ *  there. Now mainnet reads only NEXT_PUBLIC_SIGMA_NFT_ROYALTY_PROGRAM_ID_MAINNET
+ *  and, when that is unset, this is PublicKey.default (the sentinel the Gold
+ *  and DEX ids use) and isNftRoyaltyConfigured() is false — the royalty path
+ *  is visibly OFF rather than pointed at the wrong chain. Devnet keeps the
+ *  deployed id as its default, so nothing changes there. The devnet default is
+ *  withheld on mainnet so pickProgramId's "devnet id set but no _MAINNET" warning
+ *  fires only for a real env value. */
+export const SIGMA_NFT_ROYALTY_PROGRAM_ID = parseRoyaltyProgramId(
+  pickProgramId(
+    "NEXT_PUBLIC_SIGMA_NFT_ROYALTY_PROGRAM_ID",
+    process.env.NEXT_PUBLIC_SIGMA_NFT_ROYALTY_PROGRAM_ID?.trim() || (IS_MAINNET ? undefined : DEVNET_NFT_ROYALTY_PROGRAM_ID),
+    process.env.NEXT_PUBLIC_SIGMA_NFT_ROYALTY_PROGRAM_ID_MAINNET
+  )
 );
+
+/** True once a royalty program id is configured for this cluster. Every
+ *  collection create, RoyaltyConfig read and paid mint needs it; callers
+ *  refuse up front (ROYALTY_NOT_CONFIGURED) when it is false. */
+export function isNftRoyaltyConfigured(): boolean {
+  return !SIGMA_NFT_ROYALTY_PROGRAM_ID.equals(PublicKey.default);
+}
+
+export const NFT_ROYALTY_NOT_CONFIGURED_CODE = "ROYALTY_NOT_CONFIGURED" as const;
+
+function requireNftRoyaltyProgram(): PublicKey {
+  if (!isNftRoyaltyConfigured()) {
+    throw new Error(
+      "The sigma-nft-royalty program is not configured on this cluster (NEXT_PUBLIC_SIGMA_NFT_ROYALTY_PROGRAM_ID[_MAINNET])."
+    );
+  }
+  return SIGMA_NFT_ROYALTY_PROGRAM_ID;
+}
 
 /** Mirrors `SIGMA_TRADE_FEE_BPS` / `MAX_ROYALTY_BPS` in the program. The
  *  program is the source of truth; these exist so the client declares the
@@ -95,9 +141,11 @@ export const ROYALTY_SEED = Buffer.from("royalty");
  *  2026-11-10: one percent, the same figure as the NFT secondary leg). Paid
  *  as a SystemProgram transfer to Sigma's on-chain platform treasury inside
  *  the buyer's transaction. Founder 2026-11-10: 1% flat on BOTH chains — the
- *  0–5% figure is the creator's resale royalty, not Sigma's fee. ⚠️ The EVM
- *  SigmaNFTCollection / SigmaBasicNFT still declare PLATFORM_MINT_FEE_BPS =
- *  500; bringing them to 100 is a separate contract change. */
+ *  0–5% figure is the creator's resale royalty, not Sigma's fee. The EVM
+ *  SigmaNFTCollection and SigmaBasicNFT both declare PLATFORM_MINT_FEE_BPS =
+ *  100 (1%) since PR 54. It is a compiled constant, so an EVM collection
+ *  deployed BEFORE PR 54 keeps the figure it was compiled with — read the
+ *  deployed contract, not this file, for those. */
 export const SIGMA_NFT_MINT_FEE_BPS = 100;
 
 export function mintFeeLamports(priceLamports: bigint): bigint {
@@ -107,7 +155,9 @@ export function mintFeeLamports(priceLamports: bigint): bigint {
 export function royaltyConfigPda(collection: PublicKey): PublicKey {
   return PublicKey.findProgramAddressSync(
     [ROYALTY_SEED, collection.toBuffer()],
-    SIGMA_NFT_ROYALTY_PROGRAM_ID
+    // Throws when unconfigured: a PDA derived under the sentinel would be a
+    // real-looking address that nothing owns.
+    requireNftRoyaltyProgram()
   )[0];
 }
 
@@ -137,7 +187,7 @@ export function buildInitializeRoyaltyInstruction(args: {
   Buffer.from(instructionDiscriminator("initialize")).copy(data, 0);
   data.writeUInt16LE(args.royaltyBps, 8);
   return new TransactionInstruction({
-    programId: SIGMA_NFT_ROYALTY_PROGRAM_ID,
+    programId: requireNftRoyaltyProgram(),
     keys: [
       { pubkey: args.creator, isSigner: true, isWritable: true },
       { pubkey: args.collection, isSigner: false, isWritable: false },
@@ -179,9 +229,62 @@ export async function fetchRoyaltyConfig(
   connection: Connection,
   collection: PublicKey
 ): Promise<RoyaltyConfigAccount | null> {
+  if (!isNftRoyaltyConfigured()) return null;
   const info = await connection.getAccountInfo(royaltyConfigPda(collection), "confirmed");
   if (!info || !info.owner.equals(SIGMA_NFT_ROYALTY_PROGRAM_ID)) return null;
   return decodeRoyaltyConfig(info.data);
+}
+
+/** Bytes of a RoyaltyConfig account (8 discriminator + INIT_SPACE). The
+ *  program keeps this much rent in the PDA and never attributes or pays it. */
+export const ROYALTY_CONFIG_ACCOUNT_SIZE = 8 + 32 * 3 + 2 + 8 + 8 + 1;
+
+/** Royalty lamports that have ARRIVED on the PDA but are not yet on either
+ *  ledger — what `split` would attribute. Mirrors the program's arithmetic:
+ *  balance − rent reserve − (claimable_treasury + claimable_creator). */
+export function unattributedRoyaltyLamports(
+  config: RoyaltyConfigAccount,
+  pdaLamports: bigint,
+  rentReserveLamports: bigint
+): bigint {
+  const over = pdaLamports - rentReserveLamports - config.claimableTreasury - config.claimableCreator;
+  return over > 0n ? over : 0n;
+}
+
+/** `split` — PERMISSIONLESS: attributes arrived royalty to the treasury and
+ *  creator ledgers by the config's own royalty_bps. Accounts in the
+ *  program's order: cranker (signer) · config (mut). Refused on chain with
+ *  NothingToSplit when nothing new arrived, so callers send it only when
+ *  unattributedRoyaltyLamports > 0. */
+export function buildRoyaltySplitInstruction(args: {
+  cranker: PublicKey;
+  collection: PublicKey;
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: requireNftRoyaltyProgram(),
+    keys: [
+      { pubkey: args.cranker, isSigner: true, isWritable: false },
+      { pubkey: royaltyConfigPda(args.collection), isSigner: false, isWritable: true },
+    ],
+    data: Buffer.from(instructionDiscriminator("split")),
+  });
+}
+
+/** `claim` — pays the SIGNER their own ledger (the recorded treasury or the
+ *  recorded creator; anyone else is refused NotAParty). Accounts in the
+ *  program's order: claimant (signer, mut) · config (mut). */
+export function buildRoyaltyClaimInstruction(args: {
+  claimant: PublicKey;
+  collection: PublicKey;
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: requireNftRoyaltyProgram(),
+    keys: [
+      { pubkey: args.claimant, isSigner: true, isWritable: true },
+      { pubkey: royaltyConfigPda(args.collection), isSigner: false, isWritable: true },
+    ],
+    data: Buffer.from(instructionDiscriminator("claim")),
+  });
 }
 
 /* ── mpl-core, built through umi and handed back as web3.js ─────────── */
@@ -546,6 +649,10 @@ export async function verifyCollectionRoyaltyWiring(
   royaltyBps: number
 ): Promise<{ ok: boolean; reasons: string[]; onChain: CollectionOnChain | null; config: RoyaltyConfigAccount | null }> {
   const reasons: string[] = [];
+  if (!isNftRoyaltyConfigured()) {
+    // royaltyConfigPda below would throw; report it as a reason instead.
+    return { ok: false, reasons: ["the royalty program is not configured on this cluster"], onChain: null, config: null };
+  }
   const [onChain, config] = await Promise.all([
     fetchCoreCollection(connection, collection),
     fetchRoyaltyConfig(connection, collection),

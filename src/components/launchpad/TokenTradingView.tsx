@@ -148,6 +148,9 @@ import {
 } from "@/lib/launchpad/fees";
 import type { TerminalEntry } from "./terminalData";
 import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
+import { getConnection } from "@/lib/solanaConfig";
+import { DEX_PROGRAM_ID, deriveDexPool, isDexConfigured } from "@/lib/solana/dexPrograms";
+import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
 
 
 /* ── number formatting ───────────────────────────────────────────── */
@@ -1825,14 +1828,47 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
   // There is deliberately NO team-wallet row here: this panel reports what was
   // actually paid on 24h volume, and it does not know whether any given pool
   // named one.
-  const tier = resolveFeeTier({
-    bucket: entry.bucket,
-    marketCapUsd: launch.marketCapUsd,
-    // Without this the panel quoted SOLANA's split for a Robinhood token —
-    // creator 0.50% where the contract pays 0.70%, and a $15M cliff the EVM
-    // pool does not have.
-    chain: toFeeChain(launch.chain),
-  });
+  // The pool's ON-CHAIN tier flag — what the DEX actually charges. Market cap
+  // is only a proxy: `large_cap` is set by the authority-gated set_pool_tier
+  // and starts false, so a token above $15M is charged the STANDARD 1.30%
+  // until it is flipped. Quoting the cap-derived 0.30% understated the fee
+  // 4.33x. null = not read (non-Solana, not graduated, unconfigured, RPC
+  // failure) and resolveFeeTier falls back to market cap.
+  const feeChain = toFeeChain(launch.chain);
+  const [onChainLargeCap, setOnChainLargeCap] = useState<boolean | null>(null);
+  useEffect(() => {
+    setOnChainLargeCap(null);
+    if (feeChain !== "solana" || !isDexConfigured()) return;
+    let mint: PublicKey;
+    try {
+      mint = new PublicKey(launch.mint);
+    } catch {
+      return;
+    }
+    let cancelled = false;
+    getConnection()
+      .getAccountInfo(deriveDexPool(mint)[0], "confirmed")
+      .then((acc) => {
+        if (cancelled || !acc || !acc.owner.equals(DEX_PROGRAM_ID)) return;
+        const pool = decodePoolAccount(acc.data);
+        if (pool) setOnChainLargeCap(pool.largeCap);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [feeChain, launch.mint]);
+  const tier = resolveFeeTier(
+    {
+      bucket: entry.bucket,
+      marketCapUsd: launch.marketCapUsd,
+      // Without this the panel quoted SOLANA's split for a Robinhood token —
+      // creator 0.50% where the contract pays 0.70%, and a $15M cliff the EVM
+      // pool does not have.
+      chain: feeChain,
+    },
+    onChainLargeCap
+  );
   const breakdown = computeTradeFeesForTier(tier, { hasReferrer: false });
   const volumeUsd = launch.volumeUsd24h;
   const amounts = computeTradeFeeAmounts(volumeUsd, breakdown);

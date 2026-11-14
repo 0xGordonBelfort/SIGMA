@@ -13,7 +13,7 @@
 //     not-found state, never a fixture fallback.
 
 import { NextResponse } from "next/server";
-import { isValidMintParam } from "@/lib/launchpad/mintParam";
+import { isValidMintParam, normalizeMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
@@ -51,7 +51,10 @@ export async function GET(
   _req: Request,
   ctx: { params: Promise<{ mint: string }> }
 ) {
-  const { mint } = await ctx.params;
+  // A checksummed 0x address (what explorers and the creator's success pane
+  // show) is lowercased — Robinhood rows are stored that way (evm/record).
+  const { mint: rawMint } = await ctx.params;
+  const mint = rawMint ? normalizeMintParam(rawMint) : rawMint;
   // Same base58 guard the sibling chart route uses — with the same fixture
   // escape: …sigma fixture mints fail base58 by design but are the exact
   // cold-deep-link inputs this route exists for on a demo build (feed
@@ -112,7 +115,9 @@ export async function GET(
   } catch (e) {
     console.error("[launchpad/[mint]] query failed:", e);
     return NextResponse.json(
-      { error: "QUERY_FAILED", message: (e as Error).message },
+      // Generic text only — the raw Prisma message is internal detail an
+      // anonymous caller has no business reading (it is logged above).
+      { error: "QUERY_FAILED", message: "Could not load this launch." },
       { status: 500 }
     );
   }

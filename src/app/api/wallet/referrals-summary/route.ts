@@ -28,6 +28,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { referralLink } from "@/lib/appOrigin";
 import { hasReferralProgramAccess } from "@/lib/referral";
 import {
   REFERRAL_LOCKED_REASON,
@@ -53,9 +54,7 @@ export async function GET() {
   // withheld unless the program is unlocked for this viewer.
   const programAccess = await hasReferralProgramAccess(me.id);
   const code = programAccess ? me.referralCode : null;
-  const referralUrl = code
-    ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${code}`
-    : null;
+  const referralUrl = code ? await referralLink(code) : null;
 
   // Everyone the viewer referred. joinedAt = the Affiliate row's createdAt
   // (written at signup, i.e. when the referee joined through the link).

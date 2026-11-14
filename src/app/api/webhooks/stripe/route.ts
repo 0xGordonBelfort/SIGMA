@@ -60,9 +60,14 @@ export async function POST(req: Request) {
   try {
     event = stripe.webhooks.constructEvent(rawBody, sig, secret);
   } catch (err) {
-    return new NextResponse(`Webhook Error: ${(err as Error).message}`, {
-      status: 400,
-    });
+    // Fixed body: the constructEvent message describes why verification
+    // failed (missing header, timestamp tolerance, ...) — useful to us,
+    // a probing aid to anyone else. Stripe only reads the status code.
+    console.warn(
+      "[webhooks/stripe] signature verification failed:",
+      (err as Error).message
+    );
+    return NextResponse.json({ error: "INVALID_SIGNATURE" }, { status: 400 });
   }
 
   await processStripeEvent(event);

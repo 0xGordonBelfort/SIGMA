@@ -5,7 +5,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { CALLOUT_COOLDOWN_MS } from "@/lib/launchpad/callouts";
+import { CALLOUT_COOLDOWN_MS, CALLS_NOT_THESES } from "@/lib/launchpad/callouts";
 
 export async function GET() {
   let user;
@@ -17,7 +17,9 @@ export async function GET() {
 
   const last = await prisma.callout
     .findFirst({
-      where: { userId: user.id },
+      // The last CALL (a thesis is a Callout row but never starts the
+      // cooldown) — the same read POST /api/callouts enforces.
+      where: { userId: user.id, ...CALLS_NOT_THESES },
       orderBy: { createdAt: "desc" },
       select: { createdAt: true },
     })

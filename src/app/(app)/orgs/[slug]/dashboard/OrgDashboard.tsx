@@ -20,7 +20,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { BadgeIcon } from "@/components/org/BadgeIcon";
-import { PhantomLogo, MetaMaskLogo } from "@/components/wallet/WalletLogos";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { readWindowSigner } from "@/lib/solana/useSigma";
 
 interface OrgSummary {
   id: string;
@@ -43,6 +44,10 @@ interface SeatBilling {
   monthlyUsd: number;
   method: "stripe" | "usdc";
   billsAtNextRenewal: boolean;
+  /** Org not paid yet — the seat bills with the first payment. */
+  pendingActivation?: boolean;
+  /** Stripe refused the quantity change — the seat is NOT billed yet. */
+  stripeSyncFailed?: boolean;
 }
 
 interface MemberRow {
@@ -75,6 +80,10 @@ export function OrgDashboard({
   const [billingNote, setBillingNote] = useState<string | null>(null);
   // Checkout state
   const [usdcBusy, setUsdcBusy] = useState(false);
+  // Signature of a broadcast USDC transfer whose confirm hasn't landed —
+  // the USDC button then only re-runs the confirm, never re-signs.
+  const [pendingUsdcSig, setPendingUsdcSig] = useState<string | null>(null);
+  const wallet = useSigmaWallet();
   const [stripeBusy, setStripeBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -185,7 +194,7 @@ export function OrgDashboard({
       const res = await fetch(`/api/orgs/${org.slug}`, { method: "DELETE" });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `HTTP ${res.status}`);
+        throw new Error(humanizeCodeError(data.error ?? `HTTP ${res.status}`));
       }
       router.replace("/orgs");
     } catch (e) {
@@ -218,11 +227,20 @@ export function OrgDashboard({
       // bill at the NEXT renewal, Stripe seats prorate immediately.
       const billing = data.billing as SeatBilling | undefined;
       if (billing) {
-        setBillingNote(
-          billing.billsAtNextRenewal
-            ? `Seat added — bills at your next renewal: $${billing.monthlyUsd}/mo (${billing.seats} seat${billing.seats === 1 ? "" : "s"}).`
-            : `Seat added — prorated on your card now; new total $${billing.monthlyUsd}/mo (${billing.seats} seat${billing.seats === 1 ? "" : "s"}).`
-        );
+        const seatsLabel = `${billing.seats} seat${billing.seats === 1 ? "" : "s"}`;
+        if (billing.stripeSyncFailed) {
+          setError(
+            "Member added, but we couldn't update your card's seat count just now — the seat isn't billed yet. It will sync on your next team change."
+          );
+        } else {
+          setBillingNote(
+            billing.pendingActivation
+              ? `Seat added — bills with your first payment: $${billing.monthlyUsd}/mo (${seatsLabel}).`
+              : billing.billsAtNextRenewal
+                ? `Seat added — bills at your next renewal: $${billing.monthlyUsd}/mo (${seatsLabel}).`
+                : `Seat added — prorated on your card now; new total $${billing.monthlyUsd}/mo (${seatsLabel}).`
+          );
+        }
       }
     } catch (e) {
       setError((e as Error).message);
@@ -232,12 +250,27 @@ export function OrgDashboard({
   }
 
   async function remove(memberId: string) {
+    setError(null);
+    setBillingNote(null);
     const before = members;
     setMembers((m) => m.filter((x) => x.id !== memberId));
     const res = await fetch(`/api/orgs/${org.slug}/members/${memberId}`, {
       method: "DELETE",
     });
-    if (!res.ok) setMembers(before);
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      stripeSyncFailed?: boolean;
+    };
+    if (!res.ok) {
+      setMembers(before);
+      setError(humanizeCodeError(data.error ?? "Couldn't remove that member."));
+      return;
+    }
+    if (data.stripeSyncFailed) {
+      setError(
+        "Member removed, but we couldn't update your card's seat count just now. It will sync on your next team change."
+      );
+    }
   }
 
   const monthlyGross = BASE_PRICE + members.length * SEAT_PRICE;
@@ -376,12 +409,53 @@ export function OrgDashboard({
     }
   }
 
-  // USDC checkout — asks the API for the destination wallet + amount, then
-  // signs and sends a token transfer via the user's connected Phantom or
-  // MetaMask. Falls back to Stripe if no wallet is detected.
+  // POST-only confirm — shared by the first attempt and "Retry
+  // verification". Never re-signs: the payment is claimed by signature.
+  async function confirmUsdc(txHash: string) {
+    const confirmRes = await fetch(`/api/orgs/${org.slug}/checkout/usdc`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      // The code determines the discounted amount the server verifies
+      // on-chain — must match what was quoted at init. The referral rides
+      // the confirm: attached at verify time.
+      body: JSON.stringify({
+        txHash,
+        discountCode: appliedCode?.code ?? null,
+        referral: refInput.trim() || null,
+      }),
+    });
+    if (!confirmRes.ok) {
+      const data = await confirmRes.json().catch(() => ({}));
+      throw new Error(humanizeCodeError(data.error ?? "Confirmation failed"));
+    }
+    // Reload so the dashboard reflects the ACTIVE state.
+    window.location.reload();
+  }
+
+  // USDC checkout — pays from the user's Sigma Wallet (the Privy embedded
+  // wallet), the SAME signer BadgesModal uses. The server only accepts a
+  // transfer signed by the account's REGISTERED wallet; the old browser-
+  // extension path (window.phantom) signed with whatever Phantom held, so
+  // the USDC landed in the treasury and the confirm answered 402 with no
+  // recovery. Paying from the registered wallet makes the two agree.
   async function payWithUsdc() {
     setCheckoutError(null);
+    // A broadcast whose confirm failed: re-run ONLY the confirm.
+    if (pendingUsdcSig) {
+      setUsdcBusy(true);
+      try {
+        await confirmUsdc(pendingUsdcSig);
+      } catch (e) {
+        setCheckoutError(
+          `${(e as Error).message} The payment may still be settling — retry verification in a minute; it can never be charged twice.`
+        );
+      } finally {
+        setUsdcBusy(false);
+      }
+      return;
+    }
     setUsdcBusy(true);
+    let sig: string | null = null;
     try {
       // 1. Ask the server where to send and how much. We forward the
       //    discount code so the server applies it to the atomic amount
@@ -403,80 +477,88 @@ export function OrgDashboard({
         return;
       }
 
-      // 2. Detect a connected wallet. Phantom (Solana) is the native USDC
-      //    path; MetaMask falls through to a stub for the Ethereum chain
-      //    (we don't yet route Eth USDC server-side, so bail with a clear
-      //    message until that's wired).
-      const phantom =
-        (window as any).phantom?.solana ?? (window as any).solana;
-      if (phantom?.isPhantom) {
-        // Phantom path — use Solana web3 to send a SPL token transfer.
-        // We dynamically import so the page bundle stays light for users
-        // who only use Stripe.
-        const [{ Connection, PublicKey, Transaction }, splToken] =
-          await Promise.all([
-            import("@solana/web3.js"),
-            import("@solana/spl-token"),
-          ]);
-        const connect = await phantom.connect();
-        const sender = new PublicKey(connect.publicKey.toString());
-        const recipient = new PublicKey(initData.destination);
-        const mint = new PublicKey(initData.mint);
-        const conn = new Connection(SOLANA_RPC_URL);
-        const senderAta = await splToken.getAssociatedTokenAddress(
-          mint,
-          sender
+      // 2. Sign from the Sigma Wallet (Privy holds the key; we never see it).
+      const signer = readWindowSigner();
+      if (!signer || !wallet.address) {
+        throw new Error(
+          "Your Sigma Wallet isn't ready to sign — sign in again, or pay with card instead."
         );
-        const recipientAta = await splToken.getAssociatedTokenAddress(
-          mint,
-          recipient
+      }
+      const amountUsd =
+        typeof initData.amountUsd === "number" ? initData.amountUsd : 0;
+      if (wallet.usdcBalance !== null && wallet.usdcBalance < amountUsd) {
+        throw new Error(
+          `Not enough USDC — $${amountUsd.toFixed(2)} needed in your Sigma Wallet.`
         );
-        const ix = splToken.createTransferInstruction(
+      }
+      const [
+        { Connection, PublicKey, Transaction },
+        {
+          createAssociatedTokenAccountIdempotentInstruction,
+          createTransferInstruction,
+          getAssociatedTokenAddressSync,
+        },
+      ] = await Promise.all([
+        import("@solana/web3.js"),
+        import("@solana/spl-token"),
+      ]);
+      const sender = new PublicKey(signer.address);
+      const recipient = new PublicKey(initData.destination);
+      const mint = new PublicKey(initData.mint);
+      const conn = new Connection(SOLANA_RPC_URL, "confirmed");
+      const senderAta = getAssociatedTokenAddressSync(mint, sender);
+      // allowOwnerOffCurve: the treasury may be a program account.
+      const recipientAta = getAssociatedTokenAddressSync(mint, recipient, true);
+      const tx = new Transaction();
+      // Idempotent: a no-op when the treasury ATA already exists.
+      tx.add(
+        createAssociatedTokenAccountIdempotentInstruction(
+          sender,
+          recipientAta,
+          recipient,
+          mint
+        ),
+        createTransferInstruction(
           senderAta,
           recipientAta,
           sender,
-          BigInt(initData.amountAtomic)
-        );
-        const tx = new Transaction().add(ix);
-        tx.feePayer = sender;
-        const { blockhash } = await conn.getLatestBlockhash();
-        tx.recentBlockhash = blockhash;
-        const signed = await phantom.signAndSendTransaction(tx);
-        const txHash = signed.signature ?? signed;
+          BigInt(Math.round(Number(initData.amountAtomic)))
+        )
+      );
+      const blockhash = await conn.getLatestBlockhash("confirmed");
+      tx.feePayer = sender;
+      tx.recentBlockhash = blockhash.blockhash;
+      const signed = await signer.signTransaction(tx);
+      sig = await conn.sendRawTransaction(signed.serialize(), {
+        preflightCommitment: "confirmed",
+      });
+      const conf = await conn.confirmTransaction(
+        {
+          signature: sig,
+          blockhash: blockhash.blockhash,
+          lastValidBlockHeight: blockhash.lastValidBlockHeight,
+        },
+        "confirmed"
+      );
+      if (conf.value.err) {
+        sig = null; // failed on-chain — nothing moved, a fresh try is safe
+        throw new Error("The USDC transfer failed on-chain. Nothing was charged.");
+      }
 
-        // 3. Confirm to the server.
-        const confirmRes = await fetch(
-          `/api/orgs/${org.slug}/checkout/usdc`,
-          {
-            method: "PATCH",
-            headers: { "content-type": "application/json" },
-            // The code determines the discounted amount the server
-            // verifies on-chain — must match what was quoted at init.
-            // The referral rides the confirm: attached at verify time.
-            body: JSON.stringify({
-              txHash,
-              discountCode: appliedCode?.code ?? null,
-              referral: refInput.trim() || null,
-            }),
-          }
-        );
-        if (!confirmRes.ok) {
-          const data = await confirmRes.json().catch(() => ({}));
-          throw new Error(data.error ?? "Confirmation failed");
-        }
-        // Reload so the dashboard reflects the ACTIVE state.
-        window.location.reload();
-      } else if ((window as any).ethereum?.isMetaMask) {
-        throw new Error(
-          "MetaMask USDC checkout is coming soon. Please use Phantom or pay with card for now."
+      // 3. Confirm to the server.
+      await confirmUsdc(sig);
+    } catch (e) {
+      const message = (e as Error)?.message || "USDC checkout failed";
+      if (sig) {
+        // Broadcast, fate or verification uncertain — never re-sign. The
+        // button turns into a confirm-only "Retry verification".
+        setPendingUsdcSig(sig);
+        setCheckoutError(
+          `${message} The payment may still be settling (${sig.slice(0, 8)}…). Use "Retry verification" — it can never be charged twice.`
         );
       } else {
-        throw new Error(
-          "No wallet detected. Connect Phantom in the top-left, or pay with card instead."
-        );
+        setCheckoutError(message);
       }
-    } catch (e: any) {
-      setCheckoutError(e?.message ?? "USDC checkout failed");
     } finally {
       setUsdcBusy(false);
     }
@@ -537,8 +619,11 @@ export function OrgDashboard({
       <Card className="p-4">
         <h3 className="font-semibold mb-2">Add a team member</h3>
         <p className="text-xs text-ink-400 mb-3">
-          Enter their @-handle. Their badge will appear instantly. Each
-          affiliate adds ${SEAT_PRICE} to your monthly bill.
+          {org.status === "ACTIVE"
+            ? `Enter their @-handle. Their badge will appear instantly. Each affiliate adds $${SEAT_PRICE} to your monthly bill.`
+            : org.status === "PENDING_PAYMENT"
+              ? `Enter their @-handle. Badges switch on once you activate below. Each affiliate adds $${SEAT_PRICE} to your monthly bill.`
+              : "Renew below to add or change team members."}
         </p>
         <div className="flex gap-2">
           <div className="flex-1 relative">
@@ -551,7 +636,14 @@ export function OrgDashboard({
               className="w-full h-11 rounded-full bg-ink-800 border border-ink-600 pl-7 pr-4 text-white placeholder:text-ink-400 focus:outline-none focus:border-white transition"
             />
           </div>
-          <Button onClick={add} disabled={!handle.trim() || adding}>
+          <Button
+            onClick={add}
+            disabled={
+              !handle.trim() ||
+              adding ||
+              (org.status !== "ACTIVE" && org.status !== "PENDING_PAYMENT")
+            }
+          >
             {adding ? <Loader2 size={14} className="animate-spin" /> : "Add"}
           </Button>
         </div>
@@ -852,20 +944,23 @@ export function OrgDashboard({
                   )}
                   {whitelisted
                     ? "Activate (free)"
-                    : isRenewal
-                      ? "Renew now (USDC)"
-                      : "Pay with USDC"}
+                    : pendingUsdcSig
+                      ? "Retry verification"
+                      : isRenewal
+                        ? "Renew now (USDC)"
+                        : "Pay with USDC"}
                 </button>
               </div>
 
               {/* Wallet logos to set expectation about which wallets work */}
               <div className="mt-2 flex items-center gap-2 text-[11px] text-ink-400">
-                <span>Connected wallet payment via</span>
-                <PhantomLogo size={16} />
-                <span>Phantom</span>
-                <span className="text-ink-600">·</span>
-                <MetaMaskLogo size={16} />
-                <span>MetaMask</span>
+                <Wallet size={12} />
+                <span>
+                  USDC is paid on Solana from your Sigma Wallet
+                  {wallet.usdcBalance !== null
+                    ? ` · $${wallet.usdcBalance.toFixed(2)} available`
+                    : ""}
+                </span>
               </div>
 
               {checkoutError && (
@@ -945,6 +1040,26 @@ function humanizeCodeError(code: string | undefined): string {
       return "Sign in to continue.";
     case "FORBIDDEN":
       return "You don't have permission to do that.";
+    case "CANNOT_DELETE_BILLED_ORG":
+      return "This organization still has a live card subscription — it can't be deleted until that subscription ends.";
+    case "CANNOT_DELETE_ACTIVE_ORG":
+      return "An active organization can't be deleted.";
+    case "ORG_NOT_ACTIVE":
+      return "Renew your badge program before changing your team.";
+    case "USER_NOT_FOUND":
+      return "No Sigma account has that @handle.";
+    case "SUBSCRIPTION_EXISTS":
+      return "This organization already has a card subscription — it renews automatically.";
+    case "BILLED_BY_CARD":
+      return "This organization is billed by card and in good standing — no USDC payment is needed.";
+    case "WALLET_NOT_REGISTERED":
+      return "Your Sigma Wallet isn't linked to your account yet — sign in again, or pay with card.";
+    case "PAYMENT_NOT_VERIFIED":
+      return "We couldn't verify that USDC transfer from your Sigma Wallet yet.";
+    case "VERIFICATION_UNAVAILABLE":
+      return "Payment verification is temporarily unavailable.";
+    case "SIGNATURE_ALREADY_USED":
+      return "That payment was already used for another purchase.";
     case "REFERRAL_INVALID":
       return "That referral code or @handle didn't resolve — fix or clear it.";
     default:

@@ -37,7 +37,10 @@ const PutSchema = z.object({
   coPilotEnabled: z.boolean(),
   // Optional context update piggybacks on the same toggle —
   // omitted to leave the existing context unchanged.
-  coPilotContext: z.string().nullable().optional(),
+  // Capped at the same 1000 chars stream creation allows (api/streams
+  // route) — this text is injected into EVERY Max prompt for the room, so an
+  // unbounded value bills its full length on every reply.
+  coPilotContext: z.string().max(1000).nullable().optional(),
 });
 
 export async function PUT(
@@ -65,11 +68,21 @@ export async function PUT(
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
   const isCreator = stream.creatorId === user.id;
-  const isStageMember = (
-    stream.hosts as Array<{ userId: string; leftAt: Date | null }>
-  ).some((h) => h.userId === user.id && h.leftAt === null);
+  // A host the creator force-muted (mutedAt set) has been sidelined — they
+  // don't get to steer Max either.
+  const isStageMember = stream.hosts.some(
+    (h) => h.userId === user.id && h.leftAt === null && h.mutedAt === null
+  );
   if (!isCreator && !isStageMember) {
-    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+    // Distinguish the muted co-host so the room can say why (they ARE on
+    // stage; they were sidelined), rather than a generic refusal.
+    const isMutedHost = stream.hosts.some(
+      (h) => h.userId === user.id && h.leftAt === null && h.mutedAt !== null
+    );
+    return NextResponse.json(
+      { error: isMutedHost ? "MUTED" : "FORBIDDEN" },
+      { status: 403 }
+    );
   }
 
   let patch: z.infer<typeof PutSchema>;
@@ -81,6 +94,15 @@ export async function PUT(
     return NextResponse.json(
       { error: "BAD_REQUEST", details: issues },
       { status: 400 }
+    );
+  }
+
+  // The context is the creator's private brief to Max. Co-hosts may flip
+  // the toggle mid-stream, but only the creator may rewrite the brief.
+  if (patch.coPilotContext !== undefined && !isCreator) {
+    return NextResponse.json(
+      { error: "CREATOR_ONLY_CONTEXT" },
+      { status: 403 }
     );
   }
 

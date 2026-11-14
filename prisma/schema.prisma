@@ -15,11 +15,13 @@ datasource db {
 // USERS
 // ──────────────────────────────────────────────────────────
 model User {
-  id                    String  @id @default(cuid())
+  id                    String    @id @default(cuid())
   // Mirrors Supabase auth.users.id when authenticated via Supabase
-  supabaseId            String? @unique
-  email                 String  @unique
-  username              String  @unique
+  supabaseId            String?   @unique
+  email                 String    @unique
+  username              String    @unique
+  // Last @handle change; drives the rename cooldown (F132). NULL = never renamed.
+  usernameChangedAt     DateTime?
   displayName           String?
   bio                   String?
   websiteUrl            String?
@@ -33,17 +35,17 @@ model User {
   // phrase during onboarding; Privy holds the keys and gates
   // access via their email auth. Nullable because legacy accounts
   // created before the Privy migration may not have one.
-  embeddedWalletAddress String? @unique
+  embeddedWalletAddress String?   @unique
   // Legacy "external" Solana wallet — kept for back-compat with
   // accounts created before the Privy migration. Surfaced in the
   // profile's "Other Wallets" section as a display-only secondary.
-  walletAddress         String? @unique
+  walletAddress         String?   @unique
   // Optional manually-added secondary wallets — for cross-chain
   // identity correlation and display only (no platform transactions
   // route through these).
-  bitcoinAddress        String? @unique
-  ethereumAddress       String? @unique
-  dogecoinAddress       String? @unique
+  bitcoinAddress        String?   @unique
+  ethereumAddress       String?   @unique
+  dogecoinAddress       String?   @unique
 
   // Affiliate code this user owns — others can use it on signup
   referralCode   String  @unique @default(cuid())
@@ -314,6 +316,15 @@ model User {
   // 7 PM Eastern poll recomputes from it. See XAccount / XEngagementScore.
   xAccount          XAccount?
   xEngagementScores XEngagementScore[]
+
+  // Platform-audit tables (prisma/sql/2026-11-13-platform-audit-additive.sql).
+  followRequestsSent     FollowRequest[]         @relation("FollowRequester")
+  followRequestsReceived FollowRequest[]         @relation("FollowTarget")
+  fratOptOuts            FratOptOut[]
+  handleReservations     HandleReservation[]
+  marketOffers           MarketOffer[]
+  merchOrders            MerchOrder[]
+  managedWhitelist       ManagedWhitelistEntry[]
 
   @@index([username])
   @@index([walletAddress])
@@ -1433,6 +1444,11 @@ enum NotificationType {
   // owner), same convention SUBSCRIPTION_* uses: notifications require a
   // non-null actor and there is no system user. alertId links the row.
   PRICE_ALERT
+  // An organization's subscription lapsed (F142). Recipient == actor (the
+  // org owner), the SUBSCRIPTION_* convention.
+  ORG_SUBSCRIPTION_LAPSED
+  // Someone asked to follow a private account (F131). actor = requester.
+  FOLLOW_REQUEST
 }
 
 model Notification {
@@ -1717,6 +1733,8 @@ model MerchItem {
   active          Boolean  @default(true)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+
+  orders MerchOrder[]
 
   @@index([active, createdAt])
 }
@@ -4040,6 +4058,9 @@ model Collection {
   traitLayers      TraitLayer[]
   generatedItems   GeneratedItem[]
 
+  // Durable offer book (F075).
+  marketOffers MarketOffer[]
+
   @@index([chain, contractAddress])
   @@index([id, status])
   @@index([status, mintEndsAt])
@@ -5131,6 +5152,9 @@ model Frat {
   // @default(now()) matches the DB's DEFAULT CURRENT_TIMESTAMP. 2026-09-13.
   updatedAt DateTime @default(now()) @updatedAt
 
+  // Members who left and may not be re-added by the founder (F061).
+  optOuts FratOptOut[]
+
   @@index([creatorId])
 }
 
@@ -5799,4 +5823,107 @@ model GrindScore {
   @@unique([tag, xAuthorId])
   @@index([tag, score(sort: Desc)])
   @@index([userId])
+}
+
+// ──────────────────────────────────────────────────────────
+// PLATFORM-AUDIT TABLES — applied by hand 2026-11-13 from
+// prisma/sql/2026-11-13-platform-audit-additive.sql. These models mirror
+// that SQL exactly (CHECK constraints live only in the SQL). Never
+// `prisma db push`: the schema goes through hand-applied SQL.
+// ──────────────────────────────────────────────────────────
+
+/// A pending request to follow a private account (F131).
+model FollowRequest {
+  id          String   @id @default(cuid())
+  requesterId String
+  requester   User     @relation("FollowRequester", fields: [requesterId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  targetId    String
+  target      User     @relation("FollowTarget", fields: [targetId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  createdAt   DateTime @default(now())
+
+  @@unique([requesterId, targetId])
+  @@index([targetId, createdAt])
+}
+
+/// A member who left a frat; the founder may not re-add them (F061).
+model FratOptOut {
+  id        String   @id @default(cuid())
+  fratId    String
+  frat      Frat     @relation(fields: [fratId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  createdAt DateTime @default(now())
+
+  @@unique([fratId, userId])
+  @@index([userId])
+}
+
+/// A released @handle, held for its previous owner until reservedUntil (F132).
+model HandleReservation {
+  handle        String   @id
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  releasedAt    DateTime @default(now())
+  reservedUntil DateTime
+
+  @@index([userId])
+}
+
+/// A durable NFT offer (F075). scope: 'collection' | 'trait' | 'item' (SQL CHECK).
+/// priceMicroUsd > 0, quantity >= 1, remaining >= 0 (SQL CHECKs).
+model MarketOffer {
+  id            String     @id @default(cuid())
+  collectionId  String
+  collection    Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  bidderUserId  String
+  bidder        User       @relation(fields: [bidderUserId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  scope         String
+  traitKey      String?
+  itemIndex     Int?
+  priceMicroUsd BigInt
+  quantity      Int        @default(1)
+  remaining     Int
+  status        String     @default("OPEN")
+  expiresAt     DateTime
+  createdAt     DateTime   @default(now())
+  cancelledAt   DateTime?
+
+  @@index([collectionId, status, expiresAt], map: "MarketOffer_collection_open_idx")
+  @@index([bidderUserId], map: "MarketOffer_bidder_idx")
+}
+
+/// A merch purchase (F076). method: 'CARD' | 'USDC'; amountUsdCents > 0 (SQL CHECKs).
+/// RESTRICT on both relations: a paid order is a payment record.
+model MerchOrder {
+  id              String    @id @default(cuid())
+  itemId          String
+  item            MerchItem @relation(fields: [itemId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  buyerUserId     String
+  buyer           User      @relation(fields: [buyerUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  method          String
+  amountUsdCents  Int
+  stripeSessionId String?   @unique
+  txSig           String?   @unique
+  status          String    @default("PENDING")
+  createdAt       DateTime  @default(now())
+  paidAt          DateTime?
+
+  @@index([buyerUserId], map: "MerchOrder_buyer_idx")
+}
+
+/// A curated pre-sale or NFT whitelist row (F230). scope: 'presale' | 'collection'
+/// (SQL CHECK); subjectKey is the pre-sale mint or Collection.id.
+model ManagedWhitelistEntry {
+  id          String   @id @default(cuid())
+  ownerUserId String
+  owner       User     @relation(fields: [ownerUserId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  scope       String
+  subjectKey  String
+  username    String
+  position    Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@unique([scope, subjectKey, username])
+  @@index([ownerUserId, scope])
 }

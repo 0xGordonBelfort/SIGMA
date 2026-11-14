@@ -209,7 +209,11 @@ export async function GET(req: Request) {
   const entry = await prisma.launchWhitelistEntry.findFirst({
     where: {
       mint,
-      OR: [{ username: buyerUsername }, { userId: user.id }],
+      // userId is authoritative when the entry has one. The handle match is
+      // ONLY for entries added by @handle before an account resolved
+      // (userId null): username is a stale denormalized copy, so after a
+      // rename, whoever claimed the freed handle used to inherit the pass.
+      OR: [{ userId: user.id }, { userId: null, username: buyerUsername }],
     },
     select: { id: true },
   });

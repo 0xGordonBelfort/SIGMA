@@ -3,27 +3,29 @@
 // Super Chat composer — opens from a button in the live space.
 //
 // Slider: $0–$5000 USDC, with quick-pick chips ($5/$10/$20/$50/$100).
-// Pay path: USDC via Phantom (default if connected), or fall back to Stripe
-// Checkout. The amount is sent to /api/streams/[id]/super-chats which returns
+// Pay path: USDC signed by the Sigma Wallet (Phantom as a fallback), or
+// Stripe Checkout (kill-switched server-side until its webhook fulfils). The amount is sent to /api/streams/[id]/super-chats which returns
 // either a Stripe Checkout URL (CARD path) or a destination + amountAtomic
-// for the client to sign and send (USDC path). On USDC tx submit we PATCH
-// /api/streams/[id]/super-chats/[scid]/confirm with the signature.
+// for the client to sign and send (USDC path). Once the transfer is
+// CONFIRMED on chain we POST /api/streams/[id]/super-chats/[scid]/confirm
+// with the signature, retrying the SAME row on lag (never re-signing).
 //
 // Mobile-app pricing
 // ------------------
 // When the composer is rendered inside our wrapped iOS / Android app
-// (`usePlatform()` returns "ios" | "android"), every dollar amount the
-// user sees is marked up by 15% to cover Apple Pay / Google Play
-// Billing fees. The "base" amount (web-equivalent) still drives the
-// platform's revenue split — see `splitMobileSuperChatCents` in
-// `src/lib/super-chats.ts`. The slider's `amount` state continues to
+// (`usePlatform()` returns "ios" | "android"), the CARD price is marked up
+// by 15% to cover Apple Pay / Google Play Billing fees. USDC is never
+// marked up (no store is involved in an on-chain transfer). For card, the
+// "base" amount (web-equivalent) still drives the platform's revenue split —
+// see `splitMobileSuperChatCents` in `src/lib/super-chats.ts`. The slider's `amount` state continues to
 // be the BASE amount in dollars; we derive the displayed/charged
 // amount from it. Mobile *web* (Safari/Chrome on a phone) keeps the
 // web pricing — only the native wrapper bumps the price.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
+import { readWindowSigner } from "@/lib/solana/useSigma";
 import { X, Loader2, Wallet, CreditCard, Heart, User } from "lucide-react";
-import { PhantomLogo, MetaMaskLogo } from "@/components/wallet/WalletLogos";
+import { PhantomLogo } from "@/components/wallet/WalletLogos";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 // IMPORTANT: import from the *shared* module, not from
 // `@/lib/super-chats`. The full module pulls in Supabase's admin
@@ -33,7 +35,6 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import {
   applyMobileMarkup,
   MOBILE_SUPER_CHAT_DISCLAIMER,
-  splitMobileSuperChatCents,
 } from "@/lib/super-chats-shared";
 import { isMobileAppPlatform } from "@/lib/pricing";
 import { usePlatform } from "@/lib/usePlatform";
@@ -41,6 +42,176 @@ import { usePlatform } from "@/lib/usePlatform";
 const QUICK_AMOUNTS = [5, 10, 20, 50, 100] as const;
 const MAX_USD = 5000;
 const CREATOR_PCT = 75;
+/** How long to wait for the transfer to reach "confirmed" before giving
+ *  up on this attempt (the pending tip is kept and resumed — see below). */
+const CONFIRM_TIMEOUT_MS = 90_000;
+/** Backoff between confirm POSTs while the RPC catches up (402/502). */
+const CONFIRM_RETRY_DELAYS_MS = [0, 2_000, 4_000, 8_000, 15_000];
+
+/** A USDC tip whose transfer was SENT but whose confirm has not landed yet.
+ *  Persisted per stream so a reload / closed sheet resumes confirm against
+ *  the SAME super chat row instead of the viewer paying a second time. */
+type PendingTip = {
+  scid: string;
+  txHash: string;
+  /** Last block height the signed blockhash was valid for. Once the chain
+   *  is past it and the signature is still unknown, the transfer can
+   *  never land. Absent on entries written before this field existed. */
+  lastValidBlockHeight?: number;
+  /** When the transfer was sent (ms). Bounds how long an entry may lock
+   *  the composer when the block height can't be checked. */
+  sentAt?: number;
+};
+const pendingKey = (streamId: string) => `sigma:superchat-pending:${streamId}`;
+function readPending(streamId: string): PendingTip | null {
+  try {
+    const raw = window.localStorage.getItem(pendingKey(streamId));
+    if (!raw) return null;
+    const v = JSON.parse(raw) as Partial<PendingTip>;
+    if (typeof v.scid !== "string" || typeof v.txHash !== "string") return null;
+    return {
+      scid: v.scid,
+      txHash: v.txHash,
+      lastValidBlockHeight:
+        typeof v.lastValidBlockHeight === "number" ? v.lastValidBlockHeight : undefined,
+      sentAt: typeof v.sentAt === "number" ? v.sentAt : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+function writePending(streamId: string, tip: PendingTip | null) {
+  try {
+    if (tip) window.localStorage.setItem(pendingKey(streamId), JSON.stringify(tip));
+    else window.localStorage.removeItem(pendingKey(streamId));
+  } catch {
+    /* storage unavailable — the in-memory retry still runs */
+  }
+}
+
+class ConfirmPendingError extends Error {}
+
+/** A pending entry older than this, whose confirm still can't verify, no
+ *  longer locks the composer (see settlePendingStatus). */
+const PENDING_MAX_AGE_MS = 5 * 60_000;
+
+/** What the chain says about a pending tip whose confirm hasn't verified:
+ *  - "dropped": the transfer never landed (unknown past its blockhash's
+ *    last valid height, or failed on chain) — nothing was charged.
+ *  - "landed-unverified": it landed but the server still won't verify it
+ *    after PENDING_MAX_AGE_MS — stop locking; the viewer keeps the
+ *    signature to raise with support.
+ *  - "pending": may still land / verify — keep resuming. */
+async function settlePendingStatus(
+  tip: PendingTip
+): Promise<"dropped" | "landed-unverified" | "pending"> {
+  try {
+    const { Connection } = await import("@solana/web3.js");
+    const conn = new Connection(SOLANA_RPC_URL, "confirmed");
+    const { value } = await conn.getSignatureStatus(tip.txHash, {
+      searchTransactionHistory: true,
+    });
+    const aged =
+      typeof tip.sentAt === "number"
+        ? Date.now() - tip.sentAt > PENDING_MAX_AGE_MS
+        : // Legacy entry (no timestamp): treat as aged — it predates this
+          // check and has been locking the composer since.
+          true;
+    if (value) {
+      if (value.err) return "dropped";
+      return aged ? "landed-unverified" : "pending";
+    }
+    if (typeof tip.lastValidBlockHeight === "number") {
+      const height = await conn.getBlockHeight("confirmed");
+      return height > tip.lastValidBlockHeight ? "dropped" : "pending";
+    }
+    return aged ? "dropped" : "pending";
+  } catch {
+    // RPC unreachable — can't tell; keep the entry.
+    return "pending";
+  }
+}
+
+/** Resume an unconfirmed tip: retry confirm, and when it still can't
+ *  verify, ask the chain whether the transfer can ever land. Resolves to a
+ *  viewer-facing message (null = confirmed) and clears the entry whenever
+ *  it stops being worth resuming. */
+async function resumePending(
+  streamId: string,
+  tip: PendingTip
+): Promise<{ done: boolean; message: string | null }> {
+  try {
+    await confirmWithRetry(streamId, tip);
+    return { done: true, message: null };
+  } catch (e: unknown) {
+    if (!(e instanceof ConfirmPendingError)) {
+      return {
+        done: true,
+        message: `Your last Super Chat couldn't be confirmed (${e instanceof Error ? e.message : "error"}).`,
+      };
+    }
+    const status = await settlePendingStatus(tip);
+    if (status === "dropped") {
+      writePending(streamId, null);
+      return {
+        done: true,
+        message:
+          "Your last Super Chat transfer never landed on-chain — nothing was charged. You can send it again.",
+      };
+    }
+    if (status === "landed-unverified") {
+      writePending(streamId, null);
+      return {
+        done: true,
+        message: `Your last Super Chat transfer landed but couldn't be verified. Contact support with signature ${tip.txHash.slice(0, 12)}… before sending again.`,
+      };
+    }
+    return {
+      done: false,
+      message:
+        "Your last Super Chat is still settling on-chain. It will be confirmed the next time you open this — don't send it again.",
+    };
+  }
+}
+
+/** POST confirm for an already-sent transfer, retrying with backoff while
+ *  the chain/RPC has not caught up (402 PAYMENT_NOT_VERIFIED, 502
+ *  VERIFICATION_UNAVAILABLE). Never re-signs — the same scid + signature are
+ *  re-presented, so it can never charge twice. */
+async function confirmWithRetry(
+  streamId: string,
+  tip: PendingTip
+): Promise<void> {
+  let lastError = "Confirmation failed";
+  for (const delay of CONFIRM_RETRY_DELAYS_MS) {
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    let res: Response;
+    try {
+      res = await fetch(
+        `/api/streams/${streamId}/super-chats/${tip.scid}/confirm`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ txHash: tip.txHash }),
+        }
+      );
+    } catch {
+      lastError = "Network error";
+      continue;
+    }
+    if (res.ok) {
+      writePending(streamId, null);
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    lastError = data.error ?? "Confirmation failed";
+    if (res.status === 402 || res.status === 502 || res.status >= 503) continue;
+    // Any other refusal is final for this signature — stop resuming it.
+    writePending(streamId, null);
+    throw new Error(lastError);
+  }
+  throw new ConfirmPendingError(lastError);
+}
 
 /** Render a USD amount as a string. Whole-dollar values render
  *  without decimals ($100), fractional values render with two
@@ -76,28 +247,60 @@ export function SuperChatComposer({
   const isCharity = recipient === "CHARITY";
 
   // Platform detection drives the mobile-app markup. `amount` is
-  // always the BASE web-equivalent dollar value; `displayAmount` is
-  // what the user actually pays (= base on web, = base × 1.15 on
-  // native iOS/Android). Mobile *web* sees the web price.
+  // always the BASE web-equivalent dollar value. The 15% markup exists to
+  // cover the Apple/Google store fee, which only applies to the CARD rail
+  // (in-app billing) — an on-chain USDC transfer pays no store, so USDC is
+  // always priced and split at base (75/25), on every platform. The card
+  // price on native iOS/Android is shown on the card button.
   const platform = usePlatform();
   const isMobileApp = isMobileAppPlatform(platform);
-  const displayAmount = isMobileApp ? applyMobileMarkup(amount) : amount;
-  // Per-side breakdown (USD) — drives the green "Creator receives"
-  // line. On mobile we use the dedicated mobile split so the numbers
-  // match what the backend will actually record on the row:
-  //   $100 base → creator $65.50, platform $15.00 (Apple/Google $34.50).
-  // On web we keep the standard 75/25.
-  const mobileSplit = isMobileApp
-    ? splitMobileSuperChatCents(amount * 100)
-    : null;
-  const creatorReceivesUsd =
-    mobileSplit != null
-      ? mobileSplit.creatorCents / 100
-      : amount * (CREATOR_PCT / 100);
-  const platformFeeUsd =
-    mobileSplit != null
-      ? mobileSplit.platformCents / 100
-      : amount * ((100 - CREATOR_PCT) / 100);
+  const displayAmount = amount;
+  const cardAmount = isMobileApp ? applyMobileMarkup(amount) : amount;
+  const creatorReceivesUsd = amount * (CREATOR_PCT / 100);
+  const platformFeeUsd = amount * ((100 - CREATOR_PCT) / 100);
+
+  // What the server will actually do, read from GET …/super-chats: whether
+  // the CARD rail is switched on (it answers 503 CARD_CHECKOUT_DISABLED
+  // otherwise) and where a HOST tip's creator leg goes (null = the host has
+  // no payout wallet, so the server routes it to the platform treasury).
+  // Card stays hidden until the server says it's on.
+  const [cardEnabled, setCardEnabled] = useState(false);
+  const [hostPayoutConfigured, setHostPayoutConfigured] = useState<
+    boolean | undefined
+  >(undefined);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/streams/${streamId}/super-chats`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { cardEnabled?: boolean; hostPayoutConfigured?: boolean } | null) => {
+        if (cancelled || !d) return;
+        setCardEnabled(d.cardEnabled === true);
+        if (typeof d.hostPayoutConfigured === "boolean") {
+          setHostPayoutConfigured(d.hostPayoutConfigured);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [streamId]);
+
+  // A tip sent earlier whose confirm never landed (tab closed, RPC lag):
+  // resume it against the SAME row on open instead of letting the viewer
+  // pay again.
+  const [resuming, setResuming] = useState(false);
+  const resumedRef = useRef(false);
+  useEffect(() => {
+    if (resumedRef.current) return;
+    resumedRef.current = true;
+    const pending = readPending(streamId);
+    if (!pending) return;
+    setResuming(true);
+    resumePending(streamId, pending).then(({ message }) => {
+      setResuming(false);
+      setError(message);
+    });
+  }, [streamId]);
 
   // Lock body scroll while open.
   useEffect(() => {
@@ -124,26 +327,81 @@ export function SuperChatComposer({
           clientPlatform: platform,
           message:
             message.trim() ||
-            `${fmtUsd(displayAmount)} super chat`,
+            `${fmtUsd(cardAmount)} super chat`,
           method: "CARD",
           recipient,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Card checkout failed");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data.error === "CARD_CHECKOUT_DISABLED") setCardEnabled(false);
+        throw new Error(data.detail ?? "Card checkout failed");
+      }
       if (data.checkoutUrl) {
         window.location.href = data.checkoutUrl;
       }
-    } catch (e: any) {
-      setError(e?.message ?? "Card checkout failed");
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Card checkout failed");
       setBusy(null);
     }
   }
 
   async function payUsdc() {
+    const stale = readPending(streamId);
+    if (stale) {
+      // Re-check rather than refusing outright: an entry whose transfer
+      // expired or failed is cleared here and the new payment proceeds.
+      setBusy("USDC");
+      const { done, message } = await resumePending(streamId, stale);
+      setBusy(null);
+      if (!done || readPending(streamId)) {
+        setError(
+          message ??
+            "Your last Super Chat is still being confirmed — close and reopen this in a moment instead of sending it again."
+        );
+        return;
+      }
+      // Resolved (confirmed, dropped or handed to support): say why and let
+      // the viewer press Send again deliberately for a new tip.
+      setError(
+        message ?? "Your last Super Chat just confirmed. Press Send again for a new one."
+      );
+      return;
+    }
     setError(null);
     setBusy("USDC");
+    let sent: PendingTip | null = null;
     try {
+      const [
+        { Connection, PublicKey, Transaction },
+        splToken,
+      ] = await Promise.all([
+        import("@solana/web3.js"),
+        import("@solana/spl-token"),
+      ]);
+
+      // Signer: the Sigma Wallet (embedded, published by SigmaWalletBridge)
+      // first — the wallet every other USDC rail signs with — and the
+      // Phantom extension only as a fallback for accounts without one.
+      const sigmaSigner = readWindowSigner();
+      type PhantomLike = {
+        isPhantom?: boolean;
+        connect: () => Promise<{ publicKey: { toString(): string } }>;
+        signAndSendTransaction: (
+          tx: InstanceType<typeof Transaction>
+        ) => Promise<{ signature?: string } | string>;
+      };
+      const w = window as unknown as {
+        phantom?: { solana?: PhantomLike };
+        solana?: PhantomLike;
+      };
+      const phantom = sigmaSigner ? null : (w.phantom?.solana ?? w.solana ?? null);
+      if (!sigmaSigner && !phantom?.isPhantom) {
+        throw new Error(
+          "No wallet ready to sign. Sign in to your Sigma Wallet (or connect Phantom) and try again."
+        );
+      }
+
       const initRes = await fetch(`/api/streams/${streamId}/super-chats`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -162,94 +420,170 @@ export function SuperChatComposer({
         throw new Error(initData.error ?? "USDC checkout failed");
       }
 
-      const phantom =
-        (window as any).phantom?.solana ?? (window as any).solana;
-      if (!phantom?.isPhantom) {
-        throw new Error(
-          "Phantom not detected. Connect Phantom in the top sidebar or pay with card instead."
-        );
-      }
-
-      const [{ Connection, PublicKey, Transaction }, splToken] =
-        await Promise.all([
-          import("@solana/web3.js"),
-          import("@solana/spl-token"),
-        ]);
-      const connect = await phantom.connect();
-      const sender = new PublicKey(connect.publicKey.toString());
+      const sender = sigmaSigner
+        ? new PublicKey(sigmaSigner.address)
+        : new PublicKey((await phantom!.connect()).publicKey.toString());
       const mint = new PublicKey(initData.usdc.mint);
-      const conn = new Connection(SOLANA_RPC_URL);
-      const senderAta = await splToken.getAssociatedTokenAddress(mint, sender);
+      const conn = new Connection(SOLANA_RPC_URL, "confirmed");
+      const senderAta = splToken.getAssociatedTokenAddressSync(mint, sender);
 
-      // Build BOTH transfers (creator share + platform share) into one tx
-      // so the split is atomic — either both legs land or neither does.
-      // Falls back to the legacy single-destination payload if the API
-      // didn't return the split (older /super-chats response shape).
+      // Build every leg (creator share + platform share, or the single
+      // charity leg) into ONE tx so the split is atomic. Each destination's
+      // USDC account is created idempotently first (payer = sender): a
+      // creator whose payout wallet has never held USDC has no token
+      // account, and a bare transfer to it fails in simulation.
       const split = initData.usdc.split;
+      const legs: { wallet: string; atomic: number }[] = split
+        ? [split.creator, split.platform]
+        : [
+            {
+              wallet: initData.usdc.destination,
+              atomic: initData.usdc.amountAtomic,
+            },
+          ];
       const tx = new Transaction();
-      if (split) {
-        const creatorRecipient = new PublicKey(split.creator.wallet);
-        const platformRecipient = new PublicKey(split.platform.wallet);
-        const creatorAta = await splToken.getAssociatedTokenAddress(
+      for (const leg of legs) {
+        if (!leg || !(Number(leg.atomic) > 0)) continue;
+        const owner = new PublicKey(leg.wallet);
+        const destAta = splToken.getAssociatedTokenAddressSync(
           mint,
-          creatorRecipient
-        );
-        const platformAta = await splToken.getAssociatedTokenAddress(
-          mint,
-          platformRecipient
+          owner,
+          true
         );
         tx.add(
-          splToken.createTransferInstruction(
-            senderAta,
-            creatorAta,
+          splToken.createAssociatedTokenAccountIdempotentInstruction(
             sender,
-            BigInt(split.creator.atomic)
+            destAta,
+            owner,
+            mint
           )
         );
         tx.add(
           splToken.createTransferInstruction(
             senderAta,
-            platformAta,
+            destAta,
             sender,
-            BigInt(split.platform.atomic)
-          )
-        );
-      } else {
-        const recipient = new PublicKey(initData.usdc.destination);
-        const recipientAta = await splToken.getAssociatedTokenAddress(
-          mint,
-          recipient
-        );
-        tx.add(
-          splToken.createTransferInstruction(
-            senderAta,
-            recipientAta,
-            sender,
-            BigInt(initData.usdc.amountAtomic)
+            BigInt(Math.round(Number(leg.atomic)))
           )
         );
       }
       tx.feePayer = sender;
-      const { blockhash } = await conn.getLatestBlockhash();
-      tx.recentBlockhash = blockhash;
-      const signed = await phantom.signAndSendTransaction(tx);
-      const txHash = signed.signature ?? signed;
+      const latest = await conn.getLatestBlockhash("confirmed");
+      tx.recentBlockhash = latest.blockhash;
 
-      const confirmRes = await fetch(
-        `/api/streams/${streamId}/super-chats/${initData.superChat.id}/confirm`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ txHash }),
-        }
-      );
-      if (!confirmRes.ok) {
-        const data = await confirmRes.json().catch(() => ({}));
-        throw new Error(data.error ?? "Confirmation failed");
+      let txHash: string;
+      if (sigmaSigner) {
+        const signed = await sigmaSigner.signTransaction(tx);
+        txHash = await conn.sendRawTransaction(signed.serialize(), {
+          preflightCommitment: "confirmed",
+        });
+      } else {
+        const signedRes = await phantom!.signAndSendTransaction(tx);
+        txHash =
+          typeof signedRes === "string" ? signedRes : String(signedRes.signature);
       }
+      // From here on money may have moved: remember the row + signature so
+      // a failure below resumes confirm instead of inviting a second payment.
+      sent = {
+        scid: initData.superChat.id,
+        txHash,
+        lastValidBlockHeight: latest.lastValidBlockHeight,
+        sentAt: Date.now(),
+      };
+      writePending(streamId, sent);
+
+      // Wait for the transfer to land before asking the server to verify
+      // it — a just-submitted signature reads as null on the RPC and the
+      // confirm route would answer PAYMENT_NOT_VERIFIED.
+      const conf = await Promise.race([
+        conn.confirmTransaction(
+          {
+            signature: txHash,
+            blockhash: latest.blockhash,
+            lastValidBlockHeight: latest.lastValidBlockHeight,
+          },
+          "confirmed"
+        ),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new ConfirmPendingError("Confirmation timed out")),
+            CONFIRM_TIMEOUT_MS
+          )
+        ),
+      ]);
+      if (conf.value.err) {
+        // Failed on chain — nothing moved; this row can never verify.
+        writePending(streamId, null);
+        sent = null;
+        throw new Error("The transfer failed on-chain. Nothing was charged.");
+      }
+
+      await confirmWithRetry(streamId, sent);
       onClose();
-    } catch (e: any) {
-      setError(e?.message ?? "USDC checkout failed");
+    } catch (err: unknown) {
+      const e = err as { name?: string; message?: string } | null;
+      // Expiry is checked FIRST: the pending entry already exists by the
+      // time confirmTransaction throws. But confirmTransaction's block-height
+      // strategy throws as soon as the polled height passes
+      // lastValidBlockHeight WITHOUT a final signature check — a transfer
+      // that landed but whose websocket notification was missed (or lost
+      // the race at the boundary) also lands here. So ask the chain before
+      // promising "nothing was charged": only a "dropped" verdict clears the
+      // entry; a found signature resumes confirm like the timeout path.
+      const expired =
+        e?.name === "TransactionExpiredBlockheightExceededError" ||
+        (typeof e?.message === "string" &&
+          /block height exceeded|has expired/i.test(e.message));
+      if (expired && !sent) {
+        // Never reached the send — no signature, nothing could have moved.
+        setError(
+          "The transaction expired before it was sent — nothing was charged. You can safely try again."
+        );
+      } else if (expired && sent) {
+        const status = await settlePendingStatus(sent);
+        if (status === "dropped") {
+          writePending(streamId, null);
+          setError(
+            "The transaction expired before confirming — nothing was charged. You can safely try again."
+          );
+        } else {
+          // Signature found on chain (or the RPC couldn't tell): keep the
+          // pending entry and try to confirm the SAME row + signature.
+          try {
+            await confirmWithRetry(streamId, sent);
+            onClose();
+            return;
+          } catch (confirmErr: unknown) {
+            if (confirmErr instanceof ConfirmPendingError) {
+              setError(
+                "Your payment was sent and is still settling. Don't send it again — reopen Super Chats in a minute and it will be confirmed automatically."
+              );
+            } else {
+              setError(
+                confirmErr instanceof Error
+                  ? confirmErr.message
+                  : "USDC checkout failed"
+              );
+            }
+          }
+        }
+      } else if (sent && readPending(streamId)) {
+        // Timed out or confirm couldn't verify yet: ask the chain whether
+        // the transfer can still land before promising it will.
+        const status = await settlePendingStatus(sent);
+        if (status === "dropped") {
+          writePending(streamId, null);
+          setError(
+            "The transfer didn't land on-chain — nothing was charged. You can safely try again."
+          );
+        } else {
+          setError(
+            "Your payment was sent and is still settling. Don't send it again — reopen Super Chats in a minute and it will be confirmed automatically."
+          );
+        }
+      } else {
+        setError(e?.message ?? "USDC checkout failed");
+      }
       setBusy(null);
     }
   }
@@ -286,24 +620,18 @@ export function SuperChatComposer({
             longer "Apple/Google fees" explainer lives below the
             price breakdown so the user has full context once they
             start interacting with the slider. */}
-        {isMobileApp && (
+        {isMobileApp && cardEnabled && (
           <p className="px-5 pb-2 -mt-1 text-center text-[10.5px] text-ink-500 leading-snug">
             {MOBILE_SUPER_CHAT_DISCLAIMER}
           </p>
         )}
 
-        {/* Big amount display + creator earnings preview.
-            On web: the big number IS the slider value. The breakdown
-            below shows the standard 75 / 25 split.
-            On native iOS / Android: the big number shows the
-            marked-up gross (slider value × 1.15), so the user sees
-            exactly what they'll be charged. The breakdown line uses
-            the mobile split — platform takes $15 (15% of base),
-            creator gets $65.50 (gross × 70% net of Apple/Google,
-            minus the platform's $15) on a $100-base tip. The label
-            below the price flips between "USDC" (web/desktop default
-            payment) and "USD" on mobile (since IAP/Apple Pay does
-            not transact in stablecoins). */}
+        {/* Big amount display + creator earnings preview. The big number
+            is the USDC amount (= the slider value on every platform — an
+            on-chain transfer pays no app-store fee, so there is no mobile
+            markup on this rail). The breakdown shows the 75 / 25 split the
+            server quotes for USDC. The card price, which IS marked up inside
+            the native iOS / Android wrapper, is shown on the card button. */}
         <div className="text-center px-5 pb-2">
           <div
             className="text-5xl font-extrabold tabular-nums leading-none"
@@ -318,7 +646,7 @@ export function SuperChatComposer({
             {fmtUsd(displayAmount)}
           </div>
           <div className="text-[11px] uppercase tracking-widest text-ink-400 font-bold mt-1">
-            {isMobileApp ? "USD" : "USDC"}
+            USDC
           </div>
           {amount > 0 && (
             <div className="mt-2 text-[11px] text-ink-300">
@@ -373,6 +701,13 @@ export function SuperChatComposer({
               title={hostUsername ? `@${hostUsername}` : "Host wallet"}
               subtitle="75% to creator · 25% platform"
               wallet={hostWalletAddress ?? null}
+              hostPayout={
+                hostPayoutConfigured === undefined
+                  ? "unknown"
+                  : hostPayoutConfigured
+                    ? "configured"
+                    : "treasury"
+              }
               icon={<User size={14} />}
               accent="white"
             />
@@ -415,7 +750,7 @@ export function SuperChatComposer({
           <div className="flex justify-between text-[10px] text-ink-500 font-bold tabular-nums">
             <span>$0</span>
             <span>
-              {fmtUsd(isMobileApp ? applyMobileMarkup(MAX_USD) : MAX_USD)}
+              {fmtUsd(MAX_USD)}
             </span>
           </div>
         </div>
@@ -427,7 +762,7 @@ export function SuperChatComposer({
             math stays consistent regardless of platform. */}
         <div className="px-4 pb-3 flex flex-wrap gap-1.5">
           {QUICK_AMOUNTS.map((v) => {
-            const chipDisplay = isMobileApp ? applyMobileMarkup(v) : v;
+            const chipDisplay = v;
             return (
               <button
                 key={v}
@@ -461,11 +796,15 @@ export function SuperChatComposer({
         </div>
 
         {/* Send buttons — USDC primary, card secondary */}
-        <div className="px-4 pb-2 grid grid-cols-2 gap-2">
+        <div
+          className={
+            "px-4 pb-2 grid gap-2 " + (cardEnabled ? "grid-cols-2" : "grid-cols-1")
+          }
+        >
           <button
             type="button"
             onClick={payUsdc}
-            disabled={busy !== null || amount <= 0}
+            disabled={busy !== null || resuming || amount <= 0}
             className="h-12 rounded-2xl bg-white text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-ink-200 transition disabled:opacity-50"
           >
             {busy === "USDC" ? (
@@ -475,10 +814,11 @@ export function SuperChatComposer({
             )}
             Send USDC
           </button>
+          {cardEnabled && (
           <button
             type="button"
             onClick={payCard}
-            disabled={busy !== null || amount <= 0}
+            disabled={busy !== null || resuming || amount <= 0}
             className="h-12 rounded-2xl border border-white text-white font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-ink-800 transition disabled:opacity-50"
           >
             {busy === "CARD" ? (
@@ -486,18 +826,21 @@ export function SuperChatComposer({
             ) : (
               <CreditCard size={16} />
             )}
-            Pay with card
+            {isMobileApp ? `Card ${fmtUsd(cardAmount)}` : "Pay with card"}
           </button>
+          )}
         </div>
 
-        {/* Wallet logos legend */}
+        {/* Signer legend — payUsdc signs with the Sigma Wallet and falls
+            back to Phantom only without one. (An EVM wallet can't sign an
+            SPL transfer, so none is listed.) */}
         <div className="px-4 pb-3 flex items-center gap-2 text-[11px] text-ink-400">
-          <span>Connected wallet</span>
-          <PhantomLogo size={14} />
-          <span>Phantom</span>
+          <span>Signs with</span>
+          <SigmaMark size={14} />
+          <span>Sigma Wallet</span>
           <span className="text-ink-600">·</span>
-          <MetaMaskLogo size={14} />
-          <span>MetaMask</span>
+          <PhantomLogo size={14} />
+          <span>Phantom fallback</span>
         </div>
 
         {error && (
@@ -511,20 +854,21 @@ export function SuperChatComposer({
               wrapped iOS / Android app. On the website (including
               mobile Safari / Chrome) the user is already on the
               cheaper price, so this paragraph is omitted. */}
-          {isMobileApp && (
+          {isMobileApp && cardEnabled && (
             <p>
               <span className="font-bold text-white">
-                Mobile app price includes Apple/Google fees.
+                Card price in the mobile app includes Apple/Google fees.
               </span>{" "}
-              Best price is on the website.
+              USDC tips are priced the same everywhere.
             </p>
           )}
           <p>
             <span className="font-bold text-white">Disclaimer.</span>{" "}
             Creators receive 75% of Super Chat payments. The platform takes 25%.
-            Payments are processed via USDC or Stripe card and may be subject
-            to network fees. Cryptocurrency is volatile — only contribute what
-            you can afford to lose. Super Chats are non-refundable once paid.
+            {cardEnabled
+              ? " Payments are processed via USDC or Stripe card and may be subject to network fees."
+              : " Payments are sent in USDC on Solana and may be subject to network fees."}{" "}
+            Cryptocurrency is volatile — only contribute what you can afford to lose. Super Chats are non-refundable once paid.
           </p>
         </div>
       </div>
@@ -545,6 +889,7 @@ function RecipientCard({
   title,
   subtitle,
   wallet,
+  hostPayout = "configured",
   icon,
   accent,
   disabled = false,
@@ -555,6 +900,10 @@ function RecipientCard({
   title: string;
   subtitle: string;
   wallet: string | null;
+  /** HOST only, when no address is shown: where the creator leg goes —
+   *  the host's payout wallet, the platform treasury (host has none), or
+   *  not known yet. The copy must not claim a destination it can't back. */
+  hostPayout?: "configured" | "treasury" | "unknown";
   icon: React.ReactNode;
   accent: "white" | "pink";
   /** When true, the card is dimmed + non-interactive so viewers can
@@ -623,7 +972,11 @@ function RecipientCard({
         ) : (
           <span className="block mt-1 text-[11px] text-ink-500 italic">
             {kind === "HOST"
-              ? "Host hasn't set a personal wallet — falls back to platform treasury."
+              ? hostPayout === "configured"
+                ? "Paid to the host's payout wallet."
+                : hostPayout === "treasury"
+                  ? "Host has no payout wallet yet — the creator share goes to the Sigma treasury."
+                  : "Paid to the host's payout wallet, or the Sigma treasury if they haven't set one."
               : "Host hasn't added a charity wallet for this space yet."}
           </span>
         )}

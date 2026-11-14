@@ -43,7 +43,11 @@ const ERR: Record<string, string> = {
   FORBIDDEN: "Only the poster can do that.",
   NOT_APPROVED: "Your submission isn't approved yet.",
   NOT_SUBMITTED: "That submission was withdrawn or already handled.",
-  CLAIMS_IN_FLIGHT: "Workers are on this bounty — it can't be canceled now.",
+  CLAIMS_IN_FLIGHT: "Workers are on this bounty — decline submissions you won't approve, or wait for active workers.",
+  DECLINED: "The poster declined your submission on this bounty.",
+  PAST_ESCROW_DEADLINE: "Not enough time left — this bounty's escrow deadline lands before your work window would end.",
+  APPROVED_ONCHAIN: "The poster already approved you on chain — redeem your share instead.",
+  SETTLE_FAILED: "Couldn't record that just now — your transaction is saved, retry in a moment.",
   ESCROW_NOT_DEPLOYED: "Escrow is unavailable on this network right now — try again shortly.",
   ALREADY_SETTLED: "That share was already settled.",
   BAD_STATE: "That action isn't available anymore — refresh and try again.",
@@ -167,6 +171,31 @@ export function BagWorkPageLayout({
     }
   }, []);
 
+  // ── STASHED REFUND SIGNATURES, PER BOUNTY ──
+  // A refund that confirmed on chain but whose cancel POST did not record it
+  // (a worker claimed mid-confirm, a network drop, a closed tab) lives only in
+  // localStorage. BountyCard needs to know, so it can offer "Finish cancel"
+  // even when live claims hide the normal Cancel button. Rescanned whenever
+  // the board's rows change and after every action (the stash is written and
+  // cleared inside doSimpleAction, which does not always refetch).
+  const [cancelStashed, setCancelStashed] = useState<ReadonlySet<string>>(() => new Set());
+  const rescanCancelStashes = useCallback(() => {
+    const ids = new Set<string>();
+    try {
+      for (const b of [...available, ...mine]) {
+        if (b.viewerIsPoster && window.localStorage.getItem(`sigma:bagwork:cancel:${b.id}`)) {
+          ids.add(b.id);
+        }
+      }
+    } catch {
+      /* localStorage unavailable — nothing to resume */
+    }
+    setCancelStashed(ids);
+  }, [available, mine]);
+  useEffect(() => {
+    rescanCancelStashes();
+  }, [rescanCancelStashes]);
+
   // Register the Top Earners rail into the AppShell right slot.
   const { setRightRail } = useRightRailOverride();
   useEffect(() => {
@@ -282,7 +311,21 @@ export function BagWorkPageLayout({
       // window shrinks from the lifetime of a stale tab to the few hundred
       // milliseconds between this answer and the signature. Only cancel needs
       // it: it is the one action that moves money before the server is asked.
+      //
+      // SKIPPED when a refund signature is already stashed: the money has
+      // already moved, and the preflight would 409 CLAIMS_IN_FLIGHT on any
+      // live claim — blocking the signature-carrying POST, the only thing
+      // that can record the refund (the server accepts it whatever the claim
+      // state). The preflight only matters before a FRESH refund is signed.
+      let refundStashed = false;
       if (kind === "cancel") {
+        try {
+          refundStashed = !!window.localStorage.getItem(`sigma:bagwork:cancel:${bounty.id}`);
+        } catch {
+          /* localStorage unavailable — no stash to resume */
+        }
+      }
+      if (kind === "cancel" && !refundStashed) {
         const pre = await fetch(`/api/bagwork/bounties/${bounty.id}/cancel`, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -307,6 +350,16 @@ export function BagWorkPageLayout({
       // is the success end-state, not a failure — the money moved and the row
       // is settled; clear the stash and refetch quietly.
       const alreadyDone = !res.ok && data.error === "ALREADY_SETTLED";
+      // A stashed signature the server proves FAILED on chain can never
+      // settle — drop it so the next click signs fresh instead of resending
+      // the same dead signature forever.
+      if (!res.ok && data.error === "TX_FAILED" && (kind === "redeem" || kind === "cancel")) {
+        try {
+          window.localStorage.removeItem(`sigma:bagwork:${kind}:${bounty.id}`);
+        } catch {
+          /* ignore */
+        }
+      }
       if (!res.ok && !alreadyDone) throw new Error(prettyErr(data));
       if (kind === "redeem" || kind === "cancel") {
         try {
@@ -321,6 +374,7 @@ export function BagWorkPageLayout({
       flashMsg(e instanceof Error ? e.message : "Failed", "err");
     } finally {
       setBusyId(null);
+      if (kind === "cancel") rescanCancelStashes();
     }
   }
 
@@ -445,7 +499,7 @@ export function BagWorkPageLayout({
             </button>
           ) : (
             <Link
-              href="/subscribe"
+              href="/renew?kind=matrix"
               className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-extrabold uppercase tracking-wide text-ink-300 ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out hover:-translate-y-px hover:bg-ink-700 hover:text-white"
             >
               <Lock size={14} /> Create bounty
@@ -487,7 +541,13 @@ export function BagWorkPageLayout({
         ) : (
           <div className="grid gap-x-4 gap-y-6 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]">
             {filtered.map((b) => (
-              <BountyCard key={b.id} bounty={b} busy={busyId === b.id} onAction={onAction} />
+              <BountyCard
+                key={b.id}
+                bounty={b}
+                busy={busyId === b.id}
+                cancelPending={cancelStashed.has(b.id)}
+                onAction={onAction}
+              />
             ))}
           </div>
         )}

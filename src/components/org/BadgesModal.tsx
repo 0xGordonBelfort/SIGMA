@@ -528,10 +528,23 @@ export function BadgesModal({
       }),
     });
     if (res.status === 409) {
-      // ALREADY_SUBSCRIBED (Stripe-side) — not an error.
-      setUsdcStatus("idle");
-      setMatrixStatus("active");
-      return;
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      // ONLY ALREADY_SUBSCRIBED (a live Stripe sub) means "you're active".
+      // Every other 409 — SIGNATURE_ALREADY_USED, which the replay guard
+      // also answers when its own DB write blips (it fails closed) — is
+      // NOT a subscription: it used to flip the card to Active and drop
+      // the Retry-verification state while no Subscription row existed.
+      // Throw so the caller lands in the "unknown → retry" state.
+      if (data?.error === "ALREADY_SUBSCRIBED") {
+        setUsdcStatus("idle");
+        setMatrixStatus("active");
+        return;
+      }
+      throw new Error(
+        data?.error === "SIGNATURE_ALREADY_USED"
+          ? "This payment couldn't be recorded yet."
+          : "The server couldn't record the payment."
+      );
     }
     if (!res.ok) {
       throw new Error(

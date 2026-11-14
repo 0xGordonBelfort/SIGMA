@@ -1,6 +1,7 @@
 // Get + end a stream, manage hosts
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { PublicKey } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, requireUser } from "@/lib/auth";
 import { fanoutGoLive } from "@/lib/notifications";
@@ -307,6 +308,19 @@ export async function PATCH(
     // creator can advertise / change a charity wallet mid-stream without
     // ending the space. Empty string is treated as "clear it".
     const next = (body.charityWalletAddress ?? "").trim();
+    // Must be a real Solana address: the composer builds an SPL transfer to
+    // it and the confirm route verifies against it — any other string turns
+    // every charity tip into a failed transaction or a stranded PENDING row.
+    if (next.length > 0) {
+      try {
+        new PublicKey(next);
+      } catch {
+        return NextResponse.json(
+          { error: "INVALID_CHARITY_WALLET" },
+          { status: 400 }
+        );
+      }
+    }
     const updated = await prisma.stream.update({
       where: { id },
       data: { charityWalletAddress: next.length > 0 ? next : null } as any,

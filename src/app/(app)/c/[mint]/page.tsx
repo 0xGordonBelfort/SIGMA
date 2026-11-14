@@ -37,6 +37,7 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { findExternalCommunity } from "@/lib/communities/externalCommunity";
 import { safeDecodeURIComponent } from "@/lib/safeDecode";
+import { normalizeMintParam } from "@/lib/launchpad/mintParam";
 import { getCurrentUser } from "@/lib/auth";
 import { checkCommunityAccessForUser } from "@/lib/communities/gate";
 import { CommunityPage } from "@/components/communities/CommunityPage";
@@ -59,7 +60,12 @@ export default async function TokenCommunityPage({
   const { mint: rawMint } = await params;
   // A chain-scoped external mint ("base:0x…", beta item 21) arrives
   // percent-encoded in the path; a base58 or 0x mint decodes to itself.
-  const mint = safeDecodeURIComponent(rawMint);
+  // A checksummed 0x address is lowercased for the TokenLaunch lookup only —
+  // Robinhood rows are stored that way. The external-community path below gets
+  // the DECODED ORIGINAL: MarketToken.tokenAddress is stored as DexScreener
+  // returns it (EIP-55 checksummed on EVM) and matched exactly.
+  const decodedMint = safeDecodeURIComponent(rawMint);
+  const mint = normalizeMintParam(decodedMint);
 
   const launch = await prisma.tokenLaunch.findUnique({
     where: { mint },
@@ -98,7 +104,9 @@ export default async function TokenCommunityPage({
     // the page hands CommunityPage an already-joined, ungated, chat-on room
     // and the creator's identity. No pre-launch board, no dev wallet, no
     // market-cap stats (nothing indexes an external pair here).
-    const external = await findExternalCommunity(mint);
+    const external =
+      (await findExternalCommunity(decodedMint)) ??
+      (decodedMint !== mint ? await findExternalCommunity(mint) : null);
     if (external) {
       const viewer = await getCurrentUser();
       return (

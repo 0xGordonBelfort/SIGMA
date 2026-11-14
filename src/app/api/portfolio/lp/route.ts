@@ -3,8 +3,9 @@
 // token balance and the pool state on-chain, and derives the position value +
 // pool share. Empty when the wallet provides no liquidity anywhere.
 //
-// feesEarnedUsd / aprPct are 0 for now — per-position fee accrual isn't tracked
-// yet (would need an LP-events indexer); value + share are real.
+// feesEarnedUsd / aprPct are NULL — per-position fee accrual isn't tracked
+// yet (would need an LP-events indexer), and the row renders "—" rather than a
+// confident "$0 fees · APR 0.0%"; value + share are real.
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
@@ -16,6 +17,7 @@ import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
 import { lpPositionValueUsd } from "@/lib/launchpad/lpValuation";
 import type { LpPositionVM } from "@/lib/portfolio/types";
 import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 
@@ -29,6 +31,16 @@ function tintFor(s: string): string {
 }
 
 export async function GET(req: Request) {
+  // Audit #33: each call costs one token-account read per wallet plus one pool read per graduated launch.
+  // Session-scoped already (resolvePortfolioOwners), so this only bounds a
+  // runaway client or a signed-in loop. Keyed by IP, ahead of the session read,
+  // so an anonymous flood is turned away without touching the DB either.
+  // Per-instance only — see src/lib/rateLimit.ts. User-specific data: no
+  // public Cache-Control.
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = rateLimit(`portfolio:lp:${ip}`, { max: 30, windowMs: 60_000 });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   // Subject = the signed-in ACCOUNT. See src/lib/portfolio/owners.ts.
   const res_ = await resolvePortfolioOwners(req);
   if (!res_.ok) {
@@ -152,8 +164,8 @@ export async function GET(req: Request) {
           isQuotePool,
         }),
         sharePct: share * 100,
-        feesEarnedUsd: 0,
-        aprPct: 0,
+        feesEarnedUsd: null,
+        aprPct: null,
       });
     } catch {
       // skip this pool on any read/decode error

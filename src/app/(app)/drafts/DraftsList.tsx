@@ -150,6 +150,12 @@ export function DraftsList({ initialDrafts }: { initialDrafts: DraftRow[] }) {
           open
           onClose={() => setEditing(null)}
           initialDraft={{ id: editing.id, body: editing.body ?? "" }}
+          // Re-saving PATCHes this row; mirror the saved row into the list
+          // and move it to the top (the list is newest-updated first), so it
+          // never keeps the old text and the old "Saved … ago".
+          onDraftSaved={(saved) =>
+            setDrafts((d) => [saved, ...d.filter((x) => x.id !== saved.id)])
+          }
           quotedPost={quotedPost}
           quotedLaunch={quotedLaunch}
           onCreated={() => {

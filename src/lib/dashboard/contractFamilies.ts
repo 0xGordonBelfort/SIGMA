@@ -9,12 +9,12 @@
 // several are present for contracts that do not exist in this tree at all.
 // A card that infers liveness from them asserts something false.
 //
-// The repo already contains the cautionary example: src/lib/contracts/
-// contractRegistry.ts is the obvious place to reach for — it is literally the
-// registry of what is deployed and it has a `deployed` flag — and its Big Red
-// entry sets `deployed: true` against an ORPHAN FORK id, citing a path that
-// was deleted. An implementer who wires these cards to it ships a dashboard
-// claiming Big Red is live. Do not.
+// The repo used to contain the cautionary example: src/lib/tokens/
+// contractRegistry.ts was the obvious place to reach for — literally a
+// registry of what is deployed, with a `deployed` flag — and it carried
+// stranded pre-migration program ids and a "Big Red is a stub" note long
+// after both stopped being true. Nothing imported it and it was deleted
+// (audit F258). Do not resurrect a hand-kept registry for these cards.
 //
 // ⚠️ A CHIP MAY BE DOWNGRADED AT RUNTIME, NEVER UPGRADED. If a family is
 // authored "devnet" and its env var is unset in this environment, render "not

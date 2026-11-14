@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { isBagworkEscrowConfigured, verifyClaimTicketOnChain } from "@/lib/bagwork/escrow";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,40 @@ export async function POST(
 
   const gate = rateLimit(`bagwork:abandon:${user.id}`, { max: 30, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // ── On-chain approval guard ──
+  // The poster signs approve_claim on chain BEFORE the DB mirrors APPROVED,
+  // and that mirror can fail (e.g. TICKET_NOT_ONCHAIN on commitment lag).
+  // In that window the claim still reads SUBMITTED here while a ClaimTicket
+  // exists — and redeem is permissionless for the ticket holder. Abandoning
+  // then would leave the DB saying "quit" (slot offered again) while the
+  // chain pays the worker and the next approval fails SlotsFull. So when the
+  // bounty is really escrowed, a live ticket refuses the abandon; an RPC
+  // failure refuses too (we can't rule a ticket out).
+  const live = await prisma.bountyClaim.findFirst({
+    where: { bountyId: id, claimerUserId: user.id, status: { in: ["ACTIVE", "SUBMITTED"] } },
+    select: {
+      bounty: { select: { depositTxSig: true } },
+      claimer: { select: { embeddedWalletAddress: true, walletAddress: true } },
+    },
+  });
+  if (!live) return NextResponse.json({ error: "NO_LIVE_CLAIM" }, { status: 409 });
+  const wallet = live.claimer.embeddedWalletAddress ?? live.claimer.walletAddress;
+  if (live.bounty.depositTxSig && isBagworkEscrowConfigured() && wallet) {
+    const ticket = await verifyClaimTicketOnChain(id, wallet);
+    if (ticket.ok) {
+      return NextResponse.json(
+        {
+          error: "APPROVED_ONCHAIN",
+          message: "The poster already approved you on chain — your share is waiting to be redeemed.",
+        },
+        { status: 409 }
+      );
+    }
+    if (ticket.error !== "TICKET_NOT_ONCHAIN") {
+      return NextResponse.json({ error: ticket.error, message: ticket.message }, { status: ticket.status });
+    }
+  }
 
   const flipped = await prisma.bountyClaim.updateMany({
     where: {

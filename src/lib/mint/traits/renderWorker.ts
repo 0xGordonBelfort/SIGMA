@@ -460,10 +460,25 @@ export async function renderPage(jobId: string): Promise<PageResult> {
   };
 }
 
-/** Claim and advance the oldest unfinished job. Returns null when idle. */
+/** Claim and advance the oldest CLAIMABLE unfinished job. Returns null when
+ *  idle (or when every unfinished job is leased by a live worker). */
 export async function renderNextJob(): Promise<PageResult | null> {
+  // ⚠️ SKIP A LIVE LEASE, DO NOT STOP AT IT. This picked the oldest
+  // QUEUED/RUNNING row unconditionally, so a RUNNING head whose lease was
+  // still live (a worker killed at maxDuration before it released, say) came
+  // back CLAIMED_ELSEWHERE — and the cron breaks on that, so every other
+  // queued collection stalled behind it for up to RENDER_LEASE_MS. The filter
+  // is renderPage's own claim predicate (minus FAILED, which this never
+  // picked), so the row returned here is one renderPage can actually claim.
+  const leaseCutoff = new Date(Date.now() - RENDER_LEASE_MS);
   const job = await prisma.renderJob.findFirst({
-    where: { status: { in: ["QUEUED", "RUNNING"] } },
+    where: {
+      OR: [
+        { status: "QUEUED" },
+        { status: "RUNNING", startedAt: { lt: leaseCutoff } },
+        { status: "RUNNING", startedAt: null },
+      ],
+    },
     orderBy: { createdAt: "asc" },
     select: { id: true },
   });

@@ -33,11 +33,30 @@ import { useCallback, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, TriangleAlert, Wallet, X } from "lucide-react";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { apiErrorMessage, type ApiErrorBody } from "@/lib/ui/toast";
 
 /** Solana base58 — same shape the server's isValidSolana() enforces. */
 const SOLANA_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 type Field = "embeddedWalletAddress" | "walletAddress";
+
+/** PATCH /api/me's machine codes → copy for THIS modal. WALLET_NOT_ATTESTED is
+ *  overridden on purpose (it wins over the route's `detail`): the route's
+ *  sentence talks about "the wallet linker" and "the provider", and the
+ *  person most likely to hit it here just PASTED an address — the server only
+ *  accepts addresses a wallet has confirmed for this account, so the fix we
+ *  can actually offer is "use Connect a wallet" (EmbeddedWalletLinker then
+ *  attests it via /api/wallets/link a moment later, hence "a few seconds").
+ *  The paste path itself stays
+ *  (founder decision); this only makes its refusal readable. */
+const NOT_ATTESTED_MESSAGE =
+  "Sigma can only pair an address your wallet has confirmed for this account, and this one " +
+  "hasn't been. Go Back, use \u201cConnect a wallet\u201d and approve it in your wallet app, " +
+  "then try again in a few seconds.";
+const SAVE_ERRORS: Record<string, string> = {
+  UNAUTHORIZED: "You've been signed out. Sign in again, then retry.",
+  INVALID_BODY: "That doesn't look like a Solana address. Check it and try again.",
+};
 
 export function ChangeWalletModal({
   currentAddress,
@@ -103,11 +122,13 @@ export function ChangeWalletModal({
         credentials: "same-origin",
         body: JSON.stringify({ [field]: pending }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-      };
+      const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
       if (!res.ok) {
-        setError(data.error ?? "Couldn't pair that wallet. Try again.");
+        setError(
+          data.error === "WALLET_NOT_ATTESTED"
+            ? NOT_ATTESTED_MESSAGE
+            : apiErrorMessage(data, SAVE_ERRORS, "Couldn't pair that wallet. Try again.")
+        );
         return;
       }
       router.refresh();

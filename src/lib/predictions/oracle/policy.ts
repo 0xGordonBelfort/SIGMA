@@ -35,6 +35,13 @@ export const DISPUTE_WINDOW_MAX_SEC = 8 * 3600;
  *  a fast market, long enough that "nobody was awake" is not a strategy. */
 export const DISPUTE_WINDOW_MIN_SEC = 15 * 60;
 
+/** 24 hours past resolvesAt with no outcome — the point at which an AUTOMATED
+ *  market whose resolver keeps refusing is treated as stalled, and moderation
+ *  may propose a VOID (with a dispute window) so stakes are not stuck. Long
+ *  enough that a delayed or skipped cron run, or a feed blip, never triggers
+ *  it; see canPropose. */
+export const AUTOMATED_STALL_MS = 24 * 3600 * 1000;
+
 /** Challenger bond as a share of the pot. 1000 = 10%. */
 export const DISPUTE_BOND_BPS_DEFAULT = 1000;
 /** The reward a CORRECT challenger takes on top of their returned bond, as a
@@ -249,8 +256,10 @@ export function settlementGate(
  * May this user propose an outcome?
  *
  * THE CREATOR-AS-ORACLE ELIMINATION, in one function.
- *   AUTOMATED       — nobody. Not the creator, not an admin. The resolver
- *                     computes it or it does not get proposed.
+ *   AUTOMATED       — nobody names a side. Not the creator, not an admin.
+ *                     The resolver computes it or it does not get proposed.
+ *                     The one exception is a VOID by an admin once the
+ *                     resolver has stalled past AUTOMATED_STALL_MS.
  *   BONDED_CREATOR  — the creator, and only against a bond.
  *   DISPUTE_ONLY    — a moderator. Not the creator: with no bond posted there
  *                     is nothing to take off them, which is the exact hole
@@ -261,9 +270,62 @@ export function canPropose(args: {
   isCreator: boolean;
   isAdmin: boolean;
   hasBond: boolean;
+  /** Is the proposal a VOID? Only consulted on the AUTOMATED stall path. */
+  isVoid?: boolean;
+  /** How long the market has sat past its resolution time with no outcome.
+   *  Omitted = unknown, which never opens the stall path. */
+  stalledMs?: number;
+  /** Does the market settle on chain (escrow PDA or PARIMUTUEL engine)?
+   *  Omitted = unknown, which is treated as on-chain: the stall void is a DB
+   *  write, so it only opens when the caller says the DB is the ledger. */
+  isOnChain?: boolean;
 }): { ok: true } | { ok: false; code: string; message: string } {
   switch (args.source) {
     case "AUTOMATED":
+      // ── THE STALL VOID: an AUTOMATED market must not be a dead end ──
+      //
+      // The resolver can refuse forever: no exact source configured (BTC has
+      // no fallback), or the one cron run inside the approximate tolerance
+      // was missed (READING_OUT_OF_WINDOW on every later run). With nobody
+      // allowed to propose, those markets could never void or finalize and
+      // every stake sat behind a shut claim gate with no settlement path.
+      //
+      // The way out is narrow on purpose: an ADMIN may propose a VOID — never
+      // a side — and only once the market has been stalled past
+      // AUTOMATED_STALL_MS. A void refunds every bettor, so it cannot be used
+      // to pick a winner, and the trust claim ("no one names the outcome by
+      // hand") still holds. The caller must open a dispute window on it.
+      //
+      // NEVER FOR AN ON-CHAIN MARKET. An escrow market's DB row stays
+      // UNRESOLVED until the chain's resolve is mirrored, so it "stalls" any
+      // time nobody cranks the permissionless resolve. A DB void there would
+      // finalize CANCELLED while the Market PDA is still Open — the DB
+      // leading the chain — and every claim_refund the UI then offers fails.
+      // An on-chain market's way out of a stall is cranking the chain's own
+      // resolve/void, not a DB write.
+      if (args.isOnChain !== false && args.isAdmin && args.isVoid === true) {
+        return {
+          ok: false,
+          code: "AUTOMATED_ONLY",
+          message:
+            "This market settles on chain. A stalled on-chain market is resolved or voided by its on-chain instruction, not by moderation.",
+        };
+      }
+      if (
+        args.isAdmin &&
+        args.isVoid === true &&
+        args.stalledMs !== undefined &&
+        args.stalledMs >= AUTOMATED_STALL_MS
+      ) {
+        return { ok: true };
+      }
+      if (args.isAdmin && args.isVoid === true) {
+        return {
+          ok: false,
+          code: "AUTOMATED_ONLY",
+          message: `This market resolves from a data feed. Moderation can void it only after it has gone ${AUTOMATED_STALL_MS / 3_600_000} hours past its resolution time without an outcome.`,
+        };
+      }
       return {
         ok: false,
         code: "AUTOMATED_ONLY",

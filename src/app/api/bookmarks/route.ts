@@ -8,7 +8,7 @@ import {
   feedPostInclude,
   shapePosts,
   viewerMaySeePostsOf,
-  visibleAuthorWhere,
+  savedPostsWhere,
 } from "@/lib/posts";
 import { getDemoMode } from "@/lib/demoModeServer";
 
@@ -27,7 +27,7 @@ export async function GET() {
   // reference, not a licence. Same filter the feeds use, with the viewer's own
   // posts still visible.
   const bookmarks = await prisma.bookmark.findMany({
-    where: { userId: user.id, post: visibleAuthorWhere(user.id) },
+    where: { userId: user.id, post: await savedPostsWhere(user.id) },
     orderBy: { createdAt: "desc" },
     // Bookmarks page renders at most 50; 100 leaves headroom while
     // keeping the query bounded for heavy bookmarkers.

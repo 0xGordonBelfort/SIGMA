@@ -161,6 +161,8 @@ async function main() {
   const programs = await import("../src/lib/solana/programs");
   const { readMintTransferInfo } = await import("../src/lib/marketing/client/hookAccounts");
   const { isPaperhandsProgramConfigured } = await import("../src/lib/marketing/pda");
+  const { appendGoldHookAccounts, isGoldHookProgram } = await import("../src/lib/gold/hookAccounts");
+  const { deriveDexPool } = await import("../src/lib/solana/dexPrograms");
   const { describeBigRedBlocker } = programs;
 
   if (!programs.isBigRedConfigured()) {
@@ -258,7 +260,8 @@ async function main() {
       skipped++;
       continue;
     }
-    if (info.hookProgram && !info.hooked) {
+    const goldHooked = isGoldHookProgram(info.hookProgram);
+    if (info.hookProgram && !info.hooked && !goldHooked) {
       console.log(
         `  · ${short}: foreign transfer hook ${info.hookProgram.toBase58()}` +
           (isPaperhandsProgramConfigured() ? "" : " (NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID unset)") +
@@ -276,7 +279,7 @@ async function main() {
     console.log(
       `  → ${short}: AUTO eligible — fire deploys ${(Number(view.plan.pot) / scale).toFixed(4)} ${unit} ` +
         `(split ${view.state.buybackBps / 100}/${100 - view.state.buybackBps / 100})${
-          info.hooked ? " — Token-2022, paper-hands hook" : ""
+          info.hooked ? " — Token-2022, paper-hands hook" : goldHooked ? " — Token-2022, Gold hook" : ""
         }`
     );
     if (!EXECUTE) continue;
@@ -297,6 +300,13 @@ async function main() {
           creator,
           tokenProgram: info.tokenProgram,
         });
+      } else if (goldHooked) {
+        // The composite hook (every post-pivot launch): pool → creator for the
+        // two swaps, Big Red vault → pool for the LP deposit (useSigma.executeBigRed).
+        const [poolPda] = deriveDexPool(mint);
+        const [bigRedVault] = programs.deriveBigRedVault(mint);
+        appendGoldHookAccounts(ix, mint, poolPda, creator);
+        appendGoldHookAccounts(ix, mint, bigRedVault, poolPda);
       }
       // A split market's record + team fee vault (DEX id) for the inner swaps
       // (review 2026-11-01). The creator's DEX vault is in the builder's tail.

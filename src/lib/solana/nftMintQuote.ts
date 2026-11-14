@@ -44,3 +44,14 @@ export function withinTolerance(paid: bigint, expected: bigint): boolean {
   const diff = paid > expected ? paid - expected : expected - paid;
   return diff * 10_000n <= expected * BigInt(MINT_PRICE_TOLERANCE_BPS);
 }
+
+/** The USD price a paid mint charges, or null when the collection has no SOL
+ *  leg at all. A null `mintPriceMicroUsd` is NOT "free": it was free only when
+ *  the legacy `mintPrice` is zero too (a collection created with a blank
+ *  price). A drop priced in DIAMONDS or in legacy lamports has a non-zero
+ *  `mintPrice` and no USD figure — treating it as 0 minted it for the network
+ *  fee alone (audit F011), so both mint routes refuse it instead. */
+export function mintPriceMicroUsdOrNull(c: { mintPriceMicroUsd: bigint | null; mintPrice: bigint }): bigint | null {
+  if (c.mintPriceMicroUsd != null) return c.mintPriceMicroUsd;
+  return c.mintPrice === 0n ? 0n : null;
+}

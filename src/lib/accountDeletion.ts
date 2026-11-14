@@ -168,7 +168,241 @@ export async function accountDeletionBlocker(
     };
   }
 
+  // ── BAG WORK BOUNTIES CASCADE BOTH WAYS, AND OTHER PEOPLE ARE OWED ──
+  // Bounty.poster and BountyClaim.claimer are onDelete: Cascade, and
+  // BountyClaim.bounty cascades too. Deleting a poster with a live listing
+  // removes the Bounty row and EVERY claim on it — including other workers'
+  // APPROVED claims waiting to redeem — and /redeem and /cancel both need that
+  // row, so the escrow PDA's reward is stranded with no off-chain record.
+  // Deleting a worker mid-claim drops a claim the poster may be reviewing.
+  // Refused until the listing is settled (completed / canceled + refunded) and
+  // the worker has no claim in flight.
+  const LIVE_CLAIM = ["ACTIVE", "SUBMITTED", "APPROVED"] as const;
+  const [liveBountiesPosted, liveClaimsOnOwnBounties, liveClaimsHeld] =
+    await Promise.all([
+      prisma.bounty.count({
+        where: {
+          posterUserId: userId,
+          OR: [{ status: "OPEN" }, { escrowStatus: "FUNDED" }],
+        },
+      }),
+      prisma.bountyClaim.count({
+        where: {
+          bounty: { posterUserId: userId },
+          status: { in: [...LIVE_CLAIM] },
+        },
+      }),
+      prisma.bountyClaim.count({
+        where: { claimerUserId: userId, status: { in: [...LIVE_CLAIM] } },
+      }),
+    ]);
+  if (liveBountiesPosted > 0 || liveClaimsOnOwnBounties > 0) {
+    return {
+      error: "HAS_LIVE_BOUNTIES",
+      detail:
+        "This account has Bag Work bounties that are still open, funded, or " +
+        "have claims other people are waiting on. Cancel or settle them first " +
+        "— deleting now would strand the escrowed reward and erase other " +
+        "workers' approved claims.",
+      status: 409,
+    };
+  }
+  // ── ROWS THIS ACCOUNT AUTHORED FOR OTHER PEOPLE (admin/founder tooling) ──
+  // OrgWhitelistEntry.addedBy, TesterWhitelist.addedBy and
+  // OrgDiscountCode.createdBy are onDelete: Cascade, and
+  // DiscountRedemption.code cascades from the code. Deleting the admin who
+  // granted them silently revokes other users' org whitelisting (read by
+  // org-billing and the renewals cron), every tester whitelist row with its
+  // funding history, and every discount code plus its redemption records.
+  // Refused until those rows are reassigned — the schema fix (SetNull on a
+  // nullable FK) is a hand-applied migration, not something this path does.
+  const [whitelistGranted, testersGranted, discountCodes] = await Promise.all([
+    prisma.orgWhitelistEntry.count({
+      where: { addedById: userId, userId: { not: userId } },
+    }),
+    prisma.testerWhitelist.count({
+      where: {
+        addedById: userId,
+        OR: [{ userId: null }, { userId: { not: userId } }],
+      },
+    }),
+    prisma.orgDiscountCode.count({ where: { createdById: userId } }),
+  ]);
+  if (whitelistGranted > 0 || testersGranted > 0 || discountCodes > 0) {
+    return {
+      error: "HAS_AUTHORED_GRANTS",
+      detail:
+        "This account created org whitelist entries, tester whitelist rows " +
+        "or discount codes that other people depend on. Deleting it would " +
+        "erase them and their redemption history, so they must be " +
+        "reassigned to another admin first.",
+      status: 409,
+    };
+  }
+
+  if (liveClaimsHeld > 0) {
+    return {
+      error: "HAS_LIVE_BOUNTY_CLAIMS",
+      detail:
+        "This account has a Bag Work claim in progress. Abandon it or let it " +
+        "settle before deleting the account.",
+      status: 409,
+    };
+  }
+
   return null;
+}
+
+/**
+ * ── THE SIGMA WALLETS ARE NOT IN THE USD LEDGER ──
+ * The embedded (Privy) wallets — the Solana one AND the EVM one that backs
+ * Ethereum, Base, BNB, Robinhood and HyperEVM — are keyed to the Supabase auth
+ * user this deletion destroys. Once that auth user is gone, the app can never
+ * reach them again: signing up with the same email mints a NEW Supabase id, a
+ * new Privy user and new wallets. accountDeletionBlocker only reads the USD
+ * ledger, so on-chain holdings were lost without a word.
+ *
+ * What is read, per PRIVY_EMBEDDED Wallet row (plus the legacy
+ * User.embeddedWalletAddress):
+ *  - Solana: SOL, classic + Token-2022 token accounts, and mpl-core assets
+ *    (Sigma's NFT mint path is mpl-core — those are NOT token accounts).
+ *  - EVM: the native balance on each row's chain. ERC-20 balances cannot be
+ *    enumerated without an indexer, so an EVM embedded wallet is NEVER treated
+ *    as provably empty: it always asks for the acknowledgement.
+ *
+ * Self-serve only (the admin path has its own operator judgement): refuses
+ * with EMBEDDED_WALLET_NOT_EMPTY unless the caller explicitly acknowledged the
+ * loss. Any read that fails or cannot cover a holding type counts as "might
+ * hold funds" — the user can still acknowledge and proceed, but is never told
+ * a wallet is empty when we could not establish it.
+ */
+export async function embeddedWalletFundsBlock(
+  userId: string,
+  legacySolanaAddress: string | null,
+  acknowledged: boolean
+): Promise<DeletionBlock | null> {
+  if (acknowledged) return null;
+
+  const rows = await prisma.wallet.findMany({
+    where: { userId, provider: "PRIVY_EMBEDDED" },
+    select: { caip2: true, chainType: true, address: true },
+  });
+  const solanaAddresses = new Set<string>();
+  if (legacySolanaAddress) solanaAddresses.add(legacySolanaAddress);
+  const evmRows: { caip2: string; address: string }[] = [];
+  for (const r of rows) {
+    if (r.chainType === "SOLANA") solanaAddresses.add(r.address);
+    else evmRows.push({ caip2: r.caip2, address: r.address });
+  }
+  if (solanaAddresses.size === 0 && evmRows.length === 0) return null;
+
+  let holds = false; // a read positively found something
+  let uncertain = false; // a read failed, or a holding type can't be read
+
+  if (solanaAddresses.size > 0) {
+    try {
+      const [
+        { PublicKey },
+        { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID },
+        { getConnection },
+        { MPL_CORE_PROGRAM_ID },
+      ] = await Promise.all([
+        import("@solana/web3.js"),
+        import("@solana/spl-token"),
+        import("@/lib/solanaConfig"),
+        import("@metaplex-foundation/mpl-core"),
+      ]);
+      const conn = getConnection();
+      const coreProgram = new PublicKey(MPL_CORE_PROGRAM_ID.toString());
+      for (const address of solanaAddresses) {
+        const owner = new PublicKey(address);
+        const [lamports, classic, t22, coreAssets] = await Promise.all([
+          conn.getBalance(owner),
+          conn.getParsedTokenAccountsByOwner(owner, { programId: TOKEN_PROGRAM_ID }),
+          conn.getParsedTokenAccountsByOwner(owner, { programId: TOKEN_2022_PROGRAM_ID }),
+          // mpl-core AssetV1: byte 0 is Key::AssetV1 (= 1, base58 "2"), the
+          // owner pubkey follows at offset 1. dataSlice length 0 — only the
+          // count matters.
+          conn.getProgramAccounts(coreProgram, {
+            dataSlice: { offset: 0, length: 0 },
+            filters: [
+              { memcmp: { offset: 0, bytes: "2" } },
+              { memcmp: { offset: 1, bytes: owner.toBase58() } },
+            ],
+          }),
+        ]);
+        const nonZeroTokens = [...classic.value, ...t22.value].some((acc) => {
+          const amount = (
+            acc.account.data as {
+              parsed?: { info?: { tokenAmount?: { amount?: string } } };
+            }
+          ).parsed?.info?.tokenAmount?.amount;
+          return typeof amount === "string" && amount !== "0";
+        });
+        if (lamports > 0 || nonZeroTokens || coreAssets.length > 0) holds = true;
+      }
+    } catch (err) {
+      console.error("[accountDeletion] embedded Solana wallet read failed:", err);
+      uncertain = true;
+    }
+  }
+
+  if (evmRows.length > 0) {
+    // ERC-20s are not enumerable here — see the header. Always uncertain.
+    uncertain = true;
+    const [{ chainForCaip2 }, { evmRpcUrl }] = await Promise.all([
+      import("@/lib/wallets/chains"),
+      import("@/lib/wallets/evmRpc"),
+    ]);
+    const nativeReads = await Promise.all(
+      evmRows.map(async ({ caip2, address }) => {
+        const chain = chainForCaip2(caip2);
+        if (!chain) return false;
+        try {
+          const res = await fetch(evmRpcUrl(chain), {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "eth_getBalance",
+              params: [address, "latest"],
+            }),
+            signal: AbortSignal.timeout(5_000),
+          });
+          const json = (await res.json()) as { result?: string };
+          return typeof json.result === "string" && BigInt(json.result) > 0n;
+        } catch (err) {
+          console.error(`[accountDeletion] EVM balance read failed (${caip2}):`, err);
+          return false;
+        }
+      })
+    );
+    if (nativeReads.some(Boolean)) holds = true;
+  }
+
+  if (!holds && !uncertain) return null;
+
+  const solLabel = [...solanaAddresses][0];
+  const where = solLabel
+    ? `Your Sigma Wallet (${solLabel.slice(0, 4)}…${solLabel.slice(-4)})` +
+      (evmRows.length > 0 ? " and your Sigma EVM wallet" : "")
+    : "Your Sigma EVM wallet";
+  return {
+    error: "EMBEDDED_WALLET_NOT_EMPTY",
+    detail: holds
+      ? `${where} still hold${solLabel && evmRows.length > 0 ? "" : "s"} ` +
+        "funds, tokens or NFTs. Deleting your account permanently cuts you " +
+        "off from them — signing up again creates new wallets. Move " +
+        "everything out first, or confirm that you accept losing it."
+      : "We couldn't confirm your Sigma wallets are empty (a balance read " +
+        "failed, or they may hold tokens on Ethereum, Base, BNB or Robinhood " +
+        "that we can't list), so they may still hold funds, tokens or NFTs. " +
+        "Deleting your account permanently cuts you off from them. Move " +
+        "everything out first, or confirm that you accept losing anything " +
+        "left in them.",
+    status: 409,
+  };
 }
 
 /**
@@ -245,6 +479,63 @@ export async function cancelLiveStripeBilling(userId: string): Promise<void> {
       if ((err as { code?: string }).code !== "resource_missing") throw err;
     }
   }
+}
+
+/**
+ * Pause (freeze) or resume (unfreeze) collection on every live Stripe
+ * subscription this user is billed for, including orgs they own.
+ *
+ * A frozen user is treated as signed-out everywhere (getCurrentUser returns
+ * null), so /api/subscriptions/[id]/cancel answers 401 and they can no longer
+ * reach any cancel control — while Stripe kept charging them. Pausing with
+ * `behavior: "void"` stops charges for as long as the freeze lasts and is
+ * fully reversed by unfreezing; nothing is cancelled, because a freeze is not
+ * a deletion. Returns how many subscriptions were touched; THROWS on a Stripe
+ * failure so the caller can report it (the freeze itself still stands).
+ */
+export async function setLiveStripeBillingPaused(
+  userId: string,
+  paused: boolean
+): Promise<number> {
+  const [stripeSubs, ownedOrgs] = await Promise.all([
+    prisma.subscription.findMany({
+      where: {
+        userId,
+        method: "STRIPE",
+        externalId: { not: null },
+        status: { in: ["ACTIVE", "GRACE_PERIOD", "PAST_DUE"] },
+      },
+      select: { externalId: true },
+    }),
+    prisma.organization.findMany({
+      where: {
+        ownerId: userId,
+        stripeSubscriptionId: { not: null },
+        status: { in: ["PENDING_PAYMENT", "ACTIVE", "PAST_DUE"] },
+      },
+      select: { stripeSubscriptionId: true },
+    }),
+  ]);
+  const externalIds = [
+    ...stripeSubs.map((s) => s.externalId),
+    ...ownedOrgs.map((o) => o.stripeSubscriptionId),
+  ].filter((x): x is string => !!x);
+  if (externalIds.length === 0) return 0;
+
+  const { stripe } = await import("@/lib/stripe");
+  let touched = 0;
+  for (const externalId of externalIds) {
+    try {
+      await stripe.subscriptions.update(externalId, {
+        // Emptyable: "" clears the pause.
+        pause_collection: paused ? { behavior: "void" } : "",
+      });
+      touched++;
+    } catch (err) {
+      if ((err as { code?: string }).code !== "resource_missing") throw err;
+    }
+  }
+  return touched;
 }
 
 /**

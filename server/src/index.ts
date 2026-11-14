@@ -9,10 +9,28 @@ import { reconcileOnBoot } from "./lib/max-bot/reconcile.js";
 
 const app = express();
 app.use(express.json({ limit: "1mb" }));
+
+// CORS. This used to default to `*` with credentials:true — any site could
+// script cross-origin calls at the sidecar. Now: ALLOWED_ORIGIN unset means
+// NO CORS headers at all (origin:false; the server-to-server callers don't
+// need them), otherwise a comma-separated allow-list. credentials:false
+// because the sidecar authenticates on the x-internal-key header, never on
+// cookies.
+const allowedOrigins = (process.env.ALLOWED_ORIGIN ?? "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+if (allowedOrigins.length === 0 && process.env.NODE_ENV === "production") {
+  console.warn(
+    "[sigma-realtime] ALLOWED_ORIGIN is not set — CORS is disabled (no " +
+      "browser origin may call this service). Set a comma-separated list if " +
+      "a browser client needs it."
+  );
+}
 app.use(
   cors({
-    origin: process.env.ALLOWED_ORIGIN ?? "*",
-    credentials: true,
+    origin: allowedOrigins.length > 0 ? allowedOrigins : false,
+    credentials: false,
   })
 );
 

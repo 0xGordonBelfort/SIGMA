@@ -1038,7 +1038,10 @@ function memoryPrisma<K extends string>(T: Record<K, MemRow[]>) {
       if (k === "OR") return (v as MemRow[]).some((w) => matches(r, w));
       if (v === null) return r[k] == null;
       if (typeof v === "object" && !(v instanceof Date)) {
-        const c = v as { in?: unknown[]; notIn?: unknown[]; not?: unknown; equals?: unknown; mode?: string };
+        const c = v as { in?: unknown[]; notIn?: unknown[]; not?: unknown; equals?: unknown; mode?: string; lt?: number; gte?: number };
+        // The reveal rule's index range (src/lib/marketplace/reveal.ts).
+        if ("lt" in c) return r[k] != null && (r[k] as number) < (c.lt as number);
+        if ("gte" in c) return r[k] != null && (r[k] as number) >= (c.gte as number);
         if ("in" in c) return (c.in ?? []).includes(r[k]);
         if ("notIn" in c) return !(c.notIn ?? []).includes(r[k]);
         if ("not" in c) return c.not === null ? r[k] != null : r[k] !== c.not;
@@ -1147,16 +1150,21 @@ async function sectionJ() {
       name: "Gate Minted Path",
       supply: 5,
       avatarUrl: "https://gate.example/avatar.png",
+      // Three confirmed + one PENDING reservation (the counter counts it).
+      minted: 4,
+      createdById: "gate-creator",
     };
     // B — a generated collection that ALSO has a (Solana) mint: its grid must
     // still be the GeneratedItem path, untouched.
-    const B = { id: "gate-col-generated", slug: "gate-generated", name: "Gate Generated", supply: 4 };
+    // Its counter is 1 (the one mint, at index 0): the public sees only that
+    // piece (audit F073); its creator sees the whole pool.
+    const B = { id: "gate-col-generated", slug: "gate-generated", name: "Gate Generated", supply: 4, minted: 1, createdById: "gate-creator" };
     // C — nothing at all: still the genuinely-empty answer.
-    const C = { id: "gate-col-empty", slug: "gate-empty", name: "Gate Empty", supply: 10 };
+    const C = { id: "gate-col-empty", slug: "gate-empty", name: "Gate Empty", supply: 10, minted: 0, createdById: "gate-creator" };
     // D — an EVM collection with no generated pool, MORE than the loader's
     // 2000-row window of recorded mints, and one legacy row written before
     // Mint.itemIndex existed (placed by its tokenId, past the window).
-    const D = { id: "gate-col-evm", slug: "gate-evm", name: "Gate Evm", supply: 3000, avatarUrl: null };
+    const D = { id: "gate-col-evm", slug: "gate-evm", name: "Gate Evm", supply: 3000, avatarUrl: null, minted: 2002, createdById: "gate-creator" };
     T.collection.push(A, B, C, D);
     const mint = (collectionId: string, itemIndex: number | null, status: string, n: number) => ({
       id: `${collectionId}-mint-${n}`,
@@ -1271,7 +1279,7 @@ async function sectionJ() {
     }
     {
       calls.length = 0;
-      const page = await items.getMarketItems(B.slug, { demo: false });
+      const page = await items.getMarketItems(B.slug, { demo: false, viewerId: "gate-creator" });
       const byRank = [...genRanks.keys()].sort((x, y) => genRanks[x] - genRanks[y]);
       const mintReads = calls.filter((c) => c.model === "mint");
       check(
@@ -1287,6 +1295,25 @@ async function sectionJ() {
         "…and it never consults the minted read (its only Mint query is the EVM tokenId join)",
         mintReads.length > 0 && mintReads.every((c) => "tokenId" in c.where),
         JSON.stringify(mintReads)
+      );
+      // Audit F073: the same grid for anyone but the creator is only the
+      // revealed pieces — index 0 (below the counter of 1) — in every sort
+      // and in the single-item read, so the next index's rank and art cannot
+      // be read before it is minted.
+      const pub = await items.getMarketItems(B.slug, { demo: false });
+      const pubDesc = await items.getMarketItems(B.slug, { demo: false, sort: "rank-desc" });
+      const next = await items.getMarketItem(B.slug, 1, false);
+      const own = await items.getMarketItem(B.slug, 0, false);
+      const creatorNext = await items.getMarketItem(B.slug, 1, false, "gate-creator");
+      check(
+        "Unminted pieces are withheld from the public (F073): grid and rank-desc serve index 0 only (total 1), items/<next> is null — the creator still opens it",
+        pub?.total === 1 &&
+          JSON.stringify(pub.items.map((i) => i.index)) === "[0]" &&
+          JSON.stringify(pubDesc?.items.map((i) => i.index)) === "[0]" &&
+          next === null &&
+          own?.index === 0 &&
+          creatorNext?.index === 1,
+        JSON.stringify({ pub: pub && [pub.total, pub.items.map((i) => i.index)], desc: pubDesc?.items.map((i) => i.index), next, own: own?.index, creatorNext: creatorNext?.index })
       );
     }
     {
@@ -1381,16 +1408,17 @@ async function sectionK() {
     const at = (min: number) => new Date(Date.UTC(2026, 10, 10, 0, min));
     // A — the founder's case: a Solana mint-path collection, no GeneratedItem
     // pool, one CONFIRMED mint at Mint.itemIndex 0 owned by the subject.
-    const A = { id: "gate-hold-minted", slug: "gate-hold-mint-path", name: "Gate Mint Path Test", supply: 10, avatarUrl: "https://gate.example/hold.png" };
+    // Each counter is the collection's mint count, as the mint paths keep it.
+    const A = { id: "gate-hold-minted", slug: "gate-hold-mint-path", name: "Gate Mint Path Test", supply: 10, avatarUrl: "https://gate.example/hold.png", minted: 1, createdById: "gate-creator" };
     // B — an EVM collection WITH a generated pool; a legacy row (tokenId "3",
     // no itemIndex) must stay the generated item at index 2.
-    const B = { id: "gate-hold-evm", slug: "gate-hold-evm", name: "Gate Hold Evm", supply: 4, avatarUrl: null };
+    const B = { id: "gate-hold-evm", slug: "gate-hold-evm", name: "Gate Hold Evm", supply: 4, avatarUrl: null, minted: 1, createdById: "gate-creator" };
     // C — a mint with neither itemIndex nor tokenId: real, unplaceable.
-    const C = { id: "gate-hold-orphan", slug: "gate-hold-orphan", name: "Gate Hold Orphan", supply: 10, avatarUrl: null };
+    const C = { id: "gate-hold-orphan", slug: "gate-hold-orphan", name: "Gate Hold Orphan", supply: 10, avatarUrl: null, minted: 1, createdById: "gate-creator" };
     // D — a PARTIAL generated pool (indexes 0–3) and a Solana mint recorded at
     // index 6: getMarketItem has no item there, so the row must be the mint
     // record itself (the fallback), not dropped.
-    const D = { id: "gate-hold-partial", slug: "gate-hold-partial", name: "Gate Hold Partial", supply: 10, avatarUrl: "https://gate.example/partial.png" };
+    const D = { id: "gate-hold-partial", slug: "gate-hold-partial", name: "Gate Hold Partial", supply: 10, avatarUrl: "https://gate.example/partial.png", minted: 1, createdById: "gate-creator" };
     T.collection.push(A, B, C, D);
     const mint = (collectionId: string, chain: string, itemIndex: number | null, tokenId: string | null, owner: string, n: number) => ({
       id: `${collectionId}-mint-${n}`,
@@ -1552,7 +1580,7 @@ async function sectionK() {
     // is EVM tokenId only. The row must still carry the held mint's owner,
     // asset, chain, time and price — and keep the generated art and rank.
     {
-      const E = { id: "gate-hold-solpool", slug: "gate-hold-solpool", name: "Gate Hold Sol Pool", supply: 4, avatarUrl: null };
+      const E = { id: "gate-hold-solpool", slug: "gate-hold-solpool", name: "Gate Hold Sol Pool", supply: 4, avatarUrl: null, minted: 1, createdById: "gate-creator" };
       T.collection.push(E);
       genRanks.forEach((rank, index) =>
         T.generatedItem.push({

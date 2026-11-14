@@ -92,7 +92,13 @@ function LoginInner() {
   );
   // Success / neutral slot, kept separate from `error` so confirmations
   // don't render in the red error styling.
-  const [notice, setNotice] = useState<string | null>(null);
+  // /auth/callback sends a confirmed email change opened in a browser with no
+  // session here (?notice=email_change_confirmed) — a success, not an error.
+  const [notice, setNotice] = useState<string | null>(
+    params.get("notice") === "email_change_confirmed"
+      ? "Email change confirmed. Sign in to continue — if your address hasn't updated yet, confirm the link sent to your other address too."
+      : null
+  );
   const [loading, setLoading] = useState(false);
   const [magicLoading, setMagicLoading] = useState(false);
 
@@ -103,8 +109,15 @@ function LoginInner() {
     setLoading(true);
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     setLoading(false);
-    if (error) setError(error.message);
-    else router.replace(next);
+    if (error) {
+      setError(error.message);
+      return;
+    }
+    // A fresh sign-in may be a different person from whoever last used this
+    // browser (a session that expired, a deleted or frozen account). Their
+    // sigma:* state — notably an armed quick-buy amount — must not carry over.
+    clearUserLocalState();
+    router.replace(next);
   }
 
   async function handleMagicLink() {
@@ -121,6 +134,24 @@ function LoginInner() {
     setMagicLoading(false);
     if (error) setError(error.message);
     else setNotice("Check your email for the magic link.");
+  }
+
+  // Forgot password — Supabase mails a recovery link that lands on
+  // /reset-password (via /auth/callback, which exchanges the code for a
+  // session), where the new password is set. There was no reset or change
+  // flow anywhere, so a forgotten password could never be replaced.
+  const [resetLoading, setResetLoading] = useState(false);
+  async function handleForgotPassword() {
+    setError(null);
+    setNotice(null);
+    if (!email) return setError("Enter your email first, then tap Forgot password.");
+    setResetLoading(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/reset-password")}`,
+    });
+    setResetLoading(false);
+    if (error) setError(error.message);
+    else setNotice("If that email has an account, a password reset link is on its way.");
   }
 
   // Hold the form until the stale session is actually cleared, so a submit
@@ -183,6 +214,16 @@ function LoginInner() {
                 autoComplete="current-password"
                 required
               />
+              <div className="mt-1.5 text-right">
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  disabled={resetLoading}
+                  className="text-[12px] font-semibold text-[#9aa6b2] underline-offset-4 transition hover:text-[#bbf7d0] hover:underline disabled:opacity-60"
+                >
+                  {resetLoading ? "Sending reset link…" : "Forgot password?"}
+                </button>
+              </div>
             </div>
 
             <Button type="submit" disabled={loading} className={AUTH_CTA_CLASS}>

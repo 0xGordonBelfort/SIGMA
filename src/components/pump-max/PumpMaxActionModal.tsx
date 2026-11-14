@@ -23,10 +23,11 @@ import { Loader2, X } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { PUMP_MAX, type PumpMaxFeedEntry } from "@/lib/pump-max";
-import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { NoWalletError, TxError, presaleRefundOpen, useSigma } from "@/lib/solana/useSigma";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { formatUsd2 } from "@/lib/portfolio/format";
 
 interface Props {
   launch: PumpMaxFeedEntry;
@@ -57,6 +58,11 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
   // connected wallet holds an unclaimed contribution flips the CTA
   // from Contribute to Claim (sigma.claimPresale).
   const [claimable, setClaimable] = useState(false);
+  // Refund eligibility — a fixed-raise presale whose deadline passed UNDER
+  // its target (refund_presale's own gate, mirrored by presaleRefundOpen):
+  // contributing would revert with PresaleDeadlinePassed, so the CTA becomes
+  // "Refund" and returns the wallet's contribution. Lamports, null = none.
+  const [refundLamports, setRefundLamports] = useState<bigint | null>(null);
   useEffect(() => {
     let cancelled = false;
     async function check() {
@@ -67,6 +73,7 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
         !sigma.walletAddress
       ) {
         setClaimable(false);
+        setRefundLamports(null);
         return;
       }
       try {
@@ -83,8 +90,20 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
             contribution.amount > 0n &&
             !contribution.claimed
         );
+        setRefundLamports(
+          !!market &&
+            !!contribution &&
+            contribution.amount > 0n &&
+            !contribution.claimed &&
+            presaleRefundOpen(market, BigInt(Math.floor(Date.now() / 1000)))
+            ? contribution.amount
+            : null
+        );
       } catch {
-        if (!cancelled) setClaimable(false);
+        if (!cancelled) {
+          setClaimable(false);
+          setRefundLamports(null);
+        }
       }
     }
     void check();
@@ -134,6 +153,10 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
     };
   }, [open, onClose]);
 
+  // Above the early return: a hook after it changes the hook order the
+  // first time the modal opens (rules-of-hooks).
+  const { price: pmSolUsd } = useSolUsd();
+
   if (!open || !mounted) return null;
 
   // Real PresaleFixed launches have NO per-wallet cap on-chain — only
@@ -148,18 +171,18 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
   );
   // USD-first (founder 2026-08-23): the field is typed in DOLLARS; the
   // SOL leg is sized at the live rate and submit fails closed without it.
-  const { price: pmSolUsd } = useSolUsd();
   const usdAmount = Number(amount) || 0;
   const numericAmount =
     pmSolUsd != null && pmSolUsd > 0 ? usdAmount / pmSolUsd : 0;
   const overCap = numericAmount > cap;
   const valid = numericAmount > 0 && !overCap && !submitting;
+  const amountless = claimable || refundLamports != null;
   const usdOf = (sol: number): string =>
     pmSolUsd != null ? `$${Math.round(sol * pmSolUsd).toLocaleString()}` : "—";
 
   async function handleSubmit() {
-    // A claim needs no typed amount; everything else does.
-    if (claimable ? submitting : !valid) return;
+    // A claim or a refund needs no typed amount; everything else does.
+    if (amountless ? submitting : !valid) return;
     if (!isReal) {
       // DEMO_MODE fixture — keep the original fake-success spinner
       // so demos are unchanged.
@@ -211,6 +234,8 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
       const mintPubkey = new PublicKey(launch.mint!);
       if (claimable) {
         await sigma.claimPresale(mintPubkey);
+      } else if (refundLamports != null) {
+        await sigma.refundPresale(mintPubkey);
       } else if (isLive) {
         // LIVE (bonding-curve) buy — this needs a slippage guard. It used to
         // fall through to the presale branch below, so sigma.buy defaulted
@@ -256,6 +281,15 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
   const needsConnect = isReal && sigma.configured && !sigma.ready;
   const ctaLabel = claimable
     ? `Claim $${launch.ticker.toUpperCase()}`
+    : refundLamports != null
+      ? `Refund ${
+          // To the CENT, not usdOf's whole dollars: a small contribution
+          // rounded to "Refund $0" while real lamports come back. Below one
+          // cent the SOL figure is the only honest readout.
+          pmSolUsd != null && (Number(refundLamports) / 1e9) * pmSolUsd >= 0.01
+            ? formatUsd2((Number(refundLamports) / 1e9) * pmSolUsd)
+            : `${(Number(refundLamports) / 1e9).toLocaleString(undefined, { maximumFractionDigits: 6 })} SOL`
+        }`
     : needsConnect
       ? "Connect Sigma wallet"
       : isLive
@@ -481,7 +515,7 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={claimable ? submitting : !valid}
+            disabled={amountless ? submitting : !valid}
             className={
               "w-full h-14 rounded-2xl text-white font-extrabold text-base tracking-wide transition flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed " +
               ctaClasses

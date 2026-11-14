@@ -14,7 +14,7 @@
 // Post row to repost) show the house "coming soon" notice instead of silently closing.
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, PenSquare, PictureInPicture2, Quote, Repeat2, Send, X, type LucideIcon } from "lucide-react";
+import { MoreVertical, PenSquare, PictureInPicture2, Quote, Send, X, type LucideIcon } from "lucide-react";
 import { useShareDM } from "@/components/launchpad/useShareDM";
 
 export type DiamondMenuItem = { label: string; icon: LucideIcon };
@@ -35,10 +35,10 @@ export interface DiamondShareSubject {
   path?: string;
 }
 
-// Recent Reveals variant.
+// Recent Reveals variant. No "Repost": a reveal isn't a Post row, so there is nothing
+// to repost — the item was a permanent "coming soon" on every row.
 export const REVEAL_MENU_ITEMS: DiamondMenuItem[] = [
   { label: "Post", icon: PenSquare },
-  { label: "Repost", icon: Repeat2 },
   { label: "Send via DM", icon: Send },
 ];
 
@@ -174,8 +174,8 @@ export function DiamondActionsMenu({
       if (label === "Quote Post") return setQuoteOpen(true);
       if (label === "Send via DM") return sendDM(share);
     }
-    // No backend for this one yet (e.g. "Repost" — a reveal isn't a Post row) —
-    // the house "coming soon" notice, never a silent close.
+    // An item with no handler on this surface — the house "coming soon" notice,
+    // never a silent close.
     flash(`${label} — coming soon`);
   }
 

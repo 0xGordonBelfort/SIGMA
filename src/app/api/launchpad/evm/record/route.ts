@@ -18,6 +18,7 @@ import {
 // same function the form, the EVM hook and the Solana metadata route run.
 import { NO_GOLD_HOUR, SPLIT_LEG_BPS_EVM, validateLaunchSplit } from "@/lib/solana/launchSplit";
 import { ACTIVE_EVM_CHAIN_ID } from "@/lib/launchpad/evmNetwork";
+import { LAUNCHPAD_SPLITS_ABI } from "@/lib/evm/launchpadSplitsAbi";
 
 // Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
 // §1.3, D5): the 20/80 → 80/20 slider in whole-percent steps. Same three
@@ -102,6 +103,23 @@ async function verifyMarketOnChain(
   contractAddress: string,
   creatorAddress: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  // The client posts the moment ITS node returned the receipt; the node this
+  // route reads can be a block or two behind and answer a zero `token` for a
+  // market that exists. Re-ask twice, a beat apart, before refusing — a
+  // refusal here is a live market left with no Sigma page.
+  let last: { ok: true } | { ok: false; error: string } = { ok: false, error: "CHAIN_UNREACHABLE" };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+    last = await readMarketOnce(contractAddress, creatorAddress);
+    if (last.ok || (last.error !== "NOT_A_SIGMA_MARKET" && last.error !== "CHAIN_UNREACHABLE")) return last;
+  }
+  return last;
+}
+
+async function readMarketOnce(
+  contractAddress: string,
+  creatorAddress: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const launchpad = launchpadAddress();
   if (!launchpad) return { ok: false, error: "LAUNCHPAD_NOT_CONFIGURED" };
   try {
@@ -120,6 +138,75 @@ async function verifyMarketOnChain(
     return { ok: true };
   } catch {
     return { ok: false, error: "CHAIN_UNREACHABLE" };
+  }
+}
+
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+
+const BIG_RED_BUYBACK_ABI = [
+  { type: "function", name: "buybackBps", stateMutability: "view", inputs: [], outputs: [{ type: "uint16" }] },
+] as const;
+
+/**
+ * Read the TERMS the market was created with and refuse a body that disagrees.
+ *
+ * verifyMarketOnChain proves the market is real and whose it is; it says
+ * nothing about the split, the hour or Big Red, and those were written to the
+ * row straight from the body — so a hand-posted body could record a Gold badge
+ * or a Golden Hour on a plain token, or a Big Red badge with no vault, and
+ * buyers would read fee copy for mechanics the market does not have. The
+ * chain is the authority: `splits(token)` (written once by createLaunchSplit,
+ * no setter) and `markets(token).bigRed` (the vault, or zero), plus the
+ * vault's immutable `buybackBps` when the body states one.
+ */
+async function verifyLaunchTermsOnChain(
+  contractAddress: string,
+  expected: {
+    teamBps: number;
+    devBps: number;
+    holdersBps: number;
+    hourUtc: number;
+    teamWallet: string | null;
+    bigRed: boolean;
+    bigRedBuybackBps: number | null;
+  }
+): Promise<{ ok: true } | { ok: false; error: string; message: string }> {
+  const launchpad = launchpadAddress();
+  if (!launchpad) return { ok: false, error: "LAUNCHPAD_NOT_CONFIGURED", message: "The Robinhood launchpad is not configured." };
+  try {
+    const { createPublicClient, http } = await import("viem");
+    const client = createPublicClient({ chain: robinhoodChain, transport: http() });
+    const token = contractAddress as `0x${string}`;
+    const [s, m] = await Promise.all([
+      client.readContract({ address: launchpad, abi: LAUNCHPAD_SPLITS_ABI, functionName: "splits", args: [token] }),
+      client.readContract({ address: launchpad, abi: MARKETS_ABI, functionName: "markets", args: [token] }),
+    ]);
+    const [teamWallet, teamBps, devBps, holdersBps, hourUtc] = s;
+    const mismatch: string[] = [];
+    if (teamBps !== expected.teamBps) mismatch.push(`teamBps ${teamBps} on chain`);
+    if (devBps !== expected.devBps) mismatch.push(`devBps ${devBps} on chain`);
+    if (holdersBps !== expected.holdersBps) mismatch.push(`holdersBps ${holdersBps} on chain`);
+    if (hourUtc !== expected.hourUtc) mismatch.push(`hour ${hourUtc} on chain`);
+    if (expected.teamBps > 0 && teamWallet.toLowerCase() !== (expected.teamWallet ?? ZERO_ADDRESS).toLowerCase()) {
+      mismatch.push(`team wallet ${teamWallet} on chain`);
+    }
+    const vault = m[11];
+    const vaultOn = !!vault && vault.toLowerCase() !== ZERO_ADDRESS;
+    if (vaultOn !== expected.bigRed) mismatch.push(vaultOn ? "a Big Red vault exists on chain" : "no Big Red vault on chain");
+    if (vaultOn && expected.bigRed && expected.bigRedBuybackBps != null) {
+      const bps = await client.readContract({ address: vault, abi: BIG_RED_BUYBACK_ABI, functionName: "buybackBps" });
+      if (bps !== expected.bigRedBuybackBps) mismatch.push(`Big Red buyback ${bps} bps on chain`);
+    }
+    if (mismatch.length > 0) {
+      return {
+        ok: false,
+        error: "TERMS_MISMATCH",
+        message: `The market on chain was not created with these terms (${mismatch.join("; ")}). Nothing was recorded.`,
+      };
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: "CHAIN_UNREACHABLE", message: `Could not read the launch's terms: ${(e as Error).message}` };
   }
 }
 
@@ -368,6 +455,21 @@ export async function POST(req: Request) {
   if (!verified.ok) {
     return NextResponse.json({ error: verified.error }, { status: 400 });
   }
+  // ── AND THE TERMS: the split, the hour and Big Red, read back ──
+  // What the row records — and the badges and fee copy buyers read off it —
+  // must be what `splits[token]` and `markets(token).bigRed` hold.
+  const terms = await verifyLaunchTermsOnChain(contractAddress, {
+    teamBps: split.teamBps,
+    devBps: split.devBps,
+    holdersBps: split.holdersBps,
+    hourUtc,
+    teamWallet: referralWallet,
+    bigRed: bigRedOn,
+    bigRedBuybackBps,
+  });
+  if (!terms.ok) {
+    return NextResponse.json({ error: terms.error, message: terms.message }, { status: 400 });
+  }
 
   // ── AND PROVE THE CALLER OWNS THAT WALLET ──
   // The chain check above proves the MARKET is real and who created it. It does
@@ -459,7 +561,11 @@ export async function POST(req: Request) {
       bigRedMode,
       bigRedTargetMcapUsd,
       bigRedBuybackBps,
-      tokenizedAgent: body.tokenizedAgent,
+      // Never recorded true: the agent's buyback/burn/withdraw are
+      // non-executing stubs (src/lib/launchpad/agent.ts) and the create form
+      // offers the card as "Coming soon". A badge for a mechanic that does
+      // not run is the thing this route refuses everywhere else.
+      tokenizedAgent: false,
       quoteAssetKey: body.quoteAssetKey ? (quoteAssetByKey(body.quoteAssetKey)?.key ?? null) : null,
       // Verified above (§1.6 / F5). Null when the team has no share.
       referralWallet,

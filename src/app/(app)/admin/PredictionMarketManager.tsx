@@ -199,7 +199,17 @@ export function PredictionMarketManager() {
       `/api/admin/prediction-markets/${m.id}/reject`,
       { method: "POST" }
     );
-    if (res.ok) refresh();
+    if (res.ok) {
+      refresh();
+      return;
+    }
+    // A stale row (approved / bet on since the list loaded) is refused with
+    // 409 STATUS_LOCKED — say why and reload so the row shows its real state.
+    const body = (await res.json().catch(() => null)) as {
+      message?: string;
+    } | null;
+    alert(body?.message ?? "Failed to reject market.");
+    refresh();
   }
   async function remove(m: AdminMarket) {
     if (

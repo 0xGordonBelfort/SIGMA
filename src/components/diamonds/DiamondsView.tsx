@@ -278,6 +278,16 @@ export function DiamondsView({
     onDelivered: addOwned,
   });
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
+  // After a wallet-signed list / cancel / buy: bust the server's 30s market cache,
+  // re-render the server grid, and reload My Listings (bumping its key). Without
+  // this a new listing stayed invisible and a cancelled one stayed "buyable".
+  const [listingsVersion, setListingsVersion] = useState(0);
+  const refreshMarket = useCallback(() => {
+    setListingsVersion((n) => n + 1);
+    void fetch("/api/diamonds/market/revalidate", { method: "POST" })
+      .catch(() => {})
+      .finally(() => router.refresh());
+  }, [router]);
   // Browse controls (front-end only): tier filter, seller search, sort order.
   const [tierFilter, setTierFilter] = useState<TierFilter>("all");
   const [sellerQuery, setSellerQuery] = useState("");
@@ -332,7 +342,7 @@ export function DiamondsView({
   };
 
   const onBuy = (b: DiamondBundleVM) => {
-    if (isOwned(b.id)) return; // already in your collection
+    if (isOwned(b.id, b.seller.wallet)) return; // already in your collection
     setBuyTarget(b);
   };
 
@@ -344,6 +354,7 @@ export function DiamondsView({
     if (!buyTarget) return;
     await buy(buyTarget); // demo debit, or real on-chain settlement (throws on failure → modal surfaces it)
     vault.fireBurst(TIERS[buyTarget.tier].rgb, 1.3); // confirmed → acquisition celebration
+    if (isDiamondsOnchain()) refreshMarket(); // the bought listing leaves the grid
     // Keep buyTarget set: the modal flips to its success state, then closes via onClose.
   };
 
@@ -534,7 +545,9 @@ export function DiamondsView({
           <div className="space-y-10">
             <DiamondHero stats={data.stats} />
 
-            {isDiamondsOnchain() ? <MyListings /> : null}
+            {isDiamondsOnchain() ? (
+              <MyListings reloadKey={listingsVersion} onChanged={refreshMarket} />
+            ) : null}
 
             <section className="space-y-4">
               <div className="flex items-center justify-between gap-4">
@@ -566,7 +579,7 @@ export function DiamondsView({
                     <DiamondBundleCard
                       key={b.id}
                       bundle={b}
-                      owned={isOwned(b.id)}
+                      owned={isOwned(b.id, b.seller.wallet)}
                       onBuy={onBuy}
                     />
                   ))}
@@ -691,6 +704,8 @@ export function DiamondsView({
       <DiamondListModal
         open={vault.listOpen}
         defaultTier={vault.listTier}
+        defaultAssetId={vault.listAssetId}
+        onListed={refreshMarket}
         onClose={vault.closeList}
       />
       <DiamondExplosion

@@ -47,6 +47,16 @@ if [[ ! -f "$ROOT_ENV" ]]; then
   exit 1
 fi
 
+# ---- build the realtime server BEFORE any agent is (re)loaded --------------
+# The realtime agent runs the COMPILED server (`npm run start` → node
+# dist/index.js), not the `tsx watch` dev loop. Build here, first, so that
+# (a) a fresh install never loads an agent pointing at a missing dist/, and
+# (b) a failed build aborts (set -e) while the agents already running are left
+# exactly as they were. `npm ci` (not install) so the lockfile is honoured.
+echo "building realtime server (server/dist)…"
+"$NPM_BIN" ci --prefix "$ROOT_DIR/server"
+"$NPM_BIN" run build --prefix "$ROOT_DIR/server"
+
 # read a KEY from .env without leaking it to logs; strips optional quotes.
 envval() {
   local key="$1"
@@ -109,6 +119,16 @@ render() {
     -e "s|__DATABASE_URL__|${DATABASE_URL}|g" \
     -e "s|__DIRECT_URL__|${DIRECT_URL}|g" \
     "$tpl" > "$out"
+  # ── An unset .env value must stay UNSET, never become "" ──
+  # envval() returns "" for a key that is absent from .env, and sed then
+  # writes <string></string> into EnvironmentVariables. launchd exports that as
+  # an EMPTY variable, and empty is not unset: the readers use `??`, so "" beats
+  # their defaults. Concretely, DEPOSIT_CHAINS="" made the deposit watcher
+  # watch ZERO chains (no error, nothing credited), and an empty *_RPC_URL made
+  # evmRpcUrl() throw "no RPC configured" instead of using its public
+  # fallback. Drop every empty <key>/<string> pair so the process falls through
+  # to the same default it gets under run-sidecars.sh.
+  perl -0pi -e 's#\n[ \t]*<key>[A-Z][A-Z0-9_]*</key>\s*<string></string>##g' "$out"
   chmod 600 "$out"   # plist holds secrets → owner-only
 }
 
@@ -179,4 +199,6 @@ launchd agents installed + started (RunAtLoad + KeepAlive → survive crash AND 
   logs   : tail -f $ROOT_DIR/logs/indexer.log $ROOT_DIR/logs/realtime.log \
                    $ROOT_DIR/logs/deposit-watcher.log $ROOT_DIR/logs/intent-watcher.log
   stop   : bash scripts/ops/uninstall-launchd.sh
+  deploy : realtime runs server/dist (built above) — re-run this script after
+           server/ code changes; it does NOT hot-reload any more.
 DONE

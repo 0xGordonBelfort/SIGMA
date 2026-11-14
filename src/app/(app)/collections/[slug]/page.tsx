@@ -12,9 +12,10 @@
 //
 // Chat lives at the room key `col-<collectionId>`, added to the room parser
 // alongside c- / p- / sq-. Deliberately NOT token-gated: gating would mean
-// "holds an item from this collection", which reads the Mint catalog — and no
-// mint adapter is wired yet, so a gate would refuse everyone including the
-// creator. Recorded rather than silently left open.
+// "holds an item from this collection", which reads the Mint catalog. Solana
+// mints ARE recorded there now (creator mints via /mints, paid mints via
+// /mint/submit), but no holder gate has been built on top of it, and other
+// chains record nothing yet. Recorded rather than silently left open.
 
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -24,6 +25,7 @@ import { getDemoMode } from "@/lib/demoModeServer";
 import { CollectionCommunity } from "@/components/collections/CollectionCommunity";
 import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid";
 import { CollectionRenderPanel } from "@/components/collections/CollectionRenderPanel";
+import { CollectionTraitsPanel } from "@/components/collections/CollectionTraitsPanel";
 import { CollectionChainPanel } from "@/components/collections/CollectionChainPanel";
 import { PublicMintButton } from "@/components/collections/PublicMintButton";
 
@@ -136,6 +138,10 @@ export default async function CollectionProfilePage({
             supply={c.supply}
             publicMint={!!c.publicMint}
           />
+          {/* Generative pieces: layers → generate (audit F010). The render
+              panel below appears once a pool exists. A sample row has no
+              real id to write against. */}
+          {!c.demo ? <CollectionTraitsPanel collectionId={c.id} supply={c.supply} /> : null}
           <CollectionRenderPanel collectionId={c.id} />
         </div>
       ) : null}

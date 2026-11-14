@@ -11,6 +11,7 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
   CALLOUT_COOLDOWN_MS,
+  CALLS_NOT_THESES,
   calculateCalloutReward,
 } from "@/lib/launchpad/callouts";
 import { fanoutCallout } from "@/lib/notifications";
@@ -23,6 +24,7 @@ import {
   fixtureCatalogMints,
   isFixtureCalloutSubject,
 } from "@/lib/callouts/fixtureSubject";
+import { resolveExternalToken } from "@/lib/communities/externalCommunity";
 
 const Schema = z.object({
   subjectKind: z.enum(["TOKEN", "MARKET"]),
@@ -85,6 +87,9 @@ export async function GET(req: Request) {
       prisma.callout.findMany({
         where: {
           subjectKind: "TOKEN",
+          // Calls only — a holder's thesis is a Callout row too, but it is
+          // not a call and has no multiple to show here.
+          ...CALLS_NOT_THESES,
           ...(fixtureIds.length > 0 ? { id: { notIn: fixtureIds } } : {}),
         },
         orderBy: { createdAt: "desc" },
@@ -205,6 +210,61 @@ export async function POST(req: Request) {
     }
   }
 
+  // ── THE SUBJECT MUST EXIST ──
+  // Every call mints the base 100 Diamond Points, so a call on a made-up
+  // subject string was a free mint every 6 hours. A TOKEN is a Sigma launch
+  // or an indexed external token; a MARKET is a moderated prediction market
+  // (or a live room — MarketEngagementRow calls rooms as MARKET). A fixture
+  // subject is admitted only with the caller's demo switch on, where it is
+  // the subject they are looking at.
+  const fixtureSubject =
+    isFixtureCalloutSubject(body, fixtureCatalogMints()) && !launched;
+  // The side's price for a MARKET call, read here — never the client's
+  // claimed entry odds (a caller could otherwise backdate "YES at 1¢").
+  let marketPriceCents: number | null = null;
+  if (fixtureSubject) {
+    if (!(await getDemoMode())) {
+      return NextResponse.json({ error: "SUBJECT_NOT_FOUND" }, { status: 404 });
+    }
+    // Demo subjects have no server-side price; keep the client's figure.
+    marketPriceCents =
+      body.subjectKind === "MARKET" ? body.priceCents ?? null : null;
+  } else if (body.subjectKind === "TOKEN") {
+    if (!launched && !(await resolveExternalToken(body.subjectId).catch(() => null))) {
+      return NextResponse.json({ error: "SUBJECT_NOT_FOUND" }, { status: 404 });
+    }
+  } else {
+    const market = await prisma.predictionMarket
+      .findUnique({
+        where: { id: body.subjectId },
+        select: {
+          status: true,
+          outcomes: { select: { label: true, currentPrice: true } },
+        },
+      })
+      .catch(() => null);
+    if (market) {
+      if (market.status === "SUGGESTED" || market.status === "REJECTED") {
+        return NextResponse.json({ error: "SUBJECT_NOT_FOUND" }, { status: 404 });
+      }
+      if (body.side) {
+        const outcome = market.outcomes.find(
+          (o) => o.label.trim().toUpperCase() === body.side
+        );
+        const cents = outcome ? Math.round(Number(outcome.currentPrice) * 100) : NaN;
+        marketPriceCents =
+          Number.isFinite(cents) ? Math.min(99, Math.max(1, cents)) : null;
+      }
+    } else {
+      const room = await prisma.stream
+        .findUnique({ where: { id: body.subjectId }, select: { id: true } })
+        .catch(() => null);
+      if (!room) {
+        return NextResponse.json({ error: "SUBJECT_NOT_FOUND" }, { status: 404 });
+      }
+    }
+  }
+
   const reward = calculateCalloutReward(1); // base reward at 1×
 
   type Outcome =
@@ -230,7 +290,8 @@ export async function POST(req: Request) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}))`;
 
     const last = await tx.callout.findFirst({
-      where: { userId: user.id },
+      // The last CALL — posting a thesis must not restart the cooldown.
+      where: { userId: user.id, ...CALLS_NOT_THESES },
       orderBy: { createdAt: "desc" },
       select: { createdAt: true },
     });
@@ -258,7 +319,7 @@ export async function POST(req: Request) {
         // carrying them (a confused client) is stored clean, not dirty.
         marketSide: body.subjectKind === "MARKET" ? body.side ?? null : null,
         marketPriceCents:
-          body.subjectKind === "MARKET" ? body.priceCents ?? null : null,
+          body.subjectKind === "MARKET" ? marketPriceCents : null,
         calledAtMarketCapUsd,
         lastMultipleAwarded: 1,
         rewards: {
@@ -289,8 +350,6 @@ export async function POST(req: Request) {
   // on can see one to call it): those rows are stored and sent to other
   // users, whose switch is off and for whom the subject does not exist. The
   // call itself, its baseline and its base reward are recorded as before.
-  const fixtureSubject =
-    isFixtureCalloutSubject(body, fixtureCatalogMints()) && !launched;
   if (!fixtureSubject) {
     fanoutCallout({ callerId: user.id, calloutId: outcome.calloutId }).catch((e) => {
       console.error("[callouts] fanout failed:", e);

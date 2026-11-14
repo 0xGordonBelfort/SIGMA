@@ -29,13 +29,31 @@
 //     confirmed as ok, because a retry is the correct recovery.
 //
 // Price authority: a LIVE sub renews at its grandfathered price; a new
-// or fully-lapsed sub pays the creator's current price. Confirm
-// recomputes the same way — a price change mid-checkout fails
-// verification (402) rather than accepting a stale quote.
+// or fully-lapsed sub pays the creator's current price.
+//
+// QUOTE BINDING: the GET also returns a signed `quote` token (HMAC over
+// the subscriber, creator, price, both leg destinations and an expiry —
+// QUOTE_TTL_MS). The confirm POST echoes it back and, when it verifies,
+// checks the payment against THAT quote rather than re-deriving price /
+// payout wallet / live-or-lapsed from current settings. Re-deriving at
+// confirm time meant a creator raising the price while the subscriber was
+// signing, the hourly cron flipping their GRACE row to PAST_DUE mid-
+// checkout, a payout-wallet change, or the creator disabling subs or
+// losing their badge, each left a subscriber whose USDC had ALREADY moved
+// to the creator with a permanent 402 and no recovery. The quote was
+// honest when issued and the money moved against it, so it is honoured.
+// No quote (older client) or an expired/invalid one → the old live
+// recompute, unchanged.
+//
+// Entitlement: a NEW quote requires the creator to hold a live badge
+// (canEnableCreatorSubs — Matrix or ACTIVE-org owner). The settings PUT
+// already enforced that for toggling on; nothing stopped a lapsed
+// creator's existing enabled flag from selling on. 409 NOT_ENTITLED.
 //
 // Errors follow the house codes: 401 / 400 SELF_SUB / 404 NOT_FOUND /
-// 409 NOT_ENABLED / 409 CREATOR_WALLET_MISSING / 402
+// 409 NOT_ENABLED / 409 NOT_ENTITLED / 409 CREATOR_WALLET_MISSING / 402
 // PAYMENT_NOT_VERIFIED / 503 NOT_MIGRATED / 500 config.
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
@@ -48,6 +66,7 @@ import {
   creatorSubsMigrated,
   creatorSubPaymentExists,
   applyCreatorSubPayment,
+  canEnableCreatorSubs,
   getCreatorSub,
   getCreatorSubSettings,
 } from "@/lib/creatorSubs";
@@ -63,7 +82,78 @@ const ConfirmSchema = z.object({
   // Purchase-time referral (P1 consistency). RECORDED on the sub row
   // only — creator-sub referral payouts are NOT specced (flagged).
   referral: z.string().max(40).nullable().optional(),
+  // The signed quote the GET issued (see QUOTE BINDING above). Optional so
+  // an older client still confirms through the live recompute.
+  quote: z.string().max(1000).optional(),
 });
+
+/* ── Signed quotes ─────────────────────────────────────────────────── */
+
+/** How long a GET quote stays payable. Generous on purpose: it only
+ *  matters AFTER the money has moved (a confirm retried later). */
+const QUOTE_TTL_MS = 6 * 60 * 60 * 1000;
+
+interface QuotePayload {
+  v: 1;
+  /** subscriber */ u: string;
+  /** creator */ c: string;
+  /** gross price, cents */ p: number;
+  /** creator leg destination */ w: string;
+  /** treasury leg destination */ t: string;
+  /** expiry, ms epoch */ x: number;
+}
+
+/** Derived MAC key — a purpose-bound subkey of a server secret that every
+ *  deployment already has (Privy auth cannot run without it). Null → no
+ *  quote is issued and confirm uses the live recompute. */
+function quoteKey(): Buffer | null {
+  const secret = process.env.PRIVY_APP_SECRET;
+  if (!secret) return null;
+  return createHmac("sha256", secret).update("sigma:creator-sub-quote:v1").digest();
+}
+
+function signQuote(q: QuotePayload): string | null {
+  const key = quoteKey();
+  if (!key) return null;
+  const body = Buffer.from(JSON.stringify(q)).toString("base64url");
+  const mac = createHmac("sha256", key).update(body).digest("base64url");
+  return `${body}.${mac}`;
+}
+
+function readQuote(token: string | undefined, userId: string, creatorId: string): QuotePayload | null {
+  if (!token) return null;
+  const key = quoteKey();
+  if (!key) return null;
+  const [body, mac] = token.split(".");
+  if (!body || !mac) return null;
+  const want = createHmac("sha256", key).update(body).digest();
+  let got: Buffer;
+  try {
+    got = Buffer.from(mac, "base64url");
+  } catch {
+    return null;
+  }
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return null;
+  let q: QuotePayload;
+  try {
+    q = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as QuotePayload;
+  } catch {
+    return null;
+  }
+  if (
+    q?.v !== 1 ||
+    q.u !== userId ||
+    q.c !== creatorId ||
+    !Number.isInteger(q.p) ||
+    q.p <= 0 ||
+    typeof q.w !== "string" ||
+    typeof q.t !== "string" ||
+    !(q.x > Date.now())
+  ) {
+    return null;
+  }
+  return q;
+}
 
 /** Resolve the checkout target + amounts shared by GET and POST. */
 async function resolveCheckout(username: string, viewerId: string) {
@@ -87,6 +177,11 @@ async function resolveCheckout(username: string, viewerId: string) {
   const settings = await getCreatorSubSettings(creator.id);
   if (!settings?.enabled) {
     return { error: "NOT_ENABLED" as const, status: 409 as const };
+  }
+  // Monetization requires a LIVE badge (locked rule) — checked at sale
+  // time too, not only when the creator toggles subs on.
+  if (!(await canEnableCreatorSubs(creator.id))) {
+    return { error: "NOT_ENTITLED" as const, status: 409 as const };
   }
   // Creator receives their 93% directly — embedded Sigma Wallet first,
   // legacy external fallback (payoutWallet, the house rule).
@@ -140,8 +235,18 @@ export async function GET(
 
   const { priceUsdCents, creator, creatorWallet, existing, live } = resolved;
   const { platformFeeCents, creatorNetCents } = creatorSubSplit(priceUsdCents);
+  const quote = signQuote({
+    v: 1,
+    u: user.id,
+    c: creator.id,
+    p: priceUsdCents,
+    w: creatorWallet,
+    t: treasury,
+    x: Date.now() + QUOTE_TTL_MS,
+  });
 
   return NextResponse.json({
+    quote,
     creator: { username: creator.username, displayName: creator.displayName },
     mint,
     amountUsd: priceUsdCents / 100,
@@ -200,14 +305,40 @@ export async function POST(
     );
   }
 
-  const resolved = await resolveCheckout(username, user.id);
-  if ("error" in resolved) {
-    return NextResponse.json(
-      { error: resolved.error },
-      { status: resolved.status }
-    );
+  // A verified quote fixes the terms the subscriber paid against. Only the
+  // creator's identity and the migration gate are re-read; price, payout
+  // wallet, enabled and entitlement are the quote's (see QUOTE BINDING).
+  const creatorRow = await prisma.user.findUnique({
+    where: { username: username.toLowerCase() },
+    select: { id: true, username: true },
+  });
+  const quoted = creatorRow ? readQuote(body.quote, user.id, creatorRow.id) : null;
+
+  let priceUsdCents: number;
+  let creator: { id: string; username: string };
+  let creatorWallet: string;
+  let treasuryWallet: string;
+  if (quoted && creatorRow) {
+    if (!(await creatorSubsMigrated())) {
+      return NextResponse.json({ error: "NOT_MIGRATED" }, { status: 503 });
+    }
+    priceUsdCents = quoted.p;
+    creator = creatorRow;
+    creatorWallet = quoted.w;
+    treasuryWallet = quoted.t;
+  } else {
+    const resolved = await resolveCheckout(username, user.id);
+    if ("error" in resolved) {
+      return NextResponse.json(
+        { error: resolved.error },
+        { status: resolved.status }
+      );
+    }
+    priceUsdCents = resolved.priceUsdCents;
+    creator = resolved.creator;
+    creatorWallet = resolved.creatorWallet;
+    treasuryWallet = process.env.SOLANA_TREASURY_ADDRESS ?? "";
   }
-  const { priceUsdCents, creator, creatorWallet } = resolved;
   const { platformFeeCents, creatorNetCents } = creatorSubSplit(priceUsdCents);
 
   // PAYER BINDING (P4 security fix): the claimed wallet must be one of
@@ -234,7 +365,7 @@ export async function POST(
       [
         { ownerAddress: creatorWallet, minUsdc: creatorNetCents / 100 },
         {
-          ownerAddress: process.env.SOLANA_TREASURY_ADDRESS ?? "",
+          ownerAddress: treasuryWallet,
           minUsdc: platformFeeCents / 100,
         },
       ],

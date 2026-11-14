@@ -5,11 +5,13 @@
 // done — the frat pins the token and its chart/leaderboard load in the
 // dock. No blackout modal (founder rule).
 //
-// Demo layer: rows come from DEMO_MARKET_ROWS only for a viewer whose demo
-// switch is on (plus plain `next dev` without the beta flag) — switch-off
-// shows the honest empty state until real token search exists.
+// Rows: real Sigma launches (GET /api/frats/tokens — Solana and Robinhood)
+// for everyone. A viewer whose demo switch is on (plus plain `next dev`
+// without the beta flag) ALSO sees the demo market table; those fixture
+// mints are refused by the link route for server frats, so they never land
+// in a real frat row.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -24,7 +26,17 @@ export interface PickedToken {
   ticker: string;
   name: string;
   glyph: string;
-  marketCapUsd: number;
+  /** null = not known (withheld on a quote-paired market) — never 0. */
+  marketCapUsd: number | null;
+}
+
+interface RealToken {
+  mint: string;
+  ticker: string;
+  name: string;
+  imageUrl: string | null;
+  marketCapUsd: number | null;
+  chain: string;
 }
 
 export function TokenPickerPanel({
@@ -41,6 +53,31 @@ export function TokenPickerPanel({
       ? DEMO_MARKET_ROWS
       : [];
   const norm = q.trim().toLowerCase();
+
+  // Real launches, debounced on the query.
+  const [real, setReal] = useState<RealToken[]>([]);
+  const [realState, setRealState] = useState<"loading" | "ready" | "error">("loading");
+  useEffect(() => {
+    let cancelled = false;
+    setRealState("loading");
+    const t = setTimeout(() => {
+      fetch(`/api/frats/tokens?q=${encodeURIComponent(q.trim())}`)
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+        .then((d: { tokens?: RealToken[] }) => {
+          if (cancelled) return;
+          setReal(d.tokens ?? []);
+          setRealState("ready");
+        })
+        .catch(() => {
+          if (!cancelled) setRealState("error");
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [q]);
+
   const rows = useMemo(
     () =>
       offer
@@ -88,6 +125,47 @@ export function TokenPickerPanel({
         </div>
       </div>
       <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3.5 py-3">
+        {real.map((r) => (
+          <button
+            key={r.mint}
+            type="button"
+            onClick={() =>
+              onPick({
+                mint: r.mint,
+                ticker: r.ticker,
+                name: r.name,
+                glyph: "◆",
+                marketCapUsd: r.marketCapUsd,
+              })
+            }
+            className="flex w-full items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] px-2.5 py-2 text-left transition-colors hover:border-ink-700 hover:bg-white/[0.05]"
+          >
+            <span className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-[6px] bg-ink-800 text-[15px] text-ink-300 ring-1 ring-inset ring-ink-700">
+              {r.imageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element -- launch art is user-hosted
+                <img src={r.imageUrl} alt="" className="h-full w-full object-cover" />
+              ) : (
+                "◆"
+              )}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13.5px] font-bold text-white">
+                ${r.ticker}
+              </span>
+              <span className="block truncate text-[12px] text-ink-400">
+                {r.name}
+              </span>
+            </span>
+            <span className="shrink-0 text-right">
+              <span className="block text-[12.5px] font-bold tabular-nums text-white">
+                {formatUsdCompact(r.marketCapUsd)}
+              </span>
+              <span className="block text-[10px] font-semibold text-ink-500">
+                MC
+              </span>
+            </span>
+          </button>
+        ))}
         {rows.map((r) => (
           <button
             key={r.ticker}
@@ -124,11 +202,15 @@ export function TokenPickerPanel({
             </span>
           </button>
         ))}
-        {rows.length === 0 && (
+        {rows.length === 0 && real.length === 0 && (
           <p className="px-2.5 py-8 text-center text-[12.5px] text-ink-500">
-            {offer.length === 0
-              ? "Token search is coming online."
-              : `No token matches “${q.trim()}”.`}
+            {realState === "loading"
+              ? "Searching…"
+              : realState === "error"
+                ? "Token search is unavailable right now."
+                : norm
+                  ? `No token matches “${q.trim()}”.`
+                  : "No live Sigma launches to link yet."}
           </p>
         )}
       </div>

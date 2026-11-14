@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { stripe } from "@/lib/stripe";
+import { syncOrgSeatQuantity } from "@/lib/org-seat-billing";
 
 const AddSchema = z.object({
   username: z
@@ -49,12 +49,15 @@ export async function POST(
   if (org.ownerId !== user.id)
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
 
-  // Only a paid-up org may add seats. PENDING_PAYMENT / PAST_DUE /
-  // CANCELED orgs used to accept adds silently — minting Δ-eligible
-  // rows (and, on a later reactivation, surprise seat charges) for an
-  // org that isn't paying. 409: the org exists and the request is
-  // well-formed, but its billing state conflicts with adding seats.
-  if (org.status !== "ACTIVE") {
+  // ACTIVE orgs add seats (billed now on a card, at renewal on USDC), and
+  // PENDING_PAYMENT orgs may configure their team BEFORE paying — the
+  // dashboard's flow is "add your team, then pick a payment method", and
+  // the first checkout bills every ACTIVE member. That is safe: Δ badges,
+  // the 2× diamonds and Bag Work entitlement all require the ORG to be
+  // ACTIVE (badges.ts / subscriptionPerks.ts / bagwork/entitlement.ts),
+  // so a pending org's rows grant nothing. PAST_DUE / CANCELED still
+  // refuse — a lapsed org must renew before it grows.
+  if (org.status !== "ACTIVE" && org.status !== "PENDING_PAYMENT") {
     return NextResponse.json({ error: "ORG_NOT_ACTIVE" }, { status: 409 });
   }
 
@@ -88,35 +91,24 @@ export async function POST(
     },
   });
 
-  // Sync the Stripe seat quantity, if there's an active subscription.
-  // Recount ACTIVE rows AFTER the upsert — the old `_count.members + 1`
-  // counted REMOVED rows too (every past member inflated the quantity →
-  // over-billing) and double-counted an idempotent re-add.
-  const newSeatCount = await prisma.organizationMember.count({
-    where: { organizationId: org.id, status: "ACTIVE" },
-  });
-  if (org.stripeSubscriptionId && org.seatSubscriptionItem) {
-    try {
-      await stripe.subscriptionItems.update(org.seatSubscriptionItem, {
-        quantity: newSeatCount,
-        proration_behavior: "create_prorations",
-      });
-    } catch (e) {
-      // Don't fail the add — log and continue
-      console.error("Stripe seat qty update failed:", e);
-    }
-  }
+  // Sync the Stripe seat quantity from a recount of ACTIVE rows AFTER the
+  // upsert (creating the seat item on the first add — see
+  // @/lib/org-seat-billing). A Stripe failure is REPORTED, never swallowed
+  // behind a "prorated on your card" readout.
+  const { synced, seats: newSeatCount } = await syncOrgSeatQuantity(org);
 
   // Authoritative billing readout for the add UI. Stripe orgs prorate
   // the new seat immediately; USDC orgs have NO mid-cycle charge — the
   // seat bills at the NEXT renewal (the renewal quote recomputes
-  // $99 + $9 × ACTIVE seats), and the UI must say so up front so the
-  // owner isn't surprised by the bigger renewal.
+  // $99 + $9 × ACTIVE seats); a PENDING_PAYMENT org's seat bills with its
+  // first payment. The UI must say which, up front.
   const billing = {
     seats: newSeatCount,
     monthlyUsd: 99 + newSeatCount * 9,
     method: org.stripeSubscriptionId ? ("stripe" as const) : ("usdc" as const),
     billsAtNextRenewal: !org.stripeSubscriptionId,
+    pendingActivation: org.status === "PENDING_PAYMENT",
+    stripeSyncFailed: !synced,
   };
 
   return NextResponse.json({ member, billing });

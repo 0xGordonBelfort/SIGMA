@@ -96,6 +96,15 @@ export async function GET(
 
   return NextResponse.json({
     slug: market.slug,
+    // A THESIS market (tokenMint set) has no settlement at all — no proposal,
+    // no challenge, no arbitration (founder 2026-10-24). The panel says so
+    // instead of describing a resolution flow every route refuses.
+    thesis: market.tokenMint !== null,
+    // When a proposal becomes possible (proposeOutcome refuses TOO_EARLY
+    // before this), and whether the viewer is the creator — the panel's
+    // propose control reads both.
+    resolvesAt: market.resolvesAt,
+    viewerIsCreator: !!viewer && market.createdById === viewer.id,
     // The oracle layer.
     oracleSource: source,
     resolutionState: market.resolutionState,
@@ -147,6 +156,9 @@ export async function GET(
       challenger: d.challenger,
     })),
     viewerIsAdmin: isAdminUser(viewer),
+    // An on-chain market never takes the AUTOMATED stall void (a DB write
+    // would lead the chain); the panel hides the button, the route refuses.
+    onChain: market.escrowAddress !== null || market.engine === "PARIMUTUEL",
     // Present so the panel can say what is actually at stake, in dollars.
     potUsd: await bondUsdFor(market, potRawFor(market)),
   });

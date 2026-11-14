@@ -424,13 +424,25 @@ export async function sendBountyTx(
   // lost — so a fund retry re-signed a brand-new deposit while the first
   // may have been settling, orphaning SOL in the escrow PDA. Surface the
   // signature instead so callers can check status rather than re-sign.
+  let conf: Awaited<ReturnType<Connection["confirmTransaction"]>>;
   try {
-    await connection.confirmTransaction(
+    conf = await connection.confirmTransaction(
       { signature, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight },
       "confirmed"
     );
   } catch (e) {
     throw new BagworkEscrowUnconfirmedError(signature, e);
+  }
+  // A transaction can CONFIRM and still have FAILED on chain (e.g. a redeem
+  // landing just after the poster's refund). confirmTransaction does not
+  // throw for that — it reports it in value.err. Returning the signature
+  // here used to let callers stash a dead signature as "money moved" and
+  // resend it forever. Same check as useEscrow / useDiamondSettlement.
+  if (conf.value.err) {
+    throw new BagworkEscrowTxError({
+      message: `Transaction failed on-chain: ${JSON.stringify(conf.value.err)}`,
+      code: "TX_FAILED",
+    });
   }
   return signature;
 }
@@ -466,8 +478,104 @@ function findProgramInstruction(
 }
 
 export type DepositVerify =
-  | { ok: true; poster: string; signature: string }
+  | { ok: true; poster: string; signature: string; /** on-chain refund_after (unix s) */ refundAfter: number }
   | { ok: false; status: number; error: string; message: string };
+
+/* ── On-chain Bounty account read (programs/bounty-escrow/src/state.rs) ──
+ * Borsh layout after the 8-byte Anchor discriminator:
+ *   poster Pubkey · mint Option<Pubkey> · amount u64 · share u64 ·
+ *   winners u16 · approved u16 · paid u16 · state u8 (Funded|Released|Refunded) ·
+ *   refund_after i64 · rent_reserve u64 · bump u8 · bounty_id String */
+
+const BOUNTY_ACCOUNT_DISC = Buffer.from([237, 16, 105, 198, 19, 69, 242, 234]);
+const BOUNTY_STATES = ["Funded", "Released", "Refunded"] as const;
+
+export interface OnChainBounty {
+  poster: string;
+  /** null = native SOL */
+  mint: string | null;
+  amount: bigint;
+  share: bigint;
+  winners: number;
+  approved: number;
+  paid: number;
+  state: (typeof BOUNTY_STATES)[number];
+  /** unix seconds — after it, refund is permissionless */
+  refundAfter: number;
+}
+
+export function decodeBountyAccount(data: Buffer): OnChainBounty | null {
+  if (data.length < 8 + 32 + 1 || !data.subarray(0, 8).equals(BOUNTY_ACCOUNT_DISC)) return null;
+  let off = 8;
+  const poster = new PublicKey(data.subarray(off, off + 32)).toBase58();
+  off += 32;
+  const tag = data.readUInt8(off);
+  off += 1;
+  let mint: string | null = null;
+  if (tag === 1) {
+    mint = new PublicKey(data.subarray(off, off + 32)).toBase58();
+    off += 32;
+  } else if (tag !== 0) {
+    return null;
+  }
+  if (data.length < off + 8 + 8 + 2 + 2 + 2 + 1 + 8) return null;
+  const amount = data.readBigUInt64LE(off);
+  off += 8;
+  const share = data.readBigUInt64LE(off);
+  off += 8;
+  const winners = data.readUInt16LE(off);
+  off += 2;
+  const approved = data.readUInt16LE(off);
+  off += 2;
+  const paid = data.readUInt16LE(off);
+  off += 2;
+  const state = BOUNTY_STATES[data.readUInt8(off)];
+  off += 1;
+  if (!state) return null;
+  const refundAfter = Number(data.readBigInt64LE(off));
+  return { poster, mint, amount, share, winners, approved, paid, state, refundAfter };
+}
+
+/**
+ * The bounty-escrow program is built on anchor_spl::token (the CLASSIC SPL
+ * Token program) — every builder above passes TOKEN_PROGRAM_ID. A Token-2022
+ * mint (every v3 split launch) fails the program's Mint/TokenAccount owner
+ * checks, so a bounty funded in one can never be created on chain. Until the
+ * program is ported to token_interface, callers use this to keep such mints
+ * out of the reward picker and the create route. Returns the subset of
+ * `mints` owned by the classic Token program. THROWS on an RPC failure.
+ */
+export async function classicSplMints(
+  mints: string[],
+  connection: Connection = getConnection()
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < mints.length; i += 100) {
+    const chunk = mints.slice(i, i + 100);
+    const infos = await connection.getMultipleAccountsInfo(
+      chunk.map((m) => new PublicKey(m)),
+      "confirmed"
+    );
+    infos.forEach((info, j) => {
+      if (info && info.owner.equals(TOKEN_PROGRAM_ID)) out.add(chunk[j]);
+    });
+  }
+  return out;
+}
+
+/**
+ * Read + decode the Bounty PDA. Returns null when the account does not exist
+ * (never created, or closed) or is not this program's. THROWS on an RPC
+ * failure — callers decide whether an outage fails open or closed.
+ */
+export async function readBountyOnChain(
+  bountyId: string,
+  connection: Connection = getConnection()
+): Promise<OnChainBounty | null> {
+  const info = await connection.getAccountInfo(deriveBountyEscrow(bountyId), "confirmed");
+  if (!info || !info.owner.equals(BAGWORK_ESCROW_PROGRAM_ID)) return null;
+  return decodeBountyAccount(Buffer.from(info.data));
+}
 
 /**
  * Verify a confirmed create_bounty signature server-side. Fully decoded
@@ -579,7 +687,48 @@ export async function verifyBountyDeposit(
     if (!signedByPoster)
       return { ok: false, status: 400, error: "WRONG_SIGNER", message: "Deposit was not signed by the poster wallet." };
 
-    return { ok: true, poster: expected.posterWallet, signature };
+    // A [create_bounty, refund] transaction lands, passes every check above,
+    // and leaves an EMPTY escrow. The signature alone is not custody proof.
+    if (findProgramInstruction(tx, IX_DISC.refund))
+      return {
+        ok: false,
+        status: 400,
+        error: "DEPOSIT_REFUNDED",
+        message: "That transaction also refunded the escrow — nothing is in custody.",
+      };
+
+    // Chain truth: the Bounty account must exist NOW, still Funded, holding
+    // exactly this reward. Catches a refund sent after the deposit (directly
+    // through the program) before the row is ever marked FUNDED.
+    const onChain = await readBountyOnChain(expected.bountyId, connection);
+    if (!onChain)
+      return {
+        ok: false,
+        status: 409,
+        error: "ESCROW_NOT_FOUND",
+        message: "The bounty's escrow account isn't on chain yet — try again in a moment.",
+      };
+    if (onChain.state !== "Funded")
+      return {
+        ok: false,
+        status: 409,
+        error: "DEPOSIT_REFUNDED",
+        message: "The escrow is no longer funded on chain.",
+      };
+    if (
+      onChain.amount !== expected.amountRaw ||
+      onChain.winners !== expected.winners ||
+      (onChain.mint ?? null) !== expected.mint ||
+      onChain.poster !== expected.posterWallet
+    )
+      return {
+        ok: false,
+        status: 400,
+        error: "ESCROW_MISMATCH",
+        message: "The on-chain escrow does not match this bounty's reward.",
+      };
+
+    return { ok: true, poster: expected.posterWallet, signature, refundAfter: onChain.refundAfter };
   } catch (err) {
     return {
       ok: false,

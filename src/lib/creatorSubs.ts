@@ -58,6 +58,35 @@ export async function canEnableCreatorSubs(userId: string): Promise<boolean> {
   return !!matrix || !!ownedOrg;
 }
 
+/** Batch form of canEnableCreatorSubs for page renders: the subset of
+ *  `userIds` that hold a live Matrix badge or own an ACTIVE org. Degrades
+ *  to an empty set (= "not purchasable") on a read failure. */
+export async function entitledCreatorIds(userIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (userIds.length === 0) return out;
+  try {
+    const [matrix, orgs] = await Promise.all([
+      prisma.subscription.findMany({
+        where: {
+          userId: { in: userIds },
+          kind: "GREEN_MATRIX",
+          status: { in: ["ACTIVE", "GRACE_PERIOD"] },
+        },
+        select: { userId: true },
+      }),
+      prisma.organization.findMany({
+        where: { ownerId: { in: userIds }, status: "ACTIVE" },
+        select: { ownerId: true },
+      }),
+    ]);
+    for (const m of matrix) out.add(m.userId);
+    for (const o of orgs) out.add(o.ownerId);
+  } catch {
+    /* feeds call this — degrade to empty */
+  }
+  return out;
+}
+
 /* ── Settings ─────────────────────────────────────────────────────── */
 
 export interface CreatorSubSettingsRow {
@@ -506,6 +535,9 @@ export async function resolvePostGates(opts: {
   /** Every SUBSCRIBERS-audience post in the page. */
   gatedIds: Set<string>;
   /** postId -> lock info for posts the viewer may NOT read in full. */
+  /** priceUsdCents is null when the creator is NOT currently selling
+   *  (subs disabled, never configured, or their badge lapsed) — the wall
+   *  then shows no price and no Subscribe CTA, since checkout would refuse. */
   locked: Map<string, { priceUsdCents: number | null }>;
 }> {
   const locked = new Map<string, { priceUsdCents: number | null }>();
@@ -522,12 +554,18 @@ export async function resolvePostGates(opts: {
       : Promise.resolve(new Set<string>()),
     getCreatorSubSettingsMap(foreignAuthors),
   ]);
+  const selling = foreignAuthors.filter((a) => settings.get(a)?.enabled);
+  const entitled = await entitledCreatorIds(selling);
 
   for (const p of gatedPosts) {
     if (p.authorId === opts.viewerId) continue; // author reads own
     if (subscribedTo.has(p.authorId)) continue; // live subscriber
+    const s = settings.get(p.authorId);
     locked.set(p.id, {
-      priceUsdCents: settings.get(p.authorId)?.priceUsdCents ?? null,
+      // Only a price the checkout would actually honour — a disabled or
+      // lapsed creator's posts used to show "$X/mo · Subscribe" behind a
+      // checkout that then refused (409).
+      priceUsdCents: s?.enabled && entitled.has(p.authorId) ? s.priceUsdCents : null,
     });
   }
   return { gatedIds, locked };
@@ -603,7 +641,14 @@ export const CREATOR_SUB_DAY_MS = 24 * 60 * 60 * 1000;
  * period move. The DB-level backstop is a `renewalPromptedAt` column
  * (SQL in the cron route's header); do not add it here.
  */
-export async function sendCreatorSubRenewalPrompts(limit = 500): Promise<{
+export async function sendCreatorSubRenewalPrompts(
+  limit = 500,
+  // { rethrow: true } → a failed scan THROWS instead of reading as an empty
+  // one. The creator-subs cron needs that: its 500 RENEWALS_FAILED branch is
+  // what fires the alert, and an all-zero 200 is the silent-health failure
+  // its own header was written about.
+  opts?: { rethrow?: boolean }
+): Promise<{
   scanned: number;
   prompted: number;
   alreadyPrompted: number;
@@ -665,7 +710,8 @@ export async function sendCreatorSubRenewalPrompts(limit = 500): Promise<{
       }
     }
     return { scanned: due.length, prompted, alreadyPrompted };
-  } catch {
+  } catch (e) {
+    if (opts?.rethrow) throw e;
     return { scanned: 0, prompted: 0, alreadyPrompted: 0 };
   }
 }
@@ -692,7 +738,13 @@ export async function sendCreatorSubRenewalPrompts(limit = 500): Promise<{
  * whose update reports count === 1 owns the transition and sends the
  * nudge, so concurrent runs cannot double-notify.
  */
-export async function runCreatorSubLifecycle(): Promise<{
+export async function runCreatorSubLifecycle(
+  // { rethrow: true } → a failure THROWS (the creator-subs cron, which must
+  // answer 500). Omitted → swallowed to zeros, which is what the badge
+  // renewals cron's PASS D wants so a creator-sub fault cannot fail the
+  // badge passes that already committed.
+  opts?: { rethrow?: boolean }
+): Promise<{
   graced: number;
   lapsed: number;
 }> {
@@ -740,7 +792,8 @@ export async function runCreatorSubLifecycle(): Promise<{
       data: { status: "PAST_DUE" },
     });
     return { graced, lapsed: lapsed.count };
-  } catch {
+  } catch (e) {
+    if (opts?.rethrow) throw e;
     return { graced: 0, lapsed: 0 };
   }
 }

@@ -17,6 +17,9 @@ import { listParticipantsCached } from "@/lib/streams/liveParticipantsCache";
 
 // Uses node:crypto + LiveKit + Prisma — Node runtime, never edge.
 export const runtime = "nodejs";
+// Explicit cap (the other crons' 60 s) rather than the plan default, so a
+// slow sweep is cut at a known bound and the next tick picks up the rest.
+export const maxDuration = 60;
 
 function bearerTokenMatches(authHeader: string, token: string): boolean {
   const provided = Buffer.from(authHeader);

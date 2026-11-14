@@ -19,6 +19,7 @@
 // hold every trait image any of them ever used.
 
 import sharp from "sharp";
+import { isOwnUploadUrl } from "@/lib/validation/url";
 
 /** Square edge length. Layers are resized to this so mismatched uploads still
  *  stack in alignment rather than compositing off-centre. */
@@ -68,29 +69,65 @@ export async function loadLayerImage(
   const hit = cache.get(key);
   if (hit) return hit;
 
+  // Defence in depth for audit #27: the traits PUT now only admits Sigma
+  // upload URLs, but rows written before that guard are still in the table
+  // and this is the line that actually makes the server-side request.
+  if (!isOwnUploadUrl(url)) {
+    throw new RenderError(
+      "LAYER_FOREIGN_HOST",
+      `Trait image ${url} is not a Sigma upload. Re-upload the art and save the traits again.`
+    );
+  }
+
   let bytes: Buffer;
+  const ac = new AbortController();
+  // The timer spans the WHOLE read, not just the headers: a server that
+  // answers quickly and then trickles the body would otherwise hold the page.
+  const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
   try {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
-    const res = await fetch(url, { signal: ac.signal, cache: "no-store" });
-    clearTimeout(timer);
+    // redirect: "error" — the host check above is only meaningful if the
+    // request cannot be bounced from the bucket to somewhere else.
+    const res = await fetch(url, { signal: ac.signal, cache: "no-store", redirect: "error" });
     if (!res.ok) {
       throw new RenderError("LAYER_HTTP", `Trait image ${url} returned ${res.status}.`);
     }
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.byteLength > MAX_LAYER_BYTES) {
-      throw new RenderError(
+    const tooLarge = (n: number) =>
+      new RenderError(
         "LAYER_TOO_LARGE",
-        `Trait image ${url} is ${(buf.byteLength / 1e6).toFixed(1)}MB, over the ${MAX_LAYER_BYTES / 1e6}MB limit.`
+        `Trait image ${url} is ${(n / 1e6).toFixed(1)}MB, over the ${MAX_LAYER_BYTES / 1e6}MB limit.`
       );
+    // Refuse on the declared size BEFORE buffering anything.
+    const declared = Number(res.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > MAX_LAYER_BYTES) {
+      ac.abort();
+      throw tooLarge(declared);
     }
-    bytes = buf;
+    // Content-Length can be absent or wrong, so the body is also counted as it
+    // streams and cut off the moment it passes the ceiling.
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    if (res.body) {
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_LAYER_BYTES) {
+          ac.abort();
+          throw tooLarge(total);
+        }
+        chunks.push(value);
+      }
+    }
+    bytes = Buffer.concat(chunks);
   } catch (e) {
     if (e instanceof RenderError) throw e;
     throw new RenderError(
       "LAYER_UNREACHABLE",
       `Trait image ${url} could not be fetched: ${e instanceof Error ? e.message : "unknown"}.`
     );
+  } finally {
+    clearTimeout(timer);
   }
 
   let normalised: Buffer;

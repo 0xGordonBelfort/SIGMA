@@ -83,7 +83,7 @@
 import "server-only";
 
 import { PublicKey } from "@solana/web3.js";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
@@ -747,16 +747,23 @@ async function loadTokenLeg(subject: Subject, rowCap: number): Promise<TokenLeg>
   const held = new Map<string, number>();
   try {
     const conn = getConnection();
+    // BOTH token programs: current Sigma launch mints are Token-2022 (a hooked
+    // mint can only live there), older ones classic SPL.
     for (const { address } of wallets) {
-      const res = await conn.getParsedTokenAccountsByOwner(new PublicKey(address), {
-        programId: TOKEN_PROGRAM_ID,
-      });
-      for (const acc of res.value) {
-        const info = acc.account.data.parsed?.info;
-        const mint = info?.mint;
-        const amt = info?.tokenAmount?.uiAmount;
-        if (typeof mint === "string" && typeof amt === "number" && amt > 0) {
-          held.set(mint, (held.get(mint) ?? 0) + amt);
+      const pk = new PublicKey(address);
+      const results = await Promise.all(
+        [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].map((programId) =>
+          conn.getParsedTokenAccountsByOwner(pk, { programId })
+        )
+      );
+      for (const res of results) {
+        for (const acc of res.value) {
+          const info = acc.account.data.parsed?.info;
+          const mint = info?.mint;
+          const amt = info?.tokenAmount?.uiAmount;
+          if (typeof mint === "string" && typeof amt === "number" && amt > 0) {
+            held.set(mint, (held.get(mint) ?? 0) + amt);
+          }
         }
       }
     }

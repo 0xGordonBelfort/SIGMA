@@ -74,14 +74,20 @@ export async function POST(req: Request) {
 
   const gracePeriodEndsAt = new Date(Date.now() + GRACE_PERIOD_MS);
 
-  await prisma.$transaction(async (tx) => {
-    await tx.subscription.update({
-      where: { id: sub.id },
+  // Only a LIVE (ACTIVE) sub can enter grace. Without this precondition a
+  // watcher retry or a manual trigger against a CANCELED / EXPIRED /
+  // PAST_DUE sub revived the badge (and the Bag Work + creator-sub
+  // entitlements) for 24h and sent a bogus "payment failed" notice; a
+  // repeat against a GRACE_PERIOD sub silently extended its window.
+  const opened = await prisma.$transaction(async (tx) => {
+    const flipped = await tx.subscription.updateMany({
+      where: { id: sub.id, status: "ACTIVE" },
       data: {
         status: "GRACE_PERIOD",
         gracePeriodEndsAt,
       },
     });
+    if (flipped.count === 0) return false;
     // Notify the user. We use the subscriber as both recipient and actor
     // (the schema requires both) since the action is system-driven; the
     // notifications UI handles SUBSCRIPTION_PAYMENT_FAILED specially so
@@ -93,7 +99,14 @@ export async function POST(req: Request) {
         type: "SUBSCRIPTION_PAYMENT_FAILED",
       },
     });
+    return true;
   });
+  if (!opened) {
+    return NextResponse.json(
+      { error: "SUBSCRIPTION_NOT_ACTIVE", status: sub.status },
+      { status: 409 }
+    );
+  }
 
   return NextResponse.json({
     ok: true,

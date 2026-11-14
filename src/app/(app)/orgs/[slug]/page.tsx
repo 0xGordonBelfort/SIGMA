@@ -39,11 +39,16 @@ export default async function OrgPage({
     },
   });
   if (!org) notFound();
+  // Only a PAID (ACTIVE) org is a verified organization. Creating an org
+  // is free and the slug comes from its name, so an unpaid "Coinbase"
+  // row must never render the verified check, its badge art or a roster
+  // wearing that badge — an impersonation vector on a trading platform.
+  const active = org.status === "ACTIVE";
 
   return (
     <div>
       <div className="flex items-start gap-4 mb-4">
-        {org.badgeUrl ? (
+        {active && org.badgeUrl ? (
           <BadgeIcon
             badge={{ orgSlug: org.slug, orgName: org.name, badgeUrl: org.badgeUrl }}
             size={64}
@@ -54,8 +59,15 @@ export default async function OrgPage({
         <div className="flex-1">
           <h1 className="text-2xl font-bold inline-flex items-center gap-2">
             {org.name}
-            <VerifiedCheck size={20} title={`${org.name} is a verified organization`} />
+            {active && (
+              <VerifiedCheck size={20} title={`${org.name} is a verified organization`} />
+            )}
           </h1>
+          {!active && (
+            <p className="text-sm text-ink-400 mt-1">
+              This organization isn&apos;t active, so it isn&apos;t verified.
+            </p>
+          )}
           {org.description && (
             <p className="text-ink-300 mt-1">{org.description}</p>
           )}
@@ -72,6 +84,8 @@ export default async function OrgPage({
         </div>
       </div>
 
+      {active && (
+      <>
       <h2 className="text-sm font-bold text-ink-300 mb-2 mt-6">
         Members ({org.members.length})
       </h2>
@@ -104,6 +118,8 @@ export default async function OrgPage({
           </Link>
         ))}
       </div>
+      </>
+      )}
     </div>
   );
 }

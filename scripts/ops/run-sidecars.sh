@@ -7,7 +7,13 @@
 #                 ids at IMPORT time, so we must inject env BEFORE the process
 #                 starts. We source the repo-root .env AND re-export the two
 #                 NEXT_PUBLIC_SIGMA_* ids explicitly (belt-and-suspenders).
-#   2. REALTIME — `npm run dev` inside server/ (tsx watch src/index.ts).
+#   2. REALTIME — `npm run dev` inside server/ (tsx watch src/index.ts) by
+#                 default — a LAPTOP mode: it recompiles and restarts on every
+#                 file change. Pass `--prod` (or SIGMA_SIDECARS_PROD=1) to run
+#                 the built server instead: this script then builds server/dist
+#                 once (npm ci + npm run build) and supervises
+#                 `npm run start` (node dist/index.js) with NODE_ENV=production
+#                 — the same thing the launchd agent runs.
 #                 It does `import "dotenv/config"` from ITS cwd, so it loads
 #                 server/.env on its own, and we run it with cwd=server/.
 #                 ⚠️ BUT IT DOES INHERIT THE ROOT .env. `set -a; source
@@ -90,6 +96,19 @@ SIGMA_DEX_PROGRAM_ID_DEFAULT="3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
 REALTIME_PORT="${PORT:-4000}"
 
 mkdir -p "$LOG_DIR"
+
+# ---- mode: dev (default, laptops) vs prod (built realtime server) ----------
+# Only the REALTIME sidecar differs between the modes; the tsx scripts have no
+# build step. Anything else on the command line is refused rather than
+# ignored, so a typo like `--production` cannot silently start dev mode.
+PROD_MODE=0
+[[ "${SIGMA_SIDECARS_PROD:-}" == "1" ]] && PROD_MODE=1
+for arg in "$@"; do
+  case "$arg" in
+    --prod) PROD_MODE=1 ;;
+    *) printf 'unknown argument: %s (only --prod is accepted)\n' "$arg" >&2; exit 2 ;;
+  esac
+done
 
 ts()   { date "+%Y-%m-%dT%H:%M:%S%z"; }
 info() { printf '%s [supervisor] %s\n' "$(ts)" "$*"; }
@@ -326,7 +345,7 @@ cat <<BANNER
   │  Sigma sidecar supervisor                                     │
   ├──────────────────────────────────────────────────────────────┤
   │  indexer   -> $( ((INDEXER_RUNNING)) && echo "SKIPPED (already running)" || echo "launching" )
-  │  realtime  -> $( ((REALTIME_RUNNING)) && echo "SKIPPED (:$REALTIME_PORT busy)" || echo "launching on :$REALTIME_PORT" )
+  │  realtime  -> $( ((REALTIME_RUNNING)) && echo "SKIPPED (:$REALTIME_PORT busy)" || echo "launching on :$REALTIME_PORT ($( ((PROD_MODE)) && echo "prod: server/dist" || echo "dev: tsx watch" ))" )
   │  encoder   -> $( ((ENCODER_RUNNING)) && echo "SKIPPED (already running)" || echo "launching" )
   │  keeper    -> $( ((KEEPER_RUNNING)) && echo "SKIPPED (already running)" || { ((KEEPER_ARMED)) && echo "launching (every ${KEEPER_INTERVAL_SEC}s)" || echo "not armed"; } )
   ├──────────────────────────────────────────────────────────────┤
@@ -355,11 +374,30 @@ fi
 
 if (( ! REALTIME_RUNNING )); then
   # cwd = server/ so the realtime's `import "dotenv/config"` loads server/.env.
-  supervise "realtime" "$REALTIME_LOG" "$SERVER_DIR" \
-    npm run --silent dev &
-  _pid=$!
-  CHILD_PIDS+=("$_pid")
-  info "realtime supervisor pid=$_pid → $REALTIME_LOG"
+  if (( PROD_MODE )); then
+    # Build ONCE, up front: a crash-restart must not rebuild (or race a
+    # half-written dist/). A failed build skips realtime loudly rather than
+    # supervising a `node dist/index.js` that can only crash-loop.
+    # NODE_ENV is set explicitly because the root .env sourced above exports
+    # NODE_ENV=development (see .env.example), and children inherit it.
+    info "prod mode: building realtime server (server/dist)…"
+    if npm ci --prefix "$SERVER_DIR" >>"$REALTIME_LOG" 2>&1 \
+       && npm run build --prefix "$SERVER_DIR" >>"$REALTIME_LOG" 2>&1; then
+      supervise "realtime" "$REALTIME_LOG" "$SERVER_DIR" \
+        env NODE_ENV=production npm run --silent start &
+      _pid=$!
+      CHILD_PIDS+=("$_pid")
+      info "realtime supervisor (prod, server/dist) pid=$_pid → $REALTIME_LOG"
+    else
+      warn "realtime build FAILED — NOT starting realtime. See $REALTIME_LOG"
+    fi
+  else
+    supervise "realtime" "$REALTIME_LOG" "$SERVER_DIR" \
+      npm run --silent dev &
+    _pid=$!
+    CHILD_PIDS+=("$_pid")
+    info "realtime supervisor pid=$_pid → $REALTIME_LOG"
+  fi
 fi
 
 if (( ! ENCODER_RUNNING )); then

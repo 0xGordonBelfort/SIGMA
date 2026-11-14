@@ -2,7 +2,18 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUser, getBadgesForUsers } from "@/lib/badges";
-import { shapePosts, type ShapedPost } from "@/lib/posts";
+import Link from "next/link";
+import Image from "next/image";
+import {
+  blockedAuthorIdsFor,
+  feedPostInclude,
+  shapePosts,
+  visibleAuthorWhere,
+  type ShapedPost,
+} from "@/lib/posts";
+import { resolvePostGates } from "@/lib/creatorSubs";
+import { serializeForCard } from "@/lib/launchpad/serialize";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
 import { ProfileTabs } from "./ProfileTabs";
@@ -24,7 +35,10 @@ import {
   nftRowsFrom,
   tokenRowsFrom,
 } from "@/lib/profile/holdingsRows";
-import { ProfileLaunches } from "@/components/profile/ProfileLaunches";
+import {
+  ProfileLaunches,
+  type ProfileLaunchRow,
+} from "@/components/profile/ProfileLaunches";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
 import {
@@ -123,7 +137,7 @@ export default async function ProfilePage({
   searchParams,
 }: {
   params: Promise<{ username: string }>;
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; before?: string }>;
 }) {
   const { username: rawUsername } = await params;
   // Usernames are stored lowercase (signup + handle changes normalize),
@@ -145,6 +159,14 @@ export default async function ProfilePage({
   const tab: ProfileTab = VALID_TABS.includes(rawTab)
     ? rawTab
     : DEFAULT_PROFILE_TAB;
+  // Posts-tab cursor: `?before=<ISO>` is the feed time of the last entry on
+  // the previous page (a post's createdAt, or a repost's). An unparseable
+  // value is ignored (page one) rather than throwing inside the Prisma filter.
+  const rawBefore = Array.isArray(sp?.before) ? sp?.before[0] : sp?.before;
+  const beforeDate =
+    typeof rawBefore === "string" && rawBefore ? new Date(rawBefore) : null;
+  const before =
+    beforeDate && !Number.isNaN(beforeDate.getTime()) ? beforeDate : null;
 
   const [me, user, demo] = await Promise.all([
     getCurrentUser(),
@@ -205,12 +227,17 @@ export default async function ProfilePage({
   // author's pinned post to the top — fetched in the Promise.all below and
   // dropped from the chronological list in JS to avoid duplication (the
   // list query over-fetches by one row to keep the page size identical).
-  let where: any = { authorId: user.id };
-  let orderBy: any = { createdAt: "desc" };
-  // One filter now: the Posts tab. Positions / Call Outs / Holdings /
-  // Launches render non-post bodies below — this query still runs with the
-  // default filter, but its rows aren't rendered on those tabs.
-  where = { authorId: user.id, parentPostId: null };
+  // The Posts tab's own rows, cursor-paged by `before`. ONLY on that tab:
+  // shaping posts can wait on LiveKit (a go-live share post) and the rows are
+  // never rendered on Positions / Call Outs / Holdings / Launches, so those
+  // tabs no longer pay for a query they throw away.
+  const onPostsTab = tab === "posts";
+  const where = {
+    authorId: user.id,
+    parentPostId: null,
+    ...(before ? { createdAt: { lt: before } } : {}),
+  };
+  const postInclude = feedPostInclude(me?.id ?? null);
 
   // Run the parallel queries we need for the page — every lookup that
   // only depends on `user`/`me`/`tab` (pinned post, mutual count,
@@ -239,30 +266,17 @@ export default async function ProfilePage({
           },
         })
       : Promise.resolve(null),
-    prisma.post.findMany({
-      where,
-      orderBy,
-      // +1 row of headroom so the pinned post (rendered separately on
-      // the Posts tab) can be dropped in JS without shrinking the page.
-      take: POSTS_PAGE_SIZE + 1,
-      include: {
-        author: {
-          select: { id: true, username: true, displayName: true, avatarUrl: true },
-        },
-        media: { orderBy: { position: "asc" } },
-        bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
-        likes: me ? { where: { userId: me.id }, take: 1 } : false,
-        reposts: me ? { where: { userId: me.id }, take: 1 } : false,
-        _count: {
-          select: {
-            likes: true,
-            bookmarks: true,
-            reposts: true,
-            replies: true,
-          },
-        },
-      },
-    }),
+    onPostsTab
+      ? prisma.post.findMany({
+          where,
+          orderBy: { createdAt: "desc" },
+          // +2 rows of headroom: one so the pinned post (rendered separately
+          // on the Posts tab) can be dropped in JS without shrinking the
+          // page, one to know whether an older page exists.
+          take: POSTS_PAGE_SIZE + 2,
+          include: postInclude,
+        })
+      : Promise.resolve([]),
     getBadgesForUser(user.id),
     // Mutual followers — users who follow target AND viewer also follows
     me && !isOwner
@@ -282,8 +296,8 @@ export default async function ProfilePage({
           take: 10,
         })
       : Promise.resolve([]),
-    // Pinned post lookup — only relevant for the Posts tab.
-    tab === "posts"
+    // Pinned post lookup — only on the Posts tab's FIRST page.
+    onPostsTab && !before
       ? prisma.post.findFirst({
           where: {
             authorId: user.id,
@@ -352,6 +366,28 @@ export default async function ProfilePage({
     // thrown away.
   ]);
 
+  // Blocks hide a profile's posts in BOTH directions, exactly as every by-id
+  // surface does (viewerMayOpenPost in @/lib/posts — founder 2026-10-20: "If
+  // you've blocked someone, seeing their post on their page defeats the
+  // block"). One indexed read, only for a signed-in non-owner. FAILS CLOSED:
+  // a Block read that throws hides the posts, the same rule as that helper.
+  const blockRow =
+    me && !isOwner
+      ? await prisma.block
+          .findFirst({
+            where: {
+              OR: [
+                { blockerId: me.id, blockedId: user.id },
+                { blockerId: user.id, blockedId: me.id },
+              ],
+            },
+            select: { blockerId: true },
+          })
+          .catch(() => ({ blockerId: "" }))
+      : null;
+  const blockedEitherWay = !!blockRow;
+  const viewerBlockedOwner = !!me && blockRow?.blockerId === me.id;
+
   // Round 37 (item 3): the Call Outs tab reads the user's REAL callout
   // record (the Callout model the 📣 flow writes), newest first. With the
   // viewer's demo switch off, calls on FIXTURE subjects
@@ -389,29 +425,158 @@ export default async function ProfilePage({
   // (followerId = me, followingId = this profile), so this costs no
   // extra query. Same rule as viewerMaySeePostsOf() in @/lib/posts,
   // resolved from data we are already holding.
-  const canSeePosts = !user.isPrivate || isOwner || !!viewerFollow;
+  const canSeePosts =
+    (!user.isPrivate || isOwner || !!viewerFollow) && !blockedEitherWay;
   const visibleRows: typeof postsRows = canSeePosts ? postsRows : [];
   const visiblePinnedRow = canSeePosts ? pinnedRow : null;
 
-  // Drop the pinned post from the chronological list (it renders
-  // separately at the top) and trim back down to the page size.
-  const chronologicalRows = (
-    visiblePinnedRow
-      ? visibleRows.filter((p) => p.id !== visiblePinnedRow.id)
-      : visibleRows
-  ).slice(0, POSTS_PAGE_SIZE);
+  // Reposts BY this account surface on its own timeline as attributed
+  // entries ("@handle reposted"), merged by the repost's time — the X
+  // convention the repost route promises ("sharing it … on your timeline").
+  // The ORIGINAL post answers to the viewer's gates: protected authors (the
+  // strict form — public authors plus the viewer's own) and blocks either way.
+  const repostRows =
+    onPostsTab && canSeePosts
+      ? await (me ? blockedAuthorIdsFor(me.id) : Promise.resolve<string[]>([]))
+          .then((blockedIds) =>
+            prisma.repost.findMany({
+              where: {
+                userId: user.id,
+                ...(before ? { createdAt: { lt: before } } : {}),
+                post: {
+                  parentPostId: null,
+                  ...visibleAuthorWhere(me?.id ?? null),
+                  // A repost of the owner's OWN post is left out: that post
+                  // already has its own-post entry, and with the cursor
+                  // paging by entry time the two entries could land on
+                  // different pages and show the post twice.
+                  authorId: { notIn: [user.id, ...blockedIds] },
+                },
+              },
+              orderBy: { createdAt: "desc" },
+              take: POSTS_PAGE_SIZE + 1,
+              include: { post: { include: postInclude } },
+            })
+          )
+          .catch(() => [])
+      : [];
+
+  // One merged, newest-first timeline: the account's own posts (by
+  // createdAt) and its reposts (by the repost's createdAt). A post appears
+  // once — via its newest entry — and the pinned post is dropped (it renders
+  // separately at the top of page one).
+  type TimelineEntry = {
+    at: Date;
+    row: (typeof postsRows)[number];
+    reposted: boolean;
+  };
+  const merged: TimelineEntry[] = [
+    ...visibleRows.map((row) => ({ at: row.createdAt, row, reposted: false })),
+    ...repostRows.map((r) => ({ at: r.createdAt, row: r.post, reposted: true })),
+  ].sort((a, b) => b.at.getTime() - a.at.getTime());
+  const seenPostIds = new Set<string>(visiblePinnedRow ? [visiblePinnedRow.id] : []);
+  const timeline = merged.filter((e) =>
+    seenPostIds.has(e.row.id) ? false : (seenPostIds.add(e.row.id), true)
+  );
+  const pageEntries = timeline.slice(0, POSTS_PAGE_SIZE);
+  // An older page exists when either source returned more than one page's
+  // worth; its cursor is the feed time of the last entry served here.
+  const hasOlderPosts =
+    timeline.length > POSTS_PAGE_SIZE ||
+    visibleRows.length > POSTS_PAGE_SIZE + 1 ||
+    repostRows.length > POSTS_PAGE_SIZE;
+  const olderPostsCursor =
+    hasOlderPosts && pageEntries.length > 0
+      ? pageEntries[pageEntries.length - 1].at.toISOString()
+      : null;
 
   // One shapePosts pass covers the pinned post + the timeline, so the
   // batched stream/badge/reaction lookups inside run once, not twice.
   const shapedAll = await shapePosts(
     visiblePinnedRow
-      ? [visiblePinnedRow, ...chronologicalRows]
-      : chronologicalRows,
+      ? [visiblePinnedRow, ...pageEntries.map((e) => e.row)]
+      : pageEntries.map((e) => e.row),
     me,
     demo
   );
   const shapedPinned = visiblePinnedRow ? shapedAll[0] ?? null : null;
-  const posts = visiblePinnedRow ? shapedAll.slice(1) : shapedAll;
+  const shapedTimeline = visiblePinnedRow ? shapedAll.slice(1) : shapedAll;
+  const repostedBy = {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+  };
+  const posts = shapedTimeline.map((p, i) =>
+    pageEntries[i]?.reposted ? { ...p, repostedBy } : p
+  );
+
+  // Highlights — the posts the owner starred with "Add to highlights" in the
+  // ⋮ menu (Post.highlightedAt; schema: "non-null = appears in Highlights").
+  // A strip at the top of the Posts tab's first page, newest highlight first.
+  const highlightRows =
+    onPostsTab && canSeePosts && !before
+      ? await prisma.post
+          .findMany({
+            where: {
+              authorId: user.id,
+              parentPostId: null,
+              highlightedAt: { not: null },
+            },
+            orderBy: { highlightedAt: "desc" },
+            take: 8,
+            select: {
+              id: true,
+              authorId: true,
+              body: true,
+              createdAt: true,
+              contentDisclosure: true,
+              media: {
+                orderBy: { position: "asc" },
+                take: 1,
+                select: { url: true, thumbnailUrl: true, kind: true },
+              },
+            },
+          })
+          .catch(() => [])
+      : [];
+  // These rows are shaped OUTSIDE shapePosts, so they take the same two
+  // gates PostCard's data does, or the strip would undo them:
+  //  - SUBSCRIBERS audience: a viewer who may not read the post gets no body
+  //    and no media, only a "Subscribers only" tile. If gate resolution
+  //    throws, every highlight is treated as locked (fail closed).
+  //  - SENSITIVE / GRAPHIC disclosure: PostCard never mounts that media until
+  //    the reader taps Show, so the tile carries no thumbnail, only a label.
+  const highlightLocked: Set<string> = await resolvePostGates({
+    viewerId: me?.id ?? null,
+    posts: highlightRows.map((h) => ({ id: h.id, authorId: h.authorId })),
+  })
+    .then(({ locked }) => new Set(locked.keys()))
+    .catch(() => new Set(highlightRows.map((h) => h.id)));
+  const highlights = highlightRows.map((h) => {
+    const isLocked = highlightLocked.has(h.id);
+    const covered =
+      h.contentDisclosure === "SENSITIVE" || h.contentDisclosure === "GRAPHIC";
+    const m = isLocked ? undefined : h.media[0];
+    const thumb =
+      !m || covered ? null : m.kind === "video" ? m.thumbnailUrl : m.url;
+    const label = isLocked
+      ? "Subscribers only"
+      : h.body?.trim() ||
+        (m ? (m.kind === "video" ? "Video" : "Photo") : "Post");
+    return {
+      id: h.id,
+      thumb,
+      label,
+      coverLabel: isLocked
+        ? null
+        : h.contentDisclosure === "GRAPHIC"
+          ? "Graphic content"
+          : h.contentDisclosure === "SENSITIVE"
+            ? "Sensitive content"
+            : null,
+      muted: isLocked,
+    };
+  });
 
   /* ── Demo-switch fixture overlay for an EMPTY real account ────────────
    *
@@ -491,7 +656,10 @@ export default async function ProfilePage({
    *  through so the tab can say so instead of falling back to the sample list
    *  (five invented positions on a stranger's profile) or asserting a zero. */
   let holdingsReadFailed = false;
-  if (tab === "holdings") {
+  // Positions reads the same real book (its open token rows): the default
+  // tab used to have no real source at all and could only say "no positions
+  // feed yet" while the account's real holdings sat one tab over.
+  if (tab === "holdings" || tab === "positions") {
     const book = await getMarketHoldings(user.username, { nftsFirst: false, demo }).catch(
       () => null
     );
@@ -519,7 +687,46 @@ export default async function ProfilePage({
   // trade-history layer records a close yet (see `closedUnavailable`), and
   // Launches reads its empty line.
   const closedPositions = demoProfileClosedPositions(user.username, demo);
-  const launches = demoProfileLaunches(user.username, demo);
+  // Launches: the TokenLaunch rows this account created (createdById —
+  // "Lets /profile show launches by @creator"), Robinhood rows on the active
+  // network only, FAILED launches left out. Mapped through serializeForCard,
+  // the adapter /launchpad and /dex use. The fixture list stands in only when
+  // the real read is empty and the viewer's demo switch is on.
+  const realLaunches: ProfileLaunchRow[] =
+    tab === "launches"
+      ? await prisma.tokenLaunch
+          .findMany({
+            where: {
+              createdById: user.id,
+              status: { not: "FAILED" },
+              OR: [...ROBINHOOD_NETWORK_FILTER.OR],
+            },
+            orderBy: { createdAt: "desc" },
+            take: 50,
+          })
+          .then((rows) =>
+            rows.map((row) => {
+              const c = serializeForCard(row);
+              return {
+                mint: c.mint,
+                ticker: c.ticker,
+                name: c.name,
+                emoji: c.emoji,
+                phase: c.phase,
+                priceUsd: c.priceUsd,
+                marketCapUsd: c.marketCapUsd,
+                change24h: c.change24h,
+                holders: c.holders,
+                href: `/trade-view-v2/${encodeURIComponent(c.mint)}`,
+              };
+            })
+          )
+          .catch(() => [])
+      : [];
+  const launches =
+    realLaunches.length > 0
+      ? realLaunches
+      : demoProfileLaunches(user.username, demo);
 
   // Posts / Replies / Media: authored BY this account so the cards read as
   // their own timeline, not a stranger's. Only when the real query came back
@@ -528,6 +735,7 @@ export default async function ProfilePage({
     canSeePosts &&
     posts.length === 0 &&
     !shapedPinned &&
+    !before &&
     tab === "posts"
       ? demoProfilePosts(
           {
@@ -651,7 +859,19 @@ export default async function ProfilePage({
             same rows the cue cards price) with the viewer's demo switch on;
             `undefined` with it off, which ProfileHoldings renders as "no
             positions feed yet" (there is no live positions read). */}
-        {tab === "positions" && <ProfileHoldings rows={holdingRows} />}
+        {tab === "positions" && (
+          <ProfileHoldings
+            rows={
+              // The account's REAL open token rows win. The fixture list
+              // only fills a genuinely empty book with the viewer's demo
+              // switch on (holdingRows is undefined with it off).
+              realTokenRows && realTokenRows.length > 0
+                ? realTokenRows
+                : (holdingRows ?? realTokenRows)
+            }
+            readFailed={holdingsReadFailed}
+          />
+        )}
         {/* Holdings — THE PUBLIC HOLDINGS SURFACE. Real token, NFT and
             diamond positions from getMarketHoldings, plus the trade archive
             underneath. Passing `closedRows` at all is what puts the body in
@@ -678,6 +898,47 @@ export default async function ProfilePage({
             empty line rather than someone else's token. */}
         {tab === "launches" && (
           <ProfileLaunches rows={launches} username={user.username} />
+        )}
+        {/* Highlights — the owner's starred posts, first page only. */}
+        {tab === "posts" && highlights.length > 0 && (
+          <section
+            aria-label="Highlights"
+            className="border-b border-ink-600 px-4 py-3"
+          >
+            <h2 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-ink-400">
+              Highlights
+            </h2>
+            <div className="flex gap-2 overflow-x-auto no-scrollbar">
+              {highlights.map((h) => (
+                <Link
+                  key={h.id}
+                  href={`/posts/${h.id}`}
+                  className="group w-40 shrink-0 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-950 transition hover:-translate-y-px hover:border-green-500/40 hover:bg-ink-800"
+                >
+                  {h.coverLabel ? (
+                    <div className="flex aspect-video w-full items-center justify-center bg-ink-800 px-2 text-center text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+                      {h.coverLabel}
+                    </div>
+                  ) : h.thumb ? (
+                    <div className="relative aspect-video w-full bg-ink-800">
+                      <Image
+                        src={h.thumb}
+                        alt=""
+                        fill
+                        sizes="160px"
+                        className="object-cover"
+                      />
+                    </div>
+                  ) : null}
+                  <p
+                    className={`line-clamp-3 px-2.5 py-2 text-[12px] ${h.muted ? "italic text-ink-400" : "text-ink-100"}`}
+                  >
+                    {h.label}
+                  </p>
+                </Link>
+              ))}
+            </div>
+          </section>
         )}
         {/* Pinned post — only on the Posts tab, only when one exists. */}
         {tab === "posts" && shapedPinned && (
@@ -723,17 +984,41 @@ export default async function ProfilePage({
           if (renderable.length === 0 && !shapedPinned) {
             return (
               <div className="px-6 py-16 text-center text-ink-400">
-                {!canSeePosts ? (
+                {viewerBlockedOwner ? (
+                  `You blocked @${user.username}. Unblock them in Settings to see their posts.`
+                ) : blockedEitherWay ? (
+                  `You can't see @${user.username}'s posts.`
+                ) : !canSeePosts ? (
                   `This account is private. Only people already following @${user.username} can see their posts.`
+                ) : before ? (
+                  "No older posts."
                 ) : (
 "No posts yet."
                 )}
               </div>
             );
           }
-          return renderable.map((p) => (
-            <PostCard key={p.id} post={p} viewerUserId={me?.id} />
-          ));
+          return (
+            <>
+              {renderable.map((p) => (
+                <PostCard
+                  key={`${"repostedBy" in p && p.repostedBy ? "rp-" : ""}${p.id}`}
+                  post={p}
+                  viewerUserId={me?.id}
+                />
+              ))}
+              {olderPostsCursor && (
+                <div className="px-6 py-6 text-center">
+                  <Link
+                    href={`/profile/${encodeURIComponent(user.username)}?tab=posts&before=${encodeURIComponent(olderPostsCursor)}#posts`}
+                    className="inline-flex items-center rounded-full border border-ink-600 px-4 py-1.5 text-[13px] font-semibold text-white transition hover:bg-ink-800"
+                  >
+                    Older posts
+                  </Link>
+                </div>
+              )}
+            </>
+          );
         })()}
       </div>
       </div>

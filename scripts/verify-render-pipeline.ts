@@ -75,6 +75,9 @@ async function main() {
   await new Promise<void>((r) => server.listen(0, r));
   const port = (server.address() as { port: number }).port;
   const base = `http://127.0.0.1:${port}`;
+  // render.ts only fetches layers under Sigma's own upload base (audit #27
+  // SSRF guard); point that base at this local fixture server.
+  process.env.NEXT_PUBLIC_S3_PUBLIC_URL = base;
 
   const layers: RenderLayerSpec[] = [
     {

@@ -58,6 +58,7 @@ export async function POST(
       posterUserId: true,
       depositTxSig: true,
       releaseTxSig: true,
+      refundTxSig: true,
       poster: { select: { embeddedWalletAddress: true, walletAddress: true } },
       _count: {
         select: {
@@ -70,10 +71,66 @@ export async function POST(
   const isOwnerOrAdmin =
     b.posterUserId === user.id || isAdminUser(user as { isAdmin?: boolean; email?: string });
   if (!isOwnerOrAdmin) return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  // ── A STASHED REFUND SIGNATURE ON AN ALREADY-REFUNDED ROW IS SETTLED ──
+  // The claim route mirrors an on-chain Refunded PDA to CANCELED/REFUNDED
+  // without a signature (refundTxSig null). A poster retrying their stashed
+  // refund signature against that row used to get BAD_STATE, so the stash
+  // was never cleared. The refund is already mirrored: answer ALREADY_SETTLED
+  // (the client's success end-state), and backfill refundTxSig when the
+  // signature verifies as THIS bounty's refund to THIS poster.
+  if (
+    b.status === "CANCELED" &&
+    b.escrowStatus === "REFUNDED" &&
+    body.signature &&
+    body.preflight !== true
+  ) {
+    if (
+      !b.refundTxSig &&
+      isBagworkEscrowConfigured() &&
+      body.signature !== b.depositTxSig &&
+      body.signature !== b.releaseTxSig
+    ) {
+      try {
+        const posterWallet = b.poster.embeddedWalletAddress ?? b.poster.walletAddress ?? undefined;
+        const verified = await verifyBountyProgramTx(body.signature, id, "refund", { posterWallet });
+        if (verified.ok) {
+          await prisma.bounty.updateMany({
+            where: { id, refundTxSig: null },
+            data: { refundTxSig: verified.signature },
+          });
+        }
+      } catch (e) {
+        // Best effort — the row is already settled either way.
+        console.warn(`[bagwork/cancel] refundTxSig backfill failed for ${id}:`, e);
+      }
+    }
+    return NextResponse.json({ error: "ALREADY_SETTLED" }, { status: 409 });
+  }
   if (b.status !== "OPEN") return NextResponse.json({ error: "BAD_STATE" }, { status: 409 });
-  if (b._count.claims > 0) {
+
+  // On-chain refund is gated on REAL custody (depositTxSig) — a DEMO_MODE row
+  // (FUNDED with no deposit sig) cancels DB-only even after deploy.
+  const onChainFunded = isBagworkEscrowConfigured() && !!b.depositTxSig;
+  const needsRefund = b.escrowStatus === "FUNDED";
+
+  // ── A VERIFIED REFUND IS RECORDED EVEN WITH CLAIMS IN FLIGHT ──
+  // The claims rule below is the PRODUCT's "no worker gets stiffed" guard,
+  // and the preflight enforces it before the poster signs anything. But once
+  // a poster arrives here with a refund signature, the chain has ALREADY
+  // returned the money (the program allows it whenever approved == paid).
+  // Refusing at that point left the row OPEN/FUNDED over an empty escrow —
+  // the board advertising money that no longer exists, workers claiming it,
+  // approve failing with WrongState. So a signature-carrying POST skips the
+  // claims check, verifies the refund, and records the truth; live claims
+  // are closed out with a reason (below) instead of left hanging.
+  const recordingRefund = needsRefund && onChainFunded && !!body.signature && body.preflight !== true;
+  if (b._count.claims > 0 && !recordingRefund) {
     return NextResponse.json(
-      { error: "CLAIMS_IN_FLIGHT", message: "Workers are on this bounty — wait for them to finish or abandon." },
+      {
+        error: "CLAIMS_IN_FLIGHT",
+        message:
+          "Workers are on this bounty — review and decline submissions you won't approve, or wait for active workers to finish or abandon.",
+      },
       { status: 409 }
     );
   }
@@ -98,11 +155,7 @@ export async function POST(
     return NextResponse.json({ ok: true, needsRefund: b.escrowStatus === "FUNDED" });
   }
 
-  // On-chain refund is gated on REAL custody (depositTxSig) — a DEMO_MODE row
-  // (FUNDED with no deposit sig) cancels DB-only even after deploy.
-  const onChainFunded = isBagworkEscrowConfigured() && !!b.depositTxSig;
   let refundTxSig: string | null = null;
-  const needsRefund = b.escrowStatus === "FUNDED";
 
   // ── AN "UNFUNDED" ROW MAY STILL HAVE MONEY ON CHAIN ──
   // needsRefund is decided purely from the DB mirror, and that mirror can be
@@ -158,19 +211,10 @@ export async function POST(
       return NextResponse.json({ error: verified.error, message: verified.message }, { status: verified.status });
     }
     refundTxSig = verified.signature;
-    // Reaching here means the chain has ALREADY returned the money, and the
-    // write below INTENDS to record that. It is not unconditional, and the
-    // residual is the point:
-    //   • the claims check at the top of this handler runs BEFORE any
-    //     signature is read, so a poster who preflighted, signed + confirmed
-    //     the refund, and only then POSTed here is 409'd CLAIMS_IN_FLIGHT
-    //     with the money already back in their wallet;
-    //   • the guarded updateMany below can still match 0 rows and 409.
-    // Either way the escrow is empty on chain while the row stays OPEN/FUNDED
-    // with refundTxSig null — the state the preflight above narrows but does
-    // not close, and nothing reconciles it (bagwork's only cron is reopen).
-    // Closing it means recording a verified refund even when the cancel
-    // itself is refused; that does not exist today.
+    // Reaching here means the chain has ALREADY returned the money. The
+    // write below records it whatever the claim state (see the
+    // recordingRefund note above); only a row that is no longer OPEN, or a
+    // signature already recorded (P2002), stops it.
   } else if (needsRefund && !onChainFunded && !DEMO_MODE) {
     return NextResponse.json(
       { error: "ESCROW_NOT_DEPLOYED", message: "Refund is unavailable until the escrow program is deployed." },
@@ -179,26 +223,66 @@ export async function POST(
   }
 
   try {
-    // Guarded write: only lands if the row is STILL open with nothing in
-    // flight, so a concurrent claim can't be stomped into a CANCELED bounty.
-    const flipped = await prisma.bounty.updateMany({
-      where: {
-        id,
-        status: "OPEN",
-        claims: { none: { status: { in: ["ACTIVE", "SUBMITTED", "APPROVED"] } } },
-      },
-      data: {
-        status: "CANCELED",
-        escrowStatus: needsRefund ? "REFUNDED" : b.escrowStatus,
-        refundTxSig,
-      },
-    });
-    if (flipped.count === 0) {
-      return NextResponse.json({ error: "BAD_STATE", message: "Someone claimed it first." }, { status: 409 });
+    if (refundTxSig) {
+      // Money already returned on chain — record it. Guarded only on the row
+      // still being OPEN; any ACTIVE/SUBMITTED claim is closed out so no
+      // worker keeps working against an escrow that is now empty.
+      const done = await prisma.$transaction(async (tx) => {
+        const flipped = await tx.bounty.updateMany({
+          where: { id, status: "OPEN" },
+          data: { status: "CANCELED", escrowStatus: "REFUNDED", refundTxSig },
+        });
+        if (flipped.count === 0) return false;
+        await tx.bountyClaim.updateMany({
+          where: { bountyId: id, status: { in: ["ACTIVE", "SUBMITTED"] } },
+          data: { status: "ABANDONED", abandonReason: "The poster refunded the escrow and closed this bounty." },
+        });
+        return true;
+      });
+      if (!done) {
+        return NextResponse.json({ error: "BAD_STATE", message: "This bounty is no longer open." }, { status: 409 });
+      }
+    } else {
+      // Guarded write: only lands if the row is STILL open with nothing in
+      // flight, so a concurrent claim can't be stomped into a CANCELED bounty.
+      const flipped = await prisma.bounty.updateMany({
+        where: {
+          id,
+          status: "OPEN",
+          claims: { none: { status: { in: ["ACTIVE", "SUBMITTED", "APPROVED"] } } },
+        },
+        data: {
+          status: "CANCELED",
+          escrowStatus: needsRefund ? "REFUNDED" : b.escrowStatus,
+          refundTxSig,
+        },
+      });
+      if (flipped.count === 0) {
+        return NextResponse.json({ error: "BAD_STATE", message: "Someone claimed it first." }, { status: 409 });
+      }
     }
   } catch (err) {
     console.error("[bagwork/cancel] failed:", err instanceof Error ? err.message : err);
-    return NextResponse.json({ error: "ALREADY_SETTLED" }, { status: 409 });
+    // Only a UNIQUE violation on refundTxSig (P2002) means this refund was
+    // already recorded. Everything else — a dropped connection, a timeout —
+    // used to come back as the same ALREADY_SETTLED, which the client treats
+    // as success and so DELETED its only copy of the refund signature while
+    // the row stayed OPEN/FUNDED. Answer 500 so the retry path keeps it.
+    // Same split as redeem and escrow/confirm.
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === "P2002") {
+      return NextResponse.json({ error: "ALREADY_SETTLED" }, { status: 409 });
+    }
+    return NextResponse.json(
+      {
+        error: "SETTLE_FAILED",
+        message: "Couldn't record the cancel just now. Your refund is safe — retry in a moment.",
+      },
+      { status: 500 }
+    );
   }
 
   return NextResponse.json({ ok: true, refundTxSig });

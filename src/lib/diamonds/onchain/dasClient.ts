@@ -95,9 +95,22 @@ function animationUrlOf(asset: DasAsset): string | undefined {
   return c?.links?.animation_url ?? c?.metadata?.animation_url ?? video?.cdn_uri ?? video?.uri;
 }
 
-/** Map a DAS asset → diamonds domain. Returns null for anything not a tier-tagged diamond
- *  or missing an owner (defensive — the collection should only contain owned diamonds). */
+/** True only for a member of the Sigma Diamonds collection. DAS fills `grouping` from the
+ *  asset's on-chain collection, so it can't be forged by metadata — unlike the `Tier`
+ *  attribute, which anyone can put in an airdropped cNFT's JSON. */
+function inDiamondsCollection(asset: DasAsset): boolean {
+  if (!DIAMONDS_COLLECTION) return false;
+  return (asset.grouping ?? []).some(
+    (g) => g.group_key === "collection" && g.group_value === DIAMONDS_COLLECTION
+  );
+}
+
+/** Map a DAS asset → diamonds domain. Returns null for anything outside the Diamonds
+ *  collection, not tier-tagged, or missing an owner. The collection check is what keeps
+ *  OWNER reads (getAssetsByOwner → portfolio, holdings, the List form) from showing a
+ *  scam airdrop with metadata Tier=Gold as a Sigma Gold Diamond. */
 export function dasAssetToDiamond(asset: DasAsset): DiamondNft | null {
+  if (!inDiamondsCollection(asset)) return null;
   const tier = tierFromAsset(asset);
   if (!tier) return null;
   const owner = asset.ownership?.owner ?? "";

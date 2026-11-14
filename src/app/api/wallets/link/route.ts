@@ -54,6 +54,26 @@ function violatedIndexIncludes(
   return false;
 }
 
+/**
+ * The primary-slot race, however Prisma reports it. A unique violation inside
+ * a typed query is P2002 with `meta.target`; inside `$executeRaw` (the step-2
+ * promotion below) Prisma 5 reports P2010 with `meta.code: "23505"` and the
+ * index name only in the Postgres message — no `target` at all.
+ */
+function isPrimarySlotRace(err: unknown): boolean {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (err.code === "P2002") return violatedIndexIncludes(err, PRIMARY_INDEX);
+  if (err.code === "P2010") {
+    const meta = (err.meta ?? {}) as { code?: unknown; message?: unknown };
+    return (
+      String(meta.code ?? "") === "23505" &&
+      (String(meta.message ?? "").includes(PRIMARY_INDEX) ||
+        err.message.includes(PRIMARY_INDEX))
+    );
+  }
+  return false;
+}
+
 // Must match the index name created in prisma/sql/001-wallet.sql. Renaming one
 // without the other turns a benign primary-slot race into a user-visible 500.
 const PRIMARY_INDEX = "Wallet_one_primary_per_user_chain";
@@ -146,20 +166,43 @@ export async function POST(req: Request) {
           data: { privyWalletId: d.privyWalletId ?? undefined },
         });
       } else {
-        await prisma.wallet.create({
-          data: {
-            userId: user.id,
-            caip2,
-            chainType: chainTypeFor(d.chain),
-            address: d.address,
-            provider: "PRIVY_EMBEDDED",
-            privyWalletId: d.privyWalletId,
-            // Never claim primary on create — step 2 does that only when the
-            // slot is genuinely free, so a second wallet on a chain cannot
-            // silently repoint payouts away from the established one.
-            isPrimary: false,
-          },
-        });
+        try {
+          await prisma.wallet.create({
+            data: {
+              userId: user.id,
+              caip2,
+              chainType: chainTypeFor(d.chain),
+              address: d.address,
+              provider: "PRIVY_EMBEDDED",
+              privyWalletId: d.privyWalletId,
+              // Never claim primary on create — step 2 does that only when the
+              // slot is genuinely free, so a second wallet on a chain cannot
+              // silently repoint payouts away from the established one.
+              isPrimary: false,
+            },
+          });
+        } catch (createErr) {
+          // Two concurrent first-links of the same address (two tabs, a
+          // remount): the other request created the row between our read and
+          // this write. If it is THIS user's row, that is the end state we
+          // wanted — carry on to step 2. Anyone else's row is a conflict.
+          if (
+            createErr instanceof Prisma.PrismaClientKnownRequestError &&
+            createErr.code === "P2002"
+          ) {
+            const raced = await prisma.wallet.findUnique({
+              where: { caip2_address: { caip2, address: d.address } },
+              select: { userId: true },
+            });
+            if (raced && raced.userId !== user.id) {
+              conflicted.push(`${d.chain}:${d.address}`);
+              continue;
+            }
+            if (!raced) throw createErr;
+          } else {
+            throw createErr;
+          }
+        }
       }
 
       // Step 2 — claim the primary slot if it is free. The partial unique
@@ -180,14 +223,11 @@ export async function POST(req: Request) {
 
       linked.push(`${d.chain}:${d.address}`);
     } catch (err) {
-      if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === "P2002" &&
-        violatedIndexIncludes(err, PRIMARY_INDEX)
-      ) {
+      if (isPrimarySlotRace(err)) {
         // A concurrent linker claimed the primary slot first. Both wanted the
         // same end state, so this is genuinely benign — the row exists and a
-        // primary is set. Narrowed to THIS index on purpose: any other P2002
+        // primary is set. Narrowed to THIS index on purpose (P2002 from a typed
+        // write, P2010/23505 from the raw promotion): any other P2002
         // (notably the mirror write onto User.embeddedWalletAddress, which is
         // @unique) is a real problem and must not be reported as success.
         linked.push(`${d.chain}:${d.address}`);

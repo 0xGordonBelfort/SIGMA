@@ -1,6 +1,10 @@
 "use client";
 
-// Tabs above the feed: Trenches / Thesis Markets.
+// Tabs above the feed: Trenches / Feed (Global ⇄ Following) / Thesis Markets.
+//
+// ⚠️ The history notes below describe the 2026-10-09 removal of the Feed tab.
+// The Feed tile was RESTORED on 2026-10-11 (see the `Tab` union) with its
+// For You / Following machinery; read "gone" below as "was removed then".
 //
 // Tab semantics:
 //   • Trenches — the CENTRE DOCKING STATION (CreatorsWorkspace). Its own
@@ -559,6 +563,33 @@ export function FeedTabs({
     (deletedId: string) => setFollowingPosts((cur) => cur.filter((x) => x.id !== deletedId)),
     []
   );
+  // Blocking an author from a card's ⋮ menu drops EVERY card by that author
+  // from both lists at once (the server already filters them from the next
+  // page; this clears what is on screen).
+  const handleAuthorBlocked = useCallback((authorId: string) => {
+    setForYouItems((cur) =>
+      cur.filter((x) => x.kind !== "post" || x.post.author.id !== authorId)
+    );
+    setFollowingPosts((cur) => cur.filter((x) => x.author.id !== authorId));
+  }, []);
+
+  // A post created anywhere in the app (AppShell's composer, a live room's
+  // share sheet, drafts) arrives as "sigma:post-created" — dispatched by
+  // CreatePostModal in place of the window.location.reload() it used to do.
+  // Prepend it to For You (deduped by id: the next ranked page may carry it
+  // too, and dedupeFeedItems keeps the FIRST occurrence, i.e. this one).
+  // NOT Following: /api/posts/following only returns posts by accounts the
+  // viewer follows, never their own, so inserting it there would be a post
+  // that vanishes on the next load.
+  useEffect(() => {
+    const onCreated = (e: Event) => {
+      const post = (e as CustomEvent<PostCardData | null>).detail;
+      if (!post?.id) return;
+      setForYouItems((cur) => dedupeFeedItems([{ kind: "post", post }, ...cur]));
+    };
+    window.addEventListener("sigma:post-created", onCreated);
+    return () => window.removeEventListener("sigma:post-created", onCreated);
+  }, []);
 
   async function loadForYou() {
     if (forYouCursor === null || forYouDone || forYouLoading) return;
@@ -679,13 +710,15 @@ export function FeedTabs({
   // states and retry, and ThesisMarketsPanel owns its own too. A sentinel
   // kept "just in case" would observe a node that is never rendered.
 
-  // Swipe-to-switch (touch) — cycle Trenches ⇄ Thesis Markets.
+  // Swipe-to-switch (touch) — cycle Trenches ⇄ Feed ⇄ Thesis Markets.
   //
   // ⚠️ THIS ARRAY IS THE SWIPE ORDER AND IS SEPARATE FROM THE STRIP ABOVE.
-  // It used to read ["creators", "foryou", "thesis"] — three entries for a
-  // three-tile strip — and the middle one is gone with the Feed tab. A stale
-  // entry here does not fail to compile: it makes one swipe land on a tab
-  // with no branch in the content region, i.e. a blank column.
+  // Three entries for the three-tile strip. The middle slot is the Feed tile,
+  // which covers TWO tab members (foryou / following): it holds whichever mode
+  // the tile is showing, and `slotOf` maps both members to that one index.
+  // It read ["creators", "thesis"] after the Feed tab was removed and was not
+  // updated when the tile came back on 2026-10-11, so a swipe from the Feed
+  // read indexOf = -1 and always landed on Trenches, and no swipe reached it.
   useEffect(() => {
     const node = swipeRef.current;
     if (!node) return;
@@ -693,7 +726,12 @@ export function FeedTabs({
     let startY = 0;
     let dx = 0;
     let dy = 0;
-    const order: Tab[] = ["creators", "thesis"];
+    const order: Tab[] = [
+      "creators",
+      feedMode === "following" ? "following" : "foryou",
+      "thesis",
+    ];
+    const slotOf = (t: Tab) => (FEED_TABS.includes(t) ? 1 : order.indexOf(t));
     function onStart(e: TouchEvent) {
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
@@ -711,7 +749,7 @@ export function FeedTabs({
       // position in the tab they were actually scrolling — so the gesture
       // only counts as a swipe when it travelled further across than down.
       if (Math.abs(dx) <= Math.abs(dy)) return;
-      const idx = order.indexOf(tab);
+      const idx = slotOf(tab);
       const nextIdx =
         dx < 0
           ? Math.min(order.length - 1, idx + 1)
@@ -726,7 +764,7 @@ export function FeedTabs({
       node.removeEventListener("touchmove", onMove);
       node.removeEventListener("touchend", onEnd);
     };
-  }, [tab]);
+  }, [tab, feedMode]);
 
   return (
     // Round 33 (item 1): FIXED PANES on desktop — this root joins the
@@ -900,6 +938,7 @@ export function FeedTabs({
             followingLoaded={followingLoaded}
             onForYouDeleted={handleForYouDeleted}
             onFollowingDeleted={handleFollowingDeleted}
+            onAuthorBlocked={handleAuthorBlocked}
             onRetryForYou={() => loadForYou()}
             onRetryFollowing={() =>
               loadFollowing(followingCursor, followingPosts.length === 0)
@@ -959,6 +998,7 @@ function FeedColumn({
   followingLoaded,
   onForYouDeleted,
   onFollowingDeleted,
+  onAuthorBlocked,
   onRetryForYou,
   onRetryFollowing,
   sentinelRef,
@@ -978,6 +1018,7 @@ function FeedColumn({
   followingLoaded: boolean;
   onForYouDeleted: (id: string) => void;
   onFollowingDeleted: (id: string) => void;
+  onAuthorBlocked: (authorId: string) => void;
   onRetryForYou: () => void;
   onRetryFollowing: () => void;
   sentinelRef: React.RefObject<HTMLDivElement | null>;
@@ -1011,6 +1052,7 @@ function FeedColumn({
                 post={item.post}
                 viewerUserId={viewerUserId}
                 onDeleted={onForYouDeleted}
+                onAuthorBlocked={onAuthorBlocked}
               />
             ) : (
               <DiscoveryCard key={item.id} item={item} />
@@ -1022,6 +1064,7 @@ function FeedColumn({
               post={p}
               viewerUserId={viewerUserId}
               onDeleted={onFollowingDeleted}
+              onAuthorBlocked={onAuthorBlocked}
             />
           ))}
 

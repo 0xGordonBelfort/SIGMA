@@ -91,7 +91,34 @@ export async function GET(
       sender: { select: { id: true, username: true, avatarUrl: true } },
     },
   });
-  return NextResponse.json({ superChats });
+
+  // Composer facts, so the sheet only shows what will actually happen:
+  //  - cardEnabled: the CARD rail is kill-switched below (503
+  //    CARD_CHECKOUT_DISABLED) unless SUPER_CHAT_CARD_ENABLED=1.
+  //  - hostPayoutConfigured: whether a HOST tip's creator leg has a host
+  //    destination at all (false = the host has no payout wallet and POST
+  //    routes the creator leg to the platform treasury). Same resolution
+  //    order as POST (keep in lockstep). A BOOLEAN only: the per-stream
+  //    superChatReceiverWallet is host-private (GET /api/streams/[id]
+  //    redacts it for non-hosts), so the address itself is not listed here.
+  const streamRow = await prisma.stream.findUnique({
+    where: { id },
+    select: {
+      superChatReceiverWallet: true,
+      creator: {
+        select: { id: true, embeddedWalletAddress: true, walletAddress: true },
+      },
+    },
+  });
+  const hostPayoutConfigured = !!(
+    streamRow?.superChatReceiverWallet ||
+    (streamRow?.creator ? payoutWallet(streamRow.creator) : null)
+  );
+  return NextResponse.json({
+    superChats,
+    cardEnabled: process.env.SUPER_CHAT_CARD_ENABLED === "1",
+    hostPayoutConfigured,
+  });
 }
 
 export async function POST(
@@ -126,7 +153,7 @@ export async function POST(
     return NextResponse.json({ error: "STREAM_NOT_FOUND" }, { status: 404 });
   }
   // Host turned off Super Chats for this stream — refuse new ones up front.
-  if ((stream as any).superChatsEnabled === false) {
+  if (stream.superChatsEnabled === false) {
     return NextResponse.json(
       { error: "SUPER_CHATS_DISABLED" },
       { status: 403 }
@@ -151,13 +178,13 @@ export async function POST(
   //      all (so payments can still complete)
   // NOTE: the confirm route re-derives this identically — keep in lockstep.
   const creatorWallet =
-    (stream as any).superChatReceiverWallet ||
+    stream.superChatReceiverWallet ||
     (stream.creator ? payoutWallet(stream.creator) : null) ||
     process.env.SOLANA_TREASURY_ADDRESS ||
     null;
   // Platform-side destination is always the treasury.
   const platformWallet = process.env.SOLANA_TREASURY_ADDRESS ?? null;
-  const charityWallet = (stream as any).charityWalletAddress ?? null;
+  const charityWallet = stream.charityWalletAddress ?? null;
 
   // Destination check moved UP (was ~line 248, i.e. AFTER superChat.create).
   // A stream with no configured receiver wallet had a PENDING SuperChat row
@@ -208,7 +235,12 @@ export async function POST(
     grossCents = baseCents;
     creatorCents = baseCents;
     platformCents = 0;
-  } else if (isMobileApp) {
+  } else if (isMobileApp && body.method === "CARD") {
+    // The 15% markup and mobile split exist to cover the Apple/Google store
+    // fee, which only the CARD rail (in-app billing) pays. An on-chain USDC
+    // transfer has no store in the middle: applying the mobile split to it
+    // recorded 115% of base on the row while only 80.5% moved on chain and
+    // the creator got 65.5% instead of 75%. USDC always takes the web split.
     const mobile = splitMobileSuperChatCents(baseCents);
     grossCents = mobile.grossCents;
     creatorCents = mobile.creatorCents;
@@ -284,7 +316,16 @@ export async function POST(
       // confirm verifies the transfer landed where the viewer was told to
       // send it — not wherever the wallet resolves to minutes later.
       // USDC only; the card path has no on-chain destination.
-      creatorWallet: body.method === "USDC" ? creatorWallet : null,
+      // CHARITY tips record the CHARITY destination here (the only leg), so
+      // a host editing the charity wallet between this quote and confirm
+      // can no longer strand a valid payment, nor redirect what confirm
+      // verifies against.
+      creatorWallet:
+        body.method === "USDC"
+          ? body.recipient === "CHARITY"
+            ? charityWallet
+            : creatorWallet
+          : null,
     },
   });
 

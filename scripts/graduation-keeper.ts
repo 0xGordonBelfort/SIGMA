@@ -94,6 +94,7 @@ import {
 import { classifyMarketDenomination } from "../src/lib/launchpad/quoteDenomination";
 import { mintTransferInfoFromAccount } from "../src/lib/marketing/client/hookAccounts";
 import { isPaperhandsProgramConfigured, paperhandsProgramId } from "../src/lib/marketing/pda";
+import { goldProgramId, isGoldProgramConfigured } from "../src/lib/gold/pda";
 
 const repo = path.resolve(__dirname, "..");
 const RPC = process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899";
@@ -391,6 +392,14 @@ async function main() {
     const isGraduated = !!m.status?.graduated;
     const isMigrated = !!m.migrated;
     const reserves = Number(m.realSolReserves ?? 0);
+    // A FIXED-RAISE PRESALE is not on the curve: its buy never decrements
+    // real_token_reserves, and graduate's PresaleFixed branch requires only
+    // total_contributed >= fixed_raise_target (lib.rs graduate). The curve's
+    // sold-out and SOL-threshold tests below would skip it forever, leaving
+    // claim_presale locked until someone hand-cranked it.
+    const isPresaleFixed = !!m.launchMode?.presaleFixed;
+    const presaleTarget = BigInt((m.fixedRaiseTarget ?? 0).toString());
+    const presaleRaised = BigInt((m.totalContributed ?? 0).toString());
 
     if (isMigrated) {
       console.log(`  · ${short}: already migrated, nothing to do`);
@@ -403,7 +412,17 @@ async function main() {
     // number on an operator surface.
     const unit = quote ? "quote units" : "SOL";
     const scale = quote ? 1 : LAMPORTS_PER_SOL;
-    if (!isGraduated && reserves < THRESHOLD_LAMPORTS) {
+    if (!isGraduated && isPresaleFixed) {
+      if (presaleTarget === 0n || presaleRaised < presaleTarget) {
+        console.log(
+          `  · ${short}: not eligible (presale ${(Number(presaleRaised) / scale).toFixed(2)}/${(
+            Number(presaleTarget) / scale
+          ).toFixed(2)} ${unit} raised)`
+        );
+        skipped++;
+        continue;
+      }
+    } else if (!isGraduated && reserves < THRESHOLD_LAMPORTS) {
       console.log(
         `  · ${short}: not eligible (${(reserves / scale).toFixed(2)}/${
           THRESHOLD_LAMPORTS / scale
@@ -416,7 +435,7 @@ async function main() {
     // (real_token_reserves == 0, CurveNotSoldOut 6109). A market over the SOL
     // threshold with tokens left is refused on chain, so skip it here rather
     // than spend a transaction fee on a known revert.
-    if (!isGraduated && BigInt((m.realTokenReserves ?? 0).toString()) > 0n) {
+    if (!isGraduated && !isPresaleFixed && BigInt((m.realTokenReserves ?? 0).toString()) > 0n) {
       console.log(`  · ${short}: not eligible (curve not sold out: ${m.realTokenReserves.toString()} raw tokens left)`);
       skipped++;
       continue;
@@ -443,9 +462,15 @@ async function main() {
       skipped++;
       continue;
     }
-    if (hookProgram && isPaperhandsProgramConfigured() && !hookProgram.equals(paperhandsProgramId())) {
-      // The DEX admits exactly one hook (its PAPERHANDS_PROGRAM_ID pin), so
-      // `migrate` would fail inside seed_pool anyway — refuse BEFORE graduate.
+    if (
+      hookProgram &&
+      isPaperhandsProgramConfigured() &&
+      !hookProgram.equals(paperhandsProgramId()) &&
+      !(isGoldProgramConfigured() && hookProgram.equals(goldProgramId()))
+    ) {
+      // The DEX admits exactly Sigma's own two hooks (its PAPERHANDS_PROGRAM_ID
+      // and GOLD_PROGRAM_ID pins — every post-pivot launch is Gold-hooked), so
+      // `migrate` would fail inside seed_pool for any other — refuse BEFORE graduate.
       console.log(
         `  · ${short}: foreign transfer hook ${hookProgram.toBase58()} — refusing to graduate`
       );
@@ -461,7 +486,7 @@ async function main() {
     ].filter(Boolean);
     console.log(
       `  → ${short}: eligible (${(reserves / scale).toFixed(2)} ${unit})${
-        hookProgram ? " — Token-2022, paper-hands hook" : ""
+        hookProgram ? " — Token-2022, transfer hook" : ""
       } — ${need.join(" → ")}`
     );
     if (!EXECUTE) {

@@ -68,7 +68,7 @@ import { terminalLinks } from "@/lib/terminal/source";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { getConnection } from "@/lib/solanaConfig";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { associatedTokenAddressFor } from "@/lib/solana/quickSell";
 import { PublicKey } from "@solana/web3.js";
 import {
   generateChartCallouts,
@@ -82,6 +82,10 @@ import {
   type Tv2TokenData,
 } from "./tokenContext";
 import { useTv2Series } from "./useTv2Series";
+import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
+import { PaperBadge, PaperExplainerLine } from "@/components/prediction-markets/PaperBadge";
+import { EvmGoldRewardsBlock } from "@/components/gold/EvmGoldRewardsBlock";
+import { splitFromFeatures } from "@/lib/launchpad/badges";
 import {
   useTv2Holders,
   useTv2Trades,
@@ -1749,6 +1753,28 @@ function relativeAge(iso: string): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
+/** Rewards to holders — the Gold holder's Enroll / Claim, which used to live
+ *  only on the legacy TokenTradingView that no surface routes to any more.
+ *  Solana: GoldRewardsBlock (renders nothing unless the chain holds a
+ *  GoldConfig for the mint). Robinhood: EvmGoldRewardsBlock, only when the
+ *  locked split carries a holders share (the curve deploys a SigmaGoldToken
+ *  then and only then). Never for an external pair — no Sigma mint, no vault. */
+function GoldRewardsCard() {
+  const TOKEN = useTv2Display();
+  const launch = useTv2Launch();
+  if (!TOKEN.isSigma) return null;
+  const split = splitFromFeatures(launch.features);
+  if (launch.chain === "robinhood") {
+    return <EvmGoldRewardsBlock token={launch.mint} ticker={launch.ticker} split={split} />;
+  }
+  // Only a row that says it reflects (a holders share, or a pre-pivot Gold /
+  // Golden Hour row) — so a plain token's page never carries the block's
+  // "program id not set" line or a wasted chain read.
+  const goldish = (split?.holdersBps ?? 0) > 0 || launch.features.gold || launch.features.goldenHour;
+  if (!goldish) return null;
+  return <GoldRewardsBlock mint={launch.mint} ticker={launch.ticker} chain={launch.chain} split={split} />;
+}
+
 /** About card — the description is now dynamically populated from the token's
  *  backend metadata (fetched on mount, not hardcoded in the JSX). */
 function AboutCard() {
@@ -2930,7 +2956,10 @@ export function TradePanel({
     if (!wallet.address || !launch.mint) return;
     (async () => {
       try {
-        const ata = getAssociatedTokenAddressSync(
+        // Token-2022 aware: every post-pivot launch mint is Token-2022,
+        // whose ATA differs from the legacy SPL-Token one.
+        const ata = await associatedTokenAddressFor(
+          getConnection(),
           new PublicKey(launch.mint),
           new PublicKey(wallet.address as string)
         );
@@ -3853,7 +3882,7 @@ function ThesisMarketsCard() {
       if (j.markets) setMarkets(j.markets);
       setQuestion("");
       setComposerOpen(false);
-      say(`Market open — you seeded ${side} with $${stake}. It leads the timeline's discovery cards now.`);
+      say(`Market open — you seeded ${side} with $${stake} in paper (play money). It leads the timeline's discovery cards now.`);
     } catch {
       say("Couldn't reach Sigma. Try again.");
     } finally {
@@ -3871,6 +3900,9 @@ function ThesisMarketsCard() {
         <span className="rounded bg-[#242824] px-1.5 py-px text-[11px] font-bold text-[#c9d1c9]">
           {markets?.length ?? 0}
         </span>
+        {/* Thesis markets run on the PAPER ledger — every $ here is play
+            money, said on a real-money trading surface where it matters. */}
+        <PaperBadge />
         <button
           type="button"
           onClick={() => setComposerOpen((v) => !v)}
@@ -3894,6 +3926,7 @@ function ThesisMarketsCard() {
             placeholder={`Will ${TOKEN.ticker} …? (a yes / no question, 15–200 characters)`}
             className="w-full resize-none rounded-lg border border-[#232723] bg-[#151815] px-3 py-2 text-[13px] text-white placeholder:text-[#5b635b] focus:border-[#4ade80]/50 focus:outline-none"
           />
+          <PaperExplainerLine />
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11.5px] font-bold uppercase tracking-wide text-[#8b938b]">Your side</span>
             {(["YES", "NO"] as const).map((sd) => (
@@ -3936,7 +3969,7 @@ function ThesisMarketsCard() {
               className="ml-auto h-8 rounded-lg bg-[#4ade80] px-3.5 text-[12px] font-bold text-[#052e16] transition hover:bg-[#86efac] disabled:opacity-50"
               data-testid="tv2-thesis-market-post"
             >
-              {posting ? "Opening…" : `Open market · seed ${side} $${stake}`}
+              {posting ? "Opening…" : `Open market · seed ${side} $${stake} paper`}
             </button>
           </div>
         </div>
@@ -4248,6 +4281,7 @@ export function TradeViewV2() {
               <ChartSection />
             </div>
             <AboutCard />
+            <GoldRewardsCard />
             <HoldersPanel />
           </div>
 

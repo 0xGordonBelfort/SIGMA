@@ -37,6 +37,8 @@ import {
   type BigRedChainView,
 } from "@/lib/solana/programs";
 import { readMintTransferInfo } from "@/lib/marketing/client/hookAccounts";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -250,5 +252,53 @@ export async function GET(_req: Request, ctx: { params: Promise<{ mint: string }
       },
       { status: 503 }
     );
+  }
+}
+
+// POST — sync the row's Big Red flag FROM THE CHAIN after a configure_big_red.
+//
+// The AUTO keeper (/api/launchpad/cron/bigred) scans rows with
+// `bigRedButton = true`, and that column used to be written only at create —
+// so a creator who armed Big Red from the dashboard (or redid a failed
+// create-time configure there, as launchPipeline tells them to) was never
+// scanned, and a launch disabled on chain stayed in the scan. The dashboard
+// POSTs here after its configure confirms. Nothing in the body is trusted:
+// the route re-reads BigRedState (bypassing the cache) and writes what the
+// chain says — `enabled` and the split. Idempotent; any signed-in user may
+// ask, because the answer is the chain's, not theirs.
+export async function POST(_req: Request, ctx: { params: Promise<{ mint: string }> }) {
+  try {
+    await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { mint } = await ctx.params;
+  if (!mint || !isValidMintParam(mint) || isEvmMintParam(mint)) {
+    return NextResponse.json({ error: "BAD_MINT" }, { status: 400 });
+  }
+  cache.delete(mint);
+  let payload: BigRedReadPayload;
+  try {
+    payload = await readPayload(mint);
+  } catch (e) {
+    return NextResponse.json(
+      { error: "CHAIN_READ_FAILED", detail: e instanceof Error ? e.message : String(e) },
+      { status: 503 }
+    );
+  }
+  if (!payload.available || !payload.view) {
+    return NextResponse.json({ error: payload.reason ?? "UNAVAILABLE" }, { status: 409 });
+  }
+  putCache(mint, payload);
+  const { enabled, buybackBps } = payload.view.state;
+  try {
+    const res = await prisma.tokenLaunch.updateMany({
+      where: { mint, chain: "solana" },
+      data: { bigRedButton: enabled, bigRedBuybackBps: enabled ? buybackBps : null },
+    });
+    return NextResponse.json({ ok: true, synced: res.count, enabled, buybackBps });
+  } catch (e) {
+    console.error("[launchpad/bigred] sync write failed:", e);
+    return NextResponse.json({ error: "DB_UNREACHABLE" }, { status: 500 });
   }
 }

@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { Connection, PublicKey } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { resolveAllWallets } from "@/lib/wallets/resolve";
-import { deriveSigmaConfig, PLATFORM_TREASURY } from "@/lib/solana/programs";
-import { decodeConfigAccount } from "@/lib/solana/marketDecode";
+import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
 import { MAX_NFT_ROYALTY_BPS, royaltyConfigPda, verifyCollectionRoyaltyWiring } from "@/lib/solana/nftCore";
 
 /**
@@ -51,26 +50,10 @@ const BodySchema = z.object({
   royaltyBps: z.number().int().min(0).max(MAX_NFT_ROYALTY_BPS),
 });
 
-function serverRpc(): Connection | null {
-  const url = process.env.SOLANA_RPC_URL?.trim();
-  return url ? new Connection(url, "confirmed") : null;
-}
-
-/** Sigma's treasury as the server knows it — never the body's. */
-async function expectedTreasury(connection: Connection): Promise<PublicKey | null> {
-  try {
-    const [configPda] = deriveSigmaConfig();
-    const info = await connection.getAccountInfo(configPda, "confirmed");
-    const cfg = info ? decodeConfigAccount(info.data) : null;
-    if (cfg?.platformTreasury) {
-      const pk = new PublicKey(cfg.platformTreasury);
-      if (!pk.equals(PublicKey.default)) return pk;
-    }
-  } catch {
-    /* fall through */
-  }
-  return PLATFORM_TREASURY.equals(PublicKey.default) ? null : PLATFORM_TREASURY;
-}
+// The treasury resolver and RPC are the SAME ones the mint routes use
+// (lib/solana/nftTreasury) — a private copy here could drift from them
+// (audit F187).
+const serverRpc = serverConnection;
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   let user;

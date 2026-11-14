@@ -173,10 +173,14 @@ export async function POST(req: NextRequest): Promise<Response> {
       "[/api/max/speak] returning 503 — ELEVENLABS_API_KEY missing. " +
         "Check .env.local and restart the dev server."
     );
+    // The env var name is a config detail — only spelled out to the client
+    // outside production. The console.error above carries it either way.
     return NextResponse.json(
       {
         error: "Voice service not configured",
-        hint: "ELEVENLABS_API_KEY not found in process.env. Make sure it's in .env.local and that the dev server was restarted after adding it.",
+        ...(process.env.NODE_ENV !== "production" && {
+          hint: "ELEVENLABS_API_KEY not found in process.env. Make sure it's in .env.local and that the dev server was restarted after adding it.",
+        }),
       },
       { status: 503 }
     );
@@ -255,9 +259,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   );
 
   if (!elResponse.ok) {
-    // Surface a trimmed detail string so we can tell from the
-    // client whether the failure was auth (401), quota (429), or
-    // a model/voice mismatch (4xx). Keep payload small.
+    // The upstream status + body tell auth (401) from quota (429)
+    // from a model/voice mismatch (4xx). They go to the server log
+    // always, and to the client only outside production — the
+    // provider's error body is not ours to hand to every caller.
     const detail = await elResponse.text().catch(() => "");
     console.error("[/api/max/speak] ElevenLabs returned non-OK", {
       upstreamStatus: elResponse.status,
@@ -267,8 +272,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     return NextResponse.json(
       {
         error: "ElevenLabs request failed",
-        upstream_status: elResponse.status,
-        detail: detail.slice(0, 500),
+        ...(process.env.NODE_ENV !== "production" && {
+          upstream_status: elResponse.status,
+          detail: detail.slice(0, 500),
+        }),
       },
       { status: 502 }
     );

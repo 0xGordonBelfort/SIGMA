@@ -5,6 +5,11 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { routeIntent, providerFor, dispatchFor } from "@/lib/execution/router";
+import {
+  InsufficientSellBalanceError,
+  RoutePreflightUnavailableError,
+  UnsafeRouteError,
+} from "@/lib/execution/types";
 import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
 import {
   computeCrossChainFeeMicroUsd,
@@ -640,10 +645,55 @@ export async function POST(req: Request) {
     });
   }
 
-  const built = await providerFor(decision.best.provider).build(
-    intent,
-    decision.best
-  );
+  // ── A PROVIDER'S BUILD-TIME REFUSAL IS A STRUCTURED ANSWER, NOT A 500 ──
+  // build() runs chain reads of its own (Relay simulates the bytes and bounds
+  // the sender's spend). No row and no lock exist yet, so every refusal here
+  // is "nothing was charged". Map each one to a code the client renders;
+  // anything else is a real bug and still propagates.
+  let built: Awaited<ReturnType<ReturnType<typeof providerFor>["build"]>>;
+  try {
+    built = await providerFor(decision.best.provider).build(intent, decision.best);
+  } catch (e) {
+    if (e instanceof InsufficientSellBalanceError) {
+      const haveMicroUsd = rawToMicroUsd(e.haveRaw, sellAsset.decimals);
+      const needMicroUsd = rawToMicroUsd(e.needRaw, sellAsset.decimals);
+      return NextResponse.json(
+        {
+          error: "INSUFFICIENT_CUSTODY_ON_CHAIN",
+          detail:
+            `This order spends ${sellAsset.symbol} on ${CHAINS[sellChain].label}, and that wallet holds ` +
+            `$${(Number(haveMicroUsd) / 1e6).toFixed(2)} of the ` +
+            `$${(Number(needMicroUsd) / 1e6).toFixed(2)} it needs. Nothing has been charged.`,
+          chain: sellChain,
+          haveMicroUsd: haveMicroUsd.toString(),
+          needMicroUsd: needMicroUsd.toString(),
+        },
+        { status: 409 }
+      );
+    }
+    if (e instanceof RoutePreflightUnavailableError) {
+      console.warn("[intents/quote] route preflight unavailable", e.message);
+      return NextResponse.json(
+        {
+          error: "CUSTODY_PREFLIGHT_UNAVAILABLE",
+          detail: `Couldn't check this route against your ${CHAINS[sellChain].label} balance just now. Nothing has been charged — try again in a moment.`,
+        },
+        { status: 503 }
+      );
+    }
+    if (e instanceof UnsafeRouteError) {
+      console.error("[intents/quote] provider route refused", decision.best.provider, e.message);
+      return NextResponse.json(
+        {
+          error: "ROUTE_REFUSED",
+          detail:
+            "The cross-chain route came back in a shape we won't ask you to sign. Nothing has been charged — try again shortly.",
+        },
+        { status: 502 }
+      );
+    }
+    throw e;
+  }
 
   // ── Bind the built bytes to the intent ──
   // The submit route re-derives this from whatever it is handed and refuses a

@@ -53,7 +53,28 @@ export async function POST(
     return NextResponse.json({ ok: true, accepted: false });
   }
 
-  // Accept path: ensure capacity, then add host
+  // Accept path. An invite is only as good as the room it was issued for:
+  // a ban after the invite (the moderation ban deletes the StreamHost row but
+  // never touched the invite) or an ended space voids it. Without this a
+  // banned user could accept the stale invite and be back on stage with
+  // co-host powers (kick, ban list, pins, Co-Pilot) in the room that banned
+  // them. Voided invites are settled EXPIRED so they stop showing as pending.
+  const banned = await prisma.streamBan.findFirst({
+    where: { streamId: id, userId: me.id },
+    select: { id: true },
+  });
+  if (banned || invite.stream.status === "ENDED") {
+    await prisma.coHostInvite.update({
+      where: { id: inviteId },
+      data: { status: "EXPIRED", respondedAt: new Date() },
+    });
+    return NextResponse.json(
+      { error: banned ? "BANNED" : "STREAM_ENDED" },
+      { status: banned ? 403 : 409 }
+    );
+  }
+
+  // Ensure capacity, then add host
   const hosts = invite.stream.hosts;
   if (hosts.length >= 4) {
     await prisma.coHostInvite.update({

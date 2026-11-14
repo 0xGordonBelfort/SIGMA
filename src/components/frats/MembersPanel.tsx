@@ -18,12 +18,14 @@ import { cn } from "@/lib/utils";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { Avatar } from "@/components/ui/Avatar";
-import { BadgeRow } from "@/components/org/BadgeIcon";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { usePeopleSearch } from "@/components/messages/usePeoplePicker";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
 import {
   FRAT_MAX_MEMBERS,
   FRAT_MIN_MEMBERS,
   FRAT_POOL,
+  type FratPickVM,
   PAYOUT_MIN_VERIFIED,
   isVerifiedHandleShown,
   verifiedMemberCount,
@@ -70,10 +72,27 @@ export function MembersPanel({
   const verified = verifiedMemberCount(members, demo);
   const unlocked = payoutsOn || verified >= PAYOUT_MIN_VERIFIED;
 
-  // Demo-layer honesty: candidates only surface with the viewer's demo
-  // switch on (or plain dev).
-  const offerPool = demo || DEV_CAST ? FRAT_POOL : [];
-  const norm = q.trim().toLowerCase();
+  // Real accounts come from the shared user search (/api/users/search,
+  // badges included); the demo cast is added on top only with the viewer's
+  // demo switch on (or plain dev). Switch-off used to offer nobody, so a
+  // real frat could never add a real member.
+  const demoCast = demo || DEV_CAST;
+  const { results: searchResults, searching } = usePeopleSearch(q);
+  const offerPool = useMemo(() => {
+    const real: FratPickVM[] = searchResults.map((u) => ({
+      handle: u.username,
+      displayName: u.displayName ?? u.username,
+      avatarUrl: u.avatarUrl,
+      badges: (u as { badges?: UserBadge[] }).badges ?? [],
+    }));
+    const base = demoCast ? FRAT_POOL : [];
+    const have = new Set(base.map((u) => u.handle));
+    return [...base, ...real.filter((u) => !have.has(u.handle))];
+  }, [demoCast, searchResults]);
+  // '@alice' is how the placeholder invites a search; handles are stored
+  // without the sigil (the server search strips it too), so strip it here
+  // or every real result is filtered out locally.
+  const norm = q.trim().toLowerCase().replace(/^[@$]+/, "");
   const candidates = useMemo(
     () =>
       offerPool.filter(
@@ -88,7 +107,7 @@ export function MembersPanel({
   const atCap = members.length >= FRAT_MAX_MEMBERS;
 
   const add = (handle: string) => {
-    const u = poolByHandle.get(handle);
+    const u = offerPool.find((p) => p.handle === handle);
     if (!u || atCap) return;
     onChange([
       ...members,
@@ -253,11 +272,13 @@ export function MembersPanel({
               ))}
               {candidates.length === 0 && (
                 <p className="px-2.5 py-4 text-center text-[12px] text-ink-500">
-                  {offerPool.length === 0
-                    ? "Member search is coming online."
-                    : atCap
-                      ? "Roster is at capacity."
-                      : `No candidate matches “${q.trim()}”.`}
+                  {atCap
+                    ? "Roster is at capacity."
+                    : !norm && offerPool.length === 0
+                      ? "Search for people by @handle or name."
+                      : searching
+                        ? "Searching…"
+                        : `No candidate matches “${q.trim()}”.`}
                 </p>
               )}
             </div>

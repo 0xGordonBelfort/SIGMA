@@ -164,7 +164,10 @@ export async function flipStalePending(
       // a licence to act.
       return;
     }
-    if (snap.finalized || snap.status === "graduated") {
+    // Graduated = migrated into the DEX pool (aggregateSweep's rule): a
+    // sold-out curve awaiting graduate/migrate is LIVE, not GRADUATED, or
+    // every swap panel would route to a pool that does not exist yet.
+    if (snap.status === "graduated" && snap.migrated) {
       toGraduate.push(row.id);
     } else {
       // It landed and is live. The row is wrong, not the chain — heal it.

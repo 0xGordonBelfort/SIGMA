@@ -27,9 +27,12 @@ import {
   type TransferV2Args,
 } from "./settlement";
 import { fetchListArgs } from "./listFlow";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 
-const SETTLEMENT_RPC_URL =
-  process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+// Network-aware (env override, else the active cluster's public endpoint), never
+// a pinned devnet URL: a mainnet build without NEXT_PUBLIC_SOLANA_RPC_URL must
+// not sign against devnet. DiamondAccountProvider reads balances from the same.
+const SETTLEMENT_RPC_URL = SOLANA_RPC_URL;
 
 // The wallet-bridge global, shaped by <SigmaWalletBridge/> (read-only here).
 type WindowSigner = {

@@ -123,10 +123,16 @@ export async function POST(
     const result = await prisma.$transaction(async (tx) => {
       const market = await tx.predictionMarket.findUnique({
         where: { slug },
-        select: { id: true },
+        select: { id: true, status: true },
       });
       if (!market) {
         return { kind: "error" as const, code: "MARKET_NOT_FOUND" };
+      }
+      // A SUGGESTED market is awaiting moderation and a REJECTED one was
+      // declined — neither is public, so neither takes (or pays points for)
+      // engagement.
+      if (market.status === "SUGGESTED" || market.status === "REJECTED") {
+        return { kind: "error" as const, code: "MARKET_NOT_PUBLIC" };
       }
 
       let active = true;
@@ -134,6 +140,14 @@ export async function POST(
       let delta = 1;
 
       if (TOGGLE_KINDS.has(kind)) {
+        // ── ONE TOGGLE AT A TIME PER (market, user, kind) ──
+        // MarketEngagement has no unique key on the triple, and at READ
+        // COMMITTED two concurrent toggles both saw "nothing to remove" and
+        // both inserted: the counter went +2, the next toggle −2, and the
+        // duplicate rows paid engagement points twice. A transaction-scoped
+        // advisory lock serializes them (xact, not session: the pooler hands
+        // the connection on at COMMIT — the callouts route's reasoning).
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`mkt-eng:${market.id}:${user.id}:${kind}`}))`;
         // deleteMany, not findFirst+delete — MarketEngagement has no
         // unique (marketId, userId, kind) key, so two concurrent
         // POSTs can both pass a read-then-insert check and leave
@@ -205,7 +219,14 @@ export async function POST(
     if (result.kind === "error") {
       return NextResponse.json(
         { error: result.code },
-        { status: result.code === "MARKET_NOT_FOUND" ? 404 : 500 }
+        {
+          status:
+            result.code === "MARKET_NOT_FOUND"
+              ? 404
+              : result.code === "MARKET_NOT_PUBLIC"
+                ? 409
+                : 500,
+        }
       );
     }
 
