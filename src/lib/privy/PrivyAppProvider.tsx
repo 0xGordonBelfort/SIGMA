@@ -181,8 +181,8 @@ export type EvmEoaSendArgs = {
   sponsor?: boolean;
   /** Explicit gas limit. Optional and additive: omitted, Privy estimates as
    *  before. The trade path always passes one (a pending-block estimate with a
-   *  buffer, evmTradeCore `estimateTradeGas`) so a trade whose once-per-second
-   *  write a "latest" estimate skipped does not run out of gas on chain. */
+   *  buffer, evmTradeCore `estimateTradeGas`) so a swap whose once-per-block
+   *  writes a "latest" estimate skipped does not run out of gas on chain. */
   gas?: bigint;
 };
 

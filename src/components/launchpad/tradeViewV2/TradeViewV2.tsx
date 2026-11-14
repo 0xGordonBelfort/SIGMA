@@ -53,6 +53,7 @@ import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useEvmTrade } from "@/lib/evm/useEvmTrade";
+import { venueRefusal } from "@/lib/evm/evmTradeCore";
 import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
@@ -3033,11 +3034,40 @@ export function TradePanel({
             : evm.venue.kind === "graduating"
               ? "Pool opening — trading resumes when it's live."
               : evm.venue.kind === "pool"
-                ? "This token has graduated to its pool. Pool trading for Robinhood tokens is coming next — it can't be traded here yet."
+                ? // Phase 2: a seeded native-ETH pool trades (null); anything
+                  // the core refuses — an ERC-20-quoted or unseeded pool —
+                  // shows the core's own sentence, the same one buy/sell
+                  // would throw, so the panel and the trade never disagree.
+                  (venueRefusal(evm.venue, side)?.message ?? null)
                 : evm.venue.reason;
   const evmLoading =
     isEvm && evm.configured && evm.walletAddress !== null && evm.venue === null;
   const evmBlocked = isEvm && (evmNotice !== null || evmLoading);
+
+  // ── Robinhood pool state (phase 2) ──
+  // Shown whenever the venue is a pool the core will trade, so the ticket
+  // says plainly where the trade goes. The price is the pool's own reserves
+  // (reserveQuote / reserveToken, integers) × the live ETH/USD — "—" when the
+  // reserves didn't read, the pool is empty, or the rate is down. Never a
+  // cached, indexed or guessed figure.
+  const evmOnPool =
+    isEvm && evm.venue?.kind === "pool" && venueRefusal(evm.venue, side) === null;
+  const evmPoolPriceUsd: number | null = (() => {
+    const ps = evm.poolState;
+    if (!evmOnPool || !ps || !ps.seeded) return null;
+    if (ps.reserveQuoteWei <= 0n || ps.reserveTokenRaw <= 0n) return null;
+    if (!ethUsd || ethUsd <= 0 || !Number.isFinite(ethUsd)) return null;
+    // wei per base unit × 1e18 (SigmaPool's _spotPriceX18), then to ETH per
+    // WHOLE token at the token's read decimals.
+    const priceX18 = (ps.reserveQuoteWei * 10n ** 18n) / ps.reserveTokenRaw;
+    const ethPerToken = (Number(priceX18) / 1e18) * 10 ** (evm.tokenDecimals - 18);
+    const usd = ethPerToken * ethUsd;
+    return Number.isFinite(usd) && usd > 0 ? usd : null;
+  })();
+  const evmPoolEthUsd: number | null =
+    evmOnPool && evm.poolState && ethUsd && ethUsd > 0 && Number.isFinite(ethUsd)
+      ? (Number(evm.poolState.reserveQuoteWei) / 1e18) * ethUsd
+      : null;
 
   async function handleEvmSubmit() {
     if (evmNotice) {
@@ -3078,7 +3108,8 @@ export function TradePanel({
         ({ hash } = await evm.buy(wei, slippagePct));
       } else {
         // Sell: a % preset sells that fraction of the REAL on-chain balance;
-        // otherwise the slider dollars are sized at the curve's spot price.
+        // otherwise the slider dollars are sized at the venue's spot price
+        // (the curve's, or the pool's reserves once it has migrated).
         let tokensRaw: bigint;
         if (pct) {
           const held = evm.tokenBalanceRaw;
@@ -3462,6 +3493,27 @@ export function TradePanel({
                   ? "Contribute"
                   : "Buy"}
       </button>
+
+      {/* Robinhood pool state — the ticket trades on the pool, said plainly. */}
+      {evmOnPool && (
+        <div
+          data-testid="tv2-evm-pool-state"
+          className="mt-2 rounded-lg border border-[#2c312c] bg-[#161916] px-2.5 py-1.5 text-[10px] font-bold text-[#c9d1c9]"
+        >
+          <div>On its pool — this token graduated, so trades swap against its Sigma pool, not the curve.</div>
+          <div className="mt-0.5 flex items-center justify-between tabular-nums text-[#8b938b]">
+            <span data-testid="tv2-evm-pool-price">
+              Pool price {evmPoolPriceUsd == null ? "—" : `$${tv2FmtPrice(evmPoolPriceUsd)}`}
+            </span>
+            <span data-testid="tv2-evm-pool-eth">
+              ETH in pool{" "}
+              {evmPoolEthUsd == null
+                ? "—"
+                : `$${evmPoolEthUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Robinhood venue / wallet state — why the CTA is idle, honestly. */}
       {evmNotice && (

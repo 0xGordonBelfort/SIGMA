@@ -16,12 +16,13 @@ import {
   estimateTradeGas,
   executeBuy,
   executeSell,
-  quoteBuy as coreQuoteBuy,
-  quoteSell as coreQuoteSell,
+  quoteBuyOnVenue,
+  quoteSellOnVenue,
+  readPoolState,
   readTokenBalance,
   readTokenDecimals,
   resolveVenue,
-  tokensForWei as coreTokensForWei,
+  tokensForWeiOnVenue,
   venueRefusal,
   type EvmVenue,
   type TxRequest,
@@ -37,9 +38,13 @@ import {
  * never "the first ethereum wallet" (Privy orders most-recently-connected
  * first, so that would be whichever external wallet was linked last).
  *
- * ── PHASE 1 ──
- * Curve only. A migrated token resolves to `{ kind: "pool" }` and buy/sell
- * refuse with POOL_NOT_YET until phase 2 wires the pool.
+ * ── PHASE 2: CURVE OR POOL ──
+ * A migrated token resolves to `{ kind: "pool" }` and trades on its SigmaPool
+ * (native-ETH pools only; an ERC-20-quoted pool is refused with a sentence).
+ * Quotes and sizing follow the polled venue; buy/sell re-resolve the venue
+ * against the chain before signing, so a migration between polls cannot send
+ * a trade to the closed curve. `poolState` carries the pool's live reserves
+ * for the panel, raw integers, refreshed with the venue poll.
  */
 
 export { EvmTradeError };
@@ -55,6 +60,15 @@ export type { EvmVenue };
  *  • "unavailable" — the Privy SDK failed to load or is disabled here
  *                    (NEXT_PUBLIC_PRIVY_APP_ID unset): no wallet will arrive.
  */
+/** A pool's live state for the panel. Raw integers (wei / token base units);
+ *  any price is derived from these, never invented. */
+export interface EvmPoolState {
+  address: `0x${string}`;
+  reserveQuoteWei: bigint;
+  reserveTokenRaw: bigint;
+  seeded: boolean;
+}
+
 export type EvmWalletStatus = "ready" | "loading" | "signed-out" | "unavailable";
 
 export interface EvmTrade {
@@ -66,6 +80,9 @@ export interface EvmTrade {
   walletStatus: EvmWalletStatus;
   /** null while loading. */
   venue: EvmVenue | null;
+  /** Additive (phase 2): the pool's reserves when the venue is a pool, else
+   *  null. Refreshed with the venue poll; null too if the read failed. */
+  poolState: EvmPoolState | null;
   nativeBalanceWei: bigint | null;
   tokenBalanceRaw: bigint | null;
   tokenDecimals: number;
@@ -122,6 +139,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
           : "signed-out";
 
   const [venue, setVenue] = useState<EvmVenue | null>(null);
+  const [poolState, setPoolState] = useState<EvmPoolState | null>(null);
   const [nativeBalanceWei, setNativeBalanceWei] = useState<bigint | null>(null);
   const [tokenBalanceRaw, setTokenBalanceRaw] = useState<bigint | null>(null);
   const [tokenDecimals, setTokenDecimals] = useState<number>(18);
@@ -132,6 +150,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
   // previous token is never shown against a new one.
   useEffect(() => {
     setVenue(null);
+    setPoolState(null);
     setNativeBalanceWei(null);
     setTokenBalanceRaw(null);
   }, [mint, walletAddress]);
@@ -175,8 +194,23 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
             ? readTokenBalance(client, tokenAddress, walletAddress).catch(() => null)
             : Promise.resolve(null),
         ]);
+        // Pool reserves ride the same poll, read only once the venue is known
+        // to be a pool. A failed read clears them (shown as "—"), never keeps
+        // a stale figure from an earlier poll.
+        let ps: EvmPoolState | null = null;
+        if (v.kind === "pool") {
+          ps = await readPoolState(client, v.address)
+            .then((s) => ({
+              address: s.address,
+              reserveQuoteWei: s.reserveQuote,
+              reserveTokenRaw: s.reserveToken,
+              seeded: s.seeded,
+            }))
+            .catch(() => null);
+        }
         if (!live) return;
         setVenue(v);
+        setPoolState(ps);
         if (nativeBal !== null) setNativeBalanceWei(nativeBal);
         if (tokenBal !== null) setTokenBalanceRaw(tokenBal);
       } finally {
@@ -193,7 +227,8 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
 
   const explorerTxUrl = useCallback((hash: string) => `${CHAINS.robinhood.explorerTxUrl}${hash}`, []);
 
-  /** The curve to read from, or a decoded refusal. */
+  /** The launchpad is deployed and the token is an address, or a decoded
+   *  refusal. (The venue, curve or pool, is resolved separately.) */
   const requireCurveToken = useCallback((): { curve: `0x${string}`; token: `0x${string}` } => {
     if (!curve) {
       throw new EvmTradeError(
@@ -217,56 +252,63 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
 
   const quoteBuy = useCallback(
     async (weiIn: bigint): Promise<bigint> => {
-      const { curve: c, token: t } = requireCurveToken();
+      const { token: t } = requireCurveToken();
       if (weiIn <= 0n) return 0n;
-      // Quote for the real buyer when known (the creator pays no snipe tax);
-      // the zero address quotes as any other buyer.
+      // Quote for the real buyer when known (the creator pays no snipe tax on
+      // the curve); the zero address quotes as any other buyer. The pool has
+      // no snipe tax and ignores the buyer.
       const buyer = walletAddress ?? "0x0000000000000000000000000000000000000000";
       try {
-        return (await coreQuoteBuy(publicClient(), c, t, weiIn, buyer)).tokensOut;
+        return (await quoteBuyOnVenue(publicClient(), venue, t, weiIn, buyer)).tokensOut;
       } catch (e) {
         throw decodeTradeError(e);
       }
     },
-    [requireCurveToken, walletAddress]
+    [requireCurveToken, walletAddress, venue]
   );
 
   const quoteSell = useCallback(
     async (tokensRaw: bigint): Promise<bigint> => {
-      const { curve: c, token: t } = requireCurveToken();
+      const { token: t } = requireCurveToken();
       if (tokensRaw <= 0n) return 0n;
       try {
-        return (await coreQuoteSell(publicClient(), c, t, tokensRaw)).weiOut;
+        return (await quoteSellOnVenue(publicClient(), venue, t, tokensRaw)).weiOut;
       } catch (e) {
         throw decodeTradeError(e);
       }
     },
-    [requireCurveToken]
+    [requireCurveToken, venue]
   );
 
   const tokensForWei = useCallback(
     async (weiIn: bigint): Promise<bigint> => {
-      const { curve: c, token: t } = requireCurveToken();
+      const { token: t } = requireCurveToken();
       if (weiIn <= 0n) return 0n;
       try {
-        return await coreTokensForWei(publicClient(), c, t, weiIn);
+        return await tokensForWeiOnVenue(publicClient(), venue, t, weiIn);
       } catch (e) {
         throw decodeTradeError(e);
       }
     },
-    [requireCurveToken]
+    [requireCurveToken, venue]
   );
 
   // Every send carries an explicit gas limit: eth_estimateGas against the
   // PENDING block × 1.2 (estimateTradeGas). A "latest" estimate can skip the
-  // curve's once-per-second write and send a trade that passed eth_call and
-  // then runs out of gas on chain, fee paid. The roster a revert here decodes
-  // against follows the target: the token (approve) or the curve.
+  // pool's and curve's once-per-block/second writes and send a trade that
+  // passed eth_call and then runs out of gas on chain, fee paid. Not left to
+  // the wallet provider's estimate. The roster a revert here decodes against
+  // follows the target: the token (approve), the curve, or else the pool.
   const send = useCallback(
     (from: `0x${string}`) =>
       async (tx: TxRequest): Promise<`0x${string}`> => {
+        const to = tx.to.toLowerCase();
         const kind =
-          tokenAddress && tx.to.toLowerCase() === tokenAddress.toLowerCase() ? "erc20" : "curve";
+          tokenAddress && to === tokenAddress.toLowerCase()
+            ? "erc20"
+            : curve && to === curve.toLowerCase()
+              ? "curve"
+              : "pool";
         const gas = await estimateTradeGas(publicClient(), from, tx, kind);
         return sendEvmEoaTransaction({
           evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
@@ -280,14 +322,14 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
           sponsor: evmSponsorshipEnabled(),
         });
       },
-    [sendEvmEoaTransaction, tokenAddress]
+    [sendEvmEoaTransaction, tokenAddress, curve]
   );
 
   const buy = useCallback(
     async (weiIn: bigint, slippagePct: number): Promise<{ hash: `0x${string}` }> => {
       const { curve: c, token: t } = requireCurveToken();
       const from = requireWallet();
-      // Refuse a known non-curve venue before any read; executeBuy re-resolves
+      // Refuse a known untradable venue before any read; executeBuy re-resolves
       // against the chain anyway so a stale venue cannot slip through.
       const pre = venue && venueRefusal(venue, "buy");
       if (pre) throw pre;
@@ -330,6 +372,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
     walletAddress,
     walletStatus,
     venue: enabled ? venue : null,
+    poolState: enabled ? poolState : null,
     nativeBalanceWei,
     tokenBalanceRaw,
     tokenDecimals,

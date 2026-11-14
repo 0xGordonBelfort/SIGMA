@@ -1,5 +1,5 @@
 /**
- * Robinhood (EVM) bonding-curve trading: the pure, hook-free half.
+ * Robinhood (EVM) trading, curve AND pool: the pure, hook-free half.
  *
  * Everything here takes a viem PublicClient (and, for sends, a callback that
  * signs and broadcasts one transaction and returns its hash), so the same code
@@ -12,6 +12,14 @@
  * sell: resolveVenue → balance → quoteSell → minOut → allowance; if short,
  *       approve EXACTLY tokensIn (simulate, send, receipt) → simulate sell →
  *       send → receipt.
+ * PHASE 2 (pool): once a market has graduated and migrated, `resolveVenue`
+ * returns its SigmaPool and the same two flows run against the pool instead:
+ * quoteSwapQuoteForToken / swapQuoteForToken for a buy, quoteSwapTokenForQuote
+ * / approve-THE-POOL / swapTokenForQuote for a sell. Only native-ETH pools are
+ * traded (every pool the shared curve deploys is one: SigmaBondingCurve
+ * `_deployPool` calls factory.create, which passes quote = address(0)); an
+ * ERC-20-quoted pool is refused with a sentence, never routed around.
+ *
  * A simulation runs before every signature so a revert the chain would raise
  * (slippage, paused, Bagwork wall, not open) is a sentence before the user
  * signs, not a failed transaction after.
@@ -25,18 +33,25 @@
 import {
   BaseError,
   ContractFunctionRevertedError,
+  ContractFunctionZeroDataError,
   decodeErrorResult,
+  decodeEventLog,
   encodeFunctionData,
+  type Log,
   type PublicClient,
   type TransactionReceipt,
 } from "viem";
 
 import {
+  ALL_TRADE_ERRORS_ABI,
   CURVE_TRADE_ABI,
   CURVE_TRADE_ABI_WITH_ERRORS,
   ERC20_TRADE_ABI,
   ERC20_TRADE_ABI_WITH_ERRORS,
-  TRADE_ERRORS_ABI,
+  POOL_EVENTS_ABI,
+  POOL_FACTORY_EVENTS_ABI,
+  POOL_TRADE_ABI,
+  POOL_TRADE_ABI_WITH_ERRORS,
 } from "@/lib/evm/tradeAbi";
 
 export type Address = `0x${string}`;
@@ -51,8 +66,10 @@ export type EvmVenue =
   | { kind: "curve"; address: Address; buysPaused?: boolean }
   /** Sold out, graduated or not yet migrated: there is no venue right now. */
   | { kind: "graduating" }
-  /** Migrated into its AMM pool. PHASE 2: buy/sell refuse with POOL_NOT_YET. */
-  | { kind: "pool"; address: Address }
+  /** Migrated into its SigmaPool (address = markets(token).pool). Tradable
+   *  when `quoteAsset` is the zero address (native ETH) and `seeded`; an
+   *  ERC-20-quoted or unseeded pool is refused by venueRefusal. */
+  | { kind: "pool"; address: Address; quoteAsset: Address; seeded: boolean }
   /** Undeployed env, unknown market, not yet open (reason says when). */
   | { kind: "unavailable"; reason: string };
 
@@ -164,6 +181,89 @@ export async function readTokenDecimals(client: PublicClient, token: Address): P
   return Number(await client.readContract({ address: token, abi: ERC20_TRADE_ABI, functionName: "decimals" }));
 }
 
+/* ─────────────────────────── pool reads ─────────────────────────── */
+
+/** A SigmaPool's live state. Raw integers only: wei and token base units. */
+export interface PoolState {
+  address: Address;
+  /** The pool's token (must equal the market's). */
+  token: Address;
+  /** address(0) = native ETH; anything else is an ERC-20 quote. */
+  quoteAsset: Address;
+  seeded: boolean;
+  /** Quote reserve, wei on a native pool. */
+  reserveQuote: bigint;
+  /** Token reserve, base units. */
+  reserveToken: bigint;
+}
+
+/**
+ * The pool's quote asset: address(0) for native ETH.
+ *
+ * ⚠️ THE TESTNET POOL PREDATES `quote()`. The SigmaPoolFactory live on 46630
+ * (0xB4D08a34…) deploys the pre-quote-generic SigmaPool: its bytecode has
+ * swapQuoteForToken(uint256,address,uint256), swapTokenForQuote(…,uint256),
+ * both quotes, reserves and seeded(), but NOT quote(), priceScale(),
+ * swapExactQuoteForToken or the factory's createWithQuote. That build is
+ * native-ETH only by construction, so a pool whose quote() REVERTS (the
+ * missing selector hits no function) is read as native. Only a revert counts:
+ * a network failure still throws, so an unreachable RPC is never read as
+ * "ETH pool". Immutable on the pool, so cached per address.
+ */
+const poolQuoteCache = new Map<string, Address>();
+export async function readPoolQuoteAsset(client: PublicClient, pool: Address): Promise<Address> {
+  const key = pool.toLowerCase();
+  const hit = poolQuoteCache.get(key);
+  if (hit) return hit;
+  let q: Address;
+  try {
+    q = await client.readContract({ address: pool, abi: POOL_TRADE_ABI, functionName: "quote" });
+  } catch (e) {
+    const reverted =
+      e instanceof BaseError &&
+      e.walk((x) => x instanceof ContractFunctionRevertedError || x instanceof ContractFunctionZeroDataError) !== null;
+    if (!reverted) throw e;
+    q = ZERO;
+  }
+  poolQuoteCache.set(key, q);
+  return q;
+}
+
+export async function readPoolState(client: PublicClient, pool: Address): Promise<PoolState> {
+  const read = <F extends "reserveQuote" | "reserveToken" | "seeded" | "token">(functionName: F) =>
+    client.readContract({ address: pool, abi: POOL_TRADE_ABI, functionName });
+  const [reserveQuote, reserveToken, seeded, quoteAsset, token] = await Promise.all([
+    read("reserveQuote") as Promise<bigint>,
+    read("reserveToken") as Promise<bigint>,
+    read("seeded") as Promise<boolean>,
+    readPoolQuoteAsset(client, pool),
+    read("token") as Promise<Address>,
+  ]);
+  return { address: pool, token, quoteAsset, seeded, reserveQuote, reserveToken };
+}
+
+/** 1e18 fixed point, the pool's own price scale on a native pool. */
+export const PRICE_SCALE = 10n ** 18n;
+
+/**
+ * Spot price as reserveQuote / reserveToken, scaled by 1e18 and floored:
+ * wei per token base unit × 1e18 (the same number SigmaPool's
+ * `_spotPriceX18` reports on ETH). For an 18-decimal token that is also wei
+ * per WHOLE token. null when the pool is empty or unseeded: there is no price
+ * to show, and none is invented.
+ */
+export function poolSpotPriceX18(state: Pick<PoolState, "reserveQuote" | "reserveToken" | "seeded">): bigint | null {
+  if (!state.seeded || state.reserveToken === 0n || state.reserveQuote === 0n) return null;
+  return (state.reserveQuote * PRICE_SCALE) / state.reserveToken;
+}
+
+/** Spot sizing on the pool: tokens worth `weiIn` at reserveToken/reserveQuote.
+ *  For a USD-sized sell; the real proceeds come from quoteSwapTokenForQuote. */
+export function tokensForWeiAtPoolSpot(state: Pick<PoolState, "reserveQuote" | "reserveToken">, weiIn: bigint): bigint {
+  if (state.reserveQuote === 0n || weiIn <= 0n) return 0n;
+  return (weiIn * state.reserveToken) / state.reserveQuote;
+}
+
 /* ─────────────────────────── venue ─────────────────────────── */
 
 function formatOpenTime(unixSeconds: bigint): string {
@@ -206,7 +306,14 @@ export async function resolveVenue(
     return { kind: "unavailable", reason: "This token isn't a Sigma Robinhood market, so it can't be traded here." };
   }
   if (market.migrated && market.pool.toLowerCase() !== ZERO) {
-    return { kind: "pool", address: market.pool };
+    // Migrated: the curve is closed for good and this pool is the venue. The
+    // pool is the one the curve RECORDED (markets(token).pool, written by
+    // _migrateInto for both migrate paths), never one found by a log search.
+    const [quoteAsset, seeded] = await Promise.all([
+      readPoolQuoteAsset(client, market.pool),
+      client.readContract({ address: market.pool, abi: POOL_TRADE_ABI, functionName: "seeded" }),
+    ]);
+    return { kind: "pool", address: market.pool, quoteAsset, seeded };
   }
   // Sold out (sells are locked at sellout, :1337), graduated, or finalized but
   // not yet migrated: the curve refuses both directions and no pool exists.
@@ -240,10 +347,20 @@ export function venueRefusal(venue: EvmVenue | null, side: "buy" | "sell"): EvmT
         "This token sold out its bonding curve and is moving to its pool. Trading reopens once the pool is live."
       );
     case "pool":
-      return new EvmTradeError(
-        "POOL_NOT_YET",
-        "This token has graduated to its pool. Pool trading for Robinhood tokens isn't in the app yet, so it can't be traded here for now."
-      );
+      if (venue.quoteAsset.toLowerCase() !== ZERO) {
+        // Not reachable from the shared curve (its pools are all native ETH);
+        // refused rather than half-supported: the ticket sizes, balances and
+        // prices everything in ETH, and an ERC-20 pool would need the quote
+        // token's own balance, approval and price feed.
+        return new EvmTradeError(
+          "POOL_QUOTE_UNSUPPORTED",
+          "This token's pool is priced in another token rather than ETH. Sigma's Robinhood ticket only trades ETH pools so far, so it can't be traded here."
+        );
+      }
+      if (!venue.seeded) {
+        return new EvmTradeError("NotSeeded", ERROR_COPY.NotSeeded);
+      }
+      return null;
     case "unavailable":
       return new EvmTradeError("UNAVAILABLE", venue.reason);
   }
@@ -279,6 +396,9 @@ export async function quoteBuy(
 export interface SellQuote {
   weiOut: bigint;
   fee: bigint;
+  /** Pool only: the figure the pool checks the floor against, when it is
+   *  below `weiOut` (a Gold pool's waived share). Absent = `weiOut`. */
+  floorBase?: bigint;
 }
 
 /** Wei the seller RECEIVES for `tokensRaw`, net of the fee. */
@@ -318,6 +438,100 @@ export async function tokensForWei(
     args: [token],
   });
   return tokensForWeiAtSpot({ virtualQuote, virtualToken }, weiIn);
+}
+
+/* ── pool quotes ── */
+
+/** Tokens the buyer RECEIVES from the pool for `weiIn` (net of the 1.3% fee
+ *  and any token transfer tax): what swapQuoteForToken holds the floor
+ *  against. A pool has no snipe tax and no refund. */
+export async function quotePoolBuy(client: PublicClient, pool: Address, weiIn: bigint): Promise<BuyQuote> {
+  const [tokensOut, fee] = await client.readContract({
+    address: pool,
+    abi: POOL_TRADE_ABI,
+    functionName: "quoteSwapQuoteForToken",
+    args: [weiIn],
+  });
+  return { tokensOut, fee, snipeTax: 0n, refund: 0n };
+}
+
+/** SWAP_FEE_BPS / BPS_DENOMINATOR are constants on the pool; cached per pool. */
+const poolFeeCache = new Map<string, { feeBps: bigint; denom: bigint }>();
+async function readPoolFee(client: PublicClient, pool: Address): Promise<{ feeBps: bigint; denom: bigint }> {
+  const key = pool.toLowerCase();
+  const hit = poolFeeCache.get(key);
+  if (hit) return hit;
+  const [feeBps, denom] = await Promise.all([
+    client.readContract({ address: pool, abi: POOL_TRADE_ABI, functionName: "SWAP_FEE_BPS" }),
+    client.readContract({ address: pool, abi: POOL_TRADE_ABI, functionName: "BPS_DENOMINATOR" }),
+  ]);
+  const v = { feeBps: BigInt(feeBps), denom: BigInt(denom) };
+  poolFeeCache.set(key, v);
+  return v;
+}
+
+/**
+ * Wei the seller receives from the pool for `tokensRaw`.
+ *
+ * `weiOut` is the quote's `out`: what lands, INCLUDING a Gold pool's waived
+ * holders share inside the Golden Hour. But swapTokenForQuote checks
+ * `minQuoteOut` against the net BEFORE that waiver is added (SigmaPool.sol
+ * :690 vs :698), so a floor taken off `weiOut` could exceed what the pool
+ * checks and refuse a fair trade. `floorBase` is that checked figure,
+ * recovered exactly in integers: out + fee == gross on the view (the waiver
+ * moves between them), and the swap's fee is ceil(gross × SWAP_FEE_BPS / BPS).
+ */
+export async function quotePoolSell(client: PublicClient, pool: Address, tokensRaw: bigint): Promise<SellQuote> {
+  const [[out, fee], { feeBps, denom }] = await Promise.all([
+    client.readContract({ address: pool, abi: POOL_TRADE_ABI, functionName: "quoteSwapTokenForQuote", args: [tokensRaw] }),
+    readPoolFee(client, pool),
+  ]);
+  const gross = out + fee;
+  const fullFee = (gross * feeBps + denom - 1n) / denom;
+  const floorBase = gross > fullFee ? gross - fullFee : 0n;
+  return { weiOut: out, fee, floorBase: floorBase < out ? floorBase : out };
+}
+
+/* ── venue dispatch: the hook quotes through these ── */
+
+/** The address a quote is read from, or the venue's refusal. Quotes follow the
+ *  SELL refusal (a buy pause does not stop a quote or a sale). */
+function quotableVenue(venue: EvmVenue | null): Extract<EvmVenue, { kind: "curve" | "pool" }> {
+  const refusal = venueRefusal(venue, "sell");
+  if (refusal) throw refusal;
+  return venue as Extract<EvmVenue, { kind: "curve" | "pool" }>;
+}
+
+export async function quoteBuyOnVenue(
+  client: PublicClient,
+  venue: EvmVenue | null,
+  token: Address,
+  weiIn: bigint,
+  buyer: Address
+): Promise<BuyQuote> {
+  const v = quotableVenue(venue);
+  return v.kind === "pool" ? quotePoolBuy(client, v.address, weiIn) : quoteBuy(client, v.address, token, weiIn, buyer);
+}
+
+export async function quoteSellOnVenue(
+  client: PublicClient,
+  venue: EvmVenue | null,
+  token: Address,
+  tokensRaw: bigint
+): Promise<SellQuote> {
+  const v = quotableVenue(venue);
+  return v.kind === "pool" ? quotePoolSell(client, v.address, tokensRaw) : quoteSell(client, v.address, token, tokensRaw);
+}
+
+export async function tokensForWeiOnVenue(
+  client: PublicClient,
+  venue: EvmVenue | null,
+  token: Address,
+  weiIn: bigint
+): Promise<bigint> {
+  const v = quotableVenue(venue);
+  if (v.kind === "pool") return tokensForWeiAtPoolSpot(await readPoolState(client, v.address), weiIn);
+  return tokensForWei(client, v.address, token, weiIn);
 }
 
 /** Slippage percent (e.g. 1.5) as whole bps, clamped to [0, 10000]. */
@@ -385,6 +599,33 @@ export function buildSell(curve: Address, token: Address, tokensRaw: bigint, min
   };
 }
 
+/** A pool buy: native ETH in, `minTokensOut` held against what arrives. */
+export function buildPoolBuy(pool: Address, weiIn: bigint, minTokensOut: bigint, deadlineSec: bigint): TxRequest {
+  return {
+    to: pool,
+    data: encodeFunctionData({
+      abi: POOL_TRADE_ABI,
+      functionName: "swapQuoteForToken",
+      args: [minTokensOut, ZERO, deadlineSec],
+    }),
+    value: weiIn,
+  };
+}
+
+/** A pool sell. The POOL pulls the tokens (transferFrom), so it is the spender
+ *  the approval must name. */
+export function buildPoolSell(pool: Address, tokensRaw: bigint, minWeiOut: bigint, deadlineSec: bigint): TxRequest {
+  return {
+    to: pool,
+    data: encodeFunctionData({
+      abi: POOL_TRADE_ABI,
+      functionName: "swapTokenForQuote",
+      args: [tokensRaw, minWeiOut, ZERO, deadlineSec],
+    }),
+    value: 0n,
+  };
+}
+
 /** Approve EXACTLY `amount` (never max): the user signs for this sale only. */
 export function buildApprove(token: Address, spender: Address, amount: bigint): TxRequest {
   return {
@@ -415,7 +656,9 @@ export async function needsApproval(
 /**
  * Gas units budgeted per step. Measured on an anvil fork of testnet 46630
  * (trade-fork-proof.ts prints the live figures, 2026-11-13): a curve buy
- * 249,510, an approve 46,054, a sell 154,055. Budgeted at roughly 2x so a Gold
+ * 249,510, an approve 46,054, a sell 154,055; on the migrated pool (phase 2,
+ * same proof) a buy 210,696, an approve 46,042, a sell 107,771, so the curve
+ * budgets cover the pool too. Budgeted at roughly 2x so a Gold
  * or Big Red market (more storage writes) and an Arbitrum-Orbit L1 data
  * component (not modelled by anvil) both fit.
  */
@@ -438,7 +681,7 @@ export async function gasReserveWei(client: PublicClient, opts: { sponsored?: bo
 const ERROR_COPY: Record<string, string> = {
   Paused: "Buys on Sigma's Robinhood launchpad are paused right now. Selling still works.",
   NotActive:
-    "This token has left its bonding curve (it sold out or graduated). Trading reopens once its pool is live.",
+    "This token has left its bonding curve (it sold out or graduated), so the curve no longer trades it. It trades on its pool once the pool is live.",
   UnknownMarket: "This token isn't a Sigma Robinhood market, so it can't be traded here.",
   TradeTooSmall: "That trade is below the minimum size. Try a larger amount.",
   TradingNotOpen: "Trading on this token hasn't opened yet.",
@@ -455,13 +698,18 @@ const ERROR_COPY: Record<string, string> = {
     "This Bagwork token caps how much one wallet can sell in a 24-hour window, and this sale would cross that wall. Try a smaller amount, or wait for the window to reset.",
   ERC20InsufficientBalance: "You don't hold that many tokens.",
   ERC20InsufficientAllowance: "The token approval didn't cover this sale. Try again.",
+  // SigmaPool (:134-158)
+  NotSeeded: "This token's pool hasn't been funded yet, so it can't trade. Try again shortly.",
+  ZeroAmount: "That trade is too small for the pool to fill. Try a larger amount.",
+  QuoteDeliveryMismatch: "The pool received a different amount than was sent, so it refused the trade. Nothing was traded.",
+  QuoteInvalid: "This pool's quote token isn't usable, so it can't trade. Nothing was traded.",
 };
 
 /** Decode revert data hex against the roster, or null. */
 function decodeRevertData(data: string | undefined): string | null {
   if (!data || !/^0x[0-9a-fA-F]{8,}$/.test(data)) return null;
   try {
-    return decodeErrorResult({ abi: TRADE_ERRORS_ABI, data: data as Hex }).errorName;
+    return decodeErrorResult({ abi: ALL_TRADE_ERRORS_ABI, data: data as Hex }).errorName;
   } catch {
     return null;
   }
@@ -526,7 +774,9 @@ export function decodeTradeError(err: unknown): EvmTradeError {
 /* ─────────────────────────── simulate / receipts ─────────────────────────── */
 
 /** Dry-run a transaction from `account`; throws a decoded EvmTradeError on revert. */
-export async function simulateTx(client: PublicClient, account: Address, tx: TxRequest, kind: "curve" | "erc20"): Promise<void> {
+export type SimKind = "curve" | "pool" | "erc20";
+
+export async function simulateTx(client: PublicClient, account: Address, tx: TxRequest, kind: SimKind): Promise<void> {
   try {
     await client.call({ account, to: tx.to, data: tx.data, value: tx.value });
   } catch (e) {
@@ -535,14 +785,19 @@ export async function simulateTx(client: PublicClient, account: Address, tx: TxR
 }
 
 /** `client.call` reverts carry raw data; decode with the right roster first. */
-function decodeTradeErrorWithAbi(e: unknown, kind: "curve" | "erc20"): EvmTradeError {
+function decodeTradeErrorWithAbi(e: unknown, kind: SimKind): EvmTradeError {
   if (e instanceof BaseError) {
     const withData = e.walk((x) => typeof (x as { data?: unknown }).data === "string") as { data?: string } | null;
     const data = withData?.data;
     if (data && /^0x[0-9a-fA-F]{8,}$/.test(data)) {
       try {
         const { errorName } = decodeErrorResult({
-          abi: kind === "erc20" ? ERC20_TRADE_ABI_WITH_ERRORS : CURVE_TRADE_ABI_WITH_ERRORS,
+          abi:
+            kind === "erc20"
+              ? ERC20_TRADE_ABI_WITH_ERRORS
+              : kind === "pool"
+                ? POOL_TRADE_ABI_WITH_ERRORS
+                : CURVE_TRADE_ABI_WITH_ERRORS,
           data: data as Hex,
         });
         if (ERROR_COPY[errorName]) return new EvmTradeError(errorName, ERROR_COPY[errorName]);
@@ -554,24 +809,31 @@ function decodeTradeErrorWithAbi(e: unknown, kind: "curve" | "erc20"): EvmTradeE
   return decodeTradeError(e);
 }
 
-/** Gas headroom on top of the pending-block estimate: ×1.2, rounded up. */
+/** Gas buffer over the estimate, as a fraction (12/10 = ×1.2). */
 export const GAS_BUFFER_NUM = 12n;
 export const GAS_BUFFER_DEN = 10n;
 
 /**
- * The gas limit every trade send carries: eth_estimateGas against the PENDING
- * block, ×1.2. A "latest" estimate can skip the curve's once-per-second price
- * observation write that the mined transaction then makes, so a trade that
- * passed eth_call runs out of gas on chain with the fee spent (seen on an
- * anvil fork: a sellout buy estimated 190,423 and used ~212k). Not left to
- * the wallet provider's own estimate. A revert decodes like the simulation.
+ * The gas limit to SEND a trade with: eth_estimateGas against the PENDING
+ * block, × 1.2.
+ *
+ * ── WHY NOT THE WALLET'S OWN ESTIMATE ──
+ * The curve and SigmaPool both make writes that run at most once per block or
+ * per second (SigmaPool `_touch` :1288 snapshots two reserves on the first
+ * mutating call of a block; `_twapAccumulate` :1302 writes the cumulative
+ * price, its timestamp and the TWAP rotation once per second; the curve keeps
+ * a per-timestamp observation the same way). An estimate taken against
+ * "latest" in a block/second that already made those writes leaves them out,
+ * and the mined transaction — in a NEW block or second — makes them. On the
+ * fork that was viem's 190,423 for a sellout buy that used ~212k: out of gas,
+ * after an eth_call that passed, with the fee still paid. Estimating against
+ * "pending" (a new block) and adding 20% covers the skipped writes (~28k on a
+ * ~190k trade is ~15%). The send path passes this figure explicitly so it
+ * never rests on how the wallet provider estimates.
+ *
+ * A revert here is decoded like the simulation's (it IS one).
  */
-export async function estimateTradeGas(
-  client: PublicClient,
-  from: Address,
-  tx: TxRequest,
-  kind: "curve" | "erc20"
-): Promise<bigint> {
+export async function estimateTradeGas(client: PublicClient, from: Address, tx: TxRequest, kind: SimKind): Promise<bigint> {
   let est: bigint;
   try {
     est = BigInt(
@@ -628,21 +890,29 @@ export interface BuyResult {
   quote: BuyQuote;
   minTokensOut: bigint;
   receipt: TransactionReceipt;
+  /** Where it traded: "curve" or "pool" (additive). */
+  venueKind: "curve" | "pool";
+  /** The contract the trade was sent to (curve or pool). */
+  venueAddress: Address;
 }
 
 export async function executeBuy(ctx: ExecuteContext, weiIn: bigint, slippagePct: number): Promise<BuyResult> {
   const { client, token, account, send } = ctx;
   if (weiIn <= 0n) throw new EvmTradeError("TRADE_TOO_SMALL", "Enter an amount to buy.");
+  // Always re-resolved against the chain: a venue the UI cached before a
+  // migration must not send a curve buy to a closed curve (or vice versa).
   const venue = await resolveVenue(client, ctx.curve, token);
   const refusal = venueRefusal(venue, "buy");
   if (refusal) throw refusal;
-  const curve = (venue as { address: Address }).address;
+  const v = venue as Extract<EvmVenue, { kind: "curve" | "pool" }>;
+  const target = v.address;
 
   try {
     const [balance, reserve, minBuy] = await Promise.all([
       client.getBalance({ address: account }),
       gasReserveWei(client, { sponsored: ctx.sponsored }),
-      readMinBuyQuote(client, curve),
+      // The pool has no minimum buy (only ZeroAmount, decoded below).
+      v.kind === "curve" ? readMinBuyQuote(client, target) : Promise.resolve(0n),
     ]);
     if (weiIn < minBuy) {
       throw new EvmTradeError("TRADE_TOO_SMALL", ERROR_COPY.TradeTooSmall);
@@ -655,14 +925,19 @@ export async function executeBuy(ctx: ExecuteContext, weiIn: bigint, slippagePct
           : "Not enough ETH in your Sigma wallet for this buy. Try a smaller amount."
       );
     }
-    const quote = await quoteBuy(client, curve, token, weiIn, account);
-    if (quote.tokensOut === 0n) throw new EvmTradeError("InsufficientCurveTokens", ERROR_COPY.InsufficientCurveTokens);
+    const quote = v.kind === "pool" ? await quotePoolBuy(client, target, weiIn) : await quoteBuy(client, target, token, weiIn, account);
+    if (quote.tokensOut === 0n) {
+      throw v.kind === "pool"
+        ? new EvmTradeError("ZeroAmount", ERROR_COPY.ZeroAmount)
+        : new EvmTradeError("InsufficientCurveTokens", ERROR_COPY.InsufficientCurveTokens);
+    }
     const floor = minOut(quote.tokensOut, slippagePct);
-    const tx = buildBuy(curve, token, weiIn, floor, await chainDeadline(client, ctx.nowSec));
-    await simulateTx(client, account, tx, "curve");
+    const dl = await chainDeadline(client, ctx.nowSec);
+    const tx = v.kind === "pool" ? buildPoolBuy(target, weiIn, floor, dl) : buildBuy(target, token, weiIn, floor, dl);
+    await simulateTx(client, account, tx, v.kind);
     const hash = await send(tx);
     const receipt = await waitForTrade(client, hash);
-    return { hash, quote, minTokensOut: floor, receipt };
+    return { hash, quote, minTokensOut: floor, receipt, venueKind: v.kind, venueAddress: target };
   } catch (e) {
     throw decodeTradeError(e);
   }
@@ -674,6 +949,10 @@ export interface SellResult {
   quote: SellQuote;
   minWeiOut: bigint;
   receipt: TransactionReceipt;
+  /** Where it traded: "curve" or "pool" (additive). */
+  venueKind: "curve" | "pool";
+  /** The contract the trade was sent to, and the approval's spender. */
+  venueAddress: Address;
 }
 
 export async function executeSell(ctx: ExecuteContext, tokensRaw: bigint, slippagePct: number): Promise<SellResult> {
@@ -682,18 +961,25 @@ export async function executeSell(ctx: ExecuteContext, tokensRaw: bigint, slippa
   const venue = await resolveVenue(client, ctx.curve, token);
   const refusal = venueRefusal(venue, "sell");
   if (refusal) throw refusal;
-  const curve = (venue as { address: Address }).address;
+  const v = venue as Extract<EvmVenue, { kind: "curve" | "pool" }>;
+  // The spender is the contract that pulls the tokens: the curve on the
+  // curve, the POOL on the pool (swapTokenForQuote's transferFrom).
+  const target = v.address;
 
   try {
     const held = await readTokenBalance(client, token, account);
     if (tokensRaw > held) throw new EvmTradeError("ERC20InsufficientBalance", ERROR_COPY.ERC20InsufficientBalance);
-    const quote = await quoteSell(client, curve, token, tokensRaw);
-    if (quote.weiOut === 0n) throw new EvmTradeError("TradeTooSmall", ERROR_COPY.TradeTooSmall);
-    const floor = minOut(quote.weiOut, slippagePct);
+    const quote = v.kind === "pool" ? await quotePoolSell(client, target, tokensRaw) : await quoteSell(client, target, token, tokensRaw);
+    if (quote.weiOut === 0n) {
+      throw v.kind === "pool"
+        ? new EvmTradeError("ZeroAmount", ERROR_COPY.ZeroAmount)
+        : new EvmTradeError("TradeTooSmall", ERROR_COPY.TradeTooSmall);
+    }
+    const floor = minOut(quote.floorBase ?? quote.weiOut, slippagePct);
 
     let approveHash: Hex | null = null;
-    if (await needsApproval(client, token, account, curve, tokensRaw)) {
-      const approve = buildApprove(token, curve, tokensRaw);
+    if (await needsApproval(client, token, account, target, tokensRaw)) {
+      const approve = buildApprove(token, target, tokensRaw);
       await simulateTx(client, account, approve, "erc20");
       approveHash = await send(approve);
       await waitForTrade(client, approveHash);
@@ -701,12 +987,99 @@ export async function executeSell(ctx: ExecuteContext, tokensRaw: bigint, slippa
 
     // The deadline is taken AFTER the approve landed (a fresh block read), so a
     // slow approval does not eat the sell's 120 s.
-    const tx = buildSell(curve, token, tokensRaw, floor, await chainDeadline(client, ctx.nowSec));
-    await simulateTx(client, account, tx, "curve");
+    const dl = await chainDeadline(client, ctx.nowSec);
+    const tx = v.kind === "pool" ? buildPoolSell(target, tokensRaw, floor, dl) : buildSell(target, token, tokensRaw, floor, dl);
+    await simulateTx(client, account, tx, v.kind);
     const hash = await send(tx);
     const receipt = await waitForTrade(client, hash);
-    return { hash, approveHash, quote, minWeiOut: floor, receipt };
+    return { hash, approveHash, quote, minWeiOut: floor, receipt, venueKind: v.kind, venueAddress: target };
   } catch (e) {
     throw decodeTradeError(e);
   }
 }
+
+/* ─────────────────────────── pool events (indexing) ─────────────────────────── */
+
+export interface PoolCreatedEvent {
+  pool: Address;
+  token: Address;
+  launchpad: Address;
+  factory: Address;
+  blockNumber: bigint | null;
+  transactionHash: Hex | null;
+}
+
+export interface PoolSwapEvent {
+  /** The emitting pool: the token is the pool's (Swap has no token field). */
+  pool: Address;
+  trader: Address;
+  /** true = a buy (ETH in, tokens out); false = a sell. */
+  quoteIn: boolean;
+  /** Buy: wei charged net of a waived Gold leg. Sell: tokens the pool received. */
+  amountIn: bigint;
+  /** Buy: tokens sent (before a token transfer tax). Sell: wei paid. */
+  amountOut: bigint;
+  fee: bigint;
+  blockNumber: bigint | null;
+  transactionHash: Hex | null;
+  logIndex: number | null;
+}
+
+const sameAddr = (a: string | null | undefined, b: string) => !!a && a.toLowerCase() === b.toLowerCase();
+
+/** PoolCreated logs from `factory` among `logs` (a receipt's, or getLogs'). */
+export function decodePoolCreatedLogs(logs: readonly Log[], factory: Address): PoolCreatedEvent[] {
+  const out: PoolCreatedEvent[] = [];
+  for (const log of logs) {
+    if (!sameAddr(log.address, factory)) continue;
+    try {
+      const ev = decodeEventLog({ abi: POOL_FACTORY_EVENTS_ABI, data: log.data, topics: log.topics });
+      if (ev.eventName !== "PoolCreated") continue;
+      out.push({
+        pool: ev.args.pool,
+        token: ev.args.token,
+        launchpad: ev.args.launchpad,
+        factory,
+        blockNumber: log.blockNumber ?? null,
+        transactionHash: log.transactionHash ?? null,
+      });
+    } catch {
+      /* not a PoolCreated */
+    }
+  }
+  return out;
+}
+
+/** Swap logs emitted by `pool` among `logs`. Logs from any other address are
+ *  ignored: a Swap is only this token's if THIS pool emitted it. */
+export function decodePoolSwapLogs(logs: readonly Log[], pool: Address): PoolSwapEvent[] {
+  const out: PoolSwapEvent[] = [];
+  for (const log of logs) {
+    if (!sameAddr(log.address, pool)) continue;
+    try {
+      const ev = decodeEventLog({ abi: POOL_EVENTS_ABI, data: log.data, topics: log.topics });
+      if (ev.eventName !== "Swap") continue;
+      out.push({
+        pool,
+        trader: ev.args.trader,
+        quoteIn: ev.args.quoteIn,
+        amountIn: ev.args.amountIn,
+        amountOut: ev.args.amountOut,
+        fee: ev.args.fee,
+        blockNumber: log.blockNumber ?? null,
+        transactionHash: log.transactionHash ?? null,
+        logIndex: log.logIndex ?? null,
+      });
+    } catch {
+      /* Seeded or another pool event */
+    }
+  }
+  return out;
+}
+
+// No RPC log readers here. Ranged PoolCreated / Swap reads live in
+// src/lib/evm/poolEvents.ts (`scanPoolCreated`, `scanSwaps`): chunked under the
+// RPC's 10M-block span cap and filtered on the LAUNCHPAD topic as well as the
+// token (the factory is permissionless). An unchunked, launchpad-blind copy
+// here would be the first thing a new src/ caller reached for. The decoders
+// above only read logs the caller already has (a receipt's).

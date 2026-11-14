@@ -5,6 +5,10 @@ import { nativeSpotToMicroUsd } from "@/lib/gas/usdQuote";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { ROBINHOOD_ROWS_OF_THIS_NETWORK } from "@/lib/launchpad/evmNetwork";
+import { confirmPoolProvenanceCached, isPoolProvenanceCached } from "@/lib/evm/poolEvents";
+
+const provenanceCached = (curve: string, token: string, pool: string) =>
+  isPoolProvenanceCached(robinhoodChain.id, curve, token, pool);
 
 /**
  * Index Robinhood markets: price, market cap and 24h volume, in USD.
@@ -30,7 +34,7 @@ import { ROBINHOOD_ROWS_OF_THIS_NETWORK } from "@/lib/launchpad/evmNetwork";
  * because it looks like a real quote.
  */
 
-const MARKETS_ABI = [
+export const MARKETS_ABI = [
   {
     type: "function",
     name: "markets",
@@ -88,7 +92,7 @@ const TRADE_EVENT = {
  *  Derived from MARKETS_ABI so it cannot drift from the ABI beside it — a
  *  hand-typed index is exactly how a positional reader starts reading the
  *  wrong field. */
-const MARKET_POOL_INDEX = (() => {
+export const MARKET_POOL_INDEX = (() => {
   const outs = MARKETS_ABI[0].outputs as readonly { name: string }[];
   const i = outs.findIndex((o) => o.name === "pool");
   if (i < 0) throw new Error("MARKETS_ABI has no `pool` output — the Market tuple moved");
@@ -147,6 +151,18 @@ const VOLUME_TOTAL_BLOCKS = 860_000n;
  */
 const MAX_VOLUME_PAGES = 12;
 
+/**
+ * Cap on UNCACHED pool-provenance scans per run. Each is a PoolCreated scan
+ * from block 0 at the RPC's 10M-block span cap — 16 getLogs at testnet head
+ * ~153M — so an unbounded loop over every migrated market could eat the cron's
+ * 60 s budget. A deferred market is skipped (POOL_PROVENANCE_DEFERRED), keeps
+ * its oldest `updatedAt`, and is therefore first in line next run. Confirmed
+ * pools are cached in-process (a pool never moves once created). The durable
+ * fix is the EvmIndexCursor table in prisma/sql/2026-11-13-evm-trade.sql (NOT
+ * applied).
+ */
+const MAX_PROVENANCE_SCANS_PER_RUN = 10;
+
 /** Control-flow only: leaves volumeUsd null without pretending a read failed. */
 class SkipVolume extends Error {}
 
@@ -184,6 +200,7 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
   const head = await client.getBlockNumber();
 
   let updated = 0;
+  let provenanceScans = 0;
   for (const row of rows) {
     const address = row.contractAddress as `0x${string}`;
     try {
@@ -236,6 +253,33 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
           : row.poolAddress ?? null;
       if (graduated && knownPool) {
         const pool = knownPool as `0x${string}`;
+        // ⚠️ CONFIRM THE POOL AGAINST THE FACTORY BEFORE PRICING OR WRITING IT.
+        // markets().pool is the curve's word; the row is ours. Neither is
+        // checked against the one log that proves the pool was deployed FOR
+        // THIS TOKEN, BY THIS CURVE: PoolCreated(pool, token, launchpad) from
+        // the factory the curve itself names in poolFactory() — read from the
+        // chain, never a constant, so a redeployed factory cannot be confirmed
+        // against a stale address. A disagreement is skipped WITH ITS REASON
+        // and nothing is written: a wrong pool on the row would price the
+        // market off someone else's reserves and route trades into it.
+        if (m[14]) {
+          if (provenanceScans >= MAX_PROVENANCE_SCANS_PER_RUN && !provenanceCached(launchpad, address, pool)) {
+            skipped.push({ mint: row.mint, reason: "POOL_PROVENANCE_DEFERRED" });
+            continue;
+          }
+          if (!provenanceCached(launchpad, address, pool)) provenanceScans += 1;
+          const prov = await confirmPoolProvenanceCached(client, {
+            chainId: robinhoodChain.id,
+            curve: launchpad,
+            token: address,
+            pool,
+            toBlock: head,
+          });
+          if (!prov.ok) {
+            skipped.push({ mint: row.mint, reason: `POOL_PROVENANCE_${prov.reason}: ${prov.detail}` });
+            continue;
+          }
+        }
         const [isSeeded, rq, rt] = await Promise.all([
           client.readContract({ address: pool, abi: POOL_ABI, functionName: "seeded" }),
           client.readContract({ address: pool, abi: POOL_ABI, functionName: "reserveQuote" }),
