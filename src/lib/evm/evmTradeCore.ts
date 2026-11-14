@@ -554,6 +554,38 @@ function decodeTradeErrorWithAbi(e: unknown, kind: "curve" | "erc20"): EvmTradeE
   return decodeTradeError(e);
 }
 
+/** Gas headroom on top of the pending-block estimate: ×1.2, rounded up. */
+export const GAS_BUFFER_NUM = 12n;
+export const GAS_BUFFER_DEN = 10n;
+
+/**
+ * The gas limit every trade send carries: eth_estimateGas against the PENDING
+ * block, ×1.2. A "latest" estimate can skip the curve's once-per-second price
+ * observation write that the mined transaction then makes, so a trade that
+ * passed eth_call runs out of gas on chain with the fee spent (seen on an
+ * anvil fork: a sellout buy estimated 190,423 and used ~212k). Not left to
+ * the wallet provider's own estimate. A revert decodes like the simulation.
+ */
+export async function estimateTradeGas(
+  client: PublicClient,
+  from: Address,
+  tx: TxRequest,
+  kind: "curve" | "erc20"
+): Promise<bigint> {
+  let est: bigint;
+  try {
+    est = BigInt(
+      (await client.request({
+        method: "eth_estimateGas" as never,
+        params: [{ from, to: tx.to, data: tx.data, value: `0x${tx.value.toString(16)}` }, "pending"] as never,
+      })) as string
+    );
+  } catch (e) {
+    throw decodeTradeErrorWithAbi(e, kind);
+  }
+  return (est * GAS_BUFFER_NUM + GAS_BUFFER_DEN - 1n) / GAS_BUFFER_DEN;
+}
+
 /** Wait for a trade's receipt; throws EvmTradeError if it reverted. */
 export async function waitForTrade(
   client: PublicClient,

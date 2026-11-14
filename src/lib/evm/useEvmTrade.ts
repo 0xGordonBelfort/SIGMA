@@ -13,6 +13,7 @@ import { EVM_LAUNCHPAD_CHAIN_ID, launchpadAddress } from "@/lib/evm/launchpadCon
 import {
   EvmTradeError,
   decodeTradeError,
+  estimateTradeGas,
   executeBuy,
   executeSell,
   quoteBuy as coreQuoteBuy,
@@ -256,20 +257,30 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
     [requireCurveToken]
   );
 
+  // Every send carries an explicit gas limit: eth_estimateGas against the
+  // PENDING block × 1.2 (estimateTradeGas). A "latest" estimate can skip the
+  // curve's once-per-second write and send a trade that passed eth_call and
+  // then runs out of gas on chain, fee paid. The roster a revert here decodes
+  // against follows the target: the token (approve) or the curve.
   const send = useCallback(
     (from: `0x${string}`) =>
-      async (tx: TxRequest): Promise<`0x${string}`> =>
-        sendEvmEoaTransaction({
+      async (tx: TxRequest): Promise<`0x${string}`> => {
+        const kind =
+          tokenAddress && tx.to.toLowerCase() === tokenAddress.toLowerCase() ? "erc20" : "curve";
+        const gas = await estimateTradeGas(publicClient(), from, tx, kind);
+        return sendEvmEoaTransaction({
           evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
           address: from,
           to: tx.to,
           data: tx.data,
           value: tx.value,
+          gas,
           // Ask for sponsorship ONLY when configured: Privy rejects sponsor:true
           // when smart wallets are off rather than falling back to user-pays.
           sponsor: evmSponsorshipEnabled(),
-        }),
-    [sendEvmEoaTransaction]
+        });
+      },
+    [sendEvmEoaTransaction, tokenAddress]
   );
 
   const buy = useCallback(

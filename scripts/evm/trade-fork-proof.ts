@@ -38,6 +38,7 @@ import {
   deadline,
   simulateTx,
   decodeTradeError,
+  estimateTradeGas,
   executeBuy,
   executeSell,
   minOut,
@@ -150,8 +151,23 @@ async function main(): Promise<number> {
 
     const wallet = createWalletClient({ transport: http(rpc) });
     const [account] = (await wallet.getAddresses()) as Address[];
-    const send: SendTx = (tx) =>
-      wallet.sendTransaction({ account, chain: null, to: tx.to, data: tx.data, value: tx.value });
+    // The same gas rule the app's send uses (useEvmTrade): a pending-block
+    // estimate × 1.2, passed as the limit. Each limit is kept by hash so the
+    // proof can show the mined transaction fit inside it.
+    const gasLimits = new Map<string, bigint>();
+    let tokenForKind: Address | null = null;
+    const send: SendTx = async (tx) => {
+      const kind = tokenForKind && tx.to.toLowerCase() === tokenForKind.toLowerCase() ? "erc20" : "curve";
+      const gas = await estimateTradeGas(client, account, tx, kind);
+      const hash = await wallet.sendTransaction({ account, chain: null, to: tx.to, data: tx.data, value: tx.value, gas });
+      gasLimits.set(hash.toLowerCase(), gas);
+      return hash;
+    };
+    const fitsGas = async (label: string, hash: string) => {
+      const rc = await client.getTransactionReceipt({ hash: hash as `0x${string}` });
+      const limit = gasLimits.get(hash.toLowerCase());
+      check(`${label} fits the app's gas limit`, limit !== undefined && rc.gasUsed <= limit, `used=${rc.gasUsed} limit=${limit}`);
+    };
     const forkNow = async () => Number((await client.getBlock({ blockTag: "latest" })).timestamp);
     console.log(`trader (anvil account 0): ${account}`);
 
@@ -191,6 +207,8 @@ async function main(): Promise<number> {
     const undeployed = await resolveVenue(client, null, token);
     check("undeployed env → unavailable", undeployed.kind === "unavailable", JSON.stringify(undeployed));
 
+    tokenForKind = token;
+
     // ── buy ──
     const weiIn = parseEther("0.001");
     const q = await quoteBuy(client, CURVE, token, weiIn, account);
@@ -207,6 +225,7 @@ async function main(): Promise<number> {
     console.log(`buy tx ${buy.hash} gasUsed=${buy.receipt.gasUsed} received=${received}`);
     check("buy received >= minOut", received >= buy.minTokensOut, `${received} >= ${buy.minTokensOut}`);
     check("buy received == quote (same block)", received === q.tokensOut, `${received} vs quoted ${q.tokensOut}`);
+    await fitsGas("buy", buy.hash);
 
     // ── spot sizing sanity ──
     const spotTokens = await tokensForWei(client, CURVE, token, weiIn);
@@ -228,6 +247,8 @@ async function main(): Promise<number> {
     }
     const ethReceived = ethAfter - ethBefore + gasSpent;
     check("approve sent (allowance was short)", sell.approveHash !== null, `approve=${sell.approveHash}`);
+    if (sell.approveHash) await fitsGas("approve", sell.approveHash);
+    await fitsGas("sell", sell.hash);
     check("sell ETH received >= minOut", ethReceived >= sell.minWeiOut, `${ethReceived} >= ${sell.minWeiOut}`);
     const tokFinal = await readTokenBalance(client, token, account);
     check("tokens debited by exactly half", tokAfter - tokFinal === half, `${tokAfter - tokFinal} == ${half}`);
@@ -291,6 +312,21 @@ async function main(): Promise<number> {
     const skewBal = await readTokenBalance(client, token, account);
     const skewSell = await executeSell({ client, curve: CURVE, token, account, send }, skewBal / 4n, SLIPPAGE_PCT);
     check("sell with a slow device clock lands", skewSell.receipt.status === "success", `sell=${skewSell.hash}`);
+
+    // ── the sellout buy: where a "latest" gas estimate came up short ──
+    // The buy that empties the curve is clamped and re-priced, and makes the
+    // curve's once-per-second observation write. Phase 2's fork run measured a
+    // latest-block estimate of 190,423 against ~212k used. Mine it in a fresh
+    // second, at the app's gas limit, and require it to land.
+    await client.request({ method: "evm_increaseTime" as never, params: [1] as never });
+    const sellout = await executeBuy(
+      { client, curve: CURVE, token, account, send, nowSec: await forkNow() },
+      parseEther("10"),
+      100
+    );
+    await fitsGas("sellout buy", sellout.hash);
+    const after = await resolveVenue(client, CURVE, token);
+    check("sellout buy emptied the curve", after.kind === "graduating", JSON.stringify(after));
   } catch (e) {
     const err = decodeTradeError(e);
     check("unexpected error", false, `${err.code}: ${err.message} | raw: ${(e as Error)?.message?.slice(0, 400)}`);

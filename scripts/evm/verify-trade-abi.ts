@@ -14,8 +14,8 @@ import { execFileSync } from "node:child_process";
 import { toFunctionSelector } from "viem";
 import { CURVE_TRADE_ABI, TRADE_ERRORS_ABI, ERC20_TRADE_ABI } from "../../src/lib/evm/tradeAbi";
 
-type Param = { type: string; components?: Param[] };
-type Item = { type: string; name?: string; inputs?: Param[]; outputs?: Param[]; stateMutability?: string };
+type Param = { readonly type: string; readonly components?: readonly Param[] };
+type Item = { readonly type: string; readonly name?: string; readonly inputs?: readonly Param[]; readonly outputs?: readonly Param[]; readonly stateMutability?: string };
 
 function forgeAbi(target: string): Item[] {
   const out = execFileSync("forge", ["inspect", target, "abi", "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
