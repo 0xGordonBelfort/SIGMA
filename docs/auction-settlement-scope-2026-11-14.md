@@ -2,6 +2,8 @@
 
 Checked against the working tree at cd12a94a. That is one comment-only commit past 5841d7b3 and only touches SigmaPool.sol. This is read-only scoping: nothing here has been applied.
 
+**Founder decisions recorded 2026-11-14.** §8 now holds the answers, not recommendations, and §3–§7 and §9 follow them. Three points still need a word from the founder before P1: §8a conflicts A and B, and the reading of decision 9.
+
 ## 1. What exists today
 
 - **Schema.** `prisma/schema.prisma:3753-3844`. `AuctionStatus` defines DRAFT, LIVE, ENDED, SETTLED and CANCELED, but only the first three are ever written. `Auction` has `assetId` (line 3804, never written; documented as a cNFT asset id) and the winner and claim columns. It has no escrow, PDA, fee, royalty, payout-signature, `collectionId` or `itemIndex` columns. `AuctionBid` holds `amount`, `bidderWallet`, a `txSig` memo (unique) and `outbid`.
@@ -58,7 +60,7 @@ Checked against the working tree at cd12a94a. That is one comment-only commit pa
 
 - **`AuctionConfig` PDA `["config"]`.**
   - Fields: `config_authority`, a key separate from the upgrade authority; `treasury`, which only the config authority can set; and `paused_new`, which gates `create_auction` only.
-  - The quote mint is a compiled constant: native SOL in v1, USDC later. There is no settable allow-list.
+  - The quote asset is the chain's native token, a compiled constant: SOL on Solana (decision 1). There is no settable allow-list. The app shows every price in USD and converts to SOL at display and entry time. Start, reserve and increment are entered in USD and fixed in lamports when the auction is created.
   - Hard bounds are compiled constants: duration 3,600 s to 30 days (matching `route.ts:53`), anti-snipe 120 s, a hard cap on extensions, and `MIN_BID_LAMPORTS` at or above the rent-exempt minimum (about 890,880 lamports).
   - There are no gas, tip or fee-payer fields.
 - **`Auction` PDA `["auction", asset, nonce]`.** The nonce lets an asset be re-auctioned without its PDA address colliding.
@@ -73,6 +75,7 @@ Checked against the working tree at cd12a94a. That is one comment-only commit pa
    - `RoyaltyConfig[c]` exists, is owned by the royalty program, and has `RoyaltyConfig.treasury == AuctionConfig.treasury`.
    - The collection's Royalties plugin has creators exactly equal to [that PDA at 100%], basisPoints equal to `total_bps`, and ruleSet None.
    - No `Permanent{Transfer,Freeze,Burn}Delegate`, Oracle, LifecycleHook or other external plugin on the asset or the collection.
+   - **The `ImmutableMetadata` plugin is present on the asset or its collection (decision 6, a hard gate).** Without it the listing is refused.
    - `start >= MIN_BID_LAMPORTS`.
 
    Then a mpl-core `TransferV1` CPI moves the asset into the Auction PDA. The treasury check matters because RoyaltyConfig existence alone proves nothing: initialize is permissionless.
@@ -86,9 +89,9 @@ Checked against the working tree at cd12a94a. That is one comment-only commit pa
    - No sale: the asset goes back to the seller and the top bid is credited to the bidder.
    - Settle emits events.
 5. **`cancel`.** Seller only, and only while `bid_count == 0`.
-6. **`abort_undeliverable`.** Permissionless after `end_ts + GRACE`, if the auction is still unsettled. It credits the top bid back to the bidder and marks the auction Aborted. The asset stays in the PDA, and the seller can retry a return.
+6. **No `abort_undeliverable` (decision 7).** If `settle` fails because delivery is blocked, the transaction reverts as a whole. The bid stays escrowed, the seller is not paid, and the auction stays `Ended`. The crank retries `settle` automatically on every run until it lands. Anyone can also retry it at any time, because settle is permissionless. A run that has failed many times raises an alert; it does not stop retrying. See §8a conflict B for the case where the block is permanent.
 
-   This is the escape hatch for the case where `TransferV1` is vetoed. The collection authority, or Sigma's own `UpdateDelegate` mint key, can add plugins mid-auction. Payment and delivery happen together in one transaction, and a failed CPI cannot be caught, so without this instruction the funds would be stranded.
+   Payment and delivery happen together in one transaction, so a blocked delivery can never pay the seller without delivering the asset.
 
 No instruction gives the config authority access to escrowed assets or funds. Error codes live in the new crate, so the launchpad (6062-6102) and DEX (6026-6028) error rosters are untouched.
 
@@ -106,7 +109,7 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 - Every reader of ENDED (`getAuctions.ts:134`, `claim/route.ts:35`, the AuctionsView "won" logic) must be audited before SETTLED is ever written.
 - Proposed additive SQL. Shown here only: not applied, never `db push`.
   - **`Auction` (all nullable unless stated):**
-    - `settlementMode TEXT NOT NULL DEFAULT 'MEMO_V1'`
+    - `settlementMode TEXT` (`'ESCROW_V1'` or `'DIAMONDS_V2'`; the memo path is removed, decision 10, and no auction rows exist to backfill)
     - `chain TEXT`
     - `auctionPda TEXT`: a plain index, **not unique**
     - `nonce BIGINT`
@@ -126,24 +129,30 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 - DIAMONDS stays custodial and off-chain. NFT auctions priced in DIAMONDS stay admin-only (`route.ts:120-129`). Points cannot be escrowed on-chain.
 - Pre-gate rows keep settling unchanged, as `settle.ts:15-23` intends.
 - For new rows only, marked `settlementMode = 'DIAMONDS_V2'`:
-  - Deduct a DIAMONDS sale fee.
+  - Deduct a 100 bps DIAMONDS fee (decision 9). The reading and the fee's destination are open: see §8b.
   - Write `deliveredAt` when the platform actually delivers: a loot-box reveal or a cNFT transfer. A `claimedAt` stamp is not delivery.
-  - Add a lapse sweep, scoped strictly to `settlementMode = 'DIAMONDS_V2' AND deliveredAt IS NULL AND refundedAt IS NULL`. A broader predicate would refund legacy rows whose seller was already paid, minting diamonds.
+  - A lapsed claim refunds the winner (decision 9). Add a lapse sweep, scoped strictly to `settlementMode = 'DIAMONDS_V2' AND deliveredAt IS NULL AND refundedAt IS NULL`. A broader predicate would refund legacy rows whose seller was already paid, minting diamonds.
 - F206 is recorded as closed-no-defect. Reopening it is optional, not required.
 - LOOT_BOX auctions have no asset to escrow and stay on this path, including those priced in SOL. That means their SOL bids stay non-binding (F021) until the founder decides otherwise.
 
 ## 5. Phases
 
-- **P0, no chain work.** Founder decisions (section 8). Stop creating new SOL memo NFT auctions; live rows finish under today's honest copy. Audit the ENDED readers. Show the founder the proposed SQL.
+- **P0, no chain work.**
+  - Resolve §8a and §8b.
+  - Delete the SOL memo NFT auction path from the code (decision 10): the SOL branch of `[id]/bid`, the memo verification in `[id]/list`, `bidTx.ts`, and the SOL-memo copy in the UI. Checked 2026-11-14 (read-only): the shared DB holds **zero** `Auction` rows and zero `AuctionBid` rows, so nothing is live and no row is touched. The enum values stay, because DB changes are additive only.
+  - Audit the ENDED readers.
+  - Change the reveal rule for auctioned items (decision 6, §8a conflict A).
+  - Show the founder the proposed SQL.
 - **P1, localnet program.**
-  - Build: SOL, mpl-core, the create-time checks above, pull credits, `abort_undeliverable`, the nonce seeds.
+  - Build: SOL, mpl-core, the create-time checks above (`ImmutableMetadata` included), pull credits, settle-retry semantics, the nonce seeds.
   - Specs:
     - an empty-wallet outbid bidder
     - a bid below the rent minimum (refused)
     - a self-treasury RoyaltyConfig (refused)
     - a foreign collection (refused)
     - Permanent and Oracle plugins (refused)
-    - a plugin added mid-auction (abort path)
+    - an asset without `ImmutableMetadata` (refused)
+    - a plugin added mid-auction (settle reverts, the bid stays escrowed, and a later settle lands once the plugin is removed)
     - anti-snipe up to the hard end
     - reserve not met
     - cancel after a bid (refused)
@@ -166,15 +175,15 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 - **Seller moves or burns the NFT mid-auction.** The asset is in program custody from create time.
 - **Winner walks away.** The full bid is escrowed at bid time.
 - **Refund griefing.** An empty wallet, below-rent credits or frozen accounts cannot block anything: all refunds and payouts go to pull credits, and bids have a minimum at or above the rent-exempt amount.
-- **Delivery vetoed by a plugin added later.** `abort_undeliverable` returns the funds. Residual: the asset may stay stuck in the PDA.
+- **Delivery vetoed by a plugin added later.** Settle reverts as a whole and is retried automatically, and the seller is never paid without delivery. **Residual (decision 7):** if the block is permanent, the winner's bid stays escrowed with no exit. See §8a conflict B.
 - **RoyaltyConfig squatting or fee evasion.** On-chain treasury equality plus a check of the Royalties plugin's shape.
 - **Admin picks the winner by pausing.** Pause gates creation only.
-- **Cron outage.** Settle and abort are permissionless, and the UI gets a settle button.
+- **Cron outage.** Settle is permissionless, and the UI gets a settle button.
 - **Database and chain drift.** Events are indexed by signature, the reconciler runs, chain sends happen outside the database transaction, and finality is tracked.
-- **Metadata or attributes edited mid-auction** by the creator or Sigma's delegate. **Unsolved in v1.** A name/uri hash cannot see changes to off-chain JSON, and a dispute state gives the seller a free option to cancel with bids. This is disclosed as a founder decision.
+- **Metadata edited mid-auction.** On-chain name and URI are locked by the required `ImmutableMetadata` plugin (decision 6). **Residual:** the plugin locks the URI, not the JSON it points to. Sigma serves that JSON (`/api/collections/[id]/items/[index]/metadata.json`), so the item's content is only as fixed as Sigma's server keeps it. See §8a conflict A.
 - **Shill bidding.** It cannot be prevented on-chain; the reserve and the fee only bound it. Real sales will feed price history, so leaderboard and diamonds credit from self-dealing needs an off-chain rule.
 - **Double rounding.** Splitting the fee and royalty a second time can leave Sigma's 1% a lamport short. Pin this in tests; do not "fix" it with a different ratio.
-- **One key is both upgrade and config authority in practice.** The repo has no multisig today. Until one exists, the deploy wallet holds upgrade power over escrow. This is disclosed, not solved.
+- **Config authority.** The founder holds it on a dedicated key, with no multisig (decision 5). Whoever holds the upgrade authority can still replace the program and so reach the escrow. This is disclosed and accepted.
 - **Unknowns.**
   - mpl-core Rust crate compatibility with Anchor 0.31.1.
   - Transaction size if a swap leg is bundled with the bid.
@@ -182,7 +191,7 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 
 ## 7. Interactions with other contracts
 
-- **Fee split, Gold, marketing, Bagwork, Big Red.** These are mechanics for Token-2022 mints and pools, so mpl-core sales never reach `SplitMissing`. NFT royalties must not reuse the "creator leg" vocabulary. Recommendation: no Big Red on NFT royalties; a basic collection has no pool.
+- **Fee split, Gold, marketing, Bagwork, Big Red.** These are mechanics for Token-2022 mints and pools, so mpl-core sales never reach `SplitMissing`. NFT royalties must not reuse the "creator leg" vocabulary. **Decided (11): Big Red is trading-only and has nothing to do with NFTs.** No NFT path calls it, and the auction program has no Big Red hook.
 - **verify-fee-invariants.**
   - Keep the NFT fee **out of `FEE_TIERS`**: the gate iterates every tier (lines ~136, 173-188, ~1110 and the §4c `splitCutsForTier` check).
   - The badge vocabulary is pinned exactly as `split | bigRed | zeroCap` (line 1999). Leave it alone. CLAUDE.md's `split | bigRed` is stale.
@@ -192,19 +201,47 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 - **`diamonds-settlement`.** Diamond cNFTs stay outside this program. Their 10% fee and the 1% NFT fee coexist, and nothing yet says which applies to an auctioned Diamond.
 - **404 and hybrid collections.** They cannot be told apart on-chain if they are wired like Sigma collections. Excluding them is UI-only in v1 and is a founder decision.
 
-## 8. Founder decisions needed
+## 8. Founder decisions (decided 2026-11-14)
 
-1. Quote asset for v1. [Native SOL shown as USD. It reuses the lamport split exactly. Bidders who are refunded would then hold SOL, which conflicts with the USDC rule; USDC follows in a later phase.]
-2. Fee on an auction sale. [The existing 100 bps plus the creator royalty, taken out of the price. No extra marketplace fee.]
-3. Collection scope. [Sigma collections only, checked on-chain by treasury equality and plugin shape.]
-4. Who pays settle and crank fees, and whether the crank keypair secret may be added. [Margin-driven, set in env; the founder adds the secret.]
-5. Holder of the config authority, and the upgrade-authority plan after audit. [A dedicated key now; a multisig or freeze before mainnet.]
-6. Mid-auction metadata mutation. [Accept the v1 risk and disclose it. Revisit by requiring an immutable-metadata plugin later.]
-7. Grace period for `abort_undeliverable`. [72 hours.]
-8. Anti-snipe hard cap. [Hard end at the original end + 24 hours.]
-9. DIAMONDS sale fee rate and destination, and whether a lapsed claim refunds the winner or forfeits to the seller. [100 bps burned as a sink; a lapse refunds the winner, on V2 rows only.]
-10. Stop new SOL memo NFT auctions now. [Yes; live rows finish.]
-11. Big Red on NFT royalties. [No.]
+1. **Quote asset.** USD first on the frontend, converted to the chain's native token at display time: SOL on Solana, and ETH on Ethereum, Arbitrum and Robinhood (Robinhood's native token is ETH). Settlement follows the chain; display is always USD. v1 is Solana, so SOL.
+   - Implementation note, not a new decision: under the display fiction, the backend swaps a bidder's balance into SOL before the bid lands. A refunded credit is withdrawn as SOL. Whether it is swapped back to USDC on withdraw is handled with the funding work, not in the program.
+2. **Fee.** 100 bps plus the creator royalty, stacked and taken out of the price. No extra marketplace fee.
+3. **Collection scope.** Moot: auctions are Sigma collections only, by definition. The on-chain treasury and plugin checks stay, because the royalty program's `initialize` is permissionless.
+4. **Settle and crank fees.** Margin-driven and set in env. The founder holds the crank keypair secret.
+5. **Config authority.** The founder holds it on a dedicated key. No multisig.
+6. **Metadata.** The `ImmutableMetadata` plugin is a hard listing gate. Reveal happens at settlement, after purchase, never before. See §8a conflict A.
+7. **No `abort_undeliverable`.** Delivery retries automatically until it lands. See §8a conflict B.
+8. **Anti-snipe hard cap.** The hard end is the original end plus 24 hours.
+9. **DIAMONDS.** 100 bps "either direction". A lapsed claim refunds the winner. See §8b.
+10. **SOL memo NFT auction path.** Deleted from the code entirely. Nothing is live: zero `Auction` rows, checked 2026-11-14.
+11. **Big Red.** Trading only; it has nothing to do with NFTs.
+
+## 8a. Conflicts the answers create (need a word before P1)
+
+**A — Decision 6 against today's reveal rule.** `src/lib/marketplace/reveal.ts` reveals an item once it is minted, and an item has to be minted before it can be auctioned. So under today's rule, every auctioned item is already public before the first bid. "Reveal at settlement, never before" therefore needs a new rule: an item listed in a live escrow auction stays hidden from everyone, including the seller's public page, until `settle` lands. That rule is served off-chain by Sigma.
+
+`ImmutableMetadata` cannot express a later reveal, because it locks the on-chain URI forever. The reveal therefore has to be what the JSON behind that fixed URI returns. That is the residual in §6: buyers trust Sigma's server for the hidden content. The two ways to remove that trust are a content-hash commitment in the auction account at listing, checked at reveal, or no hidden reveal at all.
+
+*Proposal:* hide auctioned items until settled, record a SHA-256 of the final metadata JSON in the `Auction` PDA at `create_auction`, and have the reveal route serve only JSON matching that hash. It is one 32-byte field and stays inside the decision.
+
+**B — Decision 7 leaves no exit when delivery is permanently blocked.** The create-time checks stop the seller from blocking delivery. The asset sits in the program's custody, and the permanent plugins can only be added when an asset is created. But the **collection's update authority** can still add an authority-managed or external plugin, such as an Oracle that vetoes transfers, to the collection mid-auction. That authority is the creator, or Sigma's `UpdateDelegate` mint key.
+
+If that happens, every retry fails until the plugin is removed, and the winner's bid stays escrowed with no exit. Nobody is paid wrongly; the money is only stuck.
+
+*Options:*
+- (a) Accept the residual: retry until it lands, alert, and disclose it. This is the literal reading of decision 7.
+- (b) Also require at listing that the collection's update authority is a key Sigma controls, so a creator cannot add a blocking plugin. This is stricter and stays within decision 7.
+- (c) A refund-only exit after a long timeout, such as 30 days. That would partly reverse decision 7.
+
+*Recommendation:* (a) plus an alert. The founder's call.
+
+## 8b. To confirm: the reading of decision 9
+
+"100 bps on DIAMONDS either direction" can be read two ways:
+- **(i)** One 100 bps fee on every DIAMONDS auction sale, whatever is sold (NFT or loot box), taken out of the price, so the seller receives 99%. This matches decision 2's "taken out of the price" and the firm "never on top" fee model.
+- **(ii)** 100 bps charged on each side, buyer and seller.
+
+The scope assumes (i). Decision 9 also does not say where the fee goes. The earlier recommendation was to burn it as a sink; the alternative is the treasury.
 
 ## 9. Out of scope
 
@@ -212,7 +249,8 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 - Escrowing cNFTs or Diamonds.
 - On-chain DIAMONDS.
 - LOOT_BOX escrow.
-- USDC in v1.
+- USDC as the settlement asset. Settlement follows the chain's native token (decision 1).
+- EVM auctions settle in ETH under the same rule. This includes Robinhood, whose native token is ETH. They are a later phase that waits for PR 60.
 - Foreign mpl-core collections.
 - Fixed-price listings.
 - Any change to the royalty program, the fee split or `FEE_TIERS`.
