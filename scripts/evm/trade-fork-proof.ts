@@ -24,9 +24,14 @@
  *   minOut) → Swap events decode with the right trader and amounts → a 2x
  *   floor decodes to SlippageExceeded, a past deadline to Expired.
  * Then, on the same pool, every send at the APP's gas figure
- * (estimateTradeGas: pending-block estimate × 1.2): a swap estimated in the
- * last swap's block and mined a second later, and two swaps mined in one
- * block. Last, a GOLD launch (holders 30 of 70) migrated to its pool and sold
+ * (estimateTradeGas: pending-block estimate × 1.2 + TRADE_GAS_HEADROOM):
+ * a  * swap estimated in the last swap's block and mined a second later, and two
+ * swaps mined in one block. Then the FIRST-WRITE edges, pinned to the chain
+ * clock so they no longer depend on runner speed: a freshly seeded pool's and
+ * a freshly created curve market's first cumulative write, and each one's
+ * first 30-minute TWAP rotation — each estimated inside the last trade's
+ * second and mined one second later — and a fresh pool's first trade landing
+ * 30+ minutes after a seed-block estimate (both at once), at the app's gas. Last, a GOLD launch (holders 30 of 70) migrated to its pool and sold
  * inside its Golden Hour: weiOut > floorBase, a floorBase+1 (and a weiOut)
  * floor decode to SlippageExceeded, and the app's 0%-slippage sell lands.
  */
@@ -62,6 +67,8 @@ import {
   readMarket,
   readPoolState,
   estimateTradeGas,
+  TRADE_GAS_HEADROOM,
+  TRADE_DEADLINE_SECONDS,
   tokensForWeiOnVenue,
   venueRefusal,
   chainDeadline,
@@ -374,7 +381,8 @@ async function phaseTwo(
   console.log("\n── phase 2: graduate, migrate, trade on the pool ──");
   const [creator, trader] = (await wallet.getAddresses()) as Address[];
   // Every phase-2 send carries the APP's own gas figure: estimateTradeGas
-  // (eth_estimateGas against the PENDING block × 1.2), the exact function
+  // (eth_estimateGas against the PENDING block × 1.2 + TRADE_GAS_HEADROOM),
+  // the exact function
   // useEvmTrade's send calls before handing the limit to Privy. viem's own
   // estimate names "latest", and on this fork a buy estimated in the same
   // second as the market's last write skipped the per-timestamp writes the
@@ -659,6 +667,7 @@ async function phaseTwo(
   check("creator sells 1% of the sellout on the pool (chain-clock deadline)", csell.receipt.status === "success" && csell.venueKind === "pool", csell.hash);
 
   await poolGasChecks(client, wallet, { token, pool, creator, trader, sendTrader });
+  await firstWriteGasChecks(client, wallet, sendFrom, { creator, trader, authority });
   await goldPoolCase(client, wallet, sendFrom, { creator, trader, authority });
 }
 
@@ -735,6 +744,194 @@ async function poolGasChecks(
   } finally {
     await client.request({ method: "evm_setAutomine" as never, params: [true] as never });
   }
+}
+
+/* ── the FIRST-WRITE gas edges, pinned to the chain clock ──
+ * A pool's seed() and a curve market's create leave the running price
+ * cumulative at ZERO. The first trade in a later second fills it (0→nonzero:
+ * +~25.5k on the pool, +~27.9k on the curve), and the first trade 30 minutes
+ * on rotates the TWAP checkpoints (two more slots from zero on the pool,
+ * +~49k). An estimate taken INSIDE the last trade's second skips those writes
+ * — always so on Nitro, where "pending" is the latest block. Main's CI hit the
+ * pool case by accident on 2026-11-14 (run 43573229751: a ×1.2 limit of
+ * 125,589 against 130,182 needed → out of gas) because the whole pool phase
+ * happened to fit inside the seed's second. Here each edge is forced:
+ * evm_setNextBlockTimestamp pins the pending block (the estimate) to the last
+ * trade's second, and the trade is mined at the boundary. For the two
+ * first-write edges the OLD ×1.2 limit is sent first from a snapshot and must
+ * run out of gas — proof the case really exercises the gap — then the chain
+ * is rolled back and the app's limit must land. */
+const TWAP_PERIOD_S = 1800n;
+
+async function firstWriteGasChecks(
+  client: PublicClient,
+  wallet: ReturnType<typeof createWalletClient>,
+  sendFrom: (from: Address) => SendTx,
+  ctx: { creator: Address; trader: Address; authority: Address }
+): Promise<void> {
+  console.log("\n── phase 2: first-write gas edges (pinned to the chain clock) ──");
+  const { creator, trader, authority } = ctx;
+  const sendCreator = sendFrom(creator);
+  const R = (method: string, params: unknown[]) => client.request({ method: method as never, params: params as never }) as Promise<unknown>;
+  const hex = (n: bigint) => `0x${n.toString(16)}`;
+  const pinNext = (ts: bigint) => R("evm_setNextBlockTimestamp", [hex(ts)]);
+  const w = parseEther("0.005");
+  const slip = 2;
+
+  const createMarket = async (name: string, symbol: string): Promise<{ token: Address; createTs: bigint }> => {
+    const rc = await client.waitForTransactionReceipt({
+      hash: await sendCreator({
+        to: CURVE,
+        data: encodeFunctionData({
+          abi: CREATE_ABI,
+          functionName: "createLaunchSplit",
+          args: [name, symbol, 0, 255, "0x0000000000000000000000000000000000000000", 0, 70, 0, 0, 0n],
+        }),
+        value: 0n,
+      }),
+    });
+    let token: Address | null = null;
+    for (const log of rc.logs) {
+      try {
+        const ev = decodeEventLog({ abi: CREATE_ABI, data: log.data, topics: log.topics });
+        if (ev.eventName === "MarketCreated") token = ev.args.token;
+      } catch {
+        /* other log */
+      }
+    }
+    if (!token || rc.status !== "success") throw new Error(`first-write: ${symbol} create failed`);
+    return { token, createTs: (await client.getBlock({ blockNumber: rc.blockNumber })).timestamp };
+  };
+
+  /** Send `tx` from `from` mined at `mineTs`, after an estimate pinned to
+   *  `estTs` (the last trade's second). Optionally first replays it at the old
+   *  ×1.2 limit from a snapshot, which must revert. */
+  async function edge(
+    name: string,
+    from: Address,
+    buildTx: () => Promise<{ to: Address; data: `0x${string}`; value: bigint }>,
+    kind: "curve" | "pool",
+    estTs: bigint,
+    mineTs: bigint,
+    oldMustFail: boolean
+  ): Promise<void> {
+    const tx = await buildTx();
+    await pinNext(estTs); // the pending block — and so the estimate — sits in the last trade's second
+    const pending = (await client.getBlock({ blockTag: "pending" })).timestamp;
+    const appGas = await estimateTradeGas(client, from, tx, kind);
+    const oldGas = appGas - TRADE_GAS_HEADROOM;
+    const send = (gas: bigint) =>
+      wallet.sendTransaction({ account: from, chain: null, to: tx.to, data: tx.data, value: tx.value, gas });
+    let oldStatus = "not run";
+    if (oldMustFail) {
+      const snap = await R("evm_snapshot", []);
+      await pinNext(mineTs);
+      const oldRc = await client.waitForTransactionReceipt({ hash: await send(oldGas) });
+      oldStatus = `${oldRc.status}/${oldRc.gasUsed}`;
+      await R("evm_revert", [snap]);
+      check(
+        `${name}: the old ×1.2 limit runs out of gas (the edge is real)`,
+        oldRc.status === "reverted" && oldRc.gasUsed === oldGas,
+        `old limit ${oldGas} → ${oldStatus} (out of gas = every unit used)`
+      );
+    }
+    await pinNext(mineTs);
+    const rc = await client.waitForTransactionReceipt({ hash: await send(appGas) });
+    const minedTs = (await client.getBlock({ blockNumber: rc.blockNumber })).timestamp;
+    console.log(
+      `${name}: pending ts ${pending} (last trade ${estTs}), mined ts ${minedTs}, app gas ${appGas} (×1.2 alone ${oldGas}), used ${rc.gasUsed}, old-limit replay ${oldStatus}`
+    );
+    check(
+      `${name}: lands at the app's gas`,
+      pending === estTs && minedTs === mineTs && rc.status === "success" && rc.gasUsed <= appGas,
+      `pending=${pending} est=${estTs} mined=${minedTs} status=${rc.status} used=${rc.gasUsed} limit=${appGas}`
+    );
+  }
+
+  // ── a fresh POOL: launch, sell out, graduate, migrate (seed) ──
+  const freshPool = async (name: string, symbol: string): Promise<{ pool: Address; seedTs: bigint } | null> => {
+    const m = await createMarket(name, symbol);
+    await executeBuy({ client, curve: CURVE, token: m.token, account: creator, send: sendCreator, nowSec: Number(m.createTs) }, parseEther("8"), SLIPPAGE_PCT);
+    await client.waitForTransactionReceipt({
+      hash: await sendCreator({ to: CURVE, data: encodeFunctionData({ abi: LIFECYCLE_ABI, functionName: "graduate", args: [m.token] }), value: 0n }),
+    });
+    await R("anvil_impersonateAccount", [authority]);
+    await R("anvil_setBalance", [authority, "0x56BC75E2D63100000"]);
+    const migRc = await client.waitForTransactionReceipt({
+      hash: await wallet.sendTransaction({
+        account: authority,
+        chain: null,
+        to: CURVE,
+        data: encodeFunctionData({ abi: LIFECYCLE_ABI, functionName: "migrate", args: [m.token] }),
+        value: 0n,
+      }),
+    });
+    await R("anvil_stopImpersonatingAccount", [authority]);
+    const v = await resolveVenue(client, CURVE, m.token);
+    if (migRc.status !== "success" || v.kind !== "pool") {
+      check(`first-write: fresh pool ${symbol} seeded`, false, `migrate=${migRc.status} venue=${v.kind}`);
+      return null;
+    }
+    return { pool: v.address as Address, seedTs: (await client.getBlock({ blockNumber: migRc.blockNumber })).timestamp };
+  };
+  const fp = await freshPool("FirstWrite Pool", "FWPOOL");
+  if (!fp) return;
+  const { pool, seedTs } = fp;
+  const poolBuy = async () => buildPoolBuy(pool, w, minOut((await quotePoolBuy(client, pool, w)).tokensOut, slip), await chainDeadline(client));
+
+  // A: the first pool trade, inside the seed's second (dt = 0: cumulative stays 0)
+  await pinNext(seedTs);
+  const aRc = await client.waitForTransactionReceipt({ hash: await sendCreator(await poolBuy()) });
+  const aTs = (await client.getBlock({ blockNumber: aRc.blockNumber })).timestamp;
+  check("first-write: pool trade A lands in the seed's second", aRc.status === "success" && aTs === seedTs, `A ts=${aTs} seed ts=${seedTs}`);
+  // B: estimated in that second, mined one later → the first cumulative write
+  await edge("pool first cumulative write", trader, poolBuy, "pool", seedTs, seedTs + 1n, true);
+
+  // The first rotation: a trade at seed + PERIOD − 1 (a routine per-second
+  // write, no rotation yet), then one estimated in that second and mined at
+  // seed + PERIOD → rotates the checkpoints for the first time.
+  const rotLast = seedTs + TWAP_PERIOD_S - 1n;
+  await pinNext(rotLast);
+  await R("evm_mine", []); // move the clock first so the next trade's deadline is built from it
+  await pinNext(rotLast);
+  const a2Rc = await client.waitForTransactionReceipt({ hash: await sendCreator(await poolBuy()) });
+  check("first-write: pool trade lands one second before the first rotation", a2Rc.status === "success", a2Rc.transactionHash);
+  await edge("pool first TWAP rotation", trader, poolBuy, "pool", rotLast, rotLast + 1n, true);
+
+  // ── the IDLE-chain worst case: a fresh pool's FIRST trade, 30+ minutes
+  //    after its seed, estimated against the seed block (on a quiet Nitro
+  //    chain "pending" is still that block). The trade makes the first
+  //    cumulative write AND the first rotation at once. Its deadline comes
+  //    from the device clock (chainDeadline takes max(latest block, device)),
+  //    modelled here as an explicit one past the mine time. ──
+  await R("evm_mine", []);
+  const ip = await freshPool("FirstWrite Idle", "FWIDLE");
+  if (!ip) return;
+  const idleMine = ip.seedTs + TWAP_PERIOD_S + 60n;
+  const idleBuy = async () =>
+    buildPoolBuy(ip.pool, w, minOut((await quotePoolBuy(client, ip.pool, w)).tokensOut, slip), idleMine + BigInt(TRADE_DEADLINE_SECONDS));
+  await edge("pool first write + first rotation (idle chain)", trader, idleBuy, "pool", ip.seedTs, idleMine, true);
+
+  // ── a fresh CURVE market ──
+  await R("evm_mine", []);
+  const c = await createMarket("FirstWrite Curve", "FWCURV");
+  const curveBuy = (buyer: Address) => async () =>
+    buildBuy(CURVE, c.token, w, minOut((await quoteBuy(client, CURVE, c.token, w, buyer)).tokensOut, slip), await chainDeadline(client));
+  await pinNext(c.createTs);
+  const cRc = await client.waitForTransactionReceipt({ hash: await sendCreator(await curveBuy(creator)()) });
+  const cTs = (await client.getBlock({ blockNumber: cRc.blockNumber })).timestamp;
+  check("first-write: curve trade A lands in the create second", cRc.status === "success" && cTs === c.createTs, `A ts=${cTs} create ts=${c.createTs}`);
+  await edge("curve first cumulative write", trader, curveBuy(trader), "curve", c.createTs, c.createTs + 1n, true);
+
+  const cRotLast = c.createTs + TWAP_PERIOD_S - 1n;
+  await pinNext(cRotLast);
+  await R("evm_mine", []);
+  await pinNext(cRotLast);
+  const c2Rc = await client.waitForTransactionReceipt({ hash: await sendCreator(await curveBuy(creator)()) });
+  check("first-write: curve trade lands one second before the first rotation", c2Rc.status === "success", c2Rc.transactionHash);
+  // Whether ×1.2 alone fails here is not asserted (the curve's rotation moves
+  // fewer zero slots); the app's limit landing is.
+  await edge("curve first TWAP rotation", trader, curveBuy(trader), "curve", cRotLast, cRotLast + 1n, false);
 }
 
 /* ── a GOLD pool inside its Golden Hour ──

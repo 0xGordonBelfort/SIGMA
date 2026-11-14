@@ -294,9 +294,10 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
   );
 
   // Every send carries an explicit gas limit: eth_estimateGas against the
-  // PENDING block × 1.2 (estimateTradeGas). A "latest" estimate can skip the
-  // pool's and curve's once-per-block/second writes and send a trade that
-  // passed eth_call and then runs out of gas on chain, fee paid. Not left to
+  // PENDING block × 1.2 + a fixed 80k headroom (estimateTradeGas). An estimate
+  // can skip the pool's and curve's once-per-block/second writes (on Nitro
+  // "pending" is the latest block) and send a trade that passed eth_call and
+  // then runs out of gas on chain, fee paid. Not left to
   // the wallet provider's estimate. The roster a revert here decodes against
   // follows the target: the token (approve), the curve, or else the pool.
   const send = useCallback(

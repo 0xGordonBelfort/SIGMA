@@ -814,22 +814,57 @@ export const GAS_BUFFER_NUM = 12n;
 export const GAS_BUFFER_DEN = 10n;
 
 /**
+ * Fixed gas added on top of the ×1.2 estimate: the writes an estimate can
+ * leave out, measured on an anvil fork of 46630 (2026-11-14; the fork proof
+ * pins every case below). On Nitro "pending" is the LATEST block, so the
+ * estimate runs in the last trade's second — and on a quiet chain possibly in
+ * a pool's own seed block, minutes old (chainDeadline then takes the device
+ * clock, so the trade does not expire). What a mined trade can add:
+ *   first cumulative write after seed/create (slot 0→nonzero)  +25.5k pool, +27.9k curve
+ *   first 30-minute TWAP rotation (two slots 0→nonzero)         +49.5k pool
+ *   the routine once-per-second cumulative write                 +8.4k
+ *   the once-per-block reserve snapshot (_touch) — Nitro only,
+ *   where block.number is the L1 block; anvil's pending block
+ *   advances it, so the fork already counts this one             +8.0k
+ * Measured worst cases at ×1.2 alone vs gas needed (needed runs ~4k above
+ * gasUsed: the lock refund and the 63/64 rule):
+ *   pool first rotation       limit 125,589  used 157,560  → out of gas
+ *   pool first write + first rotation, 30 min after a seed-block estimate:
+ *                             limit 228,189  used 260,160  → out of gas
+ * With 80,000 on top both land with ≥ ~20k to spare on Nitro (after its
+ * extra _touch skip); 60,000 left the rotation case ~14k and a pool SELL's
+ * smaller ×1.2 cushion thinner still. It is a client-side gas LIMIT, not gas
+ * policy: unused gas is never charged, and the wallet's gas reserve
+ * (gasReserveWei) does not read it.
+ */
+export const TRADE_GAS_HEADROOM = 80_000n;
+
+/**
  * The gas limit to SEND a trade with: eth_estimateGas against the PENDING
- * block, × 1.2.
+ * block, × 1.2, plus TRADE_GAS_HEADROOM (80k).
  *
  * ── WHY NOT THE WALLET'S OWN ESTIMATE ──
  * The curve and SigmaPool both make writes that run at most once per block or
  * per second (SigmaPool `_touch` :1288 snapshots two reserves on the first
  * mutating call of a block; `_twapAccumulate` :1302 writes the cumulative
  * price, its timestamp and the TWAP rotation once per second; the curve keeps
- * a per-timestamp observation the same way). An estimate taken against
- * "latest" in a block/second that already made those writes leaves them out,
- * and the mined transaction — in a NEW block or second — makes them. On the
- * fork that was viem's 190,423 for a sellout buy that used ~212k: out of gas,
- * after an eth_call that passed, with the fee still paid. Estimating against
- * "pending" (a new block) and adding 20% covers the skipped writes (~28k on a
- * ~190k trade is ~15%). The send path passes this figure explicitly so it
- * never rests on how the wallet provider estimates.
+ * a per-timestamp observation the same way). An estimate taken in a
+ * block/second that already made those writes leaves them out, and the mined
+ * transaction — in a NEW block or second — makes them. On the fork that was
+ * viem's 190,423 for a sellout buy that used ~212k: out of gas, after an
+ * eth_call that passed, with the fee still paid. The send path passes this
+ * figure explicitly so it never rests on how the wallet provider estimates.
+ *
+ * ── WHY "pending" × 1.2 IS NOT ENOUGH ON ITS OWN ──
+ * On Robinhood's chain (Arbitrum Nitro) "pending" IS the latest block — same
+ * timestamp, and block.number is the L1 block (~12 s) — so the estimate still
+ * runs inside the last trade's second and block. The ROUTINE skipped writes
+ * (~16.4k) fit inside 20%, but the FIRST ones do not: the first cumulative
+ * write after a pool is seeded or a curve market is created fills a slot from
+ * zero (+25.5k pool, +27.9k curve), and a pool's first 30-minute TWAP
+ * rotation fills two (+49k). Main's CI hit the first of these on 2026-11-14
+ * (run 43573229751: limit 125,589, needed 130,182 → out of gas). Hence the
+ * fixed headroom on top; the fork proof pins these cases deterministically.
  *
  * A revert here is decoded like the simulation's (it IS one).
  */
@@ -845,7 +880,7 @@ export async function estimateTradeGas(client: PublicClient, from: Address, tx: 
   } catch (e) {
     throw decodeTradeErrorWithAbi(e, kind);
   }
-  return (est * GAS_BUFFER_NUM + GAS_BUFFER_DEN - 1n) / GAS_BUFFER_DEN;
+  return (est * GAS_BUFFER_NUM + GAS_BUFFER_DEN - 1n) / GAS_BUFFER_DEN + TRADE_GAS_HEADROOM;
 }
 
 /** Wait for a trade's receipt; throws EvmTradeError if it reverted. */
