@@ -240,7 +240,177 @@ export const ERC20_TRADE_ABI = [
   },
 ] as const;
 
+/**
+ * SigmaPool (contracts/evm/SigmaPool.sol), the slice a post-migration trade
+ * needs. Copied from the Solidity, same rule as the curve above:
+ *
+ *   swapQuoteForToken(uint256,address,uint256)              payable  (:553)
+ *   swapExactQuoteForToken(uint256,uint256,uint256)                  (:565)
+ *   swapTokenForQuote(uint256,uint256,address,uint256)               (:629)
+ *   quoteSwapQuoteForToken(uint256) → (out, fee)            view     (:1107)
+ *   quoteSwapTokenForQuote(uint256) → (out, fee)            view     (:1118)
+ *   reserveQuote / reserveToken / seeded / quote / token / launchpad /
+ *   priceScale / SWAP_FEE_BPS / BPS_DENOMINATOR             public state
+ *
+ * The middle `address` on swapQuoteForToken / swapTokenForQuote is the RETIRED
+ * referrer (unnamed in the Solidity, kept for the selector). Pass zero.
+ */
+export const POOL_TRADE_ABI = [
+  {
+    type: "function",
+    name: "swapQuoteForToken",
+    stateMutability: "payable",
+    inputs: [
+      { name: "minTokensOut", type: "uint256" },
+      { name: "", type: "address" },
+      { name: "deadline", type: "uint256" },
+    ],
+    outputs: [{ name: "out", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "swapExactQuoteForToken",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "quoteIn", type: "uint256" },
+      { name: "minTokensOut", type: "uint256" },
+      { name: "deadline", type: "uint256" },
+    ],
+    outputs: [{ name: "out", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "swapTokenForQuote",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "tokensIn", type: "uint256" },
+      { name: "minQuoteOut", type: "uint256" },
+      { name: "", type: "address" },
+      { name: "deadline", type: "uint256" },
+    ],
+    outputs: [{ name: "out", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "quoteSwapQuoteForToken",
+    stateMutability: "view",
+    inputs: [{ name: "quoteIn", type: "uint256" }],
+    outputs: [
+      { name: "out", type: "uint256" },
+      { name: "fee", type: "uint256" },
+    ],
+  },
+  {
+    type: "function",
+    name: "quoteSwapTokenForQuote",
+    stateMutability: "view",
+    inputs: [{ name: "tokensIn", type: "uint256" }],
+    outputs: [
+      { name: "out", type: "uint256" },
+      { name: "fee", type: "uint256" },
+    ],
+  },
+  { type: "function", name: "reserveQuote", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "uint256" }] },
+  { type: "function", name: "reserveToken", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "uint256" }] },
+  { type: "function", name: "seeded", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "bool" }] },
+  { type: "function", name: "quote", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "address" }] },
+  { type: "function", name: "token", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "address" }] },
+  { type: "function", name: "launchpad", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "address" }] },
+  { type: "function", name: "priceScale", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "uint256" }] },
+  { type: "function", name: "SWAP_FEE_BPS", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "uint16" }] },
+  { type: "function", name: "BPS_DENOMINATOR", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "uint16" }] },
+] as const;
+
+/** SigmaPool events (:373-374). Swap carries NO token field: the emitting
+ *  pool's address is what identifies the token (one pool per token). */
+export const POOL_EVENTS_ABI = [
+  {
+    type: "event",
+    name: "Seeded",
+    inputs: [
+      { name: "quote", type: "uint256", indexed: false },
+      { name: "tokens", type: "uint256", indexed: false },
+      { name: "lockedShares", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    type: "event",
+    name: "Swap",
+    inputs: [
+      { name: "trader", type: "address", indexed: true },
+      { name: "quoteIn", type: "bool", indexed: false },
+      { name: "amountIn", type: "uint256", indexed: false },
+      { name: "amountOut", type: "uint256", indexed: false },
+      { name: "fee", type: "uint256", indexed: false },
+    ],
+  },
+] as const;
+
+/** SigmaPoolFactory (contracts/evm/SigmaPoolFactory.sol :39). Emitted for
+ *  both `create` (native ETH) and `createWithQuote`. */
+export const POOL_FACTORY_EVENTS_ABI = [
+  {
+    type: "event",
+    name: "PoolCreated",
+    inputs: [
+      { name: "pool", type: "address", indexed: true },
+      { name: "token", type: "address", indexed: true },
+      { name: "launchpad", type: "address", indexed: true },
+    ],
+  },
+] as const;
+
+/** SigmaBondingCurve's Trade event (contracts/evm/SigmaBondingCurve.sol
+ *  :615), the curve leg of the trade tape. Pinned against the compiled curve
+ *  by verify-trade-abi §6 like the pool's two events above. */
+export const CURVE_EVENTS_ABI = [
+  {
+    type: "event",
+    name: "Trade",
+    inputs: [
+      { name: "token", type: "address", indexed: true },
+      { name: "trader", type: "address", indexed: true },
+      { name: "isBuy", type: "bool", indexed: false },
+      { name: "quoteAmount", type: "uint256", indexed: false },
+      { name: "tokenAmount", type: "uint256", indexed: false },
+      { name: "feePaid", type: "uint256", indexed: false },
+      { name: "snipeTaxPaid", type: "uint256", indexed: false },
+      { name: "virtualQuote", type: "uint256", indexed: false },
+      { name: "virtualToken", type: "uint256", indexed: false },
+      { name: "realQuoteReserves", type: "uint256", indexed: false },
+    ],
+  },
+] as const;
+
+/** SigmaPool's errors a swap or quote can reach (SigmaPool.sol :134-158).
+ *  SlippageExceeded, TransferFailed, Reentrancy, Expired and QuoteMismatch
+ *  share the curve's name and (argless) selector, so TRADE_ERRORS_ABI already
+ *  decodes them; listed here too so this roster is the pool's whole story. */
+export const POOL_ERRORS_ABI = [
+  { type: "error", name: "NotSeeded", inputs: [] },
+  { type: "error", name: "ZeroAmount", inputs: [] },
+  { type: "error", name: "SlippageExceeded", inputs: [] },
+  { type: "error", name: "TransferFailed", inputs: [] },
+  { type: "error", name: "Reentrancy", inputs: [] },
+  { type: "error", name: "Expired", inputs: [] },
+  { type: "error", name: "QuoteMismatch", inputs: [] },
+  { type: "error", name: "QuoteDeliveryMismatch", inputs: [] },
+  { type: "error", name: "QuoteInvalid", inputs: [] },
+] as const;
+
 /** Curve + errors, for simulateContract so a revert decodes by name. */
 export const CURVE_TRADE_ABI_WITH_ERRORS = [...CURVE_TRADE_ABI, ...TRADE_ERRORS_ABI] as const;
+/** The pool errors the curve's roster does not already carry (same name =
+ *  same argless selector, so the shared ones decode either way). */
+export const POOL_ONLY_ERRORS_ABI = [
+  { type: "error", name: "NotSeeded", inputs: [] },
+  { type: "error", name: "ZeroAmount", inputs: [] },
+  { type: "error", name: "QuoteDeliveryMismatch", inputs: [] },
+  { type: "error", name: "QuoteInvalid", inputs: [] },
+] as const;
+/** Every error a curve OR pool trade can surface, deduplicated by name. */
+export const ALL_TRADE_ERRORS_ABI = [...TRADE_ERRORS_ABI, ...POOL_ONLY_ERRORS_ABI] as const;
+/** Pool + every trade error, for decoding a pool simulation. */
+export const POOL_TRADE_ABI_WITH_ERRORS = [...POOL_TRADE_ABI, ...ALL_TRADE_ERRORS_ABI] as const;
 /** ERC-20 + errors, for the approve simulation. */
 export const ERC20_TRADE_ABI_WITH_ERRORS = [...ERC20_TRADE_ABI, ...TRADE_ERRORS_ABI] as const;

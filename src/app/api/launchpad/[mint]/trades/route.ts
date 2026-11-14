@@ -28,6 +28,7 @@ import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
+import { readEvmTradeTape } from "@/lib/evm/evmTradesFeed";
 
 export const dynamic = "force-dynamic";
 
@@ -54,28 +55,40 @@ export async function GET(
 ) {
   const { mint } = await ctx.params;
 
-  // ── ROBINHOOD HAS NO TRADE TAPE, AND ZERO IS NOT THE ANSWER ──
+  // ── ROBINHOOD: A BOUNDED LIVE TAPE, AND STATS STAY UNKNOWN ──
   // Both tables read below are Solana's: TokenTrade is written by the Solana
-  // indexer from TradeEvent, and DexSwap by the sigma-dex program. The EVM
-  // indexer (src/lib/evm/indexMarkets.ts) writes NEITHER — it deliberately
-  // reports no volume at all rather than a 3-hour figure labelled 24h, and says
-  // so in `skipped` on every market.
+  // indexer from TradeEvent, and DexSwap by the sigma-dex program. Nothing
+  // writes an EVM trade table yet (prisma/sql/2026-11-13-evm-trade.sql is
+  // written and NOT applied), so for a Robinhood mint every query below would
+  // match nothing and this route used to answer buys: 0, sells: 0, volumeSol: 0
+  // with `truncated: false` — "$0 volume" as measured fact on a live market.
   //
-  // So for a Robinhood mint every query below matched nothing and this route
-  // returned buys: 0, sells: 0, volumeSol: 0 — with `truncated: false`, which
-  // affirmatively claims the aggregates are EXACT. A market that is actively
-  // trading reported "0 buys · 0 sells · $0 volume" as measured fact.
-  //
-  // Null, never 0: an un-indexed tape is UNKNOWN, and the callers already
-  // render `stats: null` as "—" (useTv2Tables). `unsupported` names the reason
-  // so this reads as a missing indexer rather than a dead market.
+  // Phase 2 serves the TAPE from a bounded live scan of the chain itself
+  // (src/lib/evm/evmTradesFeed.ts): pool Swap events once a market is on its
+  // provenance-checked pool, curve Trade events before. `stats` stays NULL —
+  // a scan capped at ~6 h cannot honestly fill a 24h/7d/all card — and every
+  // USD figure is ETH × the ETH/USD spot AT READ TIME (`usdAtReadTime`), or
+  // null. Anything the scan cannot cover still answers the null tape below,
+  // naming why: never a zeroed one.
   if (mint && isEvmMintParam(mint)) {
+    const sp = new URL(req.url).searchParams;
+    const want = Number(sp.get("limit") ?? DEFAULT_LIMIT);
+    const evmLimit = Math.max(1, Math.min(MAX_LIMIT, Number.isFinite(want) ? want : DEFAULT_LIMIT));
+    const tape = await readEvmTradeTape(mint, {
+      limit: evmLimit,
+      window: sp.get("window") ?? "24h",
+    }).catch((e: unknown) => ({
+      unsupported: "EVM_TRADES_NOT_INDEXED",
+      detail: `READ_FAILED: ${String((e as Error)?.message ?? e).slice(0, 160)}`,
+    }));
+    if (!("unsupported" in tape)) return NextResponse.json(tape);
     return NextResponse.json({
       mint,
       solUsd: null,
       trades: [],
       stats: null,
-      unsupported: "EVM_TRADES_NOT_INDEXED",
+      unsupported: tape.unsupported,
+      ...(tape.detail ? { detail: tape.detail } : {}),
     });
   }
 

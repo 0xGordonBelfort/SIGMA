@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
-import { createPublicClient, encodeFunctionData, http, zeroAddress } from "viem";
+import { createPublicClient, encodeFunctionData, http, zeroAddress, type PublicClient } from "viem";
 
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { evmSponsorshipEnabled } from "@/lib/gas/policy";
@@ -12,6 +12,7 @@ import {
   launchpadAddress,
 } from "@/lib/evm/launchpadConfig";
 import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
+import { readPoolQuoteAsset } from "@/lib/evm/evmTradeCore";
 
 /**
  * The Robinhood fee PAYOUTS — every pull-payment balance the fee split credits
@@ -178,7 +179,12 @@ export function useEvmClaims() {
       if (!m[14] || !pool || pool.toLowerCase() === zeroAddress) return null;
       const [claimableRaw, quote] = await Promise.all([
         publicClient.readContract({ address: pool, abi: POOL_ABI, functionName: "claimable", args: [who] }),
-        publicClient.readContract({ address: pool, abi: POOL_ABI, functionName: "quote" }),
+        // readPoolQuoteAsset, not a bare quote() read: the testnet factory's
+        // SigmaPool build has no quote() selector, so the bare read REVERTED
+        // on every migrated testnet market and hid the pool fees owed. A
+        // revert reads as native ETH (that build has no other quote); a
+        // network failure still throws.
+        readPoolQuoteAsset(publicClient as PublicClient, pool),
       ]);
       return { pool, quote, claimableRaw };
     },
