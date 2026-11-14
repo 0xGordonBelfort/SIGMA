@@ -1,15 +1,19 @@
 -- 2026-11-13-evm-trade.sql — persisted Robinhood (EVM) trade tape + index cursor.
 --
--- ⛔ NOT APPLIED. NEEDS FOUNDER APPROVAL before any statement runs.
+-- ✅ APPLIED 2026-11-14 on the founder's go, after PR #74 merged: 5 statements,
+-- one at a time, row counts on 11 tables and the @max row hash identical
+-- before and after every statement. Both tables created empty; all five
+-- indexes valid; EvmTrade_venue_check and EvmTrade_side_check present.
 -- Founder rule (2026-10-16, restated 2026-11-13): additive only — new tables
 -- and new indexes. Nothing dropped, truncated, deleted or rewritten; no
 -- existing table or column is touched. Every statement is IF NOT EXISTS, so a
 -- re-run is a no-op. Show each statement before it runs, one at a time, with
 -- row counts before and after. NEVER via `prisma db push`.
 --
--- No Prisma models are added for these tables in this change (deliberately):
--- the model lands in the same change that applies the SQL, so the generated
--- client never describes a table the database does not have.
+-- The Prisma models (EvmTrade, EvmIndexCursor in prisma/schema.prisma) landed
+-- in the change right after the apply, so the generated client never
+-- described a table the database did not have. Prisma cannot express the two
+-- CHECK constraints; the models document them.
 --
 -- ── WHY ──
 -- The Robinhood tape is served today by a BOUNDED LIVE SCAN of eth_getLogs

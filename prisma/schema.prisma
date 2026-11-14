@@ -5927,3 +5927,50 @@ model ManagedWhitelistEntry {
   @@unique([scope, subjectKey, username])
   @@index([ownerUserId, scope])
 }
+
+/// Persisted Robinhood (EVM) trade tape: one row per curve Trade / pool Swap
+/// log, idempotent on (chainId, txHash, logIndex). Applied 2026-11-14 by
+/// prisma/sql/2026-11-13-evm-trade.sql — hand-applied SQL, never `db push`.
+/// Amounts are RAW integers (wei or the ERC-20 quote's raw units; token base
+/// units), numeric(78,0) so any uint256 fits exactly. No USD column.
+/// The database also enforces two CHECK constraints Prisma cannot express:
+///   EvmTrade_venue_check  venue IN ('curve', 'pool')
+///   EvmTrade_side_check   side  IN ('buy', 'sell')
+/// Reorgs: a row whose log leaves the canonical chain is flagged `orphaned`
+/// and excluded from stats — never deleted.
+model EvmTrade {
+  id           String   @id @default(cuid())
+  chainId      Int
+  /// 'curve' (SigmaBondingCurve Trade) | 'pool' (SigmaPool Swap) — DB CHECK
+  venue        String
+  venueAddress String
+  tokenAddress String
+  trader       String
+  /// 'buy' | 'sell' — DB CHECK
+  side         String
+  quoteAmount  Decimal  @db.Decimal(78, 0)
+  tokenAmount  Decimal  @db.Decimal(78, 0)
+  fee          Decimal  @db.Decimal(78, 0)
+  blockNumber  BigInt
+  /// hash of the block this log was read from; a mismatch = reorged
+  blockHash    String
+  orphaned     Boolean  @default(false)
+  blockTime    DateTime
+  txHash       String
+  logIndex     Int
+  createdAt    DateTime @default(now())
+
+  @@unique([chainId, txHash, logIndex], map: "EvmTrade_chainId_txHash_logIndex_key")
+  @@index([tokenAddress, blockNumber(sort: Desc)], map: "EvmTrade_tokenAddress_blockNumber_idx")
+  @@index([trader], map: "EvmTrade_trader_idx")
+}
+
+/// Last fully-indexed block per (chain, venue) key, e.g. '46630:pool:0xabc…'.
+/// lastBlockHash is re-checked before every advance (reorg detection).
+model EvmIndexCursor {
+  key           String   @id
+  chainId       Int
+  lastBlock     BigInt
+  lastBlockHash String?
+  updatedAt     DateTime @default(now()) @updatedAt
+}
