@@ -23,6 +23,7 @@ import { caip2For, CHAINS, MONEY_CHAINS, SIGMA_CHAINS, type SigmaChain } from "@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
+import { MAX_SLIPPAGE_BPS as PLATFORM_MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
 
 // POST /api/intents/quote — price a cross-chain Quick Buy and build the tx.
 //
@@ -56,7 +57,9 @@ import { readOnChainCustody } from "@/lib/ledger/custodyReader";
  *  mistaking that for an RPC failure. */
 class SkipRentCheck extends Error {}
 
-const MAX_SLIPPAGE_BPS = 1_000; // 10%, matching Quick Buy's own clamp
+// The platform ceiling (src/lib/trading/slippage.ts). It was 10%, which
+// silently clamped the 20% default every chain now uses down to 10%.
+const MAX_SLIPPAGE_BPS = PLATFORM_MAX_SLIPPAGE_BPS;
 // ── 30s WAS SHORTER THAN THE HUMAN STEP IT HAS TO OUTLAST ──
 // Privy's signing modal does not resolve when the user approves: it shows a
 // "Transaction signed!" success screen and the promise settles only once they

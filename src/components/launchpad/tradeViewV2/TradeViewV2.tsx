@@ -3237,6 +3237,15 @@ export function TradePanel({
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })}`;
+  // A finished trade's banner (success link or error) belongs to the side it
+  // was placed on. Switching sides clears it, so a buy's "Confirmed" link is
+  // never shown above the Sell ticket as if it described a sale.
+  function clearOutcome() {
+    setSuccess(null);
+    setSuccessUrl(null);
+    setError(null);
+  }
+
   return (
     <div className={cx(CARD, "p-4")}>
       {/* Buy / Sell tabs */}
@@ -3244,6 +3253,7 @@ export function TradePanel({
         <button
           type="button"
           onClick={() => {
+            if (side !== "buy") clearOutcome();
             setSide("buy");
             // The % chips are a SELL control and unmount below; leaving one
             // armed would carry a "100%" chosen on Sell back into the next
@@ -3263,6 +3273,7 @@ export function TradePanel({
         <button
           type="button"
           onClick={() => {
+            if (side !== "sell") clearOutcome();
             setSide("sell");
             setPctPreset(null);
           }}

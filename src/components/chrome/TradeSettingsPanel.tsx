@@ -86,32 +86,18 @@ export function SettingsSwitch({
   );
 }
 
-/** Small caption for a row that only applies on one chain. Settings are
- *  global presets, not per token, so a Robinhood (EVM) trade simply ignores
- *  a Solana-only row — the caption says so instead of hiding the row. */
-function ChainOnlyCaption({ chain }: { chain: string }) {
-  return (
-    <span className="rounded-[3px] bg-[#232723] px-1.5 py-[1px] font-mono text-[9px] font-bold uppercase tracking-wider text-[#8b938b]">
-      {chain} only
-    </span>
-  );
-}
-
 function SettingsToggleRow({
   label,
   desc,
   checked,
   onChange,
   icon,
-  chainOnly,
 }: {
   label: string;
   desc: string;
   checked: boolean;
   onChange: (v: boolean) => void;
   icon?: React.ReactNode;
-  /** Chain this row applies to, when it is not every chain. */
-  chainOnly?: string;
 }) {
   return (
     <div className="flex items-start justify-between gap-4 py-3">
@@ -119,7 +105,6 @@ function SettingsToggleRow({
         <div className="flex items-center gap-2 text-[13px] font-bold text-white">
           {icon}
           {label}
-          {chainOnly && <ChainOnlyCaption chain={chainOnly} />}
         </div>
         <p className="mt-1 text-[11px] leading-snug text-[#8b938b]">{desc}</p>
       </div>
@@ -148,7 +133,6 @@ function SettingsNumberRow({
   onCommit,
   fieldKey,
   testId,
-  chainOnly,
 }: {
   label: string;
   desc: string;
@@ -160,16 +144,11 @@ function SettingsNumberRow({
   onCommit: (v: number) => void;
   fieldKey: string;
   testId?: string;
-  /** Chain this row applies to, when it is not every chain. */
-  chainOnly?: string;
 }) {
   return (
     <div className="flex items-start justify-between gap-4 py-3">
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2 text-[13px] font-bold text-white">
-          {label}
-          {chainOnly && <ChainOnlyCaption chain={chainOnly} />}
-        </div>
+        <div className="text-[13px] font-bold text-white">{label}</div>
         <p className="mt-1 text-[11px] leading-snug text-[#8b938b]">{desc}</p>
       </div>
       <label className="flex h-9 w-[116px] shrink-0 items-center gap-1 rounded-lg border border-[#232723] bg-[#0e100e] px-2.5">
@@ -482,7 +461,6 @@ export function TradeSettingsPanel({
             step={0.01}
             fieldKey={`${fieldKey}:${solUsd != null ? "usd" : "wait"}`}
             testId="setting-priority-fee"
-            chainOnly="Solana"
             onCommit={(v) => {
               if (solUsd != null)
                 writeQuickBuy({ ...quickBuy, priorityFeeSol: v / solUsd });
@@ -490,7 +468,6 @@ export function TradeSettingsPanel({
           />
           <SettingsToggleRow
             label="MEV protection"
-            chainOnly="Solana"
             desc={
               jitoConfigured
                 ? "Sends trades on the bonding curve to the Jito block engine as a bundle instead of the public mempool, for a small relay tip per trade (Jito requires one). Graduated tokens trade on the Sigma DEX pool, which still goes out over public RPC."
@@ -501,9 +478,7 @@ export function TradeSettingsPanel({
           />
           {/* Tip is hidden: no execution path reads `tipSol` (the Jito tip is
               fixed by the routing plan). The stored value is kept so it comes
-              back unchanged when a path consumes it. If it is restored, it is
-              a Jito (Solana) tip: give it chainOnly="Solana" like the rows
-              above. */}
+              back unchanged when a path consumes it. */}
         </section>
 
         {/* ── BEHAVIOR ── hidden: Auto-approve and Sniper Gas were saved but no
