@@ -41,6 +41,8 @@ jobs:
         run: npm run verify:fees
       - name: Gold
         run: npm run verify:gold
+      - name: auction invariants
+        run: npm run verify:auction-invariants
       - name: marketing
         run: npm run verify:marketing
       - name: Sigma Filters
