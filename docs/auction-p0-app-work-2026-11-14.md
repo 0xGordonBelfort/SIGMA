@@ -1,248 +1,335 @@
 # Auction app work: surfacing escrowed auctions in Sigma — 2026-11-14
 
-Write-up only. Nothing here is built, no SQL is applied, and nothing is deployed. Checked against main at 2c42ff2b (PR 77 merged) and the program in PR 78 (`programs/sigma-nft-auction`, `Cjne8t7n…`).
+Write-up only. Nothing here is built, no SQL is applied, and nothing is deployed. Checked against main at 2812f9ff, which carries the auction program (`programs/sigma-nft-auction`, `Cjne8t7n…`, PR 78) and the scope doc (PR 77).
 
 **The devnet deploy is held** until the founder signs off on this doc and on the SQL in §9.
 
-Scope: everything the app needs before a user can mint an item, list it, bid, and receive it. That covers the scope doc's P0 (memo-path deletion, ENDED readers, the reveal rule) and its P3 (routes, crank, reconciler, UI). The scope doc is `docs/auction-settlement-scope-2026-11-14.md`, and section references below (§3, §8.6 and so on) point to it unless they name this doc.
+Scope: everything the app needs before a user can mint an item, list it, bid, and receive it. That covers the scope doc's P0 (memo-path deletion, ENDED audit, the reveal rule) and its P3 (routes, crank, reconciler, UI). The scope doc is `docs/auction-settlement-scope-2026-11-14.md`.
 
-## 1. Prerequisites — nothing below works without these
+**Revision note.** This version folds in an adversarial review: four lenses, each finding checked by an independent refuter. 37 of 40 findings survived. The largest corrections are in §5 (the sealed reveal had four leak paths), §6.1 (the existing cron would have hijacked escrow rows) and §3.4 (orphaned listings).
+
+## 0. A live issue found on the way (not auction-specific)
+
+`src/lib/mint/traits/renderWorker.ts:105` writes every rendered piece to `collections/<id>/items/<index>.png`, a **predictable, public, immutable-cached** key. That includes pieces not yet minted.
+
+So today anyone can fetch the next unminted index's art and judge its rarity before minting. The reveal rule (`reveal.ts`, audit F073) gates the JSON but not the bucket.
+
+The auction's sealed reveal needs the same fix (§5.4), and it is worth doing on its own, independent of auctions:
+- give each piece an unguessable key;
+- never return `imageUrl` for an unrevealed index;
+- re-render already-public pieces to new keys.
+
+Objects already published under the old keys stay fetchable until they are deleted, and deleting bucket objects is the founder's call.
+
+## 1. Prerequisites
 
 1. **The canonical origin must be right before the first ImmutableMetadata mint.**
-   - Each item's uri is `${canonicalOrigin()}/api/collections/<id>/items/<n>/metadata.json` (`src/lib/solana/nftCoreClient.ts:353`, `:595`). Today the update authority can still rewrite a wrong uri. ImmutableMetadata (decision 6) takes that away, so whatever origin is baked in at mint stays forever.
-   - sigma-beta's `NEXT_PUBLIC_APP_URL` is still a dev value. `canonicalOrigin()` then falls back to `window.location.origin` (`:63-71`), which can be a preview URL.
-   - **Founder step:** set `NEXT_PUBLIC_APP_URL` on sigma-beta to `https://sigma-beta-sigmasocial.vercel.app` (set it, don't delete it).
-   - **Code:** every path that adds ImmutableMetadata refuses to run when the configured origin is unusable. It never falls back to the page's origin.
+   - Each item's uri is `${canonicalOrigin()}/api/collections/<id>/items/<n>/metadata.json` (`nftCoreClient.ts:353`, `:595`). Once ImmutableMetadata is on (decision 6), whatever origin is baked in can never be rewritten.
+   - sigma-beta's `NEXT_PUBLIC_APP_URL` is still a dev value, so `canonicalOrigin()` falls back to `window.location.origin` (`:63-71`), possibly a preview URL.
+   - **Founder step:** set it to `https://sigma-beta-sigmasocial.vercel.app` (set it, don't delete it).
+   - **Code:** both client builders refuse rather than fall back when the origin is unusable. The server mint verifiers (`mint/submit`, `mints`) and the auction eligibility check compare the **whole** uri, not just the path, against `${canonical origin}/api/collections/<id>/items/<n>/metadata.json`. An asset whose uri does not point at the snapshot-serving route can never be hash-committed or listed.
 2. **The program is deployed to devnet (P2), and `initialize_config` has run** with:
-   - `config_authority` = the founder's dedicated key (decision 5).
-   - `treasury` = the launchpad Config's `platform_treasury`. That is the value `requireTreasury` (`nftCoreClient.ts`) records into every collection's RoyaltyConfig. Any other value makes `create_auction` refuse every existing collection with `TreasuryMismatch`.
-3. **A crank keypair** (`AUCTION_CRANK_SECRET_KEY`), a new secret held by the founder (decision 4). The crank only pays fees: it is not an authority on the program, and leaking it moves no funds.
-4. **Funding the bid** (decision D3 in §11). A bid moves real SOL out of the bidder's wallet.
+   - `config_authority` = the founder's dedicated key (decision 5);
+   - `treasury` = the launchpad Config's `platform_treasury`. That is the value `requireTreasury` (`nftCoreClient.ts`) records into every collection's RoyaltyConfig. Any other value makes `create_auction` refuse every collection with **`WrongTreasury`** (`lib.rs:264`).
+3. **A crank keypair** (`AUCTION_CRANK_SECRET_KEY`), a new secret held by the founder (decision 4).
+   - It only pays fees and signs permissionless `settle` calls. It is not an authority on the program.
+   - It cannot withdraw anyone's Credit (`withdraw` requires the owner's signature).
+4. **Funding** (D3). Every action costs real SOL from the user's wallet.
+
+   | Who | Pays |
+   |---|---|
+   | Seller at listing | Auction PDA rent (~279 B, returned at settle or cancel) + their Credit's rent on first use (`init_if_needed`, **never returned**: Credit is never closed) + fees |
+   | Bidder | The bid + their Credit's rent on first use (**never returned**) + fees |
+
+   Under the display fiction a user holding only USDC cannot list or bid until a swap leg exists.
 
 ## 2. Mint path: ImmutableMetadata
 
-- **Where it goes:** decision D2 (§11). The recommendation is the collection, at creation: add `pluginAuthorityPair({ type: "ImmutableMetadata", authority: { __kind: "None" } })` to `buildCreateCollectionTx` (`src/lib/solana/nftCore.ts:337-360`).
-  - Why the collection: one plugin covers every item, and neither mint builder (`buildMintAssetTx` :391, `buildPaidMintTx` :465) has to change.
-  - The program accepts either placement (spec: "accepts ImmutableMetadata on the asset instead of the collection").
-  - Cost: it also freezes the collection's own name and uri, so the origin rule in §1.1 applies there too.
-- **Authority must be `None`.** Any other authority can remove the plugin, and the program refuses it (`MissingImmutableMetadata`; spec "refuses ImmutableMetadata its authority could still remove").
-- **Existing collections.** Only one collection exists on beta (8qUJ4gY2…), and its uri is already permanently localhost. Recommend not back-filling: older collections simply cannot be auctioned, and the listing flow says so.
-- **The confirm route** (`collections/[id]/confirm/route.ts`) and `verifyCollectionRoyaltyWiring` (`nftCore.ts:646`) gain one check: the plugin is present and its authority is None. That way a collection recorded as auction-eligible is eligible on chain.
+- **Where it goes:** D2. The recommendation is the collection, at creation: add `pluginAuthorityPair({ type: "ImmutableMetadata", authority: { __kind: "None" } })` to `buildCreateCollectionTx` (`nftCore.ts:337-360`).
+  - One plugin covers every item, so neither mint builder (`buildMintAssetTx` :391, `buildPaidMintTx` :465) changes.
+  - The program accepts either placement.
+  - Cost: the collection's own name and uri freeze too, so §1.1 applies to them.
+- **Authority must be `None`.** The program raises the same **`MetadataNotImmutable`** (`lib.rs:253-256`) whether the plugin is missing or its authority could remove it.
+- **Existing collections** (one on beta, 8qUJ4gY2…, whose uri is already permanently localhost): not back-filled. They cannot be auctioned, and the listing flow says so.
+- **The confirm route** (`collections/[id]/confirm/route.ts`) and `verifyCollectionRoyaltyWiring` (`nftCore.ts:646`) also check that the plugin is present with authority None.
 
 ## 3. Listing flow
 
-### 3.1 Two kinds of listing (decision D1)
+### 3.1 Two kinds of listing (D1)
 
-- **Primary, sealed ("mint to auction").** The creator mints the next index straight into a listing. The item is never revealed until the auction settles, which is the literal reading of decision 6.
-  - Today's reveal rule (`src/lib/marketplace/reveal.ts`) reveals every index below the `minted` counter. So a sealed item must be subtracted from that rule explicitly (§5.3).
-- **Secondary (owner re-lists an item already public).** The item was revealed at its own mint, and caches and indexers already hold it. Hiding it again hides nothing.
-  - Recommend: show it, but still freeze and hash-commit its JSON, so the content cannot change mid-auction or after.
+- **Primary, sealed ("mint to auction").** The creator mints the next index straight into a listing, and nobody sees the item until it leaves escrow. That is decision 6 read literally. Whether the creator sees it in-app is D10.
+- **Secondary.** The owner re-lists an item that is already public. It was revealed at its own mint and indexers hold it, so hiding it again hides nothing. It is shown, but its JSON is still frozen and hash-committed, so the content cannot change mid-auction or after.
 
 ### 3.2 Picking the asset
 
-- **New route `GET /api/auctions/eligible-assets`.**
-  - Source: the viewer's Mint rows (`ownerWallet`, CONFIRMED, chain SOLANA). Each candidate's current owner is re-checked on chain with `fetchCoreAsset` (`nftCore.ts:620`), because the Mint row records who minted the item, not who holds it now.
-  - It returns only items that pass a server-side mirror of the program's gates:
-    - Sigma collection, `onChain`.
-    - Royalty wiring and treasury.
-    - ImmutableMetadata with authority None.
-    - No permanent delegate or owner-managed delegate.
-    - No external plugin.
-  - The mirror lives in `src/lib/auctions/eligibility.ts` and exists only for early, readable errors. The program stays the authority.
+- **New `GET /api/auctions/eligible-assets`.** Candidates come from the viewer's CONFIRMED SOLANA Mint rows (`ownerWallet`), each re-checked on chain with `fetchCoreAsset` (`nftCore.ts:620`). The Mint row records the minter, not the current holder.
+- **New `src/lib/auctions/eligibility.ts`** mirrors the program's checks exactly, as **allowlists** (`lib.rs:211-276`, `:646-694`). The mirror exists for early, readable errors; the program stays the authority. It requires:
+  - the asset's update authority is `Collection(c)`;
+  - asset plugins ⊆ `ASSET_ALLOWED`, collection plugins ⊆ `COLLECTION_ALLOWED`;
+  - no external plugin on either;
+  - ImmutableMetadata with authority None on one of them;
+  - Royalties with `basis_points == 100 + royalty_config.royalty_bps`, exactly one creator (the royalty_config PDA at 100%), and `RuleSet::None`;
+  - `royalty_config.treasury == AuctionConfig.treasury`;
+  - the uri is exactly the canonical one (§1.1).
 - **UI entry points.**
-  - Step 1 of `CreateAuctionModal` gets an asset picker for kind NFT. It replaces today's free image picker for NFTs.
-  - An "Auction" action on owned items in the NFT modal and σ holdings drawer opens the modal with the item preselected.
-  - "Mint to auction" sits on the creator's collection page.
+  - An asset picker in step 1 of `CreateAuctionModal` for kind NFT, replacing today's free image picker for escrow listings.
+  - An "Auction" action on owned items in the NFT modal and the σ holdings drawer.
+  - "Mint to auction" on the creator's collection page.
 
 ### 3.3 Terms
 
-- Prices are entered in USD and converted to lamports at entry. The modal already does this for SOL auctions (`CreateAuctionModal.tsx:236-253`). Copy says: "fixed in SOL when listed; the USD value moves with SOL."
-- Client-side bounds mirror the program. Configurable values are read from the on-chain `AuctionConfig`, never hardcoded:
+- Prices are entered in USD and fixed in lamports at entry (`CreateAuctionModal.tsx:236-253` already does this). Copy says: "fixed in SOL when listed; the USD value moves with SOL."
+- Today's app floors are hardcoded:
+  - `auctions/route.ts:52`: duration ≥ 3600 s;
+  - `route.ts:131` and `CreateAuctionModal.tsx:67`: start ≥ 0.01 SOL.
 
-  | Field | Rule |
+  The program's bounds:
+
+  | Field | Program bound |
   |---|---|
-  | Start | ≥ 0.001 SOL |
-  | Reserve | 0, or ≥ start |
+  | Start | `MIN_START_LAMPORTS` = 0.001 SOL |
+  | Duration | `AuctionConfig.min_duration_secs` (default 3600) to 30 days |
+  | Reserve | 0 or ≥ start |
   | Increment | > 0 |
-  | Duration | ≥ `config.min_duration_secs`, ≤ 30 days |
 
-  The anti-snipe window (`config.anti_snipe_secs`) and the hard end (+24 h) are displayed.
-- NFT auctions priced in DIAMONDS stay admin-only (§4). The currency toggle shows SOL only for escrow listings.
+  D12 picks which floors escrow listings use. The anti-snipe window and the hard end (+24 h) are displayed. For a live auction they are read from the auction's own snapshot (`anti_snipe_secs`, `hard_end_ts`), never from the current config.
+- NFT auctions priced in DIAMONDS stay admin-only. Escrow listings are SOL-only.
 
 ### 3.4 Sequence
 
-1. `POST /api/auctions` creates the DRAFT row: kind NFT, `settlementMode = 'ESCROW_V1'`, plus `assetId`, `collectionId`, `itemIndex` and `sealed`.
-   - The asset fields are **candidates only** at this point. Nothing displays them until step 4 has verified them on chain.
-   - That respects the warning at `schema.prisma` (`assetId`: "write only from a VERIFIED path").
-2. **New `POST /api/auctions/[id]/list/build`.** The server:
-   - freezes the item's metadata snapshot (§5.1), or reuses the existing one;
-   - picks the nonce: random, below 2^63 so it fits a Postgres BIGINT;
-   - builds the unsigned `create_auction` transaction, including `metadata_hash` = the snapshot's SHA-256;
-   - returns the transaction plus the expected Auction PDA.
+1. **`POST /api/auctions`** creates the DRAFT.
+   - `CreateSchema` (`route.ts:42-60`) gains `settlementMode`, `assetId`, `collectionId`, `itemIndex` and `sealed`, accepted **only** for `settlementMode = 'ESCROW_V1'` and stored as unverified candidates. The comment at `route.ts:55-60` about stripping `assetId` is updated to say that.
+   - For escrow rows the server **ignores client `title`, `description` and `imageUrl`** and derives the display itself. Sealed rows get the collection name and a mystery tile with `imageUrl` null. Unsealed rows get the name and image from the frozen snapshot, once verified (§3.4.4).
+2. **New `POST /api/auctions/[id]/list/build`.**
+   - **The asset already exists (secondary, or an unsealed primary).** The server:
+     - freezes the snapshot (§5.1), or reuses the existing one;
+     - picks a random nonce below 2^63;
+     - **stores `nonce` and the derived `auctionPda` (`["auction", asset, nonce_le]`) on the DRAFT row**;
+     - returns the unsigned `create_auction` transaction.
+   - It refuses a new nonce while the stored PDA already exists on chain, so one asset never ends up with several drafts.
+   - **Sealed primary.** In **one Prisma transaction** it:
+     - reserves the index: increments `minted` and writes the PENDING Mint row, exactly as `mints/route.ts:52-60` does;
+     - writes the `ItemMetadataSnapshot` with `sealed = true` and `revealedAt` null.
 
-   For a sealed primary listing, the build also prepends the mint (`createV1`) to the same transaction if it fits. If it doesn't fit, the Mint reservation carries `sealed` from the moment of reservation, so the item is never public between the two transactions.
+     Only then does it return the transaction or transactions: mint + `create_auction` in one transaction if it fits, otherwise two. No committed state ever has the index below the counter without its sealed snapshot. The plain mint paths (`mintNextAsset`, `POST /mints` reserve, `mint/submit`) refuse an index that has a sealed snapshot, so a sealed item can only be minted through `list/build`.
 3. The client signs and sends with the Sigma wallet.
-4. **`POST /api/auctions/[id]/list { signature }`, rewritten.** The memo verification is deleted. The route verifies all of the following:
-   - the transaction is confirmed and succeeded;
-   - it contains `create_auction` for the program id;
-   - the Auction PDA exists, with `seller` = one of the user's wallets, and `asset`, `collection`, `nonce` and prices equal to the DRAFT;
-   - **`metadata_hash` equals the frozen snapshot's hash.**
+4. **`POST /api/auctions/[id]/list`, rewritten.**
+   - The memo verification is deleted.
+   - The route takes no signature from the client. It reads the stored `auctionPda` and finds the `create_auction` signature with `getSignaturesForAddress`.
+   - It verifies all of the following:
+     - the transaction is confirmed and succeeded;
+     - it contains `create_auction` for the program id;
+     - `seller` is one of the user's wallets;
+     - `asset`, `collection`, `nonce` and prices equal the DRAFT;
+     - `metadata_hash` equals the snapshot's hash.
+   - On success it writes `escrowTxSig`, `endsAt` (the chain's `end_ts`), `hardEndsAt`, `metadataHash` and `royaltyBpsSnapshot`, and sets status LIVE. This is the only writer of the verified asset and collection link, and it is idempotent.
+   - **On a mismatch or an unverifiable listing:**
+     - the row stays out of LIVE and gets `listingError`;
+     - the alert fires;
+     - the seller is offered Cancel while `bid_count == 0`.
 
-   It then writes `auctionPda`, `escrowTxSig`, `endsAt` from the chain's `end_ts`, `hardEndsAt` and `royaltyBpsSnapshot`, and flips the row to LIVE. This route is the only writer of the verified asset and collection link.
-   - If the hash mismatches, the row is **not** made LIVE. Because the transaction was built server-side this should not happen; if it does, the seller can still `cancel` (no bids yet).
-   - The route is idempotent on `escrowTxSig`.
+     Cancel is **not guaranteed**: bidding is permissionless, so an off-app bid makes `cancel` fail with `HasBids`. The crank and the reconciler therefore select escrow rows by **`auctionPda IS NOT NULL`, whatever the status** (§6), so such an auction still settles and its events are still recorded. The on-chain `metadata_hash` is the authority. If the snapshot does not match it, the metadata route serves 409 until the founder resolves it by hand. Disclosed; it should never happen, because the server builds the transaction.
+5. **The orphan sweep.** The reconciler also visits DRAFT escrow rows with a stored `auctionPda`. If the PDA or an `AuctionCreated` event exists, it runs step 4 itself. A listing confirmed on chain but abandoned by the client (closed tab, failed POST) is therefore promoted, not orphaned.
+6. **Sealed mint with no listing.** In the two-transaction path, if the mint lands and `create_auction` never does, the item would be sealed with nothing to settle or cancel. A sweep unseals any sealed snapshot with no escrow auction after 1 h (`revealedAt` = now).
 
 ## 4. Auction UI
 
 ### 4.1 Cards, detail and countdown
 
-- **Display.**
-  - USD first, with SOL secondary.
-  - Escrow rows get an "Escrowed on-chain" mark.
-  - The "no escrow" copy is shown only for non-escrow rows: `AuctionDetailView.tsx:~471`, `BidModal.tsx:~528`, `CreateAuctionModal.tsx:~682/813`.
-- **Sealed items** show a mystery tile with the collection's name and "Revealed to the winner when the auction settles", never the item's art or traits. Reuse the violet mystery tone `LootBoxCard` already uses.
-- **The countdown** reads the chain's `end_ts`, because anti-snipe moves it. It shows the hard end ("can extend until …"). The server clock is never the authority.
+- USD first, SOL second, and an "Escrowed on-chain" mark. The "no escrow" copy shows only on non-escrow rows: `AuctionDetailView.tsx:~471`, `BidModal.tsx:~528`, `CreateAuctionModal.tsx:~682/813`.
+- **Sealed items:** a mystery tile (the violet tone of `LootBoxCard`), with the collection name and "Revealed when the auction settles". `getAuctions` and `getAuctionDetail` null `imageUrl` and the item title until `revealedAt`.
+- **The countdown** reads the chain's `end_ts` (anti-snipe moves it) and shows the hard end.
 
 ### 4.2 Bid (`BidModal`)
 
-- The client builds `bid(amount)` from fresh PDA state. A new `POST /api/auctions/[id]/bid/build` builds it server-side, mainly so the previous top bidder's Credit PDA is named correctly.
-  - Floor: the start price if there are no bids, otherwise `top_bid + min_increment`. This mirrors `next_min_bid`.
-- Errors are mapped to plain copy:
-  - `BidTooLow`: someone outbid you; here is the new minimum.
-  - `AlreadyTopBidder`
-  - `AuctionEnded`
-  - `SellerCannotBid`
-- After confirmation, `POST /api/auctions/[id]/bid { signature }` mirrors the bid. It verifies the transaction and reads the PDA; the database's compare-and-set check becomes a guard only.
-- Realtime keeps using `useAuctionChannel`.
+- **New `POST /api/auctions/[id]/bid/build`** builds `bid(amount)` from a fresh PDA read. It passes the previous top bidder's Credit PDA, which is required when `bid_count > 0`.
+- The floor mirrors `next_min_bid`: the start price with no bids, otherwise `top_bid + min_increment`.
+- **Error copy:**
+  - "You were outbid; the new minimum is X." Covers `BidTooLow` (`lib.rs:1061`), **plus** Anchor `ConstraintSeeds` (2006) on `previous_bidder_credit` and `WrongCreditAccount` (raised at `lib.rs:357` when a first-bid transaction lands after another first bid). All three mean someone bid first. Re-read the PDA, show the new `next_min_bid`, and rebuild through `/bid/build`.
+  - `AlreadyTopBidder`, `AuctionEnded` and `SellerCannotBid` get plain copy.
+- **The pre-flight balance check** covers bid + first-use Credit rent + fees (§1.4).
+- After confirmation, `POST /api/auctions/[id]/bid { signature }` mirrors the bid from the PDA: `currentBid`, `bidCount`, `endsAt`. The database's compare-and-set check becomes a guard only. Realtime stays on `useAuctionChannel`.
 
 ### 4.3 After the end
 
-- **Settle button** for anyone, shown when `now ≥ end_ts` and the row is unsettled. Settlement is permissionless, so a stalled crank never strands an auction.
-  - If `settleAttempts > 0`: "Settlement pending — retrying automatically."
-  - If it has been alerted: show the disclosed residual from §8a B, worded plainly.
-- **Refund button** (`refund_unsold`) when the reserve was not met, for the losing top bidder or anyone.
-- **Cancel** for the seller while `bid_count == 0`. It is hidden once a bid lands.
-- **The claim action is removed for escrow rows.** Delivery happens inside `settle`; there is nothing to claim.
+- **Settle button.** Anyone can press it once `now ≥ end_ts`, using the same builder as the crank (§6.1).
+  - With `settleAttempts > 0` it shows "retrying automatically".
+  - After the alert it shows the disclosed residual from §8a B.
+- **Refund button** (`refund_unsold`) when the reserve was not met.
+- **Cancel** for the seller while `bid_count == 0`.
+- The claim action is removed for escrow rows: delivery happens inside `settle`.
 
 ### 4.4 Balance and withdraw
 
-- Outbid bids, refunds and seller proceeds all land in the wallet's on-chain Credit (a pull ledger).
-- An "Auction balance: $X (Y SOL) — Withdraw" line appears in the σ holdings drawer and on the detail page for anyone with a non-zero Credit. It is read live from the Credit PDA, with no table.
-- `withdraw` must be signed by the owner, so the crank cannot do it for them.
-- **New `POST /api/auctions/withdraw/build`.**
+Outbid bids, refunds and seller proceeds land in the wallet's on-chain Credit.
+- An "Auction balance: $X (Y SOL) — Withdraw" line appears in the σ drawer and on the detail page. It is read live from the Credit PDA.
+- **New `POST /api/auctions/withdraw/build`.** The owner signs.
 
-### 4.5 Won list
+### 4.5 ENDED readers and writers
 
-`getAuctions.ts:134` reads `status: "ENDED"` only. It becomes `status IN (ENDED, SETTLED)`. The audit of every ENDED reader (§5 P0) has three readers:
-- `getAuctions.ts:134`
-- `claim/route.ts:35` (claim is ESCROW-irrelevant after §4.3; the DIAMONDS path keeps ENDED)
-- AuctionsView's won strip
+**Readers:**
+- `getAuctions.ts:134` (`getWonAuctions`, which also feeds AuctionsView's won strip through `GET /api/auctions`) becomes `status IN (ENDED, SETTLED)`.
+- `claim/route.ts:35`, `:44` stay ENDED for the DIAMONDS path, and refuse escrow rows.
+- `AuctionDetailView.tsx:196` already accepts SETTLED. The `:147` banner stays correct.
+
+**Writer — this one is critical.** `/api/auctions/cron/close` runs only `settleEndedAuctions()` (`settle.ts:117-122`). That function takes **every** LIVE row with `endsAt <= now` and flips it to ENDED, with the app's own top bid as the winner (`:78-89`). Left alone, it would flip escrow rows to ENDED:
+- it ignores off-app bids and the chain's anti-snipe end;
+- the escrow branch would never see those rows again.
+
+In **PR A**, before any escrow row can exist, both the `findMany` and the guarded `updateMany` get `OR: [{ settlementMode: null }, { settlementMode: 'DIAMONDS_V2' }]`. Not `not: 'ESCROW_V1'`, which in SQL also drops NULL rows. `claim/route.ts` gets the same exclusion, and the gate pins all three.
 
 ## 5. The reveal-hash serving route
 
 ### 5.1 Freezing (at `list/build`)
 
-1. Build the item's **final** JSON: the full traits, the rendered image and `seller_fee_basis_points`. This is what `items/[index]/metadata.json` serves once revealed.
-2. **Pin the image too** (decision D5). The JSON's `image` is a URL, so a hash of the JSON commits to the URL, not to the picture. Recommendation:
-   - copy the rendered image to a content-addressed key (its own SHA-256 in the path);
-   - point `image` there;
-   - record `properties.image_sha256` in the JSON.
+**Preconditions** (409 `RENDER_INCOMPLETE` otherwise):
+- `GeneratedItem.imageUrl` is non-null for the index;
+- no QUEUED or RUNNING `RenderJob` exists for the collection;
+- the `avatarUrl` fallback is never used in a snapshot;
+- `generate` refuses to regenerate a collection that has any snapshot, so a snapshot never outlives the rows it was built from.
 
-   Then the hash commits to the picture as well.
-3. Serialize **once**, deterministically: sorted keys, no whitespace, UTF-8. Store those **exact bytes** as TEXT, not JSONB, because JSONB re-orders keys and normalizes numbers and would break the hash.
-4. `sha256(bytes)` gives the hex stored in the snapshot and the 32 bytes passed to `create_auction`.
-5. A snapshot is written once per `(collectionId, itemIndex)` and never rewritten. Every later auction of the same item reuses it, so the hash committed on chain never changes for that item.
+**Building it:**
+1. Build the item's final JSON: traits, image, `seller_fee_basis_points`.
+2. **Salt it.** Add `properties.commitment_salt`, at least 128 bits from a CSPRNG. Without a salt, the trait vocabulary is public (`traitCounts`), so the hash can be brute-forced from the on-chain commitment and the sealed traits recovered. The salt lives only inside the snapshot bytes, is never served or logged before `revealedAt`, and becomes public with the bytes at reveal, so anyone can then verify the hash.
+3. **Pin the image** (D5): hash the image bytes into `imageSha256`, and record `properties.image_sha256` in the JSON.
+4. Serialize once, deterministically: sorted keys, no whitespace, UTF-8. Store the **exact bytes** as TEXT, never JSONB (which re-orders keys and breaks the hash).
+5. `sha256(bytes)` gives the hex stored in the snapshot and the 32 bytes passed to `create_auction`.
+
+A snapshot is written once per `(collectionId, itemIndex)` and reused by every later auction of that item.
 
 ### 5.2 Serving (`GET /api/collections/[id]/items/[index]/metadata.json`)
 
-- **A snapshot exists and the item is sealed** (a sealed primary listing whose auction has not settled):
-  - serve the existing placeholder JSON (`cache-control: no-store`);
-  - **never** serve the snapshot to anyone, the seller included. The creator exemption in `reveal.ts` applies only in the app, never on this public uri, and it already does not apply here (`revealScope(c, null)`).
-- **A snapshot exists and the item is unsealed:**
-  1. recompute `sha256(snapshot.json)`;
-  2. compare it with `snapshot.sha256`;
-  3. if the item has ever been in an escrow auction, also compare it with that auction's `metadataHash`, which mirrors the on-chain value;
-  4. if everything matches, serve the bytes **verbatim** (`content-type: application/json`, header `x-sigma-metadata-sha256`, short public cache).
-  - **Any mismatch:** serve nothing (409, `no-store`) and raise the auction alert. That is the founder's rule: "serves only matching JSON."
-- **No snapshot** (never auctioned): unchanged. Today's dynamic JSON is gated by `reveal.ts`.
-- **Unsealing:** the reconciler sets `revealedAt` when the `AuctionSettled` event for that auction is recorded, in the sold branch and in the reserve-not-met branch alike. "Reveal at settlement" covers both outcomes: the item leaves escrow either way.
+- **Sealed with `revealedAt` null:** the placeholder (`no-store`) for everyone. This route already applies no creator exemption (`revealScope(c, null)`).
+- **Snapshot exists, unsealed:**
+  1. recompute `sha256(json)`;
+  2. compare it with `snapshot.sha256` and, if the item was ever escrowed, with `Auction.metadataHash`, which mirrors the on-chain value;
+  3. if they match, serve the bytes **verbatim** (`application/json`, `x-sigma-metadata-sha256`, short public cache).
+  - Any mismatch: 409, `no-store`, alert. The founder's rule is "serves only matching JSON".
+- **No snapshot:** unchanged.
+- **Unsealing.** The reconciler sets `revealedAt` on **`AuctionSettled`** (sold or reserve-not-met) **and on `AuctionCancelled`**: either way the asset has left escrow. It also sets `revealedAt` in the 1 h sweep for a sealed mint that never listed (§3.4.6). Otherwise an item could stay sealed forever. D8 confirms this rule.
+- **External wallets and indexers** re-fetch on their own schedule, and Sigma cannot force them.
+  - Every in-app view of an auctioned item reads traits and image from the snapshot once `revealedAt` is set, never from DAS.
+  - A best-effort refresh call goes to the indexer if it offers one.
+  - D11 accepts that external wallets may show the placeholder until they re-fetch.
 
 ### 5.3 The app-side rule
 
-`revealScope()` (`reveal.ts`) gains one subtraction: indexes with a snapshot that is `sealed AND revealedAt IS NULL` are hidden even below the `minted` counter. One rule, so every reader inherits it:
-- `generate`
-- `getMarketItems` / `getMarketItem`
-- Explore
-- Traits mosaics
-- the NFT modal
+**`revealScope` gains `sealed: Set<number>`**, the sealed snapshots with `revealedAt` null, loaded **before** the `all` short-circuit (`reveal.ts:49-50`). Otherwise a minted-out collection (or a creator viewer) would reveal it.
+- `isRevealed` becomes `!sealed.has(i) && (all || i < minted || extra.has(i))`.
+- `revealedIndexWhere` always adds `index: { notIn: [...sealed] }` when the set is non-empty, even when `all` is true.
+- Readers that test `scope.all` directly use the filtered where: `generate/route.ts:238` and `items.ts:830` (`totalRevealed`).
 
-`traitCounts` stays ungated: counts never name an index.
+**Readers that bypass `revealScope` today** must be routed through a shared `sealedUnrevealedIndexes(collectionId)` helper:
+- `readMintedPieces` (`items.ts:298-378`), and through it `GET /api/collections/[id]/minted` (public) and the no-pool `getMarketItem` path;
+- the holdings fallback (`holdings.ts:503-536`), which feeds the **public** profile drawer with no viewer: gate it unconditionally;
+- `/api/portfolio/collectibles` (owner-only): D10 decides whether the creator sees their own sealed item there.
+
+**Counts.** `traitCounts` (`items.ts:109`) and its `total` exclude sealed indexes. A sealed piece is the only one missing from the counts, so leaving it in would single out its traits. Rarity ranks are a permutation of 1..N, so a missing rank still gives away the sealed item's rank (D9).
+
+The gate (§10) fails on any `prisma.generatedItem` read of `imageUrl`, `rarityRank` or `traits` outside the gated helpers.
+
+### 5.4 The image itself
+
+A sealed item's art must not be reachable before reveal. Today it is: `renderWorker.ts:105` publishes `collections/<id>/items/<n>.png`, public and immutable (§0).
+
+For sealable collections the fix is:
+- render to an **unguessable** key, or to a private prefix;
+- publish the content-addressed copy (its path is the image's SHA-256) **only when `revealedAt` is set**, because publishing it earlier hands out the hash;
+- never return `GeneratedItem.imageUrl` for a sealed index before then.
+
+Any piece already rendered under the old key stays public until it is deleted, and deleting bucket objects is the founder's call.
 
 ## 6. Settlement crank, reconciler, alert
 
 ### 6.1 Crank
 
-The existing `/api/auctions/cron/close` keeps its every-minute slot. For rows where `settlementMode = 'ESCROW_V1' AND status = 'LIVE' AND endsAt <= now()`, it:
-- re-reads `end_ts` from the PDA (anti-snipe may have moved it) and skips the row if it has not passed;
-- sends `settle` signed by the crank key, **outside** any `prisma.$transaction`;
-- records `settleTxSig` idempotently;
-- on failure, increments `settleAttempts` and stores `lastSettleError`.
+The escrow crank is a **separate branch** in `/api/auctions/cron/close`, next to the scoped legacy settler (§4.5). It selects `settlementMode = 'ESCROW_V1' AND auctionPda IS NOT NULL AND deliveredAt IS NULL AND endsAt <= now()`. Then, on every attempt:
 
-It retries on every run forever (decision 7, §8a B). On the Nth failure it raises the alert once and stamps `settleAlertedAt`.
+1. **Re-read the Auction PDA.** If it is gone, the auction is settled or cancelled; leave it to the reconciler. If `end_ts` has not passed, skip.
+2. **Derive settle's accounts from that fresh state** (`lib.rs:423-512`). The Settle button uses the same builder.
 
-Who pays the fee is margin-driven and set in env, never in the contract. The crank either settles proactively or leaves it to the user's Settle button.
+   | Account | Value |
+   |---|---|
+   | cranker | signer |
+   | auction | the PDA |
+   | seller | must equal `auction.seller`; receives the rent |
+   | asset, collection | from the PDA |
+   | recipient | `top_bidder` if sold, otherwise the seller (sold = `bid_count > 0 && top_bid >= reserve_price`) |
+   | royalty_config | `auction.royalty_config` |
+   | seller_credit | `["credit", seller]` |
+   | top_bidder_credit | `["credit", top_bidder]` **only when `!sold && top_bid > 0`**, otherwise the program id as the null optional |
+   | programs | mpl-core, system |
+
+3. **Send it outside any `prisma.$transaction`** and record `settleTxSig` idempotently.
+4. **Handle failures:**
+   - `WrongCreditAccount` or `WrongRecipient` means state changed under us (a concurrent `refund_unsold` zeroes `top_bid`). Rebuild at once; it does not count toward the alert.
+   - Any other failure increments `settleAttempts` and stores `lastSettleError`.
+
+It retries forever (decision 7). On the 10th counted failure it raises the alert once (`settleAlertedAt`). A single lost race can never trigger the alert.
+
+Who pays the fee is margin-driven and set in env, never in the contract.
 
 ### 6.2 Reconciler
 
-- **Chain is truth.** `settle` closes the PDA, so outcomes come from events in transaction logs: `AuctionCreated`, `BidPlaced`, `AuctionSettled`, `UnsoldBidRefunded`, `AuctionCancelled` and `CreditWithdrawn`.
-- For each LIVE or recently ended escrow row, it pages `getSignaturesForAddress(auctionPda)`, decodes the events, and upserts `AuctionChainEvent` on `(signature, eventIndex)`. It then projects them onto `Auction`: status SETTLED or CANCELED, `winnerWallet`, `winnerUserId` when the wallet maps to a user, `winningBid`, `feeRoyaltyAmount`, `sellerProceeds`, `deliveredAt` and `finality`.
-- **Off-app bids are real.** The program is permissionless, so anyone can bid without the app.
-  - Those bids are recorded in `AuctionChainEvent` and shown in bid history from there.
-  - `AuctionBid.bidderUserId` is NOT NULL, so off-app bidders get no `AuctionBid` row. **No existing column is altered.**
-  - Bid history reads events, and `AuctionBid` remains the app's own record.
-- **Finality.** Rows are written at `confirmed` and flipped to `finalized` on a later pass.
-- **Truncated logs.** If logs are truncated (`settle` performs an mpl-core CPI that logs too), the projection falls back to the transaction's balance changes and the asset's new owner. It marks the event `payload.source = 'balances'`.
+Chain is truth. `settle` and `cancel` close the PDA, so outcomes come from the events in transaction logs.
 
-### 6.3 The alert (decision D6)
+**Paging sources:**
+- every escrow row with a stored `auctionPda`, whatever its status (§3.4.4–5): `getSignaturesForAddress(auctionPda)` yields `AuctionCreated`, `BidPlaced`, `AuctionSettled`, `UnsoldBidRefunded` and `AuctionCancelled`;
+- the Credit PDAs (`["credit", wallet]`) of every wallet seen in those events, for `CreditWithdrawn`;
+- the Config PDA, for `ConfigUpdated`.
 
-There is no ops alert channel in the repo today; I found no webhook or alert helper. Something must exist before a permanently blocked settle can raise the alert decision 7 promises.
+**Projection** onto `Auction`. Events are upserted on `(signature, eventIndex)` first.
+- The **latest `BidPlaced`** (by slot, then event index) sets `currentBid`, `bidCount` and `endsAt` (the chain's `end_ts`). Off-app bids count.
+- `topBidId` is **not authoritative** for escrow rows. It is set only when the top bidder's wallet maps to an app `AuctionBid`, and no reader may use it for escrow rows.
+- `AuctionSettled` sets status SETTLED, `winnerWallet`, `winnerUserId` (when the wallet maps), `winningBid`, `feeRoyaltyAmount`, `sellerProceeds`, `deliveredAt`, and the snapshot's `revealedAt`.
+- `AuctionCancelled` sets status CANCELED and `revealedAt`.
+
+**Off-app bids** live in `AuctionChainEvent` and bid history reads them from there. `AuctionBid.bidderUserId` is NOT NULL, so off-app bidders get no `AuctionBid` row, and no existing column is altered.
+
+**Finality:** rows are written at `confirmed` and flipped to `finalized` later. **Truncated logs** fall back to balance changes and the asset's owner, tagged `payload.source = 'balances'`.
+
+### 6.3 The alert (D6)
+
+No ops alert channel exists in the repo today. One is needed for the stuck-settle alert, the hash-mismatch alert and the listing-verify alert.
 
 ## 7. Deletions (decision 10)
 
-- `bid/route.ts`: the SOL branch for NFT auctions.
-- `list/route.ts`: `verifyListMemo` and the memo path. The route is rewritten (§3.4).
-- `listTx.ts`: deleted entirely. `CreateAuctionModal.tsx:44` and `:353` stop importing it.
-- UI: the SOL-memo copy goes.
-- **`bidTx.ts` cannot simply be deleted** (decision D4). It also carries SOL bids for platform LOOT_BOX auctions (`auctions/route.ts:93` allows SOL loot boxes; §4 of the scope keeps them non-binding, F021). Either keep it scoped to loot boxes, or make loot boxes DIAMONDS-only and delete it.
-- The DB holds zero `Auction` rows (checked 2026-11-14), so no data is touched. Enum values stay.
+- the SOL branch of `bid/route.ts` for NFT auctions;
+- `verifyListMemo` in `list/route.ts` (the route is rewritten, §3.4);
+- `listTx.ts` (`CreateAuctionModal.tsx:44`, `:353` stop importing it);
+- the SOL-memo copy.
+
+**`bidTx.ts` cannot simply be deleted** (D4). It also carries SOL bids for platform loot boxes: `route.ts:49` accepts SOL for any kind, and the only currency gate (`:120`) is for NFT with DIAMONDS. Loot boxes stay admin-only (`:93`).
+
+Zero `Auction` rows exist (checked 2026-11-14). Enum values stay.
 
 ## 8. DIAMONDS path (scope §4, unchanged)
 
-Only for new rows with `settlementMode = 'DIAMONDS_V2'`:
-- 100 bps out of the price, burned (decision 9, §8b).
-- `deliveredAt` is written on real delivery.
-- A lapse sweep refunds the winner. It is scoped strictly to `settlementMode = 'DIAMONDS_V2' AND deliveredAt IS NULL AND refundedAt IS NULL`.
+For new `DIAMONDS_V2` rows only:
+- 100 bps out of the price, burned;
+- `deliveredAt` is written on real delivery;
+- a lapse sweep refunds the winner, scoped strictly to `settlementMode = 'DIAMONDS_V2' AND deliveredAt IS NULL AND refundedAt IS NULL`.
 
-The scope's §3 column list omitted `refundedAt`, which that predicate needs. It is added in §9.
+The scope's §3 list omitted `refundedAt`; it is in §9.
 
 ## 9. Database additions — proposed SQL (NOT applied)
 
 Additive only:
-- new tables, new nullable columns, new indexes;
-- nothing dropped, truncated, deleted or rewritten, and no existing column altered;
-- every statement is `IF NOT EXISTS`;
-- shown one statement at a time before it runs, never via `prisma db push`.
+- new tables, new nullable or defaulted columns, new indexes, one optional FK;
+- nothing dropped, truncated, deleted or rewritten, and **no existing column altered**;
+- every statement is idempotent;
+- shown one at a time before it runs, never via `prisma db push`.
 
-The Prisma models land in the change right after the apply, as with `2026-11-13-evm-trade.sql`. Timestamps are `TIMESTAMP(3)` to match Prisma's `DateTime` (no column in this schema is `timestamptz`). The scope doc's `TIMESTAMPTZ` is corrected here.
+The Prisma models land right after the apply, as with `2026-11-13-evm-trade.sql`. Timestamps are `TIMESTAMP(3)` to match Prisma's `DateTime` (this schema has no `timestamptz`). The scope doc's `TIMESTAMPTZ` is corrected here.
 
-### 9.1 `Auction`: new columns on an existing table (zero rows today)
+### 9.1 `Auction`: new columns (zero rows today)
 
 ```sql
--- S1: settlement metadata (all nullable except the two with defaults)
+-- S1
 ALTER TABLE "Auction"
   ADD COLUMN IF NOT EXISTS "settlementMode"     TEXT CHECK ("settlementMode" IN ('ESCROW_V1', 'DIAMONDS_V2')),
   ADD COLUMN IF NOT EXISTS "chain"              TEXT,             -- 'SOLANA' in v1
-  ADD COLUMN IF NOT EXISTS "auctionPda"         TEXT,             -- NOT unique: re-auctions get a new nonce
+  ADD COLUMN IF NOT EXISTS "auctionPda"         TEXT,             -- stored at list/build; NOT unique (re-auctions)
   ADD COLUMN IF NOT EXISTS "nonce"              BIGINT,           -- app picks < 2^63
   ADD COLUMN IF NOT EXISTS "collectionId"       TEXT,
   ADD COLUMN IF NOT EXISTS "itemIndex"          INTEGER,
@@ -252,6 +339,7 @@ ALTER TABLE "Auction"
   ADD COLUMN IF NOT EXISTS "hardEndsAt"         TIMESTAMP(3),
   ADD COLUMN IF NOT EXISTS "escrowTxSig"        TEXT,
   ADD COLUMN IF NOT EXISTS "settleTxSig"        TEXT,
+  ADD COLUMN IF NOT EXISTS "listingError"       TEXT,             -- §3.4.4 mismatch / unverifiable
   ADD COLUMN IF NOT EXISTS "winnerWallet"       TEXT,             -- winner may not be a Sigma user
   ADD COLUMN IF NOT EXISTS "feeRoyaltyAmount"   BIGINT,
   ADD COLUMN IF NOT EXISTS "sellerProceeds"     BIGINT,
@@ -262,25 +350,29 @@ ALTER TABLE "Auction"
   ADD COLUMN IF NOT EXISTS "lastSettleError"    TEXT,
   ADD COLUMN IF NOT EXISTS "settleAlertedAt"    TIMESTAMP(3);
 
--- S2–S6: indexes
+-- S2–S6
 CREATE UNIQUE INDEX IF NOT EXISTS "Auction_escrowTxSig_key" ON "Auction" ("escrowTxSig");
 CREATE UNIQUE INDEX IF NOT EXISTS "Auction_settleTxSig_key" ON "Auction" ("settleTxSig");
 CREATE INDEX IF NOT EXISTS "Auction_auctionPda_idx" ON "Auction" ("auctionPda");
 CREATE INDEX IF NOT EXISTS "Auction_collectionId_itemIndex_idx" ON "Auction" ("collectionId", "itemIndex");
 CREATE INDEX IF NOT EXISTS "Auction_settlementMode_status_endsAt_idx" ON "Auction" ("settlementMode", "status", "endsAt");
 
--- S7 (optional): the FK behind Prisma's Auction.collection relation. Prisma
--- queries work without it; it adds integrity. SET NULL so a collection
--- deletion never cascades into auction history.
-ALTER TABLE "Auction" ADD CONSTRAINT "Auction_collectionId_fkey"
-  FOREIGN KEY ("collectionId") REFERENCES "Collection"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+-- S7 (optional): the FK behind Prisma's Auction.collection relation. SET NULL
+-- so a collection deletion never cascades into auction history.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                 WHERE conname = 'Auction_collectionId_fkey' AND conrelid = '"Auction"'::regclass) THEN
+    ALTER TABLE "Auction" ADD CONSTRAINT "Auction_collectionId_fkey"
+      FOREIGN KEY ("collectionId") REFERENCES "Collection"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+  END IF;
+END $$;
 ```
 
-Notes on S1 and S7:
-- One deliberate deviation from the scope's §3 list: **`quoteMint` is dropped.** Decision 1 made the quote the chain's native token, a compiled constant, so `chain` carries it.
-- The S7 constraint has no `IF NOT EXISTS` form in Postgres. Run it once, guarded by a `pg_constraint` lookup.
+There is one deviation from the scope's §3 list: **`quoteMint` is dropped**. Decision 1 made the quote the chain's native token, so `chain` carries it.
 
-### 9.2 `AuctionBid`: two columns
+No new `AuctionStatus` value is needed. A mismatched listing stays out of LIVE with `listingError` set, and the crank and reconciler key on `auctionPda`, not status.
+
+### 9.2 `AuctionBid`
 
 ```sql
 -- S8
@@ -289,16 +381,14 @@ ALTER TABLE "AuctionBid"
   ADD COLUMN IF NOT EXISTS "finality" TEXT CHECK ("finality" IN ('confirmed', 'finalized'));
 ```
 
-### 9.3 New table `AuctionChainEvent`: the reconciler's ledger
+### 9.3 New table `AuctionChainEvent`
 
 ```sql
 -- S9
 CREATE TABLE IF NOT EXISTS "AuctionChainEvent" (
   "id"         TEXT PRIMARY KEY,
   "signature"  TEXT NOT NULL,
-  -- position of the event within the transaction's logs (an instruction index
-  -- is not enough: one tx could carry several auction instructions)
-  "eventIndex" INTEGER NOT NULL,
+  "eventIndex" INTEGER NOT NULL,        -- position of the event within the tx's logs
   "programId"  TEXT NOT NULL,
   "auctionPda" TEXT,                    -- null for CreditWithdrawn / ConfigUpdated
   "auctionId"  TEXT REFERENCES "Auction"("id") ON DELETE SET NULL ON UPDATE CASCADE,
@@ -310,7 +400,7 @@ CREATE TABLE IF NOT EXISTS "AuctionChainEvent" (
   "slot"       BIGINT NOT NULL,
   "blockTime"  TIMESTAMP(3),
   "finality"   TEXT NOT NULL DEFAULT 'confirmed' CHECK ("finality" IN ('confirmed', 'finalized')),
-  "payload"    JSONB NOT NULL,          -- the decoded event, plus "source": 'logs' | 'balances'
+  "payload"    JSONB NOT NULL,          -- decoded event + "source": 'logs' | 'balances'
   "createdAt"  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 -- S10–S12
@@ -319,19 +409,19 @@ CREATE INDEX IF NOT EXISTS "AuctionChainEvent_auctionPda_slot_idx" ON "AuctionCh
 CREATE INDEX IF NOT EXISTS "AuctionChainEvent_wallet_slot_idx" ON "AuctionChainEvent" ("wallet", "slot");
 ```
 
-### 9.4 New table `ItemMetadataSnapshot`: the frozen JSON behind the hash
+### 9.4 New table `ItemMetadataSnapshot`
 
 ```sql
 -- S13
 CREATE TABLE IF NOT EXISTS "ItemMetadataSnapshot" (
   "id"           TEXT PRIMARY KEY,
-  "collectionId" TEXT NOT NULL REFERENCES "Collection"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+  -- RESTRICT: a hash-committed snapshot must outlive any deletion attempt;
+  -- the account-deletion blocker below makes this a backstop, not the gate
+  "collectionId" TEXT NOT NULL REFERENCES "Collection"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
   "itemIndex"    INTEGER NOT NULL CHECK ("itemIndex" >= 0),
-  -- the EXACT bytes served — TEXT, never JSONB (JSONB reorders keys and breaks the hash)
-  "json"         TEXT NOT NULL,
+  "json"         TEXT NOT NULL,         -- the EXACT bytes served; TEXT, never JSONB
   "sha256"       TEXT NOT NULL CHECK ("sha256" ~ '^[0-9a-f]{64}$'),
   "imageSha256"  TEXT CHECK ("imageSha256" ~ '^[0-9a-f]{64}$'),
-  -- sealed primary listing: hidden everywhere until revealedAt is set at settlement
   "sealed"       BOOLEAN NOT NULL DEFAULT false,
   "revealedAt"   TIMESTAMP(3),
   "frozenAt"     TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -341,57 +431,72 @@ CREATE UNIQUE INDEX IF NOT EXISTS "ItemMetadataSnapshot_collectionId_itemIndex_k
   ON "ItemMetadataSnapshot" ("collectionId", "itemIndex");
 ```
 
-The snapshot's `CASCADE` matches `Mint`'s. If a collection is deleted, its uri already 404s.
+**Account deletion.** `Collection` cascades from `User`. `accountDeletionBlocker` (`src/lib/accountDeletion.ts:125-137`) blocks only on the user's own auctions and bids. It gains a **`HAS_COMMITTED_COLLECTION`** blocker (409) for a creator whose collection has any snapshot or escrowed auction. That blocker runs **before** `cancelLiveStripeBilling`, because RESTRICT alone would reproduce the 23503-after-Stripe-cancel failure documented at `:110-121`.
+
+No `Mint` column is needed: the sealed state lives only on the snapshot (§3.4.2).
 
 ### 9.5 Not in the database
 
-- Credit balances are read live from the Credit PDA.
-- The program config (min duration, anti-snipe, pause) is read live from `AuctionConfig`.
-- Secrets and env values (`AUCTION_CRANK_SECRET_KEY`, the crank fee policy) are founder steps, not SQL.
+- Credit balances (live from the Credit PDA);
+- the program config (live from `AuctionConfig`);
+- secrets and env values (founder steps).
 
 ## 10. Gates
 
-- **New `scripts/verify-auction-invariants.ts`**, added to `verify:all` and the CI ts-gates job. It pins:
-  - the program's fee constant, the royalty program's `SIGMA_TRADE_FEE_BPS` and the TS mirror, all equal to 100;
-  - the TS `saleSplit` against the Rust `sale_split` vectors;
-  - that no file under `src/` imports `listTx`, or (if D4 = delete) `bidTx`;
-  - that the metadata route serves snapshot bytes only after the hash check;
-  - that `revealScope` subtracts sealed snapshots.
-- `verify-launchpad-id-parity` gains the auction id (`Anchor.toml` = `declare_id!` = the `src/` constant).
-- The IDL-reading gates (`verify:caller-accounts`, `verify:client-ordinals`) gain the auction IDL deliberately, never by a casual `--record`.
-- The NFT fee stays **out of `FEE_TIERS`** (scope §7), and CLAUDE.md gets the new gate named next to §4c.
+**New `scripts/verify-auction-invariants.ts`**, added to `verify:all` and the CI ts-gates job. It pins:
+- `sigma_nft_royalty::SIGMA_TRADE_FEE_BPS` (`programs/sigma-nft-royalty/src/lib.rs:141`) == `SIGMA_NFT_TRADE_FEE_BPS` (`nftCore.ts:135`) == 100, and that the auction program **imports** the constant (`lib.rs:79`) and declares no fee constant of its own;
+- a new TS `saleSplit` (PR C, `src/lib/auctions/`) against the Rust `sale_split` vectors;
+- `settle.ts` and `claim/route.ts` excluding `ESCROW_V1` (§4.5);
+- `ASSET_ALLOWED` and `COLLECTION_ALLOWED` in `eligibility.ts` equal to the program's;
+- the metadata route serving snapshot bytes only after the hash checks;
+- `revealScope` subtracting the sealed set in every branch, **including minted-out** (a sealed item at index `supply - 1`);
+- no ungated `generatedItem` read of `imageUrl`, `rarityRank` or `traits` (§5.3);
+- the snapshot salt being present, and the snapshot's `json` never being logged;
+- no file under `src/` importing `listTx`, or `bidTx` if D4 = delete.
+
+`verify-launchpad-id-parity` gains the auction id. The IDL-reading gates (`verify:caller-accounts`, `verify:client-ordinals`) gain the auction IDL deliberately, never by a casual `--record`. The NFT fee stays out of `FEE_TIERS`, and CLAUDE.md names the new gate next to §4c.
 
 ## 11. Decisions needed from the founder
 
 | # | Decision | Recommendation |
 |---|---|---|
-| D1 | Sealed reveal applies to **primary** listings only (creator mints into the auction); secondary re-listings of already-public items are shown but still hash-frozen | Yes: un-revealing a public item hides nothing |
-| D2 | Where ImmutableMetadata goes | The collection, at creation; existing collections are not back-filled and cannot be auctioned |
-| D3 | Funding a bid under the display fiction: v1 bids from the wallet's SOL balance with a clear "you need X SOL" message, or block on the USDC→SOL swap leg | Ship v1 on SOL balance; the swap leg follows with the funding work |
-| D4 | SOL loot-box bids still use the memo (`bidTx.ts`) | Make loot boxes DIAMONDS-only and delete the memo path entirely |
-| D5 | Pin the image too: copy it to a content-addressed key and put `image_sha256` in the JSON | Yes: otherwise the hash commits to a URL, not a picture |
-| D6 | Where the "settle permanently blocked" alert goes (no channel exists today) | Founder's pick: a webhook URL in env |
-| D7 | Founder steps before any of this is live: `NEXT_PUBLIC_APP_URL` on sigma-beta (§1.1); the crank key (§1.3); the config-authority key, with the treasury = launchpad `platform_treasury` (§1.2); the SQL in §9; the devnet deploy | All held until sign-off |
+| D1 | Sealed reveal for **primary** listings only; secondary re-listings shown but hash-frozen | Yes |
+| D2 | ImmutableMetadata placement | On the collection at creation; existing collections not back-filled |
+| D3 | Funding: v1 on the wallet's SOL balance, with a pre-flight "you need X SOL" covering the bid or price, first-use Credit rent (never returned) and fees; or block on the USDC→SOL swap leg | Ship on the SOL balance |
+| D4 | SOL loot-box bids still use the memo (`bidTx.ts`) | Make loot boxes DIAMONDS-only and delete the memo path |
+| D5 | Pin the image (`imageSha256` in the snapshot and the JSON) | Yes |
+| D6 | Where alerts go (none exist): stuck settle, hash mismatch, unverifiable listing | A webhook URL in env, founder's pick |
+| D7 | Founder steps: `NEXT_PUBLIC_APP_URL` (§1.1), crank key (§1.3), config key + treasury = launchpad `platform_treasury` (§1.2), the §9 SQL, the devnet deploy | Held until sign-off |
+| D8 | A cancelled sealed listing reveals at cancel; a sealed mint that never listed reveals after 1 h | Yes, or it could stay sealed forever |
+| D9 | Rarity ranks while a collection holds an unrevealed sealed item | Withhold `rarityRank` on that collection's items until it reveals |
+| D10 | Does the creator see their own sealed item in-app (portfolio, creator tools)? | No on every public surface; yes only in the owner-only portfolio |
+| D11 | External wallets may show the placeholder after reveal until they re-fetch; best-effort indexer refresh | Accept |
+| D12 | Escrow floors: the program's (0.001 SOL, config duration) or keep the app's stricter 0.01 SOL / 3600 s | Program bounds read live, so config changes need no deploy |
+| D13 | §0's live issue: unguessable render keys plus re-render; deleting the old public objects | Fix now, separately from auctions |
 
 ## 12. Order of work
 
 1. **PR A — no schema, no chain.**
-   - Delete the memo NFT path (and `bidTx.ts` if D4 = delete).
-   - Audit the ENDED readers.
+   - Delete the memo NFT path (and `bidTx.ts` if D4).
    - Make the "no escrow" copy conditional.
-   - Add the canonical-origin refusal.
-
-   Mergeable before anything else is signed off.
-2. **SQL §9, on the founder's go, one statement at a time.** Then **PR B — models + reveal**:
+   - Add the canonical-origin refusal in both client builders.
+   - Make `settle.ts`, the claim route and the ENDED readers settlement-mode-aware. The schema field arrives in PR B, so PR A lands the guard as a no-op that compiles against the current model, and PR B switches it on.
+2. **§0's render-key fix** (D13), its own PR.
+3. **The §9 SQL, on the founder's go, one statement at a time.** Then **PR B — models + reveal**:
    - the Prisma models;
-   - `ItemMetadataSnapshot` freezing and serving;
-   - the `revealScope` subtraction;
-   - ImmutableMetadata in `buildCreateCollectionTx`;
-   - the confirm-route check;
-   - `verify-auction-invariants` (first half).
-3. **Devnet deploy, on the founder's go:** `initialize_config` with the dedicated config key and the launchpad treasury. Then **PR C — escrow flow**:
-   - eligibility, build/verify routes for list, bid, settle, refund, cancel and withdraw;
-   - the crank and the reconciler;
-   - the UI in §4;
+   - snapshot freezing and serving;
+   - the `revealScope` sealed set and the gated helpers;
+   - ImmutableMetadata in `buildCreateCollectionTx` and the confirm-route check;
+   - the whole-uri check in the mint verifiers;
+   - the `HAS_COMMITTED_COLLECTION` blocker;
+   - the first half of `verify-auction-invariants`.
+4. **Devnet deploy, on the founder's go.** `initialize_config` with the dedicated config key and the launchpad treasury. Then **PR C — escrow flow**:
+   - eligibility, the build/verify routes (list, bid, settle, refund, cancel, withdraw);
+   - `saleSplit`;
+   - the crank, the reconciler and the orphan sweeps;
+   - the §4 UI;
    - the rest of the gate.
-4. **One end-to-end auction on beta (devnet):** mint a sealed item, list it, bid from two wallets, outbid, anti-snipe, settle, check the reveal hash, withdraw both credits.
+5. **One end-to-end auction on beta (devnet):**
+   - mint a sealed item, list it, bid from two wallets with an outbid, an anti-snipe extension and an off-app bid;
+   - settle, check the reveal hash with the salt, and withdraw both credits;
+   - then a cancel-before-bid run, checking the reveal on cancel.
