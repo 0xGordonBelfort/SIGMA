@@ -141,6 +141,11 @@ const DEPLOYED: Record<string, string> = {
   sigma_zerocap: "13b42ee262c754e0aa38db708624ee8940f12791",
   sigma_gold: "13b42ee262c754e0aa38db708624ee8940f12791",
   sigma_nft_royalty: DEPLOYED_COMMIT,
+  // First deployed 2026-11-15 (slot 522496240, sig 27DHvyoB…) on the
+  // founder's go: the D6 unwind build merged to main as PR 79 (5b44a9ad), its
+  // .so (sha256 c7dc5316…, 476_904 B) dumped back from the chain and matched
+  // byte for byte. Upgrade authority the deploy wallet.
+  sigma_nft_auction: "5b44a9ad34abcc650a24dd0cdb4d105b748c9345",
 };
 
 /** Devnet programdata lengths — the account's Data Length, which is what
@@ -195,6 +200,13 @@ const PROGRAMDATA: Record<string, number> = {
   // `solana program extend EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V <bytes>`
   // first; raise this figure when that happens, never before.
   sigma_nft_royalty: 208_208,
+  // First deployed 2026-11-15 at exactly its .so (programdata
+  // B3KNZZRTrs34rt5zqG8EcusZ7VwVRnP7NS8wB9dG1uCw, upgrade authority the deploy
+  // wallet). ZERO HEADROOM, like every first deploy: the next build that grows
+  // by one byte needs
+  // `solana program extend Cjne8t7nYrCqqLKsKqRy7MtQsDvZetvUHWsvjLDVCy6f <bytes>`
+  // first; raise this figure when that happens, never before.
+  sigma_nft_auction: 476_904,
   // Deployed 2026-10-04 at exactly its then .so; the local build is already
   // 824 B larger (SnapshotNotMonotonic 6020 was appended after the deploy), so
   // this row is RED until an extend — a true statement about a build that could
@@ -222,7 +234,9 @@ const PROGRAMDATA: Record<string, number> = {
  *  at DEPLOYED_COMMIT, so its wire is pinned from the start. */
 /** sigma_zerocap joined 2026-11-07 with its first deploy: a baseline exists at
  *  13b42ee2, so its wire is pinned from the start. */
-const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_zerocap", "sigma_gold", "sigma_nft_royalty"];
+/** sigma_nft_auction joined 2026-11-15 with its first deploy: a baseline
+ *  exists at 5b44a9ad, so its wire is pinned from the start. */
+const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_zerocap", "sigma_gold", "sigma_nft_royalty", "sigma_nft_auction"];
 
 /** Deployed and capacity-checked but outside wire parity: everything in
  *  PROGRAMDATA that PROGRAMS does not cover. DERIVED, so a program added to the

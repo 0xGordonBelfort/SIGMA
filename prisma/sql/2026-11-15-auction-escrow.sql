@@ -2,10 +2,17 @@
 -- projection of programs/sigma-nft-auction, frozen item metadata for the
 -- reveal-hash route, and the chain event log.
 --
--- ⛔ NOT APPLIED. DRAFT FOR THE FOUNDER'S REVIEW. Nothing below has run on any
--- database. It runs only on the founder's explicit go, one statement at a
--- time, each shown before it runs, with row counts on the touched tables
--- before and after. NEVER via `prisma db push`.
+-- ✅ APPLIED 2026-11-15 on the founder's go, after PR #79 merged (5b44a9ad):
+-- 15 statements, one at a time, from this file as committed on main (sha256
+-- d02f4250…). Row counts on 11 tables (User, Notification, Auction,
+-- AuctionBid, Collection, Mint, CreatorSubscription, Subscription,
+-- MarketToken, EvmTrade, TokenLaunch) and the @max row hash identical before
+-- and after every statement and start → end. Read back: Auction 26/26 new
+-- columns, AuctionBid slot + finality, AuctionChainEvent 14 columns and
+-- ItemMetadataSnapshot 9 columns (0 rows each), 9 new indexes all valid,
+-- every CHECK and FK present. NEVER via `prisma db push`.
+-- The Prisma models are NOT in schema.prisma yet: they land with PR B. Until
+-- then the client simply does not select the new columns, which is safe.
 --
 -- Founder rule (2026-10-16): additive only. New tables, new nullable or
 -- defaulted columns, new indexes, one guarded FK. Nothing dropped,
