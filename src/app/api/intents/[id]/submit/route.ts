@@ -8,6 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { abandonIntent, lockExists } from "@/lib/execution/settlement";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 import { chainForCaip2 } from "@/lib/wallets/chains";
+import { crossChainTradingRefusal } from "@/lib/execution/crossChainGate";
 
 // POST /api/intents/[id]/submit — BROADCAST ONLY. This route never signs.
 //
@@ -76,6 +77,9 @@ export async function POST(
         detail:
           "You need to be signed in to trade." }, { status: 401 });
   }
+  const gated = crossChainTradingRefusal();
+  if (gated) return gated;
+
   const { id } = await ctx.params;
 
   let parsed: z.infer<typeof BodySchema>;

@@ -53,6 +53,7 @@ import {
   POOL_TRADE_ABI,
   POOL_TRADE_ABI_WITH_ERRORS,
 } from "@/lib/evm/tradeAbi";
+import { MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
 
 export type Address = `0x${string}`;
 export type Hex = `0x${string}`;
@@ -109,6 +110,11 @@ export interface TxRequest {
   to: Address;
   data: Hex;
   value: bigint;
+  /** A gas limit the builder already worked out (evmGraduation.ts sizes the
+   *  ~2.76M-gas migrate itself and checks the wallet can pay for it). A sender
+   *  uses it as given instead of estimating again; absent, the sender
+   *  estimates (estimateTradeGas), as every trade does. */
+  gas?: bigint;
 }
 
 /** Signs and broadcasts one transaction from the trader, returns its hash. */
@@ -534,11 +540,12 @@ export async function tokensForWeiOnVenue(
   return tokensForWei(client, v.address, token, weiIn);
 }
 
-/** Slippage percent (e.g. 1.5) as whole bps, clamped to [0, 10000]. */
+/** Slippage percent (e.g. 1.5) as whole bps, clamped to [0, MAX_SLIPPAGE_BPS]
+ *  — the platform ceiling, so no caller can sign a floor looser than that. */
 export function slippageBps(slippagePct: number): bigint {
   if (!Number.isFinite(slippagePct) || slippagePct <= 0) return 0n;
   const bps = Math.round(slippagePct * 100);
-  return BigInt(Math.min(10_000, Math.max(0, bps)));
+  return BigInt(Math.min(MAX_SLIPPAGE_BPS, Math.max(0, bps)));
 }
 
 /** The slippage floor on a quote, integer bps math, rounded DOWN. Never 0 for
@@ -965,6 +972,17 @@ export async function executeBuy(ctx: ExecuteContext, weiIn: bigint, slippagePct
       throw v.kind === "pool"
         ? new EvmTradeError("ZeroAmount", ERROR_COPY.ZeroAmount)
         : new EvmTradeError("InsufficientCurveTokens", ERROR_COPY.InsufficientCurveTokens);
+    }
+    // The opening seconds of a launch carry a snipe tax (99% at the open,
+    // halving each second, zero from 3 s; the creator is exempt). The quote is
+    // already net of it, so the slippage floor would pass and the buyer would
+    // sign away most of the buy without ever seeing a number. Refuse instead.
+    if (quote.snipeTax > 0n) {
+      const pct = Number((quote.snipeTax * 10_000n) / weiIn) / 100;
+      throw new EvmTradeError(
+        "SNIPE_TAX_ACTIVE",
+        `This token opened seconds ago and buys right now are taxed about ${pct.toFixed(pct < 10 ? 1 : 0)}%. The tax ends 3 seconds after the open. Try again in a moment.`
+      );
     }
     const floor = minOut(quote.tokensOut, slippagePct);
     const dl = await chainDeadline(client, ctx.nowSec);

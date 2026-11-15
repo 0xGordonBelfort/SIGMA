@@ -1365,9 +1365,21 @@ check(
   // (an allocation with no campaign) and curated/record (the founder's
   // published slices). All five authorise through preLaunchAuth, which
   // validates the mint with isValidMintParam like the rest.
+  // Seventeen as of 2026-11-15. The pin had been left at thirteen while four
+  // routes arrived, so this check was already red at sixteen before the last
+  // one was written:
+  //   • /api/communities/[mint]/create, /api/launchpad/[mint]/thesis and
+  //     /api/launchpad/[mint]/thesis-markets (the beta pass, 2026-10-23).
+  //     These three test `mint.length` themselves and do NOT reach the shared
+  //     validator, which is what the next check reports. Counting them here
+  //     does not excuse that: the count says which routes exist, the next
+  //     check says which of them comply, and it stays red until they do.
+  //   • /api/launchpad/[mint]/graduation (permissionless graduation,
+  //     2026-11-15), which validates with isValidMintParam and isEvmMintParam
+  //     before it builds a PublicKey.
   check(
-    routes.length === 13,
-    `found ${routes.length} routes under a [mint] segment (expected exactly 13)`,
+    routes.length === 17,
+    `found ${routes.length} routes under a [mint] segment (expected exactly 17)`,
     routes.join(", ")
   );
   // ⚠️ THIS FILTER LOOKED FOR A STRING THAT IS IN NONE OF THESE FILES. Once the

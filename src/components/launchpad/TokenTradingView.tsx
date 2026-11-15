@@ -2125,7 +2125,11 @@ function TradeSettingsMenu({
             <PresetField
               label="Slippage (%)"
               value={preset.slippagePct}
-              onCommit={(v) => updatePreset(editId, { slippagePct: v })}
+              // A cleared or zero field is not a slippage; keep the last good
+              // value. The store clamps to the platform ceiling.
+              onCommit={(v) => {
+                if (v > 0) updatePreset(editId, { slippagePct: v });
+              }}
             />
             {solUsd != null ? (
               <PresetField
@@ -2222,6 +2226,8 @@ function PresetField({
           const n = Number(e.target.value);
           if (Number.isFinite(n)) onCommit(n);
         }}
+        // Show what was actually stored (the store may have clamped it).
+        onBlur={() => setText(String(value))}
         className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-1.5 text-[13px] font-bold tabular-nums text-white focus:border-[#4ade80]/55 focus:outline-none"
       />
     </div>
@@ -2237,7 +2243,7 @@ function TradeRail({
   tf: Array<{ label: string; value: number | null }>;
 }) {
   const { launch } = entry;
-  const unmeasured = entry.unindexed === true;
+  const unmeasured = entry.unindexed === true || entry.riskUnmeasured === true;
   const presetsState = useTradePresets();
   const active = presetsState.active;
   const activePreset = presetsState.presets[active];

@@ -24,6 +24,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 import { MAX_SLIPPAGE_BPS as PLATFORM_MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
+import { crossChainTradingRefusal } from "@/lib/execution/crossChainGate";
 
 // POST /api/intents/quote — price a cross-chain Quick Buy and build the tx.
 //
@@ -133,6 +134,9 @@ export async function POST(req: Request) {
         detail:
           "You need to be signed in to trade." }, { status: 401 });
   }
+
+  const gated = crossChainTradingRefusal();
+  if (gated) return gated;
 
   let body: z.infer<typeof BodySchema>;
   try {

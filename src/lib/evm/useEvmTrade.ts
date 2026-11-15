@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPublicClient, http, type PublicClient } from "viem";
 
 import { usePrivySdkStatus, usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
@@ -27,6 +27,15 @@ import {
   type EvmVenue,
   type TxRequest,
 } from "@/lib/evm/evmTradeCore";
+import {
+  GATE_PROBE_ADDRESS,
+  decodeGraduationError,
+  executeGraduateAndMigrate,
+  poolCanBeOpened,
+  readGraduationState,
+  type GraduationState,
+  type GraduationStep,
+} from "@/lib/evm/evmGraduation";
 
 /**
  * Trade a Robinhood bonding-curve token from the user's Sigma embedded EVM
@@ -45,6 +54,15 @@ import {
  * against the chain before signing, so a migration between polls cannot send
  * a trade to the closed curve. `poolState` carries the pool's live reserves
  * for the panel, raw integers, refreshed with the venue poll.
+ *
+ * ── OPENING THE POOL (founder 2026-11-15: permissionless, no keeper) ──
+ * A sold-out curve is locked until graduate + migrate land, and no Sigma
+ * service sends them. `openPool()` sends them from this wallet (the caller
+ * pays the gas), and `buy()` calls it as a follow-up when its own buy was the
+ * one that sold the curve out. That follow-up starts only AFTER buy() has
+ * returned its hash, and its outcome lives in `openPoolStatus`, never in the
+ * buy's result: a bought-and-confirmed trade is not turned into a failure
+ * because a later, separate transaction did not go through.
  */
 
 export { EvmTradeError };
@@ -70,6 +88,24 @@ export interface EvmPoolState {
 }
 
 export type EvmWalletStatus = "ready" | "loading" | "signed-out" | "unavailable";
+
+export type { GraduationState, GraduationStep };
+
+/** Where an openPool() run stands, for the prompt on a sold-out token. */
+export interface EvmOpenPoolStatus {
+  /** "graduate" / "migrate" = that transaction is being prepared, signed or
+   *  mined right now. "done" = the pool is open (by this run or found open). */
+  phase: "idle" | GraduationStep | "done" | "error";
+  /** The sentence to show when phase is "error". */
+  error: string | null;
+  /** The EvmTradeError code behind `error` (POOL_OPEN_AUTHORITY_ONLY, …). */
+  errorCode: string | null;
+  /** True when this run was the automatic follow-up to a sell-out buy rather
+   *  than a click, so the copy can say why a transaction appeared. */
+  auto: boolean;
+}
+
+const OPEN_POOL_IDLE: EvmOpenPoolStatus = { phase: "idle", error: null, errorCode: null, auto: false };
 
 export interface EvmTrade {
   /** launchpadAddress() non-null in this environment. */
@@ -97,6 +133,19 @@ export interface EvmTrade {
   buy: (weiIn: bigint, slippagePct: number) => Promise<{ hash: `0x${string}` }>;
   /** Approves the EXACT amount first when the allowance is short. */
   sell: (tokensRaw: bigint, slippagePct: number) => Promise<{ hash: `0x${string}` }>;
+  /** Additive: how far a sold-out market is from its pool, refreshed with the
+   *  venue poll. null while loading, on a failed read, and whenever the venue
+   *  is not "graduating" (a token on its curve or its pool has nothing to
+   *  open). `authorityOnly` is probed for this wallet (or as a stranger when
+   *  signed out). */
+  graduation: GraduationState | null;
+  /** Send graduate and/or migrate (only what is still needed) from the Sigma
+   *  wallet, which pays the gas. Resolves when the pool is open, including
+   *  when someone else opened it first. Throws EvmTradeError; the same
+   *  sentence is kept on `openPoolStatus`. A second call while one is running
+   *  joins the running one instead of sending twice. */
+  openPool: () => Promise<{ pool: `0x${string}` }>;
+  openPoolStatus: EvmOpenPoolStatus;
 }
 
 const POLL_MS = 15_000;
@@ -140,6 +189,15 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
 
   const [venue, setVenue] = useState<EvmVenue | null>(null);
   const [poolState, setPoolState] = useState<EvmPoolState | null>(null);
+  const [graduation, setGraduation] = useState<GraduationState | null>(null);
+  const [openPoolStatus, setOpenPoolStatus] = useState<EvmOpenPoolStatus>(OPEN_POOL_IDLE);
+  // The run in flight, keyed by token + wallet, so the automatic follow-up and
+  // a click (or two clicks) share ONE pair of transactions, and a run started
+  // for a previous token never writes its status onto the next one.
+  const openPoolRun = useRef<{ key: string; promise: Promise<{ pool: `0x${string}` }> } | null>(null);
+  const runKey = `${mint.toLowerCase()}:${walletAddress?.toLowerCase() ?? ""}`;
+  const runKeyRef = useRef(runKey);
+  runKeyRef.current = runKey;
   const [nativeBalanceWei, setNativeBalanceWei] = useState<bigint | null>(null);
   const [tokenBalanceRaw, setTokenBalanceRaw] = useState<bigint | null>(null);
   const [tokenDecimals, setTokenDecimals] = useState<number>(18);
@@ -151,6 +209,8 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
   useEffect(() => {
     setVenue(null);
     setPoolState(null);
+    setGraduation(null);
+    setOpenPoolStatus(OPEN_POOL_IDLE);
     setNativeBalanceWei(null);
     setTokenBalanceRaw(null);
   }, [mint, walletAddress]);
@@ -208,9 +268,19 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
             }))
             .catch(() => null);
         }
+        // How far a sold-out market is from its pool, and whether this wallet
+        // may open it on this deployment. Read only while there is no venue,
+        // so a token on its curve or pool costs nothing extra per poll.
+        let grad: GraduationState | null = null;
+        if (v.kind === "graduating" && curve && tokenAddress) {
+          grad = await readGraduationState(client, curve, tokenAddress, {
+            probeFrom: walletAddress ?? GATE_PROBE_ADDRESS,
+          }).catch(() => null);
+        }
         if (!live) return;
         setVenue(v);
         setPoolState(ps);
+        setGraduation(grad);
         if (nativeBal !== null) setNativeBalanceWei(nativeBal);
         if (tokenBal !== null) setTokenBalanceRaw(tokenBal);
       } finally {
@@ -300,8 +370,15 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
   // then runs out of gas on chain, fee paid. Not left to
   // the wallet provider's estimate. The roster a revert here decodes against
   // follows the target: the token (approve), the curve, or else the pool.
+  //
+  // `callerPays` is for the pool-opening calls (graduate, migrate). Founder
+  // decision 2026-11-15: whoever opens a pool pays for it, so those two are
+  // never sponsored even while trades are. It also keeps their sized limit
+  // honest: a sponsored send is estimated by the sponsor and drops the limit
+  // passed here, and a ~2.8M-gas migrate sent on an unbuffered estimate is the
+  // one call that cannot afford that.
   const send = useCallback(
-    (from: `0x${string}`) =>
+    (from: `0x${string}`, opts: { callerPays?: boolean } = {}) =>
       async (tx: TxRequest): Promise<`0x${string}`> => {
         const to = tx.to.toLowerCase();
         const kind =
@@ -310,7 +387,9 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
             : curve && to === curve.toLowerCase()
               ? "curve"
               : "pool";
-        const gas = await estimateTradeGas(publicClient(), from, tx, kind);
+        // A limit the builder already sized (the pool-opening calls: migrate
+        // is ~2.76M gas and is estimated on its own) is used as given.
+        const gas = tx.gas ?? (await estimateTradeGas(publicClient(), from, tx, kind));
         return sendEvmEoaTransaction({
           evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
           address: from,
@@ -320,11 +399,57 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
           gas,
           // Ask for sponsorship ONLY when configured: Privy rejects sponsor:true
           // when smart wallets are off rather than falling back to user-pays.
-          sponsor: evmSponsorshipEnabled(),
+          sponsor: opts.callerPays ? false : evmSponsorshipEnabled(),
         });
       },
     [sendEvmEoaTransaction, tokenAddress, curve]
   );
+
+  const startOpenPool = useCallback(
+    (auto: boolean): Promise<{ pool: `0x${string}` }> => {
+      // The key is THIS closure's token and wallet, the ones the run below
+      // will actually send for, never whatever is on screen when it is called.
+      // The post-buy follow-up calls the startOpenPool its buy() captured, so
+      // after a navigation or a wallet switch mid-buy the two differ: keyed on
+      // the screen, token A's run would report onto token B's prompt and make
+      // B's own click join A's run instead of sending anything for B.
+      const key = `${mint.toLowerCase()}:${walletAddress?.toLowerCase() ?? ""}`;
+      if (openPoolRun.current?.key === key) return openPoolRun.current.promise;
+      // Status is written only while this run's token and wallet are still the
+      // ones on screen.
+      const report = (s: EvmOpenPoolStatus) => {
+        if (runKeyRef.current === key) setOpenPoolStatus(s);
+      };
+      const promise = (async () => {
+        try {
+          const { curve: c, token: t } = requireCurveToken();
+          const from = requireWallet();
+          const r = await executeGraduateAndMigrate({
+            client: publicClient(),
+            curve: c,
+            token: t,
+            account: from,
+            send: send(from, { callerPays: true }),
+            onStep: (step) => report({ phase: step, error: null, errorCode: null, auto }),
+          });
+          report({ phase: "done", error: null, errorCode: null, auto });
+          return { pool: r.pool };
+        } catch (e) {
+          const err = decodeGraduationError(e, "migrate");
+          report({ phase: "error", error: err.message, errorCode: err.code, auto });
+          throw err;
+        } finally {
+          if (openPoolRun.current?.key === key) openPoolRun.current = null;
+          refresh();
+        }
+      })();
+      openPoolRun.current = { key, promise };
+      return promise;
+    },
+    [mint, walletAddress, requireCurveToken, requireWallet, send, refresh]
+  );
+
+  const openPool = useCallback(() => startOpenPool(false), [startOpenPool]);
 
   const buy = useCallback(
     async (weiIn: bigint, slippagePct: number): Promise<{ hash: `0x${string}` }> => {
@@ -340,12 +465,29 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
           weiIn,
           slippagePct
         );
+        if (r.venueKind === "curve") {
+          // Did THIS buy sell the curve out? Then nothing trades until the
+          // pool is opened, and no keeper will do it, so this wallet follows
+          // up. Deliberately not awaited and wrapped so that nothing in it can
+          // throw into the buy: the buy has its receipt and is reported as the
+          // success it is; the follow-up reports through openPoolStatus. On a
+          // deployment where only Sigma may migrate, it stops before sending
+          // anything and that status says so.
+          void (async () => {
+            try {
+              const g = await readGraduationState(publicClient(), c, t);
+              if (poolCanBeOpened(g)) await startOpenPool(true);
+            } catch {
+              /* already on openPoolStatus, or a failed read the poll retries */
+            }
+          })();
+        }
         return { hash: r.hash };
       } finally {
         refresh();
       }
     },
-    [requireCurveToken, requireWallet, venue, send, refresh]
+    [requireCurveToken, requireWallet, venue, send, refresh, startOpenPool]
   );
 
   const sell = useCallback(
@@ -374,6 +516,9 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
     walletStatus,
     venue: enabled ? venue : null,
     poolState: enabled ? poolState : null,
+    graduation: enabled ? graduation : null,
+    openPool,
+    openPoolStatus,
     nativeBalanceWei,
     tokenBalanceRaw,
     tokenDecimals,

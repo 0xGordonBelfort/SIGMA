@@ -140,6 +140,18 @@ import {
   executionBudgetInstructions,
 } from "./atomicLaunch";
 import { PACKET_DATA_SIZE_BYTES, requestedComputeUnitLimit, wireSize } from "./txSize";
+// Permissionless graduation (founder 2026-11-15): the sequence, its pre-checks
+// and its sentences live in ./graduation so a script can drive them too; this
+// hook supplies the wallet and the sender.
+import {
+  describeGraduationError,
+  graduateAndMigrate as runGraduateAndMigrate,
+  readGraduationState as readGraduationStateFromChain,
+  syncGraduationToServer,
+  type GraduationProgress,
+  type GraduationResult,
+  type GraduationState,
+} from "./graduation";
 import {
   NO_GOLD_HOUR,
   validateLaunchSplit,
@@ -388,6 +400,34 @@ export interface SigmaTxResult {
    *  carries the create's signature; it cannot fail on its own — a failed buy
    *  reverts the whole launch, which is thrown like any failed create. */
   firstBuy?: { signature: string };
+  /** Present on every curve `buy`: the follow-up that opens the token's pool
+   *  when this buy left the market SOLD OUT and not yet migrated (read from
+   *  the chain after the buy confirmed, never inferred from the amount).
+   *
+   *  A PROMISE, AND DELIBERATELY NOT AWAITED BY `buy`. The buy has landed and
+   *  its signature is above; the follow-up needs a second wallet signature,
+   *  several chain reads and a server call, and none of that may delay, fail
+   *  or blur the report of a trade that already went through. A caller that
+   *  wants to show the outcome may attach to this; a caller that ignores it
+   *  loses nothing, because it NEVER REJECTS (so it can be dropped without an
+   *  unhandled rejection) and the token's page offers the same step to anyone.
+   *
+   *  Resolves `undefined` when the buy did not sell the curve out (the usual
+   *  case), or when that could not be read. `ok: false` carries a sentence for
+   *  the user. */
+  graduation?: Promise<SellOutFollowUp | undefined>;
+}
+
+/** How the pool-opening follow-up to a sell-out buy ended. */
+export type SellOutFollowUp =
+  | { ok: true; signatures: string[]; rowSynced: boolean }
+  | { ok: false; message: string };
+
+/** What `useSigma().graduateAndMigrate` resolves with: the sequence's result
+ *  plus whether the server mirrored it into the launch row (best effort — the
+ *  route re-reads the chain, and the indexer's sweep is the backstop). */
+export interface GraduateAndMigrateResult extends GraduationResult {
+  rowSynced: boolean;
 }
 
 /** Optional slippage guard for `buy`. The value reaches the chain as
@@ -868,6 +908,22 @@ export interface UseSigmaApi {
   missingEnvKeys: string[];
   /** Connected wallet address (or null when not ready). */
   walletAddress: string | null;
+  /** Is this market sold out, graduated, migrated, and does its pool exist?
+   *  One read of the chain at `confirmed`; needs no wallet. Throws on an RPC
+   *  failure or an undecodable market rather than answering "nothing to do". */
+  readGraduationState: (mint: PublicKey) => Promise<GraduationState>;
+  /** Open a sold-out token's pool: send whichever of graduate, the DEX's
+   *  init_pool and migrate the chain still needs, in as few transactions as
+   *  fit, and resolve once it reads as migrated. Permissionless — any wallet
+   *  may call it, and the caller pays the pool's rent (the refusal states the
+   *  approximate cost when the wallet is short). Idempotent and race-safe: a
+   *  step someone else landed first counts as done. Throws a
+   *  GraduationRefusal or a TxError; `describeGraduationError` turns either
+   *  into a sentence. */
+  graduateAndMigrate: (
+    mint: PublicKey,
+    opts?: { onProgress?: (p: GraduationProgress) => void; execution?: TradeExecutionOverrides }
+  ) => Promise<GraduateAndMigrateResult>;
   /** Open the wallet connect flow. Surfaces Privy's import / connect
    *  modal — callers (e.g. FairLaunchCreateForm) invoke this before
    *  submit when ready is false. */
@@ -1382,6 +1438,68 @@ export function useSigma(): UseSigmaApi {
       throw new NotConfiguredError(missingProgramEnvKeys());
     }
   }
+
+  /* ── Permissionless graduation (founder 2026-11-15) ─────── */
+
+  const readGraduationState = useCallback(
+    (mint: PublicKey): Promise<GraduationState> => readGraduationStateFromChain(connection, mint),
+    [connection]
+  );
+
+  const graduateAndMigrate = useCallback(
+    async (
+      mint: PublicKey,
+      opts: { onProgress?: (p: GraduationProgress) => void; execution?: TradeExecutionOverrides } = {}
+    ): Promise<GraduateAndMigrateResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      const payerAddress = wallet.address;
+      const result = await runGraduateAndMigrate(
+        {
+          connection,
+          payer: new PublicKey(payerAddress),
+          // sendInstructions confirms before it resolves and throws a TxError
+          // otherwise, which is the contract the sequence relies on to tell
+          // "landed" from "sent".
+          send: (instructions) => sendInstructions(instructions, payerAddress, [], opts.execution),
+          onProgress: opts.onProgress,
+        },
+        mint
+      );
+      // The launch row's status routes every swap panel between the curve and
+      // the AMM, so tell the server to look now rather than wait for the
+      // indexer's sweep. The route trusts nothing here: it reads the chain and
+      // moves the row only if the market is migrated. Awaited so a caller that
+      // refetches the launch straight afterwards sees the new status.
+      const rowSynced = await syncGraduationToServer(result.mint);
+      return { ...result, rowSynced };
+    },
+    [wallet.address, sendInstructions, connection]
+  );
+
+  /** After a confirmed curve buy: if the chain now says the market is sold
+   *  out and not migrated, open its pool. Returns undefined when the buy did
+   *  not sell the curve out (or the read failed — the page's own trigger
+   *  covers that), and an outcome otherwise. NEVER throws: the buy it follows
+   *  has already landed, and a failure here must not be reported as the buy's. */
+  const openPoolAfterSellOut = useCallback(
+    async (mint: PublicKey, execution?: TradeExecutionOverrides): Promise<SellOutFollowUp | undefined> => {
+      try {
+        const state = await readGraduationStateFromChain(connection, mint);
+        if (!state.soldOut || state.migrated) return undefined;
+      } catch {
+        return undefined;
+      }
+      try {
+        const result = await graduateAndMigrate(mint, { execution });
+        return { ok: true, signatures: result.signatures, rowSynced: result.rowSynced };
+      } catch (e) {
+        console.warn(`[sigma/buy] the buy sold out ${mint.toBase58()} but its pool was not opened:`, e);
+        return { ok: false, message: describeGraduationError(e) };
+      }
+    },
+    [connection, graduateAndMigrate]
+  );
 
   /** Shared create_launch path. Mint Keypair PARTIAL-SIGNS the tx —
    *  the program initializes the mint account, which requires its
@@ -2077,9 +2195,27 @@ export function useSigma(): UseSigmaApi {
         [],
         opts.execution
       );
-      return { signature, mint: mint.toBase58() };
+      // ── THE BUY THAT SELLS A CURVE OUT OPENS ITS POOL (founder 2026-11-15).
+      // Graduation needs no keeper: the program locks a sold-out curve until
+      // graduate → init_pool → migrate have run, all three permissionless, so
+      // the wallet that just bought the last tokens sends them. Decided from
+      // the market as it reads AFTER this buy confirmed — another buyer may
+      // have taken part of what this one aimed at, or finished the curve for
+      // it — never from the amount. This is the one place every ticket's curve
+      // buy passes through (the trade panels via useTokenTrade, and the
+      // surfaces that call sigma.buy directly), so it is done once, here.
+      //
+      // DETACHED: the buy is confirmed, so it is returned now. The follow-up
+      // waits on a second wallet signature (which has no timeout), on chain
+      // reads and on a server call; awaiting it here held a landed buy's
+      // success back for as long as a wallet popup stayed open. It already
+      // catches everything it does, and the extra catch makes "never rejects"
+      // a property of this line rather than of that function's body, so a
+      // caller that drops the promise can never leak an unhandled rejection.
+      const graduation = openPoolAfterSellOut(mint, opts.execution).catch(() => undefined);
+      return { signature, mint: mint.toBase58(), graduation };
     },
-    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+    [wallet.address, sendInstructions, ensureUserTokenAccount, connection, openPoolAfterSellOut]
   );
 
   const sell = useCallback(
@@ -3039,6 +3175,8 @@ export function useSigma(): UseSigmaApi {
     configured,
     missingEnvKeys,
     walletAddress: wallet.address,
+    readGraduationState,
+    graduateAndMigrate,
     connect: async () => {
       // Privy exposes two affordances:
       //   • importExternalWallet — for users who want to bring their

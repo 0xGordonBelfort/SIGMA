@@ -36,6 +36,8 @@ import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { BondingBar } from "./BondingBar";
+import { EvmOpenPoolPrompt } from "./EvmOpenPoolPrompt";
+import { SolanaOpenPoolPrompt } from "./SolanaOpenPoolPrompt";
 import { HeaderActionRow } from "./HeaderActionRow";
 import { SigmaTopBar } from "@/components/chrome/SigmaTopBar";
 import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
@@ -53,7 +55,7 @@ import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useEvmTrade } from "@/lib/evm/useEvmTrade";
-import { venueRefusal } from "@/lib/evm/evmTradeCore";
+import { minOut as evmMinOut, venueRefusal } from "@/lib/evm/evmTradeCore";
 import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
@@ -68,7 +70,8 @@ import {
 import { PriorityFeeModal } from "@/components/launchpad/PriorityFeeModal";
 import { terminalLinks } from "@/lib/terminal/source";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
-import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { getActivePreset, useTradePresets } from "@/lib/launchpad/tradePresets";
+import { TRADE_FEE_BPS } from "@/lib/launchpad/fees";
 import { getConnection } from "@/lib/solanaConfig";
 import { associatedTokenAddressFor } from "@/lib/solana/quickSell";
 import { PublicKey } from "@solana/web3.js";
@@ -2954,8 +2957,34 @@ export function TradePanel({
   const { price: solUsd } = useSolUsd();
   // Real token + venue routing — same stack as every live swap surface:
   // useTokenTrade routes curve ↔ AMM by launch.phase and owns quote/min-out.
-  const launch = useTv2Launch();
+  const launchRow = useTv2Launch();
+  // ── THE POOL OPENED UNDER THIS TICKET. The launch's phase decides curve vs
+  // pool routing, and it comes from wherever the ticket is mounted: a server
+  // prop on the token page (which router.refresh() reloads), but CLIENT state
+  // in the dock and in the Terminal's ?v2= view, which no refresh touches.
+  // There the ticket kept quoting and sending to a closed curve after the pool
+  // was open. So the ticket owns the fact itself: once the chain reads
+  // migrated (SolanaOpenPoolPrompt's onOpened) the launch is treated as
+  // graduated here, whatever the copy it was handed still says. Keyed by mint
+  // so it resets when the ticket moves to another token.
+  const [poolOpenedMint, setPoolOpenedMint] = useState<string | null>(null);
+  const poolOpened = poolOpenedMint === launchRow.mint && launchRow.chain !== "robinhood";
+  const launch = useMemo(
+    () => (poolOpened && launchRow.phase !== "graduated" ? { ...launchRow, phase: "graduated" as const } : launchRow),
+    [launchRow, poolOpened]
+  );
   const trade = useTokenTrade(launch);
+  // Re-reads the page's server data. Used when a pool opens: where the launch
+  // IS a server prop, this brings the rest of the page (not just this ticket)
+  // onto the graduated row.
+  const tradeRouter = useRouter();
+  // A Solana buy's pool-opening follow-up that did not go through, as a
+  // sentence. Shown as a neutral notice beside the buy's success banner: the
+  // buy landed, and this is about a separate, later transaction.
+  const [followUpNotice, setFollowUpNotice] = useState<{ mint: string; message: string } | null>(null);
+  // The mint on screen now, for a follow-up that resolves after a switch.
+  const launchMintRef = useRef(launchRow.mint);
+  launchMintRef.current = launchRow.mint;
   // Robinhood (EVM) phase 1 — decided by the row's stamped chain, never by
   // parsing the mint. Called unconditionally (hooks rule); `enabled: false`
   // keeps it inert on Solana launches, whose path below is untouched.
@@ -3043,6 +3072,87 @@ export function TradePanel({
   const evmLoading =
     isEvm && evm.configured && evm.walletAddress !== null && evm.venue === null;
   const evmBlocked = isEvm && (evmNotice !== null || evmLoading);
+
+  // ── Robinhood quote preview ──
+  // What the ticket is about to sign, read from the SAME on-chain views the
+  // trade core quotes with (quoteBuyFor / quoteSell / the pool quotes), and
+  // floored with the same minOut() at the active preset's slippage. Advisory:
+  // the core re-quotes at submit, so this can be a block stale, never the
+  // number that is signed. null = nothing to show (no amount, blocked, rate
+  // down, or the read failed) — never a guessed figure.
+  const presets = useTradePresets();
+  const previewSlippagePct = presets.presets[presets.active].slippagePct;
+  const evmRef = useRef(evm);
+  evmRef.current = evm;
+  const [evmPreview, setEvmPreview] = useState<{ est: string; min: string } | null>(null);
+  const evmVenueKind = evm.venue?.kind ?? null;
+  const evmHeldRaw = evm.tokenBalanceRaw;
+  const evmDecimals = evm.tokenDecimals;
+  useEffect(() => {
+    setEvmPreview(null);
+    if (!isEvm || evmBlocked || submitting) return;
+    const pct = pctPreset ? parseInt(pctPreset, 10) : null;
+    if (amount <= 0 && !(side === "sell" && pct)) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const api = evmRef.current;
+        const fmtTokens = (raw: bigint) =>
+          (Number(raw) / 10 ** evmDecimals).toLocaleString(undefined, { maximumFractionDigits: 2 });
+        const fmtEth = (wei: bigint) => {
+          const eth = Number(wei) / 1e18;
+          const usd =
+            ethUsd && ethUsd > 0
+              ? ` ($${(eth * ethUsd).toLocaleString(undefined, { maximumFractionDigits: 2 })})`
+              : "";
+          return `${eth.toLocaleString(undefined, { maximumFractionDigits: 6 })} ETH${usd}`;
+        };
+        if (side === "buy") {
+          const wei = usdToWei(amount, ethUsd);
+          if (wei === null || wei <= 0n) return;
+          const out = await api.quoteBuy(wei);
+          if (cancelled || out <= 0n) return;
+          setEvmPreview({
+            est: `${fmtTokens(out)} ${launch.ticker}`,
+            min: `${fmtTokens(evmMinOut(out, previewSlippagePct))} ${launch.ticker}`,
+          });
+        } else {
+          let tokensRaw: bigint;
+          if (pct) {
+            if (evmHeldRaw === null || evmHeldRaw <= 0n) return;
+            tokensRaw = (evmHeldRaw * BigInt(pct)) / 100n;
+          } else {
+            const wei = usdToWei(amount, ethUsd);
+            if (wei === null || wei <= 0n) return;
+            tokensRaw = await api.tokensForWei(wei);
+          }
+          if (tokensRaw <= 0n) return;
+          const out = await api.quoteSell(tokensRaw);
+          if (cancelled || out <= 0n) return;
+          setEvmPreview({ est: fmtEth(out), min: fmtEth(evmMinOut(out, previewSlippagePct)) });
+        }
+      } catch {
+        // A failed read shows nothing; the submit path reports the reason.
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    isEvm,
+    evmBlocked,
+    submitting,
+    side,
+    amount,
+    pctPreset,
+    ethUsd,
+    evmVenueKind,
+    evmHeldRaw,
+    evmDecimals,
+    previewSlippagePct,
+    launch.ticker,
+  ]);
 
   // ── Robinhood pool state (phase 2) ──
   // Shown whenever the venue is a pool the core will trade, so the ticket
@@ -3186,6 +3296,7 @@ export function TradePanel({
     setSubmitting(true);
     setError(null);
     setSuccess(null);
+    setFollowUpNotice(null);
     try {
       const slippagePct = getActivePreset().slippagePct;
       let result;
@@ -3237,6 +3348,19 @@ export function TradePanel({
       setAmount(0);
       setPctPreset(null);
       setPositionVersion((v) => v + 1);
+      // A curve buy carries its pool-opening follow-up as a promise that is
+      // already running and never rejects. It is watched, not awaited: the
+      // buy above is reported now. When it ends having had something to do
+      // (this buy sold the curve out), the prompt is made to re-read, and a
+      // failure is shown as a notice rather than as this trade's error.
+      if (result.graduation) {
+        const boughtMint = launch.mint;
+        void result.graduation.then((followUp) => {
+          if (!followUp || launchMintRef.current !== boughtMint) return;
+          setPositionVersion((v) => v + 1);
+          if (!followUp.ok) setFollowUpNotice({ mint: boughtMint, message: followUp.message });
+        });
+      }
     } catch (e) {
       if (e instanceof NoWalletError) {
         setError("Wallet not ready. Reconnect and try again.");
@@ -3494,6 +3618,27 @@ export function TradePanel({
                   : "Buy"}
       </button>
 
+      {/* Robinhood quote preview — what this trade returns, before signing. */}
+      {evmPreview && (
+        <div
+          data-testid="tv2-evm-quote-preview"
+          className="mt-2 rounded-lg border border-[#2c312c] bg-[#161916] px-2.5 py-1.5 text-[10px] font-bold tabular-nums text-[#c9d1c9]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#8b938b]">You receive (est.)</span>
+            <span data-testid="tv2-evm-quote-est">≈ {evmPreview.est}</span>
+          </div>
+          <div className="mt-0.5 flex items-center justify-between gap-2">
+            <span className="text-[#8b938b]">Minimum at {previewSlippagePct}% slippage</span>
+            <span data-testid="tv2-evm-quote-min">{evmPreview.min}</span>
+          </div>
+          <div className="mt-0.5 flex items-center justify-between gap-2">
+            <span className="text-[#8b938b]">Trade fee</span>
+            <span>{(TRADE_FEE_BPS / 100).toFixed(2)}% · included</span>
+          </div>
+        </div>
+      )}
+
       {/* Robinhood pool state — the ticket trades on the pool, said plainly. */}
       {evmOnPool && (
         <div
@@ -3522,6 +3667,32 @@ export function TradePanel({
           className="mt-2 rounded-lg border border-[#2c312c] bg-[#161916] px-2.5 py-1.5 text-[10px] font-bold text-[#c9d1c9]"
         >
           {evmNotice}
+        </div>
+      )}
+
+      {/* Sold out and not yet on its pool: anyone can open it (graduate +
+          migrate), and this is the door. Renders nothing in every other
+          state, so it is mounted unconditionally on a Robinhood ticket. */}
+      {isEvm && <EvmOpenPoolPrompt evm={evm} />}
+      {!isEvm && (
+        <SolanaOpenPoolPrompt
+          mint={launch.mint}
+          phase={launch.phase}
+          refreshKey={positionVersion}
+          onOpened={() => {
+            setPoolOpenedMint(launch.mint);
+            setFollowUpNotice(null);
+            tradeRouter.refresh();
+          }}
+          onRowSynced={() => tradeRouter.refresh()}
+        />
+      )}
+      {!isEvm && followUpNotice && followUpNotice.mint === launch.mint && !poolOpened && (
+        <div
+          data-testid="tv2-sol-follow-up-notice"
+          className="mt-2 rounded-lg border border-[#2c312c] bg-[#161916] px-2.5 py-1.5 text-[10px] font-bold text-[#c9d1c9]"
+        >
+          Your buy went through. Opening the pool afterwards didn&apos;t: {followUpNotice.message}
         </div>
       )}
 

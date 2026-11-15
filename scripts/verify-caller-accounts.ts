@@ -104,6 +104,12 @@ const IDL_NAMES = [
   // against gold's and bagwork's and found no `split` at all — 13 reds that were
   // the gate's blind spot, not missing accounts.
   "sigma_nft_royalty",
+  // Joined 2026-11-15, the same blind spot again: tests/sigma-nft-auction.test.ts
+  // landed with the program (PR 78) but its IDL was never listed here, so
+  // `createAuction`/`bid`/`settle`/… matched no IDL and `updateConfig` was judged
+  // against launchpad's, dex's and prediction-escrow's — 24 reds that were the
+  // gate's, not the callers'.
+  "sigma_nft_auction",
   // Zero Capital's grant program (2026-11-06, docs/zero-capital-launch-2026-11-06.md
   // §8.1). Its `initialize_config` and `claim` share names with the launchpad,
   // marketing and gold, so without it here tests/zerocap.ts was judged against

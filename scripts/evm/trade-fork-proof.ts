@@ -34,6 +34,24 @@
  * 30+ minutes after a seed-block estimate (both at once), at the app's gas. Last, a GOLD launch (holders 30 of 70) migrated to its pool and sold
  * inside its Golden Hour: weiOut > floorBase, a floorBase+1 (and a weiOut)
  * floor decode to SlippageExceeded, and the app's 0%-slippage sell lands.
+ *
+ * OPENING THE POOL (src/lib/evm/evmGraduation.ts, the code useEvmTrade's
+ * openPool() runs; founder 2026-11-15: permissionless, no keeper): a market
+ * that has not sold out is refused with nothing sent; a sold-out one is opened
+ * by executeGraduateAndMigrate (graduate + migrate, each at its own estimated
+ * gas limit, the migrate's printed); a second call sends nothing; a market
+ * someone else graduated first gets only the migrate; a graduate that loses a
+ * race ON CHAIN (mined, reverted AlreadyGraduated) is treated as done and the
+ * migrate still lands; a wallet that cannot cover the fee is told so before
+ * anything is sent, including one that could pay for graduate but not for the
+ * migrate after it; an unanswered gate probe is asked twice and then refused
+ * as retryable with graduate unsent; and a declined graduate signature stays a
+ * refusal even when someone else graduated meanwhile, with no migrate sent in
+ * its place. WHO opens it follows the forked deployment, probed live:
+ * where migrate is still authority-only (the testnet curve before PR 71) a
+ * stranger must be refused with POOL_OPEN_AUTHORITY_ONLY before spending
+ * anything and the impersonated authority runs the path; where it is
+ * permissionless the stranger runs it.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -87,6 +105,15 @@ import {
   type Address,
   type SendTx,
 } from "../../src/lib/evm/evmTradeCore";
+import {
+  MIGRATE_GAS_CEILING,
+  POOL_OPEN_GATE_UNKNOWN,
+  executeGraduateAndMigrate,
+  probeMigrateGate,
+  readGraduationState,
+  POOL_OPEN_AUTHORITY_ONLY,
+  type GraduationStep,
+} from "../../src/lib/evm/evmGraduation";
 import { POOL_TRADE_ABI } from "../../src/lib/evm/tradeAbi";
 import { scanPoolCreated, scanSwaps } from "../../src/lib/evm/poolEvents";
 
@@ -669,6 +696,7 @@ async function phaseTwo(
   await poolGasChecks(client, wallet, { token, pool, creator, trader, sendTrader });
   await firstWriteGasChecks(client, wallet, sendFrom, { creator, trader, authority });
   await goldPoolCase(client, wallet, sendFrom, { creator, trader, authority });
+  await openPoolCase(client, wallet, sendFrom, { creator, trader, authority });
 }
 
 /* ── the app's gas figure on a busy pool ──
@@ -1049,6 +1077,292 @@ async function goldPoolCase(
     gsell.receipt.status === "success" && gsell.minWeiOut === sq.floorBase && ethGot >= gsell.minWeiOut && ethGot === gsell.quote.weiOut,
     `got=${ethGot} minOut=${gsell.minWeiOut} weiOut=${gsell.quote.weiOut} approve=${gsell.approveHash}`
   );
+}
+
+/* ── opening the pool: evmGraduation.ts end to end ── */
+async function openPoolCase(
+  client: PublicClient,
+  wallet: ReturnType<typeof createWalletClient>,
+  sendFrom: (from: Address) => SendTx,
+  ctx: { creator: Address; trader: Address; authority: Address }
+): Promise<void> {
+  console.log("\n── open the pool: graduate + migrate from the client (evmGraduation.ts) ──");
+  const { creator, trader, authority } = ctx;
+  const sendCreator = sendFrom(creator);
+  const R = (method: string, params: unknown[]) => client.request({ method: method as never, params: params as never }) as Promise<unknown>;
+  // A wallet that is neither the creator, the last buyer nor the authority.
+  const stranger = ((await wallet.getAddresses()) as Address[])[2];
+
+  const soldOutMarket = async (name: string, symbol: string, sellOut = true): Promise<Address> => {
+    const rc = await client.waitForTransactionReceipt({
+      hash: await sendCreator({
+        to: CURVE,
+        data: encodeFunctionData({
+          abi: CREATE_ABI,
+          functionName: "createLaunchSplit",
+          args: [name, symbol, 0, 255, "0x0000000000000000000000000000000000000000", 0, 70, 0, 0, 0n],
+        }),
+        value: 0n,
+      }),
+    });
+    let token: Address | null = null;
+    for (const log of rc.logs) {
+      try {
+        const ev = decodeEventLog({ abi: CREATE_ABI, data: log.data, topics: log.topics });
+        if (ev.eventName === "MarketCreated") token = ev.args.token;
+      } catch {
+        /* other log */
+      }
+    }
+    if (!token) throw new Error(`open-pool: ${symbol} create failed`);
+    if (sellOut) {
+      const ts = Number((await client.getBlock({ blockNumber: rc.blockNumber })).timestamp);
+      await executeBuy({ client, curve: CURVE, token, account: creator, send: sendCreator, nowSec: ts }, parseEther("8"), SLIPPAGE_PCT);
+    }
+    return token;
+  };
+
+  // The sender the hook uses for these calls: the limit evmGraduation sized is
+  // sent AS GIVEN (tx.gas), never re-estimated, and every send is recorded so
+  // "nothing was sent" is checked rather than assumed.
+  const sent: { from: Address; gas: bigint | undefined; hash: `0x${string}` }[] = [];
+  const lifecycleSend =
+    (from: Address, before?: () => Promise<void>): SendTx =>
+    async (tx) => {
+      if (before) await before();
+      const hash = await wallet.sendTransaction({ account: from, chain: null, to: tx.to, data: tx.data, value: tx.value, gas: tx.gas });
+      sent.push({ from, gas: tx.gas, hash });
+      return hash;
+    };
+  const refused = async (label: string, run: () => Promise<unknown>, code: string) => {
+    const before = sent.length;
+    try {
+      await run();
+      check(label, false, "went through");
+    } catch (e) {
+      const err = e as EvmTradeError;
+      check(
+        label,
+        err instanceof EvmTradeError && err.code === code && sent.length === before && !/0x[0-9a-f]{8}/i.test(err.message),
+        `${err.code}: ${err.message} (sends: ${sent.length - before})`
+      );
+    }
+  };
+
+  // ── not sold out: refused, nothing sent ──
+  const live = await soldOutMarket("Open Pool Live", "OPLIVE", false);
+  const liveState = await readGraduationState(client, CURVE, live, { probeFrom: stranger });
+  check(
+    "a market still on its curve reads soldOut=false and is not probed",
+    !!liveState && !liveState.soldOut && !liveState.graduated && !liveState.migrated && liveState.authorityOnly === null,
+    JSON.stringify(liveState)
+  );
+  await refused(
+    "opening a pool before sellout → NOT_SOLD_OUT, nothing sent",
+    () => executeGraduateAndMigrate({ client, curve: CURVE, token: live, account: stranger, send: lifecycleSend(stranger) }),
+    "NOT_SOLD_OUT"
+  );
+
+  // ── sold out: who may open it on THIS deployment? ──
+  const token = await soldOutMarket("Open Pool A", "OPA");
+  const gate = await probeMigrateGate(client, CURVE, token, stranger);
+  const st0 = await readGraduationState(client, CURVE, token, { probeFrom: stranger });
+  console.log(`migrate gate for a stranger on this deployment: ${gate}; state ${JSON.stringify(st0)}`);
+  check(
+    "sold-out market reads soldOut, not graduated, not migrated, gate probed",
+    !!st0 && st0.soldOut && !st0.graduated && !st0.migrated && st0.pool === null && gate !== null && st0.authorityOnly === (gate === "authority"),
+    JSON.stringify(st0)
+  );
+  let opener = stranger;
+  if (gate === "authority") {
+    // The forked curve predates PR 71: only its authority may migrate. A
+    // stranger must be told so BEFORE graduate is sent, and pay nothing.
+    await refused(
+      "authority-gated deployment: a stranger is refused with POOL_OPEN_AUTHORITY_ONLY, nothing sent",
+      () => executeGraduateAndMigrate({ client, curve: CURVE, token, account: stranger, send: lifecycleSend(stranger) }),
+      POOL_OPEN_AUTHORITY_ONLY
+    );
+    const still = await readGraduationState(client, CURVE, token);
+    check("…and the market is untouched (not graduated)", !!still && !still.graduated && !still.migrated, JSON.stringify(still));
+    const asAuthority = await readGraduationState(client, CURVE, token, { probeFrom: authority });
+    check("the authority's own probe passes the gate", asAuthority?.authorityOnly === false, JSON.stringify(asAuthority));
+    opener = authority;
+    await R("anvil_impersonateAccount", [authority]);
+    await R("anvil_setBalance", [authority, "0x56BC75E2D63100000"]);
+    console.log("opener = the curve's authority, impersonated ON THE FORK ONLY (this deployment's migrate is authority-only)");
+  } else {
+    console.log("opener = a stranger (this deployment's migrate is permissionless)");
+  }
+
+  try {
+    // ── the full path: graduate, then migrate, each at its own limit ──
+    const steps: GraduationStep[] = [];
+    const before = sent.length;
+    const opened = await executeGraduateAndMigrate({
+      client,
+      curve: CURVE,
+      token,
+      account: opener,
+      send: lifecycleSend(opener),
+      onStep: (s) => steps.push(s),
+    });
+    const mine = sent.slice(before);
+    const market = await readMarket(client, CURVE, token);
+    const venue = await resolveVenue(client, CURVE, token);
+    check(
+      "executeGraduateAndMigrate sends graduate then migrate and the pool is the venue",
+      steps.join(",") === "graduate,migrate" &&
+        mine.length === 2 &&
+        !!opened.graduateHash &&
+        !!opened.migrateHash &&
+        !!market?.migrated &&
+        market.pool.toLowerCase() === opened.pool.toLowerCase() &&
+        venue.kind === "pool" &&
+        venue.seeded &&
+        venue.address.toLowerCase() === opened.pool.toLowerCase(),
+      `steps=${steps.join(",")} pool=${opened.pool} venue=${JSON.stringify(venue)}`
+    );
+    const gradRc = await client.getTransactionReceipt({ hash: opened.graduateHash! });
+    const migRc = await client.getTransactionReceipt({ hash: opened.migrateHash! });
+    console.log(
+      `open-pool gas: graduate limit ${mine[0].gas} used ${gradRc.gasUsed}; migrate limit ${mine[1].gas} used ${migRc.gasUsed}`
+    );
+    check(
+      "both steps carried their own estimated limit and landed inside it",
+      mine.every((m) => m.gas !== undefined) && gradRc.gasUsed <= mine[0].gas! && migRc.gasUsed <= mine[1].gas! && mine[1].gas! > 1_000_000n,
+      `graduate ${gradRc.gasUsed}/${mine[0].gas} migrate ${migRc.gasUsed}/${mine[1].gas}`
+    );
+
+    // ── idempotent: a second call sends nothing ──
+    const n = sent.length;
+    const again = await executeGraduateAndMigrate({ client, curve: CURVE, token, account: opener, send: lifecycleSend(opener) });
+    check(
+      "a second call on an open pool sends nothing and returns the same pool",
+      sent.length === n && again.graduateHash === null && again.migrateHash === null && again.pool.toLowerCase() === opened.pool.toLowerCase(),
+      `sends=${sent.length - n} pool=${again.pool}`
+    );
+
+    // ── someone else graduated first: only the migrate is sent ──
+    const tokenB = await soldOutMarket("Open Pool B", "OPB");
+    await client.waitForTransactionReceipt({
+      hash: await sendFrom(trader)({ to: CURVE, data: encodeFunctionData({ abi: LIFECYCLE_ABI, functionName: "graduate", args: [tokenB] }), value: 0n }),
+    });
+    const stepsB: GraduationStep[] = [];
+    const nB = sent.length;
+    const openedB = await executeGraduateAndMigrate({
+      client,
+      curve: CURVE,
+      token: tokenB,
+      account: opener,
+      send: lifecycleSend(opener),
+      onStep: (s) => stepsB.push(s),
+    });
+    check(
+      "graduated by someone else → only migrate is sent",
+      stepsB.join(",") === "migrate" && sent.length - nB === 1 && openedB.graduateHash === null && !!openedB.migrateHash && (await resolveVenue(client, CURVE, tokenB)).kind === "pool",
+      `steps=${stepsB.join(",")} sends=${sent.length - nB}`
+    );
+
+    // ── a wallet that cannot cover the fee is told before anything is sent ──
+    const tokenC = await soldOutMarket("Open Pool C", "OPC");
+    const openerBalance = await client.getBalance({ address: opener });
+    await R("anvil_setBalance", [opener, "0x3e8"]);
+    await refused(
+      "too little ETH for the fee → INSUFFICIENT_FUNDS with the figure, nothing sent",
+      () => executeGraduateAndMigrate({ client, curve: CURVE, token: tokenC, account: opener, send: lifecycleSend(opener) }),
+      "INSUFFICIENT_FUNDS"
+    );
+    await R("anvil_setBalance", [opener, `0x${openerBalance.toString(16)}`]);
+    // ── enough for graduate, not for the migrate that must follow: refused
+    //    BEFORE graduate, so no fee is spent on a pool this wallet cannot open.
+    //    The first run's graduate limit, priced at twice the gas price, covers
+    //    graduate at any fee cap the check uses and is far below the migrate
+    //    ceiling it also requires. ──
+    const gasPriceNow = await client.getGasPrice();
+    await R("anvil_setBalance", [opener, `0x${(mine[0].gas! * gasPriceNow * 2n).toString(16)}`]);
+    await refused(
+      `ETH for graduate but not for migrate (ceiling ${MIGRATE_GAS_CEILING} gas) → INSUFFICIENT_FUNDS before graduate, nothing sent`,
+      () => executeGraduateAndMigrate({ client, curve: CURVE, token: tokenC, account: opener, send: lifecycleSend(opener) }),
+      "INSUFFICIENT_FUNDS"
+    );
+    await R("anvil_setBalance", [opener, `0x${openerBalance.toString(16)}`]);
+    check(
+      "the migrate ceiling in the fee check is above the migrate limit actually sent",
+      MIGRATE_GAS_CEILING > mine[1].gas!,
+      `ceiling ${MIGRATE_GAS_CEILING} vs limit ${mine[1].gas}`
+    );
+
+    // ── the gate probe gets no answer: graduate is NOT sent on a guess. The
+    //    client is the real one except that an eth_call of migrate() fails the
+    //    way a dropped request does (no revert data to decode). ──
+    const migrateData = encodeFunctionData({ abi: LIFECYCLE_ABI, functionName: "migrate", args: [tokenC] });
+    let probes = 0;
+    const deafClient = {
+      ...client,
+      call: async (args: Parameters<PublicClient["call"]>[0]) => {
+        if (args.data === migrateData) {
+          probes++;
+          throw new Error("fetch failed");
+        }
+        return client.call(args);
+      },
+    } as PublicClient;
+    await refused(
+      "gate probe unanswered → POOL_OPEN_GATE_UNKNOWN (retryable), graduate not sent",
+      () => executeGraduateAndMigrate({ client: deafClient, curve: CURVE, token: tokenC, account: opener, send: lifecycleSend(opener) }),
+      POOL_OPEN_GATE_UNKNOWN
+    );
+    const afterDeaf = await readGraduationState(client, CURVE, tokenC);
+    check(
+      "…after the probe was asked twice, and the market is untouched",
+      probes === 2 && !!afterDeaf && !afterDeaf.graduated && !afterDeaf.migrated,
+      `probes=${probes} state=${JSON.stringify(afterDeaf)}`
+    );
+
+    // ── the user declines the graduate signature while someone else lands
+    //    graduate: the refusal stands, and migrate is NOT sent in its place. ──
+    const tokenD = await soldOutMarket("Open Pool D", "OPD");
+    const decliningSend: SendTx = async () => {
+      await client.waitForTransactionReceipt({
+        hash: await sendFrom(trader)({ to: CURVE, data: encodeFunctionData({ abi: LIFECYCLE_ABI, functionName: "graduate", args: [tokenD] }), value: 0n }),
+      });
+      throw new Error("User rejected the request.");
+    };
+    const stepsD: GraduationStep[] = [];
+    await refused(
+      "a declined graduate signature → USER_REJECTED even though someone else graduated meanwhile, nothing sent",
+      () =>
+        executeGraduateAndMigrate({ client, curve: CURVE, token: tokenD, account: opener, send: decliningSend, onStep: (s) => stepsD.push(s) }),
+      "USER_REJECTED"
+    );
+    const afterDecline = await readGraduationState(client, CURVE, tokenD);
+    check(
+      "…and the run stopped at graduate: migrate was never prepared, the market is graduated by the other caller only",
+      stepsD.join(",") === "graduate" && !!afterDecline && afterDecline.graduated && !afterDecline.migrated,
+      `steps=${stepsD.join(",")} state=${JSON.stringify(afterDecline)}`
+    );
+
+    // ── losing the race ON CHAIN: our graduate is mined after someone else's
+    //    and reverts AlreadyGraduated. That is "done", and migrate still lands. ──
+    let raced = false;
+    const racingSend = lifecycleSend(opener, async () => {
+      if (raced) return;
+      raced = true;
+      await client.waitForTransactionReceipt({
+        hash: await sendFrom(trader)({ to: CURVE, data: encodeFunctionData({ abi: LIFECYCLE_ABI, functionName: "graduate", args: [tokenC] }), value: 0n }),
+      });
+    });
+    const nC = sent.length;
+    const openedC = await executeGraduateAndMigrate({ client, curve: CURVE, token: tokenC, account: opener, send: racingSend });
+    const lostRc = await client.getTransactionReceipt({ hash: sent[nC].hash });
+    check(
+      "a graduate that loses the race on chain (reverted) is treated as done; migrate lands",
+      lostRc.status === "reverted" && openedC.graduateHash === null && !!openedC.migrateHash && (await resolveVenue(client, CURVE, tokenC)).kind === "pool",
+      `our graduate ${lostRc.status}; migrate ${openedC.migrateHash}`
+    );
+  } finally {
+    if (opener === authority) await R("anvil_stopImpersonatingAccount", [authority]);
+  }
 }
 
 main().then(

@@ -136,9 +136,11 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
         });
       }
       const quote = await sigma.quoteSell(mint, tokensRaw);
-      return sigma.sell(mint, tokensRaw, {
-        minSolOut: applySlippage(quote, slippagePct),
-      });
+      const minSolOut = applySlippage(quote, slippagePct);
+      // Fail closed: a zero floor is a free sandwich, and the program accepts
+      // one on a sell. Same rule the dock and the AMM path already apply.
+      if (minSolOut <= 0n) throw new Error("Amount too small to sell.");
+      return sigma.sell(mint, tokensRaw, { minSolOut });
     },
     [isAmm, mint, chainBlock, dex, sigma]
   );

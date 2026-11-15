@@ -8,6 +8,8 @@
  * compiles the contracts with forge and requires every function, error and
  * event in it to exist there with the SAME signature, outputs and mutability
  * (events: the same indexed flags too, since topics vs data decode differently).
+ * §7 pins the two calls that open a sold-out market's pool (graduate, migrate)
+ * and the curve errors the client maps for them.
  *
  *   npx tsx scripts/evm/verify-trade-abi.ts
  */
@@ -22,6 +24,8 @@ import {
   ERC20_TRADE_ABI,
   POOL_TRADE_ABI,
   CURVE_EVENTS_ABI,
+  CURVE_LIFECYCLE_ABI,
+  CURVE_LIFECYCLE_ERRORS_ABI,
   POOL_EVENTS_ABI,
   POOL_FACTORY_EVENTS_ABI,
   POOL_ERRORS_ABI,
@@ -134,6 +138,25 @@ checkEvents(POOL_FACTORY_EVENTS_ABI as readonly Item[], factory, "SigmaPoolFacto
 // The curve leg of the tape. poolEvents.ts takes all three event ABIs from
 // tradeAbi.ts, so this section pins the indexer's topics too (one copy).
 checkEvents(CURVE_EVENTS_ABI as readonly Item[], curve, "SigmaBondingCurve");
+
+console.log("\n── 7. Open-the-pool calls (graduate / migrate) match SigmaBondingCurve ──");
+// evmGraduation.ts sends these from any wallet. A drifted signature would hit
+// no function and revert with no data, which the client would then report as
+// a generic failure instead of the step-specific sentence.
+for (const f of CURVE_LIFECYCLE_ABI as readonly Item[]) {
+  const c = curve.find((x) => x.type === "function" && sig(x) === sig(f));
+  if (!c) { fail(`${sig(f)} is not a function on the curve (selector ${toFunctionSelector(sig(f))})`); continue; }
+  if (t(c.outputs) !== t(f.outputs)) fail(`${sig(f)} outputs (${t(f.outputs)}) != contract (${t(c.outputs)})`);
+  else if (c.stateMutability !== f.stateMutability) fail(`${sig(f)} mutability ${f.stateMutability} != contract ${c.stateMutability}`);
+  else ok(`${sig(f)} → (${t(c.outputs)}) ${c.stateMutability}`);
+}
+// The errors must be the CURVE's own: NotAuthority is how an authority-gated
+// deployment is recognised, so a name that only another contract declares
+// would never decode there.
+for (const e of CURVE_LIFECYCLE_ERRORS_ABI as readonly Item[]) {
+  if (curve.some((x) => x.type === "error" && sig(x) === sig(e))) ok(`error ${sig(e)} on the curve`);
+  else fail(`error ${sig(e)} is not declared by SigmaBondingCurve`);
+}
 
 if (failed) { console.log(`\n${failed} check(s) FAILED.`); process.exit(1); }
 console.log("\nThe app's trade ABI matches the compiled contracts.");

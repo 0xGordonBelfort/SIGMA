@@ -41,6 +41,7 @@
 import { useEffect, useState } from "react";
 import { Zap } from "lucide-react";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { MAX_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 import {
   useQuickBuy,
   writeQuickBuy,
@@ -408,12 +409,12 @@ export function TradeSettingsPanel({
                   inputMode="decimal"
                   step={1}
                   min={0}
-                  max={100}
+                  max={MAX_SLIPPAGE_PCT}
                   defaultValue={quickBuy.maxSlippagePct}
                   data-testid="setting-slippage"
                   onChange={(e) => {
                     const n = Number(e.target.value);
-                    if (Number.isFinite(n) && n > 0 && n <= 100)
+                    if (Number.isFinite(n) && n > 0 && n <= MAX_SLIPPAGE_PCT)
                       writeQuickBuy({ ...quickBuy, maxSlippagePct: n });
                   }}
                   className="min-w-0 flex-1 bg-transparent text-right font-mono text-[12.5px] font-bold tabular-nums text-white focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"

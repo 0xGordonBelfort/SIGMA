@@ -3107,6 +3107,161 @@ export async function appendBigRedReclaimHookAccounts(
   return ix;
 }
 
+/* ── Permissionless graduation: graduate → (DEX init_pool) → migrate ─────────
+ *
+ * Founder decision 2026-11-15: Solana graduation needs no keeper. Whoever
+ * lands the buy that sells a curve out sends these instructions themselves,
+ * and any sold-out token page offers the same trigger to anyone. Both
+ * launchpad instructions take ANY signer; the DEX's `init_pool` (built in
+ * ./dexPrograms, which may import this module but not the reverse) is
+ * permissionless too. Until scripts/graduation-keeper.ts was the only caller,
+ * a sold-out curve stayed frozen (buy and sell refuse NotActive) until an
+ * operator ran it.
+ *
+ * The account lists are the IDL's, position for position, and every OPTIONAL
+ * slot is stated — Anchor None (the program id) on a SOL market, the market's
+ * own account on a pair-asset market. Anchor's TypeScript client derives an
+ * omitted optional PDA and sends it as Some, which is how a hand-rolled list
+ * and the keeper's `.accountsPartial` call came to disagree before
+ * (scripts/verify-caller-accounts.ts header); a hand-built key array cannot
+ * make that mistake silently, and scripts/verify-client-ordinals.ts measures
+ * both branches of each builder.
+ *
+ * Neither instruction takes an argument, so the data is the discriminator.
+ */
+
+// Discriminators, VERBATIM from target/idl/sigma_launchpad.json.
+const IX_GRADUATE_DISCRIMINATOR = Uint8Array.from([45, 235, 225, 181, 17, 218, 64, 130]);
+const IX_MIGRATE_DISCRIMINATOR = Uint8Array.from([155, 234, 231, 146, 236, 158, 162, 30]);
+
+/** The pair asset of a QUOTE-DENOMINATED market, read from its QuoteConfig
+ *  (`decodeQuoteConfigAccount`) — never assumed. One object rather than two
+ *  optional arguments so a caller cannot supply half a leg; omitted, every
+ *  optional quote slot is Anchor None, which is the SOL market's wire. */
+export interface GraduationQuoteLeg {
+  quoteMint: PublicKey;
+  quoteTokenProgram: PublicKey;
+}
+
+/** ["quote_vault", mint] on the launchpad — where a pair-asset market holds
+ *  what its curve raised. `graduate` pays the treasury leg out of it and
+ *  `migrate` moves the LP leg out of it. */
+export function deriveMarketQuoteVault(mint: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("quote_vault"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  )[0];
+}
+
+/** The treasury's token account for a market's pair asset — the destination
+ *  of `graduate`'s treasury leg on a quote market. The program does not
+ *  create it (the instruction is retryable, so a missing account is a revert
+ *  rather than a fund trap); the caller creates it idempotently first. The
+ *  owner may be off-curve because the treasury can be a multisig vault PDA. */
+export function deriveTreasuryQuoteAccount(treasury: PublicKey, quote: GraduationQuoteLeg): PublicKey {
+  return getAssociatedTokenAddressSync(quote.quoteMint, treasury, true, quote.quoteTokenProgram);
+}
+
+/** sigma_launchpad::graduate() — any signer, once the curve has sold out (or
+ *  a fixed raise has met its target). Locks the curve, pays the treasury leg
+ *  in the market's own asset and reserves the LP leg for `migrate`.
+ *
+ *  `treasury` must equal Config.platform_treasury (an `address =` constraint):
+ *  read it from the chain. Nine accounts, none remaining. */
+export function buildGraduateInstruction(args: {
+  mint: PublicKey;
+  /** Whoever sends it; pays only the transaction fee. */
+  signer: PublicKey;
+  treasury: PublicKey;
+  /** The market's pair asset when it has a QuoteConfig; omit on a SOL market. */
+  quote?: GraduationQuoteLeg | null;
+}): TransactionInstruction {
+  const [config] = deriveSigmaConfig();
+  const [market] = deriveSigmaMarket(args.mint);
+  const q = args.quote ?? null;
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      META(config, false),
+      META(market, true),
+      META(args.treasury, true),
+      { pubkey: args.signer, isSigner: true, isWritable: false },
+      // Required and seeds-bound; read for existence only. Its emptiness is
+      // what tells the program this is a SOL market.
+      META(deriveSigmaQuoteConfig(args.mint)[0], false),
+      q ? META(deriveMarketQuoteVault(args.mint), true) : BIG_RED_NONE(),
+      q ? META(deriveTreasuryQuoteAccount(args.treasury, q), true) : BIG_RED_NONE(),
+      q ? META(q.quoteMint, false) : BIG_RED_NONE(),
+      q ? META(q.quoteTokenProgram, false) : BIG_RED_NONE(),
+    ],
+    data: Buffer.from(IX_GRADUATE_DISCRIMINATOR),
+  });
+}
+
+/** sigma_launchpad::migrate() — any payer, once `graduate` has run and the
+ *  DEX pool exists (`init_pool`). Moves the reserved LP tokens and the LP leg
+ *  into the pool and CPIs the DEX's `seed_pool`, which locks them. ONE-SHOT.
+ *
+ *  Nineteen named accounts. The token transfer inside it (vault_token →
+ *  pool_token, authorised by the vault authority PDA) is a hooked transfer on
+ *  every post-pivot mint, so the caller APPENDS the hook's accounts as
+ *  remaining accounts — `appendGoldHookAccounts(ix, mint, vaultAuthority,
+ *  pool)` for a Gold mint — exactly as the trade paths do. A mint hooked by
+ *  sigma-bagwork additionally needs that program's route (program + config),
+ *  which this client does not build; src/lib/solana/graduation.ts refuses
+ *  such a mint before `graduate` rather than leave it graduated with no pool.
+ *
+ *  On a SOL market the migration fee comes off the curve's SOL and `payer`
+ *  pays only the transaction fee; on a pair-asset market `payer` pays the
+ *  migration fee in SOL plus the rent of the pool's quote record and vault. */
+export function buildMigrateInstruction(args: {
+  mint: PublicKey;
+  payer: PublicKey;
+  /** Config.platform_treasury — the migration fee's recipient, pinned on chain. */
+  treasury: PublicKey;
+  /** The program that owns `mint`. It decides the pool vault's ATA address and
+   *  the `token_program` slot; read it off the mint account, never guess. */
+  tokenProgram: PublicKey;
+  /** The market's pair asset when it has a QuoteConfig; omit on a SOL market. */
+  quote?: GraduationQuoteLeg | null;
+}): TransactionInstruction {
+  const [config] = deriveSigmaConfig();
+  const [market] = deriveSigmaMarket(args.mint);
+  const [vaultToken] = deriveSigmaVault(args.mint);
+  const [vault] = deriveSigmaVaultAuthority(args.mint);
+  const pool = bigRedDexPool(args.mint);
+  const poolToken = getAssociatedTokenAddressSync(args.mint, pool, true, args.tokenProgram);
+  const q = args.quote ?? null;
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      META(config, false),
+      META(market, true),
+      META(args.mint, false),
+      META(vault, false),
+      META(vaultToken, true),
+      META(BIG_RED_DEX_PROGRAM_ID, false),
+      META(bigRedDexConfig(), false),
+      META(pool, true),
+      META(poolToken, true),
+      META(args.tokenProgram, false),
+      META(deriveSigmaQuoteConfig(args.mint)[0], false),
+      q ? META(deriveMarketQuoteVault(args.mint), true) : BIG_RED_NONE(),
+      // REQUIRED on both kinds of market: the DEX's ["pool_quote", mint]. On a
+      // quote market `migrate` creates it by CPI; on a SOL market it stays
+      // empty and that emptiness is what makes the pool SOL-denominated.
+      META(bigRedDexPoolQuote(args.mint), true),
+      q ? META(deriveBigRedDexPoolQuoteVault(args.mint), true) : BIG_RED_NONE(),
+      q ? META(q.quoteMint, false) : BIG_RED_NONE(),
+      q ? META(q.quoteTokenProgram, false) : BIG_RED_NONE(),
+      { pubkey: args.payer, isSigner: true, isWritable: true },
+      META(SystemProgram.programId, false),
+      META(args.treasury, true),
+    ],
+    data: Buffer.from(IX_MIGRATE_DISCRIMINATOR),
+  });
+}
+
 /* ── Big Red reads: BigRedState, QuoteConfig, and the fire plan ────────── */
 
 /** Decode of the `BigRedState` sibling PDA (8 + 45 bytes — state.rs field

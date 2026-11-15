@@ -38,6 +38,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Keypair, PublicKey, TransactionInstruction } from "@solana/web3.js";
+// spl-token reads no program-id env, so unlike the client modules below it can
+// be imported before the gate pins those ids. Used by section 2i.
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
 // Section 6 pins this against the built IDL. Imported, never restated — the
@@ -249,6 +252,11 @@ type Case = {
   remaining?: number;
 };
 
+// The graduation builders' inputs: a Token-2022 launch mint (every launch
+// since the fee-split pivot) and a pair asset under the legacy token program.
+const GRAD_TOKEN_PROGRAM = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+const GRAD_QUOTE = { quoteMint: K(21), quoteTokenProgram: new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA") };
+
 const CASES: Case[] = [
   { ix: "create_launch", idl: lpIdl, via: "buildCreateLaunchInstruction",
     build: () => lp.buildCreateLaunchInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0 }) },
@@ -310,6 +318,21 @@ const CASES: Case[] = [
     build: () => lp.buildRefundPresaleInstruction({ mint: MINT, user: USER }) },
   { ix: "close_contribution", idl: lpIdl, via: "buildCloseContributionInstruction",
     build: () => lp.buildCloseContributionInstruction({ mint: MINT, user: USER }) },
+  // Permissionless graduation (founder 2026-11-15): the web client sends
+  // graduate → init_pool → migrate itself, so its three builders are measured
+  // like every other. No args: 8 bytes, the discriminator only. Each launchpad
+  // builder has a SOL case (every optional quote slot Anchor None) and a
+  // pair-asset case (the market's own accounts); 2i asserts WHICH account each
+  // slot carries. migrate's hook accounts are appended by the caller at send
+  // time (appendGoldHookAccounts), so the builder itself emits the bare 19.
+  { ix: "graduate", idl: lpIdl, via: "buildGraduateInstruction (SOL market — four optional quote slots None)",
+    build: () => lp.buildGraduateInstruction({ mint: MINT, signer: USER, treasury: TREASURY }) },
+  { ix: "graduate", idl: lpIdl, via: "buildGraduateInstruction (QUOTE market)",
+    build: () => lp.buildGraduateInstruction({ mint: MINT, signer: USER, treasury: TREASURY, quote: GRAD_QUOTE }) },
+  { ix: "migrate", idl: lpIdl, via: "buildMigrateInstruction (SOL market — four optional quote slots None)",
+    build: () => lp.buildMigrateInstruction({ mint: MINT, payer: USER, treasury: TREASURY, tokenProgram: GRAD_TOKEN_PROGRAM }) },
+  { ix: "migrate", idl: lpIdl, via: "buildMigrateInstruction (QUOTE market)",
+    build: () => lp.buildMigrateInstruction({ mint: MINT, payer: USER, treasury: TREASURY, tokenProgram: GRAD_TOKEN_PROGRAM, quote: GRAD_QUOTE }) },
   /* ── set_launch_referral (spec §1.6) ──────────────────────────────────────
    * The launch referral's ONLY new instruction, and the only new wire format in
    * the pass: buy/sell/buy_v2/sell_v2 gained no named slot, because the two
@@ -377,6 +400,12 @@ CASES.push(
   { ix: "reclaim_big_red", idl: lpIdl, via: "buildReclaimBigRedInstruction (QUOTE market)",
     build: () => lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM, quote: BR_QUOTE }) },
 );
+
+// The DEX's half of a graduation. Its own case rather than a pass through the
+// loop below: it takes a `payer`, not a `user`, and its token program is a
+// required argument (the pool vault's ATA is derived under it).
+CASES.push({ ix: "init_pool", idl: dexIdl, via: "buildInitPoolInstruction (Token-2022 launch mint)",
+  build: () => dex.buildInitPoolInstruction({ mint: MINT, payer: USER, tokenProgram: GRAD_TOKEN_PROGRAM }) });
 
 for (const name of ["buildSwapInstruction", "buildAddLiquidityInstruction", "buildRemoveLiquidityInstruction"]) {
   if (typeof dex[name] !== "function") continue;
@@ -804,6 +833,90 @@ console.log("\n── 2d. Big Red's optional slots carry the RIGHT ACCOUNTS, bot
   const recTokOnly = lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM, residue: { tokens: true, lp: false } });
   check(recTokOnly.keys[idx("reclaim_big_red", "lp_mint")].pubkey.equals(LPID) && !recTokOnly.keys[idx("reclaim_big_red", "vault_token")].pubkey.equals(LPID),
     "  └ reclaim_big_red token-only residue passes the token slots and leaves lp_mint None");
+}
+
+console.log("\n── 2i. Graduation (2026-11-15): graduate / init_pool / migrate carry the RIGHT ACCOUNTS — the quote slots in both branches, the DEX's PDAs under the DEX id, the pool vault under the mint's own token program ──");
+{
+  // The 2b/2d lesson once more. Section 2 sees nine, ten and nineteen slots
+  // with the right roles; it cannot see WHICH account is in each. These three
+  // are sent by any wallet on a sold-out token's page, `migrate` is ONE-SHOT,
+  // and a wrong account here is a token frozen until someone builds the
+  // instruction correctly — so the content is pinned, not just the count.
+  const LPID = new PublicKey(lpIdl.address);
+  const DEXID = new PublicKey(dexIdl.address);
+  const pda = (seeds: (string | PublicKey)[], program: PublicKey) =>
+    PublicKey.findProgramAddressSync(seeds.map((x) => (typeof x === "string" ? Buffer.from(x) : x.toBuffer())), program)[0];
+  const slot = (idl: Idl, ix: string, built: TransactionInstruction, n: string) => {
+    const i = idl.instructions.find((x) => x.name === ix)!.accounts.findIndex((a) => a.name === n);
+    return i < 0 ? undefined : built.keys[i];
+  };
+  const is = (idl: Idl, ix: string, built: TransactionInstruction, n: string, want: PublicKey, label: string) => {
+    const k = slot(idl, ix, built, n);
+    check(!!k && k.pubkey.equals(want), `${ix.padEnd(9)} ${label}: ${n} is ${want.toBase58().slice(0, 8)}…`,
+      `got ${k ? k.pubkey.toBase58() : "no such slot in the IDL"}`);
+  };
+  const QUOTE_SLOTS = {
+    graduate: ["market_quote_vault", "treasury_quote", "quote_mint", "quote_token_program"],
+    migrate: ["market_quote_vault", "pool_quote_vault", "quote_mint", "quote_token_program"],
+  } as const;
+  const pool = pda(["pool", MINT], DEXID);
+
+  const gSol: TransactionInstruction = lp.buildGraduateInstruction({ mint: MINT, signer: USER, treasury: TREASURY });
+  const gQ: TransactionInstruction = lp.buildGraduateInstruction({ mint: MINT, signer: USER, treasury: TREASURY, quote: GRAD_QUOTE });
+  const mSol: TransactionInstruction = lp.buildMigrateInstruction({ mint: MINT, payer: USER, treasury: TREASURY, tokenProgram: GRAD_TOKEN_PROGRAM });
+  const mQ: TransactionInstruction = lp.buildMigrateInstruction({ mint: MINT, payer: USER, treasury: TREASURY, tokenProgram: GRAD_TOKEN_PROGRAM, quote: GRAD_QUOTE });
+  const ip: TransactionInstruction = dex.buildInitPoolInstruction({ mint: MINT, payer: USER, tokenProgram: GRAD_TOKEN_PROGRAM });
+
+  for (const [ix, sol, q] of [["graduate", gSol, gQ], ["migrate", mSol, mQ]] as const) {
+    const noneBad = QUOTE_SLOTS[ix].filter((n) => !slot(lpIdl, ix, sol, n)?.pubkey.equals(LPID));
+    check(noneBad.length === 0, `${ix.padEnd(9)} SOL market — the ${QUOTE_SLOTS[ix].length} optional quote slots are Anchor None (the launchpad id)`, noneBad.join(", "));
+    const realBad = QUOTE_SLOTS[ix].filter((n) => { const k = slot(lpIdl, ix, q, n); return !k || k.pubkey.equals(LPID); });
+    check(realBad.length === 0, `  └ ${ix.padEnd(7)} QUOTE market — every one carries a real account`, realBad.join(", "));
+    // The probe is REQUIRED on both: its emptiness is how the program tells
+    // the two kinds of market apart, so it is never None.
+    is(lpIdl, ix, sol, "quote_config", pda(["quote", MINT], LPID), "SOL market");
+    is(lpIdl, ix, q, "quote_mint", GRAD_QUOTE.quoteMint, "QUOTE market");
+    is(lpIdl, ix, q, "quote_token_program", GRAD_QUOTE.quoteTokenProgram, "QUOTE market");
+    is(lpIdl, ix, q, "market_quote_vault", pda(["quote_vault", MINT], LPID), "QUOTE market");
+    is(lpIdl, ix, sol, "market", pda(["market", MINT], LPID), "both");
+    is(lpIdl, ix, sol, "treasury", TREASURY, "both");
+  }
+  is(lpIdl, "graduate", gSol, "signer", USER, "both");
+  // The treasury's account in the PAIR asset, under the PAIR asset's token
+  // program — the slot the keeper once derived under the wrong program.
+  is(lpIdl, "graduate", gQ, "treasury_quote",
+    getAssociatedTokenAddressSync(GRAD_QUOTE.quoteMint, TREASURY, true, GRAD_QUOTE.quoteTokenProgram), "QUOTE market");
+
+  is(lpIdl, "migrate", mSol, "mint", MINT, "both");
+  is(lpIdl, "migrate", mSol, "vault", pda(["vault", MINT, "auth"], LPID), "both");
+  is(lpIdl, "migrate", mSol, "vault_token", pda(["vault", MINT], LPID), "both");
+  is(lpIdl, "migrate", mSol, "dex_program", DEXID, "both");
+  is(lpIdl, "migrate", mSol, "dex_config", pda(["config"], DEXID), "both");
+  is(lpIdl, "migrate", mSol, "pool", pool, "both");
+  is(lpIdl, "migrate", mSol, "token_program", GRAD_TOKEN_PROGRAM, "both");
+  // pool_quote is REQUIRED and lives under the DEX: a real address on a SOL
+  // market too, where staying empty is what makes the pool SOL-denominated.
+  is(lpIdl, "migrate", mSol, "pool_quote", pda(["pool_quote", MINT], DEXID), "SOL market");
+  is(lpIdl, "migrate", mQ, "pool_quote_vault", pda(["pool_quote_vault", MINT], DEXID), "QUOTE market");
+  is(lpIdl, "migrate", mSol, "payer", USER, "both");
+
+  // The pool's token vault is an ATA, so its ADDRESS depends on the token
+  // program. Derived under the mint's own program in both instructions, and
+  // the same address in both — migrate must move tokens into the vault
+  // init_pool created, not into the legacy-derived address beside it.
+  const poolVault = getAssociatedTokenAddressSync(MINT, pool, true, GRAD_TOKEN_PROGRAM);
+  const legacyVault = getAssociatedTokenAddressSync(MINT, pool, true, GRAD_QUOTE.quoteTokenProgram);
+  is(dexIdl, "init_pool", ip, "pool_token", poolVault, "Token-2022 mint");
+  is(lpIdl, "migrate", mSol, "pool_token", poolVault, "Token-2022 mint");
+  check(!poolVault.equals(legacyVault), "  └ and that is NOT the address the legacy token program would derive (the check can tell them apart)");
+  is(dexIdl, "init_pool", ip, "config", pda(["config"], DEXID), "");
+  is(dexIdl, "init_pool", ip, "pool", pool, "");
+  is(dexIdl, "init_pool", ip, "token_mint", MINT, "");
+  is(dexIdl, "init_pool", ip, "lp_mint", pda(["lp_mint", MINT], DEXID), "");
+  is(dexIdl, "init_pool", ip, "payer", USER, "");
+  is(dexIdl, "init_pool", ip, "token_program", GRAD_TOKEN_PROGRAM, "");
+  check(ip.programId.equals(DEXID) && gSol.programId.equals(LPID) && mSol.programId.equals(LPID),
+    "init_pool is addressed to the DEX; graduate and migrate to the launchpad");
 }
 
 console.log("\n── 2g. Pre-launch marketing (2026-10-17): the claim names THIS allocation's gate and THIS claimant's member; the founder's writes carry the wallet as an arg ──");

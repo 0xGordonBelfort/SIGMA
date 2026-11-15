@@ -13,6 +13,7 @@
 // target/idl/sigma_launchpad.json (accounts[].discriminator).
 
 import { PublicKey } from "@solana/web3.js";
+import { MAX_SLIPPAGE_BPS } from "../trading/slippage";
 
 /* ── Account discriminators (target/idl/sigma_launchpad.json) ── */
 
@@ -537,6 +538,8 @@ export function quoteSellTokensForSol(
  *  min_tokens_out / min_sol_out instruction args from a UI percent. */
 export function applySlippage(quote: bigint, slippagePct: number): bigint {
   if (quote <= 0n) return 0n;
-  const pctBps = Math.min(10_000, Math.max(0, Math.round(slippagePct * 100)));
+  // Capped at the platform ceiling, so no caller can send a floor looser than
+  // MAX_SLIPPAGE_PCT of the quote (a 100% tolerance used to floor at zero).
+  const pctBps = Math.min(MAX_SLIPPAGE_BPS, Math.max(0, Math.round(slippagePct * 100)));
   return (quote * (BPS_DENOMINATOR - BigInt(pctBps))) / BPS_DENOMINATOR;
 }

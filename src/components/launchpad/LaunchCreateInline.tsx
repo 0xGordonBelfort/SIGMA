@@ -177,6 +177,13 @@ import {
 } from "@/lib/launchpad/fees";
 import { useEvmLaunch } from "@/lib/evm/useEvmLaunch";
 import {
+  describeEvmLaunchStep,
+  evmRecordFailureMessage,
+  retryEvmLaunchRecord,
+  runEvmLaunchPipeline,
+  type EvmLaunchOutcome,
+} from "@/lib/evm/evmLaunchPipeline";
+import {
   GoldHourPicker,
   defaultGoldHourUtc,
   isGoldHourUtc,
@@ -2001,158 +2008,57 @@ export function LaunchCreateInline({
     setError(null);
     setSuccess(null);
     try {
-      // Upload the art FIRST. The record route requires both URLs, and a
-      // market that is already on chain with no profile page to link is the
-      // one outcome worth an extra round trip to avoid.
-      setEvmStep("Uploading your artwork…");
-      const uploadOne = async (file: File | null, what: string): Promise<string> => {
-        if (!file) throw new Error(`A ${what} is required.`);
-        const form = new FormData();
-        form.append("file", file);
-        const r = await fetch("/api/launchpad/upload", { method: "POST", body: form });
-        if (!r.ok) throw new Error(`${what} upload failed.`);
-        const j = (await r.json()) as { publicUrl?: string };
-        if (!j.publicUrl) throw new Error(`${what} upload returned no URL.`);
-        return j.publicUrl;
-      };
-      const uploadedImageUrl = await uploadOne(mediaFile, "main graphic");
-      const uploadedBannerUrl = await uploadOne(bannerFile, "banner");
-
-      setEvmStep(
-        split.holdersBps > 0
-          ? "Deploying your market and its Gold token on Robinhood…"
-          : "Deploying your market on Robinhood…"
-      );
-      // The timer, to the CONTRACT. It was previously sent only to the record
-      // route, which stamped a launchOpensAt the chain knew nothing about — the
-      // program was the authority on paper and the database was the authority in
-      // fact. The contract now stamps tradingStartsAt and refuses every swap
-      // before it; this is the value it stamps from.
-      const delaySeconds = launchTimerHours * 3600;
-      // ONE create since the pivot (§6.6): the split, the team wallet, the
-      // hour and Big Red in the SAME transaction. The curve deploys the Gold
-      // token when holders have a share (the plain token otherwise), writes
-      // `splits[token]` once (no setter), deploys the Big Red vault when the
-      // buyback share is non-zero and pins Market.bigRed. The team wallet
-      // needs no second transaction any more — nothing can land apart from
-      // the launch. The hook runs `validateLaunchSplit` against the creator's
-      // own wallet before encoding, so no revert is reached with their gas;
-      // it refuses before signing while NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM is
-      // unset. ⚠️ The arming expression is the one verify-bigred C1 pins —
-      // Big Red's OWN field, never another feature's.
-      const teamWallet = split.teamBps > 0 ? referralWallet : null;
-      const hourUtc = split.holdersBps > 0 ? goldHourUtc : NO_GOLD_HOUR;
-      const res = await evmLaunch.createSplitLaunch({
-        name: name.trim(),
-        symbol: ticker.toUpperCase(),
-        delaySeconds,
-        hourUtc,
-        teamWallet: teamWallet as `0x${string}` | null,
-        teamBps: split.teamBps,
-        devBps: split.devBps,
-        holdersBps: split.holdersBps,
-        bigRed: {
-          buybackBps: bigRedButton ? bigRedBuybackBps : 0,
-          // In the MARKET'S quote units (wei on native ETH), worked out in
-          // handleSubmit by evmBigRedTriggerRaw; null in Manual mode. The hook
-          // refuses a trigger whose quote is not this market's.
-          autoTrigger: bigRedButton && bigRedMode === "TARGET_MCAP" ? bigRedTrigger : null,
-        },
-        quoteKey: quoteAssetKey,
-      });
-
-      setEvmStep("Recording your launch…");
-      const recordBody = JSON.stringify({
-          chain: "robinhood",
-          contractAddress: res.token,
-          creatorAddress: res.creator,
-          txHash: res.txHash,
-          // The open time AS THE CHAIN COMPUTED IT, from the block the launch
-          // landed in. The server used to derive its own from launchTimerHours and
-          // Date.now(), which is a second answer to a question the contract had
-          // already answered — and the two drift by however long the tx sat in the
-          // mempool. The contract is the authority; this is it being read, not
-          // re-derived.
-          tradingStartsAt: res.tradingStartsAt,
+      // The sequence itself — the art, the ONE create (pivot §6.6), the record
+      // body — is src/lib/evm/evmLaunchPipeline.ts, shared with the /create
+      // console so the two surfaces cannot drift on what a Robinhood launch
+      // sends. This hands it the form's state. The hook runs
+      // `validateLaunchSplit` against the creator's own wallet before
+      // encoding, so no revert is reached with their gas; it refuses before
+      // signing while NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM is unset.
+      const outcome = await runEvmLaunchPipeline(
+        {
           name: name.trim(),
           ticker: ticker.toUpperCase(),
           tagline: tagline.trim(),
           description: description.trim(),
-          imageUrl: uploadedImageUrl,
-          bannerUrl: uploadedBannerUrl,
+          image: mediaFile,
+          banner: bannerFile,
           launchTimerHours,
-          // Always 0 here: pre-launch marketing is Solana-only for now (step 3
-          // is locked on Robinhood) and the record route answers 400
-          // MARKETING_SOLANA_ONLY to anything else. A toggle left on from a
-          // Solana draft must not turn a successful Robinhood launch into a
-          // failed record.
-          marketingAllocationBps: 0,
-          // ── THE COMMUNITY CONTROLS AND THE SOCIALS, ON THIS CHAIN TOO (§3.2,
-          // review spec#8). This body used to carry none of them, and the
-          // route wrote a hardcoded 0 gate — so a Robinhood creator who turned
-          // the chat off still got a chat, and one who picked No gate still
-          // got a gate. The minimum hold is raw at the ERC-20's 18 decimals,
-          // as a decimal string (BigInt math, never a Number).
+          split,
+          teamWallet: split.teamBps > 0 ? referralWallet : null,
+          goldHourUtc,
+          // ⚠️ The arming expression is the one verify-bigred C1 pins — Big
+          // Red's OWN field, never another feature's.
+          bigRed: {
+            buybackBps: bigRedButton ? bigRedBuybackBps : 0,
+            mode: bigRedMode,
+            // In the MARKET'S quote units (wei on native ETH), worked out in
+            // handleSubmit by evmBigRedTriggerRaw; null in Manual mode. The hook
+            // refuses a trigger whose quote is not this market's.
+            autoTrigger: bigRedButton && bigRedMode === "TARGET_MCAP" ? bigRedTrigger : null,
+            targetMcapUsd: bigRedTargetUsd,
+          },
+          quoteKey: quoteAssetKey,
           chatEnabled,
           gated,
           communityMinHoldRaw: communityMinHoldRawFor("robinhood"),
-          twitterUrl: twitter.trim() || undefined,
-          telegramUrl: telegram.trim() || undefined,
-          websiteUrl: website.trim() || undefined,
-          // ── THE SPLIT, as signed into createLaunchSplit (pivot §6.6) ──
-          // The route re-validates the sum and the wallet rule through the
-          // same `validateLaunchSplit` and reads `splits(token)` back, so
-          // what is recorded is what was deployed.
-          teamBps: split.teamBps,
-          devBps: split.devBps,
-          holdersBps: split.holdersBps,
-          // The Golden Hour, only with a holders share — the chain holds
-          // NO_GOLD_HOUR otherwise and the column stays null.
-          goldHourUtc: split.holdersBps > 0 ? goldHourUtc : undefined,
-          // Big Red: armed at creation, the curve deployed the vault.
-          bigRedButton,
-          // The USD target the creator typed; the chain holds its conversion
-          // into the market's quote units at the rate of the signing moment.
-          bigRedMode: bigRedButton ? bigRedMode : undefined,
-          bigRedTargetMcapUsd:
-            bigRedButton && bigRedMode === "TARGET_MCAP" && bigRedTargetUsd != null ? bigRedTargetUsd : undefined,
-          bigRedBuybackBps: bigRedButton ? bigRedBuybackBps : undefined,
-          // Refused above, so always false — sent so the body shape is the
-          // same one the route reads for every chain.
+          twitterUrl: twitter.trim(),
+          telegramUrl: telegram.trim(),
+          websiteUrl: website.trim(),
+          // Refused in handleSubmit, so always false.
           tokenizedAgent: agentEnabled,
-          // The market's quote — the same key the trigger was converted for
-          // and the hook checked (native ETH on the shared curve).
-          quoteAssetKey,
-          // The team wallet (`referralWallet` on the wire, F5). The route
-          // re-runs the badge check before it persists this, exactly as the
-          // Solana metadata route does — one rule, one implementation, both
-          // chains.
-          referralWallet: teamWallet ?? undefined,
-        });
-      let saved: Response;
-      try {
-        saved = await postEvmRecord(recordBody);
-      } catch (netErr) {
-        // Network fault on the record POST: the market is live and the same
-        // body can still be recorded, so keep it for Retry recording.
-        setPendingEvmRecord({ token: res.token, txHash: res.txHash, body: recordBody });
-        throw new Error(
-          evmRecordFailureMessage(res.token, { message: netErr instanceof Error ? netErr.message : String(netErr) }, true)
-        );
+        },
+        evmLaunch,
+        (step) => setEvmStep(describeEvmLaunchStep(step))
+      );
+      if (outcome.status === "unrecorded") {
+        // The market EXISTS on chain. The pipeline kept the body only when a
+        // re-post can clear the refusal; holding it is what shows "Retry
+        // recording" and blocks a second deploy.
+        if (outcome.pending) setPendingEvmRecord(outcome.pending);
+        throw new Error(outcome.message);
       }
-      if (!saved.ok) {
-        const body = (await saved.json().catch(() => null)) as { error?: string; message?: string } | null;
-        // The market EXISTS on chain at this point. Say so, give the address,
-        // and — when the refusal is the kind a retry can clear — keep the
-        // body so "Retry recording" can re-post it. Telling a creator their
-        // launch "failed" when it is live and taking trades would be the
-        // worse error by far; offering a retry that fails the same way every
-        // time is the next worst.
-        const retryable = isTransientEvmRecordFailure(saved.status, body);
-        if (retryable) setPendingEvmRecord({ token: res.token, txHash: res.txHash, body: recordBody });
-        throw new Error(evmRecordFailureMessage(res.token, body, retryable));
-      }
-      await finishEvmRecord(saved, res.token, res.txHash);
+      finishEvmRecord(outcome);
       setEvmStep(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Robinhood launch failed.");
@@ -2162,59 +2068,18 @@ export function LaunchCreateInline({
     }
   }
 
-  /** POST a Robinhood launch's record body. One definition for the first try
-   *  and every retry, so a retry is the same request, byte for byte. */
-  function postEvmRecord(body: string): Promise<Response> {
-    return fetch("/api/launchpad/evm/record", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      credentials: "same-origin",
-      body,
-    });
-  }
-
-  /** Which record refusals a re-post of the SAME body can clear: RPC lag
-   *  (the route's chain read trails the receipt), a server or network fault,
-   *  an expired session, rate limiting. Everything else — TERMS_MISMATCH,
-   *  CREATOR_MISMATCH, the team-wallet verdicts, INVALID_BODY — is decided
-   *  by the body and the chain, so it fails identically every time. */
-  function isTransientEvmRecordFailure(status: number, body: { error?: string } | null): boolean {
-    if (status >= 500 || status === 401 || status === 429) return true;
-    const code = body?.error;
-    return code === "CHAIN_UNREACHABLE" || code === "NOT_A_SIGMA_MARKET";
-  }
-
-  function evmRecordFailureMessage(
-    token: string,
-    body: { error?: string; message?: string } | null,
-    retryable: boolean
-  ): string {
-    const reason = body?.message ? `: ${body.message}` : body?.error ? ` (${body.error})` : "";
-    return retryable
-      ? `Your market is live at ${token}, but Sigma could not record it${reason}. ` +
-          `Nothing was charged again — use Retry recording below, and save that address.`
-      : `Your market is live at ${token}, but Sigma refused to record it${reason}. ` +
-          `Retrying the same record will not help, so there is no retry here — save that address.`;
-  }
-
   /** The recorded launch's success pane — the same for the first try and a
    *  retry. */
-  async function finishEvmRecord(saved: Response, token: string, txHash: string) {
-    // The 200 body carries the campaign verdict (§8.8). A missing key — the
-    // idempotent `alreadyRecorded` answer — or an unparseable body stays
-    // null = unknown; the pane must not read either as "registered".
-    const recorded = (await saved.json().catch(() => null)) as {
-      marketing?: { registered: boolean; reason?: string } | null;
-    } | null;
+  function finishEvmRecord(recorded: Extract<EvmLaunchOutcome, { status: "recorded" }>) {
     setPendingEvmRecord(null);
     // `mint` carries the market's identity on whichever chain it lives on:
     // a base58 mint on Solana, the ERC-20 address on Robinhood. Same field,
     // same meaning — the success pane needs no chain branch.
     setSuccess({
-      mint: token,
-      signature: txHash,
-      marketing: recorded?.marketing ?? null,
-      // Mirrors the hardcoded `marketingAllocationBps: 0` in the body.
+      mint: recorded.token,
+      signature: recorded.txHash,
+      marketing: recorded.marketing,
+      // Mirrors the pipeline's fixed `marketingAllocationBps: 0`.
       marketingRequested: false,
     });
   }
@@ -2225,21 +2090,17 @@ export function LaunchCreateInline({
     if (!pending || retryingEvmRecord) return;
     setRetryingEvmRecord(true);
     try {
-      const saved = await postEvmRecord(pending.body);
-      if (!saved.ok) {
-        const body = (await saved.json().catch(() => null)) as { error?: string; message?: string } | null;
-        const retryable = isTransientEvmRecordFailure(saved.status, body);
+      const outcome = await retryEvmLaunchRecord(pending);
+      if (outcome.status === "unrecorded") {
         // A deterministic refusal on retry ends the retry loop: drop the kept
-        // body (and with it the button and the submit block).
-        if (!retryable) setPendingEvmRecord(null);
-        setError(evmRecordFailureMessage(pending.token, body, retryable));
+        // body (and with it the button and the submit block). A network or
+        // transient fault keeps it — the same body can still succeed.
+        if (!outcome.pending) setPendingEvmRecord(null);
+        setError(outcome.message);
         return;
       }
       setError(null);
-      await finishEvmRecord(saved, pending.token, pending.txHash);
-    } catch (e) {
-      // Network fault: the same body can still succeed.
-      setError(evmRecordFailureMessage(pending.token, { message: e instanceof Error ? e.message : String(e) }, true));
+      finishEvmRecord(outcome);
     } finally {
       setRetryingEvmRecord(false);
     }

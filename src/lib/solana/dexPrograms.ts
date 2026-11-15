@@ -11,6 +11,7 @@
 import {
   PublicKey,
   SystemProgram,
+  SYSVAR_RENT_PUBKEY,
   TransactionInstruction,
 } from "@solana/web3.js";
 import {
@@ -397,5 +398,48 @@ export function buildRemoveLiquidityInstruction(args: {
         encodeU64(args.minTokenOut)
       )
     ),
+  });
+}
+
+/** sigma_dex::init_pool() — PERMISSIONLESS; `payer` funds the rent of the
+ *  pool record, its LP mint and the pool's token vault (about 0.006 SOL in
+ *  all). No arguments, ten accounts, in the order of `InitPool`.
+ *
+ *  This is the middle step of a graduation (founder decision 2026-11-15: the
+ *  client that sells a curve out, or anyone on the token's page, sends
+ *  graduate → init_pool → migrate; see src/lib/solana/graduation.ts). The pool
+ *  it creates is EMPTY and un-graduated: nothing can trade against it or add
+ *  liquidity to it until the launchpad's `migrate` seeds it, so creating one
+ *  early grants nothing.
+ *
+ *  `tokenProgram` is the program that owns `mint`. It is NOT defaulted here,
+ *  unlike the swap builders: the vault's address is an ATA derived under it,
+ *  every post-pivot launch mint is Token-2022, and a legacy default would
+ *  build an instruction the program refuses on its `associated_token`
+ *  constraint with an error naming the account instead of the cause. */
+export function buildInitPoolInstruction(args: {
+  mint: PublicKey;
+  payer: PublicKey;
+  tokenProgram: PublicKey;
+}): TransactionInstruction {
+  const [config] = deriveDexConfig();
+  const [pool] = deriveDexPool(args.mint);
+  const [lpMint] = deriveDexLpMint(args.mint);
+  return new TransactionInstruction({
+    programId: DEX_PROGRAM_ID,
+    keys: [
+      // Writable: init_pool increments Config.pool_count.
+      KEY(config, true),
+      KEY(pool, true),
+      KEY(args.mint, false),
+      KEY(lpMint, true),
+      KEY(deriveDexPoolVault(args.mint, pool, args.tokenProgram), true),
+      { pubkey: args.payer, isSigner: true, isWritable: true },
+      KEY(args.tokenProgram, false),
+      KEY(ASSOCIATED_TOKEN_PROGRAM_ID, false),
+      KEY(SystemProgram.programId, false),
+      KEY(SYSVAR_RENT_PUBKEY, false),
+    ],
+    data: Buffer.from(instructionDiscriminator("init_pool")),
   });
 }

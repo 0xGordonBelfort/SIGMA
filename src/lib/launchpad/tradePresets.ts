@@ -9,7 +9,7 @@
 // sniper preset implies is derived in sniperMode.ts.
 
 import { useEffect, useState } from "react";
-import { DEFAULT_SLIPPAGE_PCT } from "@/lib/trading/slippage";
+import { DEFAULT_SLIPPAGE_PCT, clampSlippagePct } from "@/lib/trading/slippage";
 
 export type PresetId = "P1" | "P2" | "P3";
 
@@ -59,6 +59,14 @@ const EVT = "sigma:tradePresets";
 // Module-level cache so non-React callers (tx builders) read synchronously.
 let current: TradePresetsState = DEFAULT;
 
+/** A stored preset over its default, with the slippage forced into the range
+ *  the platform allows (src/lib/trading/slippage.ts). localStorage is
+ *  user-writable and older builds stored any number, so this runs on read. */
+function safePreset(base: TradePreset, stored?: Partial<TradePreset>): TradePreset {
+  const merged = { ...base, ...stored, id: base.id };
+  return { ...merged, slippagePct: clampSlippagePct(merged.slippagePct) };
+}
+
 function read(): TradePresetsState {
   if (typeof window === "undefined") return DEFAULT;
   try {
@@ -69,9 +77,9 @@ function read(): TradePresetsState {
         active: parsed.active ?? DEFAULT.active,
         instantBuy: parsed.instantBuy ?? DEFAULT.instantBuy,
         presets: {
-          P1: { ...DEFAULT.presets.P1, ...parsed.presets?.P1 },
-          P2: { ...DEFAULT.presets.P2, ...parsed.presets?.P2 },
-          P3: { ...DEFAULT.presets.P3, ...parsed.presets?.P3 },
+          P1: safePreset(DEFAULT.presets.P1, parsed.presets?.P1),
+          P2: safePreset(DEFAULT.presets.P2, parsed.presets?.P2),
+          P3: safePreset(DEFAULT.presets.P3, parsed.presets?.P3),
         },
       };
     }
@@ -117,7 +125,7 @@ export function setInstantBuy(on: boolean): void {
 export function updatePreset(id: PresetId, patch: Partial<Omit<TradePreset, "id">>): void {
   write({
     ...current,
-    presets: { ...current.presets, [id]: { ...current.presets[id], ...patch } },
+    presets: { ...current.presets, [id]: safePreset(current.presets[id], patch) },
   });
 }
 

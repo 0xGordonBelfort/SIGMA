@@ -398,6 +398,56 @@ export const POOL_ERRORS_ABI = [
   { type: "error", name: "QuoteInvalid", inputs: [] },
 ] as const;
 
+/**
+ * SigmaBondingCurve's two lifecycle calls that open a sold-out market's pool
+ * (the "permissionless migrate" path: the client that lands the sell-out buy,
+ * or anyone on the token page, sends them and pays the gas):
+ *
+ *   graduate(address)                                        (:1425)
+ *   migrate(address) → (address pool)                        (:1472)
+ *
+ * graduate has always been permissionless. migrate is permissionless on a
+ * deployment built after PR 71 and `onlyAuthority` on an older one; the
+ * selector is the same on both, so this one entry serves both and the older
+ * deployment answers a stranger with NotAuthority (decoded below). Pinned
+ * against the compiled curve by verify-trade-abi §7.
+ */
+export const CURVE_LIFECYCLE_ABI = [
+  {
+    type: "function",
+    name: "graduate",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "token", type: "address" }],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "migrate",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "token", type: "address" }],
+    outputs: [{ name: "pool", type: "address" }],
+  },
+] as const;
+
+/**
+ * The curve errors graduate / migrate can raise (SigmaBondingCurve.sol
+ * :156-216). Kept apart from TRADE_ERRORS_ABI because their MEANING is
+ * step-specific: AlreadyGraduated from graduate() means "someone graduated it
+ * first", but `_migrateInto` reuses the same error for "already migrated", so
+ * a single name → sentence table (the trade roster's shape) would lie for one
+ * of the two. evmGraduation.ts maps them per step.
+ */
+export const CURVE_LIFECYCLE_ERRORS_ABI = [
+  { type: "error", name: "NotAuthority", inputs: [] },
+  { type: "error", name: "UnknownMarket", inputs: [] },
+  { type: "error", name: "NotGraduatable", inputs: [] },
+  { type: "error", name: "AlreadyGraduated", inputs: [] },
+  { type: "error", name: "NothingToClaim", inputs: [] },
+  { type: "error", name: "ZeroAddress", inputs: [] },
+  { type: "error", name: "TransferFailed", inputs: [] },
+  { type: "error", name: "Reentrancy", inputs: [] },
+] as const;
+
 /** Curve + errors, for simulateContract so a revert decodes by name. */
 export const CURVE_TRADE_ABI_WITH_ERRORS = [...CURVE_TRADE_ABI, ...TRADE_ERRORS_ABI] as const;
 /** The pool errors the curve's roster does not already carry (same name =

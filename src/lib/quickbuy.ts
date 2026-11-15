@@ -7,7 +7,7 @@
 // Defaults OFF, so surfaces that never touch the dropdown are unaffected.
 
 import { useEffect, useState } from "react";
-import { DEFAULT_SLIPPAGE_PCT } from "@/lib/trading/slippage";
+import { DEFAULT_SLIPPAGE_PCT, clampSlippagePct } from "@/lib/trading/slippage";
 
 /** Which direction the lightning bolt trades. */
 export type QuickTradeMode = "buy" | "sell";
@@ -100,7 +100,7 @@ export function readQuickBuy(): QuickBuyState {
       // Round-20 fields — clamped positive numbers with the documented
       // defaults; booleans default ON (absent = default, explicit false
       // respected).
-      maxSlippagePct: Math.min(100, posNum(p.maxSlippagePct, DEFAULTS.maxSlippagePct)),
+      maxSlippagePct: clampSlippagePct(p.maxSlippagePct),
       priorityFeeSol: posNum(p.priorityFeeSol, DEFAULTS.priorityFeeSol),
       mevProtection: p.mevProtection !== false,
       tipSol: posNum(p.tipSol, DEFAULTS.tipSol),

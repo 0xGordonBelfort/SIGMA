@@ -443,7 +443,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   const up = launch.change24h >= 0;
   // A real launch with nothing indexed behind it (terminalEntryFromLaunch with
   // the switch off): its holder / risk metrics are placeholders, shown as "—".
-  const unmeasured = entry.unindexed === true;
+  const unmeasured = entry.unindexed === true || entry.riskUnmeasured === true;
   // The viewer's demo switch — the follow toggle's local-only mock leg and
   // the creator hover's badges follow it.
   const demo = useDemoMode();

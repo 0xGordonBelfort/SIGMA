@@ -152,14 +152,21 @@ export type EvmLaunchResult = {
    * contract stamped `block.timestamp + delaySeconds`; this is that same figure,
    * derived from the block the launch actually landed in.
    */
-  tradingStartsAt: number;
+  /** Absent only when the block read failed after the launch was decoded; the
+   *  record route derives the open time itself in that case. */
+  tradingStartsAt?: number;
 };
 
 export class EvmLaunchError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  /** Set when the create transaction was ALREADY BROADCAST before this was
+   *  thrown. A caller must then treat the launch as possibly live — never
+   *  re-enable a submit that would deploy (and pay for) a second market. */
+  readonly txHash?: `0x${string}`;
+  constructor(code: string, message: string, txHash?: `0x${string}`) {
     super(message);
     this.code = code;
+    this.txHash = txHash;
     this.name = "EvmLaunchError";
   }
 }
@@ -271,9 +278,24 @@ export function useEvmLaunch() {
         chain: robinhoodChain,
         transport: http(),
       });
-      const receipt = await publicClient.waitForTransactionReceipt({
-        hash: txHash,
-      });
+      // From here on the transaction is OUT. A receipt wait that times out or
+      // an RPC that drops the read says nothing about whether the market
+      // exists, so it must not surface as a plain failure the creator answers
+      // by pressing the button again: the error carries the hash, and both
+      // forms hold their submit off when they see one.
+      let receipt: Awaited<ReturnType<typeof publicClient.waitForTransactionReceipt>>;
+      try {
+        receipt = await publicClient.waitForTransactionReceipt({
+          hash: txHash,
+        });
+      } catch {
+        throw new EvmLaunchError(
+          "RECEIPT_UNKNOWN",
+          `Your launch transaction was sent (${txHash}) but Sigma could not confirm it. ` +
+            `It may be live. Do not launch again — check that transaction on the explorer first.`,
+          txHash
+        );
+      }
       if (receipt.status !== "success") {
         throw new EvmLaunchError(
           "TX_REVERTED",
@@ -297,9 +319,17 @@ export function useEvmLaunch() {
             // extra read, and the alternative is a positional decode of the
             // 18-field markets() tuple, which is the fragility E3 already had to
             // work around once.
-            const block = await publicClient.getBlock({
-              blockNumber: receipt.blockNumber,
-            });
+            // A failed block read must not lose a market that is already
+            // decoded: the record route treats the open time as optional and
+            // derives its own, so the launch is returned without it.
+            let blockTimestamp: bigint | null = null;
+            try {
+              blockTimestamp = (
+                await publicClient.getBlock({ blockNumber: receipt.blockNumber })
+              ).timestamp;
+            } catch {
+              blockTimestamp = null;
+            }
             return {
               // Lowercased: that is how evm/record stores the row's `mint`, so
               // the address the success pane shows (and the creator copies into
@@ -307,7 +337,8 @@ export function useEvmLaunch() {
               token: decoded.args.token.toLowerCase() as `0x${string}`,
               creator: decoded.args.creator,
               txHash,
-              tradingStartsAt: Number(block.timestamp) + delaySeconds,
+              tradingStartsAt:
+                blockTimestamp === null ? undefined : Number(blockTimestamp) + delaySeconds,
             };
           }
         } catch {
@@ -318,7 +349,9 @@ export function useEvmLaunch() {
 
       throw new EvmLaunchError(
         "NO_MARKET_EVENT",
-        "The transaction succeeded but no MarketCreated event was found."
+        `The transaction succeeded (${txHash}) but no MarketCreated event was found. ` +
+          `Do not launch again — check that transaction on the explorer first.`,
+        txHash
       );
     },
     [sendEvmEoaTransaction, requireLaunchpadAndCreator]

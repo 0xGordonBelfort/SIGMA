@@ -87,7 +87,29 @@ import { PairPicker } from "@/components/launchpad/PairPicker";
 import { pairRowsFor, type PairRow } from "@/lib/launchpad/pairTabs";
 import { availabilityForPair, HOLDERS_ON_PAIR_SENTENCE } from "@/lib/launchpad/pairAvailability";
 import { isPairMarket } from "@/lib/solana/launchSplit";
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { readFreshNativeUsdSync, useNativeUsd, useSolUsd } from "@/lib/launchpad/useSolUsd";
+// ── THE ROBINHOOD COIN PATH (2026-11-15) ───────────────────────────────────
+// The same move as the Solana path above, for the other chain: the console
+// signs the Robinhood launch itself through the ONE sequence the Terminal
+// composer runs (runEvmLaunchPipeline → useEvmLaunch.createSplitLaunch → the
+// record route), instead of linking out to a second form that carried none of
+// the fields typed here. The record body is built in that module and nowhere
+// else.
+import { EvmLaunchError, useEvmLaunch } from "@/lib/evm/useEvmLaunch";
+import {
+  describeEvmLaunchStep,
+  evmRecordFailureMessage,
+  retryEvmLaunchRecord,
+  runEvmLaunchPipeline,
+  type EvmLaunchOutcome,
+  type EvmLaunchPipelineStep,
+  type PendingEvmRecord,
+} from "@/lib/evm/evmLaunchPipeline";
+import { evmBigRedTriggerRaw, evmQuoteUsdPrice, type EvmBigRedTrigger } from "@/lib/evm/bigRedTrigger";
+import { isEvmLaunchpadConfigured } from "@/lib/evm/launchpadConfig";
+import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
+import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
+import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
 import { responseErrorCopy, thrownErrorCopy } from "@/lib/mint/viewerError";
 import { collectionBrandHref } from "@/lib/collections/href";
 // Zero Capital's figures (docs/zero-capital-launch-2026-11-06.md §3, §8) —
@@ -312,11 +334,35 @@ export function CreateConsole({
    *  reset it to the native coin) — shown under the picker. */
   const [pairNotice, setPairNotice] = useState<string | null>(null);
   const [launchStep, setLaunchStep] = useState<LaunchPipelineStep | null>(null);
+  /** The Robinhood pipeline's step — the EVM twin of `launchStep`. */
+  const [evmStep, setEvmStep] = useState<EvmLaunchPipelineStep | null>(null);
+  /** A Robinhood market that is LIVE but unrecorded, with the exact body that
+   *  records it. While this is held the button stays off — pressing Create
+   *  again would deploy (and pay for) a second market — and the error row
+   *  offers Retry recording instead. */
+  const [pendingEvmRecord, setPendingEvmRecord] = useState<PendingEvmRecord | null>(null);
+  const [retryingEvmRecord, setRetryingEvmRecord] = useState(false);
+  // A Robinhood create went out and this form can do nothing more about it:
+  // the record was refused for a reason a re-post cannot clear, or the
+  // transaction was broadcast and never confirmed. Either way a market may be
+  // LIVE, so the submit stays off for the rest of this visit — a second press
+  // would deploy and pay for a second market. Cleared only by leaving the page.
+  const [evmLiveUnrecorded, setEvmLiveUnrecorded] = useState(false);
   const sigma = useSigma();
+  const evmLaunch = useEvmLaunch();
+  // The wallet a Robinhood launch signs with — the embedded one, never
+  // whichever was connected last (useEvmLaunch refuses anything else: the
+  // creator address is set once, on chain). Read here only to say so at the
+  // button before a form is filled in; the hook is the gate.
+  const { linkedWallets } = usePrivySnapshot();
+  const evmWalletReady = findEmbeddedWallet(linkedWallets, "ethereum") !== null;
   // Warms the shared SOL/USD cache a Big Red TARGET_MCAP conversion reads
   // synchronously at submit (bigRedTargetLamportsForMcap); the value itself
   // is not shown here.
   useSolUsd();
+  // The same for ETH/USD on Robinhood, where the target is converted to wei
+  // at submit (evmBigRedTriggerRaw) from a rate read fresh out of this cache.
+  useNativeUsd(chain === "ROBINHOOD" ? "robinhood" : "solana");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** A neutral, non-error line under the button ("Wallet connected — press
@@ -462,7 +508,10 @@ export function CreateConsole({
     setChain(DEFAULT_CHAIN);
     setContract(null);
     setSplit({ dev: 0, team: 0, holders: 0 });
-    setError(null);
+    // While a Robinhood market is live and unrecorded the error row is the
+    // only text saying why the submit is off (and where the market is), so a
+    // tab switch must not wipe it.
+    if (!pendingEvmRecord && !evmLiveUnrecorded) setError(null);
   }
 
   /* A coin's split opens on the shape a legacy market pays — the whole leg
@@ -478,6 +527,10 @@ export function CreateConsole({
     // pair key means nothing to the Robinhood curve.
     setQuoteAssetKey(chain === "ROBINHOOD" ? "robinhood:native" : "solana:sol");
     setPairNotice(null);
+    // Pre-launch marketing is Solana-only: a switch left on from a Solana
+    // draft would keep the timer in its 24 h–21 d range under a control that
+    // is no longer on screen.
+    if (chain === "ROBINHOOD") setMarketingOn(false);
   }, [chain, kind]);
 
   /* O6: a holders share cannot ride on a pair market (the holders vault is
@@ -503,6 +556,19 @@ export function CreateConsole({
     const wallet = teamWallet.trim();
     if (!wallet || split.team === 0) {
       setTeamCheck(null);
+      return;
+    }
+    // ⚠️ THE WALLET HAS TO BE ON THE LAUNCH'S CHAIN, and only this screen
+    // knows which chain was picked: the check endpoint accepts both address
+    // shapes on purpose, so a Solana address on a Robinhood launch passes the
+    // badge rule and then cannot be paid — the curve takes an `address`. The
+    // Terminal composer's rule, and its sentence.
+    if (chain === "ROBINHOOD" && !EVM_ADDRESS_SHAPE.test(wallet)) {
+      setTeamCheck({
+        wallet,
+        status: "refused",
+        message: "A Robinhood launch pays its team wallet on Robinhood — paste an 0x… address.",
+      });
       return;
     }
     let alive = true;
@@ -545,7 +611,7 @@ export function CreateConsole({
       alive = false;
       clearTimeout(timer);
     };
-  }, [teamWallet, split.team]);
+  }, [teamWallet, split.team, chain]);
 
   /* The timer's range follows the marketing switch (founder 2026-11-08):
      0–24 h without an allocation, 24 h–21 d with one. Flipping the switch
@@ -557,6 +623,7 @@ export function CreateConsole({
 
   const available = CHAIN_AVAILABILITY[kind];
   const locked = chain === null;
+  const robinhoodInfo = launchChains.find((c) => c.chain === "robinhood") ?? null;
 
   /* ⚠️ THE DEPLOY NOTE IS ABOUT COLLECTIONS, SO IT ONLY APPLIES WHERE A
      COLLECTION IS BEING CREATED. /api/mint/chains reports the MINT adapter's
@@ -571,39 +638,60 @@ export function CreateConsole({
 
   /* The Solana coin path is live from this page (2026-11-07). */
   const solanaCoin = kind === "coins" && chain === "SOLANA";
+  /* And so is the Robinhood one (2026-11-15), through the EVM pipeline. Its
+     guards sit BESIDE the Solana ones below, each with the EVM rule, rather
+     than widening a Solana guard to cover both: the leg is 70 bps, the team
+     wallet is an 0x address, the target converts to wei, and there is no
+     opening buy and no pre-launch marketing to validate at all. */
+  const robinhoodCoin = kind === "coins" && chain === "ROBINHOOD";
+  const coin = solanaCoin || robinhoodCoin;
   // The metadata route's own limits (src/app/api/launchpad/metadata/route.ts):
   // name 2..32, ticker /^[A-Z0-9]{3,6}$/, description ≤ 400. Checked here so
-  // the button does not light over a row the route will refuse.
+  // the button does not light over a row the route will refuse. The Robinhood
+  // record route admits more, but the Terminal composer holds both chains to
+  // these, and a coin's name should not depend on which form created it.
   const coinFieldsOk =
-    !solanaCoin ||
+    !coin ||
     (name.trim().length >= 2 &&
       name.trim().length <= 32 &&
       COIN_TICKER_REGEX.test(symbol.trim()) &&
       description.trim().length <= COIN_DESCRIPTION_MAX);
   const splitBalanced =
-    !solanaCoin || split.dev + split.team + split.holders === creatorLegBps("SOLANA");
-  const teamWalletOk = !solanaCoin || split.team === 0 || teamCheck?.status === "ok";
+    (!solanaCoin || split.dev + split.team + split.holders === creatorLegBps("SOLANA")) &&
+    (!robinhoodCoin || split.dev + split.team + split.holders === creatorLegBps("ROBINHOOD"));
+  // On Robinhood "ok" already means an 0x address: the check effect refuses
+  // any other shape before it asks the server.
+  const teamWalletOk = !coin || split.team === 0 || teamCheck?.status === "ok";
   const marketingOk = !solanaCoin || !marketingOn || hashtag.trim().length > 0;
   const firstBuyOk =
     !solanaCoin ||
     contract === "zerocap" ||
     firstBuySol.trim() === "" ||
     (Number.isFinite(Number(firstBuySol)) && Number(firstBuySol) >= 0);
+  // Robinhood's target is a WHOLE-dollar figure (evmBigRedTriggerRaw takes a
+  // safe integer and scales it in BigInt), read the way the Terminal composer
+  // reads it.
+  const evmBigRedTargetUsd = parseInt(bigRed.targetMcap, 10);
   const bigRedOk =
-    !solanaCoin ||
-    contract !== "bigred" ||
-    bigRed.mode === "MANUAL" ||
-    (Number.isFinite(Number(bigRed.targetMcap)) && Number(bigRed.targetMcap) > 0);
+    (!solanaCoin ||
+      contract !== "bigred" ||
+      bigRed.mode === "MANUAL" ||
+      (Number.isFinite(Number(bigRed.targetMcap)) && Number(bigRed.targetMcap) > 0)) &&
+    (!robinhoodCoin ||
+      contract !== "bigred" ||
+      bigRed.mode === "MANUAL" ||
+      (Number.isSafeInteger(evmBigRedTargetUsd) && evmBigRedTargetUsd > 0));
   // ⚠️ THE CHAIN CAPS THE TIMER AT 24 HOURS TODAY (sigma_launchpad
   // MAX_LAUNCH_DELAY_SECONDS = 86_400, DelayTooLong; the metadata route
   // refuses launchTimerHours > 24 too). The marketing range above goes to 21
   // days by the founder's instruction; a value the program would refuse is
   // stopped HERE, before a grinded mint is claimed, never sent and failed.
-  const timerOk = !solanaCoin || launchHours <= LAUNCH_TIMER_CHAIN_MAX_HOURS;
+  // The Robinhood curve holds the same 24-hour cap (delaySeconds 0–86400).
+  const timerOk = !coin || launchHours <= LAUNCH_TIMER_CHAIN_MAX_HOURS;
   // Gold Standard IS a holders share (+ the Golden Hour). Sliding holders
   // back to 0 after picking it launched a dev-only split with no Gold config,
   // permanently — the split has no setter (audit F036).
-  const goldOk = !solanaCoin || contract !== "gold" || split.holders > 0;
+  const goldOk = !coin || contract !== "gold" || split.holders > 0;
   // The collection route's own schema: supply a positive integer, price a
   // finite non-negative USD figure (blank = free). An empty supply went out as
   // 0 and came back a bare INVALID_BODY (audit F149).
@@ -620,10 +708,10 @@ export function CreateConsole({
       Number.isFinite(priceNum) &&
       priceNum >= 0 &&
       priceNum <= NFT_MAX_PRICE_USD);
-  // Only the Solana coin and the collection submits write the Sigma page
-  // (saveSigmaPage); the Robinhood coin and pre-sale hand off to the
-  // Terminal composer, which never sees these fields (wave 2 of F035).
-  const savesPage = solanaCoin || (kind === "nfts" && chain === "SOLANA");
+  // Only the coin and the collection submits write the Sigma page
+  // (saveSigmaPage); the pre-sale hands off to the Terminal composer, which
+  // never sees these fields (wave 2 of F035).
+  const savesPage = coin || (kind === "nfts" && chain === "SOLANA");
   // The @handle is OPTIONAL: leave it blank to keep your current one. A typed
   // handle must check out, because it is claimed on submit (audit F035).
   const handleOk = handle.trim() === "" || handleState.kind === "ok";
@@ -655,8 +743,13 @@ export function CreateConsole({
                       composer runs (2026-11-07). Gold Standard, Big Red and
                       Zero Capital launch from here; Bagwork's door opens but
                       its create path has no builder (BAGWORK_NOT_WIRED).
-       Coins/Robinhood, Pre-sale → still the Terminal composer (its EVM hook
-                      and presale fields are not mirrored here yet).
+       Coins/Robinhood → runEvmLaunchPipeline, signed by the Sigma embedded
+                      EVM wallet — the SAME sequence the Terminal composer
+                      runs (2026-11-15). Gold Standard and Big Red launch
+                      from here; Zero Capital is Solana-only, and there is no
+                      opening buy and no pre-launch marketing on this chain.
+       Pre-sale     → still the Terminal composer (its presale fields are not
+                      mirrored here yet).
        Hybrids      → the 404 contract is specified, not deployed, and the peg
                       has no data model. Nothing to post to.
 
@@ -685,6 +778,24 @@ export function CreateConsole({
             : contract === "zerocap" && !isZerocapProgramConfiguredRaw()
               ? { enabled: false, reason: ZEROCAP_NOT_DEPLOYED_HERE }
               : { enabled: true }
+      : robinhoodCoin
+        ? // The chain-level refusals first: with no contract deployed here, or
+          // a paused curve, no pick could launch — the server's own sentence
+          // where it has answered. The hook refuses all of these again before
+          // signing; this is the early word, not the gate.
+          robinhoodInfo && !robinhoodInfo.available
+          ? { enabled: false, reason: robinhoodInfo.reason ?? ROBINHOOD_NOT_DEPLOYED_HERE }
+          : !isEvmLaunchpadConfigured()
+            ? { enabled: false, reason: ROBINHOOD_NOT_DEPLOYED_HERE }
+            : contract === null
+              ? { enabled: false, reason: "Pick a contract." }
+              : contract === "bagwork"
+                ? { enabled: false, reason: BAGWORK_NOT_WIRED }
+                : contract === "zerocap"
+                  ? { enabled: false, reason: ZEROCAP_SOLANA_ONLY }
+                  : !evmWalletReady
+                    ? { enabled: false, reason: ROBINHOOD_NEEDS_SIGMA_WALLET }
+                    : { enabled: true }
       : kind === "presale" && chain === "ROBINHOOD"
         ? {
             // The Terminal composer refuses a Robinhood pre-sale ("presale
@@ -693,27 +804,26 @@ export function CreateConsole({
             enabled: false,
             reason: "Robinhood pre-sales aren't available yet — pick Solana for a pre-sale.",
           }
-      : kind === "coins" || kind === "presale"
+      : kind === "presale"
         ? {
             enabled: false,
             reason:
-              kind === "presale"
-                ? "A pre-sale signs on-chain with your connected wallet — that step still runs in the Terminal composer."
-                : "A Robinhood launch signs with the EVM hook — that step still runs in the Terminal composer.",
-            href:
-              kind === "presale"
-                ? "/launchpad?create=presale"
-                : // The chain rides along so the composer opens on Robinhood,
-                  // not on its Solana default (audit F150).
-                  `/launchpad?create=coin${chain === "ROBINHOOD" ? "&chain=robinhood" : ""}`,
+              "A pre-sale signs on-chain with your connected wallet — that step still runs in the Terminal composer.",
+            href: "/launchpad?create=presale",
           }
+      : kind === "coins"
+        ? // Both offered chains are handled above; this is the dimmed form
+          // before a chain is picked.
+          { enabled: false, reason: "Pick a chain." }
         : {
             enabled: false,
             reason:
               "The 404 contract isn't deployed yet, so a hybrid can't be created from anywhere today.",
           };
 
-  const canSubmit = !locked && fieldsReady && submitState.enabled && !busy && !created;
+  // `pendingEvmRecord`: a Robinhood market is already live and only its
+  // record is missing — the button must not be the way to deploy another.
+  const canSubmit = !locked && fieldsReady && submitState.enabled && !busy && !created && !pendingEvmRecord && !evmLiveUnrecorded;
 
   const submitLabel = useMemo(() => {
     if (kind === "coins") return "Create token";
@@ -1039,6 +1149,211 @@ export function CreateConsole({
     }
   }
 
+  /** THE ROBINHOOD COIN PATH — the Terminal composer's submit, basic.
+   *
+   *  The same checks that composer runs before it signs, in its order — the
+   *  pair, the split rule (validateLaunchSplit, chain "robinhood"), Big Red's
+   *  config and its target's conversion to the market's quote units — then
+   *  ONE dispatch (runEvmLaunchPipeline): the create, signed by the Sigma
+   *  embedded EVM wallet, and the record. The graphics were uploaded as they
+   *  were dropped, so they ride as URLs. There is no opening buy on this
+   *  chain (createLaunchSplit only) and no pre-launch marketing (the record
+   *  route refuses it), so neither is read here. Bagwork and Zero Capital
+   *  never reach this function (submitState). */
+  async function submitRobinhoodCoin() {
+    if (!robinhoodCoin || contract === null || contract === "bagwork" || contract === "zerocap") return;
+    setNotice(null);
+    // A market from the last submit is live but unrecorded: submitting again
+    // would deploy (and pay for) a SECOND market. Point at the retry instead.
+    if (pendingEvmRecord) {
+      setError(evmRecordFailureMessage(pendingEvmRecord.token, null, true));
+      return;
+    }
+    setError(null);
+    if (contract === "gold" && split.holders === 0) {
+      setError("Gold Standard needs a holders share above 0.");
+      return;
+    }
+    // The picker greys every pair the curve cannot hold, but `disabled` is a
+    // DOM affordance, not a gate — ask the same derivation again here.
+    const pickedPair = pairRowsFor("robinhood").find((p) => p.key === quoteAssetKey);
+    const quote = quoteAssetByKey(quoteAssetKey);
+    if (!pickedPair || !quote) {
+      setError(`Unknown quote asset "${quoteAssetKey}". Pick a pair to continue.`);
+      return;
+    }
+    const pairAvail = availabilityForPair(pickedPair, { holdersShare: split.holders > 0 });
+    if (!pairAvail.selectable) {
+      setError(
+        `${pickedPair.symbol} can't be the pair: ${pairAvail.reasons.map((r) => r.replace(/\.\s*$/, "")).join("; ")}.`
+      );
+      return;
+    }
+    const splitInput: LaunchSplitInput = { teamBps: split.team, devBps: split.dev, holdersBps: split.holders };
+    const team = split.team > 0 ? teamWallet.trim() : null;
+    const refusal = validateLaunchSplit({
+      chain: "robinhood",
+      split: splitInput,
+      teamWallet: team,
+      // The curve refuses the creator's own wallet as the team wallet; the
+      // EVM hook checks its own embedded wallet before encoding.
+      creatorWallet: null,
+      hourUtc: split.holders > 0 ? goldHourUtc : NO_GOLD_HOUR,
+      // Every Robinhood market is priced in the chain's native coin; the
+      // curve has no fixed-raise mode and no marketing bolt-on.
+      pairMarket: false,
+      presaleFixed: false,
+      marketing: null,
+    });
+    if (refusal) {
+      setError(refusal.message);
+      return;
+    }
+    const bigRedOn = contract === "bigred";
+    // Big Red redirects the DEV share only (O3) and its buyback share becomes
+    // the vault's `immutable buybackBps` — permanent, so a value outside the
+    // slider's range is refused rather than rounded. Guards the state, not
+    // the control.
+    if (bigRedOn && split.dev === 0) {
+      setError(
+        "Big Red redirects your dev share, and this split gives the dev 0 bps — there is nothing to redirect. Give the dev a share, or pick Gold Standard."
+      );
+      return;
+    }
+    if (bigRedOn && !(bigRed.buybackBps >= BIG_RED_BUYBACK_BPS_MIN && bigRed.buybackBps <= BIG_RED_BUYBACK_BPS_MAX)) {
+      setError("Big Red's buyback share must be between 20% and 80%.");
+      return;
+    }
+    // ── BIG RED'S TRIGGER, IN THE MARKET'S QUOTE UNITS ──
+    // The vault's `autoTriggerMarketCap` is immutable and compared in quote
+    // base units (wei on native ETH). Converted once, here, at a rate read
+    // FRESH — never the display hook's last good price, which survives an
+    // oracle outage; with no rate there is no honest conversion and the
+    // launch is refused rather than signed as manual.
+    let bigRedTrigger: EvmBigRedTrigger | null = null;
+    if (bigRedOn && bigRed.mode === "TARGET_MCAP") {
+      const t = evmBigRedTriggerRaw({
+        quote,
+        targetMcapUsd: evmBigRedTargetUsd,
+        quoteUsd: evmQuoteUsdPrice(quote, quote.class === "native" ? readFreshNativeUsdSync("robinhood") : null),
+      });
+      if (!t.ok) {
+        setError(`${t.reason} Try again shortly, or switch Big Red to Manual trigger.`);
+        return;
+      }
+      bigRedTrigger = t.trigger;
+    }
+
+    // The record route refuses an unparseable social link AFTER the market is
+    // deployed, and no retry clears that — so the same test runs here, before
+    // anything is signed.
+    const xUrl = socialUrl("x", socials.x);
+    const webUrl = socialUrl("web", socials.website);
+    for (const [label, u] of [["X link", xUrl], ["Website", webUrl]] as const) {
+      if (u === undefined) continue;
+      let ok = u.length <= 600;
+      try {
+        const parsed = new URL(u);
+        ok = ok && (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname.length > 0;
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
+        setError(`${label} isn't a valid link — fix it or clear it before launching.`);
+        return;
+      }
+    }
+
+    setBusy(true);
+    setEvmStep(null);
+    try {
+      const outcome = await runEvmLaunchPipeline(
+        {
+          name: name.trim(),
+          ticker: symbol.trim().toUpperCase(),
+          tagline: taglineFrom(description, name),
+          description: description.trim(),
+          image: null,
+          banner: null,
+          imageUrl: artUrl,
+          bannerUrl,
+          launchTimerHours: launchHours,
+          split: splitInput,
+          teamWallet: team,
+          goldHourUtc,
+          bigRed: {
+            buybackBps: bigRedOn ? bigRed.buybackBps : 0,
+            mode: bigRed.mode,
+            autoTrigger: bigRedTrigger,
+            targetMcapUsd: bigRedTrigger ? evmBigRedTargetUsd : null,
+          },
+          quoteKey: quoteAssetKey,
+          // The Solana path's community defaults: a chat, no gate (so no
+          // minimum hold is sent — the route stores 0).
+          chatEnabled: true,
+          gated: false,
+          twitterUrl: xUrl,
+          websiteUrl: webUrl,
+          tokenizedAgent: false,
+        },
+        evmLaunch,
+        setEvmStep
+      );
+      await finishEvmLaunch(outcome);
+    } catch (e) {
+      // Thrown before the create landed, so nothing is live and the button
+      // may be pressed again — EXCEPT when the error carries a transaction
+      // hash: that create was broadcast and could not be confirmed, so the
+      // market may exist and the submit is held off.
+      if (e instanceof EvmLaunchError && e.txHash) setEvmLiveUnrecorded(true);
+      setError(e instanceof Error ? e.message : "The launch failed.");
+      setBusy(false);
+    } finally {
+      setEvmStep(null);
+    }
+  }
+
+  /** What a Robinhood launch's outcome does to the page — the first try and
+   *  every retry. Recorded: the same finish as the Solana path. Unrecorded:
+   *  the market is LIVE, so the sentence names its address, and the body is
+   *  kept only when re-posting it can help (which is also what keeps the
+   *  button off). */
+  async function finishEvmLaunch(outcome: EvmLaunchOutcome) {
+    if (outcome.status === "unrecorded") {
+      setPendingEvmRecord(outcome.pending);
+      // No body kept = a re-post cannot help. The market is still live, so
+      // the submit must not come back with the form still filled in.
+      if (!outcome.pending) setEvmLiveUnrecorded(true);
+      setError(outcome.message);
+      setBusy(false);
+      return;
+    }
+    setPendingEvmRecord(null);
+    setError(null);
+    const pageWarning = await saveSigmaPage();
+    // A clean finish navigates, and the button stays off until it does (as
+    // on the Solana path): with the kept body just cleared, a press in that
+    // moment would deploy a second market.
+    setBusy(!pageWarning);
+    finishCreate(`/c/${outcome.token}`, "Go to your coin", pageWarning ? [pageWarning] : []);
+  }
+
+  /** Re-post the kept record body for a market that is already live. */
+  async function retryEvmRecord() {
+    const pending = pendingEvmRecord;
+    if (!pending || retryingEvmRecord) return;
+    // Held busy across the retry: a recorded outcome clears the kept body and
+    // then saves the Sigma page, and without this the submit would be live
+    // over a just-recorded market for the length of that request.
+    setBusy(true);
+    setRetryingEvmRecord(true);
+    try {
+      await finishEvmLaunch(await retryEvmLaunchRecord(pending));
+    } finally {
+      setRetryingEvmRecord(false);
+    }
+  }
+
   return (
     <div
       className={cn(
@@ -1183,6 +1498,7 @@ export function CreateConsole({
             if (!canSubmit) return;
             if (kind === "nfts") void submitCollection();
             else if (solanaCoin) void submitCoin();
+            else if (robinhoodCoin) void submitRobinhoodCoin();
           }}
         >
         <fieldset
@@ -1327,18 +1643,29 @@ export function CreateConsole({
                 }}
                 pairNotice={pairNotice}
               />
-              <MarketingBoltOn
-                on={marketingOn}
-                setOn={setMarketingOn}
-                pct={mktPct}
-                setPct={setMktPct}
-                windowIdx={mktWindow}
-                setWindowIdx={setMktWindow}
-                ticker={hashtag}
-                setHashtag={setHashtag}
-                hashtagPlaceholder={symbol.trim() || "PEPE"}
-              />
-              {marketingOn ? <GrindScoring hashtag={hashtag} /> : null}
+              {/* Pre-launch marketing is Solana-only for now: the Robinhood
+                  curve has no allocation vault and the record route refuses
+                  one (MARKETING_SOLANA_ONLY). Said in place of a switch that
+                  would be dropped at submit. */}
+              {chain === "ROBINHOOD" ? (
+                <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+                  <FieldLabel>Pre-launch marketing</FieldLabel>
+                  <p className="text-[12.5px] leading-snug text-[#6f776f]">{MARKETING_SOLANA_ONLY}</p>
+                </div>
+              ) : (
+                <MarketingBoltOn
+                  on={marketingOn}
+                  setOn={setMarketingOn}
+                  pct={mktPct}
+                  setPct={setMktPct}
+                  windowIdx={mktWindow}
+                  setWindowIdx={setMktWindow}
+                  ticker={hashtag}
+                  setHashtag={setHashtag}
+                  hashtagPlaceholder={symbol.trim() || "PEPE"}
+                />
+              )}
+              {marketingOn && chain !== "ROBINHOOD" ? <GrindScoring hashtag={hashtag} /> : null}
             </>
           ) : null}
 
@@ -1419,7 +1746,11 @@ export function CreateConsole({
               )}
             >
               {busy ? <Loader2 size={15} className="animate-spin" /> : null}
-              {busy && launchStep ? describeStep(launchStep) : submitLabel}
+              {busy && launchStep
+                ? describeStep(launchStep)
+                : busy && evmStep
+                  ? describeEvmLaunchStep(evmStep)
+                  : submitLabel}
             </button>
             {/* Why the button is off, in priority order: a product that
                 cannot be created at all outranks a field that is not filled
@@ -1442,21 +1773,21 @@ export function CreateConsole({
               </span>
             ) : !locked && !fieldsReady ? (
               <span className="text-[12.5px] text-[#6f776f]">
-                {solanaCoin && !coinFieldsOk
+                {coin && !coinFieldsOk
                   ? "Name 2–32 characters, ticker 3–6 letters or digits, description up to 400 characters."
-                  : solanaCoin && !splitBalanced
+                  : coin && !splitBalanced
                     ? "The three fee sliders must add up to your whole leg."
-                    : solanaCoin && !teamWalletOk
+                    : coin && !teamWalletOk
                       ? "A team share needs an eligible team wallet."
                       : solanaCoin && !marketingOk
                         ? "Pre-launch marketing needs the grind hashtag above."
-                        : solanaCoin && !bigRedOk
+                        : coin && !bigRedOk
                           ? "Enter Big Red's target market cap, or switch it to Manual."
                           : solanaCoin && !firstBuyOk
                             ? "The opening buy must be a SOL amount, or left empty."
-                            : solanaCoin && !timerOk
+                            : coin && !timerOk
                               ? `The program accepts a launch timer of up to ${LAUNCH_TIMER_CHAIN_MAX_HOURS} hours today — bring it down to launch, or wait for the longer window to ship on chain.`
-                              : solanaCoin && !goldOk
+                              : coin && !goldOk
                                 ? "Gold Standard needs a holders share above 0."
                                 : !nftFieldsOk
                                   ? `Supply must be a whole number from 1 to ${NFT_MAX_SUPPLY.toLocaleString()}, and the price a dollar amount (blank for free).`
@@ -1475,6 +1806,19 @@ export function CreateConsole({
               <AlertTriangle size={12} className="mt-px shrink-0" />
               {error}
             </p>
+          ) : null}
+          {/* A Robinhood market that is live but unrecorded: the only action
+              offered is re-posting the SAME record — never a second create. */}
+          {pendingEvmRecord ? (
+            <button
+              type="button"
+              onClick={() => void retryEvmRecord()}
+              disabled={retryingEvmRecord}
+              className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-400/40 bg-rose-500/10 px-3.5 text-[12.5px] font-bold text-rose-100 transition-colors hover:bg-rose-500/20 disabled:opacity-60"
+            >
+              {retryingEvmRecord ? <Loader2 size={12} className="animate-spin" /> : null}
+              {retryingEvmRecord ? "Recording…" : "Retry recording"}
+            </button>
           ) : null}
           {notice ? (
             <p role="status" className="mt-2.5 text-[12.5px] leading-snug text-[#8a938a]">
@@ -2707,6 +3051,18 @@ const ZEROCAP_SOLANA_ONLY = "Zero Capital launches on Solana only for now.";
 const ZEROCAP_NOT_DEPLOYED_HERE =
   "Zero Capital isn't deployed on this cluster yet (NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID is unset).";
 
+/** Robinhood's reasons at the submit row. The first is useEvmLaunch's own
+ *  LAUNCHPAD_NOT_DEPLOYED sentence, shown when the server's feed has not
+ *  answered with its own; the second is its NO_EVM_WALLET refusal, said
+ *  before the form is filled in rather than after. */
+const ROBINHOOD_NOT_DEPLOYED_HERE = "The Robinhood launchpad contract is not deployed in this environment.";
+const ROBINHOOD_NEEDS_SIGMA_WALLET =
+  "A Robinhood launch signs with your Sigma embedded EVM wallet, and none is available yet — sign in, or give it a moment to load.";
+/** The Terminal composer's sentence for the same locked step. */
+const MARKETING_SOLANA_ONLY = "Pre-launch marketing is Solana-only for now.";
+/** A Robinhood team wallet's shape — the curve takes an `address`. */
+const EVM_ADDRESS_SHAPE = /^0x[0-9a-fA-F]{40}$/;
+
 /** The metadata route's limits for a coin row (src/app/api/launchpad/metadata/
  *  route.ts) — mirrored so the button never lights over a row it will refuse. */
 const COIN_TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
@@ -3012,7 +3368,7 @@ function ContractStep({
                   id="create-team-wallet"
                   value={teamWallet}
                   onChange={(e) => setTeamWallet(e.target.value.trim())}
-                  placeholder="Solana address — not your own"
+                  placeholder={chain === "ROBINHOOD" ? "0x… address — not your own" : "Solana address — not your own"}
                   spellCheck={false}
                   className={cn(INPUT, "font-mono text-[13.5px]")}
                 />
@@ -3056,8 +3412,10 @@ function ContractStep({
           <p className="text-[12.5px] leading-snug text-[#6f776f]">
             Big Red routes your dev share into a buyback that fires at a target
             you set. On chain it is a buyback share plus that target; it must
-            work on every pool, including stock-paired ones. Armed in a second
-            transaction right after the launch.
+            work on every pool, including stock-paired ones.{" "}
+            {chain === "ROBINHOOD"
+              ? "Armed in the same transaction as the launch."
+              : "Armed in a second transaction right after the launch."}
           </p>
           <div className="mt-2.5 flex flex-wrap gap-2">
             {(
@@ -3095,7 +3453,9 @@ function ContractStep({
                 />
               </Field>
               <p className="mt-1 text-[12px] leading-snug text-[#6f776f]">
-                Converted to pool reserves at the live SOL rate when you sign; refused if the rate is down.
+                {chain === "ROBINHOOD"
+                  ? "A whole-dollar figure, converted to ETH at the live rate when you sign; refused if the rate is down."
+                  : "Converted to pool reserves at the live SOL rate when you sign; refused if the rate is down."}
               </p>
             </div>
           ) : null}
@@ -3162,8 +3522,10 @@ function ContractStep({
         </div>
       ) : null}
 
-      {/* ── The opening buy — bundled into the create (t35u); not for Zero Capital ── */}
-      {picked === "gold" || picked === "bigred" ? (
+      {/* ── The opening buy — bundled into the create (t35u); not for Zero
+          Capital, and not on Robinhood: createLaunchSplit carries no buy, so
+          a field here would collect an amount nothing spends. ── */}
+      {chain !== "ROBINHOOD" && (picked === "gold" || picked === "bigred") ? (
         <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
           <Field label="Opening buy (SOL, optional)" htmlFor="create-first-buy">
             <input
@@ -3315,7 +3677,9 @@ function HybridFields() {
  *  LIVE on the Solana coin path (2026-11-07): the bolt-on rides the split
  *  create as `marketing: MarketingInput` in Open mode — anyone tagging the
  *  grind hashtag farms it (submitCoin). The Whitelist and Founder-curated
- *  modes, and the Robinhood / pre-sale paths, stay the Terminal composer's.
+ *  modes, and the pre-sale path, stay the Terminal composer's. Robinhood has
+ *  no allocation at all (MARKETING_SOLANA_ONLY) and renders that sentence in
+ *  place of this switch.
  *  The "Coming" marker is gone with the founder's 2026-11-07 instruction. */
 const MARKETING_TOGGLE_COPY =
   "Add a marketing allocation. A token vault unlocks as you hit your wallet threshold — if you don't reach it in your chosen window, the allocation burns automatically.";

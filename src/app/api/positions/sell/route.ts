@@ -16,6 +16,7 @@ import {
   type SigmaChain,
 } from "@/lib/wallets/chains";
 import { MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
+import { crossChainTradingRefusal } from "@/lib/execution/crossChainGate";
 
 // POST /api/positions/sell — price and build a same-chain sell into the USD
 // balance. Returns CALLDATA ONLY. Nothing is signed and nothing is broadcast.
@@ -54,6 +55,9 @@ export async function POST(req: Request) {
   if (!user) {
     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
   }
+
+  const gated = crossChainTradingRefusal();
+  if (gated) return gated;
 
   let body: z.infer<typeof BodySchema>;
   try {

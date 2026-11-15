@@ -17,3 +17,13 @@ export const DEFAULT_SLIPPAGE_BPS = DEFAULT_SLIPPAGE_PCT * 100;
 export const MAX_SLIPPAGE_PCT = 50;
 /** The same ceiling, in basis points. */
 export const MAX_SLIPPAGE_BPS = MAX_SLIPPAGE_PCT * 100;
+
+/** A stored or typed slippage percent, made safe to trade with: a missing,
+ *  non-finite, zero or negative value reads as the default, and anything above
+ *  the ceiling reads as the ceiling. Both client stores (trade presets, Quick
+ *  Buy) pass through this on read AND write, so no browser can carry a value
+ *  the ceiling does not allow. */
+export function clampSlippagePct(v: unknown): number {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return DEFAULT_SLIPPAGE_PCT;
+  return Math.min(MAX_SLIPPAGE_PCT, v);
+}

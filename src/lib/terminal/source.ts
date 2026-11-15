@@ -318,6 +318,9 @@ export function mapApiTokenToEntry(
     trades: api.tradeCount ?? 0,
     diamonds: api.engagement.diamonds,
     hearts: api.engagement.hearts,
+    // The board route sends zeros for every holder / risk / dev field (no
+    // indexer yet). Flag them so the row prints "—" instead of a "safe" 0.
+    riskUnmeasured: true,
     insiderPct: api.risk.insiderPct,
     devWallet: truncWallet(devWalletAddress),
     devWalletAddress,
