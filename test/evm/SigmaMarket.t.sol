@@ -355,12 +355,12 @@ contract SigmaMarketTest is MarketTestBase {
         m.buy{value: 20 ether}(token, 1, address(0), MAXD);
         m.graduate(token);
 
+        // Permissionless (pump.fun parity): a plain buyer migrates.
         vm.prank(BUYER);
-        vm.expectRevert(SigmaMarket.NotAuthority.selector);
-        m.migrate(token);
-
-        vm.prank(AUTHORITY);
         address pool = m.migrate(token);
+        vm.prank(AUTHORITY);
+        vm.expectRevert(SigmaMarket.AlreadyGraduated.selector);
+        m.migrate(token);
         assertEq(SigmaPool(payable(pool)).launchpad(), address(m), "the pool's launchpad is the market");
         assertTrue(SigmaPool(payable(pool)).seeded());
         (address tw, uint16 t,) = SigmaPool(payable(pool)).launchSplit();

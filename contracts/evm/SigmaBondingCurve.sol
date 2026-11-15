@@ -1469,7 +1469,13 @@ contract SigmaBondingCurve {
     /// the pool through `poolFactory`, exactly as migrateStalled does, so a
     /// wrong destination is not expressible. Selector changed to
     /// migrate(address). Returns the pool it deployed (also on Market.pool).
-    function migrate(address token) external nonReentrant onlyAuthority returns (address pool) {
+    ///
+    /// PERMISSIONLESS (founder spec 2026-11-13: match pump.fun). Anyone may
+    /// call it once the market has graduated. The caller chooses nothing: the
+    /// pool comes from the immutable poolFactory, the amounts from this
+    /// market's own reserves, and the dev-share recipient from the market's
+    /// creation-time record. No pause check, by the same spec.
+    function migrate(address token) external nonReentrant returns (address pool) {
         pool = _deployPool(token);
         _migrateInto(token, pool);
     }

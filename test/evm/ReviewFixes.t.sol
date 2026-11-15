@@ -299,15 +299,19 @@ contract ReviewFixesTest is MarketTestBase {
         assertEq(recorded, p, "the market records the factory pool");
     }
 
-    function test_Migrate_OnlyAuthority_AndOnlyOnce() public {
+    function test_Migrate_Permissionless_AndOnlyOnce() public {
         address t = _plain();
         _sellOut(t);
         m(t).graduate(t);
+        // A stranger can migrate a graduated market (pump.fun parity) ...
         vm.prank(STRANGER);
-        vm.expectRevert(SigmaMarket.NotAuthority.selector);
+        address pool = m(t).migrate(t);
+        assertTrue(SigmaPool(payable(pool)).seeded(), "stranger's migrate seeded the pool");
+        // ... and a second migrate, by anyone, is refused.
+        vm.prank(STRANGER);
+        vm.expectRevert(SigmaMarket.AlreadyGraduated.selector);
         m(t).migrate(t);
-        m(t).migrate(t);
-        vm.expectRevert();
+        vm.expectRevert(SigmaMarket.AlreadyGraduated.selector);
         m(t).migrate(t);
     }
 
