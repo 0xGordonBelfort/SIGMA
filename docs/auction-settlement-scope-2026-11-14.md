@@ -90,7 +90,7 @@ Checked against the working tree at cd12a94a. That is one comment-only commit pa
    - Settle emits events.
 5. **`cancel`.** Seller only, and only while `bid_count == 0`.
 6. **`refund_unsold` (added after the adversarial review).** Permissionless after `end_ts`, only when the reserve was NOT met: it credits the losing top bid to its bidder's ledger with no asset transfer, so that refund never waits on the asset's return to the seller. It is not an abort: a sale can never be refunded.
-7. **No `abort_undeliverable` (decision 7).** If `settle` fails because delivery is blocked, the transaction reverts as a whole. The bid stays escrowed, the seller is not paid, and the auction account stays open (there is no state field: an open account past `end_ts` is an unsettled auction). The crank retries `settle` automatically on every run until it lands. Anyone can also retry it at any time, because settle is permissionless. A run that has failed many times raises an alert; it does not stop retrying. See §8a conflict B for the case where the block is permanent.
+7. **No `abort_undeliverable` (decision 7).** If `settle` fails because delivery is blocked, the transaction reverts as a whole. The bid stays escrowed, the seller is not paid, and the auction account stays open (there is no state field: an open account past `end_ts` is an unsettled auction). The crank retries `settle` automatically on every run until it lands. Anyone can also retry it at any time, because settle is permissionless. A run that has failed many times raises an alert; it does not stop retrying. See §8a conflict B for the case where the block is permanent. **Superseded 2026-11-15 (founder, D6):** retry for 24 h, then an automatic `unwind` returns the asset to the seller and the bid to the bidder. Needs a program change; see `docs/auction-p0-app-work-2026-11-14.md` §11.2.
 
    Payment and delivery happen together in one transaction, so a blocked delivery can never pay the seller without delivering the asset.
 
@@ -210,7 +210,7 @@ No instruction gives the config authority access to escrowed assets or funds. Er
 4. **Settle and crank fees.** Margin-driven and set in env. The founder holds the crank keypair secret.
 5. **Config authority.** The founder holds it on a dedicated key. No multisig.
 6. **Metadata.** The `ImmutableMetadata` plugin is a hard listing gate. Reveal happens at settlement, after purchase, never before. See §8a conflict A.
-7. **No `abort_undeliverable`.** Delivery retries automatically until it lands. See §8a conflict B.
+7. **No `abort_undeliverable`.** Delivery retries automatically until it lands. See §8a conflict B. **Superseded 2026-11-15 (founder, D6):** retry for 24 h, then an automatic `unwind` returns the asset to the seller and the bid to the bidder. Needs a program change; see `docs/auction-p0-app-work-2026-11-14.md` §11.2.
 8. **Anti-snipe hard cap.** The hard end is the original end plus 24 hours.
 9. **DIAMONDS.** 100 bps "either direction". A lapsed claim refunds the winner. See §8b.
 10. **SOL memo NFT auction path.** Deleted from the code entirely. Nothing is live: zero `Auction` rows, checked 2026-11-14.

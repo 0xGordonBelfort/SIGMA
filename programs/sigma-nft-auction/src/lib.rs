@@ -6,7 +6,10 @@
 //! ## What "settled" means here
 //!
 //! 1. The winner receives the asset. If delivery is blocked, the winning bid
-//!    stays escrowed and nobody is paid until delivery lands.
+//!    stays escrowed and nobody is paid until delivery lands, for at most the
+//!    listing's unwind delay (24 h by default). After that the sale is OFF:
+//!    `unwind` returns the bid to the bidder and `settle` returns the asset to
+//!    the seller (founder D6, 2026-11-15).
 //! 2. The seller receives the price minus Sigma's 1% minus the creator
 //!    royalty. That cut is paid to the collection's `sigma-nft-royalty`
 //!    config PDA, whose own permissionless `split` divides it exactly.
@@ -16,16 +19,22 @@
 //! 4. Neither the config authority nor the seller can redirect escrowed SOL,
 //!    take the escrowed asset, or pick the outcome of a live auction. The config authority can
 //!    pause NEW listings, rotate itself, name the treasury that new listings
-//!    must match, and tune two NEW-listing parameters. Nothing else. No
+//!    must match, and tune three NEW-listing parameters (duration floor,
+//!    anti-snipe window, unwind delay; the last two are snapshotted per
+//!    listing). Nothing else. No
 //!    instruction lets it touch an escrowed asset or escrowed SOL.
 //!    What this program CANNOT stop (§8a B, accepted): the collection's update
 //!    authority, or an UpdateDelegate on the collection, can add an
 //!    authority-managed plugin that vetoes transfers. Sigma's own NFT mint key
 //!    is such a delegate on collections that enabled public mint
 //!    (src/lib/solana/nftCore.ts). Such a veto can DELAY delivery and keep a
-//!    winning bid escrowed until it is removed. It cannot move any lamport or
-//!    the asset elsewhere. A bidder who lost on the reserve is not held behind
-//!    it: `refund_unsold` returns their bid with no asset transfer.
+//!    winning bid escrowed until it is removed, and since D6 for no longer than
+//!    the unwind delay: `unwind` then returns the bid with no asset transfer.
+//!    It cannot move any lamport or the asset elsewhere. A bidder who lost on
+//!    the reserve is not held behind it either: `refund_unsold` returns their
+//!    bid with no asset transfer. The veto still holds the ASSET (it blocks
+//!    the return to the seller too) until it is removed; the money never
+//!    waits on it.
 //!    Also accepted (scope §6, decision 5): whoever holds the UPGRADE
 //!    authority can replace this program and so reach the escrow. That is a
 //!    property of every upgradeable program, not something this code can
@@ -48,12 +57,20 @@
 //!   records a SHA-256 of the final metadata JSON (`metadata_hash`). The app's
 //!   reveal route WILL serve only JSON that matches it, only after settlement
 //!   (P0 app work, not built yet: today nothing off-chain checks the hash).
-//! - §8.7 / §8a B: there is NO abort instruction. A blocked delivery makes
-//!   `settle` revert as a whole, so the bid stays escrowed and the seller is
-//!   unpaid. Settle is permissionless and is retried until it lands; the
-//!   off-chain crank alerts. Residual risk: a collection authority who adds a
-//!   transfer-vetoing plugin mid-auction keeps the bid stuck until the plugin
-//!   is removed. This is disclosed and accepted.
+//! - §8.7 / §8a B, as REVISED by D6 (2026-11-15; docs/auction-p0-app-work-
+//!   2026-11-14.md §11.2): a blocked delivery makes `settle` revert as a
+//!   whole, so the bid stays escrowed and the seller is unpaid. Settle is
+//!   permissionless and is retried, but only until `end_ts +
+//!   unwind_delay_secs` (24 h by default, snapshotted at listing). From that
+//!   second on, the SALE path of `settle` is refused (`SettleWindowClosed`)
+//!   and the permissionless `unwind` opens: the top bid goes to its bidder's
+//!   ledger and the auction is marked unwound, so `settle` then runs the
+//!   no-sale path and returns the asset to the seller. Each side keeps its
+//!   own; nothing is partial. The two windows meet at one second and never
+//!   overlap, so a sale and an unwind can never both land.
+//!   Accepted cost: a seller who is also the collection authority can add a
+//!   transfer veto, sit out the delay and so back out of a sale. The bidder
+//!   is made whole; the sale is lost.
 //! - §8.8 The hard end is the original end plus 24 hours. Anti-snipe never
 //!   extends past it.
 //! - §8.11 Big Red has nothing to do with NFTs. This program has no Big Red
@@ -102,6 +119,15 @@ pub const DEFAULT_ANTI_SNIPE_SECS: i64 = 120;
 pub const MAX_ANTI_SNIPE_SECS: i64 = 600;
 /// §8.8: the end can never move past the original end plus 24 hours.
 pub const HARD_END_EXTENSION_SECS: i64 = 86_400;
+/// D6: how long a SALE may keep retrying delivery after the end before
+/// `unwind` reverts it. Default 24 h. Set in config within
+/// [UNWIND_DELAY_FLOOR_SECS, MAX_UNWIND_DELAY_SECS] and SNAPSHOTTED into each
+/// auction at listing, so a config change never alters a live auction. The
+/// low compiled floor exists for localnet, which cannot warp its clock (same
+/// pattern as MIN_DURATION_FLOOR_SECS).
+pub const DEFAULT_UNWIND_DELAY_SECS: i64 = 86_400;
+pub const UNWIND_DELAY_FLOOR_SECS: i64 = 2;
+pub const MAX_UNWIND_DELAY_SECS: i64 = 7 * 86_400;
 /// Floor on the opening price: 0.001 SOL. It keeps zero-value listings and
 /// dust-sized fee legs out. Not a gas policy: it is a size bound on the
 /// auction itself.
@@ -126,16 +152,18 @@ pub mod sigma_nft_auction {
         c.paused_new = false;
         c.min_duration_secs = DEFAULT_MIN_DURATION_SECS;
         c.anti_snipe_secs = DEFAULT_ANTI_SNIPE_SECS;
+        c.unwind_delay_secs = DEFAULT_UNWIND_DELAY_SECS;
         c.bump = ctx.bumps.config;
         emit!(ConfigUpdated { config_authority, treasury, paused_new: false });
         Ok(())
     }
 
     /// Rotate the config authority, set the treasury that new listings must
-    /// match, pause new listings, or tune the listing floor and anti-snipe
-    /// window for NEW listings. Never reaches a live auction: bidding,
-    /// settling, cancelling and withdrawing read none of these, and the
-    /// anti-snipe window is snapshotted per auction.
+    /// match, pause new listings, or tune the listing floor, the anti-snipe
+    /// window and the unwind delay for NEW listings. Never reaches a live
+    /// auction: bidding, settling, unwinding, cancelling and withdrawing read
+    /// none of these, and the anti-snipe window and unwind delay are
+    /// snapshotted per auction.
     pub fn update_config(
         ctx: Context<UpdateConfig>,
         new_config_authority: Option<Pubkey>,
@@ -143,8 +171,16 @@ pub mod sigma_nft_auction {
         paused_new: Option<bool>,
         min_duration_secs: Option<i64>,
         anti_snipe_secs: Option<i64>,
+        unwind_delay_secs: Option<i64>,
     ) -> Result<()> {
         let c = &mut ctx.accounts.config;
+        if let Some(u) = unwind_delay_secs {
+            require!(
+                (UNWIND_DELAY_FLOOR_SECS..=MAX_UNWIND_DELAY_SECS).contains(&u),
+                AuctionError::BadUnwindDelay
+            );
+            c.unwind_delay_secs = u;
+        }
         if let Some(d) = min_duration_secs {
             require!(
                 (MIN_DURATION_FLOOR_SECS..=MAX_DURATION_SECS).contains(&d),
@@ -314,6 +350,8 @@ pub mod sigma_nft_auction {
         a.bid_count = 0;
         a.royalty_bps = rc.royalty_bps;
         a.anti_snipe_secs = ctx.accounts.config.anti_snipe_secs;
+        a.unwind_delay_secs = ctx.accounts.config.unwind_delay_secs;
+        a.unwound = false;
         a.metadata_hash = metadata_hash;
         a.bump = ctx.bumps.auction;
 
@@ -329,6 +367,7 @@ pub mod sigma_nft_auction {
             end_ts,
             hard_end_ts,
             royalty_bps: a.royalty_bps,
+            unwind_delay_secs: a.unwind_delay_secs,
             metadata_hash,
         });
         Ok(())
@@ -418,15 +457,22 @@ pub mod sigma_nft_auction {
     /// the rest is credited to the seller. Otherwise the asset goes back to the
     /// seller and the top bid (if any) to its bidder's ledger.
     ///
-    /// §8.7: there is no abort. If the asset transfer is vetoed, this whole
-    /// instruction reverts and nothing moves. Callers retry until it lands.
+    /// If the asset transfer is vetoed, this whole instruction reverts and
+    /// nothing moves; callers retry. D6: a SALE may only land before
+    /// `end_ts + unwind_delay_secs`. From then on the sale path is refused and
+    /// `unwind` takes over; once it has run, this returns the asset to the
+    /// seller as a no-sale. The no-sale path has no deadline.
     pub fn settle(ctx: Context<Settle>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let (sold, top_bid, royalty_bps, asset_key, nonce, bump) = {
             let a = &ctx.accounts.auction;
             require!(now >= a.end_ts, AuctionError::AuctionNotEnded);
-            let sold = a.bid_count > 0 && a.top_bid >= a.reserve_price;
+            let sold = is_sale(a.unwound, a.bid_count, a.top_bid, a.reserve_price);
             if sold {
+                require!(
+                    !unwind_open(now, a.end_ts, a.unwind_delay_secs)?,
+                    AuctionError::SettleWindowClosed
+                );
                 require_keys_eq!(
                     ctx.accounts.recipient.key(),
                     a.top_bidder,
@@ -538,6 +584,49 @@ pub mod sigma_nft_auction {
         Ok(())
     }
 
+    /// D6 (founder, 2026-11-15): PERMISSIONLESS once `end_ts +
+    /// unwind_delay_secs` has passed on a SALE that never settled. The top bid
+    /// goes back to its bidder's ledger, with NO asset transfer, and the
+    /// auction is marked unwound. `settle` then runs the no-sale path and
+    /// returns the asset to the seller.
+    ///
+    /// Why the money leg is separate from the asset leg: whatever stopped the
+    /// delivery (an authority-managed transfer veto, §8a B) stops the return
+    /// to the seller too, and a CPI failure cannot be caught. Folding both
+    /// into one instruction would hold the bidder's refund behind the same
+    /// veto that caused the unwind. This mirrors `refund_unsold`.
+    pub fn unwind(ctx: Context<Unwind>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let (amount, bidder, asset) = {
+            let a = &ctx.accounts.auction;
+            require!(!a.unwound, AuctionError::AlreadyUnwound);
+            require!(a.bid_count > 0 && a.top_bid > 0, AuctionError::NothingToWithdraw);
+            // Below the reserve the bidder lost: that is refund_unsold's job,
+            // which needs no wait.
+            require!(a.top_bid >= a.reserve_price, AuctionError::ReserveNotMet);
+            require!(
+                unwind_open(now, a.end_ts, a.unwind_delay_secs)?,
+                AuctionError::UnwindNotOpen
+            );
+            (a.top_bid, a.top_bidder, a.asset)
+        };
+        move_lamports(
+            &ctx.accounts.auction.to_account_info(),
+            &ctx.accounts.top_bidder_credit.to_account_info(),
+            amount,
+        )?;
+        let tc = &mut ctx.accounts.top_bidder_credit;
+        tc.amount = tc.amount.checked_add(amount).ok_or(AuctionError::MathOverflow)?;
+        let a = &mut ctx.accounts.auction;
+        // unwound = true is what turns the sale off for `settle`; top_bid = 0
+        // records that nothing is left to refund. bid_count stays, so
+        // `cancel` stays closed and `bid` stays ended.
+        a.unwound = true;
+        a.top_bid = 0;
+        emit!(AuctionUnwound { auction: a.key(), asset, bidder, amount });
+        Ok(())
+    }
+
     /// The seller withdraws a listing that has no bids. The asset comes back
     /// and the account closes.
     pub fn cancel(ctx: Context<Cancel>) -> Result<()> {
@@ -585,6 +674,26 @@ pub fn next_min_bid(bid_count: u32, top_bid: u64, start_price: u64, min_incremen
     } else {
         Ok(top_bid.checked_add(min_increment).ok_or(AuctionError::MathOverflow)?)
     }
+}
+
+/// Whether `settle` would run the SALE path: a bid at or above the reserve,
+/// not refunded by `refund_unsold` (top_bid = 0 below a reserve) and not
+/// reverted by `unwind`.
+pub fn is_sale(unwound: bool, bid_count: u32, top_bid: u64, reserve_price: u64) -> bool {
+    !unwound && bid_count > 0 && top_bid >= reserve_price
+}
+
+/// D6: the first second at which a sale can no longer settle and `unwind`
+/// may run.
+pub fn unwind_opens_at(end_ts: i64, unwind_delay_secs: i64) -> Result<i64> {
+    Ok(end_ts.checked_add(unwind_delay_secs).ok_or(AuctionError::MathOverflow)?)
+}
+
+/// D6: the ONE predicate both sides read. `settle`'s sale path requires it
+/// false and `unwind` requires it true, so at any second exactly one of them
+/// is open and they can never both land.
+pub fn unwind_open(now: i64, end_ts: i64, unwind_delay_secs: i64) -> Result<bool> {
+    Ok(now >= unwind_opens_at(end_ts, unwind_delay_secs)?)
 }
 
 /// Anti-snipe: a bid inside the last `window` seconds moves the end to
@@ -708,6 +817,8 @@ pub struct AuctionConfig {
     pub min_duration_secs: i64,
     /// Anti-snipe window copied into each NEW listing (default 120).
     pub anti_snipe_secs: i64,
+    /// D6 unwind delay copied into each NEW listing (default 86_400).
+    pub unwind_delay_secs: i64,
     pub bump: u8,
 }
 
@@ -735,6 +846,11 @@ pub struct Auction {
     pub royalty_bps: u16,
     /// Snapshot of the config's anti-snipe window at listing.
     pub anti_snipe_secs: i64,
+    /// D6: snapshot of the config's unwind delay at listing. A sale must
+    /// settle before end_ts + this, or `unwind` reverts it.
+    pub unwind_delay_secs: i64,
+    /// D6: set by `unwind`. The sale is off; `settle` returns the asset.
+    pub unwound: bool,
     /// §8a A: SHA-256 of the final metadata JSON, committed at listing.
     pub metadata_hash: [u8; 32],
     pub bump: u8,
@@ -914,6 +1030,21 @@ pub struct RefundUnsold<'info> {
     pub top_bidder_credit: Account<'info, Credit>,
 }
 
+/// Same shape as RefundUnsold: no signer (whoever pays the fee is enough),
+/// and the ledger's seeds are pinned to the AUCTION's top bidder, so no other
+/// ledger can be substituted.
+#[derive(Accounts)]
+pub struct Unwind<'info> {
+    #[account(
+        mut,
+        seeds = [AUCTION_SEED, auction.asset.as_ref(), &auction.nonce.to_le_bytes()],
+        bump = auction.bump
+    )]
+    pub auction: Account<'info, Auction>,
+    #[account(mut, seeds = [CREDIT_SEED, auction.top_bidder.as_ref()], bump = top_bidder_credit.bump)]
+    pub top_bidder_credit: Account<'info, Credit>,
+}
+
 #[derive(Accounts)]
 pub struct Cancel<'info> {
     #[account(mut)]
@@ -975,6 +1106,7 @@ pub struct AuctionCreated {
     pub end_ts: i64,
     pub hard_end_ts: i64,
     pub royalty_bps: u16,
+    pub unwind_delay_secs: i64,
     pub metadata_hash: [u8; 32],
 }
 
@@ -1001,6 +1133,14 @@ pub struct AuctionSettled {
 #[event]
 pub struct UnsoldBidRefunded {
     pub auction: Pubkey,
+    pub bidder: Pubkey,
+    pub amount: u64,
+}
+
+#[event]
+pub struct AuctionUnwound {
+    pub auction: Pubkey,
+    pub asset: Pubkey,
     pub bidder: Pubkey,
     pub amount: u64,
 }
@@ -1076,6 +1216,16 @@ pub enum AuctionError {
     ReserveMet,
     #[msg("math overflow")]
     MathOverflow,
+    #[msg("unwind delay is outside the allowed range")]
+    BadUnwindDelay,
+    #[msg("the sale window has closed: unwind this auction, then settle returns the asset")]
+    SettleWindowClosed,
+    #[msg("the unwind window has not opened yet")]
+    UnwindNotOpen,
+    #[msg("this auction has already been unwound")]
+    AlreadyUnwound,
+    #[msg("the reserve was not met: use refund_unsold")]
+    ReserveNotMet,
 }
 
 #[cfg(test)]
@@ -1104,6 +1254,43 @@ mod tests {
         assert_eq!(next_min_bid(0, 0, 5, 1).unwrap(), 5);
         assert_eq!(next_min_bid(3, 100, 5, 7).unwrap(), 107);
         assert!(next_min_bid(1, u64::MAX, 5, 1).is_err());
+    }
+
+    #[test]
+    fn unwind_window_meets_the_sale_window_at_one_second() {
+        let end = 1_000;
+        let d = DEFAULT_UNWIND_DELAY_SECS;
+        assert_eq!(d, 86_400, "D6: 24 h by default");
+        let opens = unwind_opens_at(end, d).unwrap();
+        assert_eq!(opens, end + 86_400);
+        // The handlers read unwind_open: settle's sale path needs false,
+        // unwind needs true. The last second of the sale window and the
+        // first of the unwind window are adjacent.
+        assert!(!unwind_open(end, end, d).unwrap(), "not open at the end itself");
+        assert!(!unwind_open(opens - 1, end, d).unwrap(), "sale still settles at end + delay - 1");
+        assert!(unwind_open(opens, end, d).unwrap(), "unwind opens at exactly end + delay");
+        assert!(unwind_open(opens + 1, end, d).unwrap());
+        assert!(unwind_opens_at(i64::MAX, 1).is_err());
+        assert!(unwind_open(0, i64::MAX, 1).is_err(), "overflow refuses, never wraps open");
+        assert!(UNWIND_DELAY_FLOOR_SECS >= 1 && UNWIND_DELAY_FLOOR_SECS <= DEFAULT_UNWIND_DELAY_SECS);
+        assert!(DEFAULT_UNWIND_DELAY_SECS <= MAX_UNWIND_DELAY_SECS);
+    }
+
+    #[test]
+    fn sale_state() {
+        // A bid at or over the reserve is a sale...
+        assert!(is_sale(false, 1, 10, 0));
+        assert!(is_sale(false, 1, 10, 10));
+        // ...unless it was unwound, below the reserve, or there were no bids.
+        assert!(!is_sale(true, 1, 10, 0));
+        assert!(!is_sale(false, 1, 9, 10));
+        assert!(!is_sale(false, 0, 0, 0));
+        // After refund_unsold (top_bid = 0, reserve > 0): no sale.
+        assert!(!is_sale(false, 2, 0, 10));
+        // After unwind with reserve 0 (top_bid = 0 >= 0): the flag, not the
+        // amount, is what turns the sale off.
+        assert!(!is_sale(true, 2, 0, 0));
+        assert!(is_sale(false, 2, 0, 0), "why the unwound flag is needed at all");
     }
 
     #[test]

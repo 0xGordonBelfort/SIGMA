@@ -568,8 +568,11 @@
         "the rest is credited to the seller. Otherwise the asset goes back to the",
         "seller and the top bid (if any) to its bidder's ledger.",
         "",
-        "§8.7: there is no abort. If the asset transfer is vetoed, this whole",
-        "instruction reverts and nothing moves. Callers retry until it lands."
+        "If the asset transfer is vetoed, this whole instruction reverts and",
+        "nothing moves; callers retry. D6: a SALE may only land before",
+        "`end_ts + unwind_delay_secs`. From then on the sale path is refused and",
+        "`unwind` takes over; once it has run, this returns the asset to the",
+        "seller as a no-sale. The no-sale path has no deadline."
       ],
       "discriminator": [
         175,
@@ -729,13 +732,97 @@
       "args": []
     },
     {
+      "name": "unwind",
+      "docs": [
+        "D6 (founder, 2026-11-15): PERMISSIONLESS once `end_ts +",
+        "unwind_delay_secs` has passed on a SALE that never settled. The top bid",
+        "goes back to its bidder's ledger, with NO asset transfer, and the",
+        "auction is marked unwound. `settle` then runs the no-sale path and",
+        "returns the asset to the seller.",
+        "",
+        "Why the money leg is separate from the asset leg: whatever stopped the",
+        "delivery (an authority-managed transfer veto, §8a B) stops the return",
+        "to the seller too, and a CPI failure cannot be caught. Folding both",
+        "into one instruction would hold the bidder's refund behind the same",
+        "veto that caused the unwind. This mirrors `refund_unsold`."
+      ],
+      "discriminator": [
+        66,
+        99,
+        1,
+        75,
+        47,
+        72,
+        63,
+        85
+      ],
+      "accounts": [
+        {
+          "name": "auction",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  117,
+                  99,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "auction.asset",
+                "account": "Auction"
+              },
+              {
+                "kind": "account",
+                "path": "auction.nonce",
+                "account": "Auction"
+              }
+            ]
+          }
+        },
+        {
+          "name": "top_bidder_credit",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  100,
+                  105,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "auction.top_bidder",
+                "account": "Auction"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "update_config",
       "docs": [
         "Rotate the config authority, set the treasury that new listings must",
-        "match, pause new listings, or tune the listing floor and anti-snipe",
-        "window for NEW listings. Never reaches a live auction: bidding,",
-        "settling, cancelling and withdrawing read none of these, and the",
-        "anti-snipe window is snapshotted per auction."
+        "match, pause new listings, or tune the listing floor, the anti-snipe",
+        "window and the unwind delay for NEW listings. Never reaches a live",
+        "auction: bidding, settling, unwinding, cancelling and withdrawing read",
+        "none of these, and the anti-snipe window and unwind delay are",
+        "snapshotted per auction."
       ],
       "discriminator": [
         29,
@@ -802,6 +889,12 @@
         },
         {
           "name": "anti_snipe_secs",
+          "type": {
+            "option": "i64"
+          }
+        },
+        {
+          "name": "unwind_delay_secs",
           "type": {
             "option": "i64"
           }
@@ -949,6 +1042,19 @@
         203,
         219,
         147
+      ]
+    },
+    {
+      "name": "AuctionUnwound",
+      "discriminator": [
+        174,
+        192,
+        70,
+        120,
+        194,
+        237,
+        203,
+        56
       ]
     },
     {
@@ -1139,6 +1245,31 @@
       "code": 6026,
       "name": "MathOverflow",
       "msg": "math overflow"
+    },
+    {
+      "code": 6027,
+      "name": "BadUnwindDelay",
+      "msg": "unwind delay is outside the allowed range"
+    },
+    {
+      "code": 6028,
+      "name": "SettleWindowClosed",
+      "msg": "the sale window has closed: unwind this auction, then settle returns the asset"
+    },
+    {
+      "code": 6029,
+      "name": "UnwindNotOpen",
+      "msg": "the unwind window has not opened yet"
+    },
+    {
+      "code": 6030,
+      "name": "AlreadyUnwound",
+      "msg": "this auction has already been unwound"
+    },
+    {
+      "code": 6031,
+      "name": "ReserveNotMet",
+      "msg": "the reserve was not met: use refund_unsold"
     }
   ],
   "types": [
@@ -1227,6 +1358,21 @@
             "type": "i64"
           },
           {
+            "name": "unwind_delay_secs",
+            "docs": [
+              "D6: snapshot of the config's unwind delay at listing. A sale must",
+              "settle before end_ts + this, or `unwind` reverts it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "unwound",
+            "docs": [
+              "D6: set by `unwind`. The sale is off; `settle` returns the asset."
+            ],
+            "type": "bool"
+          },
+          {
             "name": "metadata_hash",
             "docs": [
               "§8a A: SHA-256 of the final metadata JSON, committed at listing."
@@ -1302,6 +1448,13 @@
             "type": "i64"
           },
           {
+            "name": "unwind_delay_secs",
+            "docs": [
+              "D6 unwind delay copied into each NEW listing (default 86_400)."
+            ],
+            "type": "i64"
+          },
+          {
             "name": "bump",
             "type": "u8"
           }
@@ -1358,6 +1511,10 @@
             "type": "u16"
           },
           {
+            "name": "unwind_delay_secs",
+            "type": "i64"
+          },
+          {
             "name": "metadata_hash",
             "type": {
               "array": [
@@ -1400,6 +1557,30 @@
           },
           {
             "name": "seller_proceeds",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "AuctionUnwound",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "auction",
+            "type": "pubkey"
+          },
+          {
+            "name": "asset",
+            "type": "pubkey"
+          },
+          {
+            "name": "bidder",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
             "type": "u64"
           }
         ]
