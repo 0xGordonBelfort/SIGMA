@@ -508,11 +508,12 @@ No `Mint` column is needed: the sealed state lives only on the snapshot (§3.4.2
    - Delete the memo NFT path, `bidTx.ts` included (D4).
    - Drop the app's 3600 s / 0.01 SOL floors to the program's (D12).
    - Make the "no escrow" copy conditional.
-   - Add the canonical-origin refusal in both client builders.
+   - ~~Add the canonical-origin refusal in both client builders.~~ Moved to PR B (2026-11-15): beta's `NEXT_PUBLIC_APP_URL` is still a dev value, so refusing now would stop every NFT mint on beta. The uri only becomes permanent with ImmutableMetadata, which is PR B.
    - Make `settle.ts`, the claim route and the ENDED readers settlement-mode-aware. The schema field arrives in PR B, so PR A lands the guard as a no-op that compiles against the current model, and PR B switches it on.
 2. **§0's render-key fix** (D13), its own PR.
 3. **The §9 SQL, on the founder's go, one statement at a time.** Then **PR B — models + reveal**:
    - the Prisma models;
+   - the canonical-origin refusal in both client builders (moved from PR A);
    - snapshot freezing and serving;
    - the `revealScope` sealed set and the gated helpers;
    - ImmutableMetadata in `buildCreateCollectionTx` and the confirm-route check;
