@@ -4,6 +4,8 @@ Write-up only. Nothing here is built, no SQL is applied, and nothing is deployed
 
 **The devnet deploy is held** until the founder signs off on this doc and on the SQL in §9.
 
+**2026-11-15:** the founder answered §11 (D1–D13). D3, D4, D6, D8 and D12 changed; see §11. D6 needs a program change (§11.2).
+
 Scope: everything the app needs before a user can mint an item, list it, bid, and receive it. That covers the scope doc's P0 (memo-path deletion, ENDED audit, the reveal rule) and its P3 (routes, crank, reconciler, UI). The scope doc is `docs/auction-settlement-scope-2026-11-14.md`.
 
 **Revision note.** This version folds in an adversarial review: four lenses, each finding checked by an independent refuter. 37 of 40 findings survived. The largest corrections are in §5 (the sealed reveal had four leak paths), §6.1 (the existing cron would have hijacked escrow rows) and §3.4 (orphaned listings).
@@ -299,7 +301,7 @@ No ops alert channel exists in the repo today. One is needed for the stuck-settl
 - `listTx.ts` (`CreateAuctionModal.tsx:44`, `:353` stop importing it);
 - the SOL-memo copy.
 
-**`bidTx.ts` cannot simply be deleted** (D4). It also carries SOL bids for platform loot boxes: `route.ts:49` accepts SOL for any kind, and the only currency gate (`:120`) is for NFT with DIAMONDS. Loot boxes stay admin-only (`:93`).
+**`bidTx.ts` is deleted too** (D4, answered 2026-11-15). It also carried SOL bids for platform loot boxes (`route.ts:49` accepts SOL for any kind; the only currency gate, `:120`, is for NFT with DIAMONDS). Under D4 a loot box is a sealed item on the escrow path, so SOL loot boxes are refused until PR C. Loot boxes stay admin-only (`:93`).
 
 Zero `Auction` rows exist (checked 2026-11-14). Enum values stay.
 
@@ -452,32 +454,59 @@ No `Mint` column is needed: the sealed state lives only on the snapshot (§3.4.2
 - `revealScope` subtracting the sealed set in every branch, **including minted-out** (a sealed item at index `supply - 1`);
 - no ungated `generatedItem` read of `imageUrl`, `rarityRank` or `traits` (§5.3);
 - the snapshot salt being present, and the snapshot's `json` never being logged;
-- no file under `src/` importing `listTx`, or `bidTx` if D4 = delete.
+- no file under `src/` importing `listTx` or `bidTx` (D4).
 
 `verify-launchpad-id-parity` gains the auction id. The IDL-reading gates (`verify:caller-accounts`, `verify:client-ordinals`) gain the auction IDL deliberately, never by a casual `--record`. The NFT fee stays out of `FEE_TIERS`, and CLAUDE.md names the new gate next to §4c.
 
-## 11. Decisions needed from the founder
+## 11. Decisions: founder answers (2026-11-15)
 
-| # | Decision | Recommendation |
+| # | Decision | Answer |
 |---|---|---|
-| D1 | Sealed reveal for **primary** listings only; secondary re-listings shown but hash-frozen | Yes |
-| D2 | ImmutableMetadata placement | On the collection at creation; existing collections not back-filled |
-| D3 | Funding: v1 on the wallet's SOL balance, with a pre-flight "you need X SOL" covering the bid or price, first-use Credit rent (never returned) and fees; or block on the USDC→SOL swap leg | Ship on the SOL balance |
-| D4 | SOL loot-box bids still use the memo (`bidTx.ts`) | Make loot boxes DIAMONDS-only and delete the memo path |
-| D5 | Pin the image (`imageSha256` in the snapshot and the JSON) | Yes |
-| D6 | Where alerts go (none exist): stuck settle, hash mismatch, unverifiable listing | A webhook URL in env, founder's pick |
-| D7 | Founder steps: `NEXT_PUBLIC_APP_URL` (§1.1), crank key (§1.3), config key + treasury = launchpad `platform_treasury` (§1.2), the §9 SQL, the devnet deploy | Held until sign-off |
-| D8 | A cancelled sealed listing reveals at cancel; a sealed mint that never listed reveals after 1 h | Yes, or it could stay sealed forever |
-| D9 | Rarity ranks while a collection holds an unrevealed sealed item | Withhold `rarityRank` on that collection's items until it reveals |
-| D10 | Does the creator see their own sealed item in-app (portfolio, creator tools)? | No on every public surface; yes only in the owner-only portfolio |
-| D11 | External wallets may show the placeholder after reveal until they re-fetch; best-effort indexer refresh | Accept |
-| D12 | Escrow floors: the program's (0.001 SOL, config duration) or keep the app's stricter 0.01 SOL / 3600 s | Program bounds read live, so config changes need no deploy |
-| D13 | §0's live issue: unguessable render keys plus re-render; deleting the old public objects | Fix now, separately from auctions |
+| D1 | Sealed reveal for **primary** listings only; secondary re-listings shown but hash-frozen | As recommended: yes |
+| D2 | ImmutableMetadata placement | As recommended: on the collection at creation, no back-fill |
+| D3 | Funding | **As-is.** The program stays SOL-denominated on chain. USD is display only. The existing swap layer converts at settle time. A failed auction refunds with no swap ever executed (§11.1) |
+| D4 | SOL loot-box bids on the memo path | **Moot.** A loot box is a sealed item with unknown contents, on the same sealed-reveal mechanic. The memo path goes entirely (§11.1) |
+| D5 | Pin the image (`imageSha256`) | As recommended: yes |
+| D6 | Stuck settlements | **Retry forever, but if delivery has not landed within 24 h the bid reverts automatically.** Each party keeps its own: the NFT goes back to the seller and the money goes back to the bidder. Nothing partial. **This needs a program change** (§11.2). Alerts: as recommended, a webhook URL in env |
+| D7 | Founder steps | As recommended: held until sign-off |
+| D8 | Sealed items that never sell | **The same unwind.** The NFT goes back to the seller, the money back to the bidder, and the sealed content reveals at cancel. Read here as: reveal at any end without a sale (cancel, no bids, reserve not met, the D6 unwind). The 1 h reveal for a sealed mint that never listed stands |
+| D9 | Rarity ranks while a sealed item is unrevealed | As recommended: withheld collection-wide until reveal |
+| D10 | Creator's view of their own sealed item | As recommended: owner-only portfolio only |
+| D11 | Stale external wallets after reveal | As recommended: accept, best-effort refresh |
+| D12 | Minimum duration | **None.** The seller picks any length, even 20 minutes. Anything that does not clear unwinds. No contract change: `update_config(min_duration_secs = 2)` (the compiled floor, `MIN_DURATION_FLOOR_SECS`) at `initialize_config` time. The app drops its 3600 s and 0.01 SOL floors and reads the program's bounds live. The 0.001 SOL opening floor (`MIN_START_LAMPORTS`) is compiled and stays |
+| D13 | §0's render-key leak | As recommended: fix now, in its own PR |
+
+### 11.1 How the answers are read
+
+- **D3.** Bids are SOL, escrowed by the program. The user sees USD.
+  - A refund (outbid, reserve not met, cancel, the D6 unwind) returns the **same lamports** to the bidder's Credit. No swap runs on the way back. Its USD value can differ from the bid-time USD if SOL moved; the UI shows the SOL amount beside the USD.
+  - The only conversion is at settle, on the seller's proceeds, by the swap layer.
+  - **Checked 2026-11-15: no Solana swap layer exists in `src/lib`.** The only swap code is the EVM trade path (`src/lib/evm/`). So v1 settles to the seller's Credit in SOL. Converting proceeds is a later leg, app-side and post-`withdraw`, with no program change. A user holding no SOL cannot bid in v1 (the pre-flight in §4.2 says so).
+- **D4.** Today a loot box is an odds-table drop (`route.ts:99`), not an asset. Under D4 a loot box becomes a sealed mpl-core item in a platform collection. Its contents are fixed and hash-committed at listing, exactly like a sealed primary. The odds table becomes the collection's trait distribution. So:
+  - `bidTx.ts`, the SOL branch of `bid/route.ts` and `verifyListMemo` are deleted outright in PR A;
+  - SOL loot boxes are refused until PR C lands (zero rows exist, and loot boxes are admin-only, `route.ts:93`);
+  - DIAMONDS loot boxes keep today's path until the DIAMONDS_V2 work.
+
+### 11.2 D6 needs a new instruction: `unwind`
+
+§8 decision 7 ("no abort_undeliverable; settle retries until it lands") is reversed by D6. The merged program has no way to revert a sale, so this is a **program change on top of PR 78**. The program is not deployed, so there is no migration. Proposed shape:
+
+- **`unwind(auction)`**: permissionless, valid only when the auction is still open (not settled), has bids, and `now ≥ end_ts + 86_400`.
+  - Money leg: the top bid moves from the escrow into the top bidder's Credit (seeds pinned to `auction.top_bidder`, the same pin as the settle fix).
+  - Asset leg: the asset moves back to the seller.
+  - It emits `AuctionUnwound`, and the auction closes the same way `refund_unsold` closes it.
+- **Retry stays.** The crank keeps calling `settle` until `end_ts + 24 h`, then calls `unwind`. `settle` is refused after that point (`SettleWindowClosed`), so the two can never both land.
+- **The open edge (§8a B).** If the collection authority has added a plugin that refuses transfers (an Oracle adapter can be added after creation; ImmutableMetadata does not stop it), then delivery fails **and** so does returning the asset.
+  - Proposal: split the legs. `unwind` always refunds the bidder and marks the auction unwound. The asset return is a separate permissionless `return_asset` that can be retried any time.
+  - "Nothing partial" then holds for the money: the bidder is whole within 24 h whatever the asset does.
+  - **The cost:** a seller who is also the collection authority gets a free 24 h option to back out of a sale, by blocking transfers. The bidder is refunded, but the sale is lost. The listing gate cannot stop this, because the plugin can be added after listing.
+- **Gates.** New localnet specs: unwind before `end + 24 h` refused; settle after it refused; unwind refunds exactly the top bid; the split-leg case. The `anti_snipe` and hard-end tests are unchanged.
 
 ## 12. Order of work
 
 1. **PR A — no schema, no chain.**
-   - Delete the memo NFT path (and `bidTx.ts` if D4).
+   - Delete the memo NFT path, `bidTx.ts` included (D4).
+   - Drop the app's 3600 s / 0.01 SOL floors to the program's (D12).
    - Make the "no escrow" copy conditional.
    - Add the canonical-origin refusal in both client builders.
    - Make `settle.ts`, the claim route and the ENDED readers settlement-mode-aware. The schema field arrives in PR B, so PR A lands the guard as a no-op that compiles against the current model, and PR B switches it on.
@@ -490,13 +519,14 @@ No `Mint` column is needed: the sealed state lives only on the snapshot (§3.4.2
    - the whole-uri check in the mint verifiers;
    - the `HAS_COMMITTED_COLLECTION` blocker;
    - the first half of `verify-auction-invariants`.
-4. **Devnet deploy, on the founder's go.** `initialize_config` with the dedicated config key and the launchpad treasury. Then **PR C — escrow flow**:
+4. **The D6 `unwind` instruction** (§11.2), a program PR with its localnet specs, on the founder's yes to §11.2.
+5. **Devnet deploy, on the founder's go.** `initialize_config` with the dedicated config key and the launchpad treasury. Then **PR C — escrow flow**:
    - eligibility, the build/verify routes (list, bid, settle, refund, cancel, withdraw);
    - `saleSplit`;
    - the crank, the reconciler and the orphan sweeps;
    - the §4 UI;
    - the rest of the gate.
-5. **One end-to-end auction on beta (devnet):**
+6. **One end-to-end auction on beta (devnet):**
    - mint a sealed item, list it, bid from two wallets with an outbid, an anti-snipe extension and an off-app bid;
    - settle, check the reveal hash with the salt, and withdraw both credits;
    - then a cancel-before-bid run, checking the reveal on cancel.
