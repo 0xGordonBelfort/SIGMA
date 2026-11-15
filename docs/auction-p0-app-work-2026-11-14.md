@@ -141,6 +141,10 @@ Objects already published under the old keys stay fetchable until they are delet
 - USD first, SOL second, and an "Escrowed on-chain" mark. The "no escrow" copy shows only on non-escrow rows: `AuctionDetailView.tsx:~471`, `BidModal.tsx:~528`, `CreateAuctionModal.tsx:~682/813`.
 - **Sealed items:** a mystery tile (the violet tone of `LootBoxCard`), with the collection name and "Revealed when the auction settles". `getAuctions` and `getAuctionDetail` null `imageUrl` and the item title until `revealedAt`.
 - **The countdown** reads the chain's `end_ts` (anti-snipe moves it) and shows the hard end.
+- **Transfer-rule warning** (founder 2026-11-15: disclose, don't block; §11.2). When the reconciler has stamped `transferRuleChangedAt` on the row, the detail page and the bid modal show a visible amber warning above the bid CTA:
+  - "The collection owner changed this collection's transfer rules during the auction. They can block delivery. If the NFT is not delivered within 24 h of the end, your bid is returned in full and the sale is cancelled."
+  - The card shows a small amber mark.
+  - The warning is shown to everyone, bidding stays open, and nothing is refused.
 
 ### 4.2 Bid (`BidModal`)
 
@@ -267,7 +271,17 @@ The escrow crank is a **separate branch** in `/api/auctions/cron/close`, next to
    - `WrongCreditAccount` or `WrongRecipient` means state changed under us (a concurrent `refund_unsold` zeroes `top_bid`). Rebuild at once; it does not count toward the alert.
    - Any other failure increments `settleAttempts` and stores `lastSettleError`.
 
-It retries forever (decision 7). On the 10th counted failure it raises the alert once (`settleAlertedAt`). A single lost race can never trigger the alert.
+It retries until `end_ts + unwind_delay_secs` (D6; read from the PDA's snapshot, default 24 h). On the 10th counted failure it raises the alert once (`settleAlertedAt`). A single lost race can never trigger the alert.
+
+5. **From the second `unwind` opens** (`now ≥ end_ts + unwind_delay_secs` on a sale), `settle`'s sale path returns `SettleWindowClosed`. The crank then:
+   - sends `unwind` (accounts: the auction, plus `["credit", top_bidder]`) and records `unwindTxSig`;
+   - sends `settle` again, which is now the no-sale path: `recipient` = the seller, and no `top_bidder_credit` because `top_bid` is 0.
+
+   The no-sale `settle` may keep failing while a veto stands. It keeps retrying with no deadline, and the bidder is already whole.
+6. **Transfer-rule watch** (§11.2, disclose-don't-block). On every pass the crank reads the collection's Royalties plugin for each LIVE or ended-but-unsettled escrow row. It also reads the external plugin registry, because an Oracle adapter added after listing is the other veto path.
+   - If the rule set is no longer `None`, or an external adapter appeared, it stamps `transferRuleChangedAt` once and fires the alert once.
+   - That stamp drives the bidder warning in §4.1.
+   - Nothing is refused, and no listing is blocked.
 
 Who pays the fee is margin-driven and set in env, never in the contract.
 
@@ -276,7 +290,7 @@ Who pays the fee is margin-driven and set in env, never in the contract.
 Chain is truth. `settle` and `cancel` close the PDA, so outcomes come from the events in transaction logs.
 
 **Paging sources:**
-- every escrow row with a stored `auctionPda`, whatever its status (§3.4.4–5): `getSignaturesForAddress(auctionPda)` yields `AuctionCreated`, `BidPlaced`, `AuctionSettled`, `UnsoldBidRefunded` and `AuctionCancelled`;
+- every escrow row with a stored `auctionPda`, whatever its status (§3.4.4–5): `getSignaturesForAddress(auctionPda)` yields `AuctionCreated`, `BidPlaced`, `AuctionSettled`, `UnsoldBidRefunded`, `AuctionUnwound` and `AuctionCancelled`;
 - the Credit PDAs (`["credit", wallet]`) of every wallet seen in those events, for `CreditWithdrawn`;
 - the Config PDA, for `ConfigUpdated`.
 
@@ -285,6 +299,7 @@ Chain is truth. `settle` and `cancel` close the PDA, so outcomes come from the e
 - `topBidId` is **not authoritative** for escrow rows. It is set only when the top bidder's wallet maps to an app `AuctionBid`, and no reader may use it for escrow rows.
 - `AuctionSettled` sets status SETTLED, `winnerWallet`, `winnerUserId` (when the wallet maps), `winningBid`, `feeRoyaltyAmount`, `sellerProceeds`, `deliveredAt`, and the snapshot's `revealedAt`.
 - `AuctionCancelled` sets status CANCELED and `revealedAt`.
+- `AuctionUnwound` (D6) sets `unwoundAt` and `unwindTxSig`; the bid is back in the bidder's Credit. The later no-sale `AuctionSettled` sets status SETTLED with no winner, and the snapshot's `revealedAt` (D8).
 
 **Off-app bids** live in `AuctionChainEvent` and bid history reads them from there. `AuctionBid.bidderUserId` is NOT NULL, so off-app bidders get no `AuctionBid` row, and no existing column is altered.
 
@@ -292,7 +307,13 @@ Chain is truth. `settle` and `cancel` close the PDA, so outcomes come from the e
 
 ### 6.3 The alert (D6)
 
-No ops alert channel exists in the repo today. One is needed for the stuck-settle alert, the hash-mismatch alert and the listing-verify alert.
+No ops alert channel exists in the repo today. One is needed for:
+- the stuck-settle alert;
+- the hash-mismatch alert;
+- the listing-verify alert;
+- the transfer-rule-change alert (§6.1 step 6).
+
+Decided 2026-11-15 (D6, as recommended): a webhook URL in env, the founder's pick.
 
 ## 7. Deletions (decision 10)
 
@@ -315,6 +336,8 @@ For new `DIAMONDS_V2` rows only:
 The scope's §3 list omitted `refundedAt`; it is in §9.
 
 ## 9. Database additions — proposed SQL (NOT applied)
+
+The same statements, in run order, are in `prisma/sql/2026-11-15-auction-escrow.sql` for review. That file is marked NOT APPLIED and is the one that runs on the founder's go.
 
 Additive only:
 - new tables, new nullable or defaulted columns, new indexes, one optional FK;
@@ -350,16 +373,22 @@ ALTER TABLE "Auction"
   ADD COLUMN IF NOT EXISTS "finality"           TEXT CHECK ("finality" IN ('confirmed', 'finalized')),
   ADD COLUMN IF NOT EXISTS "settleAttempts"     INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS "lastSettleError"    TEXT,
-  ADD COLUMN IF NOT EXISTS "settleAlertedAt"    TIMESTAMP(3);
+  ADD COLUMN IF NOT EXISTS "settleAlertedAt"    TIMESTAMP(3),
+  -- D6 unwind (program 0be1f1e3) and the disclose-don't-block warning (§11.2)
+  ADD COLUMN IF NOT EXISTS "unwindDelaySecs"       INTEGER,          -- the PDA's snapshot, from AuctionCreated
+  ADD COLUMN IF NOT EXISTS "unwoundAt"             TIMESTAMP(3),
+  ADD COLUMN IF NOT EXISTS "unwindTxSig"           TEXT,
+  ADD COLUMN IF NOT EXISTS "transferRuleChangedAt" TIMESTAMP(3);     -- set once by the crank; drives the bidder warning + alert
 
--- S2–S6
+-- S2–S7
 CREATE UNIQUE INDEX IF NOT EXISTS "Auction_escrowTxSig_key" ON "Auction" ("escrowTxSig");
 CREATE UNIQUE INDEX IF NOT EXISTS "Auction_settleTxSig_key" ON "Auction" ("settleTxSig");
+CREATE UNIQUE INDEX IF NOT EXISTS "Auction_unwindTxSig_key" ON "Auction" ("unwindTxSig");
 CREATE INDEX IF NOT EXISTS "Auction_auctionPda_idx" ON "Auction" ("auctionPda");
 CREATE INDEX IF NOT EXISTS "Auction_collectionId_itemIndex_idx" ON "Auction" ("collectionId", "itemIndex");
 CREATE INDEX IF NOT EXISTS "Auction_settlementMode_status_endsAt_idx" ON "Auction" ("settlementMode", "status", "endsAt");
 
--- S7 (optional): the FK behind Prisma's Auction.collection relation. SET NULL
+-- S8 (optional): the FK behind Prisma's Auction.collection relation. SET NULL
 -- so a collection deletion never cascades into auction history.
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint
@@ -377,7 +406,7 @@ No new `AuctionStatus` value is needed. A mismatched listing stays out of LIVE w
 ### 9.2 `AuctionBid`
 
 ```sql
--- S8
+-- S9
 ALTER TABLE "AuctionBid"
   ADD COLUMN IF NOT EXISTS "slot"     BIGINT,
   ADD COLUMN IF NOT EXISTS "finality" TEXT CHECK ("finality" IN ('confirmed', 'finalized'));
@@ -386,7 +415,7 @@ ALTER TABLE "AuctionBid"
 ### 9.3 New table `AuctionChainEvent`
 
 ```sql
--- S9
+-- S10
 CREATE TABLE IF NOT EXISTS "AuctionChainEvent" (
   "id"         TEXT PRIMARY KEY,
   "signature"  TEXT NOT NULL,
@@ -396,7 +425,7 @@ CREATE TABLE IF NOT EXISTS "AuctionChainEvent" (
   "auctionId"  TEXT REFERENCES "Auction"("id") ON DELETE SET NULL ON UPDATE CASCADE,
   "kind"       TEXT NOT NULL CHECK ("kind" IN (
                  'AuctionCreated', 'BidPlaced', 'AuctionSettled', 'UnsoldBidRefunded',
-                 'AuctionCancelled', 'CreditWithdrawn', 'ConfigUpdated')),
+                 'AuctionUnwound', 'AuctionCancelled', 'CreditWithdrawn', 'ConfigUpdated')),
   "wallet"     TEXT,                    -- the actor: seller / bidder / owner
   "amount"     BIGINT,                  -- lamports, when the event carries one
   "slot"       BIGINT NOT NULL,
@@ -405,7 +434,7 @@ CREATE TABLE IF NOT EXISTS "AuctionChainEvent" (
   "payload"    JSONB NOT NULL,          -- decoded event + "source": 'logs' | 'balances'
   "createdAt"  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
--- S10–S12
+-- S11–S13
 CREATE UNIQUE INDEX IF NOT EXISTS "AuctionChainEvent_signature_eventIndex_key" ON "AuctionChainEvent" ("signature", "eventIndex");
 CREATE INDEX IF NOT EXISTS "AuctionChainEvent_auctionPda_slot_idx" ON "AuctionChainEvent" ("auctionPda", "slot");
 CREATE INDEX IF NOT EXISTS "AuctionChainEvent_wallet_slot_idx" ON "AuctionChainEvent" ("wallet", "slot");
@@ -414,7 +443,7 @@ CREATE INDEX IF NOT EXISTS "AuctionChainEvent_wallet_slot_idx" ON "AuctionChainE
 ### 9.4 New table `ItemMetadataSnapshot`
 
 ```sql
--- S13
+-- S14
 CREATE TABLE IF NOT EXISTS "ItemMetadataSnapshot" (
   "id"           TEXT PRIMARY KEY,
   -- RESTRICT: a hash-committed snapshot must outlive any deletion attempt;
@@ -428,7 +457,7 @@ CREATE TABLE IF NOT EXISTS "ItemMetadataSnapshot" (
   "revealedAt"   TIMESTAMP(3),
   "frozenAt"     TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
--- S14
+-- S15
 CREATE UNIQUE INDEX IF NOT EXISTS "ItemMetadataSnapshot_collectionId_itemIndex_key"
   ON "ItemMetadataSnapshot" ("collectionId", "itemIndex");
 ```
@@ -454,7 +483,9 @@ No `Mint` column is needed: the sealed state lives only on the snapshot (§3.4.2
 - `revealScope` subtracting the sealed set in every branch, **including minted-out** (a sealed item at index `supply - 1`);
 - no ungated `generatedItem` read of `imageUrl`, `rarityRank` or `traits` (§5.3);
 - the snapshot salt being present, and the snapshot's `json` never being logged;
-- no file under `src/` importing `listTx` or `bidTx` (D4).
+- no file under `src/` importing `listTx` or `bidTx` (D4);
+- the crank sending `unwind` only after `SettleWindowClosed` or `unwind_open`, and the no-sale `settle` after it;
+- the transfer-rule watch only stamping, alerting and warning. No code path refuses a listing or a bid on it (§11.2).
 
 `verify-launchpad-id-parity` gains the auction id. The IDL-reading gates (`verify:caller-accounts`, `verify:client-ordinals`) gain the auction IDL deliberately, never by a casual `--record`. The NFT fee stays out of `FEE_TIERS`, and CLAUDE.md names the new gate next to §4c.
 
@@ -530,6 +561,13 @@ The program cannot tell a veto from a slow crank, because both look like "not se
 - (c) Accept.
 
 Recommendation: (a) now. Then (b) if resale volume in third-party collections grows.
+
+**DECIDED 2026-11-15 (founder): disclose, don't block.** This is the industry standard.
+- **Kept from (a):** the alert when a live auction's collection changes its transfer rules (§6.1 step 6, §6.3).
+- **Added:** a visible warning on that auction's page telling bidders the collection owner can alter transfer rules (§4.1).
+- **Dropped from (a):** refusing future listings.
+- **Not built:** (b).
+- **No program change and no listing-gate change.** The shill-bid and back-out costs above are accepted and disclosed.
 
 ## 12. Order of work
 
