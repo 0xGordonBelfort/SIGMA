@@ -487,20 +487,49 @@ No `Mint` column is needed: the sealed state lives only on the snapshot (§3.4.2
   - SOL loot boxes are refused until PR C lands (zero rows exist, and loot boxes are admin-only, `route.ts:93`);
   - DIAMONDS loot boxes keep today's path until the DIAMONDS_V2 work.
 
-### 11.2 D6 needs a new instruction: `unwind`
+### 11.2 D6: the `unwind` instruction (BUILT 2026-11-15, branch `claude/auction-unwind`, 0be1f1e3; not deployed)
 
-§8 decision 7 ("no abort_undeliverable; settle retries until it lands") is reversed by D6. The merged program has no way to revert a sale, so this is a **program change on top of PR 78**. The program is not deployed, so there is no migration. Proposed shape:
+§8 decision 7 ("no abort_undeliverable; settle retries until it lands") is reversed by D6. Built on top of PR 78; the program is not deployed, so there is no migration.
 
-- **`unwind(auction)`**: permissionless, valid only when the auction is still open (not settled), has bids, and `now ≥ end_ts + 86_400`.
-  - Money leg: the top bid moves from the escrow into the top bidder's Credit (seeds pinned to `auction.top_bidder`, the same pin as the settle fix).
-  - Asset leg: the asset moves back to the seller.
-  - It emits `AuctionUnwound`, and the auction closes the same way `refund_unsold` closes it.
-- **Retry stays.** The crank keeps calling `settle` until `end_ts + 24 h`, then calls `unwind`. `settle` is refused after that point (`SettleWindowClosed`), so the two can never both land.
-- **The open edge (§8a B).** If the collection authority has added a plugin that refuses transfers (an Oracle adapter can be added after creation; ImmutableMetadata does not stop it), then delivery fails **and** so does returning the asset.
-  - Proposal: split the legs. `unwind` always refunds the bidder and marks the auction unwound. The asset return is a separate permissionless `return_asset` that can be retried any time.
-  - "Nothing partial" then holds for the money: the bidder is whole within 24 h whatever the asset does.
-  - **The cost:** a seller who is also the collection authority gets a free 24 h option to back out of a sale, by blocking transfers. The bidder is refunded, but the sale is lost. The listing gate cannot stop this, because the plugin can be added after listing.
-- **Gates.** New localnet specs: unwind before `end + 24 h` refused; settle after it refused; unwind refunds exactly the top bid; the split-leg case. The `anti_snipe` and hard-end tests are unchanged.
+- **`unwind(auction)`**: permissionless, no signer required. Valid only when:
+  - the auction is a sale (a bid at or above the reserve);
+  - it has not been unwound or settled;
+  - `now ≥ end_ts + unwind_delay_secs`.
+
+  It moves the top bid from the escrow into the top bidder's Credit (seeds pinned to `auction.top_bidder`). It marks the auction `unwound` and emits `AuctionUnwound`. **It moves no asset.**
+- **The asset leg is `settle`.** After an unwind, `settle` runs its no-sale path: the asset goes back to the seller and the auction closes. This is the same shape as `refund_unsold`. There is no separate `return_asset`; the proposal's split is `unwind` + `settle`.
+- **The sale and the unwind never overlap.**
+  - `settle`'s SALE path is refused (`SettleWindowClosed`) from the second `unwind` opens.
+  - Both read one predicate, `unwind_open()`.
+  - The no-sale path has no deadline.
+- **The delay.**
+  - A config value: `unwind_delay_secs`, default 86 400, bounds 2 s to 7 days.
+  - Snapshotted per listing, like the anti-snipe window, so a config change never reaches a live auction.
+  - The 2 s floor exists for localnet, which cannot warp its clock.
+  - The config authority (the founder's key, decision 5) can set it for NEW listings anywhere in those bounds. A short delay makes a sale revert if `settle` is not sent in time.
+- **Proven on localnet (19/19):**
+  - the window boundary;
+  - the refund and the asset return;
+  - no fee and no proceeds on an unwound sale;
+  - snapshot isolation;
+  - the split-leg case under a real veto.
+
+**The veto is real, and easy (confirmed by the split-leg spec).** The collection's update authority, or an UpdateDelegate, can change the collection's Royalties rule set after listing to a `ProgramDenyList` naming the auction program. mpl-core then refuses every transfer the program signs: the delivery, and the return to the seller. The listing gate only sees the rule set at listing. Lifting the rule set lets `settle` land again. That is why the money leg is separate: the bidder is made whole whatever the asset does.
+
+**What D6 newly allows (a decision for the founder).** Before D6, a veto could only freeze a sale. Now, after the delay, it voids the sale. Who holds that power depends on the collection:
+- the creator;
+- Sigma's own mint key, an UpdateDelegate on collections with public mint.
+
+Two consequences:
+1. **A seller who is the collection authority** (every primary sealed listing) can back out of a sale. They veto and wait out the delay. The bidder is refunded and the sale is lost.
+2. **A collection authority who is NOT the seller** (a resale in their collection) can shill-bid risk-free. They bid from another wallet to win any auction, veto, then unwind. They get their bid back, and the real bidders lose the auction. Before D6 that bid stayed locked until the veto lifted, and then the sale went through.
+
+The program cannot tell a veto from a slow crank, because both look like "not settled". Off-chain mitigations, for the founder to pick:
+- (a) The crank and the reconciler detect a non-`None` Royalties rule set on a live auction's collection. They alert, mark the collection, and refuse its future listings.
+- (b) The app refuses listings in collections whose update authority is not the seller or Sigma.
+- (c) Accept.
+
+Recommendation: (a) now. Then (b) if resale volume in third-party collections grows.
 
 ## 12. Order of work
 
@@ -520,7 +549,7 @@ No `Mint` column is needed: the sealed state lives only on the snapshot (§3.4.2
    - the whole-uri check in the mint verifiers;
    - the `HAS_COMMITTED_COLLECTION` blocker;
    - the first half of `verify-auction-invariants`.
-4. **The D6 `unwind` instruction** (§11.2), a program PR with its localnet specs, on the founder's yes to §11.2.
+4. **The D6 `unwind` instruction** (§11.2): BUILT on `claude/auction-unwind` (0be1f1e3), localnet 19/19, not deployed.
 5. **Devnet deploy, on the founder's go.** `initialize_config` with the dedicated config key and the launchpad treasury. Then **PR C — escrow flow**:
    - eligibility, the build/verify routes (list, bid, settle, refund, cancel, withdraw);
    - `saleSplit`;
