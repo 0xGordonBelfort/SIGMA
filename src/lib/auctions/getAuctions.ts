@@ -131,7 +131,9 @@ export async function getWonAuctions(viewerId: string | null): Promise<WonAuctio
   try {
     const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const rows = await prisma.auction.findMany({
-      where: { winnerUserId: viewerId, status: "ENDED", endsAt: { gte: since } },
+      // SETTLED is where an escrowed (on-chain) auction lands once `settle`
+      // delivers; ENDED is the diamonds ledger path.
+      where: { winnerUserId: viewerId, status: { in: ["ENDED", "SETTLED"] }, endsAt: { gte: since } },
       orderBy: { endsAt: "desc" },
       take: 20,
       select: {

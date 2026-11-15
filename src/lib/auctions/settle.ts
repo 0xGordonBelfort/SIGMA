@@ -9,9 +9,8 @@ import "server-only";
 // PREVIOUS top bidder in the same transaction (see the bid route), so at
 // close the ONLY locked diamonds are the current top bidder's. Settlement
 // therefore resolves exactly one lock per auction:
-//   • SOLD (top bid meets reserve): DIAMONDS — the winner was already debited
-//     at bid time, so credit the SELLER the winning amount; SOL — no funds
-//     have moved (bids are wallet-signed memos), the winner pays at claim.
+//   • SOLD (top bid meets reserve): the winner was already debited at bid
+//     time, so credit the SELLER the winning amount.
 //     winnerUserId / winningBid / claimExpiresAt are stamped.
 //     NOT AN ESCROW — this moves CURRENCY only. Nothing here, and nothing in
 //     /[id]/claim (which only stamps claimedAt), can force the seller to
@@ -30,6 +29,14 @@ import "server-only";
 // any money moves. Capped batch, per-auction failures are logged and never
 // abort the run. Bids inside the final 2 minutes extend endsAt (anti-snipe),
 // so a truly-elapsed auction has no in-flight bid to race.
+
+// DIAMONDS ONLY. SOL auctions settle ON CHAIN through the escrow program
+// (programs/sigma-nft-auction): the crank sends `settle`, and the chain, not
+// this ledger, decides who won. If this cron flipped a SOL row to ENDED it
+// would hijack an escrowed auction (docs/auction-p0-app-work-2026-11-14.md
+// §6.1), so it never selects one. The legacy signed-memo SOL path is deleted
+// (decision 10) and zero SOL rows exist (checked 2026-11-14). PR B narrows
+// this further to settlementMode null or DIAMONDS_V2 once the column exists.
 
 import { prisma } from "@/lib/prisma";
 
@@ -61,6 +68,7 @@ async function settleOne(id: string, now: Date): Promise<Outcome> {
       },
     });
     if (!a || a.status !== "LIVE" || a.endsAt > now) return "skip";
+    if (a.currency !== "DIAMONDS") return "skip"; // see the header: chain-settled
 
     // The top bid is the single not-outbid bid (or none).
     const topBid = a.topBidId
@@ -76,7 +84,7 @@ async function settleOne(id: string, now: Date): Promise<Outcome> {
     // Guarded flip LIVE → ENDED. If another run already did it, count is 0 —
     // return skip BEFORE moving any money (that run handled it).
     const flip = await tx.auction.updateMany({
-      where: { id, status: "LIVE", endsAt: { lte: now } },
+      where: { id, status: "LIVE", currency: "DIAMONDS", endsAt: { lte: now } },
       data: sold
         ? {
             status: "ENDED",
@@ -90,7 +98,7 @@ async function settleOne(id: string, now: Date): Promise<Outcome> {
     if (flip.count === 0) return "skip";
 
     // Resolve the one remaining diamond lock.
-    if (topBid && a.currency === "DIAMONDS") {
+    if (topBid) {
       if (sold) {
         // Winner already debited at bid → the sale proceeds go to the seller
         // (for loot boxes the seller is the platform account).
@@ -115,7 +123,7 @@ async function settleOne(id: string, now: Date): Promise<Outcome> {
 export async function settleEndedAuctions(): Promise<SettleSummary> {
   const now = new Date();
   const rows = await prisma.auction.findMany({
-    where: { status: "LIVE", endsAt: { lte: now } },
+    where: { status: "LIVE", currency: "DIAMONDS", endsAt: { lte: now } },
     orderBy: { endsAt: "asc" },
     take: BATCH,
     select: { id: true },

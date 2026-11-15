@@ -50,7 +50,9 @@ const CreateSchema = z.object({
   startPrice: z.number().positive().finite().max(MAX_AMOUNT),
   minIncrement: z.number().positive().finite().max(MAX_AMOUNT),
   reservePrice: z.number().positive().finite().max(MAX_AMOUNT).optional(),
-  durationSecs: z.number().int().min(3600).max(30 * 24 * 3600),
+  // No minimum duration (founder D12, 2026-11-15): any length, even 20
+  // minutes. The 30-day ceiling matches the escrow program's MAX_DURATION_SECS.
+  durationSecs: z.number().int().positive().max(30 * 24 * 3600),
   odds: OddsSchema.optional(),
   // assetId is deliberately NOT accepted. A client-supplied id proved nothing
   // (no DAS lookup, no owner match) and it was the sole input behind the
@@ -60,9 +62,9 @@ const CreateSchema = z.object({
   // wiring, which must write it from a VERIFIED DAS read.
 });
 
-// POST /api/auctions — create a DRAFT auction (subscriber-gated). NFT auctions
-// are listed (DRAFT → LIVE) by a wallet signature via /[id]/list; loot boxes
-// are PLATFORM-ONLY (founder/admin) and publish straight to LIVE. The DB row
+// POST /api/auctions — create a DRAFT auction (subscriber-gated), listed
+// (DRAFT → LIVE) via /[id]/list by a platform seller. SOL is refused until
+// on-chain escrow lands; loot boxes are PLATFORM-ONLY (founder/admin). The DB row
 // is created here, then the modal's step-3 owns a stable auctionId so a retry
 // can never mint a duplicate auction.
 export async function POST(req: Request) {
@@ -102,15 +104,25 @@ export async function POST(req: Request) {
 
   const currency = body.currency as AuctionCurrency;
 
+  // SOL is closed until the on-chain escrow flow lands (PR C,
+  // docs/auction-p0-app-work-2026-11-14.md). The signed-memo SOL path moved
+  // no money and could not make the seller deliver; it is deleted
+  // (decision 10). Loot boxes are sealed items on the same escrow path (D4).
+  if (currency === "SOL") {
+    return NextResponse.json(
+      { error: "ESCROW_PENDING", message: "SOL auctions open with on-chain escrow. Not live yet." },
+      { status: 409 }
+    );
+  }
+
   // NO ITEM ESCROW (phase 1). DIAMONDS is the one path where the PLATFORM
   // itself moves value: the bidder is debited at bid time (bid/route.ts) and
   // settle.ts credits the SELLER at close, while /[id]/claim only stamps
   // claimedAt — nothing can force the seller to deliver. Until the phase-2
   // escrow lands, only platform sellers (the same admin gate loot boxes use)
-  // may price an NFT auction in diamonds; anyone can still auction an NFT in
-  // SOL, where no platform balance moves at all.
+  // may price an NFT auction in diamonds. (SOL is closed above until escrow.)
   // Failure direction: firing wrongly costs a non-admin seller the diamond
-  // option (they list in SOL, or wait for escrow); failing to fire hands a
+  // option (they wait for escrow); failing to fire hands a
   // stranger a bidder's real diamonds. Create-time only — existing rows are
   // left alone on purpose, because refusing to settle one would strand the
   // diamonds the top bidder was ALREADY debited.
@@ -122,24 +134,16 @@ export async function POST(req: Request) {
       {
         error: "DIAMONDS_NFT_PLATFORM_ONLY",
         message:
-          "NFT auctions priced in diamonds are platform-only until item escrow ships — list this one in SOL instead.",
+          "NFT auctions priced in diamonds are platform-only. NFT auctions open to everyone with on-chain escrow.",
       },
       { status: 403 }
     );
   }
 
-  const minStart = currency === "SOL" ? 0.01 : 1;
+  const minStart = 1;
   if (body.startPrice < minStart) {
     return NextResponse.json(
-      {
-        error: "START_TOO_LOW",
-        // USD-first: never a SOL figure in user-facing copy — the client
-        // states the dollar minimum; diamonds keep their count.
-        message:
-          currency === "SOL"
-            ? "Start price is below the minimum."
-            : `Start price must be at least ${minStart} diamonds.`,
-      },
+      { error: "START_TOO_LOW", message: `Start price must be at least ${minStart} diamonds.` },
       { status: 400 }
     );
   }
@@ -162,8 +166,7 @@ export async function POST(req: Request) {
   const limit = rateLimit(`auctions:create:${user.id}`, { max: 15, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
-  // Always a DRAFT — /[id]/list takes it LIVE (NFT: wallet signature; loot
-  // box: platform publish). endsAt is provisional here and re-stamped from
+  // Always a DRAFT — /[id]/list takes it LIVE (platform publish). endsAt is provisional here and re-stamped from
   // now when it actually goes live, so a draft doesn't burn its own clock.
   const endsAt = new Date(Date.now() + body.durationSecs * 1000);
 
@@ -198,9 +201,9 @@ export async function POST(req: Request) {
     ok: true,
     auctionId: auction.id,
     listing: {
-      // NFT auctions need a wallet-signed listing memo before going LIVE;
-      // loot boxes publish with no signature (platform).
-      needsSignature: body.kind === "NFT",
+      // The memo listing signature is deleted (decision 10); diamond
+      // auctions publish with no signature.
+      needsSignature: false,
       status: auction.status,
       durationSecs: body.durationSecs,
     },
