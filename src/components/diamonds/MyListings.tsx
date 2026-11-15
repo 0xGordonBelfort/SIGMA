@@ -25,7 +25,15 @@ function walletAddress(): string | null {
     .__sigmaWalletSigner__?.address ?? null;
 }
 
-export function MyListings() {
+export function MyListings({
+  reloadKey = 0,
+  onChanged,
+}: {
+  /** Bumped by the parent after a list / buy elsewhere on the page → reload. */
+  reloadKey?: number;
+  /** A cancel landed here — the parent refreshes the grid (and its cache). */
+  onChanged?: () => void;
+} = {}) {
   // USD-first: figures at the live rate; withheld when down.
   const { price: mlSolUsd } = useSolUsd();
   const { cancelListing } = useDiamondSettlement();
@@ -77,7 +85,7 @@ export function MyListings() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, reloadKey]);
 
   const onCancel = async (assetId: string) => {
     setCancelling(assetId);
@@ -85,6 +93,7 @@ export function MyListings() {
     try {
       await cancelListing({ assetId: new PublicKey(assetId) });
       await load();
+      onChanged?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Cancel failed. Please try again.");
     } finally {

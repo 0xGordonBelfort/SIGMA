@@ -37,15 +37,23 @@ export default async function StudioPage() {
       where: { payeeId: user.id, status: "paid" },
       _sum: { amountUsdCents: true },
     }),
+    // CHARITY tips are recorded with platformAmountCents = 0 and their
+    // creatorAmountCents went to the stream's charity wallet, not to the
+    // creator — so they are not the creator's payout and are left out here.
     prisma.superChat.aggregate({
       where: {
         status: "PAID",
         stream: { creatorId: user.id },
+        platformAmountCents: { gt: 0 },
       },
       _sum: { creatorAmountCents: true },
     }),
     prisma.superChat.count({
-      where: { status: "PAID", stream: { creatorId: user.id } },
+      where: {
+        status: "PAID",
+        stream: { creatorId: user.id },
+        platformAmountCents: { gt: 0 },
+      },
     }),
     prisma.superChat.findMany({
       where: { status: "PAID", stream: { creatorId: user.id } },
@@ -88,8 +96,9 @@ export default async function StudioPage() {
           </div>
           <div className="text-sm text-ink-400">Affiliate earnings</div>
         </Card>
-        {/* Super Chat creator payouts — your 75% share, summed across all
-            paid super chats on streams you've hosted. */}
+        {/* Super Chat creator payouts — the creator share recorded on each
+            paid super chat on streams you've hosted (charity tips excluded:
+            that money went to the charity wallet). */}
         <Card className="p-4 border border-green-500/40 bg-green-500/5">
           <div
             className="text-3xl font-bold text-green-300 tabular-nums"
@@ -105,7 +114,8 @@ export default async function StudioPage() {
             Super Chat payouts ({superChatCount.toLocaleString()})
           </div>
           <div className="text-[11px] text-ink-400 mt-1">
-            Your 75% share — platform retains 25%.
+            Your share of each paid tip, as recorded when it was sent. Tips
+            routed to your charity wallet aren&apos;t counted.
           </div>
         </Card>
       </div>
@@ -147,17 +157,30 @@ export default async function StudioPage() {
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div
-                    className="text-sm font-extrabold text-green-300 tabular-nums"
-                    style={{
-                      textShadow: "0 0 5px rgba(74, 222, 128, 0.5)",
-                    }}
-                  >
-                    +${(sc.creatorAmountCents / 100).toFixed(2)}
-                  </div>
-                  <div className="text-[10px] text-ink-500 tabular-nums">
-                    of ${sc.amountUsd}
-                  </div>
+                  {sc.platformAmountCents === 0 ? (
+                    <>
+                      <div className="text-sm font-extrabold text-pink-300 tabular-nums">
+                        ${(sc.creatorAmountCents / 100).toFixed(2)}
+                      </div>
+                      <div className="text-[10px] text-ink-500">
+                        to charity
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div
+                        className="text-sm font-extrabold text-green-300 tabular-nums"
+                        style={{
+                          textShadow: "0 0 5px rgba(74, 222, 128, 0.5)",
+                        }}
+                      >
+                        +${(sc.creatorAmountCents / 100).toFixed(2)}
+                      </div>
+                      <div className="text-[10px] text-ink-500 tabular-nums">
+                        of ${sc.amountUsd}
+                      </div>
+                    </>
+                  )}
                 </div>
               </Link>
             ))}

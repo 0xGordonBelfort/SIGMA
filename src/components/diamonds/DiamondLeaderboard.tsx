@@ -3,13 +3,18 @@
 // DiamondLeaderboard — "Top 10 Diamond Point Holders", a seamless marquee carousel in
 // the Sigma Terminal TrendingCueRail vocabulary: the ranked list is doubled and the
 // flex track translates -50% on a slow linear loop that NEVER pauses. Each pill shows a
-// profile picture + @handle + diamond count, ranked 1–10. Demo data only (front-end).
+// profile picture + @handle + Diamond Points, ranked 1–10. REAL ranks: GET
+// /api/points/leaderboard?limit=10 — the same 60s-cached board the /leaderboard page and
+// DiamondLeaderboardPanel read, with the demo cohort merged in SERVER-side only when the
+// viewer's demo switch is on (so the rail and the full board can never disagree).
 // Hovering opens a profile card that tracks its (still-moving) pill — the carousel keeps
 // rotating; the popover follows the card via DiamondProfileCard's rAF re-measure loop.
+import { useEffect, useState } from "react";
 import { Gem, Trophy } from "lucide-react";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
-import { DEMO_DIAMOND_HOLDINGS, cohortIdentity } from "@/lib/diamonds/demoCohort";
+import { cohortIdentity } from "@/lib/diamonds/demoCohort";
+import { isDemoCohortHandle } from "@/lib/mock-content";
 import { DiamondProfileCard } from "./DiamondProfileCard";
 import { formatCount } from "@/lib/streams/format";
 
@@ -19,7 +24,21 @@ type Holder = {
   verified: boolean;
   avatarUrl: string | null;
   badges: UserBadge[];
+  /** A demo-cohort persona — no real profile row to navigate to. */
+  fixture: boolean;
 };
+
+/** Mirrors GET /api/points/leaderboard's `top` rows (redeclared, never imported
+ *  from the route — the house pattern; see DiamondLeaderboardPanel). */
+interface LeaderboardRow {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  points: number;
+}
+
+const LIMIT = 10;
 
 // Gold founder check + Delta affiliate badge, shown together (matches the rest of
 // the marketplace). Fallback only — a cohort member wears their OWN badges.
@@ -28,34 +47,48 @@ const VERIFIED_BADGES: UserBadge[] = [
   { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
 ];
 
-// Fixture holders — they follow the viewer's demo switch: with it off the
-// rail shows the honest empty strip until a real leaderboard feeds it.
-//
-// The ranks themselves now live in lib/diamonds/demoCohort so the Vault's hover
-// cards and any other "@x holds N diamonds" surface read the SAME number — this
-// rail used to be the only place the figure existed, and the hover card that
-// opened off it invented its own from a hash of the handle.
-//
-// Built at call time, never at import: [] with the switch off.
-function demoHolders(demo: boolean): Holder[] {
-  if (!demo) return [];
-  return DEMO_DIAMOND_HOLDINGS.map((r) => {
-    const identity = cohortIdentity(r.handle, demo);
-    return {
-      handle: r.handle,
-      diamonds: r.diamonds,
-      verified: (identity?.badges.length ?? 0) > 0,
-      avatarUrl: identity?.avatarUrl ?? null,
-      badges: identity?.badges ?? VERIFIED_BADGES,
-    };
-  });
+// Rows → pills. A cohort persona (only ever present with the demo switch on — the
+// route merges them server-side) wears its OWN identity and badges; a real account
+// shows its own avatar and no invented badges. Zero-point rows are not "ranked".
+function toHolders(rows: LeaderboardRow[], demo: boolean): Holder[] {
+  return rows
+    .filter((r) => r.points > 0)
+    .map((r) => {
+      const fixture = isDemoCohortHandle(r.username, demo);
+      const identity = fixture ? cohortIdentity(r.username, demo) : null;
+      return {
+        handle: r.username,
+        diamonds: r.points,
+        verified: fixture && (identity?.badges.length ?? 0) > 0,
+        avatarUrl: identity?.avatarUrl ?? r.avatarUrl,
+        badges: identity?.badges ?? VERIFIED_BADGES,
+        fixture,
+      };
+    });
 }
 
 export function DiamondLeaderboard() {
-  // Fixture holders render only with the viewer's demo switch on — otherwise
-  // the honest empty strip (the DiamondsRail grammar) until real ranks exist.
+  // The switch only decides how a row renders; WHICH rows exist is the route's
+  // call (it merges the cohort from the same switch). Refetch when it flips.
   const demo = useDemoMode();
-  const holders = demoHolders(demo);
+  const [rows, setRows] = useState<LeaderboardRow[]>([]);
+  useEffect(() => {
+    const ac = new AbortController();
+    fetch(`/api/points/leaderboard?limit=${LIMIT}`, {
+      cache: "no-store",
+      signal: ac.signal,
+    })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((d: { top?: LeaderboardRow[] }) => {
+        setRows(Array.isArray(d.top) ? d.top : []);
+      })
+      .catch(() => {
+        // Honest empty strip on a failed read — never a plausible fake board.
+        if (!ac.signal.aborted) setRows([]);
+      });
+    return () => ac.abort();
+  }, [demo]);
+  const holders = toHolders(rows, demo);
   // Doubled so the marquee can translate -50% and loop seamlessly.
   const loop = [...holders, ...holders];
 
@@ -72,7 +105,7 @@ export function DiamondLeaderboard() {
           DiamondProfileCard's rAF loop). */}
       {holders.length === 0 ? (
         <p className="py-10 text-sm text-ink-500">
-          No collectors ranked yet — earn Green Diamonds to claim a spot.
+          No collectors ranked yet — earn Diamond Points to claim a spot.
         </p>
       ) : (
       <div className="relative overflow-x-clip overflow-y-visible">
@@ -88,7 +121,7 @@ export function DiamondLeaderboard() {
                 handle={h.handle}
                 verified={h.verified}
                 diamonds={h.diamonds}
-                demo
+                demo={h.fixture}
                 className="relative flex h-14 w-[240px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-ink-800 pl-1.5 pr-2.5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 hover:border-white/30 active:scale-[0.98]"
               >
                 <span className="w-3.5 shrink-0 text-center text-[12px] font-bold tabular-nums text-ink-500">
@@ -98,13 +131,19 @@ export function DiamondLeaderboard() {
                   {/* The persona's OWN avatar — the same face this handle
                       wears on the timeline, in live rooms and on the Vault's
                       reveal feed. */}
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={h.avatarUrl ?? `https://picsum.photos/seed/${h.handle}-pfp/120/120`}
-                    alt=""
-                    aria-hidden
-                    className="h-full w-full object-cover"
-                  />
+                  {h.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={h.avatarUrl}
+                      alt=""
+                      aria-hidden
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <span aria-hidden className="text-[13px] font-extrabold uppercase text-ink-400">
+                      {h.handle.slice(0, 1)}
+                    </span>
+                  )}
                 </span>
                 <span className="flex min-w-0 flex-1 items-center text-[13px] font-extrabold text-white">
                   <span className="truncate">@{h.handle}</span>

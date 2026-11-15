@@ -43,6 +43,12 @@ export interface TokenHoldingVM {
    *  price anywhere to average. It hides with the rest of the P&L column
    *  rather than inventing one. */
   avgEntryUsd?: number;
+  /** TRUE when the launch has no indexed price yet (a fresh launch, or a null
+   *  TokenLaunch.lastPriceUsd). The position is real; its dollar value is
+   *  UNKNOWN — priceUsd / valueUsd / change24hPct are then 0 PLACEHOLDERS that
+   *  must render "—" and stay out of any total (which says it excludes them),
+   *  never a confident $0 / +0.0%. Absent on every priced row. */
+  unpriced?: true;
 }
 
 /** A liquidity-provider position in a graduated AMM pool. */
@@ -58,16 +64,43 @@ export interface LpPositionVM {
   valueUsd: number | null;
   /** Share of the pool, as a percent (e.g. 0.42). */
   sharePct: number;
-  feesEarnedUsd: number;
-  aprPct: number;
+  /** Fees this position has earned, USD. NULL = not tracked: per-position fee
+   *  accrual has no read layer yet (/api/portfolio/lp), so the real path sends
+   *  null and the row reads "—", never a confident "$0 fees". */
+  feesEarnedUsd: number | null;
+  /** Annualised fee yield, percent. NULL = not tracked (same reason). */
+  aprPct: number | null;
 }
 
-/** An owned collectible diamond cNFT. */
-export interface CollectibleVM {
+/** An owned collectible diamond cNFT. `kind` is optional so the existing
+ *  diamond rows (demo builder, DAS route) need not spell it. */
+export interface DiamondCollectibleVM {
+  kind?: "diamond";
   id: string;
   tier: DiamondTier;
   serial: number;
 }
+
+/** A piece MINTED TO one of the account's wallets (Solana or EVM) from a
+ *  Sigma collection — the Mint catalog, the same source the profile Holdings
+ *  tab reads. Not "held": Mint.ownerWallet is the mint recipient and is never
+ *  updated on a transfer or sale, so bought pieces are not here and sold ones
+ *  stay until NFT transfers are indexed. */
+export interface NftCollectibleVM {
+  kind: "nft";
+  id: string;
+  /** "Collection #12", or the collection name when the piece has no index. */
+  name: string;
+  collectionName: string;
+  /** Where the card links: the collection's market page. */
+  href: string;
+  /** The piece's composited image, else the collection avatar; null = none. */
+  imageUrl: string | null;
+  chain: "solana" | "ethereum" | "robinhood";
+}
+
+/** Anything in the Collectibles tab. Narrow on `kind === "nft"`. */
+export type CollectibleVM = DiamondCollectibleVM | NftCollectibleVM;
 
 /** Kind of activity row — selects the leading icon + accent.
  *

@@ -29,11 +29,13 @@ import type { DiamondBundleVM } from "@/lib/diamonds/types";
 import { DIAMONDS_TREASURY } from "@/lib/diamonds/onchain/config";
 import { fetchBuyArgs } from "@/lib/diamonds/onchain/buyArgs";
 import { useDiamondSettlement } from "@/lib/diamonds/onchain/useDiamondSettlement";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 
 // Same RPC the settlement actions sign+send against, so the balance we DISPLAY and
-// the balance the buy actually debits come from the one cluster/endpoint.
-const BALANCE_RPC_URL =
-  process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+// the balance the buy actually debits come from the one cluster/endpoint. The
+// network-aware SOLANA_RPC_URL (env override, else the active cluster), never a
+// pinned devnet URL — a mainnet build without the env var read devnet balances.
+const BALANCE_RPC_URL = SOLANA_RPC_URL;
 
 // A small SOL cushion above the listing price so we only OFFER a real buy the wallet
 // can also cover the network (signature + compute) fees for — the buyer is the fee
@@ -67,7 +69,11 @@ type DiamondAccount = {
   walletConnected: boolean;
   /** Wallet-level: a wallet is connected but its real balance hasn't loaded yet. */
   balanceLoading: boolean;
-  isOwned: (id: string) => boolean;
+  /** True when the viewer holds this piece: bought or won this session, OR it is
+   *  their OWN on-chain listing (pass the bundle's seller wallet). The settlement
+   *  program refuses a buyer who is the seller, so an own listing must never be
+   *  offered as a Buy. */
+  isOwned: (id: string, sellerWallet?: string | null) => boolean;
   /** Mark an asset owned by this viewer — e.g. a diamond just WON in the Vault and
    *  delivered to their wallet — so it reads as theirs across the Marketplace surfaces
    *  immediately (before DAS re-indexes the transfer). */
@@ -178,7 +184,19 @@ export function DiamondAccountProvider({
   const walletConnected = onchainLive ? walletAddr !== null : true;
   const balanceLoading = onchainLive && walletAddr !== null && realBalance === null;
 
-  const isOwned = useCallback((id: string) => owned.has(id), [owned]);
+  // The viewer's own listing reads as owned: the program refuses buyer == seller
+  // ("Buyer cannot be the seller"), so offering Buy would only surface a raw
+  // on-chain error. Only meaningful for the live market — demo sellers are
+  // fixture personas, never the viewer's wallet.
+  const isOwnListing = useCallback(
+    (sellerWallet?: string | null) =>
+      onchainLive && !!walletAddr && !!sellerWallet && sellerWallet === walletAddr,
+    [onchainLive, walletAddr]
+  );
+  const isOwned = useCallback(
+    (id: string, sellerWallet?: string | null) => owned.has(id) || isOwnListing(sellerWallet),
+    [owned, isOwnListing]
+  );
   const addOwned = useCallback((id: string) => setOwned((prev) => new Set(prev).add(id)), []);
 
   // The balance + states a buy of THIS bundle draws on. Keyed on the SAME predicate
@@ -209,6 +227,8 @@ export function DiamondAccountProvider({
       // are unreachable in practice — they exist so a new consumer that forgets the
       // gate fails loudly instead of lying to the buyer.
       if (owned.has(bundle.id)) throw new Error("This collectible is already in your collection.");
+      if (onchainLive && bundle.seller.wallet && bundle.seller.wallet === readWalletAddress())
+        throw new Error("This is your own listing — cancel it from My Listings instead.");
 
       // On-chain settlement: real SOL 90/10 split + cNFT transferV2, only when the
       // market is live AND this is a real cNFT bundle. We block on affordability only

@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { MAX_DRAFTS } from "@/lib/draftLimits";
 
 const CreateSchema = z.object({
   body: z.string().trim().max(2000).nullish(),
@@ -22,7 +23,7 @@ export async function GET() {
   const drafts = await prisma.postDraft.findMany({
     where: { userId: user.id },
     orderBy: { updatedAt: "desc" },
-    take: 50,
+    take: MAX_DRAFTS,
   });
   return NextResponse.json({ drafts });
 }
@@ -43,6 +44,10 @@ export async function POST(req: Request) {
   // A draft with no text and no quote reference has nothing to restore.
   if (!body.body && !body.quotedPostId && !body.quotedLaunchMint) {
     return NextResponse.json({ error: "EMPTY_DRAFT" }, { status: 400 });
+  }
+  const existing = await prisma.postDraft.count({ where: { userId: user.id } });
+  if (existing >= MAX_DRAFTS) {
+    return NextResponse.json({ error: "DRAFT_LIMIT" }, { status: 409 });
   }
   const draft = await prisma.postDraft.create({
     data: {

@@ -41,6 +41,8 @@ jobs:
         run: npm run verify:fees
       - name: Gold
         run: npm run verify:gold
+      - name: auction invariants
+        run: npm run verify:auction-invariants
       - name: marketing
         run: npm run verify:marketing
       - name: Sigma Filters
@@ -54,6 +56,19 @@ jobs:
         run: npm run test:anchor:types
         env:
           NODE_OPTIONS: --max-old-space-size=6144
+      # server/ (the realtime + Max-bot sidecar) is excluded from the root
+      # tsconfig, so nothing above compiles it. An orphaned `} finally {` in
+      # server/src/routes/max-bot.ts sat on main un-parsable because of that.
+      - name: type check (realtime sidecar)
+        run: npm ci --prefix server && npx --prefix server tsc --noEmit -p server/tsconfig.json
+      # ESLint (flat config: eslint.config.mjs; `next lint` is deprecated in
+      # 15.5). NON-BLOCKING on purpose: the first run measured a baseline of
+      # 509 errors / 392 warnings across 1,717 files (2026-11-12), and gating
+      # on that would turn every PR red over old code. Drop continue-on-error
+      # once the baseline is clean so lint becomes a real gate.
+      - name: lint (non-blocking until the baseline is clean)
+        run: npm run lint
+        continue-on-error: true
 
   program-tests:
     runs-on: ubuntu-latest
@@ -81,8 +96,8 @@ jobs:
       # the tracked files back; cargo never writes to either directory.
       - name: restore the committed target/idl and target/deploy
         run: git checkout -- target/idl target/deploy
-      - name: cargo test (launchpad, DEX, Gold)
-        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold
+      - name: cargo test (launchpad, DEX, Gold, NFT auction)
+        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold -p sigma-nft-auction
 
       # verify-client-ordinals checks every client builder against the IDLs.
       # The root programs' IDLs are committed under target/idl; the diamonds
@@ -146,5 +161,9 @@ jobs:
         run: npm run harness:bigred
       - name: Solana <-> EVM curve parity
         run: npm run verify:curve-parity
+      - name: app trade ABI matches the compiled contracts
+        run: npm run verify:trade-abi
+      - name: Robinhood trade path on an anvil fork of testnet
+        run: npx tsx scripts/evm/trade-fork-proof.ts
       - name: Robinhood network filter
         run: npm run verify:robinhood-network

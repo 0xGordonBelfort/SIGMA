@@ -14,6 +14,7 @@
 import { createPortal } from "react-dom";
 import { useEffect, useState } from "react";
 import { ChevronRight, Loader2, Trash2, X } from "lucide-react";
+import { clearUserLocalState } from "@/lib/clearUserLocalState";
 
 export function DeleteAccountRow({ username }: { username: string }) {
   const [open, setOpen] = useState(false);
@@ -57,6 +58,11 @@ function DeleteAccountModal({
   const [confirmText, setConfirmText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set when the server refuses with EMBEDDED_WALLET_NOT_EMPTY: the Sigma
+  // Wallet is reachable only through this account, so deleting it strands
+  // whatever is left there. The user must tick the acknowledgement to go on.
+  const [walletWarning, setWalletWarning] = useState<string | null>(null);
+  const [walletAck, setWalletAck] = useState(false);
 
   const matches = confirmText.trim() === username;
 
@@ -70,13 +76,17 @@ function DeleteAccountModal({
 
   async function deleteAccount() {
     if (!matches || busy) return;
+    if (walletWarning && !walletAck) return;
     setBusy(true);
     setError(null);
     try {
       const res = await fetch("/api/me/delete", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ confirm: confirmText.trim() }),
+        body: JSON.stringify({
+          confirm: confirmText.trim(),
+          acknowledgeWalletFunds: walletAck,
+        }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -84,6 +94,14 @@ function DeleteAccountModal({
           throw new Error(
             "We couldn't stop your subscription billing, so nothing was deleted. Please try again or contact support."
           );
+        }
+        if (data.error === "EMBEDDED_WALLET_NOT_EMPTY") {
+          setWalletWarning(
+            data.detail ??
+              "Your Sigma Wallet may still hold funds you'd lose access to."
+          );
+          setBusy(false);
+          return;
         }
         if (data.error === "CONFIRM_MISMATCH") {
           throw new Error("The handle you typed doesn't match your account.");
@@ -101,6 +119,10 @@ function DeleteAccountModal({
       // land on the public home page (same flow as the sign-out
       // button in the account switcher).
       await fetch("/api/auth/signout", { method: "POST" }).catch(() => null);
+      // Same wipe as every other sign-out: no sigma:* key is user-scoped, so
+      // the next account on this browser would inherit this one's armed
+      // quick-buy amount, presets, wallet and watchlist.
+      clearUserLocalState();
       window.location.href = "/";
     } catch (err) {
       setError((err as Error).message);
@@ -141,6 +163,12 @@ function DeleteAccountModal({
             follows, and subscriptions. Active billing is canceled
             immediately. There is no way to undo this.
           </p>
+          <p className="text-[12px] text-ink-400">
+            Your Sigma wallets (Solana and EVM) belong to this account. After
+            deletion you can&apos;t reach them from Sigma again — signing up
+            later creates new wallets — so move any funds, tokens or NFTs out
+            first.
+          </p>
           <p className="text-[11px] text-ink-400">
             Type <span className="font-bold text-white">{username}</span> to
             confirm.
@@ -154,10 +182,27 @@ function DeleteAccountModal({
             spellCheck={false}
             className="w-full bg-ink-900 border border-ink-600 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-white"
           />
+          {walletWarning && (
+            <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2.5 space-y-2">
+              <p className="text-[12px] text-red-200">{walletWarning}</p>
+              <label className="flex items-start gap-2 text-[12px] text-white cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={walletAck}
+                  onChange={(e) => setWalletAck(e.target.checked)}
+                  className="mt-0.5 accent-red-500"
+                />
+                <span>
+                  I understand I will permanently lose access to anything left
+                  in my Sigma wallets.
+                </span>
+              </label>
+            </div>
+          )}
           <button
             type="button"
             onClick={deleteAccount}
-            disabled={!matches || busy}
+            disabled={!matches || busy || (!!walletWarning && !walletAck)}
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-red-500/60 text-red-300 text-sm font-bold hover:bg-red-500/10 transition disabled:opacity-50"
           >
             {busy && <Loader2 size={14} className="animate-spin" />}

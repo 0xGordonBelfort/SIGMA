@@ -16,6 +16,7 @@ import {
   type RankedUser,
 } from "@/lib/points-leaderboard";
 import { prisma } from "@/lib/prisma";
+import { referralLink } from "@/lib/appOrigin";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { unstable_cache } from "next/cache";
@@ -122,8 +123,12 @@ const getLayoutFounderPrompt = unstable_cache(
   { revalidate: 30 }
 );
 
-const getLayoutLinkedAccounts = unstable_cache(
-  async (userId: string) => {
+// NOT cached. This used to sit behind a 30s unstable_cache that nothing
+// invalidated, so after adding (or removing) a linked account the
+// switcher's router.refresh() re-rendered the STALE list — the new avatar
+// didn't appear and users re-linked into the rate limiter thinking it had
+// failed. It is one indexed query on ownerId; correctness wins.
+const getLayoutLinkedAccounts = async (userId: string) => {
     try {
       const m = (prisma as any).linkedAccount;
       if (!m?.findMany) return [];
@@ -154,10 +159,7 @@ const getLayoutLinkedAccounts = unstable_cache(
     } catch {
       return [];
     }
-  },
-  ["app-layout-linked-accounts"],
-  { revalidate: 30 }
-);
+};
 
 export default async function AppLayout({
   children,
@@ -298,7 +300,7 @@ export default async function AppLayout({
   const referralCode = (user as { referralCode?: string | null }).referralCode;
   const referralUrl =
     badgesGrantReferralAccess(viewerBadges) && referralCode
-      ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${referralCode}`
+      ? await referralLink(referralCode)
       : null;
 
   return (

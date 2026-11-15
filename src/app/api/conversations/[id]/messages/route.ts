@@ -6,7 +6,8 @@ import { prisma } from "@/lib/prisma";
 import { dmBlockedAgainstOthers } from "@/lib/messages/dmBlocks";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { createNotification } from "@/lib/notifications";
+import { notifyConversationMessage } from "@/lib/notifications";
+import { sendSignal, tickInboxes } from "@/lib/messages/dmSignal";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { DMAttachmentSchema } from "@/lib/dmAttachment";
 import {
@@ -43,10 +44,7 @@ async function loadParents(conversationId: string, ids: string[]): Promise<Map<s
 /** A SIGNAL on dm:{id} — never content (the channel is public; see the
  *  comment on the send path below). */
 async function tickThread(conversationId: string, payload: Record<string, string>) {
-  await supabaseAdmin
-    .channel(`dm:${conversationId}`)
-    .send({ type: "broadcast", event: "message", payload })
-    .catch(() => {});
+  await sendSignal(supabaseAdmin.channel(`dm:${conversationId}`), "message", payload);
 }
 
 async function assertParticipant(conversationId: string, userId: string) {
@@ -87,9 +85,26 @@ export async function GET(
     Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50)
   );
 
+  // Groups don't refuse sends on a block (dmBlocks.ts), so the BLOCKER's
+  // view filters the people they blocked instead: they stay in the room,
+  // but their messages never reach the person who blocked them.
+  const conv = await prisma.conversation.findUnique({
+    where: { id },
+    select: { isGroup: true },
+  });
+  const hiddenSenders = conv?.isGroup
+    ? (
+        await prisma.block.findMany({
+          where: { blockerId: user.id },
+          select: { blockedId: true },
+        })
+      ).map((b) => b.blockedId)
+    : [];
+
   const messages = await prisma.directMessage.findMany({
     where: {
       conversationId: id,
+      ...(hiddenSenders.length > 0 ? { senderId: { notIn: hiddenSenders } } : {}),
   // An unparseable cursor becomes an Invalid Date and throws inside the Prisma
   // filter. Reject it rather than dropping the filter and serving page one
   // dressed as page N — the INVALID_CURSOR rule from posts/route.ts.
@@ -225,33 +240,22 @@ export async function POST(
   // session cookie and asserts participation. Nothing here identifies the
   // sender or the recipients either — an eavesdropper on the topic learns
   // that a message exists and when, and nothing else.
-  await supabaseAdmin
-    .channel(`dm:${id}`)
-    .send({
-      type: "broadcast",
-      event: "message",
-      payload: {
-        type: "new_message",
-        messageId: message.id,
-        timestamp: message.createdAt.toISOString(),
-      },
-    })
-    .catch(() => {});
+  await tickThread(id, {
+    type: "new_message",
+    messageId: message.id,
+    timestamp: message.createdAt.toISOString(),
+  });
 
-  // Ring the bell for every recipient — createNotification creates the row AND
-  // realtime-bumps their notifications badge (which now covers DMs). The same
-  // per-user broadcast is what makes the inbox list update live. No longer a
-  // silent DM.
-  await Promise.all(
-    others.map((o) =>
-      createNotification({
-        recipientId: o.userId,
-        actorId: user.id,
-        type: "MESSAGE",
-        conversationId: id,
-      })
-    )
-  ).catch(() => {});
+  // Ring the bell for every recipient — set-wise and paged (one block query,
+  // one insert per page, bounded realtime bursts), and COLLAPSED per thread:
+  // a recipient who already has an unread bell for this conversation gets it
+  // refreshed instead of a new row. A busy group used to open one DB round
+  // trip set + one realtime post per member per message, inside this request.
+  await notifyConversationMessage({
+    conversationId: id,
+    actorId: user.id,
+    recipientIds: others.map((o) => o.userId),
+  }).catch((e) => console.error("[dm] message notifications failed:", e));
 
   // Nudge every participant's inbox (incl. the sender) so the conversation
   // list reorders + unread state updates live, without a reload.
@@ -263,14 +267,7 @@ export async function POST(
   // subscribe to those `dm:{id}` topics. The tick alone is enough: the client
   // (ConversationList) ignores the payload and refetches the inbox over the
   // cookie-authed GET, so nothing on the wire needs to identify the thread.
-  await Promise.all(
-    [user.id, ...others.map((o) => o.userId)].map((uid) =>
-      supabaseAdmin
-        .channel(`inbox:${uid}`)
-        .send({ type: "broadcast", event: "update", payload: {} })
-        .catch(() => {})
-    )
-  );
+  await tickInboxes([user.id, ...others.map((o) => o.userId)]);
 
   return NextResponse.json({ message: shaped });
 }

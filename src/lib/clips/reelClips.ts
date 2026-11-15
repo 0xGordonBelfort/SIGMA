@@ -14,9 +14,8 @@
 // reading — `author.isPrivate = false`, applied to the Clip's own author
 // because a clip's postId is nullable and a post-side filter cannot reach it.
 // A signed-in viewer additionally loses every author on either side of a
-// Block with them — the same two-way `blockedAuthorIdsFor` rule GET
-// /api/posts?type=clips applies, so the feed's Clips tab and this reel never
-// disagree and the reel is no way around a block. Beyond that, `viewerId`
+// Block with them — the same two-way `blockedAuthorIdsFor` rule every feed
+// read applies, so the reel is no way around a block. Beyond that, `viewerId`
 // only selects THAT viewer's own Like / Repost / Bookmark rows on each clip's
 // backing Post. Nothing about the viewer ever widens what is listed, and
 // counts are public aggregates, so an anonymous read (viewerId null) is safe.

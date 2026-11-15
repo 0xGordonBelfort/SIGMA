@@ -21,7 +21,10 @@ import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { prisma } from "@/lib/prisma";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { serializeForCard } from "@/lib/launchpad/serialize";
-import { getThesisMarketCards } from "@/lib/predictions/getOpenMarkets";
+import {
+  getMarketCardByRef,
+  getThesisMarketCards,
+} from "@/lib/predictions/getOpenMarkets";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUser } from "@/lib/badges";
 import type { TerminalViewer } from "@/components/launchpad/TerminalBottomBar";
@@ -48,7 +51,7 @@ export const dynamic = "force-dynamic";
 export default async function LaunchpadPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; market?: string }>;
 }) {
   const sp = await searchParams;
   // Coerce the URL param to our tab union. The Sigma Terminal defaults
@@ -83,6 +86,18 @@ export default async function LaunchpadPage({
   // board reads them live; the page's copy seeds the callout composer's
   // subject list and the review-only live-insert simulator.
   const thesisMarkets = await getThesisMarketCards({ demo });
+  // Deep-link IN (?market=<id|slug>, forwarded by /prediction-markets): the
+  // named market may be a site-wide one or past close, i.e. not on the
+  // board's list — load it and put it first, so the embed can open its
+  // ticket instead of landing on a board without it.
+  const deepMarket = typeof sp?.market === "string" ? sp.market : "";
+  if (
+    deepMarket &&
+    !thesisMarkets.some((m) => m.id === deepMarket || m.slug === deepMarket)
+  ) {
+    const card = await getMarketCardByRef(deepMarket, demo);
+    if (card) thesisMarkets.unshift(card);
+  }
 
   try {
     const [fairRows, presaleRows] = await Promise.all([
@@ -103,20 +118,33 @@ export default async function LaunchpadPage({
         take: 100,
         // The creator's chat choice, so a dock ticket opened from this list
         // shows chat-off honestly (serializeForCard emits it only when read).
-        include: { community: { select: { chatEnabled: true } } },
-      }),
-      prisma.tokenLaunch.findMany({
-        where: {
-          kind: "PUMP_MAX",
-          // Surface PENDING here too — creators should see their
-          // own row optimistically while the indexer confirms.
-          status: { in: ["PENDING", "LIVE"] },
-          OR: [...ROBINHOOD_NETWORK_FILTER.OR],
+        // And the marketing campaign's PRESENCE, which IS features.marketing —
+        // without it every card here read "no marketing" while the screener
+        // (/api/launchpad/live) showed it for the same mint (spec §6.1).
+        include: {
+          marketingCampaign: { select: { id: true } },
+          community: { select: { chatEnabled: true } },
         },
-        orderBy: { createdAt: "desc" },
-        take: 100,
-        include: { community: { select: { chatEnabled: true } } },
       }),
+      // Presales are hidden app-wide while PRESALES_SURFACED is false — the
+      // list is discarded below anyway, so skip the query entirely.
+      !PRESALES_SURFACED
+        ? Promise.resolve([])
+        : prisma.tokenLaunch.findMany({
+            where: {
+              kind: "PUMP_MAX",
+              // Surface PENDING here too — creators should see their
+              // own row optimistically while the indexer confirms.
+              status: { in: ["PENDING", "LIVE"] },
+              OR: [...ROBINHOOD_NETWORK_FILTER.OR],
+            },
+            orderBy: { createdAt: "desc" },
+            take: 100,
+            include: {
+              marketingCampaign: { select: { id: true } },
+              community: { select: { chatEnabled: true } },
+            },
+          }),
     ]);
     fairLaunches = fairRows.map(serializeForCard);
     presales = presaleRows.map(serializeForCard);

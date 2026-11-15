@@ -8,6 +8,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { resolveExternalToken } from "@/lib/communities/externalCommunity";
 import {
   ALERT_DIRECTIONS,
   ALERT_METRICS,
@@ -117,6 +118,18 @@ export async function POST(req: Request) {
   // A price or market cap below zero is not a threshold anyone can mean.
   if (metric !== "CHANGE_24H" && threshold <= 0) {
     return NextResponse.json({ error: "INVALID_THRESHOLD" }, { status: 400 });
+  }
+
+  // ── ONLY ARM WHAT THE SWEEP CAN PRICE ──
+  // runAlertSweep prices a subject from its TokenLaunch row or, for an
+  // external token, the screener's MarketToken index. A subject in neither
+  // would sit ARMED forever without ever firing — refused here instead, so
+  // the bell says it could not be set rather than showing a dead alert.
+  const priceable =
+    (await prisma.tokenLaunch.findUnique({ where: { mint: subjectId }, select: { id: true } })) !==
+      null || (await resolveExternalToken(subjectId).catch(() => null)) !== null;
+  if (!priceable) {
+    return NextResponse.json({ error: "UNPRICEABLE_SUBJECT" }, { status: 422 });
   }
 
   const count = await prisma.alert.count({ where: { userId: me.id } });

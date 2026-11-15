@@ -8,6 +8,17 @@
 /** 6 hours between calls (enforced in POST /api/callouts). */
 export const CALLOUT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
+/** A Callout `where` fragment that keeps CALLS and leaves out THESES.
+ *
+ *  A thesis (POST /api/launchpad/[mint]/thesis) is stored as a Callout row
+ *  for its quote / heart / by-mint read, but it is a statement, not a call:
+ *  it never mints a CalloutReward. A real call ALWAYS does — POST
+ *  /api/callouts creates its base reward in the same insert. So "has a
+ *  reward" is the marker, with no schema change: the cooldown, the recent
+ *  calls feed and the leaderboard's call counts read only these rows, and a
+ *  thesis neither restarts the 6h cooldown nor counts as a call. */
+export const CALLS_NOT_THESES = { rewards: { some: {} } };
+
 /** Flat reward for making a call (the 1× baseline). */
 export const CALLOUT_BASE_REWARD = 100;
 

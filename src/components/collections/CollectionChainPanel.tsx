@@ -8,12 +8,20 @@
 // Every figure shown comes back from the server AFTER it re-read the chain
 // (/confirm, /mints); nothing here advances a counter on its own.
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { createCollectionOnChain, enablePublicMint, mintNextAsset } from "@/lib/solana/nftCoreClient";
+import {
+  claimRoyalties,
+  createCollectionOnChain,
+  enablePublicMint,
+  mintNextAsset,
+  readRoyalties,
+  type RoyaltyView,
+} from "@/lib/solana/nftCoreClient";
 import { thrownErrorCopy } from "@/lib/mint/viewerError";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 export function CollectionChainPanel({
   collectionId,
@@ -86,7 +94,7 @@ export function CollectionChainPanel({
     setError(null);
     try {
       const r = await mintNextAsset({ collectionId, collectionMint, name, itemIndex: minted });
-      setLast(`Minted #${minted}: ${r.asset.slice(0, 6)}… · ${r.minted}/${r.supply} · tx ${r.txSig.slice(0, 8)}…`);
+      setLast(`Minted #${r.itemIndex}: ${r.asset.slice(0, 6)}… · ${r.minted}/${r.supply} · tx ${r.txSig.slice(0, 8)}…`);
       router.refresh();
     } catch (e) {
       setError(thrownErrorCopy(e, "The mint failed — try again shortly."));
@@ -165,11 +173,114 @@ export function CollectionChainPanel({
             {busy === "mint" ? <Loader2 size={14} className="animate-spin" /> : null}
             {soldOut ? "Minted out" : `Mint #${minted}`}
           </button>
+          {collectionMint ? <RoyaltiesBlock collectionMint={collectionMint} /> : null}
         </>
       )}
 
       {last ? <p className="mt-3 font-mono text-[11.5px] text-green-300">{last}</p> : null}
       {error ? <p className="mt-3 text-[12.5px] leading-snug text-rose-300">{error}</p> : null}
     </section>
+  );
+}
+
+const solFigure = (l: bigint) => (Number(l) / 1e9).toFixed(Number(l) >= 1e9 ? 2 : 4);
+
+/** Resale royalties land on the collection's RoyaltyConfig PDA (the sole
+ *  creator on the Royalties plugin). This reads that splitter for the
+ *  connected wallet and collects in one signature: `split` whatever arrived
+ *  since the last split, then `claim` this wallet's ledger. Figures are
+ *  re-read from the chain after the claim; nothing is assumed. */
+function RoyaltiesBlock({ collectionMint }: { collectionMint: string }) {
+  const { price: solUsd } = useSolUsd();
+  const [view, setView] = useState<RoyaltyView | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [claiming, setClaiming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [last, setLast] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setView(await readRoyalties(collectionMint));
+      setError(null);
+    } catch (e) {
+      setView(null);
+      setError(thrownErrorCopy(e, "Couldn't read royalties right now. Try again shortly."));
+    } finally {
+      setLoading(false);
+    }
+  }, [collectionMint]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const total = view ? view.claimableLamports + view.pendingShareLamports : 0n;
+  const usdFigure =
+    solUsd === null
+      ? "—"
+      : `$${((Number(total) / 1e9) * solUsd).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+  const idle = claiming || loading || total === 0n;
+
+  async function claim() {
+    const claimed = total;
+    setClaiming(true);
+    setError(null);
+    try {
+      const r = await claimRoyalties({ collectionMint });
+      setView(r.after);
+      setLast(`Claimed ${solFigure(claimed)} SOL · tx ${r.txSig.slice(0, 8)}…`);
+    } catch (e) {
+      setError(thrownErrorCopy(e, "The claim failed. Try again shortly."));
+    } finally {
+      setClaiming(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 rounded-xl border border-ink-700 bg-ink-900/60 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-[12.5px] font-semibold text-white">Resale royalties</p>
+        {loading ? <Loader2 size={12} className="animate-spin text-ink-500" /> : null}
+      </div>
+      {view && view.role === null ? (
+        <p className="mt-1 text-[12.5px] leading-snug text-ink-300">
+          This wallet isn&apos;t the creator wallet recorded on chain for this collection, so it can&apos;t
+          claim its royalties. Connect the wallet that put the collection on chain.
+        </p>
+      ) : view ? (
+        <>
+          <p className="mt-1 text-[12.5px] leading-snug text-ink-300">
+            Royalties from every resale collect in the collection&apos;s splitter. Claiming moves your share
+            to this wallet.
+          </p>
+          <p className="mt-2 text-[13px] text-white">
+            <span className="font-semibold">{usdFigure}</span>{" "}
+            <span className="font-mono text-[11.5px] text-ink-400">≈ {solFigure(total)} SOL</span>
+          </p>
+          <button
+            type="button"
+            disabled={idle}
+            onClick={claim}
+            className={cn(
+              "mt-2 inline-flex items-center gap-2 rounded-xl border border-green-500/60 px-3 py-1.5 text-[12.5px] font-bold text-green-300 transition",
+              idle ? "opacity-60" : "hover:bg-green-500/10"
+            )}
+          >
+            {claiming ? <Loader2 size={13} className="animate-spin" /> : null}
+            {total === 0n ? "Nothing to claim yet" : "Claim royalties"}
+          </button>
+        </>
+      ) : null}
+      {last ? <p className="mt-2 font-mono text-[11.5px] text-green-300">{last}</p> : null}
+      {error ? (
+        <p className="mt-2 text-[12.5px] leading-snug text-rose-300">
+          {error}{" "}
+          <button type="button" onClick={() => void load()} className="underline">
+            Retry
+          </button>
+        </p>
+      ) : null}
+    </div>
   );
 }

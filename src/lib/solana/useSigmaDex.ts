@@ -77,6 +77,7 @@ import {
   type DexPoolSnapshot,
   type DexConfigSnapshot,
 } from "./dexPoolDecode";
+import { DEFAULT_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 
 /** Modest priority fee so swaps land under load (no sniper routing here —
  *  that's a launchpad-specific concern). */
@@ -383,7 +384,7 @@ export function useSigmaDex(): UseSigmaDexApi {
       let minOut = opts.minOut;
       if (minOut === undefined) {
         const quoted = solToToken ? quoteDexBuy(pool, amountIn) : quoteDexSell(pool, amountIn);
-        minOut = applySlippage(quoted, opts.slippagePct ?? 1);
+        minOut = applySlippage(quoted, opts.slippagePct ?? DEFAULT_SLIPPAGE_PCT);
         // Fail CLOSED: a derived min-out of 0 means the quote rounded below the
         // protectable minimum (dust / extremely thin pool). Submitting a swap
         // with min_out=0 would be an UNPROTECTED swap on-chain (the program's

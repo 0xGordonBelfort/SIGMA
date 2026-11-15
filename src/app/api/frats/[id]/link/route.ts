@@ -8,10 +8,10 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { serializeFrat } from "@/lib/frats/serialize";
+import { isValidMintParam, normalizeMintParam } from "@/lib/launchpad/mintParam";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
 export const dynamic = "force-dynamic";
-
-const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 function bad(error: string, status = 400) {
   return NextResponse.json({ ok: false, error }, { status });
@@ -50,13 +50,16 @@ export async function PATCH(
     return bad("INVALID_JSON");
   }
 
-  // mint: base58 string links; null clears. Demo-cohort mints are valid
-  // base58 too — linkedMint is deliberately not an FK (see schema note).
+  // mint: a Solana base58 mint OR a Robinhood 0x contract (stored lowercase,
+  // as evm/record writes it); null clears. linkedMint is deliberately not an
+  // FK (see schema note) — but a demo-cohort fixture mint ("…sigma") is
+  // refused: a demo session must never persist a fake mint into a real row.
   let mint: string | null;
   if (body.mint === null) {
     mint = null;
-  } else if (typeof body.mint === "string" && MINT_RE.test(body.mint)) {
-    mint = body.mint;
+  } else if (typeof body.mint === "string" && isValidMintParam(body.mint)) {
+    if (isFixtureMint(body.mint)) return bad("FIXTURE_MINT");
+    mint = normalizeMintParam(body.mint);
   } else {
     return bad("BAD_MINT");
   }

@@ -280,7 +280,7 @@ contract SigmaPool {
     ///    no chain-length cap and no minimum add size, and `addLiquidity` mints
     ///    on `min(byQuote, byToken)`, so `addLiquidity{value: 1}(6900, 0)`
     ///    succeeds for gas plus dust and the wei is refunded on the same call.
-    ///    One dust add every 599 blocks (~60s) pinned the bound at the
+    ///    One dust add every 599 blocks (~2 h of L1 blocks on Robinhood) pinned the bound at the
     ///    graduation seed permanently. Simulated against this exact arithmetic,
     ///    seed 4.2 ETH with 100 ETH of real liquidity added and 80 dust adds:
     ///
@@ -321,8 +321,16 @@ contract SigmaPool {
     mapping(address => uint256) private _chainStartOf;
 
     /// @notice Blocks a liquidity addition must survive before it counts toward
-    ///         the Big Red fire bound. ~60s at Robinhood's MEASURED 0.1009
-    ///         s/block (860,000 blocks = 24h, so 600 = 60.5s).
+    ///         the Big Red fire bound, as counted by Solidity's `block.number`.
+    ///
+    /// ⚠️ ON ROBINHOOD (ARBITRUM NITRO) `block.number` IS ETHEREUM'S L1 BLOCK,
+    ///    NOT ROBINHOOD'S 0.1 s BLOCK. Measured 2026-11-14 on 4663 and 46630
+    ///    (NUMBER opcode == header l1BlockNumber; ~12.1 s per L1 block), so 600
+    ///    here is ~2 HOURS, not the ~60 s an earlier note claimed. Founder
+    ///    decision 2026-11-14 (docs/robinhood-block-clock-2026-11-14.md): keep
+    ///    the Ethereum clock. It is strictly more conservative (see below),
+    ///    and the same bytecode means the same thing on Ethereum mainnet. A
+    ///    retune of this constant ships with a pool redeploy, never as a patch.
     ///
     /// @dev    This bounds SIZE, not correctness: it can only ever LOWER the
     ///         cap, never raise it, so a wrong value costs a conservative
@@ -1284,7 +1292,10 @@ contract SigmaPool {
     }
     /// @dev Record the pre-block reserve on the FIRST mutating call of a block.
     ///      Called before any reserve write, so the snapshot is the value as of
-    ///      the end of the previous block.
+    ///      the end of the previous block. On Robinhood (Nitro) "block" is
+    ///      Ethereum's ~12 s L1 block, so one snapshot window spans ~110
+    ///      Robinhood blocks — a stricter snapshot, kept on purpose
+    ///      (docs/robinhood-block-clock-2026-11-14.md).
     function _touch() private {
         if (block.number != _lastTouchBlock) {
             _prevBlockReserveQuote = reserveQuote;

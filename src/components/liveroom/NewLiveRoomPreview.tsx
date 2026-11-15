@@ -126,6 +126,8 @@ import {
 // center Σ button opens this exact panel (same slider, quick-pick chips,
 // recipient picker, USDC/Stripe pay path, layout, and copy).
 import { SuperChatModal, type SuperChatSend } from "./money/SuperChatModal";
+import { SuperChatComposer } from "@/components/stream/SuperChatComposer";
+import { MaxAILoreModal } from "@/components/stream/MaxAILoreModal";
 import {
   SuperChatCelebration,
   FastBuyCelebration,
@@ -624,7 +626,22 @@ export function NewLiveRoomPreview({
   const [role, setRole] = useState<"host" | "audience">(
     viewerIsRoomHost ? "host" : "audience"
   );
-  const [coPilotEnabled, setCoPilotEnabled] = useState(true);
+  // Max Co-Pilot. A REAL space reads the flag from the stream row (hydrate
+  // below, re-read on the `stream:{id}:copilot` toggled broadcast) and starts
+  // OFF until it has — defaulting ON put a live-mic Max tile in every real
+  // room, including ones created with Co-Pilot off. Fixture rooms keep the
+  // old local default.
+  const [coPilotEnabled, setCoPilotEnabled] = useState(!moderationLive);
+  // Max's per-space lore (Stream.coPilotContext). Host-private: GET
+  // /api/streams/[id] returns it only in the host branch, so for everyone
+  // else it stays "" — and only the creator can open the editor anyway.
+  const [coPilotContext, setCoPilotContext] = useState("");
+  const [maxLoreOpen, setMaxLoreOpen] = useState(false);
+  // The host's per-space charity wallet (public on the stream row) — feeds
+  // the real Super Chat composer's recipient picker.
+  const [serverCharityWallet, setServerCharityWallet] = useState<string | null>(
+    null
+  );
 
   // ── Max AI Super Chat: Read Aloud + Show as Overlay ──────────────────
   // Two independent, persisted toggles (⋯ → Max AI), restored verbatim from the
@@ -771,7 +788,11 @@ export function NewLiveRoomPreview({
   const fireIncomingSuperChat = () => {
     const n = (incomingCounter.current += 1);
     const seed = INCOMING_SUPERCHATS[(n - 1) % INCOMING_SUPERCHATS.length];
-    const sc: IncomingSuperChat = { id: `in-${n}`, ...seed };
+    presentSuperChat({ id: `in-${n}`, ...seed });
+  };
+  // Show one Super Chat: slide-in, Max read-aloud / overlay, then file it into
+  // the drawer list. Shared by the demo seed above and the REAL feed below.
+  const presentSuperChat = (sc: IncomingSuperChat) => {
     setIncomingSuperChat(sc);
     // Max AI: auto-read aloud (dedup + Read-Aloud toggle) and, when Show as
     // Overlay is on, type the chat out over the video.
@@ -792,6 +813,66 @@ export function NewLiveRoomPreview({
     }, 4600);
     scFollowupTimers.current.push(t1, t2);
   };
+  // REAL SUPER CHATS. A paid tip (USDC confirm route → broadcastSuperChat)
+  // used to surface in no production room at all: the only reader of the
+  // list and the only subscriber to `super_chats:{id}` lived in the legacy
+  // room tree nothing renders. A real space now hydrates the PAID list into
+  // the drawer on open (no slide-in for history) and, on every `new`
+  // broadcast, re-reads it and presents each tip it hasn't seen — slide-in,
+  // read-aloud, overlay, drawer — exactly like the demo seed. The broadcast
+  // hands no payload to this subscriber, so the list read IS the source.
+  const presentSuperChatRef = useRef(presentSuperChat);
+  presentSuperChatRef.current = presentSuperChat;
+  useEffect(() => {
+    if (!moderationLive || !roomId) return;
+    let disposed = false;
+    let seeded = false;
+    const seen = new Set<string>();
+    const load = async () => {
+      const res = await fetch(`/api/streams/${roomId}/super-chats`, {
+        cache: "no-store",
+      }).catch(() => null);
+      if (!res?.ok || disposed) return;
+      const json = await res.json().catch(() => null);
+      if (disposed) return;
+      const rows: unknown[] = Array.isArray(json?.superChats)
+        ? json.superChats
+        : [];
+      const list: IncomingSuperChat[] = rows.map((raw) => {
+        const r = raw as {
+          id?: unknown;
+          amountUsd?: unknown;
+          message?: unknown;
+          sender?: { username?: unknown } | null;
+        };
+        return {
+          id: String(r.id),
+          username:
+            typeof r.sender?.username === "string" ? r.sender.username : "someone",
+          amountUsd: Number(r.amountUsd) || 0,
+          message: typeof r.message === "string" ? r.message : "",
+        };
+      });
+      if (!seeded) {
+        seeded = true;
+        for (const sc of list) seen.add(sc.id);
+        setReceivedSuperChats(list.slice(0, 8));
+        return;
+      }
+      // Newest-first from the API; present the unseen ones oldest-first.
+      const fresh = list.filter((sc) => !seen.has(sc.id)).reverse();
+      for (const sc of fresh) {
+        seen.add(sc.id);
+        presentSuperChatRef.current(sc);
+      }
+    };
+    void load();
+    const off = onBroadcast(`super_chats:${roomId}`, ["new"], () => void load());
+    return () => {
+      disposed = true;
+      off();
+    };
+  }, [moderationLive, roomId]);
   // Auto-fire one shortly after load, then on a relaxed cadence, so the public
   // notification is visible without any action (a ref keeps the interval
   // pointed at the latest closure). Stops NEW fires while parked (minimized) —
@@ -910,6 +991,19 @@ export function NewLiveRoomPreview({
     const t = window.setTimeout(() => setAudioNoticeDismissed(true), 10000);
     return () => window.clearTimeout(t);
   }, [connection.status]);
+  // Waiting outside a request-access room: when the host resolves a request
+  // (the admit writes the grant and broadcasts request_resolved), re-mint the
+  // token so an admitted listener joins in place instead of reloading. The
+  // broadcast carries no payload here, so every resolution re-asks once — a
+  // still-refused token simply fails the same way again.
+  const { retry: retryConnection } = connection;
+  useEffect(() => {
+    if (!roomId || connection.error !== "ACCESS_REQUEST_REQUIRED") return;
+    return onBroadcast(`stream:${roomId}:requests`, ["request_resolved"], () => {
+      setAudioNoticeDismissed(false);
+      retryConnection();
+    });
+  }, [roomId, connection.error, retryConnection]);
   // The one sentence the room says about missing audio, or null when there is
   // nothing honest to say. `status === "idle"` means no session was ever meant
   // to exist here (the standalone design preview, demo-id fixture rooms), so
@@ -2281,6 +2375,18 @@ export function NewLiveRoomPreview({
           ? stream.backgroundUrl
           : null
       );
+      if (typeof stream?.coPilotEnabled === "boolean") {
+        setCoPilotEnabled(stream.coPilotEnabled);
+      }
+      if (typeof stream?.coPilotContext === "string") {
+        setCoPilotContext(stream.coPilotContext);
+      }
+      setServerCharityWallet(
+        typeof stream?.charityWalletAddress === "string" &&
+          stream.charityWalletAddress
+          ? stream.charityWalletAddress
+          : null
+      );
 
       /* REAL REQUESTS. The same payload carries every PENDING speak request
          for a host (creator or StreamHost row) and only the viewer's OWN rows
@@ -2498,6 +2604,9 @@ export function NewLiveRoomPreview({
       onBroadcast(`stream:${roomId}:moderation`, "*", schedule, {
         onSubscribed: schedule,
       }),
+      // A host flipped Max Co-Pilot (PUT …/copilot broadcasts `toggled`):
+      // re-read the row so the Max tile appears / disappears for everyone.
+      onBroadcast(`stream:${roomId}:copilot`, ["toggled"], schedule),
     ];
     const onVisible = () => {
       if (document.visibilityState === "visible") schedule();
@@ -3148,6 +3257,84 @@ export function NewLiveRoomPreview({
   // MAX_VIDEO_GUESTS (the Requests tab disables Accept at that ceiling; this is
   // the belt-and-braces check). Co-host promotion still happens in Current
   // Stage.
+  // Co-Pilot toggle. In a real space this is the server's flag: PUT
+  // …/copilot writes it, spawns / stops the Max bot and gates @max replies,
+  // then broadcasts `toggled` to every viewer. Optimistic, reverted on a
+  // refusal. Fixture rooms stay local.
+  const toggleCoPilot = (next: boolean) => {
+    if (!moderationLive || !roomId) {
+      setCoPilotEnabled(next);
+      return;
+    }
+    const prev = coPilotEnabled;
+    setCoPilotEnabled(next);
+    void fetch(`/api/streams/${roomId}/copilot`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ coPilotEnabled: next }),
+    })
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok) {
+          setCoPilotEnabled(prev);
+          const code = typeof json?.error === "string" ? json.error : null;
+          sayBolt(
+            code === "MUTED"
+              ? "You're muted by the host, so you can't switch Max Co-Pilot right now."
+              : code === "FORBIDDEN"
+                ? "Only people on stage can switch Max Co-Pilot."
+                : code === "CREATOR_ONLY_CONTEXT"
+                  ? "Only the space's creator can change Max's context."
+                  : res.status === 403
+                    ? "You can't switch Max Co-Pilot right now."
+                    : "Couldn't switch Max Co-Pilot — try again."
+          );
+          return;
+        }
+        if (typeof json?.coPilotEnabled === "boolean") {
+          setCoPilotEnabled(json.coPilotEnabled);
+        }
+      })
+      .catch(() => {
+        setCoPilotEnabled(prev);
+        sayBolt("Couldn't switch Max Co-Pilot — try again.");
+      });
+  };
+  // Edit Max AI Lore (⋯ menu, creator-only, Co-Pilot on). Same PUT the
+  // legacy stream shell's MaxAILoreModal saves through: re-sends the current
+  // enabled flag (no flip) with the new context. The server allows only the
+  // creator to change context (403 CREATOR_ONLY_CONTEXT) and caps it at
+  // 1000 chars. Optimistic, reverted on refusal.
+  const saveMaxLore = async (next: string) => {
+    if (!roomId) return;
+    const trimmed = next.trim();
+    const prev = coPilotContext;
+    setCoPilotContext(trimmed);
+    try {
+      const res = await fetch(`/api/streams/${roomId}/copilot`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          coPilotEnabled,
+          coPilotContext: trimmed || null,
+        }),
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => null);
+        setCoPilotContext(prev);
+        sayBolt(
+          json?.error === "CREATOR_ONLY_CONTEXT"
+            ? "Only the space's creator can change Max's lore."
+            : json?.error === "BAD_REQUEST"
+              ? "Max's lore is too long — keep it under 1,000 characters."
+              : "Couldn't save Max's lore — try again."
+        );
+      }
+    } catch {
+      setCoPilotContext(prev);
+      sayBolt("Couldn't save Max's lore — try again.");
+    }
+  };
   const acceptRequest = (
     userId: string,
     kind: SpeakRequest["kind"] = "speak"
@@ -3180,6 +3367,10 @@ export function NewLiveRoomPreview({
           const json = await res.json().catch(() => null);
           if (!res.ok) {
             sayBolt(stageErrorCopy(json?.error, "Couldn't bring them on stage."));
+          } else if (json?.admitted) {
+            // Request-access room: the first Accept lets them IN to listen
+            // (no stage seat, no mic). A raise from inside is the stage ask.
+            sayBolt(`@${req.username} can listen now.`);
           } else if (
             json?.live?.status === "failed" ||
             json?.live?.status === "not_configured"
@@ -4094,11 +4285,14 @@ export function NewLiveRoomPreview({
             onTapHostInfo={() => setHostInfoOpen(true)}
             toggleReadAloud={toggleReadAloud}
             toggleShowOverlay={toggleShowOverlay}
-            onToggleCoPilot={(next) => setCoPilotEnabled(next)}
-            // Edit Max AI Lore is HIDDEN until a real lore editor is wired
-            // here — same precedent as Edit Title below. A noop item that
-            // closed the ⋯ menu and opened nothing read as broken.
-            onOpenMaxLoreEditor={undefined}
+            onToggleCoPilot={toggleCoPilot}
+            // Edit Max AI Lore: a real space opens the lore editor (the
+            // menu item itself is creator + Co-Pilot-on gated in
+            // LiveTopBar). Fixture rooms have no row to save to, so the
+            // item stays hidden there.
+            onOpenMaxLoreEditor={
+              moderationLive && roomId ? () => setMaxLoreOpen(true) : undefined
+            }
             onOpenRequests={isHost ? noop : undefined}
             muteAllSpeakers={() => setAllSpeakersMuted(true)}
             unmuteAllSpeakers={() => setAllSpeakersMuted(false)}
@@ -4368,7 +4562,11 @@ export function NewLiveRoomPreview({
             setChatDrawerOpen((v) => !v);
           }}
           onOpenSuperChat={() => setSuperChatOpen(true)}
-          onOpenCreateClip={pickClipMode}
+          // Create Clip has no capture behind it yet (ClipRecorder is a
+          // mock and the studio opens with no take), so a real space doesn't
+          // offer it: a REC timer that records nothing is a false promise.
+          // Fixture rooms keep the design flow.
+          onOpenCreateClip={moderationLive ? undefined : pickClipMode}
           onOpenPresale={noop}
           onOpenDecks={() => {
             // Toggle: tapping Decks again while it's open closes it.
@@ -4448,20 +4646,36 @@ export function NewLiveRoomPreview({
           boltRef={boltButtonRef}
         />
 
-        {/* Super Chat modal — the redesigned Live Room v2 composer (SOL/USDC +
-            Apple Pay top-up, 15% rake, diamond rewards). Scoped to the frame.
-            The production money component (`SuperChatComposer`) is untouched.
+        {/* Super Chat. A DEMO room keeps the redesigned v2 mock composer
+            (SuperChatModal — fixture balances, its Send moves no money).
 
-            OUTSIDE A DEMO ROOM the composer is not mounted at all — a real
-            space included, whatever the demo switch says. It is a
-            design-facing mock: it prices against hardcoded balances and its
-            Send cannot move money, so a real viewer used to compose a whole
-            tip and press a button that did nothing — no payment, no error,
-            not even a close. Until the production composer is mounted here
-            (blocked on reconciling its 25% rake against this surface's
-            15%/85% copy), say so plainly instead of taking the input. */}
+            A REAL space mounts the production money component,
+            SuperChatComposer: it quotes against POST …/super-chats (the
+            server's 75 / 25 split, charity option when the host set one),
+            signs the USDC transfer with the Sigma Wallet, waits for it to
+            confirm and verifies it through …/confirm. The paid tip then
+            arrives in every viewer's room through the `super_chats:{id}`
+            feed above — the sender's own included — so nothing is faked
+            locally here. */}
+        {/* Max AI lore editor — portals to document.body itself. */}
+        {moderationLive && roomId && (
+          <MaxAILoreModal
+            open={maxLoreOpen}
+            initialContext={coPilotContext}
+            onSave={saveMaxLore}
+            onClose={() => setMaxLoreOpen(false)}
+          />
+        )}
+
         {superChatOpen &&
-          (demoFurniture ? (
+          (moderationLive && roomId ? (
+            <SuperChatComposer
+              streamId={roomId}
+              hostUsername={currentHost.username}
+              charityWalletAddress={serverCharityWallet}
+              onClose={() => setSuperChatOpen(false)}
+            />
+          ) : demoFurniture ? (
             <SuperChatModal
               hostUsername={currentHost.username}
               hostAvatarUrl={currentHost.avatarUrl}
@@ -4469,6 +4683,8 @@ export function NewLiveRoomPreview({
               onSend={handleSuperChatSend}
             />
           ) : (
+            // A fixture room with the demo switch OFF: no stream to tip and
+            // no mock to show. Say so rather than take input.
             <div
               role="dialog"
               aria-modal="true"
@@ -4480,17 +4696,15 @@ export function NewLiveRoomPreview({
                 className="w-full max-w-[300px] rounded-2xl border border-ink-600 bg-ink-900 px-5 py-5 text-center"
                 onClick={(e) => e.stopPropagation()}
               >
-                {/* Same Σ treatment the action bar's Super Chat button uses,
-                    so the sheet reads as that button's own surface. */}
                 <div className="mx-auto mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-green-400/60 text-[20px] font-extrabold leading-none text-green-400">
                   Σ
                 </div>
                 <h3 className="text-[15px] font-extrabold text-white">
-                  Super Chat isn&apos;t live yet
+                  Super Chats need a live space
                 </h3>
                 <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">
-                  Tipping @{currentHost.username} from the live room is coming
-                  soon. Nothing has been charged and nothing was sent.
+                  This preview isn&apos;t a real space, so there&apos;s no one to
+                  tip. Nothing has been charged and nothing was sent.
                 </p>
                 <button
                   type="button"

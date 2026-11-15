@@ -2,7 +2,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { computePointsForUsers } from "@/lib/points";
+import { getRankedLeaderboard } from "@/lib/points-leaderboard";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 // This route is typed into (the admin Distribute Points panel debounces at
@@ -23,12 +23,15 @@ type RankRow = { rank: number; points: number };
 let rankCache: { at: number; promise: Promise<Map<string, RankRow>> } | null =
   null;
 
+// THE BOARD'S OWN SCAN, NOT A SECOND ONE. This used to run its own
+// computePointsForUsers over every user with no options, so it counted the
+// fixture-subject callout rewards the /leaderboard scan excludes and it tied
+// differently (no username tie-break) — the admin Distribute panel showed a
+// rank and total that disagreed with the board. It also paid a second
+// whole-table scoring sweep beside the board's. getRankedLeaderboard is the
+// shared, 60s-cached real-rows scan the board, the nav rank and Max read.
 async function buildRankTable(): Promise<Map<string, RankRow>> {
-  const allUsers = await prisma.user.findMany({ select: { id: true } });
-  const pointsMap = await computePointsForUsers(allUsers.map((u) => u.id));
-  const ranked = allUsers
-    .map((u) => ({ id: u.id, points: pointsMap.get(u.id) ?? 0 }))
-    .sort((a, b) => b.points - a.points);
+  const ranked = await getRankedLeaderboard();
   return new Map<string, RankRow>(
     ranked.map((u, i) => [u.id, { rank: i + 1, points: u.points }])
   );

@@ -16,12 +16,18 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { blockedAuthorIdsFor } from "@/lib/posts";
 
 const SEARCH_LIMIT = { max: 300, windowMs: 60_000 };
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const q = url.searchParams.get("q")?.trim() ?? "";
+  // Handles are [a-z0-9_] only, and every caller (the /search box whose
+  // placeholder says "Search users by @ or name", the footer search, the DM
+  // picker, the team-wallet `@` picker) forwards the raw input. A leading
+  // `@` (or a ticker-style `$`) can never match a username, so strip it here
+  // once rather than in each caller.
+  const q = (url.searchParams.get("q") ?? "").trim().replace(/^[@$]+/, "").trim();
   // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
   // client-triggerable 500) and a negative one is read by Prisma as "from the
   // end", silently serving the last page as if it were the first. Same idiom
@@ -43,28 +49,63 @@ export async function GET(req: Request) {
   const gate = rateLimit(bucketKey, SEARCH_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
-  const users = await prisma.user.findMany({
-    where: {
-      AND: [
-        me ? { id: { not: me.id } } : {},
-        {
-          OR: [
-            { username: { contains: q, mode: "insensitive" } },
-            { displayName: { contains: q, mode: "insensitive" } },
-          ],
-        },
-      ],
-    },
-    select: {
-      id: true,
-      username: true,
-      displayName: true,
-      bio: true,
-      avatarUrl: true,
-    },
-    take: limit,
-    orderBy: [{ username: "asc" }],
-  });
+  // Accounts in a Block relation with the viewer (either direction) are not
+  // offered: the block already refuses follows and DMs, so listing them in
+  // the pickers only leads to a refused action.
+  const blockedIds = me ? await blockedAuthorIdsFor(me.id) : [];
+  const excludeIds = me ? [me.id, ...blockedIds] : [];
+
+  const matchWhere = {
+    AND: [
+      excludeIds.length ? { id: { notIn: excludeIds } } : {},
+      {
+        OR: [
+          { username: { contains: q, mode: "insensitive" as const } },
+          { displayName: { contains: q, mode: "insensitive" as const } },
+        ],
+      },
+    ],
+  };
+  const select = {
+    id: true,
+    username: true,
+    displayName: true,
+    bio: true,
+    avatarUrl: true,
+  } as const;
+
+  // Rank exact handle, then handle prefix, then any other match. Plain
+  // alphabetical `contains` let '@max' fall off a 10-row page behind
+  // 'aamax', 'bigmax'… — in search, the DM picker and the team-wallet
+  // picker alike. Two small indexed reads, merged and de-duplicated.
+  const [prefixed, contained] = await Promise.all([
+    prisma.user.findMany({
+      where: {
+        AND: [
+          matchWhere,
+          { username: { startsWith: q, mode: "insensitive" } },
+        ],
+      },
+      select,
+      take: limit,
+      orderBy: [{ username: "asc" }],
+    }),
+    prisma.user.findMany({
+      where: matchWhere,
+      select,
+      take: limit * 2,
+      orderBy: [{ username: "asc" }],
+    }),
+  ]);
+  const qLower = q.toLowerCase();
+  const seen = new Set<string>();
+  const users = [
+    ...prefixed.filter((u) => u.username.toLowerCase() === qLower),
+    ...prefixed,
+    ...contained,
+  ]
+    .filter((u) => (seen.has(u.id) ? false : (seen.add(u.id), true)))
+    .slice(0, limit);
 
   const badgeMap = await getBadgesForUsers(users.map((u) => u.id));
   const decorated = users.map((u) => ({

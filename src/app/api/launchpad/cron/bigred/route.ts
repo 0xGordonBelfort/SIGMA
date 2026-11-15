@@ -45,11 +45,14 @@ import {
   appendBigRedFireHookAccounts,
   appendBigRedSplitKeys,
   buildExecuteBigRedInstruction,
+  deriveBigRedVault,
   isBigRedConfigured,
   missingProgramEnvKeys,
   readBigRedChainView,
 } from "@/lib/solana/programs";
 import { readMintTransferInfo } from "@/lib/marketing/client/hookAccounts";
+import { appendGoldHookAccounts, isGoldHookProgram } from "@/lib/gold/hookAccounts";
+import { deriveDexPool } from "@/lib/solana/dexPrograms";
 
 export const dynamic = "force-dynamic";
 // isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
@@ -166,9 +169,12 @@ async function runBigRed() {
     }
     try {
       const info = await readMintTransferInfo(connection, mint);
-      if (info.hookProgram && !info.hooked) {
-        // A mint hooked by a program that is not Sigma's: the DEX would refuse
-        // the swap inside the CPI anyway. Refuse before signing.
+      const goldHooked = isGoldHookProgram(info.hookProgram);
+      if (info.hookProgram && !info.hooked && !goldHooked) {
+        // A mint hooked by a program that is not Sigma's (neither the retired
+        // paper-hands hook nor the composite Gold hook every post-pivot launch
+        // carries): the DEX would refuse the swap inside the CPI anyway.
+        // Refuse before signing — useSigma's requireKnownHook, server-side.
         failed++;
         console.error(`[launchpad/cron/bigred] ${row.mint}: foreign transfer hook ${info.hookProgram.toBase58()}`);
         continue;
@@ -185,6 +191,14 @@ async function runBigRed() {
       if (info.hooked) {
         // BOTH rows — the pool's and the vault's. See the builder's docblock.
         await appendBigRedFireHookAccounts(connection, ix, { mint, creator, tokenProgram: info.tokenProgram });
+      } else if (goldHooked) {
+        // The composite hook (every launch since the pivot) — the same two legs
+        // useSigma.executeBigRed derives locally: pool → creator for the two
+        // swaps, the Big Red vault → pool for the LP deposit.
+        const [poolPda] = deriveDexPool(mint);
+        const [bigRedVault] = deriveBigRedVault(mint);
+        appendGoldHookAccounts(ix, mint, poolPda, creator);
+        appendGoldHookAccounts(ix, mint, bigRedVault, poolPda);
       }
       // A split market's record + team fee vault (DEX id) for the inner swaps
       // (review 2026-11-01). The creator's DEX vault is in the builder's tail.

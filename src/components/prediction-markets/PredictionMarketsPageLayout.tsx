@@ -240,8 +240,11 @@ export function PredictionMarketsPageLayout({
   const deepLinkApplied = useRef(false);
   useEffect(() => {
     if (wide || deepLinkApplied.current || typeof window === "undefined") return;
-    const id = new URLSearchParams(window.location.search).get("market");
-    if (!id || !markets.some((m) => m.id === id)) return;
+    const ref = new URLSearchParams(window.location.search).get("market");
+    const id = ref
+      ? markets.find((m) => m.id === ref || m.slug === ref)?.id
+      : undefined;
+    if (!id) return;
     deepLinkApplied.current = true;
     setSelectedId(id);
     setV2MarketId(id);
@@ -350,9 +353,13 @@ export function PredictionMarketsPageLayout({
   const autoOpenApplied = useRef(false);
   useEffect(() => {
     if (!wide || !autoOpenMarketId || autoOpenApplied.current) return;
-    if (!markets.some((m) => m.id === autoOpenMarketId)) return;
+    // By id OR slug: the `#<slug>` share form is forwarded as ?market=<slug>.
+    const target = markets.find(
+      (m) => m.id === autoOpenMarketId || m.slug === autoOpenMarketId
+    );
+    if (!target) return;
     autoOpenApplied.current = true;
-    openMarketSemi(autoOpenMarketId);
+    openMarketSemi(target.id);
   }, [wide, autoOpenMarketId, markets, openMarketSemi]);
   const dockSemiMarket =
     wide && dockSemiId

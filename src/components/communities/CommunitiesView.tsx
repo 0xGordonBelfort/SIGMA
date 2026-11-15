@@ -574,16 +574,21 @@ export function CommunitiesView({
       ...demoFrats(demo).map(boardRowFromFrat),
     ];
     const seen = new Set<string>();
+    // Server rows are AUTHORITATIVE for their roster: the localStorage
+    // overlay is only repaired when the room is opened, so kicks, bans and
+    // leaves by others left the board showing stale members and counts.
+    const serverIds = new Set(serverFrats.map((f) => f.id));
     return rows
       .filter((r) => {
         if (seen.has(r.id)) return false;
         seen.add(r.id);
         return true;
       })
-      // Manage-Members edits overlay the seeded roster here too, so the
-      // board's counts/avatar stacks agree with the room.
+      // Manage-Members edits overlay the seeded roster of LOCAL / fixture
+      // rows here too, so the board's counts/avatar stacks agree with the
+      // room.
       .map((r) =>
-        rosterOverlay[r.id]
+        rosterOverlay[r.id] && !serverIds.has(r.id)
           ? {
               ...r,
               members: rosterOverlay[r.id].map((m) => ({

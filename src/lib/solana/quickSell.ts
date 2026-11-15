@@ -12,18 +12,69 @@
 // by any other surface that grows a quick sell later.
 
 import { Connection, PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  getAssociatedTokenAddressSync,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from "@solana/spl-token";
 import { quoteSellTokensForSol } from "./marketDecode";
 import { quoteDexSellTokensForSol } from "./dexPoolDecode";
+
+/**
+ * The owner's ASSOCIATED token account for `mint`, derived under the token
+ * program that actually owns the mint.
+ *
+ * Every launch since the fee-split pivot is a Token-2022 mint (the composite
+ * sigma-gold hook needs it), and a Token-2022 ATA lives at a DIFFERENT address
+ * from the legacy SPL-Token ATA. Deriving without the program (the library
+ * default is legacy SPL-Token) points at an account that never exists, so a
+ * real holder reads as holding 0. The trade instructions derive it with
+ * `mintInfo.tokenProgram` (useSigma.sell); this mirrors that with a single
+ * owner read of the mint. A missing mint falls back to legacy SPL-Token.
+ */
+export async function associatedTokenAddressFor(
+  connection: Connection,
+  mint: PublicKey,
+  owner: PublicKey
+): Promise<PublicKey> {
+  const info = await connection.getAccountInfo(mint, "confirmed");
+  const tokenProgram =
+    info && info.owner.equals(TOKEN_2022_PROGRAM_ID)
+      ? TOKEN_2022_PROGRAM_ID
+      : TOKEN_PROGRAM_ID;
+  return getAssociatedTokenAddressSync(mint, owner, false, tokenProgram);
+}
+
+/**
+ * The owner's ATA balance for `mint` (raw base units, decimals, ui amount), or
+ * null when the account is missing or the read fails. Token-2022 aware — see
+ * associatedTokenAddressFor.
+ */
+export async function readTokenBalance(
+  connection: Connection,
+  mint: PublicKey,
+  owner: PublicKey
+): Promise<{ raw: bigint; decimals: number; ui: number } | null> {
+  try {
+    const ata = await associatedTokenAddressFor(connection, mint, owner);
+    const res = await connection.getTokenAccountBalance(ata, "confirmed");
+    const v = res?.value;
+    if (!v?.amount) return null;
+    return { raw: BigInt(v.amount), decimals: v.decimals, ui: v.uiAmount ?? 0 };
+  } catch {
+    // Missing ATA throws — that IS "holds none", not an error worth surfacing.
+    return null;
+  }
+}
 
 /**
  * Raw SPL balance of `mint` held by `owner`, as a bigint in base units.
  *
  * Reads the ASSOCIATED token account specifically rather than summing every
  * account for the mint: the ATA is the only one the sell instruction spends
- * from (see useSigma.sell, which derives `userToken` the same way), so a
- * balance that included some other account would promise tokens the trade
- * cannot reach.
+ * from (see useSigma.sell, which derives `userToken` the same way, under the
+ * mint's own token program), so a balance that included some other account
+ * would promise tokens the trade cannot reach.
  *
  * Returns 0n for a missing account — "you hold none" — and 0n on an RPC
  * failure too. That is the safe direction for a SELL: the caller refuses with
@@ -36,15 +87,14 @@ export async function readTokenBalanceRaw(
   owner: string | null | undefined
 ): Promise<bigint> {
   if (!owner) return 0n;
+  let ownerPk: PublicKey;
   try {
-    const ata = getAssociatedTokenAddressSync(mint, new PublicKey(owner));
-    const res = await connection.getTokenAccountBalance(ata, "confirmed");
-    const raw = res?.value?.amount;
-    return raw ? BigInt(raw) : 0n;
+    ownerPk = new PublicKey(owner);
   } catch {
-    // Missing ATA throws — that IS "holds none", not an error worth surfacing.
     return 0n;
   }
+  const bal = await readTokenBalance(connection, mint, ownerPk);
+  return bal ? bal.raw : 0n;
 }
 
 /** The venue readers Quick Sell needs, narrowed to just what it uses so this

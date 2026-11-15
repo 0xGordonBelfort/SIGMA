@@ -16,9 +16,10 @@
 //     limit (429), protected-account rule (404), two-way Block (403) and
 //     reply-audience gates (403) all apply as-is. A comment shows as sent
 //     only after that route answers ok — no optimistic row; a refusal says
-//     so inline and KEEPS the typed text. Per-comment hearts are not wired
-//     to a server yet, so on a real row the heart is disabled ("Coming
-//     soon"), never a local toggle.
+//     so inline and KEEPS the typed text. Per-comment hearts go through
+//     the comment's own Post like route (POST/DELETE /api/posts/[id]/like,
+//     via setPostLike) — a comment IS a Post — optimistic, rolled back on
+//     a refusal, and settled to the server's count. Never a local toggle.
 //   • THE DEMO WALKTHROUGH — a demo-reel FIXTURE clip with the viewer's
 //     demo switch on (the caller's `fixtures`, narrowed again by the switch
 //     here): SAMPLE_COMMENTS, local likes / emoji stacks / replies, and a
@@ -40,6 +41,7 @@ import { type ReactionEmoji } from "@/components/post/ReactionButton";
 import { EmojiReactionPopover } from "@/components/post/EmojiReactionPopover";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cn, formatRelative } from "@/lib/utils";
+import { setPostLike } from "@/lib/postLikeClient";
 
 interface MockComment {
   id: string;
@@ -137,6 +139,9 @@ interface ThreadCommentWire {
     username?: unknown;
     displayName?: unknown;
   } | null;
+  /** The reply's like total and the viewer's own reaction row (if any). */
+  _count?: { likes?: unknown } | null;
+  likes?: unknown;
 }
 
 /** Wire row → sheet row; null for anything not shaped like a reply. */
@@ -153,6 +158,8 @@ function toThreadComment(raw: unknown): MockComment | null {
   }
   const displayName = r.author?.displayName;
   const gated = r.gated === true || typeof r.body !== "string";
+  const rawLikeCount = r._count?.likes;
+  const likeCount = typeof rawLikeCount === "number" ? rawLikeCount : 0;
   return {
     id: r.id,
     author:
@@ -160,8 +167,8 @@ function toThreadComment(raw: unknown): MockComment | null {
     handle: username,
     body: !gated && typeof r.body === "string" ? r.body : "",
     postedRel: formatRelative(r.createdAt),
-    likes: 0,
-    liked: false,
+    likes: likeCount,
+    liked: Array.isArray(r.likes) && r.likes.length > 0,
     userReactions: [],
     gated,
     createdAt: r.createdAt,
@@ -455,6 +462,31 @@ export function InteractiveCommentsSheet({
     }
   }
 
+  /** A real thread row's heart: optimistic flip, the like route, then the
+   *  server's count — or a rollback if the route refused (signed out,
+   *  blocked, gone, rate-limited). */
+  const likeBusyRef = useRef(new Set<string>());
+  async function toggleServerLike(commentId: string) {
+    if (likeBusyRef.current.has(commentId)) return;
+    const row = thread.find((c) => c.id === commentId);
+    if (!row) return;
+    const next = !row.liked;
+    likeBusyRef.current.add(commentId);
+    const patch = (liked: boolean, likes: number) =>
+      setThread((prev) =>
+        prev.map((c) => (c.id === commentId ? { ...c, liked, likes } : c))
+      );
+    patch(next, Math.max(0, row.likes + (next ? 1 : -1)));
+    try {
+      const res = await setPostLike(commentId, next);
+      if (aliveRef.current && res.count >= 0) patch(res.liked, res.count);
+    } catch {
+      if (aliveRef.current) patch(row.liked, row.likes);
+    } finally {
+      likeBusyRef.current.delete(commentId);
+    }
+  }
+
   function toggleLike(commentId: string) {
     setComments((prev) =>
       prev.map((c) =>
@@ -600,8 +632,8 @@ export function InteractiveCommentsSheet({
       >
         {threadPostId ? (
           // The real thread — only rows the comments route served or
-          // accepted. Hearts are disabled here (likeEnabled={false}):
-          // comment likes have no server wiring in this sheet yet.
+          // accepted. No LOCAL heart here (likeEnabled={false}); the heart
+          // is the server-backed one (onServerLike → the like route).
           <>
             {load === "error" && (
               <li
@@ -660,6 +692,9 @@ export function InteractiveCommentsSheet({
                 comment={c}
                 likeEnabled={false}
                 onReply={() => startReply(c)}
+                onServerLike={
+                  c.gated ? undefined : () => void toggleServerLike(c.id)
+                }
               />
             ))}
             {load === "ready" && nextCursor && (
@@ -817,9 +852,10 @@ export function InteractiveCommentsSheet({
  * above the heart. Mouse on desktop keeps single-click = toggle so
  * the existing one-tap-to-like flow doesn't regress.
  *
- * `likeEnabled` is false on a REAL thread row: comment likes have no
- * server wiring in this sheet yet, so the heart renders disabled
- * ("Coming soon") instead of a local toggle that would look saved.
+ * `likeEnabled` is false on a REAL thread row: no local toggle that
+ * would look saved. A real row's heart is `onServerLike` instead — the
+ * comment's own Post like route; a row without it (a redacted reply)
+ * renders the heart disabled.
  * ──────────────────────────────────────────────────────────────── */
 
 const COMMENT_LONG_PRESS_MS = 450;
@@ -830,6 +866,7 @@ function CommentItem({
   onToggleLike,
   onTogglePickedEmoji,
   onReply,
+  onServerLike,
 }: {
   comment: MockComment;
   /** Local like / emoji toggles — the demo walkthrough only. REQUIRED, so
@@ -838,6 +875,8 @@ function CommentItem({
   onToggleLike?: () => void;
   onTogglePickedEmoji?: (emoji: ReactionEmoji) => void;
   onReply: () => void;
+  /** Real thread rows: the server-backed heart (the like route). */
+  onServerLike?: () => void;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -985,13 +1024,31 @@ function CommentItem({
                 />
               )}
             </>
+          ) : onServerLike ? (
+            // A real row: the comment's own Post like route.
+            <button
+              type="button"
+              onClick={onServerLike}
+              aria-pressed={comment.liked}
+              aria-label={comment.liked ? "Unlike comment" : "Like comment"}
+              className={cn(
+                "inline-flex items-center gap-1 transition select-none",
+                comment.liked
+                  ? "text-red-500"
+                  : "text-ink-400 hover:text-red-400"
+              )}
+            >
+              <Heart size={12} fill={comment.liked ? "currentColor" : "none"} />
+              {comment.likes > 0 && (
+                <span className="tabular-nums">{comment.likes}</span>
+              )}
+            </button>
           ) : (
-            // A real row: no local toggle that would look saved.
+            // A redacted reply: nothing to react to.
             <button
               type="button"
               disabled
-              title="Coming soon"
-              aria-label="Like comment: coming soon"
+              aria-label="Like comment: unavailable"
               className="inline-flex items-center gap-1 text-ink-600 cursor-not-allowed select-none"
             >
               <Heart size={12} fill="none" />

@@ -202,13 +202,32 @@ export async function computePatch(
         //
         // The DB is a cache. Read the chain, and HEAL the mirror while here:
         // the sweep already writes a patch, and a status correction is additive.
-        chainGraduated = snap.finalized || snap.status === "graduated";
+        //
+        // ⚠️ GRADUATED MEANS THE POOL EXISTS, NOT THE CURVE SOLD OUT. Since
+        // review L-4 the program sets `finalized` at SELLOUT, while `status`
+        // stays Active until graduate() and the DEX pool is seeded only by
+        // migrate(). GRADUATED flips every swap panel to dex.swap
+        // (useTokenTrade isAmm), so promoting at sellout routed trades to a
+        // pool that did not exist yet (POOL_NOT_FOUND) for the whole window
+        // until the keeper ran graduate + init_pool + migrate. A sold-out,
+        // un-migrated market keeps its row as is; its curve price is final.
+        chainGraduated = snap.status === "graduated" && snap.migrated;
         if (chainGraduated && launch.status !== "GRADUATED") {
           console.warn(
             `[sweep] ${launch.mint} is graduated on chain but the row says ${launch.status} — correcting`
           );
           patch.status = "GRADUATED";
           if (!launch.graduatedAt) patch.graduatedAt = new Date();
+        } else if (!chainGraduated && launch.status === "GRADUATED") {
+          // The reverse heal, for rows written GRADUATED before the pool
+          // existed (the pre-F211 indexer flipped at graduate() / sellout).
+          // Only on a SUCCESSFUL read that says not-migrated — a failed read
+          // leaves `snap` null and never reaches here. `migrated` is one-way
+          // on chain, so this cannot oscillate.
+          console.warn(
+            `[sweep] ${launch.mint} row says GRADUATED but the chain has no migrated pool — reverting to LIVE`
+          );
+          patch.status = "LIVE";
         }
         // ── THE PRESALE RAISE, WHICH NOTHING ELSE EVER WRITES ──
         // raisedLamports drives the curve-fill / raise bar (terminal board,

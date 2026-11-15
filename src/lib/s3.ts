@@ -230,19 +230,3 @@ export function s3ErrorResponse(e: unknown): {
     body: { error: (e as Error)?.message ?? "Unknown upload error" },
   };
 }
-
-// Legacy helper kept for back-compat with any imports that still need it.
-export async function presignAvatarUpload(_opts: {
-  userId: string;
-  contentType: string;
-  ext: string;
-}): Promise<{ uploadUrl: string; publicUrl: string; key: string }> {
-  // Server-proxy uploads have replaced presigned PUT URLs throughout the app.
-  // This stub stays for any orphaned imports; it returns a clear error.
-  throw new S3UploadError({
-    status: 410,
-    message:
-      "Presigned uploads are deprecated; use the server-proxy /api/upload/* routes with FormData.",
-    code: "DEPRECATED",
-  });
-}

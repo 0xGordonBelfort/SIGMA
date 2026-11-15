@@ -129,9 +129,12 @@ const LAUNCHPAD_ABI = [
   },
 ] as const;
 
-/** The ABI the record route reads `splits(token)` with — one literal, exported
- *  so the server never keeps a second copy of the struct's shape. */
-export const LAUNCHPAD_SPLITS_ABI = LAUNCHPAD_ABI;
+/** The ABI the record route reads `splits(token)` with lives in
+ *  src/lib/evm/launchpadSplitsAbi.ts — a plain module, because a server route
+ *  cannot import a value out of this "use client" file. Re-exported so the
+ *  client side has one name for it; verify-curve-parity §7 pins both copies
+ *  against the Solidity. */
+export { LAUNCHPAD_SPLITS_ABI } from "@/lib/evm/launchpadSplitsAbi";
 
 export type EvmLaunchResult = {
   /** The deployed ERC-20's address — the market's identity on this chain. */
@@ -298,7 +301,10 @@ export function useEvmLaunch() {
               blockNumber: receipt.blockNumber,
             });
             return {
-              token: decoded.args.token,
+              // Lowercased: that is how evm/record stores the row's `mint`, so
+              // the address the success pane shows (and the creator copies into
+              // /c/… or /trade-view-v2/…) is the exact key every reader looks up.
+              token: decoded.args.token.toLowerCase() as `0x${string}`,
               creator: decoded.args.creator,
               txHash,
               tradingStartsAt: Number(block.timestamp) + delaySeconds,

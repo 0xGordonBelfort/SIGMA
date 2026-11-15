@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { isBagworkEscrowConfigured, readBountyOnChain } from "@/lib/bagwork/escrow";
+import { DECLINED_REASON_PREFIX } from "@/lib/bagwork/state";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +27,77 @@ export async function POST(
 
   const gate = rateLimit(`bagwork:claim:${user.id}`, { max: 40, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // ── On-chain custody + deadline (network read, outside the transaction) ──
+  // The DB has no refund_after column — only refundDays — so the board used
+  // to accept claims whose work window ran past the escrow's on-chain
+  // deadline, after which ANYONE may refund it to the poster: the worker
+  // finished the work and approve/redeem then failed on chain. The Bounty
+  // PDA carries the real deadline, so read it. The same read catches an
+  // escrow that was refunded straight through the program (the row still
+  // says FUNDED) and mirrors that instead of selling a claim on it.
+  //
+  // An RPC failure does NOT block the claim — it moves no money and refusing
+  // would take the whole board down with the RPC — but it is logged.
+  const pre = await prisma.bounty.findUnique({
+    where: { id },
+    select: { depositTxSig: true, escrowStatus: true, status: true, claimWindowSecs: true },
+  });
+  if (pre?.depositTxSig && pre.escrowStatus === "FUNDED" && pre.status === "OPEN" && isBagworkEscrowConfigured()) {
+    try {
+      const chain = await readBountyOnChain(id);
+      if (!chain || chain.state !== "Funded") {
+        if (chain?.state === "Refunded") {
+          // Escrow refunded on chain: stop advertising it. Guarded so a
+          // concurrent cancel that already recorded the refund is untouched.
+          // Only an EXPLICIT Refunded state writes — a missing account could
+          // be a misconfigured RPC/cluster, and must never cancel listings.
+          // Same shape as cancel's recordingRefund write: live ACTIVE/
+          // SUBMITTED claims are closed out in the same transaction so no
+          // worker keeps working against an empty escrow. APPROVED claims are
+          // left alone — a refund only lands when approved == paid, so an
+          // APPROVED row here is a redeem that landed on chain but not in the
+          // DB; the redeem route still settles it on a CANCELED/REFUNDED row.
+          // refundTxSig stays null (we have no signature here); the cancel
+          // route answers ALREADY_SETTLED to a poster's stashed refund
+          // signature on such a row so their stash clears.
+          await prisma
+            .$transaction(async (tx) => {
+              const flipped = await tx.bounty.updateMany({
+                where: { id, status: "OPEN", escrowStatus: "FUNDED" },
+                data: { status: "CANCELED", escrowStatus: "REFUNDED" },
+              });
+              if (flipped.count === 0) return;
+              await tx.bountyClaim.updateMany({
+                where: { bountyId: id, status: { in: ["ACTIVE", "SUBMITTED"] } },
+                data: {
+                  status: "ABANDONED",
+                  abandonReason: "The poster refunded the escrow and closed this bounty.",
+                },
+              });
+            })
+            .catch((e) => console.error("[bagwork/claim] refund mirror failed:", e));
+        }
+        return NextResponse.json(
+          { error: "NOT_FUNDED", message: "This bounty's escrow is no longer funded on chain." },
+          { status: 409 }
+        );
+      }
+      const windowEndsSec = Math.floor(Date.now() / 1000) + pre.claimWindowSecs;
+      if (windowEndsSec > chain.refundAfter) {
+        return NextResponse.json(
+          {
+            error: "PAST_ESCROW_DEADLINE",
+            message:
+              "Not enough time left: this bounty's escrow can be refunded before your work window would end.",
+          },
+          { status: 409 }
+        );
+      }
+    } catch (e) {
+      console.warn(`[bagwork/claim] could not read the escrow for ${id}; allowing the claim.`, e);
+    }
+  }
 
   try {
     const result = await prisma.$transaction(async (tx) => {
@@ -67,6 +140,20 @@ export async function POST(
           status: 409 as const,
         };
       }
+
+      // A worker the poster DECLINED can't re-claim the same bounty — or a
+      // junk submitter could re-claim right after each decline and keep the
+      // poster's cancel blocked indefinitely.
+      const declined = await tx.bountyClaim.findFirst({
+        where: {
+          bountyId: id,
+          claimerUserId: user.id,
+          status: "ABANDONED",
+          abandonReason: { startsWith: DECLINED_REASON_PREFIX },
+        },
+        select: { id: true },
+      });
+      if (declined) return { error: "DECLINED", status: 409 as const };
 
       // Take the bounty's row lock so a concurrent cancel can't commit a
       // CANCELED/REFUNDED listing while this claim inserts (the plain read

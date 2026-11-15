@@ -119,6 +119,7 @@ import {
   connectMetaMaskWallet,
 } from "@/lib/wallet/connectWallet";
 import { clearUserLocalState } from "@/lib/clearUserLocalState";
+import { apiErrorMessage, toast } from "@/lib/ui/toast";
 
 /**
  * Max linked-extras a single Sigma session can hold simultaneously.
@@ -424,7 +425,15 @@ export function AccountSwitcherFooter({
         throw new Error(
           expired
             ? "That link expired. Add the account again to reconnect it."
-            : (data.error ?? `Switch failed (${res.status})`)
+            : apiErrorMessage(
+                // `detail` here is a Supabase/internal message, not copy.
+                { error: data.error },
+                {
+                  SWITCH_FAILED: "Couldn't switch accounts. Please try again.",
+                  NOT_FOUND: "That linked account is no longer available.",
+                },
+                `Switch failed (${res.status})`
+              )
         );
       }
       // A switch changes the acting user exactly as much as a sign-out
@@ -433,7 +442,42 @@ export function AccountSwitcherFooter({
       clearUserLocalState();
       onSwitched?.();
     } catch (e) {
-      alert((e as Error).message);
+      // House toast, not alert(): a native alert blocks the tab, live-room
+      // audio included.
+      toast((e as Error).message);
+    }
+  }
+
+  // Unlink one stored account. DELETE /api/me/linked-accounts/[id] existed
+  // with no caller, so once two accounts were linked the cap (above) locked
+  // the Add button forever and a link could never be replaced or revoked.
+  const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
+  async function unlink(link: LinkedAccountRow) {
+    if (unlinkingId) return;
+    if (
+      !window.confirm(
+        `Remove @${link.user.username} from this account's switcher? You can add it again later.`
+      )
+    ) {
+      return;
+    }
+    setUnlinkingId(link.id);
+    try {
+      const res = await fetch(`/api/me/linked-accounts/${link.id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok && res.status !== 404) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(
+          apiErrorMessage(data, {}, `Couldn't remove @${link.user.username}.`)
+        );
+      }
+      toast(`Removed @${link.user.username}`);
+      router.refresh();
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setUnlinkingId(null);
     }
   }
 
@@ -617,7 +661,41 @@ export function AccountSwitcherFooter({
     // aria-label) so the row stays tidy without text labels. Sized at
     // 44px with gap-3.5 + a touch of vertical padding so the controls
     // feel comfortably tappable rather than cramped.
-    <div className="flex items-center justify-center gap-3.5 py-1">
+    <div className="py-1">
+    {linkedAccounts.length > 0 && (
+      // Linked accounts with a remove control each — the only way to free a
+      // slot under the MAX_LINKED_EXTRAS cap or revoke a stored link.
+      <ul className="mb-2.5 space-y-1" aria-label="Linked accounts">
+        {linkedAccounts.map((a) => (
+          <li
+            key={a.id}
+            className="flex items-center gap-2 rounded-xl border border-ink-700/80 px-2 py-1.5"
+          >
+            <span className="h-6 w-6 shrink-0 overflow-hidden rounded-full">
+              <Avatar src={a.user.avatarUrl} alt={a.user.username} size={24} />
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-ink-200">
+              @{a.user.username}
+            </span>
+            <button
+              type="button"
+              onClick={() => unlink(a)}
+              disabled={unlinkingId !== null}
+              aria-label={`Remove @${a.user.username} from switcher`}
+              title={`Remove @${a.user.username}`}
+              className="h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-lg text-ink-400 hover:text-red-300 hover:bg-red-500/10 transition disabled:opacity-50"
+            >
+              {unlinkingId === a.id ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <X size={13} />
+              )}
+            </button>
+          </li>
+        ))}
+      </ul>
+    )}
+    <div className="flex items-center justify-center gap-3.5">
       <button
         type="button"
         onClick={() => {
@@ -629,7 +707,7 @@ export function AccountSwitcherFooter({
         aria-label="Add another account"
         title={
           atAccountCap
-            ? `Maximum ${MAX_LINKED_EXTRAS + 1} accounts. Sign out of one to add another.`
+            ? `Maximum ${MAX_LINKED_EXTRAS + 1} accounts. Remove one above to add another.`
             : "Add another account"
         }
         className="h-11 w-11 inline-flex items-center justify-center rounded-xl border border-ink-700 text-green-400 hover:bg-white/[0.06] hover:border-green-400/40 transition-all duration-150 ease-out active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:border-ink-700"
@@ -665,6 +743,7 @@ export function AccountSwitcherFooter({
           <LogOut size={18} className="shrink-0" />
         )}
       </button>
+    </div>
     </div>
   );
 

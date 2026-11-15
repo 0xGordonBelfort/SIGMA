@@ -8,12 +8,13 @@
 // wallet holds none — never the demo WOJAK/SIGMA sample.
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import { getConnection } from "@/lib/solanaConfig";
 import { prisma } from "@/lib/prisma";
 import type { TokenHoldingVM } from "@/lib/portfolio/types";
 import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 
@@ -40,6 +41,16 @@ function tintFor(mint: string): string {
 }
 
 export async function GET(req: Request) {
+  // Audit #33: each call costs one getParsedTokenAccountsByOwner per wallet on the account.
+  // Session-scoped already (resolvePortfolioOwners), so this only bounds a
+  // runaway client or a signed-in loop. Keyed by IP, ahead of the session read,
+  // so an anonymous flood is turned away without touching the DB either.
+  // Per-instance only — see src/lib/rateLimit.ts. User-specific data: no
+  // public Cache-Control.
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = rateLimit(`portfolio:holdings:${ip}`, { max: 60, windowMs: 60_000 });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   // The subject is the signed-in ACCOUNT, not a client-supplied address — see
   // src/lib/portfolio/owners.ts for why the total was previously incoherent.
   const res_ = await resolvePortfolioOwners(req);
@@ -58,18 +69,29 @@ export async function GET(req: Request) {
     // Accumulating every wallet into ONE map is what makes a user with two
     // wallets see one holding rather than two halves — or, worse, only the
     // half that happened to be connected.
+    //
+    // BOTH token programs: every current Sigma launch mint is Token-2022 (the
+    // only program a hooked mint can live under — programs.ts create_launch),
+    // while older launches are classic SPL. Reading only TOKEN_PROGRAM_ID left
+    // every new launch out of the Tokens tab and net worth.
+    const conn = getConnection();
     for (const owner of owners) {
-    const res = await getConnection().getParsedTokenAccountsByOwner(new PublicKey(owner), {
-      programId: TOKEN_PROGRAM_ID,
-    });
-    for (const acc of res.value) {
-      const info = acc.account.data.parsed?.info;
-      const mint = info?.mint;
-      const amt = info?.tokenAmount?.uiAmount;
-      if (typeof mint === "string" && typeof amt === "number" && amt > 0) {
-        held.set(mint, (held.get(mint) ?? 0) + amt);
+      const pk = new PublicKey(owner);
+      const results = await Promise.all(
+        [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].map((programId) =>
+          conn.getParsedTokenAccountsByOwner(pk, { programId })
+        )
+      );
+      for (const res of results) {
+        for (const acc of res.value) {
+          const info = acc.account.data.parsed?.info;
+          const mint = info?.mint;
+          const amt = info?.tokenAmount?.uiAmount;
+          if (typeof mint === "string" && typeof amt === "number" && amt > 0) {
+            held.set(mint, (held.get(mint) ?? 0) + amt);
+          }
+        }
       }
-    }
     }
   } catch (e) {
     console.error("[portfolio/holdings] RPC failed:", e);
@@ -98,7 +120,13 @@ export async function GET(req: Request) {
   const tokens: TokenHoldingVM[] = launches
     .map((l) => {
       const balance = held.get(l.mint) ?? 0;
-      const priceUsd = l.lastPriceUsd ? Number(l.lastPriceUsd) : 0;
+      // No indexed price yet (a fresh launch, or a null lastPriceUsd): the
+      // position is real, its dollar value is UNKNOWN. Flag it `unpriced` so
+      // the page renders "—" and says the total excludes it — never a
+      // confident $0 / +0.0% (TokenHoldingVM.unpriced).
+      const lastPrice = l.lastPriceUsd != null ? Number(l.lastPriceUsd) : NaN;
+      const unpriced = !Number.isFinite(lastPrice) || lastPrice <= 0;
+      const priceUsd = unpriced ? 0 : lastPrice;
       const phase =
         l.status === "GRADUATED"
           ? ("graduated" as const)
@@ -115,7 +143,8 @@ export async function GET(req: Request) {
         phase,
         priceUsd,
         valueUsd: balance * priceUsd,
-        change24hPct: l.change24hPct ? Number(l.change24hPct) : 0,
+        change24hPct: !unpriced && l.change24hPct ? Number(l.change24hPct) : 0,
+        ...(unpriced ? { unpriced: true as const } : {}),
       };
     })
     .sort((a, b) => b.valueUsd - a.valueUsd);

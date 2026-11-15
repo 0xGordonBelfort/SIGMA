@@ -34,6 +34,12 @@
 //   5. Outcomes:
 //        confirmed        → rows: paid + paidAt + externalId=sig
 //        provably dead    → rows: back to pending (retry safe) — 502
+//        send REJECTED    → JSON-RPC error / preflight failure / HTTP
+//                           4xx: never broadcast → back to pending — 502
+//        send THREW (net) → the signature is taken from the signed tx
+//                           BEFORE submit, then resolved by status +
+//                           block height; only a provably dead or failed
+//                           tx reverts, anything else is UNKNOWN
 //        UNKNOWN          → rows STAY `processing` + loud server log;
 //                           202 { status: "processing", signature }.
 //                           Never auto-retried: the signed transfer may
@@ -43,10 +49,12 @@
 //                           the explorer — landed: mark rows paid with
 //                           it; dead: flip them back to pending.
 import { NextResponse } from "next/server";
+import bs58 from "bs58";
 import {
   Connection,
   Transaction,
   PublicKey,
+  SendTransactionError,
   TransactionExpiredBlockheightExceededError,
 } from "@solana/web3.js";
 import {
@@ -194,14 +202,77 @@ export async function POST() {
     tx.recentBlockhash = blockhash.blockhash;
     tx.sign(hot);
 
-    sig = await connection.sendRawTransaction(tx.serialize(), {
-      preflightCommitment: "confirmed",
-    });
+    // The txid is the fee-payer signature, fixed at SIGNING time. Take it
+    // from the signed tx BEFORE submitting: if sendRawTransaction throws
+    // after the RPC already forwarded the transfer (lost response, socket
+    // reset, gateway timeout), we must still hold the signature — otherwise
+    // the catch below would read "never sent", revert the rows to pending
+    // and a second claim would pay the same batch twice.
+    if (!tx.signature || tx.signature.every((b) => b === 0)) {
+      throw new Error("UNSIGNED"); // nothing broadcast — sig stays null
+    }
+    const signedSig = bs58.encode(tx.signature);
+    sig = signedSig;
+
+    try {
+      await connection.sendRawTransaction(tx.serialize(), {
+        preflightCommitment: "confirmed",
+      });
+    } catch (sendErr) {
+      // Classify BEFORE polling. A JSON-RPC error answer to sendTransaction
+      // (preflight/simulation failure, 'Blockhash not found', fee payer out
+      // of SOL) or a 4xx from the RPC gateway (429 after web3.js's own
+      // retries, 401/403) means the node rejected the transfer and never
+      // forwarded it — revert at once so the user can retry. Polling those
+      // would only end in "unknown" (the blockhash outlives the poll budget)
+      // and lock the balance in `processing` for nothing.
+      if (classifySendError(sendErr) === "rejected") {
+        console.warn(
+          `[affiliates/claim] send rejected before broadcast (${
+            sendErr instanceof Error ? sendErr.message.split("\n")[0] : "unknown"
+          }) — payouts reverted to pending`
+        );
+        await revertToPending();
+        return NextResponse.json(
+          { error: "CLAIM_SEND_FAILED" },
+          { status: 502 }
+        );
+      }
+      // Network-level failure (socket reset, gateway 5xx, timeout): the RPC
+      // may have forwarded the transfer before the response was lost.
+      // Resolve by the signature until the blockhash provably expires;
+      // only then is a revert safe.
+      const settled = await resolveSentSignature(
+        connection,
+        signedSig,
+        blockhash.lastValidBlockHeight
+      );
+      if (settled === "dead" || settled === "failed") {
+        await revertToPending();
+        return NextResponse.json(
+          { error: "CLAIM_SEND_FAILED" },
+          { status: 502 }
+        );
+      }
+      if (settled === "unknown") throw sendErr; // → 202 processing below
+      // settled === "confirmed": it landed despite the thrown send.
+      await prisma.affiliatePayout.updateMany({
+        where: { id: { in: ids }, status: "processing" },
+        data: { status: "paid", paidAt: new Date(), externalId: signedSig },
+      });
+      return NextResponse.json({
+        ok: true,
+        signature: signedSig,
+        claimedCents: totalCents,
+        payouts: ids.length,
+        destination,
+      });
+    }
 
     const conf = await Promise.race([
       connection.confirmTransaction(
         {
-          signature: sig,
+          signature: signedSig,
           blockhash: blockhash.blockhash,
           lastValidBlockHeight: blockhash.lastValidBlockHeight,
         },
@@ -219,11 +290,11 @@ export async function POST() {
 
     await prisma.affiliatePayout.updateMany({
       where: { id: { in: ids }, status: "processing" },
-      data: { status: "paid", paidAt: new Date(), externalId: sig },
+      data: { status: "paid", paidAt: new Date(), externalId: signedSig },
     });
     return NextResponse.json({
       ok: true,
-      signature: sig,
+      signature: signedSig,
       claimedCents: totalCents,
       payouts: ids.length,
       destination,
@@ -245,4 +316,100 @@ export async function POST() {
       { status: 202 }
     );
   }
+}
+
+/**
+ * Did a thrown sendRawTransaction provably never broadcast?
+ *   "rejected"  — the RPC answered with a JSON-RPC error (web3.js wraps
+ *                 it as SendTransactionError: preflight/simulation
+ *                 failure, blockhash not found, insufficient funds for
+ *                 fee) or with an HTTP 4xx (429 rate limit, auth). The
+ *                 node refused the request before forwarding it.
+ *                 EXCEPTION: "already been processed" means it DID land.
+ *                 Connection refused / DNS failure: the request never
+ *                 left this process.
+ *   "ambiguous" — everything else (socket reset mid-response, gateway
+ *                 5xx/408, timeouts): the transfer may be in flight.
+ */
+function classifySendError(err: unknown): "rejected" | "ambiguous" {
+  if (!(err instanceof Error)) return "ambiguous";
+  const msg = err.message ?? "";
+  if (/already been processed|AlreadyProcessed/i.test(msg)) return "ambiguous";
+  if (err instanceof SendTransactionError) return "rejected";
+  // web3.js's HTTP client throws `${status} ${statusText}: ${body}`.
+  const http = /^(\d{3}) /.exec(msg);
+  if (http) {
+    const code = Number(http[1]);
+    return code >= 400 && code < 500 && code !== 408 ? "rejected" : "ambiguous";
+  }
+  // fetch() failures carry the socket error on `cause`. Only errors that
+  // prove the request never reached the RPC count as rejected.
+  const cause = (err as { cause?: { code?: unknown } }).cause;
+  const code = typeof cause?.code === "string" ? cause.code : "";
+  if (
+    code === "ECONNREFUSED" ||
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN" ||
+    code === "ERR_INVALID_URL"
+  ) {
+    return "rejected";
+  }
+  return "ambiguous";
+}
+
+/** Budget for resolving a thrown send — stays under the route's own
+ *  confirm ceiling so the request never hangs past CONFIRM_TIMEOUT_MS. */
+const RESOLVE_BUDGET_MS = 55_000;
+const RESOLVE_GAP_MS = 2_500;
+
+/**
+ * After a thrown sendRawTransaction: poll the signature (with history
+ * search) until it is found, or the blockhash's lastValidBlockHeight has
+ * passed with the signature still absent (provably dead — no later block
+ * can include it). Anything short of that is "unknown" and the caller
+ * must leave the rows `processing`.
+ */
+async function resolveSentSignature(
+  connection: Connection,
+  sig: string,
+  lastValidBlockHeight: number
+): Promise<"confirmed" | "failed" | "dead" | "unknown"> {
+  const deadline = Date.now() + RESOLVE_BUDGET_MS;
+  while (Date.now() < deadline) {
+    try {
+      const { value } = await connection.getSignatureStatuses([sig], {
+        searchTransactionHistory: true,
+      });
+      const st = value[0];
+      if (
+        st &&
+        (st.confirmationStatus === "confirmed" ||
+          st.confirmationStatus === "finalized")
+      ) {
+        return st.err == null ? "confirmed" : "failed";
+      }
+      if (!st) {
+        const height = await connection.getBlockHeight("confirmed");
+        if (height > lastValidBlockHeight) {
+          // Re-check once AFTER observing expiry: a status that appeared
+          // between the two reads must win over "dead".
+          const again = await connection.getSignatureStatuses([sig], {
+            searchTransactionHistory: true,
+          });
+          const st2 = again.value[0];
+          if (!st2) return "dead";
+          if (
+            st2.confirmationStatus === "confirmed" ||
+            st2.confirmationStatus === "finalized"
+          ) {
+            return st2.err == null ? "confirmed" : "failed";
+          }
+        }
+      }
+    } catch {
+      // transient RPC error — keep polling
+    }
+    await new Promise((r) => setTimeout(r, RESOLVE_GAP_MS));
+  }
+  return "unknown";
 }

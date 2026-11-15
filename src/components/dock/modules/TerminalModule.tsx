@@ -83,7 +83,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Terminal as TerminalIcon } from "lucide-react";
 import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
+import { launchTradeChain, solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { useQuickBuy } from "@/lib/quickbuy";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
@@ -214,6 +214,17 @@ export function TerminalModule() {
       const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
       const isAmm = entry.launch.phase === "graduated";
       const venue = isAmm ? dex : sigma;
+      // A REAL Robinhood launch is not a demo row. Without this, an 0x mint
+      // with the Solana venue unconfigured fell into the stub branch below and
+      // was called a "demo board"; with it configured, the user got a Solana
+      // wallet connect and a "Buying…" toast before the chain guard refused.
+      // Phase 1 trades Robinhood on the token page only — say so, up front.
+      if (!isMockEntry && launchTradeChain(entry.launch.mint) === "evm") {
+        flashItemToast(
+          `Fast Buy $${entry.launch.ticker} — trading a Robinhood token here isn’t available yet. Open the token page to trade it.`
+        );
+        return;
+      }
       if (!venue.configured || isMockEntry || !(usdAmount > 0)) {
         // Quick buy — stubbed for mock mints (no server buy path). Honest
         // on-screen feedback via the house bottom-center toast (the same

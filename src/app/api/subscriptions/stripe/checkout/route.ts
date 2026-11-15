@@ -18,8 +18,9 @@ import { NextResponse } from "next/server";
 import { stripe, matrixPriceId } from "@/lib/stripe";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { appOrigin } from "@/lib/appOrigin";
 
-export async function POST() {
+export async function POST(req: Request) {
   let user;
   try {
     user = await requireUser();
@@ -27,7 +28,9 @@ export async function POST() {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL;
+  // Guarded: never "undefined" (redirect throws) and never a dev localhost
+  // value on a deployed build — see src/lib/appOrigin.ts.
+  const appUrl = appOrigin(req);
 
   // Honest not-configured state. This is a browser form post, so a JSON
   // body would render as raw text — redirect to settings with a flag

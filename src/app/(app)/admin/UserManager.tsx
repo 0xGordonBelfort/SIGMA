@@ -77,7 +77,7 @@ export function UserManager() {
   async function freeze(u: AdminUser) {
     if (
       !confirm(
-        `Freeze @${u.username}? They'll be signed out everywhere and blocked from logging back in until you unfreeze.`
+        `Freeze @${u.username}? They'll be locked out of Sigma (every page sends them to the frozen screen) and their Stripe billing is paused until you unfreeze.`
       )
     ) {
       return;
@@ -96,6 +96,7 @@ export function UserManager() {
           x.id === u.id ? { ...x, frozenAt: new Date().toISOString() } : x
         )
       );
+      if (data.billingError) alert(data.billingError);
     } catch (e) {
       alert((e as Error).message);
     } finally {
@@ -116,6 +117,9 @@ export function UserManager() {
       setUsers((prev) =>
         prev.map((x) => (x.id === u.id ? { ...x, frozenAt: null } : x))
       );
+      // Unfrozen, but Stripe billing could not be resumed — the operator must
+      // know, or the subs stay on pause_collection 'void' indefinitely.
+      if (data.billingError) alert(data.billingError);
     } catch (e) {
       alert((e as Error).message);
     } finally {

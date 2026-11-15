@@ -52,7 +52,11 @@ export async function getOpenPredictionMarkets(
     {
       // A thesis market (tokenMint set, beta item 26) is unmoderated and
       // belongs to its token's surfaces — never the site-wide feed.
-      where: { status: "OPEN", tokenMint: null },
+      // Past its close a market is no longer bettable (placePaperBet answers
+      // MARKET_PAST_CLOSE) — nothing flips it to CLOSED, so the feed drops it
+      // by time. An escrow market stays listed past close: its card carries
+      // the resolve / claim state for real money.
+      where: { status: "OPEN", tokenMint: null, ...stillOpen(new Date()) },
       orderBy: [
         { volumeUsdc: "desc" },
         { betCount: "desc" },
@@ -82,12 +86,47 @@ export async function getThesisMarketCards(opts: {
         engine: "AMM",
         escrowAddress: null,
         tokenMint: opts.mint ? opts.mint : { not: null },
+        // A thesis market past its close takes no bets (MARKET_PAST_CLOSE)
+        // and is never resolved by design, so it leaves the board at close
+        // rather than sitting on it forever with dead Bet buttons.
+        closesAt: { gt: new Date() },
       },
       orderBy: [{ volumeUsdc: "desc" }, { createdAt: "desc" }],
       take,
     },
     opts.demo
   );
+}
+
+/** The feed's "still bettable" fragment: a paper market past closesAt is
+ *  over (nothing flips it to CLOSED); an escrow market stays, since its card
+ *  carries the on-chain resolve / claim state. Shared with /open. */
+export function stillOpen(now: Date): Prisma.PredictionMarketWhereInput {
+  return { OR: [{ closesAt: { gt: now } }, { escrowAddress: { not: null } }] };
+}
+
+/** ONE market's card by id or slug — the deep-link target. The share links,
+ *  profile callouts and the feed/dock Bet buttons all name a market that may
+ *  not be on the thesis board (a site-wide market, or one past close), so the
+ *  board loads it on demand instead of landing on a list without it. Any
+ *  moderated market (never SUGGESTED / REJECTED). Null when there is none. */
+export async function getMarketCardByRef(
+  ref: string,
+  demo: boolean
+): Promise<LivePredictionCardData | null> {
+  if (!ref || ref.length > 200) return null;
+  const cards = await loadMarketCards(
+    {
+      where: {
+        OR: [{ id: ref }, { slug: ref }],
+        status: { notIn: ["SUGGESTED", "REJECTED"] },
+      },
+      orderBy: [{ createdAt: "desc" }],
+      take: 1,
+    },
+    demo
+  );
+  return cards[0] ?? null;
 }
 
 const THESIS_DEFAULT_LIMIT = 20;
@@ -322,12 +361,13 @@ function toCardData(
       m.marketNumber != null
         ? String(m.marketNumber).padStart(4, "0")
         : null,
-    diamondReward:
-      m.diamondRewardBase > 0
-        ? m.diamondRewardBase
-        : Number(m.diamondRewardPerDollar) > 0
-          ? Math.round(Number(m.diamondRewardPerDollar) * 25)
-          : null,
+    diamondReward: null,
+    // ↑ NOT the admin's diamondRewardBase / diamondRewardPerDollar: no bet
+    // path credits them (placePaperBet and the escrow mirror write no
+    // diamonds), so serialising them advertised "+N ◆ for betting" that
+    // was never paid. Whether paper bets mint diamonds is the founder's
+    // call (paper stakes are free, so a per-dollar rate is farmable);
+    // until it is wired the chip stays dark.
     outcomes: m.outcomes.map((o) => ({
       id: o.id,
       label: o.label,

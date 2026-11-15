@@ -459,11 +459,15 @@ function WinnerSection({
   const claimDeadline = auction.claimExpiresAt;
   const claimExpired =
     !claimedAt && claimDeadline != null && new Date(claimDeadline).getTime() <= Date.now();
+  // ⚠️ SAID AS IT IS (audit F012). /[id]/claim only stamps claimedAt: no SOL
+  // moves for a SOL auction (bids are signed memos), no NFT is transferred,
+  // and no loot-box reveal exists. The old copy promised delivery, a pay step
+  // and a box opening that nothing behind this button performs.
   const deliveryNote =
     auction.kind === "LOOT_BOX"
-      ? "Open your box to reveal what's inside."
+      ? "Claiming records your win before the window closes. Box reveals aren't live yet — nothing is opened or delivered automatically."
       : auction.currency === "SOL"
-        ? "Settle the winning amount to take delivery of the NFT."
+        ? "Sigma doesn't settle SOL auctions yet: no payment is taken and the NFT isn't transferred. Claiming records your win — payment and delivery are between you and the seller."
         : "The seller sends the NFT to your wallet directly — Sigma doesn't hold it in escrow.";
 
   return (
@@ -497,7 +501,7 @@ function WinnerSection({
             <div className="sigma-count-pop flex items-start gap-2.5 rounded-xl bg-green-500/10 px-3.5 py-3">
               <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-green-400" />
               <div className="min-w-0">
-                <div className="text-[13px] font-bold text-green-200">Claimed ✓</div>
+                <div className="text-[13px] font-bold text-green-200">Win recorded ✓</div>
                 <p className="mt-0.5 text-[12px] leading-relaxed text-green-100/80">{deliveryNote}</p>
               </div>
             </div>
@@ -520,7 +524,7 @@ function WinnerSection({
                 className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-green-500 text-sm font-extrabold text-black transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.98] disabled:opacity-60 disabled:pointer-events-none"
               >
                 {claiming ? <Loader2 size={16} className="animate-spin" /> : auction.kind === "LOOT_BOX" ? <Sparkles size={16} /> : <Trophy size={16} />}
-                {claiming ? "Claiming…" : auction.kind === "LOOT_BOX" ? "Claim & open box" : "Claim your item"}
+                {claiming ? "Claiming…" : "Record my win"}
               </button>
               {claimDeadline ? (
                 <div className="mt-2.5 flex items-center justify-center gap-2">

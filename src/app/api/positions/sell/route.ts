@@ -15,6 +15,7 @@ import {
   SIGMA_CHAINS,
   type SigmaChain,
 } from "@/lib/wallets/chains";
+import { MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
 
 // POST /api/positions/sell — price and build a same-chain sell into the USD
 // balance. Returns CALLDATA ONLY. Nothing is signed and nothing is broadcast.
@@ -45,7 +46,7 @@ const BodySchema = z.object({
   /** Raw units. Omit to sell the whole position. */
   amountInRaw: z.string().regex(/^[0-9]+$/).optional(),
   /** Basis points. Clamped server-side — a client may request, not decide. */
-  slippageBps: z.number().int().min(10).max(1000).optional(),
+  slippageBps: z.number().int().min(10).max(MAX_SLIPPAGE_BPS).optional(),
 });
 
 export async function POST(req: Request) {

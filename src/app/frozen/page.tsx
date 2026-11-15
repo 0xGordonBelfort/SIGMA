@@ -14,6 +14,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { clearUserLocalState } from "@/lib/clearUserLocalState";
 import { Button } from "@/components/ui/Button";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 
@@ -28,6 +29,9 @@ export default function FrozenPage() {
     } catch {
       /* clearing the session is best-effort — still send them to /login */
     }
+    // Per-user sigma:* state (armed quick-buy, wallet, watchlist) must not be
+    // inherited by the next account to sign in on this browser.
+    clearUserLocalState();
     router.replace("/login");
   }
 
@@ -46,7 +50,7 @@ export default function FrozenPage() {
           {signingOut ? "Signing out…" : "Sign out"}
         </Button>
         <a
-          href="mailto:support@sigma.exchange"
+          href="mailto:support@sigma.app?subject=Frozen%20or%20locked%20account"
           className="text-[12.5px] font-semibold text-ink-400 underline-offset-2 hover:underline"
         >
           Contact support

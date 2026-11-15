@@ -2,12 +2,9 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import bs58 from "bs58";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { getConnection } from "@/lib/solanaConfig";
 import { toRawUnits, toDisplay } from "@/lib/auctions/getAuctions";
-import { bidMemoText, MEMO_PROGRAM_ID } from "@/lib/auctions/bidTx";
 import {
   auctionChannel,
   AUCTIONS_BOARD_CHANNEL,
@@ -23,10 +20,9 @@ export const dynamic = "force-dynamic";
 //   • DIAMONDS: the bid amount LOCKS real greenDiamonds (guarded debit) and
 //     the previous top bidder is refunded in the same transaction — nobody's
 //     balance is ever double-locked.
-//   • SOL (phase 1): the bid is a wallet-SIGNED on-chain memo tx
-//     ("sigma-bid:{auctionId}:{amountRaw}") verified here — proof-of-wallet
-//     with a real network fee; funds settle at win via the marketplace
-//     one-tx pattern (auction escrow program = phase 2).
+//   • SOL: refused (ESCROW_PENDING). The signed-memo SOL bid moved no money
+//     and is deleted (decision 10, docs/auction-p0-app-work-2026-11-14.md);
+//     SOL bids return as the escrow program's `bid` instruction in PR C.
 //   • ANTI-SNIPE: a bid inside the final 2 minutes pushes endsAt back to
 //     now + 2 minutes.
 //   • Concurrency: compare-and-swap on bidCount — losers get BID_RACE and
@@ -51,58 +47,7 @@ const MAX_BID_DISPLAY = 1e15;
 
 const BidSchema = z.object({
   amount: z.number().positive().finite().max(MAX_BID_DISPLAY),
-  /** SOL bids: the signed memo transaction signature. */
-  signature: z.string().min(32).max(120).optional(),
 });
-
-async function verifyBidMemo(
-  signature: string,
-  expected: { auctionId: string; amountRaw: bigint; userId: string; wallets: string[] }
-): Promise<{ ok: true } | { ok: false; error: string; message: string }> {
-  let connection;
-  try {
-    connection = getConnection();
-  } catch {
-    return { ok: false, error: "RPC_UNAVAILABLE", message: "Could not reach the RPC." };
-  }
-  const tx = await connection.getParsedTransaction(signature, {
-    commitment: "confirmed",
-    maxSupportedTransactionVersion: 0,
-  });
-  if (!tx) return { ok: false, error: "TX_NOT_FOUND", message: "Bid transaction not found." };
-  if (tx.meta?.err) return { ok: false, error: "TX_FAILED", message: "Bid transaction failed on-chain." };
-  // Freshness: a stale memo can't be replayed later (txSig is also @unique on
-  // the bid row). A missing blockTime is treated as stale — never waved through.
-  if (!tx.blockTime || Date.now() / 1000 - tx.blockTime > 10 * 60) {
-    return { ok: false, error: "TX_STALE", message: "That bid signature is too old — sign a fresh one." };
-  }
-  const want = bidMemoText(expected.auctionId, expected.amountRaw, expected.userId);
-  const memoOk = tx.transaction.message.instructions.some((ix) => {
-    if ("parsed" in ix) {
-      return ix.program === "spl-memo" && String(ix.parsed) === want;
-    }
-    // Partially-decoded memo (RPC couldn't parse it): decode the raw data
-    // ourselves and content-check it — NEVER accept on program id alone.
-    if (ix.programId.equals(MEMO_PROGRAM_ID) && "data" in ix && typeof ix.data === "string") {
-      try {
-        return Buffer.from(bs58.decode(ix.data)).toString("utf8") === want;
-      } catch {
-        return false;
-      }
-    }
-    return false;
-  });
-  if (!memoOk) {
-    return { ok: false, error: "WRONG_MEMO", message: "Signature doesn't carry this exact bid." };
-  }
-  const signedByBidder = tx.transaction.message.accountKeys.some(
-    (k) => k.signer && expected.wallets.includes(k.pubkey.toBase58())
-  );
-  if (!signedByBidder) {
-    return { ok: false, error: "WRONG_SIGNER", message: "The bid wasn't signed by your wallet." };
-  }
-  return { ok: true };
-}
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   let user;
@@ -147,18 +92,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const currency = a.currency as AuctionCurrency;
+  if (currency === "SOL") {
+    return NextResponse.json(
+      { error: "ESCROW_PENDING", message: "SOL bids open with on-chain escrow. Not live yet." },
+      { status: 409 }
+    );
+  }
   const amountRaw = toRawUnits(body.amount, currency);
   const minNext = a.currentBid != null ? a.currentBid + a.minIncrement : a.startPrice;
   if (amountRaw < minNext) {
     return NextResponse.json(
       {
         error: "BID_TOO_LOW",
-        // USD-first: no SOL figures in user-facing copy — the modal has
-        // already repriced to the fresh minimum (minNext rides the payload).
-        message:
-          currency === "SOL"
-            ? "Bid too low — go again at the fresh minimum."
-            : `Minimum bid is ${toDisplay(minNext, currency)} diamonds.`,
+        message: `Minimum bid is ${toDisplay(minNext, currency)} diamonds.`,
         minNext: toDisplay(minNext, currency),
       },
       { status: 409 }
@@ -169,19 +115,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const wallets = await prisma.user
     .findUnique({ where: { id: user.id }, select: { embeddedWalletAddress: true, walletAddress: true } })
     .then((u) => [u?.embeddedWalletAddress, u?.walletAddress].filter((w): w is string => !!w));
-
-  if (currency === "SOL") {
-    if (!body.signature) {
-      return NextResponse.json({ error: "SIGNATURE_REQUIRED", message: "This bid must be wallet-signed." }, { status: 400 });
-    }
-    if (wallets.length === 0) {
-      return NextResponse.json({ error: "NO_WALLET", message: "Connect a wallet to bid." }, { status: 400 });
-    }
-    const verified = await verifyBidMemo(body.signature, { auctionId: id, amountRaw, userId: user.id, wallets });
-    if (!verified.ok) {
-      return NextResponse.json({ error: verified.error, message: verified.message }, { status: 400 });
-    }
-  }
 
   const bidAmountDisplay = toDisplay(amountRaw, currency);
   try {
@@ -232,7 +165,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           bidderUserId: user.id,
           bidderWallet: wallets[0] ?? null,
           amount: amountRaw,
-          txSig: body.signature ?? null,
         },
         select: { id: true },
       });
@@ -308,10 +240,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         }
       }
       return NextResponse.json({ error: err.code, message }, { status });
-    }
-    // txSig @unique → the same signed memo can't place two bids.
-    if (err instanceof Error && err.message.includes("Unique constraint")) {
-      return NextResponse.json({ error: "SIGNATURE_REUSED", message: "That bid signature was already used." }, { status: 409 });
     }
     console.error("[auctions/bid] failed:", err instanceof Error ? err.message : err);
     return NextResponse.json({ error: "INTERNAL" }, { status: 500 });

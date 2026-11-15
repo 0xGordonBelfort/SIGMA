@@ -20,8 +20,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Gavel, ShieldCheck, Cpu, Scale, AlertTriangle, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { AUTOMATED_STALL_MS } from "@/lib/predictions/oracle/policy";
 
 type ResolutionPayload = {
+  /** A thesis market: no settlement at all (founder 2026-10-24). */
+  thesis?: boolean;
+  /** Proposals open at this instant (the routes answer TOO_EARLY before). */
+  resolvesAt?: string;
+  viewerIsAdmin?: boolean;
+  /** Settles on chain: the AUTOMATED stall void is never offered. */
+  onChain?: boolean;
+  viewerIsCreator?: boolean;
   oracleSource: "AUTOMATED" | "DISPUTE_ONLY" | "BONDED_CREATOR";
   resolutionState: "UNRESOLVED" | "PROPOSED" | "DISPUTED" | "ARBITRATION" | "FINAL";
   proposed: {
@@ -175,6 +184,71 @@ export function MarketResolutionPanel({
     setClaim(data.proposed.side === "YES" ? "NO" : data.proposed.side === "NO" ? "YES" : "VOID");
   }, [data?.proposed]);
 
+  // ── Moderation / creator controls (propose, rule) ──
+  const [proposeOpen, setProposeOpen] = useState(false);
+  const [proposeClaim, setProposeClaim] = useState<"YES" | "NO" | "VOID">("YES");
+  const [proposeSource, setProposeSource] = useState("");
+  const [proposeEvidence, setProposeEvidence] = useState("");
+  const [rulingNote, setRulingNote] = useState<Record<string, string>>({});
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const propose = useCallback(
+    async (opts: { postBond: boolean }) => {
+      if (actionBusy) return;
+      setActionBusy(true);
+      setActionError(null);
+      try {
+        const res = await fetch(`/api/prediction-markets/${slug}/resolution/propose`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            side: proposeClaim === "VOID" ? null : proposeClaim,
+            isVoid: proposeClaim === "VOID",
+            source: proposeSource.trim(),
+            evidence: proposeEvidence.trim() || undefined,
+            postBond: opts.postBond,
+          }),
+        });
+        const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+        if (!res.ok) throw new Error(body.message ?? body.error ?? "Proposal failed.");
+        setProposeOpen(false);
+        setProposeSource("");
+        setProposeEvidence("");
+        await load();
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : "Proposal failed.");
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [actionBusy, slug, proposeClaim, proposeSource, proposeEvidence, load]
+  );
+
+  const rule = useCallback(
+    async (disputeId: string, ruling: "UPHELD" | "REJECTED") => {
+      if (actionBusy) return;
+      setActionBusy(true);
+      setActionError(null);
+      try {
+        const res = await fetch(`/api/prediction-markets/${slug}/resolution/arbitrate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ disputeId, ruling, note: (rulingNote[disputeId] ?? "").trim() }),
+        });
+        const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+        if (!res.ok) throw new Error(body.message ?? body.error ?? "Ruling failed.");
+        setRulingNote((n) => ({ ...n, [disputeId]: "" }));
+        await load();
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : "Ruling failed.");
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [actionBusy, slug, rulingNote, load]
+  );
+
   const submit = useCallback(async () => {
     if (busy) return;
     setBusy(true);
@@ -210,6 +284,30 @@ export function MarketResolutionPanel({
   }
   if (!data) return null;
 
+  // A thesis market never settles — say so, rather than describing a
+  // propose-then-challenge flow that every resolution route refuses.
+  if (data.thesis) {
+    return (
+      <div className={cn("rounded-2xl border border-ink-700 bg-ink-800 px-4 py-3", className)}>
+        <div className="flex items-start gap-2.5">
+          <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-ink-900 text-ink-300">
+            <Scale size={14} />
+          </span>
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-ink-500">
+              Resolution
+            </div>
+            <div className="text-[13.5px] font-bold text-white">No settlement</div>
+            <p className="mt-1 text-[12px] leading-relaxed text-ink-400">
+              This is a thesis market — a conviction bet on the token. Nobody proposes or settles an
+              outcome; the odds are the position.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Fall back rather than index blindly: an oracle source this build does not
   // know about would otherwise make `copy` undefined and `copy.icon` throw,
   // white-screening the whole market page over a label. An unknown source is
@@ -218,6 +316,25 @@ export function MarketResolutionPanel({
   const Icon = copy.icon;
   const windowOpen = data.resolutionState === "PROPOSED" && (msLeft ?? 0) > 0;
   const frozen = data.resolutionState === "DISPUTED" || data.resolutionState === "ARBITRATION";
+  // Who may propose, mirroring canPropose (the route is the authority and
+  // answers any refusal in words): moderation on DISPUTE_ONLY and
+  // BONDED_CREATOR markets, the creator against a bond on BONDED_CREATOR,
+  // and on AUTOMATED only moderation's stall VOID.
+  const reachedResolution =
+    !!data.resolvesAt && new Date(data.resolvesAt).getTime() <= Date.now();
+  const isAdmin = data.viewerIsAdmin === true;
+  const creatorProposes =
+    data.oracleSource === "BONDED_CREATOR" && data.viewerIsCreator === true && !isAdmin;
+  const voidOnly = data.oracleSource === "AUTOMATED";
+  // The stall void opens only once the feed has failed for AUTOMATED_STALL_MS.
+  const stalled =
+    !!data.resolvesAt &&
+    Date.now() - new Date(data.resolvesAt).getTime() >= AUTOMATED_STALL_MS;
+  const mayPropose =
+    data.resolutionState === "UNRESOLVED" &&
+    reachedResolution &&
+    (voidOnly ? isAdmin && stalled && data.onChain === false : isAdmin || creatorProposes);
+  const proposeChoices = voidOnly ? (["VOID"] as const) : (["YES", "NO", "VOID"] as const);
 
   return (
     <div className={cn("rounded-2xl border border-ink-700 bg-ink-800 overflow-hidden", className)}>
@@ -292,6 +409,97 @@ export function MarketResolutionPanel({
           <p className="text-[12px] leading-relaxed text-amber-200">
             {data.settlement.message ?? "Settlement is frozen while this is reviewed."}
           </p>
+        </div>
+      ) : null}
+
+      {/* ── Propose (moderation / the bonded creator) ── */}
+      {mayPropose ? (
+        <div className="border-b border-ink-700/70 px-4 py-3">
+          {!proposeOpen ? (
+            <button
+              type="button"
+              onClick={() => {
+                setProposeClaim(voidOnly ? "VOID" : "YES");
+                setProposeOpen(true);
+              }}
+              className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-ink-600 bg-ink-900 text-[12.5px] font-bold text-white transition hover:border-ink-500"
+            >
+              <Gavel size={13} />
+              {voidOnly
+                ? "Void this market (feed stalled)"
+                : creatorProposes
+                  ? `Propose the outcome · ${usd(data.bond.usd)} bond`
+                  : "Propose the outcome"}
+            </button>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-ink-500">
+                {voidOnly ? "Void proposal" : "Proposed outcome"}
+              </div>
+              <div className={cn("grid gap-1.5", voidOnly ? "grid-cols-1" : "grid-cols-3")}>
+                {proposeChoices.map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setProposeClaim(k)}
+                    className={cn(
+                      "h-9 rounded-xl border text-[12px] font-extrabold uppercase tracking-wider transition",
+                      proposeClaim === k
+                        ? "border-ink-500 bg-ink-700 text-white"
+                        : "border-ink-700 bg-ink-900 text-ink-400 hover:border-ink-600"
+                    )}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
+              <input
+                value={proposeSource}
+                onChange={(e) => setProposeSource(e.target.value)}
+                maxLength={300}
+                placeholder="Source — where can anyone check this?"
+                className="h-9 w-full rounded-xl border border-ink-700 bg-ink-900 px-3 text-[12.5px] text-white placeholder:text-ink-600 focus:border-ink-500 focus:outline-none"
+              />
+              <textarea
+                value={proposeEvidence}
+                onChange={(e) => setProposeEvidence(e.target.value)}
+                rows={2}
+                maxLength={2000}
+                placeholder="Evidence (optional) — a link, a reading, a quote."
+                className="w-full resize-none rounded-xl border border-ink-700 bg-ink-900 px-3 py-2 text-[12.5px] text-white placeholder:text-ink-600 focus:border-ink-500 focus:outline-none"
+              />
+              <p className="text-[11.5px] leading-relaxed text-ink-400">
+                {creatorProposes
+                  ? "Your bond is staked on this call. It comes back if the call stands, and is slashed if a challenge is upheld."
+                  : "Published with its source. A challenge window opens before anything settles."}
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setProposeOpen(false)}
+                  className="h-9 flex-1 rounded-xl border border-ink-700 text-[12.5px] font-bold text-ink-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void propose({ postBond: creatorProposes })}
+                  disabled={
+                    actionBusy ||
+                    proposeSource.trim().length < 3 ||
+                    (creatorProposes && data.bond.usd === null)
+                  }
+                  className="inline-flex h-9 flex-[2] items-center justify-center gap-1.5 rounded-xl bg-amber-500 text-[12.5px] font-extrabold text-black transition disabled:opacity-50"
+                >
+                  {actionBusy ? <Loader2 size={13} className="animate-spin" /> : <Gavel size={13} />}
+                  {creatorProposes ? `Propose · post ${usd(data.bond.usd)} bond` : "Propose"}
+                </button>
+              </div>
+            </div>
+          )}
+          {actionError && !data.disputes.some((d) => d.status === "OPEN") ? (
+            <p className="mt-2 text-[12px] text-red-300">{actionError}</p>
+          ) : null}
         </div>
       ) : null}
 
@@ -398,6 +606,39 @@ export function MarketResolutionPanel({
                 <p className="mt-1.5 border-t border-ink-700/70 pt-1.5 text-[11.5px] leading-relaxed text-ink-400">
                   <span className="font-bold text-ink-300">Ruling:</span> {d.ruling}
                 </p>
+              ) : null}
+              {/* Moderation rules on an OPEN challenge — the only way a
+                  disputed market leaves DISPUTE_OPEN and settles. */}
+              {isAdmin && d.status === "OPEN" ? (
+                <div className="mt-2 space-y-1.5 border-t border-ink-700/70 pt-2">
+                  <textarea
+                    value={rulingNote[d.id] ?? ""}
+                    onChange={(e) => setRulingNote((n) => ({ ...n, [d.id]: e.target.value }))}
+                    rows={2}
+                    maxLength={2000}
+                    placeholder="Ruling note — published on the market (10+ characters)."
+                    className="w-full resize-none rounded-lg border border-ink-700 bg-ink-800 px-2.5 py-1.5 text-[12px] text-white placeholder:text-ink-600 focus:border-ink-500 focus:outline-none"
+                  />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(["UPHELD", "REJECTED"] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => void rule(d.id, r)}
+                        disabled={actionBusy || (rulingNote[d.id] ?? "").trim().length < 10}
+                        className={cn(
+                          "h-8 rounded-lg text-[11px] font-extrabold uppercase tracking-wider transition disabled:opacity-50",
+                          r === "UPHELD"
+                            ? "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30"
+                            : "bg-ink-700 text-ink-200 hover:bg-ink-600"
+                        )}
+                      >
+                        {r === "UPHELD" ? `Uphold · ${d.claims}` : "Reject"}
+                      </button>
+                    ))}
+                  </div>
+                  {actionError ? <p className="text-[12px] text-red-300">{actionError}</p> : null}
+                </div>
               ) : null}
             </div>
           ))}

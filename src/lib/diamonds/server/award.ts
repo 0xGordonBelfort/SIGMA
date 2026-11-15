@@ -16,6 +16,7 @@ import "server-only";
 import { Connection, type Keypair } from "@solana/web3.js";
 import { DIAMONDS_COLLECTION, DIAMONDS_DAS_RPC_URL } from "../onchain/config";
 import type { DiamondTier } from "../tiers";
+import { recordSolanaGasFromSignature } from "@/lib/gas/ledger";
 
 export interface AwardResult {
   /** The awarded cNFT asset id. */
@@ -36,7 +37,17 @@ export interface AwardHooks {
   reserve?: (assetId: string) => Promise<boolean>;
   /** Persist an attempted transfer signature (called right before each submit). */
   recordSig?: (sig: string) => Promise<void>;
+  /**
+   * Run post-response work (the landed-fee gas ledger write) after the response
+   * is sent, e.g. `next/server`'s `after()`. A bare `void` promise is not safe on
+   * serverless: the function can freeze once the route responds and the write
+   * never lands. Without a scheduler the write is awaited with a short bound.
+   */
+  schedule?: (task: () => Promise<unknown>) => void;
 }
+
+/** Upper bound on awaiting the gas write when no scheduler was passed. */
+const GAS_RECORD_INLINE_BUDGET_MS = 8_000;
 
 // Loose shape of a DAS asset / getAssetWithProof result (umi's types aren't exported here).
 type DasItem = { id: string; ownership?: { owner?: string }; content?: { metadata?: { attributes?: { trait_type?: string; value?: unknown }[] } } };
@@ -138,6 +149,35 @@ export async function awardDiamond(
   // doesn't expose getSignatureStatuses). Same endpoint umi signs+sends against.
   const connection = new Connection(DIAMONDS_DAS_RPC_URL, "confirmed");
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // The dispenser paid this fee and nothing was quoted for it: the whole landed
+  // cost is margin impact. recordSolanaGasFromSignature never throws. Handed to
+  // the caller's scheduler (after()) so it survives the response; otherwise
+  // awaited, bounded so a slow RPC cannot hold the award past its budget.
+  async function recordAwardGas(sig: string): Promise<void> {
+    const task = () =>
+      recordSolanaGasFromSignature({ connection, signature: sig, surface: "diamond-award" });
+    if (hooks?.schedule) {
+      try {
+        hooks.schedule(task);
+        return;
+      } catch (e) {
+        // e.g. after() called outside a request scope — fall back to inline.
+        console.error("[diamonds/award] scheduler refused the gas write; recording inline", e);
+      }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = await Promise.race([
+      task().then(() => false),
+      new Promise<boolean>((r) => {
+        timer = setTimeout(() => r(true), GAS_RECORD_INLINE_BUDGET_MS);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (timedOut) {
+      console.error("[diamonds/award] gas ledger write exceeded its inline budget; tx", sig);
+    }
+  }
 
   // Confirm a SPECIFIC signature WE sent. "confirmed" only when that exact transaction
   // landed with no execution error. This is keyed on our own signature — NOT on current
@@ -252,6 +292,7 @@ export async function awardDiamond(
       // Confirm OUR exact signature (covers a slow / client-timed-out confirmation), keyed on
       // the signature — never on current ownership — so a sibling transfer can't be ours.
       if ((await confirmSig(sig, 8, 2500, false)) === "confirmed") {
+        await recordAwardGas(sig);
         return { assetId: cand.id, signature: sig };
       }
       lastErr = new Error("transfer submitted but not confirmed");
@@ -266,6 +307,7 @@ export async function awardDiamond(
   // award is NEVER counted as ours.
   for (const sig of sentSigs) {
     if ((await confirmSig(sig, 4, 2500, true)) === "confirmed") {
+      await recordAwardGas(sig);
       return { assetId: cand.id, signature: sig };
     }
   }

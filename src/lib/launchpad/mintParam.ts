@@ -27,3 +27,12 @@ export function isValidMintParam(mint: string | null | undefined): boolean {
 export function isEvmMintParam(mint: string): boolean {
   return EVM_ADDRESS.test(mint);
 }
+
+/** The stored form of a `[mint]` path param. Robinhood addresses are recorded
+ *  LOWERCASE (evm/record), but the address a creator is shown, copies and sees
+ *  on every explorer is EIP-55 checksummed (mixed case) — so an EVM-shaped
+ *  param is lowercased before any by-mint lookup. Base58 is case-sensitive and
+ *  passes through untouched; so does anything that is not EVM-shaped. */
+export function normalizeMintParam(mint: string): string {
+  return EVM_ADDRESS.test(mint) ? mint.toLowerCase() : mint;
+}

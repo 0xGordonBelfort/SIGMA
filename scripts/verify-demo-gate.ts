@@ -127,10 +127,9 @@ const KEEPERS: Record<string, { shapes: RegExp[]; why: string }> = {
     shapes: [/^DEMO_MODE \|\|$/, /^DEMO_MODE \|\| process\.env\.NODE_ENV === "development";$/],
     why: "membership grants (pinned by verify-beta-controls §B); the switch only hides demo frats",
   },
-  "src/lib/frats/demo.ts": {
-    shapes: [/if \(!DEMO_MODE && process\.env\.NODE_ENV !== "development"\) return false;/],
-    why: "isVerifiedHandle decides the frat payout unlock on the server",
-  },
+  // src/lib/frats/demo.ts left this list (F161): isVerifiedHandle no longer
+  // reads the build flag at all — the mock cast attests on a plain local
+  // `next dev` only (the DEV_LEG shape), never on a deployed DEMO_MODE build.
   "src/lib/stream/loadStreamRoomData.ts": {
     shapes: [/^DEMO_MODE;$/],
     why: "devBridgeAllowed credits the viewer as a bridge room's creator (authority)",

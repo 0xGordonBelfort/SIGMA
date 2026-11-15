@@ -9,7 +9,7 @@ import { NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { decodeMarket, MarketStatus, WinningSide } from "@/lib/escrow/programs";
+import { decodeMarket, fetchConfig, MarketStatus, WinningSide } from "@/lib/escrow/programs";
 import { verifyEscrowTxTouches } from "@/lib/escrow/verifyTx";
 import { SOLANA_RPC_URL as SOLANA_RPC_URL_CONFIG } from "@/lib/solanaConfig";
 
@@ -113,14 +113,22 @@ export async function POST(req: Request) {
         : null;
 
   const pot = m.poolYes + m.poolNo;
-  // On-chain stores the combined fee_total; split it back out by the market's
-  // configured bps columns for the cached columns. Voided → no fee.
-  const feePlatformRaw = voided
-    ? 0n
-    : (pot * BigInt(market.platformFeeBps)) / 10_000n;
-  const feeCreatorRaw = voided
-    ? 0n
-    : (pot * BigInt(market.creatorFeeBps)) / 10_000n;
+  // On-chain stores the combined fee_total — the AUTHORITATIVE figure, taken
+  // at resolve with the Config's bps of that moment (update_config can move
+  // them after this row snapshotted its own at create). The two cached
+  // columns always sum to it: the creator leg is the Config's floored cut
+  // (read now — the closest reading of what resolve used; the row's
+  // create-time bps only if Config is unreadable), the platform leg the rest.
+  // Voided → no fee.
+  let creatorBps = BigInt(market.creatorFeeBps);
+  if (!voided) {
+    const cfg = await fetchConfig(connection).catch(() => null);
+    if (cfg) creatorBps = BigInt(cfg.creatorFeeBps);
+  }
+  const feeTotal = voided ? 0n : m.feeTotal;
+  const creatorCut = (pot * creatorBps) / 10_000n;
+  const feeCreatorRaw = voided ? 0n : creatorCut > feeTotal ? feeTotal : creatorCut;
+  const feePlatformRaw = voided ? 0n : feeTotal - feeCreatorRaw;
 
   try {
     await prisma.$transaction([

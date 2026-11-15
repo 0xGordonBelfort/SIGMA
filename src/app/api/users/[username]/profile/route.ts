@@ -11,6 +11,7 @@ import { prisma } from "@/lib/prisma";
 import { computePointsForUser } from "@/lib/points";
 import { getCurrentUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
+import { viewerMayOpenPost } from "@/lib/posts";
 
 export async function GET(
   _req: Request,
@@ -73,19 +74,12 @@ export async function GET(
   // Header + counts stay visible on purpose (the protected-account
   // convention) — that is the reason this gate covers `posts` only,
   // not the whole payload.
-  const canSeePosts =
-    !user.isPrivate ||
-    viewer?.id === user.id ||
-    (!!viewer &&
-      !!(await prisma.follow.findUnique({
-        where: {
-          followerId_followingId: {
-            followerId: viewer.id,
-            followingId: user.id,
-          },
-        },
-        select: { followerId: true },
-      })));
+  //
+  // Blocks hide the preview too, in both directions — the same rule every
+  // by-id surface applies (viewerMayOpenPost: the protected-account gate
+  // above plus a two-way Block read, failing closed). The profile page uses
+  // the same rule, so the live-room sheet cannot show what the page hides.
+  const canSeePosts = await viewerMayOpenPost(user.id, viewer?.id ?? null);
 
   // Recent posts — top-of-timeline preview the bottom sheet renders
   // as scrollable content below the stat row. Limited to 20 so the

@@ -33,7 +33,7 @@ export async function GET(req: Request) {
   // createdAt DESC tie-break immediately before it, so slice(0, n) really is
   // the top n rather than the oldest n.
   //
-  // Cap stays 50 — both callers (FeedPanel limit=20, TrendingModule limit=8)
+  // Cap stays 50 — callers (TrendingModule limit=8)
   // sit under it, so no caller changes behaviour. cursor floors at 0 so a
   // malformed page index serves page 1 instead of an empty feed; nextCursor
   // below multiplies these too, and needs finite values to be meaningful.
@@ -93,7 +93,7 @@ export async function GET(req: Request) {
   });
 
   // One `now` for the whole page so the age decay can't shift mid-sort.
-  // No promoted boost here (unlike For You): trending stays organic.
+  // No promoted boost here (nor in For You any more): ranking stays organic.
   const now = Date.now();
   const ranked = posts
     .map((p) => ({

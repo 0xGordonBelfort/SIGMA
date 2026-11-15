@@ -7,6 +7,7 @@
 // Defaults OFF, so surfaces that never touch the dropdown are unaffected.
 
 import { useEffect, useState } from "react";
+import { DEFAULT_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 
 /** Which direction the lightning bolt trades. */
 export type QuickTradeMode = "buy" | "sell";
@@ -32,7 +33,7 @@ export interface QuickBuyState {
   sniperGas: boolean;
   /* ── Round-20 Trade Settings (pump.fun-parity; further schema
      DIVERGENCE from the canonical kit store @ e4d3cfc). Defaults match
-     the reference modal: slippage 10%, priority fee 0.001 SOL, MEV
+     the reference modal: slippage 20% (the cross-chain default since 2026-11-13), priority fee 0.001 SOL, MEV
      protection ON, tip 0.001 SOL, auto-approve ON. ── */
   /** Largest price move accepted before the trade fails, in %. */
   maxSlippagePct: number;
@@ -65,7 +66,8 @@ export const QUICK_BUY_DEFAULTS: QuickBuyState = {
   amountUsd: 50,
   mode: "buy",
   sniperGas: false,
-  maxSlippagePct: 10,
+  // The platform default for every chain (src/lib/trading/slippage.ts).
+  maxSlippagePct: DEFAULT_SLIPPAGE_PCT,
   priorityFeeSol: 0.001,
   mevProtection: true,
   tipSol: 0.001,

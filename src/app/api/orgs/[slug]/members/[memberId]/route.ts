@@ -2,7 +2,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
-import { stripe } from "@/lib/stripe";
+import { syncOrgSeatQuantity } from "@/lib/org-seat-billing";
 
 export async function DELETE(
   _: Request,
@@ -31,20 +31,11 @@ export async function DELETE(
   }
 
   // Sync the Stripe seat quantity from a recount of ACTIVE rows AFTER
-  // the removal — the old `_count.members - 1` counted REMOVED rows too,
-  // so every historical member kept inflating the billed quantity.
-  if (org.stripeSubscriptionId && org.seatSubscriptionItem) {
-    const newSeatCount = await prisma.organizationMember.count({
-      where: { organizationId: org.id, status: "ACTIVE" },
-    });
-    try {
-      await stripe.subscriptionItems.update(org.seatSubscriptionItem, {
-        quantity: newSeatCount,
-        proration_behavior: "create_prorations",
-      });
-    } catch (e) {
-      console.error("Stripe seat qty update failed:", e);
-    }
+  // the removal. A failed sync is reported (stripeSyncFailed) instead of
+  // silently leaving a removed seat on the card.
+  const { synced } = await syncOrgSeatQuantity(org);
+  if (!synced) {
+    return NextResponse.json({ ok: true, stripeSyncFailed: true });
   }
 
   return NextResponse.json({ ok: true });

@@ -39,7 +39,7 @@
 // scrolls inside the modal instead of being clipped.
 
 import { useEffect, useState } from "react";
-import { Crosshair, Zap } from "lucide-react";
+import { Zap } from "lucide-react";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   useQuickBuy,
@@ -192,6 +192,9 @@ export function TradeSettingsPanel({
   // THE store — not a prop. See the file header: a props copy would let the
   // docked node go stale against the buy path.
   const quickBuy = useQuickBuy();
+  // The same switch resolveSniperPlan reads: without a configured Jito relay
+  // the MEV toggle protects nothing, and the copy must say so.
+  const jitoConfigured = Boolean(process.env.NEXT_PUBLIC_JITO_RELAY_URL);
   // Remounts the uncontrolled settings inputs after Reset to defaults.
   const [resetNonce, setResetNonce] = useState(0);
 
@@ -394,8 +397,8 @@ export function TradeSettingsPanel({
                 </div>
                 <p className="mt-1 text-[11px] leading-snug text-[#8b938b]">
                   Largest price move you&apos;ll accept before the trade fails.
-                  Not active yet — buys still use the slippage from the active
-                  trade preset.
+                  Applies to ⚡ quick buys and sells in docks and live rooms;
+                  the token trade panel uses its active trade preset.
                 </p>
               </div>
               <label className="flex h-9 w-[116px] shrink-0 items-center gap-1 rounded-lg border border-[#232723] bg-[#0e100e] px-2.5">
@@ -448,7 +451,7 @@ export function TradeSettingsPanel({
 
           <SettingsNumberRow
             label="Priority fee"
-            desc="Paid to validators to land your trade faster on-chain. Not active yet — the fee on a trade still comes from the active trade preset."
+            desc="Paid to validators to land your trade faster on-chain. Applies to ⚡ quick buys and sells in docks and live rooms; the token trade panel uses its active trade preset."
             value={
               solUsd != null
                 ? Number((quickBuy.priorityFeeSol * solUsd).toFixed(2))
@@ -465,51 +468,22 @@ export function TradeSettingsPanel({
           />
           <SettingsToggleRow
             label="MEV protection"
-            desc="Route buys through the Jito block engine as a bundle instead of the public mempool. Costs a small relay tip per trade (Jito requires one). Needs NEXT_PUBLIC_JITO_RELAY_URL — without it this stays off and trades go out normally."
+            desc={
+              jitoConfigured
+                ? "Sends trades on the bonding curve to the Jito block engine as a bundle instead of the public mempool, for a small relay tip per trade (Jito requires one). Graduated tokens trade on the Sigma DEX pool, which still goes out over public RPC."
+                : "Not available here yet — no Jito relay is configured, so every trade goes out over public RPC whatever this is set to. Nothing extra is charged."
+            }
             checked={quickBuy.mevProtection}
             onChange={(v) => writeQuickBuy({ ...quickBuy, mevProtection: v })}
           />
-          <SettingsNumberRow
-            label="Tip"
-            desc="Extra incentive paid to the relay to confirm sooner. Not active yet — the relay tip is set by the routing path, not by this value."
-            value={
-              solUsd != null
-                ? Number((quickBuy.tipSol * solUsd).toFixed(2))
-                : null
-            }
-            suffix="USD"
-            step={0.01}
-            fieldKey={`${fieldKey}:${solUsd != null ? "usd" : "wait"}`}
-            testId="setting-tip"
-            onCommit={(v) => {
-              if (solUsd != null)
-                writeQuickBuy({ ...quickBuy, tipSol: v / solUsd });
-            }}
-          />
+          {/* Tip is hidden: no execution path reads `tipSol` (the Jito tip is
+              fixed by the routing plan). The stored value is kept so it comes
+              back unchanged when a path consumes it. */}
         </section>
 
-        {/* ── BEHAVIOR ───────────────────────────────────────────────── */}
-        <SettingsSectionHeader label="Behavior" />
-        <section className={`${CARD} divide-y divide-[#232723]`}>
-          <SettingsToggleRow
-            label="Auto-approve trades"
-            desc="Not active yet — the trade path still asks your wallet to confirm every buy and sell."
-            checked={quickBuy.autoApprove}
-            onChange={(v) => writeQuickBuy({ ...quickBuy, autoApprove: v })}
-          />
-          {/* Sniper Gas (round-14; crosshair only while ON — r15). */}
-          <SettingsToggleRow
-            label="Sniper Gas"
-            desc="Not active yet — priority fee comes from ⚡ Trade Settings; this toggle does not raise it."
-            checked={quickBuy.sniperGas}
-            onChange={(v) => writeQuickBuy({ ...quickBuy, sniperGas: v })}
-            icon={
-              quickBuy.sniperGas ? (
-                <Crosshair size={14} className="text-amber-300" />
-              ) : undefined
-            }
-          />
-        </section>
+        {/* ── BEHAVIOR ── hidden: Auto-approve and Sniper Gas were saved but no
+            trade path read them. Their stored values are kept; restore the
+            rows when an execution path consumes `autoApprove` / `sniperGas`. */}
       </div>
 
       {/* Footer — Reset to defaults · Done. shrink-0 so it pins to the

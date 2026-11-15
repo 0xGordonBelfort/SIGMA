@@ -78,6 +78,7 @@ import { getBadgesForUsers } from "@/lib/badges";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { demoCalloutLeaders } from "@/lib/mock-content";
 import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
+import { CALLS_NOT_THESES, calculateCalloutReward } from "@/lib/launchpad/callouts";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
@@ -168,23 +169,44 @@ async function buildCalloutBoard(
   // Calls on fixture subjects, and the reward rows their seeded climb minted,
   // are left out of every read below unless the caller asks for them. No
   // fixture calls → no filter at all, so the reads are exactly as before.
-  const fixtureIds = includeFixtureSubjects ? [] : await fixtureCalloutIds();
-  const notFixture = fixtureIds.length > 0 ? { id: { notIn: fixtureIds } } : {};
+  //
+  // The ids are read either way: even when fixture calls are shown, their
+  // POINTS do not come from reward rows. The resolver no longer mints
+  // CalloutReward rows for a simulated climb (audit F201), so summing the
+  // ledger would freeze a fixture call's points at whatever legacy rows exist
+  // while its multiple kept climbing — points and multiple disagreeing on the
+  // demo board. A fixture call's points are instead derived from its
+  // watermark below, with the same formula the resolver pays real calls by.
+  const fixtureIds = await fixtureCalloutIds();
+  // …and theses are never calls: a holder's thesis is a Callout row with no
+  // reward (CALLS_NOT_THESES), so it does not count toward anyone's calls.
+  const notFixture = {
+    ...CALLS_NOT_THESES,
+    ...(!includeFixtureSubjects && fixtureIds.length > 0 ? { id: { notIn: fixtureIds } } : {}),
+  };
 
-  // ── Two DB-side aggregates, never a per-user loop. groupBy collapses
+  // ── DB-side aggregates, never a per-user loop. groupBy collapses
   // both tables to one row per caller before anything reaches Node.
-  const [calloutsByUser, pointsByUser] = await Promise.all([
+  const [calloutsByUser, pointsByUser, fixtureCalls] = await Promise.all([
     prisma.callout.groupBy({
       by: ["userId"],
       where: notFixture,
       _count: { _all: true },
       _max: { lastMultipleAwarded: true },
     }),
+    // Fixture-call reward rows are never summed (legacy rows from before
+    // F201 included) — see above.
     prisma.calloutReward.groupBy({
       by: ["userId"],
       where: fixtureIds.length > 0 ? { calloutId: { notIn: fixtureIds } } : {},
       _sum: { amount: true },
     }),
+    includeFixtureSubjects && fixtureIds.length > 0
+      ? prisma.callout.findMany({
+          where: { ...CALLS_NOT_THESES, id: { in: fixtureIds } },
+          select: { userId: true, lastMultipleAwarded: true },
+        })
+      : Promise.resolve([] as { userId: string; lastMultipleAwarded: number }[]),
   ]);
 
   // Nearly-empty DB → honest zero rows. Short-circuit before spending
@@ -197,6 +219,17 @@ async function buildCalloutBoard(
   const pointsById = new Map<string, number>(
     pointsByUser.map((p) => [p.userId, p._sum.amount ?? 0])
   );
+  // A fixture call's points = what the ledger would sum for a REAL call at
+  // the same watermark: the 100-point base row POST /api/callouts mints at
+  // 1x (it exists for fixture calls too, but every fixture-call row is
+  // excluded above) plus every climb delta the resolver would have paid —
+  // i.e. calculateCalloutReward(lastMultipleAwarded), base included.
+  for (const c of fixtureCalls) {
+    pointsById.set(
+      c.userId,
+      (pointsById.get(c.userId) ?? 0) + calculateCalloutReward(c.lastMultipleAwarded)
+    );
+  }
 
   // Identities for every candidate — one batched query. Needed BEFORE the
   // slice because the final tiebreak sorts on username.

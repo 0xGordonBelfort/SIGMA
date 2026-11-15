@@ -18,6 +18,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import type { TokenLaunchKind, TokenLaunchStatus } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
@@ -40,9 +41,19 @@ export async function GET(req: Request) {
       status: { in: ["LIVE", "GRADUATED"] },
     };
   } else if (kind === "presale") {
+    // Presales are hidden app-wide while PRESALES_SURFACED is false
+    // (presaleSurface.ts): the dedicated list answers empty, not hidden rows.
+    if (!PRESALES_SURFACED) return NextResponse.json({ launches: [] });
     where = {
       kind: "PUMP_MAX",
       status: { in: ["PENDING", "LIVE"] },
+    };
+  } else if (!PRESALES_SURFACED) {
+    // The merged feed minus PUMP_MAX while presales are hidden — 22 callers
+    // merge this list, so a presale here would resurface on every one of them.
+    where = {
+      kind: "FAIR_LAUNCH",
+      status: { in: ["PENDING", "LIVE", "GRADUATED"] },
     };
   } else {
     where = {
@@ -87,7 +98,9 @@ export async function GET(req: Request) {
   } catch (e) {
     console.error("[launchpad/live] query failed:", e);
     return NextResponse.json(
-      { error: "QUERY_FAILED", message: (e as Error).message },
+      // Generic text only — the raw Prisma message is internal detail an
+      // anonymous caller has no business reading (it is logged above).
+      { error: "QUERY_FAILED", message: "Could not load launches." },
       { status: 500 }
     );
   }

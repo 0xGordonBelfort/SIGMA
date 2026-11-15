@@ -1796,6 +1796,15 @@ function DexRowItem({
   // after 5s so a scrolled-past row can never fire by accident. ──
   const [buyArmed, setBuyArmed] = useState(false);
   const buyArmTimer = useRef<number | null>(null);
+  // Only a Sigma-launched Solana token has a quick-buy path from this table
+  // (see onBuy). External pairs on every chain show a dimmed chip.
+  const quickBuyable = isSigma && row.chain === "solana" && !!row.tokenAddress;
+  // A Sigma-launched Robinhood row is NOT "launched outside Sigma" — that copy
+  // was false for it. Phase 1 trades Robinhood on the token page only.
+  const externalBuyMessage =
+    isSigma && row.chain === "robinhood"
+      ? `Trading a Robinhood token here isn’t available yet — open the token page to trade it. Nothing was charged.`
+      : `Quick buy for ${dexChainMeta(row.chain).label} pairs launched outside Sigma isn’t live yet — nothing was charged.`;
   const disarmBuy = useCallback(() => {
     setBuyArmed(false);
     if (buyArmTimer.current != null) {
@@ -1915,6 +1924,15 @@ function DexRowItem({
 
   const onBuy = (e: React.MouseEvent) => {
     e.stopPropagation();
+    // ── WHICH ROWS CAN QUICK-BUY ──
+    // Only a Sigma-launched SOLANA token has a buy path here (the Sigma
+    // curve, via h.sigma). An external pair — any chain — has no swap route
+    // from this table yet, so it never arms: one tap says so plainly
+    // instead of a refusal that claims the token has no address.
+    if (!quickBuyable) {
+      flashItemToast(externalBuyMessage);
+      return;
+    }
     {
       // TAP 1 arms; only an ARMED tap spends (the live rooms' bolt
       // contract — founder 2026-08-24). UNCONDITIONAL: the two-tap arm
@@ -1962,7 +1980,10 @@ function DexRowItem({
       // landed in the FIXTURE branch, and fired the purchase reward — animating
       // a buy that never happened. The parse is a base58 parser, not a chain
       // check, so the question is asked before it and by name.
-      const chainBlock = solanaTradeBlock(launch.mint, launch.ticker);
+      // The row's `launch.mint` is a `<chain>:<address>` row identity; the
+      // trade reads the BARE address the row carries.
+      const tradeMint = row.tokenAddress ?? launch.mint;
+      const chainBlock = solanaTradeBlock(tradeMint, launch.ticker);
       if (chainBlock?.reason === "evm") {
         flashItemToast(chainBlock.message);
         return;
@@ -1981,7 +2002,7 @@ function DexRowItem({
       const usdIn = h.buyAmountUsd;
       let mintPk: PublicKey | null = null;
       try {
-        mintPk = new PublicKey(launch.mint);
+        mintPk = new PublicKey(tradeMint);
       } catch {
         mintPk = null;
       }
@@ -2005,6 +2026,18 @@ function DexRowItem({
               flashItemToast("Connect your wallet to quick-buy");
               return;
             }
+          }
+          // A graduated launch trades on its Sigma DEX pool, not the curve
+          // this path buys from — quoting the frozen curve would size a buy
+          // the program refuses. Send the user to the token's own panel.
+          const market = await h.sigma.fetchMarket(mint);
+          if (!market) {
+            flashItemToast(`$${launch.ticker} has no Sigma market on this network — nothing was charged.`);
+            return;
+          }
+          if (market.status === "graduated") {
+            flashItemToast(`$${launch.ticker} has graduated to its Sigma DEX pool — open it to trade. Nothing was charged.`);
+            return;
           }
           const quote = await h.sigma.quoteBuy(mint, solIn);
           await h.sigma.buy(mint, solIn, {
@@ -2312,8 +2345,11 @@ function DexRowItem({
               onClick={onBuy}
               aria-pressed={buyArmed}
               data-armed={buyArmed ? "true" : "false"}
+              aria-disabled={!quickBuyable}
               title={
-                buyArmed
+                !quickBuyable
+                  ? externalBuyMessage
+                  : buyArmed
                   ? `Confirm — the next tap spends $${h.buyAmountUsd} on $${launch.ticker}`
                   : `Quick buy $${h.buyAmountUsd} of $${launch.ticker} — the first tap arms`
               }
@@ -2322,7 +2358,9 @@ function DexRowItem({
                 // 2026-08-24). Armed: same shape, quick-buy yellow +
                 // the live rooms' armed glow, bolt shown.
                 "inline-flex w-full items-center justify-center gap-1 rounded-md px-1 py-1 text-[11px] font-extrabold text-black transition active:scale-95",
-                buyArmed
+                !quickBuyable
+                  ? "cursor-not-allowed bg-green-500/35 text-black/60"
+                  : buyArmed
                   ? "bg-yellow-400 hover:bg-yellow-300"
                   : "bg-green-500 hover:bg-green-400"
               )}

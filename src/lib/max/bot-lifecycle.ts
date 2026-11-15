@@ -26,12 +26,13 @@
 // Env contract:
 //   NEXT_PUBLIC_REALTIME_SERVER_URL  — base URL of the Node service
 //   INTERNAL_API_KEY                 — shared secret for the
-//                                       `x-internal-key` header
-//                                       (falls back to SUPABASE
-//                                       service role key, matching
-//                                       respond.ts's convention).
+//                                       `x-internal-key` header. No
+//                                       fallback: the service-role key
+//                                       is never sent (see
+//                                       src/lib/internalKey.ts).
 
 import { prisma } from "@/lib/prisma";
+import { internalKey, internalUrl } from "@/lib/internalKey";
 
 /** Resolve the bot service base URL + internal key, or null when
  *  the env isn't configured (deploys that haven't stood up the
@@ -39,13 +40,13 @@ import { prisma } from "@/lib/prisma";
  *  on a null config — a missing worker is a known-quiet skip, not
  *  an error. */
 function getBotConfig(): { url: string; internalKey: string } | null {
-  const rawUrl = process.env.NEXT_PUBLIC_REALTIME_SERVER_URL;
-  const internalKey =
-    process.env.INTERNAL_API_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!rawUrl || !internalKey) return null;
-  // Strip a trailing slash so URL composition below doesn't double
-  // up on `${url}//max-bot/...`.
-  return { url: rawUrl.replace(/\/+$/, ""), internalKey };
+  // internalUrl strips the trailing slash (so `${url}/max-bot/...`
+  // doesn't double up) and refuses plain-http public URLs in
+  // production, where the key would travel in cleartext.
+  const url = internalUrl(process.env.NEXT_PUBLIC_REALTIME_SERVER_URL);
+  const key = internalKey();
+  if (!url || !key) return null;
+  return { url, internalKey: key };
 }
 
 /** Idempotently spawn the Max-bot for a stream. Safe to call

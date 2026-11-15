@@ -52,6 +52,8 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { useEvmTrade } from "@/lib/evm/useEvmTrade";
+import { venueRefusal } from "@/lib/evm/evmTradeCore";
 import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
@@ -68,7 +70,7 @@ import { terminalLinks } from "@/lib/terminal/source";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { getConnection } from "@/lib/solanaConfig";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { associatedTokenAddressFor } from "@/lib/solana/quickSell";
 import { PublicKey } from "@solana/web3.js";
 import {
   generateChartCallouts,
@@ -82,6 +84,10 @@ import {
   type Tv2TokenData,
 } from "./tokenContext";
 import { useTv2Series } from "./useTv2Series";
+import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
+import { PaperBadge, PaperExplainerLine } from "@/components/prediction-markets/PaperBadge";
+import { EvmGoldRewardsBlock } from "@/components/gold/EvmGoldRewardsBlock";
+import { splitFromFeatures } from "@/lib/launchpad/badges";
 import {
   useTv2Holders,
   useTv2Trades,
@@ -1749,6 +1755,28 @@ function relativeAge(iso: string): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
+/** Rewards to holders — the Gold holder's Enroll / Claim, which used to live
+ *  only on the legacy TokenTradingView that no surface routes to any more.
+ *  Solana: GoldRewardsBlock (renders nothing unless the chain holds a
+ *  GoldConfig for the mint). Robinhood: EvmGoldRewardsBlock, only when the
+ *  locked split carries a holders share (the curve deploys a SigmaGoldToken
+ *  then and only then). Never for an external pair — no Sigma mint, no vault. */
+function GoldRewardsCard() {
+  const TOKEN = useTv2Display();
+  const launch = useTv2Launch();
+  if (!TOKEN.isSigma) return null;
+  const split = splitFromFeatures(launch.features);
+  if (launch.chain === "robinhood") {
+    return <EvmGoldRewardsBlock token={launch.mint} ticker={launch.ticker} split={split} />;
+  }
+  // Only a row that says it reflects (a holders share, or a pre-pivot Gold /
+  // Golden Hour row) — so a plain token's page never carries the block's
+  // "program id not set" line or a wasted chain read.
+  const goldish = (split?.holdersBps ?? 0) > 0 || launch.features.gold || launch.features.goldenHour;
+  if (!goldish) return null;
+  return <GoldRewardsBlock mint={launch.mint} ticker={launch.ticker} chain={launch.chain} split={split} />;
+}
+
 /** About card — the description is now dynamically populated from the token's
  *  backend metadata (fetched on mount, not hardcoded in the JSX). */
 function AboutCard() {
@@ -2847,6 +2875,20 @@ async function checkCurveWhitelist(
   }
 }
 
+/** Typed dollars → wei at the live ETH/USD rate, gwei-granular (float math
+ *  stays exact well inside 2^53). null while the rate is unknown — the
+ *  Robinhood ticket fails closed rather than sizing at a guessed price. */
+function usdToWei(usd: number, ethUsd: number | null): bigint | null {
+  if (!ethUsd || ethUsd <= 0 || !Number.isFinite(ethUsd)) return null;
+  if (!Number.isFinite(usd) || usd <= 0) return 0n;
+  return BigInt(Math.floor((usd / ethUsd) * 1e9)) * 1_000_000_000n;
+}
+
+/** ETH held back by the Robinhood MAX button for network fees. A client-side
+ *  estimate only (gas policy never lives in a contract); the trade core
+ *  re-checks balance + its own gas reserve before anything is signed. */
+const EVM_MAX_GAS_RESERVE_ETH = 0.001;
+
 /** Buy/Sell trade panel — the big $0, balance, Add SOL, preset chips.
  *  Round 29 (ws3): exported — the Terminal's Creators/Pre-Sales right
  *  rail mounts it (inside a Tv2TokenProvider) as its swap panel. */
@@ -2914,6 +2956,16 @@ export function TradePanel({
   // useTokenTrade routes curve ↔ AMM by launch.phase and owns quote/min-out.
   const launch = useTv2Launch();
   const trade = useTokenTrade(launch);
+  // Robinhood (EVM) phase 1 — decided by the row's stamped chain, never by
+  // parsing the mint. Called unconditionally (hooks rule); `enabled: false`
+  // keeps it inert on Solana launches, whose path below is untouched.
+  const isEvm = launch.chain === "robinhood";
+  const evm = useEvmTrade({ mint: launch.mint, ticker: launch.ticker, enabled: isEvm });
+  // Keyed on the chain so a Solana ticket shares the SOL cache useSolUsd
+  // already polls instead of starting an ETH/USD poll it never reads.
+  const { price: ethUsd } = useNativeUsd(isEvm ? "robinhood" : "solana");
+  // Robinhood success → explorer link (Solana keeps its signature line).
+  const [successUrl, setSuccessUrl] = useState<string | null>(null);
   const referrer = useReferrerWallet();
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   // Wallet's SPL position in this mint (ATA read on the shared connection,
@@ -2927,10 +2979,15 @@ export function TradePanel({
   useEffect(() => {
     let cancelled = false;
     setPosition(null);
+    // Robinhood positions come from useEvmTrade (tokenBalanceRaw), not an ATA.
+    if (isEvm) return;
     if (!wallet.address || !launch.mint) return;
     (async () => {
       try {
-        const ata = getAssociatedTokenAddressSync(
+        // Token-2022 aware: every post-pivot launch mint is Token-2022,
+        // whose ATA differs from the legacy SPL-Token one.
+        const ata = await associatedTokenAddressFor(
+          getConnection(),
           new PublicKey(launch.mint),
           new PublicKey(wallet.address as string)
         );
@@ -2948,13 +3005,155 @@ export function TradePanel({
     return () => {
       cancelled = true;
     };
-  }, [wallet.address, launch.mint, positionVersion]);
+  }, [wallet.address, launch.mint, positionVersion, isEvm]);
 
   // Typed dollars → SOL for the on-chain calls. Divides by the live
   // oracle rate; fails closed (null) while the oracle hasn't loaded.
   const amountSol = solUsd && solUsd > 0 ? amount / solUsd : null;
 
+  // ── Robinhood ticket state ──
+  // Why the ticket can't trade right now, in honest copy (null = it can, or
+  // the market is still loading — see evmLoading). Sells survive a buy pause:
+  // the curve's pause stops buys only, so a holder can always exit.
+  const evmNotice: string | null = !isEvm
+    ? null
+    : !evm.configured
+      ? "Robinhood trading isn't available in this environment."
+      : !evm.walletAddress
+        ? evm.walletStatus === "unavailable"
+          ? "Robinhood trading needs your Sigma wallet, which couldn't load — refresh the page."
+          : evm.walletStatus === "signed-out"
+            ? "Sign in to trade — Robinhood trades are signed by your Sigma wallet."
+            : "Your Sigma wallet is still being set up — Robinhood trades are signed by it. Try again in a moment."
+        : evm.venue === null
+          ? null
+          : evm.venue.kind === "curve"
+            ? side === "buy" && evm.venue.buysPaused
+              ? "Buys are paused right now. Selling still works."
+              : null
+            : evm.venue.kind === "graduating"
+              ? "Pool opening — trading resumes when it's live."
+              : evm.venue.kind === "pool"
+                ? // Phase 2: a seeded native-ETH pool trades (null); anything
+                  // the core refuses — an ERC-20-quoted or unseeded pool —
+                  // shows the core's own sentence, the same one buy/sell
+                  // would throw, so the panel and the trade never disagree.
+                  (venueRefusal(evm.venue, side)?.message ?? null)
+                : evm.venue.reason;
+  const evmLoading =
+    isEvm && evm.configured && evm.walletAddress !== null && evm.venue === null;
+  const evmBlocked = isEvm && (evmNotice !== null || evmLoading);
+
+  // ── Robinhood pool state (phase 2) ──
+  // Shown whenever the venue is a pool the core will trade, so the ticket
+  // says plainly where the trade goes. The price is the pool's own reserves
+  // (reserveQuote / reserveToken, integers) × the live ETH/USD — "—" when the
+  // reserves didn't read, the pool is empty, or the rate is down. Never a
+  // cached, indexed or guessed figure.
+  const evmOnPool =
+    isEvm && evm.venue?.kind === "pool" && venueRefusal(evm.venue, side) === null;
+  const evmPoolPriceUsd: number | null = (() => {
+    const ps = evm.poolState;
+    if (!evmOnPool || !ps || !ps.seeded) return null;
+    if (ps.reserveQuoteWei <= 0n || ps.reserveTokenRaw <= 0n) return null;
+    if (!ethUsd || ethUsd <= 0 || !Number.isFinite(ethUsd)) return null;
+    // wei per base unit × 1e18 (SigmaPool's _spotPriceX18), then to ETH per
+    // WHOLE token at the token's read decimals.
+    const priceX18 = (ps.reserveQuoteWei * 10n ** 18n) / ps.reserveTokenRaw;
+    const ethPerToken = (Number(priceX18) / 1e18) * 10 ** (evm.tokenDecimals - 18);
+    const usd = ethPerToken * ethUsd;
+    return Number.isFinite(usd) && usd > 0 ? usd : null;
+  })();
+  const evmPoolEthUsd: number | null =
+    evmOnPool && evm.poolState && ethUsd && ethUsd > 0 && Number.isFinite(ethUsd)
+      ? (Number(evm.poolState.reserveQuoteWei) / 1e18) * ethUsd
+      : null;
+
+  async function handleEvmSubmit() {
+    if (evmNotice) {
+      setError(evmNotice);
+      return;
+    }
+    if (evmLoading) {
+      setError("Still loading this market — try again in a moment.");
+      return;
+    }
+    const pct = pctPreset ? parseInt(pctPreset, 10) : null;
+    if (side === "buy" && amount <= 0) {
+      setError("Set an amount first — drag the slider.");
+      return;
+    }
+    if (side === "sell" && amount <= 0 && !pct) {
+      setError("Pick a % of your position or drag the slider.");
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+    setSuccessUrl(null);
+    try {
+      const slippagePct = getActivePreset().slippagePct;
+      let hash: `0x${string}`;
+      if (side === "buy") {
+        // Dollars → ETH happens here, past the submit boundary only.
+        const wei = usdToWei(amount, ethUsd);
+        if (wei === null) {
+          setError("Live price unavailable — try again in a moment.");
+          return;
+        }
+        if (wei <= 0n) {
+          setError("That amount is too small to trade.");
+          return;
+        }
+        ({ hash } = await evm.buy(wei, slippagePct));
+      } else {
+        // Sell: a % preset sells that fraction of the REAL on-chain balance;
+        // otherwise the slider dollars are sized at the venue's spot price
+        // (the curve's, or the pool's reserves once it has migrated).
+        let tokensRaw: bigint;
+        if (pct) {
+          const held = evm.tokenBalanceRaw;
+          if (held === null) {
+            setError("Still loading your balance — try again in a moment.");
+            return;
+          }
+          if (held <= 0n) {
+            setError(`You don't hold any ${launch.ticker} in your Sigma wallet.`);
+            return;
+          }
+          tokensRaw = (held * BigInt(pct)) / 100n;
+        } else {
+          const wei = usdToWei(amount, ethUsd);
+          if (wei === null) {
+            setError("Live price unavailable — try again in a moment.");
+            return;
+          }
+          tokensRaw = wei > 0n ? await evm.tokensForWei(wei) : 0n;
+        }
+        if (tokensRaw <= 0n) {
+          setError("That amount is too small to sell.");
+          return;
+        }
+        ({ hash } = await evm.sell(tokensRaw, slippagePct));
+      }
+      // buy/sell resolve only after the receipt lands, so this is confirmed.
+      setSuccess(hash);
+      setSuccessUrl(evm.explorerTxUrl(hash));
+      setAmount(0);
+      setPctPreset(null);
+    } catch (e) {
+      // useEvmTrade decodes every failure (EvmTradeError) into a sentence.
+      setError(e instanceof Error && e.message ? e.message : "Trade failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleSubmit() {
+    if (isEvm) {
+      await handleEvmSubmit();
+      return;
+    }
     if (side === "buy" && !hasSol) {
       void wallet.fundWallet();
       return;
@@ -3053,13 +3252,31 @@ export function TradePanel({
 
   // Spendable balance in dollars. Withheld ("—") until the oracle
   // answers — never valued at a guessed rate, never a false $0.00.
-  const usdLabel =
-    solBalance == null || solUsd == null
+  // Robinhood: the Sigma wallet's native ETH, valued at the live ETH/USD.
+  const ethBalance =
+    evm.nativeBalanceWei == null ? null : Number(evm.nativeBalanceWei) / 1e18;
+  const usdLabel = isEvm
+    ? ethBalance == null || ethUsd == null
+      ? "—"
+      : `$${(ethBalance * ethUsd).toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`
+    : solBalance == null || solUsd == null
       ? "—"
       : `$${(solBalance * solUsd).toLocaleString(undefined, {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })}`;
+  // A finished trade's banner (success link or error) belongs to the side it
+  // was placed on. Switching sides clears it, so a buy's "Confirmed" link is
+  // never shown above the Sell ticket as if it described a sale.
+  function clearOutcome() {
+    setSuccess(null);
+    setSuccessUrl(null);
+    setError(null);
+  }
+
   return (
     <div className={cx(CARD, "p-4")}>
       {/* Buy / Sell tabs */}
@@ -3067,6 +3284,7 @@ export function TradePanel({
         <button
           type="button"
           onClick={() => {
+            if (side !== "buy") clearOutcome();
             setSide("buy");
             // The % chips are a SELL control and unmount below; leaving one
             // armed would carry a "100%" chosen on Sell back into the next
@@ -3086,6 +3304,7 @@ export function TradePanel({
         <button
           type="button"
           onClick={() => {
+            if (side !== "sell") clearOutcome();
             setSide("sell");
             setPctPreset(null);
           }}
@@ -3187,6 +3406,14 @@ export function TradePanel({
                 setPctPreset("100%");
                 return;
               }
+              if (isEvm) {
+                // Robinhood: the ETH balance less a small client-side fee
+                // reserve, in dollars, clamped to the slider range.
+                if (ethBalance == null || !ethUsd || ethUsd <= 0) return;
+                const spendableEth = Math.max(0, ethBalance - EVM_MAX_GAS_RESERVE_ETH);
+                setAmount(Math.min(15000, Math.floor(spendableEth * ethUsd)));
+                return;
+              }
               // Full spendable balance in the active unit, clamped to the
               // slider range. 0.01 SOL stays behind for fees.
               if (solBalance == null) return;
@@ -3202,10 +3429,14 @@ export function TradePanel({
           >
             MAX
           </button>
+          {/* Robinhood: the priority-fee modal is Solana-only, so the gear
+              shows only where a host supplies its own settings sheet (the
+              dock's, which labels its Solana-only rows). */}
+          {(!isEvm || onOpenTradeSettings) && (
           <button
             type="button"
             aria-label="Trade settings"
-            title="Transaction priority fee"
+            title={isEvm ? "Trade settings" : "Transaction priority fee"}
             onClick={() =>
               onOpenTradeSettings ? onOpenTradeSettings() : setFeeModalOpen(true)
             }
@@ -3213,6 +3444,7 @@ export function TradePanel({
           >
             <Settings size={controlsSize === "lg" ? 19 : 14} />
           </button>
+          )}
         </span>
       </div>
 
@@ -3222,19 +3454,35 @@ export function TradePanel({
       <button
         type="button"
         onClick={() => void handleSubmit()}
-        disabled={submitting}
+        disabled={submitting || evmBlocked}
         className={cx(
           controlsSize === "lg" ? "h-[54px]" : "h-12",
           "mt-3 w-full rounded-xl text-[15px] font-bold transition",
           submitting
             ? "cursor-wait bg-[#232723] text-[#8b938b]"
-            : side === "sell"
-              ? "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
-              : "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
+            : evmBlocked
+              ? "cursor-not-allowed bg-[#232723] text-[#8b938b]"
+              : side === "sell"
+                ? "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
+                : "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
         )}
       >
         {submitting
           ? "Sending tx…"
+          : isEvm
+            ? !evm.configured
+              ? "Not available here"
+              : !evm.walletAddress
+                ? evm.walletStatus === "unavailable"
+                  ? "Wallet unavailable"
+                  : evm.walletStatus === "signed-out"
+                    ? "Sign in to trade"
+                    : "Setting up your wallet…"
+                : evmLoading
+                  ? "Loading market…"
+                  : side === "sell"
+                    ? `Sell ${launch.ticker}`
+                    : "Buy"
           : side === "sell"
             ? `Sell ${launch.ticker}`
             : !hasSol
@@ -3246,17 +3494,59 @@ export function TradePanel({
                   : "Buy"}
       </button>
 
+      {/* Robinhood pool state — the ticket trades on the pool, said plainly. */}
+      {evmOnPool && (
+        <div
+          data-testid="tv2-evm-pool-state"
+          className="mt-2 rounded-lg border border-[#2c312c] bg-[#161916] px-2.5 py-1.5 text-[10px] font-bold text-[#c9d1c9]"
+        >
+          <div>On its pool — this token graduated, so trades swap against its Sigma pool, not the curve.</div>
+          <div className="mt-0.5 flex items-center justify-between tabular-nums text-[#8b938b]">
+            <span data-testid="tv2-evm-pool-price">
+              Pool price {evmPoolPriceUsd == null ? "—" : `$${tv2FmtPrice(evmPoolPriceUsd)}`}
+            </span>
+            <span data-testid="tv2-evm-pool-eth">
+              ETH in pool{" "}
+              {evmPoolEthUsd == null
+                ? "—"
+                : `$${evmPoolEthUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Robinhood venue / wallet state — why the CTA is idle, honestly. */}
+      {evmNotice && (
+        <div
+          data-testid="tv2-evm-notice"
+          className="mt-2 rounded-lg border border-[#2c312c] bg-[#161916] px-2.5 py-1.5 text-[10px] font-bold text-[#c9d1c9]"
+        >
+          {evmNotice}
+        </div>
+      )}
+
       {/* Inline status banners — same grammar as SimpleSwapPanel. */}
       {error && (
         <div className="mt-2 rounded-lg border border-rose-400/45 bg-rose-500/10 px-2.5 py-1.5 text-[10px] font-bold text-rose-200">
           {error}
         </div>
       )}
-      {success && (
-        <div className="mt-2 break-all rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 font-mono text-[10px] font-bold text-green-200">
-          tx: {success.slice(0, 24)}…
-        </div>
-      )}
+      {success &&
+        (isEvm && successUrl ? (
+          <a
+            href={successUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="tv2-evm-success"
+            className="mt-2 block break-all rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 font-mono text-[10px] font-bold text-green-200 hover:text-white"
+          >
+            Confirmed on Robinhood · view tx {success.slice(0, 10)}…{success.slice(-6)} ↗
+          </a>
+        ) : (
+          <div className="mt-2 break-all rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 font-mono text-[10px] font-bold text-green-200">
+            tx: {success.slice(0, 24)}…
+          </div>
+        ))}
 
       {/* Buy amount — draggable green slider, $0–$15,000 (replaces the $ preset
           chips, #2). The track fills green up to the thumb; dragging drives the
@@ -3853,7 +4143,7 @@ function ThesisMarketsCard() {
       if (j.markets) setMarkets(j.markets);
       setQuestion("");
       setComposerOpen(false);
-      say(`Market open — you seeded ${side} with $${stake}. It leads the timeline's discovery cards now.`);
+      say(`Market open — you seeded ${side} with $${stake} in paper (play money). It leads the timeline's discovery cards now.`);
     } catch {
       say("Couldn't reach Sigma. Try again.");
     } finally {
@@ -3871,6 +4161,9 @@ function ThesisMarketsCard() {
         <span className="rounded bg-[#242824] px-1.5 py-px text-[11px] font-bold text-[#c9d1c9]">
           {markets?.length ?? 0}
         </span>
+        {/* Thesis markets run on the PAPER ledger — every $ here is play
+            money, said on a real-money trading surface where it matters. */}
+        <PaperBadge />
         <button
           type="button"
           onClick={() => setComposerOpen((v) => !v)}
@@ -3894,6 +4187,7 @@ function ThesisMarketsCard() {
             placeholder={`Will ${TOKEN.ticker} …? (a yes / no question, 15–200 characters)`}
             className="w-full resize-none rounded-lg border border-[#232723] bg-[#151815] px-3 py-2 text-[13px] text-white placeholder:text-[#5b635b] focus:border-[#4ade80]/50 focus:outline-none"
           />
+          <PaperExplainerLine />
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11.5px] font-bold uppercase tracking-wide text-[#8b938b]">Your side</span>
             {(["YES", "NO"] as const).map((sd) => (
@@ -3936,7 +4230,7 @@ function ThesisMarketsCard() {
               className="ml-auto h-8 rounded-lg bg-[#4ade80] px-3.5 text-[12px] font-bold text-[#052e16] transition hover:bg-[#86efac] disabled:opacity-50"
               data-testid="tv2-thesis-market-post"
             >
-              {posting ? "Opening…" : `Open market · seed ${side} $${stake}`}
+              {posting ? "Opening…" : `Open market · seed ${side} $${stake} paper`}
             </button>
           </div>
         </div>
@@ -4248,6 +4542,7 @@ export function TradeViewV2() {
               <ChartSection />
             </div>
             <AboutCard />
+            <GoldRewardsCard />
             <HoldersPanel />
           </div>
 

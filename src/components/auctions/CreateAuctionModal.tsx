@@ -5,13 +5,14 @@
 //   Step 1 · Item   — NFT vs loot box (loot boxes platform-only), title,
 //                     cover image + glyph, tier tone, description; loot-box
 //                     odds table with a live cube preview.
-//   Step 2 · Terms  — currency (SOL / diamonds), start price (client-min +
-//                     USD mirror), min increment, optional reserve, duration.
+//   Step 2 · Terms  — currency (diamonds; SOL is closed until on-chain
+//                     escrow lands), start price (client-min + USD mirror),
+//                     min increment, optional reserve, duration (no minimum).
 //   Step 3 · List   — the checkout, WithdrawModal ceremony: a receipt card
 //                     (item, currency, start, increment, reserve, ends date),
-//                     then a CTA that names the action — "List auction"
-//                     (NFT: wallet-signed) / "Publish drop" (loot box) —
-//                     walking creating → review → signing → confirming → live.
+//                     then a CTA that publishes the platform-seller listing,
+//                     walking creating → review → confirming → live. The
+//                     memo listing signature is deleted (decision 10).
 //
 // Failure architecture (identical to the Bag Work create flow):
 //   • The DRAFT row is created ON ENTERING step 3 (payload snapshot-compared;
@@ -41,7 +42,6 @@ import {
   Gavel,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { sendListMemoTx } from "@/lib/auctions/listTx";
 import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { TIERS } from "@/lib/diamonds/tiers";
@@ -49,7 +49,11 @@ import type { AuctionCurrency, AuctionKind, LootOddsVM } from "@/lib/auctions/ty
 import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
 import { LootBox3D } from "@/components/ui/LootBox3D";
 
+// No minimum duration (founder D12, 2026-11-15): the seller picks any
+// length, even 20 minutes; anything that doesn't clear unwinds.
 const DURATIONS = [
+  { label: "20m", s: 20 * 60 },
+  { label: "1h", s: 3600 },
   { label: "6h", s: 6 * 3600 },
   { label: "24h", s: 24 * 3600 },
   { label: "3d", s: 3 * 24 * 3600 },
@@ -64,7 +68,15 @@ const TIER_SWATCHES: { key: "gold" | "blue" | "green" | null; label: string }[] 
   { key: "green", label: "Green" },
 ];
 
-const MIN_START: Record<AuctionCurrency, number> = { SOL: 0.01, DIAMONDS: 1 };
+// SOL floor = the escrow program's compiled MIN_START_LAMPORTS (0.001 SOL,
+// D12): the app no longer adds a stricter one of its own.
+const MIN_START: Record<AuctionCurrency, number> = { SOL: 0.001, DIAMONDS: 1 };
+
+// SOL auctions are closed until the on-chain escrow flow lands (PR C of
+// docs/auction-p0-app-work-2026-11-14.md). The old SOL path was a signed
+// memo that moved no money and could not make the seller deliver; it is
+// deleted (decision 10). The server refuses SOL with ESCROW_PENDING too.
+const SOL_ESCROW_PENDING = true;
 
 const FIELD =
   "h-11 w-full rounded-xl border border-ink-700 bg-ink-900 px-3.5 text-sm text-white placeholder:text-ink-500 transition-colors focus:border-green-400/50 focus:outline-none";
@@ -143,12 +155,13 @@ export function CreateAuctionModal({
   onClose,
   onCreated,
   canLoot = false,
-  viewerId,
 }: {
   onClose: () => void;
   onCreated: () => void;
   /** Platform (founder/admin) — unlocks the loot-box auction type. */
   canLoot?: boolean;
+  /** Unused since the memo listing signature was deleted (decision 10);
+   *  kept so callers need no change before the escrow listing (PR C). */
   viewerId: string | null;
 }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -163,7 +176,7 @@ export function CreateAuctionModal({
   const [odds, setOdds] = useState<LootOddsVM[]>([{ label: "GOLD 5%", rgb: "251,191,36" }]);
 
   // Step 2 — terms
-  const [currency, setCurrency] = useState<AuctionCurrency>("SOL");
+  const [currency, setCurrency] = useState<AuctionCurrency>("DIAMONDS");
   const [startPrice, setStartPrice] = useState("");
   const [minIncrement, setMinIncrement] = useState("");
   const [reserve, setReserve] = useState("");
@@ -192,6 +205,14 @@ export function CreateAuctionModal({
       document.body.style.overflow = prev;
     };
   }, [onClose, busy]);
+
+  // NFT auctions priced in diamonds are platform-only until item escrow ships
+  // (POST /api/auctions → DIAMONDS_NFT_PLATFORM_ONLY). Offered to everyone,
+  // a non-admin seller filled all three steps and was refused at the last
+  // (audit F185) — so the option is off for them, with the reason in place.
+  const diamondsLocked = kind === "NFT" && !canLoot;
+  const solLocked = SOL_ESCROW_PENDING;
+  const currencyLocked = (currency === "SOL" && solLocked) || (currency === "DIAMONDS" && diamondsLocked);
 
   // Loot boxes: force the diamond glyph + no image; NFTs keep the picker.
   useEffect(() => {
@@ -249,7 +270,7 @@ export function CreateAuctionModal({
   const oddsValid = kind === "NFT" || odds.every((o) => o.label.trim() && o.rgb.trim());
 
   const step1Valid = title.trim().length >= 3 && oddsValid;
-  const step2Valid = startValid && incValid && reserveValid;
+  const step2Valid = !currencyLocked && startValid && incValid && reserveValid;
 
 
   const glyphOf = currency === "SOL" ? "$" : auctionCurrencyGlyph(currency);
@@ -329,31 +350,10 @@ export function CreateAuctionModal({
       void confirmListing(auctionId, undefined);
       return;
     }
-    const signer = readWindowSigner();
-    if (!signer) {
-      fail("sign", "Connect your wallet to list the auction.");
-      return;
-    }
-    if (!viewerId) {
-      fail("sign", "Sign in to list.");
-      return;
-    }
-    setPhase("signing");
-    setError(null);
-    try {
-      const signature = await sendListMemoTx(auctionId, viewerId);
-      setSentSig(signature);
-      writePending({ auctionId, sentSig: signature, needsSignature, title: title.trim() });
-      await confirmListing(auctionId, signature);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "Transaction failed.";
-      if (/reject|cancel|denied|declined/i.test(msg)) {
-        fail("sign", "You cancelled in your wallet — nothing was listed. Your draft is saved; list it whenever you're ready.");
-      } else {
-        fail("sign", msg);
-      }
-    }
-  }, [auctionId, sentSig, needsSignature, viewerId, confirmListing]);
+    // The memo listing signature is gone (decision 10). A wallet-signed
+    // listing returns as the escrow create_auction transaction in PR C.
+    fail("sign", "SOL auctions open with on-chain escrow. Not live yet.");
+  }, [auctionId, sentSig, needsSignature, confirmListing]);
 
   /** Entering step 3: ensure the DRAFT row exists for THIS exact payload.
    *  Same payload → reuse; edited payload → delete the stale draft and make a
@@ -646,20 +646,35 @@ export function CreateAuctionModal({
                           { c: "SOL" as const, icon: Coins, label: "SOL" },
                           { c: "DIAMONDS" as const, icon: Gem, label: "Diamonds" },
                         ]
-                      ).map((o) => (
-                        <button
-                          key={o.c}
-                          type="button"
-                          onClick={() => setCurrency(o.c)}
-                          className={cn(
-                            "inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl text-[13px] font-bold transition-all duration-150 will-change-transform hover:-translate-y-0.5",
-                            currency === o.c ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]" : "text-ink-400 hover:text-white"
-                          )}
-                        >
-                          <o.icon size={14} /> {o.label}
-                        </button>
-                      ))}
+                      ).map((o) => {
+                        const off = (o.c === "DIAMONDS" && diamondsLocked) || (o.c === "SOL" && solLocked);
+                        return (
+                          <button
+                            key={o.c}
+                            type="button"
+                            disabled={off}
+                            onClick={() => setCurrency(o.c)}
+                            className={cn(
+                              "inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl text-[13px] font-bold transition-all duration-150 will-change-transform",
+                              off
+                                ? "cursor-not-allowed text-ink-600"
+                                : currency === o.c
+                                  ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)] hover:-translate-y-0.5"
+                                  : "text-ink-400 hover:-translate-y-0.5 hover:text-white"
+                            )}
+                          >
+                            <o.icon size={14} /> {o.label}
+                          </button>
+                        );
+                      })}
                     </div>
+                    {solLocked ? (
+                      <p className="mt-1.5 text-[11.5px] leading-snug text-ink-500">
+                        {diamondsLocked
+                          ? "NFT auctions open with on-chain escrow: the NFT and every bid are held by the auction program until it settles. Not live yet."
+                          : "SOL auctions open with on-chain escrow. Not live yet."}
+                      </p>
+                    ) : null}
                   </div>
 
                   {/* Start price */}

@@ -166,8 +166,10 @@ export function gasModeFor(chain: SigmaChain): GasMode {
   if (chain === "solana") {
     return solanaSponsorshipEnabled() ? "sponsored" : "user-pays";
   }
-  // EVM goes through the smart wallet, whose paymaster is the whole point.
-  // If it is unconfigured the send fails loudly rather than silently charging
-  // the user, because a 4337 account has no native balance to charge.
-  return "sponsored";
+  // EVM: "sponsored" only when the paymaster path is actually switched on
+  // (NEXT_PUBLIC_EVM_SPONSOR=1, the same flag every EVM send reads). Today the
+  // embedded EOA signs and pays its own gas in native ETH, so answering
+  // "sponsored" unconditionally would let trade copy promise free gas that the
+  // send then charges for.
+  return evmSponsorshipEnabled() ? "sponsored" : "user-pays";
 }

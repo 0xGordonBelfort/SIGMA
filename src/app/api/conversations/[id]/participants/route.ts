@@ -24,6 +24,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { sendSignal } from "@/lib/messages/dmSignal";
 import { getBadgesForUsers } from "@/lib/badges";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { blockPairs, planGroupAdd } from "@/lib/messages/groupAdd";
@@ -129,23 +130,19 @@ export async function POST(
     .map((r) => ({ ...r.user, badges: badgeMap.get(r.userId) ?? [] }));
   const added = others.filter((o) => newIds.includes(o.id));
 
-  // Signals only (see the header comment).
-  await supabaseAdmin
-    .channel(`dm:${id}`)
-    .send({
-      type: "broadcast",
-      event: "message",
-      payload: { type: "members_changed", timestamp: new Date().toISOString() },
-    })
-    .catch(() => {});
-  await Promise.all(
-    roster.map((r) =>
-      supabaseAdmin
-        .channel(`inbox:${r.userId}`)
-        .send({ type: "broadcast", event: "update", payload: {} })
-        .catch(() => {})
-    )
-  );
+  // Signals only (see the header comment). sendSignal removes each channel
+  // after its send — the singleton client must not accumulate one per add.
+  await sendSignal(supabaseAdmin.channel(`dm:${id}`), "message", {
+    type: "members_changed",
+    timestamp: new Date().toISOString(),
+  });
+  for (let i = 0; i < roster.length; i += 50) {
+    await Promise.all(
+      roster
+        .slice(i, i + 50)
+        .map((r) => sendSignal(supabaseAdmin.channel(`inbox:${r.userId}`), "update", {}))
+    );
+  }
 
   return NextResponse.json({ added, others });
 }

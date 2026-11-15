@@ -38,7 +38,10 @@
 //     is logged at info level as if it were expected. It works under
 //     scripts/ops/run-sidecars.sh only because that supervisor sources the
 //     repo-root .env into every child. Set NEXT_PUBLIC_APP_URL in server/.env.
-//   • INTERNAL_API_KEY / SUPABASE_SERVICE_ROLE_KEY isn't set
+//   • INTERNAL_API_KEY isn't set (no SUPABASE_SERVICE_ROLE_KEY fallback — the
+//     admin key is never sent as a bearer; see ../internalKey.ts)
+//   • NEXT_PUBLIC_APP_URL is plain http to a non-localhost host in production
+//     (the key would travel in cleartext)
 //   • The GET returns 0 streams (normal: no live rooms right now)
 //
 // Hard fail (logs error, returns) if:
@@ -50,6 +53,7 @@
 
 import { MaxBot } from "./MaxBot.js";
 import { getBot, registerBot } from "./registry.js";
+import { internalKey, internalUrl } from "../internalKey.js";
 
 interface LiveStreamRow {
   streamId: string;
@@ -61,22 +65,21 @@ const MAX_LIST_ATTEMPTS = 3;
 const LIST_BACKOFF_MS = [500, 2000, 5000]; // applied per attempt
 
 async function fetchLiveStreams(): Promise<LiveStreamRow[] | null> {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL;
-  const internalKey =
-    process.env.INTERNAL_API_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!appUrl || !internalKey) {
+  const appUrl = internalUrl(process.env.NEXT_PUBLIC_APP_URL);
+  const key = internalKey();
+  if (!appUrl || !key) {
     console.info(
-      "[max-bot/reconcile] skipping — NEXT_PUBLIC_APP_URL or INTERNAL_API_KEY not set"
+      "[max-bot/reconcile] skipping — NEXT_PUBLIC_APP_URL (https in production) or INTERNAL_API_KEY not set"
     );
     return null;
   }
 
-  const url = `${appUrl.replace(/\/+$/, "")}/api/internal/max-bot/live-streams`;
+  const url = `${appUrl}/api/internal/max-bot/live-streams`;
 
   for (let attempt = 0; attempt < MAX_LIST_ATTEMPTS; attempt++) {
     try {
       const res = await fetch(url, {
-        headers: { "x-internal-key": internalKey },
+        headers: { "x-internal-key": key },
       });
       if (res.ok) {
         const body = (await res.json()) as { streams?: LiveStreamRow[] };

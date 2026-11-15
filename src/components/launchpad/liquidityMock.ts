@@ -40,8 +40,10 @@ export interface SigmaPool {
   quote: LiquidityQuote;
   /** Coarse base-asset class (LST / stable / token). */
   assetClass: AssetClass;
-  /** Pool swap fee in basis points (4 | 25 | 100). */
-  feeBps: FeeTier;
+  /** Pool swap fee in basis points — a FeeTier (4 | 25 | 100) on the demo
+   *  fixtures; on a REAL Sigma DEX pool the tier total the chain charges
+   *  (130 standard / 30 large, from the pool's own large_cap flag). */
+  feeBps: number;
   /** The headline pool for this pair (one per pair in the main table). */
   isCanonical: boolean;
   tvlUsd: number;
@@ -259,4 +261,93 @@ export function getPositionsSummary(positions: SigmaPosition[]): {
       ? positions.reduce((a, p) => a + p.apr * p.myValueUsd, 0) / valueUsd
       : 0;
   return { valueUsd, feesEarnedUsd, weightedApr };
+}
+
+/* ── REAL pools (graduated Sigma DEX launches) ───────────────────── */
+//
+// The demo fixtures above are behind the switch; with it off the Liquidity
+// surface used to show nothing at all, so the token view's Add Liquidity
+// button (?liquidityPool=<mint>) matched no row and the real
+// dex.addLiquidity / removeLiquidity calls were unreachable. These builders
+// turn a real launch row + its on-chain pool into the same SigmaPool shape,
+// so the table, the modal and the positions tab need no second code path.
+
+/** The slice of a serialized launch (/api/launchpad/live, /api/launchpad/[mint]) a pool row needs. */
+export interface RealLaunchLite {
+  mint: string;
+  ticker: string;
+  name: string;
+  emoji?: string | null;
+  imageUrl?: string | null;
+  marketCapUsd: number;
+  volumeUsd24h: number;
+}
+
+/** The on-chain facts of a Sigma DEX pool a row needs (DexPoolSnapshot subset). */
+export interface RealPoolReserves {
+  solReserves: bigint;
+  largeCap: boolean;
+  /** True when ["pool_quote", mint] exists — reserves are NOT lamports then. */
+  isQuotePool: boolean;
+}
+
+/** A SigmaPool for a real graduated launch. TVL is both legs at the SOL
+ *  oracle (an AMM holds equal value on each side) and is 0 — never invented —
+ *  when the oracle is down or the pool is quote-denominated (its reserves are
+ *  the pair asset's units, not lamports). The fee tier is the CHAIN's
+ *  (large_cap), not the market-cap proxy. */
+export function poolFromLaunch(
+  launch: RealLaunchLite,
+  reserves: RealPoolReserves,
+  solUsd: number | null
+): SigmaPool {
+  const dexTier = resolveDexTier(launch.marketCapUsd, reserves.largeCap);
+  const lpFeeBps = dexTier.split.lp;
+  const tvlUsd =
+    !reserves.isQuotePool && solUsd != null && solUsd > 0
+      ? (2 * Number(reserves.solReserves) * solUsd) / 1e9
+      : 0;
+  const volume24hUsd = launch.volumeUsd24h;
+  return {
+    id: launch.mint,
+    mint: launch.mint,
+    ticker: launch.ticker,
+    name: launch.name,
+    emoji: launch.emoji ?? "",
+    imageUrl: launch.imageUrl ?? null,
+    quote: "SOL",
+    assetClass: "token",
+    feeBps: dexTier.totalBps,
+    isCanonical: true,
+    tvlUsd,
+    volume24hUsd,
+    fees24hUsd: Math.round((volume24hUsd * lpFeeBps) / 10_000),
+    apr: lpAprPct(volume24hUsd, tvlUsd, lpFeeBps),
+    marketCapUsd: launch.marketCapUsd,
+    lpFeeBps,
+    dexFeeBps: dexTier.totalBps,
+  };
+}
+
+/** One row of GET /api/portfolio/lp (LpPositionVM subset). */
+export interface RealLpRow {
+  poolId: string;
+  valueUsd: number | null;
+  sharePct: number;
+}
+
+/** A SigmaPosition for a real LP stake. Cost basis and fee accrual have no
+ *  read layer yet (/api/portfolio/lp), so both are 0 and the P&L is the
+ *  position's value alone — the table's value and share columns are real. */
+export function positionFromLp(row: RealLpRow, pool: SigmaPool): SigmaPosition {
+  const myValueUsd = row.valueUsd ?? 0;
+  return {
+    pool,
+    myValueUsd,
+    depositedUsd: myValueUsd,
+    feesEarnedUsd: 0,
+    sharePct: row.sharePct,
+    pnlUsd: 0,
+    apr: pool.apr,
+  };
 }

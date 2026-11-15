@@ -10,7 +10,7 @@ import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { canPostBounty } from "@/lib/bagwork/entitlement";
 import { getBounties } from "@/lib/bagwork/getBounties";
 import { toRaw, SOL_DECIMALS, USDC_DECIMALS, PLATFORM_TOKEN_DECIMALS } from "@/lib/bagwork/format";
-import { isBagworkEscrowConfigured, deriveBountyEscrow } from "@/lib/bagwork/escrow";
+import { isBagworkEscrowConfigured, deriveBountyEscrow, classicSplMints } from "@/lib/bagwork/escrow";
 import type { BountyCurrency } from "@/lib/bagwork/types";
 
 export const dynamic = "force-dynamic";
@@ -121,6 +121,29 @@ export async function POST(req: Request) {
         },
         { status: 400 }
       );
+    }
+    // The bounty-escrow program only speaks the CLASSIC SPL Token program;
+    // a Token-2022 mint (every v3 split launch) can never fund create_bounty.
+    // Refuse it here rather than saving a bounty that can never be listed.
+    if (isBagworkEscrowConfigured()) {
+      let classic: Set<string>;
+      try {
+        classic = await classicSplMints([launch.mint]);
+      } catch {
+        return NextResponse.json(
+          { error: "RPC_UNAVAILABLE", message: "Couldn't check that coin right now — try again in a moment." },
+          { status: 502 }
+        );
+      }
+      if (!classic.has(launch.mint)) {
+        return NextResponse.json(
+          {
+            error: "UNSUPPORTED_MINT",
+            message: "This coin can't be held in bounty escrow yet. Use SOL or USDC for now.",
+          },
+          { status: 400 }
+        );
+      }
     }
     mint = launch.mint;
     decimals = PLATFORM_TOKEN_DECIMALS; // all platform launches are 6-decimal on-chain

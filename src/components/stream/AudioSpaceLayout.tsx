@@ -83,6 +83,7 @@ import { createClient } from "@/lib/supabase/client";
 import { onBroadcast } from "@/lib/realtime/sharedBroadcast";
 import { formatPoints } from "@/lib/points";
 import { cn } from "@/lib/utils";
+import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 
 interface HostInfo {
@@ -200,6 +201,17 @@ interface AudioSpaceLayoutProps {
     handler: ((msg: PinMaxResponseInput) => void) | null
   ) => void;
 }
+
+/** /api/streams/[id]/cohost-invites machine codes → copy for the host. */
+const COHOST_INVITE_ERRORS: Record<string, string> = {
+  UNAUTHORIZED: "You've been signed out. Sign in again, then retry.",
+  NOT_FOUND: "This space has ended.",
+  FORBIDDEN: "Only the host can invite co-hosts.",
+  MAX_HOSTS_REACHED: "This space already has the most co-hosts it can take.",
+  INVALID_BODY: "Couldn't send the invite. Try again.",
+  USER_NOT_FOUND: "That user no longer exists.",
+  ALREADY_HOST: "They're already a host here.",
+};
 
 /** Shape passed from the drawer when the user pins a Max reply.
  *  `question` is the user's preceding chat message (or null when
@@ -1712,21 +1724,32 @@ export function AudioSpaceLayout({
     setInviteTargetIdentity(null);
     setBusy(true);
     try {
-      const userRes = await fetch(`/api/users/search?q=${identity}&limit=5`);
+      const userRes = await fetch(
+        `/api/users/search?q=${encodeURIComponent(identity)}&limit=5`
+      );
       const ud = await userRes.json();
       const target = (ud.users ?? []).find((u: any) => u.username === identity);
-      if (!target) throw new Error("User not found");
+      // Used to `throw`, which with only a `finally` became an unhandled
+      // rejection: the button un-busied and nothing told the host why.
+      if (!target) {
+        toast(`Couldn't find @${identity}.`);
+        return;
+      }
       const res = await fetch(`/api/streams/${streamId}/cohost-invites`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ userId: target.id }),
       });
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        alert(data.error ?? "Failed to send invite");
+        // A toast, not alert(): alert() blocks the tab mid-room and printed
+        // raw codes like MAX_HOSTS_REACHED.
+        const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
+        toast(apiErrorMessage(data, COHOST_INVITE_ERRORS, "Couldn't send the invite. Try again."));
       } else {
         await refetch();
       }
+    } catch {
+      toast("Couldn't reach the server. Check your connection and try again.");
     } finally {
       setBusy(false);
     }

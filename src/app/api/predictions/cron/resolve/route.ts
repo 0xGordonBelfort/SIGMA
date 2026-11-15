@@ -19,7 +19,9 @@
 // kept for the manual/admin path, same as the other crons.
 
 import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { AUTOMATED_STALL_MS } from "@/lib/predictions/oracle/policy";
 import { isCronAuthorized } from "@/lib/cronAuth";
 import {
   RESOLUTION_SELECT,
@@ -55,24 +57,76 @@ async function run() {
   const nowDate = new Date(now);
 
   // ── Pass 1: automated resolution ──
-  const pending = await prisma.predictionMarket.findMany({
-    where: {
-      resolutionState: "UNRESOLVED",
-      resolvesAt: { lte: nowDate },
-      // Thesis markets are never settled (founder 2026-10-24).
-      tokenMint: null,
-      // Only markets a resolver can actually read. Selecting on the spec
-      // rather than on oracleSource means rows written before this layer
-      // existed are still picked up.
-      pythFeedId: { not: null },
-      comparator: { not: null },
-      thresholdUsd: { not: null },
-      status: { in: ["OPEN", "CLOSED"] },
-    },
+  const pendingWhere = {
+    resolutionState: "UNRESOLVED",
+    resolvesAt: { lte: nowDate },
+    // Thesis markets are never settled (founder 2026-10-24).
+    tokenMint: null,
+    // ⚠️ ON-CHAIN ESCROW MARKETS ARE NEVER SETTLED BY THE DATABASE.
+    // An escrow market's outcome lives in its Market PDA: the program's
+    // permissionless `resolve` reads Pyth itself, and /api/predictions/
+    // escrow/resolve mirrors whatever the chain decided. Writing RESOLVED +
+    // winningSide here — without a transaction — put a "Claim winnings"
+    // button on markets the chain still had Open, and every claim failed
+    // with NotResolved (and steered the UI away from claim_refund if the
+    // chain later voided). The DB follows the chain, never leads it.
+    escrowAddress: null,
+    // Only markets a resolver can actually read. Selecting on the spec
+    // rather than on oracleSource means rows written before this layer
+    // existed are still picked up.
+    pythFeedId: { not: null },
+    comparator: { not: null },
+    thresholdUsd: { not: null },
+    status: { in: ["OPEN", "CLOSED"] },
+  } satisfies Prisma.PredictionMarketWhereInput;
+
+  // ⚠️ NO HEAD-OF-LINE BLOCKING. A refusal (NO_SOURCE, READING_OUT_OF_WINDOW,
+  // SOURCE_DISABLED, BAD_THRESHOLD …) leaves the row untouched, so a plain
+  // `resolvesAt asc, take 100` page re-selected the same 100 stuck rows on
+  // every tick and newer markets were never reached — missing the short
+  // approximate window that would have resolved them. So: markets inside
+  // the last AUTOMATED_STALL_MS are scanned FIRST (they are the ones a
+  // source can still answer), and the older backlog fills what is left,
+  // through a window that ROTATES each tick so every stuck row is still
+  // retried eventually rather than the same oldest slice forever.
+  const freshSince = new Date(now - AUTOMATED_STALL_MS);
+  const fresh = await prisma.predictionMarket.findMany({
+    where: { ...pendingWhere, resolvesAt: { lte: nowDate, gt: freshSince } },
     select: RESOLUTION_SELECT,
     orderBy: { resolvesAt: "asc" },
     take: MAX_PER_RUN,
   });
+  const backlogRoom = MAX_PER_RUN - fresh.length;
+  let backlog: typeof fresh = [];
+  if (backlogRoom > 0) {
+    const backlogWhere = { ...pendingWhere, resolvesAt: { lte: freshSince } };
+    const backlogCount = await prisma.predictionMarket.count({ where: backlogWhere });
+    if (backlogCount > 0) {
+      // One step per tick (the cron is minute-granular); deterministic, so no
+      // state column is needed to remember where the last run stopped.
+      const tick = Math.floor(now / 60_000);
+      const skip = backlogCount > backlogRoom ? (tick * backlogRoom) % backlogCount : 0;
+      backlog = await prisma.predictionMarket.findMany({
+        where: backlogWhere,
+        select: RESOLUTION_SELECT,
+        orderBy: [{ resolvesAt: "asc" }, { id: "asc" }],
+        skip,
+        take: backlogRoom,
+      });
+      // Wrap around the end of the backlog so a run near the tail still
+      // fills its room.
+      if (backlog.length < backlogRoom && skip > 0) {
+        const head = await prisma.predictionMarket.findMany({
+          where: backlogWhere,
+          select: RESOLUTION_SELECT,
+          orderBy: [{ resolvesAt: "asc" }, { id: "asc" }],
+          take: Math.min(backlogRoom - backlog.length, skip),
+        });
+        backlog = backlog.concat(head);
+      }
+    }
+  }
+  const pending = [...fresh, ...backlog];
 
   const started = Date.now();
   const resolved: { slug: string; code: string; detail?: string }[] = [];
@@ -101,6 +155,11 @@ async function run() {
       resolutionState: "PROPOSED",
       disputeWindowEndsAt: { lte: nowDate },
       tokenMint: null,
+      // Same rule as Pass 1 (F088): an on-chain escrow market's outcome is the
+      // chain's, followed via /api/predictions/escrow/resolve. A row the old
+      // Pass 1 already moved to PROPOSED must not be finalized RESOLVED here
+      // with a winningSide the chain never set.
+      escrowAddress: null,
     },
     select: { id: true, slug: true },
     orderBy: { disputeWindowEndsAt: "asc" },

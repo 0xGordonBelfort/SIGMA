@@ -149,6 +149,20 @@ export async function POST(req: Request) {
     );
   }
 
+  // An ON-CHAIN collection is paid for in SOL at its USD price; there is no
+  // diamonds mint leg. A DIAMONDS-priced chain collection stored no USD price
+  // and the paid mint read that as free — every piece went for the network
+  // fee alone (audit F011). Refused until a diamonds mint leg exists.
+  if (currency === "DIAMONDS" && body.chain) {
+    return NextResponse.json(
+      {
+        error: "DIAMONDS_NOT_ON_CHAIN",
+        message: "An on-chain collection is priced in USD and paid in SOL — diamonds pricing is for off-chain drops only.",
+      },
+      { status: 400 }
+    );
+  }
+
   // ⚠️ COMPRESSION IS A SOLANA PRIMITIVE. cNFTs are state compression plus a
   // Bubblegum merkle tree; there is no equivalent on Ethereum or on Robinhood
   // Chain (an Arbitrum Orbit EVM L2), where the standard is ERC-721.

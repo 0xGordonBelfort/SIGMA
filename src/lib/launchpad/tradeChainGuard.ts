@@ -39,7 +39,8 @@
 //
 // This says nothing about whether EVM trading is possible in principle — only
 // that THESE paths (sigma.buy, dex.swap, quoteBuy, all PublicKey-typed) are
-// Solana's. When an EVM leg lands, this is the one place that learns about it.
+// Solana's. Robinhood (EVM) trading phase 1 lives on the token page
+// (TradeViewV2's trade panel) only, so the EVM refusal points the user there.
 import { isEvmMintParam } from "@/lib/launchpad/mintParam";
 
 /** A base58 mint is Solana's; anything else these paths cannot sign for. */
@@ -55,6 +56,21 @@ export interface TradeBlock {
 }
 
 /**
+ * Which chain's trade path a launch mint belongs to: a base58 mint is
+ * Solana's, an 0x address is a Robinhood (EVM) launch, anything else (a
+ * fixture id, a `<chain>:<address>` row identity, a typo) is neither.
+ *
+ * The same classification solanaTradeBlock uses, exposed for callers that
+ * branch on the chain (route an EVM launch to the token page) without
+ * building a refusal.
+ */
+export function launchTradeChain(mint: string): "solana" | "evm" | null {
+  if (BASE58_MINT.test(mint)) return "solana";
+  if (isEvmMintParam(mint)) return "evm";
+  return null;
+}
+
+/**
  * Null when the mint can go down a Solana trade path. Otherwise the reason and
  * the sentence to show.
  *
@@ -64,13 +80,14 @@ export interface TradeBlock {
  * either chain, which is true of a fixture and of a typo alike.
  */
 export function solanaTradeBlock(mint: string, ticker?: string | null): TradeBlock | null {
-  if (BASE58_MINT.test(mint)) return null;
+  const chain = launchTradeChain(mint);
+  if (chain === "solana") return null;
   // A caller holding only a mint — the shared useTokenTrade router — still gets
   // a sentence that names the token as well as it can, never "$undefined".
-  if (isEvmMintParam(mint)) {
+  if (chain === "evm") {
     return {
       reason: "evm",
-      message: `Trading ${ticker ? `$${ticker}` : "this token"} on Robinhood isn’t wired up here yet — nothing was charged.`,
+      message: `${ticker ? `$${ticker}: ` : ""}Robinhood trading happens on the token page for now — nothing was charged.`,
     };
   }
   return {

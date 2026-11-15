@@ -93,6 +93,10 @@
       "schedule": "0 4 * * *"
     },
     {
+      "path": "/api/collections/cron/reconcile-mints",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/grind/cron/pull",
       "schedule": "0 20 * * *"
     }

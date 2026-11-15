@@ -38,6 +38,7 @@ import { PredictionMarketManager } from "./PredictionMarketManager";
 import { DistributePointsPanel } from "./_components/DistributePointsPanel";
 import { ToolsButton } from "./_components/ToolsButton";
 import { CollapsibleCard } from "./_components/CollapsibleCard";
+import { TreasuryPanel } from "./_components/TreasuryPanel";
 import { MaxAiRail } from "./_components/MaxAiRail";
 import { KpiCueCard } from "./_components/KpiCueCard";
 import { ExportSuperChatsButton } from "./ExportSuperChatsButton";
@@ -429,13 +430,15 @@ export default async function FounderDashboard() {
         title="Distribute Points"
         subtitle="Search any user and grant points manually."
       >
-        <DistributePointsPanel />
+        <DistributePointsPanel
+          canGift={!!(me as { canGiftPoints?: boolean } | null)?.canGiftPoints}
+        />
       </Card>
 
       {/* ── Points Playbook · collapsible ────────────────── */}
       <CollapsibleCard
         title="Points Playbook"
-        subtitle="Tune how many points each action awards. Applies platform-wide."
+        subtitle="Sketch reward rates. Not wired yet — live rates are compiled in src/lib/points.ts."
         accent="brand"
         summary={
           <>
@@ -449,6 +452,19 @@ export default async function FounderDashboard() {
         }
       >
         <PointsPlaybook />
+      </CollapsibleCard>
+
+      {/* ── Treasury · platform earnings ──────────────────
+          The admin-only /api/treasury/summary endpoint had no UI caller,
+          so the founder had no in-app view of earnings, held fees or
+          degraded pool scans. Collapsed by default: the panel only
+          mounts (and the chain scan only runs) when opened. */}
+      <CollapsibleCard
+        title="Treasury"
+        subtitle="Platform earnings across both chains — booked, unclaimed and held, in USD."
+        accent="brand"
+      >
+        <TreasuryPanel />
       </CollapsibleCard>
 
       {/* ── Thesis markets ──────────────────────────────

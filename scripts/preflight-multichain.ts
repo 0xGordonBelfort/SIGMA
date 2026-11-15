@@ -15,6 +15,8 @@ import { PrismaClient } from "@prisma/client";
 import { CHAINS, EVM_CHAINS } from "../src/lib/wallets/chains";
 import { assetFor } from "../src/lib/ledger/assets";
 import { DeBridgeProvider, assertChainIds } from "../src/lib/execution/debridge";
+import { EVM_LAUNCHPAD_CHAIN_ID, launchpadAddress } from "../src/lib/evm/launchpadConfig";
+import { PublicKey } from "@solana/web3.js";
 
 type Level = "BLOCKER" | "DEGRADED" | "OK" | "UNKNOWN";
 const results: Array<{ level: Level; name: string; detail: string }> = [];
@@ -313,9 +315,83 @@ async function checkRail() {
   }
 }
 
+/* ── 5. Mainnet program ids + the EVM launchpad ─────────────────────────── */
+
+// On mainnet every program is configured ONLY by its explicit _MAINNET
+// variable (src/lib/solana/programIds.ts: no fallback to the devnet id, by
+// design). That makes a forgotten _MAINNET line fail SOFT at runtime — the
+// consumer just sees "unconfigured" and greys the feature out — which is
+// exactly why it has to fail LOUD here, before a mainnet deploy, instead.
+//
+// Names are written out literally (not derived from a base + "_MAINNET") so a
+// grep for the variable lands here, the same reason programIds.ts takes values.
+//
+// BLOCKER vs DEGRADED: BLOCKER = the core launch/trade path is off (the
+// launchpad, the DEX it graduates into, and the three hook programs the fee
+// split and marketing kinds route through). DEGRADED = one product surface is
+// off and says so. Predictions, the prediction + Bag Work escrows, Diamonds
+// settlement, Zero Capital, NFT royalty and the shared ALT (unset ⇒ legacy tx
+// when it fits) are DEGRADED. That split is a PRODUCT call — it is the founder's to confirm,
+// not this script's to decide.
+const MAINNET_SOLANA_IDS: Array<{ env: string; value: string | undefined; level: Level; what: string }> = [
+  { env: "NEXT_PUBLIC_SIGMA_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID_MAINNET, level: "BLOCKER", what: "launchpad" },
+  { env: "NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID_MAINNET, level: "BLOCKER", what: "DEX (graduated pools)" },
+  { env: "NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID_MAINNET, level: "BLOCKER", what: "Gold hook" },
+  { env: "NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID_MAINNET, level: "BLOCKER", what: "pre-launch marketing" },
+  { env: "NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID_MAINNET, level: "BLOCKER", what: "paper-hands hook" },
+  { env: "NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID_MAINNET, level: "DEGRADED", what: "predictions" },
+  { env: "NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID_MAINNET, level: "DEGRADED", what: "prediction escrow" },
+  { env: "NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID_MAINNET, level: "DEGRADED", what: "Bag Work escrow" },
+  { env: "NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID_MAINNET, level: "DEGRADED", what: "Diamonds settlement" },
+  { env: "NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID_MAINNET, level: "DEGRADED", what: "Zero Capital" },
+  { env: "NEXT_PUBLIC_SIGMA_NFT_ROYALTY_PROGRAM_ID_MAINNET", value: process.env.NEXT_PUBLIC_SIGMA_NFT_ROYALTY_PROGRAM_ID_MAINNET, level: "DEGRADED", what: "NFT royalty (collections + paid mint)" },
+  { env: "NEXT_PUBLIC_SIGMA_SHARED_ALT_MAINNET", value: process.env.NEXT_PUBLIC_SIGMA_SHARED_ALT_MAINNET, level: "DEGRADED", what: "shared ALT (atomic launch)" },
+];
+
+function checkMainnetConfig() {
+  // Same parse as src/lib/solanaConfig.ts SOLANA_NETWORK (unset ⇒ devnet).
+  const network = process.env.NEXT_PUBLIC_SOLANA_NETWORK || "devnet";
+  if (network !== "mainnet-beta") {
+    add("OK", "Mainnet program ids", `skipped — Solana network is ${network}`);
+    return;
+  }
+
+  for (const { env, value, level, what } of MAINNET_SOLANA_IDS) {
+    const raw = value?.trim();
+    if (!raw) {
+      add(level, env, `unset — ${what} is OFF on mainnet (no devnet fallback)`);
+      continue;
+    }
+    try {
+      new PublicKey(raw);
+      add("OK", env, what);
+    } catch {
+      // A malformed id resolves to "unconfigured" in the app just like an
+      // unset one, so it carries the same level.
+      add(level, env, `not a valid pubkey — ${what} is OFF on mainnet`);
+    }
+  }
+
+  // launchpadAddress() is the app's own resolver: null for unset, malformed
+  // or the zero address — so "OK" here means the create flow will accept it.
+  if (launchpadAddress()) {
+    add("OK", "NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM", `chain ${EVM_LAUNCHPAD_CHAIN_ID}`);
+  } else {
+    add(
+      "BLOCKER",
+      "NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM",
+      process.env.NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM?.trim()
+        ? "malformed or zero address — Robinhood launches are OFF"
+        : "unset — Robinhood launches are OFF"
+    );
+  }
+}
+
 /* ── report ─────────────────────────────────────────────────────────────── */
 
 async function main() {
+  // First: it is offline, so it reports even when the network checks hang.
+  checkMainnetConfig();
   await checkPrivy();
   checkGas();
   await checkDb();

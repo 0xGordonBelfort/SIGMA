@@ -830,7 +830,13 @@ async function handleTrade(
         mint: ev.mint,
         creatorAddress: snapshot.creator,
         kind: snapshot.launchType === "pump_max" ? "PUMP_MAX" : "FAIR_LAUNCH",
-        status: snapshot.finalized ? "GRADUATED" : "LIVE",
+        // GRADUATED means the DEX pool exists (status graduated AND migrated),
+        // not that the curve sold out — `finalized` flips at sellout, before
+        // graduate()/migrate() run. Same rule as aggregateSweep (F211).
+        status:
+          snapshot.status === "graduated" && snapshot.migrated
+            ? "GRADUATED"
+            : "LIVE",
         presaleEndsAt:
           snapshot.launchType === "pump_max" && !snapshot.finalized
             ? presaleDeadlineFrom(bootNow)
@@ -962,10 +968,33 @@ async function handleGraduated(
   // indefinitely. The miss is made LOUD rather than silent so it is
   // recoverable — this is not a case where swallowing is acceptable, only one
   // where throwing is worse.
+  //
+  // ⚠️ graduate() IS NOT THE POOL. The Graduated event lands before
+  // init_pool + migrate seed the DEX pool, and status GRADUATED flips every
+  // swap panel to dex.swap — so flipping here routed trades to a pool that did
+  // not exist yet (POOL_NOT_FOUND) whenever migrate lagged or failed. Record
+  // the graduation facts always; flip status only when the chain already says
+  // migrated. Otherwise aggregateSweep promotes the row once `migrated` is set
+  // (same rule: status graduated AND migrated, F211). A failed read is treated
+  // as not-yet-migrated — the sweep heals it on its next pass.
+  let migrated = false;
+  try {
+    const [marketPda] = await import("../src/lib/solana/programs").then((m) =>
+      m.deriveSigmaMarket(new PublicKey(ev.mint))
+    );
+    const acc = await connection.getAccountInfo(marketPda, "confirmed");
+    const snap = acc ? decodeMarketAccount(acc.data) : null;
+    migrated = !!snap && snap.status === "graduated" && snap.migrated;
+  } catch (err) {
+    console.warn(
+      `[indexer] Graduated mint=${ev.mint}: market read failed, leaving status for the sweep`,
+      err
+    );
+  }
   const flipped = await prisma.tokenLaunch.updateMany({
     where: { mint: ev.mint },
     data: {
-      status: "GRADUATED",
+      ...(migrated ? { status: "GRADUATED" as const } : {}),
       graduatedAt: new Date(),
       graduateTxHash: txHash,
     },

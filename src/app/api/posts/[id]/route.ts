@@ -150,6 +150,13 @@ export async function PATCH(
       return NextResponse.json({ post: updated });
     }
     case "pin": {
+      // Only TOP-LEVEL posts pin to a profile: the profile's pinned lookup
+      // reads `parentPostId: null`, so pinning a reply used to clear the real
+      // pin below and then never show the reply either — the author silently
+      // lost their pinned post.
+      if (post.parentPostId) {
+        return NextResponse.json({ error: "CANNOT_PIN_REPLY" }, { status: 409 });
+      }
       // Only one pinned post per profile. These two writes must be ATOMIC:
       // done separately, a failure on the second (deleted post, dropped
       // connection) left the profile with the old pin already cleared and no
@@ -174,6 +181,14 @@ export async function PATCH(
       return NextResponse.json({ post: updated });
     }
     case "highlight": {
+      // Highlights are a strip of TOP-LEVEL posts on the profile's Posts tab
+      // (the same rule as pinning): a highlighted reply would show nowhere.
+      if (post.parentPostId) {
+        return NextResponse.json(
+          { error: "CANNOT_HIGHLIGHT_REPLY" },
+          { status: 409 }
+        );
+      }
       const updated = await prisma.post.update({
         where: { id },
         data: { highlightedAt: new Date() },

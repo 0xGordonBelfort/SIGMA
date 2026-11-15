@@ -14,6 +14,10 @@ export const dynamic = "force-dynamic";
 // and loot-box reveal, and SOL pay-to-claim settlement — lands with the
 // on-chain auction escrow (phase 2). Marking claimedAt here is the safe,
 // honest first step: it opens delivery and stops the claim window lapsing.
+//
+// DIAMONDS ONLY. A SOL auction is escrowed on chain and delivers inside the
+// program's `settle`; there is nothing to claim (docs/auction-p0-app-work-
+// 2026-11-14.md §4.3, §4.5).
 export async function POST(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   let user;
   try {
@@ -28,9 +32,15 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
 
   const a = await prisma.auction.findUnique({
     where: { id },
-    select: { status: true, winnerUserId: true, claimedAt: true, claimExpiresAt: true },
+    select: { status: true, currency: true, winnerUserId: true, claimedAt: true, claimExpiresAt: true },
   });
   if (!a) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (a.currency !== "DIAMONDS") {
+    return NextResponse.json(
+      { error: "NOT_CLAIMABLE", message: "This auction delivers on chain when it settles; there is nothing to claim." },
+      { status: 409 }
+    );
+  }
   if (a.winnerUserId !== user.id) return NextResponse.json({ error: "NOT_WINNER" }, { status: 403 });
   if (a.status !== "ENDED") return NextResponse.json({ error: "NOT_CLAIMABLE", message: "This auction isn't ready to claim." }, { status: 409 });
   if (a.claimedAt) return NextResponse.json({ ok: true, alreadyClaimed: true });
@@ -41,7 +51,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   const claimedAt = new Date();
   // Guarded flip — winner-only, ENDED, still unclaimed (idempotent under a race).
   const flipped = await prisma.auction.updateMany({
-    where: { id, winnerUserId: user.id, status: "ENDED", claimedAt: null },
+    where: { id, winnerUserId: user.id, status: "ENDED", currency: "DIAMONDS", claimedAt: null },
     data: { claimedAt },
   });
   if (flipped.count === 0) {

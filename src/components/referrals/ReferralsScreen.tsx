@@ -90,6 +90,10 @@ export interface ReferralsScreenProps {
   badgeRows: BadgeReferralRow[];
   pendingCents: number;
   paidCents: number;
+  /** Claimed rows not yet settled (`processing`): in flight, or an
+   *  unknown-outcome claim under review. Shown on its own line so the
+   *  money never vanishes from every total. */
+  processingCents?: number;
   /** Preview-only: token summary without hitting the API. */
   demoToken?: TokenReferralSummary;
   /** Preview-only: freeze the claim card in one state. */
@@ -112,6 +116,7 @@ export function ReferralsScreen({
   badgeRows,
   pendingCents,
   paidCents,
+  processingCents = 0,
   demoToken,
   demoClaim,
   claimOnly = false,
@@ -160,6 +165,7 @@ export function ReferralsScreen({
       <ClaimCard
         pendingCents={pendingCents}
         paidCents={paidCents}
+        processingCents={processingCents}
         demoClaim={demoClaim}
       />
     );
@@ -302,8 +308,12 @@ export function ReferralsScreen({
       <ClaimCard
         pendingCents={pendingCents}
         paidCents={paidCents}
+        processingCents={processingCents}
         demoClaim={demoClaim}
       />
+
+      {/* ── Get verified ──────────────────────────────────────────── */}
+      <VerificationCards />
 
       {/* ── Badge referrals ───────────────────────────────────────── */}
       <section>
@@ -443,14 +453,29 @@ export function ReferralsScreen({
  *   202        → processing (tx broadcast, outcome pending — support)
  *   200        → success + explorer link                              */
 function ClaimCard({
-  pendingCents,
-  paidCents,
+  pendingCents: serverPendingCents,
+  paidCents: serverPaidCents,
+  processingCents: serverProcessingCents,
   demoClaim,
 }: {
   pendingCents: number;
   paidCents: number;
+  processingCents: number;
   demoClaim?: ReferralsScreenProps["demoClaim"];
 }) {
+  // The figures are server props; a claim this session moves money between
+  // them locally so the header never re-advertises a just-claimed balance
+  // as pending (a reload re-reads the server's truth).
+  const [moved, setMoved] = useState<{ paid: number; processing: number }>({
+    paid: 0,
+    processing: 0,
+  });
+  const pendingCents = Math.max(
+    0,
+    serverPendingCents - moved.paid - moved.processing
+  );
+  const paidCents = serverPaidCents + moved.paid;
+  const processingCents = serverProcessingCents + moved.processing;
   type State =
     | { s: "idle" }
     | { s: "busy" }
@@ -489,16 +514,17 @@ function ClaimCard({
         claimedCents?: number;
         status?: string;
       } | null;
-      if (res.ok && data?.signature) {
-        setState({
-          s: "success",
-          sig: data.signature,
-          cents: data.claimedCents ?? pendingCents,
-        });
+      // 202 FIRST: the unknown-outcome reply is also res.ok and also
+      // carries a signature — it must never read as a completed claim.
+      if (res.status === 202 || data?.status === "processing") {
+        setMoved((m) => ({ ...m, processing: m.processing + pendingCents }));
+        setState({ s: "processing", sig: data?.signature ?? null });
         return;
       }
-      if (res.status === 202) {
-        setState({ s: "processing", sig: data?.signature ?? null });
+      if (res.status === 200 && data?.signature) {
+        const cents = data.claimedCents ?? pendingCents;
+        setMoved((m) => ({ ...m, paid: m.paid + cents }));
+        setState({ s: "success", sig: data.signature, cents });
         return;
       }
       if (data?.error === "CLAIMS_NOT_CONFIGURED") {
@@ -542,6 +568,12 @@ function ClaimCard({
             {usd(paidCents / 100)} claimed lifetime · paid in USDC to your
             Sigma Wallet
           </div>
+          {processingCents > 0 && (
+            <div className="text-[11px] text-yellow-300/90 mt-0.5 tabular-nums">
+              {usd(processingCents / 100)} in flight / under review — locked
+              until the transfer settles, never paid twice
+            </div>
+          )}
         </div>
         {state.s === "success" ? (
           <div className="text-right">
@@ -619,7 +651,6 @@ function ClaimCard({
           {state.message}
         </p>
       )}
-    <VerificationCards />
     </div>
   );
 }
@@ -638,11 +669,13 @@ function ClaimCard({
  *  and falls back to the floating modal everywhere else. A second purchase
  *  surface here would have to re-earn all of that and would drift from it.
  *
- *  ⚠️ DELTA IS DIMMED BECAUSE IT IS CONDITIONAL, NOT BECAUSE IT IS UNBUILT.
- *  A Delta seat is $9/mo and only available to a holder of an organizational
- *  badge — plus $9 per employee or team member. Selecting it without the org
- *  badge is not a thing the storefront can honour, so the card states the
- *  precondition instead of opening a flow that would refuse. */
+ *  ⚠️ DELTA IS CONDITIONAL, NOT UNBUILT. A Delta seat is $9/mo and only
+ *  available to a holder of an organizational badge — plus $9 per employee
+ *  or team member. The condition is EVALUATED: /api/me/subscriptions'
+ *  `goldOrg` (owner-only, the same read BadgesModal makes) — an ACTIVE org
+ *  owner gets a live card into their org dashboard, where seats are added
+ *  (BadgesModal's own "Manage your team" path). Everyone else sees the
+ *  precondition instead of a flow that would refuse. */
 /** ⚠️ A LITERAL, AND IT HAS TO BE ONE HERE. The canonical figure is
  *  `SUBSCRIPTION_PRICE_USD` in lib/stripe.ts, but that module is server-side
  *  (it reads `process.env.SUBSCRIPTION_PRICE_USD`, which is NOT NEXT_PUBLIC_
@@ -653,6 +686,25 @@ const MATRIX_PRICE_USD = 18;
 
 function VerificationCards() {
   const badges = useBadgesLauncher();
+  const [ownedOrgSlug, setOwnedOrgSlug] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/me/subscriptions")
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (data: { goldOrg?: { slug: string; status: string } | null } | null) => {
+          if (cancelled) return;
+          const org = data?.goldOrg;
+          setOwnedOrgSlug(org && org.status === "ACTIVE" ? org.slug : null);
+        }
+      )
+      .catch(() => {
+        /* stays locked — the precondition copy is still accurate */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const TIERS: {
     key: string;
     name: string;
@@ -679,7 +731,7 @@ function VerificationCards() {
       name: "Team Delta",
       price: "$9/mo",
       line: "Per seat, and only once you hold an organizational badge.",
-      available: false,
+      available: ownedOrgSlug !== null,
     },
   ];
 
@@ -690,7 +742,33 @@ function VerificationCards() {
         <h3 className="text-lg font-bold text-white">Get verified</h3>
       </div>
       <div className="grid gap-2.5 sm:grid-cols-3">
-        {TIERS.map((t) => (
+        {TIERS.map((t) =>
+          t.key === "delta" && ownedOrgSlug ? (
+            <Link
+              key={t.key}
+              href={`/orgs/${ownedOrgSlug}/dashboard`}
+              className={cn(
+                "flex flex-col rounded-2xl border p-4 text-left transition-colors",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                "border-[#232723] bg-[#151815] hover:border-[#3a413a]"
+              )}
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[13.5px] font-bold text-white">
+                  {t.name}
+                </span>
+                <span className="shrink-0 text-[12.5px] font-bold tabular-nums text-ink-300">
+                  {t.price}
+                </span>
+              </div>
+              <p className="mt-1.5 text-[11.5px] leading-snug text-ink-400">
+                {t.line}
+              </p>
+              <span className="mt-3 text-[11.5px] font-bold text-green-400">
+                Add team seats →
+              </span>
+            </Link>
+          ) : (
           <button
             key={t.key}
             type="button"
@@ -726,7 +804,8 @@ function VerificationCards() {
               {t.available ? "Start verification →" : "Needs an org badge"}
             </span>
           </button>
-        ))}
+          )
+        )}
       </div>
       {badges.modal}
     </section>

@@ -43,6 +43,8 @@ import {
 import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
 import {
+  InsufficientSellBalanceError,
+  RoutePreflightUnavailableError,
   UnsafeRouteError,
   type BuiltRoute,
   type IntentStatus,
@@ -52,6 +54,109 @@ import {
 } from "@/lib/execution/types";
 
 const RELAY_API = "https://api.relay.link";
+
+/** Legacy SPL-Token and Token-2022 program ids — the sell mint is owned by one. */
+const SPL_TOKEN_PROGRAM_ID = new PublicKey(
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+);
+const TOKEN_2022_PROGRAM = new PublicKey(
+  "TokenzQdBNbLqP5VvEQ3cB8BnhGKVJLvqx7dZyzTyfK"
+);
+const ASSOCIATED_TOKEN_PROGRAM = new PublicKey(
+  "ATokenGPvbdGVxr1b6hRvQoHN5ndBkrzBSsqvR9pXpF4"
+);
+
+/**
+ * Refuse a Relay-built Solana transaction that spends more of the sender's
+ * sell token than the amount the ledger is about to lock.
+ *
+ * Simulates the compiled message (no signatures, fresh blockhash) and reads
+ * the sender's sell-token ATA before and after. The ledger debits `inRaw`, so
+ * a drop larger than that — a solver bug, a changed API, a compromised
+ * response — would move custody-backed funds the books never see. A failed
+ * simulation is refused too: those bytes would fail on chain anyway, and an
+ * unverifiable spend is not one to hand to a user to sign.
+ */
+async function assertRelaySpendBounded(
+  connection: Connection,
+  tx: VersionedTransaction,
+  intent: TradeIntent,
+  inRaw: bigint
+): Promise<void> {
+  const sender = new PublicKey(intent.sender);
+  const mint = new PublicKey(intent.sell.token);
+  // RPC failures are transient and reported as such (503 upstream), never as
+  // an unsafe route.
+  const unavailable = (what: string, e: unknown): never => {
+    throw new RoutePreflightUnavailableError(
+      `${what}: ${e instanceof Error ? e.message : String(e)}`
+    );
+  };
+  let mintAcct: Awaited<ReturnType<Connection["getAccountInfo"]>> = null;
+  try {
+    mintAcct = await connection.getAccountInfo(mint, "confirmed");
+  } catch (e) {
+    unavailable("could not read the sell mint", e);
+  }
+  if (!mintAcct) {
+    throw new UnsafeRouteError("Relay route: the sell mint is not on chain");
+  }
+  const tokenProgram = mintAcct.owner.equals(TOKEN_2022_PROGRAM)
+    ? TOKEN_2022_PROGRAM
+    : SPL_TOKEN_PROGRAM_ID;
+  const [ata] = PublicKey.findProgramAddressSync(
+    [sender.toBuffer(), tokenProgram.toBuffer(), mint.toBuffer()],
+    ASSOCIATED_TOKEN_PROGRAM
+  );
+
+  let ataAcct: Awaited<ReturnType<Connection["getAccountInfo"]>> = null;
+  try {
+    ataAcct = await connection.getAccountInfo(ata, "confirmed");
+  } catch (e) {
+    unavailable("could not read the sender's sell-token account", e);
+  }
+  // No account, or one too short to be a token account, holds nothing: the
+  // wallet is short, which is a balance refusal, not an unsafe route.
+  // SPL token account layout: mint(32) owner(32) amount(u64 LE) — the same
+  // first 165 bytes under Token-2022.
+  const pre =
+    ataAcct && ataAcct.data.length >= 72 ? ataAcct.data.readBigUInt64LE(64) : 0n;
+  if (pre < inRaw) {
+    throw new InsufficientSellBalanceError(pre, inRaw);
+  }
+
+  let sim: Awaited<ReturnType<Connection["simulateTransaction"]>>;
+  try {
+    sim = await connection.simulateTransaction(tx, {
+      sigVerify: false,
+      replaceRecentBlockhash: true,
+      commitment: "confirmed",
+      accounts: { encoding: "base64", addresses: [ata.toBase58()] },
+    });
+  } catch (e) {
+    return unavailable("could not simulate the Relay transaction", e);
+  }
+  if (sim.value.err) {
+    throw new UnsafeRouteError(
+      `Relay transaction failed simulation: ${JSON.stringify(sim.value.err)}`
+    );
+  }
+  const after = sim.value.accounts?.[0] ?? null;
+  // A closed account (null / empty data) holds nothing afterwards.
+  let post = 0n;
+  if (after && Array.isArray(after.data) && after.data[0]) {
+    const bytes = Buffer.from(after.data[0], "base64");
+    // SPL token account layout: mint(32) owner(32) amount(u64 LE) — the same
+    // first 165 bytes under Token-2022.
+    if (bytes.length >= 72) post = bytes.readBigUInt64LE(64);
+  }
+  const spent = pre > post ? pre - post : 0n;
+  if (spent > inRaw) {
+    throw new UnsafeRouteError(
+      `Relay transaction spends ${spent} of the sell token, more than the ${inRaw} quoted`
+    );
+  }
+}
 
 /**
  * Relay's own chain ids. Solana's is 792703809 — NOT the EVM-style id, and NOT
@@ -410,6 +515,13 @@ export class RelayProvider implements RouteProvider {
       instructions,
     }).compileToV0Message(lookupTables);
     const tx = new VersionedTransaction(message);
+
+    // The user signs these bytes as their Quick Buy, and the ledger debits
+    // `inRaw`. Relay's instructions were never inspected, so a bad or
+    // compromised response could move MORE of the sender's sell token than
+    // the lock covers. Simulate and bound the actual spend before handing
+    // the transaction over.
+    await assertRelaySpendBounded(connection, tx, intent, inRaw);
 
     return {
       provider: this.id,

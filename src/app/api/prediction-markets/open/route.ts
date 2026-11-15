@@ -34,7 +34,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 import { getDemoMode } from "@/lib/demoModeServer";
-import { simBetExclusion } from "@/lib/predictions/getOpenMarkets";
+import { simBetExclusion, stillOpen } from "@/lib/predictions/getOpenMarkets";
 import type {
   PredictionMarket,
   PredictionOutcome,
@@ -92,7 +92,9 @@ export async function GET() {
     const rows = (await prisma.predictionMarket.findMany({
       // A thesis market (tokenMint set, beta item 26) is unmoderated and
       // belongs to its token page — never the site-wide feed.
-      where: { status: "OPEN", tokenMint: null },
+      // Past close a paper market takes no bets and nothing flips it to
+      // CLOSED, so it leaves the feed by time (stillOpen keeps escrow ones).
+      where: { status: "OPEN", tokenMint: null, ...stillOpen(new Date()) },
       orderBy: [
         { volumeUsdc: "desc" },
         { betCount: "desc" },
@@ -240,12 +242,13 @@ export async function GET() {
           m.marketNumber != null
             ? String(m.marketNumber).padStart(4, "0")
             : null,
-        diamondReward:
-          m.diamondRewardBase > 0
-            ? m.diamondRewardBase
-            : Number(m.diamondRewardPerDollar) > 0
-              ? Math.round(Number(m.diamondRewardPerDollar) * 25)
-              : null,
+        diamondReward: null,
+        // ↑ NOT the admin's diamondRewardBase / diamondRewardPerDollar: no bet
+        // path credits them (placePaperBet and the escrow mirror write no
+        // diamonds), so serialising them advertised "+N ◆ for betting" that
+        // was never paid. Whether paper bets mint diamonds is the founder's
+        // call (paper stakes are free, so a per-dollar rate is farmable);
+        // until it is wired the chip stays dark.
         outcomes: m.outcomes.map((o) => ({
           id: o.id,
           label: o.label,

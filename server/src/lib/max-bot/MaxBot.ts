@@ -40,6 +40,7 @@ import {
   AudioSource,
   AudioStream,
   LocalAudioTrack,
+  ParticipantKind,
   type RemoteParticipant,
   type RemoteTrack,
   type RemoteTrackPublication,
@@ -79,6 +80,14 @@ export interface MaxBotOpts {
   metadata?: Record<string, unknown>;
 }
 
+/** How long Max stays in a room with no human participant before leaving.
+ *  Max is a participant, so while he sits in an abandoned room LiveKit never
+ *  emits room_finished — the only automatic end path (the LiveKit webhook) —
+ *  and the space stayed LIVE (and its HLS egress billing) forever. Leaving an
+ *  empty room lets it close; the webhook then ends the stream. */
+const ALONE_EXIT_MS = 5 * 60_000;
+const ALONE_CHECK_MS = 30_000;
+
 /** Lifecycle states. */
 type State = "idle" | "starting" | "ready" | "stopping" | "stopped";
 
@@ -102,6 +111,15 @@ export class MaxBot {
     reject: (err: unknown) => void;
   }> = [];
   private speaking = false;
+  private aloneTimer: ReturnType<typeof setInterval> | null = null;
+  private aloneSince: number | null = null;
+
+  /** Read-only lifecycle state. The registry uses it to treat a bot that
+   *  stopped on its own (LiveKit Disconnected → stop()) as gone, so a
+   *  re-spawn can bring Max back and /speak can refuse honestly. */
+  get lifecycle(): State {
+    return this.state;
+  }
 
   constructor(opts: MaxBotOpts) {
     this.streamId = opts.streamId;
@@ -267,6 +285,58 @@ export class MaxBot {
     console.info(
       `[MaxBot ${this.streamId}] connected room=${this.roomName} identity=${MAX_IDENTITY}`
     );
+    this.startAloneWatchdog();
+  }
+
+  /** True when a real person (not Max, not egress/ingress/agents) is in
+   *  the room. SIP counts — a dialled-in caller is a person. */
+  private hasHumanParticipant(): boolean {
+    const room = this.room;
+    if (!room) return false;
+    for (const p of room.remoteParticipants.values()) {
+      if (p.identity === MAX_IDENTITY) continue;
+      const kind = p.kind;
+      if (
+        kind === undefined ||
+        kind === ParticipantKind.STANDARD ||
+        kind === ParticipantKind.SIP
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private startAloneWatchdog(): void {
+    if (this.aloneTimer) return;
+    this.aloneSince = null;
+    this.aloneTimer = setInterval(() => {
+      if (this.state !== "ready") return;
+      if (this.hasHumanParticipant()) {
+        this.aloneSince = null;
+        return;
+      }
+      const now = Date.now();
+      if (this.aloneSince === null) {
+        this.aloneSince = now;
+        return;
+      }
+      if (now - this.aloneSince >= ALONE_EXIT_MS) {
+        console.info(
+          `[MaxBot ${this.streamId}] no humans for ${Math.round(
+            (now - this.aloneSince) / 1000
+          )}s — leaving so the abandoned room can close`
+        );
+        // Stream.coPilotEnabled stays true on purpose (the host's choice
+        // survives a long drop). Recovery is the app's speak path: an
+        // @max mention that gets 404 BOT_NOT_RUNNING re-spawns Max into a
+        // LIVE room (src/lib/max/respond.ts maybeSpeakViaMaxBot), and
+        // toggling Co-Pilot off/on spawns him too.
+        void this.stop();
+      }
+    }, ALONE_CHECK_MS);
+    // Never keep the process alive just for this check.
+    this.aloneTimer.unref?.();
   }
 
   /** Queue an utterance. Resolves when this specific utterance
@@ -294,6 +364,10 @@ export class MaxBot {
   async stop(): Promise<void> {
     if (this.state === "stopped" || this.state === "stopping") return;
     this.state = "stopping";
+    if (this.aloneTimer) {
+      clearInterval(this.aloneTimer);
+      this.aloneTimer = null;
+    }
 
     // Cancel every queued + in-flight utterance.
     for (const entry of this.speakQueue) {

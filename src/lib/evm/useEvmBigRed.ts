@@ -101,6 +101,10 @@ const BIG_RED_ABI = [
     outputs: [],
   },
   { type: "function", name: "pull", stateMutability: "nonpayable", inputs: [], outputs: [] },
+  // Permissionless: sweeps what the POOL credited to the vault (after
+  // graduation the vault is the pool's creator-leg recipient) into the vault.
+  // Reverts NoPool until setPool has run.
+  { type: "function", name: "claimFromPool", stateMutability: "nonpayable", inputs: [], outputs: [] },
   {
     // Creator-only, once: points the vault at the pool migrate() seeded. No
     // contract calls it, so until the creator does, the vault cannot fire —
@@ -140,6 +144,15 @@ const BIG_RED_ABI = [
     ],
     outputs: [],
   },
+] as const;
+
+/** The two reads the vault's own surface cannot answer: what the POOL holds
+ *  for it, and how many of the token it bought back it still holds. */
+const POOL_CLAIMABLE_ABI = [
+  { type: "function", name: "claimable", stateMutability: "view", inputs: [{ name: "", type: "address" }], outputs: [{ type: "uint256" }] },
+] as const;
+const ERC20_BALANCE_ABI = [
+  { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "", type: "address" }], outputs: [{ type: "uint256" }] },
 ] as const;
 
 /** How long a creator's LP redeem stays valid once signed: long enough for a
@@ -186,6 +199,13 @@ export interface EvmBigRedView {
   balanceWei: bigint;
   /** Creator fee accrued on the curve for the vault but not yet pulled. */
   claimableWei: bigint;
+  /** After graduation the dev share accrues on the POOL to the vault
+   *  (`pool.claimable[vault]`) — swept in by claimFromPool(), which needs the
+   *  vault's own `pool` set. 0n before migration. */
+  poolClaimableWei: bigint;
+  /** The token the buyback leg bought and the vault still holds (18 dp) —
+   *  the creator takes it out with withdrawTokens. */
+  tokensHeldRaw: bigint;
 }
 
 export type EvmBigRedRead =
@@ -252,6 +272,16 @@ export function useEvmBigRed() {
             publicClient.getBalance({ address: vault }),
             publicClient.readContract({ address: launchpad, abi: CURVE_ABI, functionName: "claimable", args: [vault] }),
           ]);
+        // The pool side: the vault's own pool once connected, else the one
+        // migrate() seeded — the accrual exists either way; only the sweep
+        // needs setPool first.
+        const venuePool = pool.toLowerCase() !== zeroAddress ? pool : m[14] && m[16].toLowerCase() !== zeroAddress ? m[16] : null;
+        const [poolClaimable, tokensHeld] = await Promise.all([
+          venuePool
+            ? publicClient.readContract({ address: venuePool, abi: POOL_CLAIMABLE_ABI, functionName: "claimable", args: [vault] })
+            : Promise.resolve(0n),
+          publicClient.readContract({ address: token, abi: ERC20_BALANCE_ABI, functionName: "balanceOf", args: [vault] }),
+        ]);
         return {
           available: true,
           view: {
@@ -269,6 +299,8 @@ export function useEvmBigRed() {
             poolShares,
             balanceWei: balance,
             claimableWei: claimable,
+            poolClaimableWei: poolClaimable,
+            tokensHeldRaw: tokensHeld,
           },
         };
       } catch (e) {
@@ -363,6 +395,12 @@ export function useEvmBigRed() {
     [send]
   );
 
+  /** claimFromPool() — permissionless; sweeps the vault's pool accrual into it. */
+  const claimFromPool = useCallback(
+    (vault: `0x${string}`) => send(vault, encodeFunctionData({ abi: BIG_RED_ABI, functionName: "claimFromPool" }), 0n),
+    [send]
+  );
+
   const withdrawQuote = useCallback(
     (vault: `0x${string}`, amountWei: bigint) =>
       send(vault, encodeFunctionData({ abi: BIG_RED_ABI, functionName: "withdrawQuote", args: [amountWei] }), 0n),
@@ -394,18 +432,25 @@ export function useEvmBigRed() {
     [send]
   );
 
-  return {
-    /** False until NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM names a deployed launchpad. */
-    available: launchpadAddress() !== null,
-    unavailableReason: evmLaunchpadUnavailableReason(),
-    walletAddress,
-    read,
-    fire,
-    setPool,
-    topUp,
-    pull,
-    withdrawQuote,
-    withdrawTokens,
-    removeLiquidityToCreator,
-  };
+  // ONE object per change of its parts. A fresh literal every render made
+  // every consumer that lists this hook in a dependency array (BigRedCard's
+  // refresh) re-run on every render — an endless chain re-read.
+  return useMemo(
+    () => ({
+      /** False until NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM names a deployed launchpad. */
+      available: launchpadAddress() !== null,
+      unavailableReason: evmLaunchpadUnavailableReason(),
+      walletAddress,
+      read,
+      fire,
+      setPool,
+      topUp,
+      pull,
+      claimFromPool,
+      withdrawQuote,
+      withdrawTokens,
+      removeLiquidityToCreator,
+    }),
+    [walletAddress, read, fire, setPool, topUp, pull, claimFromPool, withdrawQuote, withdrawTokens, removeLiquidityToCreator]
+  );
 }

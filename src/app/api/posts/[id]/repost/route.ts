@@ -76,7 +76,9 @@ export async function POST(
   if (!existing) {
     const post = target; // already fetched above
     if (post) {
-      createNotification({
+      // Awaited: an un-awaited bell can be dropped when the serverless
+      // function freezes after the response (see follow/route.ts).
+      await createNotification({
         recipientId: post.authorId,
         actorId: me.id,
         type: "REPOST",

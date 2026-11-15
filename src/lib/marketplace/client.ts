@@ -548,7 +548,9 @@ export function cancelOffer(key: string, offerId: string) {
 /** Price one or many items. The sweep quotes up to fifty in ONE call. */
 export function quoteBuy(key: string, itemIndexes: number[]) {
   return post<{ quotes: import("./types").MarketBuyQuote[] }>(marketUrl.buy(key), {
-    action: "quote",
+    // The route resolves the action from `?action=` or a body `mode` field —
+    // never `action` — so this must be `mode`, or every quote is BAD_ACTION.
+    mode: "quote",
     itemIndexes,
   });
 }
@@ -563,7 +565,7 @@ export function quoteBuy(key: string, itemIndexes: number[]) {
  *  that silently does nothing is the thing this wiring exists to eliminate. */
 export function executeBuy(key: string, quoteId: string) {
   return post<import("./types").MarketBuyResult>(marketUrl.buy(key), {
-    action: "execute",
+    mode: "execute",
     quoteId,
   });
 }

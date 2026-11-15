@@ -60,13 +60,23 @@ type EmptyReason = "none" | "other" | "signedOut" | "failed" | null;
 interface ActivityApiRow {
   id: string;
   kind: string;
-  ticker: string;
+  /** "Bought $WOJAK" / "Sold $WOJAK" — the only place the ticker travels;
+   *  ActivityVM has no `ticker` field. */
+  title?: string | null;
   amountLabel?: string | null;
   valueUsd?: number | null;
   at: string;
 }
 
 const MAX_ROWS = 40;
+
+/** The ticker an activity row is about, read from its title ("Bought $X").
+ *  Falls back to "TOKEN" — the same word the route uses for an unknown
+ *  launch — rather than letting an undefined reach the render. */
+function tickerOf(a: ActivityApiRow): string {
+  const m = /\$(\S+)\s*$/.exec(a.title ?? "");
+  return m ? m[1] : "TOKEN";
+}
 
 /** THE column template, shared by the header and every row so the four
  *  columns line up down the whole list. Token takes what is left, which puts
@@ -154,7 +164,7 @@ export function SwapsModule() {
           .slice(0, MAX_ROWS)
           .map((a) => ({
             id: a.id,
-            ticker: a.ticker,
+            ticker: tickerOf(a),
             emoji: "",
             side: a.kind === "buy" ? "buy" : "sell",
             amountUsd: a.valueUsd ?? 0,
@@ -277,7 +287,7 @@ export function SwapsModule() {
                 {/* No tile, no ring — the art sits on the same flat tone as
                     everything else in the panel. */}
                 <span className="w-5 shrink-0 text-center text-[14px] leading-none">
-                  {r.emoji || r.ticker.slice(0, 1)}
+                  {r.emoji || (r.ticker ?? "?").slice(0, 1)}
                 </span>
                 <span className="truncate text-[12.5px] font-bold text-white">
                   {r.ticker}

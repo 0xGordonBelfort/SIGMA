@@ -18,9 +18,10 @@
 //
 //   superChatsUsd    REAL   — SuperChat creator share, 75%
 //   predictionFeesUsd REAL  — prediction-market creator fee, 1% on resolve
-//   dexFeesUsdEst    ESTIMATE — volume x bps. Paid straight to the creator's
-//                    wallet and ledgered NOWHERE, so it is arithmetic, not a
-//                    read.
+//   dexFeesUsdEst    ESTIMATE — volume x bps. Credited to the creator's
+//                    ["fee_vault", wallet] PDA (claimable below, through
+//                    FeeVaultClaimCard) and ledgered NOWHERE, so it is
+//                    arithmetic, not a read.
 //   total            all three summed — so the headline MIXES two real legs
 //                    with an estimate and cannot be labelled simply "real".
 //
@@ -39,6 +40,7 @@
 import { cn } from "@/lib/utils";
 import { formatUsd, formatUsd2 } from "@/lib/portfolio/format";
 import type { CreatorEarningsVM } from "@/lib/dashboard/types";
+import { FeeVaultClaimCard } from "./FeeVaultClaimCard";
 
 /** Cents matter under $1,000 — the recurring streams print to the cent
  *  elsewhere ($595.20), and a rounded "$595" here reads as a different
@@ -149,9 +151,13 @@ export function EarningsHero({
           label="DEX swap fees"
           value={earnings?.dexFeesUsdEst ?? null}
           tracked={false}
-          note={`${dexFeeLabel} paid to your wallet, not ledgered`}
+          note={`${dexFeeLabel} credited to your fee vault, not ledgered`}
         />
       </div>
+
+      {/* The withdrawable half of the creator legs: what the chain holds for
+          this wallet in its two ["fee_vault", wallet] PDAs, and the Claim. */}
+      <FeeVaultClaimCard />
 
       {footer}
     </section>

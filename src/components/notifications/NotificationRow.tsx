@@ -358,7 +358,9 @@ function decorate(n: NotificationRowData, viewerId: string): Decorated {
         rgb: "248,113,113",
         summary:
           "subscription payment failed — renew within 24h to keep your badge (your account stays active).",
-        href: "/renew",
+        // Only the USDC payment-failed route emits this, and only for a
+        // personal SOLANA sub — so it is always about the badge, never an org.
+        href: "/renew?kind=matrix",
       };
     case "PRICE_ALERT": {
       // The alerts sweep (every 5 minutes) delivers its ONLY user-facing

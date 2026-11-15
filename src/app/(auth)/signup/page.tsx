@@ -221,6 +221,7 @@ function SignupInner() {
             loading={loading}
             error={error}
             onSubmit={submitAccount}
+            referrer={ref}
           />
         ) : (
           <ProfileStep bootstrapExtras={bootstrapExtras} />
@@ -270,7 +271,7 @@ function OAuthDivider() {
   );
 }
 
-function OAuthButtons() {
+function OAuthButtons({ referrer }: { referrer: string }) {
   const supabase = createClient();
   const [busy, setBusy] = useState<"google" | "apple" | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
@@ -280,7 +281,13 @@ function OAuthButtons() {
     setBusy(provider);
     const { error } = await supabase.auth.signInWithOAuth({
       provider,
-      options: { redirectTo: `${window.location.origin}/auth/callback` },
+      // Carry `?ref=` through the provider round-trip: /auth/callback parks
+      // it in the auth user's metadata, where /api/me/bootstrap reads it.
+      options: {
+        redirectTo: `${window.location.origin}/auth/callback${
+          referrer ? `?ref=${encodeURIComponent(referrer)}` : ""
+        }`,
+      },
     });
     if (error) {
       setOauthError(error.message);
@@ -346,6 +353,7 @@ function AccountStep({
   loading,
   error,
   onSubmit,
+  referrer,
 }: {
   // The tagline is now a free-to-join brand string ("Free to join ·
   // created for creators, by creators."), so there's no price to plumb
@@ -361,6 +369,8 @@ function AccountStep({
   loading: boolean;
   error: string | null;
   onSubmit: (e: React.FormEvent) => void;
+  /** `?ref=` affiliate code, carried through the OAuth round-trip. */
+  referrer: string;
 }) {
   return (
     <>
@@ -398,7 +408,7 @@ function AccountStep({
             error. They do not pretend. */}
         {/* Both render nothing when no provider is enabled, so the email form
             stands alone rather than sitting under an orphaned "or" rule. */}
-        <OAuthButtons />
+        <OAuthButtons referrer={referrer} />
         <OAuthDivider />
 
         <form onSubmit={onSubmit} className="space-y-[13px]">

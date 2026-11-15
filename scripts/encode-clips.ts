@@ -846,28 +846,51 @@ async function processClip(clip: ClipRow): Promise<boolean> {
   try {
     const result = await renderClip(clip, dir);
     const payload = clip.editPayload as unknown as Record<string, unknown>;
-    await prisma.clip.update({
-      where: { id: clip.id },
-      data: {
-        videoUrl: result.videoUrl,
-        ...(result.thumbnailUrl ? { thumbnailUrl: result.thumbnailUrl } : {}),
-        durationSec: result.durationSec,
-        renderStatus: "READY",
-        renderedAt: new Date(),
-        renderError: null,
-        // Render report + original master, kept inside the payload so the
-        // job can always be re-rendered at higher fidelity later.
-        editPayload: {
-          ...payload,
-          _render: {
-            masterUrl: result.masterUrl,
-            renderedAt: new Date().toISOString(),
-            skipped: result.skipped,
-            renderer: "encode-clips/ffmpeg",
-          },
-        } as Prisma.InputJsonValue,
-      },
-    });
+    // ONE transaction: the clip row AND its backing timeline post. The post
+    // was created with the raw master as its media (api/clips route), and
+    // the feed, /video and every quote/repost render post.media[].url — so
+    // updating the Clip alone left followers watching the unedited master
+    // forever while the clips reel showed the edit. Only the media row that
+    // still points at the pre-render source is repointed, so a post whose
+    // media was changed some other way is left alone.
+    const [, postMedia] = await prisma.$transaction([
+      prisma.clip.update({
+        where: { id: clip.id },
+        data: {
+          videoUrl: result.videoUrl,
+          ...(result.thumbnailUrl ? { thumbnailUrl: result.thumbnailUrl } : {}),
+          durationSec: result.durationSec,
+          renderStatus: "READY",
+          renderedAt: new Date(),
+          renderError: null,
+          // Render report + original master, kept inside the payload so the
+          // job can always be re-rendered at higher fidelity later.
+          editPayload: {
+            ...payload,
+            _render: {
+              masterUrl: result.masterUrl,
+              renderedAt: new Date().toISOString(),
+              skipped: result.skipped,
+              renderer: "encode-clips/ffmpeg",
+            },
+          } as Prisma.InputJsonValue,
+        },
+      }),
+      prisma.postMedia.updateMany({
+        // A clip without a backing post (pre-rollout row) matches nothing.
+        where: { postId: clip.postId ?? "", kind: "video", url: clip.videoUrl },
+        data: {
+          url: result.videoUrl,
+          ...(result.thumbnailUrl ? { thumbnailUrl: result.thumbnailUrl } : {}),
+          durationSec: result.durationSec,
+        },
+      }),
+    ]);
+    if (postMedia.count === 0) {
+      console.log(
+        `${TAG} note ${clip.id} — no backing post media still on the master; post left as is`
+      );
+    }
     console.log(
       `${TAG} READY ${clip.id} — ${result.durationSec}s → ${result.videoUrl}` +
         (result.skipped.length ? ` (skipped: ${result.skipped.join(", ")})` : "")

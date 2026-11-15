@@ -35,7 +35,7 @@ router.post("/presence/leave", requireInternalKey, (req, res) => {
 });
 
 router.get("/presence/:roomName", requireInternalKey, (req, res) => {
-  const room = presence.get(req.params.roomName);
+  const room = presence.get(String(req.params.roomName));
   if (!room) return res.json({ count: 0, identities: [] });
   res.json({
     count: room.size,

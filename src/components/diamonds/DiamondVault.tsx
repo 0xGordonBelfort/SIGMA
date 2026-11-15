@@ -108,6 +108,17 @@ function seedReveals(demo: boolean): Reveal[] {
   }));
 }
 
+// "2m" / "1h" / "3d" — the seeded rows' grammar, for real settledAt stamps.
+function agoLabel(iso: string): string {
+  const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return "just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  return `${Math.floor(h / 24)}d`;
+}
+
 // The Hold-Potential meter's target before the server outcome lands — a neutral
 // "analysis in progress" reading, not any tier's real score. Once the scan resolves the
 // meter retargets to the true VAULT_VERDICTS percentage.
@@ -655,7 +666,7 @@ function useVaultDensity(enabled: boolean) {
 
 const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
 
-// The three-dot DiamondActionsMenu + its item lists (REVEAL_MENU_ITEMS = Post / Repost /
+// The three-dot DiamondActionsMenu + its item lists (REVEAL_MENU_ITEMS = Post /
 // Send via DM; SHARE_MENU_ITEMS = Post / Quote Post / React / Send via DM) live in
 // ./DiamondActionsMenu, shared with the Marketplace listing cards.
 
@@ -760,6 +771,39 @@ export function DiamondVault({
   // below never goes stale).
   const demo = useDemoMode();
   const [reveals, setReveals] = useState<Reveal[]>(() => seedReveals(demo));
+  // Real reveals (switch off): every collector's DELIVERED wins from the scan ledger
+  // (GET /api/diamonds/vault/reveals). Merged UNDER any of the viewer's own wins this
+  // session ("you" rows), so a fresh win never gets pushed out by the load landing late.
+  useEffect(() => {
+    if (demo) return;
+    const ac = new AbortController();
+    fetch("/api/diamonds/vault/reveals", { signal: ac.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { reveals?: { id: string; handle: string; tier: string; settledAt: string }[] } | null) => {
+        const rows = (d?.reveals ?? []).filter(
+          (r): r is { id: string; handle: string; tier: DiamondTier; settledAt: string } =>
+            r.tier === "gold" || r.tier === "blue" || r.tier === "green"
+        );
+        if (rows.length === 0) return;
+        setReveals((prev) =>
+          [
+            ...prev.filter((p) => p.handle === "you"),
+            ...rows.map((r, i) => ({
+              // Negative ids never collide with the session counter (starts at 100).
+              id: -(i + 1),
+              handle: r.handle,
+              tier: r.tier,
+              ago: agoLabel(r.settledAt),
+              verified: false,
+            })),
+          ].slice(0, 13)
+        );
+      })
+      .catch(() => {
+        /* the honest empty feed stays */
+      });
+    return () => ac.abort();
+  }, [demo]);
   const [floorRange, setFloorRange] = useState<FloorRange>("24H");
   const [postOpen, setPostOpen] = useState(false); // the Post → Post / Quote Post / React modal
   const [quoteOpen, setQuoteOpen] = useState(false); // PostModal "Quote Post" → quote composer

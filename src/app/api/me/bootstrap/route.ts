@@ -11,6 +11,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { getCurrentUser } from "@/lib/auth";
+import { createClient as createSupabaseServerClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/prisma";
 import { createNotification } from "@/lib/notifications";
 import {
@@ -335,6 +336,27 @@ export async function POST(req: Request) {
   // attribution to whatever code a replayed request happens to carry.
   // Store the original input in referredByCode so we always have a paper
   // trail of what they typed.
+  //
+  // FALLBACK: the auth user's metadata. Email signup writes `referrer` there
+  // at step 1 and /auth/callback writes it for OAuth signups, precisely so
+  // attribution survives a confirmation link opened in another tab/browser
+  // and the /onboarding gate (which has no `?ref=` to send). Nothing used to
+  // read it back, so those referees were never linked. Same first-time +
+  // attach-window gate as a body-supplied code.
+  if (firstTime && withinAttachWindow && !data.referrer?.trim()) {
+    try {
+      const sb = await createSupabaseServerClient();
+      const {
+        data: { user: authUser },
+      } = await sb.auth.getUser();
+      const metaRef = authUser?.user_metadata?.referrer;
+      if (typeof metaRef === "string" && metaRef.trim()) {
+        data = { ...data, referrer: metaRef.trim().slice(0, 40) };
+      }
+    } catch {
+      /* best effort — attribution only */
+    }
+  }
   const referrer =
     firstTime && withinAttachWindow
       ? await resolveReferrer(data.referrer, user.id)

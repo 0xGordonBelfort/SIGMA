@@ -64,6 +64,8 @@ import { useLiquidityWatchlist } from "./liquidityWatchlist";
 import { SwapPanel } from "./SwapPanel";
 import { SwapChartPanel } from "./SwapChartPanel";
 import { PoolChartModal } from "./PoolChartModal";
+import { useRealSigmaLiquidity } from "./useRealSigmaLiquidity";
+import { getConnection } from "@/lib/solanaConfig";
 
 /* ── Formatters ──────────────────────────────────────────────────── */
 
@@ -246,27 +248,44 @@ export function LiquiditySection({
   const showSwap = tab === "swap";
   const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
 
-  // The pool universe and the viewer's positions are fixtures (liquidityMock)
-  // — the viewer's demo switch only; [] otherwise, so the tables show their
-  // empty states and the headline stats read "—" rather than "$0".
+  // The viewer's demo switch ON → the fixture universe (liquidityMock).
+  // OFF → the REAL graduated Sigma DEX pools, read on chain, and the viewer's
+  // real LP stakes from /api/portfolio/lp (useRealSigmaLiquidity). An empty
+  // real list shows the tables' empty states and "—" stats, never "$0".
   const demo = useDemoMode();
-  const pools = useMemo(() => getSigmaPools(demo), [demo]);
-  const positions = useMemo(() => getSigmaPositions(demo), [demo]);
+  const { price: sectionSolUsd } = useSolUsd();
+  const real = useRealSigmaLiquidity(!demo, sectionSolUsd);
+  const demoPools = useMemo(() => getSigmaPools(demo), [demo]);
+  const demoPositions = useMemo(() => getSigmaPositions(demo), [demo]);
+  const pools = demo ? demoPools : real.pools;
+  const positions = demo ? demoPositions : real.positions;
   const hasPools = pools.length > 0;
 
   // Deep-link arrival: open the Add Liquidity modal for the requested pool.
+  // Real data loads asynchronously, so wait for it before deciding; a real
+  // mint outside the listed rows is resolved on its own.
   useEffect(() => {
     if (!addPoolId) return;
+    if (!demo && !real.loaded) return;
     // `addPoolId` may be a canonical pool id (`${mint}-${feeBps}-${type}`) from
     // the feed deep-link, OR a bare token mint from the token-view Add Liquidity
     // button — match either so both entry points open the right pool's modal.
     const pool = pools.find(
       (p) => p.id === addPoolId || p.mint === addPoolId
     );
-    if (pool) setAction({ mode: "add", pool });
     onAddPoolConsumed?.();
+    if (pool) {
+      setAction({ mode: "add", pool });
+      return;
+    }
+    if (demo) return;
+    // Not cancelled on cleanup: consuming the deep link (above) clears
+    // addPoolId and re-runs this effect, which would drop the answer.
+    void real.resolvePool(addPoolId).then((p) => {
+      if (p) setAction({ mode: "add", pool: p });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [addPoolId]);
+  }, [addPoolId, demo, real.loaded]);
   const summary = useMemo(() => getLiquiditySummary(pools), [pools]);
   const posSummary = useMemo(() => getPositionsSummary(positions), [positions]);
   const maxApr = useMemo(() => Math.max(1, ...pools.map((p) => p.apr)), [pools]);
@@ -1478,9 +1497,33 @@ function LiquidityActionDrawer({
       : depositUsd;
   const poolSharePct =
     depositUsd > 0 ? (depositUsd / (pool.tvlUsd + depositUsd)) * 100 : 0;
-  // Mock wallet balance + quick-amount presets (matches the SwapPanel mocks).
-  const quoteBalance = pool.quote === "SOL" ? 4.218 : 820.5;
-  const balanceUsd = quoteBalance * (pool.quote === "SOL" ? solUsd : 1);
+  // Wallet balance. Demo switch ON → the fixture figure (matches the SwapPanel
+  // mocks). OFF → the connected wallet's REAL SOL balance at the live rate;
+  // null (renders "—", MAX disabled) when there is no wallet, the read failed
+  // or the oracle is down — never an invented balance on a real pool.
+  const demoDrawer = useDemoMode();
+  const [walletSol, setWalletSol] = useState<number | null>(null);
+  useEffect(() => {
+    if (demoDrawer || !dex.walletAddress) {
+      setWalletSol(null);
+      return;
+    }
+    let cancelled = false;
+    getConnection()
+      .getBalance(new PublicKey(dex.walletAddress), "confirmed")
+      .then((l) => {
+        if (!cancelled) setWalletSol(l / LAMPORTS_PER_SOL);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [demoDrawer, dex.walletAddress, signature]);
+  const balanceUsd: number | null = demoDrawer
+    ? (pool.quote === "SOL" ? 4.218 : 820.5) * (pool.quote === "SOL" ? solUsd : 1)
+    : pool.quote === "SOL" && walletSol != null && liveSolUsd != null && liveSolUsd > 0
+      ? walletSol * liveSolUsd
+      : null;
   const presets = [25, 100, 250];
   const usd2 = (n: number) =>
     `$${n.toLocaleString(undefined, {
@@ -1688,12 +1731,15 @@ function LiquidityActionDrawer({
               <div className="mt-3 flex items-center justify-between text-[11px]">
                 <span className="text-ink-500">
                   Balance{" "}
-                  <span className="font-bold text-ink-300">{usd2(balanceUsd)}</span>
+                  <span className="font-bold text-ink-300">{balanceUsd == null ? "\u2014" : usd2(balanceUsd)}</span>
                 </span>
                 <button
                   type="button"
-                  onClick={() => setAmount(String(Math.floor(balanceUsd * 100) / 100))}
-                  className="font-extrabold text-[#86efac] transition hover:text-[#4ade80] active:scale-95"
+                  disabled={balanceUsd == null}
+                  onClick={() => {
+                    if (balanceUsd != null) setAmount(String(Math.floor(balanceUsd * 100) / 100));
+                  }}
+                  className="font-extrabold text-[#86efac] transition hover:text-[#4ade80] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   MAX
                 </button>

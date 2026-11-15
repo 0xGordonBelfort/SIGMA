@@ -12,10 +12,12 @@
 // The multiple is `currentMarketCap / calledAtMarketCapUsd` from the
 // indexer. The ONE exception is a FIXTURE subject on a DEMO_MODE build (a
 // mock token never moves): that call climbs on the deterministic seeded
-// curve — see simulateCalloutMultiple. A real call is never simulated, so a
-// simulated climb can't mint a real call's Diamond Points.
+// curve — see simulateCalloutMultiple. A real call is never simulated, and a
+// simulated climb mints no Diamond Points at all (it only moves the watermark
+// the demo board reads).
 
 import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { isCronAuthorized } from "@/lib/cronAuth";
 import { supabaseAdmin } from "@/lib/supabase/server";
@@ -35,6 +37,9 @@ import {
 export const dynamic = "force-dynamic";
 // isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
 export const runtime = "nodejs";
+// Explicit cap (the other crons' 60 s) rather than the plan default, so a
+// slow sweep is cut at a known bound and the next tick picks up the rest.
+export const maxDuration = 60;
 
 async function runResolve() {
   // REAL PRICES (founder 2026-08-30). This used to no-op entirely off
@@ -56,21 +61,40 @@ async function runResolve() {
   // of price — and it was minting real CalloutReward rows into the points
   // balance, real users' calls on real tokens included.
   const now = Date.now();
-  const open = await prisma.callout.findMany({
-    where: { status: "OPEN" },
-    orderBy: { createdAt: "asc" },
-    take: 500,
-    select: {
-      id: true,
-      userId: true,
-      subjectKind: true,
-      subjectId: true,
-      subjectName: true,
-      createdAt: true,
-      lastMultipleAwarded: true,
-      calledAtMarketCapUsd: true,
-    },
-  });
+  // EVERY OPEN ROW, NOT THE 500 OLDEST. This read was `take: 500` with no
+  // cursor, and a callout only leaves OPEN at 50× or after its 7-day window —
+  // so once more than 500 were open at once, every newer call sat behind rows
+  // that were not due and was never priced (missed climb rewards, missed
+  // broadcasts, then priced late at whatever the cap was by then). Paged by a
+  // stable (createdAt, id) cursor, narrow select, with a hard ceiling so a
+  // runaway table cannot blow the function's memory; the processing loop
+  // below has its own time budget and reports what it deferred.
+  const PAGE = 500;
+  const MAX_ROWS = 20_000;
+  const calloutSelect = {
+    id: true,
+    userId: true,
+    subjectKind: true,
+    subjectId: true,
+    subjectName: true,
+    createdAt: true,
+    lastMultipleAwarded: true,
+    calledAtMarketCapUsd: true,
+  } as const;
+  type OpenCallout = Prisma.CalloutGetPayload<{ select: typeof calloutSelect }>;
+  const open: OpenCallout[] = [];
+  for (;;) {
+    const last = open.length > 0 ? open[open.length - 1] : null;
+    const page = await prisma.callout.findMany({
+      where: { status: "OPEN" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: PAGE,
+      ...(last ? { cursor: { id: last.id }, skip: 1 } : {}),
+      select: calloutSelect,
+    });
+    open.push(...page);
+    if (page.length < PAGE || open.length >= MAX_ROWS) break;
+  }
 
   // One batched read of the current market caps for every TOKEN subject in
   // this page — not a per-callout query inside the loop.
@@ -131,9 +155,9 @@ async function runResolve() {
   //
   // Without this, an unpriceable row (a MARKET call, a zero baseline, a token
   // the indexer has no cap for) is skipped forever while staying status OPEN.
-  // The query is `where status OPEN, orderBy createdAt asc, take 500`, so those
-  // permanent skips accumulate at the FRONT of the queue and eventually fill
-  // the whole page — starving every newer callout of a resolve pass. Marking
+  // The read is oldest-first (and was once capped at 500 with no cursor), so
+  // those permanent skips accumulate at the FRONT of the queue — starving
+  // newer callouts of the run's time budget. Marking
   // them RESOLVED at the same deadline a priced callout would hit keeps the
   // window bounded. No reward is written: they never earned one.
   async function retireIfExpired(
@@ -155,8 +179,17 @@ async function runResolve() {
   let awardedRows = 0;
   let pointsAwarded = 0;
   let resolved = 0;
+  // Rows not reached before the time budget ran out — the next tick takes
+  // them. Reported so a backlog is visible rather than silent.
+  let deferredForBudget = 0;
+  // maxDuration is 60 s; stop starting new rows with headroom to respond.
+  const RUN_BUDGET_MS = 45_000;
 
   for (const c of open) {
+    if (Date.now() - now > RUN_BUDGET_MS) {
+      deferredForBudget++;
+      continue;
+    }
     try {
       const calledAtMs = c.createdAt.getTime();
 
@@ -164,9 +197,22 @@ async function runResolve() {
       // demo board still animates. Every real call — whatever the flag — is
       // priced from real indexed data or is not priced.
       let multiple: number;
+      // A SIMULATED CLIMB EARNS NOTHING. The seeded curve rises regardless of
+      // price, and its CalloutReward rows were summed into the caller's real
+      // balance — a beta user calling a fixture token collected up to ~9,100
+      // fabricated Diamond Points. The watermark still advances; no reward
+      // row is written and no "climb" toast is sent, because there is nothing
+      // real to celebrate. The demo callout board animates BOTH columns off
+      // the watermark: bestMultiple reads it directly, and with fixture
+      // subjects included /api/callouts/leaderboard derives a fixture call's
+      // points as calculateCalloutReward(lastMultipleAwarded) — the 1x base
+      // plus the full climb, exactly what a real call's ledger sums to —
+      // instead of summing reward rows, so points and multiple stay in step.
+      let simulated = false;
       if (isFixtureSubject(c)) {
         multiple = simulateCalloutMultiple(c.id, calledAtMs, now);
         pricedSimulated++;
+        simulated = true;
       } else {
         // MARKET calls measure from marketPriceCents, not a market cap, and
         // there is no current-price feed for them here — they are left OPEN
@@ -212,7 +258,7 @@ async function runResolve() {
 
       let delta = 0;
       if (m > c.lastMultipleAwarded) {
-        delta = calloutRewardDelta(c.lastMultipleAwarded, m);
+        delta = simulated ? 0 : calloutRewardDelta(c.lastMultipleAwarded, m);
         updates.lastMultipleAwarded = m;
       }
 
@@ -292,7 +338,9 @@ async function runResolve() {
 
   return NextResponse.json({
     ok: true,
-    processed: open.length,
+    processed: open.length - deferredForBudget,
+    // Open rows left for the next tick because this run hit its time budget.
+    deferredForBudget,
     awardedRows,
     pointsAwarded,
     resolved,

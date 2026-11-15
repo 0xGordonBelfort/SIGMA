@@ -30,8 +30,9 @@ import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 import {
   useLedgerBalance,
   microUsdToDisplay,
+  invalidateLedgerBalance,
 } from "@/lib/ledger/useLedgerBalance";
-import { usePositions } from "@/lib/execution/usePositions";
+import { usePositions, invalidatePositions } from "@/lib/execution/usePositions";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
   PortfolioData,
@@ -198,10 +199,19 @@ export function PortfolioView({
   }>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadNonce, setLoadNonce] = useState(0);
+  // The collectibles leg fails ON ITS OWN. Its route answers 502 when the DAS
+  // index or the Mint catalog read fails — a third-party index and an
+  // ops-gated read, so the likeliest outage on the page. Folding it into the
+  // all-or-nothing rule below blanked net worth, Tokens, Liquidity and
+  // Activity over a collectibles hiccup; now the three money legs commit and
+  // only the Collectibles slice shows its own error + Retry.
+  const [collectiblesFailed, setCollectiblesFailed] = useState(false);
+  const [collectiblesNonce, setCollectiblesNonce] = useState(0);
   useEffect(() => {
     if (!wallet.ready || !wallet.address) {
       setReal(null);
       setLoadFailed(false);
+      setCollectiblesFailed(false);
       return;
     }
     let cancelled = false;
@@ -225,7 +235,7 @@ export function PortfolioView({
       // data" chip) and surface an inline error + Retry — mirroring
       // PanelDashboardTab's summaryFailed rule instead of silently
       // asserting "no holdings" as authoritative fact.
-      if (h == null || l == null || a == null || c == null) {
+      if (h == null || l == null || a == null) {
         // Under the viewer's demo switch the sample is still on screen and is
         // the point of the page — a red "couldn't load" banner over a working
         // preview is noise, so the failure is swallowed and the sample simply
@@ -234,17 +244,60 @@ export function PortfolioView({
         return;
       }
       setLoadFailed(false);
-      setReal({
+      // Collectibles-only failure: commit the rest, keep the last collectibles
+      // we showed (none on a first load), flag the slice. Under the demo
+      // switch the sample collectibles stay on screen, so no error there.
+      setCollectiblesFailed(c == null && !demo);
+      setReal((prev) => ({
         tokens: Array.isArray(h?.tokens) ? h.tokens : [],
         lpPositions: Array.isArray(l?.lpPositions) ? l.lpPositions : [],
         activity: Array.isArray(a?.activity) ? a.activity : [],
-        collectibles: Array.isArray(c?.collectibles) ? c.collectibles : [],
-      });
+        collectibles:
+          c == null
+            ? (prev?.collectibles ?? [])
+            : Array.isArray(c?.collectibles)
+              ? c.collectibles
+              : [],
+      }));
     });
     return () => {
       cancelled = true;
     };
   }, [wallet.ready, wallet.address, loadNonce, demo]);
+
+  // Collectibles-only Retry: refetches just that leg and patches it in, so a
+  // retry never re-reads (or re-risks) the legs that already loaded.
+  useEffect(() => {
+    if (collectiblesNonce === 0 || !wallet.ready || !wallet.address) return;
+    let cancelled = false;
+    void fetch("/api/portfolio/collectibles")
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((c) => {
+        if (cancelled) return;
+        if (c == null) {
+          setCollectiblesFailed(!demo);
+          return;
+        }
+        setCollectiblesFailed(false);
+        setReal((prev) =>
+          prev
+            ? {
+                ...prev,
+                collectibles: Array.isArray(c?.collectibles)
+                  ? c.collectibles
+                  : [],
+              }
+            : prev
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [collectiblesNonce, wallet.ready, wallet.address, demo]);
+  const retryCollectibles = collectiblesFailed
+    ? () => setCollectiblesNonce((n) => n + 1)
+    : undefined;
 
   // Effective view data: the real read layers replace the demo sample once
   // loaded. Collectibles aren't USD-valued yet (needs a diamond floor feed), so
@@ -327,13 +380,23 @@ export function PortfolioView({
   // empty model's confident "No token holdings yet".
   const holdingsPending = unread && !!wallet.address;
 
+  // UNPRICED holdings (no indexed price yet — TokenHoldingVM.unpriced) carry 0
+  // placeholders, not values. They stay OUT of the sum and the weighted change,
+  // and the hero says so ("Excludes …") rather than folding in a fake $0.
+  const unpricedTokens = useMemo(
+    () => tokens.filter((t) => t.unpriced).length,
+    [tokens]
+  );
   const tokensUsd = useMemo(
-    () => tokens.reduce((s, t) => s + t.valueUsd, 0),
+    () => tokens.reduce((s, t) => (t.unpriced ? s : s + t.valueUsd), 0),
     [tokens]
   );
   const tokenChange = useMemo(() => {
     if (tokensUsd === 0) return 0;
-    return tokens.reduce((s, t) => s + t.valueUsd * t.change24hPct, 0) / tokensUsd;
+    return (
+      tokens.reduce((s, t) => (t.unpriced ? s : s + t.valueUsd * t.change24hPct), 0) /
+      tokensUsd
+    );
   }, [tokens, tokensUsd]);
   // null = at least one LP position could not be valued (oracle down). Folding
   // it in as 0 would shorten net worth by the whole LP leg while the headline
@@ -403,6 +466,13 @@ export function PortfolioView({
     // one case where the client's own oracle read succeeded and only the LP
     // route's did not.
     incomplete.push("the value of your LP positions, which couldn't be priced");
+  }
+  if (!unread && unpricedTokens > 0) {
+    incomplete.push(
+      `${unpricedTokens} token${unpricedTokens === 1 ? "" : "s"} that ${
+        unpricedTokens === 1 ? "isn't" : "aren't"
+      } priced yet`
+    );
   }
   if (live && unvaluedPositions > 0) {
     incomplete.push(
@@ -515,7 +585,18 @@ export function PortfolioView({
           </button>
           <button
             type="button"
-            onClick={() => void wallet.refresh()}
+            // Refresh EVERYTHING the page read, not just SOL: the four
+            // /api/portfolio reads (loadNonce), the USD ledger and the
+            // cross-chain positions — both behind short shared caches, so
+            // those are dropped first or the refresh would reuse them.
+            onClick={() => {
+              void wallet.refresh();
+              setLoadNonce((n) => n + 1);
+              invalidateLedgerBalance();
+              void ledger.refresh();
+              invalidatePositions();
+              void positions.refresh();
+            }}
             aria-label="Refresh balances"
             className="grid h-9 w-9 place-items-center rounded-xl border border-[#232723] text-ink-300 transition-colors hover:bg-[#1e221e]"
           >
@@ -641,10 +722,16 @@ export function PortfolioView({
               ))}
             </div>
             <div className="mt-3.5 flex gap-2">
+              {/* fundWallet() returns silently with no address (usePrivyWallet
+                  asks callers to gate on wallet.address), so a walletless or
+                  still-provisioning user gets a disabled button that says why
+                  instead of a click that does nothing. */}
               <HeroAction
                 icon={<ArrowDownLeft size={15} />}
                 label="Deposit"
                 onClick={() => void wallet.fundWallet()}
+                disabled={!wallet.address}
+                title={wallet.address ? undefined : "Wallet not connected yet"}
               />
               <HeroAction
                 icon={<ArrowUpRight size={15} />}
@@ -696,7 +783,13 @@ export function PortfolioView({
         <KpiTile
           label="Token holdings"
           value={unread ? "\u2014" : formatUsd(tokensUsd)}
-          sub={unread ? "\u2014" : formatPct(tokenChange)}
+          sub={
+            unread
+              ? "\u2014"
+              : unpricedTokens > 0
+                ? `${formatPct(tokenChange)} · excl. ${unpricedTokens} unpriced`
+                : formatPct(tokenChange)
+          }
           subClass={unread ? "text-ink-400" : deltaColor(tokenChange)}
         />
         <KpiTile
@@ -715,7 +808,11 @@ export function PortfolioView({
         />
         <KpiTile
           label="Collectibles"
-          value={unread ? "\u2014" : `${viewData.collectibles.length} NFTs`}
+          value={
+            unread || collectiblesFailed
+              ? "\u2014"
+              : `${viewData.collectibles.length} NFTs`
+          }
           // No diamond floor feed: only the sample carries a floor (> 0). The
           // real path (and the zeroed slot once real collectibles land) is
           // unknown, so "—", never "floor $0.00".
@@ -740,10 +837,21 @@ export function PortfolioView({
         <HoldingsPending failed={loadFailed} />
       ) : (
         <>
-          {tab === "overview" && <OverviewPanel data={viewData} onTab={setTab} />}
+          {tab === "overview" && (
+            <OverviewPanel
+              data={viewData}
+              onTab={setTab}
+              onRetryCollectibles={retryCollectibles}
+            />
+          )}
           {tab === "tokens" && <TokensPanel data={viewData} />}
           {tab === "diamonds" && <DiamondsPanel data={viewData} />}
-          {tab === "collectibles" && <CollectiblesPanel data={viewData} />}
+          {tab === "collectibles" && (
+            <CollectiblesPanel
+              data={viewData}
+              onRetryCollectibles={retryCollectibles}
+            />
+          )}
           {tab === "liquidity" && <LiquidityPanel data={viewData} />}
           {tab === "activity" && <ActivityPanel data={viewData} />}
         </>
@@ -844,15 +952,21 @@ function HeroAction({
   icon,
   label,
   onClick,
+  disabled,
+  title,
 }: {
   icon: React.ReactNode;
   label: string;
   onClick?: () => void;
+  disabled?: boolean;
+  title?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
+      title={title}
       /* Green, matching the left nav's Create CTA (founder 2026-10-11).
          ⚠️ green-* CLASSES, NEVER HEX — and this card is otherwise all
          literal hex, so the temptation is real. TwoToneTheme deliberately
@@ -868,7 +982,7 @@ function HeroAction({
 
          The hairline border is dropped — a near-black 1px line around a
          solid green fill reads as a smudge, not an edge. */
-      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-green-500 px-2.5 py-1.5 text-[12px] font-extrabold tracking-tight text-black transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 hover:bg-green-400 active:translate-y-0 active:scale-[0.97]"
+      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-green-500 px-2.5 py-1.5 text-[12px] font-extrabold tracking-tight text-black transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 hover:bg-green-400 active:translate-y-0 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:bg-green-500"
     >
       {icon}
       {label}

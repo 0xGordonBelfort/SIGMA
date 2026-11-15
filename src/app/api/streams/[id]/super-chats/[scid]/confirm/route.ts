@@ -55,6 +55,22 @@ export async function POST(
   if (sc.method !== "USDC") {
     return NextResponse.json({ error: "WRONG_METHOD" }, { status: 400 });
   }
+  // A settled row is final. Re-confirming a PAID row with the SAME signature
+  // is an idempotent retry (the client retries on lag); anything else — a
+  // different signature on a PAID row, or any non-PENDING row — is refused,
+  // so a recorded txHash can never be swapped and the tip never re-broadcast.
+  if (sc.status !== "PENDING") {
+    if (sc.status === "PAID" && sc.txHash === txHash) {
+      const row = await prisma.superChat.findUnique({
+        where: { id: sc.id },
+        include: {
+          sender: { select: { id: true, username: true, avatarUrl: true } },
+        },
+      });
+      return NextResponse.json({ superChat: row });
+    }
+    return NextResponse.json({ error: "ALREADY_SETTLED" }, { status: 409 });
+  }
 
   // One on-chain payment funds at most one super chat…
   const reused = await prisma.superChat.findFirst({
@@ -98,13 +114,13 @@ export async function POST(
   // PAYMENT_NOT_VERIFIED. Rows created before that column existed fall back
   // to re-deriving, which is the previous behavior verbatim.
   const creatorWallet =
-    (sc as any).creatorWallet ||
-    (stream as any).superChatReceiverWallet ||
+    sc.creatorWallet ||
+    stream.superChatReceiverWallet ||
     (stream.creator ? payoutWallet(stream.creator) : null) ||
     process.env.SOLANA_TREASURY_ADDRESS ||
     null;
   const platformWallet = process.env.SOLANA_TREASURY_ADDRESS ?? null;
-  const charityWallet = (stream as any).charityWalletAddress ?? null;
+  const charityWallet = stream.charityWalletAddress ?? null;
 
   // Fail closed on rows with no recorded split (pre-split legacy rows) — a
   // zero expectation would verify against any successful transaction.
@@ -115,18 +131,47 @@ export async function POST(
     );
   }
 
+  // Each entry is one acceptable recipient set; the payment verifies if it
+  // satisfies ANY of them. Only legacy CHARITY rows (below) carry two.
+  const expectedSets: { ownerAddress: string; minUsdc: number }[][] = [];
   const expected: { ownerAddress: string; minUsdc: number }[] = [];
   if (sc.platformAmountCents === 0) {
-    if (!charityWallet) {
+    // Verify against the charity destination QUOTED at creation (recorded on
+    // the row's creatorWallet), never the stream's live value — a host edit
+    // in between must neither strand a valid payment nor retarget it.
+    //
+    // LEGACY ROWS: before that change, POST wrote the HOST-side resolution
+    // into creatorWallet for every USDC tip, charity included, while the
+    // money went to the charity wallet. Such a row's recorded value equals
+    // the host-side wallet, not where the viewer paid. When that's the case
+    // (or nothing was recorded) the live charity wallet is also accepted —
+    // otherwise those PENDING rows could never confirm.
+    const hostSide =
+      stream.superChatReceiverWallet ||
+      (stream.creator ? payoutWallet(stream.creator) : null) ||
+      process.env.SOLANA_TREASURY_ADDRESS ||
+      null;
+    const recorded = sc.creatorWallet || null;
+    const candidates: string[] = [];
+    if (recorded) candidates.push(recorded);
+    if (
+      charityWallet &&
+      charityWallet !== recorded &&
+      (!recorded || recorded === hostSide)
+    ) {
+      candidates.push(charityWallet);
+    }
+    if (candidates.length === 0) {
       return NextResponse.json(
         { error: "NO_RECEIVER_WALLET_CONFIGURED" },
         { status: 500 }
       );
     }
-    expected.push({
-      ownerAddress: charityWallet,
-      minUsdc: sc.creatorAmountCents / 100,
-    });
+    for (const ownerAddress of candidates) {
+      expectedSets.push([
+        { ownerAddress, minUsdc: sc.creatorAmountCents / 100 },
+      ]);
+    }
   } else {
     if (!creatorWallet || !platformWallet) {
       return NextResponse.json(
@@ -142,6 +187,7 @@ export async function POST(
       ownerAddress: platformWallet,
       minUsdc: sc.platformAmountCents / 100,
     });
+    expectedSets.push(expected);
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -178,9 +224,14 @@ export async function POST(
   // (NEXT_PUBLIC_SOLANA_NETWORK), so no real funds are reachable today; this
   // becomes real money the moment that flag flips, and it should be closed
   // before it does.
-  let verified: boolean;
+  let verified = false;
   try {
-    verified = await verifyUsdcTransfers(txHash, expected);
+    for (const set of expectedSets) {
+      if (await verifyUsdcTransfers(txHash, set)) {
+        verified = true;
+        break;
+      }
+    }
   } catch {
     // Fail closed — an RPC outage must never mint a PAID super chat.
     return NextResponse.json(

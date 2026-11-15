@@ -527,6 +527,7 @@ function SnapshotPublisher({
       data,
       value,
       sponsor,
+      gas,
     }: EvmEoaSendArgs): Promise<`0x${string}`> => {
       // Privy BROADCASTS here and returns only a hash — it never hands back
       // signed bytes. So the pre-broadcast message binding used on the
@@ -540,6 +541,8 @@ function SnapshotPublisher({
           data,
           value: `0x${value.toString(16)}`,
           chainId: evmChainId,
+          // Only when the caller set one: omitted, Privy estimates as before.
+          ...(gas !== undefined ? { gasLimit: `0x${gas.toString(16)}` } : {}),
         },
         { address, sponsor }
       );

@@ -1,13 +1,15 @@
 // Mint a LiveKit access token for the current user.
 // In hybrid mode, this proxies to the standalone Express realtime server,
 // which is the canonical token issuer. Falls back to local issuance if
-// NEXT_PUBLIC_REALTIME_SERVER_URL is unset.
+// NEXT_PUBLIC_REALTIME_SERVER_URL or INTERNAL_API_KEY is unset (no
+// service-role fallback — see src/lib/internalKey.ts).
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createLiveKitToken } from "@/lib/livekit";
 import { walletHoldsSplMint } from "@/lib/solana";
+import { internalKey, internalUrl } from "@/lib/internalKey";
 import {
   getCreatorSubSettings,
   getStreamSubscriberGates,
@@ -259,26 +261,25 @@ export async function POST(
     isCreator: stream.creatorId === user.id,
   });
 
-  // Optionally proxy to Express server
-  const realtimeServer = process.env.NEXT_PUBLIC_REALTIME_SERVER_URL;
-  if (realtimeServer) {
+  // Optionally proxy to Express server. Both the URL and the shared secret
+  // must be configured (and the URL must be https: or localhost in
+  // production) — otherwise skip the proxy and issue locally, the same
+  // known-quiet path as an unset NEXT_PUBLIC_REALTIME_SERVER_URL.
+  const realtimeServer = internalUrl(
+    process.env.NEXT_PUBLIC_REALTIME_SERVER_URL
+  );
+  const sidecarKey = internalKey();
+  if (realtimeServer && sidecarKey) {
     try {
       const r = await fetch(`${realtimeServer}/livekit/token`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          // Must mirror the sidecar's own precedence (INTERNAL_API_KEY first,
-          // service-role only as the legacy fallback — see
-          // server/src/middleware/auth.ts). Hardcoding the service-role key
-          // here meant deploying a narrowly-scoped INTERNAL_API_KEY on the
-          // sidecar silently 401'd this caller, which then fell through to
-          // local issuance instead of failing loudly. The service-role key
-          // bypasses all row-level security, so set INTERNAL_API_KEY and
-          // retire the fallback everywhere it appears.
-          "x-internal-key":
-            process.env.INTERNAL_API_KEY ??
-            process.env.SUPABASE_SERVICE_ROLE_KEY ??
-            "",
+          // INTERNAL_API_KEY only — the SUPABASE_SERVICE_ROLE_KEY fallback
+          // is gone on both ends (see src/lib/internalKey.ts and
+          // server/src/middleware/auth.ts). The service-role key bypasses
+          // all row-level security and must never ride an HTTP header.
+          "x-internal-key": sidecarKey,
         },
         body: JSON.stringify({
           identity: user.username,

@@ -148,7 +148,7 @@ import { resolveSniperPlan } from "@/lib/launchpad/sniperMode";
 import { ASSUMED_COMPUTE_UNITS } from "@/lib/priorityFee";
 import { EXPLORER_CLUSTER_PARAM, getConnection } from "@/lib/solanaConfig";
 import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { associatedTokenAddressFor } from "@/lib/solana/quickSell";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
 import {
   searchMagicEdenCollections,
@@ -15428,7 +15428,10 @@ function BuySellButton({
     if (!walletAddress || !mintAddress) return;
     (async () => {
       try {
-        const ata = getAssociatedTokenAddressSync(
+        // Token-2022 aware: every post-pivot launch mint is Token-2022,
+        // whose ATA differs from the legacy SPL-Token one.
+        const ata = await associatedTokenAddressFor(
+          getConnection(),
           new PublicKey(mintAddress),
           new PublicKey(walletAddress)
         );

@@ -15,7 +15,11 @@ export default async function OrgsPage() {
   const [owned, memberships] = await Promise.all([
     prisma.organization.findMany({
       where: { ownerId: user.id },
-      include: { _count: { select: { members: true } } },
+      // ACTIVE members only — removed rows are soft-deleted and must not
+      // inflate the "N members" figure (billing counts ACTIVE only).
+      include: {
+        _count: { select: { members: { where: { status: "ACTIVE" } } } },
+      },
       orderBy: { createdAt: "desc" },
     }),
     prisma.organizationMember.findMany({

@@ -22,13 +22,28 @@ import {
   demoNotifications,
   type NotificationRowData,
 } from "@/lib/demoNotifications";
+import Link from "next/link";
 import { NotificationRow } from "@/components/notifications/NotificationRow";
+
+/** Rows per page. Older pages are server-rendered through `?before=<ISO>`
+ *  (keyset on createdAt) — NotificationRow pulls in server-only modules, so
+ *  the paging stays on the server instead of a client list. */
+const PAGE_SIZE = 50;
 
 export const dynamic = "force-dynamic";
 
-export default async function NotificationsPage() {
+export default async function NotificationsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ before?: string }>;
+}) {
   const me = await requireUser();
   const demo = await getDemoMode();
+  // Older page: everything strictly before this instant. An unparseable
+  // value is ignored (first page) rather than 500ing the bell.
+  const { before: beforeRaw } = await searchParams;
+  const beforeAt = beforeRaw ? new Date(beforeRaw) : null;
+  const before = beforeAt && !Number.isNaN(beforeAt.getTime()) ? beforeAt : null;
   // With the switch off, CALLOUT rows about a FIXTURE subject (a call an
   // admin made on demo content — src/lib/callouts/fixtureSubject.ts) stay
   // out: that token or market does not exist for this viewer. POST
@@ -42,12 +57,13 @@ export default async function NotificationsPage() {
   const rows = await prisma.notification.findMany({
     where: {
       recipientId: me.id,
+      ...(before ? { createdAt: { lt: before } } : {}),
       ...(fixtureIds.length > 0
         ? { OR: [{ calloutId: null }, { calloutId: { notIn: fixtureIds } }] }
         : {}),
     },
     orderBy: { createdAt: "desc" },
-    take: 50,
+    take: PAGE_SIZE,
     include: {
       actor: {
         select: {
@@ -137,7 +153,8 @@ export default async function NotificationsPage() {
     // in because the SIGMA-BADGE renewal fixture must be self-actored
     // (actorId === recipientId) to land on the badge branch, exactly like
     // its real emitter.
-    ...demoNotifications(me, demo),
+    // (First page only — fixtures are not history to page through.)
+    ...(before ? [] : demoNotifications(me, demo)),
   ].sort(
     (a, b) =>
       new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -201,6 +218,29 @@ export default async function NotificationsPage() {
                 </div>
               </section>
             ) : null
+          )}
+        </div>
+      )}
+      {/* Anything older than the newest page used to be unreachable. */}
+      {(rows.length === PAGE_SIZE || before) && (
+        <div className="mt-4 flex items-center justify-between gap-3">
+          {before ? (
+            <Link
+              href="/notifications"
+              className="rounded-2xl border border-ink-700 px-4 py-2 text-[13px] font-bold text-ink-300 transition hover:bg-white/5 hover:text-white"
+            >
+              Back to latest
+            </Link>
+          ) : (
+            <span />
+          )}
+          {rows.length === PAGE_SIZE && (
+            <Link
+              href={`/notifications?before=${encodeURIComponent(rows[rows.length - 1].createdAt.toISOString())}`}
+              className="rounded-2xl border border-ink-700 px-4 py-2 text-[13px] font-bold text-ink-300 transition hover:bg-white/5 hover:text-white"
+            >
+              Older notifications
+            </Link>
           )}
         </div>
       )}

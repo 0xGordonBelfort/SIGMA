@@ -107,3 +107,66 @@ export async function getAuctions(viewerId: string | null, demo: boolean): Promi
     return demo ? demoAuctions() : [];
   }
 }
+
+/** An auction the viewer WON — the board above loads LIVE rows only, so once
+ *  an auction settled it vanished, and a winner without the URL could not
+ *  find it before the 3-day claim window lapsed (audit F183). */
+export interface WonAuctionVM {
+  id: string;
+  title: string;
+  imageUrl: string | null;
+  glyph: string;
+  kind: AuctionVM["kind"];
+  currency: AuctionCurrency;
+  /** Display units (toDisplay), like the board's figures. */
+  winningBid: number | null;
+  claimedAt: string | null;
+  claimExpiresAt: string | null;
+}
+
+/** The viewer's wins from the last 30 days, unrecorded (and still open)
+ *  first. Read-only; [] for a signed-out viewer or on a read failure. */
+export async function getWonAuctions(viewerId: string | null): Promise<WonAuctionVM[]> {
+  if (!viewerId) return [];
+  try {
+    const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const rows = await prisma.auction.findMany({
+      // SETTLED is where an escrowed (on-chain) auction lands once `settle`
+      // delivers; ENDED is the diamonds ledger path.
+      where: { winnerUserId: viewerId, status: { in: ["ENDED", "SETTLED"] }, endsAt: { gte: since } },
+      orderBy: { endsAt: "desc" },
+      take: 20,
+      select: {
+        id: true,
+        title: true,
+        imageUrl: true,
+        glyph: true,
+        kind: true,
+        currency: true,
+        winningBid: true,
+        claimedAt: true,
+        claimExpiresAt: true,
+      },
+    });
+    const now = Date.now();
+    const open = (r: (typeof rows)[number]) =>
+      !r.claimedAt && (!r.claimExpiresAt || r.claimExpiresAt.getTime() > now);
+    return rows
+      .map((r) => ({ r, open: open(r) }))
+      .sort((a, b) => Number(b.open) - Number(a.open))
+      .map(({ r }) => ({
+        id: r.id,
+        title: r.title,
+        imageUrl: r.imageUrl,
+        glyph: r.glyph,
+        kind: r.kind,
+        currency: r.currency as AuctionCurrency,
+        winningBid: r.winningBid == null ? null : toDisplay(r.winningBid, r.currency as AuctionCurrency),
+        claimedAt: r.claimedAt?.toISOString() ?? null,
+        claimExpiresAt: r.claimExpiresAt?.toISOString() ?? null,
+      }));
+  } catch (err) {
+    console.warn("[auctions] getWonAuctions failed:", err instanceof Error ? err.message : err);
+    return [];
+  }
+}

@@ -9,6 +9,7 @@
 // sniper preset implies is derived in sniperMode.ts.
 
 import { useEffect, useState } from "react";
+import { DEFAULT_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 
 export type PresetId = "P1" | "P2" | "P3";
 
@@ -46,7 +47,7 @@ const DEFAULT: TradePresetsState = {
   active: "P1",
   instantBuy: true,
   presets: {
-    P1: { id: "P1", amountUsd: 150, slippagePct: 20, priorityFeeSol: 0.003, sniper: false },
+    P1: { id: "P1", amountUsd: 150, slippagePct: DEFAULT_SLIPPAGE_PCT, priorityFeeSol: 0.003, sniper: false },
     P2: { id: "P2", amountUsd: 300, slippagePct: 15, priorityFeeSol: 0.008, sniper: false },
     P3: { id: "P3", amountUsd: 750, slippagePct: 10, priorityFeeSol: 0.02, sniper: false },
   },

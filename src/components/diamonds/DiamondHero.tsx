@@ -224,7 +224,7 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
             <Stat
               label="24h volume"
               value={
-                heroSolUsd != null
+                heroSolUsd != null && stats.volume24hSol != null
                   ? `$${(stats.volume24hSol * heroSolUsd).toFixed(2)}`
                   : "—"
               }

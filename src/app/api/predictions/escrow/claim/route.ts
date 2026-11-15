@@ -10,7 +10,7 @@ import { NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { decodePosition } from "@/lib/escrow/programs";
+import { decodeMarket, decodePosition } from "@/lib/escrow/programs";
 import { verifyEscrowTxTouches } from "@/lib/escrow/verifyTx";
 import { SOLANA_RPC_URL as SOLANA_RPC_URL_CONFIG } from "@/lib/solanaConfig";
 import { gateFor } from "@/lib/predictions/oracle/service";
@@ -74,6 +74,9 @@ export async function POST(req: Request) {
       poolNoRaw: true,
       platformFeeBps: true,
       creatorFeeBps: true,
+      // The fee the chain actually took, as the resolve mirror recorded it.
+      feePlatformRaw: true,
+      feeCreatorRaw: true,
     },
   });
   if (!market) {
@@ -185,16 +188,40 @@ export async function POST(req: Request) {
     }
   }
 
-  // Payout math mirrors the on-chain resolve/claim (programs/prediction-escrow
-  // math.rs): two floored fee cuts off the pot, then pro-rata over the winning
-  // pool. Pools + fee bps come from the market row mirrored at resolve time.
-  const pot = market.poolYesRaw + market.poolNoRaw;
+  // Payout math mirrors the on-chain claim (programs/prediction-escrow
+  // lib.rs `claim`): distributable = pot − market.fee_total, then pro-rata
+  // over the winning pool. The FEE IS READ, NEVER RECOMPUTED: the program
+  // charges the Config's bps at RESOLVE time, and update_config can move them
+  // after the market row snapshotted its own bps at create — recomputing from
+  // the row recorded payouts the chain never paid. Source order: the live
+  // Market account (fee_total + pools), then the resolve mirror's recorded
+  // fee, and only for a row older than both the create-time bps.
+  let poolYes = market.poolYesRaw;
+  let poolNo = market.poolNoRaw;
+  let feeTotal: bigint | null = null;
+  try {
+    const acc = await connection.getAccountInfo(marketPda, "confirmed");
+    const onchain = acc ? decodeMarket(acc.data) : null;
+    if (onchain) {
+      poolYes = onchain.poolYes;
+      poolNo = onchain.poolNo;
+      feeTotal = onchain.feeTotal;
+    }
+  } catch {
+    // An unreadable account (closed after the claim grace, or an RPC blip)
+    // falls through to the recorded figures below.
+  }
+  if (feeTotal === null && market.feePlatformRaw !== null && market.feeCreatorRaw !== null) {
+    feeTotal = market.feePlatformRaw + market.feeCreatorRaw;
+  }
+  const pot = poolYes + poolNo;
   const fee = market.voided
     ? 0n
-    : (pot * BigInt(market.platformFeeBps)) / 10_000n +
-      (pot * BigInt(market.creatorFeeBps)) / 10_000n;
+    : feeTotal ??
+      (pot * BigInt(market.platformFeeBps)) / 10_000n +
+        (pot * BigInt(market.creatorFeeBps)) / 10_000n;
   const distributable = pot - fee;
-  const winningPool = side === "YES" ? market.poolYesRaw : market.poolNoRaw;
+  const winningPool = side === "YES" ? poolYes : poolNo;
 
   const settledAt = new Date();
   // claimTxHash is @unique. On an idempotent retry of an already-settled

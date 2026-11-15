@@ -42,6 +42,7 @@ import {
   isValidAddressFor,
   type SigmaChain,
 } from "@/lib/wallets/chains";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
 
 const CARD = "rounded-2xl border border-ink-700 bg-ink-800";
 /** Robinhood is reachable by the rail but has no exchange, so anything bought
@@ -243,7 +244,8 @@ export function CrossChainBuy() {
               chain,
               token: token.trim(),
               amountMicroUsd: amountMicro,
-              slippagePct: 1,
+              // The active trade preset: the same toggle every chain uses.
+              slippagePct: getActivePreset().slippagePct,
             })
           }
           className={cn(

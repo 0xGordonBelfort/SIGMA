@@ -32,7 +32,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
+import { launchTradeChain, solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   AlarmClock,
@@ -405,6 +405,9 @@ export function LaunchpadPageLayout({
     [liveFair, livePresales]
   );
   const [createOpen, setCreateOpen] = useState(false);
+  // The chain a ?create= deep link asked for (`&chain=robinhood` from
+  // /create) — read once with the param, before it is stripped (audit F150).
+  const [createChain, setCreateChain] = useState<"solana" | "robinhood">("solana");
   // Trigger for the Sigma Predictions suggest-market drawer, flipped
   // on when the universal left-nav Create menu routes here with
   // ?create=prediction. Reset by the child once consumed.
@@ -751,6 +754,17 @@ export function LaunchpadPageLayout({
       const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
       const isAmm = entry.launch.phase === "graduated";
       const venue = isAmm ? dex : sigma;
+      // A REAL Robinhood launch is not a demo row. Without this, an 0x mint
+      // with the Solana venue unconfigured fell into the stub branch below and
+      // was called a "demo board"; with it configured, the user got a Solana
+      // wallet connect and a "Buying…" toast before the chain guard refused.
+      // Phase 1 trades Robinhood on the token page only — say so, up front.
+      if (!isMockEntry && launchTradeChain(entry.launch.mint) === "evm") {
+        flashItemToast(
+          `Fast Buy $${entry.launch.ticker} — trading a Robinhood token here isn’t available yet. Open the token page to trade it.`
+        );
+        return;
+      }
       if (!venue.configured || isMockEntry || !(usdAmount > 0)) {
         // Quick buy — stubbed for mock mints (no server buy path). Honest
         // on-screen feedback via the house bottom-center toast (the same
@@ -851,8 +865,10 @@ export function LaunchpadPageLayout({
   //   • callout    → Sigma Terminal board (calls are made on a token
   //                  you pick there; there's no subject-less composer)
   const createParam = searchParams.get("create");
+  const createChainParam = searchParams.get("chain");
   useEffect(() => {
     if (!createParam) return;
+    setCreateChain(createChainParam === "robinhood" ? "robinhood" : "solana");
     let targetTab: LaunchpadTab = "dex";
     if (createParam === "coin") {
       targetTab = "dex"; // non-presale tab ⇒ FAIR_LAUNCH kind
@@ -874,7 +890,7 @@ export function LaunchpadPageLayout({
     }
     setActiveTab(targetTab);
     router.replace(`/launchpad?tab=${targetTab}`, { scroll: false });
-  }, [createParam, router]);
+  }, [createParam, createChainParam, router]);
 
   /* ── Right rail (Q-card tabs only) + full-width board ──────────── */
   const { setRightRail, setWideMode } = useRightRailOverride();
@@ -1319,6 +1335,7 @@ export function LaunchpadPageLayout({
       <Suspense fallback={null}>
         <LaunchCreateInline
           kind={isPresaleTab ? "PUMP_MAX" : "FAIR_LAUNCH"}
+          initialChain={createChain}
           onClose={() => setCreateOpen(false)}
           onSubmit={(payload) => {
             // eslint-disable-next-line no-console

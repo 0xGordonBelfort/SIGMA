@@ -122,7 +122,9 @@ export function CreatorSubscribeModal({
           setBlocker(
             qRes.status === 401
               ? "UNAUTHORIZED"
-              : code === "NOT_ENABLED" ||
+              : code === "NOT_ENTITLED"
+                ? "NOT_ENABLED"
+                : code === "NOT_ENABLED" ||
                   code === "CREATOR_WALLET_MISSING" ||
                   code === "NOT_MIGRATED" ||
                   code === "SELF_SUB"

@@ -2,20 +2,18 @@
 
 // Max AI · Co-Pilot — founder-only working surface embedded in
 // the redesigned Founder Dashboard. Three things:
-//   1. A persistent chat with Max scoped to platform metrics ("how
-//      did revenue do this week?"). The chat input + transcript
-//      live here client-side; the actual /api/max/founder endpoint
-//      isn't wired yet, so submissions push a stub assistant reply
-//      onto the transcript. This is intentional — the surface
-//      lands, and the backend hook drops in later without a UI
-//      refactor.
-//   2. A compact controls column on the right: lore stats + edit
-//      link, model + temperature display, feature-flag toggles
-//      that flip Max behaviors. The flags are local state for now;
-//      a future MaxFeatureFlag table will back them.
-//   3. A "Save to lore" affordance on Max's replies so anything
-//      useful from the conversation can flow straight into the
-//      knowledge base without leaving the dashboard.
+//   1. A chat with Max. It posts to the REAL /api/max/chat (the same
+//      LLM + Core Lore pipeline Max uses everywhere). It used to push a
+//      random canned line after a fake 900ms delay, so the founder got
+//      made-up answers to metric questions. Max has NO live-metrics
+//      access — the copy says so; it answers from Core Lore.
+//   2. A compact controls column: lore stats + the Manage Max AI link.
+//      The feature-flag toggles that used to sit here were useState
+//      only (nothing persisted, Max's behaviour never changed); they are
+//      shown as "not wired" until a MaxFeatureFlag table backs them.
+//   3. "Save to lore" on Max's replies POSTs /api/admin/max-lore as an
+//      INACTIVE draft, so it can be reviewed in the editor before it
+//      feeds Max's prompt. It used to only flip a local flag.
 //
 // Visual language follows the polish pass used on the
 // CreateMarketDrawer: gradient hairlines, soft inner-glow ring,
@@ -51,17 +49,11 @@ interface ChatTurn {
   role: ChatRole;
   text: string;
   saved?: boolean;
+  saving?: boolean;
+  saveError?: string | null;
+  /** Local notices (errors) — never sent as history or saved to lore. */
+  system?: boolean;
 }
-
-// Stub canned reply — replaces a real /api/max/founder call until
-// the endpoint ships. Picked from a small pool so the surface
-// feels alive while the wiring is in flight.
-const STUB_REPLIES = [
-  "Tracking. I'll dig into the metrics and ping you with anything notable.",
-  "Got it. Want me to draft a Twitter post or DM nudge based on what I find?",
-  "Looking at the last 7 days now. One sec.",
-  "Noted. I'll flag it on the next morning summary too.",
-];
 
 const FEATURE_FLAGS = [
   {
@@ -96,49 +88,91 @@ export function MaxCoPilotPanel({
     {
       id: "seed-1",
       role: "max",
-      text: "Morning. Anything you want me to dig into — revenue, live spaces, market state?",
+      system: true,
+      text: "Ask me anything Core Lore covers. I can't read live metrics yet — revenue and room stats are on the dashboard.",
     },
   ]);
   const [draft, setDraft] = useState("");
   const [thinking, setThinking] = useState(false);
-  const [flags, setFlags] = useState<Record<string, boolean>>({
-    liveChat: true,
-    dmReplies: false,
-    voiceAnswer: true,
-    modActions: false,
-  });
 
-  function send(e: React.FormEvent) {
+  async function send(e: React.FormEvent) {
     e.preventDefault();
     const t = draft.trim();
     if (!t || thinking) return;
     const youId = `you-${Date.now()}`;
-    setTranscript((prev) => [
-      ...prev,
-      { id: youId, role: "you", text: t },
-    ]);
+    const history = transcript
+      .filter((x) => !x.system)
+      .map((x) => ({ role: x.role === "max" ? "max" : "user", body: x.text }));
+    setTranscript((prev) => [...prev, { id: youId, role: "you", text: t }]);
     setDraft("");
     setThinking(true);
-    // Fake latency so the spinner reads. Real endpoint drops in
-    // here without changing anything else.
-    window.setTimeout(() => {
+    try {
+      const res = await fetch("/api/max/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: t, history }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        reply?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.reply) {
+        throw new Error(
+          data.message ?? `Max couldn't answer (${res.status}). Try again.`
+        );
+      }
+      setTranscript((prev) => [
+        ...prev,
+        { id: `max-${Date.now()}`, role: "max", text: data.reply as string },
+      ]);
+    } catch (err) {
       setTranscript((prev) => [
         ...prev,
         {
-          id: `max-${Date.now()}`,
+          id: `err-${Date.now()}`,
           role: "max",
-          text:
-            STUB_REPLIES[Math.floor(Math.random() * STUB_REPLIES.length)],
+          system: true,
+          text: (err as Error).message,
         },
       ]);
+    } finally {
       setThinking(false);
-    }, 900);
+    }
   }
 
-  function saveToLore(id: string) {
-    setTranscript((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, saved: true } : t))
-    );
+  async function saveToLore(id: string) {
+    const turn = transcript.find((t) => t.id === id);
+    if (!turn || turn.saved || turn.saving) return;
+    const patch = (p: Partial<ChatTurn>) =>
+      setTranscript((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, ...p } : t))
+      );
+    patch({ saving: true, saveError: null });
+    try {
+      const title = turn.text.replace(/\s+/g, " ").trim().slice(0, 80);
+      const res = await fetch("/api/admin/max-lore", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: title || "Co-Pilot note",
+          content: turn.text.slice(0, 8000),
+          category: "GENERAL",
+          // Draft: reviewed in Manage Max AI before it shapes Max's prompt.
+          isActive: false,
+          tags: ["co-pilot"],
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          message?: string;
+          error?: string;
+        };
+        throw new Error(data.message ?? data.error ?? `Save failed (${res.status})`);
+      }
+      patch({ saving: false, saved: true });
+    } catch (err) {
+      patch({ saving: false, saveError: (err as Error).message });
+    }
   }
 
   const isRail = variant === "rail";
@@ -191,11 +225,11 @@ export function MaxCoPilotPanel({
               >
                 {t.text}
               </div>
-              {t.role === "max" && (
+              {t.role === "max" && !t.system && (
                 <button
                   type="button"
                   onClick={() => saveToLore(t.id)}
-                  disabled={t.saved}
+                  disabled={t.saved || t.saving}
                   className={cn(
                     "mt-1 inline-flex items-center gap-1 text-[11px] font-semibold transition",
                     t.saved
@@ -203,8 +237,16 @@ export function MaxCoPilotPanel({
                       : "text-ink-500 hover:text-ink-200"
                   )}
                 >
-                  <Bookmark size={11} />
-                  {t.saved ? "Saved to lore" : "Save to lore"}
+                  {t.saving ? (
+                    <Loader2 size={11} className="animate-spin" />
+                  ) : (
+                    <Bookmark size={11} />
+                  )}
+                  {t.saved
+                    ? "Saved to lore as a draft"
+                    : t.saveError
+                      ? `Save failed — ${t.saveError}`
+                      : "Save to lore"}
                 </button>
               )}
             </div>
@@ -225,7 +267,7 @@ export function MaxCoPilotPanel({
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="What should I look into?"
+            placeholder="Ask Max (answers from Core Lore)"
             disabled={thinking}
             className="w-full bg-transparent text-[13px] text-white placeholder-ink-500 px-4 py-3.5 pr-12 focus:outline-none"
           />
@@ -313,13 +355,15 @@ export function MaxCoPilotPanel({
               Model
             </span>
             <span className="text-[10.5px] text-ink-500 font-mono">
-              founder-scope
+              /api/max/chat
             </span>
           </div>
           <div className="flex items-baseline justify-between mt-1.5">
-            <div className="text-[15px] font-bold text-white">GPT-5</div>
+            {/* The real pipeline (src/lib/max/llm.ts): Anthropic, model
+                from ANTHROPIC_MAX_MODEL. It used to say "GPT-5". */}
+            <div className="text-[15px] font-bold text-white">Claude</div>
             <div className="text-[11px] text-ink-400 font-mono">
-              temp · 0.4
+              + Core Lore
             </div>
           </div>
         </div>
@@ -336,39 +380,23 @@ export function MaxCoPilotPanel({
             Feature flags
           </span>
           <div className={cn(isRail ? "grid grid-cols-2 gap-x-3 gap-y-1.5" : "space-y-2")}>
-            {FEATURE_FLAGS.map((f) => {
-              const on = flags[f.key];
-              return (
-                <button
-                  key={f.key}
-                  type="button"
-                  onClick={() =>
-                    setFlags((p) => ({ ...p, [f.key]: !p[f.key] }))
-                  }
-                  className="w-full flex items-center justify-between gap-2 text-left group active:scale-[0.985] transition-transform"
-                  title={f.desc}
-                  aria-pressed={on}
-                >
-                  <span className="text-[11.5px] text-ink-200 group-hover:text-white truncate">
-                    {f.label}
-                  </span>
-                  <span
-                    className={cn(
-                      "shrink-0 h-[18px] w-[30px] rounded-full transition-colors relative",
-                      on ? "bg-green-400/90" : "bg-ink-700"
-                    )}
-                    style={on ? {boxShadow:"0 0 10px -2px rgba(74,222,128,0.5)"} : undefined}
-                  >
-                    <span
-                      className={cn(
-                        "absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white transition-all duration-200 ease-out",
-                        on ? "left-[14px]" : "left-[2px]"
-                      )}
-                    />
-                  </span>
-                </button>
-              );
-            })}
+            {/* Display only. These were clickable useState toggles that
+                persisted nothing and changed none of Max's behaviour. Shown
+                disabled until a MaxFeatureFlag table + route back them. */}
+            {FEATURE_FLAGS.map((f) => (
+              <div
+                key={f.key}
+                className="w-full flex items-center justify-between gap-2 text-left opacity-60"
+                title={`${f.desc} Not wired yet.`}
+              >
+                <span className="text-[11.5px] text-ink-300 truncate">
+                  {f.label}
+                </span>
+                <span className="shrink-0 text-[9.5px] font-bold uppercase tracking-wider text-ink-500">
+                  Not wired
+                </span>
+              </div>
+            ))}
           </div>
         </div>
 

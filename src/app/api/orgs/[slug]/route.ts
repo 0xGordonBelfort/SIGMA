@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { stripe } from "@/lib/stripe";
+import { httpUrl } from "@/lib/validation/url";
 
 export async function GET(
   _: Request,
@@ -58,8 +60,9 @@ export async function GET(
 const PatchSchema = z.object({
   name: z.string().min(2).max(80).optional(),
   description: z.string().max(280).optional(),
-  websiteUrl: z.string().url().nullable().optional(),
-  badgeUrl: z.string().url().nullable().optional(),
+  // http(s) only — these render as links/images for every visitor (#44).
+  websiteUrl: httpUrl().nullable().optional(),
+  badgeUrl: httpUrl().nullable().optional(),
 });
 
 export async function PATCH(
@@ -119,6 +122,25 @@ export async function DELETE(
       { error: "CANNOT_DELETE_ACTIVE_ORG" },
       { status: 409 }
     );
+  }
+  // A bound Stripe subscription that is still live (PAST_DUE dunning, or
+  // any non-canceled state) would keep charging a customer whose org row
+  // is gone — and its webhooks would find nothing to update. Refuse until
+  // Stripe says it is over; fail closed when Stripe can't be asked.
+  if (org.stripeSubscriptionId) {
+    let live = true;
+    try {
+      const sub = await stripe.subscriptions.retrieve(org.stripeSubscriptionId);
+      live = sub.status !== "canceled" && sub.status !== "incomplete_expired";
+    } catch (err) {
+      live = (err as { code?: string } | null)?.code !== "resource_missing";
+    }
+    if (live) {
+      return NextResponse.json(
+        { error: "CANNOT_DELETE_BILLED_ORG" },
+        { status: 409 }
+      );
+    }
   }
   // Cascades on OrganizationMember etc. clear the rest.
   await prisma.organization.delete({ where: { id: org.id } });

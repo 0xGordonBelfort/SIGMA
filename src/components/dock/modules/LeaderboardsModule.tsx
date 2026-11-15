@@ -42,13 +42,12 @@
 //   Callouts        REAL. GET /api/callouts/leaderboard, ranked bestMultiple
 //                   desc → pointsFromCallouts desc → username asc (the
 //                   route's own documented comparator).
-//   Rooms           NO CROSS-ROOM SOURCE. RoomLeaderboardPanel is fed
-//                   `RoomLeaderRow[]` as PROPS by whichever room renders it;
-//                   there is no route that ranks members across rooms, and no
-//                   table to build one from. The option exists so the gap is
-//                   visible, and it renders an empty state naming the missing
-//                   route. It does NOT borrow another board's rows, and it
-//                   does not fabricate any.
+//   (Rooms)         NOT OFFERED. RoomLeaderboardPanel is fed `RoomLeaderRow[]`
+//                   as PROPS by whichever room renders it; there is no route
+//                   that ranks members across rooms, and no table to build one
+//                   from. The option used to exist as a permanently empty tab;
+//                   it was removed (audit F233) until a cross-room ranking
+//                   route exists — add it back to BOARDS with its adapter then.
 //
 // ⚠️ WHY THERE IS NO SEPARATE "DIAMONDS" OPTION ALONGSIDE "POINTS". They are
 // ONE board. /api/points/leaderboard is what DiamondLeaderboardPanel fetches —
@@ -95,12 +94,11 @@ interface LeaderRow {
   valueSub?: string;
 }
 
-type BoardId = "points" | "callouts" | "rooms";
+type BoardId = "points" | "callouts";
 
 const BOARDS: readonly { id: BoardId; label: string }[] = [
   { id: "points", label: "Diamond Points" },
   { id: "callouts", label: "Callouts" },
-  { id: "rooms", label: "Rooms" },
 ];
 
 /** The figure column's header per board, so the right-hand number is
@@ -108,12 +106,11 @@ const BOARDS: readonly { id: BoardId; label: string }[] = [
 const VALUE_HEADER: Record<BoardId, string> = {
   points: "Points",
   callouts: "Best call",
-  rooms: "—",
 };
 
 const LIMIT = 25;
 
-/* ── the three adapters ───────────────────────────────────────── */
+/* ── the two adapters ─────────────────────────────────────────── */
 
 interface PointsPayload {
   top?: {
@@ -136,12 +133,9 @@ interface CalloutsPayload {
   }[];
 }
 
-/** Fetch + project one board. Returns null for "this board has no source",
- *  which is a different state from an empty array (a real board, no members)
- *  and from a throw (a real board, unreachable). All three are rendered
- *  differently below. */
-async function loadBoard(id: BoardId): Promise<LeaderRow[] | null> {
-  if (id === "rooms") return null;
+/** Fetch + project one board. An empty array (a real board, no members) and
+ *  a throw (a real board, unreachable) are rendered differently below. */
+async function loadBoard(id: BoardId): Promise<LeaderRow[]> {
   if (id === "points") {
     const res = await fetch(`/api/points/leaderboard?limit=${LIMIT}`, {
       headers: { accept: "application/json" },
@@ -212,19 +206,12 @@ export function LeaderboardsModule() {
   const [board, setBoard] = useState<BoardId>("points");
   const [rows, setRows] = useState<LeaderRow[] | null>(null);
   const [failed, setFailed] = useState(false);
-  // "This board has no source at all" — distinct from loading and from empty.
-  const [noSource, setNoSource] = useState(false);
 
   const load = useCallback(async (id: BoardId) => {
     setRows(null);
     setFailed(false);
-    setNoSource(false);
     try {
       const next = await loadBoard(id);
-      if (next === null) {
-        setNoSource(true);
-        return;
-      }
       setRows(next);
     } catch {
       setFailed(true);
@@ -270,23 +257,6 @@ export function LeaderboardsModule() {
       right={VALUE_HEADER[board]}
     />
   );
-
-  if (noSource) {
-    return (
-      <div className="pt-2" data-testid="dock-leaderboards">
-        {header}
-        {/* NAMES THE MISSING PIECE. The room board exists as a component and
-            is fed by its room; what does not exist is any route that ranks
-            members ACROSS rooms, so there is nothing for a dock view to
-            read. Borrowing the points board here would have put the wrong
-            people under a "Rooms" header. */}
-        <DockEmptyState
-          title="No cross-room leaderboard yet"
-          body="Room boards are rendered inside each room from that room's own rows. There is no route that ranks members across rooms, so this view has nothing to read — it is left empty rather than showing another board's people under this heading."
-        />
-      </div>
-    );
-  }
 
   if (failed) {
     return (

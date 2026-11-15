@@ -79,6 +79,13 @@ export function ConversationList({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [viewerId, setViewerId] = useState<string | null>(null);
+  // Keyset paging (GET /api/conversations?cursor=…). The first page is
+  // re-read on every inbox tick; older pages stay loaded underneath it.
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const pagedRef = useRef(false);
+  // Server-side search results — the local filter only sees loaded pages.
+  const [searchHits, setSearchHits] = useState<Conversation[]>([]);
   const seenIds = useSeenDemoConversations();
   const demo = useDemoMode();
   // Read inside `load` (whose only dep is the page-pinned demo switch) so a
@@ -101,11 +108,19 @@ export function ConversationList({
         })
         .then((d) => {
           setLoadError(false);
-          setConvos(
-            withDemo(d.conversations ?? [], demo).map((c) =>
+          const first: Conversation[] = d.conversations ?? [];
+          const firstIds = new Set(first.map((c) => c.id));
+          setConvos((prev) => {
+            // Keep any OLDER pages already loaded (paged in by "Load older")
+            // beneath the refreshed first page.
+            const older = pagedRef.current
+              ? prev.filter((c) => !firstIds.has(c.id) && !c.id.startsWith("demo-dm-"))
+              : [];
+            return withDemo([...first, ...older], demo).map((c) =>
               c.id === activeIdRef.current ? { ...c, unread: false } : c
-            )
-          );
+            );
+          });
+          if (!pagedRef.current) setNextCursor(d.nextCursor ?? null);
           if (d.viewerId) setViewerId(d.viewerId);
           setLoading(false);
         })
@@ -131,6 +146,29 @@ export function ConversationList({
   useEffect(() => {
     void load();
   }, [load]);
+
+  async function loadOlder() {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const r = await fetch(`/api/conversations?cursor=${encodeURIComponent(nextCursor)}`);
+      if (!r.ok) throw new Error(String(r.status));
+      const d = (await r.json()) as {
+        conversations?: Conversation[];
+        nextCursor?: string | null;
+      };
+      pagedRef.current = true;
+      setConvos((prev) => {
+        const have = new Set(prev.map((c) => c.id));
+        return [...prev, ...(d.conversations ?? []).filter((c) => !have.has(c.id))];
+      });
+      setNextCursor(d.nextCursor ?? null);
+    } catch {
+      // Leave the button in place — the user can tap it again.
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   // Opening a thread reads it — clear its dot here too. This sidebar lives in
   // messages/layout.tsx, so it SURVIVES the client navigation to
@@ -166,14 +204,41 @@ export function ConversationList({
   }, [viewerId, load]);
 
   const q = query?.trim().toLowerCase() ?? "";
-  const visible = (q
+
+  // Server-side search over EVERY thread, not just the loaded pages —
+  // debounced; merged under the instant local matches below.
+  useEffect(() => {
+    if (!q) {
+      setSearchHits([]);
+      return;
+    }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      fetch(`/api/conversations?q=${encodeURIComponent(q)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { conversations?: Conversation[] } | null) => {
+          if (!cancelled) setSearchHits(d?.conversations ?? []);
+        })
+        .catch(() => {});
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [q]);
+
+  const localHits = q
     ? convos.filter((c) =>
         [convName(c), ...c.others.map((o) => `${o.displayName ?? ""} ${o.username}`)]
           .join(" ")
           .toLowerCase()
           .includes(q)
       )
-    : convos
+    : convos;
+  const localIds = new Set(localHits.map((c) => c.id));
+  const visible = (q
+    ? [...localHits, ...searchHits.filter((c) => !localIds.has(c.id))]
+    : localHits
   ).map((c) =>
     // A fixture thread already read in this session — same store the nav
     // badge subtracts, so the dot and the badge always agree.
@@ -314,6 +379,18 @@ export function ConversationList({
           </div>
         </Link>
       ))}
+      {!q && nextCursor && (
+        <div className="px-3 py-3">
+          <button
+            type="button"
+            onClick={() => void loadOlder()}
+            disabled={loadingMore}
+            className="w-full rounded-xl border border-ink-700 py-2 text-[13px] font-bold text-ink-300 transition hover:bg-white/5 hover:text-white disabled:opacity-60"
+          >
+            {loadingMore ? "Loading…" : "Load older conversations"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -7,9 +7,11 @@
 //
 // Mounted in TokenTradingView as one import and one JSX block, like the
 // PaperHandsTaxLine in SimpleSwapPanel. Renders NOTHING for a market that is
-// not Gold (the chain says so: no GoldConfig at ["gold", mint]) and nothing on
-// Robinhood (the EVM twin reads its own contract), so the mount can be
-// unconditional and no surface has to carry a second copy of "is this Gold".
+// not Gold (the chain says so: no GoldConfig at ["gold", mint]); on Robinhood
+// it hands off to RobinhoodGoldRewards below, which reads the SigmaGoldToken
+// itself (a plain ERC-20 has no `goldHourUtc`, so it renders nothing there
+// either). The mount can be unconditional and no surface has to carry a
+// second copy of "is this Gold".
 //
 // Honest by construction. Every figure is read from the chain in ONE batched
 // read (src/lib/gold/read.ts) and the claimable is the program's own
@@ -42,6 +44,7 @@ import { buildClaimInstruction, buildEnrollInstruction, isGoldHour, secondsUntil
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
 import { readGoldRewards, type GoldRewardsSnapshot } from "@/lib/gold/read";
 import { formatSol, goldConnection, sendGoldTx } from "@/lib/gold/send";
+import { useEvmClaims, type EvmGoldRead } from "@/lib/evm/useEvmClaims";
 
 const fmtH = (h: number) => `${String(h).padStart(2, "0")}:00`;
 
@@ -104,7 +107,9 @@ export function GoldRewardsBlock({
     return () => clearInterval(id);
   }, []);
 
-  if (!solana) return null;
+  if (!solana) {
+    return chain === "robinhood" ? <RobinhoodGoldRewards mint={mint} ticker={ticker} split={split ?? null} /> : null;
+  }
   if (!configured) {
     return (
       <div className="rounded-xl border border-ink-800 bg-ink-800/60 px-3 py-2 text-[11px] leading-relaxed text-ink-400">
@@ -258,6 +263,136 @@ export function GoldRewardsBlock({
         {note ? (
           <span className={cn("text-[11px]", note.tone === "ok" ? "text-green-400" : "text-rose-400")}>{note.text}</span>
         ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** Wei → a short ETH figure. */
+function formatEth(wei: bigint): string {
+  const n = Number(wei) / 1e18;
+  return `${n.toLocaleString("en-US", { maximumFractionDigits: n >= 1 ? 4 : 6 })} ETH`;
+}
+
+/**
+ * The Robinhood twin: SigmaGoldToken pays holders through its own `claim()`
+ * (pulls the venues' holders share first, then pays the caller in ETH). No
+ * enrolment on this chain — every holder accrues by balance. Signed from the
+ * viewer's embedded EVM wallet, the one in-app buys land in.
+ */
+function RobinhoodGoldRewards({ mint, ticker, split }: { mint: string; ticker: string; split: LaunchSplitBps | null }) {
+  const claims = useEvmClaims();
+  const { readGold, claimGold, walletAddress } = claims;
+  const token = /^0x[0-9a-fA-F]{40}$/.test(mint) ? (mint as `0x${string}`) : null;
+  // undefined = loading; null = not a Gold token (or unreadable)
+  const [gold, setGold] = useState<EvmGoldRead | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
+
+  const refresh = useCallback(async () => {
+    if (!token || !claims.available) {
+      setGold(null);
+      return;
+    }
+    try {
+      setGold(await readGold(token, walletAddress));
+    } catch {
+      setGold(null);
+    }
+  }, [token, claims.available, readGold, walletAddress]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  if (!gold || !token) return null;
+
+  const inHour = isGoldHour(nowSecs, gold.hourUtc);
+  const untilSecs = secondsUntilGoldHour(nowSecs, gold.hourUtc);
+  const untilLabel = untilSecs === 0 ? "now" : `in ${Math.floor(untilSecs / 3600)}h ${Math.floor((untilSecs % 3600) / 60)}m`;
+  const reflectedLabel = split ? holdersFeeLabelFor("robinhood", split) : creatorFeeLabelFor("robinhood");
+  const hourLabel = goldHourFeeLabelFor(badgeChainFrom("robinhood"), split);
+  // `unpulled()` is NOT money still to be distributed: sync() (EVM-4) counts
+  // `balance + unpulled()` as income at the top of every transfer, so after
+  // any trade it is already inside claimable(). Gating on it enabled a claim
+  // that reverts NothingToClaim (e.g. the latest buyer, checkpointed at 0).
+  // Only what the next sync() would still fold — `fresh`, the same formula as
+  // EvmGoldRewardsBlock — can add to a claim, and only the viewer's pro-rata
+  // slice of it.
+  const hasFreshShare = gold.yourFreshWei > 0n;
+  const canClaim = gold.claimableWei > 0n || hasFreshShare;
+
+  const claim = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const { txHash } = await claimGold(token);
+      setNote({ tone: "ok", text: `Claimed to your wallet. (${txHash.slice(0, 10)}…)` });
+      await refresh();
+    } catch (e) {
+      setNote({ tone: "err", text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-label="Rewards to holders" className="rounded-xl border border-amber-400/20 bg-ink-800 px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Coins size={16} className="text-amber-300" />
+        <h3 className="text-[13px] font-bold text-white">Rewards to holders</h3>
+        <span className="text-[11px] text-ink-500">· ${ticker} is a Gold launch</span>
+        <span
+          className={cn(
+            "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
+            inHour ? "bg-amber-400/15 text-amber-300" : "bg-ink-900 text-ink-400"
+          )}
+        >
+          {inHour
+            ? `Creator's hour · until ${fmtH((gold.hourUtc + 1) % 24)} UTC`
+            : `Creator's hour ${fmtH(gold.hourUtc)}–${fmtH((gold.hourUtc + 1) % 24)} UTC · ${untilLabel}`}
+        </span>
+      </div>
+
+      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        <Stat
+          label="Your claimable"
+          value={walletAddress ? formatEth(gold.claimableWei) : "Connect a wallet"}
+          sub={hasFreshShare ? `plus about ${formatEth(gold.yourFreshWei)} — your share of ${formatEth(gold.freshWei)} not yet reflected, added when you claim` : undefined}
+          accent={gold.claimableWei > 0n}
+        />
+        <Stat
+          label="Not yet reflected"
+          value={formatEth(gold.freshWei)}
+          sub="Fee income the next trade or claim adds to holders' balances"
+        />
+      </div>
+
+      <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
+        {split ? "The holders share" : "The creator leg"} of every fee on ${ticker} — {reflectedLabel} of the{" "}
+        {tradeFeeLabelFor("robinhood")} total — reflects to holders, pro-rata by balance, in ETH. During the
+        creator&apos;s hour it isn&apos;t charged at all: traders pay {hourLabel}, and nobody receives the difference.
+      </p>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {walletAddress ? (
+          <button
+            type="button"
+            disabled={busy || !canClaim}
+            onClick={() => void claim()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-400/15 px-3 text-[12px] font-bold text-amber-300 ring-1 ring-inset ring-amber-400/40 transition hover:bg-amber-400/25 disabled:opacity-50"
+          >
+            <Coins size={14} />{" "}
+            {busy ? "Claiming…" : !canClaim ? "Nothing to claim yet" : "Claim"}
+          </button>
+        ) : null}
+        {note ? <span className={cn("text-[11px]", note.tone === "ok" ? "text-green-400" : "text-rose-400")}>{note.text}</span> : null}
       </div>
     </section>
   );

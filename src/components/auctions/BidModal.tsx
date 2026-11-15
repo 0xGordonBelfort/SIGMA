@@ -5,23 +5,21 @@
 // broadcast channel, the ladder inserts new bids as they land, quick-bump
 // chips price the next rung, and the CTA names the money ("Bid ◎ 48.5").
 //
-// Signing: SOL bids are wallet-signed on-chain memo transactions
-// ("sigma-bid:{id}:{raw}" — proof-of-wallet with a real fee; funds settle
-// at win, escrow program is phase 2). DIAMONDS bids lock real greenDiamonds
-// server-side — no wallet popup, instant. Demo rows simulate locally and
-// say so.
+// SOL bids are closed until the on-chain escrow flow lands (PR C of
+// docs/auction-p0-app-work-2026-11-14.md); the old signed-memo SOL bid moved
+// no money and is deleted (decision 10). DIAMONDS bids lock real
+// greenDiamonds server-side — no wallet popup, instant. Demo rows simulate
+// locally and say so.
 //
-// States: form → signing (SOL wallet) → posting → leading. BID_RACE keeps
-// you here with the fresh minimum pre-filled — losing a race costs a click,
-// never a double-charge (server CAS + txSig @unique).
+// States: form → posting → leading. BID_RACE keeps you here with the fresh
+// minimum pre-filled — losing a race costs a click, never a double-charge
+// (server CAS).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Gavel, Loader2, TriangleAlert, X, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ended, formatBid, formatBidUsd } from "@/lib/auctions/format";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { sendBidMemoTx } from "@/lib/auctions/bidTx";
-import { toRawUnits } from "@/lib/auctions/clientUnits";
 import type { AuctionBidEvent } from "@/lib/auctions/realtime";
 import type { AuctionVM, BidRowVM } from "@/lib/auctions/types";
 import { DigitalClock } from "@/components/bagwork/DigitalClock";
@@ -270,17 +268,12 @@ export function BidModal({
     }
 
     try {
-      let signature: string | undefined;
-      if (isSol) {
-        if (!viewerId) throw new Error("Sign in to bid.");
-        setPhase("signing");
-        signature = await sendBidMemoTx(auction.id, toRawUnits(value, auction.currency), viewerId);
-      }
+      if (isSol) throw new Error("SOL bids open with on-chain escrow. Not live yet.");
       setPhase("posting");
       const res = await fetch(`/api/auctions/${auction.id}/bid`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ amount: value, signature }),
+        body: JSON.stringify({ amount: value }),
       });
       const data = await res.json().catch(() => ({}) as Record<string, never>);
       if (!res.ok) {
@@ -295,8 +288,7 @@ export function BidModal({
         throw new Error(
           ({
             INSUFFICIENT_DIAMONDS: "Not enough diamonds — your balance covers the whole bid while you lead.",
-            SIGNATURE_REQUIRED: "Bids on this auction must be wallet-signed.",
-            SIGNATURE_REUSED: "That signature was already used — sign a fresh bid.",
+            ESCROW_PENDING: "SOL bids open with on-chain escrow. Not live yet.",
             OWN_AUCTION: "You can't bid on your own auction.",
             ENDED: "This auction has ended.",
             NO_WALLET: "Connect a wallet to bid.",
@@ -517,12 +509,9 @@ export function BidModal({
             Anti-snipe: bids in the final <span className="font-bold text-amber-300">2 minutes</span> push the clock
             back to 2 minutes.{" "}
             {isSol
-              // HONEST COPY (founder 2026-08-30). This said "the winner settles
-              // at claim", describing a payment path that does not exist:
-              // settle.ts moves no lamports for a SOL auction and
-              // /[id]/claim only stamps claimedAt. There is no code anywhere
-              // that charges the winner or obliges the seller to deliver.
-              ? "Bids are wallet-signed messages, not payments — no SOL moves now or at claim, and Sigma can't make the seller deliver. Treat winning as an introduction, and settle with them directly."
+              // HONEST COPY. The signed-memo SOL path (no money moved, no
+              // delivery) is deleted; SOL returns with on-chain escrow.
+              ? "SOL bids open with on-chain escrow: your bid and the NFT are held by the auction program until it settles. Not live yet."
               : auction.kind === "LOOT_BOX"
                 ? "Diamond bids lock your balance while you lead and release the instant you're outbid."
                 : "Diamond bids lock your balance while you lead and release the instant you're outbid. Win, and your diamonds go to the seller — Sigma doesn't escrow the item."}

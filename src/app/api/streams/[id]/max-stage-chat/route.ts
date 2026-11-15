@@ -200,25 +200,33 @@ export async function POST(
 
   // Stage gate — creator OR current on-stage host.
   const isCreator = stream.creatorId === user.id;
-  const stageMember = (
-    stream.hosts as Array<{
-      userId: string;
-      leftAt: Date | null;
-      role?: string | null;
-    }>
-  ).find((h) => h.userId === user.id && h.leftAt === null);
+  const stageMember = stream.hosts.find(
+    (h) => h.userId === user.id && h.leftAt === null
+  );
   if (!isCreator && !stageMember) {
     return NextResponse.json({ error: "NOT_ON_STAGE" }, { status: 403 });
   }
 
   // Map host role → MaxSenderContext role. The `host` flag is
-  // creator-only (one host per room); cohost / speaker are the
-  // other on-stage tiers. Listeners can't reach this endpoint
-  // (gated above) so the `listener` role here is a defensive
-  // default that should never fire.
+  // creator-only (one host per room). StreamHost has no role column, so
+  // "cohost" is derived from real data: the stage member came up through
+  // an ACCEPTED co-host invite. Everyone else on stage (promoted from the
+  // raise-hand queue) is a speaker. Listeners can't reach this endpoint
+  // (gated above).
+  const acceptedCoHost =
+    !isCreator && stageMember
+      ? await prisma.coHostInvite.findFirst({
+          where: {
+            streamId: stream.id,
+            invitedUserId: user.id,
+            status: "ACCEPTED",
+          },
+          select: { id: true },
+        })
+      : null;
   const role: MaxSenderContext["role"] = isCreator
     ? "host"
-    : stageMember?.role === "cohost"
+    : acceptedCoHost
       ? "cohost"
       : "speaker";
 

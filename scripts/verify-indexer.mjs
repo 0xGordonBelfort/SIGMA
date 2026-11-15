@@ -152,8 +152,10 @@ console.log("\n── 2b. Graduation is read from the CHAIN, not the mirror ─�
   // graduate() never touches: frozen at the graduation price, rewritten every
   // sweep with a fresh updatedAt so nothing looked stale.
   check(
-    /chainGraduated = snap\.finalized \|\| snap\.status === "graduated";/.test(sweep),
-    "the sweep derives graduation from the decoded Market account"
+    // Moved deliberately (platform-fixes F211): graduated = status graduated
+    // AND migrated — `finalized` flips at curve SELLOUT, before any pool exists.
+    /chainGraduated = snap\.status === "graduated" && snap\.migrated;/.test(sweep),
+    "the sweep derives graduation from the decoded Market account (graduated AND migrated)"
   );
   check(
     /const isGraduated = chainGraduated \?\? launch\.status === "GRADUATED";/.test(sweep),
@@ -181,6 +183,27 @@ console.log("\n── 2b. Graduation is read from the CHAIN, not the mirror ─�
     /patch\.status = "GRADUATED";/.test(sweep) &&
       /is graduated on chain but the row says/.test(read("src/lib/launchpad/aggregateSweep.ts")),
     "and a desynced row is corrected and logged, not silently worked around"
+  );
+  check(
+    /else if \(!chainGraduated && launch\.status === "GRADUATED"\) \{[\s\S]{0,400}?patch\.status = "LIVE";/.test(sweep),
+    "and a row marked GRADUATED with no migrated pool is walked back to LIVE (F211)"
+  );
+  // The indexer applies the SAME rule (graduated AND migrated): neither the
+  // Graduated event nor the crash-recovery bootstrap may flip a row to
+  // GRADUATED before the DEX pool exists.
+  const indexer = strip(read("scripts/sigma-indexer.ts"));
+  check(
+    /status:\s*snapshot\.status === "graduated" && snapshot\.migrated\s*\?\s*"GRADUATED"\s*:\s*"LIVE"/.test(indexer) &&
+      !/status: snapshot\.finalized \? "GRADUATED"/.test(indexer),
+    "sigma-indexer bootstrap: GRADUATED only when graduated AND migrated, never at finalized"
+  );
+  const gradFn = indexer.slice(indexer.indexOf("async function handleGraduated"));
+  const gradBody = gradFn.slice(0, gradFn.indexOf("\nasync function ") > 0 ? gradFn.indexOf("\nasync function ", 10) : undefined);
+  check(
+    /migrated = !!snap && snap\.status === "graduated" && snap\.migrated;/.test(gradBody) &&
+      /\.\.\.\(migrated \? \{ status: "GRADUATED" as const \} : \{\}\)/.test(gradBody) &&
+      !/^\s*status: "GRADUATED",/m.test(gradBody),
+    "sigma-indexer handleGraduated: status flips only when the chain already says migrated"
   );
 }
 
@@ -631,6 +654,132 @@ console.log("\n── 5c. The permissionless migrate path is discoverable ──
   check(
     /status: "GRADUATED"/.test(deadEnd),
     "and a market it still cannot price is at least marked GRADUATED, so the treasury scan can see it"
+  );
+}
+
+console.log("\n── 5f. A migrated market's pool is confirmed against PoolCreated ──");
+{
+  // Phase 2 (2026-11-13). markets().pool is the curve's word and the row is
+  // ours; neither proves the pool was deployed FOR THIS TOKEN BY THIS CURVE.
+  // The one log that does is PoolCreated(pool, token, launchpad) from the
+  // factory the curve names in poolFactory(). A mismatch must be a SKIP that
+  // writes nothing — a wrong pool on the row prices the market off someone
+  // else's reserves and routes trades into it.
+  const pe = strip(read("src/lib/evm/poolEvents.ts"));
+  // ONE copy of the event ABIs: tradeAbi.ts (pinned against the compiled
+  // contracts by verify-trade-abi §6). poolEvents takes its three from there
+  // and declares no event literal of its own, so the indexer's topics and the
+  // trade core's receipt decoders cannot drift apart.
+  const tabi = strip(read("src/lib/evm/tradeAbi.ts"));
+  check(
+    /event PoolCreated\(address indexed pool, address indexed token, address indexed launchpad\);/.test(
+      strip(read("contracts/evm/SigmaPoolFactory.sol"))
+    ) &&
+      /name: "pool", type: "address", indexed: true \},\s*\{ name: "token", type: "address", indexed: true \},\s*\{ name: "launchpad", type: "address", indexed: true \}/.test(tabi),
+    "tradeAbi's PoolCreated ABI is the factory's, field for field"
+  );
+  check(
+    /event Swap\(address indexed trader, bool quoteIn, uint256 amountIn, uint256 amountOut, uint256 fee\);/.test(
+      strip(read("contracts/evm/SigmaPool.sol"))
+    ) &&
+      /name: "trader", type: "address", indexed: true \},\s*\{ name: "quoteIn", type: "bool", indexed: false \},\s*\{ name: "amountIn", type: "uint256", indexed: false \},\s*\{ name: "amountOut", type: "uint256", indexed: false \},\s*\{ name: "fee", type: "uint256", indexed: false \}/.test(tabi),
+    "and its Swap ABI is the pool's, field for field"
+  );
+  check(
+    /import \{[^}]*\bPOOL_FACTORY_EVENTS_ABI\b[^}]*\} from "\.\/tradeAbi"/.test(pe) &&
+      /POOL_CREATED_EVENT = POOL_FACTORY_EVENTS_ABI\[0\]/.test(pe) &&
+      /POOL_SWAP_EVENT = POOL_EVENTS_ABI\[1\]/.test(pe) &&
+      /CURVE_TRADE_EVENT = CURVE_EVENTS_ABI\[0\]/.test(pe) &&
+      !/type: "event"/.test(pe),
+    "poolEvents takes all three event ABIs from tradeAbi.ts and declares none of its own (one copy)"
+  );
+  {
+    const core = strip(read("src/lib/evm/evmTradeCore.ts"));
+    check(
+      !/client\.getLogs\(/.test(core) && !/export async function readPool(Created|Swaps)\b/.test(core),
+      "the trade core has no unchunked, launchpad-blind log reader (ranged reads go through poolEvents)"
+    );
+  }
+  // The factory comes from the CURVE, never a constant.
+  // The one place the address may appear is the deploy-block TABLE, keyed by
+  // (chain, factory): it bounds the scan, it never supplies the factory. The
+  // lookup is fed the factory read from the curve, so a redeployed factory
+  // misses the table and is scanned from 0 (slow, never wrong).
+  const peNoTable = pe.replace(/export const FACTORY_DEPLOY_BLOCKS[^;]*;/, "");
+  check(
+    /functionName: "poolFactory"/.test(pe) && !/0xB4D08a34cf649a5c6dc18cc80f446E218ad33304/i.test(peNoTable + evmIndex),
+    "the factory address is read from curve.poolFactory(), not hardcoded (outside the deploy-block table)"
+  );
+  check(
+    /factoryDeployBlock\(args\.chainId, factory\)/.test(pe) &&
+      pe.indexOf('functionName: "poolFactory"') < pe.indexOf("factoryDeployBlock(args.chainId, factory)"),
+    "the provenance scan starts at the deploy block of the factory the CURVE names (one request, not 16)"
+  );
+  check(
+    /args: \{ curve: Address; token: Address; pool: Address/.test(pe) &&
+      /token: args\.token,\s*launchpad: args\.curve,/.test(pe),
+    "and the PoolCreated scan filters on BOTH the token and the launchpad topic (the factory is permissionless)"
+  );
+  check(
+    /reason: "POOL_CREATED_MISMATCH"/.test(pe) && /reason: "POOL_CREATED_AMBIGUOUS"/.test(pe),
+    "a different pool, or more than one, is a named refusal — never a pick"
+  );
+  // In indexMarkets: inside the priced-from-pool branch, BEFORE the reserves
+  // read and before patchPoolAddress, and the failure CONTINUES.
+  const branch = evmIndex.slice(evmIndex.indexOf("if (graduated && knownPool) {"), evmIndex.indexOf("} else if (graduated) {"));
+  const provAt = branch.indexOf("confirmPoolProvenanceCached(");
+  check(provAt >= 0, "indexMarkets confirms the pool inside the graduated-with-pool branch");
+  check(
+    provAt >= 0 && provAt < branch.indexOf('functionName: "reserveQuote"') && provAt < branch.indexOf("patchPoolAddress ="),
+    "and before it reads the pool's reserves or heals the row's poolAddress"
+  );
+  check(
+    /if \(!prov\.ok\) \{\s*skipped\.push\(\{ mint: row\.mint, reason: `POOL_PROVENANCE_\$\{prov\.reason\}[^`]*` \}\);\s*continue;/.test(branch),
+    "and a failed confirmation is a skip WITH ITS REASON that CONTINUES — nothing is written"
+  );
+  check(
+    /reason: "POOL_PROVENANCE_DEFERRED" \}\);\s*continue;/.test(branch),
+    "and a deferred (over-budget) confirmation also continues rather than pricing unconfirmed"
+  );
+  // Still one writer for poolAddress in src/: this file.
+  const writers = (() => {
+    const out = [];
+    const walk = (d) => {
+      for (const e of fs.readdirSync(path.join(ROOT, d), { withFileTypes: true })) {
+        const rel = path.join(d, e.name);
+        if (e.isDirectory()) walk(rel);
+        else if (/\.(ts|tsx)$/.test(e.name) && /poolAddress:\s*patchPoolAddress|data:\s*\{[^}]*poolAddress:/.test(strip(read(rel)))) out.push(rel);
+      }
+    };
+    walk("src");
+    return out;
+  })();
+  check(
+    writers.length === 1 && writers[0] === "src/lib/evm/indexMarkets.ts",
+    "TokenLaunch.poolAddress still has ONE writer under src/ (indexMarkets)",
+    writers.join(", ")
+  );
+
+  // The trades route: a Robinhood tape may now be served, but STATS stay null
+  // and the unsupported answer still names why.
+  const tradesRoute = strip(read("src/app/api/launchpad/[mint]/trades/route.ts"));
+  const feed = strip(read("src/lib/evm/evmTradesFeed.ts"));
+  check(
+    /stats: null,\s*statsUnsupported: "EVM_STATS_NOT_INDEXED"/.test(feed) && !/stats: \{/.test(feed),
+    "the EVM tape never fills `stats` — a ~6 h scan cannot back a 24h/7d/all card"
+  );
+  check(
+    /usdAtReadTime/.test(feed) && /nativeSpotToMicroUsd\("ROBINHOOD"/.test(feed) && !/\bsol: /.test(feed),
+    "its USD is ETH × the spot rate AT READ TIME (named so), and no ETH figure sits in a `sol` slot"
+  );
+  check(
+    /confirmPoolProvenanceCached\(/.test(feed) && /EVM_ERC20_QUOTE_POOL_NOT_SUPPORTED/.test(feed),
+    "it reads only a provenance-confirmed pool, and refuses an ERC-20-quote pool by name"
+  );
+  check(
+    tradesRoute.indexOf("readEvmTradeTape(") > tradesRoute.indexOf("isEvmMintParam(mint)") &&
+      tradesRoute.indexOf("readEvmTradeTape(") < tradesRoute.indexOf("prisma."),
+    "the route reaches the EVM tape inside its chain branch, before any Solana table read"
   );
 }
 

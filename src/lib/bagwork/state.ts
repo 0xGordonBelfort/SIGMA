@@ -5,6 +5,8 @@
 //
 //   claim → ACTIVE → submit → SUBMITTED → approve → APPROVED → redeem → REDEEMED
 //   ACTIVE/SUBMITTED → abandon(reason) → ABANDONED
+//   SUBMITTED → poster declines → ABANDONED (reason starts DECLINED_REASON_PREFIX;
+//     that worker may not re-claim the same bounty)
 //   ACTIVE → work window elapses → keeper → EXPIRED
 //
 // Claims are unlimited (one live claim per user per bounty); approvals consume
@@ -13,6 +15,11 @@
 // to decide which actions to show; the API re-checks authoritatively.
 
 import type { BountyStatus, BountyVM } from "./types";
+
+/** abandonReason prefix for a claim the POSTER declined (no REJECTED status
+ *  exists in the schema). The claim route refuses a re-claim from a worker
+ *  whose claim on the same bounty carries it. */
+export const DECLINED_REASON_PREFIX = "[declined by poster]";
 
 /** Board = open listings only (per-worker states live on claims now). */
 export const ACTIVE_BOARD_STATUSES: BountyStatus[] = ["OPEN"];
@@ -42,13 +49,21 @@ export function canSubmit(b: BountyVM): boolean {
   return b.viewerClaim?.status === "ACTIVE" && b.status === "OPEN";
 }
 
-/** Poster has submissions waiting AND slots left to award. */
+/** Poster has submissions waiting. With slots left they can be approved;
+ *  either way they can be DECLINED — a submission that is never reviewed
+ *  never expires and would block cancel forever. */
 export function canReview(b: BountyVM): boolean {
-  return b.viewerIsPoster && b.submittedClaims > 0 && slotsLeft(b) > 0;
+  return b.viewerIsPoster && b.submittedClaims > 0;
 }
 
 export function canRedeem(b: BountyVM): boolean {
-  return b.viewerClaim?.status === "APPROVED" && b.escrowStatus === "FUNDED";
+  if (b.viewerClaim?.status !== "APPROVED") return false;
+  if (b.escrowStatus === "FUNDED") return true;
+  // An APPROVED claim under an on-chain REFUNDED bounty is a redeem that
+  // landed on chain before the poster's refund (the program only refunds
+  // when approved == paid) but whose DB mirror did not. The redeem route
+  // accepts the stashed signature on that row, so keep the door open.
+  return b.escrowStatus === "REFUNDED" && b.onChainEscrow;
 }
 
 export function canAbandon(b: BountyVM): boolean {

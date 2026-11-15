@@ -13,12 +13,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Search, Plus, Lock } from "lucide-react";
+import { Search, Plus, Lock, Trophy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { demoAuctions } from "@/lib/auctions/demo";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { ended, endingSoon, formatBid, formatBidUsd, auctionCurrencyGlyph } from "@/lib/auctions/format";
 import type { AuctionVM } from "@/lib/auctions/types";
+import type { WonAuctionVM } from "@/lib/auctions/getAuctions";
 import type { AuctionBidEvent } from "@/lib/auctions/realtime";
 import { AuctionCard } from "./AuctionCard";
 import { LootBoxCard } from "./LootBoxCard";
@@ -83,6 +84,8 @@ export function AuctionsView({
   const [flash, setFlash] = useState<string | null>(null);
   const [bidding, setBidding] = useState<AuctionVM | null>(null);
   const [creating, setCreating] = useState(false);
+  /** The viewer's settled wins (GET /api/auctions → won). */
+  const [won, setWon] = useState<WonAuctionVM[]>([]);
 
   // Nonce 0 is the initial render — never auto-open on mount.
   // canCreate is checked here too: this is an escape hatch for the /diamonds
@@ -102,7 +105,8 @@ export function AuctionsView({
     try {
       const res = await fetch("/api/auctions", { cache: "no-store" });
       if (!res.ok) return;
-      const data = (await res.json()) as { auctions: AuctionVM[] };
+      const data = (await res.json()) as { auctions: AuctionVM[]; won?: WonAuctionVM[] };
+      setWon(Array.isArray(data.won) ? data.won : []);
       // Real rows win; an empty board shows demo ONLY with the viewer's demo
       // switch on (never unlabeled fakes in prod — the getAuctions rule).
       setRows(data.auctions?.length ? data.auctions : demo ? demoAuctions() : []);
@@ -295,6 +299,55 @@ export function AuctionsView({
           </Link>
         )}
       </div>
+
+      {/* ── Your wins (audit F183) ── the board lists LIVE rows only, so a
+          settled auction left it — and a winner who lost the URL could not get
+          back before the claim window closed. */}
+      {won.length > 0 ? (
+        <div className="mb-5">
+          <div className="mb-2 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-green-300/80">
+            <Trophy size={12} /> Your wins
+          </div>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            {won.map((w) => {
+              const open = !w.claimedAt && (!w.claimExpiresAt || new Date(w.claimExpiresAt).getTime() > Date.now());
+              const status = w.claimedAt
+                ? "Win recorded"
+                : open
+                  ? w.claimExpiresAt
+                    ? `Record by ${new Date(w.claimExpiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+                    : "Record your win"
+                  : "Claim window closed";
+              return (
+                <Link
+                  key={w.id}
+                  href={`/diamonds/auctions/${w.id}`}
+                  className={cn(
+                    "flex min-w-[220px] items-center gap-2.5 rounded-xl border px-3 py-2 transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5",
+                    open ? "border-green-400/40 bg-green-500/[0.08]" : "border-ink-700 bg-ink-850"
+                  )}
+                >
+                  <span className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-lg bg-ink-900 text-[15px]">
+                    {w.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={w.imageUrl} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      w.glyph
+                    )}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-[12.5px] font-bold text-white">{w.title}</span>
+                    <span className="block truncate text-[11px] text-ink-400">
+                      {w.winningBid != null ? `${formatBidUsd(w.winningBid, w.currency, avSolUsd)} · ` : ""}
+                      <span className={open ? "font-semibold text-green-300" : undefined}>{status}</span>
+                    </span>
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {/* ── Grid ── */}
       {filtered.length > 0 ? (

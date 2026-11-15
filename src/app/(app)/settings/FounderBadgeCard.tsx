@@ -14,6 +14,7 @@
 
 "use client";
 
+import Link from "next/link";
 import { useRef, useState } from "react";
 import { Camera, Loader2 } from "lucide-react";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
@@ -24,8 +25,9 @@ export function FounderBadgeCard({
 }: {
   /** Current `founderBadgeUrl` from the User row, or null. */
   initialBadgeUrl: string | null;
-  /** Defensive — caller already gates on isFounder, but if anyone
-   *  drops this onto a non-founder page the upload UI hides itself. */
+  /** FOUNDER_EMAIL only — the one identity badges.ts ever renders a
+   *  founder badge for. Admins used to get an upload whose result never
+   *  appeared anywhere. */
   isFounder: boolean;
 }) {
   const [badgeUrl, setBadgeUrl] = useState<string | null>(initialBadgeUrl);
@@ -50,13 +52,24 @@ export function FounderBadgeCard({
         throw new Error(data.error ?? `Upload failed (${res.status})`);
       }
       const { publicUrl } = await res.json();
-      setBadgeUrl(publicUrl);
-      // Persist immediately — no save button on this section.
-      await fetch("/api/me", {
+      // Persist immediately — no save button on this section. The preview
+      // only flips once the PATCH lands: it used to show the new image
+      // before (and regardless of) the save, so a failed write looked
+      // successful until the next reload.
+      const saveRes = await fetch("/api/me", {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ founderBadgeUrl: publicUrl }),
       });
+      if (!saveRes.ok) {
+        const data = await saveRes.json().catch(() => ({}));
+        throw new Error(
+          typeof data.error === "string" && /\s/.test(data.error)
+            ? data.error
+            : `Couldn't save your badge (${saveRes.status}). Try again.`
+        );
+      }
+      setBadgeUrl(publicUrl);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -68,12 +81,12 @@ export function FounderBadgeCard({
   if (!isFounder) {
     return (
       <p className="text-[13px] text-ink-300 leading-relaxed">
-        A custom square graphic displayed next to your name on Sigma.
-        Available to founders and active organization owners.{" "}
-        <a href="/orgs" className="text-white underline">
-          Set up an organization
-        </a>{" "}
-        to claim a badge.
+        The founder badge is reserved for Sigma&apos;s founder. Active
+        organization owners get a badge through their organization —{" "}
+        <Link href="/orgs" className="text-white underline">
+          set one up
+        </Link>{" "}
+        and its badge appears next to your name.
       </p>
     );
   }
