@@ -1081,10 +1081,13 @@ function SolanaBigRedCard(props: {
       </div>
 
       {handedOver ? (
-        <p className="mt-4 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-[12px] leading-relaxed text-amber-200" role="status">
-          {FEE_SHARING_BIG_RED_UNAVAILABLE_COPY} Arming, the split and top-ups are off; a pot left from before can
-          still be reclaimed.
-        </p>
+        <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400" role="status">
+          <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
+          <span>
+            {FEE_SHARING_BIG_RED_UNAVAILABLE_COPY} Arming, the split and top-ups are off; a pot left from before can
+            still be reclaimed.
+          </span>
+        </div>
       ) : null}
 
       {/* Split — the chain's buyback_bps; the slider is a draft until saved.
@@ -2823,14 +2826,14 @@ export function GoldPanel({
           {/* Handed over: the chain refuses every move of the hour from here
               on, so there is no save to offer — only the reason. */}
           {noHourForGood ? (
-            <span className="text-[12px] leading-relaxed text-ink-300">
+            <span className="text-[12px] leading-relaxed text-ink-400">
               This coin has no creator&apos;s hour, and none can be added now that the creator fees are handed over.
             </span>
           ) : null}
           {noHourForGood ? null : (
           <>
           {hourLocked ? (
-            <span className="text-[12px] leading-relaxed text-ink-300">
+            <span className="text-[12px] leading-relaxed text-ink-400">
               The hour was locked when the creator fees were handed over, and it can no longer be moved.
             </span>
           ) : (

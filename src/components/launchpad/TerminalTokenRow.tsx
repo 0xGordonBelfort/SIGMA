@@ -82,6 +82,7 @@ import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import { useHandedOver, useHandover } from "@/lib/feeSharing/useHandedOver";
+import { useLaunchGoldHour } from "@/lib/gold/useLaunchGoldHour";
 import {
   computeTradeFeesForTier,
   getTokenTradeFees,
@@ -89,6 +90,7 @@ import {
   feeLabel,
   type TradeFeeBreakdown,
   type FeeStage,
+  feeChainOfTier,
 } from "@/lib/launchpad/fees";
 import { toggleFavoriteMint } from "@/lib/launchpad/useLocalFavorites";
 import { useTokenQuote } from "./useTokenQuote";
@@ -1655,9 +1657,23 @@ export function FeeHoverPopover({
 }) {
   const [open, setOpen] = useState(false);
   const handover = useHandover(open ? mint : null);
+  // NOT handed over, with a holders share: inside the creator's hour the chain
+  // waives that share and the trader keeps it. The hour is the chain's, asked
+  // — like the handover — only while the popover is open, so a board of rows
+  // costs no reads. Outside the hour, with no hour, or before the read
+  // answers, the row's ordinary breakdown stands (never a discount the chain
+  // will not give).
+  const rowSplit = rowTradeFee.split;
+  const splitHour = useLaunchGoldHour(
+    open ? mint : null,
+    feeChainOfTier(rowTradeFee.tier),
+    open && !handover.handedOver && !!rowSplit && rowSplit.holdersBps > 0
+  );
   const tradeFee = handover.handedOver
     ? computeTradeFeesForTier(rowTradeFee.tier, { handedOver: true, goldHour: handover.inHour })
-    : rowTradeFee;
+    : splitHour.inHour && rowSplit
+      ? computeTradeFeesForTier(rowTradeFee.tier, { hasReferrer: rowTradeFee.hasReferrer, split: rowSplit, goldHour: true })
+      : rowTradeFee;
   // `placed` gates visibility: the modal renders hidden first so we can
   // measure its real height, then we position it (flipping below the button
   // when there isn't room above) and reveal it. This avoids the top row's
@@ -2252,7 +2268,10 @@ function FeeBreakdown({
         // really does fold to house unattributed. "Team wallet" there would
         // name a creator who does not exist. Hence the flag rather than a
         // hardcoded string.
-        label: fee.tier.referralInsideCreator ? "Team wallet" : "Referral",
+        // A SPLIT's team share is the creator's team wallet on EVERY tier —
+        // including the large pool, whose tier does not carry the flag — so
+        // the split decides first.
+        label: fee.split || fee.tier.referralInsideCreator ? "Team wallet" : "Referral",
         bps: r.team,
         tone: "text-fuchsia-300",
       },
@@ -2268,6 +2287,10 @@ function FeeBreakdown({
   // as a figure), the total is already the lower one, and this line says
   // which fee the trader is not paying — the leg's figure, struck through.
   const waivedLegBps = fee.handedOver ? (fee.creatorLegWaivedBps ?? 0) : 0;
+  // What the trade costs right now. A split coin's waived holders share is
+  // still inside `totalBps` (`recipients.waived`), so it comes off here; a
+  // handed-over coin's waived leg is already out of it.
+  const liveTotalBps = fee.totalBps - r.waived;
   return (
     <div>
       <div className="flex items-center justify-between">
@@ -2276,11 +2299,12 @@ function FeeBreakdown({
           className="text-[13px] font-extrabold tabular-nums text-green-300"
           style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)" }}
         >
-          {feeLabel(fee.totalBps)}
+          {feeLabel(liveTotalBps)}
         </span>
       </div>
       <div className="mt-0.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">
         {stageLabel}
+        {r.waived > 0 ? " · creator's hour" : ""}
       </div>
       <div className="mt-2 space-y-1 border-t border-ink-700 pt-2">
         {rows.map((row) => (
@@ -2297,7 +2321,9 @@ function FeeBreakdown({
                 {row.note && <span className="text-ink-500"> {row.note}</span>}
               </span>
             </span>
-            <span className={cn("font-extrabold tabular-nums", row.tone)}>
+            {/* The waived holders share is not charged: its figure is struck
+                through so the rows above it still add up to the total. */}
+            <span className={cn("font-extrabold tabular-nums", row.tone, row.key === "holders" && r.waived > 0 && "line-through opacity-60")}>
               {feeLabel(row.bps)}
             </span>
           </div>

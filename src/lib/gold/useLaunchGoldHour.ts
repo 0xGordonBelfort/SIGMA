@@ -57,8 +57,10 @@ export function useLaunchGoldHour(
   const [hourUtc, setHourUtc] = useState<number | null>(null);
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
   const evmClient = useMemo(
-    () => (chain === "robinhood" ? createPublicClient({ chain: robinhoodChain, transport: http() }) : null),
-    [chain]
+    // Built only when a read will be made: a board mounts this hook once per
+    // row, closed, and a closed row should cost nothing at all.
+    () => (enabled && chain === "robinhood" ? createPublicClient({ chain: robinhoodChain, transport: http() }) : null),
+    [chain, enabled]
   );
 
   useEffect(() => {

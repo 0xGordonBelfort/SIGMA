@@ -458,6 +458,23 @@ console.log("\n── 4. Every badge surface reads the one resolver module ─�
     const panel = ttv.slice(ttv.indexOf("export function FeesPanel("), ttv.indexOf("function FeeBreakdownRow("));
     check(ttv.indexOf("export function FeesPanel(") >= 0 && ttv.indexOf("function FeeBreakdownRow(") > ttv.indexOf("export function FeesPanel("), "the Fees tab pins read FeesPanel's own body (both markers found, in order)");
     check(/const splitInHour = !handedOver && splitHour\.inHour;/.test(panel) && /: splitInHour\s*\? computeTradeFeesForTier/.test(panel) && /const amounts = computeTradeFeeAmounts\(volumeUsd, breakdown\);/.test(panel), "the in-hour rate is applied only while the chain's hour runs on a coin that is not handed over, and the 24h dollar figures stay priced at the ordinary breakdown");
+    // THE SHARED FEE POPOVER (board row Fast Buy, DEX screener Buy) does the
+    // same — while it is open, and only then: a board of rows costs no reads.
+    const rowSrc = stripComments(read("src/components/launchpad/TerminalTokenRow.tsx"));
+    const pop = rowSrc.slice(rowSrc.indexOf("export function FeeHoverPopover("), rowSrc.indexOf("function FeeBreakdown("));
+    const body = rowSrc.slice(rowSrc.indexOf("function FeeBreakdown("));
+    check(rowSrc.indexOf("export function FeeHoverPopover(") >= 0 && rowSrc.indexOf("function FeeBreakdown(") > rowSrc.indexOf("export function FeeHoverPopover("), "the fee popover pins read FeeHoverPopover's own body (both markers found, in order)");
+    check(
+      /useHandover\(open \? mint : null\)/.test(pop) &&
+        /useLaunchGoldHour\(\s*open \? mint : null,\s*feeChainOfTier\(rowTradeFee\.tier\),\s*open && !handover\.handedOver && !!rowSplit && rowSplit\.holdersBps > 0\s*\)/.test(pop) &&
+        /splitHour\.inHour && rowSplit\s*\? computeTradeFeesForTier\(rowTradeFee\.tier, \{ hasReferrer: rowTradeFee\.hasReferrer, split: rowSplit, goldHour: true \}\)/.test(pop) &&
+        /const liveTotalBps = fee\.totalBps - r\.waived;/.test(body) && /\{feeLabel\(liveTotalBps\)\}/.test(body) && !/\{feeLabel\(fee\.totalBps\)\}/.test(body) &&
+        /row\.key === "holders" && r\.waived > 0 && "line-through/.test(body) &&
+        body.includes('label: fee.split || fee.tier.referralInsideCreator ? "Team wallet" : "Referral",'),
+      "the shared fee popover asks the chain's hour only while open, on a coin that is not handed over and has a holders share; inside it the headline is the total less the waived holders share and that share's figure is struck through; a split's team share is named Team wallet on every tier, the large pool included"
+    );
+    const dex = stripComments(read("src/components/launchpad/DexScreener.tsx"));
+    check(/<FeeHoverPopover\s+ticker=\{launch\.ticker\}\s+tradeFee=\{tradeFee\}\s+mint=\{row\.isSigma \? launch\.mint : undefined\}/.test(dex) && /\{ hasReferrer: true, split: row\.features\.split \}/.test(dex), "and the DEX screener's Buy column goes through that same popover with the row's split and, for a Sigma launch only, its mint");
     const hourHook = stripComments(read("src/lib/gold/useLaunchGoldHour.ts"));
     check(
       /const split = handedOver \? null : splitFromFeatures\(entry\.features\);/.test(panel) &&
