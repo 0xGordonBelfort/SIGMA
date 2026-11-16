@@ -56,14 +56,16 @@
 // config — the fee balance itself, not a display conversion — and are
 // labelled SOL through the same formatter the fee-vault card uses.
 //
-// LAYOUT: literal hex in the create console's vocabulary (this also renders
-// on routes that do not mount the two-tone theme), no scroll region of its
-// own (the console's fixed pane and the dashboard both own theirs), and no
-// breakpoint classes — the rows are one flex line that narrows.
+// LAYOUT: one class vocabulary per surface (`surface`, below) — the create
+// console's own, and the creator dashboard's — picked once; nothing else
+// reads the prop. Fills and borders are literal hex in both (this also
+// renders on routes that do not mount the two-tone theme). No scroll region
+// of its own (the console's fixed pane and the dashboard both own theirs),
+// and no breakpoint classes — the rows are one flex line that narrows.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
-import { AlertTriangle, Check, Loader2, Lock, Plus, X } from "lucide-react";
+import { AlertTriangle, Check, Info, Loader2, Lock, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatSol } from "@/lib/gold/send";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
@@ -104,24 +106,194 @@ export interface FeeShareSetupProps {
   /** Called after an action confirmed and the chain was read back — for a
    *  neighbour whose own read depends on this state (the Big Red card). */
   onChainChange?: () => void;
+  /** Which surface's class vocabulary to wear: the create console's (the
+   *  default) or the creator dashboard's. Style only — it picks class
+   *  strings and nothing else. */
+  surface?: FeeShareSurface;
   className?: string;
 }
 
-/* ── Vocabulary (CreateConsole's, by value — it exports none of it) ───── */
+/* ── Vocabulary ───────────────────────────────────────────────────────────
+ * One object per surface, the same keys in both. CONSOLE is CreateConsole's
+ * vocabulary by value (it exports none of it) and is what this screen has
+ * always worn there. DASHBOARD is the creator dashboard's (DashboardPanels):
+ * its card, its tiles, its note box, its pills, its h-9 buttons, its ink
+ * greys — with every fill and border written as the literal hex the two-tone
+ * theme paints, as the dashboard's own CARD does. Wallet addresses stay
+ * monospace on both: a creator checks them character by character. */
 
-const CARD = "rounded-2xl border border-[#232723] bg-[#151815] p-3.5";
-const PANEL = "rounded-xl border border-[#232723] bg-[#131613] p-3";
-const INPUT =
+export type FeeShareSurface = "console" | "dashboard";
+
+const CONSOLE_INPUT =
   "w-full rounded-xl border border-[#232723] bg-[#1e221e] px-3 py-2.5 text-[14.5px] text-white placeholder:text-[#5c635c] focus:border-green-400/50 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60";
-const LABEL = "text-[12px] font-bold uppercase tracking-[0.12em] text-[#8a938a]";
-const BUTTON =
-  "inline-flex h-11 items-center justify-center gap-2 rounded-xl px-5 text-[14px] font-extrabold tracking-tight transition-all duration-150 ease-out will-change-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
-const BUTTON_ON = "bg-green-500 text-black hover:-translate-y-0.5 hover:bg-green-400 active:translate-y-0 active:scale-[0.97]";
-const BUTTON_OFF = "cursor-not-allowed bg-[#1e221e] text-[#5c635c]";
-/** The unarmed half of a two-press action: charcoal, like the room's End. */
-const BUTTON_CHARCOAL = "border border-[#343a34] bg-[#1e221e] text-white hover:border-green-400/60";
-const BUTTON_QUIET =
-  "inline-flex h-11 items-center justify-center rounded-xl px-4 text-[14px] font-bold text-[#8a938a] transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-50";
+const DASHBOARD_INPUT =
+  "w-full rounded-lg border border-[#232723] bg-[#0e100e] px-2 py-1.5 text-[14px] text-white placeholder:text-ink-600 outline-none focus:border-green-400/50 disabled:cursor-not-allowed disabled:opacity-60";
+const DASHBOARD_NOTE = "rounded-xl border border-[#232723] bg-[#0e100e] p-3 text-[11px] leading-relaxed text-ink-400";
+const DASHBOARD_NOTE_ICON = <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />;
+const DASHBOARD_NEUTRAL = "bg-[#0e100e] text-ink-300 ring-1 ring-inset ring-white/5";
+
+interface Vocabulary {
+  card: string;
+  panel: string;
+  title: string;
+  pill: string;
+  refresh: string;
+  lede: string;
+  notice: string;
+  noticeOk: string;
+  noticeErr: string;
+  noticeInfo: string;
+  muted: string;
+  err: string;
+  panelTitle: string;
+  body: string;
+  label: string;
+  figure: string;
+  dl: string;
+  dt: string;
+  dd: string;
+  fine: string;
+  finePlain: string;
+  hint: string;
+  row: string;
+  index: string;
+  indexForm: string;
+  addressText: string;
+  sub: string;
+  subNum: string;
+  rowValue: string;
+  total: string;
+  totalExact: string;
+  totalOpen: string;
+  inputAddress: string;
+  inputShare: string;
+  suffix: string;
+  readback: string;
+  remove: string;
+  ack: string;
+  ackLead: React.ReactNode;
+  ackBox: string;
+  armed: string;
+  armedHead: string;
+  armedIcon: React.ReactNode;
+  armedList: string;
+  add: string;
+  btn: string;
+  btnOn: string;
+  btnOff: string;
+  /** The unarmed half of a two-press action: charcoal, like the room's End. */
+  btnCharcoal: string;
+  btnQuiet: string;
+}
+
+const VOCABULARY: Record<FeeShareSurface, Vocabulary> = {
+  console: {
+    card: "rounded-2xl border border-[#232723] bg-[#151815] p-3.5",
+    panel: "rounded-xl border border-[#232723] bg-[#131613] p-3",
+    title: "text-[22px] font-black tracking-[0.04em] text-white",
+    pill: "inline-flex items-center gap-1 rounded-md bg-[#1e221e] px-1.5 py-px text-[11.5px] font-bold uppercase tracking-wider text-green-400",
+    refresh: "ml-auto rounded-lg border border-[#232723] px-2 py-0.5 text-[11.5px] font-bold uppercase tracking-wider text-[#8a938a] hover:text-white disabled:opacity-50",
+    lede: "mt-1 text-[14px] leading-snug text-[#8a938a]",
+    notice: "mt-2.5 flex items-start gap-1.5 text-[12.5px] leading-snug",
+    noticeOk: "text-green-400",
+    noticeErr: "text-rose-300",
+    noticeInfo: "text-[#c7cec7]",
+    muted: "text-[13px] text-[#8a938a]",
+    err: "text-[12.5px] leading-snug text-rose-300",
+    panelTitle: "text-[13.5px] font-bold text-white",
+    body: "text-[13px] leading-relaxed text-[#c7cec7]",
+    label: "text-[12px] font-bold uppercase tracking-[0.12em] text-[#8a938a]",
+    figure: "mt-0.5 text-[22px] font-black tabular-nums text-white",
+    dl: "grid grid-cols-[auto_auto] gap-x-3 text-[12.5px] tabular-nums",
+    dt: "text-[#8a938a]",
+    dd: "text-right text-[#c7cec7]",
+    fine: "text-[12.5px] leading-snug text-[#6f776f]",
+    finePlain: "text-[12.5px] leading-snug text-[#c7cec7]",
+    hint: "text-[12.5px] leading-snug text-[#8a938a]",
+    row: "flex items-center gap-3 rounded-xl border border-[#232723] bg-[#131613] px-3 py-2 max-[480px]:flex-wrap max-[480px]:gap-x-3 max-[480px]:gap-y-1",
+    index: "text-[12px] tabular-nums text-[#6f776f]",
+    indexForm: "w-4 shrink-0 pt-3 text-[12px] tabular-nums text-[#6f776f]",
+    addressText: "text-[13.5px] text-white",
+    sub: "text-[12px] text-[#6f776f]",
+    subNum: "text-[12px] tabular-nums text-[#6f776f]",
+    rowValue: "text-[13.5px] font-bold tabular-nums text-white",
+    total: "text-[12.5px] font-bold tabular-nums",
+    totalExact: "text-green-400",
+    totalOpen: "text-[#c7cec7]",
+    inputAddress: cn(CONSOLE_INPUT, "font-mono text-[13.5px]"),
+    inputShare: cn(CONSOLE_INPUT, "pr-7 text-right tabular-nums"),
+    suffix: "pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[13px] text-[#8a938a]",
+    readback: "mt-1 hidden break-all font-mono text-[12px] leading-snug text-[#c7cec7] max-[480px]:block",
+    remove: "mt-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#8a938a] transition-colors hover:bg-[#1e221e] hover:text-white disabled:cursor-not-allowed disabled:opacity-30",
+    ack: "ml-6 mt-1.5 flex cursor-pointer items-start gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-[12.5px] leading-snug text-amber-100",
+    ackLead: null,
+    ackBox: "mt-0.5 h-4 w-4 shrink-0 accent-amber-400",
+    armed: "mt-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-3",
+    armedHead: "flex items-start gap-1.5 text-[13px] font-extrabold text-amber-100",
+    armedIcon: <AlertTriangle size={13} className="mt-0.5 shrink-0" />,
+    armedList: "mt-1.5 list-disc space-y-1 pl-5 text-[12.5px] leading-snug text-amber-200",
+    add: "inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#232723] bg-[#1e221e] px-3 text-[13px] font-bold text-white transition-colors hover:border-green-400/50 disabled:cursor-not-allowed disabled:text-[#5c635c]",
+    btn: "inline-flex h-11 items-center justify-center gap-2 rounded-xl px-5 text-[14px] font-extrabold tracking-tight transition-all duration-150 ease-out will-change-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+    btnOn: "bg-green-500 text-black hover:-translate-y-0.5 hover:bg-green-400 active:translate-y-0 active:scale-[0.97]",
+    btnOff: "cursor-not-allowed bg-[#1e221e] text-[#5c635c]",
+    btnCharcoal: "border border-[#343a34] bg-[#1e221e] text-white hover:border-green-400/60",
+    btnQuiet:
+      "inline-flex h-11 items-center justify-center rounded-xl px-4 text-[14px] font-bold text-[#8a938a] transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-50",
+  },
+  dashboard: {
+    card: "rounded-2xl border border-[#232723] bg-[#151815] p-5",
+    panel: "rounded-xl bg-[#0e100e] p-3",
+    title: "text-lg font-bold text-white",
+    pill: "inline-flex items-center gap-1 rounded-lg bg-green-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-green-400",
+    refresh: "ml-auto rounded-lg border border-[#232723] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-400 hover:text-white disabled:opacity-50",
+    lede: "mt-1 text-[13px] leading-relaxed text-ink-400",
+    notice: "mt-3 flex items-start gap-1.5 rounded-xl px-3 py-2 text-[12px]",
+    noticeOk: "bg-green-400/10 text-green-300",
+    noticeErr: "bg-rose-500/10 text-rose-300",
+    noticeInfo: "bg-[#0e100e] text-ink-400",
+    muted: "text-[13px] text-ink-400",
+    err: "text-[12px] leading-relaxed text-rose-300",
+    panelTitle: "text-[13px] font-bold text-white",
+    body: "text-[13px] leading-relaxed text-ink-400",
+    label: "text-[10px] font-bold uppercase tracking-wider text-ink-500",
+    figure: "mt-1 text-[18px] font-extrabold tabular-nums text-white",
+    dl: "grid grid-cols-[auto_auto] gap-x-3 text-[12px] tabular-nums",
+    dt: "text-ink-500",
+    dd: "text-right text-ink-300",
+    fine: "text-[11px] leading-relaxed text-ink-500",
+    finePlain: "text-[11px] leading-relaxed text-ink-400",
+    hint: "text-[11px] leading-relaxed text-ink-400",
+    row: "flex items-center gap-3 rounded-xl bg-[#0e100e] p-3 max-[480px]:flex-wrap max-[480px]:gap-x-3 max-[480px]:gap-y-1",
+    index: "text-[12px] tabular-nums text-ink-500",
+    indexForm: "w-4 shrink-0 pt-2 text-[12px] tabular-nums text-ink-500",
+    addressText: "text-[13px] text-white",
+    sub: "text-[11px] text-ink-500",
+    subNum: "text-[11px] tabular-nums text-ink-500",
+    rowValue: "text-[14px] font-bold tabular-nums text-white",
+    total: "text-[12px] font-bold tabular-nums",
+    totalExact: "text-green-400",
+    totalOpen: "text-ink-300",
+    inputAddress: cn(DASHBOARD_INPUT, "font-mono text-[13px]"),
+    inputShare: cn(DASHBOARD_INPUT, "pr-7 text-right tabular-nums"),
+    suffix: "pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[13px] text-ink-500",
+    readback: "mt-1 hidden break-all font-mono text-[12px] leading-snug text-ink-300 max-[480px]:block",
+    remove: "mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-ink-400 transition-colors hover:bg-[#1e221e] hover:text-white disabled:cursor-not-allowed disabled:opacity-50",
+    ack: cn("ml-6 mt-1.5 flex cursor-pointer items-start gap-2", DASHBOARD_NOTE),
+    ackLead: DASHBOARD_NOTE_ICON,
+    ackBox: "mt-0.5 h-4 w-4 shrink-0 accent-green-400",
+    armed: cn("mt-4", DASHBOARD_NOTE),
+    armedHead: "flex items-start gap-2 text-[13px] font-bold text-white",
+    armedIcon: DASHBOARD_NOTE_ICON,
+    armedList: "mt-1.5 list-disc space-y-1 pl-5",
+    add: cn("inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-[13px] font-bold transition-colors enabled:hover:bg-[#1e221e] enabled:hover:text-white disabled:cursor-not-allowed disabled:opacity-50", DASHBOARD_NEUTRAL),
+    btn: "inline-flex h-9 items-center justify-center gap-1.5 rounded-xl px-4 text-[13px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+    btnOn: "bg-green-400 text-green-950",
+    btnOff: DASHBOARD_NEUTRAL,
+    btnCharcoal: cn(DASHBOARD_NEUTRAL, "hover:bg-[#1e221e] hover:text-white"),
+    btnQuiet:
+      "inline-flex h-9 items-center justify-center rounded-xl px-3 text-[13px] font-bold text-ink-400 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-50",
+  },
+};
 
 /* ── Figures ──────────────────────────────────────────────────────────── */
 
@@ -185,8 +357,10 @@ export function FeeShareSetup({
   onDone,
   doneLabel = "Continue",
   onChainChange,
+  surface = "console",
   className,
 }: FeeShareSetupProps) {
+  const V = VOCABULARY[surface];
   const { readFeeSharing, lockFeeShares, distributeCreatorFees, walletAddress, connect } = useSigma();
 
   // A fixture mint is not on any chain; a string that is not an address has
@@ -421,9 +595,9 @@ export function FeeShareSetup({
     <div>
       {intro ? <p className="mb-1.5 text-[13px] font-bold text-green-400">{intro}</p> : null}
       <div className="flex items-center gap-2">
-        <h2 className="text-[22px] font-black tracking-[0.04em] text-white">Share your fees</h2>
+        <h2 className={V.title}>Share your fees</h2>
         {locked ? (
-          <span className="inline-flex items-center gap-1 rounded-md bg-[#1e221e] px-1.5 py-px text-[11.5px] font-bold uppercase tracking-wider text-green-400">
+          <span className={V.pill}>
             <Lock size={11} /> Locked
           </span>
         ) : null}
@@ -433,13 +607,13 @@ export function FeeShareSetup({
             onClick={() => void refresh()}
             disabled={!!busy}
             title="Re-read the fee sharing config and both fee vaults from the chain"
-            className="ml-auto rounded-lg border border-[#232723] px-2 py-0.5 text-[11.5px] font-bold uppercase tracking-wider text-[#8a938a] hover:text-white disabled:opacity-50"
+            className={V.refresh}
           >
             Refresh
           </button>
         ) : null}
       </div>
-      <p className="mt-1 text-[14px] leading-snug text-[#8a938a]">
+      <p className={V.lede}>
         Split {coin}&rsquo;s creator fees between up to {MAX_CONFIGURABLE_SHAREHOLDERS} wallets, in one transaction.
         The list is written once, on chain, and locked for good.
       </p>
@@ -450,8 +624,8 @@ export function FeeShareSetup({
     <p
       role={notice.tone === "err" ? "alert" : "status"}
       className={cn(
-        "mt-2.5 flex items-start gap-1.5 text-[12.5px] leading-snug",
-        notice.tone === "ok" ? "text-green-400" : notice.tone === "err" ? "text-rose-300" : "text-[#c7cec7]"
+        V.notice,
+        notice.tone === "ok" ? V.noticeOk : notice.tone === "err" ? V.noticeErr : V.noticeInfo
       )}
     >
       {notice.tone === "ok" ? (
@@ -467,18 +641,18 @@ export function FeeShareSetup({
     onSkip || onDone ? (
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {onDone && (locked || blocker || notWriter || (!view && (preview || !mintPk || loadError))) ? (
-          <button type="button" disabled={!!busy || left} onClick={() => leave(onDone)} className={cn(BUTTON, busy || left ? BUTTON_OFF : BUTTON_ON)}>
+          <button type="button" disabled={!!busy || left} onClick={() => leave(onDone)} className={cn(V.btn, busy || left ? V.btnOff : V.btnOn)}>
             {left ? <Loader2 size={15} className="animate-spin" /> : null}
             {doneLabel}
           </button>
         ) : null}
         {onSkip && !locked && !blocker && view && !notWriter ? (
           <>
-            <button type="button" disabled={!!busy || left} onClick={() => leave(onSkip)} className={BUTTON_QUIET}>
+            <button type="button" disabled={!!busy || left} onClick={() => leave(onSkip)} className={V.btnQuiet}>
               {left ? <Loader2 size={15} className="mr-2 animate-spin" /> : null}
               Skip for now
             </button>
-            <span className="text-[12.5px] leading-snug text-[#6f776f]">
+            <span className={V.fine}>
               {config
                 ? "Skipping leaves the list unlocked: every creator fee keeps going to the wallet that set this up until a list is locked."
                 : "Skipping writes nothing. Your fees keep following the split you set at launch, and you can do this later from your dashboard."}
@@ -489,7 +663,7 @@ export function FeeShareSetup({
     ) : null;
 
   const shell = (body: React.ReactNode) => (
-    <section className={cn(CARD, className)} aria-label="Share your fees">
+    <section className={cn(V.card, className)} aria-label="Share your fees">
       {header}
       {body}
       {exits}
@@ -497,25 +671,25 @@ export function FeeShareSetup({
   );
 
   if (preview) {
-    return shell(<p className="mt-3 text-[13px] text-[#8a938a]">Preview data — a demo launch has no fee sharing config on chain, so there is nothing to read or sign.</p>);
+    return shell(<p className={cn("mt-3", V.muted)}>Preview data — a demo launch has no fee sharing config on chain, so there is nothing to read or sign.</p>);
   }
   if (!mintPk) {
-    return shell(<p className="mt-3 text-[13px] text-[#8a938a]">Fee sharing is a Solana contract, and this launch&rsquo;s mint is not a Solana address on this cluster.</p>);
+    return shell(<p className={cn("mt-3", V.muted)}>Fee sharing is a Solana contract, and this launch&rsquo;s mint is not a Solana address on this cluster.</p>);
   }
   if (!view) {
     return shell(
       loadError ? (
         <div className="mt-3">
-          <p role="alert" className="flex items-start gap-1.5 text-[12.5px] leading-snug text-rose-300">
+          <p role="alert" className={cn("flex items-start gap-1.5", V.err)}>
             <AlertTriangle size={12} className="mt-px shrink-0" />
             Could not read fee sharing from the chain. {loadError}
           </p>
-          <button type="button" onClick={() => void refresh()} className={cn(BUTTON_QUIET, "mt-1 px-0")}>
+          <button type="button" onClick={() => void refresh()} className={cn(V.btnQuiet, "mt-1 px-0")}>
             Try again
           </button>
         </div>
       ) : (
-        <p role="status" className="mt-3 inline-flex items-center gap-1.5 text-[13px] text-[#8a938a]">
+        <p role="status" className={cn("mt-3 inline-flex items-center gap-1.5", V.muted)}>
           <Loader2 size={13} className="animate-spin" /> Reading fee sharing from the chain…
         </p>
       )
@@ -524,15 +698,15 @@ export function FeeShareSetup({
 
   /* ── The program is not here: one plain line, nothing about why ─────── */
   if (blocker === "NOT_CONFIGURED") {
-    return shell(<p className="mt-3 text-[13px] text-[#8a938a]">{FEE_SHARING_UNAVAILABLE_COPY}</p>);
+    return shell(<p className={cn("mt-3", V.muted)}>{FEE_SHARING_UNAVAILABLE_COPY}</p>);
   }
 
   /* ── Not eligible: the chain's reason, nothing to sign ──────────────── */
   if (blocker) {
     return shell(
-      <div className={cn(PANEL, "mt-3")}>
-        <div className="text-[13.5px] font-bold text-white">Fee sharing is not available for {coin}</div>
-        <p className="mt-1 text-[13px] leading-relaxed text-[#c7cec7]">{describeFeeSharingCreateBlocker(blocker)}</p>
+      <div className={cn(V.panel, "mt-3")}>
+        <div className={V.panelTitle}>Fee sharing is not available for {coin}</div>
+        <p className={cn("mt-1", V.body)}>{describeFeeSharingCreateBlocker(blocker)}</p>
       </div>
     );
   }
@@ -550,35 +724,35 @@ export function FeeShareSetup({
   const onlyHeld = !!balances && balances.distributable === 0n && balances.owed > 0n;
   const payout =
     config && balances ? (
-      <div className={cn(PANEL, "mt-3")}>
+      <div className={cn(V.panel, "mt-3")}>
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <div>
-            <div className={LABEL}>Ready to distribute</div>
-            <div className="mt-0.5 text-[22px] font-black tabular-nums text-white">{formatSol(balances.distributable)}</div>
+            <div className={V.label}>Ready to distribute</div>
+            <div className={V.figure}>{formatSol(balances.distributable)}</div>
           </div>
-          <dl className="grid grid-cols-[auto_auto] gap-x-3 text-[12.5px] tabular-nums">
-            <dt className="text-[#8a938a]">Bonding-curve fees</dt>
-            <dd className="text-right text-[#c7cec7]">{formatSol(balances.launchpadVault)}</dd>
-            <dt className="text-[#8a938a]">Pool fees</dt>
-            <dd className="text-right text-[#c7cec7]">{formatSol(balances.dexVault)}</dd>
-            <dt className="text-[#8a938a]">Already collected</dt>
-            <dd className="text-right text-[#c7cec7]">{formatSol(balances.config)}</dd>
+          <dl className={V.dl}>
+            <dt className={V.dt}>Bonding-curve fees</dt>
+            <dd className={V.dd}>{formatSol(balances.launchpadVault)}</dd>
+            <dt className={V.dt}>Pool fees</dt>
+            <dd className={V.dd}>{formatSol(balances.dexVault)}</dd>
+            <dt className={V.dt}>Already collected</dt>
+            <dd className={V.dd}>{formatSol(balances.config)}</dd>
             {balances.owed > 0n ? (
               <>
-                <dt className="text-[#8a938a]">Held for unpaid wallets</dt>
-                <dd className="text-right text-[#c7cec7]">{formatSol(balances.owed)}</dd>
+                <dt className={V.dt}>Held for unpaid wallets</dt>
+                <dd className={V.dd}>{formatSol(balances.owed)}</dd>
               </>
             ) : null}
           </dl>
         </div>
-        <p className="mt-2 text-[12.5px] leading-snug text-[#6f776f]">
+        <p className={cn("mt-2", V.fine)}>
           Real SOL, read on chain. Anyone can distribute: it collects both venues&rsquo; fees and pays every wallet its
           share in one transaction, and the caller pays only the cost of sending it (the network fee, plus any
           priority fee or tip their own trade settings add). A wallet that cannot be paid yet keeps its amount held
           for it — nobody else can take it.
         </p>
         {onlyHeld ? (
-          <p className="mt-1.5 text-[12.5px] leading-snug text-[#c7cec7]">
+          <p className={cn("mt-1.5", V.finePlain)}>
             No new fees have accrued. {formatSol(balances.owed)} is held for{" "}
             {config.owed.filter((o) => o > 0n).length === 1 ? "a wallet" : "wallets"} that could not be paid — an empty
             wallet, or one that is no longer an ordinary account. It is paid the next time a distribution runs and that
@@ -591,7 +765,7 @@ export function FeeShareSetup({
               type="button"
               disabled={nothingToPay || !!busy || left}
               onClick={() => void run("distribute")}
-              className={cn(BUTTON, nothingToPay || busy || left ? BUTTON_OFF : BUTTON_ON)}
+              className={cn(V.btn, nothingToPay || busy || left ? V.btnOff : V.btnOn)}
             >
               {busy?.action === "distribute" ? <Loader2 size={15} className="animate-spin" /> : null}
               {busy?.action === "distribute"
@@ -605,7 +779,7 @@ export function FeeShareSetup({
                     : "Distribute now"}
             </button>
           ) : (
-            <button type="button" onClick={() => void connect().catch(() => undefined)} className={cn(BUTTON, BUTTON_CHARCOAL)}>
+            <button type="button" onClick={() => void connect().catch(() => undefined)} className={cn(V.btn, V.btnCharcoal)}>
               Connect wallet to distribute
             </button>
           )}
@@ -617,7 +791,7 @@ export function FeeShareSetup({
   if (locked && config) {
     return shell(
       <>
-        <p className="mt-3 text-[13px] leading-relaxed text-[#c7cec7]">
+        <p className={cn("mt-3", V.body)}>
           This list is locked on chain and can never be changed. Every creator fee {coin} earns is paid to these
           wallets in these shares. If {coin} has a creator&rsquo;s hour, no creator fee is charged during it, so
           nothing accrues here for trades made in that hour.
@@ -631,20 +805,20 @@ export function FeeShareSetup({
               // never truncate): this list is irreversible, and a reader has
               // to be able to check every character. On a phone the share
               // drops under the address — the same row, stacked.
-              <li key={address} className="flex items-center gap-3 rounded-xl border border-[#232723] bg-[#131613] px-3 py-2 max-[480px]:flex-wrap max-[480px]:gap-x-3 max-[480px]:gap-y-1">
-                <span className="w-4 shrink-0 text-[12px] tabular-nums text-[#6f776f] max-[480px]:self-start max-[480px]:pt-0.5">{i + 1}</span>
+              <li key={address} className={V.row}>
+                <span className={cn("w-4 shrink-0", V.index, "max-[480px]:self-start max-[480px]:pt-0.5")}>{i + 1}</span>
                 <span className="min-w-0 flex-1 max-[480px]:basis-[calc(100%-1.75rem)]">
-                  <span className="block break-all font-mono text-[13.5px] text-white" title={address}>
+                  <span className={cn("block break-all font-mono", V.addressText)} title={address}>
                     {address}
                   </span>
-                  <span className="block text-[12px] text-[#6f776f]">
+                  <span className={cn("block", V.sub)}>
                     {address === walletAddress ? "Your wallet · " : ""}
                     {owed > 0n ? `${formatSol(owed)} held for this wallet — paid on the next distribution it can receive` : "Nothing owed"}
                   </span>
                 </span>
                 <span className="shrink-0 text-right max-[480px]:ml-7 max-[480px]:flex max-[480px]:items-baseline max-[480px]:gap-2 max-[480px]:text-left">
-                  <span className="block text-[13.5px] font-bold tabular-nums text-white">{pctText(s.shareBps)}</span>
-                  <span className="block text-[12px] tabular-nums text-[#6f776f]">{bpsText(s.shareBps)} bps</span>
+                  <span className={cn("block", V.rowValue)}>{pctText(s.shareBps)}</span>
+                  <span className={cn("block", V.subNum)}>{bpsText(s.shareBps)} bps</span>
                 </span>
               </li>
             );
@@ -660,9 +834,9 @@ export function FeeShareSetup({
   if (notWriter) {
     return shell(
       <>
-        <div className={cn(PANEL, "mt-3")}>
-          <div className="text-[13.5px] font-bold text-white">Fee sharing for {coin} is not yours to set up from this wallet</div>
-          <p className="mt-1 text-[13px] leading-relaxed text-[#c7cec7]">
+        <div className={cn(V.panel, "mt-3")}>
+          <div className={V.panelTitle}>Fee sharing for {coin} is not yours to set up from this wallet</div>
+          <p className={cn("mt-1", V.body)}>
             {config
               ? "Only the wallet that set up fee sharing for this launch can write its share list. Until it does, every creator fee is paid to that wallet."
               : "Only the token's creator can share its creator fees. Connect the wallet that launched it."}
@@ -696,7 +870,7 @@ export function FeeShareSetup({
   return shell(
     <>
       {config ? (
-        <p className="mt-3 text-[13px] leading-relaxed text-[#c7cec7]">
+        <p className={cn("mt-3", V.body)}>
           Fee sharing is set up for {coin}, and its list has not been locked yet. Until it is, every creator fee is
           paid to <span className="font-mono text-white" title={config.admin.toBase58()}>{shortAddress(config.admin.toBase58())}</span>.
           The list can be written exactly once.
@@ -704,12 +878,12 @@ export function FeeShareSetup({
       ) : null}
 
       <div className="mt-3 flex items-end justify-between gap-3">
-        <div className={LABEL}>
+        <div className={V.label}>
           Shareholders · {list.length} of {MAX_CONFIGURABLE_SHAREHOLDERS}
         </div>
         <div
           aria-live="polite"
-          className={cn("text-[12.5px] font-bold tabular-nums", exact ? "text-green-400" : "text-[#c7cec7]")}
+          className={cn(V.total, exact ? V.totalExact : V.totalOpen)}
           title="The shares must add up to exactly the whole"
         >
           {bpsText(total)} / {bpsText(SHARE_BPS_TOTAL)} bps
@@ -727,11 +901,11 @@ export function FeeShareSetup({
                   the typed address is read back in full beneath its field:
                   an input cannot wrap, and this list is irreversible. */}
               <div className="flex items-start gap-2 max-[480px]:flex-wrap">
-                <span className="w-4 shrink-0 pt-3 text-[12px] tabular-nums text-[#6f776f]">{i + 1}</span>
+                <span className={V.indexForm}>{i + 1}</span>
                 <div className="min-w-0 flex-1 max-[480px]:basis-[calc(100%-1.5rem)]">
                   <input
                     aria-label={`Shareholder ${i + 1} wallet address`}
-                    className={cn(INPUT, "font-mono text-[13.5px]")}
+                    className={V.inputAddress}
                     value={row.address}
                     onChange={(e) => setRow(row.id, { address: e.target.value })}
                     onPaste={(e) => pasteAddresses(row.id, e)}
@@ -743,20 +917,20 @@ export function FeeShareSetup({
                   {row.address.trim() !== "" ? (
                     <div
                       data-share-address-readback
-                      className="mt-1 hidden break-all font-mono text-[12px] leading-snug text-[#c7cec7] max-[480px]:block"
+                      className={V.readback}
                     >
                       {row.address.trim()}
                     </div>
                   ) : null}
                   {row.address.trim() !== "" && row.address.trim() === walletAddress ? (
-                    <div className="mt-1 text-[12px] text-[#6f776f]">Your wallet</div>
+                    <div className={cn("mt-1", V.sub)}>Your wallet</div>
                   ) : null}
                 </div>
                 <div className="w-[104px] shrink-0 max-[480px]:ml-6">
                   <div className="relative">
                     <input
                       aria-label={`Shareholder ${i + 1} share, percent`}
-                      className={cn(INPUT, "pr-7 text-right tabular-nums")}
+                      className={V.inputShare}
                       value={row.share}
                       onChange={(e) => {
                         if (SHARE_TYPING.test(e.target.value)) setRow(row.id, { share: e.target.value });
@@ -766,9 +940,9 @@ export function FeeShareSetup({
                       autoComplete="off"
                       disabled={!editable}
                     />
-                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[13px] text-[#8a938a]">%</span>
+                    <span className={V.suffix}>%</span>
                   </div>
-                  <div className="mt-1 text-right text-[12px] tabular-nums text-[#6f776f]">
+                  <div className={cn("mt-1 text-right", V.subNum)}>
                     {Number.isNaN(bps) ? "— bps" : `${bpsText(bps)} bps`}
                   </div>
                 </div>
@@ -777,22 +951,23 @@ export function FeeShareSetup({
                   aria-label={`Remove shareholder ${i + 1}`}
                   onClick={() => removeRow(row.id)}
                   disabled={!editable || list.length <= 1}
-                  className="mt-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#8a938a] transition-colors hover:bg-[#1e221e] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                  className={V.remove}
                 >
                   <X size={15} />
                 </button>
               </div>
               {faults.map((f) => (
-                <p key={f.code} role="alert" className="ml-6 mt-1 flex items-start gap-1.5 text-[12.5px] leading-snug text-rose-300">
+                <p key={f.code} role="alert" className={cn("ml-6 mt-1 flex items-start gap-1.5", V.err)}>
                   <AlertTriangle size={12} className="mt-px shrink-0" />
                   {f.message}
                 </p>
               ))}
               {needsAck(row) ? (
-                <label className="ml-6 mt-1.5 flex cursor-pointer items-start gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-[12.5px] leading-snug text-amber-100">
+                <label className={V.ack}>
+                  {V.ackLead}
                   <input
                     type="checkbox"
-                    className="mt-0.5 h-4 w-4 shrink-0 accent-amber-400"
+                    className={V.ackBox}
                     checked={row.ack === true}
                     onChange={(e) => setRow(row.id, { ack: e.target.checked })}
                     disabled={!editable}
@@ -810,23 +985,23 @@ export function FeeShareSetup({
           type="button"
           onClick={addRow}
           disabled={!editable || list.length >= MAX_CONFIGURABLE_SHAREHOLDERS}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#232723] bg-[#1e221e] px-3 text-[13px] font-bold text-white transition-colors hover:border-green-400/50 disabled:cursor-not-allowed disabled:text-[#5c635c]"
+          className={V.add}
         >
           <Plus size={14} /> Add wallet
         </button>
         {list.length >= MAX_CONFIGURABLE_SHAREHOLDERS && !listFaults.some((f) => f.code === "SHARE_COUNT") ? (
-          <span className="text-[12.5px] leading-snug text-[#8a938a]">
+          <span className={V.hint}>
             {MAX_CONFIGURABLE_SHAREHOLDERS} wallets is the most a share list can hold.
           </span>
         ) : null}
         {listFaults.map((f) => (
-          <span key={f.code} className="text-[12.5px] leading-snug text-[#8a938a]">
+          <span key={f.code} className={V.hint}>
             {f.message}
           </span>
         ))}
       </div>
 
-      <p className="mt-2.5 text-[12.5px] leading-snug text-[#6f776f]">
+      <p className={cn("mt-2.5", V.fine)}>
         Every wallet must already exist and hold some SOL — a share cannot be given to an empty address, a token
         account or a program. Every wallet in the list is checked on chain before anything is signed.
         {!config && view.createCostLamports > 0n
@@ -835,12 +1010,12 @@ export function FeeShareSetup({
       </p>
 
       {armed ? (
-        <div role="alert" className="mt-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-3">
-          <p className="flex items-start gap-1.5 text-[13px] font-extrabold text-amber-100">
-            <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+        <div role="alert" className={V.armed}>
+          <p className={V.armedHead}>
+            {V.armedIcon}
             This cannot be undone.
           </p>
-          <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[12.5px] leading-snug text-amber-200">
+          <ul className={V.armedList}>
             <li>
               Once locked, this list can never be changed. No wallet can be added, removed or given a different
               share — not by you, and not by Sigma.
@@ -876,7 +1051,7 @@ export function FeeShareSetup({
 
       <div className="mt-3 flex flex-wrap items-center gap-3">
         {!walletAddress ? (
-          <button type="button" onClick={() => void connect().catch(() => undefined)} className={cn(BUTTON, BUTTON_CHARCOAL)}>
+          <button type="button" onClick={() => void connect().catch(() => undefined)} className={cn(V.btn, V.btnCharcoal)}>
             Connect wallet
           </button>
         ) : (
@@ -885,7 +1060,7 @@ export function FeeShareSetup({
             disabled={!canLock}
             onClick={press}
             aria-pressed={armed}
-            className={cn(BUTTON, !canLock ? BUTTON_OFF : armed ? BUTTON_ON : BUTTON_CHARCOAL)}
+            className={cn(V.btn, !canLock ? V.btnOff : armed ? V.btnOn : V.btnCharcoal)}
           >
             {busy && busy.action !== "distribute" ? <Loader2 size={15} className="animate-spin" /> : <Lock size={15} />}
             {busy && busy.action !== "distribute"
@@ -898,12 +1073,12 @@ export function FeeShareSetup({
           </button>
         )}
         {armed ? (
-          <button type="button" onClick={() => setArmed(false)} className={BUTTON_QUIET}>
+          <button type="button" onClick={() => setArmed(false)} className={V.btnQuiet}>
             Cancel
           </button>
         ) : null}
         {walletAddress && !checked.ok && !busy ? (
-          <span className="text-[12.5px] leading-snug text-[#6f776f]">
+          <span className={V.fine}>
             {exact ? "Fix the rows above to lock." : "The shares must add up to exactly the whole before the list can be locked."}
           </span>
         ) : null}

@@ -873,7 +873,7 @@ function BigRedCard({
           that is not there (no config can exist without the id, so nothing
           readable is hidden). */}
       {isSolana && eligible && isFeeSharingProgramConfiguredRaw() ? (
-        <FeeShareSetup mint={launch.mint} ticker={launch.ticker} preview={preview} onChainChange={() => void refresh()} />
+        <FeeShareSetup mint={launch.mint} ticker={launch.ticker} preview={preview} onChainChange={() => void refresh()} surface="dashboard" />
       ) : null}
 
       <BigRedContractsCard chain={launch.chain} />

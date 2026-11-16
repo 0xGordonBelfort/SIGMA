@@ -145,7 +145,7 @@ export function GoldRewardsBlock({
   }
   if (!configured) {
     return (
-      <div className="rounded-xl border border-ink-800 bg-ink-800/60 px-3 py-2 text-[11px] leading-relaxed text-ink-400">
+      <div className="rounded-xl border border-[#232723] bg-[#151815] px-3 py-2 text-[11px] leading-relaxed text-ink-400">
         <Info size={12} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
         Gold rewards aren&apos;t readable in this environment: NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID is not set.
       </div>
@@ -154,7 +154,7 @@ export function GoldRewardsBlock({
   if (snap === undefined && !readError) return null; // loading: no placeholder figure
   if (readError) {
     return (
-      <div className="rounded-xl border border-ink-800 bg-ink-800/60 px-3 py-2 text-[11px] leading-relaxed text-ink-400">
+      <div className="rounded-xl border border-[#232723] bg-[#151815] px-3 py-2 text-[11px] leading-relaxed text-ink-400">
         <Info size={12} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
         Couldn&apos;t read the Gold rewards for this market right now ({readError}).
       </div>
@@ -220,21 +220,21 @@ export function GoldRewardsBlock({
   return (
     <section
       aria-label="Rewards to holders"
-      className="rounded-xl border border-amber-400/20 bg-ink-800 px-4 py-3"
+      className="rounded-xl border border-amber-400/20 bg-[#151815] px-4 py-3"
     >
       <div className="flex flex-wrap items-center gap-2">
         <Glyph size={16} className={glyph.cls} />
         <h3 className="text-[13px] font-bold text-white">Rewards to holders</h3>
         <span className="text-[11px] text-ink-500">· ${ticker} is a Gold launch</span>
         {handedOver && !hasHour ? (
-          <span className="ml-auto rounded-md bg-ink-900 px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
+          <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
             No new rewards · creator fees are shared
           </span>
         ) : handedOver ? (
           <span
             className={cn(
               "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
-              inHour ? "bg-amber-400/15 text-amber-300" : "bg-ink-900 text-ink-400"
+              inHour ? "bg-amber-400/15 text-amber-300" : "bg-[#0e100e] text-ink-400"
             )}
           >
             {inHour
@@ -242,14 +242,14 @@ export function GoldRewardsBlock({
               : `No new rewards · creator's hour ${fmtH(config.hourUtc)}–${fmtH((config.hourUtc + 1) % 24)} UTC · ${untilLabel}`}
           </span>
         ) : !hasHour ? (
-          <span className="ml-auto rounded-md bg-ink-900 px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
+          <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
             No creator&apos;s hour
           </span>
         ) : (
           <span
             className={cn(
               "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
-              inHour ? "bg-amber-400/15 text-amber-300" : "bg-ink-900 text-ink-400"
+              inHour ? "bg-amber-400/15 text-amber-300" : "bg-[#0e100e] text-ink-400"
             )}
           >
             {inHour
@@ -436,7 +436,7 @@ function RobinhoodGoldRewards({ mint, ticker, split }: { mint: string; ticker: s
   };
 
   return (
-    <section aria-label="Rewards to holders" className="rounded-xl border border-amber-400/20 bg-ink-800 px-4 py-3">
+    <section aria-label="Rewards to holders" className="rounded-xl border border-amber-400/20 bg-[#151815] px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <Coins size={16} className="text-amber-300" />
         <h3 className="text-[13px] font-bold text-white">Rewards to holders</h3>
@@ -444,7 +444,7 @@ function RobinhoodGoldRewards({ mint, ticker, split }: { mint: string; ticker: s
         <span
           className={cn(
             "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
-            inHour ? "bg-amber-400/15 text-amber-300" : "bg-ink-900 text-ink-400"
+            inHour ? "bg-amber-400/15 text-amber-300" : "bg-[#0e100e] text-ink-400"
           )}
         >
           {inHour
@@ -493,7 +493,7 @@ function RobinhoodGoldRewards({ mint, ticker, split }: { mint: string; ticker: s
 
 function Stat({ label, value, accent, sub }: { label: string; value: string; accent?: boolean; sub?: string }) {
   return (
-    <div className="rounded-lg bg-ink-900/70 px-3 py-2">
+    <div className="rounded-lg bg-[#0e100e] px-3 py-2">
       <div className="text-[10px] uppercase tracking-wide text-ink-500">{label}</div>
       <div className={cn("mt-0.5 text-[14px] font-bold tabular-nums", accent ? "text-amber-300" : "text-white")}>{value}</div>
       {sub ? <div className="mt-0.5 text-[10px] leading-snug text-ink-500">{sub}</div> : null}
