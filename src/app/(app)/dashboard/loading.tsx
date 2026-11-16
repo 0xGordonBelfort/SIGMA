@@ -73,9 +73,10 @@ export default function DashboardLoading() {
       </div>
 
       {/* ── Section tabs — same pill-strip shell as DashboardTabs.
-          TEN pills, in DashboardTabs' real order and labelled widths:
+          ELEVEN pills, in DashboardTabs' real order and labelled widths:
           Overview · My launches · Membership · Pools · Big Red ·
-          Golden Hour · Earnings · Engagement · Contracts · Tools.
+          Golden Hour · Fee sharing · Earnings · Engagement · Contracts ·
+          Tools.
           ⚠️ This had SIX for a long time (round 31 added Membership,
           Golden Hour and Engagement — the strip visibly grew on every swap.
           Hand-mirrored, so it only stays right if changed WITH
@@ -89,6 +90,7 @@ export default function DashboardLoading() {
           <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
           <div className="h-9 w-20 shrink-0 rounded-xl bg-[#1e221e]" />
           <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
           <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
           <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
           <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />

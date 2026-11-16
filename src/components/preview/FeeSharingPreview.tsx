@@ -16,7 +16,7 @@
 import { useMemo, useState } from "react";
 import { Buffer as PackageBuffer } from "buffer";
 import type { CreatorLaunchVM, DashboardData } from "@/lib/dashboard/types";
-import { BigRedPanel, GoldPanel, LiquidityPanel } from "@/components/dashboard/DashboardPanels";
+import { BigRedPanel, FeeSharingPanel, GoldPanel, LiquidityPanel } from "@/components/dashboard/DashboardPanels";
 import { FeeShareSetup } from "@/components/feeSharing/FeeShareSetup";
 import { isFeeSharingProgramConfiguredRaw } from "@/lib/feeSharing/constants";
 import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
@@ -197,12 +197,16 @@ export function FeeSharingPreview({ facts }: { facts: FeeSharingPreviewFacts }) 
       </header>
 
       <div className="max-w-[920px]">
-        <Surface id="dashboard-bigred" title="Dashboard · Big Red tab" where="BigRedPanel, as DashboardView mounts it — the share screen sits inside this card.">
+        <Surface id="dashboard-bigred" title="Dashboard · Big Red tab" where="BigRedPanel, as DashboardView mounts it. The share screen is not here: it has its own tab.">
           <BigRedPanel data={data} selected={facts.mint} onSelect={noop} preview={false} />
         </Surface>
 
         <Surface id="dashboard-gold" title="Dashboard · Golden Hour tab" where="GoldPanel, as DashboardView mounts it.">
           <GoldPanel launch={launch} preview={false} />
+        </Surface>
+
+        <Surface id="dashboard-feesharing" title="Dashboard · Fee sharing tab" where="FeeSharingPanel, as DashboardView mounts it (after Gold) — the tab's header row, then the share screen as one card.">
+          <FeeSharingPanel launch={launch} preview={false} />
         </Surface>
 
         <Surface id="dashboard-liquidity" title="Dashboard · Liquidity tab" where="LiquidityPanel, as DashboardView mounts it.">

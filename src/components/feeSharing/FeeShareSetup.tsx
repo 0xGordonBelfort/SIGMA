@@ -5,9 +5,11 @@
 // locked list is read back and paid out.
 //
 // WHERE IT RENDERS. Right after a launch confirms (CreateConsole, with a
-// Skip) and on the creator dashboard beside Big Red (for a creator who
-// skipped, and for the permissionless Distribute). Same component, same
-// chain read; the two mounts differ only in the props below.
+// Skip) and on the creator dashboard in its own "Fee sharing" tab, after
+// Gold (FeeSharingPanel — for a creator who skipped, and for the
+// permissionless Distribute; founder, 2026-11-16: it replaced the card that
+// sat under Big Red). Same component, same chain read; the two mounts differ
+// only in the props below.
 //
 // EVERYTHING ON THIS SCREEN IS THE CHAIN'S. useSigma.readFeeSharing reads the
 // config, the market, Big Red's state, the split record, the pair probe and
@@ -56,9 +58,11 @@
 // config — the fee balance itself, not a display conversion — and are
 // labelled SOL through the same formatter the fee-vault card uses.
 //
-// LAYOUT: one class vocabulary per surface (`surface`, below) — the create
+// LAYOUT: one vocabulary per surface (`surface`, below) — the create
 // console's own, and the creator dashboard's — picked once; nothing else
-// reads the prop. Fills and borders are literal hex in both (this also
+// reads the prop. The dashboard's also carries five of that surface's own
+// habits (optional keys the console's does not set, so the console renders
+// as it always has). Fills and borders are literal hex in both (this also
 // renders on routes that do not mount the two-tone theme). No scroll region
 // of its own (the console's fixed pane and the dashboard both own theirs),
 // and no breakpoint classes — the rows are one flex line that narrows.
@@ -106,10 +110,15 @@ export interface FeeShareSetupProps {
   /** Called after an action confirmed and the chain was read back — for a
    *  neighbour whose own read depends on this state (the Big Red card). */
   onChainChange?: () => void;
-  /** Which surface's class vocabulary to wear: the create console's (the
-   *  default) or the creator dashboard's. Style only — it picks class
-   *  strings and nothing else. */
+  /** Which surface's vocabulary to wear: the create console's (the default)
+   *  or the creator dashboard's. It picks one VOCABULARY entry and nothing
+   *  else. */
   surface?: FeeShareSurface;
+  /** The caller prints the title and the lede itself (the dashboard's
+   *  "Fee sharing" tab header, with <FeeShareLede>): the card then opens
+   *  with only the Locked pill and Refresh, right-aligned. Default off —
+   *  the card carries its own title and lede, as it always has. */
+  hideTitle?: boolean;
   className?: string;
 }
 
@@ -184,6 +193,21 @@ interface Vocabulary {
   /** The unarmed half of a two-press action: charcoal, like the room's End. */
   btnCharcoal: string;
   btnQuiet: string;
+  /* ── The dashboard's own habits. OPTIONAL, and unset on the console, so
+   * that surface renders exactly as before. Each copies a line the dashboard
+   * already has (DashboardPanels unless noted). ── */
+  /** Refresh's label while a read is in flight — Big Red's
+   *  `{loading ? "Reading…" : "Refresh"}`. */
+  refreshBusy?: string;
+  /** The dashboard says "your Sigma wallet" wherever it asks for one
+   *  (FeeVaultClaimCard, Big Red's button titles). */
+  connect?: string;
+  connectToDistribute?: string;
+  /** "The honest reason when disabled", as the button's `title`
+   *  (ActionButton) — the sentence already printed beside the button. */
+  reasonAsTitle?: boolean;
+  /** Icons in the dashboard's action buttons are 15 (Top up's Plus). */
+  addIconSize?: number;
 }
 
 const VOCABULARY: Record<FeeShareSurface, Vocabulary> = {
@@ -287,11 +311,16 @@ const VOCABULARY: Record<FeeShareSurface, Vocabulary> = {
     armedList: "mt-1.5 list-disc space-y-1 pl-5",
     add: cn("inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-[13px] font-bold transition-colors enabled:hover:bg-[#1e221e] enabled:hover:text-white disabled:cursor-not-allowed disabled:opacity-50", DASHBOARD_NEUTRAL),
     btn: "inline-flex h-9 items-center justify-center gap-1.5 rounded-xl px-4 text-[13px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-    btnOn: "bg-green-400 text-green-950",
+    btnOn: "bg-green-400 text-green-950 hover:bg-green-300",
     btnOff: DASHBOARD_NEUTRAL,
     btnCharcoal: cn(DASHBOARD_NEUTRAL, "hover:bg-[#1e221e] hover:text-white"),
     btnQuiet:
       "inline-flex h-9 items-center justify-center rounded-xl px-3 text-[13px] font-bold text-ink-400 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-50",
+    refreshBusy: "Reading…",
+    connect: "Connect your Sigma wallet",
+    connectToDistribute: "Connect your Sigma wallet to distribute",
+    reasonAsTitle: true,
+    addIconSize: 15,
   },
 };
 
@@ -348,6 +377,19 @@ function errorText(e: unknown): string {
 
 const isDeclined = (e: unknown) => e instanceof TxError && e.code === "SIGN_REJECTED";
 
+/** The screen's one-line description — the sentence under its title. Exported
+ *  so a caller that prints the title itself (`hideTitle`) prints this
+ *  sentence and not a copy of it. */
+export function FeeShareLede({ ticker }: { ticker?: string | null }) {
+  const coin = ticker ? `$${ticker}` : "this coin";
+  return (
+    <>
+      Split {coin}&rsquo;s creator fees between up to {MAX_CONFIGURABLE_SHAREHOLDERS} wallets, in one transaction.
+      The list is written once, on chain, and locked for good.
+    </>
+  );
+}
+
 export function FeeShareSetup({
   mint,
   ticker,
@@ -358,6 +400,7 @@ export function FeeShareSetup({
   doneLabel = "Continue",
   onChainChange,
   surface = "console",
+  hideTitle = false,
   className,
 }: FeeShareSetupProps) {
   const V = VOCABULARY[surface];
@@ -385,6 +428,9 @@ export function FeeShareSetup({
   const [busy, setBusy] = useState<{ action: Action; stage: "signing" | "reading" } | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [left, setLeft] = useState(false);
+  /** A press of Refresh is in flight, on a surface whose vocabulary has a
+   *  word for it. */
+  const [rereading, setRereading] = useState(false);
 
   const refresh = useCallback(async (): Promise<FeeSharingView | null> => {
     if (preview || !mintPk) return null;
@@ -583,6 +629,18 @@ export function FeeShareSetup({
     }
   };
 
+  const reread = async () => {
+    // Only a surface that says "Reading…" tracks the press; the console's
+    // Refresh is the plain re-read it has always been.
+    if (!V.refreshBusy) return void refresh();
+    setRereading(true);
+    try {
+      await refresh();
+    } finally {
+      setRereading(false);
+    }
+  };
+
   const leave = (fn: (() => void) | undefined) => {
     if (!fn || busy) return;
     setLeft(true);
@@ -591,31 +649,51 @@ export function FeeShareSetup({
 
   /* ── Render ─────────────────────────────────────────────────────────── */
 
-  const header = (
+  const lockedPill = locked ? (
+    <span className={V.pill}>
+      <Lock size={11} /> Locked
+    </span>
+  ) : null;
+  const refreshButton =
+    view && !preview ? (
+      <button
+        type="button"
+        onClick={() => void reread()}
+        disabled={!!busy || rereading}
+        title="Re-read the fee sharing config and both fee vaults from the chain"
+        className={V.refresh}
+      >
+        {V.refreshBusy && (rereading || busy?.stage === "reading") ? V.refreshBusy : "Refresh"}
+      </button>
+    ) : null;
+
+  const header = hideTitle ? (
+    // The caller's header carries the title and the lede; what is left is
+    // the state pill and Refresh, at the right like the dashboard's own
+    // header controls. Nothing to show → no row.
+    intro || lockedPill || refreshButton ? (
+      <div>
+        {intro ? <p className="mb-1.5 text-[13px] font-bold text-green-400">{intro}</p> : null}
+        {lockedPill || refreshButton ? (
+          <div className="flex items-center gap-2">
+            <span className="ml-auto flex items-center gap-2">
+              {lockedPill}
+              {refreshButton}
+            </span>
+          </div>
+        ) : null}
+      </div>
+    ) : null
+  ) : (
     <div>
       {intro ? <p className="mb-1.5 text-[13px] font-bold text-green-400">{intro}</p> : null}
       <div className="flex items-center gap-2">
         <h2 className={V.title}>Share your fees</h2>
-        {locked ? (
-          <span className={V.pill}>
-            <Lock size={11} /> Locked
-          </span>
-        ) : null}
-        {view && !preview ? (
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            disabled={!!busy}
-            title="Re-read the fee sharing config and both fee vaults from the chain"
-            className={V.refresh}
-          >
-            Refresh
-          </button>
-        ) : null}
+        {lockedPill}
+        {refreshButton}
       </div>
       <p className={V.lede}>
-        Split {coin}&rsquo;s creator fees between up to {MAX_CONFIGURABLE_SHAREHOLDERS} wallets, in one transaction.
-        The list is written once, on chain, and locked for good.
+        <FeeShareLede ticker={ticker} />
       </p>
     </div>
   );
@@ -663,7 +741,9 @@ export function FeeShareSetup({
     ) : null;
 
   const shell = (body: React.ReactNode) => (
-    <section className={cn(V.card, className)} aria-label="Share your fees">
+    // Without the title block the body's first element opens the card, so
+    // it drops the top margin that set it off from the lede.
+    <section className={cn(V.card, hideTitle && "[&>:first-child]:mt-0", className)} aria-label="Share your fees">
       {header}
       {body}
       {exits}
@@ -780,7 +860,7 @@ export function FeeShareSetup({
             </button>
           ) : (
             <button type="button" onClick={() => void connect().catch(() => undefined)} className={cn(V.btn, V.btnCharcoal)}>
-              Connect wallet to distribute
+              {V.connectToDistribute ?? "Connect wallet to distribute"}
             </button>
           )}
         </div>
@@ -866,6 +946,15 @@ export function FeeShareSetup({
   };
   const ackedCount = list.filter((r) => r.ack === true && needsAck(r)).length;
   const editable = !busy && !left;
+  /** Why the list cannot be locked as it stands — the line beside the
+   *  button, and its `title` where the surface gives a disabled button one.
+   *  Null while it can be locked, and while something is in flight. */
+  const lockRefusal =
+    walletAddress && !checked.ok && !busy
+      ? exact
+        ? "Fix the rows above to lock."
+        : "The shares must add up to exactly the whole before the list can be locked."
+      : null;
 
   return shell(
     <>
@@ -987,7 +1076,7 @@ export function FeeShareSetup({
           disabled={!editable || list.length >= MAX_CONFIGURABLE_SHAREHOLDERS}
           className={V.add}
         >
-          <Plus size={14} /> Add wallet
+          <Plus size={V.addIconSize ?? 14} /> Add wallet
         </button>
         {list.length >= MAX_CONFIGURABLE_SHAREHOLDERS && !listFaults.some((f) => f.code === "SHARE_COUNT") ? (
           <span className={V.hint}>
@@ -1052,7 +1141,7 @@ export function FeeShareSetup({
       <div className="mt-3 flex flex-wrap items-center gap-3">
         {!walletAddress ? (
           <button type="button" onClick={() => void connect().catch(() => undefined)} className={cn(V.btn, V.btnCharcoal)}>
-            Connect wallet
+            {V.connect ?? "Connect wallet"}
           </button>
         ) : (
           <button
@@ -1060,6 +1149,7 @@ export function FeeShareSetup({
             disabled={!canLock}
             onClick={press}
             aria-pressed={armed}
+            title={V.reasonAsTitle && lockRefusal ? lockRefusal : undefined}
             className={cn(V.btn, !canLock ? V.btnOff : armed ? V.btnOn : V.btnCharcoal)}
           >
             {busy && busy.action !== "distribute" ? <Loader2 size={15} className="animate-spin" /> : <Lock size={15} />}
@@ -1077,11 +1167,7 @@ export function FeeShareSetup({
             Cancel
           </button>
         ) : null}
-        {walletAddress && !checked.ok && !busy ? (
-          <span className={V.fine}>
-            {exact ? "Fix the rows above to lock." : "The shares must add up to exactly the whole before the list can be locked."}
-          </span>
-        ) : null}
+        {lockRefusal ? <span className={V.fine}>{lockRefusal}</span> : null}
       </div>
 
       {noticeLine}

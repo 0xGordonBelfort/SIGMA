@@ -253,6 +253,38 @@ console.log("\n── 2. One glyph per badge, and copy that never says \"on top\
         !/locked fee sharing list/.test(stripComments(read("src/components/dashboard/DashboardPanels.tsx"))),
       "and a surface that knows only the handover says \"a fee sharing list\", never a \"locked\" one (a handed-over config can exist with its list not yet locked)"
     );
+    // WHERE THE SHARE SCREEN SITS ON THE DASHBOARD (founder, 2026-11-16): in
+    // its own "Fee sharing" tab, directly after Gold — one door to an
+    // irreversible lock — and NOT in the Big Red tab, which keeps main's
+    // layout. The loading skeleton mirrors the pill count by hand.
+    {
+      const panels = stripComments(read("src/components/dashboard/DashboardPanels.tsx"));
+      const fnBody = (name: string) => {
+        const at = panels.search(new RegExp(`(?:export )?function ${name}\\(`));
+        if (at < 0) return "";
+        const next = panels.slice(at + 1).search(/\n(?:export )?function \w+\(/);
+        return next < 0 ? panels.slice(at) : panels.slice(at, at + 1 + next);
+      };
+      const tabs = stripComments(read("src/components/dashboard/DashboardTabs.tsx"));
+      const view = stripComments(read("src/components/dashboard/DashboardView.tsx"));
+      const skeleton = stripComments(read("src/app/(app)/dashboard/loading.tsx"));
+      const keys = [...tabs.matchAll(/\{ key: "(\w+)", label: "([^"]+)"/g)].map((m) => `${m[1]}=${m[2]}`);
+      check(
+        (panels.match(/<FeeShareSetup\b/g) ?? []).length === 1 &&
+          /<FeeShareSetup\b[^>]*surface="dashboard"[^>]*hideTitle/.test(fnBody("FeeSharingPanel")) &&
+          !/onChainChange/.test(fnBody("FeeSharingPanel")) &&
+          fnBody("BigRedPanel") !== "" && fnBody("BigRedCard") !== "" && ["BigRedPanel", "BigRedCard", "SolanaBigRedCard", "RobinhoodBigRedCard", "PreviewBigRedCard"].every((f) => !/FeeShar/.test(fnBody(f))) &&
+          /\{tab === "feesharing" && \(\s*<PerTokenPanel[\s\S]{0,200}?<FeeSharingPanel\b/.test(view),
+        "the dashboard mounts the share screen ONCE, in FeeSharingPanel (the Fee sharing tab, through PerTokenPanel, title in the tab's header, no cross-tab callback) and not in BigRedPanel"
+      );
+      check(
+        keys.join(" ") ===
+          "overview=Overview tokens=My launches membership=Membership liquidity=Pools bigred=Big Red gold=Gold feesharing=Fee sharing earnings=Earnings engagement=Engagement contracts=Contracts tools=Tools" &&
+          /\{ key: "feesharing", label: "Fee sharing" \},/.test(tabs) &&
+          (skeleton.match(/<div className="h-9 w-\d+ shrink-0 rounded-xl bg-\[#1e221e\]" \/>/g) ?? []).length === keys.length,
+        `the Fee sharing tab sits directly after Gold, a plain pill (no dot), the other ten keys and labels unmoved, and the loading skeleton has one pill per tab (${keys.length})`
+      );
+    }
   }
   check(badgeInfoFor("split", "solana", s) === rowInfo && badgeInfoFor("split", "solana", null) === BADGE_INFO.split && badgeInfoFor("bigRed", "solana", s) === BADGE_INFO.bigRed, "badgeInfoFor picks the row-aware sentence for a split with its row, the generic table otherwise");
   // The hour's price, holders-dependent (O4): total − the HOLDERS share with a

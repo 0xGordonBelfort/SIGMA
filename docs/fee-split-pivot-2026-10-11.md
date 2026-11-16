@@ -944,6 +944,8 @@ section, as §4c is for the rest of §6.
 4. **Skip copy stays.** With no config, fees keep following the split set at
    launch; the screen's skip wording says exactly that and was not changed.
 
+**Amendment, 2026-11-16 — where the share screen sits on the dashboard.** It has its own "Fee sharing" tab, after Gold (`FeeSharingPanel`); it is no longer a card under Big Red, whose tab is back to main's layout (pinned by `verify-badges`).
+
 #### 6.9.1b Amendment, 2026-11-16 — the Golden Hour freezes at the handover (D4)
 
 **The rule.** From the instruction that hands a market's creator fees over,

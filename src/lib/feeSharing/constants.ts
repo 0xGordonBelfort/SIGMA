@@ -132,9 +132,9 @@ export function isFeeSharingProgramConfiguredRaw(): boolean {
 }
 
 /** What a CREATOR is told where the fee program id is unset: nothing about
- *  configuration, which is not theirs to fix. (The dashboard and the create
- *  console do not mount the share screen at all in that state; this is the
- *  line for any path that reaches the refusal anyway.) */
+ *  configuration, which is not theirs to fix. (The create console does not
+ *  mount the share screen at all in that state; the dashboard's Fee sharing
+ *  tab shows this line in place of the screen.) */
 export const FEE_SHARING_UNAVAILABLE_COPY = "Fee sharing is not available yet.";
 
 /** The refusal the hook and the builders share when the program id is unset.
