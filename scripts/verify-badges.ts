@@ -59,6 +59,7 @@ import {
   tierGoldHourTradeFeeLabel,
   tierTradeFeeLabel,
   tradeFeeLabelFor,
+  computeTradeFeesForTier,
   type LaunchSplitBps,
 } from "../src/lib/launchpad/fees";
 import { QUOTE_ASSETS } from "../src/lib/launchpad/quoteAssets";
@@ -446,6 +447,42 @@ console.log("\n── 4. Every badge surface reads the one resolver module ─�
   // a compiled lamport line. So the honest hook is now the one that reproduces
   // THAT — and the dishonest ones are (a) the stored `largeCap` byte, which
   // prices nothing, and (b) a USD market cap, which the chain cannot see.
+  // THE FEES TAB FOLLOWS THE SPLIT AND THE HOUR (2026-11-16). On a coin that
+  // is NOT handed over the tab used to print the whole creator leg as one row
+  // and 1.30% at every hour. It now divides the leg by the row's locked split
+  // (the same splitFromFeatures the board row and the rewards block read) and,
+  // inside the creator's hour the CHAIN holds, takes the waived holders share
+  // off the rate — on every tier.
+  {
+    const ttv = stripComments(read("src/components/launchpad/TokenTradingView.tsx"));
+    const panel = ttv.slice(ttv.indexOf("export function FeesPanel("), ttv.indexOf("function FeeBreakdownRow("));
+    check(ttv.indexOf("export function FeesPanel(") >= 0 && ttv.indexOf("function FeeBreakdownRow(") > ttv.indexOf("export function FeesPanel("), "the Fees tab pins read FeesPanel's own body (both markers found, in order)");
+    check(/const splitInHour = !handedOver && splitHour\.inHour;/.test(panel) && /: splitInHour\s*\? computeTradeFeesForTier/.test(panel) && /const amounts = computeTradeFeeAmounts\(volumeUsd, breakdown\);/.test(panel), "the in-hour rate is applied only while the chain's hour runs on a coin that is not handed over, and the 24h dollar figures stay priced at the ordinary breakdown");
+    const hourHook = stripComments(read("src/lib/gold/useLaunchGoldHour.ts"));
+    check(
+      /const split = handedOver \? null : splitFromFeatures\(entry\.features\);/.test(panel) &&
+        /useLaunchGoldHour\(launch\.mint, feeChain, !handedOver && !!split && split\.holdersBps > 0\)/.test(panel) &&
+        /computeTradeFeesForTier\(tier, \{ hasReferrer: false, split, goldHour: true \}\)/.test(panel) &&
+        /const liveTotalBps = liveBreakdown\.totalBps - liveBreakdown\.recipients\.waived;/.test(panel) &&
+        (panel.match(/feeLabel\(liveTotalBps\)/g) ?? []).length === 2 && !/feeLabel\(liveBreakdown\.totalBps\)/.test(panel) &&
+        /breakdown\.recipients\.team > 0/.test(panel) && /breakdown\.recipients\.holders > 0/.test(panel),
+      "the token page's Fees tab divides a not-handed-over coin's creator leg by its locked split (dev / team wallet / holders rows) and prints the LIVE rate — the total less the holders share while the creator's hour runs — in both the chip and the footer"
+    );
+    check(
+      /readGoldConfig\(goldConnection\(\), mintPk\)/.test(hourHook) && /functionName: "goldHourUtc"/.test(hourHook) && /isGoldHour\(nowSecs, hourUtc\)/.test(hourHook) && /h <= MAX_HOUR_UTC/.test(hourHook) && !/goldHourUtc\s*\?\?|launch\.goldHourUtc/.test(hourHook),
+      "and that hour is the CHAIN's (the mint's GoldConfig on Solana, the Gold token's goldHourUtc() on Robinhood; 255 reads as no hour) — never the launch row's mirror"
+    );
+    const s3 = { teamBps: 10, devBps: 20, holdersBps: 20 };
+    const live = (tier: (typeof FEE_TIERS)[keyof typeof FEE_TIERS], goldHour: boolean) => {
+      const b = computeTradeFeesForTier(tier, { hasReferrer: false, split: s3, goldHour });
+      return b.totalBps - b.recipients.waived;
+    };
+    check(
+      live(FEE_TIERS.bonding, false) === 130 && live(FEE_TIERS.bonding, true) === 110 && live(FEE_TIERS.dex_standard, true) === 110 && live(FEE_TIERS.dex_large, false) === 30 && live(FEE_TIERS.dex_large, true) === 28 &&
+        live(FEE_TIERS.bonding, true) === 130 - 20 && computeTradeFeesForTier(FEE_TIERS.bonding, { hasReferrer: false, split: { teamBps: 0, devBps: 50, holdersBps: 0 }, goldHour: true }).recipients.waived === 0,
+      "executed: a 10/20/20 split costs 1.30% outside the hour and 1.10% inside it on the curve and the standard pool, 0.30% and 0.28% past the cliff; a split with no holders share waives nothing"
+    );
+  }
   {
     const tierHook = stripComments(read("src/lib/launchpad/useLaunchFeeTier.ts"));
     const poolState = stripComments(read("src/lib/solana/dexPoolState.ts"));

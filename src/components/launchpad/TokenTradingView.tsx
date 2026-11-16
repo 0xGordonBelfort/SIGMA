@@ -150,6 +150,7 @@ import {
 } from "@/lib/launchpad/fees";
 import type { TerminalEntry } from "./terminalData";
 import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
+import { useLaunchGoldHour } from "@/lib/gold/useLaunchGoldHour";
 import { useHandedOver, useHandover } from "@/lib/feeSharing/useHandedOver";
 import { getConnection } from "@/lib/solanaConfig";
 import { isDexConfigured } from "@/lib/solana/dexPrograms";
@@ -1894,15 +1895,37 @@ export function FeesPanel({ entry }: { entry: TerminalEntry }) {
   // priced at the ordinary rate (the day is 23 ordinary hours and one waived
   // one, and the volume is not split by hour); the RATE chip is the live one.
   const { handedOver, hourUtc: handoverHourUtc, inHour: handoverInHour } = useHandover(launch.mint);
-  const breakdown = computeTradeFeesForTier(tier, { hasReferrer: false, handedOver });
+  // NOT handed over: the creator leg is DIVIDED by the launch's locked split
+  // (team / dev / holders — the same `splitFromFeatures` the board row and the
+  // rewards block read), and inside the creator's hour the chain waives the
+  // HOLDERS share only: the trader keeps it, team and dev are still paid. The
+  // hour is read from the chain (the row's is a mirror the creator can move
+  // out from under); asked only for a coin whose split gives holders a share.
+  const split = handedOver ? null : splitFromFeatures(entry.features);
+  const splitHour = useLaunchGoldHour(launch.mint, feeChain, !handedOver && !!split && split.holdersBps > 0);
+  const splitInHour = !handedOver && splitHour.inHour;
+  const breakdown = handedOver
+    ? computeTradeFeesForTier(tier, { hasReferrer: false, handedOver })
+    : computeTradeFeesForTier(tier, { hasReferrer: false, split });
   const liveBreakdown = handoverInHour
     ? computeTradeFeesForTier(tier, { hasReferrer: false, handedOver: true, goldHour: true })
-    : breakdown;
+    : splitInHour
+      ? computeTradeFeesForTier(tier, { hasReferrer: false, split, goldHour: true })
+      : breakdown;
+  // What a swap costs right now. A handed-over coin's waived leg is already
+  // out of `totalBps`; a split coin's waived holders share is still inside it
+  // (`recipients.waived`), so it comes off here.
+  const liveTotalBps = liveBreakdown.totalBps - liveBreakdown.recipients.waived;
+  const inCreatorHour = handoverInHour || liveBreakdown.recipients.waived > 0;
   const hourText = (h: number) => `${String(h).padStart(2, "0")}:00`;
+  const hourWindow = (h: number) => `${hourText(h)}–${hourText((h + 1) % 24)} UTC`;
   const volumeUsd = launch.volumeUsd24h;
   const amounts = computeTradeFeeAmounts(volumeUsd, breakdown);
 
-  // Protocol-fee recipients — these three sum to the tier total.
+  // Protocol-fee recipients — these sum to the tier total: liquidity, Sigma,
+  // and the creator leg as ONE row (handed over, or a launch with no split)
+  // or as its split's shares (dev, team wallet, holders — zero shares hidden).
+  const splitRows = breakdown.split !== null && !handedOver;
   const rows: Array<{ label: string; note: string; bps: number; usd: number }> = [
     {
       label: "Trading Fees",
@@ -1925,12 +1948,39 @@ export function FeesPanel({ entry }: { entry: TerminalEntry }) {
       // and not at all inside the coin's creator's hour, when it has one.
       note: handedOver
         ? handoverHourUtc !== null
-          ? `${HANDED_OVER_RECIPIENT_NOTE} · waived ${hourText(handoverHourUtc)}–${hourText((handoverHourUtc + 1) % 24)} UTC, the creator's hour${handoverInHour ? " (now)" : ""}`
+          ? `${HANDED_OVER_RECIPIENT_NOTE} · waived ${hourWindow(handoverHourUtc)}, the creator's hour${handoverInHour ? " (now)" : ""}`
           : HANDED_OVER_RECIPIENT_NOTE
-        : `@${launch.creator}`,
+        : splitRows
+          ? `@${launch.creator} · the dev share`
+          : `@${launch.creator}`,
       bps: breakdown.recipients.creator,
       usd: amounts.recipients.creator,
     },
+    ...(splitRows && breakdown.recipients.team > 0
+      ? [
+          {
+            label: "Team Wallet",
+            note: "The team wallet the creator named at creation",
+            bps: breakdown.recipients.team,
+            usd: amounts.recipients.team,
+          },
+        ]
+      : []),
+    ...(splitRows && breakdown.recipients.holders > 0
+      ? [
+          {
+            label: "Holder Rewards",
+            // The 24h figure is priced at the ordinary rate, like the rest of
+            // this panel; the note says when the share is not charged.
+            note:
+              splitHour.hourUtc !== null
+                ? `Reflected to enrolled holders · waived ${hourWindow(splitHour.hourUtc)}, the creator's hour${splitInHour ? " (now)" : ""}`
+                : "Reflected to enrolled holders",
+            bps: breakdown.recipients.holders,
+            usd: amounts.recipients.holders,
+          },
+        ]
+      : []),
   ];
 
   // Priority fees are a NETWORK cost (a validator tip paid per transaction),
@@ -1948,8 +1998,8 @@ export function FeesPanel({ entry }: { entry: TerminalEntry }) {
             Total fees paid
           </span>
           <span className="inline-flex items-center gap-1 rounded-md border border-green-400/30 bg-green-500/10 px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-green-300">
-            {feeLabel(liveBreakdown.totalBps)}
-            <span className="font-bold text-green-400/70">{handoverInHour ? "/ swap · creator's hour" : "/ swap"}</span>
+            {feeLabel(liveTotalBps)}
+            <span className="font-bold text-green-400/70">{inCreatorHour ? "/ swap · creator's hour" : "/ swap"}</span>
           </span>
         </div>
         <div className="mt-1.5 flex items-baseline gap-2">
@@ -1995,7 +2045,7 @@ export function FeesPanel({ entry }: { entry: TerminalEntry }) {
       </div>
 
       <div className="px-1 py-3 text-center text-[9px] font-extrabold uppercase tracking-[0.12em] text-ink-600">
-        {tier.label} · {feeLabel(liveBreakdown.totalBps)} per swap{handoverInHour ? " · creator's hour" : ""} · ${launch.ticker}
+        {tier.label} · {feeLabel(liveTotalBps)} per swap{inCreatorHour ? " · creator's hour" : ""} · ${launch.ticker}
       </div>
     </div>
   );
