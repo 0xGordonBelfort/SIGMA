@@ -1673,9 +1673,10 @@ conflict.
 **Founder decision D2, 2026-11-16: D24 stands.** In the founder's words:
 *"The sell-rate-limiter spec says 404 stays at one point three zero at every
 market cap. Keep that. No exemption, and when 404 code gets built later it
-inherits this rule."* The reading taken here: there is no exemption FROM
-D24 — a 404 pool never takes the 0.30% tier — and the 404 build, when it
-happens, inherits that as a requirement rather than reopening it.
+inherits this rule."* Confirmed by the founder the same day: **a 404 pool
+stays at 1.30% at every market cap, with no tier exemption** — it
+never takes the 0.30% tier, however large it grows — and the 404 build,
+when it happens, inherits that as a requirement rather than reopening it.
 
 - **Nothing was built and nothing changed.** No 404 code exists under
   `programs/`, so no pool on chain is affected today and
@@ -1689,6 +1690,13 @@ happens, inherits that as a requirement rather than reopening it.
   setter, and be pinned by `verify-fee-invariants` §4f. Until that exists a
   404 pool must not be seeded through the launchpad, because it would tier
   like any other.
+- **The one code path that would contradict this rule, stated plainly.**
+  `swap_tier_is_large` today answers from `graduated`, `is_quote` and the
+  reserves alone. It has no notion of a 404, so a 404 pool seeded through
+  the launchpad BEFORE that guard exists would charge 0.30% above the line.
+  No such pool can exist today (there is no 404 program, no 404 seed path
+  and no 404 tier in `src/lib/launchpad/fees.ts`); the guard is a hard
+  precondition of the 404 build, not an optional follow-up.
 
 #### 6.10.9 Gates and tests
 

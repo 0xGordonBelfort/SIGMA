@@ -221,10 +221,17 @@ export function validateShareList(
     }
 
     if (!isWholeShare(row.shareBps)) {
+      // A share above the whole is its own fault, said plainly: "must be
+      // above zero" is the wrong sentence for 150%. Same code — the row is
+      // still not a usable share and still drops out of the running total.
+      const overWhole =
+        typeof row.shareBps === "number" && Number.isFinite(row.shareBps) && row.shareBps > SHARE_BPS_TOTAL;
       refusals.push({
         code: "SHARE_BPS_INVALID",
         index,
-        message: `Shareholder ${n}: the share must be above zero, in steps of one hundredth of a percent.`,
+        message: overWhole
+          ? `Shareholder ${n}: a single share cannot be more than ${pct(SHARE_BPS_TOTAL)}%.`
+          : `Shareholder ${n}: the share must be above zero, in steps of one hundredth of a percent.`,
       });
     }
 

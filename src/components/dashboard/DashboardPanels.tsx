@@ -1700,6 +1700,12 @@ export function LiquidityPanel({
   // (No useUsdDisplay here: this component renders no converted figure. The
   // binding that used to sit on this line was unused — the only `usd.` in its
   // body is inside the comment below explaining why the raise is NOT printed.)
+  // The tier the pool TRADES at, read from the chain (reserves, not the row):
+  // the creator-fee sentence and the "Fee tier" stat below follow it. And the
+  // handover: once the creator fees are handed over, the creator swap fee is
+  // paid to the fee sharing list, not to the creator reading this tab.
+  const tier = useLaunchFeeTier(preview ? null : launch.mint, launch.chain);
+  const handedOver = useHandedOver(launch.chain === "solana" && !preview ? launch.mint : null);
   if (launch.phase !== "graduated") {
     // Pre-graduation: no AMM pool yet — show curve progress.
     // NULL is "not measured", not zero. A bar pinned at 0% for a market that
@@ -1739,6 +1745,9 @@ export function LiquidityPanel({
   }
 
   const pool = launch.pool;
+  // The chain's tier when it has answered with a pool tier; else the indexed
+  // pool's; else unknown. Never a dash while the chain has said which.
+  const feeTierName = tier.stage === "dex" && launch.chain === "solana" ? (tier.id === "dex_large" ? "LARGE" : "STANDARD") : pool ? pool.feeTier : null;
   return (
     <div className="space-y-4">
       {preview ? (
@@ -1750,8 +1759,8 @@ export function LiquidityPanel({
         <MiniStat label="Pool TVL" value={pool ? formatCompactUsd(pool.tvlUsd) : "—"} />
         <MiniStat
           label="Fee tier"
-          value={pool ? pool.feeTier : "—"}
-          valueClass={pool ? "text-green-400" : "text-ink-400"}
+          value={feeTierName ?? "—"}
+          valueClass={feeTierName ? "text-green-400" : "text-ink-400"}
         />
         <MiniStat
           label="Your LP position"
@@ -1783,11 +1792,19 @@ export function LiquidityPanel({
         </div>
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
           <Lock size={14} className="mt-0.5 shrink-0 text-ink-500" />
-          <span>
-            The initial graduation liquidity is permanently locked — you earn the{" "}
-            {DEX_CREATOR_FEE_LABEL} creator swap fee on it but can't withdraw it. Only LP
-            you add yourself (or via Big Red) is withdrawable.
-          </span>
+          {handedOver ? (
+            <span>
+              The initial graduation liquidity is permanently locked and can&apos;t be withdrawn. The{" "}
+              {tierCreatorFeeLabel(tier)} creator swap fee on it is paid to the fee sharing list, not to you. Only LP
+              you add yourself is withdrawable.
+            </span>
+          ) : (
+            <span>
+              The initial graduation liquidity is permanently locked — you earn the{" "}
+              {tierCreatorFeeLabel(tier)} creator swap fee on it but can&apos;t withdraw it. Only LP
+              you add yourself (or via Big Red) is withdrawable.
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -2440,7 +2457,8 @@ export function GoldPanel({
         if (!alive) return;
         setSnap(s);
         setReadError(null);
-        if (s) setHour(s.config.hourUtc);
+        // 255 is the chain's "no hour": never a pick, never printed as a time.
+        if (s && s.config.hourUtc <= 23) setHour(s.config.hourUtc);
       })
       .catch((e: Error) => {
         if (!alive) return;
@@ -2466,6 +2484,16 @@ export function GoldPanel({
   }
 
   const chainHour = solana ? (snap?.config.hourUtc ?? null) : (evmGold?.hourUtc ?? null);
+  // NO HOUR (the Gold config holds 255): the coin never discounts. Nothing
+  // below may print 255 as a time, count down to it, draw its window or
+  // promise a waiver. `chainNoHour` is the Solana chain SAYING so — never a
+  // read that has not answered.
+  const chainHasHour = chainHour !== null && chainHour <= 23;
+  const chainNoHour = solana && !!snap && !chainHasHour;
+  // Handed over with no hour: nothing can be set any more, so the picker,
+  // the window and the strip go. Not handed over: the chain still accepts
+  // set_gold_hour, so the picker stays and a pick is a real, saveable change.
+  const noHourForGood = chainNoHour && hourLocked;
   const dirty = chainHour !== null && hour !== chainHour;
   const endHour = (hour + 1) % 24;
   const signer = solana ? readGoldSignerAddress() : evmWallet;
@@ -2660,15 +2688,19 @@ export function GoldPanel({
         <div className="grid gap-3 sm:grid-cols-3">
           <MiniStat label="Reflected to holders" value={formatSol(snap.totalReflected)} />
           <MiniStat label="Holders enrolled" value={snap.config.holders.toLocaleString("en-US")} />
-          <MiniStat
-            label={
-              isGoldHour(nowSecs, snap.config.hourUtc)
-                ? "Hour on chain · live now"
-                : `Hour on chain · next in ${Math.floor(secondsUntilGoldHour(nowSecs, snap.config.hourUtc) / 3600)}h ${Math.floor((secondsUntilGoldHour(nowSecs, snap.config.hourUtc) % 3600) / 60)}m`
-            }
-            value={`${fmtH(snap.config.hourUtc)}–${fmtH((snap.config.hourUtc + 1) % 24)} UTC`}
-            valueClass="text-amber-300"
-          />
+          {chainNoHour ? (
+            <MiniStat label="Hour on chain" value="No hour" />
+          ) : (
+            <MiniStat
+              label={
+                isGoldHour(nowSecs, snap.config.hourUtc)
+                  ? "Hour on chain · live now"
+                  : `Hour on chain · next in ${Math.floor(secondsUntilGoldHour(nowSecs, snap.config.hourUtc) / 3600)}h ${Math.floor((secondsUntilGoldHour(nowSecs, snap.config.hourUtc) % 3600) / 60)}m`
+              }
+              value={`${fmtH(snap.config.hourUtc)}–${fmtH((snap.config.hourUtc + 1) % 24)} UTC`}
+              valueClass="text-amber-300"
+            />
+          )}
           {/* Fees that land while no enrolled wallet holds a balance are not
               reflected to anyone: the program lets them wait, and the first
               eligible wallet takes them whole. Their own line, never folded
@@ -2693,9 +2725,23 @@ export function GoldPanel({
               leg reflects and the hour waives that share only; a legacy Gold
               launch (no split) reflects the whole leg and the hour waives it
               all. Both figures come from the row's split, never typed. */}
-          {handedOver ? (
+          {handedOver && chainNoHour ? (
             <>
-              ${launch.ticker}&apos;s creator fees are handed to a locked fee sharing list, so nothing new reflects to
+              ${launch.ticker}&apos;s creator fees are handed to a fee sharing list, so nothing new reflects to
+              holders. This coin has no creator&apos;s hour, so traders pay the {tierTradeFeeLabel(tier)} total at
+              every hour.
+            </>
+          ) : chainNoHour ? (
+            <>
+              ${launch.ticker} has no creator&apos;s hour: traders pay the {tierTradeFeeLabel(tier)} total at every
+              hour, and nothing is waived. The chain still accepts an hour until the creator fees are handed over.
+              Setting one is one-way: an hour can be moved afterwards but never removed. With no holders share it
+              waives nothing today; if the creator fees are later handed to a fee sharing list, the whole creator
+              fee is waived in that hour every day, for good.
+            </>
+          ) : handedOver ? (
+            <>
+              ${launch.ticker}&apos;s creator fees are handed to a fee sharing list, so nothing new reflects to
               holders. One hour every day the whole creator fee <b className="text-ink-200">isn&apos;t charged at all</b>:
               traders pay {tierCreatorLegWaivedFeeLabel(tier)} instead of{" "}
               {tierTradeFeeLabel(tier)}, the list is paid nothing for trades made in that hour, and nobody
@@ -2721,7 +2767,7 @@ export function GoldPanel({
           )}
         </p>
 
-        <div className="mt-5 grid gap-3 sm:grid-cols-3">
+        <div className={cn("mt-5 grid gap-3 sm:grid-cols-3", noHourForGood && "hidden")}>
           <div className="rounded-xl p-3">
             <label htmlFor="gold-start" className="text-[11px] text-ink-500">
               Daily start (UTC)
@@ -2747,7 +2793,7 @@ export function GoldPanel({
             </div>
           </div>
           <div className="rounded-xl p-3">
-            <div className="text-[11px] text-ink-500">{dirty ? "New window" : "Window"}</div>
+            <div className="text-[11px] text-ink-500">{chainNoHour ? "If saved" : dirty ? "New window" : "Window"}</div>
             <div className="mt-1.5 text-[14px] font-bold tabular-nums text-amber-300">
               {fmtH(hour)}–{fmtH(endHour)} UTC
             </div>
@@ -2755,9 +2801,9 @@ export function GoldPanel({
         </div>
 
         {/* 24h strip — the hour band visualized. Square ends per the branding gate. */}
-        <div className="mt-5">
+        <div className={cn("mt-5", noHourForGood && "hidden")}>
           <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-500">
-            <span>24h schedule</span>
+            <span>{chainNoHour ? "24h schedule · if saved" : "24h schedule"}</span>
             <span className="tabular-nums text-amber-300/90">
               {fmtH(hour)}–{fmtH(endHour)}
             </span>
@@ -2776,6 +2822,13 @@ export function GoldPanel({
         <div className="mt-4 flex flex-wrap items-center gap-2">
           {/* Handed over: the chain refuses every move of the hour from here
               on, so there is no save to offer — only the reason. */}
+          {noHourForGood ? (
+            <span className="text-[12px] leading-relaxed text-ink-300">
+              This coin has no creator&apos;s hour, and none can be added now that the creator fees are handed over.
+            </span>
+          ) : null}
+          {noHourForGood ? null : (
+          <>
           {hourLocked ? (
             <span className="text-[12px] leading-relaxed text-ink-300">
               The hour was locked when the creator fees were handed over, and it can no longer be moved.
@@ -2790,14 +2843,19 @@ export function GoldPanel({
               <Coins size={15} /> {saving ? "Saving…" : "Save window"}
             </button>
           )}
+          </>
+          )}
           {!hourLocked && hasChainRead && !signer ? <span className="text-[11px] text-ink-500">Connect the creator wallet to save.</span> : null}
           {!hourLocked && hasChainRead && signer && !isCreator && chainCreator ? (
             <span className="text-[11px] text-ink-500">Only the creator wallet ({chainCreator.slice(0, solana ? 4 : 6)}…) can move the hour.</span>
           ) : null}
           {!hourLocked && hasChainRead && isCreator && !dirty ? <span className="text-[11px] text-ink-500">This is the hour on chain.</span> : null}
+          {!hourLocked && chainNoHour ? (
+            <span className="text-[11px] text-ink-500">No hour is set on chain. Saving sets the one picked above; it can be moved later, never removed.</span>
+          ) : null}
           {/* The chain and Sigma's row disagree (a mirror that failed after a
               confirmed setGoldHour). Re-mirror the chain's hour; no signing. */}
-          {hasChainRead && isCreator && !preview && chainHour !== null && mirroredHour !== chainHour ? (
+          {hasChainRead && isCreator && !preview && chainHour !== null && chainHasHour && mirroredHour !== chainHour ? (
             <button
               type="button"
               disabled={syncing || saving}

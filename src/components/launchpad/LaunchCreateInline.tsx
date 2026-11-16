@@ -1258,9 +1258,11 @@ export function LaunchCreateInline({
         // Team is muted under Big Red exactly as holders is (founder
         // 2026-11-15): both fold into the dev. The wallet needs no clearing
         // here — it is only sent while teamBps > 0.
-        s.holdersBps === 0 && s.teamBps === 0
+        // The dev becomes the WHOLE leg, never the sum of the three: folding
+        // an over-allocated split (10/25/25 on a 50 leg) used to give 60.
+        s.holdersBps === 0 && s.teamBps === 0 && s.devBps <= leg
           ? s
-          : { teamBps: 0, devBps: s.devBps + s.teamBps + s.holdersBps, holdersBps: 0 }
+          : { teamBps: 0, devBps: leg, holdersBps: 0 }
       );
     } else if (contractPick === "gold") {
       setSplit((s) => {

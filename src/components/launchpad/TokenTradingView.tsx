@@ -154,6 +154,7 @@ import { useHandedOver, useHandover } from "@/lib/feeSharing/useHandedOver";
 import { getConnection } from "@/lib/solanaConfig";
 import { isDexConfigured } from "@/lib/solana/dexPrograms";
 import { fetchDexPoolState } from "@/lib/solana/dexPoolState";
+import { TIER_REREAD_MS, useLaunchFeeTierState } from "@/lib/launchpad/useLaunchFeeTier";
 
 
 /* ── number formatting ───────────────────────────────────────────── */
@@ -696,8 +697,13 @@ function TopBar({
     chain: badgeChainFrom(launch.chain),
   });
   // A handed-over coin's split no longer pays (the creator leg goes whole to
-  // a locked fee sharing list), so its contract tile says that instead.
+  // a fee sharing list), so its contract tile says that instead.
   const handedOver = useHandedOver(badges.contract ? launch.mint : null);
+  // The tier the coin TRADES at, read from the chain: the tile's sentence
+  // prints a total only once that read has answered (`known`) — on a large
+  // pool the total is not the bonding one, and an unread tier prints none.
+  const contractTier = useLaunchFeeTierState(badges.contract ? launch.mint : null, toFeeChain(launch.chain));
+  const tileTier = contractTier.known ? contractTier.tier : null;
   const glyphTile = (g: BadgeGlyph, desc: string) => ({
     tone: g.tone,
     label: g.label,
@@ -738,8 +744,8 @@ function TopBar({
           glyphTile(
             CONTRACT_GLYPHS[badges.contract],
             handedOver
-              ? handedOverBadgeInfo(badges.contract)
-              : badgeInfoFor(badges.contract, badges.chain, badges.split)
+              ? handedOverBadgeInfo(badges.contract, tileTier)
+              : badgeInfoFor(badges.contract, badges.chain, badges.split, tileTier)
           ),
         ]
       : []),
@@ -1810,7 +1816,7 @@ function HoldersTable({ entry }: { entry: TerminalEntry }) {
  *      ladder plus one flat EVM rate, not three tiers everywhere.
  *  Protocol-fee amounts apply the resolved rate to the token's 24h volume so
  *  the figures are always consistent with the tier the token is actually in. */
-function FeesPanel({ entry }: { entry: TerminalEntry }) {
+export function FeesPanel({ entry }: { entry: TerminalEntry }) {
   const { launch } = entry;
   // Live SOL/USD from the shared oracle hook — used ONLY to price the
   // network tip row; null withholds that figure (never a guessed rate).
@@ -1854,14 +1860,21 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
       return;
     }
     let cancelled = false;
-    fetchDexPoolState(getConnection(), mint)
-      .then((state) => {
-        if (cancelled || !state) return;
-        setPoolLargeTier(state.largeTier);
-      })
-      .catch(() => undefined);
+    // Re-read every minute: a pool can cross the line while this tab is open.
+    // A failed read changes nothing — the last good answer stands.
+    const read = () => {
+      fetchDexPoolState(getConnection(), mint)
+        .then((state) => {
+          if (cancelled || !state) return;
+          setPoolLargeTier(state.largeTier);
+        })
+        .catch(() => undefined);
+    };
+    read();
+    const id = setInterval(read, TIER_REREAD_MS);
     return () => {
       cancelled = true;
+      clearInterval(id);
     };
   }, [feeChain, launch.mint]);
   const tier = resolveFeeTier(
@@ -1875,7 +1888,7 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
     },
     poolLargeTier
   );
-  // A handed-over coin pays its whole creator leg to a locked fee sharing
+  // A handed-over coin pays its whole creator leg to a fee sharing
   // list — except inside its creator's hour (when it has one), where the
   // chain waives that leg and the trader keeps it. The 24h figures below are
   // priced at the ordinary rate (the day is 23 ordinary hours and one waived
@@ -1982,7 +1995,7 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
       </div>
 
       <div className="px-1 py-3 text-center text-[9px] font-extrabold uppercase tracking-[0.12em] text-ink-600">
-        {tier.label} · {feeLabel(tier.totalBps)} per swap · ${launch.ticker}
+        {tier.label} · {feeLabel(liveBreakdown.totalBps)} per swap{handoverInHour ? " · creator's hour" : ""} · ${launch.ticker}
       </div>
     </div>
   );

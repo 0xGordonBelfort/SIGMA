@@ -87,7 +87,11 @@ import {
   feeLabel,
   goldHourTradeFeeLabelFor,
   platformFeeLabelFor,
+  splitCutsForTier,
   splitSummaryLabelFor,
+  tierGoldHourTradeFeeLabel,
+  tierTradeFeeLabel,
+  type FeeTier,
   type LaunchSplitBps,
 } from "@/lib/launchpad/fees";
 
@@ -418,11 +422,35 @@ export const BADGE_INFO: Record<
 /** The Split popover for a ROW: its three shares, built from the split and
  *  never typed — "Creator fee split: team 0.10% · dev 0.20% · holders 0.20%
  *  — locked at creation. Inside the hour trading costs 1.10%; the 1.30% total
- *  never rises." The hour clause appears only when holders have a share. */
-export function splitBadgeInfo(chain: BadgeChain, split: LaunchSplitBps): string {
+ *  never rises." The hour clause appears only when holders have a share.
+ *
+ *  TIER-AWARE (2026-11-16). The three shares are the split as CREATED, on the
+ *  bonding leg — that is what was locked. The hour's price and the total are
+ *  what a trade costs NOW, so a surface that knows the tier the coin trades
+ *  at passes it. On a pool whose total differs from the bonding one (past the
+ *  cliff) the sentence then prints THAT pool's three cuts (the same
+ *  proportions of its smaller creator fee — splitCutsForTier, the chain's own
+ *  arithmetic), its hour price and its total, and says the total is this
+ *  pool's rate for now: the tier is re-derived from the reserves on every
+ *  swap, so it returns to the base rate if the pool shrinks. Without a tier,
+ *  or on a tier with no creator fee to split, it prices the bonding stage. */
+export function splitBadgeInfo(chain: BadgeChain, split: LaunchSplitBps, tier?: FeeTier | null): string {
+  const priced = tier && tier.split.creator > 0 ? tier : null;
+  if (priced && priced.totalBps !== bondingTierFor(chain).totalBps) {
+    const cuts = splitCutsForTier(priced, split);
+    const hour =
+      split.holdersBps > 0
+        ? ` Inside the creator's hour the holders share is waived and trading costs ${tierGoldHourTradeFeeLabel(priced, split)}.`
+        : "";
+    return (
+      `Creator fee split at this pool's size: team ${feeLabel(cuts.team)} · dev ${feeLabel(cuts.dev)} · holders ${feeLabel(cuts.holders)} — ` +
+      `the proportions locked at creation, no setter.${hour} The total is ${tierTradeFeeLabel(priced)} while the pool stays this large, and never above ${TRADE_FEE_LABEL}.`
+    );
+  }
+  const hourPrice = priced ? tierGoldHourTradeFeeLabel(priced, split) : goldHourFeeLabelFor(chain, split);
   const hour =
     split.holdersBps > 0
-      ? ` Inside the creator's hour the holders share is waived and trading costs ${goldHourFeeLabelFor(chain, split)};`
+      ? ` Inside the creator's hour the holders share is waived and trading costs ${hourPrice};`
       : "";
   const total = `${hour ? " the" : " The"} ${TRADE_FEE_LABEL} total never rises.`;
   return `Creator fee split: ${splitSummaryLabelFor(chain, split)} — locked at creation, no setter.${hour}${total}`;
@@ -433,13 +461,14 @@ export function splitBadgeInfo(chain: BadgeChain, split: LaunchSplitBps): string
 export function badgeInfoFor(
   badge: TokenContractBadge,
   chain: BadgeChain,
-  split?: LaunchSplitBps | null
+  split?: LaunchSplitBps | null,
+  tier?: FeeTier | null
 ): string {
-  if (badge === "split" && split) return splitBadgeInfo(chain, split);
+  if (badge === "split" && split) return splitBadgeInfo(chain, split, tier);
   // Zero Capital is a split launch wearing a different glyph, so its popover
   // prints the row's split beside the grant — a trader reading the Gift must
   // still see where the creator leg goes.
-  if (badge === "zeroCap" && split) return `${BADGE_INFO.zeroCap} ${splitBadgeInfo(chain, split)}`;
+  if (badge === "zeroCap" && split) return `${BADGE_INFO.zeroCap} ${splitBadgeInfo(chain, split, tier)}`;
   return BADGE_INFO[badge];
 }
 
@@ -462,11 +491,33 @@ export function badgeInfoFor(
  * (`tierCreatorLegWaivedFeeLabel` in fees.ts, priced at the tier the coin
  * trades at — never the bonding tier). */
 
-/** What a trader or holder is told in place of the split. */
-export const HANDED_OVER_INFO = `The creator handed this coin's whole creator fee to a locked fee sharing list. The team wallet and holders are no longer paid from new trades; rewards holders already earned stay claimable. Outside the creator's hour the ${TRADE_FEE_LABEL} total is unchanged. In the creator's hour, on a coin that has one, the creator fee is waived and the trader keeps it.`;
+/* THE TOTAL IS THE TIER'S, OR IT IS NOT PRINTED (2026-11-16). These sentences
+ * used to carry the bonding total as a constant, so a handed-over coin on a
+ * large pool read "the 1.30% total is unchanged" where the chain charges
+ * 0.30%. A surface that knows the tier the coin trades at passes its total
+ * label (`tierTradeFeeLabel`); one that does not gets the sentence with no
+ * figure in it. Never the bonding constant.
+ *
+ * "A fee sharing list", not "a locked" one: `useHandedOver` answers on the
+ * handover, and a handed-over config can exist with its list not yet locked.
+ * A surface that has read the lock itself (FeeShareSetup) says so there. */
+
+/** What a trader or holder is told in place of the split. `totalLabel` is
+ *  the total at the tier the coin trades at, when the surface knows it. */
+export function handedOverInfo(totalLabel?: string | null): string {
+  const total = totalLabel ? `the ${totalLabel} total is unchanged` : "the total fee is unchanged";
+  return `The creator handed this coin's whole creator fee to a fee sharing list. The team wallet and holders are no longer paid from new trades; rewards holders already earned stay claimable. Outside the creator's hour ${total}. In the creator's hour, on a coin that has one, the creator fee is waived and the trader keeps it.`;
+}
 
 /** The same, for a surface that KNOWS the coin has no creator's hour. */
-export const HANDED_OVER_NO_HOUR_INFO = `The creator handed this coin's whole creator fee to a locked fee sharing list. The team wallet and holders are no longer paid from new trades; rewards holders already earned stay claimable. This coin has no creator's hour, so the ${TRADE_FEE_LABEL} total is unchanged at every hour.`;
+export function handedOverNoHourInfo(totalLabel?: string | null): string {
+  const total = totalLabel ? `the ${totalLabel} total is unchanged at every hour` : "the total fee is unchanged at every hour";
+  return `The creator handed this coin's whole creator fee to a fee sharing list. The team wallet and holders are no longer paid from new trades; rewards holders already earned stay claimable. This coin has no creator's hour, so ${total}.`;
+}
+
+/** The two sentences with NO figure — for a surface with no tier in hand. */
+export const HANDED_OVER_INFO = handedOverInfo();
+export const HANDED_OVER_NO_HOUR_INFO = handedOverNoHourInfo();
 
 /** The fee row's note while the hour is waiving the leg. */
 export const HANDED_OVER_WAIVED_NOTE = "→ waived this hour";
@@ -475,7 +526,7 @@ export const HANDED_OVER_WAIVED_NOTE = "→ waived this hour";
 export const HANDED_OVER_FEE_ROW_LABEL = "Creator fees (shared)";
 
 /** Who that row pays, where a surface names the recipient. */
-export const HANDED_OVER_RECIPIENT_NOTE = "Shared by a locked fee sharing list";
+export const HANDED_OVER_RECIPIENT_NOTE = "Shared by a fee sharing list";
 
 /** The popover sentence for a resolved badge on a handed-over coin — used in
  *  place of `badgeInfoFor`. Split: the handed-over sentence alone. Zero
@@ -483,9 +534,10 @@ export const HANDED_OVER_RECIPIENT_NOTE = "Shared by a locked fee sharing list";
  *  the handed-over one follows, saying the split it mentions no longer pays.
  *  Big Red cannot be armed on a handed-over market; its copy is returned as
  *  is for completeness. */
-export function handedOverBadgeInfo(badge: TokenContractBadge): string {
-  if (badge === "split") return HANDED_OVER_INFO;
-  if (badge === "zeroCap") return `${BADGE_INFO.zeroCap} That split no longer pays. ${HANDED_OVER_INFO}`;
+export function handedOverBadgeInfo(badge: TokenContractBadge, tier?: FeeTier | null): string {
+  const info = handedOverInfo(tier ? tierTradeFeeLabel(tier) : null);
+  if (badge === "split") return info;
+  if (badge === "zeroCap") return `${BADGE_INFO.zeroCap} That split no longer pays. ${info}`;
   return BADGE_INFO[badge];
 }
 

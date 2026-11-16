@@ -627,10 +627,14 @@ export function FeeShareSetup({
             const address = s.address.toBase58();
             const owed = config.owed[i] ?? 0n;
             return (
-              <li key={address} className="flex items-center gap-3 rounded-xl border border-[#232723] bg-[#131613] px-3 py-2">
-                <span className="w-4 shrink-0 text-[12px] tabular-nums text-[#6f776f]">{i + 1}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-mono text-[13.5px] text-white" title={address}>
+              // The address is printed WHOLE, wrapping where it must (break-all,
+              // never truncate): this list is irreversible, and a reader has
+              // to be able to check every character. On a phone the share
+              // drops under the address — the same row, stacked.
+              <li key={address} className="flex items-center gap-3 rounded-xl border border-[#232723] bg-[#131613] px-3 py-2 max-[480px]:flex-wrap max-[480px]:gap-x-3 max-[480px]:gap-y-1">
+                <span className="w-4 shrink-0 text-[12px] tabular-nums text-[#6f776f] max-[480px]:self-start max-[480px]:pt-0.5">{i + 1}</span>
+                <span className="min-w-0 flex-1 max-[480px]:basis-[calc(100%-1.75rem)]">
+                  <span className="block break-all font-mono text-[13.5px] text-white" title={address}>
                     {address}
                   </span>
                   <span className="block text-[12px] text-[#6f776f]">
@@ -638,7 +642,7 @@ export function FeeShareSetup({
                     {owed > 0n ? `${formatSol(owed)} held for this wallet — paid on the next distribution it can receive` : "Nothing owed"}
                   </span>
                 </span>
-                <span className="shrink-0 text-right">
+                <span className="shrink-0 text-right max-[480px]:ml-7 max-[480px]:flex max-[480px]:items-baseline max-[480px]:gap-2 max-[480px]:text-left">
                   <span className="block text-[13.5px] font-bold tabular-nums text-white">{pctText(s.shareBps)}</span>
                   <span className="block text-[12px] tabular-nums text-[#6f776f]">{bpsText(s.shareBps)} bps</span>
                 </span>
@@ -718,9 +722,13 @@ export function FeeShareSetup({
           const bps = typedShareBps(row.share);
           return (
             <li key={row.id}>
-              <div className="flex items-start gap-2">
+              {/* On a phone the address takes the row and the share drops
+                  under it (a wrap of the same row, not another layout), and
+                  the typed address is read back in full beneath its field:
+                  an input cannot wrap, and this list is irreversible. */}
+              <div className="flex items-start gap-2 max-[480px]:flex-wrap">
                 <span className="w-4 shrink-0 pt-3 text-[12px] tabular-nums text-[#6f776f]">{i + 1}</span>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 max-[480px]:basis-[calc(100%-1.5rem)]">
                   <input
                     aria-label={`Shareholder ${i + 1} wallet address`}
                     className={cn(INPUT, "font-mono text-[13.5px]")}
@@ -732,11 +740,19 @@ export function FeeShareSetup({
                     autoComplete="off"
                     disabled={!editable}
                   />
+                  {row.address.trim() !== "" ? (
+                    <div
+                      data-share-address-readback
+                      className="mt-1 hidden break-all font-mono text-[12px] leading-snug text-[#c7cec7] max-[480px]:block"
+                    >
+                      {row.address.trim()}
+                    </div>
+                  ) : null}
                   {row.address.trim() !== "" && row.address.trim() === walletAddress ? (
                     <div className="mt-1 text-[12px] text-[#6f776f]">Your wallet</div>
                   ) : null}
                 </div>
-                <div className="w-[104px] shrink-0">
+                <div className="w-[104px] shrink-0 max-[480px]:ml-6">
                   <div className="relative">
                     <input
                       aria-label={`Shareholder ${i + 1} share, percent`}

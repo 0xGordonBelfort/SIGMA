@@ -3013,7 +3013,7 @@ function ContractStep({
                   <span className="text-[13px] text-[#c7cec7]">
                     {label}
                     {derived ? (
-                      <span className="ml-1.5 text-[12px] text-[#6f776f]">the rest of the leg — moves as you move the other two</span>
+                      <span className="ml-1.5 text-[12px] text-[#6f776f]">{picked === "bigred" ? "the whole leg — the share Big Red redirects" : "the rest of the leg — moves as you move the other two"}</span>
                     ) : frozen ? (
                       <span className="ml-1.5 text-[12px] text-[#6f776f]">Big Red redirects the dev share — {k === "team" ? "team stays" : "holders stay"} at 0</span>
                     ) : null}
@@ -3047,7 +3047,9 @@ function ContractStep({
             );
           })}
           <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
-            Move the team or holders slider and the dev share gives up the same amount — {steps} steps of 0.10%, always {(leg / 100).toFixed(2)}% in total.
+            {picked === "bigred"
+              ? `Big Red redirects the dev share, so the dev share is the whole ${(leg / 100).toFixed(2)}% and the team and holders shares stay at 0.`
+              : `Move the team or holders slider and the dev share gives up the same amount — ${steps} steps of 0.10%, always ${(leg / 100).toFixed(2)}% in total.`}{" "}
             Locked at creation; there is no setter afterwards.
             {picked === "gold" && split.holders === 0 ? " Gold Standard needs a holders share above 0." : ""}
           </p>

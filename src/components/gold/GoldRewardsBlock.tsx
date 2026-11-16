@@ -27,7 +27,7 @@
 // typed.
 //
 // HANDED OVER (fee sharing, 2026-11-15). Once the creator hands the whole
-// creator leg to a locked fee sharing list, nothing new reflects to holders —
+// creator leg to a fee sharing list, nothing new reflects to holders —
 // so the split paragraph goes and the block says so. Enroll goes too (a new
 // enrolment can never earn) unless fees are still WAITING in the vault for
 // the first enrolled wallet. The stats and Claim stay: what already
@@ -48,9 +48,9 @@ import { Coins, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import {
-  HANDED_OVER_NO_HOUR_INFO,
   badgeChainFrom,
   goldHourFeeLabelFor,
+  handedOverNoHourInfo,
 } from "@/lib/launchpad/badges";
 import { useHandedOver } from "@/lib/feeSharing/useHandedOver";
 import {
@@ -73,6 +73,9 @@ import { formatSol, goldConnection, sendGoldTx } from "@/lib/gold/send";
 import { useEvmClaims, type EvmGoldRead } from "@/lib/evm/useEvmClaims";
 
 const fmtH = (h: number) => `${String(h).padStart(2, "0")}:00`;
+/** How often the hour chip re-checks the clock — the same 15 s as
+ *  useHandover's quote, so the chip and the fee row flip together. */
+const CLOCK_TICK_MS = 15_000;
 
 export function GoldRewardsBlock({
   mint,
@@ -131,9 +134,9 @@ export function GoldRewardsBlock({
   }, [refresh]);
 
   // A wall clock for the hour countdown only; every money figure is a chain
-  // read. Ticks once a minute.
+  // read. Ticks every 15 s, like useHandover.
   useEffect(() => {
-    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 60_000);
+    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), CLOCK_TICK_MS);
     return () => clearInterval(id);
   }, []);
 
@@ -177,8 +180,10 @@ export function GoldRewardsBlock({
   const reflectedLabel = split ? tierHoldersFeeLabel(tier, split) : tierCreatorFeeLabel(tier);
   const totalLabel = tierTradeFeeLabel(tier);
   const hourLabel = split ? tierGoldHourTradeFeeLabel(tier, split) : tierCreatorLegWaivedFeeLabel(tier);
-  // A handed-over coin: does it have an hour at all, and what a trade costs
-  // inside it — the total less the WHOLE creator leg.
+  // Does the coin have an hour at all (255 on chain is "no hour": never
+  // printed as a time, never counted down to, never a waiver), and what a
+  // trade costs inside a handed-over coin's hour — the total less the WHOLE
+  // creator leg.
   const hasHour = Number.isInteger(config.hourUtc) && config.hourUtc >= 0 && config.hourUtc <= MAX_HOUR_UTC;
   const handedOverHourLabel = tierCreatorLegWaivedFeeLabel(tier);
 
@@ -236,6 +241,10 @@ export function GoldRewardsBlock({
               ? `No new rewards · creator's hour, creator fee waived · until ${fmtH((config.hourUtc + 1) % 24)} UTC`
               : `No new rewards · creator's hour ${fmtH(config.hourUtc)}–${fmtH((config.hourUtc + 1) % 24)} UTC · ${untilLabel}`}
           </span>
+        ) : !hasHour ? (
+          <span className="ml-auto rounded-md bg-ink-900 px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
+            No creator&apos;s hour
+          </span>
         ) : (
           <span
             className={cn(
@@ -273,13 +282,13 @@ export function GoldRewardsBlock({
         <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
           {hasHour ? (
             <>
-              The creator handed ${ticker}&apos;s whole creator fee to a locked fee sharing list. The team wallet and
+              The creator handed ${ticker}&apos;s whole creator fee to a fee sharing list. The team wallet and
               holders are no longer paid from new trades. During the creator&apos;s hour the creator fee isn&apos;t
               charged at all: traders pay {handedOverHourLabel} instead of {totalLabel}, and nobody receives the
               difference — not the list, and not holders.
             </>
           ) : (
-            HANDED_OVER_NO_HOUR_INFO
+            handedOverNoHourInfo(totalLabel)
           )}{" "}
           Nothing new reflects to ${ticker} holders from here on; an enrolled wallet can still claim what it was
           already owed.{" "}
@@ -292,15 +301,28 @@ export function GoldRewardsBlock({
         {split ? (
           <>
             The holders share of every creator fee on ${ticker} — {reflectedLabel} of the {totalLabel} total —
-            reflects to enrolled holders, pro-rata by balance, in SOL. During the creator&apos;s hour that share
-            isn&apos;t charged at all: traders pay {hourLabel}, the team wallet and the dev are paid as usual, and
-            nobody receives the difference.
+            reflects to enrolled holders, pro-rata by balance, in SOL.{" "}
+            {hasHour ? (
+              <>
+                During the creator&apos;s hour that share isn&apos;t charged at all: traders pay {hourLabel}, the team
+                wallet and the dev are paid as usual, and nobody receives the difference.
+              </>
+            ) : (
+              <>${ticker} has no creator&apos;s hour, so traders pay the {totalLabel} total at every hour.</>
+            )}
           </>
         ) : (
           <>
             Every creator fee on ${ticker} — the {reflectedLabel} leg of the {totalLabel} total — reflects to enrolled
-            holders, pro-rata by balance, in SOL. During the creator&apos;s hour that leg isn&apos;t charged at all:
-            traders pay {hourLabel} and nobody receives the difference.
+            holders, pro-rata by balance, in SOL.{" "}
+            {hasHour ? (
+              <>
+                During the creator&apos;s hour that leg isn&apos;t charged at all: traders pay {hourLabel} and nobody
+                receives the difference.
+              </>
+            ) : (
+              <>${ticker} has no creator&apos;s hour, so traders pay the {totalLabel} total at every hour.</>
+            )}
           </>
         )}{" "}
         Enrolling is opt-in and starts your
@@ -378,7 +400,7 @@ function RobinhoodGoldRewards({ mint, ticker, split }: { mint: string; ticker: s
   }, [refresh]);
 
   useEffect(() => {
-    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 60_000);
+    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), CLOCK_TICK_MS);
     return () => clearInterval(id);
   }, []);
 

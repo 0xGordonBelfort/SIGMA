@@ -1410,10 +1410,14 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   label={contractGlyph.label}
                   icon={<contractGlyph.icon size={18} />}
                   // Row-aware: the Split popover prints THIS row's three
-                  // shares (badgeInfoFor), never the generic sentence.
-                  desc={badgeInfoFor(badges.contract, badges.chain, badges.split)}
+                  // shares (badgeInfoFor), never the generic sentence —
+                  // priced at the row's own tier (the one its Fast Buy
+                  // quotes), not the bonding stage.
+                  desc={badgeInfoFor(badges.contract, badges.chain, badges.split, tradeFee.tier)}
                   // A handed-over coin's split no longer pays: asked on
-                  // hover, and the popover then says so instead.
+                  // hover, and the popover then says so instead. No tier is
+                  // passed: the row's tier is an estimate from market cap, so
+                  // the handed-over sentence prints no total here.
                   handedOver={{ mint: launch.mint, desc: handedOverBadgeInfo(badges.contract) }}
                 />
               ) : null}
@@ -1794,12 +1798,12 @@ function FastBuyButton({
     <FeeHoverPopover ticker={ticker} tradeFee={tradeFee} mint={mint}>
       <button
         type="button"
-        aria-label={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} ${
-          tradeFee.stage === "dex" ? "DEX" : "bonding-curve"
-        } fee`}
-        title={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} trading fee (${
-          tradeFee.tier.label
-        })`}
+        // No rate in the label or the title: the button is drawn for every
+        // row without asking whether the coin is handed over or in its
+        // creator's hour, so a figure here could be the wrong one. The live
+        // rate is the popover's, which does ask.
+        aria-label={`Fast buy ${ticker} · ${tradeFee.stage === "dex" ? "DEX" : "bonding-curve"} fee applies`}
+        title={`Fast buy ${ticker} · trading fee applies (${tradeFee.tier.label})`}
         onClick={onBuy}
         className={cn(
           "inline-flex items-center rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95",

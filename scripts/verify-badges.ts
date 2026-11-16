@@ -28,11 +28,17 @@ import {
   AGENT_GLYPH,
   BADGE_INFO,
   CONTRACT_GLYPHS,
+  HANDED_OVER_INFO,
+  HANDED_OVER_NO_HOUR_INFO,
+  HANDED_OVER_RECIPIENT_NOTE,
   MARKETING_GLYPH,
   STOCK_GLYPH,
   badgeChainFrom,
   badgeInfoFor,
   goldHourFeeLabelFor,
+  handedOverBadgeInfo,
+  handedOverInfo,
+  handedOverNoHourInfo,
   legacyGoldSplitFor,
   platformFeeLabelFor,
   resolveTokenBadges,
@@ -50,6 +56,8 @@ import {
   feeLabel,
   goldHourTradeFeeLabelFor,
   splitSummaryLabelFor,
+  tierGoldHourTradeFeeLabel,
+  tierTradeFeeLabel,
   tradeFeeLabelFor,
   type LaunchSplitBps,
 } from "../src/lib/launchpad/fees";
@@ -213,6 +221,38 @@ console.log("\n── 2. One glyph per badge, and copy that never says \"on top\
   );
   const noHolders = splitBadgeInfo("solana", { teamBps: 10, devBps: 40, holdersBps: 0 });
   check(!/hour/i.test(noHolders) && noHolders.includes(TRADE_FEE_LABEL), "and a split with holders 0 mentions NO hour — such a launch has none");
+  // TIER-AWARE (2026-11-16). The total and the hour's price are what a trade
+  // costs NOW: with the tier the coin trades at, the sentence says the large
+  // pool's figures; without one, the bonding stage's, as before.
+  {
+    const large = FEE_TIERS.dex_large;
+    const largeInfo = splitBadgeInfo("solana", s, large);
+    check(
+      largeInfo ===
+        "Creator fee split at this pool's size: team 0.01% · dev 0.02% · holders 0.02% — the proportions locked at creation, no setter. Inside the creator's hour the holders share is waived and trading costs 0.28%. The total is 0.30% while the pool stays this large, and never above 1.30%." &&
+        largeInfo.includes(tierTradeFeeLabel(large)) && largeInfo.includes(tierGoldHourTradeFeeLabel(large, s)) && !largeInfo.includes(splitSummaryLabelFor("solana", s)) && !largeInfo.includes(goldHourTradeFeeLabelFor("solana", s)) && !/never rises/.test(largeInfo) &&
+        splitBadgeInfo("solana", s, FEE_TIERS.dex_standard) === rowInfo && badgeInfoFor("split", "solana", s, large) === largeInfo &&
+        splitBadgeInfo("solana", s, FEE_TIERS.nonplatform_solana) === rowInfo,
+      `the row's Split popover is tier-aware: on a large pool it prints THAT pool's cuts (0.01 / 0.02 / 0.02, never the bonding shares beside a 0.30% total), ${tierGoldHourTradeFeeLabel(large, s)} in the hour and a total of ${tierTradeFeeLabel(large)} "while the pool stays this large" (the tier snaps back, so never "never rises"); on the standard pool, and on a tier with no creator fee, it is the bonding sentence`
+    );
+    // A HANDED-OVER coin: the total is the tier's, or it is not printed.
+    const anyPct = /\d+(\.\d+)?%/;
+    check(
+      !anyPct.test(HANDED_OVER_INFO) && !anyPct.test(HANDED_OVER_NO_HOUR_INFO) && HANDED_OVER_INFO === handedOverInfo() && HANDED_OVER_NO_HOUR_INFO === handedOverNoHourInfo() &&
+        handedOverInfo(tierTradeFeeLabel(large)).includes(`the ${tierTradeFeeLabel(large)} total is unchanged`) && !handedOverInfo(tierTradeFeeLabel(large)).includes(TRADE_FEE_LABEL) &&
+        handedOverNoHourInfo(tierTradeFeeLabel(large)).includes(`the ${tierTradeFeeLabel(large)} total is unchanged at every hour`) &&
+        handedOverBadgeInfo("split") === HANDED_OVER_INFO && handedOverBadgeInfo("split", large) === handedOverInfo(tierTradeFeeLabel(large)) &&
+        handedOverBadgeInfo("zeroCap", large).endsWith(handedOverInfo(tierTradeFeeLabel(large))),
+      `the handed-over sentences never state the bonding total on their own: with a tier they say ITS total (${tierTradeFeeLabel(large)} on a large pool), with none they print no figure at all`
+    );
+    // "A fee sharing list": the handover is known, the lock is not.
+    check(
+      !/locked fee sharing list/i.test(HANDED_OVER_INFO) && !/locked fee sharing list/i.test(HANDED_OVER_NO_HOUR_INFO) && !/locked/i.test(HANDED_OVER_RECIPIENT_NOTE) &&
+        !/locked fee sharing list/.test(stripComments(read("src/components/gold/GoldRewardsBlock.tsx"))) &&
+        !/locked fee sharing list/.test(stripComments(read("src/components/dashboard/DashboardPanels.tsx"))),
+      "and a surface that knows only the handover says \"a fee sharing list\", never a \"locked\" one (a handed-over config can exist with its list not yet locked)"
+    );
+  }
   check(badgeInfoFor("split", "solana", s) === rowInfo && badgeInfoFor("split", "solana", null) === BADGE_INFO.split && badgeInfoFor("bigRed", "solana", s) === BADGE_INFO.bigRed, "badgeInfoFor picks the row-aware sentence for a split with its row, the generic table otherwise");
   // The hour's price, holders-dependent (O4): total − the HOLDERS share with a
   // split; the legacy whole-leg hour (lp + Sigma) for a pre-pivot Gold row.
@@ -353,12 +393,12 @@ console.log("\n── 4. Every badge surface reads the one resolver module ─�
   // the row's own (badgeInfoFor), never the generic sentence.
   const row = stripComments(read("src/components/launchpad/TerminalTokenRow.tsx"));
   check(/\{ hasReferrer: true, split: splitFromFeatures\(features\) \}/.test(row), "TerminalTokenRow prices the trade with the row's split (splitFromFeatures) — the popover rows and the glyph agree");
-  check(/desc=\{badgeInfoFor\(badges\.contract, badges\.chain, badges\.split\)\}/.test(row), "and its contract glyph's popover is row-aware (badgeInfoFor)");
+  check(/desc=\{badgeInfoFor\(badges\.contract, badges\.chain, badges\.split, tradeFee\.tier\)\}/.test(row), "and its contract glyph's popover is row-aware (badgeInfoFor) and priced at the row's own tier, not the bonding stage");
   const dex = stripComments(read("src/components/launchpad/DexScreener.tsx"));
   check(/\{ hasReferrer: true, split: row\.features\.split \}/.test(dex), "DexScreener prices the trade with the joined row's split");
   check(/badgeInfoFor\(contract, badgeChainFrom\(row\.chain\), row\.features\.split\)/.test(dex), "and its contract tile's popover is row-aware (badgeInfoFor)");
   const ttv = stripComments(read("src/components/launchpad/TokenTradingView.tsx"));
-  check(/badgeInfoFor\(badges\.contract, badges\.chain, badges\.split\)/.test(ttv), "TokenTradingView's contract tile copy is row-aware (badgeInfoFor)");
+  check(/badgeInfoFor\(badges\.contract, badges\.chain, badges\.split, tileTier\)/.test(ttv) && /handedOverBadgeInfo\(badges\.contract, tileTier\)/.test(ttv) && /const tileTier = contractTier\.known \? contractTier\.tier : null;/.test(ttv), "TokenTradingView's contract tile copy is row-aware (badgeInfoFor) and tier-aware: it prints a total only from a chain-read tier (`known`), never the bonding constant on an unread pool");
   check(/split=\{splitFromFeatures\(entry\.features\)\}/.test(ttv), "and it hands the row's split to GoldRewardsBlock, so the rewards copy prices the HOLDERS share");
   const rail = stripComments(read("src/components/launchpad/TrendingCueRail.tsx"));
   check(/\(entryBadges\(e\)\.split\?\.holdersBps \?\? 0\) > 0/.test(rail), "the Gold rail is every launch whose split pays holders a share (holdersBps > 0), read through the resolver");

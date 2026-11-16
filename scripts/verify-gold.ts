@@ -521,6 +521,36 @@ async function main(): Promise<void> {
       /const hourLocked = solana && handedOver;/.test(dash) && /\{hourLocked \? \(\s*<span[^>]*>\s*The hour was locked when the creator fees were handed over, and it can no longer be moved\.\s*<\/span>\s*\) : \(\s*<button/.test(dash) && /disabled=\{hourLocked\}/.test(dash) && /if \(!snap \|\| !signer \|\| hourLocked\) return;/.test(dash),
       "the dashboard's Gold panel offers no save on a handed-over coin: the picker is disabled, \"Save window\" is replaced by one sentence, and save() returns before building a transaction the chain would refuse"
     );
+    // NO HOUR (2026-11-16). The Gold config's hour is 255 on a coin with no
+    // creator's hour. The panel printed it as a time ("255:00–16:00 UTC"),
+    // counted down to it, drew its window and promised a waiver the chain
+    // never gives. Pinned: the chain's 255 never becomes the pick, the stat
+    // and the copy branch on `chainNoHour`, a handed-over no-hour coin hides
+    // the picker and says nothing can be added, and the rewards block prints
+    // no hour chip and no waiver without `hasHour`.
+    check(
+      /if \(s && s\.config\.hourUtc <= 23\) setHour\(s\.config\.hourUtc\);/.test(dash) &&
+        /const chainHasHour = chainHour !== null && chainHour <= 23;/.test(dash) &&
+        /const chainNoHour = solana && !!snap && !chainHasHour;/.test(dash) &&
+        /const noHourForGood = chainNoHour && hourLocked;/.test(dash) &&
+        /\{chainNoHour \? \(\s*<MiniStat label="Hour on chain" value="No hour" \/>/.test(dash) &&
+        /\{handedOver && chainNoHour \? \(/.test(dash) && /\) : chainNoHour \? \(/.test(dash) &&
+        /This coin has no creator&apos;s hour, and none can be added now that the creator fees are handed over\./.test(dash) &&
+        /\{noHourForGood \? null : \(/.test(dash) &&
+        (dash.match(/noHourForGood && "hidden"/g) ?? []).length === 2 &&
+        /chainHour !== null && chainHasHour && mirroredHour !== chainHour/.test(dash),
+      "a coin with NO hour (255 on chain) is never given one by the Gold panel: 255 is never the pick, the stat reads \"No hour\", the copy has its own two arms (handed over / not), a handed-over no-hour coin hides the picker, the window and the strip and says none can be added, and Sync to Sigma never offers to mirror 255"
+    );
+    const rewards = read("src/components/gold/GoldRewardsBlock.tsx") ?? "";
+    check(
+      /const hasHour = Number\.isInteger\(config\.hourUtc\) && config\.hourUtc >= 0 && config\.hourUtc <= MAX_HOUR_UTC;/.test(rewards) &&
+        /\{handedOver && !hasHour \? \(/.test(rewards) && /\) : !hasHour \? \(\s*<span[^>]*>\s*No creator&apos;s hour\s*<\/span>/.test(rewards) &&
+        (rewards.match(/\{hasHour \? \(/g) ?? []).length === 3 &&
+        /handedOverNoHourInfo\(totalLabel\)/.test(rewards) && !/HANDED_OVER_NO_HOUR_INFO/.test(rewards) &&
+        (rewards.match(/setInterval\(\(\) => setNowSecs\(Math\.floor\(Date\.now\(\) \/ 1000\)\), CLOCK_TICK_MS\)/g) ?? []).length === 2 &&
+        /const CLOCK_TICK_MS = 15_000;/.test(rewards),
+      "the rewards block does the same: no hour chip, no countdown and no waiver sentence without `hasHour` (handed over or not), its handed-over no-hour sentence is priced at the tier's total (never the bonding constant), and both of its clocks tick every 15 s like useHandover"
+    );
     const encSrc = read("src/lib/gold/encode.ts") ?? "";
     check(/keys: \[mut\(goldConfigPda\(a\.mint\)\), signerRo\(a\.creator\), ro\(deriveCreatorHandoff\(a\.mint\)\[0\]\)\],/.test(encSrc), "buildSetGoldHourInstruction derives the third account with the launchpad's own deriveCreatorHandoff (programs.ts) — one spelling of the seed on the client");
   }
