@@ -992,8 +992,8 @@ fn split_cuts(gross: u64, s: &Split) -> Result<SplitCuts> {
 /// legs today; the HOLDERS cut is returned beside them and routed by the
 /// caller. House is untouched, and `lp` re-absorbs the remainder so `creator
 /// + referral + holders + house + lp == total` — the trader's debit, `total`,
-/// is `bps_of(leg, tier.total)` before and after, so a split can never change
-/// what a trade costs.
+/// is `trade_fee_total(leg, tier.total, graduated)` before and after, so a split
+/// can never change what a trade costs.
 fn apply_split(fees: &mut FeeAmounts, sol_leg: u64, tier: &FeeSplit, s: &Split) -> Result<SplitCuts> {
     let gross = bps_of(sol_leg, tier.creator + tier.referral)?;
     let cuts = split_cuts(gross, s)?;
@@ -1129,7 +1129,7 @@ pub mod sigma_dex {
         // Permissionless pools have no launchpad creator — creator share folds
         // to the House. The launchpad records the real creator at seed_pool.
         p.creator = Pubkey::default();
-        p.large_cap = false; // STANDARD tier until the keeper flips it
+        p.large_cap = false; // inert leftover: the tier is computed per swap (state.rs)
         p.auth_bump = ctx.bumps.pool; // pool IS the authority
         p.bump = ctx.bumps.pool;
 
@@ -1416,7 +1416,9 @@ pub mod sigma_dex {
     /// `k = sol_reserves * token_reserves` strictly grows by it each trade.
     ///
     /// The total splits into creator / referral / house(Sigma) / lp per the
-    /// pool's tier (`large_cap` → `fee_split`). creator/referral/house are
+    /// pool's tier — computed HERE, per swap, from the PRE-TRADE reserves and
+    /// the mint's live supply (`swap_tier_is_large` → `fee_split`); the stored
+    /// `Pool.large_cap` is never read. creator/referral/house are
     /// transferred OUT in SOL; lp stays in the pool. Folds: an un-seeded pool
     /// (`creator == default`) routes the creator share to the House; an absent
     /// or unpayable team wallet routes the referral share back to the
@@ -1461,15 +1463,35 @@ pub mod sigma_dex {
             DexError::TreasuryNotSet
         );
 
-        let (sol_res, token_res, large_cap, graduated, creator_key) = {
+        let (sol_res, token_res, graduated, creator_key) = {
             let p = &ctx.accounts.pool;
-            (p.sol_reserves, p.token_reserves, p.large_cap, p.graduated, p.creator)
+            (p.sol_reserves, p.token_reserves, p.graduated, p.creator)
         };
         require!(sol_res > 0 && token_res > 0, DexError::EmptyPool);
+
+        // `pool_quote` is required and seeds-bound, so this cannot be forced
+        // onto the lamport path by omitting an account. Read here (it was
+        // lower) because the tier below depends on it.
+        let is_quote = !ctx.accounts.pool_quote.data_is_empty();
 
         // TIER 1 vs TIER 2 is decided by `graduated` — true only when the
         // launchpad `migrate` CPI seeded this pool. An externally created pool
         // pays Tier 2 and never reaches the large-cap arm.
+        //
+        // STANDARD vs LARGE inside Tier 1 is decided HERE, on every swap, from
+        // the PRE-TRADE stored reserves read just above and the mint's live
+        // supply — before a lamport or a token moves, so the trade that
+        // crosses the line is charged the tier it started in, and the next
+        // one is charged the other. No oracle, no keeper, no signature; the
+        // stored `Pool.large_cap` is not read. A pool Sigma did not launch
+        // and a quote (pair) pool never reach the maths.
+        let large_cap = swap_tier_is_large(
+            graduated,
+            is_quote,
+            ctx.accounts.token_mint.supply,
+            sol_res,
+            token_res,
+        );
         let split = fee_split(large_cap, graduated);
         // Creator share only for launchpad-seeded pools; the account, when
         // required, must be exactly the recorded creator.
@@ -1540,8 +1562,8 @@ pub mod sigma_dex {
         // sharing config's whole leg (the launchpad's number for it), 0 = the
         // creator's dev cut.
         let creator_role: u8 = if handed_over { 3 } else { 0 };
-        // Read up front (it was below): the fee-vault routing depends on it.
-        let is_quote = !ctx.accounts.pool_quote.data_is_empty();
+        // `is_quote` is read at the top (the tier and the fee-vault routing
+        // both depend on it).
         let mut route = match launch_split.as_ref() {
             // The team's fee vault (SOL) / quote account (pair), or a refusal —
             // never a fold and never the caller's nominee. See `resolve_split_team`.
@@ -1693,7 +1715,7 @@ pub mod sigma_dex {
         // None on every other pool.
         let (amount_out, fees, amount_in_charged, split_paid) = if sol_to_token {
             // ── BUY: fee skimmed from the input SOL ──
-            let mut fees = compute_fees(amount_in, &split, has_creator, referrer_kind)?;
+            let mut fees = compute_fees(amount_in, &split, has_creator, referrer_kind, graduated)?;
             // SPLIT: re-carve the gross creator leg by the launch's ratio
             // BEFORE the rent fold, so the fold sees the dev cut where it
             // expects the creator leg and the team cut where it expects the
@@ -1899,7 +1921,7 @@ pub mod sigma_dex {
             let out_gross = math::swap_out(token_res, sol_res, received, 0)?;
             require!(out_gross > 0, DexError::ZeroOutput); // reject 0-output (dust / min_out=0)
             require!(out_gross < sol_res, DexError::SlippageExceeded);
-            let mut fees = compute_fees(out_gross, &split, has_creator, referrer_kind)?;
+            let mut fees = compute_fees(out_gross, &split, has_creator, referrer_kind, graduated)?;
             // SPLIT: as on the buy leg — re-carved before the rent fold.
             let cuts = match launch_split.as_ref() {
                 Some(s) => Some(apply_split(&mut fees, out_gross, &split, s)?),
@@ -1907,6 +1929,11 @@ pub mod sigma_dex {
             };
             fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
             let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
+            // The total is rounded UP on a Sigma-launched pool, so a sale whose
+            // gross output is a single base unit is all fee. That is a
+            // zero-output sale and is refused as one, rather than taking the
+            // seller's tokens for nothing. (out_gross ≥ 2 always nets ≥ 1.)
+            require!(trader_net > 0, DexError::ZeroOutput);
             // Slippage is checked below, AFTER the fee legs, on what the seller
             // actually receives: a fresh fee vault's one-time rent top-up comes
             // out of the proceeds (review 2026-11-01).
@@ -2204,54 +2231,33 @@ pub mod sigma_dex {
         Ok(())
     }
 
-    /// Flip a pool's fee tier (STANDARD ↔ LARGE). Authority-gated; the Sigma
-    /// keeper calls this when the off-chain indexer's USD market cap crosses the
-    /// $15M boundary (the chain can't read USD). Idempotent. `pool.fee_bps` is
-    /// updated to the tier total for off-chain display only — the swap fee math
-    /// derives EVERY bps from `large_cap`, so there is no dual-source drift.
+    /// RETIRED (founder, 2026-11-15): THIS INSTRUCTION CAN NO LONGER AFFECT A
+    /// FEE, AND IT SAYS SO BY REFUSING.
     ///
-    /// SECURITY (trusted-oracle boundary — by design, cannot be removed
-    /// on-chain): tier is a trusted off-chain input because the chain cannot read
-    /// USD market cap. The blast radius is bounded: the arg is a `bool`, so every
-    /// bps comes from the fixed `constants.rs` split — a wrong/stale/compromised
-    /// flip can only mischarge between the two LEGITIMATE tier totals (125 ↔ 30
-    /// bps), never an arbitrary fee (the `MAX_FEE_BPS` check below holds for both)
-    /// and never trader/LP principal. The control is therefore the authority key
-    /// itself.
+    /// It used to flip `Pool.large_cap` (STANDARD ↔ LARGE) on the authority's
+    /// word, off an off-chain USD market cap — a trusted-oracle boundary whose
+    /// keeper was never built, so on chain every pool was STANDARD forever.
+    /// The tier is now computed on every swap from the pool's own pre-trade
+    /// reserves and the mint's live supply (`constants::swap_tier_is_large`):
+    /// no oracle, no keeper, no authority signature. Nothing reads the stored
+    /// flag to price anything.
     ///
-    /// ⚠️ THE CONTROL THIS NAMES DOES NOT EXIST. It said the key "MUST be the
-    /// Squads multisig". There is no multisig: the authority is a plain keypair
-    /// that is also the upgrade authority, and multisig is deferred by founder
-    /// decision (docs/custom-pairs.md §5.7e-f). So the bound stated above — that
-    /// a compromised flip can only mischarge between two legitimate tiers — is
-    /// the ONLY control on this boundary today. It is a real bound and it still
-    /// holds; it is simply not backed by the key custody this comment claimed.
-    ///
-    /// Every change emits `PoolTierChanged` so the keeper can be
-    /// reconciled against the indexer off-chain. An on-chain rate-limit is
-    /// deliberately NOT added — it would risk delaying a legitimate correction
-    /// when market cap oscillates around the boundary.
-    pub fn set_pool_tier(ctx: Context<SetPoolTier>, large_cap: bool) -> Result<()> {
-        // Read the tier flag BEFORE the mutable borrow below.
-        //
-        // A TIER 2 pool has exactly one rate (0.70%), so flipping `large_cap`
-        // on it would change nothing a trader pays while still emitting
-        // PoolTierChanged and rewriting `fee_bps` — a no-op that looks like it
-        // worked. Refuse it outright so an operator who tiers the wrong pool
-        // gets an error instead of silence.
-        let graduated = ctx.accounts.pool.graduated;
-        require!(graduated, DexError::NotGraduated);
-        let split = fee_split(large_cap, graduated);
-        require!(split.total <= MAX_FEE_BPS, DexError::FeeTooHigh);
-        let p = &mut ctx.accounts.pool;
-        p.large_cap = large_cap;
-        p.fee_bps = split.total;
-        emit!(PoolTierChanged {
-            pool: p.key(),
-            large_cap,
-            fee_bps: split.total,
-        });
-        Ok(())
+    /// WHY IT REFUSES rather than staying a "display" setter: a call that
+    /// succeeded, rewrote `large_cap` / `fee_bps` and emitted
+    /// `PoolTierChanged` while changing nothing a trader pays would be a
+    /// no-op that looks like it worked — the exact thing this handler used to
+    /// refuse on a Tier 2 pool. And the instruction is not deleted, because
+    /// the deployed IDL's roster is append-only: it keeps its name, its
+    /// accounts (so the authority gate still answers `Unauthorized` /
+    /// `ConstraintHasOne` first) and its argument, and returns
+    /// `TierIsReserveDerived` — appended LAST to the error roster — for every
+    /// caller, every pool and either value of the argument. It writes
+    /// nothing and emits nothing.
+    pub fn set_pool_tier(_ctx: Context<SetPoolTier>, large_cap: bool) -> Result<()> {
+        // The argument keeps its wire name (`large_cap`, not `_large_cap`): the
+        // IDL takes argument names from here, and the deployed one is pinned.
+        let _ = large_cap;
+        err!(DexError::TierIsReserveDerived)
     }
 
     /// PHASE I — name this pool's quote asset and open its vault.
@@ -2505,12 +2511,16 @@ struct FeeAmounts {
     lp: u64,
 }
 
-/// `floor(amount * bps / 10_000)` in u128 then back to u64. NOTE: for a tiny SOL
-/// leg the fee floors to 0 (e.g. <80 lamports at 125 bps), so sub-threshold
-/// trades are effectively fee-free. This is standard integer-fee-math behavior,
-/// not a bug — `k` never shrinks (rounding favors the pool), and a 0-OUTPUT swap
-/// is rejected separately by the `ZeroOutput` guards in `swap`. The fee math is
-/// intentionally left unchanged.
+/// `floor(amount * bps / 10_000)` in u128 then back to u64 — the rounding of
+/// every RECIPIENT leg (creator / referral / house, and the split's gross
+/// leg). For a tiny SOL leg a recipient's share floors to 0; that is standard
+/// integer-fee-math behavior, not a bug — `k` never shrinks (rounding favors
+/// the pool), and a 0-OUTPUT swap is rejected separately by the `ZeroOutput`
+/// guards in `swap`.
+///
+/// The TOTAL is not computed here any more: on a Sigma-launched pool it is
+/// rounded UP (`constants::trade_fee_total`), so a tiny trade is no longer
+/// fee-free — the lamport it pays stays in the pool as the LP remainder.
 fn bps_of(amount: u64, bps: u16) -> Result<u64> {
     u64::try_from(
         (amount as u128)
@@ -2573,7 +2583,16 @@ enum Referrer {
 /// recipient share is floored independently; the LP absorbs the rounding
 /// remainder (`lp = total − creator − referral − house`), which is always
 /// ≥ 0 because the three floored shares sum to ≤ the floored total (their bps
-/// sum to `total_bps − lp_bps < total_bps`).
+/// sum to `total_bps − lp_bps ≤ total_bps`) and the total is never below its
+/// own floor.
+///
+/// THE TOTAL (founder, 2026-11-15): `constants::trade_fee_total(sol_leg,
+/// total_bps, graduated)` — rounded UP on a Sigma-launched pool, floored on
+/// the Tier 2 arm exactly as before. The legs did not move, so the one extra
+/// lamport a ceil can add lands in `lp`, i.e. in the pool, and every
+/// conservation identity (`creator + referral + house + lp == total`,
+/// `to_pool = amount − non-lp`, `sol_out = out_gross − lp`) holds unchanged.
+/// `total ≤ sol_leg` always, so `sol_leg − total` cannot underflow.
 ///
 /// FOLD DESTINATIONS, and the ORDER MATTERS:
 ///   1. not `Payable` (`SelfReferral` or `None`) → the referral returns to
@@ -2599,8 +2618,9 @@ fn compute_fees(
     split: &FeeSplit,
     has_creator: bool,
     referrer: Referrer,
+    graduated: bool,
 ) -> Result<FeeAmounts> {
-    let total = bps_of(sol_leg, split.total)?;
+    let total = trade_fee_total(sol_leg, split.total, graduated).ok_or(DexError::MathOverflow)?;
     let mut creator = bps_of(sol_leg, split.creator)?;
     let mut referral = bps_of(sol_leg, split.referral)?;
     let mut house = bps_of(sol_leg, split.house)?;
@@ -3171,7 +3191,7 @@ mod tests {
     #[test]
     fn standard_full_split() {
         let s = fee_split(false, true);
-        let f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
+        let f = compute_fees(1_000_000, &s, true, Referrer::Payable, true).unwrap();
         assert_eq!(f.total, 13_000); // 1.30%
         assert_eq!(f.creator, 4_000); // 0.40% — 50 bps less the 10 it funds
         assert_eq!(f.referral, 1_000); // 0.10% — carved from the creator's leg
@@ -3183,7 +3203,7 @@ mod tests {
     #[test]
     fn large_tier_split() {
         let s = fee_split(true, true);
-        let f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
+        let f = compute_fees(1_000_000, &s, true, Referrer::Payable, true).unwrap();
         assert_eq!(f.total, 3_000); // 0.30%
         assert_eq!(f.creator, 500); // 0.05%
         assert_eq!(f.referral, 0); // 0.00%
@@ -3201,7 +3221,7 @@ mod tests {
         // review for as long as it did. This test is the one that would have
         // caught it.
         let s = fee_split(false, false);
-        let f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
+        let f = compute_fees(1_000_000, &s, true, Referrer::Payable, false).unwrap();
         assert_eq!(f.total, 7_000); // 0.70%
         assert_eq!(f.creator, 0); // no creator leg — not our launch
         assert_eq!(f.referral, 2_000); // 0.20%
@@ -3213,9 +3233,9 @@ mod tests {
     #[test]
     fn tier2_ignores_large_cap() {
         // `graduated` is tested FIRST in fee_split, so an external pool can
-        // never be re-priced into the large-cap tier. This is what makes
-        // set_pool_tier's outright refusal correct rather than merely tidy:
-        // there is no large-cap arm for a Tier 2 pool to reach.
+        // never be re-priced into the large-cap tier — whatever bool reaches
+        // it. (`swap_tier_is_large` never even computes one for such a pool;
+        // see `an_ungraduated_pool_is_never_tiered`.)
         let not_large = fee_split(false, false);
         let large = fee_split(true, false);
         assert_eq!(not_large.total, 70);
@@ -3229,7 +3249,7 @@ mod tests {
     #[test]
     fn fold_creator_into_house() {
         let s = fee_split(false, true);
-        let f = compute_fees(1_000_000, &s, false, Referrer::Payable).unwrap();
+        let f = compute_fees(1_000_000, &s, false, Referrer::Payable, true).unwrap();
         assert_eq!(f.creator, 0);
         // Creator 4_000 AND the referral 1_000 carved from it both land in
         // House: with no creator there is no leg for the referral to come out
@@ -3251,7 +3271,7 @@ mod tests {
         // — not 70. Pinned by ABSOLUTE VALUE on every leg, because a sum-only
         // invariant passed throughout the defect's life.
         let s = fee_split(false, true);
-        let f = compute_fees(1_000_000, &s, true, Referrer::None).unwrap();
+        let f = compute_fees(1_000_000, &s, true, Referrer::None, true).unwrap();
         assert_eq!(f.creator, 5_000, "the creator keeps their FULL 50 bps leg");
         assert_eq!(f.referral, 0, "nobody to pay");
         assert_eq!(f.house, 6_000, "Sigma's own 60 bps, never 70");
@@ -3270,15 +3290,15 @@ mod tests {
         // must not pay Sigma extra.
         let s = fee_split(false, true);
         let leg = 1_000_000u64;
-        let unreferred = compute_fees(leg, &s, true, Referrer::None).unwrap();
-        let referred = compute_fees(leg, &s, true, Referrer::Payable).unwrap();
+        let unreferred = compute_fees(leg, &s, true, Referrer::None, true).unwrap();
+        let referred = compute_fees(leg, &s, true, Referrer::Payable, true).unwrap();
 
         // Unreferred: the default model, to the lamport.
         assert_eq!(unreferred.creator, bps_of(leg, 50).unwrap());
         assert_eq!(unreferred.lp, bps_of(leg, 20).unwrap());
         assert_eq!(unreferred.house, bps_of(leg, 60).unwrap());
         assert_eq!(unreferred.referral, 0);
-        assert_eq!(unreferred.total, bps_of(leg, 130).unwrap());
+        assert_eq!(unreferred.total, trade_fee_total(leg, 130, true).unwrap());
 
         // Referred: the 10 bps moves OUT OF THE CREATOR'S LEG and nowhere else.
         assert_eq!(referred.creator, bps_of(leg, 40).unwrap());
@@ -3305,8 +3325,8 @@ mod tests {
         // a different destination, this is the test that says so out loud
         // rather than letting the pair drift apart silently.
         let s = fee_split(false, true);
-        let a = compute_fees(1_000_000, &s, true, Referrer::None).unwrap();
-        let b = compute_fees(1_000_000, &s, true, Referrer::SelfReferral).unwrap();
+        let a = compute_fees(1_000_000, &s, true, Referrer::None, true).unwrap();
+        let b = compute_fees(1_000_000, &s, true, Referrer::SelfReferral, true).unwrap();
         assert_eq!((a.creator, a.referral, a.house, a.lp), (b.creator, b.referral, b.house, b.lp));
     }
 
@@ -3321,7 +3341,7 @@ mod tests {
         // nothing here.
         let s = fee_split(false, false); // Tier 2: 0 / 20 / 50 / 0
         for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
-            let f = compute_fees(1_000_000, &s, false, rk).unwrap();
+            let f = compute_fees(1_000_000, &s, false, rk, false).unwrap();
             assert_eq!(f.creator, 0, "{rk:?}: no creator exists");
             assert_eq!(f.referral, 0, "{rk:?}: nothing to carve a referral out of");
             assert_eq!(f.house, 7_000, "{rk:?}: the whole 0.70% sweeps to House");
@@ -3332,7 +3352,7 @@ mod tests {
         // And a STANDARD (graduated) pool that somehow has no creator behaves
         // the same way — the sweep is keyed on `has_creator`, not on the tier.
         let std = fee_split(false, true);
-        let f = compute_fees(1_000_000, &std, false, Referrer::None).unwrap();
+        let f = compute_fees(1_000_000, &std, false, Referrer::None, true).unwrap();
         assert_eq!((f.creator, f.referral), (0, 0));
         assert_eq!(f.house, 11_000); // 6_000 + (4_000 + 1_000)
         check_invariants(&f);
@@ -3350,7 +3370,7 @@ mod tests {
             let s = fee_split(large, graduated);
             let want = bps_of(leg, s.house).unwrap();
             for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
-                let f = compute_fees(leg, &s, true, rk).unwrap();
+                let f = compute_fees(leg, &s, true, rk, true).unwrap();
                 assert_eq!(
                     f.house, want,
                     "large={large} graduated={graduated} {rk:?}: House must equal its own constant"
@@ -3372,7 +3392,7 @@ mod tests {
         // quietly move 10 bps of the creator's money to Sigma on every trade a
         // trader self-refers. House must be untouched at 6_000.
         let s = fee_split(false, true);
-        let f = compute_fees(1_000_000, &s, true, Referrer::SelfReferral).unwrap();
+        let f = compute_fees(1_000_000, &s, true, Referrer::SelfReferral, true).unwrap();
         assert_eq!(f.creator, 5_000); // 4_000 + the 1_000 it funded
         assert_eq!(f.referral, 0);
         assert_eq!(f.house, 6_000); // Sigma's leg, whole — no windfall
@@ -3389,7 +3409,7 @@ mod tests {
         // that does not exist. Derived from its own inputs — it shares the
         // 11_000 figure with two other tests by three different routes.
         let s = fee_split(false, true);
-        let f = compute_fees(1_000_000, &s, false, Referrer::SelfReferral).unwrap();
+        let f = compute_fees(1_000_000, &s, false, Referrer::SelfReferral, true).unwrap();
         assert_eq!(f.creator, 0);
         assert_eq!(f.referral, 0);
         assert_eq!(f.house, 11_000); // 6000 + (4000 + 1000)
@@ -3410,7 +3430,7 @@ mod tests {
         let s = fee_split(false, true);
         let leg = 1_000_000u64;
         for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
-            let f = compute_fees(leg, &s, true, rk).unwrap();
+            let f = compute_fees(leg, &s, true, rk, true).unwrap();
             let waived = gold_hour_waiver(&f, leg, &s).unwrap();
             assert_eq!(waived, 4_000, "{rk:?}: the hour waives STD_CREATOR_FEE_BPS, whoever the referrer is");
             let to_vault = f.creator - waived;
@@ -3444,12 +3464,12 @@ mod tests {
         }
         // No creator: the leg was swept to House, so there is nothing to
         // waive — the cap at `fees.creator` is what keeps this at 0.
-        let f = compute_fees(leg, &s, false, Referrer::SelfReferral).unwrap();
+        let f = compute_fees(leg, &s, false, Referrer::SelfReferral, true).unwrap();
         assert_eq!(gold_hour_waiver(&f, leg, &s).unwrap(), 0, "capped at fees.creator");
         // LARGE tier: the referral is 0 bps, so `creator` IS the own leg and
         // the waiver equals it exactly (5 bps of the leg).
         let l = fee_split(true, true);
-        let f = compute_fees(leg, &l, true, Referrer::SelfReferral).unwrap();
+        let f = compute_fees(leg, &l, true, Referrer::SelfReferral, true).unwrap();
         assert_eq!(f.creator, 500);
         assert_eq!(gold_hour_waiver(&f, leg, &l).unwrap(), f.creator);
     }
@@ -3463,7 +3483,7 @@ mod tests {
         // Referrer wallet would be left sub-rent by the credit → referral folds to
         // House; a funded creator is untouched. Total preserved (invariant holds).
         let s = fee_split(false, true);
-        let mut f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
+        let mut f = compute_fees(1_000_000, &s, true, Referrer::Payable, true).unwrap();
         fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(0), TEST_RENT_MIN).unwrap();
         assert_eq!(f.referral, 0);
         assert_eq!(f.creator, 4_000); // funded → kept
@@ -3476,7 +3496,7 @@ mod tests {
     fn fold_sub_rent_noop_when_recipients_funded() {
         // Both recipients already rent-exempt → nothing folds.
         let s = fee_split(false, true);
-        let mut f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
+        let mut f = compute_fees(1_000_000, &s, true, Referrer::Payable, true).unwrap();
         fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(1_000_000_000), TEST_RENT_MIN).unwrap();
         assert_eq!(f.creator, 4_000);
         assert_eq!(f.referral, 1_000);
@@ -3488,7 +3508,7 @@ mod tests {
     fn fold_sub_rent_both_to_house() {
         // Both recipients fresh/0-balance → both fold; pool/output math (total) intact.
         let s = fee_split(false, true);
-        let mut f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
+        let mut f = compute_fees(1_000_000, &s, true, Referrer::Payable, true).unwrap();
         fold_sub_rent_fees(&mut f, Some(0), Some(0), TEST_RENT_MIN).unwrap();
         assert_eq!(f.creator, 0);
         assert_eq!(f.referral, 0);
@@ -3506,7 +3526,7 @@ mod tests {
     #[test]
     fn fold_both_into_house() {
         let s = fee_split(false, true);
-        let f = compute_fees(1_000_000, &s, false, Referrer::None).unwrap();
+        let f = compute_fees(1_000_000, &s, false, Referrer::None, true).unwrap();
         assert_eq!(f.creator, 0);
         assert_eq!(f.referral, 0);
         // Same 11_000 as the sub-rent case, reached a DIFFERENT way and derived
@@ -3542,11 +3562,15 @@ mod tests {
                             &[Referrer::Payable, Referrer::SelfReferral, Referrer::None]
                         {
                             let s = fee_split(large, grad);
-                            let f = compute_fees(amount, &s, hc, rk).unwrap();
+                            let f = compute_fees(amount, &s, hc, rk, grad).unwrap();
                             check_invariants(&f);
-                            // total is exactly floor(amount * total_bps / 1e4)
+                            // total is exactly ceil(amount * total_bps / 1e4)
+                            // on a Sigma-launched pool and exactly the floor on
+                            // the Tier 2 arm, which this change does not touch.
+                            let num = (amount as u128) * (s.total as u128);
                             let expect_total =
-                                ((amount as u128) * (s.total as u128) / 10_000) as u64;
+                                (if grad { (num + 9_999) / 10_000 } else { num / 10_000 }) as u64;
+                            assert!(f.total <= amount, "a fee can never exceed the leg it is charged on");
                             assert_eq!(
                                 f.total, expect_total,
                                 "total for amount={amount} large={large} grad={grad}"
@@ -3600,10 +3624,26 @@ mod tests {
     }
 
     #[test]
-    fn dust_amounts_collect_nothing() {
-        // Below the smallest collectable unit, all fees floor to zero.
-        let s = fee_split(false, true);
-        let f = compute_fees(50, &s, true, Referrer::Payable).unwrap();
+    fn dust_amounts_pay_one_lamport_to_the_pool_and_nothing_to_any_recipient() {
+        // ⚠️ THIS TEST WAS `dust_amounts_collect_nothing` AND ASSERTED total ==
+        // 0. The total is rounded UP now (founder, 2026-11-15), so a dust
+        // trade on a Sigma-launched pool pays exactly ONE lamport — and every
+        // recipient leg still floors to zero, so that lamport is the LP
+        // remainder: it stays in the pool. Nobody is paid a rounded-up cut.
+        for large in [false, true] {
+            let s = fee_split(large, true);
+            for amount in [1u64, 2, 49, 50, 76] {
+                let f = compute_fees(amount, &s, true, Referrer::Payable, true).unwrap();
+                assert_eq!(f.total, 1, "amount={amount} large={large}");
+                assert_eq!((f.creator, f.referral, f.house), (0, 0, 0), "amount={amount} large={large}");
+                assert_eq!(f.lp, 1, "amount={amount} large={large}: the lamport lands in the pool");
+                assert!(f.total <= amount);
+                check_invariants(&f);
+            }
+        }
+        // The Tier 2 arm is untouched: floored, so dust is still fee-free.
+        let t2 = fee_split(false, false);
+        let f = compute_fees(50, &t2, false, Referrer::Payable, false).unwrap();
         assert_eq!(f.total, 0);
         check_invariants(&f);
     }
@@ -3625,12 +3665,12 @@ mod tests {
         for (sol_res, tok_res, amount, large) in vectors {
             let split = fee_split(large, true);
             // BUY: exactly lib.rs:311-313 (creator/referrer don't affect total).
-            let fees_b = compute_fees(amount, &split, true, Referrer::Payable).unwrap();
+            let fees_b = compute_fees(amount, &split, true, Referrer::Payable, true).unwrap();
             let principal = amount - fees_b.total;
             let buy_out = math::swap_out(sol_res, tok_res, principal, 0).unwrap();
             // SELL: exactly lib.rs:355-358.
             let og = math::swap_out(tok_res, sol_res, amount, 0).unwrap();
-            let fees_s = compute_fees(og, &split, true, Referrer::Payable).unwrap();
+            let fees_s = compute_fees(og, &split, true, Referrer::Payable, true).unwrap();
             let sell_net = og - fees_s.total;
             println!(
                 "VEC {} {} {} {} BUY {} SELL {}",
@@ -4650,8 +4690,8 @@ mod tests {
     fn omitting_the_launch_referral_cannot_pay_the_caller_more() {
         const LEG: u64 = 1_000_000;
         let s = fee_split(false, true);
-        let honoured = compute_fees(LEG, &s, true, Referrer::Payable).unwrap();
-        let omitted = compute_fees(LEG, &s, true, Referrer::None).unwrap();
+        let honoured = compute_fees(LEG, &s, true, Referrer::Payable, true).unwrap();
+        let omitted = compute_fees(LEG, &s, true, Referrer::None, true).unwrap();
 
         assert_eq!(
             honoured.total, omitted.total,
@@ -4836,7 +4876,7 @@ mod tests {
         let tier = fee_split(false, true);
         let s = split(10, 20, 20);
         let leg = 1_000_000_000u64;
-        let mut f = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+        let mut f = compute_fees(leg, &tier, true, Referrer::Payable, true).unwrap();
         let c = apply_split(&mut f, leg, &tier, &s).unwrap();
         assert_eq!(c, SplitCuts { team: 1_000_000, dev: 2_000_000, holders: 2_000_000 });
         assert_eq!(f.creator, 2_000_000, "SwapEvent.creator_fee reports the DEV cut");
@@ -4855,7 +4895,7 @@ mod tests {
         let tier = fee_split(true, true);
         let s = split(10, 20, 20);
         let leg = 1_000_000_000u64;
-        let mut f = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+        let mut f = compute_fees(leg, &tier, true, Referrer::Payable, true).unwrap();
         let c = apply_split(&mut f, leg, &tier, &s).unwrap();
         assert_eq!(c, SplitCuts { team: 100_000, dev: 200_000, holders: 200_000 });
         assert_eq!(c.team + c.dev + c.holders, 500_000, "5 bps of 1 SOL");
@@ -4871,26 +4911,26 @@ mod tests {
         let s = split(10, 20, 20);
         // 4_000 lamports at 5 bps: gross 2 → team 2×10/50 = 0, holders 2×20/50
         // = 0, and the 2 lamports that were charged go to the dev.
-        let mut f = compute_fees(4_000, &tier, true, Referrer::Payable).unwrap();
+        let mut f = compute_fees(4_000, &tier, true, Referrer::Payable, true).unwrap();
         let c = apply_split(&mut f, 4_000, &tier, &s).unwrap();
         assert_eq!(c, SplitCuts { team: 0, dev: 2, holders: 0 });
         assert_eq!((f.creator, f.referral), (2, 0));
         // 10_000: gross 5 → team 1, holders 2, dev 2 (5 − 1 − 2).
-        let mut f = compute_fees(10_000, &tier, true, Referrer::Payable).unwrap();
+        let mut f = compute_fees(10_000, &tier, true, Referrer::Payable, true).unwrap();
         let c = apply_split(&mut f, 10_000, &tier, &s).unwrap();
         assert_eq!(c, SplitCuts { team: 1, dev: 2, holders: 2 });
         // A launch with dev_bps == 0 still receives the dust: 10 / 0 / 40 on a
         // gross of 7 → team 1 (1.4), holders 5 (5.6), dev 1 — the lamport
         // neither floor took.
         let s0 = split(10, 0, 40);
-        let mut f = compute_fees(14_000, &tier, true, Referrer::Payable).unwrap();
+        let mut f = compute_fees(14_000, &tier, true, Referrer::Payable, true).unwrap();
         let c = apply_split(&mut f, 14_000, &tier, &s0).unwrap();
         assert_eq!(c, SplitCuts { team: 1, dev: 1, holders: 5 });
         // Zeros are allowed (O8) and read as zeros: 0 / 50 / 0 is the plain
         // creator, 0 / 0 / 50 the pure holders launch.
-        let mut f = compute_fees(1_000_000, &tier, true, Referrer::None).unwrap();
+        let mut f = compute_fees(1_000_000, &tier, true, Referrer::None, true).unwrap();
         assert_eq!(apply_split(&mut f, 1_000_000, &tier, &split(0, 50, 0)).unwrap(), SplitCuts { team: 0, dev: 500, holders: 0 });
-        let mut f = compute_fees(1_000_000, &tier, true, Referrer::None).unwrap();
+        let mut f = compute_fees(1_000_000, &tier, true, Referrer::None, true).unwrap();
         assert_eq!(apply_split(&mut f, 1_000_000, &tier, &split(0, 0, 50)).unwrap(), SplitCuts { team: 0, dev: 0, holders: 500 });
     }
 
@@ -4911,12 +4951,12 @@ mod tests {
                 for (t, d, h) in ratios {
                     let s = split(t, d, h);
                     for rk in [Referrer::Payable, Referrer::None] {
-                        let mut f = compute_fees(amount, &tier, true, rk).unwrap();
+                        let mut f = compute_fees(amount, &tier, true, rk, true).unwrap();
                         let c = apply_split(&mut f, amount, &tier, &s).unwrap();
                         let tag = format!("amount={amount} large={large} ratio={t}/{d}/{h} {rk:?}");
                         assert_eq!(c.team + c.dev + c.holders, gross, "{tag}: the cuts make the gross leg");
                         assert_eq!(f.creator + f.referral + c.holders + f.house + f.lp, f.total, "{tag}: five shares sum to total");
-                        assert_eq!(f.total, bps_of(amount, tier.total).unwrap(), "{tag}: the trader's debit");
+                        assert_eq!(f.total, trade_fee_total(amount, tier.total, true).unwrap(), "{tag}: the trader's debit");
                         assert_eq!(f.house, bps_of(amount, tier.house).unwrap(), "{tag}: House is its own constant");
                         assert_eq!((f.creator, f.referral), (c.dev, c.team), "{tag}: dev rides as creator, team as referral");
                         if t == 0 {
@@ -4925,7 +4965,7 @@ mod tests {
                         if h == 0 {
                             assert_eq!(c.holders, 0, "{tag}");
                         }
-                        let legacy = compute_fees(amount, &tier, true, rk).unwrap();
+                        let legacy = compute_fees(amount, &tier, true, rk, true).unwrap();
                         assert_eq!(legacy.total, f.total, "{tag}: a split cannot change what a trade costs");
                         assert_eq!(legacy.house, f.house, "{tag}: nor what Sigma receives");
                         assert!(legacy.lp >= f.lp && legacy.lp - f.lp <= 1, "{tag}: lp within the one-lamport gross rounding");
@@ -4943,7 +4983,7 @@ mod tests {
         let t0: i64 = 1_700_000_000;
         let day_start = t0 - (t0 % 86_400);
         let nine = day_start + 9 * 3_600;
-        let mut f = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+        let mut f = compute_fees(leg, &tier, true, Referrer::Payable, true).unwrap();
         let c = apply_split(&mut f, leg, &tier, &s).unwrap();
 
         // Inside the hour: the holders cut, and only that — team and dev
@@ -4964,7 +5004,7 @@ mod tests {
         assert_eq!(waived_in_hour(Some(&c), Some(255), nine, &f, leg, &tier, false).unwrap(), 0);
         // holders_bps == 0: the hour has nothing to waive even if it fires.
         let s0 = split(10, 40, 0);
-        let mut f0 = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+        let mut f0 = compute_fees(leg, &tier, true, Referrer::Payable, true).unwrap();
         let c0 = apply_split(&mut f0, leg, &tier, &s0).unwrap();
         assert_eq!(c0.holders, 0);
         assert_eq!(waived_in_hour(Some(&c0), Some(9), nine, &f0, leg, &tier, false).unwrap(), 0);
@@ -4974,7 +5014,7 @@ mod tests {
         // every referrer state, byte for byte — the own-leg rule the test
         // `gold_hour_waives_the_creators_own_leg_only` pins.
         for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
-            let lf = compute_fees(leg, &tier, true, rk).unwrap();
+            let lf = compute_fees(leg, &tier, true, rk, true).unwrap();
             let in_hour = waived_in_hour(None, Some(9), nine, &lf, leg, &tier, false).unwrap();
             assert_eq!(in_hour, gold_hour_waiver(&lf, leg, &tier).unwrap(), "{rk:?}");
             assert_eq!(in_hour, 4_000_000, "{rk:?}: STD_CREATOR_FEE_BPS of the leg");
@@ -4982,7 +5022,7 @@ mod tests {
             assert_eq!(waived_in_hour(None, None, nine, &lf, leg, &tier, false).unwrap(), 0, "{rk:?}: not a Gold pool");
         }
         // Legacy with no creator: swept to House, nothing to waive.
-        let nc = compute_fees(leg, &tier, false, Referrer::None).unwrap();
+        let nc = compute_fees(leg, &tier, false, Referrer::None, true).unwrap();
         assert_eq!(waived_in_hour(None, Some(9), nine, &nc, leg, &tier, false).unwrap(), 0);
     }
 
@@ -4997,7 +5037,7 @@ mod tests {
         let s = split(10, 20, 20);
         let leg = 1_000_000u64;
         let carve = || {
-            let mut f = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+            let mut f = compute_fees(leg, &tier, true, Referrer::Payable, true).unwrap();
             let c = apply_split(&mut f, leg, &tier, &s).unwrap();
             (f, c)
         };
@@ -5206,7 +5246,7 @@ mod tests {
         let tier = fee_split(false, true);
         let leg = 1_000_000_000u64;
         // `Referrer::None` is what `resolve_split_team` hands swap at team 0.
-        let mut f = compute_fees(leg, &tier, true, Referrer::None).unwrap();
+        let mut f = compute_fees(leg, &tier, true, Referrer::None, true).unwrap();
         let c = apply_split(&mut f, leg, &tier, &s).unwrap();
         assert_eq!((c.team, c.dev, c.holders), (0, 5_000_000, 0));
         assert_eq!((f.creator, f.referral, f.house, f.lp, f.total), (5_000_000, 0, 6_000_000, 2_000_000, 13_000_000));
@@ -5217,17 +5257,17 @@ mod tests {
             for large in [false, true] {
                 let tier = fee_split(large, true);
                 let gross = bps_of(amount, tier.creator + tier.referral).unwrap();
-                let mut f = compute_fees(amount, &tier, true, Referrer::None).unwrap();
+                let mut f = compute_fees(amount, &tier, true, Referrer::None, true).unwrap();
                 let c = apply_split(&mut f, amount, &tier, &s).unwrap();
                 let tag = format!("amount={amount} large={large}");
                 assert_eq!((c.team, c.dev, c.holders), (0, gross, 0), "{tag}");
                 assert_eq!((f.creator, f.referral), (gross, 0), "{tag}");
                 assert_eq!(f.creator + f.house + f.lp, f.total, "{tag}: three shares sum to total");
-                assert_eq!(f.total, bps_of(amount, tier.total).unwrap(), "{tag}: the trader's debit");
+                assert_eq!(f.total, trade_fee_total(amount, tier.total, true).unwrap(), "{tag}: the trader's debit");
                 assert_eq!(f.house, bps_of(amount, tier.house).unwrap(), "{tag}: Sigma unmoved");
                 // The same figures a real 0/50/0 split gives — the synthetic
                 // one is that ratio, not a new arithmetic.
-                let mut r = compute_fees(amount, &tier, true, Referrer::None).unwrap();
+                let mut r = compute_fees(amount, &tier, true, Referrer::None, true).unwrap();
                 let rc = apply_split(&mut r, amount, &tier, &split(0, 50, 0)).unwrap();
                 assert_eq!((rc, r.creator, r.lp), (c, f.creator, f.lp), "{tag}");
             }
@@ -5259,7 +5299,7 @@ mod tests {
             for leg in [1u64, 199, 250, 1_999, 12_345, 1_000_001, 1_000_000_000] {
                 let tag = format!("leg={leg} large={large}");
                 let gross = bps_of(leg, tier.creator + tier.referral).unwrap();
-                let mut f = compute_fees(leg, &tier, true, Referrer::None).unwrap();
+                let mut f = compute_fees(leg, &tier, true, Referrer::None, true).unwrap();
                 let c = apply_split(&mut f, leg, &tier, &s).unwrap();
                 // In [09:00:00, 10:00:00): all of it, first second to last.
                 for now in [nine, nine + 3_599] {
@@ -5287,15 +5327,400 @@ mod tests {
         // handed over (a real 0/50/0 split) waive the holders cut — nothing.
         let tier = fee_split(false, true);
         let leg = 1_000_000_000u64;
-        let mut f = compute_fees(leg, &tier, true, Referrer::None).unwrap();
+        let mut f = compute_fees(leg, &tier, true, Referrer::None, true).unwrap();
         let c = apply_split(&mut f, leg, &tier, &s).unwrap();
         assert_eq!(f.creator, 5_000_000);
         assert_eq!(waived_in_hour(Some(&c), Some(9), nine, &f, leg, &tier, false).unwrap(), 0);
         assert_eq!(waived_in_hour(Some(&c), Some(9), nine, &f, leg, &tier, true).unwrap(), 5_000_000);
         // And a real split pool is untouched by the flag being false: the
         // hour still waives its holders cut and only that.
-        let mut rf = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+        let mut rf = compute_fees(leg, &tier, true, Referrer::Payable, true).unwrap();
         let rc = apply_split(&mut rf, leg, &tier, &split(10, 20, 20)).unwrap();
         assert_eq!(waived_in_hour(Some(&rc), Some(9), nine, &rf, leg, &tier, false).unwrap(), rc.holders);
+    }
+
+    /* ── The reserve-derived fee tier (founder, 2026-11-15) ────────────────
+     *
+     * `swap` picks STANDARD vs LARGE from the pool's PRE-TRADE reserves and
+     * the mint's live supply on every trade (`swap_tier_is_large`), and
+     * rounds the TOTAL fee up on a Sigma-launched pool (`trade_fee_total`).
+     * `Model` below is `swap`'s own arithmetic with the transfers taken out:
+     * the same helper picks the tier from the same pre-trade numbers, the
+     * same `compute_fees` prices it, and the same two reserve writes follow.
+     * Two mutations these are written to catch, both proven red by the gate
+     * (scripts/verify-fee-invariants.ts §4f): comparing the threshold against
+     * POST-trade reserves, and letting an un-graduated pool reach the maths.
+     */
+    const T: u64 = LARGE_TIER_MARKET_CAP_LAMPORTS;
+    const SUPPLY: u64 = 1_000_000_000_000_000; // 1e9 tokens at 6 dp
+
+    #[test]
+    fn the_threshold_is_170_455_sol_in_lamports() {
+        assert_eq!(T, 170_455 * 1_000_000_000);
+        assert_eq!(T, 170_455_000_000_000);
+    }
+
+    #[test]
+    fn is_large_cap_at_the_boundary_to_the_lamport() {
+        // token_reserves == supply makes the cap EQUAL the SOL reserves, so
+        // one lamport of reserves is one lamport of cap.
+        assert!(!is_large_cap(SUPPLY, T - 1, SUPPLY), "one lamport of cap below");
+        assert!(is_large_cap(SUPPLY, T, SUPPLY), "exactly at the threshold is LARGE (>=)");
+        assert!(is_large_cap(SUPPLY, T + 1, SUPPLY), "one lamport above");
+        // The same line on a pool shaped like a real one: supply 1e15, and
+        // reserves chosen so supply × sol == T × token EXACTLY
+        // (1e15 × 1_704_550_000_000 == 170_455e9 × 1e13).
+        let (sol, tok) = (1_704_550_000_000u64, 10_000_000_000_000u64);
+        assert_eq!((SUPPLY as u128) * (sol as u128), (T as u128) * (tok as u128));
+        assert!(is_large_cap(SUPPLY, sol, tok), "equality");
+        assert!(!is_large_cap(SUPPLY, sol - 1, tok), "one lamport of SOL short");
+        assert!(!is_large_cap(SUPPLY, sol, tok + 1), "one base unit of token too many");
+        assert!(is_large_cap(SUPPLY, sol, tok - 1));
+        // Supply is the LIVE supply: a burn of one base unit at the line
+        // drops the pool to STANDARD — toward the HIGHER fee, never the lower.
+        assert!(!is_large_cap(SUPPLY - 1, sol, tok), "a burn lowers the cap");
+        assert!(is_large_cap(SUPPLY + 1, sol, tok));
+        // And the cross-multiplied compare agrees with the division it
+        // replaces wherever the division is exact enough to say.
+        for (su, so, to) in [(SUPPLY, 85_000_000_000u64, 206_900_000_000_000u64), (SUPPLY, 1_731_000_000_000, 10_160_000_000_000), (1_030_900_000_000_000, 1_700_000_000_000, 10_345_000_000_000)] {
+            let cap = (su as u128) * (so as u128) / (to as u128);
+            let rem = (su as u128) * (so as u128) % (to as u128);
+            if cap >= T as u128 {
+                assert!(is_large_cap(su, so, to));
+            } else if cap + 1 < T as u128 || rem == 0 {
+                assert!(!is_large_cap(su, so, to));
+            }
+        }
+    }
+
+    #[test]
+    fn is_large_cap_is_false_on_an_empty_side_and_on_a_zero_supply() {
+        assert!(!is_large_cap(SUPPLY, 0, 0));
+        assert!(!is_large_cap(SUPPLY, 0, 1));
+        // The dangerous one: no tokens in the pool would make ANY cap "≥ T ×
+        // 0" under the bare cross-multiplication. It is refused first.
+        assert!(!is_large_cap(SUPPLY, u64::MAX, 0));
+        assert!(!is_large_cap(u64::MAX, u64::MAX, 0));
+        assert!(!is_large_cap(0, u64::MAX, 1), "nothing outstanding is a zero cap");
+        assert!(!is_large_cap(0, 0, 0));
+    }
+
+    #[test]
+    fn is_large_cap_cannot_overflow() {
+        // Debug builds panic on arithmetic overflow, so reaching the asserts
+        // IS the proof for these inputs; the bound in the docblock is why it
+        // holds for all of them: (2^64−1)^2 < 2^128 and T × (2^64−1) < 2^112.
+        assert!((u64::MAX as u128).checked_mul(u64::MAX as u128).is_some());
+        assert!((T as u128).checked_mul(u64::MAX as u128).is_some());
+        assert!(is_large_cap(u64::MAX, u64::MAX, u64::MAX));
+        assert!(is_large_cap(u64::MAX, u64::MAX, 1));
+        assert!(!is_large_cap(1, 1, u64::MAX));
+        assert!(!is_large_cap(u64::MAX, 1, u64::MAX));
+        assert!(is_large_cap(u64::MAX, T, u64::MAX), "cap == sol reserves when token == supply");
+        assert!(!is_large_cap(u64::MAX, T - 1, u64::MAX));
+        // The total-fee helper at the top of its range: never above the leg.
+        for bps in [30u16, 70, 130, 10_000] {
+            for g in [false, true] {
+                let v = trade_fee_total(u64::MAX, bps, g).unwrap();
+                assert!(v <= u64::MAX);
+                if bps == 10_000 {
+                    assert_eq!(v, u64::MAX);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_quote_pool_is_pinned_to_standard() {
+        // A pair pool's "sol_reserves" are quote base units; a lamport
+        // threshold means nothing there. Whatever the numbers say: STANDARD.
+        for (so, to) in [(T, SUPPLY), (u64::MAX, 1), (T + 1, SUPPLY)] {
+            assert!(is_large_cap(SUPPLY, so, to), "precondition: the numbers alone would say LARGE");
+            assert!(swap_tier_is_large(true, false, SUPPLY, so, to));
+            assert!(!swap_tier_is_large(true, true, SUPPLY, so, to), "quote pool");
+            let s = fee_split(swap_tier_is_large(true, true, SUPPLY, so, to), true);
+            assert_eq!((s.total, s.creator, s.referral, s.house, s.lp), (130, 40, 10, 60, 20));
+        }
+    }
+
+    #[test]
+    fn an_ungraduated_pool_is_never_tiered() {
+        // "Launched on Sigma" is `Pool.graduated`, and for any other pool the
+        // helper answers false before a reserve is looked at — so the split is
+        // Tier 2's and its total is FLOORED, exactly as before this change.
+        for is_quote in [false, true] {
+            for (su, so, to) in [(SUPPLY, T, SUPPLY), (u64::MAX, u64::MAX, 1), (SUPPLY, T * 100, SUPPLY)] {
+                assert!(!swap_tier_is_large(false, is_quote, su, so, to));
+                let s = fee_split(swap_tier_is_large(false, is_quote, su, so, to), false);
+                assert_eq!((s.total, s.creator, s.referral, s.house, s.lp), (70, 0, 20, 50, 0));
+            }
+        }
+        // Byte-for-byte the old arithmetic: floor, on every amount.
+        let t2 = fee_split(false, false);
+        for amount in [1u64, 7, 142, 143, 333, 999, 12_345, 1_000_001, 999_999_999] {
+            for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
+                let f = compute_fees(amount, &t2, false, rk, false).unwrap();
+                assert_eq!(f.total, bps_of(amount, 70).unwrap(), "amount={amount}: Tier 2 total is the floor");
+                assert_eq!(f.lp, f.total - f.house - f.referral - f.creator);
+                check_invariants(&f);
+            }
+        }
+    }
+
+    #[test]
+    fn the_total_is_rounded_up_and_the_lp_absorbs_the_remainder() {
+        for large in [false, true] {
+            let s = fee_split(large, true);
+            // Every amount in a dense low range (where rounding is everything)
+            // and a spread of awkward large ones.
+            let big = [12_345u64, 1_000_001, 76_923_077, 999_999_999, 1_000_000_007, 123_456_789_123, u64::MAX / 10_000, u64::MAX];
+            for amount in (1u64..=20_000).chain(big) {
+                for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
+                    let f = compute_fees(amount, &s, true, rk, true).unwrap();
+                    let num = (amount as u128) * (s.total as u128);
+                    let ceil = ((num + 9_999) / 10_000) as u64;
+                    let floor = (num / 10_000) as u64;
+                    assert_eq!(f.total, ceil, "amount={amount} large={large}");
+                    assert!(f.total - floor <= 1, "a ceil adds at most one lamport");
+                    assert_eq!(f.total == floor, num % 10_000 == 0, "…and exactly when the division is not exact");
+                    assert!(f.total >= 1, "no trade is fee-free any more");
+                    assert!(f.total <= amount, "amount={amount}: never more than the amount");
+                    // The recipient legs did not move: floors, as before.
+                    assert_eq!(f.house, bps_of(amount, s.house).unwrap());
+                    assert_eq!(f.creator + f.referral, bps_of(amount, s.creator).unwrap() + bps_of(amount, s.referral).unwrap());
+                    // …so LP is the remainder and is never below its own floor.
+                    assert_eq!(f.lp, f.total - f.house - f.creator - f.referral);
+                    assert!(f.lp >= bps_of(amount, s.lp).unwrap());
+                    check_invariants(&f);
+                }
+            }
+        }
+        // By absolute value, on an awkward amount: 1_000_001 lamports.
+        //   STANDARD 130 bps → 13_000.013 → 13_001 (was 13_000);
+        //   legs 4_000 / 1_000 / 6_000 floored; lp = 13_001 − 11_000 = 2_001.
+        let f = compute_fees(1_000_001, &fee_split(false, true), true, Referrer::Payable, true).unwrap();
+        assert_eq!((f.total, f.creator, f.referral, f.house, f.lp), (13_001, 4_000, 1_000, 6_000, 2_001));
+        //   LARGE 30 bps → 3_000.003 → 3_001; legs 500 / 0 / 500; lp 2_001.
+        let f = compute_fees(1_000_001, &fee_split(true, true), true, Referrer::Payable, true).unwrap();
+        assert_eq!((f.total, f.creator, f.referral, f.house, f.lp), (3_001, 500, 0, 500, 2_001));
+        // A 1-lamport trade pays a 1-lamport fee where it used to pay 0.
+        let f = compute_fees(1, &fee_split(false, true), true, Referrer::None, true).unwrap();
+        assert_eq!((f.total, f.creator, f.referral, f.house, f.lp), (1, 0, 0, 0, 1));
+        // An exact amount is unchanged by the rule.
+        let f = compute_fees(1_000_000, &fee_split(false, true), true, Referrer::Payable, true).unwrap();
+        assert_eq!(f.total, 13_000);
+    }
+
+    #[test]
+    fn the_split_and_the_handed_over_leg_follow_the_ceiled_total_on_both_tiers() {
+        // `apply_split` re-derives lp from `fees.total`, so the ceil's lamport
+        // lands in lp on a split pool and on a handed-over pool too; the cuts
+        // and House are what they were.
+        for large in [false, true] {
+            let tier = fee_split(large, true);
+            for amount in [1u64, 199, 200, 201, 1_999, 2_001, 12_345, 1_000_001, 999_999_999] {
+                for sp in [split(10, 20, 20), split(0, 50, 0), handed_over_split()] {
+                    let mut f = compute_fees(amount, &tier, true, Referrer::None, true).unwrap();
+                    let c = apply_split(&mut f, amount, &tier, &sp).unwrap();
+                    let gross = bps_of(amount, tier.creator + tier.referral).unwrap();
+                    assert_eq!(c.team + c.dev + c.holders, gross);
+                    assert_eq!(f.total, trade_fee_total(amount, tier.total, true).unwrap());
+                    assert_eq!(f.house, bps_of(amount, tier.house).unwrap());
+                    assert_eq!(f.creator + f.referral + c.holders + f.house + f.lp, f.total);
+                    assert!(f.total <= amount);
+                }
+            }
+        }
+    }
+
+    /// `swap`'s arithmetic with the transfers taken out. Returns the bps total
+    /// the trade was charged at and the fee amounts.
+    struct Model {
+        sol: u64,
+        tok: u64,
+        supply: u64,
+        graduated: bool,
+        is_quote: bool,
+    }
+    impl Model {
+        fn large(&self) -> bool {
+            swap_tier_is_large(self.graduated, self.is_quote, self.supply, self.sol, self.tok)
+        }
+        fn has_creator(&self) -> bool {
+            self.graduated
+        }
+        /// BUY `amount_in` of SOL. → (tier total bps, fees, tokens out)
+        fn buy(&mut self, amount_in: u64) -> (u16, FeeAmounts, u64) {
+            // PRE-trade: decided before anything below moves a reserve.
+            let split = fee_split(self.large(), self.graduated);
+            let f = compute_fees(amount_in, &split, self.has_creator(), Referrer::None, self.graduated).unwrap();
+            let principal = amount_in - f.total;
+            let out = math::swap_out(self.sol, self.tok, principal, 0).unwrap();
+            assert!(out > 0 && out < self.tok);
+            let to_pool = amount_in - f.creator - f.referral - f.house;
+            // Conservation: the pool keeps principal + lp, to the lamport.
+            assert_eq!(to_pool, principal + f.lp);
+            assert_eq!(to_pool + f.creator + f.referral + f.house, amount_in);
+            let k0 = (self.sol as u128) * (self.tok as u128);
+            self.sol += to_pool;
+            self.tok -= out;
+            assert!((self.sol as u128) * (self.tok as u128) >= k0, "k never shrinks");
+            (split.total, f, out)
+        }
+        /// SELL `tokens`. → (tier total bps, fees, lamports to the seller)
+        fn sell(&mut self, tokens: u64) -> (u16, FeeAmounts, u64) {
+            let split = fee_split(self.large(), self.graduated);
+            let out_gross = math::swap_out(self.tok, self.sol, tokens, 0).unwrap();
+            assert!(out_gross > 0 && out_gross < self.sol);
+            let f = compute_fees(out_gross, &split, self.has_creator(), Referrer::None, self.graduated).unwrap();
+            let net = out_gross - f.total;
+            // Conservation: what leaves the pool is out_gross − lp.
+            assert_eq!(net + f.creator + f.referral + f.house + f.lp, out_gross);
+            let k0 = (self.sol as u128) * (self.tok as u128);
+            self.tok += tokens;
+            self.sol -= out_gross - f.lp;
+            assert!((self.sol as u128) * (self.tok as u128) >= k0, "k never shrinks");
+            (split.total, f, net)
+        }
+    }
+
+    /// A graduated pool sitting `below` lamports of SOL reserves under the
+    /// line: token reserves 1e13 (10M tokens), supply 1e15, so the cap is
+    /// exactly `100 × sol_reserves` and the line is at 1_704.55 SOL.
+    fn pool_near_line(sol: u64) -> Model {
+        Model { sol, tok: 10_000_000_000_000, supply: SUPPLY, graduated: true, is_quote: false }
+    }
+    const LINE_SOL: u64 = 1_704_550_000_000;
+
+    #[test]
+    fn the_crossing_swap_pays_the_pre_trade_tier_and_the_tier_snaps_back() {
+        // 1 SOL under the line.
+        let mut m = pool_near_line(LINE_SOL - 1_000_000_000);
+        assert!(!m.large());
+
+        // (1) Below the line: 1.30% with the STANDARD legs, to the lamport.
+        let (bps, f, _) = m.buy(100_000_000);
+        assert_eq!(bps, 130);
+        assert_eq!((f.total, f.creator, f.referral, f.house, f.lp), (1_300_000, 500_000, 0, 600_000, 200_000));
+        assert!(!m.large(), "0.1 SOL does not cross");
+
+        // (2) The swap that CROSSES is still charged the pre-trade tier —
+        // STANDARD on its whole size — though it ends above the line.
+        let (bps, f, _) = m.buy(5_000_000_000);
+        assert_eq!(bps, 130, "the crossing swap is priced where it STARTED");
+        assert_eq!((f.total, f.creator, f.house, f.lp), (65_000_000, 25_000_000, 30_000_000, 10_000_000));
+        assert!(m.large(), "…and it did cross");
+
+        // (3) The NEXT swap is 0.30% with the LARGE legs.
+        let (bps, f, out) = m.buy(1_000_000_000);
+        assert_eq!(bps, 30);
+        assert_eq!((f.total, f.creator, f.referral, f.house, f.lp), (3_000_000, 500_000, 0, 500_000, 2_000_000));
+        assert!(m.large());
+
+        // (4) A sell that drops the cap back under the line is charged the
+        // LARGE tier (pre-trade) on its whole size…
+        let big_sell = out * 40;
+        let (bps, f, net) = m.sell(big_sell);
+        assert_eq!(bps, 30, "the sell that falls through the line is priced where it STARTED");
+        let og = net + f.total;
+        assert_eq!(f.total, trade_fee_total(og, 30, true).unwrap());
+        assert_eq!((f.creator, f.referral, f.house), (bps_of(og, 5).unwrap(), 0, bps_of(og, 5).unwrap()));
+        assert!(!m.large(), "…and it did fall through");
+
+        // (5) …and the swap after it is 1.30% again. Nothing is stored: there
+        // is no latch and no hysteresis.
+        let (bps, f, net) = m.sell(1_000_000);
+        assert_eq!(bps, 130, "snap-back");
+        let og = net + f.total;
+        assert_eq!(f.total, trade_fee_total(og, 130, true).unwrap());
+        assert_eq!((f.creator, f.referral, f.house), (bps_of(og, 40).unwrap() + bps_of(og, 10).unwrap(), 0, bps_of(og, 60).unwrap()));
+        let (bps, _, _) = m.buy(1_000);
+        assert_eq!(bps, 130);
+    }
+
+    #[test]
+    fn exactly_on_the_line_is_large_and_one_lamport_under_is_standard() {
+        let mut at = pool_near_line(LINE_SOL);
+        assert!(at.large());
+        assert_eq!(at.buy(1_000_000).0, 30);
+        let mut under = pool_near_line(LINE_SOL - 1);
+        assert!(!under.large());
+        // This 1-SOL buy crosses by a mile and is still STANDARD.
+        assert_eq!(under.buy(1_000_000_000).0, 130);
+        assert_eq!(under.buy(1_000_000).0, 30);
+    }
+
+    #[test]
+    fn conservation_holds_on_both_tiers_and_across_the_line() {
+        // `Model::buy` / `sell` assert the identities on every call; this
+        // walks a pool up through the line and back down with awkward sizes,
+        // and checks the lamports end to end: SOL in − SOL out − every
+        // recipient leg == the change in reserves.
+        let mut m = pool_near_line(LINE_SOL - 3_000_000_007);
+        let start = m.sol;
+        let (mut paid_in, mut paid_out, mut legs) = (0u128, 0u128, 0u128);
+        let mut seen = [false, false];
+        let mut bag = 0u64;
+        for amount in [2u64, 77, 1_000_001, 999_999_999, 1_234_567_891, 3_000_000_007, 76_923_077, 13] {
+            let (bps, f, out) = m.buy(amount);
+            seen[(bps == 30) as usize] = true;
+            paid_in += amount as u128;
+            legs += (f.creator + f.referral + f.house) as u128;
+            bag += out;
+            assert!(f.total <= amount);
+        }
+        for part in [bag / 3, bag / 3, bag / 7, 1_000, 999_999] {
+            let (bps, f, net) = m.sell(part);
+            seen[(bps == 30) as usize] = true;
+            paid_out += net as u128;
+            legs += (f.creator + f.referral + f.house) as u128;
+        }
+        assert!(seen[0] && seen[1], "both tiers were exercised");
+        assert_eq!(start as u128 + paid_in - paid_out - legs, m.sol as u128);
+    }
+
+    #[test]
+    fn a_quote_pool_and_an_ungraduated_pool_never_tier_whatever_they_hold() {
+        // Far above the line by the numbers.
+        let mut q = pool_near_line(LINE_SOL * 50);
+        q.is_quote = true;
+        assert_eq!(q.buy(1_000_000_000).0, 130);
+        assert_eq!(q.sell(1_000_000).0, 130);
+        let mut ext = pool_near_line(LINE_SOL * 50);
+        ext.graduated = false;
+        let (bps, f, _) = ext.buy(1_000_001);
+        assert_eq!(bps, 70);
+        assert_eq!(f.total, 7_000, "Tier 2: floored, as it always was (7_000.007)");
+        assert_eq!((f.creator, f.referral, f.house, f.lp), (0, 0, 7_000, 0));
+        assert_eq!(ext.sell(1_000_000).0, 70);
+    }
+
+    #[test]
+    fn a_one_lamport_buy_is_all_fee_and_buys_nothing() {
+        // 1 lamport in → 1 lamport of fee → principal 0 → `swap_out` quotes 0
+        // → `swap` refuses it with ZeroOutput, as it refuses every 0-output
+        // buy. It used to be a fee-FREE lamport of principal; either way the
+        // fee is never more than the amount, so `amount − total` cannot
+        // underflow.
+        for large in [false, true] {
+            let f = compute_fees(1, &fee_split(large, true), true, Referrer::None, true).unwrap();
+            assert_eq!(f.total, 1);
+            assert_eq!(math::swap_out(LINE_SOL, 10_000_000_000_000, 1 - f.total, 0).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn a_one_unit_sale_is_all_fee_and_two_units_nets_one() {
+        // `swap` refuses `trader_net == 0` (ZeroOutput). With a ceiled total
+        // that is exactly the out_gross == 1 sale and no other.
+        for large in [false, true] {
+            let s = fee_split(large, true);
+            let f = compute_fees(1, &s, true, Referrer::None, true).unwrap();
+            assert_eq!(1 - f.total, 0, "out_gross 1: the whole lamport is the fee → refused");
+            for og in [2u64, 3, 76, 77, 78, 10_000, 1_000_001] {
+                let f = compute_fees(og, &s, true, Referrer::None, true).unwrap();
+                assert!(og - f.total >= 1, "out_gross={og} large={large} nets at least one");
+            }
+        }
     }
 }

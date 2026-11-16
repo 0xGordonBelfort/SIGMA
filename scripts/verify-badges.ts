@@ -375,11 +375,65 @@ console.log("\n── 4. Every badge surface reads the one resolver module ─�
     "and a legacy row with nothing set renders the honest \"Plain\" chip — gated on the resolver's null, never a fallthrough to a kind"
   );
   check(/teamBps: features\.teamBps,\s*devBps: features\.devBps,\s*holdersBps: features\.holdersBps,/.test(dash), "and the chips hand the three split columns to the resolver");
-  check(/const goldSplit = splitFromFeatures\(launch\.features\);/.test(dash) && /holdersFeeLabelFor\(launch\.chain, goldSplit\)/.test(dash) && /goldHourFeeLabelFor\(launch\.chain, goldSplit\)/.test(dash), "and the Gold panel's copy prices the HOLDERS share and the hour from the row's split (legacy whole-leg copy only without one)");
+  check(/const goldSplit = splitFromFeatures\(launch\.features\);/.test(dash) && /tierHoldersFeeLabel\(tier, goldSplit\)/.test(dash) && /tierGoldHourTradeFeeLabel\(tier, goldSplit\)/.test(dash), "and the Gold panel's copy prices the HOLDERS share and the hour from the row's split (legacy whole-leg copy only without one)");
   check(!/\bairdrop\b/i.test(dash), "and the dashboard chips never say \"airdrop\"");
   // GoldRewardsBlock: split-aware copy, no typed rate.
   const gold = stripComments(read("src/components/gold/GoldRewardsBlock.tsx"));
-  check(/split \? holdersFeeLabelFor\(feeChain, split\) : creatorFeeLabelFor\(feeChain\)/.test(gold) && /goldHourFeeLabelFor\(badgeChain, split \?\? null\)/.test(gold), "GoldRewardsBlock prices what reflects and the hour from the row's split, falling back to the legacy whole leg");
+  check(/split \? tierHoldersFeeLabel\(tier, split\) : tierCreatorFeeLabel\(tier\)/.test(gold) && /split \? tierGoldHourTradeFeeLabel\(tier, split\) : tierCreatorLegWaivedFeeLabel\(tier\)/.test(gold), "GoldRewardsBlock prices what reflects and the hour from the row's split, falling back to the legacy whole leg");
+  // THE TIER, NOT THE CURVE (2026-11-15). Both surfaces describe a LIVE coin,
+  // so every rate they print is priced at the tier its pool is in
+  // (useLaunchFeeTier). They used to price off the bonding tier and told a
+  // large-pool trader "0.80% instead of 1.30%" where the chain charges 0.25%
+  // instead of 0.30%. The bonding-only helpers must not come back on the
+  // Solana path of either file.
+  check(
+    /const tier = useLaunchFeeTier\(/.test(gold) && /const tier = useLaunchFeeTier\(/.test(dash),
+    "and both Gold surfaces resolve the tier the coin TRADES at (useLaunchFeeTier), not the bonding tier"
+  );
+  check(
+    !/handedOverHourFeeLabelFor/.test(gold) && !/handedOverHourFeeLabelFor/.test(dash) &&
+      !/goldHourFeeLabelFor\(launch\.chain/.test(dash) && !/holdersFeeLabelFor\(launch\.chain/.test(dash) &&
+      !/goldHourFeeLabelFor\(badgeChain,/.test(gold) && !/holdersFeeLabelFor\(feeChain,/.test(gold),
+    "and neither prices a live Solana coin's hour or holders share with a bonding-tier label"
+  );
+  // ⚠️ THIS PIN SAID THE OPPOSITE UNTIL 2026-11-15, AND WAS RIGHT THEN. It
+  // required `pool.largeCap ? dex_large : dex_standard` and refused the word
+  // "marketCap" in the hook: "that tier is the pool's own flag — never a
+  // market-cap guess". While a stored flag decided the fee, a market cap in
+  // this hook WAS a guess. The program no longer reads that flag
+  // (docs/fee-split-pivot-2026-10-11.md §6.10): on every swap it derives the
+  // tier from the pool's PRE-TRADE reserves and the mint's live supply against
+  // a compiled lamport line. So the honest hook is now the one that reproduces
+  // THAT — and the dishonest ones are (a) the stored `largeCap` byte, which
+  // prices nothing, and (b) a USD market cap, which the chain cannot see.
+  {
+    const tierHook = stripComments(read("src/lib/launchpad/useLaunchFeeTier.ts"));
+    const poolState = stripComments(read("src/lib/solana/dexPoolState.ts"));
+    const decode = stripComments(read("src/lib/solana/dexPoolDecode.ts"));
+    check(
+      /fetchDexPoolState\(getConnection\(\), key\)/.test(tierHook) &&
+        /state\.largeTier \? FEE_TIERS\.dex_large : FEE_TIERS\.dex_standard/.test(tierHook) && /!pool\.graduated/.test(tierHook),
+      "and that tier is the RESERVE-DERIVED one: the hook reads the pool together with the mint's supply (fetchDexPoolState) and prices by `state.largeTier` — bonding until the pool is graduated"
+    );
+    check(
+      !/\.largeCap\b/.test(tierHook) && !/marketCapUsd|MARKET_CAP_USD|resolveDexTier/.test(tierHook),
+      "never the pool's stored large_cap byte (it prices nothing any more) and never a USD market-cap guess (the chain compares lamports)"
+    );
+    check(
+      /dexPoolState\(pool, decodeMintSupply\(mintAcc\?\.data\), isQuotePool\)/.test(poolState) &&
+        /const isQuotePool = !!poolQuoteAcc && poolQuoteAcc\.data\.length > 0;/.test(poolState) &&
+        /largeTier: poolIsLargeCap\(pool, supply, isQuotePool\)/.test(decode) &&
+        /if \(!pool\.graduated \|\| isQuotePool \|\| supply === null\) return false;\s*return isLargeCap\(supply, pool\.solReserves, pool\.tokenReserves\);/.test(decode) &&
+        /if \(solReserves <= 0n \|\| tokenReserves <= 0n\) return false;\s*return supply \* solReserves >= LARGE_TIER_MARKET_CAP_LAMPORTS \* tokenReserves;/.test(decode),
+      "`largeTier` is the program's own rule: supply × SOL reserves ≥ the line × token reserves (cross-multiplied, equality is LARGE), only for a graduated pool that is not a pair pool, from the mint's LIVE supply read with the pool"
+    );
+    const programLine = /pub const LARGE_TIER_MARKET_CAP_LAMPORTS: u64 = ([0-9_]+);/.exec(stripComments(read("programs/sigma-dex/src/constants.rs"), ".rs"))?.[1]?.replace(/_/g, "") ?? null;
+    const clientLine = /export const LARGE_TIER_MARKET_CAP_LAMPORTS = ([0-9_]+)n;/.exec(decode)?.[1]?.replace(/_/g, "") ?? null;
+    check(
+      programLine !== null && programLine === "170455000000000" && clientLine === programLine,
+      `and the line it compares against is the program's, mirrored to the lamport: LARGE_TIER_MARKET_CAP_LAMPORTS = ${clientLine} (sigma-dex: ${programLine}) — 170,455 SOL`
+    );
+  }
   check(!/\b0\.[58]%/.test(gold) && !/\b1\.3%/.test(gold), "and types no rate of its own (the 0.5% / 0.8% / 1.3% literals are gone)");
 }
 

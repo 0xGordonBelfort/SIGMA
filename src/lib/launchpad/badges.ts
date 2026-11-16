@@ -459,15 +459,8 @@ export function badgeInfoFor(
  * outside it. A handed-over coin with no hour never discounts. The sentences
  * below say both, because the badge popover does not know which coin it is
  * on; a surface that does know the hour says the figure
- * (`handedOverHourFeeLabelFor`). */
-
-/** What a trade costs inside the creator's hour on a HANDED-OVER coin: the
- *  total less the WHOLE creator leg — Sigma's take plus the liquidity leg.
- *  Derived from the tier table, never typed. */
-export function handedOverHourFeeLabelFor(chain: BadgeChain): string {
-  const t = bondingTierFor(chain);
-  return feeLabel(t.totalBps - t.split.creator);
-}
+ * (`tierCreatorLegWaivedFeeLabel` in fees.ts, priced at the tier the coin
+ * trades at — never the bonding tier). */
 
 /** What a trader or holder is told in place of the split. */
 export const HANDED_OVER_INFO = `The creator handed this coin's whole creator fee to a locked fee sharing list. The team wallet and holders are no longer paid from new trades; rewards holders already earned stay claimable. Outside the creator's hour the ${TRADE_FEE_LABEL} total is unchanged. In the creator's hour, on a coin that has one, the creator fee is waived and the trader keeps it.`;

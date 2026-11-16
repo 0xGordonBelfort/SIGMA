@@ -281,10 +281,15 @@ export const REFERRAL_VOLUME_BPS = DEX_REFERRAL_FEE_BPS;
  * return it to.
  *
  * ── ON-CHAIN AUTHORITY ──
- * The deployed swap charges off the Pool account's `largeCap` boolean
- * (src/lib/solana/dexPoolDecode.ts), not off a USD number the server sends.
- * This constant governs what Sigma DISPLAYS and what the server attributes;
- * the chain's flag is what actually moves lamports. Keep them in lockstep.
+ * The swap decides the tier itself, on every trade, from the pool's own
+ * pre-trade reserves and the mint's supply against a fixed line in LAMPORTS
+ * (poolIsLargeCap in src/lib/solana/dexPoolDecode.ts) — not from a USD number
+ * the server sends and not from a stored flag. This constant governs what
+ * Sigma DISPLAYS and what the server attributes; the pool's reserves are what
+ * actually move lamports. ⚠️ They are NOT the same test: this ceiling is in
+ * dollars and the chain's line is in SOL, so the two part by however far SOL
+ * has moved from the rate the line was set at (about $88). Near the line the
+ * server's attribution can disagree with the tier a trade was charged.
  */
 export const REFERRAL_VOLUME_MAX_MARKET_CAP_USD =
   DEX_LARGE_TIER_MARKET_CAP_USD;

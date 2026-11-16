@@ -1668,33 +1668,28 @@
     {
       "name": "set_pool_tier",
       "docs": [
-        "Flip a pool's fee tier (STANDARD ↔ LARGE). Authority-gated; the Sigma",
-        "keeper calls this when the off-chain indexer's USD market cap crosses the",
-        "$15M boundary (the chain can't read USD). Idempotent. `pool.fee_bps` is",
-        "updated to the tier total for off-chain display only — the swap fee math",
-        "derives EVERY bps from `large_cap`, so there is no dual-source drift.",
+        "RETIRED (founder, 2026-11-15): THIS INSTRUCTION CAN NO LONGER AFFECT A",
+        "FEE, AND IT SAYS SO BY REFUSING.",
         "",
-        "SECURITY (trusted-oracle boundary — by design, cannot be removed",
-        "on-chain): tier is a trusted off-chain input because the chain cannot read",
-        "USD market cap. The blast radius is bounded: the arg is a `bool`, so every",
-        "bps comes from the fixed `constants.rs` split — a wrong/stale/compromised",
-        "flip can only mischarge between the two LEGITIMATE tier totals (125 ↔ 30",
-        "bps), never an arbitrary fee (the `MAX_FEE_BPS` check below holds for both)",
-        "and never trader/LP principal. The control is therefore the authority key",
-        "itself.",
+        "It used to flip `Pool.large_cap` (STANDARD ↔ LARGE) on the authority's",
+        "word, off an off-chain USD market cap — a trusted-oracle boundary whose",
+        "keeper was never built, so on chain every pool was STANDARD forever.",
+        "The tier is now computed on every swap from the pool's own pre-trade",
+        "reserves and the mint's live supply (`constants::swap_tier_is_large`):",
+        "no oracle, no keeper, no authority signature. Nothing reads the stored",
+        "flag to price anything.",
         "",
-        "⚠️ THE CONTROL THIS NAMES DOES NOT EXIST. It said the key \"MUST be the",
-        "Squads multisig\". There is no multisig: the authority is a plain keypair",
-        "that is also the upgrade authority, and multisig is deferred by founder",
-        "decision (docs/custom-pairs.md §5.7e-f). So the bound stated above — that",
-        "a compromised flip can only mischarge between two legitimate tiers — is",
-        "the ONLY control on this boundary today. It is a real bound and it still",
-        "holds; it is simply not backed by the key custody this comment claimed.",
-        "",
-        "Every change emits `PoolTierChanged` so the keeper can be",
-        "reconciled against the indexer off-chain. An on-chain rate-limit is",
-        "deliberately NOT added — it would risk delaying a legitimate correction",
-        "when market cap oscillates around the boundary."
+        "WHY IT REFUSES rather than staying a \"display\" setter: a call that",
+        "succeeded, rewrote `large_cap` / `fee_bps` and emitted",
+        "`PoolTierChanged` while changing nothing a trader pays would be a",
+        "no-op that looks like it worked — the exact thing this handler used to",
+        "refuse on a Tier 2 pool. And the instruction is not deleted, because",
+        "the deployed IDL's roster is append-only: it keeps its name, its",
+        "accounts (so the authority gate still answers `Unauthorized` /",
+        "`ConstraintHasOne` first) and its argument, and returns",
+        "`TierIsReserveDerived` — appended LAST to the error roster — for every",
+        "caller, every pool and either value of the argument. It writes",
+        "nothing and emits nothing."
       ],
       "discriminator": [
         239,
@@ -1781,7 +1776,9 @@
         "`k = sol_reserves * token_reserves` strictly grows by it each trade.",
         "",
         "The total splits into creator / referral / house(Sigma) / lp per the",
-        "pool's tier (`large_cap` → `fee_split`). creator/referral/house are",
+        "pool's tier — computed HERE, per swap, from the PRE-TRADE reserves and",
+        "the mint's live supply (`swap_tier_is_large` → `fee_split`); the stored",
+        "`Pool.large_cap` is never read. creator/referral/house are",
         "transferred OUT in SOL; lp stays in the pool. Folds: an un-seeded pool",
         "(`creator == default`) routes the creator share to the House; an absent",
         "or unpayable team wallet routes the referral share back to the",
@@ -2480,6 +2477,11 @@
       "code": 6033,
       "name": "PoolTokenAccountTampered",
       "msg": "a pre-existing pool token account is not a clean vault for this pool (mint, owner, program, delegate or close authority)"
+    },
+    {
+      "code": 6034,
+      "name": "TierIsReserveDerived",
+      "msg": "the fee tier is computed on every swap from the pool's own reserves and the mint's supply: it cannot be set, and no stored flag prices a trade"
     }
   ],
   "types": [
@@ -2663,10 +2665,11 @@
           {
             "name": "fee_bps",
             "docs": [
-              "Display/mirror of the tier total (125 standard / 30 large). The swap fee",
-              "math derives ALL bps from `large_cap` + constants, not from this field —",
-              "it is kept only so off-chain readers see the current total. Set by",
-              "`init_pool` (default) and `set_pool_tier`."
+              "INERT DISPLAY LEFTOVER — kept so the account keeps its 126 bytes.",
+              "Written once by `init_pool` (`Config.default_fee_bps`, 130) and by",
+              "nothing else since `set_pool_tier` was retired (2026-11-15). No fee",
+              "math reads it, and it does NOT say what a swap is charged: that is",
+              "computed per swap from the reserves (`constants::swap_tier_is_large`)."
             ],
             "type": "u16"
           },
@@ -2691,9 +2694,14 @@
           {
             "name": "large_cap",
             "docs": [
-              "Fee tier. false = STANDARD ($69K–$15M, 125 bps); true = LARGE ($15M+,",
-              "30 bps). Flipped by `set_pool_tier` (authority/keeper) off the indexer's",
-              "USD market cap — the chain can't read USD directly."
+              "INERT DISPLAY LEFTOVER — NOTHING ON CHAIN READS THIS TO PRICE",
+              "ANYTHING. It was the fee-tier flag an authority/keeper was to flip off",
+              "a USD market cap; the tier is now computed on every swap from the",
+              "pool's own pre-trade reserves and the mint's live supply",
+              "(`constants::swap_tier_is_large`, founder 2026-11-15), and",
+              "`set_pool_tier` refuses, so this byte stays whatever it was — `false`",
+              "on every pool `init_pool` creates. It is kept only because removing it",
+              "would move `auth_bump` and `bump` under every existing pool."
             ],
             "type": "bool"
           },
@@ -2814,7 +2822,9 @@
     {
       "name": "PoolTierChanged",
       "docs": [
-        "Emitted when the authority/keeper flips a pool's fee tier."
+        "RETIRED WITH `set_pool_tier` (2026-11-15) — never emitted any more: the",
+        "fee tier is computed per swap from the reserves and nothing flips it. The",
+        "definition stays so the deployed IDL's event roster is unchanged."
       ],
       "type": {
         "kind": "struct",

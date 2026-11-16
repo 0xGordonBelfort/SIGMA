@@ -14,7 +14,8 @@
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
-import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL, creatorFeeLabelFor, holdersFeeLabelFor, tradeFeeLabelFor } from "@/lib/launchpad/fees";
+import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL, creatorFeeLabelFor, tierCreatorFeeLabel, tierCreatorLegWaivedFeeLabel, tierGoldHourTradeFeeLabel, tierHoldersFeeLabel, tierTradeFeeLabel, tradeFeeLabelFor } from "@/lib/launchpad/fees";
+import { useLaunchFeeTier } from "@/lib/launchpad/useLaunchFeeTier";
 // ── Gold panel (docs/TOKEN_CONTRACTS_SPEC.md §1.2) — chain reads + the real Save window ──
 import { buildSetGoldHourInstruction, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
@@ -73,8 +74,6 @@ import type {
 import {
   CONTRACT_GLYPHS,
   MARKETING_GLYPH,
-  goldHourFeeLabelFor,
-  handedOverHourFeeLabelFor,
   splitFromFeatures,
   resolveTokenBadges,
 } from "@/lib/launchpad/badges";
@@ -1176,7 +1175,7 @@ function SolanaBigRedCard(props: {
           value={v.pool ? (v.pool.graduated ? "Live" : "Seeded, not graduated") : "Not yet"}
           sub={
             v.pool
-              ? `${fmtInMarketUnit(v.pool.solReserves)} reserves · ${v.pool.largeCap ? "LARGE" : "STANDARD"} tier`
+              ? `${fmtInMarketUnit(v.pool.solReserves)} reserves · ${v.pool.largeTier ? "LARGE" : "STANDARD"} tier`
               : "Big Red fires against the pool after graduation"
           }
         />
@@ -2350,6 +2349,9 @@ export function GoldPanel({
   // earn nothing new and the hour waives the WHOLE creator fee instead of
   // the holders share — the copy below has to say that, not the split's rule.
   const handedOver = useHandedOver(solana && !preview ? launch.mint : null);
+  // The tier the coin TRADES at — the figures below are the pool's, not the
+  // bonding curve's, once it graduates (0.30% total past the cliff).
+  const tier = useLaunchFeeTier(preview ? null : launch.mint, launch.chain);
   // undefined = loading; null = no GoldConfig on chain for this mint.
   const [snap, setSnap] = useState<GoldRewardsSnapshot | null | undefined>(undefined);
   const [readError, setReadError] = useState<string | null>(null);
@@ -2668,26 +2670,26 @@ export function GoldPanel({
             <>
               ${launch.ticker}&apos;s creator fees are handed to a locked fee sharing list, so nothing new reflects to
               holders. One hour every day the whole creator fee <b className="text-ink-200">isn&apos;t charged at all</b>:
-              traders pay {handedOverHourFeeLabelFor(launch.chain)} instead of{" "}
-              {tradeFeeLabelFor(launch.chain)}, the list is paid nothing for trades made in that hour, and nobody
+              traders pay {tierCreatorLegWaivedFeeLabel(tier)} instead of{" "}
+              {tierTradeFeeLabel(tier)}, the list is paid nothing for trades made in that hour, and nobody
               receives the difference. Pick when.
             </>
           ) : goldSplit ? (
             <>
-              The holders share of every creator fee on ${launch.ticker} — {holdersFeeLabelFor(launch.chain, goldSplit)} of
-              the {tradeFeeLabelFor(launch.chain)} total — reflects to{" "}
+              The holders share of every creator fee on ${launch.ticker} — {tierHoldersFeeLabel(tier, goldSplit)} of
+              the {tierTradeFeeLabel(tier)} total — reflects to{" "}
               {solana ? "enrolled holders in SOL" : "holders, pro-rata by balance, in ETH"}. One
               hour every day that share <b className="text-ink-200">isn&apos;t charged at all</b>: traders pay{" "}
-              {goldHourFeeLabelFor(launch.chain, goldSplit)}, the team wallet and you are paid as usual, and nobody
+              {tierGoldHourTradeFeeLabel(tier, goldSplit)}, the team wallet and you are paid as usual, and nobody
               receives the difference. Pick when.
             </>
           ) : (
             <>
-              Every creator fee on ${launch.ticker} — the {creatorFeeLabelFor(launch.chain)} leg of the{" "}
-              {tradeFeeLabelFor(launch.chain)} total — reflects to{" "}
+              Every creator fee on ${launch.ticker} — the {tierCreatorFeeLabel(tier)} leg of the{" "}
+              {tierTradeFeeLabel(tier)} total — reflects to{" "}
               {solana ? "enrolled holders in SOL" : "holders, pro-rata by balance, in ETH"}.
               One hour every day the creator leg <b className="text-ink-200">isn&apos;t charged at all</b>: traders
-              pay {goldHourFeeLabelFor(launch.chain)}, and nobody receives the difference. Pick when.
+              pay {tierCreatorLegWaivedFeeLabel(tier)}, and nobody receives the difference. Pick when.
             </>
           )}
         </p>

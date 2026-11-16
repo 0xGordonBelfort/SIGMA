@@ -354,6 +354,10 @@ function cutsOf(creatorSlice: bigint, s: Split) {
   return { team, holders, dev: creatorSlice - team - holders };
 }
 const dexBps = (solLeg: bigint, bps: number) => (solLeg * BigInt(bps)) / BigInt(BPS_DENOMINATOR);
+/** The DEX's TOTAL fee on a Sigma-launched pool: rounded UP since 2026-11-15
+ *  (`sigma_dex::constants::trade_fee_total`). The recipient legs stay floored
+ *  (`dexBps`) and the LP leg is `total − the others`. */
+const dexTotalFee = (solLeg: bigint) => (solLeg * BigInt(DEFAULT_DEX_FEE_BPS) + BigInt(BPS_DENOMINATOR) - 1n) / BigInt(BPS_DENOMINATOR);
 /** A SPLIT pool's GROSS creator leg: ONE floor of 40 + 10 (`apply_split`) —
  *  where the LEGACY path floors the two legs separately and can land one
  *  lamport lower. On a 0/0/50 pool the whole of it is the holders'. */
@@ -1362,11 +1366,11 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
       assert.equal(ev.creatorFee, 0n, "SwapEvent.creator_fee is the DEV cut: 0");
       assert.equal(ev.referralFee, 0n, "SwapEvent.referral_fee is the TEAM cut: 0");
       assert.equal(ev.houseFee, dexBps(amountIn, STD_HOUSE_FEE_BPS), "House's 60, untouched by the split");
-      assert.equal(ev.lpFee, dexBps(amountIn, DEFAULT_DEX_FEE_BPS) - gross - ev.houseFee, "the LP leg re-absorbs the remainder: total − gross − house");
+      assert.equal(ev.lpFee, dexTotalFee(amountIn) - gross - ev.houseFee, "the LP leg re-absorbs the remainder: total − gross − house");
       const sp = dexSplitPaidOf(logs);
       assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, gross, 0n]);
       // The event's books close with SplitPaid.holders: amount_in − Σ fee fields − holders = the principal the fill was priced on.
-      assert.equal(ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee - sp.holders, amountIn - dexBps(amountIn, DEFAULT_DEX_FEE_BPS));
+      assert.equal(ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee - sp.holders, amountIn - dexTotalFee(amountIn));
       // The pool keeps amount_in less the gross leg and House — Sigma takes its constant, never more.
       const toPool = amountIn - gross - dexBps(amountIn, STD_HOUSE_FEE_BPS);
       assert.equal(big(p1.solReserves) - big(p0.solReserves), toPool, "the reserves saw the same lamports as on any pool");
@@ -1412,7 +1416,7 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
         assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, 0n, gross]);
         assert.equal(
           ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee - sp.holders,
-          amountIn - dexBps(amountIn, DEFAULT_DEX_FEE_BPS),
+          amountIn - dexTotalFee(amountIn),
           "amount_in − Σ fee fields is the principal the fill was priced on"
         );
         // And the pool saw amount_in less the gross leg and House, whatever
@@ -1426,7 +1430,7 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
         const tokens = (await bal(ata(mint, rando.publicKey))) / 2n;
         const p0 = await dexAccount.pool.fetch(poolPda(mint));
         const outGross = swapOut(big(p0.tokenReserves), big(p0.solReserves), tokens);
-        const total = dexBps(outGross, DEFAULT_DEX_FEE_BPS);
+        const total = dexTotalFee(outGross);
         const gross = dexGrossLegOf(outGross);
         const vault0 = await lamports(goldVaultPda(mint));
         const seller0 = await lamports(rando.publicKey);
@@ -1467,7 +1471,7 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
         const tokens = (await bal(ata(mint, rando.publicKey))) / 2n;
         const p0 = await dexAccount.pool.fetch(poolPda(mint));
         const outGross = swapOut(big(p0.tokenReserves), big(p0.solReserves), tokens);
-        const total = dexBps(outGross, DEFAULT_DEX_FEE_BPS);
+        const total = dexTotalFee(outGross);
         const gross = dexGrossLegOf(outGross);
         const vault0 = await lamports(goldVaultPda(mint));
         const seller0 = await lamports(rando.publicKey);
@@ -1490,7 +1494,7 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
       assert.equal(ev.creatorFee, 0n);
       assert.equal(ev.referralFee, 0n);
       assert.equal((await lamports(rando.publicKey)) - seller0 + txFee, ev.amountOut, "the seller received SwapEvent.amount_out");
-      assert.equal(ev.amountOut, outGross - dexBps(outGross, DEFAULT_DEX_FEE_BPS), "out_gross − the whole fee");
+      assert.equal(ev.amountOut, outGross - dexTotalFee(outGross), "out_gross − the whole fee");
       const sp = dexSplitPaidOf(logs);
       assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, gross, 0n]);
     });

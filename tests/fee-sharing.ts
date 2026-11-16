@@ -97,6 +97,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
 import { feeVaultPda, pushFeeVaults } from "./lib/fee-vaults";
+import { buyToReach, ceilBps, isLargeCap, lineSolReserves, mintSupply } from "./lib/dex-tier";
 
 // One commitment for every read, write and preflight — see tests/gold.ts.
 const envProvider = anchor.AnchorProvider.env();
@@ -1207,7 +1208,7 @@ describe("fee-sharing — the handover, the curve after it, and the one-shot loc
       assert.equal(await lamportsOf(vaultOf(config)), cfg0, "the config's vault: still nothing");
       assert.equal((await lamportsOf(buyer.publicKey)) - seller0 + sl.fee, gross - sFee + sLegs.creator, "gross − fee PLUS the whole creator leg, back to the seller — to the lamport");
       assert.equal(s1.protocol - s0.protocol, sLegs.treasury, "Sigma's leg of the exit, unchanged");
-      assert.equal(s1.lp - s0.lp, sLegs.lp, "the LP leg of the exit, unchanged");
+      assert.equal(s1.lp - s0.lp, sLegs.lp, "the LP leg of the exit: the (rounded-up) total less the two legs that left");
       assert.equal(await lamportsOf(goldVaultPda(mint)), gold0);
       assert.equal(await lamportsOf(vaultOf(team.publicKey)), team0);
       assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creatorVault0);
@@ -1784,9 +1785,9 @@ describe("fee-sharing — graduation, handed over BEFORE migrate: the pool is se
       assert.equal(await lamportsOf(vaultOf(config, DEX_ID)), cfg0, "the config's DEX vault: still nothing");
       assert.equal(houseFee, dexBps(outGross, STD_HOUSE_FEE_BPS), "House's 60 of the exit, unchanged");
       assert.equal(houseFee, sev.houseFee);
-      assert.equal(sev.lpFee, dexBps(outGross, DEFAULT_DEX_FEE_BPS) - sGross - houseFee, "the LP leg of the exit, unchanged");
-      assert.equal((await lamportsOf(trader.publicKey)) - seller0 + sl.fee, outGross - dexBps(outGross, DEFAULT_DEX_FEE_BPS) + sGross, "out_gross − the 1.30% PLUS the whole creator leg — to the lamport");
-      assert.equal(sev.amountOut, outGross - dexBps(outGross, DEFAULT_DEX_FEE_BPS) + sGross);
+      assert.equal(sev.lpFee, ceilBps(outGross, DEFAULT_DEX_FEE_BPS) - sGross - houseFee, "the LP leg of the exit: the (rounded-up) total less the two legs that left");
+      assert.equal((await lamportsOf(trader.publicKey)) - seller0 + sl.fee, outGross - ceilBps(outGross, DEFAULT_DEX_FEE_BPS) + sGross, "out_gross − the 1.30% PLUS the whole creator leg — to the lamport");
+      assert.equal(sev.amountOut, outGross - ceilBps(outGross, DEFAULT_DEX_FEE_BPS) + sGross);
       assert.deepEqual([sev.creatorFee, sev.referralFee], [0n, 0n]);
       assert.equal(big(q0.solReserves) - big(q1.solReserves), sev.amountOut + houseFee, "sol leaving the pool = seller (leg included) + house");
       assert.equal(await lamportsOf(goldVaultPda(mint)), gold0);
@@ -2169,15 +2170,45 @@ describe("fee-sharing §8 — handed over at GRADUATED, before migrate: no DEX C
     assert.isTrue(paid > 0n && waiting - paid >= 0n && waiting - paid < 2n, `the holders' cuts from before the handover, less at most the index's one-lamport floor (paid ${paid} of ${waiting})`);
   });
 
-  it("LARGE-CAP tier (the 5 bps creator leg): a 1 SOL swap on the handed-over pool pays the whole 500,000 to the config's DEX vault; house 500,000 · lp 2,000,000", async () => {
+  it("LARGE tier BY RESERVES (the 5 bps creator leg): the buy that carries the handed-over pool over the 170,455 SOL line pays the STANDARD whole leg; the next 1 SOL swap pays the whole 500,000 to the config's DEX vault; house 500,000 · lp 2,000,000 — and the stored flag never moved", async () => {
+    // ⚠️ THIS SPEC USED TO CALL `set_pool_tier(true)`. The DEX no longer prices
+    // a swap off that flag (and the instruction refuses, 6034): the tier is
+    // computed on every swap from the pool's PRE-TRADE reserves and the mint's
+    // live supply. So the fixture is a real crossing — ≈1,650 SOL of buys on a
+    // local validator whose faucet is unlimited.
     const { mint, config } = f;
-    await dex.methods.setPoolTier(true).accountsPartial({ config: dexConfig, pool, tokenMint: mint, authority: authority.publicKey }).signers([authority]).rpc(TX);
-    assert.isTrue((await dexAccount.pool.fetch(pool, "confirmed")).largeCap, "fixture: large-cap");
+    const whale = Keypair.generate();
+    for (let i = 0; i < 5; i++) await fund(whale.publicKey, 500);
+    await ensureAta(whale, mint);
+    const state = async () => {
+      const p = await dexAccount.pool.fetch(pool, "confirmed");
+      const supply = await mintSupply(connection, mint);
+      const solRes = big(p.solReserves);
+      const tokRes = big(p.tokenReserves);
+      return { p, supply, solRes, tokRes, large: isLargeCap(supply, solRes, tokRes) };
+    };
+    const s0 = await state();
+    assert.isFalse(s0.large, "fixture: a freshly graduated pool is far under the line");
+    // One buy, sized to end 2 SOL of reserves past the line — charged the
+    // PRE-TRADE (STANDARD) tier on its whole size.
+    const crossing = buyToReach(s0.solRes, lineSolReserves(s0.supply, s0.solRes, s0.tokRes) + 4_000_000_000n);
+    const cfgA = await lamportsOf(vaultOf(config, DEX_ID));
+    const houseA = await lamportsOf(dexTreasury);
+    const rA = await ammSwap(mint, config, whale, crossing, true);
+    const evA = swapEventOf(rA.logs);
+    const grossA = dexBps(crossing, SPLIT_LEG_BPS);
+    assert.equal((await lamportsOf(vaultOf(config, DEX_ID))) - cfgA, grossA, "the crossing buy pays the STANDARD tier's whole 50-bps leg to the config");
+    assert.equal((await lamportsOf(dexTreasury)) - houseA, dexBps(crossing, STD_HOUSE_FEE_BPS), "and Sigma its STANDARD 60");
+    assert.equal(evA.creatorFee + evA.referralFee + evA.houseFee + evA.lpFee, ceilBps(crossing, DEFAULT_DEX_FEE_BPS), "1.30%, the total rounded up");
+    const s1 = await state();
+    assert.isTrue(s1.large, "fixture: the pool's own reserves now put it in the LARGE tier");
+    assert.isFalse(s1.p.largeCap, "and the stored flag is still false — nothing reads it");
+
     const cfg0 = await lamportsOf(vaultOf(config, DEX_ID));
     const gold0 = await lamportsOf(goldVaultPda(mint));
     const house0 = await lamportsOf(dexTreasury);
     const r = await ammSwap(mint, config, trader, AMM_SWAP_LAMPORTS, true);
-    measure("DEX swap (buy) — handed over, large-cap tier", r);
+    measure("DEX swap (buy) — handed over, large tier (reserve-derived)", r);
     assert.equal(dexBps(AMM_SWAP_LAMPORTS, LARGE_CREATOR_FEE_BPS).toString(), "500000");
     assert.equal(((await lamportsOf(vaultOf(config, DEX_ID))) - cfg0).toString(), "500000", "the tier's whole creator leg");
     assert.equal((await lamportsOf(dexTreasury)) - house0, dexBps(AMM_SWAP_LAMPORTS, LARGE_HOUSE_FEE_BPS));

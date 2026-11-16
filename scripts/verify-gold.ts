@@ -298,8 +298,10 @@ async function main(): Promise<void> {
       // roster stays exact so the NEXT append has to be written here too.
       ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported", "6026 TeamWalletMissing", "6027 SplitConfigMismatch", "6028 SplitMissing",
         // Review 2026-11-01's five, appended after SplitMissing.
-        "6029 QuoteMintHasAuthority", "6030 FeeVaultMissing", "6031 FeeVaultEmpty", "6032 FeeVaultTopUpExceedsProceeds", "6033 PoolTokenAccountTampered"],
-      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), the split's three after them, then the 2026-11-01 review's five"
+        "6029 QuoteMintHasAuthority", "6030 FeeVaultMissing", "6031 FeeVaultEmpty", "6032 FeeVaultTopUpExceedsProceeds", "6033 PoolTokenAccountTampered",
+        // The reserve-derived fee tier (2026-11-15): set_pool_tier's refusal, appended LAST.
+        "6034 TierIsReserveDerived"],
+      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), the split's three after them, then the 2026-11-01 review's five, then TierIsReserveDerived (6034)"
     );
     check(dexIdl.instructions.find((i) => i.name === "swap")!.accounts.length === 19, "swap keeps its 19 named accounts: the gold config and vault ride in remaining accounts, no slot moved");
   }

@@ -273,8 +273,9 @@ export function decodeContributionAccount(
 // the clamp inverse / gross-up are ceilings. Cross-checked against fixture
 // vectors emitted by curve.rs `creator_exemption_tests::emit_quote_fixture`.
 
-/** Fee cut: `amount * bps / 10_000`, FLOORED. Kept for the DEX quote
- *  (dexPoolDecode imports it); the launchpad curve uses feeCutCeil. */
+/** Fee cut: `amount * bps / 10_000`, FLOORED. No venue's TOTAL fee is floored
+ *  any more — the curve and the DEX both ceil (feeCutCeil) — so this is the
+ *  floor the individual LEGS still take, kept for callers that size one. */
 export function feeCut(amount: bigint, bps: number): bigint {
   return (amount * BigInt(bps)) / BPS_DENOMINATOR;
 }
@@ -284,7 +285,8 @@ function ceilDiv(a: bigint, b: bigint): bigint {
   return (a + b - 1n) / b;
 }
 
-/** Launchpad fee cut: `ceil(amount * bps / 10_000)` (curve.rs::fee_cut). */
+/** `ceil(amount * bps / 10_000)` — the launchpad curve's fee (curve.rs::
+ *  fee_cut) and the DEX's TOTAL fee (dexPoolDecode.dexFeeTotal). */
 export function feeCutCeil(amount: bigint, bps: number): bigint {
   return ceilDiv(amount * BigInt(bps), BPS_DENOMINATOR);
 }

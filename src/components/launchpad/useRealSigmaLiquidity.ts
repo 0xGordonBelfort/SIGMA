@@ -5,7 +5,8 @@
 //
 // Pools: the graduated Solana launches (/api/launchpad/live, phase
 // "graduated") with their Sigma DEX pool read on chain in one batched RPC —
-// reserves, the large_cap tier flag, and whether ["pool_quote", mint] exists
+// reserves, the mint's supply (the fee tier is computed from the two, as the
+// DEX does on every swap), and whether ["pool_quote", mint] exists
 // (a quote-paired pool is left out entirely until the F101 quote-pool client
 // path exists — its reserves are not lamports and add/remove would revert). A
 // launch with no seeded pool yet (graduated in the DB, not migrated) is left
@@ -20,8 +21,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
 import { getConnection } from "@/lib/solanaConfig";
-import { DEX_PROGRAM_ID, deriveDexPool, isDexConfigured } from "@/lib/solana/dexPrograms";
-import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
+import { isDexConfigured } from "@/lib/solana/dexPrograms";
+import { decodeDexPoolState, dexPoolStateKeys } from "@/lib/solana/dexPoolState";
 import {
   poolFromLaunch,
   positionFromLp,
@@ -33,12 +34,8 @@ import {
 
 type LaunchRow = RealLaunchLite & { phase?: string; chain?: string };
 
-function poolQuotePda(mint: PublicKey): PublicKey {
-  return PublicKey.findProgramAddressSync([Buffer.from("pool_quote"), mint.toBuffer()], DEX_PROGRAM_ID)[0];
-}
-
-/** Read each launch's pool + pool_quote in ONE getMultipleAccountsInfo and
- *  build the rows that have a seeded pool. */
+/** Read each launch's pool + mint + pool_quote in ONE getMultipleAccountsInfo
+ *  and build the rows that have a seeded pool. */
 async function readPools(launches: LaunchRow[], solUsd: number | null): Promise<SigmaPool[]> {
   const parsed: { launch: LaunchRow; mint: PublicKey }[] = [];
   for (const l of launches) {
@@ -49,31 +46,30 @@ async function readPools(launches: LaunchRow[], solUsd: number | null): Promise<
     }
   }
   if (parsed.length === 0) return [];
-  const keys = parsed.flatMap(({ mint }) => [deriveDexPool(mint)[0], poolQuotePda(mint)]);
+  const keys = parsed.flatMap(({ mint }) => dexPoolStateKeys(mint));
   const conn = getConnection();
   const infos: Awaited<ReturnType<typeof conn.getMultipleAccountsInfo>> = [];
-  // getMultipleAccountsInfo takes at most 100 keys per call.
-  for (let i = 0; i < keys.length; i += 100) {
-    infos.push(...(await conn.getMultipleAccountsInfo(keys.slice(i, i + 100), "confirmed")));
+  // getMultipleAccountsInfo takes at most 100 keys per call; 99 keeps each
+  // launch's three accounts in one call, so they are read at one slot.
+  for (let i = 0; i < keys.length; i += 99) {
+    infos.push(...(await conn.getMultipleAccountsInfo(keys.slice(i, i + 99), "confirmed")));
   }
   const out: SigmaPool[] = [];
   parsed.forEach(({ launch }, i) => {
-    const poolAcc = infos[2 * i];
-    if (!poolAcc || !poolAcc.owner.equals(DEX_PROGRAM_ID)) return;
-    const pool = decodePoolAccount(poolAcc.data);
-    if (!pool || pool.lpSupply === 0n) return;
+    const state = decodeDexPoolState(infos[3 * i], infos[3 * i + 1], infos[3 * i + 2]);
+    if (!state || state.pool.lpSupply === 0n) return;
+    const { pool, isQuotePool } = state;
     // ⚠️ QUOTE-PAIRED POOLS ARE LEFT OUT until the F101 quote-pool client
     // path exists. Their reserves are pair-asset units, not lamports, and
     // dex.addLiquidity / removeLiquidity here send no quote accounts, so the
     // drawer would size a lamport deposit against the wrong unit and the chain
     // would revert with QuoteVaultMissing after the wallet prompt. A row that
     // promises an action that cannot succeed is worse than no row.
-    const isQuotePool = infos[2 * i + 1] != null;
     if (isQuotePool) return;
     out.push(
       poolFromLaunch(
         launch,
-        { solReserves: pool.solReserves, largeCap: pool.largeCap, isQuotePool },
+        { solReserves: pool.solReserves, largeTier: state.largeTier, isQuotePool },
         solUsd
       )
     );

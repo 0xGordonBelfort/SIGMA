@@ -1288,11 +1288,13 @@ anywhere.
    market, handed over or not: restart it from this tree before that step.
 2. **DEX** — `set_pool_creator` is callable only by a launchpad market PDA
    and no deployed launchpad calls it; the handed-over branch of `swap` is
-   unreachable while no pool's creator is a config. 606,136 B against
-   759,344 B of programdata (fits).
+   unreachable while no pool's creator is a config. 605,600 B against
+   759,344 B of programdata (fits; the reserve-derived tier of §6.10 made
+   it 536 B smaller than the fee-sharing build's 606,136 B).
 3. **Launchpad — after the DEX, and `solana program extend` FIRST.** The new
-   `sigma_launchpad.so` is 1,870,888 B against 1,814,368 B of programdata:
-   56,520 B over. Extend by at least that (with headroom), then upgrade,
+   `sigma_launchpad.so` is 1,872,408 B against 1,814,368 B of programdata:
+   58,040 B over (the fee-sharing build alone was 1,870,888 B; §6.10's Big
+   Red change added 1,520 B). Extend by at least that (with headroom), then upgrade,
    then raise `PROGRAMDATA.sigma_launchpad` and move `DEPLOYED` in
    `scripts/verify-deployed-idl-parity.ts` and `--record` — after a
    byte-for-byte chain dump, never before. Its handover is still
@@ -1399,3 +1401,220 @@ is to be `--record`ed before the redeploy.
   the buy / sell builders (the record and the config's vault replace the
   creator's and the team's vaults in the tail; `handoff: null` is byte for
   byte the old trade).
+
+### 6.10 Amendment, 2026-11-15 — the DEX fee tier is DERIVED FROM THE POOL'S OWN RESERVES
+
+Founder, 2026-11-15. Nothing in §6.1–§6.9 moves: the split is a ratio of
+whatever gross creator leg the tier carries (50 bps standard, 5 bps large,
+§6.4), a handed-over pool pays that leg whole, the Golden Hour waives what
+it waived. What changes is **who decides which tier a swap is in** — and
+one rounding rule. No rate constant changed.
+
+#### 6.10.1 The rule
+
+On every swap of a token **launched on Sigma**, on the Solana DEX, the tier
+is computed from the pool's own **PRE-TRADE** reserves:
+
+```
+market cap in lamports = mint supply × sol_reserves ÷ token_reserves
+```
+
+- at or above the threshold → the existing **LARGE** split, 0.30% (creator
+  0.05, LP 0.20, Sigma 0.05);
+- below → the existing **STANDARD** split, 1.30% (creator 0.50, LP 0.20,
+  Sigma 0.60).
+
+No oracle, no keeper, no authority signature. The stored `Pool.large_cap`
+flag no longer decides anything. Nothing is stored and there is no
+hysteresis: a swap is charged the tier it **starts** in, for its whole
+size, and the tier snaps back the moment the cap is below the line — so the
+buy that carries a pool over the line pays 1.30%, the next swap pays 0.30%,
+the sell that drops it back pays 0.30%, and the one after pays 1.30%.
+
+`supply` is the mint's **live** supply (the mint is already on `swap`'s
+wire), so a burn lowers the cap — toward the higher fee, never the lower.
+The comparison is a u128 cross-multiplication,
+`supply × sol_reserves >= threshold × token_reserves`: no division, no
+rounding to choose, and no overflow (u64 × u64 < 2^128; the threshold is
+under 2^48). Exactly at the threshold is LARGE. An empty side is never
+LARGE.
+
+#### 6.10.2 The constant
+
+`sigma_dex::constants::LARGE_TIER_MARKET_CAP_LAMPORTS = 170_455_000_000_000`
+— **170,455 SOL**, a named, compiled constant in lamports. There is no
+dollar figure on chain. It corresponds to roughly **$15M at about $88/SOL**
+at the time of writing (November 2026 — the rate the Zero Capital unlock was
+tuned at, 340.909 SOL ≈ $30K) and drifts from that dollar figure as SOL
+moves. **Revisit it when the Pyth integration lands.** Until then it moves
+only by redeploying the DEX **and** the launchpad together (the launchpad
+links the DEX crate and computes the same tier for Big Red).
+`DEX_LARGE_TIER_MARKET_CAP_USD` stays in the crate as the documented intent;
+nothing on chain reads it.
+
+For scale: a pool seeded at graduation holds ≈85 SOL against 206.9M tokens,
+a cap of ≈411 SOL — about 415 times under the line. With locked-only
+liquidity the line is reached at ≈1,731 SOL of reserves (≈10.16M tokens
+left in the pool).
+
+#### 6.10.3 Scope — three pools that never tier
+
+- **Only pools the launchpad seeded.** `Pool.graduated == true` is the one
+  unforgeable "launched on Sigma" fact (`seed_pool`, under the launchpad's
+  `migrate` CPI, is its only writer). For any other pool
+  `swap_tier_is_large` returns false before it looks at a reserve, and
+  `fee_split(_, false)` is the fixed Tier 2 schedule exactly as before —
+  0.70%: referral 0.20, Sigma 0.50, no creator leg, no LP leg — **rates and
+  rounding untouched** (its total is still floored). The EVM equivalent,
+  0.50% (referral 0.10, Sigma 0.40) on Robinhood / Ethereum / Base / BNB /
+  HyperEVM, exists only in `src/lib/launchpad/fees.ts`
+  (`nonplatform_evm`); no contract charges it. Neither was changed.
+  *(As before, a Tier 2 pool cannot hold reserves on this DEX at all —
+  `add_liquidity` requires `graduated` — so that arm is unreachable on
+  chain; it is kept byte for byte.)*
+- **Quote (pair) pools are pinned to STANDARD.** Their `sol_reserves` count
+  the pair asset's base units, there is no pair→SOL price on chain, and a
+  lamport threshold means nothing there. This is D10 of
+  `docs/custom-pairs.md`, now a rule of the program rather than a
+  consequence of a keeper that could not be built.
+- **The bonding curve is untouched.** A curve market sells out at
+  virtual reserves of 115.005 SOL against 279.9M tokens — a cap of ≈411 SOL
+  on a 1e9 supply, ≈415× under the line (a fixed-raise presale opens its
+  pool at ≈4,833 SOL of cap, ≈35× under). It cannot approach the threshold
+  before graduating, so the curve keeps its flat 1.30% and no curve code
+  changed.
+
+#### 6.10.4 Rounding — the total is rounded UP
+
+The **total** trade fee on a Sigma-launched pool is
+`ceil(amount × total_bps / 10_000)` (`constants::trade_fee_total`), the
+direction the launchpad's curve and the EVM pool already round. The
+recipient legs did not move — creator, referral and Sigma floored, split
+cuts floored with the dust to the dev — and **LP = total − the other
+legs**, so the at-most-one extra lamport lands in the pool and every
+conservation identity holds as written. This is the deliberate reading of
+"round fees up like pump.fun"; pump.fun's own source is not in this repo
+and no line-for-line match is claimed.
+
+Consequences, each pinned by a test:
+
+- no trade is fee-free any more: a dust trade pays exactly one lamport, to
+  the pool, and no recipient is paid a rounded-up cut;
+- the fee can never exceed the amount (`total_bps ≤ 10_000`);
+- a 1-lamport buy is all fee, buys nothing, and is refused `ZeroOutput` as
+  every zero-output buy is;
+- a sale whose gross output is one base unit is all fee; `swap` refuses it
+  (`ZeroOutput`) instead of taking the tokens for nothing. Any larger gross
+  nets at least one.
+
+#### 6.10.5 `set_pool_tier`, `Pool.large_cap`, `Pool.fee_bps`
+
+The account layout did not change (126 bytes; `large_cap` is still byte 131
+of the account). `set_pool_tier` keeps its name, its accounts and its
+argument — the deployed IDL's roster is append-only — and **refuses every
+call** with `TierIsReserveDerived` (6034, appended last to the DEX's error
+roster). It writes nothing and emits nothing; `PoolTierChanged` stays
+defined and is never emitted. Refusal was chosen over a "display" setter
+because a call that succeeded while changing nothing a trader pays is a
+no-op that looks like it worked.
+
+`Pool.large_cap` and `Pool.fee_bps` are inert leftovers: written once by
+`init_pool` (`false`, and the config's default) and read by nothing on
+chain. They do not say what a swap is charged.
+
+#### 6.10.6 Big Red
+
+`execute_big_red` read `pool.large_cap` in two places. Both now call the
+DEX's own helper (`big_red::pool_is_large` → `swap_tier_is_large`) on the
+reserves it reads plus the mint's supply:
+
+- **The permissionless AUTO gate** keys on the tier computed at the fire
+  (`!large_cap`). A LARGE pool still needs the creator's or the keeper's
+  MANUAL fire. The gate keeps its meaning under a tier a trade can move: a
+  sandwich's front buy must leave the pool below the line (or the fire is
+  refused as LARGE), so it pays STANDARD on its whole size, and its back
+  leg pays at least LARGE — 130 + 30 = 160 bps round trip against the ≈100
+  bps a 0.5%-of-depth fire moves the price. Pushing a pool above the line
+  only blocks AUTO (the latch stays armed); selling it below to make AUTO
+  eligible leaves the seller on the wrong side of the buyback.
+- **The minimum-out quotes** use that tier and the DEX's rounded-up total,
+  so the quote equals what the swap delivers at the same reserves — never
+  above it. LEG B recomputes the tier from the pool re-read (and the mint
+  reloaded) after LEG A moved the reserves.
+
+#### 6.10.7 Deploy
+
+Both programs change and must be redeployed **together, DEX first** (§6.9.8
+order): the DEX is 605,600 B against 759,344 B of programdata (fits); the
+launchpad is 1,872,408 B against 1,814,368 B — 58,040 B over, so `solana
+program extend` first. `sigma_fee_sharing.so` is byte-identical (278,720
+B). A launchpad upgraded alone would gate and quote on a tier the old DEX
+does not charge (it would be within the 3% band, but the AUTO gate would
+be keyed on a tier nothing enforces); a DEX upgraded alone leaves the old
+launchpad reading a flag that is always false — AUTO permanently open on
+pools charged 30 bps. Nothing here was deployed.
+
+The client must fetch the mint's supply with the pool and reproduce the
+comparison bit for bit (`src/lib/solana/dexPoolDecode.ts`), or a quote is
+1% off at the boundary. A tier change between quote and landing moves the
+fee by 1% and is caught only by the caller's `min_out`.
+
+#### 6.10.8 OPEN — the conflict with the 404 spec (D24)
+
+`SELL_RATE_LIMITER_SPEC.md` D24 (closed 2026-10-10) says **"the 404 is
+cap-invariant: 130 bps at every market cap"**, and asks for a per-pool flag
+that suppresses the large-cap branch. No 404 code exists under `programs/`
+yet, and the rule above has **no exemption**: a 404 pool seeded through the
+launchpad would drop to 0.30% above the line like any other. That spec was
+not edited. This is recorded as **open** — the 404 build must either add
+the exemption (a per-pool, creation-time fact `swap_tier_is_large` reads
+first) or D24 must be reopened.
+
+#### 6.10.9 Gates and tests
+
+- `verify-fee-invariants` §4f (new) pins the constant, the comparison, the
+  scope guard, the pre-trade ordering in `swap`, that nothing reads the
+  stored flag, `set_pool_tier`'s refusal, the rounding rule, Big Red's two
+  call sites, the mirrors and this section. The DEX's error roster moved
+  deliberately (+6034), there and in `verify-gold`.
+- `verify-badges` §4 no longer forbids a market cap in the fee-tier hook;
+  it requires the reserve-derived rule and the mirrored constant.
+- Rust units in both crates (boundary to the lamport, zero reserves,
+  overflow, snap-back, quote pool, un-graduated pool, the ceil rule,
+  conservation on both tiers, Big Red's quote against the DEX's fill).
+- Localnet: every fixture that reached the LARGE tier through
+  `set_pool_tier` now buys the pool across the line (≈1,650 SOL of buys on
+  a fresh pool; the local faucet is unlimited) — `tests/big-red.ts` "the
+  fee tier is DERIVED FROM THE RESERVES", `tests/fee-sharing.ts` (a
+  handed-over pool), `tests/fee-split.ts` (a split pool).
+
+#### 6.10.10 OPEN — the tier can be chosen by the trade before it (review, 2026-11-15)
+
+The rule reads the reserves **before** the trade and keeps no state, so a
+trade's own size cannot pick its tier — but the instruction in front of it
+can. Nothing below breaks an invariant; it is what "no hysteresis,
+pre-trade tier" costs, and it is recorded so the choice is made knowingly.
+
+- **Push, then sell.** With a pool a little under the line, a seller buys
+  ΔS at 1.30% to lift it over, then sells the whole position in one swap
+  at 0.30%. The saving is about 1.0% × V − 1.6% × ΔS. At 95% of the line
+  ΔS is about 2.6% of the SOL reserves, so any sale above roughly 4.2% of
+  the reserves comes out ahead.
+- **One swap pays one tier.** A sell that starts at or above the line pays
+  0.30% on its whole size however far it carries the pool below; a buy
+  that starts below pays 1.30% on its whole size. Splitting an order moves
+  the fee the same way.
+- **Who pays.** The creator and Sigma legs lose about 95 of the 100 bps
+  between the tiers. The LP leg is 20 bps on both and is untouched.
+- **The mirror.** A creator earns ten times more below the line (50 bps
+  against 5), so a small sell that dips the pool under it ahead of flow
+  costs 0.30% and raises the creator's take on what follows. The traders
+  behind it are protected only by `min_out`.
+- **Closed.** Adding and removing liquidity is proportional and leaves the
+  cap unmoved; a lamport donation after seeding never reaches the stored
+  reserves; the mint authority is none at seeding, so supply only falls,
+  and a burn moves the pool toward the higher fee.
+
+Ways to close it, none built: charge each side of the line its own rate
+inside one swap, or a band the pool must clear before the tier changes
+(stored state, so no longer "no keeper, no flag").

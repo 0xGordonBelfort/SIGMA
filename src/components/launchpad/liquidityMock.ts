@@ -42,7 +42,8 @@ export interface SigmaPool {
   assetClass: AssetClass;
   /** Pool swap fee in basis points — a FeeTier (4 | 25 | 100) on the demo
    *  fixtures; on a REAL Sigma DEX pool the tier total the chain charges
-   *  (130 standard / 30 large, from the pool's own large_cap flag). */
+   *  (130 standard / 30 large, computed from the pool's own reserves and the
+   *  mint's supply — dexPoolDecode.poolIsLargeCap). */
   feeBps: number;
   /** The headline pool for this pair (one per pair in the main table). */
   isCanonical: boolean;
@@ -52,8 +53,9 @@ export interface SigmaPool {
   fees24hUsd: number;
   /** Annualized %, from 24h LP fees × 365 / TVL. */
   apr: number;
-  /** Token market cap (USD). Drives the master-model DEX fee tier (and thus
-   *  the LP fee share) — see resolveDexTier in src/lib/launchpad/fees.ts. */
+  /** Token market cap (USD). On the demo fixtures it ESTIMATES the DEX fee
+   *  tier; a real pool's tier comes from its reserves, never from this — see
+   *  resolveDexTier in src/lib/launchpad/fees.ts. */
   marketCapUsd: number;
   /** LP's share of every trade, in bps, from the master model (20, the same
    *  at both market-cap tiers). The single source of truth for LP earnings. */
@@ -164,8 +166,9 @@ export function getSigmaPools(demo: boolean): SigmaPool[] {
       const volume24hUsd = Math.max(1_000, Math.round(tvlUsd * turnover));
       const feeBps = pickFeeTier(mint, quote);
       // LP economics come from the master revenue model (src/lib/launchpad/
-      // fees.ts): the DEX fee tier is set by the token's market cap, and LPs
-      // earn the `lp` slice of every trade (0.20%, the same at both tiers).
+      // fees.ts). These are DEMO FIXTURES with no pool to read, so the tier is
+      // the market-cap estimate; LPs earn the `lp` slice of every trade (0.20%,
+      // the same at both tiers), so the estimate cannot move an LP figure.
       const dexTier = resolveDexTier(e.launch.marketCapUsd);
       const lpFeeBps = dexTier.split.lp;
       const dexFeeBps = dexTier.totalBps;
@@ -286,7 +289,9 @@ export interface RealLaunchLite {
 /** The on-chain facts of a Sigma DEX pool a row needs (DexPoolSnapshot subset). */
 export interface RealPoolReserves {
   solReserves: bigint;
-  largeCap: boolean;
+  /** The pool's fee tier, COMPUTED from its reserves and the mint's live
+   *  supply (dexPoolDecode.poolIsLargeCap) — not the stored `large_cap` byte. */
+  largeTier: boolean;
   /** True when ["pool_quote", mint] exists — reserves are NOT lamports then. */
   isQuotePool: boolean;
 }
@@ -294,14 +299,14 @@ export interface RealPoolReserves {
 /** A SigmaPool for a real graduated launch. TVL is both legs at the SOL
  *  oracle (an AMM holds equal value on each side) and is 0 — never invented —
  *  when the oracle is down or the pool is quote-denominated (its reserves are
- *  the pair asset's units, not lamports). The fee tier is the CHAIN's
- *  (large_cap), not the market-cap proxy. */
+ *  the pair asset's units, not lamports). The fee tier is the one the CHAIN
+ *  computes from the pool's reserves, not the market-cap estimate. */
 export function poolFromLaunch(
   launch: RealLaunchLite,
   reserves: RealPoolReserves,
   solUsd: number | null
 ): SigmaPool {
-  const dexTier = resolveDexTier(launch.marketCapUsd, reserves.largeCap);
+  const dexTier = resolveDexTier(launch.marketCapUsd, reserves.largeTier);
   const lpFeeBps = dexTier.split.lp;
   const tvlUsd =
     !reserves.isQuotePool && solUsd != null && solUsd > 0

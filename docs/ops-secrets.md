@@ -161,8 +161,13 @@ change money-path config AND replace the bytecode:
   address), `graduation_fee_bps`, `paused`. `trade_fee_bps` is pinned by
   `require!(c.trade_fee_bps == TRADE_FEE_BPS)`, so that one cannot drift.
 - `sigma_dex::update_config` — `treasury` (the payout address),
-  `default_fee_bps`, `paused`. Plus `set_pool_tier`, which flips a graduated
-  pool's fee tier.
+  `default_fee_bps`, `paused`. ~~Plus `set_pool_tier`, which flips a graduated
+  pool's fee tier.~~ **Not any more (2026-11-15):** the tier is computed on
+  every swap from the pool's own reserves, `set_pool_tier` refuses every call
+  (`TierIsReserveDerived`, 6034), and the authority has no say in which tier
+  a swap pays (`docs/fee-split-pivot-2026-10-11.md` §6.10). True of the
+  source on this branch; the DEX on devnet is the older build until it is
+  redeployed.
 
 So a compromised deploy wallet could redirect both treasuries and pause both
 venues. Separating these is the rotation worth doing; marketing already has the

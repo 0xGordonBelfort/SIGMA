@@ -152,8 +152,8 @@ import type { TerminalEntry } from "./terminalData";
 import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
 import { useHandedOver, useHandover } from "@/lib/feeSharing/useHandedOver";
 import { getConnection } from "@/lib/solanaConfig";
-import { DEX_PROGRAM_ID, deriveDexPool, isDexConfigured } from "@/lib/solana/dexPrograms";
-import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
+import { isDexConfigured } from "@/lib/solana/dexPrograms";
+import { fetchDexPoolState } from "@/lib/solana/dexPoolState";
 
 
 /* ── number formatting ───────────────────────────────────────────── */
@@ -1836,16 +1836,16 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
   // There is deliberately NO team-wallet row here: this panel reports what was
   // actually paid on 24h volume, and it does not know whether any given pool
   // named one.
-  // The pool's ON-CHAIN tier flag — what the DEX actually charges. Market cap
-  // is only a proxy: `large_cap` is set by the authority-gated set_pool_tier
-  // and starts false, so a token above $15M is charged the STANDARD 1.30%
-  // until it is flipped. Quoting the cap-derived 0.30% understated the fee
-  // 4.33x. null = not read (non-Solana, not graduated, unconfigured, RPC
-  // failure) and resolveFeeTier falls back to market cap.
+  // The tier the DEX actually charges, worked out the way the program does on
+  // every swap: from the pool's own reserves and the mint's live supply
+  // (fetchDexPoolState → poolIsLargeCap), not from the stored `large_cap` byte
+  // (inert) and not from a dollar market cap (an estimate). null = not read
+  // (non-Solana, no pool, unconfigured, RPC failure) and resolveFeeTier falls
+  // back to estimating from market cap.
   const feeChain = toFeeChain(launch.chain);
-  const [onChainLargeCap, setOnChainLargeCap] = useState<boolean | null>(null);
+  const [poolLargeTier, setPoolLargeTier] = useState<boolean | null>(null);
   useEffect(() => {
-    setOnChainLargeCap(null);
+    setPoolLargeTier(null);
     if (feeChain !== "solana" || !isDexConfigured()) return;
     let mint: PublicKey;
     try {
@@ -1854,12 +1854,10 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
       return;
     }
     let cancelled = false;
-    getConnection()
-      .getAccountInfo(deriveDexPool(mint)[0], "confirmed")
-      .then((acc) => {
-        if (cancelled || !acc || !acc.owner.equals(DEX_PROGRAM_ID)) return;
-        const pool = decodePoolAccount(acc.data);
-        if (pool) setOnChainLargeCap(pool.largeCap);
+    fetchDexPoolState(getConnection(), mint)
+      .then((state) => {
+        if (cancelled || !state) return;
+        setPoolLargeTier(state.largeTier);
       })
       .catch(() => undefined);
     return () => {
@@ -1875,7 +1873,7 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
       // pool does not have.
       chain: feeChain,
     },
-    onChainLargeCap
+    poolLargeTier
   );
   // A handed-over coin pays its whole creator leg to a locked fee sharing
   // list — except inside its creator's hour (when it has one), where the

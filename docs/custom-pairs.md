@@ -899,6 +899,61 @@ programs. The defect is that the claim is written as a design property, nothing
 forces it to become true before a mainnet deploy, and the "can NEVER move
 user/curve funds" promise at `state.rs:20` rests on it.
 
+### 5.7g DECIDED 2026-11-15 — the tier-flip oracle boundary is REMOVED: the tier is derived from the pool's own reserves
+
+§5.7e found that `sigma-dex`'s tier-flip comment named a multisig as *the*
+control on a trusted-oracle boundary, and that the control did not exist;
+§5.7f deferred the multisig and asked for "a real answer, not a deletion" for
+that paragraph. This is the answer: **the boundary is gone.**
+
+- **The rule.** On every swap of a pool the launchpad seeded
+  (`Pool.graduated`), the Solana DEX computes `market cap in lamports = mint
+  supply × sol_reserves ÷ token_reserves` from the **pre-trade** stored
+  reserves and the mint's live supply, by u128 cross-multiplication, and
+  charges the LARGE split (0.30%) at or above
+  `LARGE_TIER_MARKET_CAP_LAMPORTS` and the STANDARD split (1.30%) below. The
+  rates did not change. No oracle, no keeper, no authority signature — so
+  there is no trusted input left for a key to get wrong, stale or
+  compromised.
+- **The constant.** 170,455 SOL (`170_455_000_000_000` lamports), compiled.
+  Roughly $15M at about $88/SOL, November 2026 — the rate the Zero Capital
+  unlock was tuned at. No dollar figure on chain; to be revisited when the
+  Pyth integration lands. It drifts with SOL until then, and moves only by a
+  redeploy of the DEX and the launchpad together.
+- **`set_pool_tier`** stays on the wire (the deployed IDL is append-only) and
+  refuses every call: `TierIsReserveDerived` (6034). `Pool.large_cap` and
+  `Pool.fee_bps` are inert display leftovers; nothing on chain reads the
+  flag to price anything, including the launchpad's Big Red, which now
+  computes the same tier with the DEX's own helper.
+- **Sigma-launched pools only.** A pool `seed_pool` did not write keeps its
+  fixed Tier 2 schedule byte for byte; the tier maths never runs for it.
+- **Rounding.** The total trade fee on a Sigma-launched pool is rounded UP
+  (`ceil(amount × total_bps / 10_000)`); the recipient legs stay floored and
+  the LP leg absorbs the remainder.
+- **D10 is closed by this, as "acceptable (state it)".** A pair pool's
+  reserves are the pair asset's base units, there is no pair→SOL price on
+  chain, and a lamport threshold means nothing there: **quote pools are
+  pinned to the STANDARD tier**, by the program
+  (`constants::swap_tier_is_large`), not by a keeper that could not be
+  built. A stock-paired market never reaches the 0.30% tier until an
+  oracle-backed rule replaces this one.
+- **What it costs.** The tier is a cliff a trade can move: a trader just
+  under the line can cross with a small buy at 1.30% and then trade at
+  0.30%; a trade is priced at the tier it starts in for its whole size; and
+  a third party can flip the tier between a quote and its landing, which
+  the caller's `min_out` is the only guard against. Big Red's permissionless
+  AUTO path stays refused while the computed tier is LARGE (reasoning in
+  `programs/sigma-launchpad/src/constants.rs`,
+  `MAX_BIGRED_POOL_FRACTION_BPS`).
+- **OPEN — `SELL_RATE_LIMITER_SPEC.md` D24.** That spec closes "the 404 is
+  cap-invariant: 130 bps at every market cap" and asks for a per-pool flag
+  that suppresses the large-cap branch. No code implements a 404 pool yet
+  and this rule has no exemption, so the two conflict. Recorded as open;
+  that spec was not edited.
+
+Full contract: `docs/fee-split-pivot-2026-10-11.md` §6.10. Pinned by
+`scripts/verify-fee-invariants.ts` §4f.
+
 ### 5.8 DECIDED 2026-09-20 — quote asset, token program, and account staging
 
 - **STRCx over STRCon.** The rebase disqualification was void — both wrappers use
@@ -1042,6 +1097,9 @@ yet, and `fees.ts` already documents a 4.33× display-vs-charged divergence as a
 result. For a market whose quote has no feed, the keeper's input is *undefined* —
 so those markets can never leave the standard tier. Acceptable (state it), or a
 reason to require an oracle-backed quote (state that instead).
+**→ CLOSED 2026-11-15 (§5.7g): acceptable, and stated.** There is no keeper
+any more — the tier is derived from the pool's own reserves against a lamport
+threshold — and a quote pool is pinned to the standard tier by the program.
 
 **D11 — Which document governs?**
 [LIQUIDITY_AMM_V2_SPEC.md](LIQUIDITY_AMM_V2_SPEC.md) already declares

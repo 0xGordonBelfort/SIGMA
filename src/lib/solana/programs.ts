@@ -3415,7 +3415,7 @@ export function describeBigRedBlocker(b: BigRedBlocker): string {
     case "AUTO_ALREADY_FIRED":
       return "The automatic trigger already fired — it is one-shot.";
     case "LARGE_CAP":
-      return "This pool is on the LARGE fee tier, so only the creator may fire it (the size cap cannot protect a thin-fee pool from a permissionless crank).";
+      return "This pool is in the LARGE fee tier right now, so only the creator may fire it (the size cap cannot protect a thin-fee pool from a permissionless crank).";
     case "POT_BELOW_FLOOR":
       return "The pot is below the minimum for a fire; top it up or wait for fees to accrue.";
   }
@@ -3452,7 +3452,10 @@ export interface BigRedFirePlan {
 export function planBigRedFire(input: {
   state: BigRedStateSnapshot | null;
   market: { status: "active" | "graduated"; migrated: boolean } | null;
-  pool: { graduated: boolean; largeCap: boolean; solReserves: bigint } | null;
+  /** `largeTier` is the tier COMPUTED from the pool's reserves and the mint's
+   *  supply (dexPoolDecode.poolIsLargeCap) — what the fire's own DEX buys are
+   *  charged. Never the pool account's stored `largeCap` byte, which is inert. */
+  pool: { graduated: boolean; largeTier: boolean; solReserves: bigint } | null;
   rawPot: bigint;
 }): BigRedFirePlan {
   const { state, market, pool, rawPot } = input;
@@ -3470,7 +3473,7 @@ export function planBigRedFire(input: {
   if (targetSol === 0n) autoBlockers.push("NO_TARGET");
   else if (!thresholdMet) autoBlockers.push("THRESHOLD_NOT_MET");
   if (state?.autoFired) autoBlockers.push("AUTO_ALREADY_FIRED");
-  if (pool?.largeCap) autoBlockers.push("LARGE_CAP");
+  if (pool?.largeTier) autoBlockers.push("LARGE_CAP");
   if (pot < MIN_BIGRED_POT_LAMPORTS) autoBlockers.push("POT_BELOW_FLOOR");
 
   // MANUAL: the clamp wins and the floor yields to it (lib.rs), so a pool that
@@ -3513,6 +3516,10 @@ export interface BigRedChainView {
   /** The quote asset's decimals, for display; null on a SOL market. */
   quoteDecimals: number | null;
   pool: DexPoolSnapshot | null;
+  /** The pool's fee tier, computed from its reserves and the mint's live
+   *  supply as the DEX does on every swap. False with no pool. Use this — not
+   *  `pool.largeCap`, the inert stored byte — for anything about the tier. */
+  poolLargeTier: boolean;
   dexConfig: DexConfigSnapshot | null;
   plan: BigRedFirePlan;
   /** Lamports the dataless vault must keep (rent); the pot is what sits above. */
@@ -3541,7 +3548,9 @@ export async function readBigRedChainView(
   connection: Connection,
   mint: PublicKey
 ): Promise<BigRedChainRead> {
-  const { decodePoolAccount, decodeDexConfigAccount } = await import("./dexPoolDecode");
+  const { decodePoolAccount, decodeDexConfigAccount, decodeMintSupply, poolIsLargeCap } = await import(
+    "./dexPoolDecode"
+  );
   const [marketPda] = deriveSigmaMarket(mint);
   const [statePda] = deriveBigRedState(mint);
   const [vaultPda] = deriveBigRedVault(mint);
@@ -3550,12 +3559,15 @@ export async function readBigRedChainView(
   const dexConfigPda = bigRedDexConfig();
   const [infos, rentFloor] = await Promise.all([
     connection.getMultipleAccountsInfo(
-      [marketPda, statePda, vaultPda, quoteConfigPda, poolPda, dexConfigPda],
+      // The mint and the DEX's pool_quote ride in the same read: the pool's
+      // fee tier is decided from its reserves, the mint's live supply and
+      // whether it is a pair pool, all as of one slot.
+      [marketPda, statePda, vaultPda, quoteConfigPda, poolPda, dexConfigPda, mint, bigRedDexPoolQuote(mint)],
       "confirmed"
     ),
     connection.getMinimumBalanceForRentExemption(0, "confirmed").then(BigInt),
   ]);
-  const [marketAcc, stateAcc, vaultAcc, quoteAcc, poolAcc, dexCfgAcc] = infos;
+  const [marketAcc, stateAcc, vaultAcc, quoteAcc, poolAcc, dexCfgAcc, mintAcc, dexPoolQuoteAcc] = infos;
   const market = marketAcc ? decodeMarketAccount(marketAcc.data) : null;
   if (!market) return { ok: false, reason: "MARKET_NOT_FOUND" };
   // create_launch initialises the sibling for every launch, Big Red on or off,
@@ -3598,17 +3610,27 @@ export async function readBigRedChainView(
     const above = vaultLamports - rentFloor;
     rawPot = above > 0n ? above : 0n;
   }
+  // The tier the fire's DEX buys would be charged: graduated, not a pair pool
+  // (the program's own test is a non-empty pool_quote), and at or above the
+  // lamport line by reserves × supply. An unreadable mint reads as STANDARD.
+  const poolLargeTier = pool
+    ? poolIsLargeCap(
+        pool,
+        decodeMintSupply(mintAcc?.data),
+        !!dexPoolQuoteAcc && dexPoolQuoteAcc.data.length > 0
+      )
+    : false;
   const plan = planBigRedFire({
     state,
     market: { status: market.status, migrated: market.migrated },
     pool: pool
-      ? { graduated: pool.graduated, largeCap: pool.largeCap, solReserves: pool.solReserves }
+      ? { graduated: pool.graduated, largeTier: poolLargeTier, solReserves: pool.solReserves }
       : null,
     rawPot,
   });
   return {
     ok: true,
-    view: { market, state, quote, quoteDecimals, pool, dexConfig, plan, rentFloor, vaultLamports },
+    view: { market, state, quote, quoteDecimals, pool, poolLargeTier, dexConfig, plan, rentFloor, vaultLamports },
   };
 }
 

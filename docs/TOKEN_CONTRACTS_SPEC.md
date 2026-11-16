@@ -869,6 +869,9 @@ the chain's `buyback_bps`. Keeper: `/api/launchpad/cron/bigred` (hourly in
 `vercel.json`, `isCronAuthorized`, `maxDuration` like the graduate cron) +
 `scripts/bigred-keeper.ts` sidecar twin of the graduation keeper, firing AUTO
 when `canAutoFire` (reserves ≥ target, pot ≥ floor, not large_cap, not fired),
+*(2026-11-15: "not large_cap" is now the tier COMPUTED from the pool's
+reserves and the mint's supply at the fire — not the stored flag;
+`docs/fee-split-pivot-2026-10-11.md` §6.10.6)*
 logging honestly when the keeper key is unset. Robinhood: `useEvmBigRed`
 (fire/withdraw/pull via wagmi) wired to the same panel, honest when undeployed.
 

@@ -1790,10 +1790,13 @@ function main() {
     );
     const dexErrors = variantsOf(readFileSync(join(ROOT, "programs/sigma-dex/src/errors.rs"), "utf8"));
     check(
-      JSON.stringify(dexErrors.slice(-9)) === JSON.stringify(["GoldQuotePoolUnsupported", "TeamWalletMissing", "SplitConfigMismatch", "SplitMissing",
+      JSON.stringify(dexErrors.slice(-10)) === JSON.stringify(["GoldQuotePoolUnsupported", "TeamWalletMissing", "SplitConfigMismatch", "SplitMissing",
         // Review 2026-11-01, appended after SplitMissing.
-        "QuoteMintHasAuthority", "FeeVaultMissing", "FeeVaultEmpty", "FeeVaultTopUpExceedsProceeds", "PoolTokenAccountTampered"]),
-      `the DEX's error roster ends GoldQuotePoolUnsupported (6025), TeamWalletMissing (6026), SplitConfigMismatch (6027), SplitMissing (6028) — the split codes appended after the deployed tail — then the 2026-11-01 review's five (QuoteMintHasAuthority 6029 … PoolTokenAccountTampered 6033) (${dexErrors.length} variants)`
+        "QuoteMintHasAuthority", "FeeVaultMissing", "FeeVaultEmpty", "FeeVaultTopUpExceedsProceeds", "PoolTokenAccountTampered",
+        // The reserve-derived fee tier (2026-11-15): set_pool_tier's refusal,
+        // appended LAST — moved deliberately with §4f, which pins what it guards.
+        "TierIsReserveDerived"]) && dexErrors.length === 35,
+      `the DEX's error roster ends GoldQuotePoolUnsupported (6025), TeamWalletMissing (6026), SplitConfigMismatch (6027), SplitMissing (6028) — the split codes appended after the deployed tail — then the 2026-11-01 review's five (QuoteMintHasAuthority 6029 … PoolTokenAccountTampered 6033), then TierIsReserveDerived (6034), the reserve-derived tier's one append (${dexErrors.length} variants)`
     );
     check(
       /require!\(gold\.is_none\(\), DexError::SplitMissing\)/.test(dexLib),
@@ -2995,6 +2998,250 @@ function main() {
         ORDER.test(lpRaw) && ORDER.test(dexRaw),
       "the deploy order is ONE order wherever it is written — docs §6.9.8's four steps, the launchpad's note on the handover's DEX CPI and the DEX's note on SeedPool all say clients → DEX → launchpad (after `solana program extend`: the built sigma_launchpad.so's real byte size against 1,814,368 B of programdata, and the overshoot, both exactly as the doc quotes them) → fee program LAST, and the doc says never to upgrade the launchpad while the deployed DEX lacks set_pool_creator",
       `target/deploy/sigma_launchpad.so: ${lpSoBytes ?? "missing"} B; docs §6.9.8 states the order: ${ORDER.test(deploySection)}; its steps are in that order: ${ordered(stepAt(/^1\. \*\*Clients first\*\*/m), stepAt(/^2\. \*\*DEX\*\*/m), stepAt(/^3\. \*\*Launchpad — after the DEX, and `solana program extend` FIRST\.\*\*/m), stepAt(/^4\. \*\*Fee program, LAST\*\*/m))}; launchpad source: ${ORDER.test(lpRaw)}; DEX source: ${ORDER.test(dexRaw)}`
+    );
+  }
+
+  // ── 4f. THE DEX FEE TIER IS DERIVED FROM THE POOL'S OWN RESERVES ──
+  // Founder, 2026-11-15. On every swap of a pool the launchpad seeded, the
+  // Solana DEX computes
+  //     market cap (lamports) = mint supply × sol_reserves ÷ token_reserves
+  // from the PRE-TRADE stored reserves and the mint's live supply, and
+  // charges the LARGE split at or above LARGE_TIER_MARKET_CAP_LAMPORTS
+  // (170,455 SOL ≈ $15M at about $88/SOL, November 2026) and STANDARD below.
+  // No oracle, no keeper, no authority signature; the stored `Pool.large_cap`
+  // prices nothing and `set_pool_tier` refuses. The total is rounded UP on a
+  // Sigma-launched pool; the recipient legs are floored; LP is the remainder.
+  //
+  // ⚠️ THIS SECTION REPLACES A PIN THAT SAID THE OPPOSITE. The rosters above
+  // and verify-badges §4 used to hold "the tier is the pool's own flag —
+  // never a market-cap guess", which was right while a flag decided the fee.
+  // The rates did not move (§3 still pins all ten STD/LARGE constants); what
+  // moved is WHO DECIDES between them.
+  //
+  // WHAT IS PINNED, AND THE TWO MUTATIONS IT WAS PROVEN AGAINST (2026-11-15,
+  // each applied to programs/ under a restore trap, programs/ byte-identical
+  // afterwards):
+  //   (M1) the threshold compared against POST-trade reserves — `swap` passing
+  //        `sol_res.saturating_add(amount_in)` to the helper: the "pre-trade"
+  //        check below fails; and on localnet, against the mutated build,
+  //        tests/big-red.ts's "the swap that CROSSES the line…" spec fails
+  //        (the creator's vault received 13,719,605 — the LARGE 5 bps — where
+  //        the STANDARD leg is 137,196,050). The Rust units CANNOT see this
+  //        one: the mutation is at the handler's call site, which no host
+  //        test executes. That spec first passed against the mutant, because
+  //        it crossed by only half a SOL; it now overshoots by 25 and asserts
+  //        that even the weakest post-trade reading would say LARGE.
+  //   (M2) the tier applied to an UN-GRADUATED pool — `graduated &&` dropped
+  //        from `swap_tier_is_large`: the "scope guard" check below fails,
+  //        and so do sigma-dex's `an_ungraduated_pool_is_never_tiered` and
+  //        sigma-launchpad's `big_red::tier_tests::the_tier_is_computed_from_
+  //        reserves_and_the_stored_flag_is_ignored`. (The FEE such a pool
+  //        pays would still be Tier 2's — `fee_split` tests `!graduated`
+  //        first — which is the second guard, pinned just below.)
+  // Read off STRIPPED source with the #[cfg(test)] modules cut, so neither a
+  // comment nor a test can answer for the handler.
+  console.log("\n── 4f. The DEX fee tier is derived from the pool's own reserves ──");
+  {
+    const rs = (rel: string): string => {
+      const src = stripComments(readFileSync(join(ROOT, rel), "utf8"), ".rs");
+      const at = src.search(/#\[cfg\(test\)\]\s*mod\s+\w+\s*\{/);
+      return at < 0 ? src : src.slice(0, at);
+    };
+    const bodyOf = (src: string, sig: RegExp): string => {
+      const m = sig.exec(src);
+      if (!m) return "";
+      const open = src.indexOf("{", m.index + m[0].length);
+      if (open < 0) return "";
+      let depth = 0;
+      for (let i = open; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}" && --depth === 0) return src.slice(open + 1, i);
+      }
+      return "";
+    };
+    const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
+    const dexC = rs("programs/sigma-dex/src/constants.rs");
+    const dexL = rs("programs/sigma-dex/src/lib.rs");
+    const dexState = rs("programs/sigma-dex/src/state.rs");
+    const lpL = rs("programs/sigma-launchpad/src/lib.rs");
+    const lpBigRed = rs("programs/sigma-launchpad/src/big_red.rs");
+
+    // ── The constant: lamports, compiled, one number ──
+    const T = /pub const LARGE_TIER_MARKET_CAP_LAMPORTS: u64 = ([0-9_]+);/.exec(dexC)?.[1]?.replace(/_/g, "") ?? null;
+    check(
+      T === "170455000000000" && BigInt(T) === 170_455n * 1_000_000_000n,
+      `LARGE_TIER_MARKET_CAP_LAMPORTS is 170,455 SOL in lamports (${T}) — a named, compiled u64, no dollar figure on chain`
+    );
+    const rawConst = readFileSync(DEX_RS, "utf8");
+    check(
+      /roughly \$15M at\s+(?:\/\/\/\s*)?about \$88\/SOL/.test(rawConst) && /November 2026/.test(rawConst) && /Pyth/.test(rawConst),
+      "and its comment records the basis — roughly $15M at about $88/SOL, November 2026 — and that it is revisited when Pyth lands"
+    );
+
+    // ── The comparison: cross-multiplied in u128, false on an empty side ──
+    const isLarge = flat(bodyOf(dexC, /pub const fn is_large_cap\(supply: u64, sol_reserves: u64, token_reserves: u64\) -> bool/));
+    check(
+      isLarge ===
+        "if sol_reserves == 0 || token_reserves == 0 { return false; } (supply as u128) * (sol_reserves as u128) >= (LARGE_TIER_MARKET_CAP_LAMPORTS as u128) * (token_reserves as u128)",
+      "is_large_cap(supply, sol_reserves, token_reserves) is the cross-multiplication `supply × sol ≥ threshold × token` in u128 — no division — and false when either reserve is 0",
+      `body: ${isLarge || "(fn not found with that exact signature)"}`
+    );
+    // ── The scope guard (M2) ──
+    const tierFn = flat(bodyOf(dexC, /pub const fn swap_tier_is_large\(\s*graduated: bool,\s*is_quote: bool,\s*supply: u64,\s*sol_reserves: u64,\s*token_reserves: u64,?\s*\) -> bool/));
+    check(
+      tierFn === "graduated && !is_quote && is_large_cap(supply, sol_reserves, token_reserves)",
+      "the scope guard: swap_tier_is_large is `graduated && !is_quote && is_large_cap(..)` — a pool Sigma did not launch and a pair pool never reach the tier maths (M2)",
+      `body: ${tierFn || "(fn not found with that exact signature)"}`
+    );
+    // ── fee_split itself did not move ──
+    const feeSplit = flat(bodyOf(dexC, /pub const fn fee_split\(large_cap: bool, graduated: bool\) -> FeeSplit/));
+    check(
+      /^if !graduated \{ FeeSplit \{ total: TIER2_FEE_BPS, creator: TIER2_CREATOR_FEE_BPS, referral: TIER2_REFERRAL_FEE_BPS, house: TIER2_HOUSE_FEE_BPS, lp: TIER2_LP_FEE_BPS, \} \} else if large_cap \{ FeeSplit \{ total: LARGE_FEE_BPS, creator: LARGE_CREATOR_FEE_BPS, referral: LARGE_REFERRAL_FEE_BPS, house: LARGE_HOUSE_FEE_BPS, lp: LARGE_LP_FEE_BPS, \} \} else \{ FeeSplit \{ total: DEFAULT_FEE_BPS, creator: STD_CREATOR_FEE_BPS, referral: STD_REFERRAL_FEE_BPS, house: STD_HOUSE_FEE_BPS, lp: STD_LP_FEE_BPS, \} \}$/.test(feeSplit),
+      "fee_split(large_cap: bool, graduated: bool) keeps its signature and its three arms — !graduated → TIER 2 FIRST, then LARGE, then STANDARD; only the bool it is handed changed"
+    );
+    check(
+      rustConst(DEX_RS, "TIER2_FEE_BPS") === 70 && rustConst(DEX_RS, "TIER2_CREATOR_FEE_BPS") === 0 && rustConst(DEX_RS, "TIER2_REFERRAL_FEE_BPS") === 20 &&
+        rustConst(DEX_RS, "TIER2_HOUSE_FEE_BPS") === 50 && rustConst(DEX_RS, "TIER2_LP_FEE_BPS") === 0 &&
+        FEE_TIERS.nonplatform_solana.totalBps === 70 && FEE_TIERS.nonplatform_solana.split.referral === 20 && FEE_TIERS.nonplatform_solana.split.house === 50 &&
+        FEE_TIERS.nonplatform_evm.totalBps === 50 && FEE_TIERS.nonplatform_evm.split.referral === 10 && FEE_TIERS.nonplatform_evm.split.house === 40,
+      "and the schedule for a token Sigma did NOT launch is where it was: Solana 0.70% (referral 20 + Sigma 50, no creator, no LP) in the program and in fees.ts; EVM 0.50% (referral 10 + Sigma 40) in fees.ts — no contract charges it"
+    );
+
+    // ── swap: the tier from the PRE-TRADE reserves and the live supply (M1) ──
+    const swap = bodyOf(dexL, /pub fn swap<'info>\(/);
+    const swapF = flat(swap);
+    const readAt = swapF.indexOf("let (sol_res, token_res, graduated, creator_key) = { let p = &ctx.accounts.pool; (p.sol_reserves, p.token_reserves, p.graduated, p.creator) };");
+    const emptyAt = swapF.indexOf("require!(sol_res > 0 && token_res > 0, DexError::EmptyPool);");
+    const quoteAt = swapF.indexOf("let is_quote = !ctx.accounts.pool_quote.data_is_empty();");
+    const tierAt = swapF.indexOf("let large_cap = swap_tier_is_large( graduated, is_quote, ctx.accounts.token_mint.supply, sol_res, token_res, ); let split = fee_split(large_cap, graduated);");
+    const firstMove = Math.min(
+      ...[/pay_from_user\(/, /pay_from_pool\(/, /transfer_pool_token\(/, /credit_leg_from_\w+\(/, /\.sol_reserves = /, /\.token_reserves = /]
+        .map((re) => swapF.search(re))
+        .filter((i) => i >= 0)
+    );
+    check(
+      readAt >= 0 && readAt < emptyAt && emptyAt < quoteAt && quoteAt < tierAt && tierAt < firstMove &&
+        (swapF.match(/swap_tier_is_large\(/g) ?? []).length === 1 && (swapF.match(/\bfee_split\(/g) ?? []).length === 1 &&
+        !/(?<![.\w])(?:sol_res|token_res|large_cap|split)\s*(?:[-+*\/]?=)(?![=>])/.test(swapF.replace("let large_cap = swap_tier_is_large(", "").replace("let split = fee_split(", "")) &&
+        (swapF.match(/let \(sol_res, token_res/g) ?? []).length === 1 && !/let (?:mut )?(?:sol_res|token_res|large_cap|split)\b/.test(swapF.replace("let large_cap = swap_tier_is_large(", "").replace("let split = fee_split(", "")),
+      "swap decides the tier ONCE, from the stored reserves it read at the top (`sol_res`, `token_res` — never reassigned) and `token_mint.supply`, after the EmptyPool refusal and BEFORE any transfer or reserve write: the PRE-TRADE tier (M1)",
+      `read@${readAt} empty@${emptyAt} is_quote@${quoteAt} tier@${tierAt} first transfer/reserve write@${firstMove}`
+    );
+    // ── Nothing prices off the stored flag any more ──
+    const flagReads = (src: string): string[] => [...src.matchAll(/[^\n]*\.large_cap\b[^\n]*/g)].map((m) => m[0].trim());
+    const dexReads = flagReads(dexL);
+    check(
+      dexReads.length === 1 && /^p\.large_cap = false;/.test(dexReads[0]) && flagReads(lpL).length === 0 && flagReads(lpBigRed).length === 0 &&
+        flagReads(rs("programs/sigma-fee-sharing/src/lib.rs")).length === 0,
+      "`Pool.large_cap` is touched by exactly ONE line on chain — init_pool's `p.large_cap = false` — and READ by none: not the DEX, not the launchpad (Big Red), not the fee program",
+      `sigma-dex: ${JSON.stringify(dexReads)} · sigma-launchpad lib.rs: ${JSON.stringify(flagReads(lpL))} · big_red.rs: ${JSON.stringify(flagReads(lpBigRed))}`
+    );
+    check(
+      /pub fee_bps: u16,/.test(dexState) && /pub large_cap: bool,\s*pub auth_bump: u8,\s*pub bump: u8,/.test(dexState) &&
+        JSON.stringify([...dexL.matchAll(/[^\n]*(?<!default_)\bfee_bps\b[^\n]*/g)].map((m) => m[0].trim()).filter((l) => !/pub fee_bps: u16,|default_fee_bps: (?:u16|Option<u16>)/.test(l))) ===
+          JSON.stringify(["p.fee_bps = cfg.default_fee_bps;"]),
+      "the Pool layout is unchanged (fee_bps and large_cap still sit where they sat, before the two bumps) and `fee_bps` is written once, at init_pool, and read by nothing"
+    );
+    // ── set_pool_tier refuses; the event is never emitted ──
+    const setTier = flat(bodyOf(dexL, /pub fn set_pool_tier\(_ctx: Context<SetPoolTier>, large_cap: bool\) -> Result<\(\)>/));
+    const dexEvents = rs("programs/sigma-dex/src/events.rs");
+    check(
+      setTier === "let _ = large_cap; err!(DexError::TierIsReserveDerived)" && !/emit!\(PoolTierChanged/.test(dexL) &&
+        /pub struct PoolTierChanged \{\s*pub pool: Pubkey,\s*pub large_cap: bool,\s*pub fee_bps: u16,\s*\}/.test(dexEvents) &&
+        /pub struct SetPoolTier<'info> \{[\s\S]*?has_one = authority[\s\S]*?pub authority: Signer<'info>,\s*\}/.test(dexL),
+      "set_pool_tier cannot affect a fee: its whole body is the refusal `TierIsReserveDerived` — it writes nothing and emits nothing — while its name, its `large_cap` argument, its authority-gated accounts and the PoolTierChanged definition stay on the wire (the deployed IDL is append-only)",
+      `body: ${setTier || "(fn not found with that exact signature)"}`
+    );
+    // ── The rounding rule ──
+    const feeTotal = flat(bodyOf(dexC, /pub const fn trade_fee_total\(sol_leg: u64, total_bps: u16, graduated: bool\) -> Option<u64>/));
+    const computeFees = flat(bodyOf(dexL, /\nfn compute_fees\(\s*sol_leg: u64,\s*split: &FeeSplit,\s*has_creator: bool,\s*referrer: Referrer,\s*graduated: bool,?\s*\) -> Result<FeeAmounts>/));
+    check(
+      feeTotal.startsWith("let num = (sol_leg as u128) * (total_bps as u128); let den = BPS_DENOMINATOR as u128; let v = if graduated { (num + den - 1) / den } else { num / den };") &&
+        computeFees.startsWith("let total = trade_fee_total(sol_leg, split.total, graduated).ok_or(DexError::MathOverflow)?; let mut creator = bps_of(sol_leg, split.creator)?; let mut referral = bps_of(sol_leg, split.referral)?; let mut house = bps_of(sol_leg, split.house)?;") &&
+        /let lp = total\.checked_sub\(non_lp\)\.ok_or\(DexError::MathOverflow\)\?;/.test(computeFees) &&
+        (swapF.match(/compute_fees\((?:amount_in|out_gross), &split, has_creator, referrer_kind, graduated\)\?/g) ?? []).length === 2 &&
+        /\(amount as u128\)\s*\.checked_mul\(bps as u128\)\s*\.ok_or\(DexError::MathOverflow\)\?\s*\/ BPS_DENOMINATOR as u128/.test(bodyOf(dexL, /\nfn bps_of\(amount: u64, bps: u16\) -> Result<u64>/)),
+      "the TOTAL fee is rounded UP on a Sigma-launched pool — ceil(leg × total_bps / 10,000) — and floored on the Tier 2 arm as before; creator, referral and Sigma stay floored (bps_of) and LP = total − the others, on the buy leg and the sell leg alike",
+      `trade_fee_total: ${feeTotal.slice(0, 160) || "(not found)"} · compute_fees: ${computeFees.slice(0, 120) || "(not found)"}`
+    );
+    check(
+      /let trader_net = out_gross\.checked_sub\(fees\.total\)\.ok_or\(DexError::MathOverflow\)\?;\s*require!\(trader_net > 0, DexError::ZeroOutput\);/.test(swap),
+      "and a sale the rounded-up fee would take WHOLE (gross output of one base unit) is refused as a zero-output sale, not filled for nothing"
+    );
+
+    // ── Big Red prices its buys with the SAME helper, per leg ──
+    const exec = bodyOf(lpL, /pub fn execute_big_red<'info>\(/);
+    const execF = flat(exec);
+    const gateAt = execF.indexOf("let pool_is_quote = !ctx.accounts.pool_quote.data_is_empty(); let large_cap = big_red::pool_is_large(&pool0, pool_is_quote, ctx.accounts.mint.supply);");
+    const autoAt = execF.indexOf("let manual = if !auto_fired && threshold_met && !large_cap {");
+    const legAAt = execF.indexOf("big_red::expected_buy_out(buyback_sol, sr, tr, large_cap, pool0.graduated)?;");
+    const legBAt = execF.indexOf("let pool1 = read_pool(&ctx.accounts.pool.to_account_info())?; ctx.accounts.mint.reload()?; let large_b = big_red::pool_is_large(&pool1, pool_is_quote, ctx.accounts.mint.supply); let (sr, tr) = (pool1.sol_reserves, pool1.token_reserves); let quote = big_red::expected_buy_out(lp_buy_sol, sr, tr, large_b, pool1.graduated)?;");
+    const firstCpi = execF.indexOf("sigma_dex::cpi::swap(");
+    check(
+      flat(bodyOf(lpBigRed, /pub fn pool_is_large\(pool: &Pool, is_quote: bool, supply: u64\) -> bool/)) ===
+        "swap_tier_is_large(pool.graduated, is_quote, supply, pool.sol_reserves, pool.token_reserves)" &&
+        /use sigma_dex::constants::\{fee_split, swap_tier_is_large, trade_fee_total\};/.test(lpBigRed) &&
+        gateAt >= 0 && gateAt < autoAt && autoAt < legAAt && legAAt < firstCpi && firstCpi < legBAt &&
+        (execF.match(/big_red::pool_is_large\(/g) ?? []).length === 2 && (execF.match(/big_red::expected_buy_out\(/g) ?? []).length === 2,
+      "Big Red computes the SAME tier with the DEX's own helper from the reserves it reads plus the mint's supply: once before LEG A (which is also what the permissionless AUTO gate keys on — `!large_cap`), and AGAIN for LEG B from the pool re-read and the mint reloaded after LEG A moved the reserves",
+      `gate@${gateAt} auto@${autoAt} legA@${legAAt} first swap CPI@${firstCpi} legB@${legBAt}`
+    );
+    const expected = flat(bodyOf(lpBigRed, /pub fn expected_buy_out\(\s*sol_in: u64,\s*sol_res: u64,\s*token_res: u64,\s*large_cap: bool,\s*graduated: bool,?\s*\) -> Result<u64>/));
+    check(
+      expected ===
+        "let total_bps = fee_split(large_cap, graduated).total; let fee = trade_fee_total(sol_in, total_bps, graduated).ok_or(LaunchpadError::MathOverflow)?; let principal = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?; dex_math::swap_out(sol_res, token_res, principal, 0).map_err(|_| LaunchpadError::MathOverflow.into())",
+      "and its expected-out uses the DEX's rounded-up total (trade_fee_total), so its minimum-out is never optimistic by a lamport against what the swap delivers",
+      `body: ${expected || "(fn not found with that exact signature)"}`
+    );
+
+    // ── The mirrors, and the fixtures that no longer flip a flag ──
+    const tierLib = existsSync(join(ROOT, "tests/lib/dex-tier.ts")) ? readFileSync(join(ROOT, "tests/lib/dex-tier.ts"), "utf8") : "";
+    check(
+      /^const LARGE_TIER_MARKET_CAP_LAMPORTS = 170_455_000_000_000;$/m.test(tierLib) &&
+        /if \(solReserves === 0n \|\| tokenReserves === 0n\) return false;\s*return supply \* solReserves >= LARGE_TIER_CAP \* tokenReserves;/.test(tierLib),
+      "tests/lib/dex-tier.ts mirrors the constant (verify-test-constants compares the value) and the comparison, bit for bit"
+    );
+    const testFiles = readdirSync(join(ROOT, "tests")).filter((f) => f.endsWith(".ts"));
+    const setCalls = [...testFiles.map((f) => `tests/${f}`), "scripts/launchpad-e2e.ts"]
+      .map((rel) => [rel, (stripComments(readFileSync(join(ROOT, rel), "utf8")).match(/\.setPoolTier\(/g) ?? []).length] as const)
+      .filter(([, n]) => n > 0);
+    const bigRedSpec = readFileSync(join(ROOT, "tests/big-red.ts"), "utf8");
+    check(
+      JSON.stringify(setCalls) === JSON.stringify([["tests/big-red.ts", 1], ["scripts/launchpad-e2e.ts", 1]]) &&
+        /assert\.match\(msg, \/TierIsReserveDerived\|6034\|0x1792\//.test(bigRedSpec) &&
+        /tierRefused = \/TierIsReserveDerived\|6034\|0x1792\//.test(readFileSync(join(ROOT, "scripts/launchpad-e2e.ts"), "utf8")) &&
+        !/setLargeTier\(/.test(stripComments(bigRedSpec)),
+      "no localnet spec reaches the LARGE tier through set_pool_tier any more: the only two calls left (tests/big-red.ts, scripts/launchpad-e2e.ts) assert its REFUSAL, and every LARGE-tier fixture buys the pool across the line",
+      `setPoolTier call sites: ${JSON.stringify(setCalls)}`
+    );
+    check(
+      ["the swap that CROSSES the line is charged the PRE-TRADE tier", "the NEXT swap is charged 0.30% with the LARGE legs", "a SELL that drops the cap back UNDER the line is charged the LARGE tier (pre-trade)",
+        "BIG RED above the line: a permissionless AUTO fire is REFUSED", "BIG RED under the line again", "a QUOTE pool is PINNED TO STANDARD"].every((t) => bigRedSpec.includes(`it("${t}`)) &&
+        /it\("LARGE tier BY RESERVES/.test(readFileSync(join(ROOT, "tests/fee-sharing.ts"), "utf8")) &&
+        /it\("the split pool follows the tier/.test(readFileSync(join(ROOT, "tests/fee-split.ts"), "utf8")),
+      "and the lamport-level proofs exist where trades are: the crossing swap, the next one, the sell back through the line, Big Red on both sides, a quote pool pinned, a handed-over pool and a split pool following the tier (tests/big-red.ts, tests/fee-sharing.ts, tests/fee-split.ts)"
+    );
+
+    // ── The client mirror (src/** — read, never edited from here) ──
+    const clientPath = join(ROOT, "src/lib/solana/dexPoolDecode.ts");
+    const client = existsSync(clientPath) ? stripComments(readFileSync(clientPath, "utf8")) : "";
+    const clientT = /export const LARGE_TIER_MARKET_CAP_LAMPORTS = ([0-9_]+)n;/.exec(client)?.[1]?.replace(/_/g, "") ?? null;
+    check(
+      clientT !== null && clientT === T,
+      `the client's quote maths mirrors the SAME constant (src/lib/solana/dexPoolDecode.ts LARGE_TIER_MARKET_CAP_LAMPORTS = ${clientT}) — a quote priced at another line is off by 1% at the boundary`
+    );
+    check(
+      /return supply \* solReserves >= LARGE_TIER_MARKET_CAP_LAMPORTS \* tokenReserves;/.test(client) &&
+        /if \(!pool\.graduated \|\| isQuotePool \|\| supply === null\) return false;/.test(client),
+      "and the same rule with the same scope guard: cross-multiplied, `>=`, never for an un-graduated pool or a pair pool (and STANDARD — the higher fee — when the supply could not be read)"
+    );
+
+    // ── The decision is written down where the flag + keeper decision lived ──
+    const pivotDoc = existsSync(join(ROOT, "docs/fee-split-pivot-2026-10-11.md")) ? readFileSync(join(ROOT, "docs/fee-split-pivot-2026-10-11.md"), "utf8") : "";
+    const pairsDoc = existsSync(join(ROOT, "docs/custom-pairs.md")) ? readFileSync(join(ROOT, "docs/custom-pairs.md"), "utf8") : "";
+    check(
+      [pivotDoc, pairsDoc].every((d) => /LARGE_TIER_MARKET_CAP_LAMPORTS/.test(d) && /170,455 SOL/.test(d) && /\$88\/SOL/.test(d) && /TierIsReserveDerived/.test(d) && /D24/.test(d)),
+      "docs/fee-split-pivot-2026-10-11.md and docs/custom-pairs.md both record it: the rule, the constant and its ~$88/SOL basis, set_pool_tier's refusal, and the OPEN conflict with SELL_RATE_LIMITER_SPEC.md D24 (the 404's cap-invariant 130 bps)"
     );
   }
 

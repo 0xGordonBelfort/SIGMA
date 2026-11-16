@@ -38,7 +38,7 @@
 // it and the sharing list is paid nothing for those trades. So the hour chip
 // stays (it is this market's own GoldConfig.hour_utc, the value the trade
 // reads) and the sentence prices the hour at the total less the whole leg
-// (`handedOverHourFeeLabelFor`), not at the split's holders-only figure. A
+// (`tierCreatorLegWaivedFeeLabel`), not at the split's holders-only figure. A
 // config with no hour (255) shows no chip and says the total never changes.
 
 import { useCallback, useEffect, useState } from "react";
@@ -51,16 +51,21 @@ import {
   HANDED_OVER_NO_HOUR_INFO,
   badgeChainFrom,
   goldHourFeeLabelFor,
-  handedOverHourFeeLabelFor,
 } from "@/lib/launchpad/badges";
 import { useHandedOver } from "@/lib/feeSharing/useHandedOver";
 import {
   creatorFeeLabelFor,
   holdersFeeLabelFor,
+  tierCreatorFeeLabel,
+  tierCreatorLegWaivedFeeLabel,
+  tierGoldHourTradeFeeLabel,
+  tierHoldersFeeLabel,
+  tierTradeFeeLabel,
   toFeeChain,
   tradeFeeLabelFor,
   type LaunchSplitBps,
 } from "@/lib/launchpad/fees";
+import { useLaunchFeeTier } from "@/lib/launchpad/useLaunchFeeTier";
 import { MAX_HOUR_UTC, buildClaimInstruction, buildEnrollInstruction, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
 import { readGoldRewards, type GoldRewardsSnapshot } from "@/lib/gold/read";
@@ -94,6 +99,7 @@ export function GoldRewardsBlock({
   const [busy, setBusy] = useState<"enroll" | "claim" | null>(null);
   const [note, setNote] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
+  const tier = useLaunchFeeTier(mint, toFeeChain(chain));
   // Asked only once the chain says this IS a Gold market — the one case in
   // which the block prints a split or an hour that a handover would falsify.
   const handedOver = useHandedOver(solana && snap ? mint : null);
@@ -166,15 +172,15 @@ export function GoldRewardsBlock({
   // The figures the copy prints, from the row's split: the holders share and
   // the hour's price on a split launch; the whole creator leg and the legacy
   // hour on a pre-pivot Gold launch.
-  const feeChain = toFeeChain(chain);
-  const badgeChain = badgeChainFrom(chain);
-  const reflectedLabel = split ? holdersFeeLabelFor(feeChain, split) : creatorFeeLabelFor(feeChain);
-  const totalLabel = tradeFeeLabelFor(feeChain);
-  const hourLabel = goldHourFeeLabelFor(badgeChain, split ?? null);
+  // Priced at the tier the coin TRADES at (useLaunchFeeTier): on a large pool
+  // the total is 0.30% and the creator leg 0.05%, not the bonding figures.
+  const reflectedLabel = split ? tierHoldersFeeLabel(tier, split) : tierCreatorFeeLabel(tier);
+  const totalLabel = tierTradeFeeLabel(tier);
+  const hourLabel = split ? tierGoldHourTradeFeeLabel(tier, split) : tierCreatorLegWaivedFeeLabel(tier);
   // A handed-over coin: does it have an hour at all, and what a trade costs
   // inside it — the total less the WHOLE creator leg.
   const hasHour = Number.isInteger(config.hourUtc) && config.hourUtc >= 0 && config.hourUtc <= MAX_HOUR_UTC;
-  const handedOverHourLabel = handedOverHourFeeLabelFor(badgeChain);
+  const handedOverHourLabel = tierCreatorLegWaivedFeeLabel(tier);
 
   const act = async (kind: "enroll" | "claim") => {
     if (!viewer) return;

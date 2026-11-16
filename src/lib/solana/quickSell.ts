@@ -18,7 +18,7 @@ import {
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 import { quoteSellTokensForSol } from "./marketDecode";
-import { quoteDexSellTokensForSol } from "./dexPoolDecode";
+import { quoteDexSellTokensForSol, dexQuotePool, type DexPoolState } from "./dexPoolDecode";
 
 /**
  * The owner's ASSOCIATED token account for `mint`, derived under the token
@@ -104,11 +104,9 @@ export interface QuickSellVenues {
     virtualSol: bigint;
     virtualToken: bigint;
   } | null>;
-  fetchPool: (mint: PublicKey) => Promise<{
-    solReserves: bigint;
-    tokenReserves: bigint;
-    largeCap: boolean;
-  } | null>;
+  /** The pool with its COMPUTED fee tier (useSigmaDex.fetchPoolState) — the
+   *  sale is sized at the tier the chain charges, from reserves + supply. */
+  fetchPoolState: (mint: PublicKey) => Promise<DexPoolState | null>;
 }
 
 /**
@@ -134,9 +132,9 @@ export async function quoteSellTokensForTargetSol(
   if (targetLamports <= 0n) return 0n;
   try {
     if (isAmm) {
-      const pool = await venues.fetchPool(mint);
-      if (!pool) return 0n;
-      return quoteDexSellTokensForSol(pool, targetLamports);
+      const state = await venues.fetchPoolState(mint);
+      if (!state) return 0n;
+      return quoteDexSellTokensForSol(dexQuotePool(state), targetLamports);
     }
     const market = await venues.fetchMarket(mint);
     if (!market) return 0n;

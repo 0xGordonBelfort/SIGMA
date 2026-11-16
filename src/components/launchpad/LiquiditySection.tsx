@@ -1476,8 +1476,8 @@ function LiquidityActionDrawer({
   const isAdd = mode === "add";
 
   // ── LP economics — single source of truth: fees.ts ───────────────────
-  // Full-range constant-product only. The LP fee comes from the token's
-  // market-cap DEX tier (0.20%, the same under and above $15M) via
+  // Full-range constant-product only. The LP fee comes from the pool's DEX
+  // tier (0.20%, the same in the standard and the large tier) via
   // resolveDexTier;
   // the APR is the canonical full-range lpAprPct(...) (identical to the
   // pool/table value).

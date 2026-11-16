@@ -92,7 +92,10 @@ export interface BigRedViewPayload {
   quote: { quoteMint: string; quoteTokenProgram: string; decimals: number } | null;
   pool: {
     graduated: boolean;
-    largeCap: boolean;
+    /** The pool's fee tier RIGHT NOW, computed from its reserves and the
+     *  mint's live supply as the DEX does on every swap (never the stored
+     *  `large_cap` byte, which prices nothing). */
+    largeTier: boolean;
     solReserves: string;
     tokenReserves: string;
     lpMint: string;
@@ -151,7 +154,7 @@ function serialize(
   mintInfo: BigRedViewPayload["mintInfo"],
   goldHourUtc: number | null
 ): BigRedViewPayload {
-  const { market, state, quote, quoteDecimals, pool, dexConfig, plan, rentFloor, vaultLamports } = view;
+  const { market, state, quote, quoteDecimals, pool, poolLargeTier, dexConfig, plan, rentFloor, vaultLamports } = view;
   return {
     creator: market.creator,
     marketStatus: market.status,
@@ -175,7 +178,7 @@ function serialize(
     pool: pool
       ? {
           graduated: pool.graduated,
-          largeCap: pool.largeCap,
+          largeTier: poolLargeTier,
           solReserves: pool.solReserves.toString(),
           tokenReserves: pool.tokenReserves.toString(),
           lpMint: pool.lpMint,

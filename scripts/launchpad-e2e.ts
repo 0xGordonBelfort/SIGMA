@@ -514,16 +514,60 @@ async function main() {
   );
   ok("the standing referrer received nothing", (await balOf(referrer.publicKey)) - rBef === 0);
 
-  // ── 9. keeper flips to LARGE tier — re-assert the new split ──
-  console.log("\n[9] set_pool_tier(large) + BUY (asserts LARGE-tier split)…");
-  await dex.methods
-    .setPoolTier(true)
-    .accounts({ config: dexConfig, pool, tokenMint: mint, authority: payer.publicKey })
-    .rpc();
+  // ── 9. the LARGE tier, reached BY RESERVES — re-assert the new split ──
+  // ⚠️ THIS STEP USED TO CALL `set_pool_tier(true)` AND ASSERT `largeCap ===
+  // true && feeBps === 30`. The DEX no longer prices a swap off that stored
+  // flag (founder, 2026-11-15): on every swap of a launchpad-seeded SOL pool it
+  // computes  market cap = mint supply × sol_reserves ÷ token_reserves  from
+  // the PRE-TRADE reserves and charges LARGE at or above
+  // LARGE_TIER_MARKET_CAP_LAMPORTS (170,455 SOL), STANDARD below. So:
+  //   (a) set_pool_tier must REFUSE (TierIsReserveDerived, 6034) and move nothing;
+  //   (b) the pool is BOUGHT across the line (≈1,650 SOL of buys on a fresh
+  //       pool — the local faucet is unlimited); that buy is charged STANDARD;
+  //   (c) the NEXT buy pays the LARGE split.
+  console.log("\n[9] set_pool_tier is refused; buy across the 170,455 SOL line; BUY (asserts LARGE-tier split)…");
+  let tierRefused = false;
+  try {
+    await dex.methods
+      .setPoolTier(true)
+      .accounts({ config: dexConfig, pool, tokenMint: mint, authority: payer.publicKey })
+      .rpc();
+  } catch (e) {
+    tierRefused = /TierIsReserveDerived|6034|0x1792/.test(String(e) + JSON.stringify((e as any)?.logs ?? []));
+  }
   const pTier: any = await dexAccounts.pool.fetch(pool);
-  ok("pool flipped to large_cap (fee_bps=30)", pTier.largeCap === true && Number(pTier.feeBps) === 30);
+  ok("set_pool_tier refused (TierIsReserveDerived) and the stored flag did not move", tierRefused && pTier.largeCap === false);
+
+  const LARGE_TIER_MARKET_CAP_LAMPORTS = 170_455_000_000_000n; // mirrors sigma-dex::LARGE_TIER_MARKET_CAP_LAMPORTS
+  const supplyOf = async () => (await connection.getAccountInfo(mint, "confirmed"))!.data.readBigUInt64LE(36);
+  const isLarge = async () => {
+    const p: any = await dexAccounts.pool.fetch(pool);
+    const [sr, tr] = [BigInt(p.solReserves.toString()), BigInt(p.tokenReserves.toString())];
+    return (await supplyOf()) * sr >= LARGE_TIER_MARKET_CAP_LAMPORTS * tr;
+  };
+  ok("a fresh pool is far UNDER the line (STANDARD by its reserves)", !(await isLarge()));
+  {
+    const p: any = await dexAccounts.pool.fetch(pool);
+    const [sr, tr] = [BigInt(p.solReserves.toString()), BigInt(p.tokenReserves.toString())];
+    // The line in SOL reserves is sqrt(T × k ÷ supply); aim 5 SOL past it. The
+    // pool keeps amount_in less the 110 bps that leave it on a STANDARD buy.
+    const sqrt = (n: bigint) => { let x = n, y = (x + 1n) / 2n; while (y < x) { x = y; y = (x + n / x) / 2n; } return x; };
+    const target = sqrt((LARGE_TIER_MARKET_CAP_LAMPORTS * sr * tr) / (await supplyOf())) + 5_000_000_000n;
+    const crossing = ((target - sr) * 10_000n) / 9_890n;
+    for (let i = 0; i < 5; i++) await fund(swapper.publicKey, sol(500));
+    tBef = await balOf(treasury.publicKey);
+    await dex.methods
+      .swap(new anchor.BN(crossing.toString()), new anchor.BN(0), true)
+      .accountsPartial(swapAccounts(swapperToken) as any)
+      .remainingAccounts([creatorDexVaultMeta])
+      .signers([swapper])
+      .rpc();
+    ok("the CROSSING buy is charged the PRE-TRADE (STANDARD) house leg",
+      BigInt((await balOf(treasury.publicKey)) - tBef) === (crossing * BigInt(STD.house)) / 10_000n);
+    ok("and it carried the pool over the line (LARGE by its reserves)", await isLarge());
+  }
   tBef = await balOf(treasury.publicKey);
-  cBef = await balOf(creator.publicKey);
+  const vBef = await balOf(creatorDexVaultMeta.pubkey);
   rBef = await balOf(referrer.publicKey);
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
@@ -533,14 +577,15 @@ async function main() {
     .rpc();
   ok("LARGE house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, LARGE.house),
     `exp ${feeOf(buyAmt, LARGE.house)}`);
-  ok("LARGE creator fee → creator", (await balOf(creator.publicKey)) - cBef === feeOf(buyAmt, LARGE.creator),
+  ok("LARGE creator fee → the creator's DEX fee vault", (await balOf(creatorDexVaultMeta.pubkey)) - vBef === feeOf(buyAmt, LARGE.creator),
     `exp ${feeOf(buyAmt, LARGE.creator)}`);
   ok("LARGE referral = 0 (referral bps is 0 in the large tier)",
     (await balOf(referrer.publicKey)) - rBef === 0);
+  ok("the stored flag is STILL false on a pool charging the LARGE tier", (await dexAccounts.pool.fetch(pool) as any).largeCap === false);
 
   console.log("\n✅ FULL LAUNCH CHAIN + FEE DISTRIBUTION PASSED on localnet:");
   console.log("   create_launch → buy(curve) → graduate → init_pool → migrate(seed+lock)");
-  console.log("   → BUY/SELL with creator/referrer/house/LP split → tier flip → LARGE split");
+  console.log("   → BUY/SELL with creator/referrer/house/LP split → bought across the line → LARGE split");
   console.log("   Token trades on the Sigma DEX with on-chain fee distribution. Market:", market.toBase58());
 }
 

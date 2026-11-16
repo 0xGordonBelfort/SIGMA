@@ -6070,7 +6070,7 @@ function DockTokenSemiRedesign({
         }
         const target = BigInt(Math.round(solAmount * LAMPORTS_PER_SOL));
         let tokensIn = await quoteSellTokensForTargetSol(
-          { fetchMarket: sigma.fetchMarket, fetchPool: dex.fetchPool },
+          { fetchMarket: sigma.fetchMarket, fetchPoolState: dex.fetchPoolState },
           mint,
           target,
           boltIsAmm

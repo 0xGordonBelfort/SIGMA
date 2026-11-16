@@ -107,6 +107,7 @@ import {
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
 import { feeVaultMeta, feeVaultPda } from "./lib/fee-vaults";
+import { buyToReach, ceilBps, floorBps, isLargeCap, lineSolReserves, mintSupply, sellToReach } from "./lib/dex-tier";
 
 // Run the firing suites only when sigma_dex is deployed alongside (see header).
 const RUN_FIRING = process.env.BIGRED_FIRING === "1";
@@ -488,20 +489,6 @@ async function executeBigRedRaw(
     .remainingAccounts([feeVaultMeta(creator, dex.programId)])
     .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 })])
     .signers([signer])
-    .rpc();
-}
-
-/** Flip a graduated pool to LARGE tier (keeper-only on the DEX). */
-async function setLargeTier(mint: PublicKey) {
-  return dex.methods
-    .setPoolTier(true)
-    .accountsPartial({
-      config: dexConfig(),
-      pool: poolPda(mint),
-      tokenMint: mint,
-      authority: keeper.publicKey,
-    })
-    .signers([keeper])
     .rpc();
 }
 
@@ -965,28 +952,13 @@ firingDescribe("Big Red V2 — end-to-end firing", () => {
     // It's defensive depth, unreachable through normal config.
   });
 
-  describe("LARGE-tier gate — a size cap can't protect thin-fee pools", () => {
-    it("permissionless AUTO is rejected once the pool is LARGE; keeper MANUAL still works", async () => {
-      const { mint, creator } = await freshFiredReady(7000);
-      await setLargeTier(mint);
-
-      const cranker = Keypair.generate();
-      await airdrop(cranker.publicKey, 5);
-      await expectReject(
-        executeBigRed(cranker, mint, creator.publicKey),
-        "permissionless AUTO must be rejected for a LARGE-tier pool"
-      );
-
-      // The keeper (== config.authority) can still fire it via the MANUAL path.
-      await topUp(keeper, mint, new BN(MIN_MANUAL_REFIRE * 2));
-      await executeBigRed(keeper, mint, creator.publicKey);
-      assert.isAbove(
-        Number(await tokenBal(ataOf(mint, creator.publicKey))),
-        0,
-        "keeper MANUAL fire delivered to the creator"
-      );
-    });
-  });
+  // ⚠️ THE "LARGE-tier gate" SPEC THAT SAT HERE MOVED, AND HOW IT REACHED THE
+  // LARGE TIER IS WHY. It called `set_pool_tier(true)` — an authority flipping
+  // a stored flag. The DEX no longer prices anything off that flag: the tier
+  // is computed on every swap from the pool's reserves and the mint's supply,
+  // and `set_pool_tier` refuses (TierIsReserveDerived, 6034). The gate is now
+  // proven on BOTH sides of the line, on a pool that was BOUGHT across it, in
+  // "the fee tier is DERIVED FROM THE RESERVES" below.
 });
 
 // ── firing-suite helpers ─────────────────────────────────────────────────────
@@ -2811,6 +2783,73 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     );
   });
 
+  // ── A PAIR POOL NEVER TIERS (founder, 2026-11-15) ────────────────────────
+  // The DEX's fee tier is the pool's market cap IN LAMPORTS against a lamport
+  // threshold. A pair pool's `sol_reserves` counts the PAIR ASSET's base
+  // units and there is no pair→SOL price on chain, so the number means
+  // nothing there: `swap_tier_is_large` pins a quote pool to STANDARD before
+  // it looks at a reserve. Proven with a pool whose raw figures are FAR past
+  // the line — 2,000 units of a 9-decimal asset bought in, so the same
+  // arithmetic on a SOL pool would say LARGE — still charging 1.30%.
+  it("a QUOTE pool is PINNED TO STANDARD: bought far past what would be the line on a SOL pool, it still charges creator 0.50% · Sigma 0.60% · total 1.30%", async () => {
+    const { mint, quoteMint, creator, buyer, creatorQuote } = await freshQuoteGraduated(7_000);
+    const payer = (provider.wallet as any).payer as Keypair;
+    const traderQuote = await createAssociatedTokenAccountIdempotent(connection, payer, quoteMint, buyer.publicKey);
+    const traderToken = await createAssociatedTokenAccountIdempotent(connection, payer, mint, buyer.publicKey);
+    const dexTreasuryQuote = await createAssociatedTokenAccountIdempotent(connection, payer, quoteMint, dexTreasury);
+    await fundQuote(quoteMint, traderQuote, 2_100_000_000_000n);
+    const swapQuote = (quoteIn: bigint) =>
+      dex.methods
+        .swap(new BN(quoteIn.toString()), new BN(0), true)
+        .accountsPartial({
+          config: dexConfig(),
+          pool: poolPda(mint),
+          tokenMint: mint,
+          poolToken: ataOf(mint, poolPda(mint), true),
+          user: buyer.publicKey,
+          userToken: traderToken,
+          treasury: dexTreasury,
+          creator: creator.publicKey,
+          referrer: null,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+          poolQuote: poolQuotePda(mint),
+          poolQuoteVault: poolQuoteVaultPda(mint),
+          quoteMint,
+          userQuote: traderQuote,
+          treasuryQuote: dexTreasuryQuote,
+          creatorQuote,
+          referrerQuote: null,
+          quoteTokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .signers([buyer])
+        .rpc();
+    // 2,000 units in: the raw reserves go from ≈85e9 to ≈2,063e9.
+    await swapQuote(2_000_000_000_000n);
+    const p: any = await dexAccount.pool.fetch(poolPda(mint));
+    const supply = await mintSupply(connection, mint);
+    assert.isTrue(
+      isLargeCap(supply, BigInt(p.solReserves.toString()), BigInt(p.tokenReserves.toString())),
+      "fixture: by the raw numbers alone this pool is past the line — only the quote pin keeps it STANDARD"
+    );
+    const creator0 = await tokenBal(creatorQuote);
+    const house0 = await tokenBal(dexTreasuryQuote);
+    const res0 = BigInt(p.solReserves.toString());
+    const QUOTE_IN = 1_000_000_001n; // local — awkward on purpose: the total rounds up
+    await swapQuote(QUOTE_IN);
+    const creatorGain = (await tokenBal(creatorQuote)) - creator0;
+    const houseGain = (await tokenBal(dexTreasuryQuote)) - house0;
+    assert.equal(houseGain, floorBps(QUOTE_IN, 60), "Sigma's 60 bps — the STANDARD leg, not the LARGE tier's 5");
+    assert.equal(creatorGain, floorBps(QUOTE_IN, 40) + floorBps(QUOTE_IN, 10), "the creator's whole 50 bps — not the LARGE tier's 5");
+    const p1: any = await dexAccount.pool.fetch(poolPda(mint));
+    assert.equal(
+      BigInt(p1.solReserves.toString()) - res0,
+      QUOTE_IN - creatorGain - houseGain,
+      "the pool kept principal + the LP leg (which carries the rounded-up lamport: total 13,000,001)"
+    );
+    assert.equal(ceilBps(QUOTE_IN, 130).toString(), "13000001");
+  });
+
   // ── CRITICAL #2 — LP ON A QUOTE POOL MUST BE REDEEMABLE ──────────────────
   // `add_liquidity` branches on `pool_quote`; `remove_liquidity` does not
   // mention it anywhere. It pays the quote side with `debit_pool`, a LAMPORT
@@ -3722,7 +3761,14 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
 
     const p = await dexAccount.pool.fetch(poolPda(mint));
     assert.isTrue(p.graduated, "precondition: the pool is graduated, so it prices at TIER 1");
-    assert.isFalse(p.largeCap, "precondition: STANDARD tier, not LARGE");
+    // The STORED flag is an inert leftover (false on every pool); the tier a
+    // swap pays is computed from the reserves — a fresh pool is ≈411 SOL of
+    // cap against a 170,455 SOL line, so every trade in this block is STANDARD.
+    assert.isFalse(p.largeCap, "the stored flag is never set");
+    assert.isFalse(
+      isLargeCap(await mintSupply(connection, mint), BigInt(p.solReserves.toString()), BigInt(p.tokenReserves.toString())),
+      "precondition: STANDARD tier — the pool's own reserves put it far under the line"
+    );
     assert.equal(p.creator.toBase58(), creator.toBase58(), "precondition: seed_pool recorded the real creator");
 
     trader = Keypair.generate();
@@ -3948,6 +3994,353 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
     );
     const after = await dexAccount.pool.fetch(pool);
     assert.equal(big(after.solReserves), 0n, "and the pool is still empty afterwards");
+  });
+  // ═════════════════════════════════════════════════════════════════════════
+  // THE FEE TIER IS DERIVED FROM THE RESERVES (founder, 2026-11-15)
+  //
+  // On every swap of a pool the launchpad seeded, the DEX computes
+  //     market cap (lamports) = mint supply × sol_reserves ÷ token_reserves
+  // from the PRE-TRADE reserves, and charges LARGE (0.30%: creator 5, LP 20,
+  // Sigma 5) at or above 170,455 SOL and STANDARD (1.30%: creator 50, LP 20,
+  // Sigma 60) below. No oracle, no keeper, no signature; the stored
+  // `Pool.large_cap` decides nothing and `set_pool_tier` refuses.
+  //
+  // The Rust units pin the arithmetic. What they cannot show is the LAMPORTS:
+  // that the swap which carries the pool over the line is still charged the
+  // tier it started in, that the very next one is charged the other, that a
+  // sell falling back through it is charged LARGE and the one after STANDARD,
+  // and that Big Red — which prices its own buys with the same helper — is
+  // gated and priced correctly on both sides. One pool, bought across the
+  // line for real (≈1,650 SOL of buys; the local faucet is unlimited), read
+  // back after every step. The specs run IN ORDER and share that pool.
+  // ═════════════════════════════════════════════════════════════════════════
+  describe("the fee tier is DERIVED FROM THE RESERVES — one pool bought across the 170,455 SOL line and sold back", () => {
+    const LARGE_HOUSE_FEE_BPS = 5n; // mirrors sigma-dex::LARGE_HOUSE_FEE_BPS
+    const LARGE_CREATOR_FEE_BPS = 5n; // mirrors sigma-dex::LARGE_CREATOR_FEE_BPS
+    const LARGE_FEE_BPS = 30n; // mirrors sigma-dex::LARGE_FEE_BPS
+    const ONE_SOL = BigInt(LAMPORTS_PER_SOL);
+
+    let tMint: PublicKey;
+    let tCreator: PublicKey;
+    let whale: Keypair;
+
+    const state = async () => {
+      const p = await dexAccount.pool.fetch(poolPda(tMint));
+      const supply = await mintSupply(connection, tMint);
+      const solRes = big(p.solReserves);
+      const tokRes = big(p.tokenReserves);
+      return { p, supply, solRes, tokRes, large: isLargeCap(supply, solRes, tokRes), line: lineSolReserves(supply, solRes, tokRes) };
+    };
+
+    /** One AMM swap either way on the plain SOL pool; returns its logs. */
+    async function tierSwap(user: Keypair, amountIn: bigint, solToToken: boolean) {
+      const pool = poolPda(tMint);
+      const sig = await dex.methods
+        .swap(new BN(amountIn.toString()), new BN(0), solToToken)
+        .accountsPartial({
+          config: dexConfig(),
+          pool,
+          tokenMint: tMint,
+          poolToken: ataOf(tMint, pool, true),
+          user: user.publicKey,
+          userToken: ataOf(tMint, user.publicKey),
+          treasury: dexTreasury,
+          creator: tCreator,
+          referrer: null,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+          poolQuote: poolQuotePda(tMint),
+          poolQuoteVault: null,
+          quoteMint: null,
+          userQuote: null,
+          treasuryQuote: null,
+          creatorQuote: null,
+          referrerQuote: null,
+          quoteTokenProgram: null,
+        })
+        .remainingAccounts([feeVaultMeta(tCreator, dex.programId)])
+        .signers([user])
+        .rpc();
+      return logsOf(sig);
+    }
+    async function logsOf(sig: string): Promise<string[]> {
+      for (let i = 0; i < 40; i++) {
+        const t = await connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+        if (t?.meta) return t.meta.logMessages ?? [];
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      assert.fail(`the transaction confirmed (${sig}) but its logs never became readable`);
+    }
+    /** EVERY SwapEvent in a transaction, in order — a Big Red fire carries two. */
+    function swapEventsOf(logs: string[]) {
+      const out: { solToToken: boolean; amountIn: bigint; amountOut: bigint; creatorFee: bigint; referralFee: bigint; houseFee: bigint; lpFee: bigint }[] = [];
+      for (const l of logs) {
+        if (!l.startsWith("Program data: ")) continue;
+        let e: any = null;
+        try {
+          e = dex.coder.events.decode(l.slice("Program data: ".length));
+        } catch {
+          e = null;
+        }
+        if (e?.name?.toLowerCase() !== "swapevent") continue;
+        const d = e.data as any;
+        const f = (snake: string) => d[snake] ?? d[snake.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase())];
+        out.push({
+          solToToken: Boolean(f("sol_to_token")),
+          amountIn: big(f("amount_in")),
+          amountOut: big(f("amount_out")),
+          creatorFee: big(f("creator_fee")),
+          referralFee: big(f("referral_fee")),
+          houseFee: big(f("house_fee")),
+          lpFee: big(f("lp_fee")),
+        });
+      }
+      return out;
+    }
+
+    /** One swap, with every figure it moved measured on chain around it. */
+    async function measured(amountIn: bigint, solToToken: boolean) {
+      const vault = vaultOf(tCreator, dex.programId);
+      const userToken = ataOf(tMint, whale.publicKey);
+      const s0 = await state();
+      const b = { vault: await lamportsOf(vault), house: await lamportsOf(dexTreasury), tok: await tokenBal(userToken) };
+      const logs = await tierSwap(whale, amountIn, solToToken);
+      const s1 = await state();
+      const evs = swapEventsOf(logs);
+      assert.lengthOf(evs, 1, "one swap, one SwapEvent");
+      return {
+        pre: s0,
+        post: s1,
+        ev: evs[0],
+        creator: (await lamportsOf(vault)) - b.vault,
+        house: (await lamportsOf(dexTreasury)) - b.house,
+        tokens: (await tokenBal(userToken)) - b.tok,
+      };
+    }
+
+    /** A BUY's whole ledger against one tier, to the lamport. `creatorLeg` is
+     *  the legacy path's leg (this pool has no split): STANDARD floors 40 and
+     *  10 separately and folds the 10 back; LARGE is 5 + 0. */
+    function assertBuy(m: Awaited<ReturnType<typeof measured>>, amountIn: bigint, tier: "standard" | "large", tag: string) {
+      const total = ceilBps(amountIn, tier === "standard" ? DEFAULT_DEX_FEE_BPS : LARGE_FEE_BPS);
+      const creatorLeg =
+        tier === "standard"
+          ? floorBps(amountIn, STD_CREATOR_FEE_BPS) + floorBps(amountIn, STD_REFERRAL_FEE_BPS)
+          : floorBps(amountIn, LARGE_CREATOR_FEE_BPS);
+      const house = floorBps(amountIn, tier === "standard" ? STD_HOUSE_FEE_BPS : LARGE_HOUSE_FEE_BPS);
+      const lp = total - creatorLeg - house;
+      assert.equal(m.ev.amountIn, amountIn, `${tag}: SwapEvent.amount_in`);
+      assert.equal(m.creator, creatorLeg, `${tag}: the creator's DEX fee vault received the ${tier} creator leg`);
+      assert.equal(m.house, house, `${tag}: Sigma received the ${tier} house leg`);
+      assert.deepEqual(
+        [m.ev.creatorFee, m.ev.referralFee, m.ev.houseFee, m.ev.lpFee],
+        [creatorLeg, 0n, house, lp],
+        `${tag}: SwapEvent's four legs are the ${tier} tier's, and the LP leg is total − the others`
+      );
+      assert.equal(m.ev.creatorFee + m.ev.houseFee + m.ev.lpFee, total, `${tag}: the legs are the WHOLE (rounded-up) total`);
+      // The pool keeps principal + lp: amount_in less the two legs that left.
+      assert.equal(m.post.solRes - m.pre.solRes, amountIn - creatorLeg - house, `${tag}: the pool kept principal + the LP leg`);
+      // …and the fill is the fee-free curve on amount_in − total at the
+      // PRE-trade reserves — `math::swap_out`, floored.
+      const principal = amountIn - total;
+      const out = (m.pre.tokRes * principal) / (m.pre.solRes + principal);
+      assert.equal(m.tokens, out, `${tag}: tokens out are the curve's on amount_in − the ${tier} total`);
+      assert.equal(m.pre.tokRes - m.post.tokRes, out, `${tag}: and the token reserve fell by exactly that`);
+    }
+
+    /** A SELL's whole ledger against one tier. The fee is on the gross SOL
+     *  out, which the reserves give exactly. */
+    function assertSell(m: Awaited<ReturnType<typeof measured>>, tokensIn: bigint, tier: "standard" | "large", tag: string) {
+      const og = (m.pre.solRes * tokensIn) / (m.pre.tokRes + tokensIn); // math::swap_out(token_res, sol_res, in)
+      const total = ceilBps(og, tier === "standard" ? DEFAULT_DEX_FEE_BPS : LARGE_FEE_BPS);
+      const creatorLeg =
+        tier === "standard" ? floorBps(og, STD_CREATOR_FEE_BPS) + floorBps(og, STD_REFERRAL_FEE_BPS) : floorBps(og, LARGE_CREATOR_FEE_BPS);
+      const house = floorBps(og, tier === "standard" ? STD_HOUSE_FEE_BPS : LARGE_HOUSE_FEE_BPS);
+      const lp = total - creatorLeg - house;
+      assert.equal(m.creator, creatorLeg, `${tag}: the creator's DEX fee vault received the ${tier} creator leg of the gross`);
+      assert.equal(m.house, house, `${tag}: Sigma received the ${tier} house leg of the gross`);
+      assert.deepEqual([m.ev.creatorFee, m.ev.referralFee, m.ev.houseFee, m.ev.lpFee], [creatorLeg, 0n, house, lp], `${tag}: SwapEvent's legs`);
+      assert.equal(m.ev.amountOut, og - total, `${tag}: the seller received the gross less the ${tier} (rounded-up) total`);
+      assert.equal(m.pre.solRes - m.post.solRes, og - lp, `${tag}: SOL leaving the pool = gross − the LP leg`);
+      assert.equal(m.post.tokRes - m.pre.tokRes, tokensIn, `${tag}: the pool received the tokens`);
+      assert.equal(m.tokens, -tokensIn, `${tag}: the seller moved them`);
+    }
+
+    before(async function () {
+      this.timeout(600_000);
+      const fresh = await freshFiredReady(7_000); // Big Red ENABLED, AUTO armed at 1 SOL of reserves
+      tMint = fresh.mint;
+      tCreator = fresh.creator.publicKey;
+      whale = Keypair.generate();
+      // ≈1,650 SOL of buys carries the pool over the line; fund 2,500.
+      for (let i = 0; i < 5; i++) await airdrop(whale.publicKey, 500);
+      await createAssociatedTokenAccountIdempotent(connection, whale, tMint, whale.publicKey);
+      // Prime the creator's DEX fee vault above its rent floor, so every
+      // delta below is a leg and never a leg plus a one-time top-up.
+      await tierSwap(whale, ONE_SOL, true);
+      assert.isTrue(
+        (await lamportsOf(vaultOf(tCreator, dex.programId))) > BigInt(await connection.getMinimumBalanceForRentExemption(0)),
+        "fixture: the creator's DEX vault is above its floor"
+      );
+    });
+
+    it("a freshly graduated pool is hundreds of times UNDER the line; a ~1,650 SOL buy that stops short of it is charged STANDARD on its whole size", async () => {
+      const s = await state();
+      const cap = (s.supply * s.solRes) / s.tokRes;
+      assert.isFalse(s.large, "a fresh pool is STANDARD");
+      assert.isFalse(s.p.largeCap, "and the stored flag is false, as on every pool");
+      assert.isTrue(cap < 500n * ONE_SOL && cap > 300n * ONE_SOL, `a fresh pool's cap is ≈411 SOL (measured ${cap} lamports) — the line is 170,455 SOL`);
+      assert.equal(s.supply, 1_000_000_000_000_000n, "fixture: the supply is the launch's 1e15");
+      // Aim 0.6 SOL of reserves under the (pre-buy) line. The LP fee this buy
+      // leaves in the pool lifts k, and with it the line, by a further SOL or
+      // two — the next spec reads the real line back.
+      const amount = buyToReach(s.solRes, s.line - (6n * ONE_SOL) / 10n);
+      assert.isTrue(amount > 1_500n * ONE_SOL && amount < 1_800n * ONE_SOL, `the crossing costs about 1,650 SOL of buys (this one: ${amount} lamports)`);
+      const m = await measured(amount, true);
+      assertBuy(m, amount, "standard", "the positioning buy");
+      assert.isFalse(m.post.large, "it stopped short of the line");
+      assert.isTrue(m.post.line - m.post.solRes < 5n * ONE_SOL, "and within a few SOL of it");
+    });
+
+    it("BELOW the line: 1.30% with the STANDARD legs to the lamport — and the TOTAL is rounded UP on an awkward amount (100,000,001 → 1,300,001; the extra lamport is the LP's)", async () => {
+      const exact = await measured(100_000_000n, true);
+      assertBuy(exact, 100_000_000n, "standard", "0.1 SOL");
+      assert.deepEqual([exact.creator, exact.house, exact.ev.lpFee].map(String), ["500000", "600000", "200000"]);
+      const awkward = await measured(100_000_001n, true);
+      assertBuy(awkward, 100_000_001n, "standard", "0.100000001 SOL");
+      assert.deepEqual(
+        [awkward.creator, awkward.house, awkward.ev.lpFee].map(String),
+        ["500000", "600000", "200001"],
+        "floor(1,300,000.013) would be 1,300,000; the total is 1,300,001 and the recipients' legs did not move"
+      );
+      assert.isFalse(awkward.post.large, "still under the line");
+    });
+
+    it("the swap that CROSSES the line is charged the PRE-TRADE tier — STANDARD on its whole size — though it ends above it", async () => {
+      const s = await state();
+      assert.isFalse(s.large, "precondition: under the line");
+      // ⚠️ IT OVERSHOOTS BY 25 SOL ON PURPOSE. The first version of this spec
+      // crossed by half a SOL, and a program that fed `sol_res + amount_in`
+      // into the tier (the POST-trade SOL reserve against the pre-trade token
+      // reserve) PASSED it: from 2 SOL under to 0.5 over, that mixed product
+      // is still under the line. A crossing has to be decisive for the two
+      // readings to disagree — from ~2 under to ~25 over, every post-trade
+      // reading says LARGE and only the pre-trade one says STANDARD.
+      const amount = buyToReach(s.solRes, s.line + 25n * ONE_SOL);
+      assert.isTrue(
+        isLargeCap(s.supply, s.solRes + amount, s.tokRes),
+        "fixture: even the weakest post-trade reading (post-trade SOL against PRE-trade tokens) calls this buy LARGE — so charging it STANDARD proves the tier was the pre-trade one"
+      );
+      const m = await measured(amount, true);
+      assert.isFalse(m.pre.large, "priced from reserves that were under the line");
+      assertBuy(m, amount, "standard", "the crossing buy");
+      assert.isTrue(m.post.large, "and it carried the pool over: supply × sol ≥ 170,455 SOL × token");
+      assert.isFalse(m.post.p.largeCap, "with the stored flag still false — nothing wrote it");
+    });
+
+    it("the NEXT swap is charged 0.30% with the LARGE legs — creator 500,000 · Sigma 500,000 · LP 2,000,000 on 1 SOL — and its total rounds up too (1,000,001 → 3,001)", async () => {
+      const m = await measured(ONE_SOL, true);
+      assert.isTrue(m.pre.large);
+      assertBuy(m, ONE_SOL, "large", "1 SOL above the line");
+      assert.deepEqual([m.creator, m.house, m.ev.lpFee, m.ev.referralFee].map(String), ["500000", "500000", "2000000", "0"]);
+      const awkward = await measured(1_000_001n, true);
+      assertBuy(awkward, 1_000_001n, "large", "1,000,001 lamports above the line");
+      assert.deepEqual([awkward.creator, awkward.house, awkward.ev.lpFee].map(String), ["500", "500", "2001"]);
+    });
+
+    it("set_pool_tier CANNOT change a fee: it refuses the authority (TierIsReserveDerived, 6034) either way, a stranger never gets that far, the stored flag and fee_bps do not move, and the next swap is still LARGE", async () => {
+      const before = await dexAccount.pool.fetch(poolPda(tMint));
+      const call = (who: Keypair, large: boolean) =>
+        dex.methods
+          .setPoolTier(large)
+          .accountsPartial({ config: dexConfig(), pool: poolPda(tMint), tokenMint: tMint, authority: who.publicKey })
+          .signers([who])
+          .rpc();
+      for (const large of [true, false]) {
+        let msg = "";
+        try {
+          await call(keeper, large);
+        } catch (e: any) {
+          msg = `${e?.error?.errorCode?.code ?? ""} ${e?.error?.errorCode?.number ?? ""} ${String(e)} ${(e?.logs ?? []).join("\n")}`;
+        }
+        assert.match(msg, /TierIsReserveDerived|6034|0x1792/, `set_pool_tier(${large}) by the DEX authority must be refused as reserve-derived — got: ${msg.slice(0, 300)}`);
+      }
+      const stranger = Keypair.generate();
+      await airdrop(stranger.publicKey, 1);
+      await expectReject(call(stranger, false), "a stranger is refused by the authority gate, as before");
+      const after = await dexAccount.pool.fetch(poolPda(tMint));
+      assert.equal(after.largeCap, before.largeCap, "the stored flag did not move");
+      assert.isFalse(after.largeCap, "and it is false — on a pool the DEX is charging the LARGE tier");
+      assert.equal(after.feeBps, before.feeBps, "nor did the display fee_bps");
+      const m = await measured(ONE_SOL, true);
+      assert.isTrue(m.pre.large);
+      assertBuy(m, ONE_SOL, "large", "after the refused set_pool_tier calls");
+    });
+
+    it("BIG RED above the line: a permissionless AUTO fire is REFUSED (the gate reads the computed tier), the keeper's MANUAL fire lands, and BOTH of its swaps are priced LARGE", async () => {
+      const s = await state();
+      assert.isTrue(s.large, "precondition: the pool is in the LARGE tier by its reserves");
+      const brs0 = await lpAccount.bigRedState.fetch(bigRedStatePda(tMint));
+      assert.isFalse(brs0.autoFired, "precondition: the AUTO latch is armed");
+      assert.isTrue(big(brs0.targetSol) <= s.solRes, "precondition: the AUTO threshold is met — only the tier stands in the way");
+      const cranker = Keypair.generate();
+      await airdrop(cranker.publicKey, 5);
+      await expectReject(
+        executeBigRed(cranker, tMint, tCreator),
+        "permissionless AUTO must be refused while the pool's reserves put it in the LARGE tier"
+      );
+      const tok0 = await tokenBal(ataOf(tMint, tCreator));
+      await airdrop(keeper.publicKey, 2);
+      const logs = await logsOf(await executeBigRed(keeper, tMint, tCreator));
+      assert.isTrue((await tokenBal(ataOf(tMint, tCreator))) > tok0, "the keeper's MANUAL fire delivered LEG A to the creator");
+      const evs = swapEventsOf(logs);
+      assert.lengthOf(evs, 2, "LEG A's buyback and LEG B's buy");
+      for (const [i, e] of evs.entries()) {
+        assert.isTrue(e.solToToken);
+        assert.equal(e.houseFee, floorBps(e.amountIn, LARGE_HOUSE_FEE_BPS), `leg ${i}: Sigma's leg is the LARGE tier's 5 bps`);
+        assert.equal(e.creatorFee + e.referralFee + e.houseFee + e.lpFee, ceilBps(e.amountIn, LARGE_FEE_BPS), `leg ${i}: 0.30%, rounded up`);
+      }
+      const brs1 = await lpAccount.bigRedState.fetch(bigRedStatePda(tMint));
+      assert.isFalse(brs1.autoFired, "a MANUAL fire does not burn the AUTO latch");
+    });
+
+    it("a SELL that drops the cap back UNDER the line is charged the LARGE tier (pre-trade) on its whole size; the swap after it is 1.30% again — nothing is stored, the tier snaps back", async () => {
+      const s = await state();
+      assert.isTrue(s.large, "precondition: above the line");
+      // Land about 5 SOL of reserves under it.
+      const tokensIn = sellToReach(s.solRes, s.tokRes, s.line - 5n * ONE_SOL);
+      assert.isTrue((await tokenBal(ataOf(tMint, whale.publicKey))) > tokensIn, "fixture: the whale holds enough to sell through the line");
+      const m = await measured(tokensIn, false);
+      assert.isTrue(m.pre.large, "priced from reserves that were above the line");
+      assertSell(m, tokensIn, "large", "the sell through the line");
+      assert.isFalse(m.post.large, "and it carried the pool back under");
+
+      const buy = await measured(ONE_SOL, true);
+      assert.isFalse(buy.pre.large);
+      assertBuy(buy, ONE_SOL, "standard", "the buy after the snap-back");
+      assert.deepEqual([buy.creator, buy.house, buy.ev.lpFee].map(String), ["5000000", "6000000", "2000000"]);
+      const sell = await measured(123_456_789n, false);
+      assertSell(sell, 123_456_789n, "standard", "an awkward sell under the line");
+      assert.isFalse(sell.post.large);
+    });
+
+    it("BIG RED under the line again: the SAME latch a LARGE pool refused now AUTO-fires for a permissionless cranker, and both swaps are priced STANDARD", async () => {
+      const s = await state();
+      assert.isFalse(s.large, "precondition: back in the STANDARD tier by its reserves");
+      await topUp(keeper, tMint, new BN(MIN_MANUAL_REFIRE * 2));
+      const cranker = Keypair.generate();
+      await airdrop(cranker.publicKey, 5);
+      const logs = await logsOf(await executeBigRed(cranker, tMint, tCreator));
+      const evs = swapEventsOf(logs);
+      assert.lengthOf(evs, 2, "LEG A's buyback and LEG B's buy");
+      for (const [i, e] of evs.entries()) {
+        assert.equal(e.houseFee, floorBps(e.amountIn, STD_HOUSE_FEE_BPS), `leg ${i}: Sigma's leg is the STANDARD tier's 60 bps`);
+        assert.equal(e.creatorFee + e.referralFee + e.houseFee + e.lpFee, ceilBps(e.amountIn, DEFAULT_DEX_FEE_BPS), `leg ${i}: 1.30%, rounded up`);
+      }
+      const brs = await lpAccount.bigRedState.fetch(bigRedStatePda(tMint));
+      assert.isTrue(brs.autoFired, "the AUTO one-shot latch is set by the permissionless fire");
+      assert.isFalse((await state()).large, "and the fire (0.5%-of-depth capped) did not carry the pool over the line");
+    });
   });
 });
 

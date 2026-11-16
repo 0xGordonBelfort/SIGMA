@@ -38,10 +38,11 @@ pub struct Pool {
     pub sol_reserves: u64,
     pub token_reserves: u64,
     pub lp_supply: u64,
-    /// Display/mirror of the tier total (125 standard / 30 large). The swap fee
-    /// math derives ALL bps from `large_cap` + constants, not from this field —
-    /// it is kept only so off-chain readers see the current total. Set by
-    /// `init_pool` (default) and `set_pool_tier`.
+    /// INERT DISPLAY LEFTOVER — kept so the account keeps its 126 bytes.
+    /// Written once by `init_pool` (`Config.default_fee_bps`, 130) and by
+    /// nothing else since `set_pool_tier` was retired (2026-11-15). No fee
+    /// math reads it, and it does NOT say what a swap is charged: that is
+    /// computed per swap from the reserves (`constants::swap_tier_is_large`).
     pub fee_bps: u16,
     /// True once seeded by the launchpad graduation (liquidity locked).
     pub graduated: bool,
@@ -51,9 +52,14 @@ pub struct Pool {
     /// that never graduated through the launchpad; their creator share folds to
     /// the House (implements "creator share on our tokens only").
     pub creator: Pubkey,
-    /// Fee tier. false = STANDARD ($69K–$15M, 125 bps); true = LARGE ($15M+,
-    /// 30 bps). Flipped by `set_pool_tier` (authority/keeper) off the indexer's
-    /// USD market cap — the chain can't read USD directly.
+    /// INERT DISPLAY LEFTOVER — NOTHING ON CHAIN READS THIS TO PRICE
+    /// ANYTHING. It was the fee-tier flag an authority/keeper was to flip off
+    /// a USD market cap; the tier is now computed on every swap from the
+    /// pool's own pre-trade reserves and the mint's live supply
+    /// (`constants::swap_tier_is_large`, founder 2026-11-15), and
+    /// `set_pool_tier` refuses, so this byte stays whatever it was — `false`
+    /// on every pool `init_pool` creates. It is kept only because removing it
+    /// would move `auth_bump` and `bump` under every existing pool.
     pub large_cap: bool,
     pub auth_bump: u8,
     pub bump: u8,

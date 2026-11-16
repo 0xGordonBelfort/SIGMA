@@ -32,7 +32,9 @@ pub struct SwapEvent {
     pub lp_fee: u64,
 }
 
-/// Emitted when the authority/keeper flips a pool's fee tier.
+/// RETIRED WITH `set_pool_tier` (2026-11-15) — never emitted any more: the
+/// fee tier is computed per swap from the reserves and nothing flips it. The
+/// definition stays so the deployed IDL's event roster is unchanged.
 #[event]
 pub struct PoolTierChanged {
     pub pool: Pubkey,

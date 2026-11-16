@@ -4284,9 +4284,12 @@ pub mod sigma_launchpad {
     ///   LEG B — a buy + two-sided LP add whose LP is delivered to the creator
     ///           (the complement, `10_000 - big_red_buyback_bps`).
     /// AUTO path is permissionless and fires AT MOST ONCE per token, once the
-    /// pool's SOL reserves cross `big_red_target_sol` — but ONLY for STANDARD-tier
-    /// pools (a LARGE-tier pool's thin fee can't be protected by the size cap, so
-    /// it requires a MANUAL fire). MANUAL path requires the creator (or config
+    /// pool's SOL reserves cross `big_red_target_sol` — but ONLY while the pool
+    /// is in the STANDARD tier (a LARGE-tier pool's thin fee can't be protected
+    /// by the size cap, so it requires a MANUAL fire). The tier is the DEX's
+    /// own per-swap computation from the pool's reserves and the mint's supply
+    /// at the moment of the fire (`big_red::pool_is_large`) — never the stored
+    /// `Pool.large_cap`. MANUAL path requires the creator (or config
     /// authority) and is repeatable, gated by a minimum re-accumulated pot.
     ///
     /// Anti-sandwich: the per-fire size is capped to MAX_BIGRED_POOL_FRACTION_BPS
@@ -4322,8 +4325,8 @@ pub mod sigma_launchpad {
         // Pot = lamports above the vault's rent floor, clamped to a small
         // fraction of pool depth (MAX_BIGRED_POOL_FRACTION_BPS). For a STANDARD
         // pool that keeps the buyback's OWN price impact under the DEX round-trip
-        // fee, so an atomic sandwich is not profitable. LARGE-tier pools (thin
-        // fee) are NOT protected by the cap and are keeper-gated below. Excess
+        // fee, so an atomic sandwich is not profitable. A pool in the LARGE
+        // tier (thin fee) is NOT protected by the cap and is keeper-gated below. Excess
         // over the cap carries forward in the vault for the next fire.
         // ⚠️ THE POT LIVES WHERE buy_v2 PUT IT.
         // On a quote market the creator's fee leg accrued into
@@ -4352,7 +4355,19 @@ pub mod sigma_launchpad {
         // STANDARD-tier pools: a LARGE-tier pool's DEX fee is too thin for the
         // size cap to make a sandwich unprofitable, so LARGE pools must be fired
         // by the creator/keeper (MANUAL).
-        let large_cap = pool0.large_cap;
+        //
+        // ⚠️ `large_cap` IS COMPUTED, NOT READ. It was `pool0.large_cap` — a
+        // stored flag the DEX no longer prices anything from, `false` on every
+        // pool, which would have left this gate permanently open on pools the
+        // DEX charges 30 bps. It is now the tier the DEX will charge the very
+        // next swap: the same helper, the same pre-trade reserves, the same
+        // live supply. A quote pool is never LARGE (the DEX pins it to
+        // STANDARD), decided as the DEX decides it — by its own
+        // ["pool_quote", mint] account, not by this program's quote config.
+        // Why a tier that a trade can move still protects AUTO: constants.rs,
+        // MAX_BIGRED_POOL_FRACTION_BPS.
+        let pool_is_quote = !ctx.accounts.pool_quote.data_is_empty();
+        let large_cap = big_red::pool_is_large(&pool0, pool_is_quote, ctx.accounts.mint.supply);
         let threshold_met = target_sol > 0 && pool0.sol_reserves >= target_sol;
         let is_keeper = ctx.accounts.cranker.key() == creator_key
             || ctx.accounts.cranker.key() == ctx.accounts.config.authority;
@@ -4404,6 +4419,8 @@ pub mod sigma_launchpad {
 
         // ── LEG A: pure buyback → creator's token ATA ──
         if buyback_sol >= MIN_BUY_LAMPORTS {
+            // LEG A is the first swap after `pool0` was read, so `large_cap`
+            // above IS its pre-trade tier.
             let (sr, tr) = (pool0.sol_reserves, pool0.token_reserves);
             let quote =
                 big_red::expected_buy_out(buyback_sol, sr, tr, large_cap, pool0.graduated)?;
@@ -4461,10 +4478,20 @@ pub mod sigma_launchpad {
                 .ok_or(LaunchpadError::MathOverflow)?;
             if lp_buy_sol >= MIN_BUY_LAMPORTS && lp_rest > 0 {
                 // Refresh reserves after LEG A and quote the lp-buy.
+                //
+                // THE TIER IS RECOMPUTED TOO. LEG A was a buy: it can carry the
+                // pool across the line, and the DEX prices this swap from the
+                // reserves as LEG A left them. Reusing LEG A's tier here (as
+                // this line did while the tier was a stored flag) would quote
+                // 130 bps against a 30-bps fill or the reverse. The mint is
+                // reloaded for the same reason the pool is re-read: the DEX
+                // reads the LIVE supply, so this does.
                 let pool1 = read_pool(&ctx.accounts.pool.to_account_info())?;
+                ctx.accounts.mint.reload()?;
+                let large_b = big_red::pool_is_large(&pool1, pool_is_quote, ctx.accounts.mint.supply);
                 let (sr, tr) = (pool1.sol_reserves, pool1.token_reserves);
                 let quote =
-                    big_red::expected_buy_out(lp_buy_sol, sr, tr, large_cap, pool1.graduated)?;
+                    big_red::expected_buy_out(lp_buy_sol, sr, tr, large_b, pool1.graduated)?;
                 let min_out = big_red::floor_with_band(quote)?;
                 sigma_dex::cpi::swap(
                     CpiContext::new_with_signer(

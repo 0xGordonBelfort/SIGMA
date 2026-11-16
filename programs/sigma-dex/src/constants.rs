@@ -71,21 +71,123 @@ pub const BPS_DENOMINATOR: u64 = 10_000;
 /// House" AND THE CODE DID THAT. Both were wrong. The 10 bps is carved out of
 /// the CREATOR's 50, so with no team wallet set it returns to the creator and
 /// Sigma takes exactly its own 60 — never 70. House keeps a folded share only
-/// on a Tier 2 pool, which has no creator to return it to. Market cap
-/// is a USD value the chain can't read directly; tier selection is driven by
-/// the client today (see resolveDexTier in fees.ts). The per-recipient split
-/// IS implemented, not future work: `swap` calls `fee_split(pool.large_cap)`
+/// on a Tier 2 pool, which has no creator to return it to.
+///
+/// ── THE TIER IS COMPUTED PER SWAP FROM THE POOL'S OWN RESERVES (founder,
+/// 2026-11-15) ── It used to be a stored flag (`Pool.large_cap`) that an
+/// authority/keeper was to flip off an off-chain USD market cap, and no keeper
+/// was ever built, so every pool was STANDARD forever. Now `swap` asks
+/// `swap_tier_is_large` below on every trade: no oracle, no keeper, no
+/// authority signature, and the stored flag prices nothing. The per-recipient
+/// split is unchanged: `swap` calls `fee_split(<computed>, pool.graduated)`
 /// then `compute_fees`, and makes SEPARATE creator / referral / house
 /// transfers on both legs; only the `lp` share stays in the pool. The fee math
-/// never reads `pool.fee_bps` — that field is a display mirror of `total` (see
-/// its docblock in state.rs), so the TIER FLAGS are the single source of
-/// truth: `graduated` picks Tier 1 vs Tier 2, and `large_cap` picks STANDARD
-/// vs LARGE inside Tier 1.
+/// never reads `pool.fee_bps` or `pool.large_cap` — both are inert display
+/// leftovers (see their docblocks in state.rs): `graduated` picks Tier 1 vs
+/// Tier 2, and the PRE-TRADE reserves pick STANDARD vs LARGE inside Tier 1.
 pub const DEFAULT_FEE_BPS: u16 = 130; // Tier 1 standard-tier total (1.30%)
 pub const MAX_FEE_BPS: u16 = 500;
 
-/// Market cap (USD) at/above which a pool uses the large-cap tier.
+/// The dollar figure the LARGE tier is MEANT to start at. ⚠️ NOTHING ON CHAIN
+/// READS THIS — the chain has no SOL/USD rate. It is kept as the documented
+/// intent behind `LARGE_TIER_MARKET_CAP_LAMPORTS`, which is the number the
+/// program actually compares against.
 pub const DEX_LARGE_TIER_MARKET_CAP_USD: u64 = 15_000_000;
+
+/// THE LARGE-TIER THRESHOLD: a pool's market cap IN LAMPORTS at or above which
+/// a swap is charged the LARGE split (0.30%) instead of STANDARD (1.30%).
+///
+/// 170,455 SOL. A compiled native constant — NOT a dollar peg, not an
+/// argument, not an account, not a feed. It corresponds to roughly $15M at
+/// about $88/SOL at the time of writing (November 2026 — the same rate the
+/// Zero Capital unlock was tuned at: 340.909 SOL ≈ $30K), and it drifts from
+/// that dollar figure the moment SOL moves. That drift is accepted until the
+/// Pyth integration lands; REVISIT THIS CONSTANT THEN. Until then the only
+/// way it moves is a redeploy of this program AND of sigma-launchpad, which
+/// links this crate and computes the same tier for Big Red.
+pub const LARGE_TIER_MARKET_CAP_LAMPORTS: u64 = 170_455_000_000_000;
+
+/// Is the pool's market cap at or above the LARGE-tier threshold?
+///
+/// `market cap in lamports = supply × sol_reserves ÷ token_reserves` — the
+/// mint's LIVE supply priced at the pool's spot. Compared by CROSS-
+/// MULTIPLICATION, so there is no division, no rounding rule to choose and no
+/// divide-by-zero:
+///
+///     supply × sol_reserves  >=  LARGE_TIER_MARKET_CAP_LAMPORTS × token_reserves
+///
+/// NO OVERFLOW, PROVEN: the left side is u64 × u64 ≤ (2^64 − 1)^2 < 2^128;
+/// the right side is 170_455_000_000_000 (< 2^48) × u64 < 2^112. Both fit a
+/// u128 for EVERY input, so plain `*` cannot wrap (pinned by
+/// `is_large_cap_cannot_overflow`).
+///
+/// FALSE WHEN EITHER RESERVE IS ZERO — an empty pool has no price and
+/// therefore no cap (`swap` refuses it with `EmptyPool` before this is ever
+/// asked; the launchpad's Big Red reads a pool it did not create, so the
+/// helper answers for itself). A zero supply is simply a zero cap: false.
+///
+/// EXACTLY at the threshold is LARGE (`>=`). Supply is the mint's live
+/// supply, so a burn LOWERS the cap — toward the higher fee, never the lower.
+pub const fn is_large_cap(supply: u64, sol_reserves: u64, token_reserves: u64) -> bool {
+    if sol_reserves == 0 || token_reserves == 0 {
+        return false;
+    }
+    (supply as u128) * (sol_reserves as u128)
+        >= (LARGE_TIER_MARKET_CAP_LAMPORTS as u128) * (token_reserves as u128)
+}
+
+/// THE ONE TIER DECISION, shared by `swap` and by the launchpad's Big Red
+/// (which must price its own buys exactly as the swap it is about to make):
+/// the `large_cap` argument `fee_split` takes.
+///
+///   * `graduated` FIRST — only a pool the launchpad seeded (`seed_pool` under
+///     the `migrate` CPI is the sole writer of `Pool.graduated = true`) is a
+///     "launched on Sigma" pool. For every other pool this returns false
+///     WITHOUT looking at a reserve: the tier maths never runs for a token
+///     Sigma did not launch, and `fee_split(_, false)` is Tier 2 whatever
+///     this says.
+///   * `is_quote` — a pair pool's `sol_reserves` counts QUOTE BASE UNITS, not
+///     lamports, and there is no quote→SOL price on chain, so a lamport
+///     threshold means nothing there. PINNED TO STANDARD, always.
+///   * otherwise `is_large_cap` of the reserves the caller passes — which
+///     MUST be the PRE-TRADE reserves: a swap is charged the tier it starts
+///     in for its whole size, and the tier snaps back the moment the cap is
+///     below the line again. Nothing is stored; there is no hysteresis.
+pub const fn swap_tier_is_large(
+    graduated: bool,
+    is_quote: bool,
+    supply: u64,
+    sol_reserves: u64,
+    token_reserves: u64,
+) -> bool {
+    graduated && !is_quote && is_large_cap(supply, sol_reserves, token_reserves)
+}
+
+/// The TOTAL fee a swap charges on its SOL leg.
+///
+/// Sigma-launched pools (`graduated`): ROUNDED UP —
+/// `ceil(sol_leg × total_bps / 10_000)` — the direction the launchpad's curve
+/// and the EVM pool already round (founder, 2026-11-15). The recipient legs
+/// stay floored and `lp = total − the other legs`, so the extra lamport (at
+/// most one) lands in the pool. Never more than `sol_leg`: `total_bps ≤
+/// 10_000`, so `ceil(x × bps / 10_000) ≤ x`.
+///
+/// Every other pool (the Tier 2 arm): FLOORED, exactly as it always was — the
+/// schedule for a token Sigma did not launch is not touched by this change,
+/// rounding included.
+///
+/// `None` only if the result does not fit a u64, which cannot happen for
+/// `total_bps ≤ 10_000`; callers map it to their own overflow error.
+pub const fn trade_fee_total(sol_leg: u64, total_bps: u16, graduated: bool) -> Option<u64> {
+    let num = (sol_leg as u128) * (total_bps as u128);
+    let den = BPS_DENOMINATOR as u128;
+    let v = if graduated { (num + den - 1) / den } else { num / den };
+    if v > u64::MAX as u128 {
+        None
+    } else {
+        Some(v as u64)
+    }
+}
 
 /// TIER 1, STANDARD ($69K–$15M) split (bps), sums to DEFAULT_FEE_BPS.
 ///
@@ -157,9 +259,9 @@ pub const LP_DECIMALS: u8 = 9;
 
 /// Resolved per-recipient fee split (bps of the SOL leg) for a tier. `total`
 /// equals `creator + referral + house + lp`; `swap` derives every fee from
-/// here so `large_cap` is the SINGLE source of truth (no `fee_bps`/`large_cap`
-/// drift). This reads the tier constants above — it does not introduce new
-/// numbers.
+/// here, and the `large_cap` it is selected with is COMPUTED per swap
+/// (`swap_tier_is_large`), never read from the pool's stored flag. This reads
+/// the tier constants above — it does not introduce new numbers.
 pub struct FeeSplit {
     pub total: u16,
     pub creator: u16,
@@ -168,13 +270,15 @@ pub struct FeeSplit {
     pub lp: u16,
 }
 
-/// Pick the tier split from the pool's two flags.
+/// Pick the tier split. `graduated` is the pool's own stored fact;
+/// `large_cap` is what `swap_tier_is_large` computed from the pre-trade
+/// reserves (NOT `Pool.large_cap`, which prices nothing any more).
 ///
 /// GRADUATED FIRST, LARGE-CAP INSIDE: `graduated ? (large_cap ? LARGE : STD)
 /// : TIER2`. An external pool never reaches the large-cap arm, so Tier 2's
 /// 0.70% is real on chain rather than a display-layer claim — and a Tier 2
-/// pool cannot be re-priced by flipping `large_cap` (see `set_pool_tier`,
-/// which now refuses that outright).
+/// pool cannot be re-priced by any market cap (`swap_tier_is_large` is false
+/// for it before a reserve is read, and this arm ignores the flag anyway).
 pub const fn fee_split(large_cap: bool, graduated: bool) -> FeeSplit {
     if !graduated {
         FeeSplit {

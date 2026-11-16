@@ -2429,7 +2429,7 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
 
     const p = await dexAccount.pool.fetch(poolPda(mint), "confirmed");
     assert.isTrue(p.graduated, "the pool is live, so it prices at TIER 1");
-    assert.isFalse(p.largeCap, "STANDARD tier, not LARGE — the LARGE tier's referral is 0 bps");
+    assert.isFalse(p.largeCap, "the stored flag is inert and never set; the tier is computed from the reserves, and a fresh pool (≈411 SOL of cap against a 170,455 SOL line) is STANDARD — the LARGE tier's referral is 0 bps");
     assert.equal(
       p.creator.toBase58(), creator.publicKey.toBase58(),
       "seed_pool recorded the real creator — which is what makes this a SIGMA-LAUNCHED market, " +
