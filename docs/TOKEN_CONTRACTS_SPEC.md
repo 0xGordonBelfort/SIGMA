@@ -223,7 +223,9 @@ Gold and no Big Red is PLAIN** (`contract: null`, no glyph, the dashboard's
   a launch-referral partner (the referral slice is PART of the creator leg,
   §1.6, so it is dropped with it: the whole 0.5 / 0.7 is waived). The
   liquidity and Sigma legs are unchanged. The hour is set at creation and
-  changeable by the creator afterwards (`set_gold_hour` / `setGoldHour`).
+  changeable by the creator afterwards (`set_gold_hour` / `setGoldHour`) —
+  on Solana only until the creator fees are handed over, when it freezes for
+  good (amended 2026-11-16, fee-split pivot §6.9.1b).
 - **Distribution model (D2):** pro-rata by tracked balance via an accumulator
   (`acc_per_share`, 2^64-scaled, the house precedent in
   `claude/bagwork-spec:programs/sigma-bagwork/src/lib.rs` — read it with
@@ -613,6 +615,10 @@ pending: u64, bump`.
   HolderState as `Seed::AccountData` derivations, both writable, both tolerated
   absent); `hour_utc <= 23` else `BadHour`.
 - `set_gold_hour(hour_utc)` — creator-signed, any time; emits `GoldHourSet`.
+  *Amended 2026-11-16:* any time UNTIL the creator fees are handed to a fee
+  sharing list; from then on it is refused (`HourFrozenAtHandover`, 6010) and
+  takes a third account, the launchpad's `["creator_handoff", mint]`
+  (`docs/fee-split-pivot-2026-10-11.md` §6.9.1b).
 - `enroll()` — wallet-signed; creates HolderState (payer = wallet),
   `tracked_balance = current token balance`, `acc_paid = acc_per_share` after
   `sync`; `eligible_supply += tracked_balance`; `holders += 1`.

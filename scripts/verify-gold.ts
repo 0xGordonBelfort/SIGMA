@@ -157,10 +157,38 @@ async function main(): Promise<void> {
       holder: pda.holderStatePda(MINT, WALLET),
       system_program: SYS,
     });
+    // set_gold_hour — THREE accounts since 2026-11-16 (founder decision D4,
+    // pivot doc §6.9.1b): the launchpad's ["creator_handoff", mint] is
+    // appended last, required and read-only, and the hour is frozen once the
+    // launchpad has written a record there. The expected address is derived
+    // HERE from the launchpad's own source (its declare_id! and HANDOFF_SEED),
+    // not through the client helper the builder uses.
+    const lpDeclaredForHandoff = grab(read("programs/sigma-launchpad/src/lib.rs"), new RegExp(`declare_id!\\("(${B58})"\\)`));
+    const lpHandoffSeed = grab(read("programs/sigma-launchpad/src/constants.rs"), /^pub const HANDOFF_SEED: &\[u8\] = b"([^"]*)";/m);
+    check(!!lpDeclaredForHandoff && !!lpHandoffSeed, "the launchpad's declare_id! and HANDOFF_SEED are readable");
+    const HANDOFF =
+      lpDeclaredForHandoff && lpHandoffSeed
+        ? PublicKey.findProgramAddressSync([Buffer.from(lpHandoffSeed), MINT.toBuffer()], new PublicKey(lpDeclaredForHandoff))[0]
+        : SYS;
     compare("set_gold_hour", encode.buildSetGoldHourInstruction({ mint: MINT, creator: CREATOR, hourUtc: 9 }), ixByName("set_gold_hour"), {
       config: pda.goldConfigPda(MINT),
       creator: CREATOR,
+      creator_handoff: HANDOFF,
     });
+    {
+      const accts = ixByName("set_gold_hour").accounts;
+      eq(accts.map((a) => a.name), ["config", "creator", "creator_handoff"], "set_gold_hour's accounts are exactly config · creator · creator_handoff — the handoff record APPENDED LAST (2026-11-16); the two deployed slots did not move");
+      const h = accts[2];
+      check(!!h && !h.writable && !h.signer && !h.optional, "…and creator_handoff is REQUIRED (not optional), read-only and not a signer — it cannot be left out");
+      const hp = h?.pda as { seeds?: { kind: string; value?: number[]; path?: string }[]; program?: { kind: string; value?: number[] } } | undefined;
+      check(
+        !!hp && hp.seeds?.length === 2 &&
+          hp.seeds[0]!.kind === "const" && Buffer.from(hp.seeds[0]!.value ?? []).toString("utf8") === "creator_handoff" &&
+          hp.seeds[1]!.kind === "account" && hp.seeds[1]!.path === "config.mint" &&
+          hp.program?.kind === "const" && !!lpDeclaredForHandoff && new PublicKey(Buffer.from(hp.program.value ?? [])).toBase58() === lpDeclaredForHandoff,
+        "…and the IDL pins it: seeds [\"creator_handoff\", config.mint] under the LAUNCHPAD's program id — no other address can stand in the slot"
+      );
+    }
     eq(Buffer.from(encode.buildSetGoldHourInstruction({ mint: MINT, creator: CREATOR, hourUtc: 23 }).data)[8], 23, "set_gold_hour: hour_utc is the u8 at offset 8");
     eq(ixByName("set_gold_hour").args.map((a) => a.name), ["hour_utc"], "set_gold_hour takes exactly hour_utc");
     compare("sync", encode.buildSyncInstruction({ mint: MINT }), ixByName("sync"), {
@@ -206,8 +234,8 @@ async function main(): Promise<void> {
     // Errors — the names the suite and describeTxError key on.
     eq(
       (goldIdl.errors ?? []).map((e) => `${e.code} ${e.name}`),
-      ["6000 Unauthorized", "6001 NotTransferring", "6002 BadHour", "6003 MintNotHooked", "6004 AlreadyEnrolled", "6005 NothingToClaim", "6006 MathOverflow", "6007 PaperHandsTaxDue", "6008 BadRow", "6009 BadAmount"],
-      "sigma-gold errors are the spec §3 seven, then the paper-hands three APPENDED (6007 PaperHandsTaxDue, 6008 BadRow, 6009 BadAmount) — Rule 2, nothing renumbered"
+      ["6000 Unauthorized", "6001 NotTransferring", "6002 BadHour", "6003 MintNotHooked", "6004 AlreadyEnrolled", "6005 NothingToClaim", "6006 MathOverflow", "6007 PaperHandsTaxDue", "6008 BadRow", "6009 BadAmount", "6010 HourFrozenAtHandover"],
+      "sigma-gold errors are the spec §3 seven, then the paper-hands three APPENDED (6007 PaperHandsTaxDue, 6008 BadRow, 6009 BadAmount), then HourFrozenAtHandover APPENDED LAST (6010, 2026-11-16) — Rule 2, nothing renumbered"
     );
   }
   if (lpIdl) {
@@ -416,6 +444,87 @@ async function main(): Promise<void> {
     const seedV = grab(src, /pub const (?:GOLD_)?VAULT_SEED: &\[u8\] = b"(gold_vault)"/);
     check(seedC === "gold" && seedV === "gold_vault", `${name} spells the seeds "gold" / "gold_vault"`);
   }
+  /* ── 3b. The hour is frozen at the fee handover (D4, 2026-11-16) ──── */
+  // docs/fee-split-pivot-2026-10-11.md §6.9.1b. Read from the SOURCE: the IDL
+  // pins above say the slot exists and where it points; these say the handler
+  // actually refuses on it, and that nothing else can move the hour.
+  console.log("\n── 3b. The Golden Hour freezes at the fee handover ──");
+  {
+    const stripRs = (src: string | null): string => (src ?? "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    const cutTests = (src: string): string => {
+      const at = src.indexOf("#[cfg(test)]");
+      return at < 0 ? src : src.slice(0, at);
+    };
+    const lib = stripRs(goldLib);
+    const consts = stripRs(goldConst);
+    const errs = stripRs(read("programs/sigma-gold/src/errors.rs"));
+    const mathSrc = cutTests(stripRs(read("programs/sigma-gold/src/math.rs")));
+    const lpConsts = stripRs(lpConst);
+    const seedOf = (src: string, name: string): string | null => new RegExp(`pub const ${name}: &\\[u8\\] = b"([^"]*)";`).exec(src)?.[1] ?? null;
+    const goldSeed = seedOf(consts, "LAUNCHPAD_HANDOFF_SEED");
+    const lpSeed = seedOf(lpConsts, "HANDOFF_SEED");
+    check(
+      goldSeed !== null && goldSeed === lpSeed && goldSeed === "creator_handoff",
+      "sigma-gold LAUNCHPAD_HANDOFF_SEED == the launchpad's HANDOFF_SEED (b\"creator_handoff\") — a drifted mirror derives an address nothing ever creates, and the freeze would silently never fire",
+      `gold says ${JSON.stringify(goldSeed)}, the launchpad says ${JSON.stringify(lpSeed)}`
+    );
+    check(seedOf('pub const LAUNCHPAD_HANDOFF_SEED: &[u8] = b"creator_handof";', "LAUNCHPAD_HANDOFF_SEED") === "creator_handof", "…and the reader still parses a drifted seed rather than silently reading null");
+    const structAt = lib.indexOf("pub struct SetGoldHour<'info>");
+    const structBody = structAt < 0 ? "" : lib.slice(structAt, lib.indexOf("\n}\n", structAt));
+    check(
+      /pub config: Account<'info, GoldConfig>,\s*pub creator: Signer<'info>,\s*#\[account\(\s*seeds = \[LAUNCHPAD_HANDOFF_SEED, config\.mint\.as_ref\(\)\],\s*bump,\s*seeds::program = LAUNCHPAD_PROGRAM_ID,\s*\)\]\s*pub creator_handoff: UncheckedAccount<'info>,\s*$/.test(structBody),
+      "SetGoldHour ends config · creator · creator_handoff, the last one an UncheckedAccount pinned by seeds [LAUNCHPAD_HANDOFF_SEED, config.mint] with seeds::program = LAUNCHPAD_PROGRAM_ID — a named, required account (not Option, not a remaining account)"
+    );
+    check(!/Option<[^>]*>\s*,?\s*$/.test(structBody) && !/creator_handoff: Option</.test(lib), "…and it is not an Option");
+    const fnAt = lib.indexOf("pub fn set_gold_hour(");
+    const fnBody = fnAt < 0 ? "" : lib.slice(fnAt, lib.indexOf("\n    }\n", fnAt));
+    const refuseAt = fnBody.search(/require!\(\s*!math::is_handed_over\(handoff\.owner, &LAUNCHPAD_PROGRAM_ID, handoff\.data_is_empty\(\)\),\s*GoldError::HourFrozenAtHandover\s*\);/);
+    const writeAt = fnBody.indexOf("c.hour_utc = hour_utc;");
+    check(
+      /let handoff = &ctx\.accounts\.creator_handoff;/.test(fnBody) && refuseAt >= 0 && writeAt > refuseAt && !/remaining_accounts/.test(fnBody),
+      "set_gold_hour refuses HourFrozenAtHandover when creator_handoff is the launchpad's record — BEFORE the one line that writes the hour — and reads no remaining account"
+    );
+    check(
+      /pub fn is_handed_over\(handoff_owner: &Pubkey, launchpad: &Pubkey, handoff_data_is_empty: bool\) -> bool \{\s*handoff_owner == launchpad && !handoff_data_is_empty\s*\}/.test(mathSrc),
+      "math::is_handed_over is exactly `owner == launchpad && !data_is_empty` — launchpad-OWNED and holding DATA, so lamports sent to the address (system-owned, dataless) freeze nothing"
+    );
+    // Every write of hour_utc in the crate, comments and tests stripped.
+    const goldFiles = ["lib", "state", "constants", "errors", "events", "math", "paperhands"];
+    const writes = goldFiles.flatMap((f) => {
+      const src = cutTests(stripRs(read(`programs/sigma-gold/src/${f}.rs`)));
+      return [...src.matchAll(/\bhour_utc\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)/g)].map(() => f);
+    });
+    const libNoTests = cutTests(lib);
+    const initAt = libNoTests.indexOf("pub fn initialize(");
+    const setAt = libNoTests.indexOf("pub fn set_gold_hour(");
+    const enrollAt = libNoTests.indexOf("pub fn enroll(");
+    const writeIdx = [...libNoTests.matchAll(/\bhour_utc\s*=(?!=)/g)].map((m) => m.index ?? -1);
+    check(
+      writes.length === 2 && writes.every((f) => f === "lib") && writeIdx.length === 2 && initAt >= 0 && setAt > initAt && enrollAt > setAt &&
+        writeIdx[0]! > initAt && writeIdx[0]! < setAt && writeIdx[1]! > setAt && writeIdx[1]! < enrollAt &&
+        !/&mut\s+[\w.()*]*\bhour_utc\b/.test(goldFiles.map((f) => cutTests(stripRs(read(`programs/sigma-gold/src/${f}.rs`)))).join("\n")),
+      "hour_utc is written in exactly two places in the whole crate — `initialize` (once, at creation) and `set_gold_hour` (the guarded setter) — and never borrowed mutably: no third writer can move a frozen hour",
+      `writes by file: ${JSON.stringify(writes)}`
+    );
+    const variants = [...errs.matchAll(/^\s*([A-Z][A-Za-z]+),\s*$/gm)].map((m) => m[1]);
+    check(variants.length === 11 && variants[variants.length - 1] === "HourFrozenAtHandover" && variants.indexOf("HourFrozenAtHandover") === 10, "GoldError has eleven variants and HourFrozenAtHandover is the LAST (appended — codes are wire)", `variants: ${variants.join(", ")}`);
+    const txErr = read("src/lib/solana/describeTxError.ts") ?? "";
+    check(/6010: \[\s*"HourFrozenAtHandover",/.test(txErr), "describeTxError maps Gold 6010 HourFrozenAtHandover to a sentence");
+    const dash = read("src/components/dashboard/DashboardPanels.tsx") ?? "";
+    check(
+      /const programError = parseProgramErrorFromLogs\(logs\);\s*if \(programError\?\.name === "HourFrozenAtHandover"\) setSawFrozen\(true\);/.test(dash) &&
+        /text: programError\s*\? describeTxError\(\{ code: "SEND_FAILED", message: \(e as Error\)\.message, programError \}\)/.test(dash) &&
+        /const handedOver = handedOverRead \|\| sawFrozen;/.test(dash),
+      "the Gold panel's save DELIVERS that sentence: a refused set_gold_hour is parsed from the logs and shown through describeTxError (never `custom program error: 0x177a`), and the chain's own refusal locks the panel even while the cached handover read still says no"
+    );
+    check(
+      /const hourLocked = solana && handedOver;/.test(dash) && /\{hourLocked \? \(\s*<span[^>]*>\s*The hour was locked when the creator fees were handed over, and it can no longer be moved\.\s*<\/span>\s*\) : \(\s*<button/.test(dash) && /disabled=\{hourLocked\}/.test(dash) && /if \(!snap \|\| !signer \|\| hourLocked\) return;/.test(dash),
+      "the dashboard's Gold panel offers no save on a handed-over coin: the picker is disabled, \"Save window\" is replaced by one sentence, and save() returns before building a transaction the chain would refuse"
+    );
+    const encSrc = read("src/lib/gold/encode.ts") ?? "";
+    check(/keys: \[mut\(goldConfigPda\(a\.mint\)\), signerRo\(a\.creator\), ro\(deriveCreatorHandoff\(a\.mint\)\[0\]\)\],/.test(encSrc), "buildSetGoldHourInstruction derives the third account with the launchpad's own deriveCreatorHandoff (programs.ts) — one spelling of the seed on the client");
+  }
+
   const envExample = read(".env.example");
   const envHasGold = !!envExample && /NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID=/.test(envExample);
   console.log(

@@ -621,7 +621,7 @@ async function claim(mint: PublicKey, who: Keypair) {
 const setGoldHour = (mint: PublicKey, signer: Keypair, hourUtc: number) =>
   gold.methods
     .setGoldHour(hourUtc)
-    .accountsPartial({ config: goldConfigPda(mint), creator: signer.publicKey })
+    .accountsStrict({ config: goldConfigPda(mint), creator: signer.publicKey, creatorHandoff: creatorHandoffPda(mint) })
     .signers([signer])
     .rpc();
 const syncIx = (mint: PublicKey) =>

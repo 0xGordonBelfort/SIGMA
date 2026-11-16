@@ -164,6 +164,7 @@ const GRADUATION_BUY_LAMPORTS = 10_000_000_000n; // local — 10 SOL per step to
 const GRADUATION_STEPS = 9; // local — 9 × ~9.87 SOL net clears the 85 SOL threshold with room
 const AMM_SWAP_LAMPORTS = 1_000_000_000n; // local — 1 SOL: gross creator leg 5,000,000 · house 6,000,000 · lp 2,000,000
 const HOUR_BOUNDARY_MARGIN_SECONDS = 75; // local — if the clock is this close to the top of the hour, wait for the next one
+const DEX_HOUR_BOUNDARY_MARGIN_SECONDS = 150; // local — the same, for the pool spec: the hour is frozen at the handover, so graduate → init_pool → migrate run between choosing it and measuring it
 const PACKET_DATA_SIZE = 1232; // local — the wire limit of one transaction (web3.js PACKET_DATA_SIZE)
 const MAX_COMPUTE_UNITS = 1_400_000; // local — the per-transaction compute ceiling
 // local — ten shares that sum to 10,000 and leave dust on any amount that is not a multiple of 10,000 (the last is 1 bps)
@@ -244,10 +245,10 @@ function splitPaidOf(program: anchor.Program, logs: string[]) {
 /** An hour the clock cannot reach during this suite. */
 const farHour = (now: number) => (hourOf(now) + 12) % 24;
 /** Wait until the clock is comfortably inside an hour, then return that hour. */
-async function settledHour(): Promise<number> {
+async function settledHour(margin: number = HOUR_BOUNDARY_MARGIN_SECONDS): Promise<number> {
   for (;;) {
     const now = await chainNow();
-    if (now % SECONDS_PER_HOUR < SECONDS_PER_HOUR - HOUR_BOUNDARY_MARGIN_SECONDS) return hourOf(now);
+    if (now % SECONDS_PER_HOUR < SECONDS_PER_HOUR - margin) return hourOf(now);
     await new Promise((r) => setTimeout(r, 2_000));
   }
 }
@@ -497,12 +498,18 @@ async function waitPastSnipeWindow(mint: PublicKey) {
     await new Promise((r) => setTimeout(r, 250));
   }
 }
-const setGoldHour = (mint: PublicKey, signer: Keypair, hourUtc: number) =>
+/** `set_gold_hour` — config · creator · the launchpad's ["creator_handoff", mint]
+ *  (the third, REQUIRED and seeds-pinned since 2026-11-16: the hour is FROZEN
+ *  once that record exists). `handoff` overrides the third slot for the
+ *  substitution refusals. */
+const setGoldHourIx = (mint: PublicKey, signer: PublicKey, hourUtc: number, handoff: PublicKey = handoffPda(mint)): Promise<TransactionInstruction> =>
   gold.methods
     .setGoldHour(hourUtc)
-    .accountsPartial({ config: goldConfigPda(mint), creator: signer.publicKey })
-    .signers([signer])
-    .rpc(TX);
+    .accountsStrict({ config: goldConfigPda(mint), creator: signer, creatorHandoff: handoff })
+    .instruction();
+const setGoldHour = async (mint: PublicKey, signer: Keypair, hourUtc: number, handoff?: PublicKey) =>
+  send([await setGoldHourIx(mint, signer.publicKey, hourUtc, handoff)], [signer]);
+const hourOnChain = async (mint: PublicKey): Promise<number> => (await goldAccount.goldConfig.fetch(goldConfigPda(mint), "confirmed")).hourUtc;
 
 /* ── the remaining accounts a trade appends ── */
 type Meta = { pubkey: PublicKey; isSigner: boolean; isWritable: boolean };
@@ -1157,9 +1164,19 @@ describe("fee-sharing — the handover, the curve after it, and the one-shot loc
   });
 
   it("INSIDE the Golden Hour the WHOLE creator leg is waived on a handed-over market: the config's vault receives 0, a 10 SOL buyer pays exactly 50,000,000 less, a seller receives exactly the leg more; Sigma's 60 and the LP's 20 are held as ever; SplitPaid (0, 0, 0, waived) and no FeeVaultCredited; the record and the vault are still required. The second the hour is not the market's, the whole leg lands again", async () => {
-    const { mint, creator, team, buyer, config } = f;
+    // ⚠️ THE HOUR IS FROZEN AT THE HANDOVER (founder, 2026-11-16, D4), so it
+    // can no longer be moved to the clock on the suite's handed-over fixture.
+    // The validator cannot move its clock either, so each side of the hour
+    // gets a market of its own whose hour is lined up BEFORE it is handed
+    // over — which is also the order a real creator has to use.
+    const w = await splitMarket({ hourUtc: FAR_HOUR });
+    const { mint, creator, team, buyer, config } = w;
+    // The buyer's first buy opens their Contribution row (rent) and funds the old vaults; the measured buys are repeats.
+    await buy(buyer, mint, SOL_IN, { remaining: oldRemaining(mint, team.publicKey) });
     await setGoldHour(mint, creator, await settledHour());
-    try {
+    await createConfig(creator, mint);
+    await assertHandedOver(w);
+    {
       const cfg0 = await lamportsOf(vaultOf(config));
       const gold0 = await lamportsOf(goldVaultPda(mint));
       const team0 = await lamportsOf(vaultOf(team.publicKey));
@@ -1217,33 +1234,40 @@ describe("fee-sharing — the handover, the curve after it, and the one-shot loc
       assert.deepEqual(splitPaidOf(launchpad, sl.logs), { team: 0n, dev: 0n, holders: 0n, waived: sLegs.creator });
       assert.equal(hourOf(await chainNow()), (await goldAccount.goldConfig.fetch(goldConfigPda(mint), "confirmed")).hourUtc, "fixture: the clock was inside the market's hour throughout");
 
-      // ── JUST OUTSIDE: the market's hour is now the one that ended most
-      // recently. The whole leg lands again, buy and sell. ──
-      await setGoldHour(mint, creator, hourJustEnded(await chainNow()));
-      const cfg1 = await lamportsOf(vaultOf(config));
-      const buyer1 = await lamportsOf(buyer.publicKey);
-      const o0 = await reserves(mint);
-      const ob = await buy(buyer, mint, SOL_IN, HANDED(mint));
-      assert.equal(((await lamportsOf(vaultOf(config))) - cfg1).toString(), "50000000", "the whole leg, the moment the hour is not the market's");
-      assert.equal(buyer1 - (await lamportsOf(buyer.publicKey)), SOL_IN + ob.fee, "and the buyer pays sol_in in full again");
-      const o1 = await reserves(mint);
-      assert.equal((o1.protocol - o0.protocol).toString(), "60000000");
-      assert.equal((o1.lp - o0.lp).toString(), "20000000");
-      assert.equal(tradeEventOf(ob.logs).solAmount, SOL_IN);
-      const oc = creditedOf(launchpad, ob.logs);
-      assert.deepEqual([oc.recipient.toBase58(), oc.role, oc.amount, oc.rentTopUp], [config.toBase58(), 3, 50_000_000n, 0n]);
-      assert.lengthOf(named(eventsOf(launchpad, ob.logs), "SplitPaid"), 0, "outside the hour role 3 is the whole report again");
-      const cfg2 = await lamportsOf(vaultOf(config));
-      const seller1 = await lamportsOf(buyer.publicKey);
-      const os = await sell(buyer, mint, (await tokenBal(ataOf(mint, buyer.publicKey))) / 3n, HANDED(mint));
-      const oGross = o1.realSol - (await reserves(mint)).realSol;
-      const oFee = feeOf(oGross);
-      assert.equal((await lamportsOf(vaultOf(config))) - cfg2, legsOf(oFee).creator, "the exit's whole leg");
-      assert.equal((await lamportsOf(buyer.publicKey)) - seller1 + os.fee, oGross - oFee, "gross − fee: nothing handed back");
-      assert.lengthOf(named(eventsOf(launchpad, os.logs), "SplitPaid"), 0);
-      assert.notEqual(hourOf(await chainNow()), (await goldAccount.goldConfig.fetch(goldConfigPda(mint), "confirmed")).hourUtc, "fixture: the clock was outside the market's hour");
-    } finally {
-      await setGoldHour(mint, creator, FAR_HOUR);
+      // The hour that waived all of the above can no longer be moved, to any value.
+      await expectFail(setGoldHour(mint, creator, FAR_HOUR), "HourFrozenAtHandover", "the hour is frozen at the handover");
+
+      // ── JUST OUTSIDE: a second market, handed over with its hour set to
+      // the one that ended most recently. The whole leg lands, buy and sell. ──
+      {
+        const x = await splitMarket({ hourUtc: FAR_HOUR });
+        const { mint, creator, team, buyer, config } = x;
+        await buy(buyer, mint, SOL_IN, { remaining: oldRemaining(mint, team.publicKey) });
+        await setGoldHour(mint, creator, hourJustEnded(await chainNow()));
+        await createConfig(creator, mint);
+        const cfg1 = await lamportsOf(vaultOf(config));
+        const buyer1 = await lamportsOf(buyer.publicKey);
+        const o0 = await reserves(mint);
+        const ob = await buy(buyer, mint, SOL_IN, HANDED(mint));
+        assert.equal(((await lamportsOf(vaultOf(config))) - cfg1).toString(), "50000000", "the whole leg, the moment the hour is not the market's");
+        assert.equal(buyer1 - (await lamportsOf(buyer.publicKey)), SOL_IN + ob.fee, "and the buyer pays sol_in in full again");
+        const o1 = await reserves(mint);
+        assert.equal((o1.protocol - o0.protocol).toString(), "60000000");
+        assert.equal((o1.lp - o0.lp).toString(), "20000000");
+        assert.equal(tradeEventOf(ob.logs).solAmount, SOL_IN);
+        const oc = creditedOf(launchpad, ob.logs);
+        assert.deepEqual([oc.recipient.toBase58(), oc.role, oc.amount, oc.rentTopUp], [config.toBase58(), 3, 50_000_000n, 0n]);
+        assert.lengthOf(named(eventsOf(launchpad, ob.logs), "SplitPaid"), 0, "outside the hour role 3 is the whole report again");
+        const cfg2 = await lamportsOf(vaultOf(config));
+        const seller1 = await lamportsOf(buyer.publicKey);
+        const os = await sell(buyer, mint, (await tokenBal(ataOf(mint, buyer.publicKey))) / 3n, HANDED(mint));
+        const oGross = o1.realSol - (await reserves(mint)).realSol;
+        const oFee = feeOf(oGross);
+        assert.equal((await lamportsOf(vaultOf(config))) - cfg2, legsOf(oFee).creator, "the exit's whole leg");
+        assert.equal((await lamportsOf(buyer.publicKey)) - seller1 + os.fee, oGross - oFee, "gross − fee: nothing handed back");
+        assert.lengthOf(named(eventsOf(launchpad, os.logs), "SplitPaid"), 0);
+        assert.notEqual(hourOf(await chainNow()), (await goldAccount.goldConfig.fetch(goldConfigPda(mint), "confirmed")).hourUtc, "fixture: the clock was outside the market's hour");
+      }
     }
   });
 
@@ -1252,6 +1276,9 @@ describe("fee-sharing — the handover, the curve after it, and the one-shot loc
     await createConfig(g.creator, g.mint);
     await assertHandedOver(g);
     assert.equal((await goldAccount.goldConfig.fetch(goldConfigPda(g.mint), "confirmed")).hourUtc, NO_GOLD_HOUR, "fixture: the mint carries the no-hour marker");
+    // Frozen at the handover like any other value: a handed-over coin with no hour can never be given one.
+    await expectFail(setGoldHour(g.mint, g.creator, hourOf(await chainNow())), "HourFrozenAtHandover", "no hour, for good");
+    assert.equal(await hourOnChain(g.mint), NO_GOLD_HOUR);
     // The buyer's first buy opens their Contribution row (rent); measure a repeat buy.
     await buy(g.buyer, g.mint, SOL_IN, HANDED(g.mint));
     const cfg0 = await lamportsOf(vaultOf(g.config));
@@ -1567,6 +1594,112 @@ describe("fee-sharing — the handover, the curve after it, and the one-shot loc
   });
 });
 
+describe("fee-sharing — the Golden Hour is FROZEN at the handover (founder decision D4, 2026-11-16)", () => {
+  // Why: on a handed-over market the WHOLE creator leg is waived inside the
+  // hour. A creator who handed the leg over earns none of it, and could
+  // otherwise point the hour at the busiest hour of the day and starve the
+  // locked shareholders. `set_gold_hour` now names the launchpad's
+  // ["creator_handoff", mint] as a REQUIRED, seeds-pinned account and refuses
+  // once the launchpad has written a record there.
+  let f: Fixture;
+  let H0: number; // the hour the market was created with — one the clock cannot reach
+  let A: number;
+  let C: number;
+  /** `set_gold_hour` with the third account simply not sent. */
+  const withoutHandoff = async (hourUtc: number) => {
+    const ix = await setGoldHourIx(f.mint, f.creator.publicKey, hourUtc);
+    ix.keys = ix.keys.slice(0, 2);
+    return send([ix], [f.creator]);
+  };
+
+  before(async () => {
+    f = await splitMarket();
+    H0 = await hourOnChain(f.mint);
+    A = (H0 + 1) % 24;
+    C = (H0 + 2) % 24;
+  });
+
+  it("BEFORE the handover set_gold_hour behaves exactly as it always has — the creator moves the hour, a stranger is Unauthorized, hour 24 is BadHour — and its third account can be neither LEFT OUT (AccountNotEnoughKeys) nor SWAPPED for any other address (ConstraintSeeds)", async () => {
+    const { mint, creator } = f;
+    assert.isFalse(await exists(handoffPda(mint)), "fixture: not handed over, nothing at the handoff address");
+    await setGoldHour(mint, creator, A);
+    assert.equal(await hourOnChain(mint), A, "the creator moved it");
+    await expectFail(setGoldHour(mint, stranger, 5), "Unauthorized");
+    await expectFail(setGoldHour(mint, creator, 24), "BadHour");
+    await expectFail(withoutHandoff(H0), "AccountNotEnoughKeys", "the handoff slot is required, not optional");
+    const impostors: [string, PublicKey][] = [
+      ["another mint's handoff address", handoffPda(Keypair.generate().publicKey)],
+      ["the same seeds under the Gold program", pdaOf([seed("creator_handoff"), mint.toBuffer()], GOLD_ID)],
+      ["the same seeds under the fee program", pdaOf([seed("creator_handoff"), mint.toBuffer()], FEE_SHARING_ID)],
+      ["the sharing config's address", f.config],
+      ["the Gold config", goldConfigPda(mint)],
+      ["the system program", SystemProgram.programId],
+      ["a fresh key", Keypair.generate().publicKey],
+    ];
+    for (const [what, key] of impostors) await expectFail(setGoldHour(mint, creator, H0, key), "ConstraintSeeds", what);
+    assert.equal(await hourOnChain(mint), A, "no refusal moved it");
+  });
+
+  it("a stranger's LAMPORTS at ['creator_handoff', mint] do NOT freeze the hour: the address is system-owned and dataless, which is not a handover — the creator still moves the hour", async () => {
+    const { mint, creator } = f;
+    const gift = 2n * (await rentFloor());
+    await send([SystemProgram.transfer({ fromPubkey: stranger.publicKey, toPubkey: handoffPda(mint), lamports: gift })], [stranger]);
+    const info = await connection.getAccountInfo(handoffPda(mint), "confirmed");
+    assert.ok(info, "the address now exists");
+    assert.isTrue(info!.owner.equals(SystemProgram.programId), "system-owned");
+    assert.equal(info!.data.length, 0, "dataless");
+    assert.equal(BigInt(info!.lamports), gift);
+    await setGoldHour(mint, creator, H0);
+    assert.equal(await hourOnChain(mint), H0, "moved, with lamports sitting at the handoff address");
+    await setGoldHour(mint, creator, A);
+    assert.equal(await hourOnChain(mint), A);
+  });
+
+  it("ORDER inside one transaction: the handover THEN set_gold_hour fails whole (HourFrozenAtHandover — nothing handed over, the hour unmoved); set_gold_hour THEN the handover succeeds, and the hour is frozen at the value it held when the record appeared", async () => {
+    const { mint, creator } = f;
+    await expectFail(
+      send([await createConfigIx(creator.publicKey, mint), await setGoldHourIx(mint, creator.publicKey, C)], [creator]),
+      "HourFrozenAtHandover",
+      "the record exists by the time the second instruction runs"
+    );
+    assert.isFalse(await exists(f.config), "the whole transaction failed: no config");
+    assert.isTrue((await connection.getAccountInfo(handoffPda(mint), "confirmed"))!.owner.equals(SystemProgram.programId), "and no record — still only the stranger's lamports");
+    assert.equal((await fetchBigRed(mint)).buybackBps, 0, "the sentinel is not set");
+    assert.equal(await hourOnChain(mint), A, "the hour did not move");
+
+    // The allowed order — and the handover's `init` succeeds over the stranger's lamports.
+    await send([await setGoldHourIx(mint, creator.publicKey, C), await createConfigIx(creator.publicKey, mint)], [creator]);
+    await assertHandedOver(f);
+    assert.equal(await hourOnChain(mint), C, "frozen at the value it held at the handover");
+    const rec = await connection.getAccountInfo(handoffPda(mint), "confirmed");
+    assert.isTrue(rec!.owner.equals(LAUNCHPAD_ID), "the record is the launchpad's");
+    assert.isTrue(rec!.data.length > 0);
+  });
+
+  it("AFTER the handover the creator's set_gold_hour is REFUSED HourFrozenAtHandover (6010) — a different hour, the same hour, the first and the last of the day — and hour_utc does not move; the slot still cannot be left out or pointed at an EMPTY address to dodge the freeze; a stranger is still Unauthorized", async () => {
+    const { mint, creator } = f;
+    for (const h of [(C + 1) % 24, C, H0, 0, 23]) {
+      await expectFail(setGoldHour(mint, creator, h), "HourFrozenAtHandover", `hour ${h}`);
+    }
+    await expectFail(setGoldHour(mint, creator, A), "Error Number: 6010", "appended last: 6010");
+    await expectFail(withoutHandoff(A), "AccountNotEnoughKeys", "leaving the record out is not a way round");
+    await expectFail(setGoldHour(mint, creator, A, handoffPda(Keypair.generate().publicKey)), "ConstraintSeeds", "nor is another mint's empty handoff address");
+    await expectFail(setGoldHour(mint, creator, A, Keypair.generate().publicKey), "ConstraintSeeds", "nor a fresh key");
+    await expectFail(setGoldHour(mint, stranger, A), "Unauthorized");
+    await expectFail(setGoldHour(mint, creator, 24), "BadHour", "the argument is still checked first");
+    assert.equal(await hourOnChain(mint), C, "hour_utc is unmoved");
+  });
+
+  it("a market that was NEVER handed over is untouched by any of this: its creator still moves the hour, after another market's handover", async () => {
+    const g = await splitMarket();
+    const h = await hourOnChain(g.mint);
+    await setGoldHour(g.mint, g.creator, (h + 1) % 24);
+    assert.equal(await hourOnChain(g.mint), (h + 1) % 24);
+    await setGoldHour(g.mint, g.creator, h);
+    assert.equal(await hourOnChain(g.mint), h);
+  });
+});
+
 describe("fee-sharing — where the handover is refused", () => {
   it("while Big Red is ENABLED → HandoffBigRedEnabled (6117), nothing written; once it is disabled the same market hands over", async () => {
     const f = await splitMarket();
@@ -1645,6 +1778,23 @@ describe("fee-sharing — where the handover is refused", () => {
 async function fillCurve(f: Fixture, graduator: Keypair, o: () => TradeOpts) {
   await ensureAta(graduator, f.mint);
   for (let i = 0; i < GRADUATION_STEPS; i++) await buy(graduator, f.mint, GRADUATION_BUY_LAMPORTS, o());
+}
+/** A pool whose Golden Hour was chosen BEFORE its handover — the only order
+ *  there is since the hour freezes at the handover (2026-11-16, D4). The curve
+ *  is filled on the OLD list, THEN the hour is set, THEN the creator leg is
+ *  handed over, and only then graduate → init_pool → migrate, so the pool is
+ *  seeded with the config as its creator and the clock has had as little time
+ *  as possible to leave the hour `hour()` returned. */
+async function poolHandedOverAtHour(hour: () => Promise<number>, trader: Keypair) {
+  const w = await splitMarket();
+  const graduator = Keypair.generate();
+  await fund(graduator.publicKey, 120);
+  await ensureAta(trader, w.mint);
+  await fillCurve(w, graduator, () => ({ remaining: oldRemaining(w.mint, w.team.publicKey) }));
+  await setGoldHour(w.mint, w.creator, await hour());
+  await createConfig(w.creator, w.mint);
+  const pool = await graduateAndMigrate(graduator, w.mint);
+  return { ...w, pool };
 }
 
 describe("fee-sharing — graduation, handed over BEFORE migrate: the pool is seeded with the config as its creator", () => {
@@ -1733,9 +1883,13 @@ describe("fee-sharing — graduation, handed over BEFORE migrate: the pool is se
   });
 
   it("INSIDE the Golden Hour the AMM waives the WHOLE gross creator leg too: a 1 SOL buy moves 995,000,000 (the buyer keeps 5,000,000), the config's DEX vault receives 0, House 6,000,000 and LP 2,000,000 as ever; a sell hands the leg back with the proceeds; SplitPaid (0, 0, 0, waived), no FeeVaultCredited; the config's vault is still required. Outside the hour the 5,000,000 lands again", async () => {
-    const { mint, creator, config } = f;
-    await setGoldHour(mint, creator, await settledHour());
-    try {
+    // ⚠️ THE HOUR IS FROZEN AT THE HANDOVER (2026-11-16, D4): this describe's
+    // pool was handed over at an hour the clock cannot reach, and stays there.
+    // Each side of the hour is a pool of its own, its hour set BEFORE the
+    // handover (poolHandedOverAtHour) and its pool seeded with the config.
+    const w = await poolHandedOverAtHour(() => settledHour(DEX_HOUR_BOUNDARY_MARGIN_SECONDS), trader);
+    const { mint, creator, config, pool } = w;
+    {
       const cfg0 = await lamportsOf(vaultOf(config, DEX_ID));
       const gold0 = await lamportsOf(goldVaultPda(mint));
       const house0 = await lamportsOf(dexTreasury);
@@ -1795,19 +1949,23 @@ describe("fee-sharing — graduation, handed over BEFORE migrate: the pool is se
       assert.deepEqual(splitPaidOf(dex, sl.logs), { team: 0n, dev: 0n, holders: 0n, waived: sGross });
       assert.equal(hourOf(await chainNow()), (await goldAccount.goldConfig.fetch(goldConfigPda(mint), "confirmed")).hourUtc, "fixture: the clock was inside the market's hour throughout");
 
-      // ── JUST OUTSIDE: the hour that ended most recently. ──
-      await setGoldHour(mint, creator, hourJustEnded(await chainNow()));
-      const cfg1 = await lamportsOf(vaultOf(config, DEX_ID));
-      const trader1 = await lamportsOf(trader.publicKey);
-      const o = await ammSwap(mint, config, trader, AMM_SWAP_LAMPORTS, true);
-      assert.equal(((await lamportsOf(vaultOf(config, DEX_ID))) - cfg1).toString(), "5000000", "the whole gross leg, the moment the hour is not the market's");
-      assert.equal(trader1 - (await lamportsOf(trader.publicKey)), AMM_SWAP_LAMPORTS + o.fee, "amount_in in full again");
-      assert.equal(swapEventOf(o.logs).amountIn, AMM_SWAP_LAMPORTS);
-      const oc = creditedOf(dex, o.logs);
-      assert.deepEqual([oc.recipient.toBase58(), oc.role, oc.amount, oc.rentTopUp], [config.toBase58(), 3, 5_000_000n, 0n]);
-      assert.lengthOf(named(eventsOf(dex, o.logs), "SplitPaid"), 0);
-    } finally {
-      await setGoldHour(mint, creator, FAR_HOUR);
+      await expectFail(setGoldHour(mint, creator, FAR_HOUR), "HourFrozenAtHandover", "the hour is frozen at the handover, on a migrated market too");
+
+      // ── JUST OUTSIDE: a second pool, handed over with its hour set to the one that ended most recently. ──
+      {
+        const x = await poolHandedOverAtHour(async () => hourJustEnded(await chainNow()), trader);
+        const { mint, config } = x;
+        assert.equal((await dexAccount.pool.fetch(x.pool, "confirmed")).creator.toBase58(), config.toBase58(), "fixture: seeded with the config");
+        const cfg1 = await lamportsOf(vaultOf(config, DEX_ID));
+        const trader1 = await lamportsOf(trader.publicKey);
+        const o = await ammSwap(mint, config, trader, AMM_SWAP_LAMPORTS, true);
+        assert.equal(((await lamportsOf(vaultOf(config, DEX_ID))) - cfg1).toString(), "5000000", "the whole gross leg, the moment the hour is not the market's");
+        assert.equal(trader1 - (await lamportsOf(trader.publicKey)), AMM_SWAP_LAMPORTS + o.fee, "amount_in in full again");
+        assert.equal(swapEventOf(o.logs).amountIn, AMM_SWAP_LAMPORTS);
+        const oc = creditedOf(dex, o.logs);
+        assert.deepEqual([oc.recipient.toBase58(), oc.role, oc.amount, oc.rentTopUp], [config.toBase58(), 3, 5_000_000n, 0n]);
+        assert.lengthOf(named(eventsOf(dex, o.logs), "SplitPaid"), 0);
+      }
     }
   });
 
@@ -1840,6 +1998,10 @@ describe("fee-sharing — graduation, handed over BEFORE migrate: the pool is se
 
   it("distribute sweeps BOTH venues — the launchpad vault (the curve's legs) and the DEX vault (the swaps') — and, unlocked, pays the creator all of it", async () => {
     const { mint, creator, config } = f;
+    // One more 1 SOL buy on THIS pool. The Golden Hour spec above used to end
+    // with one (its "just outside" buy); since the hour freezes at the
+    // handover that buy runs on a pool of its own, so the fixture is restored here.
+    await ammSwap(mint, config, trader, AMM_SWAP_LAMPORTS, true);
     const floor = await rentFloor();
     const lpAmt = (await lamportsOf(vaultOf(config))) - floor;
     const dexAmt = (await lamportsOf(vaultOf(config, DEX_ID))) - floor;

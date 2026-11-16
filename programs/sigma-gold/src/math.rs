@@ -14,6 +14,7 @@
 
 use crate::constants::{ACC_PRECISION, MAX_HOUR_UTC, NO_HOUR_UTC, SECONDS_PER_DAY, SECONDS_PER_HOUR};
 use crate::state::{GoldConfig, HolderState};
+use anchor_lang::prelude::Pubkey;
 
 /// `[hour:00:00, hour+1:00:00)` UTC, by wall clock. `rem_euclid` keeps a
 /// pre-1970 clock (never on a validator, but the type allows it) in range.
@@ -31,6 +32,18 @@ pub fn is_gold_hour(now: i64, hour_utc: u8) -> bool {
 /// real hour only) and does not use this.
 pub fn is_valid_initial_hour(hour_utc: u8) -> bool {
     hour_utc <= MAX_HOUR_UTC || hour_utc == NO_HOUR_UTC
+}
+
+/// Whether the launchpad's ["creator_handoff", mint] address — already pinned
+/// by seeds in `SetGoldHour` — holds a handover record: OWNED BY THE
+/// LAUNCHPAD and carrying data. Both halves matter. Anyone can send lamports
+/// to that address before a handover; that leaves it system-owned and
+/// dataless, and must not freeze a creator's hour. Only the launchpad can make
+/// an account at its own PDA launchpad-owned, and the only instruction that
+/// does is `hand_over_creator_fees` (`init`; nothing closes the record), so
+/// once this is true for a mint it is true for good.
+pub fn is_handed_over(handoff_owner: &Pubkey, launchpad: &Pubkey, handoff_data_is_empty: bool) -> bool {
+    handoff_owner == launchpad && !handoff_data_is_empty
 }
 
 /// The vault's spendable lamports: everything above the rent floor that
@@ -132,6 +145,28 @@ pub fn settle_claim(c: &mut GoldConfig, h: &mut HolderState, available: u64) -> 
 mod tests {
     use super::*;
     use anchor_lang::prelude::Pubkey;
+
+    /// D4 (2026-11-16): the freeze is the launchpad's record, nothing less.
+    #[test]
+    fn handed_over_is_launchpad_owned_with_data_and_nothing_else() {
+        let launchpad = crate::constants::LAUNCHPAD_PROGRAM_ID;
+        let system = anchor_lang::system_program::ID;
+        // The record `hand_over_creator_fees` writes.
+        assert!(is_handed_over(&launchpad, &launchpad, false));
+        // Never created: system-owned, no data.
+        assert!(!is_handed_over(&system, &launchpad, true));
+        // A lamport donation to the address: still system-owned, still dataless.
+        assert!(!is_handed_over(&system, &launchpad, true));
+        // Data under any other owner is not the launchpad's word.
+        assert!(!is_handed_over(&system, &launchpad, false));
+        assert!(!is_handed_over(&crate::ID, &launchpad, false));
+        assert!(!is_handed_over(&Pubkey::new_unique(), &launchpad, false));
+        // Launchpad-owned but empty is not a record either (fail open here is
+        // right: a record always carries its 8-byte discriminator).
+        assert!(!is_handed_over(&launchpad, &launchpad, true));
+        // The seed is the launchpad's, byte for byte.
+        assert_eq!(crate::constants::LAUNCHPAD_HANDOFF_SEED, b"creator_handoff");
+    }
 
     const H: i64 = 3_600;
     /// 2023-11-14 22:13:20 UTC — a real-looking clock whose day starts at T0 - 80_000.

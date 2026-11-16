@@ -30,12 +30,20 @@
 // The copy a handed-over coin shows lives in src/lib/launchpad/badges.ts
 // (HANDED_OVER_INFO and its labels), beside the badge sentences.
 //
+// THE HOUR IS FROZEN AT THE HANDOVER (founder, 2026-11-16, D4). Once the
+// creator fees are handed over the Gold program refuses `set_gold_hour`
+// (HourFrozenAtHandover), so a handed-over coin's hour never moves again —
+// the same irreversible spirit as the share lock. Before the handover the
+// creator may still move it, and it freezes at whatever it holds then.
+//
 // HONEST DEFAULT. Until the read answers — and when it cannot (a fixture, a
 // Robinhood address, an unconfigured cluster, a failed RPC) — the hook says
 // "not handed over" and the surface shows the split as created. A handover is
-// permanent, so a true is never taken back; but the HOUR can be moved by the
-// creator (set_gold_hour), so every answer is re-asked after a short while
-// and a handed-over coin keeps showing its last known hour meanwhile.
+// permanent, so a true is never taken back, and its hour is frozen with it.
+// Every answer is still re-asked after a short while: that is how a coin that
+// was NOT handed over a minute ago is noticed once it is, and it costs nothing
+// to keep for a handed-over one (a Gold program from before 2026-11-16 does
+// not enforce the freeze, and the surface should show what the chain holds).
 
 import { useEffect, useState } from "react";
 import { isGoldHour } from "@/lib/gold/encode";
@@ -63,8 +71,8 @@ const answers = new Map<string, { at: number } & Answer>();
 const inflight = new Map<string, Promise<Answer>>();
 
 /** The remembered answer and whether it is still fresh. A stale "handed
- *  over" is still returned (the handover is permanent; only its hour may have
- *  moved); a stale "not handed over" is not an answer. */
+ *  over" is still returned (the handover is permanent and its hour is frozen
+ *  with it); a stale "not handed over" is not an answer. */
 function cached(mint: string): { answer: Answer | undefined; fresh: boolean } {
   const hit = answers.get(mint);
   if (!hit) return { answer: undefined, fresh: false };

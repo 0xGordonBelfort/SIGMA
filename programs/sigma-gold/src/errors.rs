@@ -24,4 +24,7 @@ pub enum GoldError {
     BadRow,
     #[msg("amount must be greater than zero, and a claim total may not shrink")]
     BadAmount,
+    // ── Appended 2026-11-16 (fee sharing, founder decision D4). ──
+    #[msg("the Gold hour was locked when this coin's creator fees were handed over; it can no longer be moved")]
+    HourFrozenAtHandover,
 }

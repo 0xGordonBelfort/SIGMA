@@ -941,9 +941,28 @@
     {
       "name": "set_gold_hour",
       "docs": [
-        "The creator moves the hour. Any time, any number of times: the window",
-        "is read live by every trade, so the change is effective on the next",
-        "one."
+        "The creator moves the hour — any number of times, effective on the next",
+        "trade (the window is read live) — UNTIL the creator fees are handed",
+        "over. From then on the hour is frozen at whatever it holds, for good",
+        "(founder, 2026-11-16, D4; pivot doc §6.9.1b).",
+        "",
+        "Why: on a handed-over market the WHOLE creator leg is waived to the",
+        "trader inside this hour, on the curve and on the DEX. The creator who",
+        "handed the leg over no longer earns it, but could still point the hour",
+        "at the busiest hour of the day and starve the locked shareholders. The",
+        "share list is locked forever; the hour that decides what the list",
+        "earns is now locked with it.",
+        "",
+        "How: the launchpad's [\"creator_handoff\", mint] is a REQUIRED account",
+        "here, pinned by seeds under the launchpad's id — it cannot be omitted",
+        "and no other address can stand in for it. \"Handed over\" is that address",
+        "being OWNED BY THE LAUNCHPAD with data: only the launchpad's",
+        "`hand_over_creator_fees` can make it so (`init`), and nothing closes",
+        "it. Lamports sent to the address by anyone leave it system-owned and",
+        "dataless, which is not a handover and freezes nothing.",
+        "",
+        "The hour may be moved in the same transaction BEFORE the handover",
+        "instruction: it freezes at the value it holds when the record appears."
       ],
       "discriminator": [
         217,
@@ -984,6 +1003,80 @@
           "relations": [
             "config"
           ]
+        },
+        {
+          "name": "creator_handoff",
+          "docs": [
+            "(D4), read only. The seeds pin the one address for this config's mint",
+            "under the launchpad's id, so it can be neither left out nor swapped;",
+            "the handler reads only its owner and whether it holds data."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114,
+                  95,
+                  104,
+                  97,
+                  110,
+                  100,
+                  111,
+                  102,
+                  102
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
         }
       ],
       "args": [
@@ -1235,6 +1328,11 @@
       "code": 6009,
       "name": "BadAmount",
       "msg": "amount must be greater than zero, and a claim total may not shrink"
+    },
+    {
+      "code": 6010,
+      "name": "HourFrozenAtHandover",
+      "msg": "the Gold hour was locked when this coin's creator fees were handed over; it can no longer be moved"
     }
   ],
   "types": [
@@ -1312,7 +1410,9 @@
           {
             "name": "hour_utc",
             "docs": [
-              "The one UTC hour (0–23) in which the creator leg is not charged."
+              "The one UTC hour (0–23) in which the creator leg is not charged.",
+              "Movable by the creator until the creator fees are handed over, frozen",
+              "from then on (`set_gold_hour`, D4 2026-11-16). No other write exists."
             ],
             "type": "u8"
           },

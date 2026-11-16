@@ -16,7 +16,7 @@
 
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
-import { accountDiscriminator, instructionDiscriminator } from "@/lib/solana/programs";
+import { accountDiscriminator, deriveCreatorHandoff, instructionDiscriminator } from "@/lib/solana/programs";
 import {
   GoldProgramNotConfiguredError,
   SIGMA_GOLD_PROGRAM_ID,
@@ -341,7 +341,14 @@ export function buildClaimInstruction(a: { mint: PublicKey; wallet: PublicKey })
   });
 }
 
-/** set_gold_hour — 2 accounts: config* · creator!. */
+/** set_gold_hour — 3 accounts: config* · creator! · creator_handoff.
+ *
+ *  The third is the LAUNCHPAD's ["creator_handoff", mint], read-only, appended
+ *  2026-11-16 (founder decision D4): the program pins it by seeds and refuses
+ *  the call (HourFrozenAtHandover, 6010) once that record exists — the hour is
+ *  frozen when the creator fees are handed to a fee sharing list. It is
+ *  required on every call, handed over or not; before a handover the address
+ *  is simply empty and the instruction behaves as it always did. */
 export function buildSetGoldHourInstruction(a: {
   mint: PublicKey;
   creator: PublicKey;
@@ -350,7 +357,7 @@ export function buildSetGoldHourInstruction(a: {
   requireConfigured();
   return new TransactionInstruction({
     programId: SIGMA_GOLD_PROGRAM_ID,
-    keys: [mut(goldConfigPda(a.mint)), signerRo(a.creator)],
+    keys: [mut(goldConfigPda(a.mint)), signerRo(a.creator), ro(deriveCreatorHandoff(a.mint)[0])],
     data: encodeSetGoldHour(a.hourUtc),
   });
 }

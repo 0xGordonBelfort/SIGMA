@@ -31,6 +31,7 @@ import {
   BIG_RED_BUYBACK_BPS_STEP,
 } from "@/lib/solana/programs";
 import { describeTxError } from "@/lib/solana/describeTxError";
+import { logsFromSendError, parseProgramErrorFromLogs } from "@/lib/solana/txErrorLogs";
 import { useEvmBigRed, type EvmBigRedRead } from "@/lib/evm/useEvmBigRed";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { useEvmClaims, type EvmGoldRead, type EvmPoolBalance } from "@/lib/evm/useEvmClaims";
@@ -2348,7 +2349,17 @@ export function GoldPanel({
   // Fee sharing: once the creator leg is handed to a locked list, holders
   // earn nothing new and the hour waives the WHOLE creator fee instead of
   // the holders share — the copy below has to say that, not the split's rule.
-  const handedOver = useHandedOver(solana && !preview ? launch.mint : null);
+  // `sawFrozen`: the chain itself refused a save with HourFrozenAtHandover.
+  // The handover read is cached for about a minute, so right after a
+  // handover it can still say "no"; the chain's refusal is the better fact.
+  const [sawFrozen, setSawFrozen] = useState(false);
+  const handedOverRead = useHandedOver(solana && !preview ? launch.mint : null);
+  const handedOver = handedOverRead || sawFrozen;
+  // The hour is FROZEN at the handover (founder, 2026-11-16): the Gold
+  // program refuses set_gold_hour once the creator fees are handed over, so
+  // this panel offers no save it knows will be refused. Solana only — fee
+  // sharing does not exist on Robinhood, and `handedOver` is never true there.
+  const hourLocked = solana && handedOver;
   // The tier the coin TRADES at — the figures below are the pool's, not the
   // bonding curve's, once it graduates (0.30% total past the cliff).
   const tier = useLaunchFeeTier(preview ? null : launch.mint, launch.chain);
@@ -2374,6 +2385,12 @@ export function GoldPanel({
   const { readGold: readEvmGold, setGoldHour: setEvmGoldHour, walletAddress: evmWallet } = evmClaims;
   const [evmGold, setEvmGold] = useState<EvmGoldRead | null | undefined>(undefined);
   const [evmGoldError, setEvmGoldError] = useState<string | null>(null);
+  // Locked: the picker shows the hour the chain holds, never an unsaved pick
+  // made before the handover answer arrived.
+  const lockedChainHour = hourLocked ? (snap?.config.hourUtc ?? null) : null;
+  useEffect(() => {
+    if (lockedChainHour !== null && lockedChainHour <= 23) setHour(lockedChainHour);
+  }, [lockedChainHour]);
   const evmMint = !solana && /^0x[0-9a-fA-F]{40}$/.test(launch.mint) ? (launch.mint as `0x${string}`) : null;
 
   useEffect(() => {
@@ -2537,7 +2554,7 @@ export function GoldPanel({
 
   const save = async () => {
     if (!solana) return saveEvm();
-    if (!snap || !signer) return;
+    if (!snap || !signer || hourLocked) return;
     setSaving(true);
     setSaveNote(null);
     try {
@@ -2559,7 +2576,17 @@ export function GoldPanel({
         setSaveNote({ tone: "ok", text: `Window saved: ${fmtH(hour)}–${fmtH(endHour)} UTC (${sig.slice(0, 8)}…)` });
       }
     } catch (e) {
-      setSaveNote({ tone: "err", text: (e as Error).message });
+      // The Gold program's own refusal, in words (describeTxError's row),
+      // rather than `custom program error: 0x177a`.
+      const logs = logsFromSendError(e);
+      const programError = parseProgramErrorFromLogs(logs);
+      if (programError?.name === "HourFrozenAtHandover") setSawFrozen(true);
+      setSaveNote({
+        tone: "err",
+        text: programError
+          ? describeTxError({ code: "SEND_FAILED", message: (e as Error).message, programError })
+          : (e as Error).message,
+      });
     } finally {
       setSaving(false);
     }
@@ -2672,7 +2699,7 @@ export function GoldPanel({
               holders. One hour every day the whole creator fee <b className="text-ink-200">isn&apos;t charged at all</b>:
               traders pay {tierCreatorLegWaivedFeeLabel(tier)} instead of{" "}
               {tierTradeFeeLabel(tier)}, the list is paid nothing for trades made in that hour, and nobody
-              receives the difference. Pick when.
+              receives the difference.
             </>
           ) : goldSplit ? (
             <>
@@ -2702,8 +2729,9 @@ export function GoldPanel({
             <select
               id="gold-start"
               value={hour}
+              disabled={hourLocked}
               onChange={(e) => setHour(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-ink-700 bg-ink-900 px-2 py-1.5 text-[14px] font-bold tabular-nums text-white outline-none focus:border-amber-400/50"
+              className="mt-1 w-full rounded-lg border border-ink-700 bg-ink-900 px-2 py-1.5 text-[14px] font-bold tabular-nums text-white outline-none focus:border-amber-400/50 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {Array.from({ length: 24 }, (_, h) => (
                 <option key={h} value={h}>
@@ -2746,19 +2774,27 @@ export function GoldPanel({
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={!hasChainRead || !isCreator || !dirty || saving}
-            onClick={save}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-400/15 px-4 text-[13px] font-bold text-amber-300 ring-1 ring-inset ring-amber-400/40 transition hover:bg-amber-400/25 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Coins size={15} /> {saving ? "Saving…" : "Save window"}
-          </button>
-          {hasChainRead && !signer ? <span className="text-[11px] text-ink-500">Connect the creator wallet to save.</span> : null}
-          {hasChainRead && signer && !isCreator && chainCreator ? (
+          {/* Handed over: the chain refuses every move of the hour from here
+              on, so there is no save to offer — only the reason. */}
+          {hourLocked ? (
+            <span className="text-[12px] leading-relaxed text-ink-300">
+              The hour was locked when the creator fees were handed over, and it can no longer be moved.
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={!hasChainRead || !isCreator || !dirty || saving}
+              onClick={save}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-400/15 px-4 text-[13px] font-bold text-amber-300 ring-1 ring-inset ring-amber-400/40 transition hover:bg-amber-400/25 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Coins size={15} /> {saving ? "Saving…" : "Save window"}
+            </button>
+          )}
+          {!hourLocked && hasChainRead && !signer ? <span className="text-[11px] text-ink-500">Connect the creator wallet to save.</span> : null}
+          {!hourLocked && hasChainRead && signer && !isCreator && chainCreator ? (
             <span className="text-[11px] text-ink-500">Only the creator wallet ({chainCreator.slice(0, solana ? 4 : 6)}…) can move the hour.</span>
           ) : null}
-          {hasChainRead && isCreator && !dirty ? <span className="text-[11px] text-ink-500">This is the hour on chain.</span> : null}
+          {!hourLocked && hasChainRead && isCreator && !dirty ? <span className="text-[11px] text-ink-500">This is the hour on chain.</span> : null}
           {/* The chain and Sigma's row disagree (a mirror that failed after a
               confirmed setGoldHour). Re-mirror the chain's hour; no signing. */}
           {hasChainRead && isCreator && !preview && chainHour !== null && mirroredHour !== chainHour ? (
@@ -2777,7 +2813,7 @@ export function GoldPanel({
           ) : null}
         </div>
 
-        <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
+        <div className={cn("mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400", hourLocked && "hidden")}>
           <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
           <span>
             Saving signs <code>{solana ? "set_gold_hour" : "setGoldHour"}</code> with your wallet; the{" "}

@@ -3001,6 +3001,83 @@ function main() {
     );
   }
 
+  // ── 4e-bis. THE GOLDEN HOUR FREEZES AT THE HANDOVER ──
+  // Founder decision D4, 2026-11-16 (docs/fee-split-pivot-2026-10-11.md
+  // §6.9.1b). §4e pins that the share list locks. On a handed-over market the
+  // WHOLE creator leg is waived inside the mint's Golden Hour, so "locked"
+  // meant little while the creator could still re-point that hour at the
+  // busiest hour of the day. The hour now freezes when the launchpad writes
+  // ["creator_handoff", mint]: sigma-gold's `set_gold_hour` names that address
+  // as a required, seeds-pinned account and refuses once it is the
+  // launchpad's record. scripts/verify-gold.ts §3b holds the same facts with
+  // the IDL and the client beside them; this is the fee gate's copy, because
+  // the promise it protects is the share list's.
+  console.log("\n── 4e-bis. The Golden Hour freezes at the handover ──");
+  {
+    const rs = (rel: string): string => {
+      const p = join(ROOT, rel);
+      return existsSync(p) ? stripComments(readFileSync(p, "utf8"), ".rs") : "";
+    };
+    const noTests = (src: string): string => {
+      const at = src.indexOf("#[cfg(test)]");
+      return at < 0 ? src : src.slice(0, at);
+    };
+    const goldLibSrc = noTests(rs("programs/sigma-gold/src/lib.rs"));
+    const goldMathSrc = noTests(rs("programs/sigma-gold/src/math.rs"));
+    const goldConstSrc = rs("programs/sigma-gold/src/constants.rs");
+    const goldErrSrc = rs("programs/sigma-gold/src/errors.rs");
+    const lpConstSrc = rs("programs/sigma-launchpad/src/constants.rs");
+    const lpAllSrc = ["lib.rs", "state.rs", "constants.rs"].map((f) => noTests(rs(`programs/sigma-launchpad/src/${f}`))).join("\n");
+    const setFn = goldLibSrc.slice(Math.max(0, goldLibSrc.indexOf("pub fn set_gold_hour(")), goldLibSrc.indexOf("pub fn enroll("));
+    const refuseAt = setFn.search(/require!\(\s*!math::is_handed_over\(handoff\.owner, &LAUNCHPAD_PROGRAM_ID, handoff\.data_is_empty\(\)\),\s*GoldError::HourFrozenAtHandover\s*\);/);
+    const writeAt = setFn.indexOf("c.hour_utc = hour_utc;");
+    check(
+      /pub const LAUNCHPAD_HANDOFF_SEED: &\[u8\] = b"creator_handoff";/.test(goldConstSrc) &&
+        /pub const HANDOFF_SEED: &\[u8\] = b"creator_handoff";/.test(lpConstSrc) &&
+        /pub creator: Signer<'info>,\s*#\[account\(\s*seeds = \[LAUNCHPAD_HANDOFF_SEED, config\.mint\.as_ref\(\)\],\s*bump,\s*seeds::program = LAUNCHPAD_PROGRAM_ID,\s*\)\]\s*pub creator_handoff: UncheckedAccount<'info>,\s*\}/.test(goldLibSrc) &&
+        refuseAt >= 0 && writeAt > refuseAt &&
+        /pub fn is_handed_over\(handoff_owner: &Pubkey, launchpad: &Pubkey, handoff_data_is_empty: bool\) -> bool \{\s*handoff_owner == launchpad && !handoff_data_is_empty\s*\}/.test(goldMathSrc),
+      "set_gold_hour REQUIRES the launchpad's [\"creator_handoff\", mint] (seeds-pinned under the launchpad's id, the same seed bytes the launchpad inits) and refuses HourFrozenAtHandover — before it writes the hour — once that address is launchpad-OWNED and holds DATA; lamports alone freeze nothing"
+    );
+    const hourWrites = (goldLibSrc + "\n" + goldMathSrc + "\n" + noTests(rs("programs/sigma-gold/src/paperhands.rs")) + "\n" + noTests(rs("programs/sigma-gold/src/state.rs"))).match(/\bhour_utc\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)/g) ?? [];
+    check(
+      hourWrites.length === 2 && /pub fn initialize\([\s\S]*?c\.hour_utc = hour_utc;[\s\S]*?pub fn set_gold_hour\(/.test(goldLibSrc) && writeAt >= 0,
+      "and nothing else can move it: hour_utc is assigned in exactly two places in sigma-gold — `initialize` (creation) and the guarded `set_gold_hour`",
+      `assignments found: ${hourWrites.length}`
+    );
+    check(
+      /#\[msg\("[^"]*"\)\]\s*HourFrozenAtHandover,\s*\}\s*$/.test(goldErrSrc.trimEnd() + "\n"),
+      "HourFrozenAtHandover is the LAST GoldError variant (6010) — appended, nothing renumbered"
+    );
+    // The freeze is permanent only while the record is: created by `init` in
+    // hand_over_creator_fees (§4e pins that as its one writer) and never
+    // closed, reassigned or resized anywhere in the launchpad.
+    const closesHandoff = /close\s*=\s*\w+[^\]]*\]\s*pub creator_handoff/.test(lpAllSrc) || /creator_handoff[\w.()]*\.(?:close|realloc|resize|assign)\(/.test(lpAllSrc);
+    const handoffInits = (lpAllSrc.match(/#\[account\(\s*init,[^\]]*seeds = \[HANDOFF_SEED,/g) ?? []).length;
+    const closeAttrs = [...lpAllSrc.matchAll(/close = (\w+),\s*\)\]\s*pub (\w+):/g)].map((m) => m[2]);
+    check(
+      !closesHandoff && handoffInits === 1 && closeAttrs.every((n) => n === "contribution"),
+      "and the record the freeze reads is permanent: the launchpad `init`s [HANDOFF_SEED, mint] in exactly one place and closes only Contribution rows — never a CreatorHandoff",
+      `inits: ${handoffInits}; closed account fields in the launchpad: ${closeAttrs.join(", ") || "none"}`
+    );
+    const docP = join(ROOT, "docs/fee-split-pivot-2026-10-11.md");
+    const docS = existsSync(docP) ? readFileSync(docP, "utf8") : "";
+    const sec = docS.slice(Math.max(0, docS.indexOf("#### 6.9.1b ")), docS.indexOf("#### 6.9.2 ") < 0 ? undefined : docS.indexOf("#### 6.9.2 "));
+    const dep = docS.slice(Math.max(0, docS.indexOf("#### 6.9.8 Deploy order")), docS.indexOf("#### 6.9.9") < 0 ? undefined : docS.indexOf("#### 6.9.9"));
+    const goldSo = join(ROOT, "target/deploy/sigma_gold.so");
+    const goldBytes = existsSync(goldSo) ? statSync(goldSo).size : null;
+    check(
+      /^#### 6\.9\.1b Amendment, 2026-11-16 — the Golden Hour freezes at the handover \(D4\)$/m.test(docS) &&
+        /HourFrozenAtHandover` \(6010/.test(sec) && /owned by the launchpad and holds\s+data/.test(sec) && /in an instruction\s+BEFORE it/.test(sec) &&
+        /CLOSED 2026-11-16 — founder decision D4: the hour is FROZEN AT THE FEE\s+HANDOFF/.test(docS) &&
+        !/Whether the hour\s+should freeze at the handover or at the lock is an open product question/.test(docS) &&
+        /\*\*sigma-gold — added 2026-11-16 \(§6\.9\.1b\): any time after step 1, and\s+BEFORE step 4\.\*\*/.test(dep) &&
+        goldBytes !== null && dep.includes(`Size: ${goldBytes.toLocaleString("en-US")} B.`) && sec.includes(`${goldBytes.toLocaleString("en-US")} B`),
+      "docs §6.9.1b records it (the rule, the error code, the owner-and-data test, the same-transaction order), §6.9.1a's open note is CLOSED, and §6.9.8 places the Gold upgrade after the clients and BEFORE the fee program, quoting the built sigma_gold.so's real size",
+      `target/deploy/sigma_gold.so: ${goldBytes ?? "missing"} B`
+    );
+  }
+
   // ── 4f. THE DEX FEE TIER IS DERIVED FROM THE POOL'S OWN RESERVES ──
   // Founder, 2026-11-15. On every swap of a pool the launchpad seeded, the
   // Solana DEX computes
@@ -3241,7 +3318,34 @@ function main() {
     const pairsDoc = existsSync(join(ROOT, "docs/custom-pairs.md")) ? readFileSync(join(ROOT, "docs/custom-pairs.md"), "utf8") : "";
     check(
       [pivotDoc, pairsDoc].every((d) => /LARGE_TIER_MARKET_CAP_LAMPORTS/.test(d) && /170,455 SOL/.test(d) && /\$88\/SOL/.test(d) && /TierIsReserveDerived/.test(d) && /D24/.test(d)),
-      "docs/fee-split-pivot-2026-10-11.md and docs/custom-pairs.md both record it: the rule, the constant and its ~$88/SOL basis, set_pool_tier's refusal, and the OPEN conflict with SELL_RATE_LIMITER_SPEC.md D24 (the 404's cap-invariant 130 bps)"
+      "docs/fee-split-pivot-2026-10-11.md and docs/custom-pairs.md both record it: the rule, the constant and its ~$88/SOL basis, set_pool_tier's refusal, and SELL_RATE_LIMITER_SPEC.md D24 (the 404's cap-invariant 130 bps)"
+    );
+    // ── The founder's three tier decisions of 2026-11-16 are DECIDED, not open ──
+    // D1 one rate per swap from the pre-trade reserves (the explicit rule);
+    // D2 D24 stands — the 404 never tiers, and its build inherits that;
+    // D3 the swap min-out stays on the 1.30% quote. None changed code: the
+    // pins above already hold the behaviour. What can rot is the RECORD — a
+    // later edit that re-opens one, or "fixes" the floor to the 0.30% quote.
+    const sec = (from: string, to: string): string => pivotDoc.slice(Math.max(0, pivotDoc.indexOf(from)), pivotDoc.indexOf(to) < 0 ? undefined : pivotDoc.indexOf(to));
+    const s6107 = sec("#### 6.10.7 Deploy", "#### 6.10.8 ");
+    const s6108 = sec("#### 6.10.8 ", "#### 6.10.9 ");
+    const s61010 = pivotDoc.slice(Math.max(0, pivotDoc.indexOf("#### 6.10.10 ")));
+    check(
+      /^#### 6\.10\.10 DECIDED 2026-11-16 — ONE RATE PER SWAP, FROM THE PRE-TRADE RESERVES \(the explicit rule\)$/m.test(pivotDoc) &&
+        /once per swap, when the swap is priced, from the\s+>?\s*PRE-trade reserves/.test(s61010) && /whole swap pays 1\.30%/.test(s61010) && /whole swap pays 0\.30%/.test(s61010) &&
+        /No per-side\s+>?\s*splitting, no band, no stored state/.test(s61010) && /Known consequences, ACCEPTED/.test(s61010) && /Push, then sell/.test(s61010) && /creator-side mirror/.test(s61010) &&
+        /Considered and rejected/.test(s61010) && !/^#### 6\.10\.\d+ OPEN\b/m.test(pivotDoc) && !/Ways to close it, none built/.test(pivotDoc),
+      "D1 (2026-11-16): §6.10.10 is the EXPLICIT RULE — one rate per swap from the pre-trade reserves, 1.30% under the line and 0.30% at or above it for the whole swap, no per-side splitting, no band, no stored state — with push-then-sell, order splitting and the creator-side mirror recorded as ACCEPTED consequences; no §6.10 heading is still OPEN"
+    );
+    check(
+      /^#### 6\.10\.8 DECIDED 2026-11-16 — the 404 stays at 1\.30% at every market cap \(D24 stands\)$/m.test(pivotDoc) &&
+        /D24 stands/.test(s6108) && /never takes the 0\.30% tier/.test(s6108) && /inherits/.test(s6108) && /`swap_tier_is_large`[^.]*reads FIRST/.test(s6108.replace(/\s+/g, " ")) &&
+        /DECIDED 2026-11-16 — `SELL_RATE_LIMITER_SPEC\.md` D24 stands/.test(pairsDoc) && !/OPEN — `SELL_RATE_LIMITER_SPEC\.md` D24/.test(pairsDoc),
+      "D2 (2026-11-16): §6.10.8 and custom-pairs §5.7g record D24 as STANDING — the 404 is 1.30% at every market cap, never takes the 0.30% tier, and its build inherits that through a creation-time fact swap_tier_is_large reads first"
+    );
+    check(
+      /DECIDED 2026-11-16 \(founder decision D3\) — the slippage floor stays on\s+the 1\.30% quote/.test(s6107) && /extra tolerance on large pools is accepted/.test(s6107),
+      "D3 (2026-11-16): §6.10.7 records that the swap min-out stays built on the 1.30% (STANDARD) quote and the extra ~1% tolerance on large pools is accepted"
     );
   }
 

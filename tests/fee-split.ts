@@ -466,7 +466,7 @@ async function waitPastSnipeWindow(mint: PublicKey) {
 const setGoldHour = (mint: PublicKey, signer: Keypair, hourUtc: number) =>
   gold.methods
     .setGoldHour(hourUtc)
-    .accountsPartial({ config: goldConfigPda(mint), creator: signer.publicKey })
+    .accountsStrict({ config: goldConfigPda(mint), creator: signer.publicKey, creatorHandoff: creatorHandoffPda(mint) })
     .signers([signer])
     .rpc(TX);
 const fetchSplit = (mint: PublicKey) => lpAccount.launchSplit.fetch(splitPda(mint), "confirmed");

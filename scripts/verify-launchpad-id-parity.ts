@@ -807,6 +807,38 @@ console.log("\n── §K · the fee-sharing program id and config seed agree ac
       );
     }
   }
+  // The launchpad's OWN record seed has one mirror outside the launchpad:
+  // sigma-gold's LAUNCHPAD_HANDOFF_SEED (2026-11-16, pivot doc §6.9.1b).
+  // `set_gold_hour` derives ["creator_handoff", mint] under the launchpad's id
+  // and freezes the hour once the launchpad has written a record there. Gold
+  // cannot depend on the launchpad crate (the launchpad links Gold with `cpi`
+  // — the reverse edge is a cycle), so the seed is a pasted literal. Drifted,
+  // NOTHING FAILS: Gold derives an address no handover ever creates, finds it
+  // empty, and lets a handed-over creator keep moving the hour. Its id half
+  // is §B's sigma-gold LAUNCHPAD_PROGRAM_ID row.
+  {
+    const lpHandoff = seedOfK(read("programs/sigma-launchpad/src/constants.rs"), "HANDOFF_SEED");
+    const goldHandoff = seedOfK(read("programs/sigma-gold/src/constants.rs"), "LAUNCHPAD_HANDOFF_SEED");
+    check(lpHandoff !== null, "programs/sigma-launchpad/src/constants.rs — HANDOFF_SEED is readable", "the constant was renamed or removed — this gate reads it by name");
+    check(goldHandoff !== null, "programs/sigma-gold/src/constants.rs — LAUNCHPAD_HANDOFF_SEED is readable", "the constant was renamed or removed — this gate reads it by name");
+    if (lpHandoff !== null && goldHandoff !== null) {
+      console.log(`        launchpad HANDOFF_SEED = "${lpHandoff}"`);
+      check(
+        goldHandoff === lpHandoff,
+        "programs/sigma-gold/src/constants.rs — LAUNCHPAD_HANDOFF_SEED == the launchpad's HANDOFF_SEED",
+        `the launchpad says "${lpHandoff}", sigma-gold says "${goldHandoff}" — set_gold_hour would look for the handover record at an address nothing creates, and the hour would never freeze (silently)`
+      );
+    }
+    check(
+      /seeds = \[LAUNCHPAD_HANDOFF_SEED, config\.mint\.as_ref\(\)\],\s*bump,\s*seeds::program = LAUNCHPAD_PROGRAM_ID,\s*\)\]\s*pub creator_handoff: UncheckedAccount<'info>,/.test(read("programs/sigma-gold/src/lib.rs")),
+      "sigma-gold's SetGoldHour derives creator_handoff from that seed under LAUNCHPAD_PROGRAM_ID (the id §B holds to the launchpad's declare_id)"
+    );
+    check(
+      seedOfK('pub const LAUNCHPAD_HANDOFF_SEED: &[u8] = b"creator-handoff";', "LAUNCHPAD_HANDOFF_SEED") === "creator-handoff",
+      "and the reader still parses a drifted handoff seed rather than silently reading null"
+    );
+  }
+
   // The fee crate reaches both venues through its crate dependencies, never
   // through a pasted id — the reason §B needs no row for it.
   const feeFiles = walk("programs/sigma-fee-sharing").filter((f) => f.endsWith(".rs"));
@@ -827,7 +859,7 @@ console.log("\n── §K · the fee-sharing program id and config seed agree ac
 
 console.log(
   failures === 0
-    ? "\nEvery restatement of the launchpad, Gold, DEX, Bagwork and fee-sharing ids agrees with its declare_id, every deriver still derives, Bagwork's tax ceiling and config seed agree across all three programs, and the fee-sharing program id and config seed agree across the fee program, the launchpad and the DEX.\n"
+    ? "\nEvery restatement of the launchpad, Gold, DEX, Bagwork and fee-sharing ids agrees with its declare_id, every deriver still derives, Bagwork's tax ceiling and config seed agree across all three programs, and the fee-sharing program id and config seed agree across the fee program, the launchpad and the DEX (with sigma-gold's mirror of the handoff seed).\n"
     : `\n${failures} check(s) FAILED.\n`
 );
 process.exit(failures === 0 ? 0 : 1);

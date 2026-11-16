@@ -197,7 +197,8 @@ export interface DescribableTxError {
 
 /** sigma-gold — the composite hook (target/idl/sigma_gold.json), by code. The
  *  three paper-hands rows (6007–6009) are the pivot's appends; 6007 is the
- *  one a seller can hit, and the sell paths prepay it in the same transaction. */
+ *  one a seller can hit, and the sell paths prepay it in the same transaction.
+ *  6010 was appended 2026-11-16: the hour is frozen at the fee handover. */
 const GOLD: Record<number, [name: string, sentence: string]> = {
   6000: ["Unauthorized", "Only the launch creator may change the Golden Hour."],
   6001: ["NotTransferring", "The Gold hook may only run inside a transfer of its mint."],
@@ -213,6 +214,10 @@ const GOLD: Record<number, [name: string, sentence: string]> = {
   ],
   6008: ["BadRow", "The paper-hands row passed with this transaction is missing or is not this wallet's. Retry — the client derives it; nothing moved."],
   6009: ["BadAmount", "The amount must be greater than zero, and a claim total cannot shrink."],
+  6010: [
+    "HourFrozenAtHandover",
+    "The Golden Hour was locked when this coin's creator fees were handed over. It can no longer be moved; nothing changed.",
+  ],
 };
 
 /** SPL Token / Token-2022 — the few codes a Sigma trade can actually hit.

@@ -926,15 +926,14 @@ section, as §4c is for the rest of §6.
    in the hour a trade pays 0.80% (Sigma 0.60 + LP 0.20) instead of 1.30%.
    This SUPERSEDES the first build's "no Golden Hour waiver after a
    handover"; every sentence that said so is corrected below.
-   *As built, and worth knowing:* the hour is the Gold config's live value,
-   which the mint's creator may move at any time with `set_gold_hour` (any
-   hour 0–23, on any launch mint — including one launched with no hour, which
-   thereby gains one). That instruction is unchanged and is not gated by the
-   handover or by the share list's lock. So the window in which the locked
-   shareholders receive nothing is the creator's to place, and to move. The
-   waived lamports go to traders, never to the creator. Whether the hour
-   should freeze at the handover or at the lock is an open product question,
-   deliberately not decided here.
+   *As first built (2026-11-15), superseded the next day:* the hour was the
+   Gold config's live value, which the mint's creator could move at any time
+   with `set_gold_hour`, handed over or not — so the window in which the
+   locked shareholders receive nothing was the creator's to place, and to
+   move. Whether it should freeze was left open here.
+   **CLOSED 2026-11-16 — founder decision D4: the hour is FROZEN AT THE FEE
+   HANDOFF.** After `hand_over_creator_fees` the creator can no longer move
+   it; the same irreversible spirit as the share lock. Contract in §6.9.1b.
 3. **Seven wallets, one transaction, from the app.** The share screen
    configures a list of 1–7 wallets in ONE transaction. A list of eight to
    ten is not configurable from the screen at all; the two-transaction path
@@ -944,6 +943,72 @@ section, as §4c is for the rest of §6.
    a caller that builds `update_fee_shares_v2` itself can still write ten.
 4. **Skip copy stays.** With no config, fees keep following the split set at
    launch; the screen's skip wording says exactly that and was not changed.
+
+#### 6.9.1b Amendment, 2026-11-16 — the Golden Hour freezes at the handover (D4)
+
+**The rule.** From the instruction that hands a market's creator fees over,
+that mint's `hour_utc` never changes again. It freezes at the handover — not
+at the share list's lock — so a config that is set up but not yet locked is
+already frozen. Before the handover nothing changed: the creator moves the
+hour as often as they like.
+
+**How (`programs/sigma-gold`, the only code that changed).**
+- `SetGoldHour` gained a THIRD account, appended last, required, read-only:
+  `creator_handoff`, pinned by `seeds = [LAUNCHPAD_HANDOFF_SEED, config.mint]`
+  with `seeds::program = LAUNCHPAD_PROGRAM_ID`. `LAUNCHPAD_HANDOFF_SEED =
+  b"creator_handoff"` mirrors the launchpad's `HANDOFF_SEED` (pinned equal by
+  `verify-gold` and `verify-launchpad-id-parity` §K). It is not optional and
+  not a remaining account: leaving it out is `AccountNotEnoughKeys`, any
+  other address is `ConstraintSeeds`.
+- `set_gold_hour` refuses with **`HourFrozenAtHandover` (6010, appended last
+  to `GoldError`)** when that account is **owned by the launchpad and holds
+  data** (`math::is_handed_over`). Both halves are needed: anyone can send
+  lamports to the address before a handover, which leaves it system-owned
+  and dataless — that is not a handover and freezes nothing (and the
+  handover's `init` still succeeds over the gift).
+- `GoldConfig` did not move a byte (the launchpad and the DEX read `hour_utc`
+  at a pinned offset). No other instruction writes `hour_utc`: `initialize`
+  sets it once at creation, `set_gold_hour` is the only setter.
+
+**Why it is permanent.** `hand_over_creator_fees` is the only instruction
+that creates `["creator_handoff", mint]` (`init`, inside the fee program's
+CPI), and the launchpad has no instruction that closes, reassigns or resizes
+it (§4e pins every write). So once the test is true for a mint it stays
+true. As with every promise in this section, that is a statement about the
+deployed programs: an upgrade of sigma-gold or the launchpad could change
+it, and the upgrade authority is the standing trust assumption.
+
+**Consequences, accepted.**
+- *The creator picks the frozen value.* The hour may be moved right up to
+  the handover — including in the same transaction, in an instruction
+  BEFORE it. It freezes at whatever it holds when the record appears. (The
+  other order — handover, then `set_gold_hour` — fails the whole
+  transaction.) The share screen's "this cannot be undone" list says so.
+- *A coin with no hour keeps none.* `hour_utc == 255` is frozen like any
+  other value: a handed-over coin launched without an hour can never gain
+  one, so its list is never waived against.
+- *A coin with an hour keeps it.* There is no way to remove a frozen hour
+  either; the list is paid nothing for one hour a day, forever.
+- *Not on EVM.* Fee sharing does not exist on Robinhood/Ethereum;
+  `SigmaGoldToken.setGoldHour` is untouched.
+
+**Client.** `buildSetGoldHourInstruction` sends the third account; the
+dashboard's Gold panel shows the hour read-only with one sentence instead of
+"Save window" on a handed-over coin; `describeTxError` carries 6010. The
+`gold-hour` mirror route needs no guard — it only ever records the hour the
+chain holds, and re-mirroring a frozen hour must keep working.
+
+**Deploy — sigma-gold is now part of this release** (§6.9.8). 345,720 B
+(was 342,584 B). `sigma_launchpad.so`, `sigma_dex.so` and
+`sigma_fee_sharing.so` are byte-identical to the build before this
+amendment: the launchpad links the gold crate but calls nothing that moved.
+
+**Tests.** `tests/fee-sharing.ts` "the Golden Hour is FROZEN at the
+handover" (before/after, omission, substitution, the lamport gift, both
+orders in one transaction, the no-hour coin). The two waiver specs there
+used to move the hour on an already handed-over market to line it up with
+the clock; they now set the hour first and hand over second, each on a
+market of its own.
 
 #### 6.9.2 What "locked forever" means now
 
@@ -1323,8 +1388,33 @@ anywhere.
    `NEXT_PUBLIC_SIGMA_FEE_SHARING_PROGRAM_ID` after it lands; unset means the
    share surfaces are unavailable.
 
+**sigma-gold — added 2026-11-16 (§6.9.1b): any time after step 1, and
+BEFORE step 4.** The four steps above are unchanged; the Gold upgrade is
+independent of the DEX and the launchpad and may land before, between or
+after steps 2 and 3. What fixes its place:
+- *After the clients.* The new client sends `set_gold_hour` with three
+  accounts; the Gold program on chain today reads two and ignores the
+  third, so an updated client works against both. An OLD client against the
+  NEW Gold program sends two accounts and every hour change fails
+  (`AccountNotEnoughKeys`) until it is updated — it fails closed, nothing
+  is lost, but the dashboard's "Save window" is broken for that interval.
+- *Before the fee program.* A new Gold program is inert until a handover
+  exists (no `["creator_handoff", mint]` record can exist before step 4, so
+  the freeze never fires and the instruction behaves exactly as today). A
+  fee program deployed while the OLD Gold program is still on chain opens
+  the very window D4 closes: a creator could hand over and still move the
+  hour until Gold is upgraded. Nothing on chain enforces this order;
+  confirm `set_gold_hour` has three accounts in the deployed Gold IDL
+  before step 4.
+- Size: 345,720 B. On devnet Gold's programdata is 434,568 B (fits, no
+  extend). Then move `DEPLOYED.sigma_gold` in
+  `scripts/verify-deployed-idl-parity.ts` and `--record` — after a
+  byte-for-byte chain dump, never before.
+
 Until step 3 `verify-deployed-idl-parity` is red BY DESIGN for
-`sigma_launchpad` and `sigma_dex`: §B reports `migrate` as changed (it
+`sigma_launchpad` and `sigma_dex` (and, from 2026-11-16, for `sigma_gold`
+until its upgrade: §B reports `set_gold_hour`'s appended account, §C the
+moved fingerprint): §B reports `migrate` as changed (it
 gained one appended required account — a deliberate wire change on an
 instruction only the keeper builds; `init_quote_config`, `buy_v2` and
 `sell_v2`, which `verify-quote-registry` §13c freezes, are untouched),
@@ -1557,18 +1647,48 @@ pools charged 30 bps. Nothing here was deployed.
 The client must fetch the mint's supply with the pool and reproduce the
 comparison bit for bit (`src/lib/solana/dexPoolDecode.ts`), or a quote is
 1% off at the boundary. A tier change between quote and landing moves the
-fee by 1% and is caught only by the caller's `min_out`.
+fee by 1%. An app-built trade is NOT stopped by that: its floor is on the
+1.30% quote (D3, below), so a flip from the large tier to the base tier
+lands and pays 1.30%. Only a tighter `min_out` supplied by the caller would
+refuse it.
 
-#### 6.10.8 OPEN — the conflict with the 404 spec (D24)
+**DECIDED 2026-11-16 (founder decision D3) — the slippage floor stays on
+the 1.30% quote.** The swap `min_out` a client sends is built on the
+STANDARD (1.30%) fee whichever tier the pool is in. On a LARGE-tier pool the
+fill pays 0.30%, so that floor sits about 1% below the real quote: the
+trader's stated tolerance is, in effect, about one point wider there. That
+extra tolerance on large pools is accepted. No code changed; a client must
+not "tighten" the floor to the 0.30% quote, because a tier flip between
+quote and landing (§6.10.10) would then fail an honest trade.
+
+#### 6.10.8 DECIDED 2026-11-16 — the 404 stays at 1.30% at every market cap (D24 stands)
+
+*(Was "OPEN — the conflict with the 404 spec (D24)", 2026-11-15.)*
 
 `SELL_RATE_LIMITER_SPEC.md` D24 (closed 2026-10-10) says **"the 404 is
-cap-invariant: 130 bps at every market cap"**, and asks for a per-pool flag
-that suppresses the large-cap branch. No 404 code exists under `programs/`
-yet, and the rule above has **no exemption**: a 404 pool seeded through the
-launchpad would drop to 0.30% above the line like any other. That spec was
-not edited. This is recorded as **open** — the 404 build must either add
-the exemption (a per-pool, creation-time fact `swap_tier_is_large` reads
-first) or D24 must be reopened.
+cap-invariant: 130 bps at every market cap"**. The reserve-derived tier of
+this section has no branch for a 404 pool, so the two were recorded as in
+conflict.
+
+**Founder decision D2, 2026-11-16: D24 stands.** In the founder's words:
+*"The sell-rate-limiter spec says 404 stays at one point three zero at every
+market cap. Keep that. No exemption, and when 404 code gets built later it
+inherits this rule."* The reading taken here: there is no exemption FROM
+D24 — a 404 pool never takes the 0.30% tier — and the 404 build, when it
+happens, inherits that as a requirement rather than reopening it.
+
+- **Nothing was built and nothing changed.** No 404 code exists under
+  `programs/`, so no pool on chain is affected today and
+  `swap_tier_is_large` is untouched. `SELL_RATE_LIMITER_SPEC.md` was not
+  edited; it already says this.
+- **What the 404 build inherits.** A 404 pool must be marked as such by a
+  per-pool, creation-time fact that `swap_tier_is_large` (and the
+  launchpad's mirror, and the client's) reads FIRST and answers STANDARD
+  for — the same shape as the existing "not `graduated`" and "quote pool"
+  guards of §6.10.3. It must be set where the pool is seeded, have no
+  setter, and be pinned by `verify-fee-invariants` §4f. Until that exists a
+  404 pool must not be seeded through the launchpad, because it would tier
+  like any other.
 
 #### 6.10.9 Gates and tests
 
@@ -1588,33 +1708,54 @@ first) or D24 must be reopened.
   fee tier is DERIVED FROM THE RESERVES", `tests/fee-sharing.ts` (a
   handed-over pool), `tests/fee-split.ts` (a split pool).
 
-#### 6.10.10 OPEN — the tier can be chosen by the trade before it (review, 2026-11-15)
+#### 6.10.10 DECIDED 2026-11-16 — ONE RATE PER SWAP, FROM THE PRE-TRADE RESERVES (the explicit rule)
 
-The rule reads the reserves **before** the trade and keeps no state, so a
-trade's own size cannot pick its tier — but the instruction in front of it
-can. Nothing below breaks an invariant; it is what "no hysteresis,
-pre-trade tier" costs, and it is recorded so the choice is made knowingly.
+*(Was "OPEN — the tier can be chosen by the trade before it", review of
+2026-11-15.)*
+
+**Founder decision D1, 2026-11-16. This is the rule, not an oversight:**
+
+> The rate is determined **once per swap, when the swap is priced, from the
+> PRE-trade reserves.** If the pool is under the line at that moment, the
+> **whole swap pays 1.30%**, wherever it lands. If it is at or above the
+> line, the **whole swap pays 0.30%**, wherever it lands. **No per-side
+> splitting, no band, no stored state.**
+
+This is exactly what §6.10.1 already builds — `swap` calls
+`swap_tier_is_large` on the stored reserves before it moves them, and
+nothing reads a flag — so **no code changed**. The decision is that the
+behaviour below is the intended one.
+
+**Known consequences, ACCEPTED.** None of them breaks an invariant; they
+are what "one rate, pre-trade, no state" costs, and they were weighed.
 
 - **Push, then sell.** With a pool a little under the line, a seller buys
   ΔS at 1.30% to lift it over, then sells the whole position in one swap
   at 0.30%. The saving is about 1.0% × V − 1.6% × ΔS. At 95% of the line
   ΔS is about 2.6% of the SOL reserves, so any sale above roughly 4.2% of
   the reserves comes out ahead.
-- **One swap pays one tier.** A sell that starts at or above the line pays
-  0.30% on its whole size however far it carries the pool below; a buy
-  that starts below pays 1.30% on its whole size. Splitting an order moves
-  the fee the same way.
+- **One swap pays one tier; splitting an order moves the fee.** A sell that
+  starts at or above the line pays 0.30% on its whole size however far it
+  carries the pool below; a buy that starts below pays 1.30% on its whole
+  size. An order split into several swaps is re-priced at each one, so it
+  can pay a different total than the same order in one swap.
 - **Who pays.** The creator and Sigma legs lose about 95 of the 100 bps
   between the tiers. The LP leg is 20 bps on both and is untouched.
-- **The mirror.** A creator earns ten times more below the line (50 bps
-  against 5), so a small sell that dips the pool under it ahead of flow
-  costs 0.30% and raises the creator's take on what follows. The traders
-  behind it are protected only by `min_out`.
-- **Closed.** Adding and removing liquidity is proportional and leaves the
-  cap unmoved; a lamport donation after seeding never reaches the stored
-  reserves; the mint authority is none at seeding, so supply only falls,
-  and a burn moves the pool toward the higher fee.
+- **The creator-side mirror.** A creator earns ten times more below the
+  line (50 bps against 5), so a small sell that dips the pool under it
+  ahead of flow costs 0.30% and raises the creator's take on what follows.
+  The traders behind it are not stopped: an app-built trade carries a floor
+  on the 1.30% quote (§6.10.7, D3), so it lands and pays 1.30% where it was
+  quoted 0.30%. That is the tolerance D3 accepts; only a tighter
+  caller-supplied `min_out` refuses such a trade.
+- **Not reachable.** Adding and removing liquidity is proportional and
+  leaves the cap unmoved; a lamport donation after seeding never reaches
+  the stored reserves; the mint authority is none at seeding, so supply
+  only falls, and a burn moves the pool toward the higher fee.
 
-Ways to close it, none built: charge each side of the line its own rate
-inside one swap, or a band the pool must clear before the tier changes
-(stored state, so no longer "no keeper, no flag").
+**Considered and rejected** (both by the decision above): charging each
+side of the line its own rate inside one swap (per-side splitting), and a
+band the pool must clear before the tier changes (stored state — no longer
+"no keeper, no flag").
+
+**The 404 is outside this rule entirely:** it never tiers (§6.10.8, D2).

@@ -835,7 +835,8 @@ export function FeeShareSetup({
             </li>
             <li>
               If {coin} has a creator&rsquo;s hour, the creator fee is not charged during it: traders keep it, and
-              the list is paid nothing for trades made in that hour. Holders stop earning new rewards either way.
+              the list is paid nothing for trades made in that hour. That hour stays where it is set: it can no
+              longer be moved once the creator fees are handed over. Holders stop earning new rewards either way.
             </li>
             <li>Big Red can never be turned on for {coin} afterwards.</li>
             <li>A wrong address cannot be corrected. Check every one.</li>

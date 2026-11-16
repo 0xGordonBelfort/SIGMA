@@ -940,16 +940,25 @@ that paragraph. This is the answer: **the boundary is gone.**
 - **What it costs.** The tier is a cliff a trade can move: a trader just
   under the line can cross with a small buy at 1.30% and then trade at
   0.30%; a trade is priced at the tier it starts in for its whole size; and
-  a third party can flip the tier between a quote and its landing, which
-  the caller's `min_out` is the only guard against. Big Red's permissionless
+  a third party can flip the tier between a quote and its landing. An
+  app-built trade is not stopped by that (its `min_out` is built on the
+  1.30% quote, so it lands and pays 1.30%); only a tighter caller-supplied
+  `min_out` refuses it. Big Red's permissionless
   AUTO path stays refused while the computed tier is LARGE (reasoning in
   `programs/sigma-launchpad/src/constants.rs`,
   `MAX_BIGRED_POOL_FRACTION_BPS`).
-- **OPEN — `SELL_RATE_LIMITER_SPEC.md` D24.** That spec closes "the 404 is
-  cap-invariant: 130 bps at every market cap" and asks for a per-pool flag
-  that suppresses the large-cap branch. No code implements a 404 pool yet
-  and this rule has no exemption, so the two conflict. Recorded as open;
-  that spec was not edited.
+- **DECIDED 2026-11-16 — `SELL_RATE_LIMITER_SPEC.md` D24 stands** (was
+  recorded here as open). The 404 is cap-invariant: 1.30% at every market
+  cap, no exemption from that, and the 404 build inherits it when it
+  happens. No 404 code exists yet and nothing changed on chain; the build
+  must mark a 404 pool with a creation-time fact the tier rule reads first,
+  so it never takes the 0.30% tier. That spec was not edited.
+- **DECIDED 2026-11-16 — one rate per swap.** "What it costs" above is the
+  explicit rule, not an oversight: the rate is fixed once per swap from the
+  pre-trade reserves — under the line the whole swap pays 1.30%, at or
+  above it the whole swap pays 0.30% — with no per-side splitting, no band
+  and no stored state. The swap `min_out` stays built on the 1.30% quote;
+  the extra tolerance on large pools is accepted.
 
 Full contract: `docs/fee-split-pivot-2026-10-11.md` §6.10. Pinned by
 `scripts/verify-fee-invariants.ts` §4f.
