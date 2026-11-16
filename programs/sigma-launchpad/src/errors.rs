@@ -320,4 +320,21 @@ pub enum LaunchpadError {
     // APPEND ONLY below `ZeroCapAccountsMissing`. ──
     #[msg("a Zero Capital launch needs the zerocap config, grant and vault accounts on the wire")]
     ZeroCapAccountsMissing,
+    // ── 6116–6119 — fee sharing (founder, 2026-11-15), appended after
+    // ZeroCapAccountsMissing (6115). APPEND ONLY below `HandoffAccountsMissing`. ──
+    /// 6116. `configure_big_red` (enable or disable alike — it would overwrite
+    /// the flag), once the leg is handed over. `init_quote_config` is closed
+    /// too, but NOT by this code: its account list is frozen, so the handover
+    /// squats its quote vault and it fails in the system program instead.
+    #[msg("this market's creator fees were handed over to a sharing config: Big Red can no longer be configured")]
+    CreatorFeesHandedOver,
+    /// 6117.
+    #[msg("creator fees cannot be handed over while Big Red is enabled: disable it first")]
+    HandoffBigRedEnabled,
+    /// 6118.
+    #[msg("creator fees cannot be handed over on a pair market: the sharing config holds SOL only")]
+    HandoffQuoteMarket,
+    /// 6119.
+    #[msg("this market's creator fees were handed over: the trade needs its creator_handoff record on the wire")]
+    HandoffAccountsMissing,
 }

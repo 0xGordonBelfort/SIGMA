@@ -25,6 +25,21 @@
 // pre-pivot Gold launch (no split) the whole leg reflects and the hour waives
 // it all. Every figure is a fees.ts label built from the row's split, never
 // typed.
+//
+// HANDED OVER (fee sharing, 2026-11-15). Once the creator hands the whole
+// creator leg to a locked fee sharing list, nothing new reflects to holders —
+// so the split paragraph goes and the block says so. Enroll goes too (a new
+// enrolment can never earn) unless fees are still WAITING in the vault for
+// the first enrolled wallet. The stats and Claim stay: what already
+// reflected is still owed.
+//
+// THE HOUR STILL RUNS on a handed-over coin (founder, 2026-11-15, second
+// round): inside it the chain waives the WHOLE creator fee — the trader keeps
+// it and the sharing list is paid nothing for those trades. So the hour chip
+// stays (it is this market's own GoldConfig.hour_utc, the value the trade
+// reads) and the sentence prices the hour at the total less the whole leg
+// (`handedOverHourFeeLabelFor`), not at the split's holders-only figure. A
+// config with no hour (255) shows no chip and says the total never changes.
 
 import { useCallback, useEffect, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
@@ -32,7 +47,13 @@ import { TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/sp
 import { Coins, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
-import { badgeChainFrom, goldHourFeeLabelFor } from "@/lib/launchpad/badges";
+import {
+  HANDED_OVER_NO_HOUR_INFO,
+  badgeChainFrom,
+  goldHourFeeLabelFor,
+  handedOverHourFeeLabelFor,
+} from "@/lib/launchpad/badges";
+import { useHandedOver } from "@/lib/feeSharing/useHandedOver";
 import {
   creatorFeeLabelFor,
   holdersFeeLabelFor,
@@ -40,7 +61,7 @@ import {
   tradeFeeLabelFor,
   type LaunchSplitBps,
 } from "@/lib/launchpad/fees";
-import { buildClaimInstruction, buildEnrollInstruction, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
+import { MAX_HOUR_UTC, buildClaimInstruction, buildEnrollInstruction, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
 import { readGoldRewards, type GoldRewardsSnapshot } from "@/lib/gold/read";
 import { formatSol, goldConnection, sendGoldTx } from "@/lib/gold/send";
@@ -73,6 +94,9 @@ export function GoldRewardsBlock({
   const [busy, setBusy] = useState<"enroll" | "claim" | null>(null);
   const [note, setNote] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
+  // Asked only once the chain says this IS a Gold market — the one case in
+  // which the block prints a split or an hour that a handover would falsify.
+  const handedOver = useHandedOver(solana && snap ? mint : null);
 
   const refresh = useCallback(async () => {
     if (!configured || !solana) {
@@ -147,6 +171,10 @@ export function GoldRewardsBlock({
   const reflectedLabel = split ? holdersFeeLabelFor(feeChain, split) : creatorFeeLabelFor(feeChain);
   const totalLabel = tradeFeeLabelFor(feeChain);
   const hourLabel = goldHourFeeLabelFor(badgeChain, split ?? null);
+  // A handed-over coin: does it have an hour at all, and what a trade costs
+  // inside it — the total less the WHOLE creator leg.
+  const hasHour = Number.isInteger(config.hourUtc) && config.hourUtc >= 0 && config.hourUtc <= MAX_HOUR_UTC;
+  const handedOverHourLabel = handedOverHourFeeLabelFor(badgeChain);
 
   const act = async (kind: "enroll" | "claim") => {
     if (!viewer) return;
@@ -187,16 +215,33 @@ export function GoldRewardsBlock({
         <Glyph size={16} className={glyph.cls} />
         <h3 className="text-[13px] font-bold text-white">Rewards to holders</h3>
         <span className="text-[11px] text-ink-500">· ${ticker} is a Gold launch</span>
-        <span
-          className={cn(
-            "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
-            inHour ? "bg-amber-400/15 text-amber-300" : "bg-ink-900 text-ink-400"
-          )}
-        >
-          {inHour
-            ? `Creator's hour · until ${fmtH((config.hourUtc + 1) % 24)} UTC`
-            : `Creator's hour ${fmtH(config.hourUtc)}–${fmtH((config.hourUtc + 1) % 24)} UTC · ${untilLabel}`}
-        </span>
+        {handedOver && !hasHour ? (
+          <span className="ml-auto rounded-md bg-ink-900 px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
+            No new rewards · creator fees are shared
+          </span>
+        ) : handedOver ? (
+          <span
+            className={cn(
+              "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
+              inHour ? "bg-amber-400/15 text-amber-300" : "bg-ink-900 text-ink-400"
+            )}
+          >
+            {inHour
+              ? `No new rewards · creator's hour, creator fee waived · until ${fmtH((config.hourUtc + 1) % 24)} UTC`
+              : `No new rewards · creator's hour ${fmtH(config.hourUtc)}–${fmtH((config.hourUtc + 1) % 24)} UTC · ${untilLabel}`}
+          </span>
+        ) : (
+          <span
+            className={cn(
+              "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
+              inHour ? "bg-amber-400/15 text-amber-300" : "bg-ink-900 text-ink-400"
+            )}
+          >
+            {inHour
+              ? `Creator's hour · until ${fmtH((config.hourUtc + 1) % 24)} UTC`
+              : `Creator's hour ${fmtH(config.hourUtc)}–${fmtH((config.hourUtc + 1) % 24)} UTC · ${untilLabel}`}
+          </span>
+        )}
       </div>
 
       <div className="mt-3 grid gap-2 sm:grid-cols-3">
@@ -218,6 +263,25 @@ export function GoldRewardsBlock({
         />
       </div>
 
+      {handedOver ? (
+        <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
+          {hasHour ? (
+            <>
+              The creator handed ${ticker}&apos;s whole creator fee to a locked fee sharing list. The team wallet and
+              holders are no longer paid from new trades. During the creator&apos;s hour the creator fee isn&apos;t
+              charged at all: traders pay {handedOverHourLabel} instead of {totalLabel}, and nobody receives the
+              difference — not the list, and not holders.
+            </>
+          ) : (
+            HANDED_OVER_NO_HOUR_INFO
+          )}{" "}
+          Nothing new reflects to ${ticker} holders from here on; an enrolled wallet can still claim what it was
+          already owed.{" "}
+          {waiting > 0n
+            ? `The ${formatSol(waiting)} still waiting goes to the first enrolled wallet with a balance.`
+            : "Enrolling now earns nothing."}
+        </p>
+      ) : (
       <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
         {split ? (
           <>
@@ -238,9 +302,10 @@ export function GoldRewardsBlock({
         after you join. Fees that land while no enrolled wallet holds a balance wait in the vault
         and go, in full, to the first enrolled wallet that does.
       </p>
+      )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        {viewer && !holder ? (
+        {viewer && !holder && (!handedOver || waiting > 0n) ? (
           <button
             type="button"
             disabled={busy !== null}

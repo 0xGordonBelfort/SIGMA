@@ -9,6 +9,14 @@
 > Here that is the marketing bolt-on of §6.2 (and O11, P-numbers, `marketing`
 > everywhere below); the locked §6 contract is not edited by the retitle.
 
+> **2026-11-15 — AMENDED: fee sharing (§6.9).** A split market's creator may
+> hand the WHOLE creator leg to a per-mint sharing config and write its share
+> list exactly once. The split record of §6.2 is still locked at creation
+> with no setter; it is no longer the last word on a market its creator
+> handed over. §6.9 states the founder's three decisions and exactly what
+> changed; the sentences of §6 it qualifies carry a dated pointer to it.
+> Built in the tree, NOT deployed.
+
 **Status: decision document. Nothing is built, nothing is removed yet.** The
 founder's pivot laid against the code as built on `feat/marketing-allocation`
 at `ac2eeeaf`. §2 is what the founder's words settle; §3 is what they leave
@@ -412,7 +420,8 @@ DEX → EVM; `verify:deployed-idl-parity --record`; the stamp.
 ## 6. The locked build contract (founder: "Pick. Lock every recommendation and start at step 0.")
 
 Everything below is decided. It is the contract the build is written to; a
-change to it is a change to this section first. File ownership is noted so
+change to it is a change to this section first. (Changed that way once since:
+§6.9, 2026-11-15, fee sharing.) File ownership is noted so
 the parallel work streams never touch the same file.
 
 ### 6.1 Decisions as locked
@@ -443,7 +452,11 @@ threshold. T1–T4 as written. Marketing P1–P13 as written.
 discriminator `[22, 202, 94, 61, 172, 64, 92, 193]` (`sha256("account:LaunchSplit")[..8]`):
 `mint: Pubkey @8 · team_wallet: Pubkey @40 · team_bps: u16 @72 · dev_bps: u16 @74 · holders_bps: u16 @76 · bump: u8 @78`.
 Immutable: no setter exists. `LEG_BPS = CREATOR_FEE_BPS = 50` is the
-denominator everywhere on Solana.
+denominator everywhere on Solana. *(Amended 2026-11-15, §6.9.2: still true of
+the RECORD — nothing writes it after create. But the record no longer decides
+the leg of a market its creator has handed over to a sharing config; from the
+handover on, the whole leg goes to that config, whose own share list is
+written once and then locked.)*
 
 **New instruction** `create_launch_split(mode, whitelist_root, delay_seconds,
 hour_utc: u8, team_wallet: Pubkey, team_bps: u16, dev_bps: u16,
@@ -481,7 +494,12 @@ PDA — one signer for the Gold CPIs and the vault moves) + `associated_token_pr
 **Routing on `buy` / `sell` / `buy_v2` / `sell_v2`** — `find_launch_split(mint,
 remaining) -> Result<Option<LaunchSplit>>` (owner = this program,
 `try_deserialize`, mint match, address re-derived from the stored bump →
-`SplitConfigMismatch` on a posing account). `None` → the LEGACY path exactly
+`SplitConfigMismatch` on a posing account). *(Amended 2026-11-15, §6.9.3:
+on `buy` and `sell` a THIRD state is decided before the two below — a
+handed-over market pays its whole `creator_slice` to the sharing config's fee
+vault: no team, holders or dev cut, no Big Red, no referral, no Golden Hour
+waiver. `buy_v2` / `sell_v2` have no such state: a quote market cannot be
+handed over.)* `None` → the LEGACY path exactly
 as today minus Cashback (fixed 10-bps `LaunchReferral` slice, Gold whole-leg
 route, Big Red, creator) — deployed markets keep trading unchanged. `Some(s)`:
 `team_cut = creator_slice × team_bps / 50`, `holders_cut = creator_slice ×
@@ -498,19 +516,28 @@ returned to the seller on a sell; team and dev are paid in the hour. The dev
 cut → `creator`, or the Big Red vault when `big_red_state.enabled`
 (`BigRedVaultMissing` if absent, as today). `TradeEvent.sol_amount` reports
 what actually moved. Sigma's leg and the LP leg are computed from the full fee
-exactly as today.
+exactly as today. *(All of this paragraph describes a market that was NOT
+handed over. The team-wallet requirement, the hour's waiver and the Big Red
+redirect do not apply after a handover — §6.9.3.)*
 
 **`init_quote_config`**: with a split present, refuse `holders_bps > 0`
 (`SplitHoldersOnQuoteMarket`); the Gold-hooked-mint refusal
 (`GoldQuoteMarketUnsupported`) applies only to legacy Gold mints (no split).
 `buy_v2`/`sell_v2`'s `GoldQuoteMarketUnsupported` likewise fires only when a
-Gold-hooked mint has NO split.
+Gold-hooked mint has NO split. *(2026-11-15, §6.9.3: the instruction itself
+is UNCHANGED — the nine accounts it was deployed with, no new check. A
+handed-over market still cannot run it: the handover leaves a
+`NativeQuoteLock` at `["quote_vault", mint]`, the account this instruction
+must `init`, so it fails in the system program before its handler runs.)*
 
 **`configure_big_red`**: with a split present, enabling requires `dev_bps > 0`
 (`BigRedNothingToRedirect`); the Gold refusal (`GoldMarket` via
 `refuse_gold_mint_if_passed`) applies only when there is NO split (legacy);
 the Cashback probe is deleted. The remaining-accounts contract: the mint, plus
-the `["split", mint]` PDA when the market has one.
+the `["split", mint]` PDA when the market has one. *(Amended 2026-11-15,
+§6.9.3: its FIRST statement now refuses a handed-over market — 6116
+`CreatorFeesHandedOver`, enable and disable alike. Big Red and the handover
+are mutually exclusive for good.)*
 
 **Cashback removed** per the inventory (§4 step 2): every symbol, the four
 arms, errors 6062–6064, both events, `CASHBACK_SEED`, `CashbackConfig`.
@@ -577,7 +604,9 @@ is RETIRED too — 6091 `GoldRetiredUseSplit` (a holders-only launch is
 handlers, `buy_v2`/`sell_v2` included, REFUSE a hooked mint whose split is not on
 the wire — 6092 `SplitMissing` (the DEX: 6028) — because omitting the split
 would have routed the whole leg to the holders and shorted the team and the
-dev, the routing-around O2 forbids. The team wallet is required whenever
+dev, the routing-around O2 forbids. *(The handover follows the same rule,
+§6.9.3: a handed-over trade that hides its handoff record is refused — 6119
+`HandoffAccountsMissing` — never folded back to the three old destinations.)* The team wallet is required whenever
 `team_bps > 0`, even when the cut floors to 0 (the DEX's rule). The
 paper-hands grant prepays `excess + team + dev` — what the hook will measure —
 not `excess + tax`: the holders' leg is a burn the hook never sees and prepaying
@@ -684,6 +713,16 @@ needs them anyway; the route is simply unused. On a split pool the named
 trader, team, dev, holders, waived }` follows it. The .so is 574,256 B against
 759,344 B of programdata (fits).
 
+*(Amended 2026-11-15, §6.9.5: everything above describes a pool whose creator
+is a wallet. A pool whose `creator` is the fee program's config for its mint
+— set by `seed_pool` at migration or by the new, launchpad-only, one-way
+`set_pool_creator` — does not read the recorded split: the whole gross leg
+rides the `creator` slot to the DEX's `["fee_vault", pool.creator]`, the
+`referrer` slot and the Gold vault carry nothing of it. Inside the launch's
+Golden Hour that whole gross leg is waived to the trader instead (§6.9.1a
+decision 2); a pool whose mint has no hour never waives. No error code was
+added; the .so is 606,136 B.)*
+
 ### 6.5 Error codes (launchpad, after 6061 — Cashback's 6062–6064 are deleted)
 
 6062 `SplitSumMismatch` · 6063 `SplitTeamWalletRequired` · 6064
@@ -700,6 +739,20 @@ trader, team, dev, holders, waived }` follows it. The .so is 574,256 B against
 `MarketingNotAClaimant` · 6085 `MarketingNothingDue` · 6086
 `MarketingFounderCannotClaim` · 6087 `MarketingSnapshotNotMonotonic` · 6088
 `MarketingUnauthorized` · 6089 `MarketingAllocationMissing`.
+
+*(Amended 2026-11-15. This list is the roster as locked on 2026-10-11 and
+stops at 6089; the program's roster has been appended to five times since,
+never renumbered, and `verify-fee-invariants` §4c pins the whole of it by
+name and order:* 6090 `MarketingRetiredUseSplit` · 6091 `GoldRetiredUseSplit`
+· 6092 `SplitMissing` *(§6.2's "Tightened" paragraph)* · 6093–6102
+pre-launch marketing's ten (`MarketingModeInvalid` … `MarketingNotCurated`
+6101, `MarketingCuratedClaimsMoved` 6102; `docs/pre-launch-marketing-2026-10-17.md`)
+· 6103–6114 the 2026-11-01 review's twelve (`FeeVaultMissing` …
+`MinTokensOutZero`) · 6115 `ZeroCapAccountsMissing`
+(`docs/zero-capital-launch-2026-11-06.md`) · **6116 `CreatorFeesHandedOver` ·
+6117 `HandoffBigRedEnabled` · 6118 `HandoffQuoteMarket` · 6119
+`HandoffAccountsMissing`** *(fee sharing, §6.9.7). The DEX's roster ends at
+6033 `PoolTokenAccountTampered`; fee sharing added nothing to it.)*
 
 ### 6.6 EVM (`contracts/evm`, undeployed — free)
 
@@ -772,7 +825,12 @@ append its keys; `useSigmaDex.swap` the same; `configureBigRed` mirrors
 metadata and EVM record validate the sum and the wallet rule server-side and
 persist `teamBps/devBps/holdersBps` (SQL file `prisma/sql/2026-10-11-fee-split.sql`,
 not applied by the build), `referralWallet` = the team wallet. `badges.ts`:
-`TokenContractBadge = "split" | "bigRed"` ("split" renders the glyph whose
+`TokenContractBadge = "split" | "bigRed"` *(amended 2026-11-15: `"split" |
+"bigRed" | "zeroCap"` since Zero Capital, 2026-11-06 — fee sharing adds no
+badge kind. A "split" badge's "locked at creation" copy describes the RECORD;
+on a handed-over market the record is no longer what the leg is divided by,
+§6.9.2, and a `BigRedState.buyback_bps` of 65,535 is the handed-over flag,
+never a buyback share)* ("split" renders the glyph whose
 popover prints team / dev / holders; `bigRed` when armed; legacy rows with
 none → null/"Plain"); glyph consumers follow. The form: three integer
 sliders (whole bps, `min 0`, `max 50 | 70`, sum gate live and at submit), the
@@ -821,3 +879,523 @@ branch it also pins). `ScoringInfoBubble` says both paths burn (O11).
 - Stream E (EVM): `contracts/evm/**`, `test/evm/**`, `scripts/evm/**`, `scripts/verify-bigred.mjs`'s EVM pins.
 - Stream C (client + gates + docs): `src/**`, `scripts/verify-*.ts|mjs`, `docs/**`, `prisma/sql/**`, after the program IDLs are built.
 - Stream T (localnet tests): `tests/**`, after the program IDLs are built.
+
+### 6.9 Amendment, 2026-11-15 — fee sharing: the creator may hand the whole leg over, once, to a list that locks once
+
+**Status: built in the tree, NOT deployed anywhere, not committed.** This
+section amends the contract above; where an earlier sentence in §6 is no
+longer the whole truth it now carries a dated pointer here rather than being
+rewritten. `scripts/verify-fee-invariants.ts` §4e is the gate for this
+section, as §4c is for the rest of §6.
+
+#### 6.9.1 The founder's three decisions (fixed)
+
+1. **The whole leg.** The WHOLE creator leg of a handed-over market — the
+   dev, team and holders cuts together — goes to the sharing config. Until a
+   config exists the market trades and divides its leg exactly as it does
+   today: `buy` / `sell` / `buy_v2` / `sell_v2` and `configure_big_red` are
+   unchanged byte for byte, and so is `init_quote_config` (deployed; its
+   account list is frozen). ONE instruction DID move on the wire for every
+   market, handed over or not: `migrate` gained one required appended
+   account (§6.9.3, §6.9.8).
+2. **One write, then locked.** The lock is one-shot and irreversible. The
+   share list can be written exactly once after the config is created, and
+   that write IS the lock (`admin_revoked = true`). No setter afterwards, no
+   reset key, no CTO admin, no transfer of the admin role, no standalone
+   revoke.
+3. **No team-wallet-as-PDA workaround.** Fee sharing is not done by naming a
+   program address as a split's team wallet at creation. It is an explicit
+   handover of the leg, so the launchpad AND the DEX both carry appended code
+   (the DEX change is what makes "the whole leg" true after graduation).
+
+#### 6.9.1a Second round, 2026-11-15 — four more decisions (fixed)
+
+1. **Team partner consent: no signature required.** The creator alone hands
+   the leg over and the creator alone writes the list. A wallet named in the
+   list signs nothing; it is simply paid by `distribute_creator_fees_v2`
+   whenever anyone runs it. No code changed for this.
+2. **The Golden Hour zeroes the creator's cut — after a handover too.** On a
+   handed-over market whose mint carries a Golden Hour (the Gold config's
+   `hour_utc` is 0–23), the WHOLE creator leg is waived inside that one-hour
+   daily window: on a buy it is not charged to the buyer, on a sell it is
+   returned to the seller with the proceeds — on the curve AND on the DEX,
+   on every fee tier. The sharing config's vault receives nothing for that
+   leg in that window, and the leg resumes, whole, the second the hour ends.
+   A handed-over market with no hour (`hour_utc == 255`, or a mint with no
+   Gold route) never waives. Sigma's leg and the LP leg are never touched:
+   in the hour a trade pays 0.80% (Sigma 0.60 + LP 0.20) instead of 1.30%.
+   This SUPERSEDES the first build's "no Golden Hour waiver after a
+   handover"; every sentence that said so is corrected below.
+   *As built, and worth knowing:* the hour is the Gold config's live value,
+   which the mint's creator may move at any time with `set_gold_hour` (any
+   hour 0–23, on any launch mint — including one launched with no hour, which
+   thereby gains one). That instruction is unchanged and is not gated by the
+   handover or by the share list's lock. So the window in which the locked
+   shareholders receive nothing is the creator's to place, and to move. The
+   waived lamports go to traders, never to the creator. Whether the hour
+   should freeze at the handover or at the lock is an open product question,
+   deliberately not decided here.
+3. **Seven wallets, one transaction, from the app.** The share screen
+   configures a list of 1–7 wallets in ONE transaction. A list of eight to
+   ten is not configurable from the screen at all; the two-transaction path
+   is removed from it. **The program is unchanged and still accepts 1..=10
+   entries** (`MAX_SHAREHOLDERS = 10`, pinned by §4e and exercised at ten by
+   `tests/fee-sharing.ts`): seven is the app's limit, not the contract's, and
+   a caller that builds `update_fee_shares_v2` itself can still write ten.
+4. **Skip copy stays.** With no config, fees keep following the split set at
+   launch; the screen's skip wording says exactly that and was not changed.
+
+#### 6.9.2 What "locked forever" means now
+
+§6.2's `LaunchSplit` is unchanged: 79 bytes, written at creation, no setter,
+no admin key, and still what every market that was never handed over is
+divided by. What changed is that the record is no longer the last word on a
+market whose creator chooses otherwise:
+
+- **Before a handover** — the split record decides, as §6.2 says. Nothing
+  about how those markets trade or divide the leg moved; the only wire
+  change is the one appended account on `migrate` (§6.9.3, §6.9.8).
+- **The handover** — creator-initiated, one-way, once per mint. From that
+  instruction on, the split record is no longer what the leg is divided by;
+  the whole leg accrues to the sharing config. Nothing un-hands a market.
+- **The lock** — the config's share list starts as the creator alone at
+  10,000 bps, may be written ONCE, and is final from that write.
+
+So the two-step promise is: the split is locked at creation; a creator may
+replace it, once, with a share list that itself locks once. A shareholder's
+cut can never be edited away, by the creator or by Sigma — the fee program
+has no instruction that could do it and no upgrade-independent key that
+could (§6.9.4).
+
+#### 6.9.3 Launchpad (`programs/sigma-launchpad`) — appends only
+
+No field was added to `Market`, `BigRedState` or `LaunchSplit`, and no named
+account was added to `buy`, `sell`, `buy_v2`, `sell_v2` or
+`configure_big_red`.
+
+**The sentinel.** "Handed over" ⇔ `BigRedState.buyback_bps ==
+BIG_RED_HANDED_OVER_SENTINEL` (`u16::MAX`, asserted at compile time to be
+above 10,000). `big_red_state` is the one per-market account `buy` and `sell`
+already REQUIRE by seeds, so a trader can neither omit nor substitute the
+flag and no trade's account list moved. The value is unreachable any other
+way: both inits write 0 and `configure_big_red` requires `buyback_bps <=
+10_000` before its write. Off-chain readers of `BigRedState` must treat
+65,535 as the flag and never render it as a buyback share.
+
+**New account** `CreatorHandoff`, PDA `["creator_handoff", mint]`
+(`HANDOFF_SEED`), 73 bytes: `mint: Pubkey @8 · recipient: Pubkey @40 · bump:
+u8 @72`. Written once by the handover (`init`, never `init_if_needed`); no
+setter, no close.
+
+**New instruction** `hand_over_creator_fees()` — no args, appended last,
+fourteen accounts: `market` (read-only, `has_one = creator`) · `mint` ·
+`creator` (signer, pays all rent) · `sharing_config` (SIGNER, seeds
+`["sharing-config", mint]` under `FEE_SHARING_PROGRAM_ID`) · `launch_split`
+(typed, read-only) · `big_red_state` (mut) · `quote_config` (existence probe)
+· `creator_handoff` (init) · `recipient_fee_vault` (the launchpad's
+`["fee_vault", sharing_config]`) · `dex_fee_vault` (the DEX's) · `dex_pool` ·
+`dex_program` · `system_program` · `quote_lock` (mut, the launchpad's
+`["quote_vault", mint]`, untyped — last).
+
+- **Who can call it.** The market's creator must sign AND the fee program's
+  config PDA for that mint must sign. Only the fee program can produce the
+  second signature, so the instruction runs only inside that program's
+  `create_fee_sharing_config`, for that mint. No client builds it directly.
+- **Split markets only.** `launch_split` is a required typed account: a
+  legacy market (plain `create_launch`, Bagwork) has none and fails at
+  account validation (Anchor 3012). The handover reads the record's existence
+  and never writes it.
+- **Big Red — mutual exclusion, both ways, for good.** The handover is
+  refused while Big Red is enabled (**6117 `HandoffBigRedEnabled`**). After
+  it, `configure_big_red` refuses ANY call — enable or disable — as its first
+  statement (**6116 `CreatorFeesHandedOver`**), because either call rewrites
+  the field the flag lives in. Hence: handed over ⇒ Big Red can never be
+  enabled ⇒ `execute_big_red` (which requires `enabled`) never reaches the
+  DEX with a creator that is no longer `pool.creator`. `reclaim_big_red`
+  still works and pays the human creator what an earlier Big Red left in its
+  vault.
+- **Quote / pair markets are excluded — from both sides.** The handover is
+  refused when `["quote", mint]` exists (**6118 `HandoffQuoteMarket`**): the
+  config holds SOL only. And a handed-over market can never BECOME a pair
+  market, without a line changing in `init_quote_config`:
+  - **`init_quote_config`'s wire is UNCHANGED** — the nine accounts it was
+    deployed with, no `big_red_state`, no read of the flag, no 6116. It is a
+    live instruction; `verify-quote-registry` §13c freezes its account list
+    (a tenth account, even appended, bricks every caller already running —
+    an earlier draft of this section appended one and that gate refused it).
+  - **The handover squats its quote vault.** `hand_over_creator_fees` leaves
+    a `NativeQuoteLock` (41 B: discriminator, `mint`, `bump`) at
+    `["quote_vault", mint]` — the address `InitQuoteConfig.quote_vault` is
+    Anchor `init` on. An `init` onto an account that holds data under a
+    non-system owner fails in the system program's `allocate` ("already in
+    use") during account validation, before the handler runs, whoever calls
+    and whatever they leave out. This is the mechanism `create_launch_bagwork`
+    and `create_launch_zerocap` already use, at the same address with the
+    same bytes. Nothing reads that address's existence as "this is a pair
+    market" (that is `["quote", mint]`, which is NOT occupied), so no trade,
+    migration or Big Red path reads the market differently.
+  - **Created by hand, not by `init`.** A Zero Capital launch is a split
+    market and already holds its lock from birth; an `init` there would make
+    every Zero Capital market impossible to hand over. So the slot is an
+    untyped, seeds-bound, required account and `ensure_quote_lock` decides:
+    this mint's lock already there → accepted as it stands, not rewritten,
+    nothing charged; the untouched address → `create_account`; an address a
+    stranger sent lamports to → topped up to rent, `allocate`, `assign` (the
+    gift is kept, so a rent deposit cannot block a handover); anything else
+    → `HandoffQuoteMarket`. The creator pays the lock's rent (1,176,240
+    lamports) when it is created.
+  So `buy_v2` / `sell_v2` are unchanged and unreachable for a handed-over
+  market.
+- **Body.** Ensure the quote lock → top up both venues' fee vaults of the config to
+  `Rent::minimum_balance(0)` from the creator (so no trader on either venue
+  pays a first-credit rent top-up) → write the record (`recipient` = the
+  config) and the sentinel → if the market has migrated, CPI
+  `sigma_dex::set_pool_creator(config)` signed by the market PDA → emit
+  `CreatorFeesHandedOver { mint, creator, recipient }`. Works on an Active, a
+  Graduated and a migrated market. A second call fails at the `init`.
+
+**Routing on `buy` / `sell`** — a FIRST arm, ahead of the split arm and the
+legacy arm: if the sentinel is set, `find_creator_handoff(mint, remaining)`
+(owner = this program, discriminator, mint match, address re-derived from the
+stored bump) and pay the WHOLE `creator_slice` to the launchpad's
+`["fee_vault", handoff.recipient]`.
+
+- No team cut, no holders cut, no dev cut, no Big Red, no legacy referral.
+- **The Golden Hour waives the WHOLE leg after a handover** (§6.9.1a
+  decision 2; this replaces the first build's "no waiver"). Each pay helper
+  resolves the handoff record and the config's vault FIRST, then asks
+  `handed_over_leg_waived(creator_slice, hour, now)` — the whole
+  `creator_slice` when `is_gold_hour(now, hour)` for the Gold route's hour,
+  else 0; no route or hour 255 is always 0. In the hour, on a buy
+  `creator_leg_waived = creator_slice` and the lamports never leave the
+  buyer; on a sell `debit_market` pays the slice back to the seller with
+  the proceeds. Nothing is credited to the config's vault (so no rent top-up
+  either), and `TradeEvent.sol_amount` nets the waived leg exactly as it
+  does for the split arm's hour. Outside the hour the whole slice goes to
+  the config as before. The mint's hook and its Gold accounts are
+  unaffected (the hook still runs on every transfer); the Gold vault is not
+  credited by a handed-over market's trades at any hour.
+- **Omission is refused, never routed around** — the SplitMissing rule
+  (§6.2): a handed-over trade that does not carry the record fails **6119
+  `HandoffAccountsMissing`**; one that carries the record but not the vault
+  fails `FeeVaultMissing` (6103) — inside the Golden Hour exactly as
+  outside it: the hour changes what is charged, never what must be on the
+  wire. `find_gold_route` and the `SplitMissing` check still run first,
+  unchanged, so the split record and the Gold pair still ride.
+- Reported as `FeeVaultCredited { role: 3 }` (3 = sharing config, whole
+  creator leg) and NO `SplitPaid` — both would double-count. Inside the
+  hour nothing is credited, so there is no `FeeVaultCredited`; the one
+  report is the existing event `SplitPaid { team: 0, dev: 0, holders: 0,
+  waived: creator_slice }` — the same `waived` field an indexer already
+  reads for the split arm's hour. No event was added.
+- Sigma's leg and the LP leg are computed from the full fee exactly as
+  before. The trader's total is still 1.3%.
+
+**`migrate`** — one required, seeds-bound account APPENDED last
+(`creator_handoff`, twentieth): when the record exists the DEX pool is seeded
+with `handoff.recipient` as its creator instead of `market.creator`, so a
+market handed over before graduation is handed over on the DEX from its
+first swap. Every `migrate` caller must now pass the address, handed over or
+not.
+
+**The paper-hands token tax is UNCHANGED.** `pay_paper_hands_tax` is
+token-denominated and still divides by the `LaunchSplit` record — team and
+dev in tokens to their ATAs, the holders' share burned (O5) — on a
+handed-over market as on any other. The handover moves the SOL creator leg
+of trades and nothing else. Whether that tax should follow the share list is
+an open product question, deliberately not decided here.
+
+#### 6.9.4 Fee program (`programs/sigma-fee-sharing`, new, id `EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo`)
+
+`SharingConfig`, PDA `["sharing-config", mint]`, allocated at exactly 1024
+bytes: `bump u8 @8 · version u8 @9 · status u8 @10 · mint @11 · admin @43 ·
+admin_revoked bool @75 · shareholders Vec<{ address, share_bps: u16 }> @76 ·
+owed Vec<u64>` (same length and order as the list).
+
+EXACTLY three instructions:
+
+1. `create_fee_sharing_config()` — the market's creator signs and pays.
+   Inits the config (admin = creator, unlocked, list `[(creator, 10_000)]`)
+   and CPIs `hand_over_creator_fees` with the config PDA signing. One
+   instruction, all or nothing.
+2. `update_fee_shares_v2(shareholders)` — the config's admin, requires
+   `!admin_revoked`. In this order, none of it skippable: validate the list
+   (1..=10 entries — the PROGRAM's bound; the app's screen configures 1–7
+   in one transaction and nothing longer, §6.9.1a decision 3 — every share
+   > 0, no address twice, none of the config /
+   its two fee vaults / the programs on the wire, sum exactly 10,000) and
+   every new shareholder's wallet (passed writable, System-owned, not
+   executable, already rent-funded — whether anyone can SIGN for the address
+   is not checked, so a funded multisig vault passes and so does a mistaken
+   funded PDA) → sweep BOTH venues → pay the old shareholder (the admin)
+   everything the config holds above its own rent floor, refusing by name
+   (`AdminNotPayable`) when that credit would leave the admin's wallet below
+   its rent-exempt minimum → write the list, zero the earmarks, set
+   `admin_revoked = true`. Fees earned before the lock are the creator's;
+   the new shareholders never receive them.
+3. `distribute_creator_fees_v2()` — permissionless. Sweeps both venues, then
+   `distributable = lamports − rent floor − Σ owed`; each shareholder is due
+   `owed_i + floor(distributable × share_bps_i / 10_000)`.
+
+**Lock semantics.** `shareholders`, `admin` and `admin_revoked` are written
+by `create` and `update` only — five assignments in the whole crate; with the
+deferral ledger `owed` (create, update, and one slot per shareholder in
+distribute) the gate enumerates eight, of any assignment operator, and
+refuses a `&mut` borrow of any of the four fields. `update` is refused before
+its handler runs once `admin_revoked` is true (`AdminRevoked`), and nothing
+ever writes it back to false. There is no instruction named or shaped like an
+admin change, a reset, a transfer, a revoke, a close or a setter, and the
+config is never reallocated, closed or reassigned — nor drained: both
+handlers that pay out of it define `floor = rent.minimum_balance(config's own
+size)` and pay only what is above it, so no payout can take the account to
+zero and have the runtime purge it. That matters beyond the share list: the
+DEX takes "`pool.creator` is this program's config for the mint" as proof of
+a handed-over pool, and a purged config would read as an ordinary wallet.
+
+**The config is the vault — and why.** There is no separate vault account.
+Fees accrue on each venue to that venue's own existing `["fee_vault",
+config]` and are swept by the fee program CPI-ing the venue's existing
+`claim_fee_vault` with the config PDA signing as the vault's recipient, so
+the lamports land in the config account itself; payouts are direct debits of
+the config. A separate System-owned vault was designed first and rejected in
+review: moving lamports config → vault by hand and then paying out of the
+vault with a System CPI fails `UnbalancedInstruction` (the launchpad measured
+exactly this in `migrate`). The rule that falls out, in every instruction:
+all CPIs first, then direct lamport moves, and no CPI after the first direct
+move. Both venues' vaults are required, address-pinned accounts on the lock
+and on every distribution, so a caller cannot leave a venue unswept.
+
+**A deferral ledger instead of Pump's whole-skip — and why.** A direct
+credit that leaves a System account between zero and its rent-exempt minimum
+aborts the whole transaction. Pump's program handles that by skipping the
+ENTIRE payout when any one share would land under rent. With a list that can
+never be edited, that lets one shareholder who keeps their wallet empty
+stall everyone else for as long as they like (a 1-bps share needs about 8.9
+SOL of accrued fees before it clears rent). So here a shareholder who cannot
+be credited — an empty wallet whose cut is under the minimum, or an address
+that has become program-owned — has their cut EARMARKED in `owed[i]`: it
+stays in the config, is excluded from every later split, and is paid to that
+shareholder alone the first time they can be credited. Everyone else is paid
+in full in the same call. Rounding dust is never earmarked and rolls into the
+next round, so `Σ paid + Σ owed + dust == distributable (+ earlier
+earmarks)`. The one thing the CALLER controls about a recipient — whether it
+is passed writable — is a hard error, never a deferral: a deferral the caller
+could force would let anyone postpone a shareholder's money.
+
+#### 6.9.5 DEX (`programs/sigma-dex`) — one append, no new error code
+
+**New instruction** `set_pool_creator(new_creator)`, appended last. Accounts:
+`pool` (mut, `has_one = token_mint`) · `token_mint` · `authority` (signer,
+the launchpad's market PDA for the mint — exactly `seed_pool`'s guard, so
+the launchpad is the only possible caller). `new_creator` must equal
+`PDA(["sharing-config", token_mint], FEE_SHARING_PROGRAM_ID)`
+(`BadCreatorAccount` 6017) and the pool must be seeded with a creator
+(`NotGraduated` 6006). One-way by construction: the only value it can write
+is that derived address. Emits `PoolCreatorSet { pool, mint, old_creator,
+new_creator }`.
+
+**`swap`** — a pool is handed over ⇔ `pool.creator` IS that derived address
+(the account's owner is a prefilter that skips the derivation on every
+ordinary pool, never the proof: a wallet can `assign` itself to any program
+id). When handed over the recorded split is not read; the swap trades under a
+synthetic split of team 0 / dev `SPLIT_LEG_BPS` / holders 0, so the whole
+GROSS creator leg (50 bps standard, 5 large) rides the dev position to the
+DEX's `["fee_vault", pool.creator]` — no team destination, no holders cut
+(so no `SplitMissing`; a Gold-hooked mint's swap still carries its Gold
+config and vault, because `find_gold_route` runs first and the hook needs
+them). Reported as `FeeVaultCredited { role: 3 }` with no `SplitPaid`;
+`SwapEvent.creator_fee` is the whole leg.
+
+**The Golden Hour on a handed-over pool** (§6.9.1a decision 2; replaces the
+first build's "nothing to waive"). The hour is read where it always was —
+`find_gold_route`'s `hour_utc` — and `waived_in_hour` gained one argument,
+`handed_over`: when it is set and the hour is on, the waiver is every cut
+`apply_split` carved (on the synthetic split, the one dev-position cut — the
+whole gross leg), on the standard and the large tier alike; a pool with no
+route or hour 255 waives 0. Swap takes it out of `fees.creator` ALONE
+(`dev_waived`); the holders leg's own waiver on an ordinary split pool is
+the same code it was (`holders_waived`). On a buy the buyer is charged
+`amount_in − waived` and the pool receives the same `to_pool` as outside the
+hour; on a sell the seller is paid `trader_net + waived` and the pool gives
+up the same `out_gross − lp`. House is paid its full `fees.house` and the
+LP leg is unchanged. The config's DEX vault is still REQUIRED on the wire in
+the hour (`FeeVaultMissing` 6030) although nothing is credited to it. In the
+hour `SwapEvent.creator_fee` is 0 and `amount_in` (buy) / `amount_out` (sell)
+carry the waiver; there is no `FeeVaultCredited`, and `SplitPaid { team: 0,
+dev: 0, holders: 0, waived }` is the report — the launchpad's convention. Swap's account list
+and the `Pool` layout are unchanged. The error roster still ends
+`PoolTokenAccountTampered` 6033.
+
+The fee program id is restated in three places — the fee crate's
+`declare_id!`, the launchpad's `FEE_SHARING_PROGRAM_ID` and the DEX's — and
+they fail differently: a wrong launchpad copy refuses every handover (loud);
+a wrong DEX copy fails nothing and pays the leg by the old split (silent).
+`verify-launchpad-id-parity` §K and `verify-fee-invariants` §4e pin all three
+and Anchor.toml.
+
+#### 6.9.6 The Big Red form mutes the team share (client rule, same day)
+
+Separate from the handover and shipped beside it: when Big Red is the pick
+in the create form, the TEAM slider is held at 0 and disabled, exactly as
+holders already is, and the team's figure is folded into the dev share
+before anything is signed (`launchPipeline` applies the same fold for any
+caller that is not the form). Big Red redirects the dev share only (O3), so a
+Big Red launch's whole leg is the dev share it redirects. This is a client
+rule by design: the split locks at create and Big Red arms afterwards, so a
+program rule would break team-share markets already live.
+
+#### 6.9.7 Errors and events
+
+Launchpad, appended after 6115 `ZeroCapAccountsMissing`: **6116
+`CreatorFeesHandedOver`** · **6117 `HandoffBigRedEnabled`** · **6118
+`HandoffQuoteMarket`** · **6119 `HandoffAccountsMissing`**. DEX: none.
+Fee program (its own roster, 6000–6011, append-only and pinned by §4e
+against the source enum and the built IDL): `NotAdmin` · `AdminRevoked` ·
+`BadShareholderCount` · `ZeroShare` · `SharesNotWhole` ·
+`DuplicateShareholder` · `ForbiddenShareholder` ·
+`ShareholderAccountsMismatch` · `ShareholderNotWritable` ·
+`ShareholderNotFundedWallet` · `MathOverflow` (6010) · **6011
+`AdminNotPayable`** (the lock's payout to the admin could not land: fund the
+admin wallet and retry).
+
+Events: launchpad `CreatorFeesHandedOver`; DEX `PoolCreatorSet`; both venues'
+`FeeVaultCredited` gain role 3; both venues' existing `SplitPaid` is emitted
+by a handed-over market only inside its Golden Hour, as `(0, 0, 0, waived)`
+(§6.9.1a decision 2 — a value convention, no layout change); the fee program emits
+`FeeSharingConfigCreated`, `FeeSharesLocked`, `CreatorFeesSwept`,
+`CreatorFeesDistributed`, `ShareDeferred`.
+
+#### 6.9.8 Deploy order (the founder's steps; nothing here was deployed)
+
+**ONE order: clients → DEX → launchpad → fee program LAST.** Two facts fix
+it. No handover can exist before the fee program is deployed — the
+launchpad's `hand_over_creator_fees` needs the fee program's config PDA as a
+signer, and only that program can sign for it — so everything before step 4
+is unreachable code. And the DEX must already understand a config-owned
+`pool.creator` before any launchpad that could seed one is on chain. Each
+step is therefore inert until the one after it, and the order can stop
+anywhere.
+
+1. **Clients first** — the app, the indexer and the graduation keeper. The
+   app reads the sentinel, which no market carries yet, and builds every
+   trade exactly as before. The keeper built against the new IDL sends
+   `migrate` with the twentieth account; against the launchpad still on
+   chain that account lands at the head of the remaining accounts, which
+   `migrate` searches by key and by content, never by position — expected
+   harmless, NOT rehearsed against the deployed build: rehearse one
+   graduation on devnet before relying on it. A keeper that is NOT updated
+   fails every `migrate` once the launchpad is upgraded (step 3), on every
+   market, handed over or not: restart it from this tree before that step.
+2. **DEX** — `set_pool_creator` is callable only by a launchpad market PDA
+   and no deployed launchpad calls it; the handed-over branch of `swap` is
+   unreachable while no pool's creator is a config. 606,136 B against
+   759,344 B of programdata (fits).
+3. **Launchpad — after the DEX, and `solana program extend` FIRST.** The new
+   `sigma_launchpad.so` is 1,870,888 B against 1,814,368 B of programdata:
+   56,520 B over. Extend by at least that (with headroom), then upgrade,
+   then raise `PROGRAMDATA.sigma_launchpad` and move `DEPLOYED` in
+   `scripts/verify-deployed-idl-parity.ts` and `--record` — after a
+   byte-for-byte chain dump, never before. Its handover is still
+   unreachable: the required signer is a PDA of a program that is not on
+   chain yet.
+   - **Never upgrade the launchpad while the DEX on chain lacks
+     `set_pool_creator`.** Nothing on chain enforces this; confirm it from
+     the deployed DEX's IDL first. The new launchpad's `migrate` seeds the
+     pool with a handed-over market's config as its creator, and
+     `seed_pool`'s wire did not change, so an OLD DEX accepts it — but only
+     the new `swap` routes the whole leg to a config. An old DEX would carve
+     the leg by the recorded split: the dev cut alone would reach the
+     config's vault while the team and holders cuts were paid around the
+     locked share list, on every swap, with no error, until the DEX was
+     upgraded. (A handover of an already-migrated market fails atomically on
+     an old DEX, which has no `set_pool_creator`; that direction is safe.)
+     This is the opposite of the standing "launchpad before the DEX" note on
+     `SeedPool` in the DEX source, which is about account APPENDS to
+     `seed_pool` only and says so.
+   - From this step every `migrate` needs its twentieth account.
+     `init_quote_config` is untouched: the same nine accounts before and
+     after, so no pair-market caller moves.
+4. **Fee program, LAST** — first deploy, 278,720 B. Only now can a config
+   exist, so only now can a market be handed over; by this point both venues
+   already route a handed-over leg whole. Set
+   `NEXT_PUBLIC_SIGMA_FEE_SHARING_PROGRAM_ID` after it lands; unset means the
+   share surfaces are unavailable.
+
+Until step 3 `verify-deployed-idl-parity` is red BY DESIGN for
+`sigma_launchpad` and `sigma_dex`: §B reports `migrate` as changed (it
+gained one appended required account — a deliberate wire change on an
+instruction only the keeper builds; `init_quote_config`, `buy_v2` and
+`sell_v2`, which `verify-quote-registry` §13c freezes, are untouched),
+§C reports the programdata shortfall and both moved fingerprints. None of it
+is to be `--record`ed before the redeploy.
+
+#### 6.9.9 Gates and client
+
+- `verify-fee-invariants` — rosters moved deliberately (launchpad
+  instructions 38 → 39, read off the IDL AND off the `#[program]` mod's
+  source; launchpad errors +6116–6119); new §4e "Fee sharing: one write, then
+  locked". It reads all three crates WHOLE, each by a pinned file list (the
+  launchpad's eleven files, `marketing/` included), cuts only the
+  `#[cfg(test)] mod` blocks, and fails if anything but a test module follows
+  the first one. What it holds: the fee program's three instructions and no
+  door by name; its twelve error codes in order; the eight enumerated
+  assignments to `shareholders` / `admin` / `admin_revoked` / `owed` (any
+  operator, any receiver), their mention counts per place, and no `&mut`
+  borrow of them; the lock guard and its order; no realloc / close, and the
+  config's rent floor in `update` and `distribute` (no self-closing payout);
+  the sentinel's and the record's single writers, by assignment and by
+  mention count per file across the launchpad crate; the `configure_big_red`
+  refusal first; `init_quote_config` UNTOUCHED (its nine accounts in source
+  and in the built IDL, no read of the flag) and the handover unable to write
+  the record before `ensure_quote_lock` has put a `NativeQuoteLock` at
+  `["quote_vault", mint]`; the handed-over arm ahead of the split and legacy arms
+  as EXACTLY one call (whole slice and the Gold route's hour in, the waiver
+  out); the Golden Hour rule of §6.9.1a decision 2 by exact body — the
+  launchpad's `handed_over_leg_waived` and both pay helpers (record and vault
+  resolved before the hour is consulted; `creator_slice` the only figure
+  waived; mention counts of `creator_leg_waived` and of the helper), the
+  DEX's `waived_in_hour` and both swap legs (the waiver out of `fees.creator`
+  alone, the vault still required, `gold_waived` / `dev_waived` /
+  `holders_waived` by mention count, no new write to `fees.house` or
+  `fees.lp`) — so it fails if the waiver is removed and if it is widened to
+  Sigma's or the LP's leg; `LaunchSplit` still without a setter (five typed
+  sites, one `&mut` borrow); the DEX roster and every assignment to a
+  `.creator` field listed with the fn it sits in (never by binding name); the
+  three id copies; the ledger arithmetic by source. It is a source lint, not
+  a Rust write analysis: it pins shapes and counts, and a change that moves
+  one must move the pin deliberately.
+- `verify-launchpad-id-parity` §K; `verify-client-ordinals` §2i (the three
+  builders' slot content, the handed-over trade tails, the layouts);
+  `verify:rust-units` and CI run `-p sigma-fee-sharing`.
+- `verify-caller-accounts` judges every `tests/fee-sharing.ts` call site
+  against the fee IDL. It is part of `verify:all` and is NOT a CI step. It
+  could not signal anything while it sat red on 24 unrelated sites in
+  `tests/sigma-nft-auction.test.ts`; `sigma_nft_auction` was missing from its
+  IDL list and was added on 2026-11-15, after which all 295 sites pass and a
+  fee-sharing omission flips the exit status.
+- `verify-localnet-freshness` now also requires every name in
+  `scripts/test-localnet.sh`'s `PROGRAM_NAMES` to be in the stamp (it used to
+  compare only the names already stamped, so a program that joined the suite
+  later was never missed). It certifies program IDS only — the fee program's
+  real coverage is `tests/fee-sharing.ts` on localnet and the crate's host
+  tests.
+- **Commit step — two files a plain `git add -A` leaves behind.** `target/`
+  is git-ignored; every program's IDL and `.so` are in the repo because they
+  were force-added, and CI restores committed files (`git checkout --
+  target/idl target/deploy`) rather than building them. The gates above read
+  the fee program's IDL and the localnet suite loads its `.so`, so the commit
+  that lands this must run:
+
+  ```
+  git add -f target/idl/sigma_fee_sharing.json target/deploy/sigma_fee_sharing.so
+  ```
+
+  Never `target/deploy/sigma_fee_sharing-keypair.json`. CI now has a step
+  that fails by name when a program the localnet suite loads has either file
+  uncommitted, and each gate's missing-file message says the same.
+- Client: `src/lib/feeSharing/` (ids and PDAs, the three builders, the
+  config decoder, the list validator, reads); `programs.ts` gains
+  `deriveCreatorHandoff`, `readCreatorLegRoute` and the `handoff` argument of
+  the buy / sell builders (the record and the config's vault replace the
+  creator's and the team's vaults in the tail; `handoff: null` is byte for
+  byte the old trade).

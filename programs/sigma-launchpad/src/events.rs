@@ -179,6 +179,11 @@ pub struct LaunchSplitSet {
 /// Emitted on every trade of a split market: the three cuts as paid, and the
 /// holders cut the Golden Hour waived (kept by the buyer / returned to the
 /// seller). `TradeEvent.sol_amount` is already net of `waived`.
+///
+/// A HANDED-OVER market (fee sharing) emits it only INSIDE its Golden Hour,
+/// as `team = dev = holders = 0` and `waived` = the WHOLE creator leg: the
+/// sharing config received nothing on that trade. Outside the hour it emits
+/// `FeeVaultCredited` role 3 instead and no `SplitPaid`.
 #[event]
 pub struct SplitPaid {
     pub mint: Pubkey,
@@ -283,7 +288,8 @@ pub struct MarketingMemberSet {
 // ── 2026-11-01 security-review fix wave — APPENDED ──
 
 /// A curve fee leg was accrued into a recipient's ["fee_vault", recipient].
-/// `role`: 0 creator/dev, 1 split team wallet, 2 launch-referral partner.
+/// `role`: 0 creator/dev, 1 split team wallet, 2 launch-referral partner,
+/// 3 = sharing config (whole creator leg) — a handed-over market.
 #[event]
 pub struct FeeVaultCredited {
     pub mint: Pubkey,
@@ -338,4 +344,18 @@ pub struct MigrationFeePaid {
     pub fee: u64,
     pub from_curve: bool,
     pub pool_sol: u64,
+}
+
+// ── Fee sharing (founder, 2026-11-15) — APPENDED ──
+
+/// The market's whole creator leg now goes to `recipient` (the fee-sharing
+/// program's config for the mint), on the curve and on the DEX. One-shot and
+/// irreversible; from here every trade reports `FeeVaultCredited` role 3 and
+/// no `SplitPaid` — except inside the launch's Golden Hour, when the whole
+/// leg is waived and `SplitPaid { 0, 0, 0, waived }` is the report.
+#[event]
+pub struct CreatorFeesHandedOver {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub recipient: Pubkey,
 }

@@ -69,6 +69,7 @@ import {
   FeeHoverPopover,
 } from "./TerminalTokenRow";
 import { getTokenTradeFees, toFeeChain } from "@/lib/launchpad/fees";
+import { useHandedOver } from "@/lib/feeSharing/useHandedOver";
 import {
   AGENT_GLYPH,
   BADGE_INFO,
@@ -76,6 +77,7 @@ import {
   MARKETING_GLYPH,
   badgeChainFrom,
   badgeInfoFor,
+  handedOverBadgeInfo,
   type TokenContractBadge,
 } from "@/lib/launchpad/badges";
 import { CHAIN_PILL_CORNER_CLASS } from "./ChainPill";
@@ -789,6 +791,10 @@ function RowIconGrid({
   const { contract, pairUsdc, marketing, agent, stockPair } = row.features;
   const c = contract ? CONTRACT_META[contract] : null;
   const ContractIcon = c?.icon;
+  // A handed-over coin's split no longer pays. Asked once the contract tile
+  // is hovered (never per row on load); the popover then says so instead.
+  const [contractHovered, setContractHovered] = useState(false);
+  const handedOver = useHandedOver(contractHovered && contract && row.isSigma ? launch.mint : null);
   // The orthogonal badges ride the contract tile's popover — the grid has
   // one contract square by design (clean fixed shape), and these are not a
   // second destination, they are facts ABOUT the launch beside it.
@@ -898,7 +904,7 @@ function RowIconGrid({
           on a legacy plain Sigma launch (no split, no Gold, no Big Red → no
           contract glyph) */}
       {c && ContractIcon ? (
-        <span className="group/contract relative inline-flex">
+        <span className="group/contract relative inline-flex" onMouseEnter={() => setContractHovered(true)}>
           <span className={cn(GRID_BADGE, c.cls)}>
             <ContractIcon size={11} />
           </span>
@@ -906,7 +912,7 @@ function RowIconGrid({
             <TipText
               title={extras.length ? `${c.title} · ${extras.join(" · ")}` : c.title}
               // Row-aware: the Split tile prints THIS row's three shares.
-              sub={contract ? badgeInfoFor(contract, badgeChainFrom(row.chain), row.features.split) : c.desc}
+              sub={contract ? (handedOver ? handedOverBadgeInfo(contract) : badgeInfoFor(contract, badgeChainFrom(row.chain), row.features.split)) : c.desc}
               width="w-64"
             />
           </DexPopover>
@@ -2338,6 +2344,8 @@ function DexRowItem({
           <FeeHoverPopover
             ticker={launch.ticker}
             tradeFee={tradeFee}
+            // Sigma launches only: an external pair has no creator leg to hand over.
+            mint={row.isSigma ? launch.mint : undefined}
             className="block w-full"
           >
             <button

@@ -317,8 +317,19 @@ export async function runFairLaunchPipeline(
       message: "The first-buy amount must be 0 (skip) or a positive SOL amount.",
     });
   }
-  const split = input.split;
-  const teamWallet = input.teamWallet?.trim() || null;
+  // Big Red MUTES the team share (founder 2026-11-15): the form folds it into
+  // the dev and clears the wallet, and this is the same fold for any caller
+  // that is not the form — nothing signs a Big Red launch with team above 0.
+  // The wallet goes with the share (validateLaunchSplit refuses one without
+  // the other). Client-side by design: the split locks at create and Big Red
+  // arms after, so a program rule would break the team markets already live.
+  // Folded only when the team share is a whole number of bps: anything else
+  // is left as given, for validateLaunchSplit below to refuse.
+  const split =
+    input.bigRed && Number.isInteger(input.split.teamBps) && input.split.teamBps >= 0
+    ? { ...input.split, teamBps: 0, devBps: input.split.devBps + input.split.teamBps }
+    : input.split;
+  const teamWallet = input.bigRed ? null : input.teamWallet?.trim() || null;
   const marketing = input.marketing && input.marketing.bps > 0 ? input.marketing : null;
   const hourUtc = split.holdersBps > 0 ? input.hourUtc : NO_GOLD_HOUR;
   const pairMarket = isPairMarket(input.quoteAssetKey);

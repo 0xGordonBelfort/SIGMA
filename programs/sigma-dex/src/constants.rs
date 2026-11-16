@@ -410,6 +410,28 @@ pub const DEX_QUOTE_TRUSTED_ISSUER_MINTS: [Pubkey; 0] = [];
 /// affected either way.
 pub const DEX_QUOTE_ALLOW_PERMANENT_DELEGATE: bool = false;
 
+// ── Fee sharing (2026-11-15) ────────────────────────────────────────────────
+/// The Sigma fee-sharing program. A creator who hands a market's creator leg
+/// over gets a config PDA under THIS id, and that config becomes `pool.creator`
+/// (`seed_pool` for a market handed over before graduation, `set_pool_creator`
+/// after). `swap` then pays the WHOLE creator leg to the config's fee vault
+/// and reads no split. Pinned as a constant for the reason every id above is:
+/// the fee program depends on the launchpad, which depends on this crate, so
+/// a crate dependency would be a cycle — and a compromised Config.authority
+/// must not be able to repoint it.
+/// MUST match programs/sigma-fee-sharing's `declare_id!` AND the launchpad's
+/// constant of the same name. ⚠️ A MISMATCH DOES NOT FAIL, IT LEAKS: a pool
+/// seeded with the launchpad's idea of the config would not derive here, and
+/// `swap` would carve its leg by the old split (team and holders paid around
+/// the locked share list). `fee_sharing_program_id_is_the_literal` pins the
+/// literal; the cross-crate comparison is verify-launchpad-id-parity's.
+pub const FEE_SHARING_PROGRAM_ID: Pubkey =
+    pubkey!("EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo");
+/// Mirror of the fee program's `SHARING_CONFIG_SEED` — ["sharing-config",
+/// mint] under FEE_SHARING_PROGRAM_ID is the one address a handed-over pool's
+/// `creator` can be.
+pub const SHARING_CONFIG_SEED: &[u8] = b"sharing-config";
+
 /// ["fee_vault", recipient] — a System-owned, data-less PDA under THIS
 /// program (review 2026-11-01, DEX H-2). Every creator / team / recorded-
 /// referral cut on a SOL pool Sigma seeded is credited here instead of to the

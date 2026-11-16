@@ -569,6 +569,249 @@ fn find_team_destination<'a, 'info>(
     Ok(dest)
 }
 
+/* ── Fee sharing (founder, 2026-11-15) — APPENDED ─────────────────────────── */
+
+/// Is this market's creator leg HANDED OVER to a sharing config? Read off the
+/// one per-market account every SOL trade already requires by seeds, so the
+/// answer cannot be changed by leaving an account out. See
+/// `BIG_RED_HANDED_OVER_SENTINEL`.
+fn creator_fees_handed_over(brs: &BigRedState) -> bool {
+    brs.buyback_bps == BIG_RED_HANDED_OVER_SENTINEL
+}
+
+/// The ["creator_handoff", mint] record of a handed-over market, from the
+/// remaining accounts — the shape of `find_launch_split`: owned by this
+/// program, the record's discriminator, the market's mint, and the address
+/// re-derived from the stored bump, so a stranger's account cannot pose as it.
+/// `None` is NOT "not handed over" (that is the sentinel's job); the caller
+/// turns it into `HandoffAccountsMissing`.
+fn find_creator_handoff(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<Option<CreatorHandoff>> {
+    for ai in remaining {
+        if ai.owner != &crate::ID || ai.data_is_empty() {
+            continue;
+        }
+        let h: CreatorHandoff = {
+            let data = ai.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            match CreatorHandoff::try_deserialize(&mut slice) {
+                Ok(h) => h,
+                // Another of this program's accounts riding the same list.
+                Err(_) => continue,
+            }
+        };
+        if h.mint != *market_mint {
+            continue;
+        }
+        let expected = Pubkey::create_program_address(
+            &[HANDOFF_SEED, market_mint.as_ref(), &[h.bump]],
+            &crate::ID,
+        )
+        .map_err(|_| LaunchpadError::HandoffAccountsMissing)?;
+        require_keys_eq!(*ai.key, expected, LaunchpadError::HandoffAccountsMissing);
+        return Ok(Some(h));
+    }
+    Ok(None)
+}
+
+/// Where a handed-over market's WHOLE creator leg goes: this program's
+/// ["fee_vault", recipient] of the recorded sharing config. Returns the
+/// recipient with the vault for the event. The record is required — without
+/// it the leg has no destination, and folding to anyone else would be the
+/// routing-around the handover exists to end.
+fn find_handoff_vault<'a, 'info>(
+    market_mint: &Pubkey,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<(Pubkey, &'a AccountInfo<'info>)> {
+    let h = find_creator_handoff(market_mint, remaining)?
+        .ok_or(LaunchpadError::HandoffAccountsMissing)?;
+    Ok((h.recipient, find_fee_vault(&h.recipient, remaining)?))
+}
+
+/// What the Golden Hour waives of a handed-over market's creator leg: ALL of
+/// it inside the launch's hour, nothing outside it (founder, 2026-11-15,
+/// second round). `hour_utc` is the Gold route's hour — `None` when the mint
+/// carries no Gold hook, 255 when the launch has no hour — and neither ever
+/// waives. All-or-nothing by construction: the sharing config either receives
+/// the whole leg or none of it, never a part. Sigma's leg and the LP leg are
+/// not arguments here, so the hour cannot reach them.
+fn handed_over_leg_waived(creator_slice: u64, hour_utc: Option<u8>, now: i64) -> u64 {
+    match hour_utc {
+        Some(h) if sigma_gold::math::is_gold_hour(now, h) => creator_slice,
+        _ => 0,
+    }
+}
+
+/// BUY on a handed-over market: the buyer pays the whole leg into the sharing
+/// config's fee vault — or, inside the launch's Golden Hour, is not charged
+/// it at all. Returns what the hour WAIVED (the whole `creator_slice`, or 0).
+/// The handoff record and the config's vault are resolved BEFORE the hour is
+/// consulted, so a trade is refused without them in the hour exactly as it is
+/// outside it — the hour changes what is charged, never what must be shown.
+/// Its own frame, kept out of `buy`'s.
+#[inline(never)]
+fn pay_handed_over_leg_from_user<'info>(
+    market_mint: &Pubkey,
+    system_program_ai: &AccountInfo<'info>,
+    user: &AccountInfo<'info>,
+    remaining: &[AccountInfo<'info>],
+    creator_slice: u64,
+    hour_utc: Option<u8>,
+) -> Result<u64> {
+    let (recipient, v) = find_handoff_vault(market_mint, remaining)?;
+    let waived = handed_over_leg_waived(creator_slice, hour_utc, Clock::get()?.unix_timestamp);
+    if waived > 0 {
+        // Waived: the lamports never leave the buyer, and the vault is not
+        // touched (no rent top-up either — nothing was credited).
+        return Ok(waived);
+    }
+    let top = credit_vault_from_user(system_program_ai, user, v, creator_slice)?;
+    emit!(FeeVaultCredited { mint: *market_mint, recipient, role: 3, amount: creator_slice, rent_top_up: top });
+    Ok(0)
+}
+
+/// SELL on a handed-over market: the curve pays the whole leg into the
+/// sharing config's fee vault — or, inside the launch's Golden Hour, back to
+/// the SELLER with their proceeds. Returns `(top_up, waived)`: the rent top-up
+/// the caller takes out of the seller's proceeds (zero in practice: the
+/// handover funds the vault) and what the hour waived (the whole
+/// `creator_slice`, or 0). Record and vault are required either way — see the
+/// buy twin.
+#[inline(never)]
+fn pay_handed_over_leg_from_market<'info>(
+    market: &Account<'info, Market>,
+    seller: &AccountInfo<'info>,
+    remaining: &[AccountInfo<'info>],
+    creator_slice: u64,
+    hour_utc: Option<u8>,
+) -> Result<(u64, u64)> {
+    let (recipient, v) = find_handoff_vault(&market.mint, remaining)?;
+    let waived = handed_over_leg_waived(creator_slice, hour_utc, Clock::get()?.unix_timestamp);
+    if waived > 0 {
+        debit_market(market, seller, waived)?;
+        return Ok((0, waived));
+    }
+    let top = credit_vault_from_market(market, v, creator_slice)?;
+    emit!(FeeVaultCredited { mint: market.mint, recipient, role: 3, amount: creator_slice, rent_top_up: top });
+    Ok((top, 0))
+}
+
+/// Does ["quote_vault", mint] ALREADY hold this market's `NativeQuoteLock`?
+/// `Ok(true)` — it does (a Zero Capital launch creates one at birth, and a
+/// Zero Capital launch is a split market, so it can be handed over).
+/// `Ok(false)` — the address is the untouched system-owned, dataless PDA and
+/// the handover creates the lock. Anything else is refused: the only other
+/// thing this program ever puts there is a pair market's quote TOKEN account,
+/// and a handover onto one of those is `HandoffQuoteMarket` already.
+///
+/// The address is seeds-checked by `HandOverCreatorFees`, so "owned by this
+/// program" can only mean an account this program created at that seed — which
+/// is a `NativeQuoteLock` and nothing else; the decode and the mint match are
+/// belt and braces, not the authority.
+fn quote_lock_exists(lock: &AccountInfo, mint: &Pubkey) -> Result<bool> {
+    if lock.owner == &crate::ID {
+        let data = lock.try_borrow_data()?;
+        let mut slice: &[u8] = &data;
+        let l = NativeQuoteLock::try_deserialize(&mut slice)
+            .map_err(|_| error!(LaunchpadError::HandoffQuoteMarket))?;
+        require_keys_eq!(l.mint, *mint, LaunchpadError::HandoffQuoteMarket);
+        return Ok(true);
+    }
+    require!(
+        lock.owner == &system_program::ID && lock.data_is_empty(),
+        LaunchpadError::HandoffQuoteMarket
+    );
+    Ok(false)
+}
+
+/// THE HANDOVER'S NATIVE-SOL QUOTE LOCK. A handed-over market must stay
+/// lamport-denominated for life — the sharing config holds SOL only — and
+/// `init_quote_config` is LIVE with a frozen account list (verify-quote-registry
+/// §13c), so it cannot be taught to read the handed-over flag. Instead the
+/// handover squats the address that instruction must `init`, exactly as
+/// `create_launch_bagwork` and `create_launch_zerocap` do: once a
+/// `NativeQuoteLock` sits at ["quote_vault", mint], `init_quote_config` fails
+/// in the system program's `allocate` during `try_accounts`, whoever calls it
+/// and whatever they leave out. `NativeQuoteLock`'s docblock (state.rs) has
+/// the mechanism and why the squat must carry DATA under THIS program.
+///
+/// ⚠️ WHY NOT ANCHOR `init`, WHICH THE OTHER TWO CREATORS USE. They run at the
+/// market's birth, when the address cannot be occupied. A handover runs on a
+/// market that already exists, and a Zero Capital launch already holds its
+/// lock — `init` there would fail and make every Zero Capital market
+/// impossible to hand over. `init_if_needed` is not the answer either: it
+/// would re-run on every call and re-initialisation is the class of bug the
+/// handoff record's plain `init` exists to rule out (verify-fee-invariants
+/// §4e refuses the constraint anywhere on this struct). So: accept an
+/// existing lock as it stands, never rewriting it, and create one only on
+/// the untouched address.
+///
+/// ⚠️ THE CREATE IS ANCHOR'S OWN SEQUENCE, FOR ANCHOR'S OWN REASON. Anyone can
+/// send lamports to a PDA's address, and `create_account` refuses a target
+/// that holds any — a one-lamport gift would block every handover on that
+/// market for ever. So a funded address is topped up to rent exemption,
+/// `allocate`d and `assign`ed (signed by the PDA's seeds) instead; a gift is
+/// kept as part of the rent, never refunded.
+#[inline(never)]
+fn ensure_quote_lock<'info>(
+    lock: &AccountInfo<'info>,
+    payer: &AccountInfo<'info>,
+    system_program_ai: &AccountInfo<'info>,
+    mint: &Pubkey,
+    bump: u8,
+) -> Result<()> {
+    if quote_lock_exists(lock, mint)? {
+        return Ok(());
+    }
+    let space = 8 + NativeQuoteLock::INIT_SPACE;
+    let rent_min = Rent::get()?.minimum_balance(space);
+    let seeds: &[&[u8]] = &[QUOTE_VAULT_SEED, mint.as_ref(), &[bump]];
+    let have = lock.lamports();
+    if have == 0 {
+        system_program::create_account(
+            CpiContext::new_with_signer(
+                system_program_ai.clone(),
+                system_program::CreateAccount { from: payer.clone(), to: lock.clone() },
+                &[seeds],
+            ),
+            rent_min,
+            space as u64,
+            &crate::ID,
+        )?;
+    } else {
+        if have < rent_min {
+            system_program::transfer(
+                CpiContext::new(
+                    system_program_ai.clone(),
+                    system_program::Transfer { from: payer.clone(), to: lock.clone() },
+                ),
+                rent_min - have,
+            )?;
+        }
+        system_program::allocate(
+            CpiContext::new_with_signer(
+                system_program_ai.clone(),
+                system_program::Allocate { account_to_allocate: lock.clone() },
+                &[seeds],
+            ),
+            space as u64,
+        )?;
+        system_program::assign(
+            CpiContext::new_with_signer(
+                system_program_ai.clone(),
+                system_program::Assign { account_to_assign: lock.clone() },
+                &[seeds],
+            ),
+            &crate::ID,
+        )?;
+    }
+    // Discriminator + fields: the same bytes `create_launch_bagwork`'s lock
+    // carries, so every reader of one reads the other.
+    let mut data = lock.try_borrow_mut_data()?;
+    let mut out: &mut [u8] = &mut data;
+    NativeQuoteLock { mint: *mint, bump }.try_serialize(&mut out)?;
+    Ok(())
+}
+
 /* ── Bagwork (BAGWORK_CONTRACT_SPEC.md) — APPENDED ────────────────────────── */
 
 /// The ONE thing the venue must check about a Bagwork mint that nothing else
@@ -2643,7 +2886,38 @@ pub mod sigma_launchpad {
         // What a split market paid, for the SplitPaid event: (team, dev, holders).
         let mut split_paid: Option<(u64, u64, u64)> = None;
         if fee > 0 && creator_slice > 0 {
-            if let Some(s) = split.as_ref() {
+            if creator_fees_handed_over(&ctx.accounts.big_red_state) {
+                // ── HANDED OVER (fee sharing): the WHOLE leg to the sharing
+                // config's fee vault. Decided BEFORE the split and the legacy
+                // arm so nothing below can take a cut: no team, no holders, no
+                // dev, no Big Red, no referral.
+                //
+                // THE GOLDEN HOUR WAIVES THE WHOLE LEG (founder, 2026-11-15,
+                // second round): inside the launch's hour the creator's cut is
+                // zero, so the config receives nothing and the lamports never
+                // leave the buyer; it resumes the second the hour ends. A
+                // handed-over market with no hour (no Gold route, or hour 255)
+                // never waives. Sigma's and the LP legs rode into the market
+                // above from the full `fee` either way.
+                //
+                // Outside the hour there is no SplitPaid: role 3 of
+                // FeeVaultCredited is the whole report, and both would
+                // double-count. INSIDE it nothing is credited, so SplitPaid
+                // (0, 0, 0, waived) is the one report — the same event, and
+                // the same `waived` field, an indexer already reads for the
+                // split arm's hour. ──
+                creator_leg_waived = pay_handed_over_leg_from_user(
+                    &ctx.accounts.market.mint,
+                    &ctx.accounts.system_program.to_account_info(),
+                    &ctx.accounts.user.to_account_info(),
+                    ctx.remaining_accounts,
+                    creator_slice,
+                    gold.as_ref().map(|g| g.hour_utc),
+                )?;
+                if creator_leg_waived > 0 {
+                    split_paid = Some((0, 0, 0));
+                }
+            } else if let Some(s) = split.as_ref() {
                 // ── SPLIT MARKET: three cuts by ratio, each to its own place. ──
                 let cuts = split_cuts(creator_slice, s)?;
                 let now = Clock::get()?.unix_timestamp;
@@ -3137,7 +3411,24 @@ pub mod sigma_launchpad {
         let mut creator_leg_waived: u64 = 0;
         let mut split_paid: Option<(u64, u64, u64)> = None;
         if fee > 0 && creator_slice > 0 {
-            if let Some(s) = split.as_ref() {
+            if creator_fees_handed_over(&ctx.accounts.big_red_state) {
+                // ── HANDED OVER — see `buy`. The curve pays the whole leg
+                // to the config's vault; inside the launch's Golden Hour it
+                // pays it back to the SELLER instead, and SplitPaid
+                // (0, 0, 0, waived) reports it. ──
+                let (top, waived) = pay_handed_over_leg_from_market(
+                    &ctx.accounts.market,
+                    &ctx.accounts.user.to_account_info(),
+                    ctx.remaining_accounts,
+                    creator_slice,
+                    gold.as_ref().map(|g| g.hour_utc),
+                )?;
+                seller_top_up = seller_top_up.checked_add(top).ok_or(LaunchpadError::MathOverflow)?;
+                creator_leg_waived = waived;
+                if waived > 0 {
+                    split_paid = Some((0, 0, 0));
+                }
+            } else if let Some(s) = split.as_ref() {
                 // ── SPLIT MARKET — see `buy`. The holders cut, inside the
                 // hour, goes BACK to the seller with their proceeds. ──
                 let cuts = split_cuts(creator_slice, s)?;
@@ -3534,6 +3825,12 @@ pub mod sigma_launchpad {
             require!(m.lp_reserved_sol > 0, LaunchpadError::NothingToClaim);
             (m.lp_reserved_sol, m.lp_reserved_tokens, m.mint, m.vault_bump, m.bump, m.creator)
         };
+        // Fee sharing: a market handed over BEFORE it migrates seeds its pool
+        // with the sharing config as the creator, so the DEX pays the whole
+        // leg there from the first swap. (One handed over AFTER has its pool
+        // repointed by `hand_over_creator_fees` itself.) The slot is
+        // seeds-bound, so the keeper cannot leave the record out.
+        let creator = migrate_pool_creator(&ctx.accounts.creator_handoff, &mint_key, creator)?;
         // ── 0. THE MIGRATION FEE (review 2026-11-01) — see MIGRATION_FEE_LAMPORTS.
         // Decided before anything moves. On a SOL market it comes off the
         // curve's SOL first, so everything below seeds `pool_sol`, not
@@ -3820,6 +4117,17 @@ pub mod sigma_launchpad {
         buyback_bps: u16,
         target_sol: u64,
     ) -> Result<()> {
+        // Fee sharing: a handed-over market's Big Red is closed for good —
+        // enable AND disable alike, because either call rewrites
+        // `buyback_bps`, which is where the handed-over flag lives.
+        // INVARIANT: handed over ⇒ Big Red can never be enabled ⇒
+        // `execute_big_red` (which requires `enabled`) never reaches the DEX
+        // with a `creator` that is no longer `pool.creator`.
+        require!(
+            !creator_fees_handed_over(&ctx.accounts.big_red_state),
+            LaunchpadError::CreatorFeesHandedOver
+        );
+        // Also what keeps the sentinel (u16::MAX) unwritable from here.
         require!(buyback_bps <= 10_000, LaunchpadError::BigRedBadConfig);
         // Fixed-raise presales charge no trade fee, so the vault could never
         // accrue from the curve — disallow enabling Big Red there (avoids an
@@ -5376,6 +5684,117 @@ pub mod sigma_launchpad {
         Ok(())
     }
 
+    /// Fee sharing (founder, 2026-11-15) — hand the market's WHOLE creator leg
+    /// (team + dev + holders cuts) to the fee-sharing program's config for
+    /// this mint, on the curve and on the DEX. One-shot and irreversible: the
+    /// record is `init`-once with no setter and no close, and nothing can
+    /// clear the flag.
+    ///
+    /// REACHABLE ONLY THROUGH THE FEE PROGRAM: `sharing_config` must SIGN, and
+    /// a PDA signs only inside its own program's CPI. The creator signs too
+    /// (`has_one`), so nobody can hand over a market that is not theirs, even
+    /// through that program.
+    ///
+    /// Refused while Big Red is enabled (its vault would stop accruing under a
+    /// config that still says "on") and on a pair market (the config holds SOL
+    /// only). And it KEEPS the market off a pair asset afterwards without
+    /// touching `init_quote_config`, whose account list is frozen: the handover
+    /// leaves a `NativeQuoteLock` at ["quote_vault", mint], the address that
+    /// instruction must `init`, so it fails in `try_accounts` from here on
+    /// (`ensure_quote_lock`). Works on an Active, a Graduated and a migrated market: a
+    /// migrated one has its pool's creator repointed here, an unmigrated one
+    /// by `migrate` when it runs.
+    pub fn hand_over_creator_fees(ctx: Context<HandOverCreatorFees>) -> Result<()> {
+        require!(!ctx.accounts.big_red_state.enabled, LaunchpadError::HandoffBigRedEnabled);
+        require!(ctx.accounts.quote_config.data_is_empty(), LaunchpadError::HandoffQuoteMarket);
+        let mint_key = ctx.accounts.market.mint;
+        let recipient = ctx.accounts.sharing_config.key();
+
+        // SOL for life: squat the address `init_quote_config` must `init`, so
+        // a handed-over market can never become a pair market. That
+        // instruction's wire is frozen and is NOT touched; the refusal is the
+        // runtime's. See `ensure_quote_lock`.
+        ensure_quote_lock(
+            &ctx.accounts.quote_lock.to_account_info(),
+            &ctx.accounts.creator.to_account_info(),
+            &ctx.accounts.system_program.to_account_info(),
+            &mint_key,
+            ctx.bumps.quote_lock,
+        )?;
+
+        // Both venues' fee vaults of the config are brought to their rent
+        // floor by the creator, now, so no trader on either venue ever pays a
+        // first-credit top-up (which a tight slippage floor would refuse).
+        let rent_min = Rent::get()?.minimum_balance(0);
+        for vault in [
+            ctx.accounts.recipient_fee_vault.to_account_info(),
+            ctx.accounts.dex_fee_vault.to_account_info(),
+        ] {
+            let have = vault.lamports();
+            if have < rent_min {
+                system_program::transfer(
+                    CpiContext::new(
+                        ctx.accounts.system_program.to_account_info(),
+                        system_program::Transfer {
+                            from: ctx.accounts.creator.to_account_info(),
+                            to: vault,
+                        },
+                    ),
+                    rent_min - have,
+                )?;
+            }
+        }
+
+        let h = &mut ctx.accounts.creator_handoff;
+        h.mint = mint_key;
+        h.recipient = recipient;
+        h.bump = ctx.bumps.creator_handoff;
+        // The flag every trade reads. `enabled` is false (checked above) and
+        // stays false: `configure_big_red` refuses from here on.
+        ctx.accounts.big_red_state.buyback_bps = BIG_RED_HANDED_OVER_SENTINEL;
+
+        // Already on the DEX: repoint the pool's creator, signed by the market
+        // PDA exactly as `migrate` signs `seed_pool`. The DEX re-derives the
+        // config itself, so this can only ever name the sharing config.
+        //
+        // ⚠️ DEPLOY ORDER — NOTHING ON CHAIN ENFORCES IT. This CPI runs only
+        // on a migrated market, so a handover BEFORE graduation never touches
+        // the DEX and succeeds whatever DEX build is live. `migrate` then
+        // seeds the pool with the config as its creator, and a DEX from before
+        // fee sharing would carve the leg by the real LaunchSplit — only the
+        // dev cut reaching the config, team and holders paid around the locked
+        // share list on every swap, silently. This program cannot see which
+        // DEX is deployed. THE REQUIRED ORDER IS: clients → DEX → launchpad →
+        // fee program. The DEX is upgraded BEFORE this program; and since
+        // `sharing_config` must SIGN this instruction and only the fee program
+        // can sign for it, no handover can exist before the fee program is
+        // deployed — so deploying the fee program LAST makes the leak
+        // unreachable: by the time the first handover is possible, both
+        // venues already route a handed-over market's whole leg.
+        if ctx.accounts.market.migrated {
+            let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[ctx.accounts.market.bump]];
+            sigma_dex::cpi::set_pool_creator(
+                CpiContext::new_with_signer(
+                    ctx.accounts.dex_program.to_account_info(),
+                    sigma_dex::cpi::accounts::SetPoolCreator {
+                        pool: ctx.accounts.dex_pool.to_account_info(),
+                        token_mint: ctx.accounts.mint.to_account_info(),
+                        authority: ctx.accounts.market.to_account_info(),
+                    },
+                    &[market_seeds],
+                ),
+                recipient,
+            )?;
+        }
+
+        emit!(CreatorFeesHandedOver {
+            mint: mint_key,
+            creator: ctx.accounts.creator.key(),
+            recipient,
+        });
+        Ok(())
+    }
+
 }
 
 /// The quote asset's mint must not be able to move value behind the curve's
@@ -5471,6 +5890,24 @@ pub fn migration_pool_sol(lp_sol: u64, is_quote_market: bool) -> Result<u64> {
     }
     require!(lp_sol > MIGRATION_FEE_LAMPORTS, LaunchpadError::MigrationFeeExceedsLiquidity);
     Ok(lp_sol - MIGRATION_FEE_LAMPORTS)
+}
+
+/// Who `migrate` names as the pool's creator: the handoff's recipient when
+/// ["creator_handoff", mint] exists, otherwise the market's creator. The
+/// account's ADDRESS is already seeds-checked by `Migrate`, so existence under
+/// this program is the whole question; the record is `init`-once and never
+/// closed, and is written in the same instruction as the sentinel.
+fn migrate_pool_creator(handoff: &AccountInfo, mint: &Pubkey, market_creator: Pubkey) -> Result<Pubkey> {
+    if handoff.owner != &crate::ID || handoff.data_is_empty() {
+        return Ok(market_creator);
+    }
+    let h: CreatorHandoff = {
+        let data = handoff.try_borrow_data()?;
+        let mut slice: &[u8] = &data;
+        CreatorHandoff::try_deserialize(&mut slice)?
+    };
+    require_keys_eq!(h.mint, *mint, LaunchpadError::HandoffAccountsMissing);
+    Ok(h.recipient)
 }
 
 /* ── Recipient fee vaults (review H-1 / M-1, 2026-11-01) ─────────────────── */
@@ -6955,6 +7392,14 @@ pub struct Migrate<'info> {
     /// `config.platform_treasury`. APPENDED LAST — ordinals above unmoved.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: UncheckedAccount<'info>,
+    /// CHECK: ["creator_handoff", mint] on THIS program (fee sharing).
+    /// Existence only — empty means the market was not handed over and the
+    /// pool is seeded with `market.creator`, as before. REQUIRED and
+    /// seeds-bound, not `Option<>` and not a remaining account: a keeper that
+    /// could omit it would seed a handed-over market's pool with the wallet.
+    /// APPENDED LAST — ordinals above unmoved.
+    #[account(seeds = [HANDOFF_SEED, mint.key().as_ref()], bump)]
+    pub creator_handoff: UncheckedAccount<'info>,
 }
 
 /* ── Big Red V2 accounts ────────────────────────────────────────────────── */
@@ -7139,6 +7584,93 @@ pub struct SetLaunchReferral<'info> {
     #[account(mut)]
     pub creator: Signer<'info>,
     pub system_program: Program<'info, System>,
+}
+
+/// `hand_over_creator_fees` — see the instruction. Typed accounts are boxed to
+/// keep `try_accounts` inside the 4 KB frame.
+#[derive(Accounts)]
+pub struct HandOverCreatorFees<'info> {
+    /// Read only. `has_one = creator`: the signer below is THIS market's
+    /// creator. Also the DEX CPI's authority (signed by its seeds).
+    #[account(
+        seeds = [MARKET_SEED, market.mint.as_ref()],
+        bump = market.bump,
+        has_one = creator,
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// CHECK: the launch mint, pinned to the market's. Forwarded to the DEX,
+    /// which re-derives the pool and the config from it.
+    #[account(address = market.mint @ LaunchpadError::WrongTokenAccounts)]
+    pub mint: UncheckedAccount<'info>,
+    /// Pays the record's rent, the quote lock's and both vault top-ups.
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// THE CPI GUARD. The fee program's ["sharing-config", mint] must sign,
+    /// and no one can forge a signature for that off-curve address: this
+    /// instruction runs only inside that program's CPI, for this mint.
+    #[account(
+        seeds = [SHARING_CONFIG_SEED, market.mint.as_ref()],
+        bump,
+        seeds::program = FEE_SHARING_PROGRAM_ID,
+    )]
+    pub sharing_config: Signer<'info>,
+    /// ["split", mint] — SPLIT MARKETS ONLY. A legacy market (plain or
+    /// Bagwork) has no such account and fails here: its leg carries a
+    /// referral partner's slice and Bagwork's own rules, which the handover
+    /// was not designed against. Named and typed rather than looked up in the
+    /// remaining accounts, so it cannot be omitted.
+    #[account(seeds = [SPLIT_SEED, market.mint.as_ref()], bump = launch_split.bump)]
+    pub launch_split: Box<Account<'info, LaunchSplit>>,
+    /// Receives the handed-over flag (`BIG_RED_HANDED_OVER_SENTINEL`).
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// CHECK: ["quote", mint] on THIS program. Existence only, Buy's shape —
+    /// non-empty is a pair market, which is refused.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// ["creator_handoff", mint]. `init` — not `init_if_needed` — is what
+    /// makes the handover one-shot: a second call fails before the handler.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + CreatorHandoff::INIT_SPACE,
+        seeds = [HANDOFF_SEED, market.mint.as_ref()],
+        bump,
+    )]
+    pub creator_handoff: Box<Account<'info, CreatorHandoff>>,
+    /// This program's ["fee_vault", sharing_config] — where the curve's leg
+    /// accrues from now on.
+    #[account(mut, seeds = [FEE_VAULT_SEED, sharing_config.key().as_ref()], bump)]
+    pub recipient_fee_vault: SystemAccount<'info>,
+    /// The DEX's ["fee_vault", sharing_config] — same seed bytes, the DEX's id.
+    #[account(
+        mut,
+        seeds = [sigma_dex::constants::FEE_VAULT_SEED, sharing_config.key().as_ref()],
+        bump,
+        seeds::program = sigma_dex::ID,
+    )]
+    pub dex_fee_vault: SystemAccount<'info>,
+    /// CHECK: the DEX pool of this mint — validated by the DEX in the CPI,
+    /// and touched only when the market has migrated.
+    #[account(
+        mut,
+        seeds = [sigma_dex::constants::POOL_SEED, market.mint.as_ref()],
+        bump,
+        seeds::program = sigma_dex::ID,
+    )]
+    pub dex_pool: UncheckedAccount<'info>,
+    pub dex_program: Program<'info, SigmaDex>,
+    pub system_program: Program<'info, System>,
+    /// CHECK: THE NATIVE-SOL QUOTE LOCK — ["quote_vault", mint], the address
+    /// `InitQuoteConfig.quote_vault` is `init` on. Created here as a
+    /// `NativeQuoteLock` when the address is untouched, accepted as it stands
+    /// when the market already has one (a Zero Capital launch), refused when
+    /// it is anything else. Untyped and NOT `init` for exactly that reason —
+    /// `ensure_quote_lock` carries the argument and does the checking.
+    /// Seeds-bound and required, so a handover cannot leave it out. LAST, so
+    /// the thirteen slots above keep their ordinals.
+    #[account(mut, seeds = [QUOTE_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub quote_lock: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -8114,5 +8646,319 @@ mod create_launch_split_v3_tests {
         assert_eq!(v3[2].pubkey, mint);
         assert!(v3[2].is_signer && v3[2].is_writable, "the mint is init'ed by v3, so it signs");
         assert!(!v3.iter().any(|x| x.pubkey == anchor_lang::solana_program::sysvar::rent::ID));
+    }
+}
+
+/// Fee sharing (founder, 2026-11-15): the handoff record's wire, the flag a
+/// trade reads, and the lookups that find the record.
+#[cfg(test)]
+mod creator_handoff_tests {
+    use super::*;
+    use anchor_lang::{Discriminator, InstructionData, ToAccountMetas};
+
+    fn handoff_pda(mint: &Pubkey) -> (Pubkey, u8) {
+        Pubkey::find_program_address(&[HANDOFF_SEED, mint.as_ref()], &crate::ID)
+    }
+
+    fn record_bytes(h: &CreatorHandoff) -> Vec<u8> {
+        let mut buf = Vec::new();
+        h.try_serialize(&mut buf).unwrap();
+        buf
+    }
+
+    fn brs(enabled: bool, buyback_bps: u16) -> BigRedState {
+        BigRedState { mint: Pubkey::new_unique(), enabled, buyback_bps, target_sol: 0, auto_fired: false, bump: 255 }
+    }
+
+    /// 8 + 65 bytes: mint @8, recipient @40, bump @72, under Anchor's
+    /// discriminator for the name — the layout the client and the fee program
+    /// decode by offset.
+    #[test]
+    fn record_layout_is_73_bytes_mint_recipient_bump() {
+        assert_eq!(CreatorHandoff::INIT_SPACE, 65);
+        let h = CreatorHandoff { mint: Pubkey::new_unique(), recipient: Pubkey::new_unique(), bump: 253 };
+        let buf = record_bytes(&h);
+        assert_eq!(buf.len(), 73);
+        let disc = anchor_lang::solana_program::hash::hash(b"account:CreatorHandoff").to_bytes();
+        assert_eq!(&buf[..8], &disc[..8]);
+        assert_eq!(&buf[..8], CreatorHandoff::DISCRIMINATOR);
+        assert_eq!(&buf[8..40], h.mint.as_ref());
+        assert_eq!(&buf[40..72], h.recipient.as_ref());
+        assert_eq!(buf[72], 253);
+    }
+
+    #[test]
+    fn seeds_and_fee_program_id_are_the_pinned_literals() {
+        assert_eq!(HANDOFF_SEED, b"creator_handoff");
+        assert_eq!(SHARING_CONFIG_SEED, b"sharing-config");
+        assert_eq!(FEE_SHARING_PROGRAM_ID.to_string(), "EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo");
+        // The DEX re-derives the config from ITS copy; the two must agree or
+        // a handed-over pool trades on the ordinary split.
+        assert_eq!(FEE_SHARING_PROGRAM_ID, sigma_dex::constants::FEE_SHARING_PROGRAM_ID);
+        assert_eq!(SHARING_CONFIG_SEED, sigma_dex::constants::SHARING_CONFIG_SEED);
+    }
+
+    /// The sentinel is outside everything `configure_big_red` can write: its
+    /// guard is `buyback_bps <= 10_000`, and both inits write 0. So the flag
+    /// reads true for the sentinel and for nothing a creator can configure.
+    #[test]
+    fn sentinel_is_unrepresentable_through_configure_big_red() {
+        assert_eq!(BIG_RED_HANDED_OVER_SENTINEL, u16::MAX);
+        assert!(BIG_RED_HANDED_OVER_SENTINEL > 10_000);
+        for bps in [0u16, 1, 5_000, 9_999, 10_000] {
+            assert!(!creator_fees_handed_over(&brs(true, bps)));
+            assert!(!creator_fees_handed_over(&brs(false, bps)));
+        }
+        assert!(creator_fees_handed_over(&brs(false, BIG_RED_HANDED_OVER_SENTINEL)));
+        // The wire cannot carry the sentinel past the guard: every u16 the
+        // instruction accepts is at most 10_000.
+        let accepted = (0..=u16::MAX).filter(|b| *b <= 10_000).max().unwrap();
+        assert!(accepted < BIG_RED_HANDED_OVER_SENTINEL);
+    }
+
+    /// Second round, decision 2: inside the launch's Golden Hour a handed-over
+    /// market's WHOLE creator leg is waived — all of it or none of it, never a
+    /// part — and a market with no hour never waives.
+    #[test]
+    fn the_hour_waives_a_handed_over_markets_whole_leg_and_nothing_else() {
+        let day = 1_760_000_000i64 - 1_760_000_000i64.rem_euclid(86_400);
+        let nine = day + 9 * 3_600;
+        let fee = 13_000_000u64; // 1.30% of 1 SOL
+        let legs = split_trade_fee(fee).unwrap();
+        let slice = legs.creator;
+        assert_eq!(slice, 5_000_000, "the 50 bps creator leg");
+        // Inside [09:00:00, 10:00:00): the whole leg, first second to last.
+        assert_eq!(handed_over_leg_waived(slice, Some(9), nine), slice);
+        assert_eq!(handed_over_leg_waived(slice, Some(9), nine + 3_599), slice);
+        // The second before and the second after: nothing.
+        assert_eq!(handed_over_leg_waived(slice, Some(9), nine - 1), 0);
+        assert_eq!(handed_over_leg_waived(slice, Some(9), nine + 3_600), 0);
+        // No hour: no Gold route (None) or the no-hour marker (255) — never,
+        // at any second of the day.
+        for h in 0..24i64 {
+            assert_eq!(handed_over_leg_waived(slice, None, day + h * 3_600), 0);
+            assert_eq!(handed_over_leg_waived(slice, Some(255), day + h * 3_600), 0);
+            assert_eq!(handed_over_leg_waived(slice, Some(24), day + h * 3_600), 0);
+        }
+        // It is the CREATOR leg and only that: what the trade still pays in
+        // the hour is exactly Sigma's leg plus the LP leg, untouched.
+        let waived = handed_over_leg_waived(slice, Some(9), nine);
+        assert_eq!(fee - waived, legs.treasury + legs.lp);
+        assert_eq!(legs.treasury + legs.lp, 8_000_000, "80 bps: Sigma 60 + LP 20");
+        // Never more than the leg, on any size — a dust trade included.
+        for f in [0u64, 1, 2, 3, 129, 130, 131, 1_000_003, u64::MAX / 2] {
+            let l = split_trade_fee(f).unwrap();
+            let w = handed_over_leg_waived(l.creator, Some(9), nine);
+            assert_eq!(w, l.creator);
+            assert_eq!(f - w, l.treasury + l.lp);
+        }
+    }
+
+    /// The flag sits in the existing BigRedState bytes — the account does not
+    /// grow and an old decoder still reads it (as 65535).
+    #[test]
+    fn sentinel_lives_in_the_existing_big_red_state_bytes() {
+        assert_eq!(8 + BigRedState::INIT_SPACE, 53);
+        let mut buf = Vec::new();
+        brs(false, BIG_RED_HANDED_OVER_SENTINEL).try_serialize(&mut buf).unwrap();
+        assert_eq!(buf.len(), 53);
+        assert_eq!(buf[40], 0, "enabled stays false");
+        assert_eq!(&buf[41..43], &[0xff, 0xff]);
+    }
+
+    #[test]
+    fn find_creator_handoff_takes_the_real_record_and_nothing_else() {
+        let mint = Pubkey::new_unique();
+        let (key, bump) = handoff_pda(&mint);
+        let recipient = Pubkey::new_unique();
+        let mut data = record_bytes(&CreatorHandoff { mint, recipient, bump });
+        let mut lamports = 1_000_000u64;
+        let owner = crate::ID;
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, &mut data, &owner, false, 0);
+
+        let found = find_creator_handoff(&mint, &[ai.clone()]).unwrap().unwrap();
+        assert_eq!((found.mint, found.recipient, found.bump), (mint, recipient, bump));
+        // Not on the wire, or another mint's record: None — which the trade
+        // turns into HandoffAccountsMissing, never into "not handed over".
+        assert!(find_creator_handoff(&mint, &[]).unwrap().is_none());
+        assert!(find_creator_handoff(&Pubkey::new_unique(), &[ai]).unwrap().is_none());
+    }
+
+    #[test]
+    fn find_creator_handoff_refuses_impostors() {
+        let mint = Pubkey::new_unique();
+        let (key, bump) = handoff_pda(&mint);
+        let bytes = record_bytes(&CreatorHandoff { mint, recipient: Pubkey::new_unique(), bump });
+
+        // Right bytes at the WRONG address (this program's, not the PDA).
+        let stray = Pubkey::new_unique();
+        let (mut d, mut l) = (bytes.clone(), 1u64);
+        let owner = crate::ID;
+        let ai = AccountInfo::new(&stray, false, false, &mut l, &mut d, &owner, false, 0);
+        assert!(find_creator_handoff(&mint, &[ai]).is_err());
+
+        // Right bytes at the right address under ANOTHER owner: skipped.
+        let (mut d, mut l) = (bytes.clone(), 1u64);
+        let other = Pubkey::new_unique();
+        let ai = AccountInfo::new(&key, false, false, &mut l, &mut d, &other, false, 0);
+        assert!(find_creator_handoff(&mint, &[ai]).unwrap().is_none());
+
+        // Another of this program's accounts (a LaunchSplit): skipped.
+        let mut d = Vec::new();
+        LaunchSplit { mint, team_wallet: Pubkey::default(), team_bps: 0, dev_bps: 50, holders_bps: 0, bump: 255 }
+            .try_serialize(&mut d)
+            .unwrap();
+        let mut l = 1u64;
+        let ai = AccountInfo::new(&key, false, false, &mut l, &mut d, &owner, false, 0);
+        assert!(find_creator_handoff(&mint, &[ai]).unwrap().is_none());
+    }
+
+    /// `migrate` seeds the pool with the wallet until a record exists, and
+    /// with the record's recipient after.
+    #[test]
+    fn migrate_names_the_recipient_only_when_the_record_exists() {
+        let mint = Pubkey::new_unique();
+        let (key, bump) = handoff_pda(&mint);
+        let wallet = Pubkey::new_unique();
+        let recipient = Pubkey::new_unique();
+
+        // Never handed over: the PDA is an unfunded, system-owned address.
+        let (mut d, mut l) = (Vec::<u8>::new(), 0u64);
+        let sys = system_program::ID;
+        let empty = AccountInfo::new(&key, false, false, &mut l, &mut d, &sys, false, 0);
+        assert_eq!(migrate_pool_creator(&empty, &mint, wallet).unwrap(), wallet);
+
+        let (mut d, mut l) = (record_bytes(&CreatorHandoff { mint, recipient, bump }), 1u64);
+        let owner = crate::ID;
+        let ai = AccountInfo::new(&key, false, false, &mut l, &mut d, &owner, false, 0);
+        assert_eq!(migrate_pool_creator(&ai, &mint, wallet).unwrap(), recipient);
+        // A record for another mint in the slot is refused, not followed.
+        assert!(migrate_pool_creator(&ai, &Pubkey::new_unique(), wallet).is_err());
+    }
+
+    /// The whole leg, to the lamport: what a handed-over trade pays the config
+    /// is exactly what a split would have divided three ways.
+    #[test]
+    fn the_whole_leg_is_what_the_three_cuts_summed_to() {
+        for fee in [0u64, 1, 129, 130, 131, 1_300, 999_999, 130_000_000] {
+            let legs = split_trade_fee(fee).unwrap();
+            let s = LaunchSplit { mint: Pubkey::default(), team_wallet: Pubkey::default(), team_bps: 10, dev_bps: 20, holders_bps: 20, bump: 255 };
+            let c = split_cuts(legs.creator, &s).unwrap();
+            assert_eq!(c.team + c.dev + c.holders, legs.creator);
+            assert_eq!(legs.creator + legs.lp + legs.treasury, fee);
+        }
+    }
+
+    /// The wire the fee program's CPI and the client build: no arguments, 14
+    /// accounts in this order, only `creator` and `sharing_config` signing.
+    #[test]
+    fn hand_over_wire_is_fourteen_accounts_and_no_arguments() {
+        assert_eq!(crate::instruction::HandOverCreatorFees {}.data().len(), 8);
+        let disc = anchor_lang::solana_program::hash::hash(b"global:hand_over_creator_fees").to_bytes();
+        assert_eq!(crate::instruction::HandOverCreatorFees::DISCRIMINATOR, &disc[..8]);
+        let k: Vec<Pubkey> = (0..14).map(|_| Pubkey::new_unique()).collect();
+        let metas = crate::accounts::HandOverCreatorFees {
+            market: k[0],
+            mint: k[1],
+            creator: k[2],
+            sharing_config: k[3],
+            launch_split: k[4],
+            big_red_state: k[5],
+            quote_config: k[6],
+            creator_handoff: k[7],
+            recipient_fee_vault: k[8],
+            dex_fee_vault: k[9],
+            dex_pool: k[10],
+            dex_program: k[11],
+            system_program: k[12],
+            quote_lock: k[13],
+        }
+        .to_account_metas(None);
+        assert_eq!(metas.iter().map(|m| m.pubkey).collect::<Vec<_>>(), k);
+        let signers: Vec<usize> = metas.iter().enumerate().filter(|(_, m)| m.is_signer).map(|(i, _)| i).collect();
+        assert_eq!(signers, vec![2, 3]);
+        let writable: Vec<usize> = metas.iter().enumerate().filter(|(_, m)| m.is_writable).map(|(i, _)| i).collect();
+        assert_eq!(writable, vec![2, 5, 7, 8, 9, 10, 13]);
+    }
+
+    /// The lock the handover leaves is `create_launch_bagwork`'s account at
+    /// `InitQuoteConfig.quote_vault`'s address: same seed, same 41 bytes.
+    #[test]
+    fn the_handover_lock_is_the_native_quote_lock_at_the_quote_vault_seed() {
+        assert_eq!(QUOTE_VAULT_SEED, b"quote_vault");
+        assert_eq!(8 + NativeQuoteLock::INIT_SPACE, 41);
+        let mint = Pubkey::new_unique();
+        let mut buf = vec![0u8; 41];
+        let mut out: &mut [u8] = &mut buf;
+        NativeQuoteLock { mint, bump: 254 }.try_serialize(&mut out).unwrap();
+        assert_eq!(&buf[..8], NativeQuoteLock::DISCRIMINATOR);
+        assert_eq!(&buf[8..40], mint.as_ref());
+        assert_eq!(buf[40], 254);
+    }
+
+    /// An existing lock is accepted (Zero Capital), the untouched address is
+    /// "create it", and anything else at that address is a pair market.
+    #[test]
+    fn quote_lock_probe_accepts_a_lock_creates_on_empty_and_refuses_the_rest() {
+        let mint = Pubkey::new_unique();
+        let (key, bump) = Pubkey::find_program_address(&[QUOTE_VAULT_SEED, mint.as_ref()], &crate::ID);
+        let owner = crate::ID;
+        let sys = system_program::ID;
+
+        let mut lock_bytes = Vec::new();
+        NativeQuoteLock { mint, bump }.try_serialize(&mut lock_bytes).unwrap();
+
+        // This market's lock, already there.
+        let (mut d, mut l) = (lock_bytes.clone(), 1u64);
+        let ai = AccountInfo::new(&key, false, true, &mut l, &mut d, &owner, false, 0);
+        assert!(quote_lock_exists(&ai, &mint).unwrap());
+        // The same bytes named for another mint: refused, not accepted.
+        assert!(quote_lock_exists(&ai, &Pubkey::new_unique()).is_err());
+
+        // Untouched, and gifted lamports: both are "create it".
+        for gift in [0u64, 1, 5_000_000] {
+            let (mut d, mut l) = (Vec::<u8>::new(), gift);
+            let ai = AccountInfo::new(&key, false, true, &mut l, &mut d, &sys, false, 0);
+            assert!(!quote_lock_exists(&ai, &mint).unwrap());
+        }
+
+        // A token account (a pair market's quote vault): refused.
+        let (mut d, mut l) = (vec![0u8; 165], 1u64);
+        let token = Pubkey::new_unique();
+        let ai = AccountInfo::new(&key, false, true, &mut l, &mut d, &token, false, 0);
+        assert!(quote_lock_exists(&ai, &mint).is_err());
+
+        // Another of this program's accounts at the address: refused.
+        let mut d = Vec::new();
+        CreatorHandoff { mint, recipient: Pubkey::new_unique(), bump }.try_serialize(&mut d).unwrap();
+        let mut l = 1u64;
+        let ai = AccountInfo::new(&key, false, true, &mut l, &mut d, &owner, false, 0);
+        assert!(quote_lock_exists(&ai, &mint).is_err());
+    }
+
+    /// `migrate`'s appended slot is LAST, so no earlier ordinal moved — and
+    /// `init_quote_config`, which is live with a frozen list, gained NOTHING:
+    /// the handover closes it by squatting its quote vault instead.
+    #[test]
+    fn migrate_appends_last_and_init_quote_config_is_untouched() {
+        let k = Pubkey::new_unique();
+        let handoff = Pubkey::new_unique();
+        let m = crate::accounts::Migrate {
+            config: k, market: k, mint: k, vault: k, vault_token: k, dex_program: k, dex_config: k,
+            pool: k, pool_token: k, token_program: k, quote_config: k, market_quote_vault: None,
+            pool_quote: k, pool_quote_vault: None, quote_mint: None, quote_token_program: None,
+            payer: k, system_program: k, treasury: k, creator_handoff: handoff,
+        }
+        .to_account_metas(None);
+        assert_eq!(m.len(), 20);
+        assert_eq!(m[19].pubkey, handoff);
+        assert!(!m[19].is_writable && !m[19].is_signer);
+
+        let q = crate::accounts::InitQuoteConfig {
+            market: k, quote_mint: k, quote_config: k, quote_vault: k, big_red_quote_vault: k,
+            big_red_vault: k, creator: k, quote_token_program: k, system_program: k,
+        }
+        .to_account_metas(None);
+        assert_eq!(q.len(), 9);
     }
 }

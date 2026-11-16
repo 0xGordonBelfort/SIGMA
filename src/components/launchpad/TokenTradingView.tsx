@@ -77,6 +77,8 @@ import {
   MARKETING_GLYPH,
   badgeChainFrom,
   badgeInfoFor,
+  handedOverBadgeInfo,
+  HANDED_OVER_RECIPIENT_NOTE,
   chainPillFor,
   resolveTokenBadges,
   splitFromFeatures,
@@ -148,6 +150,7 @@ import {
 } from "@/lib/launchpad/fees";
 import type { TerminalEntry } from "./terminalData";
 import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
+import { useHandedOver, useHandover } from "@/lib/feeSharing/useHandedOver";
 import { getConnection } from "@/lib/solanaConfig";
 import { DEX_PROGRAM_ID, deriveDexPool, isDexConfigured } from "@/lib/solana/dexPrograms";
 import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
@@ -692,6 +695,9 @@ function TopBar({
     ...entry.features,
     chain: badgeChainFrom(launch.chain),
   });
+  // A handed-over coin's split no longer pays (the creator leg goes whole to
+  // a locked fee sharing list), so its contract tile says that instead.
+  const handedOver = useHandedOver(badges.contract ? launch.mint : null);
   const glyphTile = (g: BadgeGlyph, desc: string) => ({
     tone: g.tone,
     label: g.label,
@@ -731,7 +737,9 @@ function TopBar({
       ? [
           glyphTile(
             CONTRACT_GLYPHS[badges.contract],
-            badgeInfoFor(badges.contract, badges.chain, badges.split)
+            handedOver
+              ? handedOverBadgeInfo(badges.contract)
+              : badgeInfoFor(badges.contract, badges.chain, badges.split)
           ),
         ]
       : []),
@@ -1869,7 +1877,17 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
     },
     onChainLargeCap
   );
-  const breakdown = computeTradeFeesForTier(tier, { hasReferrer: false });
+  // A handed-over coin pays its whole creator leg to a locked fee sharing
+  // list — except inside its creator's hour (when it has one), where the
+  // chain waives that leg and the trader keeps it. The 24h figures below are
+  // priced at the ordinary rate (the day is 23 ordinary hours and one waived
+  // one, and the volume is not split by hour); the RATE chip is the live one.
+  const { handedOver, hourUtc: handoverHourUtc, inHour: handoverInHour } = useHandover(launch.mint);
+  const breakdown = computeTradeFeesForTier(tier, { hasReferrer: false, handedOver });
+  const liveBreakdown = handoverInHour
+    ? computeTradeFeesForTier(tier, { hasReferrer: false, handedOver: true, goldHour: true })
+    : breakdown;
+  const hourText = (h: number) => `${String(h).padStart(2, "0")}:00`;
   const volumeUsd = launch.volumeUsd24h;
   const amounts = computeTradeFeeAmounts(volumeUsd, breakdown);
 
@@ -1892,7 +1910,13 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
     },
     {
       label: "Creator Royalties",
-      note: `@${launch.creator}`,
+      // Handed over: the leg is paid to the locked list, not to the creator —
+      // and not at all inside the coin's creator's hour, when it has one.
+      note: handedOver
+        ? handoverHourUtc !== null
+          ? `${HANDED_OVER_RECIPIENT_NOTE} · waived ${hourText(handoverHourUtc)}–${hourText((handoverHourUtc + 1) % 24)} UTC, the creator's hour${handoverInHour ? " (now)" : ""}`
+          : HANDED_OVER_RECIPIENT_NOTE
+        : `@${launch.creator}`,
       bps: breakdown.recipients.creator,
       usd: amounts.recipients.creator,
     },
@@ -1913,8 +1937,8 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
             Total fees paid
           </span>
           <span className="inline-flex items-center gap-1 rounded-md border border-green-400/30 bg-green-500/10 px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-green-300">
-            {feeLabel(tier.totalBps)}
-            <span className="font-bold text-green-400/70">/ swap</span>
+            {feeLabel(liveBreakdown.totalBps)}
+            <span className="font-bold text-green-400/70">{handoverInHour ? "/ swap · creator's hour" : "/ swap"}</span>
           </span>
         </div>
         <div className="mt-1.5 flex items-baseline gap-2">

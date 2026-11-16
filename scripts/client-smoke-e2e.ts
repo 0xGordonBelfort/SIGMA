@@ -78,6 +78,7 @@ async function main() {
     deriveSigmaConfig,
     deriveSigmaMarket,
     isSigmaConfigured,
+    readCreatorLegRoute,
   } = await import("../src/lib/solana/programs");
   const { decodeConfigAccount, decodeMarketAccount, quoteBuyTokensOut, quoteSellSolOut } =
     await import("../src/lib/solana/marketDecode");
@@ -131,6 +132,12 @@ async function main() {
     isCreator: market.creator === payer.publicKey.toBase58(),
   });
   const userToken = getAssociatedTokenAddressSync(mintKp.publicKey, payer.publicKey);
+  // The read every app trade makes first (useSigma buy/sell): Big Red on/off
+  // and, on a market whose creator fees were handed to a fee sharing config,
+  // the handoff the builders must append. This market is seconds old and
+  // neither, so both builders below go out exactly as they always did.
+  const creatorLeg = await readCreatorLegRoute(connection, mintKp.publicKey);
+  ok("fresh market: Big Red off, creator fees not handed over", !creatorLeg.bigRedEnabled && creatorLeg.handoff === null);
   const buyTx = new Transaction()
     .add(
       createAssociatedTokenAccountIdempotentInstruction(
@@ -152,6 +159,8 @@ async function main() {
         creator: new PublicKey(market.creator),
         solIn,
         minTokensOut: expectedTokens,
+        bigRedEnabled: creatorLeg.bigRedEnabled,
+        handoff: creatorLeg.handoff,
       })
     );
   await sendAndConfirmTransaction(connection, buyTx, [payer]);
@@ -179,6 +188,8 @@ async function main() {
       creator: new PublicKey(market.creator),
       tokensIn,
       minSolOut: expectedSol,
+      bigRedEnabled: creatorLeg.bigRedEnabled,
+      handoff: creatorLeg.handoff,
     })
   );
   await sendAndConfirmTransaction(connection, sellTx, [payer]);

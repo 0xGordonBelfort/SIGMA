@@ -417,6 +417,8 @@ const vaultAuthPda = (mint: PublicKey) =>
   pda([seed("vault"), mint.toBuffer(), seed("auth")], launchpad.programId);
 const bigRedVaultPda = (mint: PublicKey) => pda([seed("bigred"), mint.toBuffer()], launchpad.programId);
 const bigRedStatePda = (mint: PublicKey) => pda([seed("bigred_state"), mint.toBuffer()], launchpad.programId);
+/** ["creator_handoff", mint] — `migrate`'s 20th account; holds a record only once the creator leg is handed to fee sharing. */
+const creatorHandoffPda = (mint: PublicKey) => pda([seed("creator_handoff"), mint.toBuffer()], launchpad.programId);
 // ── Phase I quote markets. Used only by the `test_creation_…` specs, which
 //    drive the REFUSAL of a quote asset on a Bagwork launch and the continued
 //    acceptance of one on a plain launch. EVERY Bagwork launch in this file is
@@ -1427,6 +1429,9 @@ async function graduateVenue() {
       // Migrate::treasury, APPENDED LAST (review 2026-11-01): the migration-fee
       // recipient, pinned to config.platform_treasury.
       treasury,
+      // Migrate::creator_handoff, APPENDED LAST (fee sharing, 2026-11-15): the
+      // ["creator_handoff", mint] slot — empty unless the creator leg was handed over.
+      creatorHandoff: creatorHandoffPda(mint),
     })
     .instruction();
   // ⚠️ NO NAMED BAGWORK SLOTS ON `migrate`, BY DESIGN.

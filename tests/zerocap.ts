@@ -132,6 +132,13 @@ const loadIdl = (name: string) =>
 const goldIdl = loadIdl("sigma_gold");
 const launchpadIdl = loadIdl("sigma_launchpad");
 const zerocapIdl = loadIdl("sigma_zerocap");
+// The last describe hands a Zero Capital launch to fee sharing; the DEX rides
+// only as two addresses that instruction names (its fee vault and its pool).
+const feeSharingIdl = loadIdl("sigma_fee_sharing");
+const dexIdl = loadIdl("sigma_dex");
+const feeSharing = new anchor.Program(feeSharingIdl as anchor.Idl, provider);
+const FEE_SHARING_ID = new PublicKey(feeSharingIdl.address);
+const DEX_ID = new PublicKey(dexIdl.address);
 const gold = new anchor.Program(goldIdl as anchor.Idl, provider);
 const launchpad = new anchor.Program(launchpadIdl as anchor.Idl, provider);
 const zerocap = new anchor.Program(zerocapIdl as anchor.Idl, provider);
@@ -216,6 +223,13 @@ const quoteConfigPda = (mint: PublicKey) => pda([seed("quote"), mint.toBuffer()]
 const quoteVaultPda = (mint: PublicKey) => pda([seed("quote_vault"), mint.toBuffer()], LAUNCHPAD_ID);
 const bigRedQuoteVaultPda = (mint: PublicKey) => pda([seed("bigred_vault"), mint.toBuffer()], LAUNCHPAD_ID);
 const NATIVE_QUOTE_LOCK_LEN = 8 + 32 + 1; // local — NativeQuoteLock { mint, bump } under its discriminator
+// fee sharing — the same seeds as tests/fee-sharing.ts
+const sharingConfigPda = (mint: PublicKey) => pda([seed("sharing-config"), mint.toBuffer()], FEE_SHARING_ID);
+const creatorHandoffPda = (mint: PublicKey) => pda([seed("creator_handoff"), mint.toBuffer()], LAUNCHPAD_ID);
+const dexPoolPda = (mint: PublicKey) => pda([seed("pool"), mint.toBuffer()], DEX_ID);
+const SHARING_CONFIG_SPACE = 1024; // mirrors sigma-fee-sharing::CONFIG_SPACE
+const CREATOR_HANDOFF_LEN = 8 + 32 + 32 + 1; // local — CreatorHandoff { mint, recipient, bump } under its discriminator
+const HANDED_OVER_SENTINEL = 65_535; // local — BigRedState.buyback_bps once the creator leg is handed over (u16::MAX)
 /** The BPF upgradeable loader's ProgramData PDA for a program — what `initialize_config` reads the upgrade authority from. */
 const BPF_LOADER_UPGRADEABLE_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 const programDataPda = (programId: PublicKey) => pda([programId.toBuffer()], BPF_LOADER_UPGRADEABLE_ID);
@@ -1343,6 +1357,78 @@ describe("sigma-zerocap — the Zero Capital launch: Gold's create plus a 3%-of-
       assert.isFalse(sp.isBuy);
       assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [cuts.team, cuts.dev, cuts.holders, 0n]);
       assert.isTrue(big(m1.realTokenReserves) <= BigInt(CURVE_TOKENS), "fixture: more was bought than the creator sold, so the curve is not above its opening reserve");
+    });
+  });
+
+  /* ── fee sharing on a Zero Capital launch ─────────────────────────────────
+   * LAST IN THE FILE ON PURPOSE: a handover is irreversible and changes where
+   * this market's creator leg goes, so every spec above — which measures the
+   * 10/20/20 split — has to have run first.
+   *
+   * WHAT IS PROVEN. `hand_over_creator_fees` leaves a NativeQuoteLock at
+   * ["quote_vault", mint] so `init_quote_config` can never pair the market.
+   * A Zero Capital launch already HAS that account, from its create. An
+   * Anchor `init` there would fail "already in use" and no Zero Capital
+   * market could ever share its fees; the handover therefore accepts the
+   * existing lock as it stands — not rewritten, not re-funded, not charged
+   * for a second time. */
+  describe("handed to fee sharing: the native-SOL quote lock this launch was born with is ACCEPTED, not re-created", () => {
+    it("create_fee_sharing_config lands on a Zero Capital market; the lock's bytes and lamports do not move and the creator pays nothing for it; init_quote_config is still refused in the system program", async () => {
+      const lockAddr = quoteVaultPda(mint);
+      const lock0 = await connection.getAccountInfo(lockAddr, "confirmed");
+      assert.ok(lock0 && lock0.owner.equals(LAUNCHPAD_ID) && lock0.data.length === NATIVE_QUOTE_LOCK_LEN, "fixture: the create's lock is there");
+      const config = sharingConfigPda(mint);
+      const state0 = await lpAccount.bigRedState.fetch(bigRedStatePda(mint));
+      assert.isFalse(state0.enabled, "fixture: Big Red is off, so the handover is admitted");
+      const rentOf = async (bytes: number) => BigInt(await connection.getMinimumBalanceForRentExemption(bytes));
+      const due = async (addr: PublicKey, want: bigint) => {
+        const have = await lamports(addr);
+        return have < want ? want - have : 0n;
+      };
+      const handoffRent = await rentOf(CREATOR_HANDOFF_LEN);
+      const configRent = await rentOf(SHARING_CONFIG_SPACE);
+      const floor = await rentOf(0);
+      const vaultTopUps = (await due(feeVaultPda(config, LAUNCHPAD_ID), floor)) + (await due(feeVaultPda(config, DEX_ID), floor));
+      const creator0 = await lamports(creator.publicKey);
+
+      const ix: TransactionInstruction = await feeSharing.methods
+        .createFeeSharingConfig()
+        .accountsPartial({
+          creator: creator.publicKey,
+          mint,
+          sharingConfig: config,
+          market: marketPda(mint),
+          launchSplit: splitPda(mint),
+          bigRedState: bigRedStatePda(mint),
+          quoteConfig: quoteConfigPda(mint),
+          creatorHandoff: creatorHandoffPda(mint),
+          launchpadFeeVault: feeVaultPda(config, LAUNCHPAD_ID),
+          dexFeeVault: feeVaultPda(config, DEX_ID),
+          dexPool: dexPoolPda(mint),
+          launchpadProgram: LAUNCHPAD_ID,
+          dexProgram: DEX_ID,
+          systemProgram: SystemProgram.programId,
+          quoteLock: lockAddr,
+        })
+        .instruction();
+      const { fee } = await send([ix], [creator]);
+
+      const state1 = await lpAccount.bigRedState.fetch(bigRedStatePda(mint));
+      assert.equal(state1.buybackBps, HANDED_OVER_SENTINEL, "handed over");
+      assert.isFalse(state1.enabled);
+      const h = await lpAccount.creatorHandoff.fetch(creatorHandoffPda(mint));
+      assert.equal(h.recipient.toBase58(), config.toBase58(), "the record names the config");
+      const lock1 = await connection.getAccountInfo(lockAddr, "confirmed");
+      assert.ok(lock1!.owner.equals(LAUNCHPAD_ID), "still the launchpad's");
+      assert.isTrue(lock1!.data.equals(lock0!.data), "the lock's bytes did not move");
+      assert.equal(lock1!.lamports, lock0!.lamports, "nor its lamports");
+      assert.equal(
+        creator0 - (await lamports(creator.publicKey)),
+        fee + configRent + handoffRent + vaultTopUps,
+        "the creator paid the config's rent, the record's, the vault floors and the fee — and NOTHING for a lock that already existed"
+      );
+      await expectFail(initQuoteConfigOn(mint, creator), "already in use", "a handed-over Zero Capital market is as un-pairable as it was at birth");
+      assert.isFalse(await exists(quoteConfigPda(mint)));
     });
   });
 });

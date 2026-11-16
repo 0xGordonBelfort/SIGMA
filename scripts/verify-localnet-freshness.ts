@@ -83,6 +83,26 @@ if (!fs.existsSync(stampPath)) {
   check(names.length >= 4, `and it covers ${names.length} program(s)`,
     "fewer programs than the workspace has — the stamp is from an older layout");
 
+  // ⚠️ AND IT ITERATED ONLY THE NAMES ALREADY IN THE STAMP. A program added
+  // to the localnet suite after the last stamp was simply not there to be
+  // compared, so this printed "current" over a stamp that had never seen it:
+  // on 2026-11-15 a stamp from 2026-10-18 listed nine programs while
+  // test-localnet.sh loaded twelve (sigma_zerocap, sigma_nft_auction and
+  // sigma_fee_sharing had never been certified). The suite's own PROGRAM_NAMES
+  // is the list of what a full run loads, so every name on it must be
+  // stamped. Never hand-edit or `--record` the stamp to satisfy this — only
+  // a full `npm run test:anchor` writes it.
+  const SUITE = "scripts/test-localnet.sh";
+  const suiteNames = (/^PROGRAM_NAMES=\(([^)]*)\)/m.exec(fs.readFileSync(path.join(ROOT, SUITE), "utf8"))?.[1] ?? "")
+    .split(/\s+/)
+    .filter(Boolean);
+  const unstamped = suiteNames.filter((n) => !names.includes(n));
+  check(suiteNames.length > 0 && unstamped.length === 0,
+    `and every one of the ${suiteNames.length} program(s) ${SUITE} loads (PROGRAM_NAMES) is in the stamp`,
+    suiteNames.length === 0
+      ? `could not read PROGRAM_NAMES=(…) from ${SUITE}; if the line was reshaped, update this gate`
+      : `never certified by a full localnet run: ${unstamped.join(", ")} — run \`npm run test:anchor\` (a full run re-stamps); do NOT edit ${STAMP} by hand`);
+
   const drifted: string[] = [];
   for (const n of names) {
     const idlPath = path.join(ROOT, `target/idl/${n}.json`);

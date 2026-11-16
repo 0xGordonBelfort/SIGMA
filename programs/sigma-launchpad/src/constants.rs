@@ -639,3 +639,38 @@ const _: () = assert!(
 ///   * quote market — paid in SOL by `migrate`'s `payer` (the account that
 ///     performs the migration), the pool's quote reserve untouched.
 pub const MIGRATION_FEE_LAMPORTS: u64 = 15_000_001;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Fee sharing (founder, 2026-11-15). APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// The fee-sharing program — the ONLY caller `hand_over_creator_fees` admits,
+/// by requiring its ["sharing-config", mint] PDA as a signer. Pasted, not a
+/// crate dependency: that crate links THIS one with `cpi` to make the call, so
+/// the reverse edge is a cycle cargo will not build. One literal for every
+/// cluster, like the other pins.
+/// ⚠️ MUST match programs/sigma-fee-sharing's `declare_id!` and the DEX's
+/// `FEE_SHARING_PROGRAM_ID`: the DEX re-derives the config from its own copy,
+/// and a pool seeded with a config the DEX does not recognise would trade on
+/// the ordinary split.
+pub const FEE_SHARING_PROGRAM_ID: anchor_lang::prelude::Pubkey =
+    anchor_lang::pubkey!("EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo");
+/// Mirror of the fee program's config seed — ["sharing-config", mint] under
+/// `FEE_SHARING_PROGRAM_ID`. The config account is also where swept fees land.
+pub const SHARING_CONFIG_SEED: &[u8] = b"sharing-config";
+/// PDA seed for `CreatorHandoff` — ["creator_handoff", mint], this program's
+/// own record of who receives a handed-over market's whole creator leg.
+pub const HANDOFF_SEED: &[u8] = b"creator_handoff";
+/// `BigRedState.buyback_bps` value that means "this market's creator leg was
+/// handed over". The flag lives there because `big_red_state` is the one
+/// per-market account buy and sell already REQUIRE by seeds, so a trader can
+/// neither omit nor substitute it and no trade's account list moves. The
+/// value cannot be reached any other way: `configure_big_red` — the only
+/// other writer after creation — refuses anything above 10_000, and both
+/// inits write 0.
+pub const BIG_RED_HANDED_OVER_SENTINEL: u16 = u16::MAX;
+/// What makes the sentinel a sentinel: it is outside the slider's range.
+const _: () = assert!(
+    BIG_RED_HANDED_OVER_SENTINEL > 10_000,
+    "the handed-over sentinel must be a buyback share configure_big_red can never write"
+);

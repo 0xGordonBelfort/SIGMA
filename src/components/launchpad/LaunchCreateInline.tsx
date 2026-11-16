@@ -1255,9 +1255,12 @@ export function LaunchCreateInline({
   useEffect(() => {
     if (contractPick === "bigred") {
       setSplit((s) =>
-        s.holdersBps === 0
+        // Team is muted under Big Red exactly as holders is (founder
+        // 2026-11-15): both fold into the dev. The wallet needs no clearing
+        // here — it is only sent while teamBps > 0.
+        s.holdersBps === 0 && s.teamBps === 0
           ? s
-          : { teamBps: s.teamBps, devBps: s.devBps + s.holdersBps, holdersBps: 0 }
+          : { teamBps: 0, devBps: s.devBps + s.teamBps + s.holdersBps, holdersBps: 0 }
       );
     } else if (contractPick === "gold") {
       setSplit((s) => {
@@ -3127,6 +3130,11 @@ export function LaunchCreateInline({
                         goldUnavailable
                         ? CURVE_CAPABILITY_COPY.goldUnavailable
                         : null
+                  }
+                  teamLockReason={
+                    contractPick === "bigred"
+                      ? "Big Red keeps the team share at 0 — your whole fee leg is the dev share it redirects."
+                      : null
                   }
                   devNote={
                     contractPick === "bigred"
@@ -5348,6 +5356,7 @@ function SplitSliders({
   chain,
   pairMarket,
   holdersLockReason = null,
+  teamLockReason = null,
   devNote,
   accent,
 }: {
@@ -5363,6 +5372,8 @@ function SplitSliders({
    *  (it keeps holders at 0), or the Robinhood curve has no Gold factory
    *  bound. Shown in place of the pair sentence. */
   holdersLockReason?: string | null;
+  /** Big Red is the pick: the team slider is held at 0 and disabled too. */
+  teamLockReason?: string | null;
   /** What the dev share is under the current pick (yours, or Big Red's). */
   devNote: string;
   accent: Accent;
@@ -5416,16 +5427,19 @@ function SplitSliders({
           max={leg}
           step={1}
           value={split.teamBps}
-          onChange={(e) => set("teamBps", Number(e.target.value))}
+          disabled={!!teamLockReason}
+          onChange={(e) => {
+            if (!teamLockReason) set("teamBps", Number(e.target.value));
+          }}
           aria-valuemin={0}
           aria-valuemax={leg}
           aria-valuenow={split.teamBps}
           aria-valuetext={`${split.teamBps} bps — ${teamPct} of every trade to the team wallet`}
-          className={cn(track, "cursor-pointer")}
+          className={cn(track, teamLockReason ? "cursor-not-allowed opacity-50" : "cursor-pointer")}
           style={{ accentColor: `rgb(${accent.rgb})` }}
         />
         <p className="mt-1 text-[10.5px] leading-snug text-ink-500">
-          A partner&apos;s share, paid to the verified Sigma wallet you name below.
+          {teamLockReason ?? "A partner's share, paid to the verified Sigma wallet you name below."}
         </p>
       </div>
 

@@ -1061,8 +1061,24 @@ export interface TradeFeeBreakdown {
   /** The split the breakdown applied, or null on the legacy path (no split,
    *  or a tier with no creator leg to divide). */
   split: LaunchSplitBps | null;
-  /** Whether the Golden Hour waived the holders cut in this breakdown. */
+  /** Whether the Golden Hour waived something in this breakdown: the holders
+   *  cut on a split launch (`recipients.waived`), or the WHOLE creator leg on
+   *  a handed-over one (`creatorLegWaivedBps`). */
   goldHour: boolean;
+  /** Set when the breakdown was computed for a HANDED-OVER market: the whole
+   *  creator leg is one row (`recipients.creator` / `.dev`) paid to the locked
+   *  fee sharing list — no team, no holders. Outside the launch's hour that
+   *  row is the tier's full creator leg; INSIDE it the row is 0 and
+   *  `totalBps` is the tier's total less that leg (see
+   *  `creatorLegWaivedBps`). Absent otherwise. */
+  handedOver?: boolean;
+  /** HANDED-OVER + inside the hour only: the tier's whole creator leg, which
+   *  the chain does not charge on a buy and returns to the seller on a sell.
+   *  It is ALREADY out of `totalBps` and out of every row — unlike
+   *  `recipients.waived`, which is still inside the total — so nothing
+   *  subtracts it again; it is carried for the surface that says how much
+   *  the trader kept. Absent (never 0) everywhere else. */
+  creatorLegWaivedBps?: number;
 }
 
 export interface ComputeTradeFeesOptions {
@@ -1090,6 +1106,26 @@ export interface ComputeTradeFeesOptions {
    *  outside the hour. Without a split it is ignored: this model never priced
    *  the legacy Gold whole-leg hour (badges.ts carries that legacy label). */
   goldHour?: boolean;
+  /** The creator handed this market's WHOLE creator leg to a locked fee
+   *  sharing list (fee sharing, 2026-11-15). The chain then pays the tier's
+   *  full creator leg to that list on every venue: `split` is ignored — no
+   *  team wallet, no holders share.
+   *
+   *  WITH `goldHour` (founder, 2026-11-15, second round): inside the launch's
+   *  one-hour daily window the WHOLE creator leg is waived — not charged to a
+   *  buyer, returned to a seller, on the curve and on the DEX — so the list
+   *  receives nothing for that leg in the hour, the creator row is 0 and the
+   *  trader's total drops by the whole leg. Outside the hour the leg is paid
+   *  in full and the total is the tier's.
+   *
+   *  ⚠️ THE CALLER OWNS "HAS AN HOUR". Pass `goldHour: true` only for a coin
+   *  whose Gold config carries an hour (hour_utc 0–23 — the launch was
+   *  created with a holders share) AND while the clock is inside it. A
+   *  handed-over coin with no hour (255) never discounts: pass false. This
+   *  function cannot tell the two apart — `split` is not read on this arm.
+   *
+   *  Sigma's leg and the LP leg are untouched either way. */
+  handedOver?: boolean;
   /** Graduated tokens: market cap (USD) used to pick the DEX tier. Ignored
    *  on the bonding curve. */
   marketCapUsd?: number | null;
@@ -1105,9 +1141,48 @@ export interface ComputeTradeFeesOptions {
  *  figures on both paths. */
 export function computeTradeFeesForTier(
   tier: FeeTier,
-  { hasReferrer = true, split = null, goldHour = false }: ComputeTradeFeesOptions = {}
+  { hasReferrer = true, split = null, goldHour = false, handedOver = false }: ComputeTradeFeesOptions = {}
 ): TradeFeeBreakdown {
   const s = tier.split;
+
+  // ── HANDED OVER: THE WHOLE LEG, ONE RECIPIENT ──
+  // The programs' handed-over arm runs BEFORE the split arm (launchpad buy /
+  // sell, the DEX's `handed_over_split`): the tier's full creator leg goes to
+  // the sharing config. So the leg is one row and the split is not applied.
+  // Only a tier WITH a creator leg can be handed over; the rest fall through.
+  //
+  // INSIDE THE HOUR (a handed-over coin that has one — the caller's claim,
+  // see ComputeTradeFeesOptions.handedOver) the chain waives that whole leg:
+  // a buyer is not charged it and a seller gets it back. The row is 0, the
+  // total is the tier's total LESS the leg, and the rows (Sigma + LP) still
+  // sum to it. `waived` stays 0 — it means "inside the total, handed back",
+  // and computeTradeFeeAmounts subtracts it from the total; here the leg is
+  // already out, so the amount rides on `creatorLegWaivedBps` instead and is
+  // never taken off twice. Sigma's leg and the LP leg are the tier's, in the
+  // hour and out of it.
+  if (handedOver && s.creator > 0) {
+    const leg = goldHour ? 0 : s.creator;
+    return {
+      stage: tier.stage,
+      tier,
+      totalBps: tier.totalBps - (s.creator - leg),
+      recipients: {
+        creator: leg,
+        referral: 0,
+        house: s.house,
+        lp: s.lp,
+        team: 0,
+        dev: leg,
+        holders: 0,
+        waived: 0,
+      },
+      hasReferrer: false,
+      split: null,
+      goldHour,
+      handedOver: true,
+      ...(goldHour ? { creatorLegWaivedBps: s.creator } : {}),
+    };
+  }
 
   // ── TWO LEGACY RULES, AND THE TIER SAYS WHICH ──
   // Slice inside the creator (`referralInsideCreator` — both bonding tiers AND

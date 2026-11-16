@@ -180,6 +180,8 @@ const vaultTokenPda = (mint: PublicKey) => lp([seed("vault"), mint.toBuffer()]);
 const vaultAuthPda = (mint: PublicKey) => lp([seed("vault"), mint.toBuffer(), seed("auth")]);
 const bigRedVaultPda = (mint: PublicKey) => lp([seed("bigred"), mint.toBuffer()]);
 const bigRedStatePda = (mint: PublicKey) => lp([seed("bigred_state"), mint.toBuffer()]);
+/** ["creator_handoff", mint] — `migrate`'s 20th account; holds a record only once the creator leg is handed to fee sharing. */
+const creatorHandoffPda = (mint: PublicKey) => lp([seed("creator_handoff"), mint.toBuffer()]);
 const bigRedQuoteVaultPda = (mint: PublicKey) => lp([seed("bigred_vault"), mint.toBuffer()]);
 const quoteConfigPda = (mint: PublicKey) => lp([seed("quote"), mint.toBuffer()]);
 const quoteVaultPda = (mint: PublicKey) => lp([seed("quote_vault"), mint.toBuffer()]);
@@ -1292,6 +1294,9 @@ async function graduateAndMigrate(payer: Keypair, m: PublicKey) {
       payer: wallet.publicKey, systemProgram: SystemProgram.programId,
       // Migrate::treasury, APPENDED LAST (review 2026-11-01).
       treasury: platformTreasury,
+      // Migrate::creator_handoff, APPENDED LAST (fee sharing, 2026-11-15): the
+      // ["creator_handoff", mint] slot — empty unless the creator leg was handed over.
+      creatorHandoff: creatorHandoffPda(m),
     })
     .instruction();
   await withGoldHook(ix, m, vaultTokenPda(m), poolToken, vaultAuthPda(m));

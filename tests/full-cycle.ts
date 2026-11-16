@@ -92,6 +92,8 @@ const marketPda = (mint: PublicKey) => lp([seed("market"), mint.toBuffer()]);
 const vaultTokenPda = (mint: PublicKey) => lp([seed("vault"), mint.toBuffer()]);
 const vaultAuthPda = (mint: PublicKey) => lp([seed("vault"), mint.toBuffer(), seed("auth")]);
 const bigRedStatePda = (mint: PublicKey) => lp([seed("bigred_state"), mint.toBuffer()]);
+/** ["creator_handoff", mint] — `migrate`'s 20th account; holds a record only once the creator leg is handed to fee sharing. */
+const creatorHandoffPda = (mint: PublicKey) => lp([seed("creator_handoff"), mint.toBuffer()]);
 const quoteConfigPda = (mint: PublicKey) => lp([seed("quote"), mint.toBuffer()]);
 const contributionPda = (market: PublicKey, user: PublicKey) => lp([seed("contribution"), market.toBuffer(), user.toBuffer()]);
 const splitPda = (mint: PublicKey) => lp([seed("split"), mint.toBuffer()]);
@@ -327,6 +329,9 @@ describe("full-cycle — launch · trade · sellout · migrate · swap · claim 
         dexConfig, pool, poolToken, tokenProgram: TOKEN_2022_PROGRAM_ID, quoteConfig: quoteConfigPda(mint),
         marketQuoteVault: null, poolQuote: poolQuotePda(mint), poolQuoteVault: null, quoteMint: null, quoteTokenProgram: null,
         payer: wallet.publicKey, systemProgram: SystemProgram.programId, treasury: platformTreasury,
+        // Migrate::creator_handoff, APPENDED LAST (fee sharing, 2026-11-15): the
+        // ["creator_handoff", mint] slot — empty unless the creator leg was handed over.
+        creatorHandoff: creatorHandoffPda(mint),
       })
       .instruction();
     pushGoldHook(ix, mint, vaultAuthPda(mint), pool);

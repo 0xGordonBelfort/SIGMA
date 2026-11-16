@@ -177,6 +177,8 @@ const lpVaultTokenPda = (mint: PublicKey) => pda([seed("vault"), mint.toBuffer()
 const lpVaultAuthPda = (mint: PublicKey) => pda([seed("vault"), mint.toBuffer(), seed("auth")], LAUNCHPAD_ID)[0];
 const bigRedVaultPda = (mint: PublicKey) => pda([seed("bigred"), mint.toBuffer()], LAUNCHPAD_ID)[0];
 const bigRedStatePda = (mint: PublicKey) => pda([seed("bigred_state"), mint.toBuffer()], LAUNCHPAD_ID)[0];
+/** ["creator_handoff", mint] — `migrate`'s 20th account; holds a record only once the creator leg is handed to fee sharing. */
+const creatorHandoffPda = (mint: PublicKey) => pda([seed("creator_handoff"), mint.toBuffer()], LAUNCHPAD_ID)[0];
 const quoteConfigPda = (mint: PublicKey) => pda([seed("quote"), mint.toBuffer()], LAUNCHPAD_ID)[0];
 const quoteVaultPda = (mint: PublicKey) => pda([seed("quote_vault"), mint.toBuffer()], LAUNCHPAD_ID)[0];
 const bigRedQuoteVaultPda = (mint: PublicKey) => pda([seed("bigred_vault"), mint.toBuffer()], LAUNCHPAD_ID)[0];
@@ -1310,6 +1312,9 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
           // Migrate::treasury, APPENDED LAST (review 2026-11-01): the
           // migration-fee recipient, pinned to config.platform_treasury.
           treasury: (await lpAccount.config.fetch(lpConfigPda)).platformTreasury,
+          // Migrate::creator_handoff, APPENDED LAST (fee sharing, 2026-11-15): the
+          // ["creator_handoff", mint] slot — empty unless the creator leg was handed over.
+          creatorHandoff: creatorHandoffPda(mint),
         })
         .instruction();
       await withGoldHook(ix, mint, lpVaultTokenPda(mint), poolToken, lpVaultAuthPda(mint));

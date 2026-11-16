@@ -1,10 +1,10 @@
 {
-  "validatedAt": "2026-10-18T13:59:02Z",
+  "validatedAt": "2026-11-16T00:23:23Z",
   "fullSuite": true,
   "firingSuites": true,
   "graduationSuites": true,
-  "passingSpecs": 297,
-  "pendingSpecs": 13,
+  "passingSpecs": 423,
+  "pendingSpecs": 14,
   "programs": {
     "sigma_launchpad": "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma",
     "sigma_dex": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma",
@@ -14,6 +14,9 @@
     "sigma_paperhands": "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2",
     "sigma_gold": "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz",
     "sigma_bagwork": "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm",
-    "sigma_nft_royalty": "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V"
+    "sigma_nft_royalty": "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V",
+    "sigma_zerocap": "4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2",
+    "sigma_nft_auction": "Cjne8t7nYrCqqLKsKqRy7MtQsDvZetvUHWsvjLDVCy6f",
+    "sigma_fee_sharing": "EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo"
   }
 }

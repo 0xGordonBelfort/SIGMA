@@ -175,6 +175,8 @@ const bigRedVaultPda = (mint: PublicKey) => pda([seed("bigred"), mint.toBuffer()
 // MARKET_LAYOUT_VERSION in constants.rs. `Market` has twenty fields and not one
 // of them matches /big_red/.
 const bigRedStatePda = (mint: PublicKey) => pda([seed("bigred_state"), mint.toBuffer()], launchpad.programId);
+/** ["creator_handoff", mint] — `migrate`'s 20th account; holds a record only once the creator leg is handed to fee sharing. */
+const creatorHandoffPda = (mint: PublicKey) => pda([seed("creator_handoff"), mint.toBuffer()], launchpad.programId);
 // ── Phase I quote PDAs ──
 const quoteConfigPda = (mint: PublicKey) => pda([seed("quote"), mint.toBuffer()], launchpad.programId);
 const quoteVaultPda = (mint: PublicKey) => pda([seed("quote_vault"), mint.toBuffer()], launchpad.programId);
@@ -409,6 +411,9 @@ async function graduateAndMigrate(payer: Keypair, mint: PublicKey) {
       // Migrate::treasury, APPENDED LAST (review 2026-11-01): the migration-fee
       // recipient, pinned to config.platform_treasury.
       treasury,
+      // Migrate::creator_handoff, APPENDED LAST (fee sharing, 2026-11-15): the
+      // ["creator_handoff", mint] slot — empty unless the creator leg was handed over.
+      creatorHandoff: creatorHandoffPda(mint),
     })
     .rpc();
 }
@@ -2496,6 +2501,9 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
         payer: provider.wallet.publicKey,
         systemProgram: SystemProgram.programId,
         treasury, // Migrate::treasury, appended last (review 2026-11-01)
+        // Migrate::creator_handoff, APPENDED LAST (fee sharing, 2026-11-15): the
+        // ["creator_handoff", mint] slot — empty unless the creator leg was handed over.
+        creatorHandoff: creatorHandoffPda(mint),
       })
       .rpc();
     return lpLeg;

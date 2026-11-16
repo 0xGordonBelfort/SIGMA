@@ -708,9 +708,126 @@ console.log("\n── §J · Bagwork's tax ceiling and config seed agree across 
   );
 }
 
+// ═══ §K · the fee-sharing program's id and config seed, pinned in three places ═
+// Founder, 2026-11-15 (docs/fee-split-pivot-2026-10-11.md §6.9). §G's shape,
+// for a third program two venues recognise by ADDRESS: sigma-fee-sharing
+// declares its id; the launchpad and the DEX each restate it as
+// FEE_SHARING_PROGRAM_ID, and both restate the seed its per-mint config is
+// derived from. Neither venue can depend on the fee crate (it links BOTH of
+// them with `cpi` — the reverse edge is a cycle cargo will not build), so the
+// copies are plain literals and no compiler holds them to anything.
+//
+// ── WHAT A DRIFT WOULD DO, AND WHY THE TWO COPIES FAIL DIFFERENTLY ──
+//   • The LAUNCHPAD's copy is the handover's CPI guard: hand_over_creator_fees
+//     requires PDA(["sharing-config", mint], FEE_SHARING_PROGRAM_ID) to SIGN.
+//     Drifted, every handover is refused — loud, at the first attempt.
+//   • The DEX's copy is how `swap` RECOGNISES a handed-over pool (pool.creator
+//     == that derived address) and what set_pool_creator will accept. Drifted,
+//     nothing fails: a pool seeded with the launchpad's idea of the config does
+//     not derive on the DEX, so the swap carves the leg by the OLD split —
+//     team and holders paid around a share list that is locked forever. That
+//     is the silent one, and it is why this is a gate and not a comment.
+// verify-fee-invariants §4e reads the same three copies inside the fee-sharing
+// contract's own block; this is the id gate's copy of the pin, with the reader
+// fixtures the other sections carry. The fee crate's own restatements of the
+// LAUNCHPAD's id are none (it uses `sigma_launchpad::ID` through the crate
+// dependency), so §B has no row for it — pinned below so that stays true.
+console.log("\n── §K · the fee-sharing program id and config seed agree across the fee program, the launchpad and the DEX ──");
+{
+  const feeLib = read("programs/sigma-fee-sharing/src/lib.rs");
+  const FEE_DECLARED = new RegExp(`declare_id!\\("(${B58})"\\)`).exec(feeLib)?.[1] ?? null;
+  check(FEE_DECLARED !== null, "sigma-fee-sharing declare_id! is readable");
+  const seedOfK = (src: string, name: string) =>
+    new RegExp(`^pub const ${name}: &\\[u8\\] = b"([^"]*)"`, "m").exec(src)?.[1] ?? null;
+  const feeSeed = seedOfK(read("programs/sigma-fee-sharing/src/constants.rs"), "SHARING_CONFIG_SEED");
+  check(feeSeed !== null, "sigma-fee-sharing SHARING_CONFIG_SEED is readable");
+  if (FEE_DECLARED !== null) {
+    console.log(`        fee-sharing declare_id = ${FEE_DECLARED}`);
+    const FEE_PINS: { file: string; what: string; re: RegExp; why: string }[] = [
+      {
+        file: "programs/sigma-launchpad/src/constants.rs",
+        what: "sigma-launchpad FEE_SHARING_PROGRAM_ID",
+        re: new RegExp(`^pub const FEE_SHARING_PROGRAM_ID: anchor_lang::prelude::Pubkey\\s*=\\s*anchor_lang::pubkey!\\("(${B58})"\\)`, "m"),
+        why: "the handover's CPI guard derives the required signer from this id — drifted, every hand_over_creator_fees is refused",
+      },
+      {
+        file: "programs/sigma-dex/src/constants.rs",
+        what: "sigma-dex FEE_SHARING_PROGRAM_ID",
+        re: new RegExp(`^pub const FEE_SHARING_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`, "m"),
+        why:
+          "swap recognises a handed-over pool by deriving the config from this id. Drifted, NOTHING FAILS: " +
+          "the pool trades on the old split and the team and holders are paid around the locked share list",
+      },
+      {
+        file: "Anchor.toml",
+        what: "[programs.localnet] sigma_fee_sharing",
+        re: new RegExp(`^sigma_fee_sharing = "(${B58})"`, "m"),
+        why: "localnet loads the program at this address; the launchpad's guard and the DEX's derivation use the declared one",
+      },
+      {
+        file: "target/idl/sigma_fee_sharing.json",
+        what: "the built IDL's address",
+        re: new RegExp(`"address":\\s*"(${B58})"`),
+        why: "the client builds every fee-sharing instruction against the IDL's address — rebuild the IDL after a key change",
+      },
+    ];
+    for (const s of FEE_PINS) {
+      const src = fs.existsSync(path.join(ROOT, s.file)) ? read(s.file) : null;
+      // target/ is git-ignored: the IDL is in the repo only if it was
+      // force-added, and CI restores committed files rather than building.
+      // So a missing IDL on a fresh checkout is a COMMIT step that was
+      // skipped, not a build step — the message says both.
+      check(
+        src !== null,
+        `${s.file} exists`,
+        s.file.startsWith("target/")
+          ? "never built here: `anchor build -p sigma_fee_sharing && anchor idl build -p sigma_fee_sharing -o target/idl/sigma_fee_sharing.json`.\n" +
+              "        On CI or a fresh checkout it was built but never committed (target/ is git-ignored; CI only restores committed files) — commit both with\n" +
+              "          git add -f target/idl/sigma_fee_sharing.json target/deploy/sigma_fee_sharing.so\n" +
+              "        (never target/deploy/sigma_fee_sharing-keypair.json)"
+          : `${s.file} is a tracked source file and is missing from this checkout`
+      );
+      if (src === null) continue;
+      const found = s.re.exec(src)?.[1] ?? null;
+      check(found !== null, `${s.file} — ${s.what} is readable`, "pattern did not match; if the constant was renamed, update this gate");
+      if (found === null) continue;
+      check(found === FEE_DECLARED, `${s.file} — ${s.what} == fee-sharing declare_id`, `sigma-fee-sharing declares ${FEE_DECLARED}, this says ${found}\n\n${s.why}`);
+    }
+  }
+  if (feeSeed !== null) {
+    console.log(`        fee-sharing SHARING_CONFIG_SEED = "${feeSeed}"`);
+    for (const f of ["programs/sigma-launchpad/src/constants.rs", "programs/sigma-dex/src/constants.rs"]) {
+      const got = seedOfK(read(f), "SHARING_CONFIG_SEED");
+      check(got !== null, `${f} — SHARING_CONFIG_SEED is readable`, "the constant was renamed or removed — this gate reads it by name");
+      if (got === null) continue;
+      check(
+        got === feeSeed,
+        `${f} — SHARING_CONFIG_SEED == sigma-fee-sharing's`,
+        `sigma-fee-sharing says "${feeSeed}", ${f} says "${got}" — the config this program derives is not the one the fee program creates`
+      );
+    }
+  }
+  // The fee crate reaches both venues through its crate dependencies, never
+  // through a pasted id — the reason §B needs no row for it.
+  const feeFiles = walk("programs/sigma-fee-sharing").filter((f) => f.endsWith(".rs"));
+  const pasted = feeFiles.filter((f) => /pub const (?:LAUNCHPAD|DEX|SIGMA_DEX|SIGMA_LAUNCHPAD)_PROGRAM_ID\b/.test(read(f)));
+  check(
+    feeFiles.length > 0 && pasted.length === 0 && /seeds::program = sigma_launchpad::ID/.test(feeLib) && /seeds::program = sigma_dex::ID/.test(feeLib),
+    `sigma-fee-sharing restates NEITHER venue's id (${feeFiles.length} files read) — it binds its foreign accounts with sigma_launchpad::ID / sigma_dex::ID from the crate dependency, so a venue redeploy cannot leave a stale copy here`,
+    `pasted id constant in: ${pasted.join(", ")} — add a §B row for it, or use the crate's ID`
+  );
+  // Non-vacuous: the readers still parse a drifted value instead of reading null.
+  check(
+    new RegExp(`^pub const FEE_SHARING_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`, "m").exec(
+      `pub const FEE_SHARING_PROGRAM_ID: Pubkey =\n    pubkey!("${PRIOR_DEX_IDS[0]}");`
+    )?.[1] === PRIOR_DEX_IDS[0] && seedOfK('pub const SHARING_CONFIG_SEED: &[u8] = b"sharing_config";', "SHARING_CONFIG_SEED") === "sharing_config",
+    "and the readers still parse a drifted id and a drifted seed rather than silently reading null"
+  );
+}
+
 console.log(
   failures === 0
-    ? "\nEvery restatement of the launchpad, Gold, DEX and Bagwork ids agrees with its declare_id, every deriver still derives, and Bagwork's tax ceiling and config seed agree across all three programs.\n"
+    ? "\nEvery restatement of the launchpad, Gold, DEX, Bagwork and fee-sharing ids agrees with its declare_id, every deriver still derives, Bagwork's tax ceiling and config seed agree across all three programs, and the fee-sharing program id and config seed agree across the fee program, the launchpad and the DEX.\n"
     : `\n${failures} check(s) FAILED.\n`
 );
 process.exit(failures === 0 ? 0 : 1);

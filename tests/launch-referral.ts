@@ -155,6 +155,8 @@ const vaultTokenPda = (mint: PublicKey) => pda([seed("vault"), mint.toBuffer()])
 const vaultAuthPda = (mint: PublicKey) => pda([seed("vault"), mint.toBuffer(), seed("auth")]);
 const bigRedVaultPda = (mint: PublicKey) => pda([seed("bigred"), mint.toBuffer()]);
 const bigRedStatePda = (mint: PublicKey) => pda([seed("bigred_state"), mint.toBuffer()]);
+/** ["creator_handoff", mint] — `migrate`'s 20th account; holds a record only once the creator leg is handed to fee sharing. */
+const creatorHandoffPda = (mint: PublicKey) => pda([seed("creator_handoff"), mint.toBuffer()]);
 const bigRedQuoteVaultPda = (mint: PublicKey) => pda([seed("bigred_vault"), mint.toBuffer()]);
 const quoteConfigPda = (mint: PublicKey) => pda([seed("quote"), mint.toBuffer()]);
 const quoteVaultPda = (mint: PublicKey) => pda([seed("quote_vault"), mint.toBuffer()]);
@@ -2252,6 +2254,9 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
         payer: wallet.publicKey,
         systemProgram: SystemProgram.programId,
         treasury: platformTreasury, // Migrate::treasury, appended last (review 2026-11-01)
+        // Migrate::creator_handoff, APPENDED LAST (fee sharing, 2026-11-15): the
+        // ["creator_handoff", mint] slot — empty unless the creator leg was handed over.
+        creatorHandoff: creatorHandoffPda(mint),
       })
       .rpc(TX);
   }

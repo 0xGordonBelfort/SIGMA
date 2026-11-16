@@ -60,6 +60,8 @@ import { EthereumChainLogo } from "@/components/wallet/ChainLogos";
 // an instruction; the pipeline validates with the one split rule
 // (validateLaunchSplit) and routes on `contractPick`.
 import { useSigma, readWindowSigner } from "@/lib/solana/useSigma";
+import { FeeShareSetup } from "@/components/feeSharing/FeeShareSetup";
+import { isFeeSharingProgramConfiguredRaw } from "@/lib/feeSharing/constants";
 import { createCollectionOnChain } from "@/lib/solana/nftCoreClient";
 import {
   BIG_RED_BUYBACK_BPS_MAX,
@@ -328,6 +330,11 @@ export function CreateConsole({
    *  away as if everything worked (audit F034); the creator continues with
    *  the link. Also disables the button: the thing already exists. */
   const [created, setCreated] = useState<{ href: string; label: string; warnings: string[] } | null>(null);
+  /** Set when a Solana coin's create CONFIRMED and its creator fees can be
+   *  shared: the console shows the "Share your fees" step in place of the
+   *  form before leaving. Skip and Continue both go on to `finishCreate`
+   *  with the create's own warnings, so nothing the create reported is lost. */
+  const [shareSetup, setShareSetup] = useState<{ mint: string; ticker: string; href: string; warnings: string[] } | null>(null);
 
   /** Server-reported deploy readiness, the SAME source CreateCollectionModal
    *  reads (GET /api/mint/chains → adapterReadiness()). It does not change
@@ -1021,9 +1028,20 @@ export function CreateConsole({
       }
       const pageWarning = await saveSigmaPage();
       if (pageWarning) warnings.push(pageWarning);
-      if (warnings.length > 0) {
+      // Fee sharing takes the whole creator fee in SOL: Big Red (which
+      // redirects the dev share) and a pair market (paid in the pair asset)
+      // cannot be handed over, so those launches leave as they always did.
+      // …and only where the fee sharing program is configured for this
+      // cluster: without its id the step could only say "not deployed", so it
+      // does not appear at all and the launch leaves as it always did.
+      const shareable = contract !== "bigred" && !isPairMarket(quoteAssetKey) && isFeeSharingProgramConfiguredRaw();
+      if (warnings.length > 0 || shareable) {
         setBusy(false);
         setLaunchStep(null);
+      }
+      if (shareable) {
+        setShareSetup({ mint: result.mint, ticker: symbol.trim().toUpperCase(), href: `/c/${result.mint}`, warnings });
+        return;
       }
       finishCreate(`/c/${result.mint}`, "Go to your coin", warnings);
     } catch (e) {
@@ -1037,6 +1055,31 @@ export function CreateConsole({
       setBusy(false);
       setLaunchStep(null);
     }
+  }
+
+  // The post-launch step. Rendered INSIDE the same root as the form — /create
+  // is a fixed pane, so this root is the only scroll region there is.
+  if (shareSetup) {
+    const leaveShareSetup = () => {
+      finishCreate(shareSetup.href, "Go to your coin", shareSetup.warnings);
+      // With warnings the console stays and shows them; without, the page is
+      // already navigating and the step stays up rather than flash the form.
+      if (shareSetup.warnings.length > 0) setShareSetup(null);
+    };
+    return (
+      <div className={cn(embedded ? "" : "-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto")}>
+        <div className="mx-auto max-w-[920px]">
+          <FeeShareSetup
+            mint={shareSetup.mint}
+            ticker={shareSetup.ticker}
+            intro="Your coin is live on chain."
+            onSkip={leaveShareSetup}
+            onDone={leaveShareSetup}
+            doneLabel="Go to your coin"
+          />
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -2852,14 +2895,20 @@ function ContractStep({
   }
 
   /** The pick CONSTRAINS the split, it never routes it (pivot §6.7): Big Red
-   *  redirects the DEV share and needs holders at 0 (O3), so the holders
-   *  share folds into the dev; Gold reflects to holders and needs them above
+   *  redirects the DEV share and needs holders at 0 (O3) and mutes the team
+   *  share, so both fold into the dev; Gold reflects to holders and needs them above
    *  0, so one step moves there from the dev if none was. Zero Capital's
    *  sliders are free; Bagwork has no split to constrain. */
   function pick(id: ContractId) {
     setPicked(id);
-    if (id === "bigred" && split.holders > 0) {
-      setSplit({ dev: split.dev + split.holders, team: split.team, holders: 0 });
+    if (id === "bigred") {
+      // Team is MUTED under Big Red, the same way holders is (founder
+      // 2026-11-15): both fold into the dev share, and the wallet goes with
+      // the team share — validateLaunchSplit refuses a wallet without one.
+      if (split.holders > 0 || split.team > 0) {
+        setSplit({ dev: split.dev + split.team + split.holders, team: 0, holders: 0 });
+      }
+      if (teamWallet) setTeamWallet("");
     } else if (id === "gold" && split.holders === 0 && split.dev >= SPLIT_STEP_BPS) {
       setSplit({ dev: split.dev - SPLIT_STEP_BPS, team: split.team, holders: SPLIT_STEP_BPS });
     }
@@ -2952,9 +3001,9 @@ function ContractStep({
             ] as const
           ).map(([k, label]) => {
             const derived = k === "dev";
-            // Big Red: holders stay 0 (O3), and the dev must keep at least one
+            // Big Red: holders stay 0 (O3) and so does team, and the dev must keep at least one
             // step (it is the share Big Red redirects — O3 again).
-            const frozen = k === "holders" && picked === "bigred";
+            const frozen = (k === "holders" || k === "team") && picked === "bigred";
             const minDev = picked === "bigred" ? SPLIT_STEP_BPS : 0;
             const other = k === "team" ? split.holders : split.team;
             const max = Math.max(0, leg - other - minDev);
@@ -2966,7 +3015,7 @@ function ContractStep({
                     {derived ? (
                       <span className="ml-1.5 text-[12px] text-[#6f776f]">the rest of the leg — moves as you move the other two</span>
                     ) : frozen ? (
-                      <span className="ml-1.5 text-[12px] text-[#6f776f]">Big Red redirects the dev share — holders stay at 0</span>
+                      <span className="ml-1.5 text-[12px] text-[#6f776f]">Big Red redirects the dev share — {k === "team" ? "team stays" : "holders stay"} at 0</span>
                     ) : null}
                   </span>
                   <span className="text-[13px] font-bold tabular-nums text-white">
@@ -2984,7 +3033,7 @@ function ContractStep({
                   disabled={derived || frozen}
                   aria-readonly={derived || undefined}
                   onChange={(e) => {
-                    if (derived) return;
+                    if (derived || frozen) return;
                     const v = Math.min(max, Math.max(0, Number(e.target.value)));
                     const next = k === "team" ? { team: v, holders: split.holders } : { team: split.team, holders: v };
                     setSplit({ ...next, dev: leg - next.team - next.holders });
@@ -3005,7 +3054,7 @@ function ContractStep({
 
           {/* The team wallet — required with a team share (F5), checked by
               the one badge rule the server re-runs (D9). */}
-          {split.team > 0 ? (
+          {split.team > 0 && picked !== "bigred" ? (
             <div className="mt-3 border-t border-[#232723] pt-2.5">
               <Field label="Team wallet" htmlFor="create-team-wallet">
                 <input

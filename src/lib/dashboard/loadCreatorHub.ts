@@ -24,6 +24,7 @@
 // cosmetic — dropping one throws at render with a message that does not name
 // the column.
 import "server-only";
+import { displayableBuybackBps } from "@/lib/feeSharing/constants";
 import { prisma } from "@/lib/prisma";
 import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { CreatorLaunchVM, DashboardData, LaunchPhase } from "@/lib/dashboard/types";
@@ -187,7 +188,8 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
       // null is "not recorded" (Big Red off, or a row from before the column)
       // and the panel renders it as such; the chain's BigRedState.buyback_bps
       // is the authority once configure_big_red has landed.
-      buybackPct: row.bigRedBuybackBps != null ? row.bigRedBuybackBps / 100 : null,
+      // Never the handed-over flag as a percentage (feeSharing/constants.ts).
+      buybackPct: ((bps) => (bps != null ? bps / 100 : null))(displayableBuybackBps(row.bigRedBuybackBps)),
       mode: row.bigRedMode === "TARGET_MCAP" ? "TARGET_MCAP" : "MANUAL",
       targetMcapUsd: row.bigRedTargetMcapUsd != null ? Number(row.bigRedTargetMcapUsd) : null,
       // No real pot data source yet.

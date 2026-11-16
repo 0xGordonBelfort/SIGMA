@@ -61,6 +61,27 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 // create names the program and derives three PDAs under it.
 import { isZerocapProgramConfigured } from "@/lib/zerocap/pda";
 import { ZEROCAP_NOT_CONFIGURED_CODE, ZEROCAP_NOT_CONFIGURED_MESSAGE } from "@/lib/zerocap/constants";
+// Fee sharing (sigma-fee-sharing): the creator hands a market's whole creator
+// leg to a config and writes its share list once. The chain read, the pure
+// list rule and the three builders live in src/lib/feeSharing.
+import { FEE_SHARING_BIG_RED_UNAVAILABLE_COPY, MAX_CONFIGURABLE_SHAREHOLDERS } from "@/lib/feeSharing/constants";
+import {
+  buildCreateFeeSharingConfigInstruction,
+  buildDistributeCreatorFeesV2Instruction,
+  buildUpdateFeeSharesV2Instruction,
+  feeSharingComputeBudgetInstruction,
+} from "@/lib/feeSharing/instructions";
+import { forbiddenShareholderAddresses } from "@/lib/feeSharing/pda";
+import {
+  describeFeeSharingCreateBlocker,
+  findUnfundedShareholders,
+  previewDistribution,
+  readDistributionOutcome,
+  readFeeSharingView,
+  type DistributionOutcome,
+  type FeeSharingView,
+} from "@/lib/feeSharing/read";
+import { validateShareList, type ShareListInput, type ValidShareholder } from "@/lib/feeSharing/validate";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import {
   pickJitoTipAccount,
@@ -93,7 +114,9 @@ import {
   buildZerocapClaimInstruction,
   appendZerocapClaimHookAccounts,
   readLaunchSplit,
-  readBigRedEnabled,
+  CreatorHandoffUnreadableError,
+  readCreatorLegRoute,
+  type CreatorLegRoute,
   appendBigRedSplitKeys,
   // ── The marketing bolt-on (pivot §6.2) and its pre-launch modes (2026-10-17) ──
   buildClaimMarketingV2Instruction,
@@ -559,6 +582,29 @@ async function requireTreasury(connection: Connection): Promise<PublicKey> {
  * creator fails the tx on chain anyway, so failing early with a legible message
  * is strictly better than sending a doomed transaction.
  */
+/** `readCreatorLegRoute`, with its two failures turned into refusals raised
+ *  BEFORE the wallet prompt. A handed-over market's buy or sell is refused on
+ *  chain without its handoff record and the config's fee vault
+ *  (HandoffAccountsMissing, 6119); when this client cannot read whether the
+ *  market is handed over (RPC error), or reads the flag without the record,
+ *  it cannot build that trade — so it says so and sends nothing, rather than
+ *  prompt for a signature on a transaction it already knows is a dead end. */
+async function requireCreatorLegRoute(connection: Connection, mint: PublicKey): Promise<CreatorLegRoute> {
+  try {
+    return await readCreatorLegRoute(connection, mint);
+  } catch (e) {
+    if (e instanceof CreatorHandoffUnreadableError) {
+      throw new TxError({ message: e.message, code: e.code });
+    }
+    throw new TxError({
+      message:
+        "Could not read where this launch's creator fees are paid (the network did not answer), so the trade was not built. " +
+        "Nothing was sent — try again in a moment.",
+      code: "CREATOR_LEG_UNREADABLE",
+    });
+  }
+}
+
 async function requireCreator(
   connection: Connection,
   mint: PublicKey
@@ -631,6 +677,26 @@ export interface FeeVaultBalance {
   address: string;
   /** Lamports above the vault's rent floor — what claim_fee_vault pays. */
   claimable: bigint;
+}
+
+/** `distributeCreatorFees`' result: the transaction, and what it MOVED — read
+ *  off the confirmed transaction's own balance changes, never predicted. Null
+ *  when the node did not serve the transaction back; the caller then reports
+ *  only what the config reads. */
+export interface FeeDistributionResult extends SigmaTxResult {
+  outcome: DistributionOutcome | null;
+}
+
+/** `lockFeeShares`' result: the ONE transaction it sent, and whether that
+ *  transaction also created the config (the market had none) or locked a
+ *  config that already existed unlocked on chain. */
+export interface FeeSharesLockResult extends SigmaTxResult {
+  created: boolean;
+}
+
+/** Lamports as a short SOL figure for a refusal sentence. */
+function solFigure(lamports: bigint): string {
+  return (Number(lamports) / LAMPORTS_PER_SOL).toFixed(4);
 }
 
 /* ── Mint facts every transfer depends on ────────────────────── */
@@ -848,6 +914,77 @@ const ZEROCAP_LAUNCH_COMPUTE_UNITS = 300_000;
  *  marketing launch's figure sits between them and is the house round number. */
 const BIG_RED_FIRE_COMPUTE_UNITS = 600_000;
 
+/** The least a fee sharing balance check ever allows for the network fee:
+ *  one signature's base fee several times over. The figure actually used is
+ *  `feeSharingNetworkFeeLamports` — this is only its floor. */
+const FEE_SHARING_NETWORK_FEE_FLOOR_LAMPORTS = 50_000n;
+/** The network's base fee for the one signature these transactions carry. */
+const BASE_FEE_LAMPORTS_PER_SIGNATURE = 5_000n;
+
+/** The execution plan a share-list transaction is sent with: the user's own
+ *  priority fee, NO builder tip, preflight ON, one RPC submit — whatever the
+ *  active trade preset says.
+ *
+ *  WHY NOT THE PRESET'S PLAN. A Sniper preset and MEV protection exist for
+ *  TRADES: they add a System transfer to a block builder's tip account and,
+ *  on Sniper, skip the simulation to save a round trip. Setting up and
+ *  locking a share list is not a trade — there is no price to be front-run
+ *  on and nothing to race — and it is the one transaction here that can
+ *  never be undone, so it should be simulated before it is sent. The tip
+ *  also costs 49 bytes the transaction does not have: measured 2026-11-15
+ *  with seven distinct wallets (none the creator), the create and the lock
+ *  are 1,184 bytes without a tip and 1,233 with one — one byte past the
+ *  1,232-byte packet. Leaving the tip out is what makes seven wallets fit
+ *  in every case the app can produce, with 48 bytes to spare:
+ *
+ *    wallets   create + lock, no tip   …with a tip   lock alone, no tip / tip
+ *       1              781                 830              499 /  548
+ *       2              848                 897              566 /  615
+ *       3              915                 964              633 /  682
+ *       4              983                1032              701 /  750
+ *       5             1050                1099              768 /  817
+ *       6             1117                1166              835 /  884
+ *       7             1184                1233 (over)       902 /  951
+ *
+ *  (The worst case: no wallet in the list is the creator. A list that names
+ *  the creator is 32 bytes smaller.) The transaction's size no longer
+ *  depends on the preset at all. */
+function shareListExecutionPlan(computeUnits: number | undefined) {
+  return resolveSniperPlan({ ...getActivePreset(), sniper: false }, { mevProtection: false }, computeUnits);
+}
+
+/** What `sendInstructions` will make the payer spend to SEND `instructions`,
+ *  beyond what the instructions themselves move: the base fee, the priority
+ *  fee (the plan's compute-unit price × the limit the transaction requests)
+ *  and the builder tip — resolved from the SAME plan the sender resolves.
+ *  `standard` is the share list's plan above (no tip, the user's normal
+ *  priority fee); otherwise the trade preset active right now, where the
+ *  Ultra level, an exact fee, MEV protection (a 0.001 SOL tip) and a Sniper
+ *  preset (a higher price AND a tip, sent without preflight, so a shortfall
+ *  lands as a paid-for failure) all cost more than a fixed 50,000 lamports.
+ *  Never below that floor. */
+function feeSharingNetworkFeeLamports(instructions: TransactionInstruction[], standard = false): bigint {
+  const units = requestedComputeUnitLimit(instructions);
+  const plan = standard ? shareListExecutionPlan(units) : resolveSniperPlan(getActivePreset(), undefined, units);
+  // No explicit limit ⇒ the plan priced against the sender's 200k assumption.
+  const priority = BigInt(Math.ceil((plan.computeUnitPriceMicroLamports * (units ?? 200_000)) / 1_000_000));
+  const fee = BASE_FEE_LAMPORTS_PER_SIGNATURE + priority + BigInt(Math.ceil(plan.tipLamports));
+  return fee > FEE_SHARING_NETWORK_FEE_FLOOR_LAMPORTS ? fee : FEE_SHARING_NETWORK_FEE_FLOOR_LAMPORTS;
+}
+
+/** The refusal for a share-list transaction that would not fit one packet.
+ *  Raised before the wallet prompts; nothing was sent. */
+function shareListTooLargeError(wallets: number, bytes: number | null): TxError {
+  return new TxError({
+    message:
+      `This list of ${wallets} ${wallets === 1 ? "wallet" : "wallets"} does not fit in one transaction` +
+      (bytes === null ? "" : ` (${bytes} bytes; the network's limit is ${PACKET_DATA_SIZE_BYTES})`) +
+      `. A share list is set up and locked in a single transaction of at most ${MAX_CONFIGURABLE_SHAREHOLDERS} wallets. ` +
+      "Remove a wallet and try again. Nothing was sent.",
+    code: "FEE_SHARING_TOO_LARGE",
+  });
+}
+
 /* ── Hook ────────────────────────────────────────────────────── */
 
 export interface UseSigmaApi {
@@ -977,6 +1114,39 @@ export interface UseSigmaApi {
   /** `claim_fee_vault` on one venue: drains the wallet's vault to its rent
    *  floor. FEE_VAULT_EMPTY before the prompt when nothing is above it. */
   claimFeeVault: (venue: "launchpad" | "dex") => Promise<SigmaTxResult>;
+
+  /* ── Fee sharing (sigma-fee-sharing) ────────────────────────────────── */
+
+  /** The chain's view of one market's fee sharing: whether a config exists,
+   *  whether its list is locked, the list, what a distribution would pay,
+   *  and — when no config exists — every reason a create would be refused.
+   *  No wallet needed. RPC_FAILED when the node cannot be reached. */
+  readFeeSharing: (mint: PublicKey) => Promise<FeeSharingView>;
+  /** Hand the market's WHOLE creator leg to a share list and lock that list
+   *  — in ONE transaction, always. With no config on chain the transaction
+   *  carries `create_fee_sharing_config` and `update_fee_shares_v2` together,
+   *  so the creator signs once and a refused lock unwinds the handover with
+   *  it; with a config that already exists unlocked (written by some other
+   *  client) it carries the lock alone. `created` says which. There is no
+   *  two-transaction path and no way to send the handover without its list.
+   *
+   *  THE LOCK CAN BE WRITTEN ONCE AND NEVER CHANGED. Everything is decided
+   *  before the prompt: the list's rule (one to
+   *  MAX_CONFIGURABLE_SHAREHOLDERS wallets — seven — the shares summing to
+   *  the whole), every on-chain refusal of the create (FEE_SHARING_* codes),
+   *  every shareholder wallet read, the balance the rent and the fee need,
+   *  and the transaction's measured size (FEE_SHARING_TOO_LARGE — never a
+   *  prompt for a transaction that cannot land). Sent with no builder tip
+   *  and with preflight, whatever the trade preset (shareListExecutionPlan). */
+  lockFeeShares: (mint: PublicKey, list: readonly ShareListInput[]) => Promise<FeeSharesLockResult>;
+  /** `distribute_creator_fees_v2` — permissionless: sweep both venues into
+   *  the config and pay every shareholder. The connected wallet pays the
+   *  network fee only. Refused before the prompt when the call would pay
+   *  nobody: FEE_SHARING_NOTHING_TO_DISTRIBUTE (nothing accrued, nothing
+   *  held) or FEE_SHARING_NOTHING_PAYABLE (no shareholder wallet can receive
+   *  its amount right now). `outcome` is what the confirmed transaction
+   *  actually paid. */
+  distributeCreatorFees: (mint: PublicKey) => Promise<FeeDistributionResult>;
 
   /* ── The marketing bolt-on (pivot §6.2) ─────────────────────────────── */
 
@@ -1133,7 +1303,12 @@ export function useSigma(): UseSigmaApi {
        *  from these lookup tables (the shared SIGMA table). Omitted ⇒ the
        *  legacy transaction, byte-for-byte as before. Either way the size is
        *  checked BEFORE the wallet prompt (TX_TOO_LARGE). */
-      versioned?: { lookupTables: AddressLookupTableAccount[] }
+      versioned?: { lookupTables: AddressLookupTableAccount[] },
+      /** "standard": ignore the trade preset's Sniper / MEV routing for this
+       *  one transaction — no builder tip, preflight on, one RPC submit, the
+       *  user's normal priority fee (shareListExecutionPlan). For a
+       *  transaction that is not a trade. Omitted ⇒ exactly as before. */
+      routing?: "standard"
     ): Promise<string> => {
       // Grab a fresh blockhash inside the same call so we don't
       // cache a stale one across user retries.
@@ -1162,7 +1337,10 @@ export function useSigma(): UseSigmaApi {
       // launch asks for 450k (900k before 2026-11-06), and pricing it against
       // the 200k assumption made a 900k launch pay 4.5× the budget. No explicit limit ⇒ the 200k
       // assumption, exactly as before.
-      const plan = resolveSniperPlan(getActivePreset(), execution, requestedComputeUnitLimit(instructions));
+      const plan =
+        routing === "standard"
+          ? shareListExecutionPlan(requestedComputeUnitLimit(instructions))
+          : resolveSniperPlan(getActivePreset(), execution, requestedComputeUnitLimit(instructions));
       // The compute-unit price, then — Sniper / MEV — a Jito tip transfer so
       // the bundle is prioritized by the block engine (no tip on a standard
       // trade). Built in ./atomicLaunch so the byte-budget gate measures it.
@@ -1987,7 +2165,7 @@ export function useSigma(): UseSigmaApi {
         // bug in one branch, not a precondition for trading.
       }
 
-      const [treasury, marketCreator, referralWallet, split, bigRedEnabled] = await Promise.all([
+      const [treasury, marketCreator, referralWallet, split, creatorLeg] = await Promise.all([
         requireTreasury(connection),
         requireCreator(connection, mint),
         // The LEGACY referral partner (spec §1.6), cached per market in
@@ -2008,7 +2186,13 @@ export function useSigma(): UseSigmaApi {
         // which is exactly what every app buy and sell on a Big Red market
         // did before this read existed. Fresh each trade — the creator can
         // flip it with configure_big_red.
-        readBigRedEnabled(connection, mint),
+        //
+        // The SAME read answers the fee-sharing question (the handed-over
+        // flag lives in BigRedState, and the handoff record comes back in the
+        // same round trip): a handed-over market pays its whole creator leg
+        // to the sharing config and is refused without the record and that
+        // config's fee vault on the wire (HandoffAccountsMissing, 6119).
+        requireCreatorLegRoute(connection, mint),
       ]);
       // Which program owns the mint decides the ATA address and the
       // token_program slot; whether it is hooked decides the extra accounts.
@@ -2045,7 +2229,10 @@ export function useSigma(): UseSigmaApi {
         // The split's keys, after the referral pair (pivot §6.2).
         split,
         // The Big Red vault rides iff the creator enabled it (see the read).
-        bigRedEnabled,
+        bigRedEnabled: creatorLeg.bigRedEnabled,
+        // The handoff record and the sharing config's fee vault ride iff the
+        // market was handed over (same read).
+        handoff: creatorLeg.handoff,
       });
       // A buy moves tokens vault_token → user_token, signed by the vault
       // authority PDA — that PDA is the source OWNER the hook keys its row
@@ -2091,7 +2278,7 @@ export function useSigma(): UseSigmaApi {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const user = new PublicKey(wallet.address);
-      const [treasury, marketCreator, referralWallet, split, bigRedEnabled] = await Promise.all([
+      const [treasury, marketCreator, referralWallet, split, creatorLeg] = await Promise.all([
         requireTreasury(connection),
         requireCreator(connection, mint),
         // See `buy` — the same cached per-market read, so a sell pays the
@@ -2102,8 +2289,9 @@ export function useSigma(): UseSigmaApi {
         // keys on the wire.
         readLaunchSplit(connection, mint),
         // See `buy` — the sell path has the same optional vault slot and the
-        // same BigRedVaultMissing refusal without it.
-        readBigRedEnabled(connection, mint),
+        // same BigRedVaultMissing refusal without it, and the same handoff
+        // accounts on a handed-over market.
+        requireCreatorLegRoute(connection, mint),
       ]);
       const mintInfo = await readMintInfoOrLegacy(connection, mint);
       requireKnownHook(mintInfo, mint);
@@ -2119,7 +2307,8 @@ export function useSigma(): UseSigmaApi {
         tokenProgram: mintInfo.tokenProgram,
         referralWallet,
         split,
-        bigRedEnabled,
+        bigRedEnabled: creatorLeg.bigRedEnabled,
+        handoff: creatorLeg.handoff,
       });
       const instructions: TransactionInstruction[] = [];
       let paperHandsTax: SigmaTxResult["paperHandsTax"];
@@ -2318,6 +2507,285 @@ export function useSigma(): UseSigmaApi {
     [wallet.address, sendInstructions, readFeeVaults]
   );
 
+  /* ── Fee sharing ────────────────────────────────────────── */
+  //
+  // A creator hands a market's WHOLE creator leg (the team, dev and holders
+  // cuts together) to a sharing config, then writes its share list ONCE —
+  // that write is the lock. Three rules shape every action below:
+  //
+  //   • NOTHING IS PAID FOR A DEAD END. readFeeSharingView reads the config,
+  //     the market, BigRedState, the split, the QuoteConfig probe, both venue
+  //     vaults and the program account in one batch, and every refusal the
+  //     programs would raise after a signature is raised here before it.
+  //   • ONE TRANSACTION, ONE PROMPT. Each action sends exactly one
+  //     transaction — the handover and its list go out together, never as
+  //     two steps. SIGN_REJECTED propagates as it is — no retry, no second
+  //     prompt, no fallback path.
+  //   • THE CALLER PAYS. The connected wallet is the fee payer and, on a
+  //     create, the rent payer; nobody is asked to fund another's account.
+
+  const readFeeSharing = useCallback(
+    async (mint: PublicKey): Promise<FeeSharingView> => {
+      try {
+        return await readFeeSharingView(connection, mint);
+      } catch (e) {
+        throw new TxError({ message: `RPC unreachable: ${(e as Error).message}`, code: "RPC_FAILED" });
+      }
+    },
+    [connection]
+  );
+
+  /** The create's refusals for `owner`, in the order the chain would raise
+   *  them, then the rent the create moves — and what SENDING it costs under
+   *  the active preset (`networkFee`, from feeSharingNetworkFeeLamports) —
+   *  against what the wallet holds. */
+  const requireFeeSharingCreatable = useCallback(
+    async (view: FeeSharingView, owner: PublicKey, networkFee: bigint): Promise<void> => {
+      const blocker = view.createBlockers[0];
+      if (blocker) {
+        throw new TxError({
+          message: describeFeeSharingCreateBlocker(blocker),
+          code: `FEE_SHARING_${blocker}`,
+        });
+      }
+      if (!view.marketCreator || !view.marketCreator.equals(owner)) {
+        throw new TxError({
+          message: "Only the token's creator can share its creator fees.",
+          code: "FEE_SHARING_NOT_CREATOR",
+        });
+      }
+      // The create moves the config's rent, the record's and up to two vault
+      // top-ups out of this wallet, which must itself stay above the minimum
+      // balance afterwards. Read the balance rather than let the transaction
+      // fail on it.
+      let balance: bigint;
+      try {
+        balance = BigInt(await connection.getBalance(owner, "confirmed"));
+      } catch (e) {
+        throw new TxError({ message: `RPC unreachable: ${(e as Error).message}`, code: "RPC_FAILED" });
+      }
+      const needed = view.createCostLamports + view.walletRentFloor + networkFee;
+      if (balance < needed) {
+        throw new TxError({
+          message:
+            `Setting up fee sharing deposits about ${solFigure(view.createCostLamports)} SOL of account rent from your wallet ` +
+            `and costs about ${solFigure(networkFee)} SOL to send at your current priority fee (this transaction is sent without a tip), ` +
+            `and it holds ${solFigure(balance)} SOL. Add SOL and try again; nothing was sent.`,
+          code: "FEE_SHARING_INSUFFICIENT_SOL",
+        });
+      }
+    },
+    [connection]
+  );
+
+  /** The share list's two rules, both decided before any prompt: the pure
+   *  list rule (every fault named at once, so the creator fixes the list in
+   *  one pass) and the chain's account rule — every shareholder must already
+   *  be a funded, System-owned, non-executable account when the lock lands
+   *  (ShareholderNotFundedWallet). */
+  const requireLockableShareList = useCallback(
+    async (mint: PublicKey, list: readonly ShareListInput[]): Promise<ValidShareholder[]> => {
+      const checked = validateShareList(list, { forbidden: forbiddenShareholderAddresses(mint) });
+      if (!checked.ok) {
+        throw new TxError({
+          message: checked.refusals.map((r) => r.message).join(" "),
+          code: "FEE_SHARING_LIST_INVALID",
+        });
+      }
+      let unfunded: Awaited<ReturnType<typeof findUnfundedShareholders>>;
+      try {
+        unfunded = await findUnfundedShareholders(connection, checked.shareholders);
+      } catch (e) {
+        throw new TxError({ message: `RPC unreachable: ${(e as Error).message}`, code: "RPC_FAILED" });
+      }
+      if (unfunded.length > 0) {
+        throw new TxError({
+          message: unfunded.map((u) => u.message).join(" "),
+          code: "FEE_SHARING_SHAREHOLDER_NOT_FUNDED",
+        });
+      }
+      return checked.shareholders;
+    },
+    [connection]
+  );
+
+  const lockFeeShares = useCallback(
+    async (mint: PublicKey, list: readonly ShareListInput[]): Promise<FeeSharesLockResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      const owner = new PublicKey(wallet.address);
+      const view = await readFeeSharing(mint);
+      // The program id first: without it the forbidden addresses below would
+      // be derived under the sentinel.
+      if (view.createBlockers[0] === "NOT_CONFIGURED" || view.createBlockers[0] === "VENUES_NOT_CONFIGURED") {
+        throw new TxError({
+          message: describeFeeSharingCreateBlocker(view.createBlockers[0]),
+          code: `FEE_SHARING_${view.createBlockers[0]}`,
+        });
+      }
+      // The list's own rule — pure, no chain — before anything that reads.
+      const pure = validateShareList(list, { forbidden: forbiddenShareholderAddresses(mint) });
+      if (!pure.ok) {
+        throw new TxError({
+          message: pure.refusals.map((r) => r.message).join(" "),
+          code: "FEE_SHARING_LIST_INVALID",
+        });
+      }
+      const creating = view.config === null;
+      const lockIx = buildUpdateFeeSharesV2Instruction({ mint, admin: owner, shareholders: pure.shareholders });
+      // No config yet: the create and the lock in ONE transaction, in that
+      // order, so the creator signs once and a refused lock unwinds the
+      // create with it — a config is never left set up without its list.
+      // Otherwise (a config some other client left unlocked) the lock alone.
+      const instructions = creating
+        ? [
+            feeSharingComputeBudgetInstruction(["create", "lock"]),
+            buildCreateFeeSharingConfigInstruction({ mint, creator: owner }),
+            lockIx,
+          ]
+        : [feeSharingComputeBudgetInstruction(["lock"]), lockIx];
+      const networkFee = feeSharingNetworkFeeLamports(instructions, true);
+      // THE PACKET, MEASURED BEFORE ANYTHING IS READ OR PROMPTED. The exact
+      // message the sender will build: its budget prefix under the share
+      // list's own plan (a compute-unit price, no tip) and then these
+      // instructions. Seven wallets is 1,184 bytes at the worst, so this
+      // cannot trip on a list the rule above admitted — it is here so that a
+      // change to either program's account list becomes a plain refusal with
+      // nothing sent, never a prompt for a transaction that cannot land.
+      const wireBytes = wireSize(
+        owner,
+        [
+          ...executionBudgetInstructions(owner, shareListExecutionPlan(requestedComputeUnitLimit(instructions)), () => owner),
+          ...instructions,
+        ],
+        null
+      );
+      if (wireBytes > PACKET_DATA_SIZE_BYTES) {
+        throw shareListTooLargeError(pure.shareholders.length, wireBytes);
+      }
+      // Who may write it, and whether it can still be written.
+      if (creating) {
+        await requireFeeSharingCreatable(view, owner, networkFee);
+      } else {
+        if (view.locked) {
+          throw new TxError({
+            message: "This launch's share list is already locked. It was written once and can never be changed.",
+            code: "FEE_SHARING_LOCKED",
+          });
+        }
+        if (!view.config!.admin.equals(owner)) {
+          throw new TxError({
+            message: "Only the wallet that set up fee sharing for this launch can write its share list.",
+            code: "FEE_SHARING_NOT_ADMIN",
+          });
+        }
+        // Before the list is written the program pays everything the config
+        // and both vaults hold to the admin — this wallet. A credit that
+        // would leave it below the network's minimum balance cannot be made,
+        // and the lock is refused for it (AdminNotPayable, 6011). The wallet
+        // also pays this transaction's fee first, so judge it on what is left
+        // after that. (The create-and-lock path needs no such check:
+        // requireFeeSharingCreatable already keeps the wallet above the
+        // minimum after the rent and the fee.)
+        let balance: bigint;
+        try {
+          balance = BigInt(await connection.getBalance(owner, "confirmed"));
+        } catch (e) {
+          throw new TxError({ message: `RPC unreachable: ${(e as Error).message}`, code: "RPC_FAILED" });
+        }
+        const accrued = view.balances ? view.balances.distributable + view.balances.owed : 0n;
+        // The program checks this only when there is something to pay.
+        if (accrued > 0n && balance + accrued < view.walletRentFloor + networkFee) {
+          throw new TxError({
+            message:
+              `Locking the list first pays the fees accrued so far (${solFigure(accrued)} SOL) to your wallet, and it holds ` +
+              `${solFigure(balance)} SOL — too little to receive them and stay above the network's minimum balance ` +
+              `(${solFigure(view.walletRentFloor)} SOL) after the network fee. Add SOL to your wallet and try again; nothing was sent.`,
+            code: "FEE_SHARING_ADMIN_NOT_PAYABLE",
+          });
+        }
+      }
+      // Every shareholder must already be a funded wallet when the lock
+      // lands (ShareholderNotFundedWallet). Read them all, name them all.
+      await requireLockableShareList(mint, list);
+      let signature: string;
+      try {
+        signature = await sendInstructions(instructions, wallet.address, [], undefined, undefined, "standard");
+      } catch (e) {
+        // The sender measures the same packet again, still before the prompt.
+        // Should it ever disagree with the measure above, say the same plain
+        // thing — and never fall back to sending the handover on its own.
+        if (e instanceof TxError && e.code === "TX_TOO_LARGE") {
+          throw shareListTooLargeError(pure.shareholders.length, null);
+        }
+        throw e;
+      }
+      return { signature, mint: mint.toBase58(), created: creating };
+    },
+    [wallet.address, sendInstructions, readFeeSharing, requireFeeSharingCreatable, requireLockableShareList, connection]
+  );
+
+  const distributeCreatorFees = useCallback(
+    async (mint: PublicKey): Promise<FeeDistributionResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      const payer = new PublicKey(wallet.address);
+      const view = await readFeeSharing(mint);
+      if (!view.config || !view.balances) {
+        throw new TxError({
+          message:
+            view.createBlockers[0] === "NOT_CONFIGURED" || view.createBlockers[0] === "VENUES_NOT_CONFIGURED"
+              ? describeFeeSharingCreateBlocker(view.createBlockers[0])
+              : "This launch has no fee sharing config, so there is nothing to distribute.",
+          code: "FEE_SHARING_NO_CONFIG",
+        });
+      }
+      // Nothing above the floors and nothing earmarked: the call would land,
+      // pay nobody and cost the caller the network fee.
+      if (view.balances.distributable === 0n && view.balances.owed === 0n) {
+        throw new TxError({
+          message: "Nothing to distribute yet — no creator fees have accrued since the last distribution.",
+          code: "FEE_SHARING_NOTHING_TO_DISTRIBUTE",
+        });
+      }
+      // There is something — but can anyone RECEIVE it? The program does not
+      // fail when no wallet can be credited: it earmarks every cut and
+      // returns Ok. So a wallet emptied since the lock, or one below the
+      // minimum balance with a small amount due, turns this into a call that
+      // lands, pays nobody, and can be pressed again and again at a network
+      // fee each time. Read the wallets and refuse that before the prompt.
+      let preview: Awaited<ReturnType<typeof previewDistribution>>;
+      try {
+        preview = await previewDistribution(connection, view);
+      } catch (e) {
+        throw new TxError({ message: `RPC unreachable: ${(e as Error).message}`, code: "RPC_FAILED" });
+      }
+      if (preview && preview.wouldPayWallets === 0) {
+        const n = view.config.shareholders.length;
+        throw new TxError({
+          message:
+            `Nothing can be paid right now: ${n === 1 ? "the shareholder wallet cannot" : `none of the ${n} shareholder wallets can`} receive ` +
+            `${n === 1 ? "its" : "their"} amount (${solFigure(preview.wouldHold)} SOL in total). A wallet must be an ordinary account that would hold at least the ` +
+            `network's minimum balance (${solFigure(view.walletRentFloor)} SOL) after the payment — an empty wallet owed less than that cannot be credited until ` +
+            "it is funded. The amounts stay reserved for those wallets; nothing was sent.",
+          code: "FEE_SHARING_NOTHING_PAYABLE",
+        });
+      }
+      const ix = buildDistributeCreatorFeesV2Instruction({
+        mint,
+        payer,
+        // The config's own order, as decoded — the program matches by position.
+        shareholders: view.config.shareholders.map((s) => s.address),
+      });
+      const signature = await sendInstructions([feeSharingComputeBudgetInstruction(["distribute"]), ix], wallet.address);
+      // What the caller is told was paid comes from the confirmed transaction
+      // itself, not from the preview above (wallets move between the two).
+      const outcome = await readDistributionOutcome(connection, signature, view, payer);
+      return { signature, mint: mint.toBase58(), outcome };
+    },
+    [wallet.address, sendInstructions, readFeeSharing, connection]
+  );
+
   /* ── Big Red ────────────────────────────────────────────── */
   //
   // The creator's buyback, wired to the deployed program (spec §1.3 / §6.4).
@@ -2387,6 +2855,13 @@ export function useSigma(): UseSigmaApi {
         });
       }
       const { market, state } = await readBigRed(mint);
+      // Fee sharing (CreatorFeesHandedOver, 6116): once the creator leg is
+      // handed to a sharing config, configure_big_red refuses EVERY call —
+      // enable and disable alike, since either would overwrite the flag the
+      // trades read. One-way, so there is nothing to retry.
+      if (state.handedOver) {
+        throw new TxError({ message: FEE_SHARING_BIG_RED_UNAVAILABLE_COPY, code: "BIG_RED_HANDED_OVER" });
+      }
       if (market.creator !== wallet.address) {
         throw new TxError({
           message: "Only the token's creator can configure Big Red.",
@@ -2458,7 +2933,13 @@ export function useSigma(): UseSigmaApi {
       if (amount <= 0n) {
         throw new TxError({ message: "Enter an amount above zero.", code: "AMOUNT_TOO_SMALL" });
       }
-      const { quote } = await readBigRed(mint);
+      const { quote, state } = await readBigRed(mint);
+      // A handed-over market can never fire Big Red again (see
+      // configureBigRed), so a top-up would only sit in the vault until it
+      // was reclaimed. Refused before the prompt.
+      if (state.handedOver) {
+        throw new TxError({ message: FEE_SHARING_BIG_RED_UNAVAILABLE_COPY, code: "BIG_RED_HANDED_OVER" });
+      }
       const ix = buildTopUpBigRedInstruction({
         mint,
         payer: new PublicKey(wallet.address),
@@ -3061,6 +3542,10 @@ export function useSigma(): UseSigmaApi {
     refundPresale,
     readFeeVaults,
     claimFeeVault,
+    // Fee sharing (sigma-fee-sharing)
+    readFeeSharing,
+    lockFeeShares,
+    distributeCreatorFees,
     // The marketing bolt-on (pivot §6.2)
     claimMarketing,
     settleMarketing,

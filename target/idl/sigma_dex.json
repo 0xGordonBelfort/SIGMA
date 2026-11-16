@@ -1529,6 +1529,143 @@
       ]
     },
     {
+      "name": "set_pool_creator",
+      "docs": [
+        "Fee sharing (2026-11-15) — repoint a graduated pool's creator leg at",
+        "the fee-sharing config for its mint. The launchpad's",
+        "`hand_over_creator_fees` CPIs this when the market has already",
+        "migrated; a market handed over BEFORE graduation never needs it",
+        "(`migrate` passes the config as `seed_pool`'s creator).",
+        "",
+        "⚠️ LAUNCHPAD-ONLY, THE SAME GATE `seed_pool` USES — `authority` is the",
+        "launchpad's market PDA for this mint and must sign, so only launchpad",
+        "code that holds the market's seeds can reach it, and the launchpad's",
+        "`has_one = creator` is what makes it the creator's own act.",
+        "",
+        "⚠️ AND THE DESTINATION IS NOT THE CALLER'S TO CHOOSE EITHER. `seed_pool`",
+        "trusts its `creator` arg; this does not trust `new_creator`. It must be",
+        "the config PDA derived here under the pinned fee-program id, so even a",
+        "launchpad bug cannot point a live pool's creator leg at a wallet — the",
+        "worst a wrong caller can do is the handover itself.",
+        "",
+        "ONE-WAY BY CONSTRUCTION: the only value this can ever write is that",
+        "one address, so nothing — not this instruction, not any other — can set",
+        "a handed-over pool back to a wallet. Calling it twice writes the same",
+        "bytes. Fees already credited to the old creator's vault stay there."
+      ],
+      "discriminator": [
+        200,
+        236,
+        221,
+        120,
+        234,
+        221,
+        247,
+        107
+      ],
+      "accounts": [
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "authority",
+          "docs": [
+            "The launchpad's market PDA for this mint, signing via CPI seeds —",
+            "exactly `SeedPool.authority`'s guard, for exactly its reason: a program",
+            "can only sign for its own PDAs, so the launchpad is the single possible",
+            "caller."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "new_creator",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "set_pool_tier",
       "docs": [
         "Flip a pool's fee tier (STANDARD ↔ LARGE). Authority-gated; the Sigma",
@@ -2121,6 +2258,19 @@
       ]
     },
     {
+      "name": "PoolCreatorSet",
+      "discriminator": [
+        128,
+        233,
+        238,
+        6,
+        46,
+        38,
+        57,
+        44
+      ]
+    },
+    {
       "name": "PoolTierChanged",
       "discriminator": [
         115,
@@ -2400,6 +2550,9 @@
         "A creator / team / referral cut credited to its [\"fee_vault\", recipient]",
         "PDA under THIS program instead of to the wallet. `role`: 0 creator (dev),",
         "1 team (split pool), 2 referral (legacy recorded LaunchReferral wallet).",
+        "3 = sharing config (whole creator leg) — a handed-over pool, where",
+        "`recipient` is the fee program's config for the mint and no `SplitPaid`",
+        "follows (the launchpad's event of the same name uses the same number).",
         "`rent_top_up` is the one-time amount added so the vault ends rent-exempt",
         "(paid by the buyer on a buy, out of the seller's proceeds on a sell)."
       ],
@@ -2576,6 +2729,36 @@
       }
     },
     {
+      "name": "PoolCreatorSet",
+      "docs": [
+        "`pool.creator` rewritten to the fee-sharing config for the pool's mint",
+        "(`set_pool_creator`, the launchpad's handover of an already-graduated",
+        "market). One-way. Fees credited before this stay in the old creator's",
+        "vault, theirs to claim."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "old_creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "new_creator",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
       "name": "PoolQuote",
       "docs": [
         "A pool's quote asset — PDA [\"pool_quote\", token_mint]. ABSENT MEANS SOL.",
@@ -2665,7 +2848,12 @@
         "and `creator_fee` respectively. `holders` is what reached the Gold vault;",
         "`waived` is what the Golden Hour handed back to the trader instead —",
         "`holders + waived` is the holders cut the ratio carved. Team and dev are",
-        "paid in the hour; only the holders cut is waived."
+        "paid in the hour; only the holders cut is waived.",
+        "",
+        "A HANDED-OVER pool (fee sharing) emits it only INSIDE its Golden Hour, as",
+        "`team = dev = holders = 0` and `waived` = the WHOLE gross creator leg: the",
+        "sharing config received nothing on that swap. Outside the hour it emits",
+        "`FeeVaultCredited` role 3 instead and no `SplitPaid`."
       ],
       "type": {
         "kind": "struct",

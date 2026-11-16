@@ -432,6 +432,15 @@ export function useSigmaDex(): UseSigmaDexApi {
       // is refused (FeeVaultMissing, DEX 6030). Writable; unused when the leg
       // is zero. The named `creator` slot keeps the wallet (pinned to
       // pool.creator, BadCreatorAccount).
+      //
+      // FEE SHARING: once a creator hands the leg over, `pool.creator` IS the
+      // sharing config (set_pool_creator, or seed_pool on a later migrate),
+      // and the whole gross creator leg accrues to the DEX's
+      // ["fee_vault", config]. Nothing here changes for it — the pool is read
+      // fresh for every swap (fetchPool is uncached), so both the named slot
+      // and this vault follow the stored creator. Never cache `pool.creator`:
+      // a pre-handover value is refused (BadCreatorAccount). The split record
+      // and the team's vault still ride and the program ignores them.
       if (creator) extra.push(feeVaultMeta(creator, DEX_PROGRAM_ID));
       for (const k of extra) {
         const existing = swapIx.keys.find((m) => m.pubkey.equals(k.pubkey));

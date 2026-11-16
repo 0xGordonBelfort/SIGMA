@@ -62,10 +62,13 @@ import {
   AGENT_GLYPH,
   BADGE_INFO,
   CONTRACT_GLYPHS,
+  HANDED_OVER_FEE_ROW_LABEL,
+  HANDED_OVER_WAIVED_NOTE,
   MARKETING_GLYPH,
   badgeChainFrom,
   badgeInfoFor,
   chainPillFor,
+  handedOverBadgeInfo,
   resolveTokenBadges,
   splitFromFeatures,
   type BadgeGlyph,
@@ -78,7 +81,9 @@ import { useCreatorBadgesProbe } from "@/components/org/HandleBadges";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
+import { useHandedOver, useHandover } from "@/lib/feeSharing/useHandedOver";
 import {
+  computeTradeFeesForTier,
   getTokenTradeFees,
   toFeeChain,
   feeLabel,
@@ -1407,6 +1412,9 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   // Row-aware: the Split popover prints THIS row's three
                   // shares (badgeInfoFor), never the generic sentence.
                   desc={badgeInfoFor(badges.contract, badges.chain, badges.split)}
+                  // A handed-over coin's split no longer pays: asked on
+                  // hover, and the popover then says so instead.
+                  handedOver={{ mint: launch.mint, desc: handedOverBadgeInfo(badges.contract) }}
                 />
               ) : null}
               {sideGlyphs.map((g) => (
@@ -1578,6 +1586,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
             <FastBuyButton
               ticker={launch.ticker}
               tradeFee={tradeFee}
+              mint={launch.mint}
               amountUsd={quickBuyUsd}
               compact={dense}
               onBuy={(e) => {
@@ -1624,16 +1633,27 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
  */
 export function FeeHoverPopover({
   ticker,
-  tradeFee,
+  tradeFee: rowTradeFee,
+  mint,
   className,
   children,
 }: {
   ticker: string;
   tradeFee: TradeFeeBreakdown;
+  /** The row's mint. When given, the popover asks — only while open — whether
+   *  the creator leg was handed to a fee sharing list, and if so shows the
+   *  leg as ONE row instead of the split the row was created with. Inside
+   *  that coin's creator's hour (when it has one) the chain waives the whole
+   *  leg, and the quote says so: the row reads 0 and the total drops by it. */
+  mint?: string;
   className?: string;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const handover = useHandover(open ? mint : null);
+  const tradeFee = handover.handedOver
+    ? computeTradeFeesForTier(rowTradeFee.tier, { handedOver: true, goldHour: handover.inHour })
+    : rowTradeFee;
   // `placed` gates visibility: the modal renders hidden first so we can
   // measure its real height, then we position it (flipping below the button
   // when there isn't room above) and reveal it. This avoids the top row's
@@ -1753,12 +1773,15 @@ export function FeeHoverPopover({
 function FastBuyButton({
   ticker,
   tradeFee,
+  mint,
   amountUsd,
   compact = false,
   onBuy,
 }: {
   ticker: string;
   tradeFee: TradeFeeBreakdown;
+  /** The row's mint — lets the fee popover learn of a handover on hover. */
+  mint?: string;
   /** Quick-buy amount (DOLLARS) threaded from the column toolbar. */
   amountUsd: number;
   /** Round 35 (item 2): dock-density variant — tighter paddings, smaller
@@ -1768,7 +1791,7 @@ function FastBuyButton({
   onBuy: (e: React.MouseEvent) => void;
 }) {
   return (
-    <FeeHoverPopover ticker={ticker} tradeFee={tradeFee}>
+    <FeeHoverPopover ticker={ticker} tradeFee={tradeFee} mint={mint}>
       <button
         type="button"
         aria-label={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} ${
@@ -2230,7 +2253,17 @@ function FeeBreakdown({
         tone: "text-fuchsia-300",
       },
     ] as { key: string; label: string; note?: string; bps: number; tone: string }[]
-  ).filter((row) => row.bps > 0);
+  )
+    .filter((row) => row.bps > 0)
+    // A handed-over coin: the breakdown carries the whole creator leg in the
+    // one `dev` row (no team, no holders), and it is paid to the locked fee
+    // sharing list — so the row is named for that, not "Dev".
+    .map((row) => (fee.handedOver && row.key === "dev" ? { ...row, label: HANDED_OVER_FEE_ROW_LABEL } : row));
+  // Inside a handed-over coin's creator's hour the chain waives that whole
+  // leg: the row above is gone (its bps is 0 and a zero leg is never printed
+  // as a figure), the total is already the lower one, and this line says
+  // which fee the trader is not paying — the leg's figure, struck through.
+  const waivedLegBps = fee.handedOver ? (fee.creatorLegWaivedBps ?? 0) : 0;
   return (
     <div>
       <div className="flex items-center justify-between">
@@ -2265,6 +2298,18 @@ function FeeBreakdown({
             </span>
           </div>
         ))}
+        {waivedLegBps > 0 ? (
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-current text-ink-500" />
+              <span className="text-ink-300">
+                {HANDED_OVER_FEE_ROW_LABEL}
+                <span className="text-ink-500"> {HANDED_OVER_WAIVED_NOTE}</span>
+              </span>
+            </span>
+            <span className="font-extrabold tabular-nums text-ink-500 line-through">{feeLabel(waivedLegBps)}</span>
+          </div>
+        ) : null}
       </div>
       <p className="mt-2 text-[9.5px] leading-snug text-ink-500">
         {stageNote(fee.stage, ticker)}
@@ -2307,6 +2352,7 @@ export function FeatureIcon({
   label,
   tone,
   desc: descOverride,
+  handedOver: handedOverCopy,
 }: {
   icon: React.ReactNode;
   label: string;
@@ -2314,7 +2360,12 @@ export function FeatureIcon({
   /** Row-aware popover copy (the Split glyph's three shares). Falls back to
    *  FEATURE_INFO[label] — the generic sentence — when absent. */
   desc?: string;
+  /** The row's mint and the copy to show INSTEAD when that coin's creator leg
+   *  was handed to a fee sharing list. Asked on first hover, never before. */
+  handedOver?: { mint: string; desc: string };
 }) {
+  const [hovered, setHovered] = useState(false);
+  const isHandedOver = useHandedOver(hovered ? handedOverCopy?.mint : null);
   const map = {
     green: { fg: "text-green-300", glow: "rgba(74,222,128,0.55)" },
     rose: { fg: "text-rose-300", glow: "rgba(248,113,113,0.55)" },
@@ -2325,13 +2376,13 @@ export function FeatureIcon({
     blue: { fg: "text-sky-300", glow: "rgba(56,189,248,0.55)" },
     neutral: { fg: "text-ink-100", glow: "rgba(255,255,255,0.35)" },
   }[tone];
-  const desc = descOverride ?? FEATURE_INFO[label] ?? label;
+  const desc = (isHandedOver ? handedOverCopy?.desc : undefined) ?? descOverride ?? FEATURE_INFO[label] ?? label;
   // No bordered tile — the glyphs sit bare with just their colored glow.
   // (The boxed ring/border was removed per design; size + color + glow
   // are unchanged so the icons read exactly as before, minus the outline.)
   // Wrapped in a group so each contract icon gets an informative popover.
   return (
-    <span className="group/feat relative inline-flex">
+    <span className="group/feat relative inline-flex" onMouseEnter={handedOverCopy ? () => setHovered(true) : undefined}>
       <span
         aria-label={label}
         className={cn(

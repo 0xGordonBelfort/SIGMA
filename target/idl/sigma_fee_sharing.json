@@ -1,0 +1,1536 @@
+{
+  "address": "EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo",
+  "metadata": {
+    "name": "sigma_fee_sharing",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma fee sharing — a launch's whole creator leg handed to a per-mint config: the creator opens it (the launchpad's `hand_over_creator_fees`, config PDA signing), writes the share list exactly once (that write is the lock), and anyone sweeps both venues' fee vaults into the config and pays the shareholders"
+  },
+  "instructions": [
+    {
+      "name": "create_fee_sharing_config",
+      "docs": [
+        "The market's creator hands the launch's whole creator leg to a new",
+        "config. One instruction, all or nothing: if the launchpad refuses",
+        "(not the creator, Big Red enabled, a pair market, already handed over)",
+        "the config is not created and the rent is not spent.",
+        "",
+        "This program checks nothing about the market itself. The launchpad's",
+        "instruction requires the creator's signature AND this config's — which",
+        "only this program can produce, only for the mint in the seeds — so the",
+        "two signatures together are the whole authorization."
+      ],
+      "discriminator": [
+        195,
+        78,
+        86,
+        76,
+        111,
+        52,
+        251,
+        213
+      ],
+      "accounts": [
+        {
+          "name": "creator",
+          "docs": [
+            "The market's creator — the launchpad's `has_one = creator` is the",
+            "check. Pays the config's rent here and, inside the launchpad, the",
+            "handoff record's rent, the quote lock's and both fee vaults' rent",
+            "floors."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint",
+          "docs": [
+            "launchpad refuses unless it is the mint of a market this creator owns."
+          ]
+        },
+        {
+          "name": "sharing_config",
+          "docs": [
+            "[\"sharing-config\", mint]. `init` makes creation one-shot per mint."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  104,
+                  97,
+                  114,
+                  105,
+                  110,
+                  103,
+                  45,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "docs": [
+            "and checks it."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "launch_split",
+          "docs": [
+            "(a legacy or Bagwork launch) is refused by the launchpad."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  112,
+                  108,
+                  105,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "big_red_state",
+          "docs": [
+            "handover."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  105,
+                  103,
+                  114,
+                  101,
+                  100,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "quote_config",
+          "docs": [
+            "is refused by the launchpad."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  113,
+                  117,
+                  111,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "creator_handoff",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114,
+                  95,
+                  104,
+                  97,
+                  110,
+                  100,
+                  111,
+                  102,
+                  102
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "launchpad_fee_vault",
+          "docs": [
+            "The launchpad's [\"fee_vault\", config] — where the curve's leg accrues."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "dex_fee_vault",
+          "docs": [
+            "The DEX's [\"fee_vault\", config] — where the pool's leg accrues."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                119,
+                12,
+                250,
+                243,
+                31,
+                60,
+                50,
+                207,
+                164,
+                117,
+                56,
+                42,
+                22,
+                23,
+                44,
+                4,
+                54,
+                146,
+                59,
+                30,
+                61,
+                140,
+                253,
+                166,
+                37,
+                165,
+                34,
+                20,
+                166,
+                69,
+                109
+              ]
+            }
+          }
+        },
+        {
+          "name": "dex_pool",
+          "docs": [
+            "already migrated; absent (an empty address) before that."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                119,
+                12,
+                250,
+                243,
+                31,
+                60,
+                50,
+                207,
+                164,
+                117,
+                56,
+                42,
+                22,
+                23,
+                44,
+                4,
+                54,
+                146,
+                59,
+                30,
+                61,
+                140,
+                253,
+                166,
+                37,
+                165,
+                34,
+                20,
+                166,
+                69,
+                109
+              ]
+            }
+          }
+        },
+        {
+          "name": "launchpad_program",
+          "address": "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"
+        },
+        {
+          "name": "dex_program",
+          "address": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "quote_lock",
+          "docs": [
+            "`init_quote_config` must create. The handover leaves a",
+            "`NativeQuoteLock` there (or finds the one a Zero Capital launch already",
+            "has), which is what keeps a handed-over market on SOL for life: this",
+            "config holds lamports only. The launchpad creates and checks it; here",
+            "it is only pinned to the mint so the CPI cannot be handed another",
+            "market's. LAST, so the slots above keep their ordinals."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  113,
+                  117,
+                  111,
+                  116,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "distribute_creator_fees_v2",
+      "docs": [
+        "Anyone pays the shareholders. Both venues are swept first, then every",
+        "shareholder is due their earmark plus their floored share of what the",
+        "config holds above its rent floor and the earmarks. The shareholders'",
+        "wallets follow as remaining accounts, writable, in the config's order.",
+        "",
+        "A shareholder who cannot be credited is earmarked, not skipped and not",
+        "a failure (see the crate header). Works before the lock as well: the",
+        "list is then the admin alone."
+      ],
+      "discriminator": [
+        255,
+        203,
+        19,
+        79,
+        244,
+        68,
+        8,
+        159
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "docs": [
+            "Anyone. Signs the transaction and pays its fee; holds no power here."
+          ],
+          "signer": true
+        },
+        {
+          "name": "sharing_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  104,
+                  97,
+                  114,
+                  105,
+                  110,
+                  103,
+                  45,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config.mint",
+                "account": "SharingConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "launchpad_fee_vault",
+          "docs": [
+            "The launchpad's [\"fee_vault\", config]."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "dex_fee_vault",
+          "docs": [
+            "The DEX's [\"fee_vault\", config]."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                119,
+                12,
+                250,
+                243,
+                31,
+                60,
+                50,
+                207,
+                164,
+                117,
+                56,
+                42,
+                22,
+                23,
+                44,
+                4,
+                54,
+                146,
+                59,
+                30,
+                61,
+                140,
+                253,
+                166,
+                37,
+                165,
+                34,
+                20,
+                166,
+                69,
+                109
+              ]
+            }
+          }
+        },
+        {
+          "name": "launchpad_program",
+          "address": "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"
+        },
+        {
+          "name": "dex_program",
+          "address": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "update_fee_shares_v2",
+      "docs": [
+        "The admin writes the share list — once. The new shareholders' wallets",
+        "follow as remaining accounts, writable, in the list's order.",
+        "",
+        "The order below is the rule, not a convenience:",
+        "(a) the list and the wallets are checked before any lamport moves;",
+        "(b) both venues are swept, so every lamport earned under the old",
+        "list is in the config;",
+        "(c) the old shareholder — always the admin alone — is paid all of it;",
+        "(d) only then is the list replaced and locked.",
+        "The vaults are named, address-pinned accounts, so (b) cannot be left",
+        "out by the caller, and (c) before (d) means the new shareholders never",
+        "receive, and the admin never loses, a fee from before the lock."
+      ],
+      "discriminator": [
+        111,
+        251,
+        49,
+        6,
+        78,
+        78,
+        106,
+        18
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "docs": [
+            "Receives everything accrued under the old list."
+          ],
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "sharing_config"
+          ]
+        },
+        {
+          "name": "sharing_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  104,
+                  97,
+                  114,
+                  105,
+                  110,
+                  103,
+                  45,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config.mint",
+                "account": "SharingConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "launchpad_fee_vault",
+          "docs": [
+            "The launchpad's [\"fee_vault\", config]. Required and address-pinned:",
+            "the lock cannot be written with this venue unswept."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "dex_fee_vault",
+          "docs": [
+            "The DEX's [\"fee_vault\", config]. Required and address-pinned likewise."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                119,
+                12,
+                250,
+                243,
+                31,
+                60,
+                50,
+                207,
+                164,
+                117,
+                56,
+                42,
+                22,
+                23,
+                44,
+                4,
+                54,
+                146,
+                59,
+                30,
+                61,
+                140,
+                253,
+                166,
+                37,
+                165,
+                34,
+                20,
+                166,
+                69,
+                109
+              ]
+            }
+          }
+        },
+        {
+          "name": "launchpad_program",
+          "address": "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"
+        },
+        {
+          "name": "dex_program",
+          "address": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "shareholders",
+          "type": {
+            "vec": {
+              "defined": {
+                "name": "Shareholder"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "SharingConfig",
+      "discriminator": [
+        216,
+        74,
+        9,
+        0,
+        56,
+        140,
+        93,
+        75
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "CreatorFeesDistributed",
+      "discriminator": [
+        46,
+        237,
+        154,
+        15,
+        200,
+        195,
+        115,
+        115
+      ]
+    },
+    {
+      "name": "CreatorFeesSwept",
+      "discriminator": [
+        136,
+        130,
+        101,
+        166,
+        125,
+        35,
+        133,
+        25
+      ]
+    },
+    {
+      "name": "FeeSharesLocked",
+      "discriminator": [
+        50,
+        184,
+        85,
+        62,
+        61,
+        48,
+        212,
+        69
+      ]
+    },
+    {
+      "name": "FeeSharingConfigCreated",
+      "discriminator": [
+        156,
+        210,
+        83,
+        16,
+        135,
+        86,
+        60,
+        64
+      ]
+    },
+    {
+      "name": "ShareDeferred",
+      "discriminator": [
+        165,
+        188,
+        27,
+        6,
+        223,
+        68,
+        59,
+        193
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "NotAdmin",
+      "msg": "only the config's admin may write the share list"
+    },
+    {
+      "code": 6001,
+      "name": "AdminRevoked",
+      "msg": "the share list was already written: it is locked forever"
+    },
+    {
+      "code": 6002,
+      "name": "BadShareholderCount",
+      "msg": "a share list holds between 1 and 10 shareholders"
+    },
+    {
+      "code": 6003,
+      "name": "ZeroShare",
+      "msg": "every shareholder's share must be greater than zero"
+    },
+    {
+      "code": 6004,
+      "name": "SharesNotWhole",
+      "msg": "the shares must sum to exactly 10,000 bps"
+    },
+    {
+      "code": 6005,
+      "name": "DuplicateShareholder",
+      "msg": "the same address appears twice in the share list"
+    },
+    {
+      "code": 6006,
+      "name": "ForbiddenShareholder",
+      "msg": "a shareholder cannot be the config, one of its fee vaults or a program"
+    },
+    {
+      "code": 6007,
+      "name": "ShareholderAccountsMismatch",
+      "msg": "the shareholder accounts must follow the instruction, one per entry, in the list's order"
+    },
+    {
+      "code": 6008,
+      "name": "ShareholderNotWritable",
+      "msg": "a shareholder account must be passed writable"
+    },
+    {
+      "code": 6009,
+      "name": "ShareholderNotFundedWallet",
+      "msg": "a new shareholder must be an existing funded account: System-owned, not executable, holding at least the rent-exempt minimum (whether anyone can sign for it is not checked)"
+    },
+    {
+      "code": 6010,
+      "name": "MathOverflow",
+      "msg": "math overflow"
+    },
+    {
+      "code": 6011,
+      "name": "AdminNotPayable",
+      "msg": "the admin's wallet cannot receive the fees accrued before the lock: the credit would leave it below the rent-exempt minimum; fund the wallet and retry"
+    }
+  ],
+  "types": [
+    {
+      "name": "CreatorFeesDistributed",
+      "docs": [
+        "`distribute_creator_fees_v2`, once per call. `distributable` is what was",
+        "split this round; `paid` left the config (it includes earlier deferrals",
+        "settled now); `owed` is the total still earmarked afterwards; `dust` is",
+        "the rounding remainder, left unearmarked for the next round."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "config",
+            "type": "pubkey"
+          },
+          {
+            "name": "distributable",
+            "type": "u64"
+          },
+          {
+            "name": "paid",
+            "type": "u64"
+          },
+          {
+            "name": "owed",
+            "type": "u64"
+          },
+          {
+            "name": "dust",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CreatorFeesSwept",
+      "docs": [
+        "Lamports claimed from each venue's [\"fee_vault\", config] into the config.",
+        "Emitted by the lock and by every distribution that moved anything; a venue",
+        "whose vault held nothing above its rent floor reports 0."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "config",
+            "type": "pubkey"
+          },
+          {
+            "name": "launchpad_amount",
+            "type": "u64"
+          },
+          {
+            "name": "dex_amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeeSharesLocked",
+      "docs": [
+        "`update_fee_shares_v2`: the list is written and final. `paid_to_admin` is",
+        "everything that accrued under the old list, paid before the new one applies."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "config",
+            "type": "pubkey"
+          },
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "paid_to_admin",
+            "type": "u64"
+          },
+          {
+            "name": "shareholders",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "Shareholder"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeeSharingConfigCreated",
+      "docs": [
+        "`create_fee_sharing_config`: the config exists and the launchpad has",
+        "recorded it as the receiver of this mint's whole creator leg. The list is",
+        "[(admin, 10_000)] and still unlocked."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "config",
+            "type": "pubkey"
+          },
+          {
+            "name": "admin",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ShareDeferred",
+      "docs": [
+        "One shareholder could not be credited this round. `owed` is their whole",
+        "earmarked balance, held in the config for them alone."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "shareholder",
+            "type": "pubkey"
+          },
+          {
+            "name": "owed",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Shareholder",
+      "docs": [
+        "One entry of the share list."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "address",
+            "type": "pubkey"
+          },
+          {
+            "name": "share_bps",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SharingConfig",
+      "docs": [
+        "Per-mint — PDA [\"sharing-config\", mint]. THE CONFIG IS THE VAULT: both",
+        "venues credit their own [\"fee_vault\", config], this program claims those as",
+        "the config (the PDA signs as the vaults' `recipient`), and the lamports sit",
+        "here above the rent-exempt floor until a distribution pays them out. A",
+        "separate System-owned vault was rejected: moving lamports config → vault by",
+        "hand and then paying out of the vault by a System CPI unbalances the",
+        "instruction.",
+        "",
+        "Allocated at exactly `CONFIG_SPACE` bytes. The fixed fields come first so",
+        "`mint` is at byte 8 + 3 for every list length.",
+        "",
+        "No instruction closes, reassigns or resizes this account, and none may be",
+        "added: the DEX takes \"pool.creator is this program's config for the mint\"",
+        "as proof of a handed-over pool."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "version",
+            "docs": [
+              "`CONFIG_VERSION`."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "docs": [
+              "`STATUS_ACTIVE`. Nothing writes another value."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "admin",
+            "docs": [
+              "The market's creator at creation. May write the list once, then holds",
+              "no power: there is no transfer, no reset key and no second writer."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "admin_revoked",
+            "docs": [
+              "False until the one `update_fee_shares_v2`; true forever after. The",
+              "write of the list and this flag are the same instruction, so \"locked\"",
+              "and \"the list is final\" cannot come apart."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "shareholders",
+            "docs": [
+              "1..=MAX_SHAREHOLDERS entries summing to `BPS`. [(admin, 10_000)] from",
+              "creation until the lock."
+            ],
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "Shareholder"
+                }
+              }
+            }
+          },
+          {
+            "name": "owed",
+            "docs": [
+              "Same length and order as `shareholders`: lamports already split to a",
+              "shareholder who could not be credited at the time (an empty or",
+              "program-owned wallet). They stay in this account, are excluded from",
+              "every later split, and go to that shareholder alone the first time it",
+              "can be paid."
+            ],
+            "type": {
+              "vec": "u64"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

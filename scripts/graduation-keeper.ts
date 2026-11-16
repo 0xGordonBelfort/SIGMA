@@ -282,6 +282,12 @@ async function main() {
       [Buffer.from("vault"), mint.toBuffer(), Buffer.from("auth")],
       LAUNCHPAD_ID
     );
+    // ["creator_handoff", mint] — the fee-sharing handover record, if the
+    // creator ever made one. `migrate` requires the address either way.
+    const [creatorHandoff] = PublicKey.findProgramAddressSync(
+      [Buffer.from("creator_handoff"), mint.toBuffer()],
+      LAUNCHPAD_ID
+    );
     const [pool] = PublicKey.findProgramAddressSync(
       [Buffer.from("pool"), mint.toBuffer()],
       DEX_ID
@@ -615,6 +621,13 @@ async function main() {
           // Migrate::treasury, APPENDED LAST (review 2026-11-01): the
           // migration-fee recipient, pinned to config.platform_treasury.
           treasury: platformTreasury,
+          // Migrate::creator_handoff, APPENDED LAST (fee sharing): REQUIRED
+          // on every migrate, handed over or not — the program reads whether
+          // a record exists there and, when one does, seeds the pool with the
+          // sharing config as its creator instead of the wallet. Seeds-bound,
+          // so Anchor would derive it; STATED so a keeper built against an
+          // older IDL fails here, loudly, rather than on chain.
+          creatorHandoff,
         } as any)
         .instruction();
       if (hookProgram) {

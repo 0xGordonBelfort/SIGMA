@@ -227,10 +227,39 @@ if (!zcIdl) {
 }
 process.env.NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID = zcIdl.address;
 
+/* ── sigma-fee-sharing (fee sharing, 2026-11-15) ─────────────────────────────
+ * docs/fee-split-pivot-2026-10-11.md §6.9. The client builds all THREE
+ * instructions of it (create_fee_sharing_config, update_fee_shares_v2,
+ * distribute_creator_fees_v2 — src/lib/feeSharing/instructions.ts), and the
+ * launchpad's buy and sell builders build AGAINST it once a market is handed
+ * over (the handoff record and the config's fee vault replace the creator's
+ * and the team's vaults in the tail). src/lib/feeSharing/pda.ts parses the id
+ * from env at module load and falls back to PublicKey.default, behind which
+ * every builder refuses with FEE_SHARING_NOT_CONFIGURED — so, as for Gold and
+ * Zero Capital above, the env is pointed at the IDL's own address BEFORE the
+ * require. The program is NOT DEPLOYED on any cluster yet; this measures the
+ * wire the client will send the day it is. */
+const fshIdl = loadIdl("sigma_fee_sharing.json");
+check(!!fshIdl, "target/idl/sigma_fee_sharing.json is present");
+if (!fshIdl) {
+  console.log("\n" + "  Cannot measure the fee sharing builders without the fee-sharing IDL. HARD FAIL, not a skip.\n" +
+              "  • Never built here: `anchor build -p sigma_fee_sharing && anchor idl build -p sigma_fee_sharing -o target/idl/sigma_fee_sharing.json`.\n" +
+              "  • On CI or a fresh checkout: target/ is git-ignored and CI only RESTORES committed files\n" +
+              "    (`git checkout -- target/idl target/deploy`), so the file was built but never committed. Commit both:\n" +
+              "      git add -f target/idl/sigma_fee_sharing.json target/deploy/sigma_fee_sharing.so\n" +
+              "    (never target/deploy/sigma_fee_sharing-keypair.json).\n");
+  process.exit(1);
+}
+process.env.NEXT_PUBLIC_SIGMA_FEE_SHARING_PROGRAM_ID = fshIdl.address;
+
 /* eslint-disable @typescript-eslint/no-var-requires */
 const lp = require("../src/lib/solana/programs");
 const goldPda = require("../src/lib/gold/pda");
 const zcPda = require("../src/lib/zerocap/pda");
+const fsh = require("../src/lib/feeSharing/instructions");
+const fshPda = require("../src/lib/feeSharing/pda");
+const fshDecode = require("../src/lib/feeSharing/decode");
+const fshConst = require("../src/lib/feeSharing/constants");
 const dex = require("../src/lib/solana/dexPrograms");
 const esc = require("../src/lib/escrow/programs");
 const bag = require("../src/lib/bagwork/escrow");
@@ -553,6 +582,20 @@ const MORE: Case[] = [
     build: () => lp.buildZerocapArmInstruction({ caller: SIGNING_CREATOR, mint: MINT }) },
   { ix: "challenge", idl: zcIdl, via: "buildZerocapChallengeInstruction",
     build: () => lp.buildZerocapChallengeInstruction({ caller: SIGNING_CREATOR, mint: MINT }) },
+  /* Fee sharing (2026-11-15, pivot §6.9) — all three instructions OF
+   * sigma_fee_sharing. create is fifteen named slots, no args, no tail (the
+   * creator signs; the config is written by the program and is NOT a
+   * transaction signer). The lock and the distribution are seven named slots
+   * each, then ONE WRITABLE ACCOUNT PER SHAREHOLDER in the list's order — a
+   * fixed tail for a fixed list, pinned as `remaining` so a builder that
+   * stopped sending the recipients cannot pass on the prefix alone. 2i pins
+   * the CONTENT of every slot and the lock's argument bytes exactly. */
+  { ix: "create_fee_sharing_config", idl: fshIdl, via: "buildCreateFeeSharingConfigInstruction",
+    build: () => fsh.buildCreateFeeSharingConfigInstruction({ mint: MINT, creator: SIGNING_CREATOR }) },
+  { ix: "update_fee_shares_v2", idl: fshIdl, remaining: 3, via: "buildUpdateFeeSharesV2Instruction (three shareholders — 50% / 33.33% / 16.67% — one writable recipient each)",
+    build: () => fsh.buildUpdateFeeSharesV2Instruction({ mint: MINT, admin: SIGNING_CREATOR, shareholders: [{ address: K(41), shareBps: 5_000 }, { address: K(42), shareBps: 3_333 }, { address: K(43), shareBps: 1_667 }] }) },
+  { ix: "distribute_creator_fees_v2", idl: fshIdl, remaining: 3, via: "buildDistributeCreatorFeesV2Instruction (the same three recipients, any payer)",
+    build: () => fsh.buildDistributeCreatorFeesV2Instruction({ mint: MINT, payer: USER, shareholders: [K(41), K(42), K(43)] }) },
 ];
 CASES.push(...MORE);
 
@@ -1289,6 +1332,264 @@ console.log("\n── 2h. Zero Capital (2026-11-06 §8.1 + the hold): the create
   }
 }
 
+console.log("\n── 2i. Fee sharing (2026-11-15, pivot §6.9): the create names THIS mint's config, record and both venue vaults; the lock and the distribution carry the shareholders in order, writable; a handed-over trade swaps the creator's and team's vaults for the handoff record and the config's vault; the layouts match the IDLs ──");
+{
+  // Section 2 measured COUNT and ROLE of the three builders. It cannot see
+  // that slot 2 is THIS mint's config rather than any writable account, that
+  // the two fee vaults are derived under two DIFFERENT program ids from the
+  // same seed bytes (swap them and both are still "writable, unsigned"), or
+  // that a handed-over trade stopped sending the vaults it no longer credits.
+  // The fee program binds every foreign slot by seeds::program, so a wrong
+  // address is refused on chain — at the creator's first click, on a
+  // one-shot path. Derived here INDEPENDENTLY of src/lib/feeSharing/pda.ts,
+  // from the seed literals and the three IDLs' own addresses.
+  try {
+    const FEE_ID = new PublicKey(fshIdl.address), LP_ID = new PublicKey(lpIdl.address), DEX_ID = new PublicKey(dexIdl.address);
+    const pda = (seeds: (Buffer | Uint8Array)[], id: PublicKey): PublicKey => PublicKey.findProgramAddressSync(seeds, id)[0];
+    const CONFIG = pda([Buffer.from("sharing-config"), MINT.toBuffer()], FEE_ID);
+    const HANDOFF = pda([Buffer.from("creator_handoff"), MINT.toBuffer()], LP_ID);
+    const SPLIT_PDA = pda([Buffer.from("split"), MINT.toBuffer()], LP_ID);
+    const SYSTEM = new PublicKey("11111111111111111111111111111111");
+    const QUOTE_LOCK = pda([Buffer.from("quote_vault"), MINT.toBuffer()], LP_ID);
+    const LP_VAULT = pda([Buffer.from("fee_vault"), CONFIG.toBuffer()], LP_ID);
+    const DEX_VAULT = pda([Buffer.from("fee_vault"), CONFIG.toBuffer()], DEX_ID);
+    check(!LP_VAULT.equals(DEX_VAULT) && fshPda.SIGMA_FEE_SHARING_PROGRAM_ID.equals(FEE_ID) && fshPda.isFeeSharingProgramConfigured(),
+      "the fee program id the client resolved is the IDL's address, and the two venue vaults of one config are two different addresses (same seed, two program ids)");
+    const addrs = fshPda.feeSharingAddresses(MINT);
+    check(addrs.config.equals(CONFIG) && addrs.creatorHandoff.equals(HANDOFF) && addrs.launchpadFeeVault.equals(LP_VAULT) && addrs.dexFeeVault.equals(DEX_VAULT)
+      && lp.deriveCreatorHandoff(MINT)[0].equals(HANDOFF)
+      && addrs.quoteLock.equals(QUOTE_LOCK) && lp.deriveNativeQuoteLock(MINT).equals(QUOTE_LOCK) && lp.deriveZerocapQuoteLock(MINT).equals(QUOTE_LOCK)
+      && !QUOTE_LOCK.equals(lp.deriveSigmaQuoteConfig(MINT)[0]),
+      "  └ feeSharingAddresses(mint) derives the config under the FEE program, the handoff record under the LAUNCHPAD, each venue's ['fee_vault', config] under THAT venue's id, and the SOL lock at the launchpad's ['quote_vault', mint] — the Zero Capital lock's address, and NOT ['quote', mint] (occupying that one would make the market read as a pair market)");
+
+    // ── create_fee_sharing_config ──
+    const create: TransactionInstruction = fsh.buildCreateFeeSharingConfigInstruction({ mint: MINT, creator: SIGNING_CREATOR });
+    const cSpec = fshIdl.instructions.find((i) => i.name === "create_fee_sharing_config")!;
+    const ci = (n: string) => cSpec.accounts.findIndex((a) => a.name === n);
+    const at = (n: string) => create.keys[ci(n)]!;
+    check(create.programId.equals(FEE_ID) && create.keys.length === 15 && fsh.CREATE_FEE_SHARING_CONFIG_ACCOUNT_COUNT === 15 && cSpec.accounts.length === 15
+      && create.data.length === 8 && Buffer.from(create.data).equals(Buffer.from(cSpec.discriminator ?? [])),
+      "  └ create: addressed to sigma_fee_sharing, fifteen named slots, a bare discriminator (no args), no remaining accounts");
+    check(ci("creator") === 0 && at("creator").pubkey.equals(SIGNING_CREATOR) && at("creator").isSigner && at("creator").isWritable
+      && ci("mint") === 1 && at("mint").pubkey.equals(MINT) && !at("mint").isWritable
+      && ci("sharing_config") === 2 && at("sharing_config").pubkey.equals(CONFIG) && at("sharing_config").isWritable && !at("sharing_config").isSigner,
+      "  └ create: slot 0 the creator signs and pays; slot 1 the mint; slot 2 is THIS mint's ['sharing-config', mint] under the fee program — writable, and NOT a transaction signer (the program signs for it in the CPI)");
+    check(at("market").pubkey.equals(lp.deriveSigmaMarket(MINT)[0]) && !at("market").isWritable
+      && at("launch_split").pubkey.equals(lp.deriveLaunchSplit(MINT)[0]) && !at("launch_split").isWritable
+      && at("big_red_state").pubkey.equals(lp.deriveBigRedState(MINT)[0]) && at("big_red_state").isWritable
+      && at("quote_config").pubkey.equals(lp.deriveSigmaQuoteConfig(MINT)[0]) && !at("quote_config").isWritable
+      && at("creator_handoff").pubkey.equals(HANDOFF) && at("creator_handoff").isWritable,
+      "  └ create: the launchpad's Market and LaunchSplit ride READ-ONLY (the split record is never written), BigRedState writable (it takes the handed-over flag), the ['quote', mint] probe read-only, the handoff record writable (the launchpad inits it)");
+    check(at("launchpad_fee_vault").pubkey.equals(LP_VAULT) && at("launchpad_fee_vault").isWritable
+      && at("dex_fee_vault").pubkey.equals(DEX_VAULT) && at("dex_fee_vault").isWritable
+      && at("dex_pool").pubkey.equals(dex.deriveDexPool(MINT)[0]) && at("dex_pool").pubkey.equals(pda([Buffer.from("pool"), MINT.toBuffer()], DEX_ID)) && at("dex_pool").isWritable
+      && at("launchpad_program").pubkey.equals(LP_ID) && at("dex_program").pubkey.equals(DEX_ID) && at("system_program").pubkey.equals(SYSTEM),
+      "  └ create: the LAUNCHPAD's vault of the config, then the DEX's, then the DEX pool (named whether or not the market migrated), then the three programs");
+    check(ci("quote_lock") === 14 && at("quote_lock").pubkey.equals(QUOTE_LOCK) && at("quote_lock").isWritable && !at("quote_lock").isSigner,
+      "  └ create: slot 14, LAST, is THIS mint's ['quote_vault', mint] under the launchpad — writable (the handover creates the NativeQuoteLock there, or finds a Zero Capital launch's), unsigned: the account init_quote_config must `init`, taken so a shared market stays on SOL",
+      `slot=${ci("quote_lock")} ${create.keys[14]?.pubkey.toBase58().slice(0, 8)}… want ${QUOTE_LOCK.toBase58().slice(0, 8)}… writable=${create.keys[14]?.isWritable}`);
+    // The CPI inside it. A program cannot add privileges in a CPI: every
+    // account the launchpad's hand_over_creator_fees declares writable must
+    // already be writable on the fee program's create, slot for slot by name
+    // (only recipient_fee_vault is renamed). A read-only one fails the CPI
+    // with a privilege-escalation error that names neither program's bug.
+    const hSpec = lpIdl.instructions.find((i) => i.name === "hand_over_creator_fees");
+    const rename: Record<string, string> = { recipient_fee_vault: "launchpad_fee_vault" };
+    const escalations = (hSpec?.accounts ?? []).filter((a) => {
+      const k = create.keys[ci(rename[a.name] ?? a.name)];
+      return !k || (!!a.writable && !k.isWritable);
+    }).map((a) => a.name);
+    check(!!hSpec && hSpec.accounts.length === 14 && hSpec.accounts[13]?.name === "quote_lock" && !!hSpec.accounts[13]?.writable && (hSpec.args ?? []).length === 0 && escalations.length === 0
+      && hSpec.accounts.filter((a) => a.signer).map((a) => a.name).join(",") === "creator,sharing_config",
+      "  └ and it covers the launchpad's hand_over_creator_fees: all fourteen of its accounts (quote_lock last, writable) are among the create's, every one it writes is writable there, and its two signers are the creator (signs the transaction) and the config (signed by the fee program) — no client builds the handover directly",
+      `not covered / would escalate: ${escalations.join(", ")}`);
+    check(typeof lp.buildHandOverCreatorFeesInstruction === "undefined",
+      "  └ (the launchpad module exports no hand_over_creator_fees builder — the instruction is unreachable without the fee program's signature, so a direct builder would be a wire that can only fail)");
+
+    // ── update_fee_shares_v2 (the lock) and distribute_creator_fees_v2 ──
+    const HOLDERS = [{ address: K(41), shareBps: 5_000 }, { address: K(42), shareBps: 3_333 }, { address: K(43), shareBps: 1_667 }];
+    const lock: TransactionInstruction = fsh.buildUpdateFeeSharesV2Instruction({ mint: MINT, admin: SIGNING_CREATOR, shareholders: HOLDERS });
+    const dist: TransactionInstruction = fsh.buildDistributeCreatorFeesV2Instruction({ mint: MINT, payer: USER, shareholders: HOLDERS.map((h) => h.address) });
+    const six = (ix: TransactionInstruction): boolean =>
+      ix.keys[1]!.pubkey.equals(CONFIG) && ix.keys[1]!.isWritable && !ix.keys[1]!.isSigner
+      && ix.keys[2]!.pubkey.equals(LP_VAULT) && ix.keys[2]!.isWritable
+      && ix.keys[3]!.pubkey.equals(DEX_VAULT) && ix.keys[3]!.isWritable
+      && ix.keys[4]!.pubkey.equals(LP_ID) && !ix.keys[4]!.isWritable
+      && ix.keys[5]!.pubkey.equals(DEX_ID) && !ix.keys[5]!.isWritable
+      && ix.keys[6]!.pubkey.equals(SYSTEM);
+    const tailIs = (ix: TransactionInstruction): boolean => {
+      const tail = ix.keys.slice(7);
+      return tail.length === HOLDERS.length && tail.every((k, i) => k.pubkey.equals(HOLDERS[i]!.address) && k.isWritable && !k.isSigner);
+    };
+    check(fsh.FEE_SHARES_NAMED_ACCOUNT_COUNT === 7 && lock.programId.equals(FEE_ID) && lock.keys[0]!.pubkey.equals(SIGNING_CREATOR) && lock.keys[0]!.isSigner && lock.keys[0]!.isWritable && six(lock) && tailIs(lock),
+      "  └ lock: the admin signs and is WRITABLE (they are paid everything accrued before the lock); then the config, the launchpad's vault, the DEX's vault and the three programs; then one account per shareholder IN THE LIST'S ORDER, each writable and unsigned");
+    const wantArgs = Buffer.alloc(4 + HOLDERS.length * 34);
+    wantArgs.writeUInt32LE(HOLDERS.length, 0);
+    HOLDERS.forEach((h, i) => { h.address.toBuffer().copy(wantArgs, 4 + i * 34); wantArgs.writeUInt16LE(h.shareBps, 4 + i * 34 + 32); });
+    const lockSpec = fshIdl.instructions.find((i) => i.name === "update_fee_shares_v2")!;
+    const shType = fshIdl.types?.find((t) => t.name === "Shareholder");
+    check(Buffer.from(lock.data.subarray(0, 8)).equals(Buffer.from(lockSpec.discriminator ?? [])) && Buffer.from(lock.data.subarray(8)).equals(wantArgs)
+      && JSON.stringify(lockSpec.args) === JSON.stringify([{ name: "shareholders", type: { vec: { defined: { name: "Shareholder" } } } }])
+      && JSON.stringify(shType?.type.fields?.map((f) => ({ name: f.name, type: f.type }))) === JSON.stringify([{ name: "address", type: "pubkey" }, { name: "share_bps", type: "u16" }]),
+      `  └ lock: the data is the discriminator, a u32 count, then address + u16 share per entry (${8 + wantArgs.length} bytes for three) — EXACT, where 2c could only give a Vec a lower bound`,
+      `got ${lock.data.length} bytes; args ${JSON.stringify(lockSpec.args)}; Shareholder ${JSON.stringify(shType?.type.fields)}`);
+    check(dist.programId.equals(FEE_ID) && dist.keys[0]!.pubkey.equals(USER) && dist.keys[0]!.isSigner && !dist.keys[0]!.isWritable && six(dist) && tailIs(dist) && dist.data.length === 8,
+      "  └ distribute: the payer signs and is NOT writable (it carries no authority and is never credited); the same six; every shareholder in the config's order, writable — a read-only recipient is a hard error on chain, never a deferral; a bare discriminator");
+    const throws = (f: () => unknown): boolean => { try { f(); return false; } catch { return true; } };
+    const eleven = Array.from({ length: 11 }, (_, i) => ({ address: K(60 + i), shareBps: 1 }));
+    check(throws(() => fsh.buildUpdateFeeSharesV2Instruction({ mint: MINT, admin: SIGNING_CREATOR, shareholders: [] }))
+      && throws(() => fsh.buildUpdateFeeSharesV2Instruction({ mint: MINT, admin: SIGNING_CREATOR, shareholders: eleven }))
+      && throws(() => fsh.buildUpdateFeeSharesV2Instruction({ mint: MINT, admin: SIGNING_CREATOR, shareholders: [{ address: K(41), shareBps: 0 }] }))
+      && throws(() => fsh.buildUpdateFeeSharesV2Instruction({ mint: MINT, admin: SIGNING_CREATOR, shareholders: [{ address: K(41), shareBps: 65_536 }] })),
+      "  └ and the lock builder refuses a list the wire cannot carry — empty, eleven entries, a zero share, a share past u16 — before a transaction exists (the one write cannot be retried)");
+
+    // ── A handed-over TRADE (the launchpad's buy and sell) ──
+    // 2f pins the ordinary tails and is untouched: with no `handoff` the
+    // builders must go out byte for byte as before. With one, the program
+    // pays the WHOLE leg to the launchpad's ["fee_vault", handoff.recipient]
+    // and refuses a trade that hides the record (HandoffAccountsMissing 6119),
+    // so the record (read-only) and that vault (writable) are appended, and
+    // the creator's and the team's vaults — which no arm of a handed-over
+    // trade credits — are gone. The split record and the Gold pair STAY: the
+    // SplitMissing check and the hook run before the handed-over arm.
+    const base = { mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR };
+    const handoff = { mint: MINT, recipient: CONFIG, bump: 255 };
+    const declaredBuy = lpIdl.instructions.find((i) => i.name === "buy")!.accounts.length;
+    const declaredSell = lpIdl.instructions.find((i) => i.name === "sell")!.accounts.length;
+    const creatorVault: PublicKey = lp.deriveFeeVault(CREATOR)[0];
+    const teamVault: PublicKey = lp.deriveFeeVault(TEAM_WALLET)[0];
+    const same = (a: TransactionInstruction, b: TransactionInstruction): boolean =>
+      a.keys.length === b.keys.length && a.keys.every((k, i) => k.pubkey.equals(b.keys[i]!.pubkey) && k.isSigner === b.keys[i]!.isSigner && k.isWritable === b.keys[i]!.isWritable)
+      && Buffer.from(a.data).equals(Buffer.from(b.data));
+    for (const [label, split] of [["dev 50", SPLIT_DEV], ["team 10", SPLIT_TEAM]] as const) {
+      const pairs: [string, TransactionInstruction, TransactionInstruction, TransactionInstruction, number][] = [
+        [`buy (${label})`,
+          lp.buildBuyInstruction({ ...base, solIn: 1n, minTokensOut: 0n, proof: [], split }),
+          lp.buildBuyInstruction({ ...base, solIn: 1n, minTokensOut: 0n, proof: [], split, handoff: null }),
+          lp.buildBuyInstruction({ ...base, solIn: 1n, minTokensOut: 0n, proof: [], split, handoff }), declaredBuy],
+        [`sell (${label})`,
+          lp.buildSellInstruction({ ...base, tokensIn: 1n, minSolOut: 0n, split }),
+          lp.buildSellInstruction({ ...base, tokensIn: 1n, minSolOut: 0n, split, handoff: null }),
+          lp.buildSellInstruction({ ...base, tokensIn: 1n, minSolOut: 0n, split, handoff }), declaredSell],
+      ];
+      for (const [name, plain, withNull, handed, declared] of pairs) {
+        check(same(plain, withNull), `${name}: \`handoff: null\` is byte for byte the trade with no handoff — a market that was never handed over is unaffected`);
+        const tail = handed.keys.slice(declared);
+        const prefixSame = handed.keys.slice(0, declared).every((k, i) => k.pubkey.equals(plain.keys[i]!.pubkey) && k.isSigner === plain.keys[i]!.isSigner && k.isWritable === plain.keys[i]!.isWritable);
+        const has = (pk: PublicKey) => handed.keys.some((k) => k.pubkey.equals(pk));
+        check(prefixSame && Buffer.from(handed.data).equals(Buffer.from(plain.data)) && tail.length === 5
+          && tail[0]!.pubkey.equals(SPLIT_PDA) && !tail[0]!.isWritable
+          && tail[1]!.pubkey.equals(goldPda.goldConfigPda(MINT)) && tail[2]!.pubkey.equals(goldPda.goldVaultPda(MINT))
+          && tail[3]!.pubkey.equals(HANDOFF) && !tail[3]!.isWritable && !tail[3]!.isSigner
+          && tail[4]!.pubkey.equals(LP_VAULT) && tail[4]!.isWritable && !tail[4]!.isSigner
+          && !has(creatorVault) && !has(teamVault) && !has(DEX_VAULT),
+          `${name}, HANDED OVER: the declared ${declared} slots and the data are unchanged (the deployed trade wire did not move); the tail is the split record, the Gold pair, the ['creator_handoff', mint] record (read-only) and the LAUNCHPAD's ['fee_vault', config] (writable) — the creator's and the team's vaults are gone`,
+          `tail=${tail.map((k) => `${k.pubkey.toBase58().slice(0, 6)}…${k.isWritable ? "w" : "-"}`).join(" ")}`);
+      }
+    }
+
+    // ── The appended slots no client builds ──
+    // migrate gained ONE required account, last (+creator_handoff).
+    // init_quote_config gained NONE: it is deployed, its nine accounts are
+    // frozen (verify-quote-registry §13c), and the handover closes it by
+    // occupying its quote vault instead — pinned here at nine so a tenth
+    // cannot come back through this file. src/ exports a builder for neither
+    // (the keeper and the localnet suites call them through Anchor, which
+    // verify-caller-accounts reads), so there is no positional key list here
+    // to drift — pinned, so the day one appears §3 demands its case and this
+    // line says which slot it must end with.
+    const tailOf = (name: string) => { const a = lpIdl.instructions.find((i) => i.name === name)?.accounts ?? []; return { n: a.length, last: a[a.length - 1] }; };
+    const mig = tailOf("migrate"), iqc = tailOf("init_quote_config");
+    check(mig.n === 20 && mig.last?.name === "creator_handoff" && !mig.last.writable && !mig.last.signer && !mig.last.optional
+      && iqc.n === 9 && iqc.last?.name === "system_program" && !(lpIdl.instructions.find((i) => i.name === "init_quote_config")?.accounts ?? []).some((a) => a.name === "big_red_state")
+      && Object.keys(lp).filter((k) => /^build.*(Migrate|InitQuoteConfig).*Instruction$/.test(k)).length === 0,
+      "migrate ends with a REQUIRED read-only creator_handoff (20 slots); init_quote_config is the NINE accounts it was deployed with, ending in system_program, no big_red_state (its wire is frozen — the handover squats its quote vault) — and the client module exports a builder for neither, so no hand-rolled key list is one slot short",
+      `migrate ${mig.n}/${mig.last?.name} init_quote_config ${iqc.n}/${iqc.last?.name}`);
+
+    // ── The layouts the client decodes ──
+    const scalar: Record<string, number> = { pubkey: 32, u64: 8, i64: 8, u32: 4, u16: 2, u8: 1, bool: 1 };
+    const camel = (s: string) => s.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+    /** Offsets of the struct's fields up to and INCLUDING the first
+     *  variable-length one (whose offset is still fixed); null if the type is
+     *  missing. `fixed` is the byte count when every field was scalar. */
+    const layoutOf = (idl: Idl, typeName: string): { offsets: Record<string, number>; fixed: number | null; rest: string[] } | null => {
+      const t = idl.types?.find((x) => x.name === typeName);
+      if (!t || t.type.kind !== "struct") return null;
+      let at = 8;
+      const offsets: Record<string, number> = {};
+      const fields = t.type.fields ?? [];
+      for (let i = 0; i < fields.length; i++) {
+        const f = fields[i]!;
+        offsets[camel(f.name)] = at;
+        const w = typeof f.type === "string" ? scalar[f.type] : undefined;
+        if (w === undefined) return { offsets, fixed: null, rest: fields.slice(i + 1).map((x) => x.name) };
+        at += w;
+      }
+      return { offsets, fixed: at, rest: [] };
+    };
+    const cfgLayout = layoutOf(fshIdl, "SharingConfig");
+    const cfgType = fshIdl.types?.find((t) => t.name === "SharingConfig");
+    const rustFeeConsts = fs.readFileSync(path.join(ROOT, "programs/sigma-fee-sharing/src/constants.rs"), "utf8");
+    const rustNum = (name: string) => Number((new RegExp(`^pub const ${name}: \\w+ = ([0-9_]+);`, "m").exec(rustFeeConsts)?.[1] ?? "NaN").replace(/_/g, ""));
+    check(!!cfgLayout && cfgLayout.fixed === null && JSON.stringify(cfgLayout.offsets) === JSON.stringify(fshDecode.SHARING_CONFIG_OFFSETS)
+      && JSON.stringify(cfgLayout.rest) === JSON.stringify(["owed"])
+      && JSON.stringify(cfgType?.type.fields?.slice(-2).map((f) => ({ name: f.name, type: f.type }))) === JSON.stringify([{ name: "shareholders", type: { vec: { defined: { name: "Shareholder" } } } }, { name: "owed", type: { vec: "u64" } }])
+      && cfgLayout.offsets.mint === 11,
+      "SharingConfig: the client's seven offsets equal the IDL's field order (bump 8, version 9, status 10, mint 11 — where the DEX's fallback reader would look — admin 43, admin_revoked 75, the shareholders vector at 76), followed by exactly one more field, the owed vector",
+      `idl=${JSON.stringify(cfgLayout)} client=${JSON.stringify(fshDecode.SHARING_CONFIG_OFFSETS)}`);
+    check(fshConst.SHARING_CONFIG_SPACE === 1024 && rustNum("CONFIG_SPACE") === 1024 && fshConst.MAX_SHAREHOLDERS === 10 && rustNum("MAX_SHAREHOLDERS") === 10
+      && fshConst.SHARE_BPS_TOTAL === 10_000 && rustNum("BPS") === 10_000
+      && 8 + 3 + 32 + 32 + 1 + 4 + fshConst.MAX_SHAREHOLDERS * 34 + 4 + fshConst.MAX_SHAREHOLDERS * 8 <= fshConst.SHARING_CONFIG_SPACE,
+      "  └ and the client's three figures are the program's: a 1024-byte config (CONFIG_SPACE), at most 10 shareholders (MAX_SHAREHOLDERS), shares out of 10,000 (BPS) — and the longest list still fits the allocation",
+      `client ${fshConst.SHARING_CONFIG_SPACE}/${fshConst.MAX_SHAREHOLDERS}/${fshConst.SHARE_BPS_TOTAL} rust ${rustNum("CONFIG_SPACE")}/${rustNum("MAX_SHAREHOLDERS")}/${rustNum("BPS")}`);
+    const cfgDisc = fshIdl.accounts?.find((a) => a.name === "SharingConfig")?.discriminator ?? [];
+    // Executed, not read: a config serialized the way the program writes it
+    // must come back out of the client's decoder field for field.
+    const raw = Buffer.alloc(fshConst.SHARING_CONFIG_SPACE);
+    Buffer.from(cfgDisc).copy(raw, 0);
+    raw[8] = 254; raw[9] = 1; raw[10] = 0;
+    MINT.toBuffer().copy(raw, 11); SIGNING_CREATOR.toBuffer().copy(raw, 43); raw[75] = 1;
+    raw.writeUInt32LE(HOLDERS.length, 76);
+    HOLDERS.forEach((h, i) => { h.address.toBuffer().copy(raw, 80 + i * 34); raw.writeUInt16LE(h.shareBps, 80 + i * 34 + 32); });
+    const owedAt = 80 + HOLDERS.length * 34;
+    raw.writeUInt32LE(HOLDERS.length, owedAt);
+    [0n, 7n, 2n ** 63n].forEach((o, i) => raw.writeBigUInt64LE(o, owedAt + 4 + i * 8));
+    const decoded = fshDecode.decodeSharingConfigAccount(raw);
+    check(cfgDisc.length === 8 && Buffer.from(cfgDisc).equals(Buffer.from(fshDecode.SHARING_CONFIG_ACCOUNT_DISCRIMINATOR))
+      && !!decoded && decoded.bump === 254 && decoded.version === 1 && decoded.status === 0 && decoded.mint.equals(MINT) && decoded.admin.equals(SIGNING_CREATOR) && decoded.adminRevoked === true
+      && decoded.shareholders.length === 3 && decoded.shareholders.every((s: { address: PublicKey; shareBps: number }, i: number) => s.address.equals(HOLDERS[i]!.address) && s.shareBps === HOLDERS[i]!.shareBps)
+      && JSON.stringify(decoded.owed.map(String)) === JSON.stringify(["0", "7", String(2n ** 63n)])
+      && fshDecode.decodeSharingConfigAccount(raw.subarray(0, 1023)) === null
+      && fshDecode.decodeSharingConfigAccount(Buffer.concat([Buffer.from([0]), raw.subarray(1)])) === null,
+      "  └ the account discriminator the client pins is the IDL's, and a locked three-shareholder config written the way the program writes it decodes field for field — the lock flag, the list in order, the earmarks as u64 — while 1023 bytes or a foreign discriminator decode to null");
+    const hoLayout = layoutOf(lpIdl, "CreatorHandoff");
+    const hoDisc = lpIdl.accounts?.find((a) => a.name === "CreatorHandoff")?.discriminator ?? [];
+    const hoRaw = Buffer.concat([Buffer.from(hoDisc), MINT.toBuffer(), CONFIG.toBuffer(), Buffer.from([253])]);
+    const ho = lp.decodeCreatorHandoffAccount(hoRaw);
+    check(!!hoLayout && hoLayout.fixed === 73 && lp.CREATOR_HANDOFF_ACCOUNT_SIZE === 73 && JSON.stringify(hoLayout.offsets) === JSON.stringify({ mint: 8, recipient: 40, bump: 72 })
+      && hoDisc.length === 8 && !!ho && ho.mint.equals(MINT) && ho.recipient.equals(CONFIG) && ho.bump === 253
+      && lp.decodeCreatorHandoffAccount(hoRaw.subarray(0, 72)) === null,
+      "CreatorHandoff is 73 bytes (mint 8, recipient 40, bump 72) in the launchpad IDL and the client decodes exactly that, by the IDL's discriminator — the recipient it reads is what the trade builders derive the vault from",
+      `idl=${JSON.stringify(hoLayout)} client size ${lp.CREATOR_HANDOFF_ACCOUNT_SIZE}`);
+    // The flag. BigRedState's layout did not move; the VALUE u16::MAX at the
+    // buyback_bps offset is what every trade reads as "handed over".
+    const brLayout = layoutOf(lpIdl, "BigRedState");
+    const brDisc = lpIdl.accounts?.find((a) => a.name === "BigRedState")?.discriminator ?? [];
+    const rustLpConsts = fs.readFileSync(path.join(ROOT, "programs/sigma-launchpad/src/constants.rs"), "utf8");
+    const brRaw = (bps: number, enabled: number) => { const b = Buffer.alloc(53); Buffer.from(brDisc).copy(b, 0); MINT.toBuffer().copy(b, 8); b[40] = enabled; b.writeUInt16LE(bps, 41); b[52] = 255; return b; };
+    const handed = lp.decodeBigRedStateAccount(brRaw(65_535, 0)), armed = lp.decodeBigRedStateAccount(brRaw(10_000, 1));
+    check(!!brLayout && brLayout.fixed === 53 && brLayout.offsets.buybackBps === 41 && brLayout.offsets.enabled === 40
+      && /^pub const BIG_RED_HANDED_OVER_SENTINEL: u16 = u16::MAX;/m.test(rustLpConsts) && fshConst.BIG_RED_HANDED_OVER_SENTINEL === 0xffff
+      && !!handed && handed.handedOver === true && handed.enabled === false && !!armed && armed.handedOver === false && armed.buybackBps === 10_000
+      && fshConst.isCreatorFeesHandedOver(65_535) && !fshConst.isCreatorFeesHandedOver(10_000) && !fshConst.isCreatorFeesHandedOver(0)
+      && fshConst.displayableBuybackBps(65_535) === null && fshConst.displayableBuybackBps(2_500) === 2_500,
+      "the handed-over flag is BigRedState.buyback_bps (offset 41, a 53-byte account that did not change) == u16::MAX — the launchpad's BIG_RED_HANDED_OVER_SENTINEL and the client's 65,535 — decoded as `handedOver`, and never rendered as a buyback share (a full-scale 10,000 is not the flag)",
+      `idl=${JSON.stringify(brLayout)} handed=${JSON.stringify(handed && { h: handed.handedOver, e: handed.enabled })}`);
+  } catch (e) {
+    check(false, "2i ran without throwing", String((e as Error).stack ?? e));
+  }
+}
+
 console.log("\n── 3. The comparison is not vacuous ──");
 check(compared > 0, `${compared} builder(s) were actually built and compared`);
 {
@@ -1320,6 +1621,10 @@ check(compared > 0, `${compared} builder(s) were actually built and compared`);
     { label: "bounty-escrow", mod: bag, re: /^ix[A-Z]/ },
     { label: "diamonds", mod: dia, re: /^build.*Ix$/ },
     { label: "marketing bolt-on (launchpad)", mod: mkt, re: /^ix[A-Z]/ },
+    // Fee sharing's own module, in the launchpad's naming convention. Listed
+    // so a fourth builder there cannot go out unmeasured (the fee program
+    // itself is pinned to three instructions by verify-fee-invariants §4e).
+    { label: "fee sharing", mod: fsh, re: /^build.*Instruction$/ },
   ];
   let totalExported = 0;
   for (const m of MODULES) {
@@ -1339,8 +1644,8 @@ check(compared > 0, `${compared} builder(s) were actually built and compared`);
         : `  └ ${missing.length} exported builder(s) are NOT covered`,
       missing.join(", ") + "\n        Add a case to CASES/MORE in scripts/verify-client-ordinals.ts.");
   }
-  check(totalExported >= 24, `${totalExported} builder(s) enumerated across ${MODULES.length} modules`,
-    `expected at least the 24 that existed when this was written; a smaller number ` +
+  check(totalExported >= 27, `${totalExported} builder(s) enumerated across ${MODULES.length} modules`,
+    `expected at least the 24 that existed when this was written plus fee sharing's three; a smaller number ` +
     `means a module stopped being enumerated.`);
 }
 

@@ -311,6 +311,13 @@ pub struct QuoteConfig {
 /// `create_launch_bagwork` and by nothing else. It holds no value and has no
 /// reader: its EXISTENCE AT THAT ADDRESS is the entire mechanism.
 ///
+/// (Since then two more instructions leave one, for the same reason — the
+/// market must stay lamport-denominated for life: `create_launch_zerocap` at
+/// birth, and `hand_over_creator_fees` on a market whose creator leg goes to a
+/// SOL-only sharing config. The handover creates it by hand rather than with
+/// `init`, because a Zero Capital market it hands over already has one; see
+/// `ensure_quote_lock`. Same address, same bytes, same effect.)
+///
 /// ⚠️ IT SQUATS THE ADDRESS `init_quote_config` MUST CREATE. That instruction's
 /// `quote_vault` slot is Anchor `init` on ["quote_vault", mint]. An `init` on an
 /// address that already holds DATA under a NON-SYSTEM OWNER fails inside the
@@ -435,5 +442,32 @@ pub struct LaunchSplit {
     pub team_bps: u16,
     pub dev_bps: u16,
     pub holders_bps: u16,
+    pub bump: u8,
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Fee sharing (founder, 2026-11-15). APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// ["creator_handoff", mint] — the market's WHOLE creator leg (team + dev +
+/// holders cuts) is paid to `recipient` from the moment this exists.
+/// `recipient` is the fee-sharing program's config for the mint; the lamports
+/// accrue in this program's ["fee_vault", recipient], which only that config
+/// can drain (`claim_fee_vault` needs its signature).
+///
+/// Written once by `hand_over_creator_fees` (`init`) and never again: no
+/// setter, no close, so a handover cannot be undone or repointed. The flag a
+/// trade reads is NOT this account's existence — a remaining account can be
+/// omitted — but `BigRedState.buyback_bps == BIG_RED_HANDED_OVER_SENTINEL`;
+/// this record only says where the leg goes, and a handed-over trade without
+/// it is refused (`HandoffAccountsMissing`).
+#[account]
+#[derive(InitSpace)]
+pub struct CreatorHandoff {
+    /// The launch mint. Redundant with the seed, kept so a decoded account is
+    /// self-describing and re-checked against `market.mint` on the trade path.
+    pub mint: Pubkey,
+    /// Who receives the leg: the fee program's ["sharing-config", mint].
+    pub recipient: Pubkey,
     pub bump: u8,
 }

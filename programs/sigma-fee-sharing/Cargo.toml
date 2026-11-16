@@ -1,0 +1,38 @@
+[package]
+name = "sigma-fee-sharing"
+version = "0.1.0"
+description = "Sigma fee sharing — a launch's whole creator leg handed to a per-mint config: the creator opens it (the launchpad's `hand_over_creator_fees`, config PDA signing), writes the share list exactly once (that write is the lock), and anyone sweeps both venues' fee vaults into the config and pays the shareholders"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "sigma_fee_sharing"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = "0.31.1"
+# SOL only — no token account is ever touched here and no source line names
+# this crate. It is listed for ONE reason: `idl-build` above must switch on
+# `anchor-spl/idl-build`. Cargo unifies features, so this crate's
+# `anchor-lang/idl-build` also recompiles the launchpad and the DEX (linked
+# below) with IDL generation on, and their `InterfaceAccount<Mint>` /
+# `TokenAccount` slots then need anchor-spl's IDL impls. Without this line
+# `anchor idl build -p sigma_fee_sharing` fails inside sigma-dex with
+# "no associated function `create_type` found for `Mint`".
+anchor-spl = "0.31.1"
+# The handover (`hand_over_creator_fees`, the config PDA signs) and the sweep
+# of the launchpad's ["fee_vault", config] (`claim_fee_vault`). This is the
+# FIRST crate to link the launchpad with `cpi`; nothing links this one, and
+# neither venue may — they pin this program's id as a literal instead, because
+# the reverse edge is a cycle. Any launchpad or DEX change shifts this .so.
+sigma-launchpad = { path = "../sigma-launchpad", features = ["cpi"] }
+# The sweep of the DEX's ["fee_vault", config] — where the whole leg accrues
+# once the market has graduated.
+sigma-dex = { path = "../sigma-dex", features = ["cpi"] }

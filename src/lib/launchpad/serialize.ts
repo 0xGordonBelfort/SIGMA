@@ -12,6 +12,7 @@ import type { TokenLaunch } from "@prisma/client";
 
 import { raisedNativeWhole } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
+import { displayableBuybackBps } from "@/lib/feeSharing/constants";
 
 export interface LaunchCardData {
   mint: string;
@@ -287,7 +288,11 @@ export function serializeForCard(row: CardLaunchRow): LaunchCardData {
     quoteAssetKey: row.quoteAssetKey,
     // Pass-through, nullable. A null split is "not recorded", and the panel
     // that used to print 50 for it now has to say so.
-    bigRedBuybackBps: row.bigRedBuybackBps,
+    // The DB mirror only ever holds a real share (the write routes bound it
+    // and the chain sync stores null when Big Red is off), but the field it
+    // mirrors carries the handed-over flag on a shared market — never let
+    // that value through as a figure.
+    bigRedBuybackBps: displayableBuybackBps(row.bigRedBuybackBps),
     goldHourUtc: row.goldHourUtc,
     // Only when the read included the relation, so every caller that does
     // not keeps serializing exactly the payload it did.

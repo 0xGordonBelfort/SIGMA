@@ -526,7 +526,9 @@ async function main(): Promise<void> {
   // once more, same rule.
   // 2026-11-14: sigma_nft_auction appended after sigma_zerocap (escrowed
   // mpl-core auctions, docs/auction-settlement-scope-2026-11-14.md) — same rule.
-  check(!!read("scripts/test-localnet.sh")?.includes("sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty sigma_zerocap sigma_nft_auction)"), "scripts/test-localnet.sh PROGRAM_NAMES includes sigma_gold");
+  // 2026-11-15: sigma_fee_sharing appended after sigma_nft_auction (the fee
+  // sharing program, tests/fee-sharing.ts) — same rule.
+  check(!!read("scripts/test-localnet.sh")?.includes("sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty sigma_zerocap sigma_nft_auction sigma_fee_sharing)"), "scripts/test-localnet.sh PROGRAM_NAMES includes sigma_gold");
   check(!!read("scripts/verify-caller-accounts.ts")?.includes('"sigma_gold"'), "scripts/verify-caller-accounts.ts IDL_NAMES includes sigma_gold");
   // package.json is outside this gate's owner's set: reported, not failed,
   // with the exact line the orchestrator adds.

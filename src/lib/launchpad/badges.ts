@@ -443,6 +443,59 @@ export function badgeInfoFor(
   return BADGE_INFO[badge];
 }
 
+/* ── A HANDED-OVER coin (fee sharing, 2026-11-15) ──────────────────────────
+ * The creator of a launch may hand the market's WHOLE creator leg to a locked
+ * fee sharing list. From that transaction the chain pays the leg to the list
+ * and nothing else: the team wallet is no longer paid and the holders share
+ * stops reflecting from new trades (what was already reflected stays
+ * claimable). The row's stored split still describes the launch as it was
+ * created, so every trader- or holder-facing surface that knows a coin is
+ * handed over (src/lib/feeSharing/useHandedOver.ts) prints THESE instead of
+ * the split.
+ *
+ * THE HOUR (founder, 2026-11-15, second round). A handed-over coin that has a
+ * creator's hour waives the WHOLE creator fee inside it — the trader keeps
+ * it, the list is paid nothing for those trades — and charges the full total
+ * outside it. A handed-over coin with no hour never discounts. The sentences
+ * below say both, because the badge popover does not know which coin it is
+ * on; a surface that does know the hour says the figure
+ * (`handedOverHourFeeLabelFor`). */
+
+/** What a trade costs inside the creator's hour on a HANDED-OVER coin: the
+ *  total less the WHOLE creator leg — Sigma's take plus the liquidity leg.
+ *  Derived from the tier table, never typed. */
+export function handedOverHourFeeLabelFor(chain: BadgeChain): string {
+  const t = bondingTierFor(chain);
+  return feeLabel(t.totalBps - t.split.creator);
+}
+
+/** What a trader or holder is told in place of the split. */
+export const HANDED_OVER_INFO = `The creator handed this coin's whole creator fee to a locked fee sharing list. The team wallet and holders are no longer paid from new trades; rewards holders already earned stay claimable. Outside the creator's hour the ${TRADE_FEE_LABEL} total is unchanged. In the creator's hour, on a coin that has one, the creator fee is waived and the trader keeps it.`;
+
+/** The same, for a surface that KNOWS the coin has no creator's hour. */
+export const HANDED_OVER_NO_HOUR_INFO = `The creator handed this coin's whole creator fee to a locked fee sharing list. The team wallet and holders are no longer paid from new trades; rewards holders already earned stay claimable. This coin has no creator's hour, so the ${TRADE_FEE_LABEL} total is unchanged at every hour.`;
+
+/** The fee row's note while the hour is waiving the leg. */
+export const HANDED_OVER_WAIVED_NOTE = "→ waived this hour";
+
+/** The creator-leg row of a fee breakdown: one recipient, the whole leg. */
+export const HANDED_OVER_FEE_ROW_LABEL = "Creator fees (shared)";
+
+/** Who that row pays, where a surface names the recipient. */
+export const HANDED_OVER_RECIPIENT_NOTE = "Shared by a locked fee sharing list";
+
+/** The popover sentence for a resolved badge on a handed-over coin — used in
+ *  place of `badgeInfoFor`. Split: the handed-over sentence alone. Zero
+ *  Capital: the grant is untouched by a handover, so its sentence stays and
+ *  the handed-over one follows, saying the split it mentions no longer pays.
+ *  Big Red cannot be armed on a handed-over market; its copy is returned as
+ *  is for completeness. */
+export function handedOverBadgeInfo(badge: TokenContractBadge): string {
+  if (badge === "split") return HANDED_OVER_INFO;
+  if (badge === "zeroCap") return `${BADGE_INFO.zeroCap} That split no longer pays. ${HANDED_OVER_INFO}`;
+  return BADGE_INFO[badge];
+}
+
 /** Exposed for the gate: the Sigma-take rule above, as the label fees.ts prints. */
 export function sigmaFeeLabelFor(chain: BadgeChain): string {
   return feeLabel(sigmaBpsFor(chain));

@@ -320,6 +320,10 @@ async function main() {
     // Migrate::treasury, APPENDED LAST (review 2026-11-01): the migration-fee
     // recipient, pinned to config.platform_treasury.
     treasury: payer.publicKey,
+    // Migrate::creator_handoff, APPENDED LAST (fee sharing): required on every
+    // migrate. This market was never handed over, so nothing lives there and
+    // the pool is seeded with the creator's wallet, as before.
+    creatorHandoff: PublicKey.findProgramAddressSync([Buffer.from("creator_handoff"), mint.toBuffer()], LAUNCHPAD_ID)[0],
     } as any)
     .rpc();
   const p: any = await dexAccounts.pool.fetch(pool);

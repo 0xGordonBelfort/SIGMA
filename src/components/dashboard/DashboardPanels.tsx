@@ -74,9 +74,11 @@ import {
   CONTRACT_GLYPHS,
   MARKETING_GLYPH,
   goldHourFeeLabelFor,
+  handedOverHourFeeLabelFor,
   splitFromFeatures,
   resolveTokenBadges,
 } from "@/lib/launchpad/badges";
+import { useHandedOver } from "@/lib/feeSharing/useHandedOver";
 // The pair asset's symbol for a quote market's figures — resolved from the
 // mint the chain's QuoteConfig names, never from the DB's quoteAssetKey.
 import { quoteAssetsFor } from "@/lib/launchpad/quoteAssets";
@@ -91,6 +93,8 @@ import {
 import type { DashboardTab } from "./DashboardTabs";
 import { CONTRACT_READ_BACK_LABEL, bigRedNotOffered, contractReadBack } from "@/lib/dashboard/readBack";
 import { ZeroCapGrantCard } from "@/components/dashboard/ZeroCapGrantCard";
+import { FeeShareSetup } from "@/components/feeSharing/FeeShareSetup";
+import { FEE_SHARING_BIG_RED_UNAVAILABLE_COPY, isFeeSharingProgramConfiguredRaw } from "@/lib/feeSharing/constants";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /* ── Local formatters ──────────────────────────────────────────────── */
@@ -859,6 +863,19 @@ function BigRedCard({
         />
       )}
 
+      {/* Fee sharing lives beside Big Red because the two exclude each other
+          on chain: a creator who skipped the post-launch step sets it up
+          here, and anyone can distribute a locked list. Solana only; its
+          state is read from the chain by the component itself, and a change
+          there re-reads this card (a handed-over launch withholds Big Red).
+          NOT mounted where the fee program id is unset — the create console's
+          rule: a creator is shown nothing rather than a card about a program
+          that is not there (no config can exist without the id, so nothing
+          readable is hidden). */}
+      {isSolana && eligible && isFeeSharingProgramConfiguredRaw() ? (
+        <FeeShareSetup mint={launch.mint} ticker={launch.ticker} preview={preview} onChainChange={() => void refresh()} />
+      ) : null}
+
       <BigRedContractsCard chain={launch.chain} />
     </div>
   );
@@ -1024,7 +1041,15 @@ function SolanaBigRedCard(props: {
   // or the legacy whole-leg Gold row above) is not OFFERED Big Red at all —
   // the Enable button is withheld rather than greyed, and so is the top-up of
   // a pot that cannot fire while Big Red is off (review spec#14).
-  const notOffered = props.goldStandard && !v.state.enabled;
+  // …and the chain's own: once the creator fees are handed to a fee sharing
+  // config, configure_big_red refuses every call (CreatorFeesHandedOver) and
+  // a pot could never fire, so arming, the split and the top-up are withheld
+  // with the reason. Reclaim stays — a pot left from before is still theirs.
+  const handedOver = v.state.handedOver;
+  const notOffered = (props.goldStandard || handedOver) && !v.state.enabled;
+  const notOfferedTitle = handedOver
+    ? FEE_SHARING_BIG_RED_UNAVAILABLE_COPY
+    : `Big Red isn't offered on a ${props.notOfferedLabel} launch`;
 
   const parseTopUp = (): bigint | null => {
     const n = Number(props.topUpInput);
@@ -1055,8 +1080,16 @@ function SolanaBigRedCard(props: {
         </span>
       </div>
 
-      {/* Split — the chain's buyback_bps; the slider is a draft until saved. */}
-      <div className="mt-5">
+      {handedOver ? (
+        <p className="mt-4 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-[12px] leading-relaxed text-amber-200" role="status">
+          {FEE_SHARING_BIG_RED_UNAVAILABLE_COPY} Arming, the split and top-ups are off; a pot left from before can
+          still be reclaimed.
+        </p>
+      ) : null}
+
+      {/* Split — the chain's buyback_bps; the slider is a draft until saved.
+          Hidden once handed over: the field then holds a flag, not a share. */}
+      <div className={cn("mt-5", handedOver && "hidden")}>
         <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-500">
           <span>Buyback ↔ liquidity split {splitChanged ? "(unsaved draft)" : "(on chain)"}</span>
           <span className="tabular-nums text-ink-400">
@@ -1156,7 +1189,7 @@ function SolanaBigRedCard(props: {
           icon={<Flame size={15} />}
           label={busy === "fire" ? "Firing…" : autoArmed && canAuto ? "Fire (auto trigger met)" : "Fire now"}
           disabled={busy !== null || notOffered || !(canAuto || canManual)}
-          title={notOffered ? `Big Red isn't offered on a ${props.notOfferedLabel} launch` : fireTitle}
+          title={notOffered ? notOfferedTitle : fireTitle}
           onClick={props.onFire}
         />
         <div className="inline-flex items-stretch overflow-hidden rounded-xl ring-1 ring-inset ring-white/5">
@@ -1178,7 +1211,7 @@ function SolanaBigRedCard(props: {
             disabled={busy !== null || notOffered || !walletAddress || topUpAmount === null}
             title={
               notOffered
-                ? `Big Red isn't offered on a ${props.notOfferedLabel} launch`
+                ? notOfferedTitle
                 : !walletAddress
                 ? "Connect your Sigma wallet"
                 : topUpAmount === null
@@ -2313,6 +2346,10 @@ export function GoldPanel({
   const goldSplit = splitFromFeatures(launch.features);
   const configured = isGoldProgramConfigured();
   const solana = launch.chain === "solana";
+  // Fee sharing: once the creator leg is handed to a locked list, holders
+  // earn nothing new and the hour waives the WHOLE creator fee instead of
+  // the holders share — the copy below has to say that, not the split's rule.
+  const handedOver = useHandedOver(solana && !preview ? launch.mint : null);
   // undefined = loading; null = no GoldConfig on chain for this mint.
   const [snap, setSnap] = useState<GoldRewardsSnapshot | null | undefined>(undefined);
   const [readError, setReadError] = useState<string | null>(null);
@@ -2627,7 +2664,15 @@ export function GoldPanel({
               leg reflects and the hour waives that share only; a legacy Gold
               launch (no split) reflects the whole leg and the hour waives it
               all. Both figures come from the row's split, never typed. */}
-          {goldSplit ? (
+          {handedOver ? (
+            <>
+              ${launch.ticker}&apos;s creator fees are handed to a locked fee sharing list, so nothing new reflects to
+              holders. One hour every day the whole creator fee <b className="text-ink-200">isn&apos;t charged at all</b>:
+              traders pay {handedOverHourFeeLabelFor(launch.chain)} instead of{" "}
+              {tradeFeeLabelFor(launch.chain)}, the list is paid nothing for trades made in that hour, and nobody
+              receives the difference. Pick when.
+            </>
+          ) : goldSplit ? (
             <>
               The holders share of every creator fee on ${launch.ticker} — {holdersFeeLabelFor(launch.chain, goldSplit)} of
               the {tradeFeeLabelFor(launch.chain)} total — reflects to{" "}
