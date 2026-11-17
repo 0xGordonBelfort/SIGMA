@@ -198,24 +198,31 @@ const ROW_DESIGN_W = 460;
  *  Fast Buy pill painting over the links (three columns at 1024–1280 px). */
 function useRowScale() {
   const ref = useRef<HTMLDivElement>(null);
-  const [k, setK] = useState(1);
-  // Layout effect: measure before paint, so a column never flashes at k=1
-  // (the crushed layout) and then jumps on mount or a tab switch.
+  // The factor is written straight to the row list's style, never held in
+  // React state: it is pure layout (no render reads it), so a resize costs
+  // no re-render of the column, and TerminalBoard keeps no state beyond its
+  // non-filter set (verify-sigma-filters §B). Layout effect: measured and
+  // applied before paint, so a column never flashes at k=1 (the crushed
+  // layout) and then jumps on mount or a tab switch.
   useLayoutEffect(() => {
-    const col = ref.current?.parentElement;
-    if (!col) return;
+    const list = ref.current;
+    const col = list?.parentElement;
+    if (!list || !col) return;
+    let cur = 1;
     const measure = () => {
       const w = col.clientWidth;
       if (w <= 0) return;
       const next = Math.max(0.5, Math.min(1, w / ROW_DESIGN_W));
-      setK((cur) => (Math.abs(cur - next) > 0.005 ? next : cur));
+      if (Math.abs(cur - next) <= 0.005) return;
+      cur = next;
+      list.style.zoom = next < 1 ? String(next) : "";
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(col);
     return () => ro.disconnect();
   }, []);
-  return { ref, k };
+  return ref;
 }
 
 function BoardColumn({
@@ -308,7 +315,7 @@ function BoardColumn({
   // the $3K floor on Graduated from the first visit, so a set-ness test would
   // turn that column's feed-outage row into a misleading "No matches.".
   const filtersHid = items.length < searched.length;
-  const rowScale = useRowScale();
+  const rowScaleRef = useRowScale();
 
   return (
     <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-900/40">
@@ -368,11 +375,7 @@ function BoardColumn({
         </div>
       </div>
 
-      <div
-        ref={rowScale.ref}
-        className="flex flex-col gap-2 p-2"
-        style={rowScale.k < 1 ? { zoom: rowScale.k } : undefined}
-      >
+      <div ref={rowScaleRef} className="flex flex-col gap-2 p-2">
         {items.length === 0 ? (
           error && !loading && !q && !filtersHid ? (
             // Feed outage ≠ empty market. Button grammar copies the deep-link

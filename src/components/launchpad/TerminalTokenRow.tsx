@@ -1835,6 +1835,20 @@ function FastBuyButton({
   );
 }
 
+/** The CSS zoom in force on `el` (its own `zoom` times every ancestor's), so
+ *  an offset/client layout value times this is in getBoundingClientRect's
+ *  viewport px. `currentCSSZoom` where the engine has it; otherwise read off
+ *  an untransformed box (layout width vs painted width); 1 when unknowable. */
+function cssZoomOf(el: HTMLElement): number {
+  const native = (el as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom;
+  if (typeof native === "number" && native > 0) return native;
+  if (el.offsetWidth > 0 && !el.style.transform && getComputedStyle(el).transform === "none") {
+    const k = el.getBoundingClientRect().width / el.offsetWidth;
+    if (k > 0) return k;
+  }
+  return 1;
+}
+
 /** Hover-revealed popover. The parent wrapper carries the named group
  *  (group/img, group/dev, group/x, group/holders); the popover reacts to
  *  whichever of those it's nested under (the others are inert). */
@@ -1892,7 +1906,17 @@ export function Popover({
     if (!el || !trigger) return;
     {
       const r = trigger.getBoundingClientRect();
-      const h = el.offsetHeight || 0;
+      // CSS ZOOM (2026-11-17): the Terminal's columns render their rows at
+      // one scale factor via `zoom` (TerminalBoard's useRowScale). Under
+      // zoom, getBoundingClientRect is in VIEWPORT px while offset*/client*
+      // are the element's own UNZOOMED px — measured in Chromium at zoom 0.6
+      // a 208px card reads offsetWidth 208 but paints 125px wide. Every
+      // layout value below is scaled by the zoom in force on its element
+      // before it meets a rect, and the final translate (which the zoom
+      // multiplies again) is divided back out. z = 1 everywhere else. Read
+      // off the trigger: the card itself sits at scale-95 (a transform).
+      const z = cssZoomOf(trigger);
+      const h = (el.offsetHeight || 0) * z;
       const spaceBelow = window.innerHeight - r.bottom;
       const spaceAbove = r.top;
       setFlip(spaceBelow < h + 14 && spaceAbove > spaceBelow);
@@ -1928,12 +1952,12 @@ export function Popover({
       //     back off-screen, alternating on every hover.
       // offsetLeft/offsetWidth are untransformed layout values, so this
       // reads the same natural position on every hover and is idempotent.
-      const w = el.offsetWidth;
+      const w = el.offsetWidth * z;
       const op = el.offsetParent as HTMLElement | null;
       if (w > 0) {
         const natLeft =
-          (op ? op.getBoundingClientRect().left + op.clientLeft : 0) +
-          el.offsetLeft;
+          (op ? op.getBoundingClientRect().left + op.clientLeft * cssZoomOf(op) : 0) +
+          el.offsetLeft * z;
         const natRight = natLeft + w;
 
         // The bound is NOT the window — it is the innermost box that
@@ -1955,10 +1979,12 @@ export function Popover({
           if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
             const ab = a.getBoundingClientRect();
             // clientLeft/clientWidth = the PADDING box minus any scrollbar,
-            // which is exactly what the clip rectangle is.
-            const l = ab.left + a.clientLeft;
+            // which is exactly what the clip rectangle is (scaled to
+            // viewport px by the zoom in force on that ancestor).
+            const za = cssZoomOf(a);
+            const l = ab.left + a.clientLeft * za;
             boundL = Math.max(boundL, l);
-            boundR = Math.min(boundR, l + a.clientWidth);
+            boundR = Math.min(boundR, l + a.clientWidth * za);
           }
         }
 
@@ -1968,7 +1994,8 @@ export function Popover({
         // A card wider than its clip box can't satisfy both edges; pin the
         // LEFT one so the copy starts where it can be read.
         if (natLeft + dx < boundL + M) dx = boundL + M - natLeft;
-        el.style.translate = dx ? `${Math.round(dx)}px` : "";
+        // dx is in viewport px; the card's own zoom scales its translate.
+        el.style.translate = dx ? `${Math.round(dx / z)}px` : "";
       }
     }
   }, []);
