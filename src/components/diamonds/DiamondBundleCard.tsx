@@ -123,7 +123,6 @@ export function TierMediaVideo({ tier }: { tier: TierMeta }) {
           className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${showVideo ? "opacity-100" : "opacity-0"}`}
         >
           <source src={`${tier.video}.mp4`} type="video/mp4" />
-          <source src={`${tier.video}.webm`} type="video/webm" />
         </video>
       )}
     </div>

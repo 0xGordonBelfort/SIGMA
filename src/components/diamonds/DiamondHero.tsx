@@ -68,7 +68,6 @@ function HeroTierVideo({ tier, reducedMotion }: { tier: TierMeta; reducedMotion:
       className="absolute inset-0 h-full w-full object-cover"
     >
       <source src={`${tier.video}.mp4`} type="video/mp4" />
-      <source src={`${tier.video}.webm`} type="video/webm" />
     </video>
   );
 }

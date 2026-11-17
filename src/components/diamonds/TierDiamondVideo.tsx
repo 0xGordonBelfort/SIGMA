@@ -78,7 +78,6 @@ export function TierDiamondVideo({
           }`}
         >
           <source src={`${tier.video}.mp4`} type="video/mp4" />
-          <source src={`${tier.video}.webm`} type="video/webm" />
         </video>
       )}
     </div>

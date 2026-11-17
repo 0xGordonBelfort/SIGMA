@@ -214,6 +214,10 @@ const RESYNCABLE_TABS: readonly LaunchpadTab[] = [
  *  new ones should import the module directly. */
 export { entryToTv2Token };
 
+/** The loose shape /trade-view-v2/[mint] admits (its MINT_RE): wider than
+ *  base58 so the seeded `Demo…` TokenLaunch rows still resolve. */
+const LOOSE_MINT_RE = /^[A-Za-z0-9]{6,64}$/;
+
 function isBoardTab(t: LaunchpadTab): t is "trending" | "dex" | "multidex" {
   return BOARD_TABS.includes(t);
 }
@@ -508,21 +512,61 @@ export function LaunchpadPageLayout({
           `/api/launchpad/${encodeURIComponent(mint)}`,
           { cache: "no-store" }
         );
-        // 400 BAD_MINT: the id is not a mint at all (not base58, not 0x).
-        // No retry can ever find it, so it is "not found", never the
-        // transient "try again shortly".
-        if (res.status === 404 || res.status === 400) {
+        if (res.status === 404) {
           if (!cancelled) setDeepLinkStatus("notFound");
           return;
         }
-        if (!res.ok) throw new Error(`launch lookup ${res.status}`);
-        const body = (await res.json()) as { launch?: FakeSigmaLaunch };
+        let found: FakeSigmaLaunch | undefined;
+        if (res.status === 400) {
+          // 400 BAD_MINT: the id is neither base58 nor 0x. Genuinely
+          // malformed input can never resolve, so it is "not found", never
+          // the transient "try again shortly" (e2e 51/111). But seeded
+          // TokenLaunch rows exist whose `Demo…` mints fail base58 (they
+          // contain an `l`); /trade-view-v2/[mint] resolves those through a
+          // loose shape guard, so a plausible id is looked up in the live
+          // feed (same serializeForCard shape) before it is called missing.
+          if (!LOOSE_MINT_RE.test(mint)) {
+            if (!cancelled) setDeepLinkStatus("notFound");
+            return;
+          }
+          const live = await fetch("/api/launchpad/live", { cache: "no-store" });
+          if (!live.ok) throw new Error(`live lookup ${live.status}`);
+          const feed = (await live.json()) as { launches?: FakeSigmaLaunch[] };
+          found = feed.launches?.find((l) => l.mint === mint);
+          if (!found && !cancelled) {
+            // Outside the live feed (other status, past its top 100): hand
+            // the id to /trade-view-v2/[mint], whose server read admits the
+            // loose shape and finds ANY existing row. A miss there redirects
+            // back to ?v2=, so a short-lived per-mint marker turns that
+            // second arrival into "not found" instead of a redirect loop.
+            const key = `sigma:tv2-probe:${mint}`;
+            // No storage (blocked) means no loop guard, so no probe either.
+            let probe = false;
+            try {
+              const probedAt = Number(sessionStorage.getItem(key) ?? 0);
+              if (Date.now() - probedAt < 30_000) {
+                sessionStorage.removeItem(key);
+              } else {
+                sessionStorage.setItem(key, String(Date.now()));
+                probe = true;
+              }
+            } catch {}
+            if (probe) {
+              router.replace(`/trade-view-v2/${encodeURIComponent(mint)}`);
+              return;
+            }
+          }
+        } else {
+          if (!res.ok) throw new Error(`launch lookup ${res.status}`);
+          const body = (await res.json()) as { launch?: FakeSigmaLaunch };
+          found = body.launch;
+        }
         if (cancelled) return;
-        if (!body.launch) {
+        if (!found) {
           setDeepLinkStatus("notFound");
           return;
         }
-        const launch = body.launch;
+        const launch = found;
         // Bucket from lifecycle phase — mirrors the board's grouping.
         const bucket =
           launch.phase === "graduated"
@@ -542,7 +586,7 @@ export function LaunchpadPageLayout({
     return () => {
       cancelled = true;
     };
-  }, [pendingDeepLinkMint, demo]);
+  }, [pendingDeepLinkMint, demo, router]);
 
   // NOTE: the "Sigma Predictions" tab no longer keeps any local state
   // here. It renders the full <PredictionMarketsPageLayout /> (the exact
@@ -1298,6 +1342,11 @@ export function LaunchpadPageLayout({
         : {
             search: liquidityOpen ? poolQuery : searchQuery,
             onSearchChange: liquidityOpen ? setPoolQuery : setSearchQuery,
+            // The Pools view rebinds the field to the pool filter, so its
+            // copy says so (e2e 39); elsewhere the bar's global default.
+            searchPlaceholder: liquidityOpen
+              ? "Search pools by token..."
+              : undefined,
             searchInputRef: topBarSearchRef,
             watchlist: topBarWatchlist,
             trendingSlot: trendingSlotNode,

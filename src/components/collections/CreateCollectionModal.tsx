@@ -153,7 +153,15 @@ export function CreateCollectionModal({
   const [phase, setPhase] = useState<Phase>("review");
   const [error, setError] = useState<string | null>(null);
   const [doneSlug, setDoneSlug] = useState<string | null>(null);
-  const [doneOnchain, setDoneOnchain] = useState(false);
+  // What actually happened on chain, for the done screen: "recorded" (the
+  // wallet signed and /confirm recorded it), "failed" (saved, chain step did
+  // not land), "off" (saved on Sigma only, with the server's reason when it
+  // gave one).
+  const [doneOnchain, setDoneOnchain] = useState<
+    | { state: "recorded" }
+    | { state: "failed" }
+    | { state: "off"; reason: string | null }
+  >({ state: "off", reason: null });
   const createdRef = useRef(false);
 
   const { price: solUsd } = useSolUsd();
@@ -336,17 +344,23 @@ export function CreateCollectionModal({
       // SIGNATURE_REQUIRED for a Solana row, so create the mpl-core collection
       // + royalty config now, verified and recorded by /confirm. A failure
       // leaves a saved off-chain row the creator finishes from its page.
+      let onchainResult: typeof doneOnchain = {
+        state: "off",
+        reason: typeof data?.onchain?.reason === "string" ? data.onchain.reason : null,
+      };
       if (data?.onchain?.status === "SIGNATURE_REQUIRED" && typeof data?.collectionId === "string") {
         try {
           await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps: 0 });
+          onchainResult = { state: "recorded" };
         } catch (e) {
+          onchainResult = { state: "failed" };
           setError(
             ["Saved, but the on-chain step didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
           );
         }
       }
       setDoneSlug(typeof data?.slug === "string" ? data.slug : null);
-      setDoneOnchain(Boolean(data?.onchain?.enabled));
+      setDoneOnchain(onchainResult);
       setPhase("done");
       onCreated?.();
     } catch {
@@ -411,9 +425,13 @@ export function CreateCollectionModal({
                 {startsInMins === 0
                   ? "The collection is on the board and open for mints."
                   : "The collection is on the board. Minting opens at the time you set."}
-                {doneOnchain
-                  ? " Its on-chain record is being created."
-                  : " It has no on-chain record yet — on-chain collections are behind a feature flag that is currently off."}
+                {doneOnchain.state === "recorded"
+                  ? " It is created on Solana and recorded."
+                  : doneOnchain.state === "failed"
+                    ? " It is saved on Sigma, but the on-chain step didn't land. Finish it from the collection page."
+                    : ` It is saved on Sigma only, with no on-chain record.${
+                        doneOnchain.reason ? ` ${doneOnchain.reason}` : ""
+                      }`}
               </p>
               {doneSlug && (
                 <code className="rounded-lg bg-ink-900 px-2.5 py-1 font-mono text-[11px] text-ink-300">
@@ -731,9 +749,13 @@ export function CreateCollectionModal({
                 <p className="text-[12px] leading-relaxed text-ink-300">
                   {/* Must match what submit() does: a Solana row comes back
                       SIGNATURE_REQUIRED and the wallet signs the collection
-                      create; every other choice is a Sigma-only row. */}
+                      create (createCollectionOnChain: the mpl-core collection
+                      + its royalty config, rent paid by the creator). A
+                      deployment without a Solana RPC stores the row with
+                      onchain OFF and nothing is signed. Every other choice
+                      is a Sigma-only row. */}
                   {chain === "SOLANA"
-                    ? "This creates the collection on Sigma, then your wallet signs one Solana transaction to create it on chain. Only the network fee leaves your wallet."
+                    ? "This saves the collection on Sigma, then your wallet signs one Solana transaction that creates it on chain with its royalty account. Your wallet pays the network fee and the rent those two accounts hold. If this deployment can't create Solana collections, it is saved on Sigma only and nothing is signed."
                     : "This creates the collection on Sigma. No transaction is signed and nothing leaves your wallet."}
                 </p>
               </div>

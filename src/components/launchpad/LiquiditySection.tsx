@@ -64,6 +64,7 @@ import { PoolChartModal } from "./PoolChartModal";
 import { useRealSigmaLiquidity } from "./useRealSigmaLiquidity";
 import { getConnection } from "@/lib/solanaConfig";
 import { toast } from "@/lib/ui/toast";
+import { isEvmMintParam } from "@/lib/launchpad/mintParam";
 
 /* ── Formatters ──────────────────────────────────────────────────── */
 
@@ -280,6 +281,15 @@ export function LiquiditySection({
     onAddPoolConsumed?.();
     if (pool) {
       setAction({ mode: "add", pool });
+      return;
+    }
+    // An EVM-shaped id (a Robinhood token's droplet Add Liquidity) names a
+    // token that exists, but the Sigma DEX runs on Solana only — say that,
+    // not "Pool not found." (e2e 28).
+    if (isEvmMintParam(addPoolId.split("-")[0])) {
+      toast(
+        "There is no Sigma DEX pool on this token's chain. Sigma DEX liquidity is on Solana only for now."
+      );
       return;
     }
     // Not cancelled on cleanup: consuming the deep link (above) clears
@@ -1576,10 +1586,36 @@ function LiquidityActionDrawer({
   // The amount gate only applies once a wallet is connected: before that the
   // CTA is "Connect wallet" and must stay clickable with an empty amount.
   const amountBlocks = amountInvalid && dex.configured && dex.ready;
-  // Escape closes the modal, like every other dialog in the app.
+  // Escape closes the modal, like every other dialog in the app — but only
+  // while THIS card is the top-most dialog. The Connect-wallet CTA opens the
+  // wallet's own modal on top of it (portalled elsewhere in the DOM); an
+  // Escape meant for that modal must not tear this one down underneath it.
+  const cardRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const card = cardRef.current;
+      if (!card) return;
+      // Focus inside some OTHER dialog means the key belongs to that dialog.
+      // Focus left on the page behind (e.g. the pool row's Add/Remove button
+      // that opened this card) does not: Escape still closes the card.
+      const active = document.activeElement;
+      if (active && !card.contains(active)) {
+        const owner = active.closest('[role="dialog"], [aria-modal="true"], dialog[open]');
+        if (owner && owner !== card && !owner.contains(card)) return;
+      }
+      // Any open dialog that is not this card and sits after it in the DOM
+      // (portals append, so later = on top) owns the Escape.
+      const dialogs = document.querySelectorAll<HTMLElement>(
+        '[role="dialog"], [aria-modal="true"], dialog[open]'
+      );
+      for (const d of Array.from(dialogs)) {
+        if (d === card || card.contains(d) || d.contains(card)) continue;
+        // A mounted-but-hidden dialog shell is not on top of anything.
+        if (d.getClientRects().length === 0) continue;
+        if (card.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) return;
+      }
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1727,6 +1763,7 @@ function LiquidityActionDrawer({
       />
       {/* card */}
       <div
+        ref={cardRef}
         role="dialog"
         aria-modal="true"
         aria-label={`${isAdd ? "Add" : "Remove"} liquidity, ${pool.ticker}-${pool.quote}`}
