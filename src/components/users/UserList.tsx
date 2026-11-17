@@ -180,7 +180,10 @@ export function UserList({
     );
 
   return (
-    <div className={variant === "modal" ? undefined : "-mx-4"}>
+    // No -mx-4 here: both page callers (followers/following) already bleed
+    // their wrapper by -mx-4, and a second one pushed every row 16px past
+    // both edges of the viewport.
+    <div>
       {/* Follow/unfollow failure — the CommunityPage errorBanner grammar. */}
       {followError && (
         <div

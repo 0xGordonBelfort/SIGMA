@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -185,6 +185,43 @@ function followFailureMessage(status: number, code?: string): string {
   return "That didn't save. Try again.";
 }
 
+/**
+ * One scale factor for the action row (the app-wide responsive rule: same
+ * design smaller, never a wrap or a breakpoint hop). The row keeps its
+ * natural single-line width; when the space beside the avatar is narrower
+ * than that, the whole row is zoomed by available / natural, so every
+ * control, gap and glyph shrinks together and the stagger band (and the
+ * avatar's half-over-the-banner position) stays exactly as designed.
+ * `zoom` rather than `transform` so the row's layout box shrinks with it and
+ * the bell menu's fixed backdrop is not trapped in a transformed ancestor.
+ */
+function useFitRowScale() {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const row = rowRef.current;
+    if (!box || !row) return;
+    const fit = () => {
+      // Measure at natural size, then apply — synchronously, so no frame is
+      // ever painted unscaled.
+      // offsetWidth of the w-max row = its in-flow controls only; the
+      // absolutely placed menus and the X notice never count.
+      row.style.zoom = "";
+      const natural = row.offsetWidth;
+      const available = box.clientWidth;
+      const f = natural > 0 && available > 0 ? Math.min(1, available / natural) : 1;
+      row.style.zoom = f < 1 ? String(Math.floor(f * 1000) / 1000) : "";
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(box);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, []);
+  return { boxRef, rowRef };
+}
+
 export function ProfileHeader({
   user,
   isOwner,
@@ -203,6 +240,7 @@ export function ProfileHeader({
     avatarUrl: user.avatarUrl,
   });
   const [editOpen, setEditOpen] = useState(false);
+  const actionFit = useFitRowScale();
   const [pinCommunitiesOpen, setPinCommunitiesOpen] = useState(false);
   // Followers / Following open as a searchable modal (beta item 3); the
   // tiles keep their hrefs so a middle-click or a new tab still lands on
@@ -538,7 +576,8 @@ export function ProfileHeader({
               bell only means something to someone who can follow, and ＋
               (pin communities) only means something to the owner, so
               neither is rendered as a dead control on the other side. */}
-          <div className="pt-3 flex items-center gap-2">
+          <div ref={actionFit.boxRef} className="pt-3 flex min-w-0 flex-1 justify-end">
+          <div ref={actionFit.rowRef} className="flex w-max shrink-0 items-center gap-2">
             <XConnectButton
               isOwner={isOwner}
               username={user.username}
@@ -811,6 +850,7 @@ export function ProfileHeader({
                 )}
               </div>
             )}
+          </div>
           </div>
         </div>
 

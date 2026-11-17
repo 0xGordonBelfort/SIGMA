@@ -13,6 +13,7 @@
 import { Card } from "@/components/ui/Card";
 import { FileText, ShieldCheck, Users, Ban, LogOut } from "lucide-react";
 import { BackToSettings } from "@/components/nav/BackToSettings";
+import { getCurrentUser } from "@/lib/auth";
 
 export const metadata = {
   title: "Terms of Service · Sigma",
@@ -20,14 +21,17 @@ export const metadata = {
     "Plain-English summary of the Sigma Terms of Service: account ownership, content rights, what's not allowed, and how termination works.",
 };
 
-export default function TermsPage() {
+export default async function TermsPage() {
+  // Public page: a signed-out visitor (reading the Terms before signing up)
+  // has no Settings hub to go back to, so the back link is signed-in only.
+  const user = await getCurrentUser();
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 space-y-5">
       {/* Back to Settings — every Settings sub-page exposes the
           same affordance at the top so users always have a clear
           one-tap path back to the Settings hub instead of relying
           on the browser back button. */}
-      <BackToSettings />
+      {user && <BackToSettings />}
       <header>
         <h1 className="text-2xl font-bold tracking-tight inline-flex items-center gap-2">
           <FileText size={20} className="text-ink-300" />

@@ -8,6 +8,15 @@ import { Button } from "@/components/ui/Button";
 import { formatUsd, priceUsd } from "@/lib/pricing";
 import { usePlatform } from "@/lib/usePlatform";
 
+function isHttpUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export default function NewOrgPage() {
   const router = useRouter();
   // Platform-aware org pricing — web sees $99 / $9, in-app sees $129 / $12.
@@ -48,6 +57,13 @@ export default function NewOrgPage() {
       setUploading(false);
     }
   }
+
+  // Mirror POST /api/orgs (CreateSchema): name 2–80 chars, website an
+  // http(s) URL when given. Without this, Create was enabled for input the
+  // API can only refuse.
+  const nameOk = name.trim().length >= 2 && name.length <= 80;
+  const websiteOk = !websiteUrl || isHttpUrl(websiteUrl);
+  const canCreate = nameOk && websiteOk;
 
   async function create() {
     setError(null);
@@ -120,8 +136,12 @@ export default function NewOrgPage() {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Acme Labs"
+            maxLength={80}
             required
           />
+          {name.length > 0 && !nameOk && (
+            <p className="mt-1 text-xs text-red-400">Use at least 2 characters.</p>
+          )}
         </div>
 
         <div>
@@ -147,6 +167,11 @@ export default function NewOrgPage() {
             onChange={(e) => setWebsiteUrl(e.target.value)}
             placeholder="https://acmelabs.xyz"
           />
+          {!websiteOk && (
+            <p className="mt-1 text-xs text-red-400">
+              Enter a full link starting with http:// or https://.
+            </p>
+          )}
         </div>
 
         <div className="flex gap-2">
@@ -178,7 +203,7 @@ export default function NewOrgPage() {
           </button>
           <Button
             onClick={create}
-            disabled={!name || creating}
+            disabled={!canCreate || creating}
             className="flex-1"
           >
             {creating ? "Creating…" : "Create organization"}

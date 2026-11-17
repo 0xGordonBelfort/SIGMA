@@ -322,7 +322,6 @@ const VOCABULARY: Record<FeeShareSurface, Vocabulary> = {
 /* ── Figures ──────────────────────────────────────────────────────────── */
 
 const WHOLE_PERCENT = SHARE_BPS_TOTAL / 100;
-const bpsText = (bps: number) => bps.toLocaleString("en-US");
 /** Whole basis points as a percentage, always to the basis point. */
 const pctText = (bps: number) => `${(bps / 100).toFixed(2)}%`;
 
@@ -659,7 +658,7 @@ export function FeeShareSetup({
       </button>
     ) : null;
 
-  const header = (
+  const header = (showLede: boolean) => (
     <div>
       {intro ? <p className="mb-1.5 text-[13px] font-bold text-green-400">{intro}</p> : null}
       <div className="flex items-center gap-2">
@@ -667,9 +666,13 @@ export function FeeShareSetup({
         {lockedPill}
         {refreshButton}
       </div>
-      <p className={V.lede}>
-        <FeeShareLede ticker={ticker} />
-      </p>
+      {/* The invitation only where it can be acted on (the form) or is
+          describing what was done (the locked list) — never above a refusal. */}
+      {showLede ? (
+        <p className={V.lede}>
+          <FeeShareLede ticker={ticker} />
+        </p>
+      ) : null}
     </div>
   );
 
@@ -715,9 +718,9 @@ export function FeeShareSetup({
       </div>
     ) : null;
 
-  const shell = (body: React.ReactNode) => (
+  const shell = (body: React.ReactNode, showLede = false) => (
     <section className={cn(V.card, className)} aria-label="Share your fees">
-      {header}
+      {header(showLede)}
       {body}
       {exits}
     </section>
@@ -871,7 +874,7 @@ export function FeeShareSetup({
                 </span>
                 <span className="shrink-0 text-right max-[480px]:ml-7 max-[480px]:flex max-[480px]:items-baseline max-[480px]:gap-2 max-[480px]:text-left">
                   <span className={cn("block", V.rowValue)}>{pctText(s.shareBps)}</span>
-                  <span className={cn("block", V.subNum)}>{bpsText(s.shareBps)} bps</span>
+                  <span className={cn("block", V.subNum)}>of creator fee</span>
                 </span>
               </li>
             );
@@ -879,7 +882,8 @@ export function FeeShareSetup({
         </ul>
         {payout}
         {noticeLine}
-      </>
+      </>,
+      true
     );
   }
 
@@ -907,8 +911,10 @@ export function FeeShareSetup({
       (r) =>
         r.index === i &&
         // An untouched field is not a mistake yet; the Lock button's own line
-        // says what is still missing.
-        (r.code === "SHARE_BPS_INVALID" ? row.share !== "" : row.address.trim() !== "")
+        // says what is still missing. Once the shares already add up to the
+        // whole, though, an empty field IS what blocks the lock ("Fix the rows
+        // above") — so it is marked, never left blank under a green total.
+        (exact || (r.code === "SHARE_BPS_INVALID" ? row.share !== "" : row.address.trim() !== ""))
     );
   const listFaults = refusals.filter((r) => r.index === undefined);
   /** A row whose address no private key signs for, and which is not one the
@@ -945,10 +951,10 @@ export function FeeShareSetup({
         </div>
         <div
           aria-live="polite"
-          className={cn(V.total, exact ? V.totalExact : V.totalOpen)}
-          title="The shares must add up to exactly the whole"
+          className={cn("shrink-0 whitespace-nowrap", V.total, exact ? V.totalExact : V.totalOpen)}
+          title="Shares are percentages of this coin's creator fee, not of trade volume, and must add up to exactly 100%"
         >
-          {bpsText(total)} / {bpsText(SHARE_BPS_TOTAL)} bps
+          {pctText(total)} / {WHOLE_PERCENT}%
         </div>
       </div>
 
@@ -1005,7 +1011,7 @@ export function FeeShareSetup({
                     <span className={V.suffix}>%</span>
                   </div>
                   <div className={cn("mt-1 text-right", V.subNum)}>
-                    {Number.isNaN(bps) ? "— bps" : `${bpsText(bps)} bps`}
+                    {Number.isNaN(bps) ? "— of fee" : `${pctText(bps)} of fee`}
                   </div>
                 </div>
                 <button
@@ -1147,6 +1153,7 @@ export function FeeShareSetup({
       {/* Set up but unlocked: fees already flow through the config, so the
           permissionless payout is live here too. */}
       {config ? payout : null}
-    </>
+    </>,
+    true
   );
 }
