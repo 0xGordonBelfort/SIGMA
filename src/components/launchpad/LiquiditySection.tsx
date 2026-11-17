@@ -25,9 +25,6 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowUp,
-  BarChart3,
-  CircleDollarSign,
-  Coins,
   DollarSign,
   Droplets,
   Loader2,
@@ -66,6 +63,7 @@ import { SwapChartPanel } from "./SwapChartPanel";
 import { PoolChartModal } from "./PoolChartModal";
 import { useRealSigmaLiquidity } from "./useRealSigmaLiquidity";
 import { getConnection } from "@/lib/solanaConfig";
+import { toast } from "@/lib/ui/toast";
 
 /* ── Formatters ──────────────────────────────────────────────────── */
 
@@ -146,11 +144,17 @@ const FILTER_CHIPS: { key: ChipKey; label: string }[] = [
 export type TimeRange = "24h" | "7d" | "30d";
 export type SortKey = "volume" | "liquidity" | "apr";
 export type SortDir = "desc" | "asc";
-const TIME_RANGES: { key: TimeRange; label: string; mult: number }[] = [
-  { key: "24h", label: "24H", mult: 1 },
-  { key: "7d", label: "7D", mult: 7 },
-  { key: "30d", label: "30D", mult: 30 },
+// Only 24H has a source: pools carry 24h volume / fees and nothing windowed.
+// 7D / 30D stay visible but disabled until a real windowed figure exists —
+// they used to multiply the 24h number by 7 / 30 and show it as fact.
+const TIME_RANGES: { key: TimeRange; label: string; available: boolean }[] = [
+  { key: "24h", label: "24H", available: true },
+  { key: "7d", label: "7D", available: false },
+  { key: "30d", label: "30D", available: false },
 ];
+/** The range actually shown — an unavailable pick falls back to 24H. */
+const resolveRange = (t: TimeRange) =>
+  TIME_RANGES.find((r) => r.key === t && r.available) ?? TIME_RANGES[0];
 const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: "volume", label: "Volume" },
   { key: "liquidity", label: "Liquidity" },
@@ -246,7 +250,7 @@ export function LiquiditySection({
 
   const showPositions = tab === "positions";
   const showSwap = tab === "swap";
-  const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
+  const range = resolveRange(timeRange);
 
   // The viewer's demo switch ON → the fixture universe (liquidityMock).
   // OFF → the REAL graduated Sigma DEX pools, read on chain, and the viewer's
@@ -278,11 +282,34 @@ export function LiquiditySection({
       setAction({ mode: "add", pool });
       return;
     }
-    if (demo) return;
     // Not cancelled on cleanup: consuming the deep link (above) clears
     // addPoolId and re-runs this effect, which would drop the answer.
-    void real.resolvePool(addPoolId).then((p) => {
-      if (p) setAction({ mode: "add", pool: p });
+    // A link that opens no pool SAYS why instead of landing on the list in
+    // silence (a coin still on its bonding curve, an unknown id).
+    void real.resolvePool(addPoolId).then((r) => {
+      if (r.pool) {
+        // The demo is the fixture universe: a REAL pool never opens inside it.
+        if (demo) {
+          toast(`$${r.pool.ticker}'s pool is not part of the demo. Turn demo mode off to add liquidity.`);
+          return;
+        }
+        setAction({ mode: "add", pool: r.pool });
+        return;
+      }
+      const name = r.ticker ? `$${r.ticker}` : "This token";
+      toast(
+        r.reason === "not-graduated"
+          ? `Liquidity opens after ${name} graduates. It is still ${
+              r.phase === "presale" ? "in presale" : "on its bonding curve"
+            }.`
+          : r.reason === "no-pool"
+            ? `${name} has no Sigma DEX pool to add liquidity to yet.`
+            : r.reason === "dex-off"
+              ? "Adding liquidity isn't available on this deployment."
+              : r.reason === "unavailable"
+                ? "Couldn't load that pool. Try again in a moment."
+                : "Pool not found."
+      );
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addPoolId, demo, real.loaded]);
@@ -359,7 +386,7 @@ export function LiquiditySection({
             <BigStat label="TVL" value={hasPools ? fmtUsd(summary.tvlUsd) : "—"} />
             <BigStat
               label={`${range.label} Volume`}
-              value={hasPools ? fmtUsd(summary.volume24hUsd * range.mult) : "—"}
+              value={hasPools ? fmtUsd(summary.volume24hUsd) : "—"}
             />
             <button
               type="button"
@@ -396,7 +423,7 @@ export function LiquiditySection({
               />
               <BigStat
                 label={`${range.label} Volume`}
-                value={hasPools ? fmtUsd(summary.volume24hUsd * range.mult) : "—"}
+                value={hasPools ? fmtUsd(summary.volume24hUsd) : "—"}
                 className="w-[280px]"
               />
             </div>
@@ -500,7 +527,6 @@ export function LiquiditySection({
             noPoolsYet={!hasPools}
             maxApr={maxApr}
             rangeLabel={range.label}
-            volMult={range.mult}
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onTrade={handleTradePool}
             onChart={setChartPool}
@@ -511,7 +537,6 @@ export function LiquiditySection({
             noPoolsYet={!hasPools}
             maxApr={maxApr}
             rangeLabel={range.label}
-            volMult={range.mult}
             onAdd={(pool) => setAction({ mode: "add", pool })}
             onTrade={handleTradePool}
             onChart={setChartPool}
@@ -593,7 +618,7 @@ export function SwapCornerStats({ timeRange }: { timeRange: TimeRange }) {
   const demo = useDemoMode();
   const pools = useMemo(() => getSigmaPools(demo), [demo]);
   const summary = useMemo(() => getLiquiditySummary(pools), [pools]);
-  const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
+  const range = resolveRange(timeRange);
   // No pools (fixtures are demo-only) → "—", never a "$0" headline.
   const hasPools = pools.length > 0;
   return (
@@ -601,7 +626,7 @@ export function SwapCornerStats({ timeRange }: { timeRange: TimeRange }) {
       <CornerStat label="TVL" value={hasPools ? fmtUsdCompact(summary.tvlUsd) : "—"} />
       <CornerStat
         label={`${range.label} Volume`}
-        value={hasPools ? fmtUsdCompact(summary.volume24hUsd * range.mult) : "—"}
+        value={hasPools ? fmtUsdCompact(summary.volume24hUsd) : "—"}
       />
     </div>
   );
@@ -806,12 +831,16 @@ export function FilterMenu({
                 <button
                   key={r.key}
                   type="button"
-                  onClick={() => onTimeRange(r.key)}
+                  onClick={() => r.available && onTimeRange(r.key)}
+                  disabled={!r.available}
+                  title={r.available ? undefined : `${r.label} volume isn't tracked yet — 24H only`}
                   className={cn(
                     "flex-1 rounded-md px-2 py-1.5 text-[11px] font-bold transition",
-                    timeRange === r.key
-                      ? "bg-[#22c55e] text-white"
-                      : "text-ink-300 hover:text-white"
+                    !r.available
+                      ? "cursor-not-allowed text-ink-600"
+                      : resolveRange(timeRange).key === r.key
+                        ? "bg-[#22c55e] text-white"
+                        : "text-ink-300 hover:text-white"
                   )}
                 >
                   {r.label}
@@ -827,12 +856,29 @@ export function FilterMenu({
             </div>
             <div className="space-y-1">
               {SORT_OPTIONS.map((o) => {
-                const active = sortKey === o.key;
+                // A "Top …" chip is a quick-sort override: while one is on,
+                // the list is sorted by it (desc), so that is what shows as
+                // active here. Picking a sort hands control back to the menu
+                // by clearing the chip (onChip toggles the same key off).
+                const override: SortKey | null =
+                  chip === "apr" ? "apr" : chip === "volume" ? "volume" : null;
+                const active = (override ?? sortKey) === o.key;
+                const dir: SortDir = override ? "desc" : sortDir;
                 return (
                   <button
                     key={o.key}
                     type="button"
-                    onClick={() => onSort(o.key)}
+                    onClick={() => {
+                      if (override && chip) {
+                        // Land on exactly what the menu showed: o.key, Desc.
+                        // onSort sets a new key to desc and toggles the
+                        // current one, so a stored asc needs one toggle.
+                        onChip(chip);
+                        if (o.key !== sortKey || sortDir === "asc") onSort(o.key);
+                        return;
+                      }
+                      onSort(o.key);
+                    }}
                     className={cn(
                       "flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[12px] font-bold transition",
                       active
@@ -844,8 +890,8 @@ export function FilterMenu({
                     <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-ink-400">
                       {active ? (
                         <>
-                          {sortDir === "desc" ? "Desc" : "Asc"}
-                          {sortDir === "desc" ? (
+                          {dir === "desc" ? "Desc" : "Asc"}
+                          {dir === "desc" ? (
                             <ArrowDown size={12} className="text-[#86efac]" />
                           ) : (
                             <ArrowUp size={12} className="text-[#86efac]" />
@@ -957,8 +1003,8 @@ function PoolCell({ pool }: { pool: SigmaPool }) {
 function AprCell({ apr, maxApr }: { apr: number; maxApr: number }) {
   const w = Math.max(6, Math.min(100, (apr / maxApr) * 100));
   return (
-    <div>
-      <div className="text-[14px] font-extrabold tabular-nums text-[#86efac]">
+    <div className="min-w-0">
+      <div className="truncate text-[14px] font-extrabold tabular-nums text-[#86efac]">
         {fmtPct(apr)}
       </div>
       <div className="mt-1 h-1 w-full max-w-[120px] overflow-hidden rounded-full bg-ink-700">
@@ -1058,15 +1104,21 @@ function RowShell({ children }: { children: React.ReactNode }) {
 // widths. With `auto`, the header's short "Actions" label and the rows' wide
 // button cluster produced different column sizes, knocking the numeric headers
 // out of alignment over their data.
+// Every flexible column also has a FIXED floor (not the content's min-content),
+// so on a narrow screen every row bottoms out at the same width and the
+// columns stay aligned; the table wrapper (min-w-min) then grows to that width
+// so each row's card spans its whole grid when the pane scrolls sideways. The
+// floors sit at typical figure widths (the grid's minimum is no wider than the
+// old content-sized one); a longer figure truncates inside its cell rather
+// than pushing its row out of line.
 const EXPLORE_GRID =
-  "grid grid-cols-[minmax(150px,1.5fr)_1fr_1fr_0.8fr_1.1fr_280px] items-center gap-3";
+  "grid grid-cols-[minmax(150px,1.5fr)_minmax(80px,1fr)_minmax(80px,1fr)_minmax(64px,0.8fr)_minmax(64px,1.1fr)_280px] items-center gap-3";
 
 function PoolsTable({
   pools,
   noPoolsYet = false,
   maxApr,
   rangeLabel,
-  volMult,
   onAdd,
   onTrade,
   onChart,
@@ -1078,8 +1130,6 @@ function PoolsTable({
   maxApr: number;
   /** "24h" / "7d" / "30d" — drives the volume + fees column headers. */
   rangeLabel: string;
-  /** Multiplier applied to the 24h volume/fees figures for the chosen range. */
-  volMult: number;
   onAdd: (pool: SigmaPool) => void;
   /** Jump to the Swap tab pre-filled with this pool's pair. */
   onTrade: (pool: SigmaPool) => void;
@@ -1087,7 +1137,7 @@ function PoolsTable({
   onChart: (pool: SigmaPool) => void;
 }) {
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-min space-y-1.5">
       <div
         className={cn(
           EXPLORE_GRID,
@@ -1110,14 +1160,14 @@ function PoolsTable({
           <RowShell key={p.id}>
             <div className={EXPLORE_GRID}>
               <PoolCell pool={p} />
-              <span className="text-right text-[13px] font-bold tabular-nums text-white">
+              <span className="min-w-0 truncate text-right text-[13px] font-bold tabular-nums text-white">
                 {fmtUsd(p.tvlUsd)}
               </span>
-              <span className="text-right text-[13px] font-bold tabular-nums text-ink-100">
-                {fmtUsd(p.volume24hUsd * volMult)}
+              <span className="min-w-0 truncate text-right text-[13px] font-bold tabular-nums text-ink-100">
+                {fmtUsd(p.volume24hUsd)}
               </span>
-              <span className="text-right text-[13px] font-bold tabular-nums text-ink-100">
-                {fmtUsd(p.fees24hUsd * volMult)}
+              <span className="min-w-0 truncate text-right text-[13px] font-bold tabular-nums text-ink-100">
+                {fmtUsd(p.fees24hUsd)}
               </span>
               <AprCell apr={p.apr} maxApr={maxApr} />
               <div className="flex items-center justify-end gap-1.5">
@@ -1179,7 +1229,6 @@ function PoolCueCard({
   pool,
   maxApr,
   rangeLabel,
-  volMult,
   onAdd,
   onTrade,
   onChart,
@@ -1187,7 +1236,6 @@ function PoolCueCard({
   pool: SigmaPool;
   maxApr: number;
   rangeLabel: string;
-  volMult: number;
   onAdd: (pool: SigmaPool) => void;
   onTrade: (pool: SigmaPool) => void;
   onChart: (pool: SigmaPool) => void;
@@ -1253,11 +1301,11 @@ function PoolCueCard({
           <GridStat label="TVL" value={fmtUsd(pool.tvlUsd)} />
           <GridStat
             label={`${rangeLabel} Vol`}
-            value={fmtUsd(pool.volume24hUsd * volMult)}
+            value={fmtUsd(pool.volume24hUsd)}
           />
           <GridStat
             label={`${rangeLabel} Fees`}
-            value={fmtUsd(pool.fees24hUsd * volMult)}
+            value={fmtUsd(pool.fees24hUsd)}
           />
           <div className="rounded-xl border border-white/[0.05] bg-ink-900/60 px-2.5 py-1.5">
             <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
@@ -1306,7 +1354,6 @@ function PoolsGrid({
   noPoolsYet = false,
   maxApr,
   rangeLabel,
-  volMult,
   onAdd,
   onTrade,
   onChart,
@@ -1316,7 +1363,6 @@ function PoolsGrid({
   noPoolsYet?: boolean;
   maxApr: number;
   rangeLabel: string;
-  volMult: number;
   onAdd: (pool: SigmaPool) => void;
   onTrade: (pool: SigmaPool) => void;
   onChart: (pool: SigmaPool) => void;
@@ -1336,7 +1382,6 @@ function PoolsGrid({
           pool={p}
           maxApr={maxApr}
           rangeLabel={rangeLabel}
-          volMult={volMult}
           onAdd={onAdd}
           onTrade={onTrade}
           onChart={onChart}
@@ -1524,6 +1569,21 @@ function LiquidityActionDrawer({
     : pool.quote === "SOL" && walletSol != null && liveSolUsd != null && liveSolUsd > 0
       ? walletSol * liveSolUsd
       : null;
+  // Add: the CTA only arms for a positive amount the wallet can cover (when
+  // the balance is known). The input is sanitized to a decimal below.
+  const overBalance = isAdd && balanceUsd != null && depositUsd > balanceUsd;
+  const amountInvalid = isAdd && (!(depositUsd > 0) || overBalance);
+  // The amount gate only applies once a wallet is connected: before that the
+  // CTA is "Connect wallet" and must stay clickable with an empty amount.
+  const amountBlocks = amountInvalid && dex.configured && dex.ready;
+  // Escape closes the modal, like every other dialog in the app.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   const presets = [25, 100, 250];
   const usd2 = (n: number) =>
     `$${n.toLocaleString(undefined, {
@@ -1552,6 +1612,7 @@ function LiquidityActionDrawer({
       }
       return;
     }
+    if (amountInvalid) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -1665,7 +1726,12 @@ function LiquidityActionDrawer({
         className="absolute inset-0 bg-black/45 backdrop-blur-sm"
       />
       {/* card */}
-      <div className="relative flex max-h-[85vh] w-full max-w-[460px] flex-col overflow-y-auto rounded-2xl border border-white/10 bg-ink-900/95 p-4 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)] backdrop-blur-xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${isAdd ? "Add" : "Remove"} liquidity, ${pool.ticker}-${pool.quote}`}
+        className="relative flex max-h-[85vh] w-full max-w-[460px] flex-col overflow-y-auto rounded-2xl border border-white/10 bg-ink-900/95 p-4 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.9)] backdrop-blur-xl"
+      >
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <PairAvatars pool={pool} size={9} />
@@ -1699,8 +1765,14 @@ function LiquidityActionDrawer({
                 <input
                   inputMode="decimal"
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
+                  onChange={(e) => {
+                    // Decimal only: digits and a single point ("-3", "abc"
+                    // never reach the amount).
+                    const [whole, ...frac] = e.target.value.replace(/[^\d.]/g, "").split(".");
+                    setAmount(frac.length ? `${whole}.${frac.join("")}` : whole);
+                  }}
                   placeholder="0"
+                  aria-label="Deposit amount in USD"
                   className="min-w-0 flex-1 bg-transparent text-center text-[44px] font-extrabold leading-none tabular-nums text-white placeholder:text-ink-700 focus:outline-none"
                 />
                 <span className="shrink-0 text-[16px] font-bold text-ink-400">
@@ -1803,12 +1875,12 @@ function LiquidityActionDrawer({
         <button
           type="button"
           onClick={handleConfirm}
-          disabled={submitting || done}
+          disabled={submitting || done || amountBlocks}
           className={cn(
             "mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-extrabold transition active:scale-[0.99]",
             done
               ? "bg-[#22c55e]/15 text-[#86efac] ring-1 ring-inset ring-[#4ade80]/40"
-              : submitting
+              : submitting || amountBlocks
                 ? "cursor-not-allowed bg-ink-800 text-ink-500 ring-1 ring-inset ring-ink-700"
                 : "bg-[#22c55e] text-white hover:bg-[#4ade80]"
           )}
@@ -1824,6 +1896,15 @@ function LiquidityActionDrawer({
             ) : (
               "Liquidity removed ✓"
             )
+          ) : dex.configured && !dex.ready ? (
+            <>
+              <Wallet size={14} />
+              Connect wallet
+            </>
+          ) : amountBlocks && overBalance ? (
+            "Insufficient balance"
+          ) : amountBlocks ? (
+            "Enter an amount"
           ) : !dex.ready ? (
             <>
               <Wallet size={14} />
@@ -1841,7 +1922,9 @@ function LiquidityActionDrawer({
           </p>
         ) : (
           <p className="mt-2 text-center text-[10px] text-ink-500">
-            Full-range constant-product deposit on the Sigma DEX.
+            {isAdd
+              ? "Full-range constant-product deposit on the Sigma DEX."
+              : "Withdraws your share of both sides of the Sigma DEX pool."}
           </p>
         )}
       </div>
