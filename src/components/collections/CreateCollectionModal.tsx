@@ -271,7 +271,10 @@ export function CreateCollectionModal({
     Number.isInteger(supplyNum) &&
     supplyNum > 0 &&
     supplyNum <= MAX_SUPPLY;
-  const step2Valid = priceValid && supplyValid && priceReady;
+  // Belt and braces for the chain buttons: a Diamonds drop with a chain is
+  // refused by the server (DIAMONDS_NOT_ON_CHAIN), so it never reaches submit.
+  const step2Valid =
+    priceValid && supplyValid && priceReady && (isSol || chain === null);
 
   const nativePrice = price.trim() === "" ? 0 : (toNative(priceNum) ?? 0);
 
@@ -517,7 +520,13 @@ export function CreateCollectionModal({
                 <div className="flex gap-2">
                   {(["SOL", "DIAMONDS"] as const).map((c) => (
                     <button
-                      key={c} type="button" onClick={() => setCurrency(c)}
+                      key={c} type="button"
+                      onClick={() => {
+                        setCurrency(c);
+                        // Diamonds pricing is off-chain only (the server
+                        // 400s DIAMONDS_NOT_ON_CHAIN), so drop any chain.
+                        if (c === "DIAMONDS") setChain(null);
+                      }}
                       className={cn(
                         "inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[13px] font-bold transition-colors",
                         currency === c
@@ -611,7 +620,9 @@ export function CreateCollectionModal({
                 <label className={LABEL}>Chain</label>
                 <div className="flex flex-wrap gap-2">
                   {([null, "SOLANA", "ETHEREUM", "ROBINHOOD"] as const).map((c) => {
-                    const disabled = c !== null && !deployableChains.has(c);
+                    // Diamonds-priced drops are off-chain only: there is no
+                    // diamonds mint leg (DIAMONDS_NOT_ON_CHAIN on submit).
+                    const disabled = c !== null && (!isSol || !deployableChains.has(c));
                     return (
                       <button
                         key={c ?? "none"}
@@ -633,7 +644,9 @@ export function CreateCollectionModal({
                   })}
                 </div>
                 <p className="mt-1 text-[11px] text-ink-500">
-                  {chain === null
+                  {!isSol
+                    ? "Diamonds pricing is for off-chain drops only. Price in SOL to deploy on a chain."
+                    : chain === null
                     ? "The collection lives on Sigma with no contract. You can add one later."
                     : (reasonFor(chain) ?? "Ready — a contract will be deployed for this collection.")}
                 </p>
@@ -716,9 +729,12 @@ export function CreateCollectionModal({
               <div className="flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/60 p-3">
                 <Info size={14} className="mt-0.5 shrink-0 text-ink-400" />
                 <p className="text-[12px] leading-relaxed text-ink-300">
-                  This creates the collection on Sigma. On-chain collection
-                  minting is behind a feature flag that is currently off, so no
-                  transaction is signed and nothing leaves your wallet.
+                  {/* Must match what submit() does: a Solana row comes back
+                      SIGNATURE_REQUIRED and the wallet signs the collection
+                      create; every other choice is a Sigma-only row. */}
+                  {chain === "SOLANA"
+                    ? "This creates the collection on Sigma, then your wallet signs one Solana transaction to create it on chain. Only the network fee leaves your wallet."
+                    : "This creates the collection on Sigma. No transaction is signed and nothing leaves your wallet."}
                 </p>
               </div>
               {error && (

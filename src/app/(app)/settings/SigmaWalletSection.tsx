@@ -20,7 +20,7 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowDownToLine,
   Check,
@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { tryFundWallet, useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { FundWalletModal } from "@/components/wallet/FundWalletModal";
 import { ChangeWalletModal } from "@/components/wallet/ChangeWalletModal";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -288,11 +288,9 @@ export function SigmaWalletSection({
           address={realAddress}
           canApplePay={wallet.ready && !!wallet.address}
           onApplePay={async () => {
-            try {
-              await wallet.fundWallet();
-            } catch (err) {
-              console.warn("[SigmaWallet] fundWallet failed", err);
-            }
+            // Toasts on refusal (the card on-ramp is off in Privy today);
+            // this sheet IS the fallback, so it stays open on the address.
+            await tryFundWallet(wallet);
           }}
           onClose={() => setFundOpen(false)}
         />
@@ -372,6 +370,15 @@ function AddressModal({
 }) {
   const [copied, setCopied] = useState(false);
 
+  // Escape closes, like every other sheet in the app.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   async function copy() {
     if (!address) return;
     try {
@@ -387,6 +394,9 @@ function AddressModal({
     // z-[200]: below the z-[100] mobile BottomMobileNav this dialog was
     // painted over — and the nav stayed tappable — at 375px.
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Sigma Wallet address"
       className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >

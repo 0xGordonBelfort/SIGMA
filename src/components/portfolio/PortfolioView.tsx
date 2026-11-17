@@ -24,9 +24,10 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { tryFundWallet, useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
+import { FundWalletModal } from "@/components/wallet/FundWalletModal";
 import {
   useLedgerBalance,
   microUsdToDisplay,
@@ -109,6 +110,8 @@ export function PortfolioView({
   const [mode, setMode] = useState<DashboardMode>("holdings");
   const [tab, setTab] = useState<PortfolioTab>("overview");
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  // Fallback when Privy's on-ramp refuses: the send-crypto address sheet.
+  const [fundOpen, setFundOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const wallet = useSigmaWallet();
   const { price: livePrice } = useSolUsd();
@@ -729,7 +732,11 @@ export function PortfolioView({
               <HeroAction
                 icon={<ArrowDownLeft size={15} />}
                 label="Deposit"
-                onClick={() => void wallet.fundWallet()}
+                onClick={() =>
+                  void tryFundWallet(wallet).then((ok) => {
+                    if (!ok) setFundOpen(true);
+                  })
+                }
                 disabled={!wallet.address}
                 title={wallet.address ? undefined : "Wallet not connected yet"}
               />
@@ -922,6 +929,14 @@ export function PortfolioView({
           signs a real transfer. Scoped to the holdings branch it would
           unmount mid-flow if the user touched the mode switch. */}
       {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
+      {fundOpen && (
+        <FundWalletModal
+          address={wallet.address}
+          canApplePay={false}
+          onApplePay={() => {}}
+          onClose={() => setFundOpen(false)}
+        />
+      )}
       </div>
     </div>
   );

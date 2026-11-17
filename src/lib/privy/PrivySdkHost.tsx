@@ -21,8 +21,11 @@
 //   style "invisible crypto" experience. Solana only: the app settles in
 //   SOL/USDC and the address column is validated as Solana base58. The EVM
 //   `embeddedWallets.createOnLogin` was removed — see the block below.
-// • appearance: walletList = []  — we don't show external-wallet
-//   icons during signup; users can connect them later from /settings.
+// • appearance: walletList = ["phantom"]  — must be NON-EMPTY: with zero
+//   connectors Privy never marks external connectors ready, so the Solana
+//   useWallets() stays [] and no embedded Solana wallet or signer ever
+//   reaches the app (e2e W1, 2026-11-15). Login is email-only, so the
+//   modal still shows no wallet icons.
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -45,6 +48,10 @@ import {
   useWallets as useSolanaWalletsHook,
   useSignTransaction as useSolanaSignTransactionHook,
   useSignAndSendTransaction as useSolanaSignAndSendTransactionHook,
+  // The on-ramp for the Sigma Wallet, which is a SOLANA wallet. The root
+  // useFundWallet is the EVM one, takes `{ address }` (not a bare string) and
+  // carries the bsc/robinhood silent-mainnet-fallback caveat below.
+  useFundWallet as useSolanaFundWalletHook,
 } from "@privy-io/react-auth/solana";
 // @solana/kit builds the Rpc objects PrivyClientConfig.solana.rpcs requires.
 //
@@ -137,6 +144,14 @@ const SOLANA_DEVNET_RPC = SOLANA_NETWORK === "devnet" ? SOLANA_RPC_URL : "https:
 const SOLANA_DEVNET_WS = SOLANA_NETWORK === "devnet" ? SOLANA_WS_URL : "wss://api.devnet.solana.com";
 const SOLANA_TESTNET_RPC = SOLANA_NETWORK === "testnet" ? SOLANA_RPC_URL : "https://api.testnet.solana.com";
 const SOLANA_TESTNET_WS = SOLANA_NETWORK === "testnet" ? SOLANA_WS_URL : "wss://api.testnet.solana.com";
+// The Privy chain id for the app's cluster (same mapping as SigmaWalletBridge).
+// The Solana on-ramp needs it explicitly — it defaults to mainnet.
+const PRIVY_SOLANA_FUND_CHAIN =
+  SOLANA_NETWORK === "mainnet-beta"
+    ? "solana:mainnet"
+    : SOLANA_NETWORK === "testnet"
+      ? "solana:testnet"
+      : "solana:devnet";
 
 /**
  * The provisioning contract, enforced instead of merely described.
@@ -169,9 +184,11 @@ const PRIVY_CONFIG = {
     theme: "dark",
     accentColor: "#FFFFFF",
     logo: process.env.NEXT_PUBLIC_PRIVY_LOGO_URL ?? undefined,
-    // Don't show external-wallet icons during the auth modal.
-    // They're available later via the Settings → Wallet tab.
-    walletList: [],
+    // NON-EMPTY on purpose: an empty list leaves Privy with zero connectors,
+    // its external-connector ready gate never opens, and the Solana
+    // useWallets() returns [] forever (no address, no signer). loginMethods
+    // is email-only, so the auth modal still shows no wallet icons.
+    walletList: ["phantom"],
   },
   // EMBEDDED WALLET PROVISIONING — BOTH CHAINS.
   //
@@ -344,8 +361,6 @@ function SnapshotPublisher({
     sdk.usePrivy ??
     (() => ({ ready: false, authenticated: false, user: null }));
   const useWallets = sdk.useWallets ?? (() => ({ wallets: [] }));
-  const useFundWalletHook =
-    sdk.useFundWallet ?? (() => ({ fundWallet: async () => {} }));
   const useImportWalletHook =
     sdk.useImportWallet ?? (() => ({ importWallet: async () => {} }));
   const useConnectWalletHook =
@@ -353,7 +368,7 @@ function SnapshotPublisher({
 
   const { ready, authenticated, user } = usePrivy();
   const { wallets } = useWallets();
-  const { fundWallet } = useFundWalletHook();
+  const { fundWallet: solanaFundWallet } = useSolanaFundWalletHook();
   const { importWallet } = useImportWalletHook();
   const { connectWallet } = useConnectWalletHook();
 
@@ -421,10 +436,27 @@ function SnapshotPublisher({
   // across renders, so route them through stable wrappers — otherwise
   // every render would look like "new data" below and republishing
   // would re-render us in a loop.
-  const actionsRef = useRef({ fundWallet, importWallet, connectWallet });
-  actionsRef.current = { fundWallet, importWallet, connectWallet };
+  const actionsRef = useRef({ solanaFundWallet, importWallet, connectWallet });
+  actionsRef.current = { solanaFundWallet, importWallet, connectWallet };
+  const solanaAddrRef = useRef<string | null>(null);
+  solanaAddrRef.current = solanaWallets?.[0]?.address ?? null;
+  // Solana on-ramp ONLY. This used to call the root (EVM) useFundWallet with a
+  // bare string, which threw "Wallet funding is not enabled" uncaught on every
+  // Deposit/Fund click (e2e F2/F4). Errors are now RETHROWN on purpose: the
+  // call sites catch them, toast, and fall back to FundWalletModal's
+  // send-crypto address. A non-Solana address is refused rather than sent to
+  // the EVM on-ramp (see the bsc/robinhood mainnet-fallback caveat above).
   const stableFundWallet = useCallback(async (addr?: string) => {
-    await actionsRef.current.fundWallet(addr);
+    const address = addr ?? solanaAddrRef.current;
+    if (!address) throw new Error("FUND_NO_ADDRESS");
+    if (address.startsWith("0x")) throw new Error("FUND_SOLANA_ONLY");
+    // Pass the app's own cluster: Privy defaults `chain` to "solana:mainnet",
+    // which on a devnet build would on-ramp mainnet SOL to an address the app
+    // only ever reads on devnet.
+    await actionsRef.current.solanaFundWallet({
+      address,
+      options: { chain: PRIVY_SOLANA_FUND_CHAIN },
+    });
   }, []);
   const stableImportWallet = useCallback(async () => {
     await actionsRef.current.importWallet();

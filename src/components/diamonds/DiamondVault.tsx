@@ -132,8 +132,8 @@ function rgbFor(phase: Phase, result: VaultOutcome | null): string {
 }
 
 // The won tier's animated NFT video, shown in the Scan Chamber at the reveal. It tries
-// the tier's .mp4 then .webm (either format can be dropped in) and falls back to the
-// hollow placeholder diamond if neither asset is present yet — the chamber never breaks
+// the tier's .mp4 and falls back to the
+// hollow placeholder diamond if it is not present yet — the chamber never breaks
 // before the real assets land. Rendered inside the keyed reveal <span>, so it inherits the
 // reveal animation + chamber scale and restarts from frame 0 on each new reveal (the span
 // remounts per result). The box drop-shadow is dropped for the video branch (an opaque clip
@@ -193,8 +193,9 @@ function TierRevealVideo({ tier, gem = 96, width = "w-40" }: { tier: DiamondTier
         }}
         className={`block ${width} object-contain transition-opacity duration-300 ${ready ? "opacity-100" : "opacity-0"}`}
       >
+        {/* .mp4 only: no .webm ships in public/diamonds/vault, and the
+            fallback <source> 404'd on every Diamonds load. */}
         <source src={`${base}.mp4`} type="video/mp4" />
-        <source src={`${base}.webm`} type="video/webm" />
       </video>
     </span>
   );

@@ -13,7 +13,7 @@
 //     goes to the host's profile, since there's nothing to play yet.
 // Either way: a duration badge + "streamed Nh ago" + (when captured) tuned-in
 // count, and a ⋮ share menu (Repost / Quote Post / React / Send via DM) in the footer.
-import { memo, useRef, useState } from "react";
+import { memo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { Disc } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -26,6 +26,8 @@ import { ReplayModal } from "./ReplayModal";
 import { cssUrl, formatCount, formatDuration } from "@/lib/streams/format";
 import { formatRelative } from "@/lib/utils";
 import type { ReplayCardVM } from "@/lib/streams/liveTypes";
+
+const noopSubscribe = () => () => {};
 
 export const ReplayCard = memo(function ReplayCard({
   replay,
@@ -62,7 +64,18 @@ export const ReplayCard = memo(function ReplayCard({
   // they're always available; tuned-in needs captured peak-listener data (shown
   // only when > 0, never a sad "0").
   const duration = replay.durationSec != null ? formatDuration(replay.durationSec) : null;
-  const postedAgo = replay.endedAt ? formatRelative(replay.endedAt) : null;
+  // CLIENT-ONLY: formatRelative reads the clock and, past 30 days, the
+  // viewer's locale + time zone (toLocaleDateString). Rendered on the server
+  // it printed the UTC date ("8/12/2026") and the browser re-rendered the
+  // local one ("8/11/2026") — React #418 on /streams. The server snapshot is
+  // false, so SSR and the hydration pass render nothing; the client fills it.
+  const hydrated = useSyncExternalStore(
+    noopSubscribe,
+    () => true,
+    () => false
+  );
+  const postedAgo =
+    hydrated && replay.endedAt ? formatRelative(replay.endedAt) : null;
   const tunedIn =
     replay.tunedInTotal != null && replay.tunedInTotal > 0
       ? formatCount(replay.tunedInTotal)

@@ -26,7 +26,7 @@
 // it just helps the user fund the wallet. Anything downstream
 // (subscribing, super-chatting) lives in the parent surface.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy, CreditCard, Sparkles, X } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 
@@ -51,6 +51,15 @@ export function FundWalletModal({
 }) {
   const [copied, setCopied] = useState(false);
 
+  // Escape closes, like every other sheet in the app.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   async function copy() {
     if (!address) return;
     try {
@@ -69,6 +78,9 @@ export function FundWalletModal({
     // keyboard up) the card is taller than the viewport and centering
     // clipped both ends with no scroll path to the CTA.
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Fund your Sigma Wallet"
       className="fixed inset-0 z-[300] bg-black/85 backdrop-blur-md flex items-start justify-center overflow-y-auto sm:items-center px-4 py-6"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >

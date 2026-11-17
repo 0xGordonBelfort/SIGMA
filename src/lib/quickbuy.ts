@@ -7,7 +7,7 @@
 // Defaults OFF, so surfaces that never touch the dropdown are unaffected.
 
 import { useEffect, useState } from "react";
-import { DEFAULT_SLIPPAGE_PCT } from "@/lib/trading/slippage";
+import { DEFAULT_SLIPPAGE_PCT, MAX_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 
 /** Which direction the lightning bolt trades. */
 export type QuickTradeMode = "buy" | "sell";
@@ -100,7 +100,12 @@ export function readQuickBuy(): QuickBuyState {
       // Round-20 fields — clamped positive numbers with the documented
       // defaults; booleans default ON (absent = default, explicit false
       // respected).
-      maxSlippagePct: Math.min(100, posNum(p.maxSlippagePct, DEFAULTS.maxSlippagePct)),
+      // MAX_SLIPPAGE_PCT, not 100: the quote route rejects anything above
+      // it, so a stored 99 used to arm every ⚡ trade with a value that 400s.
+      maxSlippagePct: Math.min(
+        MAX_SLIPPAGE_PCT,
+        posNum(p.maxSlippagePct, DEFAULTS.maxSlippagePct)
+      ),
       priorityFeeSol: posNum(p.priorityFeeSol, DEFAULTS.priorityFeeSol),
       mevProtection: p.mevProtection !== false,
       tipSol: posNum(p.tipSol, DEFAULTS.tipSol),
@@ -112,6 +117,11 @@ export function readQuickBuy(): QuickBuyState {
 }
 
 export function writeQuickBuy(next: QuickBuyState) {
+  // Clamp on the way in as well, so the store never even briefly holds a
+  // slippage the read path (and the servers) would refuse.
+  if (Number.isFinite(next.maxSlippagePct) && next.maxSlippagePct > MAX_SLIPPAGE_PCT) {
+    next = { ...next, maxSlippagePct: MAX_SLIPPAGE_PCT };
+  }
   try {
     window.localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
