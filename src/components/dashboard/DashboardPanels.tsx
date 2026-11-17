@@ -77,6 +77,7 @@ import {
   MARKETING_GLYPH,
   splitFromFeatures,
   resolveTokenBadges,
+  badgeChainFrom,
 } from "@/lib/launchpad/badges";
 import { useHandedOver } from "@/lib/feeSharing/useHandedOver";
 // The pair asset's symbol for a quote market's figures — resolved from the
@@ -2458,7 +2459,12 @@ export function GoldPanel({
   /** True when the launch itself is demo data. */
   preview?: boolean;
 }) {
-  const flaggedGold = Boolean(launch.features.gold || launch.features.goldenHour);
+  // Gold = a holders share above 0, read through the ONE badge resolver
+  // (the split, or a legacy whole-leg Gold/Golden Hour flag). Founder,
+  // 2026-11-17: a token that isn't Gold gets no Gold panel at all — no stats,
+  // no hour picker, no window — whatever a stray GoldConfig on chain says.
+  const isGold =
+    (resolveTokenBadges({ ...launch.features, chain: badgeChainFrom(launch.chain) }).split?.holdersBps ?? 0) > 0;
   // The launch's locked split, when the row carries one (fee-split pivot):
   // the copy below prices the HOLDERS share and the hour's waiver from it. A
   // pre-pivot Gold launch has none and reads the legacy whole-leg copy.
@@ -2585,9 +2591,8 @@ export function GoldPanel({
     };
   }, [launch.mint, configured, solana, preview, readNonce]);
 
-  // A FAILED read is not "no Gold config": readError sets snap to null too,
-  // and must reach its own card below rather than this verdict.
-  if (!flaggedGold && snap !== undefined && !snap && !readError) {
+  // Not Gold: the panel is hidden entirely, before any chain read is shown.
+  if (!isGold) {
     return (
       <div className="space-y-3">
         <GoldHeader launch={launch} preview={preview} />
