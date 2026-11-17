@@ -38,6 +38,7 @@ import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { EVM_LAUNCHPAD_CHAIN_ID } from "@/lib/evm/launchpadConfig";
 import { badgeChainFrom, goldHourFeeLabelFor } from "@/lib/launchpad/badges";
 import { holdersFeeLabelFor, toFeeChain, tradeFeeLabelFor, type LaunchSplitBps } from "@/lib/launchpad/fees";
+import { untilLabelFor } from "@/components/gold/GoldRewardsBlock";
 
 /** SigmaGoldToken's surface, hand-written (the forge `out/` is gitignored).
  *  Each literal IS the selector — keep the parameter lists exactly as the
@@ -158,7 +159,9 @@ export function EvmGoldRewardsBlock({
 
   // Wall clock for the hour label only; every money figure is a chain read.
   useEffect(() => {
-    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 60_000);
+    // 15 s, like GoldRewardsBlock's CLOCK_TICK_MS and useHandover: the chip
+    // flips within seconds of the hour, not up to a minute late.
+    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 15_000);
     return () => clearInterval(id);
   }, []);
 
@@ -177,7 +180,8 @@ export function EvmGoldRewardsBlock({
   const hasHour = hourUtc <= 23;
   const inHour = hasHour && Math.floor(nowSecs / 3600) % 24 === hourUtc;
   const untilSecs = hasHour ? (((hourUtc * 3600 - (nowSecs % 86_400)) % 86_400) + 86_400) % 86_400 : 0;
-  const untilLabel = untilSecs === 0 ? "now" : `in ${Math.floor(untilSecs / 3600)}h ${Math.floor((untilSecs % 3600) / 60)}m`;
+  // Rounded up: the last minute reads "in <1m", never "in 0h 0m".
+  const untilLabel = untilLabelFor(untilSecs);
 
   const feeChain = toFeeChain("robinhood");
   const reflectedLabel = holdersFeeLabelFor(feeChain, split);

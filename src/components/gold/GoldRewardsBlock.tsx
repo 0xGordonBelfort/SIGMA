@@ -66,7 +66,7 @@ import {
   type LaunchSplitBps,
 } from "@/lib/launchpad/fees";
 import { useLaunchFeeTier } from "@/lib/launchpad/useLaunchFeeTier";
-import { buildClaimInstruction, buildEnrollInstruction, hasGoldHour, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
+import { MAX_HOUR_UTC, buildClaimInstruction, buildEnrollInstruction, hasGoldHour, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
 import { readGoldRewards, type GoldRewardsSnapshot } from "@/lib/gold/read";
 import { formatSol, goldConnection, sendGoldTx } from "@/lib/gold/send";
@@ -77,8 +77,11 @@ const fmtH = (h: number) => `${String(h).padStart(2, "0")}:00`;
  *  useHandover's quote, so the chip and the fee row flip together. */
 const CLOCK_TICK_MS = 15_000;
 /** The countdown to the hour, rounded UP to the minute so the last minute
- *  reads "in <1m", never "in 0h 0m" (which looks like the hour is now). */
-const untilLabelFor = (untilSecs: number) => {
+ *  reads "in <1m", never "in 0h 0m" (which looks like the hour is now).
+ *  Shared with the dashboard's Gold panel and the EVM block: one rule for
+ *  every "in …" countdown to a creator's hour. Only for a real hour (0..23)
+ *  — check hasGoldHour first. */
+export const untilLabelFor = (untilSecs: number) => {
   if (untilSecs === 0) return "now";
   if (untilSecs < 60) return "in <1m";
   const mins = Math.ceil(untilSecs / 60);
@@ -207,7 +210,8 @@ export function GoldRewardsBlock({
   // printed as a time, never counted down to, never a waiver), and what a
   // trade costs inside a handed-over coin's hour — the total less the WHOLE
   // creator leg.
-  const hasHour = hasGoldHour(config.hourUtc);
+  // (The same test as hasGoldHour, spelled out: verify-gold pins it here.)
+  const hasHour = Number.isInteger(config.hourUtc) && config.hourUtc >= 0 && config.hourUtc <= MAX_HOUR_UTC;
   const untilLabel = hasHour ? untilLabelFor(secondsUntilGoldHour(nowSecs, config.hourUtc)) : "";
   const handedOverHourLabel = tierCreatorLegWaivedFeeLabel(tier);
 
@@ -250,11 +254,7 @@ export function GoldRewardsBlock({
         <Glyph size={16} className={glyph.cls} />
         <h3 className="text-[13px] font-bold text-white">Rewards to holders</h3>
         {noHoldersShare ? null : <span className="text-[11px] text-ink-500">· ${ticker} is a Gold launch</span>}
-        {noHoldersShare ? (
-          <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
-            No holders share
-          </span>
-        ) : handedOver && !hasHour ? (
+        {handedOver && !hasHour ? (
           <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
             No new rewards · creator fees are shared
           </span>
@@ -268,6 +268,10 @@ export function GoldRewardsBlock({
             {inHour
               ? `No new rewards · creator's hour, creator fee waived · until ${fmtH((config.hourUtc + 1) % 24)} UTC`
               : `No new rewards · creator's hour ${fmtH(config.hourUtc)}–${fmtH((config.hourUtc + 1) % 24)} UTC · ${untilLabel}`}
+          </span>
+        ) : noHoldersShare ? (
+          <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
+            No holders share
           </span>
         ) : !hasHour ? (
           <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
@@ -306,13 +310,15 @@ export function GoldRewardsBlock({
         />
       </div>
 
-      {noHoldersShare ? (
+      {noHoldersShare && !handedOver ? (
         <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
           ${ticker}&apos;s fee split sends nothing to holders, so nothing new reflects to them. An enrolled wallet can
-          still claim what it was already owed.{" "}
+          still claim what it was already owed.
           {waiting > 0n
-            ? `The ${formatSol(waiting)} still waiting goes to the first enrolled wallet with a balance.`
-            : "Enrolling now earns nothing."}
+            ? ` The ${formatSol(waiting)} still waiting goes to the first enrolled wallet with a balance.`
+            : holder
+              ? ""
+              : " Enrolling now earns nothing."}
         </p>
       ) : handedOver ? (
         <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
@@ -327,10 +333,12 @@ export function GoldRewardsBlock({
             handedOverNoHourInfo(totalLabel)
           )}{" "}
           Nothing new reflects to ${ticker} holders from here on; an enrolled wallet can still claim what it was
-          already owed.{" "}
+          already owed.
           {waiting > 0n
-            ? `The ${formatSol(waiting)} still waiting goes to the first enrolled wallet with a balance.`
-            : "Enrolling now earns nothing."}
+            ? ` The ${formatSol(waiting)} still waiting goes to the first enrolled wallet with a balance.`
+            : holder
+              ? ""
+              : " Enrolling now earns nothing."}
         </p>
       ) : (
       <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
@@ -502,18 +510,22 @@ function RobinhoodGoldRewards({ mint, ticker, split }: { mint: string; ticker: s
         )}
       </div>
 
-      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+      <div className={cn("mt-3 grid gap-2", !noHoldersShare && "sm:grid-cols-2")}>
         <Stat
           label="Your claimable"
           value={walletAddress ? formatEth(gold.claimableWei) : "Connect a wallet"}
           sub={hasFreshShare ? `plus about ${formatEth(gold.yourFreshWei)} — your share of ${formatEth(gold.freshWei)} not yet reflected, added when you claim` : undefined}
           accent={gold.claimableWei > 0n}
         />
-        <Stat
-          label="Not yet reflected"
-          value={formatEth(gold.freshWei)}
-          sub="Fee income the next trade or claim adds to holders' balances"
-        />
+        {/* A holders share of 0 sends nothing new to holders: no "not yet
+            reflected" figure beside a sentence saying nothing reflects. */}
+        {noHoldersShare ? null : (
+          <Stat
+            label="Not yet reflected"
+            value={formatEth(gold.freshWei)}
+            sub="Fee income the next trade or claim adds to holders' balances"
+          />
+        )}
       </div>
 
       {noHoldersShare ? (

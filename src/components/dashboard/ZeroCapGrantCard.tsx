@@ -309,12 +309,12 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
             </div>
             <div>
               <dt className="text-ink-500">Unlock (stamped)</dt>
-              <dd className="font-semibold tabular-nums text-white">{formatSol(read!.grant.unlockFdvLamports, 2)} SOL FDV</dd>
+              <dd className="font-semibold tabular-nums text-white">{formatSol(read!.grant.unlockFdvLamports, 2)} FDV</dd>
             </div>
             <div>
               <dt className="text-ink-500">Curve FDV now</dt>
               <dd className="font-semibold tabular-nums text-white">
-                {read!.fdvLamports !== null ? `${formatSol(read!.fdvLamports, 2)} SOL` : "—"}
+                {read!.fdvLamports !== null ? formatSol(read!.fdvLamports, 2) : "—"}
               </dd>
             </div>
             <div>
@@ -329,14 +329,14 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
             <p className="mt-3 flex items-start gap-2 text-[12px] leading-relaxed text-sky-200/90">
               <Timer size={14} className="mt-0.5 shrink-0" />
               <span>
-                Armed at {formatSol(read!.grant.armedFdvLamports, 2)} SOL FDV ({formatUtc(read!.grant.armedAt)}); claimable after{" "}
+                Armed at {formatSol(read!.grant.armedFdvLamports, 2)} FDV ({formatUtc(read!.grant.armedAt)}); claimable after{" "}
                 {formatUtc(windowEndsAt)} — {formatRemaining(windowEndsAt - read!.chainNow)} left on the chain&rsquo;s clock. A sell below{" "}
-                {formatSol(level, 2)} SOL FDV resets the hold.
+                {formatSol(level, 2)} FDV resets the hold.
                 {dipped ? (
                   <>
                     {" "}
-                    Below the unlock right now — the claim needs {formatSol(read!.grant.unlockFdvLamports, 2)} SOL FDV or more at the moment you claim;
-                    the hold stands until a sell takes it under {formatSol(level, 2)} SOL.
+                    Below the unlock right now — the claim needs {formatSol(read!.grant.unlockFdvLamports, 2)} FDV or more at the moment you claim;
+                    the hold stands until a sell takes it under {formatSol(level, 2)}.
                   </>
                 ) : null}
               </span>
@@ -380,7 +380,7 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
             </button>
             {!claimed && !holdRunning && read!.unlock === "locked" ? (
               <span className="text-[12px] text-ink-500">
-                Unlocks when the curve&rsquo;s FDV reaches {formatSol(read!.grant.unlockFdvLamports, 2)} SOL and holds it for{" "}
+                Unlocks when the curve&rsquo;s FDV reaches {formatSol(read!.grant.unlockFdvLamports, 2)} and holds it for{" "}
                 {formatRemaining(read!.grant.unlockWindowSeconds)} after an arm, or at graduation.
               </span>
             ) : null}

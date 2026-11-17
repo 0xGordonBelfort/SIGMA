@@ -541,15 +541,31 @@ async function main(): Promise<void> {
         /chainHour !== null && chainHasHour && mirroredHour !== chainHour/.test(dash),
       "a coin with NO hour (255 on chain) is never given one by the Gold panel: 255 is never the pick, the stat reads \"No hour\", the copy has its own two arms (handed over / not), a handed-over no-hour coin hides the picker, the window and the strip and says none can be added, and Sync to Sigma never offers to mirror 255"
     );
-    const rewards = read("src/components/gold/GoldRewardsBlock.tsx") ?? "";
+    const rewardsFile = read("src/components/gold/GoldRewardsBlock.tsx") ?? "";
+    // The Solana block is everything before the Robinhood twin; the twin is
+    // pinned on its own just below (it gained its own `hasHour` arms in the
+    // 2026-11-17 e2e fixes, so a whole-file count of three would read a
+    // correctly gated twin as a missing Solana arm).
+    const twinAt = rewardsFile.indexOf("function RobinhoodGoldRewards(");
+    const rewards = twinAt < 0 ? rewardsFile : rewardsFile.slice(0, twinAt);
+    const twin = twinAt < 0 ? "" : rewardsFile.slice(twinAt);
     check(
       /const hasHour = Number\.isInteger\(config\.hourUtc\) && config\.hourUtc >= 0 && config\.hourUtc <= MAX_HOUR_UTC;/.test(rewards) &&
         /\{handedOver && !hasHour \? \(/.test(rewards) && /\) : !hasHour \? \(\s*<span[^>]*>\s*No creator&apos;s hour\s*<\/span>/.test(rewards) &&
         (rewards.match(/\{hasHour \? \(/g) ?? []).length === 3 &&
         /handedOverNoHourInfo\(totalLabel\)/.test(rewards) && !/HANDED_OVER_NO_HOUR_INFO/.test(rewards) &&
-        (rewards.match(/setInterval\(\(\) => setNowSecs\(Math\.floor\(Date\.now\(\) \/ 1000\)\), CLOCK_TICK_MS\)/g) ?? []).length === 2 &&
-        /const CLOCK_TICK_MS = 15_000;/.test(rewards),
+        (rewardsFile.match(/setInterval\(\(\) => setNowSecs\(Math\.floor\(Date\.now\(\) \/ 1000\)\), CLOCK_TICK_MS\)/g) ?? []).length === 2 &&
+        /const CLOCK_TICK_MS = 15_000;/.test(rewardsFile),
       "the rewards block does the same: no hour chip, no countdown and no waiver sentence without `hasHour` (handed over or not), its handed-over no-hour sentence is priced at the tier's total (never the bonding constant), and both of its clocks tick every 15 s like useHandover"
+    );
+    check(
+      twinAt >= 0 &&
+        /const hasHour = hasGoldHour\(gold\.hourUtc\);/.test(twin) &&
+        /const untilLabel = hasHour \? untilLabelFor\(secondsUntilGoldHour\(nowSecs, gold\.hourUtc\)\) : "";/.test(twin) &&
+        /\) : hasHour \? \(\s*<span/.test(twin) && /\) : \(\s*<span[^>]*>\s*No creator&apos;s hour\s*<\/span>/.test(twin) &&
+        (twin.match(/\{hasHour \? \(/g) ?? []).length === 1 &&
+        /export function hasGoldHour\(hourUtc: number\): boolean \{\s*return Number\.isInteger\(hourUtc\) && hourUtc >= 0 && hourUtc <= MAX_HOUR_UTC;\s*\}/.test(read("src/lib/gold/encode.ts") ?? ""),
+      "…and its Robinhood twin likewise: the hour chip, the countdown and the waiver sentence are gated on `hasHour` (hasGoldHour, the same 0..23 test), and a no-hour coin reads \"No creator's hour\""
     );
     const encSrc = read("src/lib/gold/encode.ts") ?? "";
     check(/keys: \[mut\(goldConfigPda\(a\.mint\)\), signerRo\(a\.creator\), ro\(deriveCreatorHandoff\(a\.mint\)\[0\]\)\],/.test(encSrc), "buildSetGoldHourInstruction derives the third account with the launchpad's own deriveCreatorHandoff (programs.ts) — one spelling of the seed on the client");

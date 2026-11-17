@@ -17,7 +17,8 @@ import { PublicKey } from "@solana/web3.js";
 import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL, creatorFeeLabelFor, tierCreatorFeeLabel, tierCreatorLegWaivedFeeLabel, tierGoldHourTradeFeeLabel, tierHoldersFeeLabel, tierTradeFeeLabel, tradeFeeLabelFor } from "@/lib/launchpad/fees";
 import { useLaunchFeeTier } from "@/lib/launchpad/useLaunchFeeTier";
 // ── Gold panel (docs/TOKEN_CONTRACTS_SPEC.md §1.2) — chain reads + the real Save window ──
-import { buildSetGoldHourInstruction, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
+import { buildSetGoldHourInstruction, hasGoldHour, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
+import { untilLabelFor } from "@/components/gold/GoldRewardsBlock";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
 import { readGoldRewards, type GoldRewardsSnapshot } from "@/lib/gold/read";
 import { formatSol, goldConnection, readGoldSignerAddress, sendGoldTx } from "@/lib/gold/send";
@@ -2488,6 +2489,12 @@ export function GoldPanel({
   // read answers (the editor below is withheld until then). 255 in the row
   // is "no hour" and is never a pick.
   const [hour, setHour] = useState<number>(isGoldHourUtc(launch.goldHourUtc) ? launch.goldHourUtc : 18);
+  // A coin with NO hour on chain has nothing to show in the picker: the
+  // starting value above is a fallback, so until the creator picks one the
+  // select, the window and the strip show no hour at all (never 18:00 as if
+  // it were the coin's). Reset per launch — the panel is not keyed by mint.
+  const [pickedFor, setPickedFor] = useState<string | null>(null);
+  const pickedByUser = pickedFor === launch.mint;
   // Bumped by "Retry" after a failed chain read.
   const [readNonce, setReadNonce] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -2598,13 +2605,15 @@ export function GoldPanel({
   // below may print 255 as a time, count down to it, draw its window or
   // promise a waiver. `chainNoHour` is the Solana chain SAYING so — never a
   // read that has not answered.
-  const chainHasHour = isGoldHourUtc(chainHour);
+  const chainHasHour = chainHour !== null && chainHour <= 23;
   const chainNoHour = solana && !!snap && !chainHasHour;
   // Handed over with no hour: nothing can be set any more, so the picker,
   // the window and the strip go. Not handed over: the chain still accepts
   // set_gold_hour, so the picker stays and a pick is a real, saveable change.
   const noHourForGood = chainNoHour && hourLocked;
-  const dirty = chainHour !== null && hour !== chainHour;
+  // No hour on chain and nothing picked yet: no figure, no save.
+  const noPick = chainNoHour && !pickedByUser;
+  const dirty = chainHour !== null && hour !== chainHour && !noPick;
   const endHour = (hour + 1) % 24;
   const signer = solana ? readGoldSignerAddress() : evmWallet;
   const chainCreator = solana ? (snap ? snap.config.creator.toBase58() : null) : (evmGold?.creator ?? null);
@@ -2760,14 +2769,14 @@ export function GoldPanel({
           </div>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
-            {!isGoldHourUtc(evmGold.hourUtc) ? (
+            {!hasGoldHour(evmGold.hourUtc) ? (
               <MiniStat label="Hour on chain" value="No hour" />
             ) : (
             <MiniStat
               label={
                 isGoldHour(nowSecs, evmGold.hourUtc)
                   ? "Hour on chain · live now"
-                  : `Hour on chain · next in ${Math.floor(secondsUntilGoldHour(nowSecs, evmGold.hourUtc) / 3600)}h ${Math.floor((secondsUntilGoldHour(nowSecs, evmGold.hourUtc) % 3600) / 60)}m`
+                  : `Hour on chain · next ${untilLabelFor(secondsUntilGoldHour(nowSecs, evmGold.hourUtc))}`
               }
               value={`${fmtH(evmGold.hourUtc)}–${fmtH((evmGold.hourUtc + 1) % 24)} UTC`}
               valueClass="text-amber-300"
@@ -2818,7 +2827,7 @@ export function GoldPanel({
               label={
                 isGoldHour(nowSecs, snap.config.hourUtc)
                   ? "Hour on chain · live now"
-                  : `Hour on chain · next in ${Math.floor(secondsUntilGoldHour(nowSecs, snap.config.hourUtc) / 3600)}h ${Math.floor((secondsUntilGoldHour(nowSecs, snap.config.hourUtc) % 3600) / 60)}m`
+                  : `Hour on chain · next ${untilLabelFor(secondsUntilGoldHour(nowSecs, snap.config.hourUtc))}`
               }
               value={`${fmtH(snap.config.hourUtc)}–${fmtH((snap.config.hourUtc + 1) % 24)} UTC`}
               valueClass="text-amber-300"
@@ -2864,9 +2873,27 @@ export function GoldPanel({
             <>
               ${launch.ticker} has no creator&apos;s hour: traders pay the {tierTradeFeeLabel(tier)} total at every
               hour, and nothing is waived. The chain still accepts an hour until the creator fees are handed over.
-              Setting one is one-way: an hour can be moved afterwards but never removed. With no holders share it
-              waives nothing today; if the creator fees are later handed to a fee sharing list, the whole creator
-              fee is waived in that hour every day, for good.
+              Setting one is one-way: an hour can be moved afterwards but never removed.{" "}
+              {/* What an hour set NOW would waive depends on the holders
+                  share: nothing when it is 0, that share when the split has
+                  one, the whole leg on a legacy (no split) Gold launch. */}
+              {goldSplit && goldSplit.holdersBps === 0 ? (
+                <>
+                  With no holders share it waives nothing today; if the creator fees are later handed to a fee
+                  sharing list, the whole creator fee is waived in that hour every day, for good.
+                </>
+              ) : goldSplit ? (
+                <>
+                  Once set, the holders share isn&apos;t charged in that hour every day: traders pay{" "}
+                  {tierGoldHourTradeFeeLabel(tier, goldSplit)}. If the creator fees are later handed to a fee sharing
+                  list, the whole creator fee is waived in that hour instead, for good.
+                </>
+              ) : (
+                <>
+                  Once set, the creator leg isn&apos;t charged in that hour every day: traders pay{" "}
+                  {tierCreatorLegWaivedFeeLabel(tier)}.
+                </>
+              )}
             </>
           ) : handedOver ? (
             <>
@@ -2903,11 +2930,19 @@ export function GoldPanel({
             </label>
             <select
               id="gold-start"
-              value={hour}
+              value={noPick ? "" : hour}
               disabled={hourLocked}
-              onChange={(e) => setHour(Number(e.target.value))}
+              onChange={(e) => {
+                setHour(Number(e.target.value));
+                setPickedFor(launch.mint);
+              }}
               className="mt-1 w-full rounded-lg border border-ink-700 bg-ink-900 px-2 py-1.5 text-[14px] font-bold tabular-nums text-white outline-none focus:border-amber-400/50 disabled:cursor-not-allowed disabled:opacity-60"
             >
+              {noPick ? (
+                <option value="" disabled>
+                  No hour · pick one
+                </option>
+              ) : null}
               {Array.from({ length: 24 }, (_, h) => (
                 <option key={h} value={h}>
                   {/* Today's offset, as the create picker reads it — a
@@ -2925,8 +2960,8 @@ export function GoldPanel({
           </div>
           <div className="rounded-xl p-3">
             <div className="text-[11px] text-ink-500">{chainNoHour ? "If saved" : dirty ? "New window" : "Window"}</div>
-            <div className="mt-1.5 text-[14px] font-bold tabular-nums text-amber-300">
-              {fmtH(hour)}–{fmtH(endHour)} UTC
+            <div className={cn("mt-1.5 text-[14px] font-bold tabular-nums", noPick ? "text-ink-500" : "text-amber-300")}>
+              {noPick ? "—" : `${fmtH(hour)}–${fmtH(endHour)} UTC`}
             </div>
           </div>
         </div>
@@ -2935,13 +2970,17 @@ export function GoldPanel({
         <div className={cn("mt-5", noHourForGood && "hidden")}>
           <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-500">
             <span>{chainNoHour ? "24h schedule · if saved" : "24h schedule"}</span>
-            <span className="tabular-nums text-amber-300/90">
-              {fmtH(hour)}–{fmtH(endHour)}
+            <span className={cn("tabular-nums", noPick ? "text-ink-500" : "text-amber-300/90")}>
+              {noPick ? "—" : `${fmtH(hour)}–${fmtH(endHour)}`}
             </span>
           </div>
           <div className="flex h-2.5 overflow-hidden rounded-md bg-ink-900">
-            <div style={{ width: `${(hour / 24) * 100}%` }} />
-            <div className="rounded-sm bg-amber-400" style={{ width: `${(1 / 24) * 100}%` }} />
+            {noPick ? null : (
+              <>
+                <div style={{ width: `${(hour / 24) * 100}%` }} />
+                <div className="rounded-sm bg-amber-400" style={{ width: `${(1 / 24) * 100}%` }} />
+              </>
+            )}
           </div>
           <div className="mt-1 flex justify-between text-[10px] tabular-nums text-ink-600">
             <span>00:00</span>
@@ -2980,7 +3019,7 @@ export function GoldPanel({
           {!hourLocked && hasChainRead && signer && !isCreator && chainCreator ? (
             <span className="text-[11px] text-ink-500">Only the creator wallet ({chainCreator.slice(0, solana ? 4 : 6)}…) can move the hour.</span>
           ) : null}
-          {!hourLocked && hasChainRead && isCreator && !dirty ? <span className="text-[11px] text-ink-500">This is the hour on chain.</span> : null}
+          {!hourLocked && hasChainRead && isCreator && !dirty && !chainNoHour ? <span className="text-[11px] text-ink-500">This is the hour on chain.</span> : null}
           {!hourLocked && chainNoHour ? (
             <span className="text-[11px] text-ink-500">No hour is set on chain. Saving sets the one picked above; it can be moved later, never removed.</span>
           ) : null}
