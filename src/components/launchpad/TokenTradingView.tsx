@@ -243,6 +243,12 @@ export function TokenTradingView({
   // The viewer's demo switch: the seeded chart callouts, the derived
   // liquidity estimate and the 5M/1H/6H momentum fractions are demo content.
   const demo = useDemoMode();
+  // The row's split as the badge resolver reads it (a legacy Gold / Golden
+  // Hour row becomes 0 / 0 / leg) — gates the Rewards to holders block.
+  const goldBadges = resolveTokenBadges({
+    ...entry.features,
+    chain: badgeChainFrom(launch.chain),
+  });
 
   // ── Chart toolbar actions (audit 2026-08-10: all four buttons were
   //    drawn dead — no onClick at all). Screenshot + Fullscreen follow
@@ -454,11 +460,12 @@ export function TokenTradingView({
               says so), with real Enroll / Claim; one import, one block. The
               row's locked split tells it which share reflects (the holders
               share on a split launch; the whole leg on a pre-pivot Gold one).
-              Mounted only for a row that says it reflects (a holders share, or
-              a pre-pivot Gold / Golden Hour row) — the same check as
-              TradeViewV2's GoldRewardsCard, so a Big Red coin (holders 0)
+              Mounted only for a row that says it reflects — the resolver's
+              split pays holders (a holders share, or a pre-pivot Gold /
+              Golden Hour row read as 0 / 0 / leg), the same reading as
+              TradeViewV2's GoldRewardsCard — so a Big Red coin (holders 0)
               never wears the block. */}
-          {(entry.features.holdersBps ?? 0) > 0 || entry.features.gold || entry.features.goldenHour ? (
+          {(goldBadges.split?.holdersBps ?? 0) > 0 ? (
             <GoldRewardsBlock
               mint={launch.mint}
               ticker={launch.ticker}
@@ -1195,8 +1202,10 @@ function TopBar({
                 @{launch.creator}
               </span>
               {/* Badges are looked up by Sigma handle; a creator shown by
-                  wallet has none to probe (the route 404s on an address). */}
-              {looksLikeWalletAddress(launch.creator) ? null : (
+                  wallet has none to probe (the route 404s on an address).
+                  The demo switch still wears the seeded fixture badges —
+                  that path never probes the route. */}
+              {looksLikeWalletAddress(launch.creator) && !demo ? null : (
                 <CreatorBadges handle={launch.creator} size={13} />
               )}
               {/* Hidden on smaller desktops so the @handle keeps full room. */}
