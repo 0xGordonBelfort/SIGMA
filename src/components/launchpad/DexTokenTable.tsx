@@ -67,6 +67,9 @@ export function DexTokenTable({
   // is interesting").
   const [sort, setSort] = useState<DexTableSort>("marketCap");
   const [dir, setDir] = useState<DexTableSortDir>("desc");
+  // Launch images that failed to load — those rows fall back to the emoji
+  // instead of an empty ring.
+  const [deadImages, setDeadImages] = useState<ReadonlySet<string>>(() => new Set());
 
   function handleSort(next: DexTableSort) {
     if (next === sort) {
@@ -170,7 +173,17 @@ export function DexTokenTable({
             {rows.map((token, i) => {
               const selected = token.mint === selectedMint;
               const starred = favorites.has(token.mint);
+              // A change that prints as 0.00% is flat, not up: neutral
+              // ink, no arrow, no sign (it read as a green "↑ +0.00%").
+              const flat = Math.abs(token.change24h) < 0.005;
               const up = token.change24h >= 0;
+              // The launch's own art (the same pick the trade view makes),
+              // the emoji only when there is none.
+              const rawLogo =
+                token.imageMediaType === "video"
+                  ? null
+                  : (token.logoUrl ?? token.imageUrl ?? null);
+              const logo = rawLogo && !deadImages.has(rawLogo) ? rawLogo : null;
               return (
                 <tr
                   key={token.mint}
@@ -222,12 +235,30 @@ export function DexTokenTable({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
                         className={cn(
-                          "inline-flex items-center justify-center h-8 w-8 rounded-full text-[18px] shrink-0 bg-ink-800 ring-1",
-                          up ? "ring-green-400/40" : "ring-rose-400/40"
+                          "relative inline-flex items-center justify-center h-8 w-8 overflow-hidden rounded-full text-[18px] shrink-0 bg-ink-800 ring-1",
+                          flat
+                            ? "ring-white/10"
+                            : up
+                              ? "ring-green-400/40"
+                              : "ring-rose-400/40"
                         )}
                         aria-hidden
                       >
-                        {token.emoji}
+                        {logo ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={logo}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            className="absolute inset-0 h-full w-full object-cover"
+                            onError={() =>
+                              setDeadImages((prev) => new Set(prev).add(logo))
+                            }
+                          />
+                        ) : (
+                          token.emoji
+                        )}
                       </span>
                       <div className="min-w-0">
                         <div className="text-[12px] font-extrabold text-white truncate leading-tight">
@@ -272,12 +303,15 @@ export function DexTokenTable({
                     <span
                       className={cn(
                         "inline-flex items-center justify-end gap-0.5 text-[11px] font-extrabold tabular-nums",
-                        up ? "text-green-300" : "text-rose-300"
+                        flat
+                          ? "text-ink-300"
+                          : up
+                            ? "text-green-300"
+                            : "text-rose-300"
                       )}
                     >
-                      {up ? <ArrowUp size={10} /> : <ArrowDown size={10} />}
-                      {up ? "+" : ""}
-                      {token.change24h.toFixed(2)}%
+                      {flat ? null : up ? <ArrowUp size={10} /> : <ArrowDown size={10} />}
+                      {flat ? "0.00" : `${up ? "+" : ""}${token.change24h.toFixed(2)}`}%
                     </span>
                   </td>
                   {/* Age — relative time since launch */}

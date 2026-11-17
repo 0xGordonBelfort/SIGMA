@@ -27,6 +27,7 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -507,7 +508,10 @@ export function LaunchpadPageLayout({
           `/api/launchpad/${encodeURIComponent(mint)}`,
           { cache: "no-store" }
         );
-        if (res.status === 404) {
+        // 400 BAD_MINT: the id is not a mint at all (not base58, not 0x).
+        // No retry can ever find it, so it is "not found", never the
+        // transient "try again shortly".
+        if (res.status === 404 || res.status === 400) {
           if (!cancelled) setDeepLinkStatus("notFound");
           return;
         }
@@ -1368,7 +1372,7 @@ export function LaunchpadPageLayout({
                   ? "Token not found"
                   : "Couldn't load this token"}
               </div>
-              <div className="text-ink-400 text-sm max-w-sm break-all">
+              <div className="text-ink-400 text-sm max-w-sm min-w-0 [overflow-wrap:anywhere]">
                 {deepLinkStatus === "notFound"
                   ? `No Sigma launch exists for ${v2Mint}. It may have been removed.`
                   : "Something went wrong fetching the launch — try again shortly."}
@@ -1411,7 +1415,7 @@ export function LaunchpadPageLayout({
                 ? "Token not found"
                 : "Couldn't load this token"}
             </div>
-            <div className="text-ink-400 text-sm max-w-sm break-all">
+            <div className="text-ink-400 text-sm max-w-sm min-w-0 [overflow-wrap:anywhere]">
               {deepLinkStatus === "notFound"
                 ? `No Sigma launch exists for ${tokenMint}. It may have been removed.`
                 : "Something went wrong fetching the launch — try again shortly."}
@@ -1956,6 +1960,50 @@ export function LaunchpadPageLayout({
 
 /** Square icon button — the trade-page top-bar chrome (same recipe as
  *  CommunitiesTopBar, sized to this bar's 44px controls). */
+/** One scale factor for the header's tab tray (+ its Perps note): the SAME
+ *  tray, smaller, when the row is narrower than the tray's natural width —
+ *  instead of clipping PERPS and its "Coming soon" note at the right edge of
+ *  a hidden-scrollbar strip (768 px: 820 px of tray in a 736 px row). k is
+ *  the row's width over the tray's natural width, clamped to [0.5, 1], and
+ *  applied as CSS zoom so layout (the centring mirror included) scales with
+ *  it. The natural width is the visual extent divided by the k in force, so
+ *  the measurement does not feed back on itself. */
+function useTrayScale(enabled: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  const kRef = useRef(1);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const row = el?.parentElement;
+    if (!enabled || !el || !row) {
+      kRef.current = 1;
+      setK(1);
+      return;
+    }
+    const measure = () => {
+      const left = el.getBoundingClientRect().left;
+      let right = left;
+      for (const child of Array.from(el.children)) {
+        right = Math.max(right, child.getBoundingClientRect().right);
+      }
+      const natural = (right - left) / kRef.current;
+      const avail = row.clientWidth;
+      if (natural <= 0 || avail <= 0) return;
+      const next = Math.max(0.5, Math.min(1, avail / natural));
+      if (Math.abs(next - kRef.current) > 0.005) {
+        kRef.current = next;
+        setK(next);
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(row);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, [enabled]);
+  return { ref, k };
+}
+
 function TerminalHeader({
   activeTab,
   onTabChange,
@@ -1993,6 +2041,8 @@ function TerminalHeader({
   // r31 viewport/rail gates predate the dock column (round 35), which
   // mounts on the cue tabs and overlapped the pair. The figures remain
   // on the All Pools / My Positions stat strip (their original home).
+  // Swap mode shares the row with its controls and keeps the scroller.
+  const tray = useTrayScale(!liquidityMode);
   return (
     <div
       className={cn(
@@ -2053,10 +2103,12 @@ function TerminalHeader({
             the whole thing it simply scrolls away. Not applied in Swap mode,
             where the note isn't rendered. */}
         <div
+          ref={tray.ref}
           className={cn(
             "flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]",
             !liquidityMode && "pl-[98px]"
           )}
+          style={tray.k < 1 ? { zoom: tray.k } : undefined}
         >
           <div
             role="tablist"

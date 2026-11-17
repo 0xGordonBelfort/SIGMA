@@ -24,7 +24,8 @@
 // swap section; this layout doesn't need to know about either,
 // it just routes the selection.
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Globe2, LayoutGrid, Search, Star, X } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { cn } from "@/lib/utils";
@@ -70,6 +71,24 @@ export function DexPageLayout({ tokens }: DexPageLayoutProps) {
   );
   const [selectedMint, setSelectedMint] = useState<string | null>(
     defaultSelected?.mint ?? null
+  );
+
+  // The swap rail is mounted `xl:` only (below 1280 px the shell has no
+  // right column). There, picking a token opens its full trade view instead
+  // of only moving the row highlight — the user reaches a trade UI at every
+  // width. At xl and up the pick pins the rail, as before.
+  const router = useRouter();
+  const selectToken = useCallback(
+    (mint: string) => {
+      setSelectedMint(mint);
+      if (
+        typeof window !== "undefined" &&
+        !window.matchMedia("(min-width: 1280px)").matches
+      ) {
+        router.push(`/trade-view-v2/${encodeURIComponent(mint)}`);
+      }
+    },
+    [router]
   );
 
   const [activeTab, setActiveTab] = useState<DexTab>("trending");
@@ -165,14 +184,14 @@ export function DexPageLayout({ tokens }: DexPageLayoutProps) {
           <DexTokenTable
             tokens={tabbedTokens}
             selectedMint={selectedMint}
-            onSelect={(mint) => setSelectedMint(mint)}
+            onSelect={selectToken}
             favoritesOnly={activeTab === "favorites"}
           />
         ) : (
           <BubbleMapPanel
             tokens={tabbedTokens}
             selectedMint={selectedMint}
-            onSelect={(mint) => setSelectedMint(mint)}
+            onSelect={selectToken}
             height={420}
           />
         )}

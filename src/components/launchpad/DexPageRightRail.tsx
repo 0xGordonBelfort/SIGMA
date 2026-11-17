@@ -35,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isValidMintParam } from "@/lib/launchpad/mintParam";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
@@ -62,7 +63,10 @@ export function DexPageRightRail({
 }: DexPageRightRailProps) {
   if (selectedToken) {
     return (
-      <div className="h-full flex flex-col gap-3">
+      // w-full min-w-0: the rail is a flex item of a fixed-width column; at
+      // min-width:auto its content (a long creator line) pushed it ~27 px
+      // past that column and the drawer clipped the close X and chips.
+      <div className="h-full w-full min-w-0 flex flex-col gap-3">
         {/* Header detail (price + chart + socials). */}
         <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden">
           <PinnedTokenSection
@@ -88,7 +92,7 @@ export function DexPageRightRail({
     );
   }
   return (
-    <div className="h-full flex flex-col gap-3">
+    <div className="h-full w-full min-w-0 flex flex-col gap-3">
       <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">
         <DefaultModeContent
           tokens={allTokens}
@@ -100,6 +104,18 @@ export function DexPageRightRail({
 }
 
 /* ── DETAIL — pinned token detail ─────────────────────────────── */
+
+/** A real row's `creator` is the creator WALLET (serializeForCard), not a
+ *  handle: a wallet reads as a short address with no @; a fixture's creator
+ *  is its handle and keeps the @. */
+function creatorLabel(creator: string): string {
+  // serializeForCard's "anon" is no creator — not a handle (entryToTv2Token
+  // reads it the same way), so it never gets an @.
+  const bare = creator.replace(/^@/, "");
+  if (!bare || bare === "anon") return "anon";
+  if (isValidMintParam(creator)) return `${creator.slice(0, 4)}…${creator.slice(-4)}`;
+  return `@${bare}`;
+}
 
 function PinnedTokenSection({
   token,
@@ -173,7 +189,7 @@ function PinnedTokenSection({
               </span>
             </div>
             <p className="text-[10px] text-ink-400 leading-tight truncate">
-              by @{token.creator}
+              by {creatorLabel(token.creator)}
             </p>
           </div>
         </div>

@@ -18,7 +18,7 @@
 // The trending cue rail is owned by the parent (pinned above the board),
 // not rendered here.
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import {
   Coins,
@@ -186,6 +186,38 @@ export function TerminalBoard({
   );
 }
 
+/** The column width (CSS px) a TerminalTokenRow is designed at: art,
+ *  name + ticker, the right cluster (liquidity, community, diamonds, hearts,
+ *  ⋮) and the footer's links + Fast Buy all fit with the name readable. */
+const ROW_DESIGN_W = 460;
+
+/** One scale factor for a column's rows (the app-wide responsive rule):
+ *  below ROW_DESIGN_W the SAME row renders smaller — k = width / design,
+ *  clamped to [0.5, 1], applied as CSS zoom — instead of the shrink-0 right
+ *  cluster crushing the name to nothing, clipping the heart and ⋮, and the
+ *  Fast Buy pill painting over the links (three columns at 1024–1280 px). */
+function useRowScale() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  // Layout effect: measure before paint, so a column never flashes at k=1
+  // (the crushed layout) and then jumps on mount or a tab switch.
+  useLayoutEffect(() => {
+    const col = ref.current?.parentElement;
+    if (!col) return;
+    const measure = () => {
+      const w = col.clientWidth;
+      if (w <= 0) return;
+      const next = Math.max(0.5, Math.min(1, w / ROW_DESIGN_W));
+      setK((cur) => (Math.abs(cur - next) > 0.005 ? next : cur));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(col);
+    return () => ro.disconnect();
+  }, []);
+  return { ref, k };
+}
+
 function BoardColumn({
   bucket,
   entries,
@@ -276,6 +308,7 @@ function BoardColumn({
   // the $3K floor on Graduated from the first visit, so a set-ness test would
   // turn that column's feed-outage row into a misleading "No matches.".
   const filtersHid = items.length < searched.length;
+  const rowScale = useRowScale();
 
   return (
     <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-900/40">
@@ -335,7 +368,11 @@ function BoardColumn({
         </div>
       </div>
 
-      <div className="flex flex-col gap-2 p-2">
+      <div
+        ref={rowScale.ref}
+        className="flex flex-col gap-2 p-2"
+        style={rowScale.k < 1 ? { zoom: rowScale.k } : undefined}
+      >
         {items.length === 0 ? (
           error && !loading && !q && !filtersHid ? (
             // Feed outage ≠ empty market. Button grammar copies the deep-link
