@@ -56,7 +56,6 @@ import {
   Repeat2,
   Settings,
   Sparkles,
-  Sun,
   TrendingUp,
   Users,
 } from "lucide-react";
@@ -93,6 +92,7 @@ import {
 import type { DashboardTab } from "./DashboardTabs";
 import { CONTRACT_READ_BACK_LABEL, bigRedNotOffered, contractReadBack } from "@/lib/dashboard/readBack";
 import { ZeroCapGrantCard } from "@/components/dashboard/ZeroCapGrantCard";
+import { isGoldHourUtc, localHourLabel } from "@/components/launchpad/GoldHourPicker";
 import { FeeShareSetup } from "@/components/feeSharing/FeeShareSetup";
 import { FEE_SHARING_BIG_RED_UNAVAILABLE_COPY, isFeeSharingProgramConfiguredRaw } from "@/lib/feeSharing/constants";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -275,6 +275,18 @@ function EmptyState({
 
 /* ── Launches table ────────────────────────────────────────────────── */
 
+// ONE grid for the header and every row: the table owns the column tracks and
+// each line (header and rows) is a `grid-cols-subgrid` spanning them all. So a
+// column is sized once, from the widest of its header label and every row's
+// value, and the labels sit over their values. Separate per-line grids sized
+// each line on its own: the empty header cell under the `auto` actions track
+// resolved to 0 while the rows' icon links made it ~104px, and every label
+// slid right of its value. The fr tracks keep their min-content floor, so a
+// long price never spills into the next column at phone width.
+const LAUNCH_GRID_FEATURES = "grid-cols-[1.7fr_1fr_1fr_1.2fr_auto]";
+const LAUNCH_GRID_HOLDERS = "grid-cols-[1.7fr_1fr_1fr_0.9fr_auto]";
+const LAUNCH_LINE = "col-span-full grid grid-cols-subgrid";
+
 function LaunchRow({
   launch,
   onManage,
@@ -287,10 +299,8 @@ function LaunchRow({
   return (
     <div
       className={cn(
-        "grid items-center gap-3 px-4 py-3",
-        showFeatures
-          ? "grid-cols-[1.7fr_1fr_1fr_1.2fr_auto]"
-          : "grid-cols-[1.7fr_1fr_1fr_0.9fr_auto]",
+        LAUNCH_LINE,
+        "items-center gap-3 px-4 py-3",
         ROW_HOVER
       )}
     >
@@ -376,19 +386,27 @@ function LaunchesTable({
   showFeatures?: boolean;
 }) {
   return (
-    <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
+    <div
+      className={cn(
+        CARD,
+        "grid gap-y-0.5 overflow-hidden p-1.5",
+        showFeatures ? LAUNCH_GRID_FEATURES : LAUNCH_GRID_HOLDERS
+      )}
+    >
       <div
         className={cn(
-          "grid gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600",
-          showFeatures
-            ? "grid-cols-[1.7fr_1fr_1fr_1.2fr_auto]"
-            : "grid-cols-[1.7fr_1fr_1fr_0.9fr_auto]"
+          LAUNCH_LINE,
+          "gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600"
         )}
       >
-        <span>Token</span>
-        <span className="text-right">Price</span>
-        <span className="text-right">Mcap</span>
-        <span className={showFeatures ? "" : "text-right"}>
+        {/* min-w-0 on every label: a header label must not set its column's
+            floor (the rows' values do), or at phone width the token column
+            collapses and the avatar runs under the price. A short label that
+            is wider than its column spills into the gap; Token truncates. */}
+        <span className="min-w-0 truncate">Token</span>
+        <span className="min-w-0 whitespace-nowrap text-right">Price</span>
+        <span className="min-w-0 whitespace-nowrap text-right">Mcap</span>
+        <span className={cn("min-w-0 whitespace-nowrap", showFeatures ? "" : "text-right")}>
           {showFeatures ? "Features" : "Holders"}
         </span>
         <span />
@@ -402,6 +420,26 @@ function LaunchesTable({
 
 /* ── Token selector (per-token panels) ─────────────────────────────── */
 
+/** A creator can launch the same ticker more than once, and a pill reading
+ *  only "$E2EB" five times cannot say which launch a Gold save or a Big Red
+ *  fire targets. When the ticker repeats among this creator's launches, the
+ *  pill carries a short mint beside it; every pill carries the name and full
+ *  mint as its tooltip. null = the ticker is unique, nothing to add. */
+function shortMintIfTickerRepeats(l: CreatorLaunchVM, launches: CreatorLaunchVM[]): string | null {
+  const repeats = launches.some((o) => o.mint !== l.mint && o.ticker === l.ticker);
+  return repeats ? `${l.mint.slice(0, 4)}…${l.mint.slice(-4)}` : null;
+}
+
+function TokenPillLabel({ launch, launches }: { launch: CreatorLaunchVM; launches: CreatorLaunchVM[] }) {
+  const short = shortMintIfTickerRepeats(launch, launches);
+  return (
+    <>
+      ${launch.ticker}
+      {short ? <span className="text-[11px] font-semibold tabular-nums text-ink-500">{short}</span> : null}
+    </>
+  );
+}
+
 function TokenSelector({
   launches,
   selected,
@@ -412,7 +450,9 @@ function TokenSelector({
   onSelect: (mint: string) => void;
 }) {
   return (
-    <div className="mb-4 inline-flex items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1">
+    // max-w-full: an inline-flex box sizes to its content, so without a cap
+    // overflow-x-auto never engages and five pills push a 390px page wide.
+    <div className="mb-4 inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1">
       {launches.map((l) => {
         const active = l.mint === selected;
         return (
@@ -420,13 +460,14 @@ function TokenSelector({
             key={l.mint}
             type="button"
             onClick={() => onSelect(l.mint)}
+            title={`${l.name} · ${l.mint}`}
             className={cn(
               "inline-flex h-8 shrink-0 items-center gap-2 rounded-xl px-3 text-[13px] font-bold transition-colors",
               active ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
             )}
           >
             <TokenAvatar ticker={l.ticker} logoUrl={l.logoUrl} size={18} />
-            ${l.ticker}
+            <TokenPillLabel launch={l} launches={launches} />
           </button>
         );
       })}
@@ -652,6 +693,10 @@ function BigRedCard({
   const isSolana = launch.chain === "solana";
 
   const [read, setRead] = useState<BigRedReadPayload | null>(null);
+  // Sigma's OWN route failed (an HTTP error with no payload, an empty or
+  // unparseable body) — not the chain. Kept apart from `read` so it is never
+  // shown as "Unavailable · Unknown reason." or as an RPC error.
+  const [serverError, setServerError] = useState<string | null>(null);
   const [evmRead, setEvmRead] = useState<EvmBigRedRead | null>(null);
   const [loading, setLoading] = useState(!preview);
   const [busy, setBusy] = useState<BigRedBusy>(null);
@@ -665,12 +710,28 @@ function BigRedCard({
     try {
       if (isSolana) {
         const res = await fetch(`/api/launchpad/${launch.mint}/bigred`, { cache: "no-store" });
-        const body = (await res.json()) as BigRedReadPayload;
-        setRead(body);
+        // The route answers a payload on 200, 400 and 503 alike (an
+        // unavailable read is still a read). Anything without a boolean
+        // `available` — a 500 `{error}`, `{}`, a truncated body — is the
+        // server failing, and is never cast to a payload.
+        const body: unknown = await res.json().catch(() => null);
+        if (!body || typeof (body as { available?: unknown }).available !== "boolean") {
+          setRead(null);
+          setServerError(`HTTP ${res.status}${body ? "" : ", unreadable response"}`);
+          return;
+        }
+        setServerError(null);
+        setRead(body as BigRedReadPayload);
       } else {
         setEvmRead(await evmReadVault(launch.mint as `0x${string}`));
       }
     } catch (e) {
+      if (isSolana) {
+        // fetch itself threw: the request never reached Sigma's server.
+        setRead(null);
+        setServerError(e instanceof Error ? e.message : String(e));
+        return;
+      }
       setRead({
         mint: launch.mint,
         available: false,
@@ -710,6 +771,7 @@ function BigRedCard({
   // "Exactly one contract" (founder, 2026-10-17): a Gold Standard launch is
   // not offered Big Red here, though the chain would accept the arming.
   const readBack = contractReadBack(launch.features);
+  const headingShortMint = shortMintIfTickerRepeats(launch, launches);
 
   return (
     <div className="space-y-3">
@@ -732,6 +794,7 @@ function BigRedCard({
               role="radio"
               aria-checked={active}
               onClick={() => onSelect(l.mint)}
+              title={`${l.name} · ${l.mint}`}
               className={cn(
                 "inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-[13px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
                 active
@@ -740,7 +803,7 @@ function BigRedCard({
               )}
             >
               <TokenAvatar ticker={l.ticker} logoUrl={l.logoUrl} size={18} />
-              ${l.ticker}
+              <TokenPillLabel launch={l} launches={launches} />
             </button>
           );
         })}
@@ -749,7 +812,10 @@ function BigRedCard({
       <div className="flex flex-wrap items-center gap-2.5">
         <span className="h-2.5 w-2.5 rounded-sm bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
         <h2 className="text-lg font-bold text-white">Big Red Button</h2>
-        <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
+        <span className="text-[12px] text-ink-500" title={`${launch.name} · ${launch.mint}`}>
+          · ${launch.ticker}
+          {headingShortMint ? ` ${headingShortMint}` : ""}
+        </span>
         {/* The launch's one contract, read back off the row (founder
             2026-10-17; lib/dashboard/readBack.ts). */}
         <span
@@ -801,6 +867,8 @@ function BigRedCard({
           notOfferedLabel={CONTRACT_READ_BACK_LABEL[readBack]}
           usd={usd}
           read={read}
+          serverError={serverError}
+          onRetry={() => void refresh()}
           loading={loading}
           busy={busy}
           notice={notice}
@@ -925,6 +993,9 @@ function SolanaBigRedCard(props: {
   notOfferedLabel: string;
   usd: ReturnType<typeof useUsdDisplay>;
   read: BigRedReadPayload | null;
+  /** Sigma's route failed (not the chain) — see BigRedCard. */
+  serverError: string | null;
+  onRetry: () => void;
   loading: boolean;
   busy: BigRedBusy;
   notice: { kind: "ok" | "err"; text: string } | null;
@@ -942,6 +1013,19 @@ function SolanaBigRedCard(props: {
   if (!read && loading) {
     return (
       <div className={cn(CARD, "p-5 text-[13px] text-ink-400")}>Reading the vault and Big Red state from the chain…</div>
+    );
+  }
+  if (props.serverError) {
+    return (
+      <div className={cn(CARD, "p-5")}>
+        <div className="text-[14px] font-bold text-white">Couldn&apos;t reach Sigma&apos;s server</div>
+        <p className="mt-1 max-w-md text-[13px] leading-relaxed text-ink-400">
+          The Big Red read did not come back ({props.serverError}). Nothing here was read from the chain.
+        </p>
+        <div className="mt-3">
+          <ActionButton icon={<Repeat2 size={13} />} label="Retry" title="Read Big Red again" onClick={props.onRetry} small />
+        </div>
+      </div>
     );
   }
   if (!read) {
@@ -981,7 +1065,12 @@ function SolanaBigRedCard(props: {
   const fmtInMarketUnit = (raw: string): string =>
     isQuote ? `${fmtUnits(raw, v.quote?.decimals ?? 0)} ${pairLabel}` : fmtNative(lamportsToSol(raw), "SOL");
   const chainBps = v.state.buybackBps;
-  const draftBps = props.splitDraft ?? chainBps;
+  // Never armed: disabled with buyback_bps 0 (the program's 20–80 range
+  // excludes 0, so this is "no split was ever written", not a 0/100 split).
+  // A handed-over state also reads 0 but hides the split entirely. The draft
+  // is seeded at the default and the label never calls it "on chain".
+  const notArmed = !v.state.enabled && !v.state.handedOver && chainBps === 0;
+  const draftBps = props.splitDraft ?? (notArmed ? BIG_RED_BUYBACK_BPS_DEFAULT : chainBps);
   const buyback = draftBps / 100;
   const lp = 100 - buyback;
   const potNative = isQuote ? null : lamportsToSol(v.pot.raw);
@@ -1094,7 +1183,16 @@ function SolanaBigRedCard(props: {
           Hidden once handed over: the field then holds a flag, not a share. */}
       <div className={cn("mt-5", handedOver && "hidden")}>
         <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-500">
-          <span>Buyback ↔ liquidity split {splitChanged ? "(unsaved draft)" : "(on chain)"}</span>
+          <span>
+            Buyback ↔ liquidity split{" "}
+            {notArmed
+              ? splitChanged
+                ? "(not armed · unsaved draft)"
+                : "(not armed · default shown)"
+              : splitChanged
+                ? "(unsaved draft)"
+                : "(on chain)"}
+          </span>
           <span className="tabular-nums text-ink-400">
             {buyback}% / {lp}%
           </span>
@@ -2386,7 +2484,12 @@ export function GoldPanel({
   // undefined = loading; null = no GoldConfig on chain for this mint.
   const [snap, setSnap] = useState<GoldRewardsSnapshot | null | undefined>(undefined);
   const [readError, setReadError] = useState<string | null>(null);
-  const [hour, setHour] = useState<number>(launch.goldHourUtc ?? 18);
+  // The picker's starting pick only — never shown as a figure until a chain
+  // read answers (the editor below is withheld until then). 255 in the row
+  // is "no hour" and is never a pick.
+  const [hour, setHour] = useState<number>(isGoldHourUtc(launch.goldHourUtc) ? launch.goldHourUtc : 18);
+  // Bumped by "Retry" after a failed chain read.
+  const [readNonce, setReadNonce] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveNote, setSaveNote] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   // What Sigma's row holds (TokenLaunch.goldHourUtc). Starts from the prop
@@ -2426,7 +2529,7 @@ export function GoldPanel({
         if (!alive) return;
         setEvmGold(g);
         setEvmGoldError(null);
-        setHour(g.hourUtc);
+        if (isGoldHourUtc(g.hourUtc)) setHour(g.hourUtc);
       })
       .catch((e: Error) => {
         if (!alive) return;
@@ -2455,6 +2558,8 @@ export function GoldPanel({
         alive = false;
       };
     }
+    setSnap(undefined);
+    setReadError(null);
     readGoldRewards(goldConnection(), mintPk, null)
       .then((s) => {
         if (!alive) return;
@@ -2471,9 +2576,11 @@ export function GoldPanel({
     return () => {
       alive = false;
     };
-  }, [launch.mint, configured, solana, preview]);
+  }, [launch.mint, configured, solana, preview, readNonce]);
 
-  if (!flaggedGold && snap !== undefined && !snap) {
+  // A FAILED read is not "no Gold config": readError sets snap to null too,
+  // and must reach its own card below rather than this verdict.
+  if (!flaggedGold && snap !== undefined && !snap && !readError) {
     return (
       <div className="space-y-3">
         <GoldHeader launch={launch} preview={preview} />
@@ -2491,7 +2598,7 @@ export function GoldPanel({
   // below may print 255 as a time, count down to it, draw its window or
   // promise a waiver. `chainNoHour` is the Solana chain SAYING so — never a
   // read that has not answered.
-  const chainHasHour = chainHour !== null && chainHour <= 23;
+  const chainHasHour = isGoldHourUtc(chainHour);
   const chainNoHour = solana && !!snap && !chainHasHour;
   // Handed over with no hour: nothing can be set any more, so the picker,
   // the window and the strip go. Not handed over: the chain still accepts
@@ -2653,6 +2760,9 @@ export function GoldPanel({
           </div>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
+            {!isGoldHourUtc(evmGold.hourUtc) ? (
+              <MiniStat label="Hour on chain" value="No hour" />
+            ) : (
             <MiniStat
               label={
                 isGoldHour(nowSecs, evmGold.hourUtc)
@@ -2662,6 +2772,7 @@ export function GoldPanel({
               value={`${fmtH(evmGold.hourUtc)}–${fmtH((evmGold.hourUtc + 1) % 24)} UTC`}
               valueClass="text-amber-300"
             />
+            )}
             <MiniStat label="Not yet reflected to holders" value={fmtNative(Number(evmGold.freshWei) / 1e18, "ETH")} />
           </div>
         )
@@ -2676,9 +2787,18 @@ export function GoldPanel({
           Preview data — there is no market on chain to read.
         </div>
       ) : readError ? (
-        <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
-          <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
-          Couldn&apos;t read this market&apos;s Gold config right now ({readError}).
+        <div className={cn(CARD, "flex flex-wrap items-center gap-2 p-4 text-[12px] leading-relaxed text-ink-400")}>
+          <span className="min-w-0 flex-1">
+            <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
+            Couldn&apos;t read this market&apos;s Gold config right now ({readError}).
+          </span>
+          <ActionButton
+            icon={<Repeat2 size={13} />}
+            label="Retry"
+            title="Read the Gold config again"
+            onClick={() => setReadNonce((n) => n + 1)}
+            small
+          />
         </div>
       ) : snap === undefined ? (
         <div className={cn(CARD, "p-4 text-[12px] text-ink-500")}>Reading the chain…</div>
@@ -2719,6 +2839,12 @@ export function GoldPanel({
         </div>
       )}
 
+      {/* The copy, the picker, the window and the strip wait for a chain read.
+          Before one answers (or when it failed, or there is nothing to read)
+          the only hour this panel has is the picker's starting value — a
+          fallback, not a fact — and it is never shown as a window. A demo
+          launch keeps the editor under its Preview label. */}
+      {hasChainRead || preview ? (
       <div className={cn(CARD, "p-5")}>
         <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
           {/* Every figure here is a fees.ts label, never typed: this panel renders
@@ -2784,7 +2910,9 @@ export function GoldPanel({
             >
               {Array.from({ length: 24 }, (_, h) => (
                 <option key={h} value={h}>
-                  {fmtH(h)} UTC · {new Date(Date.UTC(2026, 0, 1, h)).toLocaleTimeString([], { hour: "numeric" })} local
+                  {/* Today's offset, as the create picker reads it — a
+                      January anchor would be an hour off all summer. */}
+                  {fmtH(h)} UTC · {localHourLabel(h)} local
                 </option>
               ))}
             </select>
@@ -2863,7 +2991,7 @@ export function GoldPanel({
               type="button"
               disabled={syncing || saving}
               onClick={syncToSigma}
-              title={`Sigma's records show ${mirroredHour === null ? "no hour" : `${fmtH(mirroredHour)} UTC`}; the chain holds ${fmtH(chainHour)} UTC.`}
+              title={`Sigma's records show ${mirroredHour === null || !isGoldHourUtc(mirroredHour) ? "no hour" : `${fmtH(mirroredHour)} UTC`}; the chain holds ${fmtH(chainHour)} UTC.`}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold text-ink-200 ring-1 ring-inset ring-ink-700 transition hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {syncing ? "Syncing…" : "Sync to Sigma"}
@@ -2883,6 +3011,7 @@ export function GoldPanel({
           </span>
         </div>
       </div>
+      ) : null}
     </div>
   );
 }
@@ -2898,7 +3027,9 @@ function GoldHeader({
     <div className="flex flex-wrap items-center gap-2.5">
       <Coins size={18} className="text-amber-300" />
       <h2 className="text-lg font-bold text-white">Gold</h2>
-      <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
+      <span className="text-[12px] text-ink-500" title={`${launch.name} · ${launch.mint}`}>
+        · ${launch.ticker}
+      </span>
       <span className="ml-auto flex items-center gap-2">{preview ? <DemoChip /> : null}</span>
     </div>
   );
