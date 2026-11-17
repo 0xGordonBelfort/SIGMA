@@ -4506,10 +4506,24 @@ function DockDevAuditBody({
  * back by f) so the shrunken content still spans the drawer edge-to-edge.
  * scrollHeight is layout-space (transforms don't move it), so there is no
  * observer feedback loop; the 0.01 epsilon kills residual jitter. */
+/* Legibility floor (e2e sweep 2026-11-17): unclamped, the ticket fell to
+ * scale 0.47 at 1440x900 and 0.26 at 1280x800 — 3–6 px text you cannot read
+ * before you trade. Below this floor the scale holds and the box SCROLLS
+ * instead (the spacer gives the scaled composition its real height).
+ * Applies to EVERY mount: the token trade ticket and DockTradeSettings
+ * here, and the prediction market's MarketBetTicket drawer
+ * (DockMarketSemiRedesign), which wears the same TradePanel layout and
+ * shrank the same way. */
+const DOCK_FIT_MIN_SCALE = 0.85;
+
 export function DockFitScale({ children }: { children: React.ReactNode }) {
   const outerRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
+  // Clamped (scrolling) case only: the scaled composition's on-screen
+  // height, given to an in-flow spacer so the box has something to scroll.
+  // 0 = it fits, no scrolling.
+  const [spacer, setSpacer] = useState(0);
   useEffect(() => {
     const outer = outerRef.current;
     const inner = innerRef.current;
@@ -4518,8 +4532,12 @@ export function DockFitScale({ children }: { children: React.ReactNode }) {
       const avail = outer.clientHeight;
       const need = inner.scrollHeight;
       if (!avail || !need) return;
-      const next = Math.min(1, avail / need);
+      const next = Math.max(DOCK_FIT_MIN_SCALE, Math.min(1, avail / need));
       setScale((prev) => (Math.abs(prev - next) > 0.01 ? next : prev));
+      const scaled = Math.ceil(need * next);
+      const nextSpacer =
+        next === DOCK_FIT_MIN_SCALE && scaled > avail + 1 ? scaled : 0;
+      setSpacer((prev) => (Math.abs(prev - nextSpacer) > 1 ? nextSpacer : prev));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -4527,8 +4545,19 @@ export function DockFitScale({ children }: { children: React.ReactNode }) {
     ro.observe(inner);
     return () => ro.disconnect();
   }, []);
+  // Clamped at the floor and still taller than the box → scroll, never cut.
+  const scrolls = spacer > 0;
   return (
-    <div ref={outerRef} className="relative min-h-0 flex-1 overflow-hidden">
+    <div
+      ref={outerRef}
+      className={cn(
+        "relative min-h-0 flex-1",
+        scrolls ? "overflow-y-auto overflow-x-hidden no-scrollbar" : "overflow-hidden",
+      )}
+    >
+      {scrolls && (
+        <div aria-hidden style={{ height: spacer }} />
+      )}
       <div
         ref={innerRef}
         className="absolute inset-x-0 top-0"
@@ -6414,17 +6443,9 @@ function DockTokenSemiRedesign({
     setHoldersOpen((v) => !v);
     setHoldersEverOpen(true);
   }, []);
-  // Quick-populate row (founder round 20): 50/100/250/500 — ADDITIVE
-  // stacking via TradePanel's populate seam (500, 500 again → \$1000…).
-  const tradeFillKey = useRef(0);
-  const [tradeFill, setTradeFill] = useState<{
-    add: number;
-    key: number;
-  } | null>(null);
-  const fillTrade = useCallback((add: number) => {
-    tradeFillKey.current += 1;
-    setTradeFill({ add, key: tradeFillKey.current });
-  }, []);
+  // Quick-populate: TradePanel's own $50/$100/$250/$500 preset row (beta
+  // item 23) is the drawer's only one — the dock's former duplicate row
+  // below it was removed (e2e sweep 2026-11-17).
   // ⚠️ TWO ROOMS, TWO KEYS, AND THEY WERE BRIEFLY ONE BINDING.
   //
   // `chatRoomKey` is the LIVE token's community chat — the gated one. It feeds
@@ -7422,7 +7443,6 @@ function DockTokenSemiRedesign({
                   <DockFitScale>
                     <TradePanel
                       controlsSize="lg"
-                      populate={tradeFill}
                       aboveBalance={
                         <div className="flex items-end justify-between">
                           {/* Which token this ticket trades — founder round
@@ -7439,24 +7459,6 @@ function DockTokenSemiRedesign({
                       }
                       onOpenTradeSettings={() => setTradeSettingsOpen(true)}
                     />
-                    {/* Quick-populate row — same geometry, but wearing the
-                        quick-trade BUY toggle's exact face (founder r20d:
-                        the black gradient read too dark): the green wash
-                        that predicts the armed bolt. No border, no $. */}
-                    <div className="flex shrink-0 items-center gap-1.5 pt-2">
-                      {[50, 100, 250, 500].map((v) => (
-                        <button
-                          key={v}
-                          type="button"
-                          onClick={() => fillTrade(v)}
-                          data-testid={`dock-semi-trade-fill-${v}`}
-                          title={`Add $${v}`}
-                          className="h-9 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[13px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24] hover:text-green-200 active:scale-[0.97]"
-                        >
-                          {v}
-                        </button>
-                      ))}
-                    </div>
                   </DockFitScale>
                 )}
               </div>
