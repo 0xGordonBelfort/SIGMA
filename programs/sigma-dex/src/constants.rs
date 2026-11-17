@@ -114,7 +114,9 @@ pub const LARGE_TIER_MARKET_CAP_LAMPORTS: u64 = 170_455_000_000_000;
 /// MULTIPLICATION, so there is no division, no rounding rule to choose and no
 /// divide-by-zero:
 ///
-///     supply × sol_reserves  >=  LARGE_TIER_MARKET_CAP_LAMPORTS × token_reserves
+/// ```text
+/// supply × sol_reserves  >=  LARGE_TIER_MARKET_CAP_LAMPORTS × token_reserves
+/// ```
 ///
 /// NO OVERFLOW, PROVEN: the left side is u64 × u64 ≤ (2^64 − 1)^2 < 2^128;
 /// the right side is 170_455_000_000_000 (< 2^48) × u64 < 2^112. Both fit a
