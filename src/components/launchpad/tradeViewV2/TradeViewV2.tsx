@@ -617,6 +617,10 @@ function CreatorProfileHover({
  *  here, so below it the row scales by w / HEADER_DESIGN_W instead of
  *  re-flowing. */
 const HEADER_DESIGN_W = 640;
+// FOUNDER DECISION (open, e2e 2026-11-17): at 360–390px viewports this k
+// lands ≈0.41–0.46, under the app's 0.5 legibility floor. Left as-is on
+// purpose — clamping would bring back the overflow above, re-flowing would
+// break the one-scale-factor rule; which to give up is the founder's call.
 
 function TokenHeader() {
   const TOKEN = useTv2Display();
@@ -2996,6 +3000,7 @@ export function TradePanel({
    *  page, every other caller) renders exactly as before. */
   aboveBalance,
   populate,
+  hidePresets = false,
   controlsSize = "md",
   onOpenTradeSettings,
 }: {
@@ -3007,6 +3012,13 @@ export function TradePanel({
    *  caller) the ticket behaves exactly as before — an input seam, the
    *  trade-submission path is untouched. */
   populate?: { add: number; key: number } | null;
+  /** Suppress the ticket's own $50/$100/$250/$500 row. The dock trade
+   *  drawer renders its own quick-populate row (same four figures, same
+   *  face, driven through `populate`) under the ticket, so with both the
+   *  drawer showed TWO preset rows (e2e sweep 2026-11-17, finding 50).
+   *  ONE row per surface: the V2 page keeps this one, the drawer keeps its
+   *  own. Omitted (every other mount): the row renders as before. */
+  hidePresets?: boolean;
   /** Control sizing (dock trade drawer, founder 2026-08-20): "lg" lifts
    *  the Buy/Sell toggles and the CTA ~12% and bumps the balance row's
    *  legibility. Default "md" keeps every other mount byte-identical. */
@@ -3027,9 +3039,17 @@ export function TradePanel({
   // committed to `amount` on every change and cleared on blur / external
   // fills — display then follows `amount` again.
   const [amountText, setAmountText] = useState<string | null>(null);
+  // What the big figure shows (a % chip's dollar slice included), as of
+  // the last commit — read by the populate seam so the drawer's row adds
+  // exactly like the ticket's own preset row below. Synced in an effect
+  // declared after displayAmount.
+  const displayAmountRef = useRef(0);
   useEffect(() => {
     if (!populate) return;
-    setAmount((a) => a + populate.add);
+    // Same rule as the ticket's own preset row: add to what the field
+    // shows, cap at the slider's $15,000, hand sizing back to dollars.
+    const shown = Math.round(displayAmountRef.current * 100) / 100;
+    setAmount(Math.min(15000, shown + populate.add));
     setPctPreset(null);
     setAmountText(null);
     // Deliberately keyed on the populate object alone (one shot per press).
@@ -3048,6 +3068,7 @@ export function TradePanel({
   // Signed-out vs still-provisioning, for the walletless Buy CTA below.
   const session = useSigmaSessionWallet();
   const TOKEN = useTv2Display();
+  const router = useRouter();
   const { price: solUsd } = useSolUsd();
   // Real token + venue routing — same stack as every live swap surface:
   // useTokenTrade routes curve ↔ AMM by launch.phase and owns quote/min-out.
@@ -3260,6 +3281,14 @@ export function TradePanel({
       await handleEvmSubmit();
       return;
     }
+    if (signInToTrade) {
+      router.push(
+        `/login?next=${encodeURIComponent(
+          `${window.location.pathname}${window.location.search}`
+        )}`
+      );
+      return;
+    }
     if (side === "buy" && !hasSol) {
       void wallet.fundWallet();
       return;
@@ -3395,7 +3424,10 @@ export function TradePanel({
   const sellBalanceLabel =
     heldTokens == null
       ? "—"
-      : `${tv2Compact(heldTokens)} ${launch.ticker}${
+      : heldTokens === 0
+        ? // Never held (no ATA) or sold out: a plain zero, not "0.00 X · $0.00".
+          `0 ${launch.ticker}`
+        : `${tv2Compact(heldTokens)} ${launch.ticker}${
           tokenUsd != null
             ? ` · $${(heldTokens * tokenUsd).toLocaleString(undefined, {
                 minimumFractionDigits: 2,
@@ -3414,9 +3446,16 @@ export function TradePanel({
         ? Math.round(((heldTokens * pctNum) / 100) * tokenUsd * 100) / 100
         : 0
       : amount;
+  useEffect(() => {
+    displayAmountRef.current = displayAmount;
+  }, [displayAmount]);
   // Buy with no SOL and no wallet address: fundWallet() has no destination
   // and silently does nothing, so the CTA says why instead of "Add Solana".
   const solWalletless = !isEvm && side === "buy" && !hasSol && !wallet.address;
+  // Signed out: the CTA reads "Sign in to trade" and DOES that — it opens
+  // the app's /login with ?next= back to this page (the (app) layout's own
+  // redirect grammar). The other walletless states stay disabled.
+  const signInToTrade = solWalletless && session.status === "no-session";
 
   // A finished trade's banner (success link or error) belongs to the side it
   // was placed on. Switching sides clears it, so a buy's "Confirmed" link is
@@ -3612,13 +3651,13 @@ export function TradePanel({
       <button
         type="button"
         onClick={() => void handleSubmit()}
-        disabled={submitting || evmBlocked || solWalletless}
+        disabled={submitting || evmBlocked || (solWalletless && !signInToTrade)}
         className={cx(
           controlsSize === "lg" ? "h-[54px]" : "h-12",
           "mt-3 w-full rounded-xl text-[15px] font-bold transition",
           submitting
             ? "cursor-wait bg-[#232723] text-[#8b938b]"
-            : evmBlocked || solWalletless
+            : evmBlocked || (solWalletless && !signInToTrade)
               ? "cursor-not-allowed bg-[#232723] text-[#8b938b]"
               : side === "sell"
                 ? "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
@@ -3748,6 +3787,7 @@ export function TradePanel({
             semi-expanded ticket's quick-populate row, same four figures,
             same placement under the amount, same face. Additive, like the
             dock's: 500 once → $500, again → $1,000, capped at the slider. */}
+        {!hidePresets && (
         <div className="flex shrink-0 items-center gap-1.5 pt-2" data-testid="tv2-trade-presets">
           {[50, 100, 250, 500].map((v) => (
             <button
@@ -3755,8 +3795,11 @@ export function TradePanel({
               type="button"
               onClick={() => {
                 // Adds to what the field shows (a chip's slice included) and
-                // returns sizing to dollars — the chip clears with it.
-                setAmount(Math.min(15000, Math.round((displayAmount + v) * 100) / 100));
+                // returns sizing to dollars — the chip clears with it. The
+                // first set seeds the figure on screen; the updater adds to it
+                // (React applies both in order, one render).
+                setAmount(Math.round(displayAmount * 100) / 100);
+                setAmount((a) => Math.min(15000, a + v));
                 setPctPreset(null);
                 setAmountText(null);
               }}
@@ -3768,6 +3811,7 @@ export function TradePanel({
             </button>
           ))}
         </div>
+        )}
       </div>
 
       {/* Sell % presets — SELL TAB ONLY. `pctPreset` is read exclusively

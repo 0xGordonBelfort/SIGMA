@@ -6443,9 +6443,20 @@ function DockTokenSemiRedesign({
     setHoldersOpen((v) => !v);
     setHoldersEverOpen(true);
   }, []);
-  // Quick-populate: TradePanel's own $50/$100/$250/$500 preset row (beta
-  // item 23) is the drawer's only one — the dock's former duplicate row
-  // below it was removed (e2e sweep 2026-11-17).
+  // Quick-populate row (founder round 20): 50/100/250/500 — ADDITIVE
+  // stacking via TradePanel's populate seam (500, 500 again → \$1000…).
+  // It is the drawer's ONLY preset row: TradePanel's own (beta item 23,
+  // same four figures, same face) is suppressed here with hidePresets —
+  // both rendered at once was e2e sweep 2026-11-17 finding 50.
+  const tradeFillKey = useRef(0);
+  const [tradeFill, setTradeFill] = useState<{
+    add: number;
+    key: number;
+  } | null>(null);
+  const fillTrade = useCallback((add: number) => {
+    tradeFillKey.current += 1;
+    setTradeFill({ add, key: tradeFillKey.current });
+  }, []);
   // ⚠️ TWO ROOMS, TWO KEYS, AND THEY WERE BRIEFLY ONE BINDING.
   //
   // `chatRoomKey` is the LIVE token's community chat — the gated one. It feeds
@@ -7443,6 +7454,8 @@ function DockTokenSemiRedesign({
                   <DockFitScale>
                     <TradePanel
                       controlsSize="lg"
+                      populate={tradeFill}
+                      hidePresets
                       aboveBalance={
                         <div className="flex items-end justify-between">
                           {/* Which token this ticket trades — founder round
@@ -7459,6 +7472,24 @@ function DockTokenSemiRedesign({
                       }
                       onOpenTradeSettings={() => setTradeSettingsOpen(true)}
                     />
+                    {/* Quick-populate row — same geometry, but wearing the
+                        quick-trade BUY toggle's exact face (founder r20d:
+                        the black gradient read too dark): the green wash
+                        that predicts the armed bolt. No border, no $. */}
+                    <div className="flex shrink-0 items-center gap-1.5 pt-2">
+                      {[50, 100, 250, 500].map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => fillTrade(v)}
+                          data-testid={`dock-semi-trade-fill-${v}`}
+                          title={`Add $${v}`}
+                          className="h-9 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[13px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24] hover:text-green-200 active:scale-[0.97]"
+                        >
+                          {v}
+                        </button>
+                      ))}
+                    </div>
                   </DockFitScale>
                 )}
               </div>
