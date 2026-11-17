@@ -192,6 +192,11 @@ function pct(n: number): string {
   return `${n >= 0 ? "+" : ""}${n.toFixed(1)}%`;
 }
 
+/** A raw Solana (base58) or EVM (0x…) address rather than a Sigma handle. */
+function looksLikeWalletAddress(s: string): boolean {
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s) || /^0x[0-9a-fA-F]{40}$/.test(s);
+}
+
 function truncMid(addr: string, head = 5, tail = 4): string {
   if (addr.length <= head + tail + 1) return addr;
   return `${addr.slice(0, head)}…${addr.slice(-tail)}`;
@@ -448,13 +453,19 @@ export function TokenTradingView({
           {/* Rewards to holders — renders only for a Gold market (the chain
               says so), with real Enroll / Claim; one import, one block. The
               row's locked split tells it which share reflects (the holders
-              share on a split launch; the whole leg on a pre-pivot Gold one). */}
-          <GoldRewardsBlock
-            mint={launch.mint}
-            ticker={launch.ticker}
-            chain={launch.chain}
-            split={splitFromFeatures(entry.features)}
-          />
+              share on a split launch; the whole leg on a pre-pivot Gold one).
+              Mounted only for a row that says it reflects (a holders share, or
+              a pre-pivot Gold / Golden Hour row) — the same check as
+              TradeViewV2's GoldRewardsCard, so a Big Red coin (holders 0)
+              never wears the block. */}
+          {(entry.features.holdersBps ?? 0) > 0 || entry.features.gold || entry.features.goldenHour ? (
+            <GoldRewardsBlock
+              mint={launch.mint}
+              ticker={launch.ticker}
+              chain={launch.chain}
+              split={splitFromFeatures(entry.features)}
+            />
+          ) : null}
 
           <BottomPanel
             entry={entry}
@@ -1183,7 +1194,11 @@ function TopBar({
               <span className="min-w-0 truncate text-[13px] font-extrabold text-white">
                 @{launch.creator}
               </span>
-              <CreatorBadges handle={launch.creator} size={13} />
+              {/* Badges are looked up by Sigma handle; a creator shown by
+                  wallet has none to probe (the route 404s on an address). */}
+              {looksLikeWalletAddress(launch.creator) ? null : (
+                <CreatorBadges handle={launch.creator} size={13} />
+              )}
               {/* Hidden on smaller desktops so the @handle keeps full room. */}
               <span className="ml-auto hidden shrink-0 text-[10px] font-semibold uppercase tracking-wide text-ink-500 @[1480px]:block">
                 Token creator

@@ -39,14 +39,22 @@ export const MAX_HOUR_UTC = 23;
 /** `[hour:00:00, hour+1:00:00)` UTC by wall clock. Pinned to the Rust
  *  function on the same vectors by scripts/verify-gold.ts. */
 export function isGoldHour(nowSecs: number | bigint, hourUtc: number): boolean {
-  if (!Number.isInteger(hourUtc) || hourUtc < 0 || hourUtc > MAX_HOUR_UTC) return false;
+  if (!hasGoldHour(hourUtc)) return false;
   const now = BigInt(nowSecs);
   const day = BigInt(SECONDS_PER_DAY);
   const secsToday = ((now % day) + day) % day; // rem_euclid
   return Number(secsToday / BigInt(SECONDS_PER_HOUR)) === hourUtc;
 }
 
-/** Seconds until the NEXT start of `hourUtc`, or 0 while inside it. */
+/** Is `hourUtc` a real hour (0–23)? Anything else — 255 on chain — is "no
+ *  hour": never printed as a time, never counted down to, never a waiver. */
+export function hasGoldHour(hourUtc: number): boolean {
+  return Number.isInteger(hourUtc) && hourUtc >= 0 && hourUtc <= MAX_HOUR_UTC;
+}
+
+/** Seconds until the NEXT start of `hourUtc`, or 0 while inside it.
+ *  Only meaningful for a real hour: check `hasGoldHour` first — for "no
+ *  hour" (255) the figure is not a countdown to anything. */
 export function secondsUntilGoldHour(nowSecs: number, hourUtc: number): number {
   if (isGoldHour(nowSecs, hourUtc)) return 0;
   const secsToday = ((nowSecs % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;

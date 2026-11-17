@@ -66,7 +66,7 @@ import {
   type LaunchSplitBps,
 } from "@/lib/launchpad/fees";
 import { useLaunchFeeTier } from "@/lib/launchpad/useLaunchFeeTier";
-import { MAX_HOUR_UTC, buildClaimInstruction, buildEnrollInstruction, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
+import { buildClaimInstruction, buildEnrollInstruction, hasGoldHour, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
 import { readGoldRewards, type GoldRewardsSnapshot } from "@/lib/gold/read";
 import { formatSol, goldConnection, sendGoldTx } from "@/lib/gold/send";
@@ -76,6 +76,14 @@ const fmtH = (h: number) => `${String(h).padStart(2, "0")}:00`;
 /** How often the hour chip re-checks the clock — the same 15 s as
  *  useHandover's quote, so the chip and the fee row flip together. */
 const CLOCK_TICK_MS = 15_000;
+/** The countdown to the hour, rounded UP to the minute so the last minute
+ *  reads "in <1m", never "in 0h 0m" (which looks like the hour is now). */
+const untilLabelFor = (untilSecs: number) => {
+  if (untilSecs === 0) return "now";
+  if (untilSecs < 60) return "in <1m";
+  const mins = Math.ceil(untilSecs / 60);
+  return `in ${Math.floor(mins / 60)}h ${mins % 60}m`;
+};
 
 export function GoldRewardsBlock({
   mint,
@@ -98,7 +106,9 @@ export function GoldRewardsBlock({
   const solana = chain === undefined || chain === "solana";
   // undefined = loading; null = not a Gold market (or unreadable)
   const [snap, setSnap] = useState<GoldRewardsSnapshot | null | undefined>(undefined);
-  const [readError, setReadError] = useState<string | null>(null);
+  // The read failed: the detail goes to the console, the user sees one plain
+  // line with a retry (never the RPC / decoder's own message).
+  const [readError, setReadError] = useState(false);
   const [busy, setBusy] = useState<"enroll" | "claim" | null>(null);
   const [note, setNote] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
@@ -122,9 +132,10 @@ export function GoldRewardsBlock({
     try {
       const s = await readGoldRewards(goldConnection(), mintPk, viewer ? new PublicKey(viewer) : null);
       setSnap(s);
-      setReadError(null);
+      setReadError(false);
     } catch (e) {
-      setReadError((e as Error).message);
+      console.warn("[GoldRewardsBlock] Gold rewards read failed", e);
+      setReadError(true);
       setSnap(null);
     }
   }, [configured, solana, mint, viewer]);
@@ -156,16 +167,28 @@ export function GoldRewardsBlock({
     return (
       <div className="rounded-xl border border-[#232723] bg-[#151815] px-3 py-2 text-[11px] leading-relaxed text-ink-400">
         <Info size={12} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
-        Couldn&apos;t read the Gold rewards for this market right now ({readError}).
+        Couldn&apos;t read the Gold rewards for this market right now — the network didn&apos;t answer.{" "}
+        <button
+          type="button"
+          onClick={() => void refresh()}
+          className="font-semibold text-ink-300 underline-offset-2 transition hover:text-white hover:underline"
+        >
+          Try again
+        </button>
       </div>
     );
   }
   if (!snap) return null; // not a Gold market
 
   const { config, holder, claimable, totalReflected, waiting } = snap;
+  // A split with a holders share of 0 (a Big Red launch, say) reflects
+  // nothing to holders, ever — its GoldConfig is only the composite hook's.
+  // No block, unless something already sits in the vault for holders.
+  if (split?.holdersBps === 0 && totalReflected === 0n && waiting === 0n && !(holder && claimable > 0n)) return null;
+  // Rendered for a holders-0 split only to let what is already there be
+  // claimed: never called a Gold launch, never priced as a holders share.
+  const noHoldersShare = split?.holdersBps === 0;
   const inHour = isGoldHour(nowSecs, config.hourUtc);
-  const untilSecs = secondsUntilGoldHour(nowSecs, config.hourUtc);
-  const untilLabel = untilSecs === 0 ? "now" : `in ${Math.floor(untilSecs / 3600)}h ${Math.floor((untilSecs % 3600) / 60)}m`;
   // The block's own mark: Coins, amber — the Gold vault's hue. (Gold is no
   // longer a contract badge of its own since the pivot — it is the holders
   // destination of every split — so the glyph is drawn here, not read off
@@ -184,7 +207,8 @@ export function GoldRewardsBlock({
   // printed as a time, never counted down to, never a waiver), and what a
   // trade costs inside a handed-over coin's hour — the total less the WHOLE
   // creator leg.
-  const hasHour = Number.isInteger(config.hourUtc) && config.hourUtc >= 0 && config.hourUtc <= MAX_HOUR_UTC;
+  const hasHour = hasGoldHour(config.hourUtc);
+  const untilLabel = hasHour ? untilLabelFor(secondsUntilGoldHour(nowSecs, config.hourUtc)) : "";
   const handedOverHourLabel = tierCreatorLegWaivedFeeLabel(tier);
 
   const act = async (kind: "enroll" | "claim") => {
@@ -225,8 +249,12 @@ export function GoldRewardsBlock({
       <div className="flex flex-wrap items-center gap-2">
         <Glyph size={16} className={glyph.cls} />
         <h3 className="text-[13px] font-bold text-white">Rewards to holders</h3>
-        <span className="text-[11px] text-ink-500">· ${ticker} is a Gold launch</span>
-        {handedOver && !hasHour ? (
+        {noHoldersShare ? null : <span className="text-[11px] text-ink-500">· ${ticker} is a Gold launch</span>}
+        {noHoldersShare ? (
+          <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
+            No holders share
+          </span>
+        ) : handedOver && !hasHour ? (
           <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
             No new rewards · creator fees are shared
           </span>
@@ -278,7 +306,15 @@ export function GoldRewardsBlock({
         />
       </div>
 
-      {handedOver ? (
+      {noHoldersShare ? (
+        <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
+          ${ticker}&apos;s fee split sends nothing to holders, so nothing new reflects to them. An enrolled wallet can
+          still claim what it was already owed.{" "}
+          {waiting > 0n
+            ? `The ${formatSol(waiting)} still waiting goes to the first enrolled wallet with a balance.`
+            : "Enrolling now earns nothing."}
+        </p>
+      ) : handedOver ? (
         <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
           {hasHour ? (
             <>
@@ -333,7 +369,7 @@ export function GoldRewardsBlock({
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        {viewer && !holder && (!handedOver || waiting > 0n) ? (
+        {viewer && !holder && (!(handedOver || noHoldersShare) || waiting > 0n) ? (
           <button
             type="button"
             disabled={busy !== null}
@@ -405,10 +441,13 @@ function RobinhoodGoldRewards({ mint, ticker, split }: { mint: string; ticker: s
   }, []);
 
   if (!gold || !token) return null;
+  // A holders share of 0 reflects nothing to holders: no block.
+  if (split?.holdersBps === 0 && gold.claimableWei === 0n && gold.yourFreshWei === 0n) return null;
 
+  const noHoldersShare = split?.holdersBps === 0;
   const inHour = isGoldHour(nowSecs, gold.hourUtc);
-  const untilSecs = secondsUntilGoldHour(nowSecs, gold.hourUtc);
-  const untilLabel = untilSecs === 0 ? "now" : `in ${Math.floor(untilSecs / 3600)}h ${Math.floor((untilSecs % 3600) / 60)}m`;
+  const hasHour = hasGoldHour(gold.hourUtc);
+  const untilLabel = hasHour ? untilLabelFor(secondsUntilGoldHour(nowSecs, gold.hourUtc)) : "";
   const reflectedLabel = split ? holdersFeeLabelFor("robinhood", split) : creatorFeeLabelFor("robinhood");
   const hourLabel = goldHourFeeLabelFor(badgeChainFrom("robinhood"), split);
   // `unpulled()` is NOT money still to be distributed: sync() (EVM-4) counts
@@ -440,17 +479,27 @@ function RobinhoodGoldRewards({ mint, ticker, split }: { mint: string; ticker: s
       <div className="flex flex-wrap items-center gap-2">
         <Coins size={16} className="text-amber-300" />
         <h3 className="text-[13px] font-bold text-white">Rewards to holders</h3>
-        <span className="text-[11px] text-ink-500">· ${ticker} is a Gold launch</span>
-        <span
-          className={cn(
-            "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
-            inHour ? "bg-amber-400/15 text-amber-300" : "bg-[#0e100e] text-ink-400"
-          )}
-        >
-          {inHour
-            ? `Creator's hour · until ${fmtH((gold.hourUtc + 1) % 24)} UTC`
-            : `Creator's hour ${fmtH(gold.hourUtc)}–${fmtH((gold.hourUtc + 1) % 24)} UTC · ${untilLabel}`}
-        </span>
+        {noHoldersShare ? null : <span className="text-[11px] text-ink-500">· ${ticker} is a Gold launch</span>}
+        {noHoldersShare ? (
+          <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
+            No holders share
+          </span>
+        ) : hasHour ? (
+          <span
+            className={cn(
+              "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
+              inHour ? "bg-amber-400/15 text-amber-300" : "bg-[#0e100e] text-ink-400"
+            )}
+          >
+            {inHour
+              ? `Creator's hour · until ${fmtH((gold.hourUtc + 1) % 24)} UTC`
+              : `Creator's hour ${fmtH(gold.hourUtc)}–${fmtH((gold.hourUtc + 1) % 24)} UTC · ${untilLabel}`}
+          </span>
+        ) : (
+          <span className="ml-auto rounded-md bg-[#0e100e] px-1.5 py-0.5 text-[11px] font-bold text-ink-400">
+            No creator&apos;s hour
+          </span>
+        )}
       </div>
 
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -467,11 +516,25 @@ function RobinhoodGoldRewards({ mint, ticker, split }: { mint: string; ticker: s
         />
       </div>
 
+      {noHoldersShare ? (
+        <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
+          ${ticker}&apos;s fee split sends nothing to holders, so nothing new reflects to them. What a wallet was
+          already owed can still be claimed.
+        </p>
+      ) : (
       <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
         {split ? "The holders share" : "The creator leg"} of every fee on ${ticker} — {reflectedLabel} of the{" "}
-        {tradeFeeLabelFor("robinhood")} total — reflects to holders, pro-rata by balance, in ETH. During the
-        creator&apos;s hour it isn&apos;t charged at all: traders pay {hourLabel}, and nobody receives the difference.
+        {tradeFeeLabelFor("robinhood")} total — reflects to holders, pro-rata by balance, in ETH.{" "}
+        {hasHour ? (
+          <>
+            During the creator&apos;s hour it isn&apos;t charged at all: traders pay {hourLabel}, and nobody receives
+            the difference.
+          </>
+        ) : (
+          <>${ticker} has no creator&apos;s hour, so traders pay the {tradeFeeLabelFor("robinhood")} total at every hour.</>
+        )}
       </p>
+      )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {walletAddress ? (
