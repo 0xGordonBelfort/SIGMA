@@ -2,9 +2,13 @@
 
 // TradeViewV2Preview — mounts <TradeViewV2/> as the CHILD of the real <AppShell/>
 // so the Pump-style page shows framed by our true LeftSidebar nav (CHANGE #1).
-// Mirrors TokenTradeFullPreview: take over AppShell's right-rail slot with an
-// empty node (the design has its OWN right column) and go wide, so nothing from
-// the app's contextual rail competes with it.
+// Clears AppShell's right-rail slot (the design has its OWN right column) and
+// goes wide, so nothing from the app's contextual rail competes with it. It
+// used to register an empty <div aria-hidden /> as the rail, but RightRailSlot
+// renders its edge toggle + a 432px drawer for ANY registered node, so xl
+// screens got a toggle that opened a blank drawer and squeezed the page.
+// null is the slot's "no rail" (it renders nothing); wide mode alone does
+// the work.
 //
 // `token` is the REAL launch resolved server-side by /trade-view-v2/[mint];
 // it's provided through Tv2TokenProvider so the ~15 sub-components read one hook
@@ -32,7 +36,7 @@ export function TradeViewV2Preview({ token }: { token: Tv2TokenData }) {
   useTopBarSlots(OWN_CHROME_SLOTS);
   const { setRightRail, setWideMode } = useRightRailOverride();
   useEffect(() => {
-    setRightRail(<div aria-hidden />);
+    setRightRail(null);
     setWideMode(true);
     return () => {
       setRightRail(null);
