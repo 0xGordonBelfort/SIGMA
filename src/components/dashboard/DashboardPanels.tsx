@@ -334,7 +334,7 @@ function LaunchRow({
       )}
       {/* Round 31 (token management): every launch row links out to the
           token's OWN surfaces — its TradeView V2 page and its auto-created
-          community — beside the in-dashboard Manage (Big Red) shortcut. */}
+          community — beside the in-dashboard Manage shortcut. */}
       <div className="flex items-center gap-1">
         <Link
           href={`/trade-view-v2/${encodeURIComponent(launch.mint)}`}
@@ -356,7 +356,7 @@ function LaunchRow({
           type="button"
           onClick={() => onManage(launch.mint)}
           aria-label={`Manage ${launch.ticker}`}
-          title="Manage (Big Red)"
+          title="Manage"
           className="grid h-8 w-8 place-items-center rounded-xl text-ink-400 transition-colors hover:bg-ink-700 hover:text-white"
         >
           <Settings size={16} />
