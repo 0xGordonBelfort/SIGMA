@@ -1,17 +1,14 @@
 "use client";
 
 // DashboardTabs — the Overview | Tokens | Membership | Liquidity | Big Red |
-// Gold | Fee sharing | Earnings | Engagement | Tools segmented control for the
-// Creator Dashboard. Same grammar as PortfolioTabs / DiamondMarketTabs so the hubs feel
+// Gold | Earnings | Engagement | Tools segmented control for the Creator
+// Dashboard. Same grammar as PortfolioTabs / DiamondMarketTabs so the hubs feel
 // like one system. The Big Red tab carries a small red dot to flag the headline
 // control. Scrolls horizontally on narrow. Round 31 added Membership (the wallet
 // panel's PanelMembershipTab now lives here), Golden Hour (per-token timing
 // controls) and Engagement (cross-token metrics rollup). The Golden Hour tab
 // became Gold when the standalone card merged into the Gold contract
 // (docs/TOKEN_CONTRACTS_SPEC.md §1.2): holder reflections plus the hour.
-// Fee sharing (founder, 2026-11-16) is the share setup screen's own tab,
-// after Gold: a plain pill like the rest — no dot, no icon, always rendered.
-// src/app/(app)/dashboard/loading.tsx mirrors the pill count by hand.
 import { cn } from "@/lib/utils";
 
 export type DashboardTab =
@@ -21,7 +18,6 @@ export type DashboardTab =
   | "liquidity"
   | "bigred"
   | "gold"
-  | "feesharing"
   | "earnings"
   | "engagement"
   | "contracts"
@@ -54,7 +50,6 @@ const TABS: { key: DashboardTab; label: string; dot?: boolean }[] = [
   { key: "liquidity", label: "Pools" },
   { key: "bigred", label: "Big Red", dot: true },
   { key: "gold", label: "Gold" },
-  { key: "feesharing", label: "Fee sharing" },
   { key: "earnings", label: "Earnings" },
   { key: "engagement", label: "Engagement" },
   { key: "contracts", label: "Contracts" },

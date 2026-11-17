@@ -93,8 +93,8 @@ import {
 import type { DashboardTab } from "./DashboardTabs";
 import { CONTRACT_READ_BACK_LABEL, bigRedNotOffered, contractReadBack } from "@/lib/dashboard/readBack";
 import { ZeroCapGrantCard } from "@/components/dashboard/ZeroCapGrantCard";
-import { FeeShareLede, FeeShareSetup } from "@/components/feeSharing/FeeShareSetup";
-import { FEE_SHARING_BIG_RED_UNAVAILABLE_COPY, FEE_SHARING_UNAVAILABLE_COPY, isFeeSharingProgramConfiguredRaw } from "@/lib/feeSharing/constants";
+import { FeeShareSetup } from "@/components/feeSharing/FeeShareSetup";
+import { FEE_SHARING_BIG_RED_UNAVAILABLE_COPY, isFeeSharingProgramConfiguredRaw } from "@/lib/feeSharing/constants";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /* ── Local formatters ──────────────────────────────────────────────── */
@@ -862,6 +862,19 @@ function BigRedCard({
           onRedeem={(vault, shares) => act("redeem", () => evm.removeLiquidityToCreator(vault, shares), "LP redeemed to your wallet")}
         />
       )}
+
+      {/* Fee sharing lives beside Big Red because the two exclude each other
+          on chain: a creator who skipped the post-launch step sets it up
+          here, and anyone can distribute a locked list. Solana only; its
+          state is read from the chain by the component itself, and a change
+          there re-reads this card (a handed-over launch withholds Big Red).
+          NOT mounted where the fee program id is unset — the create console's
+          rule: a creator is shown nothing rather than a card about a program
+          that is not there (no config can exist without the id, so nothing
+          readable is hidden). */}
+      {isSolana && eligible && isFeeSharingProgramConfiguredRaw() ? (
+        <FeeShareSetup mint={launch.mint} ticker={launch.ticker} preview={preview} onChainChange={() => void refresh()} surface="dashboard" />
+      ) : null}
 
       <BigRedContractsCard chain={launch.chain} />
     </div>
@@ -2885,78 +2898,6 @@ function GoldHeader({
     <div className="flex flex-wrap items-center gap-2.5">
       <Coins size={18} className="text-amber-300" />
       <h2 className="text-lg font-bold text-white">Gold</h2>
-      <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
-      <span className="ml-auto flex items-center gap-2">{preview ? <DemoChip /> : null}</span>
-    </div>
-  );
-}
-
-/* ── Fee sharing panel (founder, 2026-11-16) ───────────────────────
- * The share setup screen's own tab, after Gold. It is the Gold tab's shape:
- * PerTokenPanel's selector, a header row outside the card (GoldHeader's row
- * without a mark — the row needs none to line up), one line under it (the
- * share screen's own lede, the same sentence the create console prints), and
- * the screen as ONE card. The card's state — not eligible and why, open, set
- * up but unlocked, locked, not this wallet's, preview, not a Solana launch,
- * the fee program not being here — is FeeShareSetup's, read from the chain;
- * this panel adds one sentence of its own, for a fixed presale.
- *
- * It tells no other tab that the chain changed: Big Red re-reads the next
- * time its tab is opened. */
-
-export function FeeSharingPanel({
-  launch,
-  preview,
-}: {
-  launch: CreatorLaunchVM;
-  /** True when the launch itself is demo data. */
-  preview?: boolean;
-}) {
-  // Two cases where there is nothing to set up, said plainly instead of the
-  // lede's promise above a refusal: a Robinhood launch (fee sharing is a
-  // Solana contract) and a build where the fee program is not live yet.
-  // Preview data keeps the screen's own preview sentence.
-  const notSolana = !preview && launch.chain !== "solana";
-  const notLive = !preview && !notSolana && !isFeeSharingProgramConfiguredRaw();
-  return (
-    <div className="space-y-3">
-      <FeeSharingHeader launch={launch} preview={preview} />
-      {notSolana || notLive ? null : (
-        <p className="max-w-xl text-[13px] leading-relaxed text-ink-400">
-          <FeeShareLede ticker={launch.ticker} />
-        </p>
-      )}
-      {notSolana ? (
-        <EmptyState
-          icon={<Users size={22} />}
-          title={`Fee sharing is not offered for $${launch.ticker}`}
-          body="Fee sharing is a Solana contract, and this token launched on Robinhood, so there is nothing to set up here."
-        />
-      ) : notLive ? (
-        <EmptyState icon={<Users size={22} />} title={FEE_SHARING_UNAVAILABLE_COPY} body="There is nothing to set up for now." />
-      ) : launch.phase === "presale" ? (
-        <EmptyState
-          icon={<Users size={22} />}
-          title={`$${launch.ticker} is still on a fixed presale`}
-          body="Fee sharing splits the creator fees your token earns from trading, so it opens once your token is trading — not during a fixed presale."
-        />
-      ) : (
-        <FeeShareSetup mint={launch.mint} ticker={launch.ticker} preview={preview} surface="dashboard" hideTitle />
-      )}
-    </div>
-  );
-}
-
-function FeeSharingHeader({
-  launch,
-  preview,
-}: {
-  launch: CreatorLaunchVM;
-  preview?: boolean;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-2.5">
-      <h2 className="text-lg font-bold text-white">Fee sharing</h2>
       <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
       <span className="ml-auto flex items-center gap-2">{preview ? <DemoChip /> : null}</span>
     </div>

@@ -33,7 +33,6 @@ import {
   EarningsPanel,
   EngagementPanel,
   GoldPanel,
-  FeeSharingPanel,
   ToolsPanel,
   PerTokenPanel,
   BigRedPanel,
@@ -191,14 +190,6 @@ export function DashboardView({
           selected={selected}
           onSelect={setSelected}
           render={(l) => <GoldPanel launch={l} preview={data.demo} />}
-        />
-      )}
-      {tab === "feesharing" && (
-        <PerTokenPanel
-          data={data}
-          selected={selected}
-          onSelect={setSelected}
-          render={(l) => <FeeSharingPanel launch={l} preview={data.demo} />}
         />
       )}
       {tab === "engagement" && <EngagementPanel data={data} />}

@@ -5,11 +5,11 @@
 // locked list is read back and paid out.
 //
 // WHERE IT RENDERS. Right after a launch confirms (CreateConsole, with a
-// Skip) and on the creator dashboard in its own "Fee sharing" tab, after
-// Gold (FeeSharingPanel — for a creator who skipped, and for the
-// permissionless Distribute; founder, 2026-11-16: it replaced the card that
-// sat under Big Red). Same component, same chain read; the two mounts differ
-// only in the props below.
+// Skip) and on the creator dashboard in the launch's manage view — the Big
+// Red tab that My launches' gear opens — for a creator who skipped, and for
+// the permissionless Distribute (founder, 2026-11-16: reached through My
+// launches, not a tab of its own). Same component, same chain read; the two
+// mounts differ only in the props below.
 //
 // EVERYTHING ON THIS SCREEN IS THE CHAIN'S. useSigma.readFeeSharing reads the
 // config, the market, Big Red's state, the split record, the pair probe and
@@ -114,11 +114,6 @@ export interface FeeShareSetupProps {
    *  or the creator dashboard's. It picks one VOCABULARY entry and nothing
    *  else. */
   surface?: FeeShareSurface;
-  /** The caller prints the title and the lede itself (the dashboard's
-   *  "Fee sharing" tab header, with <FeeShareLede>): the card then opens
-   *  with only the Locked pill and Refresh, right-aligned. Default off —
-   *  the card carries its own title and lede, as it always has. */
-  hideTitle?: boolean;
   className?: string;
 }
 
@@ -377,10 +372,8 @@ function errorText(e: unknown): string {
 
 const isDeclined = (e: unknown) => e instanceof TxError && e.code === "SIGN_REJECTED";
 
-/** The screen's one-line description — the sentence under its title. Exported
- *  so a caller that prints the title itself (`hideTitle`) prints this
- *  sentence and not a copy of it. */
-export function FeeShareLede({ ticker }: { ticker?: string | null }) {
+/** The screen's one-line description — the sentence under its title. */
+function FeeShareLede({ ticker }: { ticker?: string | null }) {
   const coin = ticker ? `$${ticker}` : "this coin";
   return (
     <>
@@ -400,7 +393,6 @@ export function FeeShareSetup({
   doneLabel = "Continue",
   onChainChange,
   surface = "console",
-  hideTitle = false,
   className,
 }: FeeShareSetupProps) {
   const V = VOCABULARY[surface];
@@ -667,24 +659,7 @@ export function FeeShareSetup({
       </button>
     ) : null;
 
-  const header = hideTitle ? (
-    // The caller's header carries the title and the lede; what is left is
-    // the state pill and Refresh, at the right like the dashboard's own
-    // header controls. Nothing to show → no row.
-    intro || lockedPill || refreshButton ? (
-      <div>
-        {intro ? <p className="mb-1.5 text-[13px] font-bold text-green-400">{intro}</p> : null}
-        {lockedPill || refreshButton ? (
-          <div className="flex items-center gap-2">
-            <span className="ml-auto flex items-center gap-2">
-              {lockedPill}
-              {refreshButton}
-            </span>
-          </div>
-        ) : null}
-      </div>
-    ) : null
-  ) : (
+  const header = (
     <div>
       {intro ? <p className="mb-1.5 text-[13px] font-bold text-green-400">{intro}</p> : null}
       <div className="flex items-center gap-2">
@@ -741,9 +716,7 @@ export function FeeShareSetup({
     ) : null;
 
   const shell = (body: React.ReactNode) => (
-    // Without the title block the body's first element opens the card, so
-    // it drops the top margin that set it off from the lede.
-    <section className={cn(V.card, hideTitle && "[&>:first-child]:mt-0", className)} aria-label="Share your fees">
+    <section className={cn(V.card, className)} aria-label="Share your fees">
       {header}
       {body}
       {exits}
