@@ -436,8 +436,11 @@ export const SURFACES: Surface[] = [
         const list: any = await (await page.request.get(`${B}/api/collections?take=200`)).json().catch(() => ({}));
         const rows: any[] = list?.collections ?? [];
         const undeployedLive = rows.filter((c) => !c.onChain && c.status === "LIVE").map((c) => c.slug);
-        const id = rows.find((c) => c.slug === "render-verify-1788146751464")?.id;
-        if (!id) return { ok: false, outcome: "fixture not in /api/collections" };
+        // The public list now hides harness fixtures (render-verify-*), so the
+        // fixture is resolved by slug, not found in the list.
+        const one: any = await (await page.request.get(`${B}/api/marketplace/collections/render-verify-1788146751464`)).json().catch(() => ({}));
+        const id = one?.collection?.id;
+        if (!id) return { ok: false, outcome: "fixture not found by slug" };
         const r = await page.request.post(`${B}/api/collections/${id}/mint/quote`, { headers: { origin: B } });
         const body = (await r.text()).slice(0, 120);
         return { ok: r.status() === 409 && body.includes("NOT_ON_CHAIN"), outcome: `HTTP ${r.status()} ${body} · ${undeployedLive.length} undeployed rows read LIVE in /api/collections` };
