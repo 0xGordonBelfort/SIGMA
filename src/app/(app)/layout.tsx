@@ -161,6 +161,9 @@ const getLayoutLinkedAccounts = async (userId: string) => {
     }
 };
 
+/** (app) routes that render for a signed-out visitor (exact paths). */
+const PUBLIC_SIGNED_OUT_PATHS = new Set(["/terms", "/support"]);
+
 export default async function AppLayout({
   children,
 }: {
@@ -168,6 +171,15 @@ export default async function AppLayout({
 }) {
   const user = await getCurrentUser();
   if (!user) {
+    // PUBLIC (app) PAGES — the Terms and Support pages must be readable
+    // before signing up and by a locked-out (or frozen) account, so they
+    // render signed-out without the app shell (which needs a user). Exact
+    // path match only: nothing else in this group is opened by this.
+    const publicPath = ((await headers()).get("x-pathname") ?? "").split("?")[0];
+    if (PUBLIC_SIGNED_OUT_PATHS.has(publicPath)) {
+      return <main className="min-h-screen px-4 py-6">{children}</main>;
+    }
+
     // A frozen account keeps a VALID Supabase session, so sending it to
     // /login deadlocked: the middleware bounces /login back to /feed while a
     // session exists, and this layout bounces /feed back to /login because

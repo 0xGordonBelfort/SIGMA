@@ -5392,7 +5392,7 @@
         "with a marketing bucket), computed by its",
         "`math::grant_amount` — one constant, overruled in one place, never",
         "mis-sent by a hand-built create. The unlock (the FDV in lamports at",
-        "which `claim` opens, ≈ $10K) is likewise not an argument: there is no",
+        "which `claim` opens, ≈ $30K) is likewise not an argument: there is no",
         "SOL/USD rate on chain, so it sits on sigma_zerocap's authority-tuned",
         "`ZeroCapConfig` and `record_grant` stamps the value into the grant,",
         "which a later retune never moves. `initialize_config` must have run on",
@@ -6188,9 +6188,12 @@
         "LEG B — a buy + two-sided LP add whose LP is delivered to the creator",
         "(the complement, `10_000 - big_red_buyback_bps`).",
         "AUTO path is permissionless and fires AT MOST ONCE per token, once the",
-        "pool's SOL reserves cross `big_red_target_sol` — but ONLY for STANDARD-tier",
-        "pools (a LARGE-tier pool's thin fee can't be protected by the size cap, so",
-        "it requires a MANUAL fire). MANUAL path requires the creator (or config",
+        "pool's SOL reserves cross `big_red_target_sol` — but ONLY while the pool",
+        "is in the STANDARD tier (a LARGE-tier pool's thin fee can't be protected",
+        "by the size cap, so it requires a MANUAL fire). The tier is the DEX's",
+        "own per-swap computation from the pool's reserves and the mint's supply",
+        "at the moment of the fire (`big_red::pool_is_large`) — never the stored",
+        "`Pool.large_cap`. MANUAL path requires the creator (or config",
         "authority) and is repeatable, gated by a minimum re-accumulated pot.",
         "",
         "Anti-sandwich: the per-fire size is capped to MAX_BIGRED_POOL_FRACTION_BPS",
@@ -7161,6 +7164,490 @@
       "args": []
     },
     {
+      "name": "hand_over_creator_fees",
+      "docs": [
+        "Fee sharing (founder, 2026-11-15) — hand the market's WHOLE creator leg",
+        "(team + dev + holders cuts) to the fee-sharing program's config for",
+        "this mint, on the curve and on the DEX. One-shot and irreversible: the",
+        "record is `init`-once with no setter and no close, and nothing can",
+        "clear the flag.",
+        "",
+        "REACHABLE ONLY THROUGH THE FEE PROGRAM: `sharing_config` must SIGN, and",
+        "a PDA signs only inside its own program's CPI. The creator signs too",
+        "(`has_one`), so nobody can hand over a market that is not theirs, even",
+        "through that program.",
+        "",
+        "Refused while Big Red is enabled (its vault would stop accruing under a",
+        "config that still says \"on\") and on a pair market (the config holds SOL",
+        "only). And it KEEPS the market off a pair asset afterwards without",
+        "touching `init_quote_config`, whose account list is frozen: the handover",
+        "leaves a `NativeQuoteLock` at [\"quote_vault\", mint], the address that",
+        "instruction must `init`, so it fails in `try_accounts` from here on",
+        "(`ensure_quote_lock`). Works on an Active, a Graduated and a migrated market: a",
+        "migrated one has its pool's creator repointed here, an unmigrated one",
+        "by `migrate` when it runs."
+      ],
+      "discriminator": [
+        33,
+        54,
+        103,
+        224,
+        149,
+        239,
+        238,
+        133
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "docs": [
+            "Read only. `has_one = creator`: the signer below is THIS market's",
+            "creator. Also the DEX CPI's authority (signed by its seeds)."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.mint",
+                "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "docs": [
+            "which re-derives the pool and the config from it."
+          ]
+        },
+        {
+          "name": "creator",
+          "docs": [
+            "Pays the record's rent, the quote lock's and both vault top-ups."
+          ],
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "sharing_config",
+          "docs": [
+            "THE CPI GUARD. The fee program's [\"sharing-config\", mint] must sign,",
+            "and no one can forge a signature for that off-curve address: this",
+            "instruction runs only inside that program's CPI, for this mint."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  104,
+                  97,
+                  114,
+                  105,
+                  110,
+                  103,
+                  45,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.mint",
+                "account": "Market"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                204,
+                56,
+                107,
+                22,
+                193,
+                109,
+                75,
+                25,
+                237,
+                43,
+                240,
+                194,
+                231,
+                131,
+                35,
+                197,
+                126,
+                84,
+                69,
+                156,
+                71,
+                56,
+                17,
+                209,
+                179,
+                183,
+                102,
+                169,
+                202,
+                60,
+                120,
+                52
+              ]
+            }
+          }
+        },
+        {
+          "name": "launch_split",
+          "docs": [
+            "[\"split\", mint] — SPLIT MARKETS ONLY. A legacy market (plain or",
+            "Bagwork) has no such account and fails here: its leg carries a",
+            "referral partner's slice and Bagwork's own rules, which the handover",
+            "was not designed against. Named and typed rather than looked up in the",
+            "remaining accounts, so it cannot be omitted."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  112,
+                  108,
+                  105,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.mint",
+                "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "big_red_state",
+          "docs": [
+            "Receives the handed-over flag (`BIG_RED_HANDED_OVER_SENTINEL`)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  105,
+                  103,
+                  114,
+                  101,
+                  100,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.mint",
+                "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "quote_config",
+          "docs": [
+            "non-empty is a pair market, which is refused."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  113,
+                  117,
+                  111,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.mint",
+                "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator_handoff",
+          "docs": [
+            "[\"creator_handoff\", mint]. `init` — not `init_if_needed` — is what",
+            "makes the handover one-shot: a second call fails before the handler."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114,
+                  95,
+                  104,
+                  97,
+                  110,
+                  100,
+                  111,
+                  102,
+                  102
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.mint",
+                "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "recipient_fee_vault",
+          "docs": [
+            "This program's [\"fee_vault\", sharing_config] — where the curve's leg",
+            "accrues from now on."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config"
+              }
+            ]
+          }
+        },
+        {
+          "name": "dex_fee_vault",
+          "docs": [
+            "The DEX's [\"fee_vault\", sharing_config] — same seed bytes, the DEX's id."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "sharing_config"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                119,
+                12,
+                250,
+                243,
+                31,
+                60,
+                50,
+                207,
+                164,
+                117,
+                56,
+                42,
+                22,
+                23,
+                44,
+                4,
+                54,
+                146,
+                59,
+                30,
+                61,
+                140,
+                253,
+                166,
+                37,
+                165,
+                34,
+                20,
+                166,
+                69,
+                109
+              ]
+            }
+          }
+        },
+        {
+          "name": "dex_pool",
+          "docs": [
+            "and touched only when the market has migrated."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.mint",
+                "account": "Market"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                119,
+                12,
+                250,
+                243,
+                31,
+                60,
+                50,
+                207,
+                164,
+                117,
+                56,
+                42,
+                22,
+                23,
+                44,
+                4,
+                54,
+                146,
+                59,
+                30,
+                61,
+                140,
+                253,
+                166,
+                37,
+                165,
+                34,
+                20,
+                166,
+                69,
+                109
+              ]
+            }
+          }
+        },
+        {
+          "name": "dex_program",
+          "address": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "quote_lock",
+          "docs": [
+            "`InitQuoteConfig.quote_vault` is `init` on. Created here as a",
+            "`NativeQuoteLock` when the address is untouched, accepted as it stands",
+            "when the market already has one (a Zero Capital launch), refused when",
+            "it is anything else. Untyped and NOT `init` for exactly that reason —",
+            "`ensure_quote_lock` carries the argument and does the checking.",
+            "Seeds-bound and required, so a handover cannot leave it out. LAST, so",
+            "the thirteen slots above keep their ordinals."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  113,
+                  117,
+                  111,
+                  116,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.mint",
+                "account": "Market"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "init_big_red_state",
       "docs": [
         "Creator opts a launch into (or out of) Big Red, sets the buyback slider",
@@ -7919,6 +8406,44 @@
             "`config.platform_treasury`. APPENDED LAST — ordinals above unmoved."
           ],
           "writable": true
+        },
+        {
+          "name": "creator_handoff",
+          "docs": [
+            "Existence only — empty means the market was not handed over and the",
+            "pool is seeded with `market.creator`, as before. REQUIRED and",
+            "seeds-bound, not `Option<>` and not a remaining account: a keeper that",
+            "could omit it would seed a handed-over market's pool with the wallet.",
+            "APPENDED LAST — ordinals above unmoved."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114,
+                  95,
+                  104,
+                  97,
+                  110,
+                  100,
+                  111,
+                  102,
+                  102
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -10323,6 +10848,19 @@
       ]
     },
     {
+      "name": "CreatorHandoff",
+      "discriminator": [
+        44,
+        47,
+        164,
+        135,
+        209,
+        91,
+        19,
+        32
+      ]
+    },
+    {
       "name": "LaunchReferral",
       "discriminator": [
         121,
@@ -10504,6 +11042,19 @@
         146,
         157,
         31
+      ]
+    },
+    {
+      "name": "CreatorFeesHandedOver",
+      "discriminator": [
+        138,
+        187,
+        175,
+        37,
+        122,
+        244,
+        128,
+        223
       ]
     },
     {
@@ -11412,6 +11963,26 @@
       "code": 6115,
       "name": "ZeroCapAccountsMissing",
       "msg": "a Zero Capital launch needs the zerocap config, grant and vault accounts on the wire"
+    },
+    {
+      "code": 6116,
+      "name": "CreatorFeesHandedOver",
+      "msg": "this market's creator fees were handed over to a sharing config: Big Red can no longer be configured"
+    },
+    {
+      "code": 6117,
+      "name": "HandoffBigRedEnabled",
+      "msg": "creator fees cannot be handed over while Big Red is enabled: disable it first"
+    },
+    {
+      "code": 6118,
+      "name": "HandoffQuoteMarket",
+      "msg": "creator fees cannot be handed over on a pair market: the sharing config holds SOL only"
+    },
+    {
+      "code": 6119,
+      "name": "HandoffAccountsMissing",
+      "msg": "this market's creator fees were handed over: the trade needs its creator_handoff record on the wire"
     }
   ],
   "types": [
@@ -11734,6 +12305,74 @@
       }
     },
     {
+      "name": "CreatorFeesHandedOver",
+      "docs": [
+        "The market's whole creator leg now goes to `recipient` (the fee-sharing",
+        "program's config for the mint), on the curve and on the DEX. One-shot and",
+        "irreversible; from here every trade reports `FeeVaultCredited` role 3 and",
+        "no `SplitPaid` — except inside the launch's Golden Hour, when the whole",
+        "leg is waived and `SplitPaid { 0, 0, 0, waived }` is the report."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "recipient",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CreatorHandoff",
+      "docs": [
+        "[\"creator_handoff\", mint] — the market's WHOLE creator leg (team + dev +",
+        "holders cuts) is paid to `recipient` from the moment this exists.",
+        "`recipient` is the fee-sharing program's config for the mint; the lamports",
+        "accrue in this program's [\"fee_vault\", recipient], which only that config",
+        "can drain (`claim_fee_vault` needs its signature).",
+        "",
+        "Written once by `hand_over_creator_fees` (`init`) and never again: no",
+        "setter, no close, so a handover cannot be undone or repointed. The flag a",
+        "trade reads is NOT this account's existence — a remaining account can be",
+        "omitted — but `BigRedState.buyback_bps == BIG_RED_HANDED_OVER_SENTINEL`;",
+        "this record only says where the leg goes, and a handed-over trade without",
+        "it is refused (`HandoffAccountsMissing`)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "docs": [
+              "The launch mint. Redundant with the seed, kept so a decoded account is",
+              "self-describing and re-checked against `market.mint` on the trade path."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "recipient",
+            "docs": [
+              "Who receives the leg: the fee program's [\"sharing-config\", mint]."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
       "name": "CurveSoldOut",
       "docs": [
         "The buy that sold the curve out locked it (`finalized = true`) pending a",
@@ -11776,7 +12415,8 @@
       "name": "FeeVaultCredited",
       "docs": [
         "A curve fee leg was accrued into a recipient's [\"fee_vault\", recipient].",
-        "`role`: 0 creator/dev, 1 split team wallet, 2 launch-referral partner."
+        "`role`: 0 creator/dev, 1 split team wallet, 2 launch-referral partner,",
+        "3 = sharing config (whole creator leg) — a handed-over market."
       ],
       "type": {
         "kind": "struct",
@@ -12908,6 +13548,13 @@
         "`create_launch_bagwork` and by nothing else. It holds no value and has no",
         "reader: its EXISTENCE AT THAT ADDRESS is the entire mechanism.",
         "",
+        "(Since then two more instructions leave one, for the same reason — the",
+        "market must stay lamport-denominated for life: `create_launch_zerocap` at",
+        "birth, and `hand_over_creator_fees` on a market whose creator leg goes to a",
+        "SOL-only sharing config. The handover creates it by hand rather than with",
+        "`init`, because a Zero Capital market it hands over already has one; see",
+        "`ensure_quote_lock`. Same address, same bytes, same effect.)",
+        "",
         "⚠️ IT SQUATS THE ADDRESS `init_quote_config` MUST CREATE. That instruction's",
         "`quote_vault` slot is Anchor `init` on [\"quote_vault\", mint]. An `init` on an",
         "address that already holds DATA under a NON-SYSTEM OWNER fails inside the",
@@ -13197,7 +13844,12 @@
       "docs": [
         "Emitted on every trade of a split market: the three cuts as paid, and the",
         "holders cut the Golden Hour waived (kept by the buyer / returned to the",
-        "seller). `TradeEvent.sol_amount` is already net of `waived`."
+        "seller). `TradeEvent.sol_amount` is already net of `waived`.",
+        "",
+        "A HANDED-OVER market (fee sharing) emits it only INSIDE its Golden Hour,",
+        "as `team = dev = holders = 0` and `waived` = the WHOLE creator leg: the",
+        "sharing config received nothing on that trade. Outside the hour it emits",
+        "`FeeVaultCredited` role 3 instead and no `SplitPaid`."
       ],
       "type": {
         "kind": "struct",

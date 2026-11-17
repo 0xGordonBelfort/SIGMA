@@ -80,7 +80,6 @@ import {
   Bot,
   Briefcase,
   ChevronDown,
-  CircleDollarSign,
   Coins,
   Crown,
   Dices,
@@ -1255,9 +1254,14 @@ export function LaunchCreateInline({
   useEffect(() => {
     if (contractPick === "bigred") {
       setSplit((s) =>
-        s.holdersBps === 0
+        // Team is muted under Big Red exactly as holders is (founder
+        // 2026-11-15): both fold into the dev. The wallet needs no clearing
+        // here — it is only sent while teamBps > 0.
+        // The dev becomes the WHOLE leg, never the sum of the three: folding
+        // an over-allocated split (10/25/25 on a 50 leg) used to give 60.
+        s.holdersBps === 0 && s.teamBps === 0 && s.devBps <= leg
           ? s
-          : { teamBps: s.teamBps, devBps: s.devBps + s.holdersBps, holdersBps: 0 }
+          : { teamBps: 0, devBps: leg, holdersBps: 0 }
       );
     } else if (contractPick === "gold") {
       setSplit((s) => {
@@ -2935,7 +2939,18 @@ export function LaunchCreateInline({
                 ?.filter((c) => !c.available && c.reason)
                 .map((c) => (
                   <p key={c.chain} className="mt-1 text-[11px] leading-snug text-ink-500">
-                    <span className="font-bold text-ink-400">{c.label}</span> — {c.reason}
+                    {/* A reason that already names the chain ("Robinhood isn't
+                        open…") is not prefixed with it a second time. */}
+                    {c.reason?.startsWith(c.label) ? (
+                      <>
+                        <span className="font-bold text-ink-400">{c.label}</span>
+                        {c.reason.slice(c.label.length)}
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-bold text-ink-400">{c.label}</span> — {c.reason}
+                      </>
+                    )}
                   </p>
                 ))}
             </FieldGroup>
@@ -3128,6 +3143,11 @@ export function LaunchCreateInline({
                         ? CURVE_CAPABILITY_COPY.goldUnavailable
                         : null
                   }
+                  teamLockReason={
+                    contractPick === "bigred"
+                      ? "Big Red keeps the team share at 0 — your whole fee leg is the dev share it redirects."
+                      : null
+                  }
                   devNote={
                     contractPick === "bigred"
                       ? "Redirected into Big Red's vault — this is the share Big Red buys back with."
@@ -3140,7 +3160,11 @@ export function LaunchCreateInline({
                     Under the sliders because it is where the team share goes:
                     required exactly when that share is above 0, a note otherwise.
                     Pasted, or picked by @handle and resolved to the wallet the
-                    account holds on THIS chain. */}
+                    account holds on THIS chain.
+                    Not under Big Red: the team slider is locked at 0 there, so
+                    a card asking for "a share on the slider above" pointed at
+                    a control that cannot move (e2e sweep 2026-11-17). */}
+                {contractPick !== "bigred" && (
                 <ReferralPartnerField
                   value={referralInput}
                   setValue={setReferralInput}
@@ -3156,6 +3180,7 @@ export function LaunchCreateInline({
                   pickingHandle={pickingHandle}
                   onPickHandle={pickHandle}
                 />
+                )}
 
                 {/* ── GOLD STANDARD: THE GOLDEN HOUR (O4). The hour waives the
                     HOLDERS share only: team and dev are paid in it. Shown while
@@ -5348,6 +5373,7 @@ function SplitSliders({
   chain,
   pairMarket,
   holdersLockReason = null,
+  teamLockReason = null,
   devNote,
   accent,
 }: {
@@ -5363,6 +5389,8 @@ function SplitSliders({
    *  (it keeps holders at 0), or the Robinhood curve has no Gold factory
    *  bound. Shown in place of the pair sentence. */
   holdersLockReason?: string | null;
+  /** Big Red is the pick: the team slider is held at 0 and disabled too. */
+  teamLockReason?: string | null;
   /** What the dev share is under the current pick (yours, or Big Red's). */
   devNote: string;
   accent: Accent;
@@ -5375,9 +5403,29 @@ function SplitSliders({
   const ok = splitSumIsValid(split, chain);
   const remainder = leg - split.teamBps - split.holdersBps;
   const teamPct = teamFeeLabelFor(chain, split);
-  const devPct = devFeeLabelFor(chain, split);
+  // The dev's readout is ITS OWN bps as a label. devFeeLabelFor derives the
+  // dev as leg − team − holders (the cut the chain pays), which equals
+  // split.devBps whenever the sum holds — and printed "50 bps — 0.25%" on an
+  // unbalanced split (e2e sweep 2026-11-17). Same number both ways now.
+  const devPct = ok ? devFeeLabelFor(chain, split) : feeLabel(split.devBps);
   const holdersPct = holdersFeeLabelFor(chain, split);
-  const set = (key: keyof LaunchSplitInput, n: number) => setSplit({ ...split, [key]: n });
+  // CLAMPED: no move can take the three past the leg. Team and holders take
+  // their bps FROM the dev (dev = leg − team − holders, each capped at what
+  // the other non-dev share leaves), so moving them keeps team + dev +
+  // holders == leg; the dev slider is capped at what team and holders leave
+  // (a dev below that is the "Give the rest to you" state below). Before
+  // this, three free sliders reached 10 + 50 + 15 = 75 of 50.
+  const set = (key: keyof LaunchSplitInput, raw: number) => {
+    const n = Math.max(0, Math.min(leg, Math.round(raw)));
+    if (key === "devBps") {
+      setSplit({ ...split, devBps: Math.min(n, Math.max(0, leg - split.teamBps - split.holdersBps)) });
+      return;
+    }
+    const other = key === "teamBps" ? split.holdersBps : split.teamBps;
+    const v = Math.min(n, Math.max(0, leg - other));
+    const next = { ...split, [key]: v };
+    setSplit({ ...next, devBps: leg - next.teamBps - next.holdersBps });
+  };
   // The label row above each slider: the share's name, its rate as a label
   // and its whole-bps figure.
   const readout = (id: string, label: string, pct: string, bps: number) => (
@@ -5416,16 +5464,19 @@ function SplitSliders({
           max={leg}
           step={1}
           value={split.teamBps}
-          onChange={(e) => set("teamBps", Number(e.target.value))}
+          disabled={!!teamLockReason}
+          onChange={(e) => {
+            if (!teamLockReason) set("teamBps", Number(e.target.value));
+          }}
           aria-valuemin={0}
           aria-valuemax={leg}
           aria-valuenow={split.teamBps}
           aria-valuetext={`${split.teamBps} bps — ${teamPct} of every trade to the team wallet`}
-          className={cn(track, "cursor-pointer")}
+          className={cn(track, teamLockReason ? "cursor-not-allowed opacity-50" : "cursor-pointer")}
           style={{ accentColor: `rgb(${accent.rgb})` }}
         />
         <p className="mt-1 text-[10.5px] leading-snug text-ink-500">
-          A partner&apos;s share, paid to the verified Sigma wallet you name below.
+          {teamLockReason ?? "A partner's share, paid to the verified Sigma wallet you name below."}
         </p>
       </div>
 

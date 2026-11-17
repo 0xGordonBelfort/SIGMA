@@ -90,6 +90,10 @@ export async function GET(req: Request) {
       include: {
         marketingCampaign: { select: { id: true } },
         community: { select: { chatEnabled: true } },
+        // The creator's account (serializeForCard → creatorUsername /
+        // creatorAvatarUrl): without it a ticket opened from this payload
+        // could only show the creator WALLET, never their @handle.
+        createdBy: { select: { username: true, avatarUrl: true } },
       },
     });
     return NextResponse.json({

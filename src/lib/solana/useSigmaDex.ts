@@ -74,9 +74,13 @@ import {
   quoteDexBuy,
   quoteDexSell,
   applySlippage,
+  dexQuotePool,
+  dexFloorQuotePool,
   type DexPoolSnapshot,
+  type DexPoolState,
   type DexConfigSnapshot,
 } from "./dexPoolDecode";
+import { fetchDexPoolState } from "./dexPoolState";
 import { DEFAULT_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 
 /** Modest priority fee so swaps land under load (no sniper routing here —
@@ -221,6 +225,11 @@ export interface UseSigmaDexApi {
   walletAddress: string | null;
   connect: () => Promise<void>;
   fetchPool: (mint: PublicKey) => Promise<DexPoolSnapshot | null>;
+  /** The pool WITH its fee tier: reserves, the mint's live supply and whether
+   *  it is a quote pool, read in one call. `largeTier` is the tier the chain
+   *  charges the next swap — use this, not `fetchPool().largeCap`, for
+   *  anything that prices, sizes or labels a trade. */
+  fetchPoolState: (mint: PublicKey) => Promise<DexPoolState | null>;
   /** Gross tokens out for a SOL buy (before slippage). */
   quoteBuy: (mint: PublicKey, solIn: number) => Promise<bigint>;
   /** Net SOL out (lamports) for a token sell (after the fee). */
@@ -274,9 +283,14 @@ export function useSigmaDex(): UseSigmaDexApi {
     [connection]
   );
 
-  const requirePool = useCallback(
-    async (mint: PublicKey): Promise<DexPoolSnapshot> => {
-      const pool = await fetchPool(mint);
+  const fetchPoolState = useCallback(
+    (mint: PublicKey): Promise<DexPoolState | null> => fetchDexPoolState(connection, mint),
+    [connection]
+  );
+
+  const requirePoolState = useCallback(
+    async (mint: PublicKey): Promise<DexPoolState> => {
+      const pool = await fetchPoolState(mint);
       if (!pool) {
         throw new TxError({
           message: `No DEX pool for ${mint.toBase58()} — the token hasn't graduated/migrated to the AMM.`,
@@ -285,7 +299,7 @@ export function useSigmaDex(): UseSigmaDexApi {
       }
       return pool;
     },
-    [fetchPool]
+    [fetchPoolState]
   );
 
   // Fetch the DEX config (cached) and reject a PAUSED dex with a clear error, so
@@ -313,20 +327,20 @@ export function useSigmaDex(): UseSigmaDexApi {
 
   const quoteBuy = useCallback(
     async (mint: PublicKey, solIn: number): Promise<bigint> => {
-      const pool = await fetchPool(mint);
-      if (!pool) return 0n;
-      return quoteDexBuy(pool, BigInt(Math.round(solIn * LAMPORTS_PER_SOL)));
+      const state = await fetchPoolState(mint);
+      if (!state) return 0n;
+      return quoteDexBuy(dexQuotePool(state), BigInt(Math.round(solIn * LAMPORTS_PER_SOL)));
     },
-    [fetchPool]
+    [fetchPoolState]
   );
 
   const quoteSell = useCallback(
     async (mint: PublicKey, tokensIn: bigint): Promise<bigint> => {
-      const pool = await fetchPool(mint);
-      if (!pool) return 0n;
-      return quoteDexSell(pool, tokensIn);
+      const state = await fetchPoolState(mint);
+      if (!state) return 0n;
+      return quoteDexSell(dexQuotePool(state), tokensIn);
     },
-    [fetchPool]
+    [fetchPoolState]
   );
 
   const swap = useCallback(
@@ -338,7 +352,8 @@ export function useSigmaDex(): UseSigmaDexApi {
     ): Promise<SigmaTxResult> => {
       const payer = requirePayer();
       const userPk = new PublicKey(payer);
-      const pool = await requirePool(mint);
+      const poolState = await requirePoolState(mint);
+      const pool = poolState.pool;
       const treasury = await requireTreasury();
       const creator = pool.creator === SENTINEL ? null : new PublicKey(pool.creator);
 
@@ -383,7 +398,23 @@ export function useSigmaDex(): UseSigmaDexApi {
 
       let minOut = opts.minOut;
       if (minOut === undefined) {
-        const quoted = solToToken ? quoteDexBuy(pool, amountIn) : quoteDexSell(pool, amountIn);
+        // THE FLOOR IS PRICED AT THE STANDARD TIER, WHATEVER THE TIER IS NOW.
+        // The program re-decides the tier from the reserves it finds when the
+        // swap executes, so the tier can differ from the one quoted:
+        //   quoted STANDARD, executed LARGE — the trader receives about 1.0%
+        //     MORE than quoted; any floor holds.
+        //   quoted LARGE, executed STANDARD (a sell landed first and took the
+        //     pool under the line) — the trader receives about 1.0% LESS. A
+        //     floor built on the LARGE quote would revert every swap whose
+        //     tolerance is under that 1%, and anyone can cause it with one
+        //     sell on a pool near the line.
+        // STANDARD is the higher fee, so its quote is the lower of the two and
+        // `slippage × standard quote` is reachable in both directions. The
+        // cost, stated: on a LARGE pool the effective tolerance is the user's
+        // percentage plus the 1.0% between the tiers. The quote the user is
+        // SHOWN (quoteBuy / quoteSell) stays at the tier in force.
+        const floorPool = dexFloorQuotePool(poolState);
+        const quoted = solToToken ? quoteDexBuy(floorPool, amountIn) : quoteDexSell(floorPool, amountIn);
         minOut = applySlippage(quoted, opts.slippagePct ?? DEFAULT_SLIPPAGE_PCT);
         // Fail CLOSED: a derived min-out of 0 means the quote rounded below the
         // protectable minimum (dust / extremely thin pool). Submitting a swap
@@ -432,6 +463,15 @@ export function useSigmaDex(): UseSigmaDexApi {
       // is refused (FeeVaultMissing, DEX 6030). Writable; unused when the leg
       // is zero. The named `creator` slot keeps the wallet (pinned to
       // pool.creator, BadCreatorAccount).
+      //
+      // FEE SHARING: once a creator hands the leg over, `pool.creator` IS the
+      // sharing config (set_pool_creator, or seed_pool on a later migrate),
+      // and the whole gross creator leg accrues to the DEX's
+      // ["fee_vault", config]. Nothing here changes for it — the pool is read
+      // fresh for every swap (fetchPool is uncached), so both the named slot
+      // and this vault follow the stored creator. Never cache `pool.creator`:
+      // a pre-handover value is refused (BadCreatorAccount). The split record
+      // and the team's vault still ride and the program ignores them.
       if (creator) extra.push(feeVaultMeta(creator, DEX_PROGRAM_ID));
       for (const k of extra) {
         const existing = swapIx.keys.find((m) => m.pubkey.equals(k.pubkey));
@@ -507,7 +547,7 @@ export function useSigmaDex(): UseSigmaDexApi {
         ...(paperHandsTax ? { paperHandsTax } : {}),
       };
     },
-    [connection, requirePayer, requirePool, requireTreasury]
+    [connection, requirePayer, requirePoolState, requireTreasury]
   );
 
   const addLiquidity = useCallback(
@@ -675,6 +715,7 @@ export function useSigmaDex(): UseSigmaDexApi {
       await wallet.importExternalWallet();
     },
     fetchPool,
+    fetchPoolState,
     quoteBuy,
     quoteSell,
     swap,

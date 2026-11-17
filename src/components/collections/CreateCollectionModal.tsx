@@ -153,7 +153,15 @@ export function CreateCollectionModal({
   const [phase, setPhase] = useState<Phase>("review");
   const [error, setError] = useState<string | null>(null);
   const [doneSlug, setDoneSlug] = useState<string | null>(null);
-  const [doneOnchain, setDoneOnchain] = useState(false);
+  // What actually happened on chain, for the done screen: "recorded" (the
+  // wallet signed and /confirm recorded it), "failed" (saved, chain step did
+  // not land), "off" (saved on Sigma only, with the server's reason when it
+  // gave one).
+  const [doneOnchain, setDoneOnchain] = useState<
+    | { state: "recorded" }
+    | { state: "failed" }
+    | { state: "off"; reason: string | null }
+  >({ state: "off", reason: null });
   const createdRef = useRef(false);
 
   const { price: solUsd } = useSolUsd();
@@ -271,7 +279,10 @@ export function CreateCollectionModal({
     Number.isInteger(supplyNum) &&
     supplyNum > 0 &&
     supplyNum <= MAX_SUPPLY;
-  const step2Valid = priceValid && supplyValid && priceReady;
+  // Belt and braces for the chain buttons: a Diamonds drop with a chain is
+  // refused by the server (DIAMONDS_NOT_ON_CHAIN), so it never reaches submit.
+  const step2Valid =
+    priceValid && supplyValid && priceReady && (isSol || chain === null);
 
   const nativePrice = price.trim() === "" ? 0 : (toNative(priceNum) ?? 0);
 
@@ -333,17 +344,23 @@ export function CreateCollectionModal({
       // SIGNATURE_REQUIRED for a Solana row, so create the mpl-core collection
       // + royalty config now, verified and recorded by /confirm. A failure
       // leaves a saved off-chain row the creator finishes from its page.
+      let onchainResult: typeof doneOnchain = {
+        state: "off",
+        reason: typeof data?.onchain?.reason === "string" ? data.onchain.reason : null,
+      };
       if (data?.onchain?.status === "SIGNATURE_REQUIRED" && typeof data?.collectionId === "string") {
         try {
           await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps: 0 });
+          onchainResult = { state: "recorded" };
         } catch (e) {
+          onchainResult = { state: "failed" };
           setError(
             ["Saved, but the on-chain step didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
           );
         }
       }
       setDoneSlug(typeof data?.slug === "string" ? data.slug : null);
-      setDoneOnchain(Boolean(data?.onchain?.enabled));
+      setDoneOnchain(onchainResult);
       setPhase("done");
       onCreated?.();
     } catch {
@@ -408,9 +425,13 @@ export function CreateCollectionModal({
                 {startsInMins === 0
                   ? "The collection is on the board and open for mints."
                   : "The collection is on the board. Minting opens at the time you set."}
-                {doneOnchain
-                  ? " Its on-chain record is being created."
-                  : " It has no on-chain record yet — on-chain collections are behind a feature flag that is currently off."}
+                {doneOnchain.state === "recorded"
+                  ? " It is created on Solana and recorded."
+                  : doneOnchain.state === "failed"
+                    ? " It is saved on Sigma, but the on-chain step didn't land. Finish it from the collection page."
+                    : ` It is saved on Sigma only, with no on-chain record.${
+                        doneOnchain.reason ? ` ${doneOnchain.reason}` : ""
+                      }`}
               </p>
               {doneSlug && (
                 <code className="rounded-lg bg-ink-900 px-2.5 py-1 font-mono text-[11px] text-ink-300">
@@ -517,7 +538,13 @@ export function CreateCollectionModal({
                 <div className="flex gap-2">
                   {(["SOL", "DIAMONDS"] as const).map((c) => (
                     <button
-                      key={c} type="button" onClick={() => setCurrency(c)}
+                      key={c} type="button"
+                      onClick={() => {
+                        setCurrency(c);
+                        // Diamonds pricing is off-chain only (the server
+                        // 400s DIAMONDS_NOT_ON_CHAIN), so drop any chain.
+                        if (c === "DIAMONDS") setChain(null);
+                      }}
                       className={cn(
                         "inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[13px] font-bold transition-colors",
                         currency === c
@@ -611,7 +638,9 @@ export function CreateCollectionModal({
                 <label className={LABEL}>Chain</label>
                 <div className="flex flex-wrap gap-2">
                   {([null, "SOLANA", "ETHEREUM", "ROBINHOOD"] as const).map((c) => {
-                    const disabled = c !== null && !deployableChains.has(c);
+                    // Diamonds-priced drops are off-chain only: there is no
+                    // diamonds mint leg (DIAMONDS_NOT_ON_CHAIN on submit).
+                    const disabled = c !== null && (!isSol || !deployableChains.has(c));
                     return (
                       <button
                         key={c ?? "none"}
@@ -633,7 +662,9 @@ export function CreateCollectionModal({
                   })}
                 </div>
                 <p className="mt-1 text-[11px] text-ink-500">
-                  {chain === null
+                  {!isSol
+                    ? "Diamonds pricing is for off-chain drops only. Price in SOL to deploy on a chain."
+                    : chain === null
                     ? "The collection lives on Sigma with no contract. You can add one later."
                     : (reasonFor(chain) ?? "Ready — a contract will be deployed for this collection.")}
                 </p>
@@ -716,9 +747,16 @@ export function CreateCollectionModal({
               <div className="flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/60 p-3">
                 <Info size={14} className="mt-0.5 shrink-0 text-ink-400" />
                 <p className="text-[12px] leading-relaxed text-ink-300">
-                  This creates the collection on Sigma. On-chain collection
-                  minting is behind a feature flag that is currently off, so no
-                  transaction is signed and nothing leaves your wallet.
+                  {/* Must match what submit() does: a Solana row comes back
+                      SIGNATURE_REQUIRED and the wallet signs the collection
+                      create (createCollectionOnChain: the mpl-core collection
+                      + its royalty config, rent paid by the creator). A
+                      deployment without a Solana RPC stores the row with
+                      onchain OFF and nothing is signed. Every other choice
+                      is a Sigma-only row. */}
+                  {chain === "SOLANA"
+                    ? "This saves the collection on Sigma, then your wallet signs one Solana transaction that creates it on chain with its royalty account. Your wallet pays the network fee and the rent those two accounts hold. If this deployment can't create Solana collections, it is saved on Sigma only and nothing is signed."
+                    : "This creates the collection on Sigma. No transaction is signed and nothing leaves your wallet."}
                 </p>
               </div>
               {error && (

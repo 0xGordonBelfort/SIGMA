@@ -12,6 +12,8 @@ pub struct GoldConfig {
     /// The launch creator — the only signer of `set_gold_hour`.
     pub creator: Pubkey,
     /// The one UTC hour (0–23) in which the creator leg is not charged.
+    /// Movable by the creator until the creator fees are handed over, frozen
+    /// from then on (`set_gold_hour`, D4 2026-11-16). No other write exists.
     pub hour_utc: u8,
     /// The zero key = the market's fee currency is lamports and the vault is
     /// the ["gold_vault", mint] system PDA. A real mint here is RESERVED for

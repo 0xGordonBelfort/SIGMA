@@ -53,6 +53,10 @@ import {
 // The split's INPUT rule, shared with the form, the pipeline and both write
 // routes — one function, so the builder refuses exactly what they refuse.
 import { NO_GOLD_HOUR, SPLIT_LEG_BPS_SOLANA, validateLaunchSplit, type MarketingMode } from "./launchSplit";
+// The handed-over flag (fee sharing): feeSharing/constants.ts is dependency-
+// free, so this import cannot become a cycle. feeSharing/pda.ts imports THIS
+// module for the launchpad's addresses and must never be imported back.
+import { isCreatorFeesHandedOver } from "@/lib/feeSharing/constants";
 // Pre-launch marketing's on-chain bytes (mode, gate mode, member status) —
 // the isomorphic mirrors of the program's constants, pinned by verify-marketing.
 import {
@@ -403,6 +407,20 @@ export function deriveLaunchReferral(mint: PublicKey): [PublicKey, number] {
 export function deriveLaunchSplit(mint: PublicKey): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
     [Buffer.from("split"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
+/** ["creator_handoff", mint] — the launchpad's CreatorHandoff (HANDOFF_SEED,
+ *  fee sharing): written ONCE by `hand_over_creator_fees`, with no setter and
+ *  no close. From the moment it exists the market's WHOLE creator leg — the
+ *  team, dev and holders cuts together — is paid to `recipient`'s fee vault
+ *  (the fee-sharing program's config for the mint) instead of being split.
+ *  `migrate` names it as a required account whether or not it exists; a
+ *  handed-over market's buy and sell carry it in the remaining accounts. */
+export function deriveCreatorHandoff(mint: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("creator_handoff"), mint.toBuffer()],
     SIGMA_PROGRAM_ID
   );
 }
@@ -821,6 +839,51 @@ function bigRedVaultKeys(
   return [{ pubkey: SIGMA_PROGRAM_ID, isSigner: false, isWritable: false }, stateKey];
 }
 
+/** A buy's or sell's keys for a HANDED-OVER market (fee sharing). `keys` is
+ *  the list the builder assembled for an ordinary market; with no handoff it
+ *  is returned untouched, so every market that was never handed over goes out
+ *  byte for byte as before.
+ *
+ *  Handed over (`BigRedState.buyback_bps` is the sentinel), the program pays
+ *  the WHOLE creator leg to the launchpad's ["fee_vault", handoff.recipient]
+ *  and decides that before the split arm and the legacy arm, so:
+ *    • APPENDED: the ["creator_handoff", mint] record, read-only (the program
+ *      finds it by content, `find_creator_handoff`), and the recipient's fee
+ *      vault, writable (`find_fee_vault`) — without both the trade is refused
+ *      (HandoffAccountsMissing, 6119 / FeeVaultMissing, 6103);
+ *    • DROPPED: the creator's own fee vault — always the list's last key — and
+ *      the team's, which no arm of a handed-over trade credits. Sending them
+ *      would be harmless; leaving them out keeps a handed-over trade the same
+ *      size as the trade it replaces, or one key larger.
+ *  KEPT: the split record and the Gold pair. `find_gold_route` and the
+ *  SplitMissing check run before the handed-over arm, the mint's hook needs
+ *  the Gold accounts on every transfer regardless of who is paid, and the
+ *  handed-over arm reads the Golden Hour off that same Gold route: inside
+ *  the hour it waives the whole creator leg (founder, 2026-11-15). */
+function withCreatorHandoff(
+  args: {
+    mint: PublicKey;
+    creator: PublicKey;
+    split?: LaunchSplitSnapshot | null;
+    handoff?: CreatorHandoffSnapshot | null;
+  },
+  keys: AccountMeta[]
+): AccountMeta[] {
+  if (!args.handoff) return keys;
+  const dropped = new Set<string>([deriveFeeVault(args.creator)[0].toBase58()]);
+  if (args.split && args.split.teamBps > 0) {
+    dropped.add(deriveFeeVault(args.split.teamWallet)[0].toBase58());
+  }
+  // Filtering the whole list cannot move a named slot: none of them is a
+  // ["fee_vault", …] PDA (the named `creator` is the wallet itself), so only
+  // remaining accounts ever match.
+  return [
+    ...keys.filter((k) => !dropped.has(k.pubkey.toBase58())),
+    { pubkey: deriveCreatorHandoff(args.mint)[0], isSigner: false, isWritable: false },
+    feeVaultMeta(args.handoff.recipient),
+  ];
+}
+
 /** sigma_launchpad::buy(sol_in: u64, min_tokens_out: u64, proof: Vec<[u8;32]>).
  *  Curve buy (FairLaunch / PresaleWhitelist) or fixed-raise contribution
  *  (PresaleFixed). `proof` is only consumed for PresaleWhitelist — pass
@@ -865,6 +928,17 @@ export function buildBuyInstruction(args: {
    *  GoldAccountsMissing) before any lamport moves — the split is locked and
    *  cannot be routed around. */
   split?: LaunchSplitSnapshot | null;
+  /** This market's creator handoff (fee sharing), from `readCreatorLegRoute`
+   *  — the chain, read fresh per trade. Present ⇒ the market's whole creator
+   *  leg goes to the sharing config: `withCreatorHandoff` appends the
+   *  ["creator_handoff", mint] record and the recipient's fee vault, and
+   *  drops the creator's and the team's vaults, which a handed-over trade
+   *  never credits. Omitted/null ⇒ every key exactly as before. A handed-over
+   *  market traded WITHOUT them is refused (HandoffAccountsMissing, 6119)
+   *  before any lamport moves. Inside the mint's Golden Hour (read by the
+   *  program off the Gold pair the split already sends — nothing more is
+   *  passed for it) the whole leg is not charged to the buyer at all. */
+  handoff?: CreatorHandoffSnapshot | null;
 }): TransactionInstruction {
   const [config] = deriveSigmaConfig();
   const [market] = deriveSigmaMarket(args.mint);
@@ -873,7 +947,7 @@ export function buildBuyInstruction(args: {
   const [contribution] = deriveSigmaContribution(market, args.user);
   return new TransactionInstruction({
     programId: SIGMA_PROGRAM_ID,
-    keys: [
+    keys: withCreatorHandoff(args, [
       { pubkey: config, isSigner: false, isWritable: false },
       { pubkey: market, isSigner: false, isWritable: true },
       { pubkey: vaultToken, isSigner: false, isWritable: true },
@@ -929,7 +1003,7 @@ export function buildBuyInstruction(args: {
       // leaves it untouched, and sending it unconditionally means a stale
       // `bigRedEnabled` read can never strand a trade.
       feeVaultMeta(args.creator),
-    ],
+    ]),
     data: Buffer.from(
       concatBytes(
         IX_BUY_DISCRIMINATOR,
@@ -962,13 +1036,19 @@ export function buildSellInstruction(args: {
   /** This launch's fee split (pivot §6.2) — see buildBuyInstruction. On a
    *  sell the holders cut is waived back to the seller inside the hour. */
   split?: LaunchSplitSnapshot | null;
+  /** This market's creator handoff (fee sharing) — see buildBuyInstruction.
+   *  On a sell the curve pays the whole leg to the config's vault — except
+   *  inside the mint's Golden Hour (a handed-over market whose Gold config
+   *  carries an hour, 0–23), where the WHOLE leg is returned to the seller
+   *  and the config receives nothing. A market with no hour never waives. */
+  handoff?: CreatorHandoffSnapshot | null;
 }): TransactionInstruction {
   const [config] = deriveSigmaConfig();
   const [market] = deriveSigmaMarket(args.mint);
   const [vaultToken] = deriveSigmaVault(args.mint);
   return new TransactionInstruction({
     programId: SIGMA_PROGRAM_ID,
-    keys: [
+    keys: withCreatorHandoff(args, [
       { pubkey: config, isSigner: false, isWritable: false },
       { pubkey: market, isSigner: false, isWritable: true },
       { pubkey: vaultToken, isSigner: false, isWritable: true },
@@ -999,7 +1079,7 @@ export function buildSellInstruction(args: {
       // one-time rent top-up of a fresh vault comes out of the seller's
       // proceeds (FeeVaultTopUpExceedsProceeds, 6112, if they cannot cover it).
       feeVaultMeta(args.creator),
-    ],
+    ]),
     data: Buffer.from(
       concatBytes(
         IX_SELL_DISCRIMINATOR,
@@ -1746,6 +1826,17 @@ export const CREATE_LAUNCH_ZEROCAP_ACCOUNT_COUNT = CREATE_LAUNCH_SPLIT_ACCOUNT_C
 export function deriveZerocapQuoteLock(mint: PublicKey): PublicKey {
   return PublicKey.findProgramAddressSync([Buffer.from("quote_vault"), mint.toBuffer()], SIGMA_PROGRAM_ID)[0];
 }
+/** The same address under its general name. Three instructions leave a
+ *  `NativeQuoteLock` at ["quote_vault", mint]: the Bagwork create, the Zero
+ *  Capital create, and `hand_over_creator_fees` (fee sharing — the config
+ *  holds SOL only, so the market must stay on SOL). `init_quote_config`'s own
+ *  account list is deployed and frozen; occupying the account it must `init`
+ *  is how each of them closes it. */
+export function deriveNativeQuoteLock(mint: PublicKey): PublicKey {
+  return deriveZerocapQuoteLock(mint);
+}
+/** `NativeQuoteLock { mint, bump }` under its discriminator: 8 + 32 + 1. */
+export const NATIVE_QUOTE_LOCK_ACCOUNT_SIZE = 41;
 /** Always the v2 data shape: 91 bytes. */
 export const CREATE_LAUNCH_ZEROCAP_DATA_BYTES = CREATE_LAUNCH_SPLIT_V2_DATA_BYTES;
 
@@ -3114,8 +3205,16 @@ export async function appendBigRedReclaimHookAccounts(
 export interface BigRedStateSnapshot {
   mint: string;
   enabled: boolean;
-  /** The chain's split: share of each fire spent on the pure buyback, bps. */
+  /** The chain's split: share of each fire spent on the pure buyback, bps.
+   *  ⚠️ NOT a share when `handedOver` is true: the field then holds the
+   *  handed-over sentinel (65535) and must never be rendered or computed
+   *  with — read `handedOver` first. */
   buybackBps: number;
+  /** The creator handed this market's whole creator leg to a fee sharing
+   *  config (`buyback_bps` is the sentinel). One-way: `enabled` is false and
+   *  `configure_big_red` refuses every call from then on, so Big Red is
+   *  unavailable on this market for good. */
+  handedOver: boolean;
   /** AUTO trigger in lamports of pool reserves; 0 = MANUAL only. */
   targetSol: bigint;
   /** The terminal one-shot latch. */
@@ -3132,10 +3231,12 @@ export function decodeBigRedStateAccount(data: Buffer | Uint8Array): BigRedState
   if (bytes.length !== BIG_RED_STATE_ACCOUNT_LEN) return null;
   const disc = accountDiscriminator("BigRedState");
   for (let i = 0; i < 8; i++) if (bytes[i] !== disc[i]) return null;
+  const buybackBps = bytes.readUInt16LE(41);
   return {
     mint: new PublicKey(bytes.subarray(8, 40)).toBase58(),
     enabled: bytes[40] === 1,
-    buybackBps: bytes.readUInt16LE(41),
+    buybackBps,
+    handedOver: isCreatorFeesHandedOver(buybackBps),
     targetSol: bytes.readBigUInt64LE(43),
     autoFired: bytes[51] === 1,
     bump: bytes[52]!,
@@ -3165,6 +3266,100 @@ export async function readBigRedEnabled(connection: Connection, mint: PublicKey)
   } catch {
     return false;
   }
+}
+
+/* ── The creator handoff (fee sharing) ─────────────────────────────────── */
+
+/** `account:CreatorHandoff` — sha256("account:CreatorHandoff")[..8]. */
+const CREATOR_HANDOFF_ACCOUNT_DISCRIMINATOR = accountDiscriminator("CreatorHandoff");
+/** CreatorHandoff: 8 disc + 32 mint + 32 recipient + 1 bump (state.rs; the
+ *  launchpad's unit test pins the 73 bytes and the offsets). */
+export const CREATOR_HANDOFF_ACCOUNT_SIZE = 73;
+
+/** The decoded record. `recipient` is the fee-sharing program's config for
+ *  the mint: the fee recipient every venue pays from the handover on. */
+export interface CreatorHandoffSnapshot {
+  mint: PublicKey;
+  recipient: PublicKey;
+  bump: number;
+}
+
+/** Null when the bytes are not a handoff record (wrong length, wrong
+ *  discriminator) — never "not handed over": the caller decides what an
+ *  absent account means. */
+export function decodeCreatorHandoffAccount(data: Buffer | Uint8Array): CreatorHandoffSnapshot | null {
+  if (data.length !== CREATOR_HANDOFF_ACCOUNT_SIZE) return null;
+  for (let i = 0; i < 8; i++) if (data[i] !== CREATOR_HANDOFF_ACCOUNT_DISCRIMINATOR[i]) return null;
+  const bytes = data instanceof Buffer ? data : Buffer.from(data);
+  return {
+    mint: new PublicKey(bytes.subarray(8, 40)),
+    recipient: new PublicKey(bytes.subarray(40, 72)),
+    bump: bytes[72]!,
+  };
+}
+
+/** Where a curve trade's creator leg goes — the two facts a buy or a sell
+ *  needs before it is built, from ONE batched read of the BigRedState the
+ *  trade paths already read and the handoff record beside it. */
+export interface CreatorLegRoute {
+  /** Big Red is ON: the optional `big_red_vault` slot carries the vault. */
+  bigRedEnabled: boolean;
+  /** Non-null ⇔ the market was handed over AND its record was read: pass it
+   *  to the builder as `handoff`. */
+  handoff: CreatorHandoffSnapshot | null;
+}
+
+/** Raised by `readCreatorLegRoute` when the chain says the market IS handed
+ *  over and the read could not produce its handoff record. The trade is then
+ *  known to be refused on chain (HandoffAccountsMissing, 6119), so the caller
+ *  must stop BEFORE the wallet prompt rather than send it. */
+export class CreatorHandoffUnreadableError extends Error {
+  code = "HANDOFF_RECORD_UNREADABLE" as const;
+  constructor(
+    msg = "This launch's creator fees are shared through a fee sharing config, and its record could not be read from the network just now. Nothing was sent — try again in a moment."
+  ) {
+    super(msg);
+    this.name = "CreatorHandoffUnreadableError";
+  }
+}
+
+/** `readBigRedEnabled`, plus the handoff. The program decides "handed over"
+ *  from `BigRedState.buyback_bps` alone (the sentinel), so this does too; the
+ *  record is read only for its `recipient`, in the same round trip, rather
+ *  than re-deriving the config under a fee-program id this client might not
+ *  have configured.
+ *
+ *  Read FRESH on every trade, never cached, for readBigRedEnabled's reason
+ *  and one more: the handover can land between two trades. A trade built on
+ *  the earlier read is refused (HandoffAccountsMissing) and the retry reads
+ *  the record.
+ *
+ *  NEVER GUESSES "not handed over". Every handed-over market's trade depends
+ *  on this read, and a trade sent without the record is refused on chain
+ *  after the wallet has prompted (and, on a skip-preflight plan, after the
+ *  fee is paid). So the two failures this client can know about stop the
+ *  trade here instead:
+ *    • an RPC failure THROWS (the caller surfaces RPC_FAILED);
+ *    • the sentinel set with its record missing, foreign-owned, undecodable
+ *      or for another mint (written in the same instruction, so only a
+ *      lagging node shows that) throws CreatorHandoffUnreadableError.
+ *  A market with NO BigRedState account (or one that is not this market's)
+ *  is the legitimate "no Big Red, not handed over" answer and stays one. */
+export async function readCreatorLegRoute(connection: Connection, mint: PublicKey): Promise<CreatorLegRoute> {
+  const none: CreatorLegRoute = { bigRedEnabled: false, handoff: null };
+  const [stateAcc, handoffAcc] = await connection.getMultipleAccountsInfo(
+    [deriveBigRedState(mint)[0], deriveCreatorHandoff(mint)[0]],
+    "confirmed"
+  );
+  if (!stateAcc || !stateAcc.owner.equals(SIGMA_PROGRAM_ID)) return none;
+  const state = decodeBigRedStateAccount(stateAcc.data);
+  if (!state || state.mint !== mint.toBase58()) return none;
+  if (!state.handedOver) return { bigRedEnabled: state.enabled, handoff: null };
+  const handoff =
+    handoffAcc && handoffAcc.owner.equals(SIGMA_PROGRAM_ID) ? decodeCreatorHandoffAccount(handoffAcc.data) : null;
+  // The stored mint must be this market's — the program's own check.
+  if (!handoff || !handoff.mint.equals(mint)) throw new CreatorHandoffUnreadableError();
+  return { bigRedEnabled: false, handoff };
 }
 
 /** Decode of the `QuoteConfig` sibling PDA (8 + 100 bytes): mint, quote_mint,
@@ -3220,7 +3415,7 @@ export function describeBigRedBlocker(b: BigRedBlocker): string {
     case "AUTO_ALREADY_FIRED":
       return "The automatic trigger already fired — it is one-shot.";
     case "LARGE_CAP":
-      return "This pool is on the LARGE fee tier, so only the creator may fire it (the size cap cannot protect a thin-fee pool from a permissionless crank).";
+      return "This pool is in the LARGE fee tier right now, so only the creator may fire it (the size cap cannot protect a thin-fee pool from a permissionless crank).";
     case "POT_BELOW_FLOOR":
       return "The pot is below the minimum for a fire; top it up or wait for fees to accrue.";
   }
@@ -3257,7 +3452,10 @@ export interface BigRedFirePlan {
 export function planBigRedFire(input: {
   state: BigRedStateSnapshot | null;
   market: { status: "active" | "graduated"; migrated: boolean } | null;
-  pool: { graduated: boolean; largeCap: boolean; solReserves: bigint } | null;
+  /** `largeTier` is the tier COMPUTED from the pool's reserves and the mint's
+   *  supply (dexPoolDecode.poolIsLargeCap) — what the fire's own DEX buys are
+   *  charged. Never the pool account's stored `largeCap` byte, which is inert. */
+  pool: { graduated: boolean; largeTier: boolean; solReserves: bigint } | null;
   rawPot: bigint;
 }): BigRedFirePlan {
   const { state, market, pool, rawPot } = input;
@@ -3275,7 +3473,7 @@ export function planBigRedFire(input: {
   if (targetSol === 0n) autoBlockers.push("NO_TARGET");
   else if (!thresholdMet) autoBlockers.push("THRESHOLD_NOT_MET");
   if (state?.autoFired) autoBlockers.push("AUTO_ALREADY_FIRED");
-  if (pool?.largeCap) autoBlockers.push("LARGE_CAP");
+  if (pool?.largeTier) autoBlockers.push("LARGE_CAP");
   if (pot < MIN_BIGRED_POT_LAMPORTS) autoBlockers.push("POT_BELOW_FLOOR");
 
   // MANUAL: the clamp wins and the floor yields to it (lib.rs), so a pool that
@@ -3318,6 +3516,10 @@ export interface BigRedChainView {
   /** The quote asset's decimals, for display; null on a SOL market. */
   quoteDecimals: number | null;
   pool: DexPoolSnapshot | null;
+  /** The pool's fee tier, computed from its reserves and the mint's live
+   *  supply as the DEX does on every swap. False with no pool. Use this — not
+   *  `pool.largeCap`, the inert stored byte — for anything about the tier. */
+  poolLargeTier: boolean;
   dexConfig: DexConfigSnapshot | null;
   plan: BigRedFirePlan;
   /** Lamports the dataless vault must keep (rent); the pot is what sits above. */
@@ -3346,7 +3548,9 @@ export async function readBigRedChainView(
   connection: Connection,
   mint: PublicKey
 ): Promise<BigRedChainRead> {
-  const { decodePoolAccount, decodeDexConfigAccount } = await import("./dexPoolDecode");
+  const { decodePoolAccount, decodeDexConfigAccount, decodeMintSupply, poolIsLargeCap } = await import(
+    "./dexPoolDecode"
+  );
   const [marketPda] = deriveSigmaMarket(mint);
   const [statePda] = deriveBigRedState(mint);
   const [vaultPda] = deriveBigRedVault(mint);
@@ -3355,12 +3559,15 @@ export async function readBigRedChainView(
   const dexConfigPda = bigRedDexConfig();
   const [infos, rentFloor] = await Promise.all([
     connection.getMultipleAccountsInfo(
-      [marketPda, statePda, vaultPda, quoteConfigPda, poolPda, dexConfigPda],
+      // The mint and the DEX's pool_quote ride in the same read: the pool's
+      // fee tier is decided from its reserves, the mint's live supply and
+      // whether it is a pair pool, all as of one slot.
+      [marketPda, statePda, vaultPda, quoteConfigPda, poolPda, dexConfigPda, mint, bigRedDexPoolQuote(mint)],
       "confirmed"
     ),
     connection.getMinimumBalanceForRentExemption(0, "confirmed").then(BigInt),
   ]);
-  const [marketAcc, stateAcc, vaultAcc, quoteAcc, poolAcc, dexCfgAcc] = infos;
+  const [marketAcc, stateAcc, vaultAcc, quoteAcc, poolAcc, dexCfgAcc, mintAcc, dexPoolQuoteAcc] = infos;
   const market = marketAcc ? decodeMarketAccount(marketAcc.data) : null;
   if (!market) return { ok: false, reason: "MARKET_NOT_FOUND" };
   // create_launch initialises the sibling for every launch, Big Red on or off,
@@ -3403,17 +3610,27 @@ export async function readBigRedChainView(
     const above = vaultLamports - rentFloor;
     rawPot = above > 0n ? above : 0n;
   }
+  // The tier the fire's DEX buys would be charged: graduated, not a pair pool
+  // (the program's own test is a non-empty pool_quote), and at or above the
+  // lamport line by reserves × supply. An unreadable mint reads as STANDARD.
+  const poolLargeTier = pool
+    ? poolIsLargeCap(
+        pool,
+        decodeMintSupply(mintAcc?.data),
+        !!dexPoolQuoteAcc && dexPoolQuoteAcc.data.length > 0
+      )
+    : false;
   const plan = planBigRedFire({
     state,
     market: { status: market.status, migrated: market.migrated },
     pool: pool
-      ? { graduated: pool.graduated, largeCap: pool.largeCap, solReserves: pool.solReserves }
+      ? { graduated: pool.graduated, largeTier: poolLargeTier, solReserves: pool.solReserves }
       : null,
     rawPot,
   });
   return {
     ok: true,
-    view: { market, state, quote, quoteDecimals, pool, dexConfig, plan, rentFloor, vaultLamports },
+    view: { market, state, quote, quoteDecimals, pool, poolLargeTier, dexConfig, plan, rentFloor, vaultLamports },
   };
 }
 

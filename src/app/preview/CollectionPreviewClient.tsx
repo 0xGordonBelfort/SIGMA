@@ -2564,17 +2564,18 @@ function SweepBar({
         min={0}
         max={cap}
         value={Math.min(count, cap)}
+        disabled={cap === 0}
         onChange={(e) => setCount(clamp(Number(e.target.value)))}
-        className="h-1.5 w-[200px] shrink-0 cursor-pointer appearance-none rounded-full bg-ink-700"
+        className="h-1.5 w-[200px] shrink-0 cursor-pointer appearance-none rounded-full bg-ink-700 disabled:cursor-not-allowed disabled:opacity-40"
         style={{ accentColor: "#4ADE80" }}
       />
 
       <div className="inline-flex h-8 shrink-0 items-center rounded-lg border border-ink-700">
-        <button type="button" aria-label="One fewer" onClick={() => setCount((n) => clamp(n - 1))} className="grid h-8 w-8 place-items-center text-ink-300 transition hover:text-white">
+        <button type="button" aria-label="One fewer" disabled={Math.min(count, cap) <= 0} title={cap === 0 ? "Nothing listed to sweep" : undefined} onClick={() => setCount((n) => clamp(Math.min(n, cap) - 1))} className="grid h-8 w-8 place-items-center text-ink-300 transition hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-ink-300">
           <Minus size={13} />
         </button>
         <span className="min-w-[34px] text-center text-[13px] font-extrabold tabular-nums text-white">{Math.min(count, cap)}</span>
-        <button type="button" aria-label="One more" onClick={() => setCount((n) => clamp(n + 1))} className="grid h-8 w-8 place-items-center text-ink-300 transition hover:text-white">
+        <button type="button" aria-label="One more" disabled={count >= cap} title={cap === 0 ? "Nothing listed to sweep" : undefined} onClick={() => setCount((n) => clamp(n + 1))} className="grid h-8 w-8 place-items-center text-ink-300 transition hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-ink-300">
           <Plus size={13} />
         </button>
       </div>

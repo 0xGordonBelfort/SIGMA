@@ -111,6 +111,28 @@ const IDL_NAMES = [
   // create_launch_zerocap's sibling calls) read as "no IDL defines" — 5 reds
   // that were the gate's blind spot, not missing accounts.
   "sigma_zerocap",
+  // Fee sharing (2026-11-15, docs/fee-split-pivot-2026-10-11.md §6.9). Its
+  // three instructions (create_fee_sharing_config, update_fee_shares_v2,
+  // distribute_creator_fees_v2) share no name with another program, so
+  // without its IDL here tests/fee-sharing.ts's calls would read as "no IDL
+  // defines an instruction" rather than being judged account by account —
+  // and create's fifteen accounts (nine of them the launchpad's and the
+  // DEX's PDAs, bound by seeds::program, plus the two program slots) are
+  // exactly the kind Anchor resolves silently when a caller leaves one out.
+  //
+  // ⚠️ target/idl/sigma_fee_sharing.json is git-ignored like every IDL: it
+  // reaches a fresh checkout only if it was committed with `git add -f
+  // target/idl/sigma_fee_sharing.json target/deploy/sigma_fee_sharing.so`.
+  "sigma_fee_sharing",
+  // The NFT auction program (2026-11-15 audit). It was built, loaded on
+  // localnet and called from tests/sigma-nft-auction.test.ts, but not named
+  // here — so that file's sites were judged against no IDL (or against
+  // another program's instruction of the same name) and the gate sat at 24
+  // reds, every one of them this blind spot. A gate that is already red
+  // cannot be turned red: a fee-sharing caller that dropped an account
+  // would have printed one more FAIL line and changed nothing about the
+  // exit status.
+  "sigma_nft_auction",
 ];
 
 let failures = 0;
@@ -141,7 +163,11 @@ const loaded: Loaded[] = [];
     if (!fs.existsSync(p)) {
       fail(`idl/${name}`, `missing ${p} — run \`anchor build\` first`,
         "the gate derives every expectation from the IDLs; without one it would " +
-        "silently stop checking that program's call sites.");
+        "silently stop checking that program's call sites.\n" +
+        "        On CI or a fresh checkout the build is not what is missing: target/ is git-ignored and\n" +
+        "        CI only restores committed files, so this IDL was never committed. Commit it with\n" +
+        `          git add -f target/idl/${name}.json target/deploy/${name}.so\n` +
+        `        (never target/deploy/${name}-keypair.json).`);
       continue;
     }
     const idl = JSON.parse(fs.readFileSync(p, "utf8"));

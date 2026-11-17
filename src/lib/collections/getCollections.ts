@@ -197,8 +197,37 @@ function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null)
  *  grid inside a collection page at the same rate. */
 export const COLLECTIONS_PAGE_SIZE = 48;
 
+/**
+ * Harness rows are not product: the same two evidence-based signals
+ * /api/marketplace/collections excludes (see its HARNESS ROWS note) — the
+ * `[TEST] ` name marker and the two slug namespaces the render-verify and
+ * scale-verify scripts mint. Excluded on the READ only; the rows stay in the
+ * database and still resolve by slug (getCollectionBySlug is unfiltered).
+ * GET /api/collections used to list them publicly (e2e M2).
+ */
+export const HARNESS_COLLECTION_EXCLUSION = {
+  AND: [
+    { name: { not: { startsWith: "[TEST] " } } },
+    { slug: { not: { startsWith: "render-verify-" } } },
+    { slug: { not: { startsWith: "scale-verify-" } } },
+  ],
+};
+
+/**
+ * The board's total, under the same harness exclusion as its rows — an
+ * unfiltered `prisma.collection.count()` still leaks the harness-row count
+ * (e.g. total 21 against 8 listed). Answers 0 on a DB error, like the old
+ * inline count did.
+ */
+export async function countCollections(): Promise<number> {
+  return prisma.collection
+    .count({ where: HARNESS_COLLECTION_EXCLUSION })
+    .catch(() => 0);
+}
+
 async function fetchRows(skip: number, take: number): Promise<Row[]> {
   return (await prisma.collection.findMany({
+    where: HARNESS_COLLECTION_EXCLUSION,
     // SOLD_OUT stays on the board — a sold-out drop is still a real listing
     // and the card has a pill for it.
     //

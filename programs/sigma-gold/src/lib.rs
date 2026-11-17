@@ -53,6 +53,11 @@
 //!   account, three errors and two events are APPENDED. The validation list
 //!   `initialize` writes grew from four extras to five; `execute` reads the
 //!   fifth from `remaining_accounts`, so its named account list did not move.
+//!   2026-11-16 (D4): `set_gold_hour` gained a third, required, read-only
+//!   account — the launchpad's ["creator_handoff", mint] — APPENDED last, and
+//!   `HourFrozenAtHandover` was appended to the errors. Its args did not move.
+//!   A client built before that sends two accounts and is refused
+//!   (`AccountNotEnoughKeys`) until it is updated: fail closed.
 //!
 //! ── WHY NO CPI ON THE HOT PATH ──
 //!   The venues only move lamports into the vault. This program notices the
@@ -235,11 +240,35 @@ pub mod sigma_gold {
         Ok(())
     }
 
-    /// The creator moves the hour. Any time, any number of times: the window
-    /// is read live by every trade, so the change is effective on the next
-    /// one.
+    /// The creator moves the hour — any number of times, effective on the next
+    /// trade (the window is read live) — UNTIL the creator fees are handed
+    /// over. From then on the hour is frozen at whatever it holds, for good
+    /// (founder, 2026-11-16, D4; pivot doc §6.9.1b).
+    ///
+    /// Why: on a handed-over market the WHOLE creator leg is waived to the
+    /// trader inside this hour, on the curve and on the DEX. The creator who
+    /// handed the leg over no longer earns it, but could still point the hour
+    /// at the busiest hour of the day and starve the locked shareholders. The
+    /// share list is locked forever; the hour that decides what the list
+    /// earns is now locked with it.
+    ///
+    /// How: the launchpad's ["creator_handoff", mint] is a REQUIRED account
+    /// here, pinned by seeds under the launchpad's id — it cannot be omitted
+    /// and no other address can stand in for it. "Handed over" is that address
+    /// being OWNED BY THE LAUNCHPAD with data: only the launchpad's
+    /// `hand_over_creator_fees` can make it so (`init`), and nothing closes
+    /// it. Lamports sent to the address by anyone leave it system-owned and
+    /// dataless, which is not a handover and freezes nothing.
+    ///
+    /// The hour may be moved in the same transaction BEFORE the handover
+    /// instruction: it freezes at the value it holds when the record appears.
     pub fn set_gold_hour(ctx: Context<SetGoldHour>, hour_utc: u8) -> Result<()> {
         require!(hour_utc <= MAX_HOUR_UTC, GoldError::BadHour);
+        let handoff = &ctx.accounts.creator_handoff;
+        require!(
+            !math::is_handed_over(handoff.owner, &LAUNCHPAD_PROGRAM_ID, handoff.data_is_empty()),
+            GoldError::HourFrozenAtHandover
+        );
         let c = &mut ctx.accounts.config;
         c.hour_utc = hour_utc;
         emit!(GoldHourSet { mint: c.mint, hour_utc });
@@ -607,6 +636,16 @@ pub struct SetGoldHour<'info> {
     )]
     pub config: Account<'info, GoldConfig>,
     pub creator: Signer<'info>,
+    /// CHECK: the launchpad's ["creator_handoff", mint] — APPENDED 2026-11-16
+    /// (D4), read only. The seeds pin the one address for this config's mint
+    /// under the launchpad's id, so it can be neither left out nor swapped;
+    /// the handler reads only its owner and whether it holds data.
+    #[account(
+        seeds = [LAUNCHPAD_HANDOFF_SEED, config.mint.as_ref()],
+        bump,
+        seeds::program = LAUNCHPAD_PROGRAM_ID,
+    )]
+    pub creator_handoff: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]

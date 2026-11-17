@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -185,6 +185,53 @@ function followFailureMessage(status: number, code?: string): string {
   return "That didn't save. Try again.";
 }
 
+/**
+ * One scale factor for the action row (the app-wide responsive rule: same
+ * design smaller, never a wrap or a breakpoint hop). The row keeps its
+ * natural single-line width; when the space beside the avatar is narrower
+ * than that, the whole row is zoomed by available / natural, so every
+ * control, gap and glyph shrinks together and the stagger band (and the
+ * avatar's half-over-the-banner position) stays exactly as designed.
+ * `zoom` rather than `transform` so the row's layout box shrinks with it and
+ * the bell menu's fixed backdrop is not trapped in a transformed ancestor.
+ *
+ * `zoom` compounds down the tree, so the menus that hang off the row (the
+ * Following/Subscribed bubble and the bell menu) would shrink with the
+ * buttons — to unreadable at 320. `unzoom` is the reciprocal style those
+ * menus wear so they render at their normal size; only the buttons scale.
+ */
+function useFitRowScale() {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(1);
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const row = rowRef.current;
+    if (!box || !row) return;
+    const fit = () => {
+      // Measure at natural size, then apply — synchronously, so no frame is
+      // ever painted unscaled.
+      // offsetWidth of the w-max row = its in-flow controls only; the
+      // absolutely placed menus and the X notice never count.
+      row.style.zoom = "";
+      const natural = row.offsetWidth;
+      const available = box.clientWidth;
+      const f = natural > 0 && available > 0 ? Math.min(1, available / natural) : 1;
+      const z = f < 1 ? Math.floor(f * 1000) / 1000 : 1;
+      row.style.zoom = z < 1 ? String(z) : "";
+      setScale(z);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(box);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, []);
+  const unzoom: CSSProperties | undefined =
+    scale < 1 ? { zoom: 1 / scale } : undefined;
+  return { boxRef, rowRef, unzoom };
+}
+
 export function ProfileHeader({
   user,
   isOwner,
@@ -203,6 +250,7 @@ export function ProfileHeader({
     avatarUrl: user.avatarUrl,
   });
   const [editOpen, setEditOpen] = useState(false);
+  const actionFit = useFitRowScale();
   const [pinCommunitiesOpen, setPinCommunitiesOpen] = useState(false);
   // Followers / Following open as a searchable modal (beta item 3); the
   // tiles keep their hrefs so a middle-click or a new tab still lands on
@@ -538,7 +586,8 @@ export function ProfileHeader({
               bell only means something to someone who can follow, and ＋
               (pin communities) only means something to the owner, so
               neither is rendered as a dead control on the other side. */}
-          <div className="pt-3 flex items-center gap-2">
+          <div ref={actionFit.boxRef} className="pt-3 flex min-w-0 flex-1 justify-end">
+          <div ref={actionFit.rowRef} className="flex w-max shrink-0 items-center gap-2">
             <XConnectButton
               isOwner={isOwner}
               username={user.username}
@@ -627,6 +676,7 @@ export function ProfileHeader({
                 level={notifyLevel}
                 following={following}
                 onSet={setNotificationPref}
+                menuStyle={actionFit.unzoom}
               />
             )}
 
@@ -773,6 +823,9 @@ export function ProfileHeader({
                     // pt-1.5 keeps a hoverable bridge between the button and
                     // the bubble, so the pointer can cross the gap.
                     className="absolute right-0 top-full z-[60] pt-1.5"
+                    // Reciprocal of the row's fit zoom: the bubble keeps its
+                    // normal size while the buttons scale.
+                    style={actionFit.unzoom}
                   >
                     <div className="min-w-[168px] overflow-hidden rounded-xl border border-ink-700 bg-ink-900 shadow-2xl">
                       {hasSubscription && (
@@ -811,6 +864,7 @@ export function ProfileHeader({
                 )}
               </div>
             )}
+          </div>
           </div>
         </div>
 
@@ -1194,15 +1248,43 @@ function InlineBellMenu({
   level,
   following,
   onSet,
+  menuStyle,
 }: {
   level: NotifyLevel;
   following: boolean;
   onSet: (level: NotifyLevel) => void;
+  /** The action row's reciprocal zoom, so the menu keeps its normal size. */
+  menuStyle?: CSSProperties;
 }) {
   const [open, setOpen] = useState(false);
   const isOn = level !== "NONE";
   // Engaged = reminders are on, or the menu this button owns is open.
   const engaged = following && (isOn || open);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // The menu hangs right-0 off the bell, and on a narrow phone the bell sits
+  // left of centre, so the 256px menu would run off the left edge. Once it
+  // mounts, nudge it horizontally so it stays 8px inside the viewport. The
+  // menu's net zoom is 1 (menuStyle cancels the row's), so the measured
+  // overflow in viewport px is the right offset to apply.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    if (!menu) return;
+    const place = () => {
+      menu.style.right = "";
+      const r = menu.getBoundingClientRect();
+      const vw = document.documentElement.clientWidth;
+      const pad = 8;
+      let shift = 0;
+      if (r.left < pad) shift = pad - r.left;
+      else if (r.right > vw - pad) shift = vw - pad - r.right;
+      if (shift !== 0) menu.style.right = `${-shift}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open, following, menuStyle]);
 
   return (
     <div className="relative">
@@ -1244,7 +1326,9 @@ function InlineBellMenu({
             onClick={() => setOpen(false)}
           />
           <div
+            ref={menuRef}
             role="menu"
+            style={menuStyle}
             className="absolute z-40 mt-1 right-0 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1"
           >
             <NotifChoice

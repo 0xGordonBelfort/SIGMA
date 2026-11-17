@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import {
   getCollections,
+  countCollections,
   toRawUnits,
   COLLECTIONS_PAGE_SIZE,
 } from "@/lib/collections/getCollections";
@@ -32,8 +33,10 @@ export async function GET(req: Request) {
 
   const [collections, total] = await Promise.all([
     getCollections(user?.id ?? null, demo, { skip, take }),
-    // COUNT, not the length of a list nobody loaded.
-    prisma.collection.count().catch(() => 0),
+    // COUNT, not the length of a list nobody loaded — under the same
+    // harness exclusion as the rows, so `total` never counts [TEST] /
+    // render-verify / scale-verify rows the board does not list (e2e M2).
+    countCollections(),
   ]);
   return NextResponse.json({
     collections,

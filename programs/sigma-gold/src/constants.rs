@@ -35,6 +35,16 @@ pub const LAUNCHPAD_PROGRAM_ID: Pubkey =
 /// Mirror of the launchpad's `MARKET_SEED` — keep in lockstep with
 /// sigma-launchpad/src/constants.rs (`MARKET_SEED = b"market"`).
 pub const LAUNCHPAD_MARKET_SEED: &[u8] = b"market";
+/// Mirror of the launchpad's `HANDOFF_SEED` — keep in lockstep with
+/// sigma-launchpad/src/constants.rs (`HANDOFF_SEED = b"creator_handoff"`).
+/// PDA ["creator_handoff", mint] under the LAUNCHPAD: the record
+/// `hand_over_creator_fees` creates once (`init`, no setter, no close) when a
+/// creator hands the whole creator leg to a locked share list. Its existence
+/// is what freezes the Gold hour — see `set_gold_hour` and `math::is_handed_over`.
+/// A drifted seed would derive an address nothing ever creates, and the freeze
+/// would silently never fire: scripts/verify-gold.ts and
+/// scripts/verify-launchpad-id-parity.ts pin the two byte strings equal.
+pub const LAUNCHPAD_HANDOFF_SEED: &[u8] = b"creator_handoff";
 
 /// The accumulator's fixed-point scale: `acc_per_share` is lamports-per-base-
 /// unit × 2^64, the house precedent (the Bagwork hook). At this scale one

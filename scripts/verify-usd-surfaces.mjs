@@ -1088,17 +1088,33 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
   // ⚠️ NON-VACUITY. A violation count of zero reads identically whether the
   // corpus is clean or the pattern has stopped matching anything — which is how
   // a gate keeps printing OK long after it went blind. Bind to render sites
-  // KNOWN to be correct: TerminalTokenRow derives its popover total, its
-  // per-leg rows and its aria-label/title through feeLabel(). If those stop
-  // being found, this section is reading the wrong file and says so.
+  // KNOWN to be correct: TerminalTokenRow derives its popover total and its
+  // per-leg rows through feeLabel(). If those stop being found, this section
+  // is reading the wrong file and says so.
+  //
+  // FLOOR 4 → 3 (2026-11-16), deliberately. The Fast Buy button's aria-label
+  // and title each used to print feeLabel(tradeFee.totalBps). The button is
+  // drawn for every row without asking whether the coin is handed over or in
+  // its creator's hour, so that figure read 1.30% while the chain charged
+  // 0.80%; both now carry no rate at all (the popover, which does ask, has
+  // the live one). Two call sites went with them: three remain.
   const derived = [
     ...stripComments(read("src/components/launchpad/TerminalTokenRow.tsx")).matchAll(
       /feeLabel\(/g
     ),
   ].length;
+  {
+    const rowSrc = stripComments(read("src/components/launchpad/TerminalTokenRow.tsx"));
+    const label = /aria-label=\{`Fast buy \$\{ticker\}[^`]*`\}/.exec(rowSrc)?.[0] ?? "";
+    const title = /title=\{`Fast buy \$\{ticker\}[^`]*`\}/.exec(rowSrc)?.[0] ?? "";
+    check(
+      label !== "" && title !== "" && !/feeLabel\(|totalBps|%/.test(label) && !/feeLabel\(|totalBps|%/.test(title),
+      "and the Fast Buy button's aria-label and title carry NO rate — the row does not know the handover or the hour, so the live figure is the popover's alone"
+    );
+  }
   check(
-    derived >= 4,
-    `and the check is alive — ${derived} derived feeLabel() render site(s) found, floor 4`
+    derived >= 3,
+    `and the check is alive — ${derived} derived feeLabel() render site(s) found, floor 3`
   );
 
   // ⚠️ THE GLOB NEEDS ITS OWN FLOOR, FOR EXACTLY THE SAME REASON. A readdir

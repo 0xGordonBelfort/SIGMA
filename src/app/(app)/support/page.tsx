@@ -1,5 +1,4 @@
 import { Mail, ShieldAlert, Lock, Scale } from "lucide-react";
-import { getCurrentUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -41,8 +40,8 @@ const CONTACTS = [
 ] as const;
 
 export default async function SupportPage() {
-  const user = await getCurrentUser();
-  if (!user) return null;
+  // Public: a signed-out or locked-out visitor gets the same contacts (the
+  // (app) layout renders this path without the shell when signed out).
 
   return (
     <div className="max-w-xl">

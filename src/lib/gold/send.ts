@@ -70,9 +70,15 @@ export async function sendGoldTx(instructions: TransactionInstruction[], payerAd
 }
 
 /** Lamports → "0.0123 SOL" with up to `maxFraction` digits, bigint-exact
- *  before the final string. */
+ *  before the final string. A non-zero amount below that precision prints
+ *  as "<0.0001 SOL", never as "0 SOL". */
 export function formatSol(lamports: bigint, maxFraction = 4): string {
   const base = 1_000_000_000n;
+  const digits = Math.max(0, Math.min(9, Math.floor(maxFraction)));
+  const step = 10n ** BigInt(9 - digits);
+  if (lamports > 0n && lamports < step) {
+    return `<${digits > 0 ? `0.${"0".repeat(digits - 1)}1` : "1"} SOL`;
+  }
   const whole = lamports / base;
   const frac = lamports % base;
   const fracStr = frac.toString().padStart(9, "0").slice(0, maxFraction).replace(/0+$/, "");

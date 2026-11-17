@@ -32,7 +32,9 @@ pub struct SwapEvent {
     pub lp_fee: u64,
 }
 
-/// Emitted when the authority/keeper flips a pool's fee tier.
+/// RETIRED WITH `set_pool_tier` (2026-11-15) — never emitted any more: the
+/// fee tier is computed per swap from the reserves and nothing flips it. The
+/// definition stays so the deployed IDL's event roster is unchanged.
 #[event]
 pub struct PoolTierChanged {
     pub pool: Pubkey,
@@ -67,6 +69,11 @@ pub struct LiquidityChanged {
 /// `waived` is what the Golden Hour handed back to the trader instead —
 /// `holders + waived` is the holders cut the ratio carved. Team and dev are
 /// paid in the hour; only the holders cut is waived.
+///
+/// A HANDED-OVER pool (fee sharing) emits it only INSIDE its Golden Hour, as
+/// `team = dev = holders = 0` and `waived` = the WHOLE gross creator leg: the
+/// sharing config received nothing on that swap. Outside the hour it emits
+/// `FeeVaultCredited` role 3 instead and no `SplitPaid`.
 #[event]
 pub struct SplitPaid {
     pub pool: Pubkey,
@@ -86,6 +93,9 @@ pub struct SplitPaid {
 /// A creator / team / referral cut credited to its ["fee_vault", recipient]
 /// PDA under THIS program instead of to the wallet. `role`: 0 creator (dev),
 /// 1 team (split pool), 2 referral (legacy recorded LaunchReferral wallet).
+/// 3 = sharing config (whole creator leg) — a handed-over pool, where
+/// `recipient` is the fee program's config for the mint and no `SplitPaid`
+/// follows (the launchpad's event of the same name uses the same number).
 /// `rent_top_up` is the one-time amount added so the vault ends rent-exempt
 /// (paid by the buyer on a buy, out of the seller's proceeds on a sell).
 #[event]
@@ -101,4 +111,18 @@ pub struct FeeVaultCredited {
 pub struct FeeVaultClaimed {
     pub recipient: Pubkey,
     pub amount: u64,
+}
+
+// ── Fee sharing (2026-11-15) — APPENDED. ──
+
+/// `pool.creator` rewritten to the fee-sharing config for the pool's mint
+/// (`set_pool_creator`, the launchpad's handover of an already-graduated
+/// market). One-way. Fees credited before this stay in the old creator's
+/// vault, theirs to claim.
+#[event]
+pub struct PoolCreatorSet {
+    pub pool: Pubkey,
+    pub mint: Pubkey,
+    pub old_creator: Pubkey,
+    pub new_creator: Pubkey,
 }

@@ -26,6 +26,13 @@
 // ║               graduation, on the AMM. It only changes the fee SCHEDULE: ║
 // ║               1.30% -> 0.30%. Nothing migrates and nothing is released. ║
 // ║                                                                          ║
+// ║               WHO DECIDES IT: the pool. On every swap the Solana DEX    ║
+// ║               compares supply x SOL reserves / token reserves, read     ║
+// ║               before the trade, against a fixed line of 170,455 SOL     ║
+// ║               (about $15M when it was set). No oracle, no keeper, no    ║
+// ║               flag. Below the line it is back at 1.30% at once. The     ║
+// ║               dollar figure is a display estimate, never the rule.      ║
+// ║                                                                          ║
 // ║  A token graduates once and may never reach the cliff. Calling the      ║
 // ║  cliff "graduation" makes a fee-schedule change sound like a migration, ║
 // ║  which is how a UI ends up promising liquidity that does not move.      ║
@@ -173,8 +180,14 @@ export const BPS_DENOMINATOR = 10_000;
  *  copy and a DEX-tier threshold for standard launches, and a FDV surface that
  *  wants the exact figure must read `mint.supply`, never a constant. */
 export const GRADUATION_MARKET_CAP_USD = 69_000;
-/** Market cap at/above which a graduated token moves from the standard DEX
- *  tier to the large-cap DEX tier. */
+/** The large-tier line, IN DOLLARS, FOR DISPLAY ONLY.
+ *
+ *  The chain has no dollar figure. The Solana DEX compares the pool's own
+ *  market cap in SOL against LARGE_TIER_MARKET_CAP_LAMPORTS (170,455 SOL —
+ *  src/lib/solana/dexPoolDecode.ts, mirroring the program), which was about
+ *  $15M at about $88/SOL when it was set. As SOL moves, the dollar value of
+ *  that line moves with it and this constant does not. So this is copy and an
+ *  ESTIMATE for surfaces that hold no pool read; it never decides a fee. */
 export const DEX_LARGE_TIER_MARKET_CAP_USD = 15_000_000;
 /** THE CLIFF. Canonical name for the $15M threshold — see the VOCABULARY block
  *  at the top of this file. Aliases the constant above rather than replacing
@@ -443,9 +456,10 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // Enforced by contracts/evm/SigmaPool.sol, whose constructor asserts its
   // three numbers sum to 130. This table mirrors the contract, not vice versa.
   //
-  // NO LARGE-CAP CLIFF ENTRY. The $15M tier is Solana-only today: the EVM pool
-  // has no large_cap flag and charges one rate at every size. When that
-  // changes, it needs a tier here AND a setter there, in the same commit.
+  // NO LARGE-CAP CLIFF ENTRY. The large tier is Solana-only today: the EVM pool
+  // computes no market cap and charges one rate at every size. When that
+  // changes, it needs a tier here AND the rule in the contract, in the same
+  // commit.
   dex_evm: {
     id: "dex_evm",
     stage: "dex",
@@ -692,44 +706,42 @@ export function resolveFeeStage(token: FeeStageInput): FeeStage {
 }
 
 /**
- * Pick the DEX tier. Below the large-cap threshold → standard; at/above → large.
- * A missing/zero market cap defaults to standard (a freshly graduated token
+ * Pick the DEX tier.
+ *
+ * ⚠️ THE POOL'S RESERVES ARE THE AUTHORITY. A DOLLAR MARKET CAP IS AN ESTIMATE.
+ *
+ * On every swap of a Sigma-launched token, sigma-dex works the tier out from
+ * the pool's own PRE-TRADE reserves and the mint's live supply: market cap in
+ * SOL = supply × SOL reserves ÷ token reserves, against a fixed line of
+ * 170,455 SOL. At or above it the split is the large one (0.30%); below it,
+ * the standard one (1.30%), again the moment the cap falls back. No oracle, no
+ * keeper, no authority signature — and the stored `Pool.large_cap` byte, which
+ * used to be the whole answer and which nothing ever flipped, prices nothing.
+ * The client's copy of that rule is poolIsLargeCap in
+ * src/lib/solana/dexPoolDecode.ts (same cross-multiplication, in bigint).
+ *
+ * So `poolLargeTier` — that function's result for a pool read — IS the tier,
+ * and market cap is ignored when it is given. EVERY CALLER WITH A POOL IN HAND
+ * MUST PASS IT (fetchDexPoolState's `largeTier`). Never pass the pool
+ * account's stored `largeCap` byte here: it is an inert leftover.
+ *
+ * Without it this falls back to the USD market cap against
+ * DEX_LARGE_TIER_MARKET_CAP_USD. That is a DISPLAY ESTIMATE, for surfaces that
+ * list many tokens and read no pool: the chain's line is in lamports, so the
+ * two disagree by however far SOL has moved from the rate the line was set at,
+ * and a USD cap from an indexer lags the reserves besides. Nothing that
+ * quotes, sizes or executes a trade may use the fallback — the quote path
+ * (dexPoolDecode / useSigmaDex) takes the tier from reserves and supply only.
+ * A missing/zero market cap estimates standard (a freshly graduated token
  * starts ~$69K).
- *
- * ⚠️ MARKET CAP IS A PREDICTION OF THE TIER. IT IS NOT THE TIER.
- *
- * The chain does not read a market cap, a price, or an oracle. sigma-dex's
- * swap() derives the whole fee split from ONE BOOLEAN, `Pool.large_cap`
- * (programs/sigma-dex/src/lib.rs), and DEX_LARGE_TIER_MARKET_CAP_USD is dead
- * code inside the program — declared and never read. The flag is hard-set to
- * false by init_pool and can only be changed by the authority-gated
- * set_pool_tier, whose only callers today are test files.
- *
- * So a token ABOVE $15M is charged the STANDARD 1.30% on chain while this
- * function returns the 0.30% large tier — a fee shown to the user that is
- * 4.33x lower than the one they pay.
- *
- * ⚠️ "The quote path is already correct" USED TO FOLLOW HERE, AND IT WAS THE
- * SENTENCE THAT KEPT A REAL BUG ALIVE. quoteDexBuy does read the real flag via
- * dexTotalBps — but dexPoolDecode.ts hardcoded its STANDARD total at 125 after
- * the program moved to 130, so the quote path was mispricing every standard
- * trade while this comment vouched for it. It is 130 there now. Say only what
- * is pinned: the display can diverge from the tier, and the quote path is
- * correct exactly as long as dexPoolDecode's constants track the program.
- *
- * Pass `onChainLargeCap` wherever a pool snapshot is in hand — it is
- * authoritative and market cap is ignored. Callers that cannot supply it are
- * showing an estimate of what the tier WOULD be if a tier keeper existed.
- * Building that keeper is what makes the two agree; until then, prefer the
- * flag at every site that can reach one.
  */
 export function resolveDexTier(
   marketCapUsd?: number | null,
-  onChainLargeCap?: boolean | null
+  poolLargeTier?: boolean | null
 ): FeeTier {
-  // The chain's own answer wins outright when we have it.
-  if (onChainLargeCap != null) {
-    return onChainLargeCap ? FEE_TIERS.dex_large : FEE_TIERS.dex_standard;
+  // The pool's own answer wins outright when we have it.
+  if (poolLargeTier != null) {
+    return poolLargeTier ? FEE_TIERS.dex_large : FEE_TIERS.dex_standard;
   }
   if (marketCapUsd != null && marketCapUsd >= DEX_LARGE_TIER_MARKET_CAP_USD) {
     return FEE_TIERS.dex_large;
@@ -738,12 +750,13 @@ export function resolveDexTier(
 }
 
 /** Resolve the full fee tier for a token: bonding tier while on the curve,
- *  or the market-cap-appropriate DEX tier once graduated. */
+ *  or the DEX tier its pool is in once graduated. */
 export function resolveFeeTier(
   token: FeeStageInput,
-  /** The pool's on-chain `large_cap` flag when known — authoritative over
-   *  market cap. See resolveDexTier for why the two can disagree. */
-  onChainLargeCap?: boolean | null
+  /** The tier computed from the pool's reserves and the mint's supply
+   *  (poolIsLargeCap) when a pool has been read — authoritative; the token's
+   *  USD market cap is only the estimate used without it. See resolveDexTier. */
+  poolLargeTier?: boolean | null
 ): FeeTier {
   const stage = resolveFeeStage(token);
   if (stage === "nonplatform") {
@@ -754,11 +767,11 @@ export function resolveFeeTier(
       : FEE_TIERS.nonplatform_solana;
   }
   if (stage === "dex") {
-    // The EVM pool has one rate at every size — no large_cap flag exists on it,
-    // so passing a market cap here would imply a cliff the contract cannot
+    // The EVM pool has one rate at every size — it computes no market cap and
+    // has no tier, so passing one here would imply a cliff the contract cannot
     // honour.
     if (token.chain === "robinhood") return FEE_TIERS.dex_evm;
-    return resolveDexTier(token.marketCapUsd, onChainLargeCap);
+    return resolveDexTier(token.marketCapUsd, poolLargeTier);
   }
   return bondingTierFor(token.chain);
 }
@@ -1002,6 +1015,36 @@ export function goldHourTradeFeeLabelFor(chain: FeeChain | null | undefined, spl
   return feeLabel(t.totalBps - splitCutsForTier(t, split).holders);
 }
 
+/* ── The same labels, for the tier a coin ACTUALLY trades at ─────────────
+ * The `…LabelFor(chain, …)` helpers above price off the bonding tier, which
+ * is what a create form needs. A surface about a LIVE coin must price off the
+ * tier its pool is in (useLaunchFeeTier): past the cliff the total is 0.30%
+ * and the creator leg 0.05%, so the hour's price and the holders share are
+ * different numbers there, not the bonding ones. */
+/** The tier's total — "1.30%", or "0.30%" on a large pool. */
+export function tierTradeFeeLabel(tier: FeeTier): string {
+  return feeLabel(tier.totalBps);
+}
+/** The tier's whole creator leg. */
+export function tierCreatorFeeLabel(tier: FeeTier): string {
+  return feeLabel(tier.split.creator);
+}
+/** The HOLDERS share of this tier's creator leg, by the launch's ratio. */
+export function tierHoldersFeeLabel(tier: FeeTier, split: LaunchSplitBps): string {
+  return feeLabel(splitCutsForTier(tier, split).holders);
+}
+/** A trade inside the Golden Hour on a split launch at this tier: the total
+ *  less the holders share only. */
+export function tierGoldHourTradeFeeLabel(tier: FeeTier, split: LaunchSplitBps): string {
+  return feeLabel(tier.totalBps - splitCutsForTier(tier, split).holders);
+}
+/** A trade inside the hour when the WHOLE creator leg is waived (a handed-over
+ *  coin, or a pre-pivot Gold launch): Sigma's take plus the liquidity leg —
+ *  "0.80%" at 1.30%, "0.25%" on a large pool. */
+export function tierCreatorLegWaivedFeeLabel(tier: FeeTier): string {
+  return feeLabel(tier.totalBps - tier.split.creator);
+}
+
 /* ── Fee computation ─────────────────────────────────────────────────── */
 
 /** A trade's fee split, in basis points, broken out by recipient. Every
@@ -1061,8 +1104,24 @@ export interface TradeFeeBreakdown {
   /** The split the breakdown applied, or null on the legacy path (no split,
    *  or a tier with no creator leg to divide). */
   split: LaunchSplitBps | null;
-  /** Whether the Golden Hour waived the holders cut in this breakdown. */
+  /** Whether the Golden Hour waived something in this breakdown: the holders
+   *  cut on a split launch (`recipients.waived`), or the WHOLE creator leg on
+   *  a handed-over one (`creatorLegWaivedBps`). */
   goldHour: boolean;
+  /** Set when the breakdown was computed for a HANDED-OVER market: the whole
+   *  creator leg is one row (`recipients.creator` / `.dev`) paid to the locked
+   *  fee sharing list — no team, no holders. Outside the launch's hour that
+   *  row is the tier's full creator leg; INSIDE it the row is 0 and
+   *  `totalBps` is the tier's total less that leg (see
+   *  `creatorLegWaivedBps`). Absent otherwise. */
+  handedOver?: boolean;
+  /** HANDED-OVER + inside the hour only: the tier's whole creator leg, which
+   *  the chain does not charge on a buy and returns to the seller on a sell.
+   *  It is ALREADY out of `totalBps` and out of every row — unlike
+   *  `recipients.waived`, which is still inside the total — so nothing
+   *  subtracts it again; it is carried for the surface that says how much
+   *  the trader kept. Absent (never 0) everywhere else. */
+  creatorLegWaivedBps?: number;
 }
 
 export interface ComputeTradeFeesOptions {
@@ -1081,6 +1140,11 @@ export interface ComputeTradeFeesOptions {
    *
    *  Defaults to true so the canonical published split is shown. */
   hasReferrer?: boolean;
+  /** The DEX tier computed from the pool's reserves and the mint's supply
+   *  (poolIsLargeCap / fetchDexPoolState's `largeTier`). Authoritative when
+   *  given; without it `marketCapUsd` is only an estimate of the tier. Pass
+   *  it wherever a pool has been read. See resolveDexTier. */
+  poolLargeTier?: boolean | null;
   /** The launch's locked split (its `LaunchSplit` / `splits[token]`). Divides
    *  this tier's creator leg by ratio into team / dev / holders. null or
    *  absent = the LEGACY path (a market created before the pivot). */
@@ -1090,6 +1154,26 @@ export interface ComputeTradeFeesOptions {
    *  outside the hour. Without a split it is ignored: this model never priced
    *  the legacy Gold whole-leg hour (badges.ts carries that legacy label). */
   goldHour?: boolean;
+  /** The creator handed this market's WHOLE creator leg to a locked fee
+   *  sharing list (fee sharing, 2026-11-15). The chain then pays the tier's
+   *  full creator leg to that list on every venue: `split` is ignored — no
+   *  team wallet, no holders share.
+   *
+   *  WITH `goldHour` (founder, 2026-11-15, second round): inside the launch's
+   *  one-hour daily window the WHOLE creator leg is waived — not charged to a
+   *  buyer, returned to a seller, on the curve and on the DEX — so the list
+   *  receives nothing for that leg in the hour, the creator row is 0 and the
+   *  trader's total drops by the whole leg. Outside the hour the leg is paid
+   *  in full and the total is the tier's.
+   *
+   *  ⚠️ THE CALLER OWNS "HAS AN HOUR". Pass `goldHour: true` only for a coin
+   *  whose Gold config carries an hour (hour_utc 0–23 — the launch was
+   *  created with a holders share) AND while the clock is inside it. A
+   *  handed-over coin with no hour (255) never discounts: pass false. This
+   *  function cannot tell the two apart — `split` is not read on this arm.
+   *
+   *  Sigma's leg and the LP leg are untouched either way. */
+  handedOver?: boolean;
   /** Graduated tokens: market cap (USD) used to pick the DEX tier. Ignored
    *  on the bonding curve. */
   marketCapUsd?: number | null;
@@ -1105,9 +1189,48 @@ export interface ComputeTradeFeesOptions {
  *  figures on both paths. */
 export function computeTradeFeesForTier(
   tier: FeeTier,
-  { hasReferrer = true, split = null, goldHour = false }: ComputeTradeFeesOptions = {}
+  { hasReferrer = true, split = null, goldHour = false, handedOver = false }: ComputeTradeFeesOptions = {}
 ): TradeFeeBreakdown {
   const s = tier.split;
+
+  // ── HANDED OVER: THE WHOLE LEG, ONE RECIPIENT ──
+  // The programs' handed-over arm runs BEFORE the split arm (launchpad buy /
+  // sell, the DEX's `handed_over_split`): the tier's full creator leg goes to
+  // the sharing config. So the leg is one row and the split is not applied.
+  // Only a tier WITH a creator leg can be handed over; the rest fall through.
+  //
+  // INSIDE THE HOUR (a handed-over coin that has one — the caller's claim,
+  // see ComputeTradeFeesOptions.handedOver) the chain waives that whole leg:
+  // a buyer is not charged it and a seller gets it back. The row is 0, the
+  // total is the tier's total LESS the leg, and the rows (Sigma + LP) still
+  // sum to it. `waived` stays 0 — it means "inside the total, handed back",
+  // and computeTradeFeeAmounts subtracts it from the total; here the leg is
+  // already out, so the amount rides on `creatorLegWaivedBps` instead and is
+  // never taken off twice. Sigma's leg and the LP leg are the tier's, in the
+  // hour and out of it.
+  if (handedOver && s.creator > 0) {
+    const leg = goldHour ? 0 : s.creator;
+    return {
+      stage: tier.stage,
+      tier,
+      totalBps: tier.totalBps - (s.creator - leg),
+      recipients: {
+        creator: leg,
+        referral: 0,
+        house: s.house,
+        lp: s.lp,
+        team: 0,
+        dev: leg,
+        holders: 0,
+        waived: 0,
+      },
+      hasReferrer: false,
+      split: null,
+      goldHour,
+      handedOver: true,
+      ...(goldHour ? { creatorLegWaivedBps: s.creator } : {}),
+    };
+  }
 
   // ── TWO LEGACY RULES, AND THE TIER SAYS WHICH ──
   // Slice inside the creator (`referralInsideCreator` — both bonding tiers AND
@@ -1205,7 +1328,7 @@ export function computeTradeFees(
   opts: ComputeTradeFeesOptions = {}
 ): TradeFeeBreakdown {
   const tier =
-    stage === "dex" ? resolveDexTier(opts.marketCapUsd) : FEE_TIERS.bonding;
+    stage === "dex" ? resolveDexTier(opts.marketCapUsd, opts.poolLargeTier) : FEE_TIERS.bonding;
   return computeTradeFeesForTier(tier, opts);
 }
 
@@ -1216,7 +1339,7 @@ export function getTokenTradeFees(
   token: FeeStageInput,
   opts: ComputeTradeFeesOptions = {}
 ): TradeFeeBreakdown {
-  const tier = resolveFeeTier(token);
+  const tier = resolveFeeTier(token, opts.poolLargeTier);
   return computeTradeFeesForTier(tier, {
     ...opts,
     marketCapUsd: opts.marketCapUsd ?? token.marketCapUsd,
@@ -1239,8 +1362,8 @@ export function applyBps(amount: number, bps: number): number {
  *
  *  This is THE single formula for LP yield across the app — pool rows, the
  *  Add-Liquidity modal, and positions all route through it so APR is always
- *  consistent with the fee config. `lpFeeBps` MUST come from the market-cap
- *  DEX tier (resolveDexTier(...).split.lp) — 20 bps at BOTH tiers now, where it
+ *  consistent with the fee config. `lpFeeBps` MUST come from the pool's DEX
+ *  tier (resolveDexTier(...).split.lp) — 20 bps at BOTH tiers now, where it
  *  used to be 25 under $15M and 20 above — so the yield reflects the real fee
  *  the pool earns. Keep reading it from the tier rather than inlining 20: the
  *  two tiers agreeing today is a coincidence of values, not a guarantee. Concentrated positions scale

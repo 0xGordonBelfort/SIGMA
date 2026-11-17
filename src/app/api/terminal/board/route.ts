@@ -10,6 +10,7 @@
 // null/0 per the fieldMap transforms — never fabricated.
 
 import { NextResponse } from "next/server";
+import { displayableBuybackBps } from "@/lib/feeSharing/constants";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import type { TerminalApiToken } from "@/lib/terminal/source";
@@ -210,7 +211,8 @@ function serializeBoardToken(
     // Nullable, and null is "not recorded" on every one — the panel that used
     // to print a 50% split for a null has to say so instead.
     goldHourUtc: row.goldHourUtc,
-    bigRedBuybackBps: row.bigRedBuybackBps,
+    // Never the handed-over flag as a figure (feeSharing/constants.ts).
+    bigRedBuybackBps: displayableBuybackBps(row.bigRedBuybackBps),
     quoteAssetKey: row.quoteAssetKey,
 
     community: row.community

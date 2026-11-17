@@ -29,10 +29,10 @@ import {
   Check,
   Copy,
   ExternalLink,
-  Plus,
   Wallet,
 } from "lucide-react";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { tryFundWallet, useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { FundWalletModal } from "@/components/wallet/FundWalletModal";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { Button } from "@/components/ui/Button";
 import {
@@ -79,6 +79,8 @@ export function PrimaryWalletCard({
 
   const address = addressOverride ?? wallet.address;
   const [copied, setCopied] = useState(false);
+  // Fallback when Privy's on-ramp refuses: the send-crypto address sheet.
+  const [fundOpen, setFundOpen] = useState(false);
 
   async function copyAddress() {
     if (!address) return;
@@ -117,6 +119,7 @@ export function PrimaryWalletCard({
   const truncated = `${address.slice(0, 8)}…${address.slice(-8)}`;
 
   return (
+    <>
     <section
       className={
         "rounded-2xl border border-ink-700 bg-gradient-to-br from-ink-900/80 to-ink-900/30 " +
@@ -198,22 +201,21 @@ export function PrimaryWalletCard({
         // Stack below sm: at 375px three columns are ~85px each while
         // "Connect" needs ~113px, so the labels overflowed their own pill and
         // painted across the neighbouring button. ≥640px is unchanged.
-        <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
+        //
+        // No "Import" button: it called importWallet() with no private key,
+        // which throws inside Privy (e2e F5). It returns with a real key form.
+        <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
           <Button
             variant="primary"
-            onClick={() => void wallet.fundWallet()}
+            onClick={() =>
+              void tryFundWallet(wallet).then((ok) => {
+                if (!ok) setFundOpen(true);
+              })
+            }
             className="w-full inline-flex items-center justify-center gap-1.5"
           >
             <ArrowDownToLine size={13} />
             Fund
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={() => void wallet.importExternalWallet()}
-            className="w-full inline-flex items-center justify-center gap-1.5"
-          >
-            <Plus size={13} />
-            Import
           </Button>
           <Button
             variant="secondary"
@@ -226,6 +228,15 @@ export function PrimaryWalletCard({
         </div>
       )}
     </section>
+    {fundOpen && (
+      <FundWalletModal
+        address={address}
+        canApplePay={false}
+        onApplePay={() => {}}
+        onClose={() => setFundOpen(false)}
+      />
+    )}
+    </>
   );
 }
 

@@ -77,6 +77,8 @@ import {
   MARKETING_GLYPH,
   badgeChainFrom,
   badgeInfoFor,
+  handedOverBadgeInfo,
+  HANDED_OVER_RECIPIENT_NOTE,
   chainPillFor,
   resolveTokenBadges,
   splitFromFeatures,
@@ -148,9 +150,12 @@ import {
 } from "@/lib/launchpad/fees";
 import type { TerminalEntry } from "./terminalData";
 import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
+import { useLaunchGoldHour } from "@/lib/gold/useLaunchGoldHour";
+import { useHandedOver, useHandover } from "@/lib/feeSharing/useHandedOver";
 import { getConnection } from "@/lib/solanaConfig";
-import { DEX_PROGRAM_ID, deriveDexPool, isDexConfigured } from "@/lib/solana/dexPrograms";
-import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
+import { isDexConfigured } from "@/lib/solana/dexPrograms";
+import { fetchDexPoolState } from "@/lib/solana/dexPoolState";
+import { TIER_REREAD_MS, useLaunchFeeTierState } from "@/lib/launchpad/useLaunchFeeTier";
 
 
 /* ── number formatting ───────────────────────────────────────────── */
@@ -185,6 +190,11 @@ function TinyPrice({ value }: { value: number }) {
 
 function pct(n: number): string {
   return `${n >= 0 ? "+" : ""}${n.toFixed(1)}%`;
+}
+
+/** A raw Solana (base58) or EVM (0x…) address rather than a Sigma handle. */
+function looksLikeWalletAddress(s: string): boolean {
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s) || /^0x[0-9a-fA-F]{40}$/.test(s);
 }
 
 function truncMid(addr: string, head = 5, tail = 4): string {
@@ -233,6 +243,12 @@ export function TokenTradingView({
   // The viewer's demo switch: the seeded chart callouts, the derived
   // liquidity estimate and the 5M/1H/6H momentum fractions are demo content.
   const demo = useDemoMode();
+  // The row's split as the badge resolver reads it (a legacy Gold / Golden
+  // Hour row becomes 0 / 0 / leg) — gates the Rewards to holders block.
+  const goldBadges = resolveTokenBadges({
+    ...entry.features,
+    chain: badgeChainFrom(launch.chain),
+  });
 
   // ── Chart toolbar actions (audit 2026-08-10: all four buttons were
   //    drawn dead — no onClick at all). Screenshot + Fullscreen follow
@@ -443,13 +459,20 @@ export function TokenTradingView({
           {/* Rewards to holders — renders only for a Gold market (the chain
               says so), with real Enroll / Claim; one import, one block. The
               row's locked split tells it which share reflects (the holders
-              share on a split launch; the whole leg on a pre-pivot Gold one). */}
-          <GoldRewardsBlock
-            mint={launch.mint}
-            ticker={launch.ticker}
-            chain={launch.chain}
-            split={splitFromFeatures(entry.features)}
-          />
+              share on a split launch; the whole leg on a pre-pivot Gold one).
+              Mounted only for a row that says it reflects — the resolver's
+              split pays holders (a holders share, or a pre-pivot Gold /
+              Golden Hour row read as 0 / 0 / leg), the same reading as
+              TradeViewV2's GoldRewardsCard — so a Big Red coin (holders 0)
+              never wears the block. */}
+          {(goldBadges.split?.holdersBps ?? 0) > 0 ? (
+            <GoldRewardsBlock
+              mint={launch.mint}
+              ticker={launch.ticker}
+              chain={launch.chain}
+              split={splitFromFeatures(entry.features)}
+            />
+          ) : null}
 
           <BottomPanel
             entry={entry}
@@ -692,6 +715,14 @@ function TopBar({
     ...entry.features,
     chain: badgeChainFrom(launch.chain),
   });
+  // A handed-over coin's split no longer pays (the creator leg goes whole to
+  // a fee sharing list), so its contract tile says that instead.
+  const handedOver = useHandedOver(badges.contract ? launch.mint : null);
+  // The tier the coin TRADES at, read from the chain: the tile's sentence
+  // prints a total only once that read has answered (`known`) — on a large
+  // pool the total is not the bonding one, and an unread tier prints none.
+  const contractTier = useLaunchFeeTierState(badges.contract ? launch.mint : null, toFeeChain(launch.chain));
+  const tileTier = contractTier.known ? contractTier.tier : null;
   const glyphTile = (g: BadgeGlyph, desc: string) => ({
     tone: g.tone,
     label: g.label,
@@ -731,7 +762,9 @@ function TopBar({
       ? [
           glyphTile(
             CONTRACT_GLYPHS[badges.contract],
-            badgeInfoFor(badges.contract, badges.chain, badges.split)
+            handedOver
+              ? handedOverBadgeInfo(badges.contract, tileTier)
+              : badgeInfoFor(badges.contract, badges.chain, badges.split, tileTier)
           ),
         ]
       : []),
@@ -1168,7 +1201,13 @@ function TopBar({
               <span className="min-w-0 truncate text-[13px] font-extrabold text-white">
                 @{launch.creator}
               </span>
-              <CreatorBadges handle={launch.creator} size={13} />
+              {/* Badges are looked up by Sigma handle; a creator shown by
+                  wallet has none to probe (the route 404s on an address).
+                  The demo switch still wears the seeded fixture badges —
+                  that path never probes the route. */}
+              {looksLikeWalletAddress(launch.creator) && !demo ? null : (
+                <CreatorBadges handle={launch.creator} size={13} />
+              )}
               {/* Hidden on smaller desktops so the @handle keeps full room. */}
               <span className="ml-auto hidden shrink-0 text-[10px] font-semibold uppercase tracking-wide text-ink-500 @[1480px]:block">
                 Token creator
@@ -1802,7 +1841,7 @@ function HoldersTable({ entry }: { entry: TerminalEntry }) {
  *      ladder plus one flat EVM rate, not three tiers everywhere.
  *  Protocol-fee amounts apply the resolved rate to the token's 24h volume so
  *  the figures are always consistent with the tier the token is actually in. */
-function FeesPanel({ entry }: { entry: TerminalEntry }) {
+export function FeesPanel({ entry }: { entry: TerminalEntry }) {
   const { launch } = entry;
   // Live SOL/USD from the shared oracle hook — used ONLY to price the
   // network tip row; null withholds that figure (never a guessed rate).
@@ -1828,16 +1867,16 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
   // There is deliberately NO team-wallet row here: this panel reports what was
   // actually paid on 24h volume, and it does not know whether any given pool
   // named one.
-  // The pool's ON-CHAIN tier flag — what the DEX actually charges. Market cap
-  // is only a proxy: `large_cap` is set by the authority-gated set_pool_tier
-  // and starts false, so a token above $15M is charged the STANDARD 1.30%
-  // until it is flipped. Quoting the cap-derived 0.30% understated the fee
-  // 4.33x. null = not read (non-Solana, not graduated, unconfigured, RPC
-  // failure) and resolveFeeTier falls back to market cap.
+  // The tier the DEX actually charges, worked out the way the program does on
+  // every swap: from the pool's own reserves and the mint's live supply
+  // (fetchDexPoolState → poolIsLargeCap), not from the stored `large_cap` byte
+  // (inert) and not from a dollar market cap (an estimate). null = not read
+  // (non-Solana, no pool, unconfigured, RPC failure) and resolveFeeTier falls
+  // back to estimating from market cap.
   const feeChain = toFeeChain(launch.chain);
-  const [onChainLargeCap, setOnChainLargeCap] = useState<boolean | null>(null);
+  const [poolLargeTier, setPoolLargeTier] = useState<boolean | null>(null);
   useEffect(() => {
-    setOnChainLargeCap(null);
+    setPoolLargeTier(null);
     if (feeChain !== "solana" || !isDexConfigured()) return;
     let mint: PublicKey;
     try {
@@ -1846,16 +1885,21 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
       return;
     }
     let cancelled = false;
-    getConnection()
-      .getAccountInfo(deriveDexPool(mint)[0], "confirmed")
-      .then((acc) => {
-        if (cancelled || !acc || !acc.owner.equals(DEX_PROGRAM_ID)) return;
-        const pool = decodePoolAccount(acc.data);
-        if (pool) setOnChainLargeCap(pool.largeCap);
-      })
-      .catch(() => undefined);
+    // Re-read every minute: a pool can cross the line while this tab is open.
+    // A failed read changes nothing — the last good answer stands.
+    const read = () => {
+      fetchDexPoolState(getConnection(), mint)
+        .then((state) => {
+          if (cancelled || !state) return;
+          setPoolLargeTier(state.largeTier);
+        })
+        .catch(() => undefined);
+    };
+    read();
+    const id = setInterval(read, TIER_REREAD_MS);
     return () => {
       cancelled = true;
+      clearInterval(id);
     };
   }, [feeChain, launch.mint]);
   const tier = resolveFeeTier(
@@ -1867,13 +1911,45 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
       // pool does not have.
       chain: feeChain,
     },
-    onChainLargeCap
+    poolLargeTier
   );
-  const breakdown = computeTradeFeesForTier(tier, { hasReferrer: false });
+  // A handed-over coin pays its whole creator leg to a fee sharing
+  // list — except inside its creator's hour (when it has one), where the
+  // chain waives that leg and the trader keeps it. The 24h figures below are
+  // priced at the ordinary rate (the day is 23 ordinary hours and one waived
+  // one, and the volume is not split by hour); the RATE chip is the live one.
+  const { handedOver, hourUtc: handoverHourUtc, inHour: handoverInHour } = useHandover(launch.mint);
+  // NOT handed over: the creator leg is DIVIDED by the launch's locked split
+  // (team / dev / holders — the same `splitFromFeatures` the board row and the
+  // rewards block read), and inside the creator's hour the chain waives the
+  // HOLDERS share only: the trader keeps it, team and dev are still paid. The
+  // hour is read from the chain (the row's is a mirror the creator can move
+  // out from under); asked only for a coin whose split gives holders a share.
+  const split = handedOver ? null : splitFromFeatures(entry.features);
+  const splitHour = useLaunchGoldHour(launch.mint, feeChain, !handedOver && !!split && split.holdersBps > 0);
+  const splitInHour = !handedOver && splitHour.inHour;
+  const breakdown = handedOver
+    ? computeTradeFeesForTier(tier, { hasReferrer: false, handedOver })
+    : computeTradeFeesForTier(tier, { hasReferrer: false, split });
+  const liveBreakdown = handoverInHour
+    ? computeTradeFeesForTier(tier, { hasReferrer: false, handedOver: true, goldHour: true })
+    : splitInHour
+      ? computeTradeFeesForTier(tier, { hasReferrer: false, split, goldHour: true })
+      : breakdown;
+  // What a swap costs right now. A handed-over coin's waived leg is already
+  // out of `totalBps`; a split coin's waived holders share is still inside it
+  // (`recipients.waived`), so it comes off here.
+  const liveTotalBps = liveBreakdown.totalBps - liveBreakdown.recipients.waived;
+  const inCreatorHour = handoverInHour || liveBreakdown.recipients.waived > 0;
+  const hourText = (h: number) => `${String(h).padStart(2, "0")}:00`;
+  const hourWindow = (h: number) => `${hourText(h)}–${hourText((h + 1) % 24)} UTC`;
   const volumeUsd = launch.volumeUsd24h;
   const amounts = computeTradeFeeAmounts(volumeUsd, breakdown);
 
-  // Protocol-fee recipients — these three sum to the tier total.
+  // Protocol-fee recipients — these sum to the tier total: liquidity, Sigma,
+  // and the creator leg as ONE row (handed over, or a launch with no split)
+  // or as its split's shares (dev, team wallet, holders — zero shares hidden).
+  const splitRows = breakdown.split !== null && !handedOver;
   const rows: Array<{ label: string; note: string; bps: number; usd: number }> = [
     {
       label: "Trading Fees",
@@ -1892,10 +1968,43 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
     },
     {
       label: "Creator Royalties",
-      note: `@${launch.creator}`,
+      // Handed over: the leg is paid to the locked list, not to the creator —
+      // and not at all inside the coin's creator's hour, when it has one.
+      note: handedOver
+        ? handoverHourUtc !== null
+          ? `${HANDED_OVER_RECIPIENT_NOTE} · waived ${hourWindow(handoverHourUtc)}, the creator's hour${handoverInHour ? " (now)" : ""}`
+          : HANDED_OVER_RECIPIENT_NOTE
+        : splitRows
+          ? `@${launch.creator} · the dev share`
+          : `@${launch.creator}`,
       bps: breakdown.recipients.creator,
       usd: amounts.recipients.creator,
     },
+    ...(splitRows && breakdown.recipients.team > 0
+      ? [
+          {
+            label: "Team Wallet",
+            note: "The team wallet the creator named at creation",
+            bps: breakdown.recipients.team,
+            usd: amounts.recipients.team,
+          },
+        ]
+      : []),
+    ...(splitRows && breakdown.recipients.holders > 0
+      ? [
+          {
+            label: "Holder Rewards",
+            // The 24h figure is priced at the ordinary rate, like the rest of
+            // this panel; the note says when the share is not charged.
+            note:
+              splitHour.hourUtc !== null
+                ? `Reflected to enrolled holders · waived ${hourWindow(splitHour.hourUtc)}, the creator's hour${splitInHour ? " (now)" : ""}`
+                : "Reflected to enrolled holders",
+            bps: breakdown.recipients.holders,
+            usd: amounts.recipients.holders,
+          },
+        ]
+      : []),
   ];
 
   // Priority fees are a NETWORK cost (a validator tip paid per transaction),
@@ -1913,8 +2022,8 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
             Total fees paid
           </span>
           <span className="inline-flex items-center gap-1 rounded-md border border-green-400/30 bg-green-500/10 px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-green-300">
-            {feeLabel(tier.totalBps)}
-            <span className="font-bold text-green-400/70">/ swap</span>
+            {feeLabel(liveTotalBps)}
+            <span className="font-bold text-green-400/70">{inCreatorHour ? "/ swap · creator's hour" : "/ swap"}</span>
           </span>
         </div>
         <div className="mt-1.5 flex items-baseline gap-2">
@@ -1960,7 +2069,7 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
       </div>
 
       <div className="px-1 py-3 text-center text-[9px] font-extrabold uppercase tracking-[0.12em] text-ink-600">
-        {tier.label} · {feeLabel(tier.totalBps)} per swap · ${launch.ticker}
+        {tier.label} · {feeLabel(liveTotalBps)} per swap{inCreatorHour ? " · creator's hour" : ""} · ${launch.ticker}
       </div>
     </div>
   );

@@ -27,6 +27,7 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -212,6 +213,10 @@ const RESYNCABLE_TABS: readonly LaunchpadTab[] = [
  *  their bundle. Existing importers of this path are untouched by the move;
  *  new ones should import the module directly. */
 export { entryToTv2Token };
+
+/** The loose shape /trade-view-v2/[mint] admits (its MINT_RE): wider than
+ *  base58 so the seeded `Demo…` TokenLaunch rows still resolve. */
+const LOOSE_MINT_RE = /^[A-Za-z0-9]{6,64}$/;
 
 function isBoardTab(t: LaunchpadTab): t is "trending" | "dex" | "multidex" {
   return BOARD_TABS.includes(t);
@@ -511,14 +516,57 @@ export function LaunchpadPageLayout({
           if (!cancelled) setDeepLinkStatus("notFound");
           return;
         }
-        if (!res.ok) throw new Error(`launch lookup ${res.status}`);
-        const body = (await res.json()) as { launch?: FakeSigmaLaunch };
+        let found: FakeSigmaLaunch | undefined;
+        if (res.status === 400) {
+          // 400 BAD_MINT: the id is neither base58 nor 0x. Genuinely
+          // malformed input can never resolve, so it is "not found", never
+          // the transient "try again shortly" (e2e 51/111). But seeded
+          // TokenLaunch rows exist whose `Demo…` mints fail base58 (they
+          // contain an `l`); /trade-view-v2/[mint] resolves those through a
+          // loose shape guard, so a plausible id is looked up in the live
+          // feed (same serializeForCard shape) before it is called missing.
+          if (!LOOSE_MINT_RE.test(mint)) {
+            if (!cancelled) setDeepLinkStatus("notFound");
+            return;
+          }
+          const live = await fetch("/api/launchpad/live", { cache: "no-store" });
+          if (!live.ok) throw new Error(`live lookup ${live.status}`);
+          const feed = (await live.json()) as { launches?: FakeSigmaLaunch[] };
+          found = feed.launches?.find((l) => l.mint === mint);
+          if (!found && !cancelled) {
+            // Outside the live feed (other status, past its top 100): hand
+            // the id to /trade-view-v2/[mint], whose server read admits the
+            // loose shape and finds ANY existing row. A miss there redirects
+            // back to ?v2=, so a short-lived per-mint marker turns that
+            // second arrival into "not found" instead of a redirect loop.
+            const key = `sigma:tv2-probe:${mint}`;
+            // No storage (blocked) means no loop guard, so no probe either.
+            let probe = false;
+            try {
+              const probedAt = Number(sessionStorage.getItem(key) ?? 0);
+              if (Date.now() - probedAt < 30_000) {
+                sessionStorage.removeItem(key);
+              } else {
+                sessionStorage.setItem(key, String(Date.now()));
+                probe = true;
+              }
+            } catch {}
+            if (probe) {
+              router.replace(`/trade-view-v2/${encodeURIComponent(mint)}`);
+              return;
+            }
+          }
+        } else {
+          if (!res.ok) throw new Error(`launch lookup ${res.status}`);
+          const body = (await res.json()) as { launch?: FakeSigmaLaunch };
+          found = body.launch;
+        }
         if (cancelled) return;
-        if (!body.launch) {
+        if (!found) {
           setDeepLinkStatus("notFound");
           return;
         }
-        const launch = body.launch;
+        const launch = found;
         // Bucket from lifecycle phase — mirrors the board's grouping.
         const bucket =
           launch.phase === "graduated"
@@ -538,7 +586,7 @@ export function LaunchpadPageLayout({
     return () => {
       cancelled = true;
     };
-  }, [pendingDeepLinkMint, demo]);
+  }, [pendingDeepLinkMint, demo, router]);
 
   // NOTE: the "Sigma Predictions" tab no longer keeps any local state
   // here. It renders the full <PredictionMarketsPageLayout /> (the exact
@@ -1294,6 +1342,11 @@ export function LaunchpadPageLayout({
         : {
             search: liquidityOpen ? poolQuery : searchQuery,
             onSearchChange: liquidityOpen ? setPoolQuery : setSearchQuery,
+            // The Pools view rebinds the field to the pool filter, so its
+            // copy says so (e2e 39); elsewhere the bar's global default.
+            searchPlaceholder: liquidityOpen
+              ? "Search pools by token..."
+              : undefined,
             searchInputRef: topBarSearchRef,
             watchlist: topBarWatchlist,
             trendingSlot: trendingSlotNode,
@@ -1368,7 +1421,7 @@ export function LaunchpadPageLayout({
                   ? "Token not found"
                   : "Couldn't load this token"}
               </div>
-              <div className="text-ink-400 text-sm max-w-sm break-all">
+              <div className="text-ink-400 text-sm max-w-sm min-w-0 [overflow-wrap:anywhere]">
                 {deepLinkStatus === "notFound"
                   ? `No Sigma launch exists for ${v2Mint}. It may have been removed.`
                   : "Something went wrong fetching the launch — try again shortly."}
@@ -1411,7 +1464,7 @@ export function LaunchpadPageLayout({
                 ? "Token not found"
                 : "Couldn't load this token"}
             </div>
-            <div className="text-ink-400 text-sm max-w-sm break-all">
+            <div className="text-ink-400 text-sm max-w-sm min-w-0 [overflow-wrap:anywhere]">
               {deepLinkStatus === "notFound"
                 ? `No Sigma launch exists for ${tokenMint}. It may have been removed.`
                 : "Something went wrong fetching the launch — try again shortly."}
@@ -1956,6 +2009,50 @@ export function LaunchpadPageLayout({
 
 /** Square icon button — the trade-page top-bar chrome (same recipe as
  *  CommunitiesTopBar, sized to this bar's 44px controls). */
+/** One scale factor for the header's tab tray (+ its Perps note): the SAME
+ *  tray, smaller, when the row is narrower than the tray's natural width —
+ *  instead of clipping PERPS and its "Coming soon" note at the right edge of
+ *  a hidden-scrollbar strip (768 px: 820 px of tray in a 736 px row). k is
+ *  the row's width over the tray's natural width, clamped to [0.5, 1], and
+ *  applied as CSS zoom so layout (the centring mirror included) scales with
+ *  it. The natural width is the visual extent divided by the k in force, so
+ *  the measurement does not feed back on itself. */
+function useTrayScale(enabled: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  const kRef = useRef(1);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const row = el?.parentElement;
+    if (!enabled || !el || !row) {
+      kRef.current = 1;
+      setK(1);
+      return;
+    }
+    const measure = () => {
+      const left = el.getBoundingClientRect().left;
+      let right = left;
+      for (const child of Array.from(el.children)) {
+        right = Math.max(right, child.getBoundingClientRect().right);
+      }
+      const natural = (right - left) / kRef.current;
+      const avail = row.clientWidth;
+      if (natural <= 0 || avail <= 0) return;
+      const next = Math.max(0.5, Math.min(1, avail / natural));
+      if (Math.abs(next - kRef.current) > 0.005) {
+        kRef.current = next;
+        setK(next);
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(row);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, [enabled]);
+  return { ref, k };
+}
+
 function TerminalHeader({
   activeTab,
   onTabChange,
@@ -1993,6 +2090,8 @@ function TerminalHeader({
   // r31 viewport/rail gates predate the dock column (round 35), which
   // mounts on the cue tabs and overlapped the pair. The figures remain
   // on the All Pools / My Positions stat strip (their original home).
+  // Swap mode shares the row with its controls and keeps the scroller.
+  const tray = useTrayScale(!liquidityMode);
   return (
     <div
       className={cn(
@@ -2053,10 +2152,12 @@ function TerminalHeader({
             the whole thing it simply scrolls away. Not applied in Swap mode,
             where the note isn't rendered. */}
         <div
+          ref={tray.ref}
           className={cn(
             "flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]",
             !liquidityMode && "pl-[98px]"
           )}
+          style={tray.k < 1 ? { zoom: tray.k } : undefined}
         >
           <div
             role="tablist"

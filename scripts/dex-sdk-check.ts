@@ -19,6 +19,9 @@ import {
   quoteDexSell,
   dexTotalBps,
   applySlippage,
+  isLargeCap,
+  poolIsLargeCap,
+  LARGE_TIER_MARKET_CAP_LAMPORTS,
 } from "../src/lib/solana/dexPoolDecode";
 
 let failures = 0;
@@ -35,15 +38,22 @@ const pool = {
   tokenReserves: 1_000_000_000_000n, // 1,000,000 tokens @ 6 dp
   largeCap: false,
 };
-// Reference (recomputed inline, identical formula to lib.rs::swap):
+// Reference (recomputed inline, identical formula to lib.rs::swap).
+//
+// THE TOTAL FEE IS ROUNDED UP (2026-11-15): sigma-dex charges
+// `trade_fee_total` = ceil(leg × total_bps / 10_000) on a Sigma-launched pool
+// — the only kind that can trade. These two used to floor; the 5,000-token
+// sell below is the vector that told them apart (its gross is not a multiple
+// of 10,000 / 130).
+const ceilFee = (leg: bigint, total: number) => (leg * BigInt(total) + 9_999n) / 10_000n;
 function refBuy(solIn: bigint, total: number) {
-  const fee = (solIn * BigInt(total)) / 10_000n;
+  const fee = ceilFee(solIn, total);
   const principal = solIn - fee;
   return (pool.tokenReserves * principal) / (pool.solReserves + principal);
 }
 function refSell(tokenIn: bigint, total: number) {
   const gross = (pool.solReserves * tokenIn) / (pool.tokenReserves + tokenIn);
-  const fee = (gross * BigInt(total)) / 10_000n;
+  const fee = ceilFee(gross, total);
   return gross - fee;
 }
 const solIn = 1_000_000_000n; // 1 SOL
@@ -57,6 +67,32 @@ ok("quoteDexSell matches reference (STD)", eqBig(quoteDexSell(pool, tokIn), refS
 const largePool = { ...pool, largeCap: true };
 ok("quoteDexBuy matches reference (LARGE)", eqBig(quoteDexBuy(largePool, solIn), refBuy(solIn, 30)));
 ok("quoteDexSell matches reference (LARGE)", eqBig(quoteDexSell(largePool, tokIn), refSell(tokIn, 30)));
+// An awkward buy, where ceil and floor differ by a lamport of principal.
+ok("quoteDexBuy rounds the total UP on an awkward amount (STD)", eqBig(quoteDexBuy(pool, 1_000_000_001n), refBuy(1_000_000_001n, 130)));
+ok("quoteDexBuy rounds the total UP on an awkward amount (LARGE)", eqBig(quoteDexBuy(largePool, 1_000_000_001n), refBuy(1_000_000_001n, 30)));
+ok("…and that differs from the floored fee it used to charge", ceilFee(1_000_000_001n, 130) === (1_000_000_001n * 130n) / 10_000n + 1n);
+
+// ── 1b. The tier rule mirrors sigma-dex `is_large_cap` / `swap_tier_is_large` ──
+// The pool account's stored `large_cap` byte decides nothing: the tier is
+// supply × sol_reserves ≥ LARGE_TIER_MARKET_CAP_LAMPORTS × token_reserves on
+// the PRE-TRADE reserves, only for a graduated pool that is not a pair pool.
+console.log("\n[1b] the tier is derived from reserves + supply (mirror of constants.rs)");
+{
+  const T = LARGE_TIER_MARKET_CAP_LAMPORTS;
+  const S = 1_000_000_000_000_000n;
+  ok("the line is 170,455 SOL in lamports", T === 170_455n * 1_000_000_000n);
+  ok("one lamport of cap under the line is STANDARD", isLargeCap(S, T - 1n, S) === false);
+  ok("exactly on the line is LARGE (>=)", isLargeCap(S, T, S) === true);
+  ok("one lamport over is LARGE", isLargeCap(S, T + 1n, S) === true);
+  ok("an empty side is never LARGE", !isLargeCap(S, 0n, 1n) && !isLargeCap(S, T, 0n) && !isLargeCap(0n, T, S));
+  const at = { graduated: true, solReserves: 1_704_550_000_000n, tokenReserves: 10_000_000_000_000n };
+  ok("a graduated SOL pool on the line is LARGE", poolIsLargeCap(at, S, false) === true);
+  ok("a burn of one base unit drops it to STANDARD (live supply)", poolIsLargeCap(at, S - 1n, false) === false);
+  ok("a QUOTE pool is pinned to STANDARD whatever it holds", poolIsLargeCap({ ...at, solReserves: at.solReserves * 50n }, S, true) === false);
+  ok("an UN-GRADUATED pool is never tiered", poolIsLargeCap({ ...at, graduated: false, solReserves: at.solReserves * 50n }, S, false) === false);
+  ok("an unreadable supply is STANDARD (the higher fee)", poolIsLargeCap(at, null, false) === false);
+}
+
 // Sanity: a larger fee tier returns fewer tokens on a buy.
 ok("STANDARD buy yields fewer tokens than a hypothetical 0-fee", quoteDexBuy(pool, solIn) < (pool.tokenReserves * solIn) / (pool.solReserves + solIn));
 // Slippage min-out is below the quote and >= 0.
@@ -91,7 +127,7 @@ ok("tokenReserves", decoded?.tokenReserves === 1_000_000_000_000n);
 ok("lpSupply", decoded?.lpSupply === 777n);
 ok("feeBps", decoded?.feeBps === 30);
 ok("graduated", decoded?.graduated === true);
-ok("largeCap", decoded?.largeCap === true);
+ok("largeCap (the INERT stored byte still decodes at offset 131 — it prices nothing)", decoded?.largeCap === true);
 ok("rejects a too-short buffer", decodePoolAccount(buf.subarray(0, 100)) === null);
 
 // ── 3. Swap builder: account order + optional-account ABI ──

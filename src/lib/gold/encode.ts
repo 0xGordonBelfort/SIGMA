@@ -16,7 +16,7 @@
 
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
-import { accountDiscriminator, instructionDiscriminator } from "@/lib/solana/programs";
+import { accountDiscriminator, deriveCreatorHandoff, instructionDiscriminator } from "@/lib/solana/programs";
 import {
   GoldProgramNotConfiguredError,
   SIGMA_GOLD_PROGRAM_ID,
@@ -39,14 +39,22 @@ export const MAX_HOUR_UTC = 23;
 /** `[hour:00:00, hour+1:00:00)` UTC by wall clock. Pinned to the Rust
  *  function on the same vectors by scripts/verify-gold.ts. */
 export function isGoldHour(nowSecs: number | bigint, hourUtc: number): boolean {
-  if (!Number.isInteger(hourUtc) || hourUtc < 0 || hourUtc > MAX_HOUR_UTC) return false;
+  if (!hasGoldHour(hourUtc)) return false;
   const now = BigInt(nowSecs);
   const day = BigInt(SECONDS_PER_DAY);
   const secsToday = ((now % day) + day) % day; // rem_euclid
   return Number(secsToday / BigInt(SECONDS_PER_HOUR)) === hourUtc;
 }
 
-/** Seconds until the NEXT start of `hourUtc`, or 0 while inside it. */
+/** Is `hourUtc` a real hour (0–23)? Anything else — 255 on chain — is "no
+ *  hour": never printed as a time, never counted down to, never a waiver. */
+export function hasGoldHour(hourUtc: number): boolean {
+  return Number.isInteger(hourUtc) && hourUtc >= 0 && hourUtc <= MAX_HOUR_UTC;
+}
+
+/** Seconds until the NEXT start of `hourUtc`, or 0 while inside it.
+ *  Only meaningful for a real hour: check `hasGoldHour` first — for "no
+ *  hour" (255) the figure is not a countdown to anything. */
 export function secondsUntilGoldHour(nowSecs: number, hourUtc: number): number {
   if (isGoldHour(nowSecs, hourUtc)) return 0;
   const secsToday = ((nowSecs % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;
@@ -341,7 +349,14 @@ export function buildClaimInstruction(a: { mint: PublicKey; wallet: PublicKey })
   });
 }
 
-/** set_gold_hour — 2 accounts: config* · creator!. */
+/** set_gold_hour — 3 accounts: config* · creator! · creator_handoff.
+ *
+ *  The third is the LAUNCHPAD's ["creator_handoff", mint], read-only, appended
+ *  2026-11-16 (founder decision D4): the program pins it by seeds and refuses
+ *  the call (HourFrozenAtHandover, 6010) once that record exists — the hour is
+ *  frozen when the creator fees are handed to a fee sharing list. It is
+ *  required on every call, handed over or not; before a handover the address
+ *  is simply empty and the instruction behaves as it always did. */
 export function buildSetGoldHourInstruction(a: {
   mint: PublicKey;
   creator: PublicKey;
@@ -350,7 +365,7 @@ export function buildSetGoldHourInstruction(a: {
   requireConfigured();
   return new TransactionInstruction({
     programId: SIGMA_GOLD_PROGRAM_ID,
-    keys: [mut(goldConfigPda(a.mint)), signerRo(a.creator)],
+    keys: [mut(goldConfigPda(a.mint)), signerRo(a.creator), ro(deriveCreatorHandoff(a.mint)[0])],
     data: encodeSetGoldHour(a.hourUtc),
   });
 }

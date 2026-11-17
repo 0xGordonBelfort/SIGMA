@@ -365,6 +365,10 @@ export interface TopBarSlots {
   hidden?: boolean;
   search?: string;
   onSearchChange?: (v: string) => void;
+  /** What the field searches when the page rebinds it (the Launchpad's
+   *  Pools view filters pools, not coins and users). Absent = the bar's
+   *  default global copy. */
+  searchPlaceholder?: string;
   searchInputRef?: Ref<HTMLInputElement>;
   onBack?: () => void;
   watchlist?: TopBarWatchlist;
@@ -723,6 +727,7 @@ export function ShellTopBar({
       <SigmaTopBar
         search={slots?.search}
         onSearchChange={slots?.onSearchChange}
+        searchPlaceholder={slots?.searchPlaceholder}
         // Unwired pages: Enter routes to the global /search (the old
         // CommunitiesTopBar behavior, upgraded to carry the query).
         onSearchSubmit={

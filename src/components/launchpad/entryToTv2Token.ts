@@ -41,6 +41,7 @@ import { TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
 import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
 import type { TerminalEntry } from "./terminalData";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
+import { isValidMintParam } from "@/lib/launchpad/mintParam";
 
 /** The serialized-launch facts a real row carries on its (structurally typed)
  *  launch object at runtime — a LaunchCardData handed through
@@ -56,7 +57,26 @@ type LaunchWithCardFacts = TerminalEntry["launch"] &
       | "bigRedBuybackBps"
       | "goldHourUtc"
     >
-  >;
+  > & {
+    /** The resolved Sigma account behind the creator wallet, when the read
+     *  joined it (/api/launchpad/newest's createdBy). Absent elsewhere. */
+    creatorUsername?: string | null;
+    creatorAvatarUrl?: string | null;
+  };
+
+/** The creator's @handle, or null when none is known. A real row's
+ *  `launch.creator` is the creator WALLET (serializeForCard), never a handle:
+ *  printed as "@<wallet>" it offered "Follow @<wallet>" and probed
+ *  /api/users/<wallet>/badges (404). A known username wins; a wallet-shaped
+ *  creator reads as no handle (the view shows the short address, no @, no
+ *  Follow, no badge probe); a fixture's creator IS its handle. */
+function creatorHandleOf(r: LaunchWithCardFacts): string | null {
+  const username = r.creatorUsername?.trim();
+  if (username) return username.replace(/^@/, "");
+  const c = r.creator?.trim();
+  if (!c || c === "anon" || isValidMintParam(c)) return null;
+  return c.replace(/^@/, "");
+}
 
 /** TerminalEntry → Tv2TokenData (round 15). The V2 view's context wants
  *  the serialized-launch shape + creator; our board entries carry the
@@ -70,6 +90,7 @@ export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
   const r = l as LaunchWithCardFacts;
   const f = entry.features;
   const d = TV2_DEMO_TOKEN;
+  const creatorHandle = creatorHandleOf(r);
   return {
     ...d,
     // Built field by field (the fakeLaunchToTv2Token shape), NOT on top of the
@@ -132,9 +153,11 @@ export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
     creator: {
       ...d.creator,
       wallet: l.creatorWallet ?? l.creator,
-      handle: l.creator,
-      displayName: l.creator,
-      avatarUrl: l.imageUrl ?? null,
+      handle: creatorHandle,
+      // No name of its own: null lets the view fall back to the handle, then
+      // the short wallet — never the raw address as a display name.
+      displayName: creatorHandle,
+      avatarUrl: r.creatorAvatarUrl ?? l.imageUrl ?? null,
       // The entry carries this creator's OWN social counts — spread them in
       // or the fixture's numbers ride along and every token's V2 header
       // reports the same follower total. The board has no creator banner, so

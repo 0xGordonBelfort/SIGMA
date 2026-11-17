@@ -225,7 +225,7 @@ pub const MAX_BIGRED_SLIPPAGE_BPS: u16 = 300; // 3%
 /// Per-fire size cap: the SOL deployed in ONE Big Red fire is clamped to at most
 /// this fraction of the pool's SOL reserves. A constant-product buy of fraction
 /// f moves spot price ~((1+f)^2 - 1); at 0.5% that is ~100 bps, comfortably under
-/// the STANDARD-tier DEX round-trip fee (2 × 125 = 250 bps), so an atomic
+/// the STANDARD-tier DEX round-trip fee (2 × 130 = 260 bps), so an atomic
 /// sandwich of a STANDARD-pool buyback is unprofitable. SOL above the cap carries
 /// forward to the next fire. CAVEAT: LARGE-tier pools (2 × 30 = 60 bps round-trip)
 /// are too thin to protect with a size cap at all — `execute_big_red` therefore
@@ -233,6 +233,18 @@ pub const MAX_BIGRED_SLIPPAGE_BPS: u16 = 300; // 3%
 /// creator/keeper MANUAL fire there. The rigorous fix (a TWAP/oracle reference)
 /// isn't reachable without editing the audited DEX, so we bound trade SIZE and
 /// gate the trigger instead.
+///
+/// "LARGE" HERE IS THE DEX'S PER-SWAP COMPUTATION (2026-11-15), NOT A STORED
+/// FLAG: `big_red::pool_is_large` of the pool's reserves AT THE FIRE. The gate
+/// keeps its meaning under a tier anyone can move with a trade, because a
+/// sandwich's FRONT leg is a buy that must leave the pool below the line (or
+/// the fire it is trying to exploit is refused as LARGE), so that buy pays
+/// STANDARD on its whole size; its back leg pays at least LARGE. The cheapest
+/// round trip around an AUTO fire is therefore 130 + 30 = 160 bps, still above
+/// the ~100 bps a 0.5% fire moves the price. Pushing a pool ABOVE the line
+/// only blocks AUTO (the latch stays armed; MANUAL still fires); selling it
+/// BELOW the line to make AUTO eligible leaves the seller on the wrong side
+/// of the buyback.
 pub const MAX_BIGRED_POOL_FRACTION_BPS: u16 = 50; // 0.5% of pool depth per fire
 
 /// Minimum pot (lamports above the vault's rent floor) for ANY fire — stops a
@@ -639,3 +651,38 @@ const _: () = assert!(
 ///   * quote market — paid in SOL by `migrate`'s `payer` (the account that
 ///     performs the migration), the pool's quote reserve untouched.
 pub const MIGRATION_FEE_LAMPORTS: u64 = 15_000_001;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Fee sharing (founder, 2026-11-15). APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// The fee-sharing program — the ONLY caller `hand_over_creator_fees` admits,
+/// by requiring its ["sharing-config", mint] PDA as a signer. Pasted, not a
+/// crate dependency: that crate links THIS one with `cpi` to make the call, so
+/// the reverse edge is a cycle cargo will not build. One literal for every
+/// cluster, like the other pins.
+/// ⚠️ MUST match programs/sigma-fee-sharing's `declare_id!` and the DEX's
+/// `FEE_SHARING_PROGRAM_ID`: the DEX re-derives the config from its own copy,
+/// and a pool seeded with a config the DEX does not recognise would trade on
+/// the ordinary split.
+pub const FEE_SHARING_PROGRAM_ID: anchor_lang::prelude::Pubkey =
+    anchor_lang::pubkey!("EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo");
+/// Mirror of the fee program's config seed — ["sharing-config", mint] under
+/// `FEE_SHARING_PROGRAM_ID`. The config account is also where swept fees land.
+pub const SHARING_CONFIG_SEED: &[u8] = b"sharing-config";
+/// PDA seed for `CreatorHandoff` — ["creator_handoff", mint], this program's
+/// own record of who receives a handed-over market's whole creator leg.
+pub const HANDOFF_SEED: &[u8] = b"creator_handoff";
+/// `BigRedState.buyback_bps` value that means "this market's creator leg was
+/// handed over". The flag lives there because `big_red_state` is the one
+/// per-market account buy and sell already REQUIRE by seeds, so a trader can
+/// neither omit nor substitute it and no trade's account list moves. The
+/// value cannot be reached any other way: `configure_big_red` — the only
+/// other writer after creation — refuses anything above 10_000, and both
+/// inits write 0.
+pub const BIG_RED_HANDED_OVER_SENTINEL: u16 = u16::MAX;
+/// What makes the sentinel a sentinel: it is outside the slider's range.
+const _: () = assert!(
+    BIG_RED_HANDED_OVER_SENTINEL > 10_000,
+    "the handed-over sentinel must be a buyback share configure_big_red can never write"
+);

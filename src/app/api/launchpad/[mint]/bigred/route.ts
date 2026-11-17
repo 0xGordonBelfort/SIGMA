@@ -37,6 +37,8 @@ import {
   type BigRedChainView,
 } from "@/lib/solana/programs";
 import { readMintTransferInfo } from "@/lib/marketing/client/hookAccounts";
+import { readGoldConfig } from "@/lib/gold/read";
+import { MAX_HOUR_UTC } from "@/lib/gold/encode";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
@@ -64,8 +66,24 @@ export interface BigRedViewPayload {
   migrated: boolean;
   state: {
     enabled: boolean;
-    /** The chain's split — the ONLY source for the panel's readout. */
+    /** The chain's split — the ONLY source for the panel's readout. 0 on a
+     *  handed-over market: the stored field is then a flag, not a share
+     *  (`handedOver` below), and is never sent as a figure. */
     buybackBps: number;
+    /** The creator handed this market's whole creator leg to a fee sharing
+     *  config. Big Red is unavailable on it for good: `enabled` is false and
+     *  configure_big_red refuses every call. The panel shows that instead of
+     *  its controls. */
+    handedOver: boolean;
+    /** HANDED-OVER markets only: the launch's Golden Hour, UTC 0–23, read off
+     *  the mint's Gold config — the hour in which the chain waives the WHOLE
+     *  creator leg on a handed-over market (not charged on a buy, returned on
+     *  a sell, curve and DEX). null when the mint has no hour (no Gold
+     *  config, or hour 255: the launch was created with no holders share) —
+     *  such a market never discounts — and on every market that is not
+     *  handed over, where the split's own hour rule applies and this route
+     *  is not its source. The fee surfaces read it through useHandover. */
+    goldHourUtc: number | null;
     /** AUTO trigger, lamports of pool reserves; "0" = manual only. */
     targetSol: string;
     autoFired: boolean;
@@ -74,7 +92,10 @@ export interface BigRedViewPayload {
   quote: { quoteMint: string; quoteTokenProgram: string; decimals: number } | null;
   pool: {
     graduated: boolean;
-    largeCap: boolean;
+    /** The pool's fee tier RIGHT NOW, computed from its reserves and the
+     *  mint's live supply as the DEX does on every swap (never the stored
+     *  `large_cap` byte, which prices nothing). */
+    largeTier: boolean;
     solReserves: string;
     tokenReserves: string;
     lpMint: string;
@@ -127,15 +148,22 @@ function putCache(mint: string, payload: BigRedReadPayload) {
   cache.set(mint, { at: Date.now(), payload });
 }
 
-function serialize(mint: PublicKey, view: BigRedChainView, mintInfo: BigRedViewPayload["mintInfo"]): BigRedViewPayload {
-  const { market, state, quote, quoteDecimals, pool, dexConfig, plan, rentFloor, vaultLamports } = view;
+function serialize(
+  mint: PublicKey,
+  view: BigRedChainView,
+  mintInfo: BigRedViewPayload["mintInfo"],
+  goldHourUtc: number | null
+): BigRedViewPayload {
+  const { market, state, quote, quoteDecimals, pool, poolLargeTier, dexConfig, plan, rentFloor, vaultLamports } = view;
   return {
     creator: market.creator,
     marketStatus: market.status,
     migrated: market.migrated,
     state: {
       enabled: state.enabled,
-      buybackBps: state.buybackBps,
+      buybackBps: state.handedOver ? 0 : state.buybackBps,
+      handedOver: state.handedOver,
+      goldHourUtc: state.handedOver ? goldHourUtc : null,
       targetSol: state.targetSol.toString(),
       autoFired: state.autoFired,
     },
@@ -150,7 +178,7 @@ function serialize(mint: PublicKey, view: BigRedChainView, mintInfo: BigRedViewP
     pool: pool
       ? {
           graduated: pool.graduated,
-          largeCap: pool.largeCap,
+          largeTier: poolLargeTier,
           solReserves: pool.solReserves.toString(),
           tokenReserves: pool.tokenReserves.toString(),
           lpMint: pool.lpMint,
@@ -195,15 +223,32 @@ async function readPayload(mintStr: string): Promise<BigRedReadPayload> {
   // The mint's owner and hook, for the panel's fire path (hook accounts must
   // be appended for a hooked mint). Immutable facts, cached per process.
   const info = await readMintTransferInfo(connection, mint);
+  // A handed-over market's Golden Hour, from the Gold config the trade itself
+  // reads. Asked only when handed over (one more account read, cached with
+  // the view). A failed read THROWS — the caller answers 503 and caches
+  // nothing — rather than answer "no hour", which would quote the full fee
+  // through an hour in which the chain charges less.
+  let goldHourUtc: number | null = null;
+  if (read.view.state.handedOver) {
+    const gold = await readGoldConfig(connection, mint);
+    if (gold && Number.isInteger(gold.hourUtc) && gold.hourUtc >= 0 && gold.hourUtc <= MAX_HOUR_UTC) {
+      goldHourUtc = gold.hourUtc;
+    }
+  }
   return {
     mint: mintStr,
     available: true,
-    view: serialize(mint, read.view, {
-      tokenProgram: info.tokenProgram.toBase58(),
-      hooked: info.hooked,
-      hookProgram: info.hookProgram?.toBase58() ?? null,
-      decimals: info.decimals,
-    }),
+    view: serialize(
+      mint,
+      read.view,
+      {
+        tokenProgram: info.tokenProgram.toBase58(),
+        hooked: info.hooked,
+        hookProgram: info.hookProgram?.toBase58() ?? null,
+        decimals: info.decimals,
+      },
+      goldHourUtc
+    ),
     fetchedAt,
   };
 }

@@ -29,10 +29,15 @@ export default async function FollowingPage({
           <div className="text-xs text-ink-400">@{username}</div>
         </div>
       </header>
-      <UserList
-        endpoint={`/api/users/${username}/following`}
-        emptyText="Not following anyone yet."
-      />
+      {/* mx-4 cancels UserList's own page-variant -mx-4 bleed: this
+          wrapper already bleeds by -mx-4, and a second one pushed every row
+          16px past both edges of the viewport at 390. */}
+      <div className="mx-4">
+        <UserList
+          endpoint={`/api/users/${username}/following`}
+          emptyText="Not following anyone yet."
+        />
+      </div>
     </div>
   );
 }

@@ -30,6 +30,7 @@ import {
   useCallback,
   useRef,
   useState,
+  type CSSProperties,
   type RefObject,
 } from "react";
 import { useRouter } from "next/navigation";
@@ -49,6 +50,7 @@ import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
 import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
@@ -92,6 +94,7 @@ import {
   useTv2Holders,
   useTv2Trades,
   useTv2Callouts,
+  tv2Compact,
   type Tv2HolderRow,
   type Tv2CalloutRow,
 } from "./useTv2Tables";
@@ -610,6 +613,15 @@ function CreatorProfileHover({
 
 /** Token identity header — image, name/ticker, chips, share/address/star.
  *  CHANGE #2: wrapped in a rounded bubble/card. */
+/** The tight header row's design width: its nowrap floors (≈612px) fit
+ *  here, so below it the row scales by w / HEADER_DESIGN_W instead of
+ *  re-flowing. */
+const HEADER_DESIGN_W = 640;
+// FOUNDER DECISION (open, e2e 2026-11-17): at 360–390px viewports this k
+// lands ≈0.41–0.46, under the app's 0.5 legibility floor. Left as-is on
+// purpose — clamping would bring back the overflow above, re-flowing would
+// break the one-scale-factor rule; which to give up is the founder's call.
+
 function TokenHeader() {
   const TOKEN = useTv2Display();
   const launch = useTv2Launch();
@@ -621,17 +633,25 @@ function TokenHeader() {
   // hosts fixed-position dropdowns that inline-size containment would trap):
   // under 880px of card width the pfp drops to 120px and the CommunityCard
   // becomes flexible, so the whole header stays ONE compact row down to
-  // ~640px of card width; the flex-wrap below survives only as the
-  // last-resort fallback beneath that.
+  // ~640px of card width; beneath that the same row scales (headerK).
   const headerRef = useRef<HTMLDivElement>(null);
   // 0 = full (>=880px card), 1 = compact (<880), 2 = tight (<700).
+  // Below HEADER_DESIGN_W the tight row is NOT re-laid out: it renders at
+  // its design width and scales by ONE factor k (CSS zoom, which scales
+  // the layout box too) — the same header smaller, per the app-wide
+  // responsive rule. Tier 2's nowrap floors (pfp 96 + identity 236 +
+  // community 248 + gaps ≈ 612px) used to spill the community card out of
+  // the card — past the viewport on phones (scrollWidth 661 at 390) and
+  // under the ad panel at 1024.
   const [headerTier, setHeaderTier] = useState(0);
+  const [headerK, setHeaderK] = useState(1);
   useLayoutEffect(() => {
     const el = headerRef.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
       const w = el.clientWidth;
       setHeaderTier(w < 700 ? 2 : w < 880 ? 1 : 0);
+      setHeaderK(w > 0 && w < HEADER_DESIGN_W ? w / HEADER_DESIGN_W : 1);
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -703,11 +723,12 @@ function TokenHeader() {
     <div className={cx(CARD, "p-4")}>
       {/* ONE compact row at all desktop widths: headerCompact (measured,
           <880px card) shrinks the pfp and frees the CommunityCard to flex,
-          so nothing wraps on 13" screens in either rail state. flex-wrap +
-          the identity column's 260px floor survive ONLY as the last-resort
-          fallback below ~640px of card width. */}
+          so nothing wraps on 13" screens in either rail state. Below
+          ~640px of card width the tight row scales by one factor (zoom). */}
+      {/* Measuring box: the row below may be zoomed, so the width is read
+          here, outside it. */}
+      <div ref={headerRef}>
       <div
-        ref={headerRef}
         className={cx(
           "flex items-start gap-4",
           // NOWRAP on compact tiers — flex-wrap places items by CONTENT
@@ -716,6 +737,9 @@ function TokenHeader() {
           // where it never actually fires.
           headerCompact ? "flex-nowrap" : "flex-wrap"
         )}
+        style={
+          headerK < 1 ? { width: HEADER_DESIGN_W, zoom: headerK } : undefined
+        }
       >
         {/* Profile picture — larger so it fills the header height (with the p-4
             card padding giving consistent 16px top/bottom spacing). Retains the
@@ -883,6 +907,7 @@ function TokenHeader() {
         >
           <CommunityCard />
         </div>
+      </div>
       </div>
 
       {/* 📣 Call composer — quote-first; the call records on submit. The
@@ -1065,10 +1090,49 @@ export function tv2Rsi(closes: number[], n: number): (number | null)[] {
   return out;
 }
 
+/** Escape closes a click-outside popover (Chart settings / Indicators): their
+ *  transparent fixed backdrop otherwise ate the next click on the page. Same
+ *  document keydown grammar as the holder popover below. */
+function useEscapeToClose(open: boolean, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, close]);
+}
+
+/** ONE scale factor for a fixed-design row (app-wide responsive rule: the
+ *  same design smaller, never a re-flow). Put `ref` on a plain measuring
+ *  box and `style` on the row inside it: under `designW` of available
+ *  width the row keeps its design width and zooms by k = w / designW (CSS
+ *  zoom scales the layout box too, so nothing spills). */
+function useFitZoom(designW: number) {
+  // Callback ref (held in state): the box may mount later than the hook
+  // (e.g. behind a tab), and the observer must follow it.
+  const [el, ref] = useState<HTMLDivElement | null>(null);
+  const [k, setK] = useState(1);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      setK(w > 0 && w < designW ? w / designW : 1);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el, designW]);
+  const style: CSSProperties | undefined =
+    k < 1 ? { width: designW, zoom: k } : undefined;
+  return { ref, style };
+}
+
 /** Row of chart display controls above the plot (12h · settings · toggles).
  *  The chart-type button now opens the working Chart-settings dropdown. */
 function ChartControls({ ui }: { ui: ChartUi }) {
   const [open, setOpen] = useState(false);
+  useEscapeToClose(open, () => setOpen(false));
   const CHART_TYPES: { key: ChartType; label: string }[] = [
     { key: "candles", label: "Candles" },
     { key: "line", label: "Line" },
@@ -1474,6 +1538,9 @@ function ChartPanel({
 /** Bottom chart footer — TV-style range row + clock + scale modes. The range
  *  row is now live: clicking a range swaps the chart series (state lives in the
  *  parent ChartSection). */
+/** Chart footer row's one-line design width (measured: ~462px). */
+const CHART_FOOTER_DESIGN_W = 470;
+
 function ChartFooter({
   range,
   onRange,
@@ -1484,8 +1551,17 @@ function ChartFooter({
   ui: ChartUi;
 }) {
   const [indOpen, setIndOpen] = useState(false);
+  useEscapeToClose(indOpen, () => setIndOpen(false));
+  // The range+tools and clock/scale groups need ~462px on one line; at
+  // phone widths that pushed the page to 482px at 390. Below the design
+  // width the row scales as one (useFitZoom) instead of spilling.
+  const fit = useFitZoom(CHART_FOOTER_DESIGN_W);
   return (
-    <div className="flex items-center justify-between border-t border-white/[0.05] pt-2 text-[12.5px]">
+    <div ref={fit.ref} className="border-t border-white/[0.05] pt-2">
+    <div
+      className="flex items-center justify-between text-[12.5px]"
+      style={fit.style}
+    >
       <div className="flex items-center gap-1">
         {TV2_RANGES.map((r) => (
           <button
@@ -1615,6 +1691,7 @@ function ChartFooter({
           auto
         </button>
       </div>
+    </div>
     </div>
   );
 }
@@ -2128,6 +2205,10 @@ function useHandleBadges(handles: string[]): Record<string, UserBadge[]> {
   return map;
 }
 
+/** Holders tab header (tabs · Top 10 · Bubble map) one-line design width
+ *  (measured: ~273px with a 2-dp Top 10 figure). */
+const HOLDERS_HEAD_DESIGN_W = 290;
+
 function HoldersPanel() {
   const TOKEN = useTv2Display();
   const [tab, setTab] = useState<"holders" | "trades">("holders");
@@ -2135,6 +2216,7 @@ function HoldersPanel() {
   const TAB_LABEL: Record<"holders" | "trades", string> = { holders: "Holders", trades: "Swaps" };
   const [holderIdx, setHolderIdx] = useState<number | null>(null);
   const holders = useTv2Holders(TOKEN.mint);
+  const holdersHeadFit = useFitZoom(HOLDERS_HEAD_DESIGN_W);
   // THESES (founder 2026-10-23, beta item 27): a holder's written
   // conviction, inline on their row — the latest callout quote the holder
   // posted on this token, with its heart count. Liked theses float up:
@@ -2320,11 +2402,26 @@ function HoldersPanel() {
     <div className={cx(CARD, "p-4")}>
       {tab === "holders" ? (
           <>
-            <div className="flex items-center justify-between gap-3">
+            {/* Tabs · Top 10 · Bubble map stay one row; under the design
+                width the row scales as one (useFitZoom) rather than running
+                past the viewport on a phone. */}
+            <div ref={holdersHeadFit.ref}>
+            <div
+              className="flex items-center justify-between gap-3"
+              style={holdersHeadFit.style}
+            >
               {tabSwitch}
               <div className="flex shrink-0 items-center gap-2">
-                <span className="text-[12.5px] font-semibold text-[#8b938b]">
-                  {holders.top10Pct != null ? `Top 10 hold ${holders.top10Pct}%` : ""}
+                <span
+                  title="Share of circulating supply (the bonding-curve vault is excluded)"
+                  className="text-[12.5px] font-semibold text-[#8b938b]"
+                >
+                  {/* Same 2-dp precision as the rows and the Audit tile. The
+                      route's denominator is circulating supply (curve vault
+                      excluded) — the column header and the hover say so. */}
+                  {holders.top10Pct != null
+                    ? `Top 10 hold ${holders.top10Pct.toFixed(2)}%`
+                    : ""}
                 </span>
                 {/* No holder bubble-map surface exists yet (BubbleMapPanel is
                     the multi-token universe map, not a per-holder view), so
@@ -2339,6 +2436,7 @@ function HoldersPanel() {
                 </button>
               </div>
             </div>
+            </div>
 
             {/* Table */}
             {/* overflow-x-auto + a 520px floor: the seven-track grid's label
@@ -2349,7 +2447,7 @@ function HoldersPanel() {
               <div className="min-w-[520px]">
               <div className="grid grid-cols-[minmax(150px,1.3fr)_1fr_1fr_1fr_1fr_1fr_32px] items-center border-b border-[#1e211e] pb-2 text-[12.5px] font-medium text-[#8b938b]">
                 <span>Holder</span>
-                <span className="text-center">% of supply</span>
+                <span className="text-center">% circulating</span>
                 <span className="flex items-center justify-center gap-1">
                   Entry mcap <Info size={12} />
                 </span>
@@ -2744,7 +2842,7 @@ function HolderModal({
   // backing store (no position model, no balance history) — shown as "—".
   const stats: { label: string; value: string; tone?: "up" | "down" }[] = [
     { label: "Token balance", value: `${holder.balance} ${TOKEN.ticker}` },
-    { label: "% of supply", value: holder.supply },
+    { label: "% circulating", value: holder.supply },
     { label: "Entry mcap", value: "—" },
     { label: "Unrealized PnL", value: "—" },
   ];
@@ -2902,6 +3000,7 @@ export function TradePanel({
    *  page, every other caller) renders exactly as before. */
   aboveBalance,
   populate,
+  hidePresets = false,
   controlsSize = "md",
   onOpenTradeSettings,
 }: {
@@ -2913,6 +3012,13 @@ export function TradePanel({
    *  caller) the ticket behaves exactly as before — an input seam, the
    *  trade-submission path is untouched. */
   populate?: { add: number; key: number } | null;
+  /** Suppress the ticket's own $50/$100/$250/$500 row. The dock trade
+   *  drawer renders its own quick-populate row (same four figures, same
+   *  face, driven through `populate`) under the ticket, so with both the
+   *  drawer showed TWO preset rows (e2e sweep 2026-11-17, finding 50).
+   *  ONE row per surface: the V2 page keeps this one, the drawer keeps its
+   *  own. Omitted (every other mount): the row renders as before. */
+  hidePresets?: boolean;
   /** Control sizing (dock trade drawer, founder 2026-08-20): "lg" lifts
    *  the Buy/Sell toggles and the CTA ~12% and bumps the balance row's
    *  legibility. Default "md" keeps every other mount byte-identical. */
@@ -2933,9 +3039,17 @@ export function TradePanel({
   // committed to `amount` on every change and cleared on blur / external
   // fills — display then follows `amount` again.
   const [amountText, setAmountText] = useState<string | null>(null);
+  // What the big figure shows (a % chip's dollar slice included), as of
+  // the last commit — read by the populate seam so the drawer's row adds
+  // exactly like the ticket's own preset row below. Synced in an effect
+  // declared after displayAmount.
+  const displayAmountRef = useRef(0);
   useEffect(() => {
     if (!populate) return;
-    setAmount((a) => a + populate.add);
+    // Same rule as the ticket's own preset row: add to what the field
+    // shows, cap at the slider's $15,000, hand sizing back to dollars.
+    const shown = Math.round(displayAmountRef.current * 100) / 100;
+    setAmount(Math.min(15000, shown + populate.add));
     setPctPreset(null);
     setAmountText(null);
     // Deliberately keyed on the populate object alone (one shot per press).
@@ -2951,6 +3065,10 @@ export function TradePanel({
   // Real embedded-wallet balance (Privy) — the provider is mounted app-wide, so
   // this is safe on the preview; it returns null while loading / when signed out.
   const wallet = useSigmaWallet();
+  // Signed-out vs still-provisioning, for the walletless Buy CTA below.
+  const session = useSigmaSessionWallet();
+  const TOKEN = useTv2Display();
+  const router = useRouter();
   const { price: solUsd } = useSolUsd();
   // Real token + venue routing — same stack as every live swap surface:
   // useTokenTrade routes curve ↔ AMM by launch.phase and owns quote/min-out.
@@ -2970,7 +3088,8 @@ export function TradePanel({
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   // Wallet's SPL position in this mint (ATA read on the shared connection,
   // same pattern as MobileLiveLayout's BuySellButton) — null while loading
-  // or when the wallet holds none. Drives the sell % presets.
+  // or after a failed read; raw 0 when the wallet holds none (no ATA).
+  // Drives the sell % presets and the Sell Balance line.
   const [position, setPosition] = useState<{ raw: bigint; decimals: number } | null>(null);
   const [positionVersion, setPositionVersion] = useState(0);
   const solBalance = wallet.solBalance; // whole SOL (e.g. 0.0123) | null
@@ -2991,6 +3110,14 @@ export function TradePanel({
           new PublicKey(launch.mint),
           new PublicKey(wallet.address as string)
         );
+        // No ATA = never held: a real ZERO, not an outstanding read — the
+        // Sell ticket's Balance says "0 TICKER" instead of "—" forever.
+        const info = await getConnection().getAccountInfo(ata, "confirmed");
+        if (cancelled) return;
+        if (!info) {
+          setPosition({ raw: 0n, decimals: 0 });
+          return;
+        }
         const bal = await getConnection().getTokenAccountBalance(ata, "confirmed");
         if (cancelled) return;
         setPosition({
@@ -2998,7 +3125,7 @@ export function TradePanel({
           decimals: bal.value.decimals,
         });
       } catch {
-        // Missing ATA (never held) or transient RPC failure → no position.
+        // Transient RPC failure → no position (read outstanding).
         if (!cancelled) setPosition(null);
       }
     })();
@@ -3154,6 +3281,14 @@ export function TradePanel({
       await handleEvmSubmit();
       return;
     }
+    if (signInToTrade) {
+      router.push(
+        `/login?next=${encodeURIComponent(
+          `${window.location.pathname}${window.location.search}`
+        )}`
+      );
+      return;
+    }
     if (side === "buy" && !hasSol) {
       void wallet.fundWallet();
       return;
@@ -3268,6 +3403,60 @@ export function TradePanel({
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })}`;
+  // SELL side: the balance is the POSITION being sold, not the SOL/ETH
+  // wallet (which read as "$1,432.69" next to "Sell E2EB" even for a token
+  // the wallet doesn't hold). Whole tokens from the same reads the submit
+  // sizes against — the ATA on Solana, useEvmTrade on Robinhood — valued at
+  // the venue price when there is one. "—" while the read is outstanding.
+  const heldTokens: number | null = isEvm
+    ? evm.tokenBalanceRaw == null
+      ? null
+      : Number(evm.tokenBalanceRaw) / 10 ** evm.tokenDecimals
+    : position
+      ? Number(position.raw) / 10 ** position.decimals
+      : null;
+  const tokenUsd =
+    isEvm && evmPoolPriceUsd != null
+      ? evmPoolPriceUsd
+      : TOKEN.priceUsd > 0 && Number.isFinite(TOKEN.priceUsd)
+        ? TOKEN.priceUsd
+        : null;
+  const sellBalanceLabel =
+    heldTokens == null
+      ? "—"
+      : heldTokens === 0
+        ? // Never held (no ATA) or sold out: a plain zero, not "0.00 X · $0.00".
+          `0 ${launch.ticker}`
+        : `${tv2Compact(heldTokens)} ${launch.ticker}${
+          tokenUsd != null
+            ? ` · $${(heldTokens * tokenUsd).toLocaleString(undefined, {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}`
+            : ""
+        }`;
+  // ONE sizing on screen: while a % chip governs the sell, the big figure
+  // shows that slice of the position in dollars (blank when unpriced) —
+  // never a stale typed amount the submit would ignore. Typing clears the
+  // chip (onChange below), so the two can't both be live.
+  const pctNum = side === "sell" && pctPreset ? parseInt(pctPreset, 10) : null;
+  const displayAmount =
+    pctNum != null
+      ? heldTokens != null && tokenUsd != null
+        ? Math.round(((heldTokens * pctNum) / 100) * tokenUsd * 100) / 100
+        : 0
+      : amount;
+  useEffect(() => {
+    displayAmountRef.current = displayAmount;
+  }, [displayAmount]);
+  // Buy with no SOL and no wallet address: fundWallet() has no destination
+  // and silently does nothing, so the CTA says why instead of "Add Solana".
+  const solWalletless = !isEvm && side === "buy" && !hasSol && !wallet.address;
+  // Signed out: the CTA reads "Sign in to trade" and DOES that — it opens
+  // the app's /login with ?next= back to this page (the (app) layout's own
+  // redirect grammar). The other walletless states stay disabled.
+  const signInToTrade = solWalletless && session.status === "no-session";
+
   // A finished trade's banner (success link or error) belongs to the side it
   // was placed on. Switching sides clears it, so a buy's "Confirmed" link is
   // never shown above the Sell ticket as if it described a sale.
@@ -3330,9 +3519,14 @@ export function TradePanel({
             type="text"
             inputMode="decimal"
             aria-label="Amount in USD"
-            value={amountText ?? (amount === 0 ? "" : amount.toLocaleString())}
+            value={
+              amountText ??
+              (displayAmount === 0 ? "" : displayAmount.toLocaleString())
+            }
             placeholder="0"
-            onFocus={() => setAmountText(amount === 0 ? "" : String(amount))}
+            onFocus={() =>
+              setAmountText(displayAmount === 0 ? "" : String(displayAmount))
+            }
             onChange={(e) => {
               const raw = e.target.value.replace(/[^0-9.]/g, "");
               const firstDot = raw.indexOf(".");
@@ -3352,13 +3546,15 @@ export function TradePanel({
             style={{
               width: `${Math.max(
                 1,
-                (amountText ?? (amount === 0 ? "0" : amount.toLocaleString()))
-                  .length
+                (
+                  amountText ??
+                  (displayAmount === 0 ? "0" : displayAmount.toLocaleString())
+                ).length
               )}ch`,
             }}
             className={cx(
               "bg-transparent text-[64px] font-semibold leading-none tabular-nums caret-[#4ade80] focus:outline-none",
-              amount === 0 && amountText == null
+              displayAmount === 0 && amountText == null
                 ? "text-[#646c64] placeholder-[#646c64]"
                 : "text-white"
             )}
@@ -3387,7 +3583,7 @@ export function TradePanel({
               controlsSize === "lg" ? "text-white" : "text-[#c9d1c9]"
             )}
           >
-            {usdLabel}
+            {side === "sell" ? sellBalanceLabel : usdLabel}
           </span>
         </span>
         <span className="flex items-center gap-2.5">
@@ -3403,6 +3599,7 @@ export function TradePanel({
                 // size exactly (position.raw × pct), rather than a SOL figure
                 // re-quoted through tokensForSol.
                 setAmount(0);
+                setAmountText(null);
                 setPctPreset("100%");
                 return;
               }
@@ -3454,13 +3651,13 @@ export function TradePanel({
       <button
         type="button"
         onClick={() => void handleSubmit()}
-        disabled={submitting || evmBlocked}
+        disabled={submitting || evmBlocked || (solWalletless && !signInToTrade)}
         className={cx(
           controlsSize === "lg" ? "h-[54px]" : "h-12",
           "mt-3 w-full rounded-xl text-[15px] font-bold transition",
           submitting
             ? "cursor-wait bg-[#232723] text-[#8b938b]"
-            : evmBlocked
+            : evmBlocked || (solWalletless && !signInToTrade)
               ? "cursor-not-allowed bg-[#232723] text-[#8b938b]"
               : side === "sell"
                 ? "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
@@ -3486,7 +3683,16 @@ export function TradePanel({
           : side === "sell"
             ? `Sell ${launch.ticker}`
             : !hasSol
-              ? "Add Solana"
+              ? solWalletless
+                ? session.status === "no-session"
+                  ? "Sign in to trade"
+                  : // Settled with no address (/api/me failed, or the
+                    // profile has none and Privy produced none): say so
+                    // rather than "setting up" forever.
+                    wallet.ready || session.status === "error"
+                    ? "Wallet not connected"
+                    : "Setting up your wallet…"
+                : "Add Solana"
               : !trade.ready
                 ? "Connect wallet to trade"
                 : isPresale
@@ -3557,12 +3763,20 @@ export function TradePanel({
           min={0}
           max={15000}
           step={25}
-          value={amount}
-          onChange={(e) => setAmount(Number(e.target.value))}
+          // Mirrors the big figure (displayAmount): with a % chip armed the
+          // thumb sits on the chip's dollar slice, and dragging it hands
+          // sizing back to dollars — the chip clears, so the screen never
+          // shows one sizing while submit uses another.
+          value={Math.min(15000, displayAmount)}
+          onChange={(e) => {
+            setAmount(Number(e.target.value));
+            setPctPreset(null);
+            setAmountText(null);
+          }}
           aria-label="Amount in USD"
           className="h-2 w-full cursor-pointer appearance-none rounded-full outline-none [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#052e16] [&::-moz-range-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#052e16] [&::-webkit-slider-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(74,222,128,0.25)] [&::-webkit-slider-thumb]:transition"
           style={{
-            background: `linear-gradient(to right, #4ade80 ${(amount / 15000) * 100}%, #232723 ${(amount / 15000) * 100}%)`,
+            background: `linear-gradient(to right, #4ade80 ${(Math.min(15000, displayAmount) / 15000) * 100}%, #232723 ${(Math.min(15000, displayAmount) / 15000) * 100}%)`,
           }}
         />
         <div className="mt-1.5 flex items-center justify-between text-[11px] font-semibold tabular-nums text-[#8b938b]">
@@ -3573,12 +3787,22 @@ export function TradePanel({
             semi-expanded ticket's quick-populate row, same four figures,
             same placement under the amount, same face. Additive, like the
             dock's: 500 once → $500, again → $1,000, capped at the slider. */}
+        {!hidePresets && (
         <div className="flex shrink-0 items-center gap-1.5 pt-2" data-testid="tv2-trade-presets">
           {[50, 100, 250, 500].map((v) => (
             <button
               key={v}
               type="button"
-              onClick={() => setAmount((a) => Math.min(15000, a + v))}
+              onClick={() => {
+                // Adds to what the field shows (a chip's slice included) and
+                // returns sizing to dollars — the chip clears with it. The
+                // first set seeds the figure on screen; the updater adds to it
+                // (React applies both in order, one render).
+                setAmount(Math.round(displayAmount * 100) / 100);
+                setAmount((a) => Math.min(15000, a + v));
+                setPctPreset(null);
+                setAmountText(null);
+              }}
               data-testid={`tv2-trade-fill-${v}`}
               title={`Add $${v}`}
               className="h-9 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[13px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24] hover:text-green-200 active:scale-[0.97]"
@@ -3587,6 +3811,7 @@ export function TradePanel({
             </button>
           ))}
         </div>
+        )}
       </div>
 
       {/* Sell % presets — SELL TAB ONLY. `pctPreset` is read exclusively
@@ -3600,7 +3825,13 @@ export function TradePanel({
             <button
               key={p}
               type="button"
-              onClick={() => setPctPreset(p)}
+              onClick={() => {
+                // The chip now governs the submit; drop the typed dollars so
+                // the field shows the chip's slice (displayAmount), not both.
+                setPctPreset(p);
+                setAmount(0);
+                setAmountText(null);
+              }}
               className={cx(
                 "h-8 rounded-lg border text-[13px] font-bold tabular-nums transition",
                 pctPreset === p
@@ -3821,12 +4052,27 @@ function AuditCard() {
   const tiles: { label: string; value: string; hint?: string }[] = [
     {
       label: "Holders",
-      value: TOKEN.holders > 0 ? fmtCount(TOKEN.holders) : loading ? "…" : "—",
+      // The indexer count lags (0 until the janitor's next pass); when it
+      // has nothing yet, fall back to the on-chain list on this same page
+      // so the tile never reads "—" above a populated Holders tab. The
+      // route returns the top 20 only, so a full page reads "20+".
+      value:
+        TOKEN.holders > 0
+          ? fmtCount(TOKEN.holders)
+          : !sample && rows.length > 0
+            ? rows.length >= 20
+              ? `${rows.length}+`
+              : String(rows.length)
+            : loading
+              ? "…"
+              : "—",
       hint: "Distinct wallets holding a non-zero balance, counted on-chain.",
     },
     {
       label: "Top 10",
-      value: top10Pct != null ? `${top10Pct.toFixed(1)}%` : loading ? "…" : "—",
+      // 2 dp — the Holders tab and its rows use the same precision, so the
+      // two readouts of one number can't disagree (99.99 ≠ "100.0").
+      value: top10Pct != null ? `${top10Pct.toFixed(2)}%` : loading ? "…" : "—",
       hint: "Share of circulating supply held by the 10 largest wallets (the bonding-curve vault is excluded).",
     },
     {
@@ -3835,7 +4081,7 @@ function AuditCard() {
       // return an empty list with no error. If the creator wallet was not
       // POSITIVELY OBSERVED we say so — rendering "0.0%" would turn missing
       // evidence into a reassuring claim that the dev holds nothing.
-      value: dev ? `${dev.supplyPct.toFixed(1)}%` : loading ? "…" : "—",
+      value: dev ? `${dev.supplyPct.toFixed(2)}%` : loading ? "…" : "—",
       hint: dev
         ? "Share of circulating supply held by the creator wallet."
         : "The creator wallet wasn't in the top 20 holders, so its share is unknown — not necessarily zero.",

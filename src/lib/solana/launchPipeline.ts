@@ -317,8 +317,19 @@ export async function runFairLaunchPipeline(
       message: "The first-buy amount must be 0 (skip) or a positive SOL amount.",
     });
   }
-  const split = input.split;
-  const teamWallet = input.teamWallet?.trim() || null;
+  // Big Red MUTES the team share (founder 2026-11-15): the form folds it into
+  // the dev and clears the wallet, and this is the same fold for any caller
+  // that is not the form — nothing signs a Big Red launch with team above 0.
+  // The wallet goes with the share (validateLaunchSplit refuses one without
+  // the other). Client-side by design: the split locks at create and Big Red
+  // arms after, so a program rule would break the team markets already live.
+  // Folded only when the team share is a whole number of bps: anything else
+  // is left as given, for validateLaunchSplit below to refuse.
+  const split =
+    input.bigRed && Number.isInteger(input.split.teamBps) && input.split.teamBps >= 0
+    ? { ...input.split, teamBps: 0, devBps: input.split.devBps + input.split.teamBps }
+    : input.split;
+  const teamWallet = input.bigRed ? null : input.teamWallet?.trim() || null;
   const marketing = input.marketing && input.marketing.bps > 0 ? input.marketing : null;
   const hourUtc = split.holdersBps > 0 ? input.hourUtc : NO_GOLD_HOUR;
   const pairMarket = isPairMarket(input.quoteAssetKey);
@@ -353,6 +364,25 @@ export async function runFairLaunchPipeline(
           message: `"${sl.wallet}" is not a Solana wallet address — resolve the @handle, or paste the address.`,
         });
       }
+    }
+  }
+
+  // ── Links: refuse what the metadata route would refuse, BEFORE a mint is claimed ──
+  // The route runs isValidUrl on every link and answers VALIDATION_FAILED,
+  // which is terminal — but it runs in step 4, after the chain confirmed. A
+  // mistyped website therefore used to leave a live, paid-for coin with no
+  // name, art or links (e2e sweep 2026-11-17). Same shape rule, checked here.
+  for (const [label, url] of [
+    ["website", input.socials.website],
+    ["X link", input.socials.twitter],
+    ["Telegram link", input.socials.telegram],
+  ] as const) {
+    if (url && !isLaunchLinkShape(url)) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "BAD_SOCIAL_URL",
+        message: `That ${label} isn't a valid link — fix it or leave it empty, then launch.`,
+      });
     }
   }
 
@@ -640,8 +670,12 @@ export async function runFairLaunchPipeline(
   // a failed launch that succeeded, and the retry it invites cannot re-create
   // an `init`ed mint. The vault is simply not yet armed — configure_big_red
   // can be sent again from the dashboard — and the form says exactly that.
-  // The metadata write below still runs with bigRedButton = true so the
-  // dashboard shows the Big Red panel the fix lives in.
+  // The metadata write below records Big Red (bigRedButton,
+  // bigRedBuybackBps) ONLY when this step confirmed: the board, the live feed
+  // and the badge read that row, and a failed arm advertised as armed at the
+  // form's split was the e2e sweep's 2026-11-17 finding. The dashboard's Big
+  // Red panel reads the chain and stays reachable from Manage; arming it there
+  // POSTs /api/launchpad/[mint]/bigred, which syncs the row.
   let bigRedOutcome: LaunchPipelineResult["bigRed"];
   if (bigRed) {
     onStep?.("configuring-big-red");
@@ -766,7 +800,8 @@ export async function runFairLaunchPipeline(
       // The Golden Hour only when holders have a share — persisted as
       // `goldHourUtc`, null otherwise (the chain holds NO_GOLD_HOUR).
       goldHourUtc: split.holdersBps > 0 ? hourUtc : undefined,
-      bigRed,
+      // Only an ARMED Big Red is recorded (step 3b above).
+      bigRed: bigRedOutcome && "signature" in bigRedOutcome ? bigRed : undefined,
       quoteAssetKey: input.quoteAssetKey,
       whitelist: input.whitelist,
       agent: input.agent,
@@ -958,6 +993,27 @@ async function recordCuratedPublish(mint: string, signature: string): Promise<bo
       body: JSON.stringify({ signature }),
     });
     return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** The metadata route's link rule (isValidUrl in
+ *  src/app/api/launchpad/metadata/route.ts): parses as a URL, with a host,
+ *  once a bare value is given https://. Exported so the forms can disable
+ *  their submit on the same rule rather than learn it after signing.
+ *
+ *  STRICTER than the route on purpose: this runs in the browser, and
+ *  Chromium's URL parser accepts values Node's refuses — "not a url!!"
+ *  parses there with hostname "not%20a%20url!!", while the route (Node)
+ *  throws and answers VALIDATION_FAILED after the coin is live. So no
+ *  whitespace anywhere, and the host must be plain [A-Za-z0-9._-] (an IDN
+ *  host arrives punycoded, which passes), which both parsers agree on. */
+export function isLaunchLinkShape(s: string): boolean {
+  if (/\s/.test(s)) return false;
+  try {
+    const u = new URL(s.startsWith("http") ? s : `https://${s}`);
+    return !!u.hostname && /^[A-Za-z0-9._-]+$/.test(u.hostname);
   } catch {
     return false;
   }

@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SigmaPool } from "./liquidityMock";
+import { feeLabel } from "@/lib/launchpad/fees";
 
 type Mode = "volume" | "liquidity";
 type TF = "15m" | "1h" | "4h" | "1d" | "1w";
@@ -142,8 +143,14 @@ export function PoolChartModal({
             <span className="text-[16px] font-extrabold tracking-tight text-white">
               {pool.ticker} <span className="text-ink-500">/</span> {pool.quote}
             </span>
-            <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[11px] font-bold text-ink-300">
-              {(pool.feeBps / 100).toFixed(2)}%
+            {/* The LP fee — the same figure and tooltip as the pool row's
+                badge (pool.feeBps is the whole DEX fee on real pools and a
+                fixture tier on demo ones, so it disagreed with the row). */}
+            <span
+              className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[11px] font-bold text-ink-300"
+              title={`LP fee — your share of the ${feeLabel(pool.dexFeeBps)} DEX trade fee`}
+            >
+              {feeLabel(pool.lpFeeBps)} LP
             </span>
           </div>
           <button

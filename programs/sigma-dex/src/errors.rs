@@ -78,4 +78,7 @@ pub enum DexError {
     // ── init_pool idempotency (review 2026-11-01) — APPENDED. ──
     #[msg("a pre-existing pool token account is not a clean vault for this pool (mint, owner, program, delegate or close authority)")]
     PoolTokenAccountTampered,
+    // ── Reserve-derived fee tier (2026-11-15) — APPENDED. 6034. ──
+    #[msg("the fee tier is computed on every swap from the pool's own reserves and the mint's supply: it cannot be set, and no stored flag prices a trade")]
+    TierIsReserveDerived,
 }

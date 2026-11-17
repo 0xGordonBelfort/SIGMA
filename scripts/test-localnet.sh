@@ -206,7 +206,10 @@ fi
 # both of those must be on the same validator. mpl-core is not ours: it is loaded
 # below from tests/fixtures/mpl_core.so, a `solana program dump` of the devnet
 # build the app mints against (2026-11-14, sha256 7e033fd2…67cf7).
-PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty sigma_zerocap sigma_nft_auction)
+# sigma_fee_sharing joined 2026-11-15 (fee sharing): it CPIs the launchpad's
+# hand_over_creator_fees and both venues' claim_fee_vault, and the launchpad and
+# the DEX pin its id, so tests/fee-sharing.ts needs all three on one validator.
+PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty sigma_zerocap sigma_nft_auction sigma_fee_sharing)
 PROGRAMS=()
 for NAME in "${PROGRAM_NAMES[@]}"; do
   IDL="target/idl/${NAME}.json"

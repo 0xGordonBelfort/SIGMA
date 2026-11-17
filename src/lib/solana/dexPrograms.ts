@@ -128,6 +128,12 @@ function poolQuotePda(mint: PublicKey): PublicKey {
   )[0];
 }
 
+/** The same PDA, exported for readers: a pool is a quote/pair pool exactly
+ *  when this account holds data (the program tests `data_is_empty()`). */
+export function deriveDexPoolQuote(mint: PublicKey): PublicKey {
+  return poolQuotePda(mint);
+}
+
 /** ["pool_quote_vault", mint] — where a quote pool holds its pair asset. */
 export function deriveDexPoolQuoteVault(mint: PublicKey): PublicKey {
   return PublicKey.findProgramAddressSync(

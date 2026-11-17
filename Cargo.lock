@@ -1532,6 +1532,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sigma-fee-sharing"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "sigma-dex",
+ "sigma-launchpad",
+]
+
+[[package]]
 name = "sigma-gold"
 version = "0.1.0"
 dependencies = [

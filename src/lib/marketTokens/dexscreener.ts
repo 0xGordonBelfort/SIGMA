@@ -120,7 +120,12 @@ export const MAX_LIQUIDITY_TO_MCAP = 0.9;
  *  about the whole of Bitcoin — on $7M of liquidity. No real asset is
  *  above this line, so a figure that crosses it is a data fault, not a
  *  discovery. Rejecting beats printing it. */
-export const MAX_PLAUSIBLE_MCAP_USD = 3e12;
+export const MAX_PLAUSIBLE_MCAP_USD = 1e12;
+// Lowered from 3e12 (2026-11-17): a broken Raydium "PYTH" pair printed a
+// $2,027,289,590,176 cap (price $257 on $189M of liquidity, 10,738× — under
+// the ratio guard below) on the Trenches trending list. No asset traded on
+// a DEX is anywhere near $1T (ETH, the largest, is well under half of it),
+// so the bar still sits far above every real row.
 
 /** ⚠️ THE GUARD THAT ACTUALLY CATCHES A BAD SUPPLY FIGURE.
  *

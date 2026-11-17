@@ -56,9 +56,14 @@ export default function LandingPage() {
         {/* Hero */}
         <div className="flex flex-1 flex-col items-center justify-center px-6 pb-[84px] text-center">
           {/* Tagline */}
-          <div className="inline-block px-[22px] text-left uppercase">
-            <div className="mb-px text-[31px] font-black leading-none tracking-[0.02em]">THE</div>
-            <div className="whitespace-nowrap text-[46px] font-black leading-none tracking-[0.005em]">
+          {/* One scale factor for the whole block: the 46px line is ~10em wide, so
+              below ~560px both lines shrink together to fit the viewport. */}
+          <div
+            className="inline-block px-[22px] text-left uppercase"
+            style={{ ["--hero-fs" as string]: "min(46px, calc((100vw - 96px) / 10.2))" }}
+          >
+            <div className="mb-px text-[length:calc(var(--hero-fs)*31/46)] font-black leading-none tracking-[0.02em]">THE</div>
+            <div className="whitespace-nowrap text-[length:var(--hero-fs)] font-black leading-none tracking-[0.005em]">
               SOCIAL <span className="text-[#4ade80]">Σ</span>XCHANGE<span className="text-[#4ade80]">.</span>
             </div>
           </div>

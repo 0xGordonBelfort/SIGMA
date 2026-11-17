@@ -20,5 +20,8 @@ export const metadata = {
 
 export default function AuditPage() {
   if (process.env.NODE_ENV !== "development") notFound();
-  return <AuditClient findings={FINDINGS} meta={AUDIT_META} />;
+  // AUDIT_META.counts is a getter, and React refuses non-plain objects across
+  // the Server→Client boundary. Spreading reads it into a plain property.
+  const meta = { ...AUDIT_META, counts: AUDIT_META.counts };
+  return <AuditClient findings={FINDINGS} meta={meta} />;
 }

@@ -54,6 +54,33 @@ import { isValidSolana } from "@/lib/wallets";
 import type { PrivyChainType, SigmaChain } from "@/lib/wallets/chains";
 import { isValidAddressFor } from "@/lib/wallets/chains";
 import { findDisplayWallet } from "@/lib/privy/selectWallet";
+import { toast } from "@/lib/ui/toast";
+
+/**
+ * Addresses the PATCH /api/me embedded-wallet backfill has already been sent
+ * for, this page load. Shared by every useSigmaWallet() instance on purpose
+ * (see the backfill effect).
+ */
+const backfillAttempted = new Set<string>();
+/**
+ * Addresses whose backfill already hit one 5xx/network failure. The first
+ * such failure releases the guard for exactly one more try; a second keeps
+ * it, so a persistent 5xx cannot turn into a storm across instances.
+ */
+const backfillRetried = new Set<string>();
+function releaseBackfillOnce(address: string) {
+  if (backfillRetried.has(address)) return;
+  backfillRetried.add(address);
+  backfillAttempted.delete(address);
+}
+
+/**
+ * A fundWallet that cannot open anything: the SDK chunk is not loaded (or
+ * failed), or Privy is not ready, so the snapshot's fundWallet is a no-op
+ * stub. tryFundWallet checks membership so Deposit falls back to
+ * FundWalletModal instead of "succeeding" silently.
+ */
+const INERT_FUND_WALLET = async () => {};
 
 const NOT_READY: SigmaWallet = {
   ready: false,
@@ -63,7 +90,7 @@ const NOT_READY: SigmaWallet = {
   canSign: false,
   usdcBalance: null,
   solBalance: null,
-  fundWallet: async () => {},
+  fundWallet: INERT_FUND_WALLET,
   importExternalWallet: async () => {},
   connectViaWalletConnect: async () => {},
   refresh: async () => {},
@@ -210,12 +237,12 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
    *     idle/loading/no-session/error, so a failed lookup cannot be
    *     mistaken for an empty column;
    *   • only when Privy actually has an address;
-   *   • at most one attempt per address per page load.
+   *   • one attempt per address per page load, plus at most one retry
+   *     after a 5xx or network failure (shared across all instances).
    * PATCH /api/me re-validates the address server-side and answers 409 on a
    * unique collision, so the worst case is a no-op.
    */
-  const backfilledRef = useRef<string | null>(null);
-  // Separate from backfilledRef so a rejected address is warned about once,
+  // Separate from backfillAttempted so a rejected address is warned about once,
   // not once per render, and never blocks a later valid one.
   const rejectedAddrRef = useRef<string | null>(null);
   useEffect(() => {
@@ -224,7 +251,10 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
     if (chain !== "solana") return;
     if (!privyAddress) return;
     if (session.status !== "resolved" || session.address) return;
-    if (backfilledRef.current === privyAddress) return;
+    // MODULE-level, not a ref: useSigmaWallet is mounted by dozens of
+    // components, and a per-instance ref let every one of them PATCH the same
+    // address — 414 400s (WALLET_NOT_ATTESTED) in one /streams load (e2e F6).
+    if (backfillAttempted.has(privyAddress)) return;
     // embeddedWalletAddress is validated as Solana base58 server-side, so
     // posting anything else is a guaranteed 400. Privy hands out EVM
     // wallets too, and when its Solana config was mis-nested it handed out
@@ -243,8 +273,7 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
       }
       return;
     }
-    backfilledRef.current = privyAddress;
-    let cancelled = false;
+    backfillAttempted.add(privyAddress);
     void fetch("/api/me", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
@@ -252,7 +281,8 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
       body: JSON.stringify({ embeddedWalletAddress: privyAddress }),
     })
       .then(async (res) => {
-        if (cancelled) return;
+        // No unmount bail-out: only one instance ever sends this, so the
+        // success note must land even if that component has gone.
         if (!res.ok) {
           // Previously a silent `return`. A rejected link is the difference
           // between an account that earns diamonds and one that silently
@@ -262,21 +292,21 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
             `[sigma-wallet] linking the embedded wallet failed (${res.status})`,
             body.slice(0, 200)
           );
-          // Allow a later attempt: the address itself may be fine and the
-          // failure transient (a 409 is answered by the UI, not retried).
-          if (res.status >= 500) backfilledRef.current = null;
+          // A 4xx (WALLET_NOT_ATTESTED until /api/wallets/link succeeds,
+          // 409 on a collision) is NOT retried this page load — retrying is
+          // exactly the storm. A 5xx may be transient: allow ONE later try
+          // (releaseBackfillOnce), never more.
+          if (res.status >= 500) releaseBackfillOnce(privyAddress);
           return;
         }
         noteEmbeddedWalletBackfilled(privyAddress);
       })
       .catch(() => {
-        // Never block a wallet surface on the repair; the next page load
+        // Never block a wallet surface on the repair; one more try is
+        // allowed this load (releaseBackfillOnce), then the next page load
         // retries, and the address is still usable from Privy meanwhile.
-        backfilledRef.current = null;
+        releaseBackfillOnce(privyAddress);
       });
-    return () => {
-      cancelled = true;
-    };
   }, [chain, privyAddress, session.status, session.address]);
 
   // Privy not configured at all. The stored profile address is still the
@@ -314,7 +344,9 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
     canSign,
     usdcBalance,
     solBalance,
-    fundWallet: async () => {
+    // Until the SDK has loaded and Privy is ready, the snapshot's fundWallet
+    // is the provider's no-op stub; hand out the marked inert one instead.
+    fundWallet: !privyReady || sdkStatus !== "loaded" ? INERT_FUND_WALLET : async () => {
       if (!address) {
         // Privy's on-ramp needs a destination, so there is genuinely nothing
         // to open here — but the bare `return` used to make this the quietest
@@ -346,4 +378,27 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
     },
     refresh: loadBalances,
   };
+}
+
+/**
+ * Open Privy's Solana on-ramp for this wallet, never throwing.
+ *
+ * Every Deposit / Fund control used to fire `void wallet.fundWallet()`, and
+ * when the on-ramp refused ("Wallet funding is not enabled", or no address)
+ * the rejection was uncaught and the click did nothing visible (e2e F2/F4).
+ * Returns true when the on-ramp opened; false after toasting, so the caller
+ * can fall back to FundWalletModal's send-crypto address.
+ */
+export async function tryFundWallet(wallet: SigmaWallet): Promise<boolean> {
+  if (!wallet.address) return false;
+  // SDK not loaded / Privy not ready: nothing can open, so fall back quietly.
+  if (wallet.fundWallet === INERT_FUND_WALLET) return false;
+  try {
+    await wallet.fundWallet();
+    return true;
+  } catch (err) {
+    console.warn("[sigma-wallet] fundWallet failed", err);
+    toast("Card top-up isn't available right now. Send SOL or USDC to your address instead.");
+    return false;
+  }
 }

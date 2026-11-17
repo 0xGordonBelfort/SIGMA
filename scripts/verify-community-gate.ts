@@ -1257,8 +1257,27 @@ async function main() {
         if (ts.isFunctionDeclaration(n) && n.name?.text === "entryToTv2Token") tvFn = n;
       });
       check(tvFn !== null, "entryToTv2Token is found in its own module");
+      // The body names one module-local helper, creatorHandleOf (sweep [14]
+      // [100], 2026-11-17: the ticket's creator handle is the creator's
+      // resolved @username, never the creator WALLET). Lifting the body alone
+      // threw "creatorHandleOf is not defined", so the helper is lifted from
+      // the SAME module and handed in beside the fixture — the real helper,
+      // with the real isValidMintParam it imports, not a stub.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let handleFn: any = null;
+      walk7(tvSf, (n) => {
+        if (ts.isFunctionDeclaration(n) && n.name?.text === "creatorHandleOf") handleFn = n;
+      });
+      check(
+        handleFn !== null && (tvFn ? /\bcreatorHandleOf\(r\)/.test(tvFn.body.getText(tvSf)) : false),
+        "  └ and its creator handle comes from the module's own creatorHandleOf"
+      );
+      const handleOf = handleFn ? compile(["r", "isValidMintParam"], handleFn.body.getText(tvSf)) : null;
+      const creatorHandleOf = (r: unknown) => (handleOf ? handleOf(r, isValidMintParam) : null);
       const FIXTURE = "the demo fixture's own value";
-      const toTv2 = tvFn ? compile(["entry", "TV2_DEMO_TOKEN"], tvFn.body.getText(tvSf)) : null;
+      const toTv2Lifted = tvFn ? compile(["entry", "TV2_DEMO_TOKEN", "creatorHandleOf"], tvFn.body.getText(tvSf)) : null;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const toTv2 = toTv2Lifted ? (entry: any, fixture: any) => toTv2Lifted(entry, fixture, creatorHandleOf) : null;
       const view = code7("src/components/launchpad/tradeViewV2/tokenContext.tsx");
       check(/communityChat: l\.chatEnabled !== false,/.test(view), "  └ the trading view reads communityChat as `launch.chatEnabled !== false` (only the explicit opt-out is off)");
       const boardRow = (community: unknown) => ({
@@ -1306,6 +1325,46 @@ async function main() {
         wrong.length === 0,
         "  └ EXECUTED: a board row's chatEnabled rides onto entry.launch and through entryToTv2Token to the ticket — chat off reads off, on reads on, absent stays absent (on), and the demo fixture's value never leaks through",
         wrong.join("; ")
+      );
+      // The same lifted mapper, on the creator: a known @username wins, a
+      // fixture/board handle is kept, a wallet-only creator (the creator
+      // WALLET is what serializeForCard puts in `creator`) has no handle — the
+      // view then shows the short address with no @, no Follow, no badge probe.
+      {
+        const who: string[] = [];
+        const creatorCases: [string, Record<string, unknown>, string | null][] = [
+          ["a board handle", {}, "kira"],
+          ["a wallet-only creator", { creator: SOL_WALLET }, null],
+          ["an anon creator", { creator: "anon" }, null],
+          ["a resolved @username over the wallet", { creator: SOL_WALLET, creatorUsername: "e2ebot" }, "e2ebot"],
+          ["a joined launch with no account", { creator: SOL_WALLET, creatorUsername: null }, null],
+        ];
+        for (const [label, over, want] of creatorCases) {
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const entry = mapApiTokenToEntry(boardRow(null) as any);
+            const e2 = { ...entry, launch: { ...entry.launch, ...over } };
+            const tv2 = toTv2 ? toTv2(e2, { launch: {}, creator: { handle: "fixture", displayName: "fixture" } }) : null;
+            const got = [tv2?.creator?.handle, tv2?.creator?.displayName, tv2?.creator?.wallet];
+            const wantWallet = (over.creator as string | undefined) ?? entry.launch.creatorWallet ?? entry.launch.creator;
+            const wanted = [want, want, entry.launch.creatorWallet ?? wantWallet];
+            if (JSON.stringify(got.map(String)) !== JSON.stringify(wanted.map(String))) who.push(`${label}: got ${got.map(String).join("/")}, want ${wanted.map(String).join("/")}`);
+          } catch (e) {
+            who.push(`${label}: threw ${(e as Error).message}`);
+          }
+        }
+        check(
+          who.length === 0,
+          "  └ EXECUTED: the ticket's creator handle is the resolved @username when known, the board's handle otherwise, and none for a wallet-only or anon creator (the wallet stays on creator.wallet; the fixture's handle never leaks)",
+          who.join("; ")
+        );
+      }
+      check(
+        /\.\.\.\(row\.createdBy !== undefined[\s\S]{0,120}creatorUsername: row\.createdBy\?\.username \?\? null,[\s\S]{0,80}creatorAvatarUrl: row\.createdBy\?\.avatarUrl \?\? null,/.test(code7("src/lib/launchpad/serialize.ts")) &&
+          ["src/app/api/launchpad/live/route.ts", "src/app/api/launchpad/[mint]/route.ts"].every((f) =>
+            /createdBy:\s*\{\s*select:\s*\{\s*username:\s*true,\s*avatarUrl:\s*true\s*\}\s*\}/.test(code7(f))
+          ),
+        "  └ serializeForCard carries creatorUsername / creatorAvatarUrl when the read joined createdBy, and /live and /[mint] join it"
       );
     }
   }

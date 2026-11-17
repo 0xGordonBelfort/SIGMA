@@ -128,6 +128,10 @@ section("§D  Item 23 — the four presets, the semi's row");
   check("the buttons wear the semi's exact face (class string byte-identical)", !!cls(tv2, "tv2-trade-fill-") && cls(tv2, "tv2-trade-fill-") === cls(semi, "dock-semi-trade-fill-"), `${cls(tv2, "tv2-trade-fill-")}\n      vs ${cls(semi, "dock-semi-trade-fill-")}`);
   check("…in the same row geometry", /className="flex shrink-0 items-center gap-1\.5 pt-2" data-testid="tv2-trade-presets"/.test(tv2) && /<div className="flex shrink-0 items-center gap-1\.5 pt-2">\s*\{\[50, 100, 250, 500\]\.map/.test(semi));
   check("the semi's row is unchanged (same four figures)", /\[50, 100, 250, 500\]\.map\(\(v\) => \(/.test(semi));
+  // e2e sweep 2026-11-17 finding 50: the drawer mounted TradePanel's row AND
+  // its own — two rows. ONE row per surface: the drawer suppresses the
+  // ticket's (hidePresets) and keeps its own, fed through populate.
+  check("…rendered ONCE in the drawer: TradePanel's row is suppressible and the semi suppresses it, feeding its own through populate", /\{!hidePresets && \(\s*<div className="flex shrink-0 items-center gap-1\.5 pt-2" data-testid="tv2-trade-presets">/.test(tv2) && /<TradePanel\s+controlsSize="lg"\s+populate=\{tradeFill\}\s+hidePresets\s/.test(semi) && (semi.match(/<TradePanel\b/g) ?? []).length === 1);
 }
 
 // ─────────────────────────────────────────────────────────────────────────

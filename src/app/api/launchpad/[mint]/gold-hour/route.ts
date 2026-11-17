@@ -12,6 +12,15 @@
 // source of truth about when the creator leg drops, and every surface that
 // reads this column instead of the chain would then be wrong.
 //
+// HANDED-OVER COINS NEED NO GUARD HERE (2026-11-16, D4). On Solana the Gold
+// program freezes the hour when the creator fees are handed over
+// (`HourFrozenAtHandover`), so the chain's hour can no longer move — and this
+// route only ever records the hour the chain holds. Re-mirroring that frozen
+// hour (the dashboard's "Sync to Sigma" after a failed mirror) is still
+// correct and must keep working; a request for any other hour is already a
+// HOUR_MISMATCH. Refusing handed-over mints here would add nothing the chain
+// does not enforce and would strand a stale column.
+//
 // Only the launch's creator (TokenLaunch.createdById) may write it: the chain
 // already refuses a stranger's `set_gold_hour`, and this keeps the mirror to
 // the same signer.

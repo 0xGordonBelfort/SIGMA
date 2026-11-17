@@ -29,6 +29,7 @@ import {
   type TerminalTab,
 } from "@/components/launchpad/terminalData";
 import { TERMINAL_ENDPOINTS } from "./fieldMap";
+import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
 import { communityTokenDecimals, rawToTokenAmount } from "@/lib/communities/format";
 
 export type TerminalDataSourceMode = "mock" | "live";
@@ -66,10 +67,14 @@ const SOL_USD_FALLBACK = 152;
  * token pages, the WALLET for account pages. Do not hand-build these URLs
  * inline in components. */
 export const terminalLinks = {
-  /** Solscan token page — keyed by the contract (mint) address. */
-  solscanToken: (mint: string) => `https://solscan.io/token/${mint}`,
+  /** Solscan token page — keyed by the contract (mint) address. Carries the
+   *  app's cluster (`?cluster=devnet` off mainnet), or a devnet mint opens a
+   *  "not found" mainnet page. */
+  solscanToken: (mint: string) =>
+    `https://solscan.io/token/${mint}${EXPLORER_CLUSTER_PARAM}`,
   /** Solscan account page — keyed by a wallet address (dev/creator). */
-  solscanAccount: (wallet: string) => `https://solscan.io/account/${wallet}`,
+  solscanAccount: (wallet: string) =>
+    `https://solscan.io/account/${wallet}${EXPLORER_CLUSTER_PARAM}`,
   /** Pump.fun coin page — keyed by the contract (mint) address. */
   pumpFun: (mint: string) => `https://pump.fun/${mint}`,
   /** Creator X/Twitter — prefer the stored URL, else derive from handle. */

@@ -24,6 +24,8 @@
 // keeps the bundle lean.
 
 import { useEffect, useRef, useState } from "react";
+import { isValidMintParam } from "@/lib/launchpad/mintParam";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
 export type ChartRange =
   | "1m"
@@ -99,7 +101,12 @@ export function useTokenChart({
   points = 48,
   refreshMs = 30_000,
 }: UseTokenChartOpts): TokenChartState {
-  const cacheKey = mint ? `${mint}:${range}:${points}` : null;
+  // Only ids the chart route can answer: a base58 mint, a 0x address, or a
+  // board fixture (answered with the empty shape). Anything else — e.g. a
+  // `<chain>:<addr>` market key — is a guaranteed 400 BAD_MINT, re-fired on
+  // every refresh tick (e2e N1), so it is treated like no mint at all.
+  const chartable = !!mint && (isValidMintParam(mint) || isFixtureMint(mint));
+  const cacheKey = chartable ? `${mint}:${range}:${points}` : null;
   const [state, setState] = useState<TokenChartState>(() => {
     if (!cacheKey) return EMPTY;
     return cache.get(cacheKey)?.state ?? { ...EMPTY, loading: true };

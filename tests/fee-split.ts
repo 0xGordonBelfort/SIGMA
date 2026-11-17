@@ -105,6 +105,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
 import { feeVaultPda, pushFeeVaults } from "./lib/fee-vaults";
+import { buyToReach, ceilBps, isLargeCap, lineSolReserves, mintSupply } from "./lib/dex-tier";
 
 // One commitment for every read, write and preflight — see tests/gold.ts.
 const envProvider = anchor.AnchorProvider.env();
@@ -180,6 +181,8 @@ const vaultTokenPda = (mint: PublicKey) => lp([seed("vault"), mint.toBuffer()]);
 const vaultAuthPda = (mint: PublicKey) => lp([seed("vault"), mint.toBuffer(), seed("auth")]);
 const bigRedVaultPda = (mint: PublicKey) => lp([seed("bigred"), mint.toBuffer()]);
 const bigRedStatePda = (mint: PublicKey) => lp([seed("bigred_state"), mint.toBuffer()]);
+/** ["creator_handoff", mint] — `migrate`'s 20th account; holds a record only once the creator leg is handed to fee sharing. */
+const creatorHandoffPda = (mint: PublicKey) => lp([seed("creator_handoff"), mint.toBuffer()]);
 const bigRedQuoteVaultPda = (mint: PublicKey) => lp([seed("bigred_vault"), mint.toBuffer()]);
 const quoteConfigPda = (mint: PublicKey) => lp([seed("quote"), mint.toBuffer()]);
 const quoteVaultPda = (mint: PublicKey) => lp([seed("quote_vault"), mint.toBuffer()]);
@@ -463,7 +466,7 @@ async function waitPastSnipeWindow(mint: PublicKey) {
 const setGoldHour = (mint: PublicKey, signer: Keypair, hourUtc: number) =>
   gold.methods
     .setGoldHour(hourUtc)
-    .accountsPartial({ config: goldConfigPda(mint), creator: signer.publicKey })
+    .accountsStrict({ config: goldConfigPda(mint), creator: signer.publicKey, creatorHandoff: creatorHandoffPda(mint) })
     .signers([signer])
     .rpc(TX);
 const fetchSplit = (mint: PublicKey) => lpAccount.launchSplit.fetch(splitPda(mint), "confirmed");
@@ -1292,6 +1295,9 @@ async function graduateAndMigrate(payer: Keypair, m: PublicKey) {
       payer: wallet.publicKey, systemProgram: SystemProgram.programId,
       // Migrate::treasury, APPENDED LAST (review 2026-11-01).
       treasury: platformTreasury,
+      // Migrate::creator_handoff, APPENDED LAST (fee sharing, 2026-11-15): the
+      // ["creator_handoff", mint] slot — empty unless the creator leg was handed over.
+      creatorHandoff: creatorHandoffPda(m),
     })
     .instruction();
   await withGoldHook(ix, m, vaultTokenPda(m), poolToken, vaultAuthPda(m));
@@ -1443,7 +1449,7 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     assert.equal(sp.trader.toBase58(), trader.publicKey.toBase58());
     assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived].map(String), ["1000000", "2000000", "2000000", "0"]);
     // The event's books close with SplitPaid.holders: amount_in − Σ fee fields = principal + holders.
-    assert.equal(ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee - sp.holders, AMM_SWAP_LAMPORTS - dexBps(AMM_SWAP_LAMPORTS, DEFAULT_DEX_FEE_BPS));
+    assert.equal(ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee - sp.holders, AMM_SWAP_LAMPORTS - ceilBps(AMM_SWAP_LAMPORTS, DEFAULT_DEX_FEE_BPS));
   });
 
   it("the app's shape: the team's DEX fee vault in the NAMED referrer slot, the split in the remaining accounts — the same figures", async () => {
@@ -1579,5 +1585,63 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     // (+ any vault rent top-up, which the seller's amount_out already gave up); the LP leg stayed.
     const left = big(p0.solReserves) - big(p1.solReserves);
     assert.equal(left, ev.amountOut + sp.team + sp.dev + sp.holders + houseFee + teamTop + creatorTop, "sol leaving the pool = seller + the three cuts + house (+ top-ups)");
+  });
+
+  // ── THE SPLIT FOLLOWS THE RESERVE-DERIVED TIER (founder, 2026-11-15) ──
+  // The split is a RATIO of whatever gross creator leg the tier carries: 50
+  // bps STANDARD, 5 bps LARGE. The tier is no longer a stored flag — the DEX
+  // computes it per swap from the pool's pre-trade reserves and the mint's
+  // live supply — so the LARGE leg is reached here by BUYING the pool across
+  // the 170,455 SOL line.
+  //
+  // ⚠️ IN ITS OWN describe, DEFINED LAST, AND THAT IS LOAD-BEARING: mocha runs
+  // a suite's own `it`s BEFORE its nested describes, so as a plain `it` here
+  // this ran ahead of "inside the hour on the AMM" and left that block a
+  // LARGE-tier pool (its 2,000,000 waiver became 200,000). It moves the pool
+  // for good, so it must be the last thing this fixture does.
+  describe("the split pool follows the reserve-derived tier (LAST — it carries the pool over the line for good)", () => {
+  it("the split pool follows the tier: the buy that crosses the line divides the STANDARD 50-bps leg 10/20/20; the next 1 SOL swap divides the LARGE 5-bps leg — team 100,000 · holders 200,000 · dev 200,000 · house 500,000 · lp 2,000,000", async () => {
+    const { mint, team } = f;
+    const whale = Keypair.generate();
+    for (let i = 0; i < 5; i++) await fund(whale.publicKey, 500);
+    await ensureAta(whale, mint);
+    const state = async () => {
+      const p = await dexAccount.pool.fetch(pool, "confirmed");
+      const supply = await mintSupply(connection, mint);
+      const solRes = big(p.solReserves);
+      const tokRes = big(p.tokenReserves);
+      return { p, supply, solRes, tokRes, large: isLargeCap(supply, solRes, tokRes) };
+    };
+    const s0 = await state();
+    assert.isFalse(s0.large, "fixture: under the line");
+    const crossing = buyToReach(s0.solRes, lineSolReserves(s0.supply, s0.solRes, s0.tokRes) + 4_000_000_000n);
+    const houseA = await lamportsOf(dexTreasury);
+    const goldA = await lamportsOf(goldVaultPda(mint));
+    const a = await ammSwap(whale, crossing, true, splitAndTeam());
+    const evA = swapEventOf(a.logs);
+    const spA = dexSplitPaidOf(a.logs);
+    const cutsA = dexCutsOf(dexGrossLegOf(crossing), TEN_TWENTY_TWENTY);
+    assert.deepEqual([spA.team, spA.dev, spA.holders, spA.waived], [cutsA.team, cutsA.dev, cutsA.holders, 0n], "the crossing buy is charged the PRE-TRADE tier: the STANDARD 50-bps leg, 10/20/20");
+    assert.equal((await lamportsOf(dexTreasury)) - houseA, dexBps(crossing, STD_HOUSE_FEE_BPS), "Sigma's STANDARD 60");
+    assert.equal((await lamportsOf(goldVaultPda(mint))) - goldA, cutsA.holders);
+    assert.equal(evA.creatorFee + evA.referralFee + evA.houseFee + evA.lpFee + spA.holders, ceilBps(crossing, DEFAULT_DEX_FEE_BPS), "1.30%, the total rounded up, the LP leg absorbing the remainder");
+    const s1 = await state();
+    assert.isTrue(s1.large, "the pool's own reserves now put it in the LARGE tier");
+    assert.isFalse(s1.p.largeCap, "with the stored flag still false");
+
+    const teamVault = vaultOf(team.publicKey, DEX_ID);
+    const team0 = await lamportsOf(teamVault);
+    const gold0 = await lamportsOf(goldVaultPda(mint));
+    const house0 = await lamportsOf(dexTreasury);
+    const b = await ammSwap(trader, AMM_SWAP_LAMPORTS, true, splitAndTeam());
+    const ev = swapEventOf(b.logs);
+    const sp = dexSplitPaidOf(b.logs);
+    assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived].map(String), ["100000", "200000", "200000", "0"], "the LARGE tier's 5-bps leg (500,000), by the same locked ratio");
+    assert.equal(((await lamportsOf(teamVault)) - team0).toString(), "100000");
+    assert.equal(((await lamportsOf(goldVaultPda(mint))) - gold0).toString(), "200000");
+    assert.equal(((await lamportsOf(dexTreasury)) - house0).toString(), "500000", "Sigma's LARGE 5");
+    assert.deepEqual([ev.creatorFee, ev.referralFee, ev.houseFee, ev.lpFee].map(String), ["200000", "100000", "500000", "2000000"]);
+    assert.equal(ev.creatorFee + ev.referralFee + ev.houseFee + ev.lpFee + sp.holders, 3_000_000n, "0.30% in all");
+  });
   });
 });

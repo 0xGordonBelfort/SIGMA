@@ -36,6 +36,16 @@ import { PLATFORM_TOKEN_DECIMALS } from "@/lib/bagwork/format";
 export const DEVNET_RPC =
   process.env.NEXT_PUBLIC_SOLANA_RPC_URL || "https://api.devnet.solana.com";
 
+/** The RPC as it may be shown to a visitor: host only. Provider URLs carry
+ *  their api key in the query string (or path), so never render DEVNET_RPC. */
+export function rpcDisplayHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "custom RPC";
+  }
+}
+
 /** A single derived claim: what it asserts, whether it holds, and the evidence
  *  a reader can check for themselves. `evidence` is always a real value read
  *  from chain — never prose. */
@@ -104,7 +114,7 @@ export async function readDevnetStatus(): Promise<DevnetStatus> {
   const treasuryRaw = process.env.NEXT_PUBLIC_PLATFORM_TREASURY ?? "";
 
   const base: DevnetStatus = {
-    rpc: DEVNET_RPC,
+    rpc: rpcDisplayHost(DEVNET_RPC),
     programId: pidRaw || null,
     configured: false,
     checks: [],
@@ -288,7 +298,7 @@ export async function readDevnetStatus(): Promise<DevnetStatus> {
   markets.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 
   return {
-    rpc: DEVNET_RPC,
+    rpc: rpcDisplayHost(DEVNET_RPC),
     programId: programId.toBase58(),
     configured: true,
     checks,

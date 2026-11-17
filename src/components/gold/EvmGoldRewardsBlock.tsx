@@ -38,6 +38,7 @@ import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { EVM_LAUNCHPAD_CHAIN_ID } from "@/lib/evm/launchpadConfig";
 import { badgeChainFrom, goldHourFeeLabelFor } from "@/lib/launchpad/badges";
 import { holdersFeeLabelFor, toFeeChain, tradeFeeLabelFor, type LaunchSplitBps } from "@/lib/launchpad/fees";
+import { untilLabelFor } from "@/components/gold/GoldRewardsBlock";
 
 /** SigmaGoldToken's surface, hand-written (the forge `out/` is gitignored).
  *  Each literal IS the selector — keep the parameter lists exactly as the
@@ -158,7 +159,9 @@ export function EvmGoldRewardsBlock({
 
   // Wall clock for the hour label only; every money figure is a chain read.
   useEffect(() => {
-    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 60_000);
+    // 15 s, like GoldRewardsBlock's CLOCK_TICK_MS and useHandover: the chip
+    // flips within seconds of the hour, not up to a minute late.
+    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 15_000);
     return () => clearInterval(id);
   }, []);
 
@@ -166,7 +169,7 @@ export function EvmGoldRewardsBlock({
   if (snap === undefined && !readError) return null; // loading: no placeholder figure
   if (readError || !snap) {
     return (
-      <div className="rounded-xl border border-ink-800 bg-ink-800/60 px-3 py-2 text-[11px] leading-relaxed text-ink-400">
+      <div className="rounded-xl border border-[#232723] bg-[#151815] px-3 py-2 text-[11px] leading-relaxed text-ink-400">
         <Info size={12} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
         Couldn&apos;t read the Gold rewards for this market right now{readError ? ` (${readError})` : ""}.
       </div>
@@ -177,7 +180,8 @@ export function EvmGoldRewardsBlock({
   const hasHour = hourUtc <= 23;
   const inHour = hasHour && Math.floor(nowSecs / 3600) % 24 === hourUtc;
   const untilSecs = hasHour ? (((hourUtc * 3600 - (nowSecs % 86_400)) % 86_400) + 86_400) % 86_400 : 0;
-  const untilLabel = untilSecs === 0 ? "now" : `in ${Math.floor(untilSecs / 3600)}h ${Math.floor((untilSecs % 3600) / 60)}m`;
+  // Rounded up: the last minute reads "in <1m", never "in 0h 0m".
+  const untilLabel = untilLabelFor(untilSecs);
 
   const feeChain = toFeeChain("robinhood");
   const reflectedLabel = holdersFeeLabelFor(feeChain, split);
@@ -230,7 +234,7 @@ export function EvmGoldRewardsBlock({
   return (
     <section
       aria-label="Rewards to holders"
-      className="rounded-xl border border-amber-400/20 bg-ink-800 px-4 py-3"
+      className="rounded-xl border border-amber-400/20 bg-[#151815] px-4 py-3"
     >
       <div className="flex flex-wrap items-center gap-2">
         <Coins size={16} className="text-amber-300" />
@@ -240,7 +244,7 @@ export function EvmGoldRewardsBlock({
           <span
             className={cn(
               "ml-auto rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
-              inHour ? "bg-amber-400/15 text-amber-300" : "bg-ink-900 text-ink-400"
+              inHour ? "bg-amber-400/15 text-amber-300" : "bg-[#0e100e] text-ink-400"
             )}
           >
             {inHour
@@ -309,7 +313,7 @@ export function EvmGoldRewardsBlock({
 
 function Stat({ label, value, accent, sub }: { label: string; value: string; accent?: boolean; sub?: string }) {
   return (
-    <div className="rounded-lg bg-ink-900/70 px-3 py-2">
+    <div className="rounded-lg bg-[#0e100e] px-3 py-2">
       <div className="text-[10px] uppercase tracking-wide text-ink-500">{label}</div>
       <div className={cn("mt-0.5 text-[14px] font-bold tabular-nums", accent ? "text-amber-300" : "text-white")}>{value}</div>
       {sub ? <div className="mt-0.5 text-[10px] leading-snug text-ink-500">{sub}</div> : null}

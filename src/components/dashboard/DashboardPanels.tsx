@@ -14,9 +14,11 @@
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
-import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL, creatorFeeLabelFor, holdersFeeLabelFor, tradeFeeLabelFor } from "@/lib/launchpad/fees";
+import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL, creatorFeeLabelFor, tierCreatorFeeLabel, tierCreatorLegWaivedFeeLabel, tierGoldHourTradeFeeLabel, tierHoldersFeeLabel, tierTradeFeeLabel, tradeFeeLabelFor } from "@/lib/launchpad/fees";
+import { useLaunchFeeTier } from "@/lib/launchpad/useLaunchFeeTier";
 // ── Gold panel (docs/TOKEN_CONTRACTS_SPEC.md §1.2) — chain reads + the real Save window ──
-import { buildSetGoldHourInstruction, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
+import { buildSetGoldHourInstruction, hasGoldHour, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
+import { untilLabelFor } from "@/components/gold/GoldRewardsBlock";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
 import { readGoldRewards, type GoldRewardsSnapshot } from "@/lib/gold/read";
 import { formatSol, goldConnection, readGoldSignerAddress, sendGoldTx } from "@/lib/gold/send";
@@ -30,6 +32,7 @@ import {
   BIG_RED_BUYBACK_BPS_STEP,
 } from "@/lib/solana/programs";
 import { describeTxError } from "@/lib/solana/describeTxError";
+import { logsFromSendError, parseProgramErrorFromLogs } from "@/lib/solana/txErrorLogs";
 import { useEvmBigRed, type EvmBigRedRead } from "@/lib/evm/useEvmBigRed";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { useEvmClaims, type EvmGoldRead, type EvmPoolBalance } from "@/lib/evm/useEvmClaims";
@@ -54,7 +57,6 @@ import {
   Repeat2,
   Settings,
   Sparkles,
-  Sun,
   TrendingUp,
   Users,
 } from "lucide-react";
@@ -73,10 +75,11 @@ import type {
 import {
   CONTRACT_GLYPHS,
   MARKETING_GLYPH,
-  goldHourFeeLabelFor,
   splitFromFeatures,
   resolveTokenBadges,
+  badgeChainFrom,
 } from "@/lib/launchpad/badges";
+import { useHandedOver } from "@/lib/feeSharing/useHandedOver";
 // The pair asset's symbol for a quote market's figures — resolved from the
 // mint the chain's QuoteConfig names, never from the DB's quoteAssetKey.
 import { quoteAssetsFor } from "@/lib/launchpad/quoteAssets";
@@ -91,6 +94,9 @@ import {
 import type { DashboardTab } from "./DashboardTabs";
 import { CONTRACT_READ_BACK_LABEL, bigRedNotOffered, contractReadBack } from "@/lib/dashboard/readBack";
 import { ZeroCapGrantCard } from "@/components/dashboard/ZeroCapGrantCard";
+import { isGoldHourUtc, localHourLabel } from "@/components/launchpad/GoldHourPicker";
+import { FeeShareSetup } from "@/components/feeSharing/FeeShareSetup";
+import { FEE_SHARING_BIG_RED_UNAVAILABLE_COPY, isFeeSharingProgramConfiguredRaw } from "@/lib/feeSharing/constants";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /* ── Local formatters ──────────────────────────────────────────────── */
@@ -271,6 +277,18 @@ function EmptyState({
 
 /* ── Launches table ────────────────────────────────────────────────── */
 
+// ONE grid for the header and every row: the table owns the column tracks and
+// each line (header and rows) is a `grid-cols-subgrid` spanning them all. So a
+// column is sized once, from the widest of its header label and every row's
+// value, and the labels sit over their values. Separate per-line grids sized
+// each line on its own: the empty header cell under the `auto` actions track
+// resolved to 0 while the rows' icon links made it ~104px, and every label
+// slid right of its value. The fr tracks keep their min-content floor, so a
+// long price never spills into the next column at phone width.
+const LAUNCH_GRID_FEATURES = "grid-cols-[1.7fr_1fr_1fr_1.2fr_auto]";
+const LAUNCH_GRID_HOLDERS = "grid-cols-[1.7fr_1fr_1fr_0.9fr_auto]";
+const LAUNCH_LINE = "col-span-full grid grid-cols-subgrid";
+
 function LaunchRow({
   launch,
   onManage,
@@ -283,10 +301,8 @@ function LaunchRow({
   return (
     <div
       className={cn(
-        "grid items-center gap-3 px-4 py-3",
-        showFeatures
-          ? "grid-cols-[1.7fr_1fr_1fr_1.2fr_auto]"
-          : "grid-cols-[1.7fr_1fr_1fr_0.9fr_auto]",
+        LAUNCH_LINE,
+        "items-center gap-3 px-4 py-3",
         ROW_HOVER
       )}
     >
@@ -330,7 +346,7 @@ function LaunchRow({
       )}
       {/* Round 31 (token management): every launch row links out to the
           token's OWN surfaces — its TradeView V2 page and its auto-created
-          community — beside the in-dashboard Manage (Big Red) shortcut. */}
+          community — beside the in-dashboard Manage shortcut. */}
       <div className="flex items-center gap-1">
         <Link
           href={`/trade-view-v2/${encodeURIComponent(launch.mint)}`}
@@ -352,7 +368,7 @@ function LaunchRow({
           type="button"
           onClick={() => onManage(launch.mint)}
           aria-label={`Manage ${launch.ticker}`}
-          title="Manage (Big Red)"
+          title="Manage"
           className="grid h-8 w-8 place-items-center rounded-xl text-ink-400 transition-colors hover:bg-ink-700 hover:text-white"
         >
           <Settings size={16} />
@@ -372,19 +388,27 @@ function LaunchesTable({
   showFeatures?: boolean;
 }) {
   return (
-    <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
+    <div
+      className={cn(
+        CARD,
+        "grid gap-y-0.5 overflow-hidden p-1.5",
+        showFeatures ? LAUNCH_GRID_FEATURES : LAUNCH_GRID_HOLDERS
+      )}
+    >
       <div
         className={cn(
-          "grid gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600",
-          showFeatures
-            ? "grid-cols-[1.7fr_1fr_1fr_1.2fr_auto]"
-            : "grid-cols-[1.7fr_1fr_1fr_0.9fr_auto]"
+          LAUNCH_LINE,
+          "gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600"
         )}
       >
-        <span>Token</span>
-        <span className="text-right">Price</span>
-        <span className="text-right">Mcap</span>
-        <span className={showFeatures ? "" : "text-right"}>
+        {/* min-w-0 on every label: a header label must not set its column's
+            floor (the rows' values do), or at phone width the token column
+            collapses and the avatar runs under the price. A short label that
+            is wider than its column spills into the gap; Token truncates. */}
+        <span className="min-w-0 truncate">Token</span>
+        <span className="min-w-0 whitespace-nowrap text-right">Price</span>
+        <span className="min-w-0 whitespace-nowrap text-right">Mcap</span>
+        <span className={cn("min-w-0 whitespace-nowrap", showFeatures ? "" : "text-right")}>
           {showFeatures ? "Features" : "Holders"}
         </span>
         <span />
@@ -398,6 +422,26 @@ function LaunchesTable({
 
 /* ── Token selector (per-token panels) ─────────────────────────────── */
 
+/** A creator can launch the same ticker more than once, and a pill reading
+ *  only "$E2EB" five times cannot say which launch a Gold save or a Big Red
+ *  fire targets. When the ticker repeats among this creator's launches, the
+ *  pill carries a short mint beside it; every pill carries the name and full
+ *  mint as its tooltip. null = the ticker is unique, nothing to add. */
+function shortMintIfTickerRepeats(l: CreatorLaunchVM, launches: CreatorLaunchVM[]): string | null {
+  const repeats = launches.some((o) => o.mint !== l.mint && o.ticker === l.ticker);
+  return repeats ? `${l.mint.slice(0, 4)}…${l.mint.slice(-4)}` : null;
+}
+
+function TokenPillLabel({ launch, launches }: { launch: CreatorLaunchVM; launches: CreatorLaunchVM[] }) {
+  const short = shortMintIfTickerRepeats(launch, launches);
+  return (
+    <>
+      ${launch.ticker}
+      {short ? <span className="text-[11px] font-semibold tabular-nums text-ink-500">{short}</span> : null}
+    </>
+  );
+}
+
 function TokenSelector({
   launches,
   selected,
@@ -408,7 +452,9 @@ function TokenSelector({
   onSelect: (mint: string) => void;
 }) {
   return (
-    <div className="mb-4 inline-flex items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1">
+    // max-w-full: an inline-flex box sizes to its content, so without a cap
+    // overflow-x-auto never engages and five pills push a 390px page wide.
+    <div className="mb-4 inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1">
       {launches.map((l) => {
         const active = l.mint === selected;
         return (
@@ -416,13 +462,14 @@ function TokenSelector({
             key={l.mint}
             type="button"
             onClick={() => onSelect(l.mint)}
+            title={`${l.name} · ${l.mint}`}
             className={cn(
               "inline-flex h-8 shrink-0 items-center gap-2 rounded-xl px-3 text-[13px] font-bold transition-colors",
               active ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
             )}
           >
             <TokenAvatar ticker={l.ticker} logoUrl={l.logoUrl} size={18} />
-            ${l.ticker}
+            <TokenPillLabel launch={l} launches={launches} />
           </button>
         );
       })}
@@ -648,6 +695,10 @@ function BigRedCard({
   const isSolana = launch.chain === "solana";
 
   const [read, setRead] = useState<BigRedReadPayload | null>(null);
+  // Sigma's OWN route failed (an HTTP error with no payload, an empty or
+  // unparseable body) — not the chain. Kept apart from `read` so it is never
+  // shown as "Unavailable · Unknown reason." or as an RPC error.
+  const [serverError, setServerError] = useState<string | null>(null);
   const [evmRead, setEvmRead] = useState<EvmBigRedRead | null>(null);
   const [loading, setLoading] = useState(!preview);
   const [busy, setBusy] = useState<BigRedBusy>(null);
@@ -661,12 +712,28 @@ function BigRedCard({
     try {
       if (isSolana) {
         const res = await fetch(`/api/launchpad/${launch.mint}/bigred`, { cache: "no-store" });
-        const body = (await res.json()) as BigRedReadPayload;
-        setRead(body);
+        // The route answers a payload on 200, 400 and 503 alike (an
+        // unavailable read is still a read). Anything without a boolean
+        // `available` — a 500 `{error}`, `{}`, a truncated body — is the
+        // server failing, and is never cast to a payload.
+        const body: unknown = await res.json().catch(() => null);
+        if (!body || typeof (body as { available?: unknown }).available !== "boolean") {
+          setRead(null);
+          setServerError(`HTTP ${res.status}${body ? "" : ", unreadable response"}`);
+          return;
+        }
+        setServerError(null);
+        setRead(body as BigRedReadPayload);
       } else {
         setEvmRead(await evmReadVault(launch.mint as `0x${string}`));
       }
     } catch (e) {
+      if (isSolana) {
+        // fetch itself threw: the request never reached Sigma's server.
+        setRead(null);
+        setServerError(e instanceof Error ? e.message : String(e));
+        return;
+      }
       setRead({
         mint: launch.mint,
         available: false,
@@ -706,6 +773,7 @@ function BigRedCard({
   // "Exactly one contract" (founder, 2026-10-17): a Gold Standard launch is
   // not offered Big Red here, though the chain would accept the arming.
   const readBack = contractReadBack(launch.features);
+  const headingShortMint = shortMintIfTickerRepeats(launch, launches);
 
   return (
     <div className="space-y-3">
@@ -728,6 +796,7 @@ function BigRedCard({
               role="radio"
               aria-checked={active}
               onClick={() => onSelect(l.mint)}
+              title={`${l.name} · ${l.mint}`}
               className={cn(
                 "inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-[13px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
                 active
@@ -736,7 +805,7 @@ function BigRedCard({
               )}
             >
               <TokenAvatar ticker={l.ticker} logoUrl={l.logoUrl} size={18} />
-              ${l.ticker}
+              <TokenPillLabel launch={l} launches={launches} />
             </button>
           );
         })}
@@ -745,7 +814,10 @@ function BigRedCard({
       <div className="flex flex-wrap items-center gap-2.5">
         <span className="h-2.5 w-2.5 rounded-sm bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
         <h2 className="text-lg font-bold text-white">Big Red Button</h2>
-        <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
+        <span className="text-[12px] text-ink-500" title={`${launch.name} · ${launch.mint}`}>
+          · ${launch.ticker}
+          {headingShortMint ? ` ${headingShortMint}` : ""}
+        </span>
         {/* The launch's one contract, read back off the row (founder
             2026-10-17; lib/dashboard/readBack.ts). */}
         <span
@@ -797,6 +869,8 @@ function BigRedCard({
           notOfferedLabel={CONTRACT_READ_BACK_LABEL[readBack]}
           usd={usd}
           read={read}
+          serverError={serverError}
+          onRetry={() => void refresh()}
           loading={loading}
           busy={busy}
           notice={notice}
@@ -859,6 +933,19 @@ function BigRedCard({
         />
       )}
 
+      {/* Fee sharing lives beside Big Red because the two exclude each other
+          on chain: a creator who skipped the post-launch step sets it up
+          here, and anyone can distribute a locked list. Solana only; its
+          state is read from the chain by the component itself, and a change
+          there re-reads this card (a handed-over launch withholds Big Red).
+          NOT mounted where the fee program id is unset — the create console's
+          rule: a creator is shown nothing rather than a card about a program
+          that is not there (no config can exist without the id, so nothing
+          readable is hidden). */}
+      {isSolana && eligible && isFeeSharingProgramConfiguredRaw() ? (
+        <FeeShareSetup mint={launch.mint} ticker={launch.ticker} preview={preview} onChainChange={() => void refresh()} surface="dashboard" />
+      ) : null}
+
       <BigRedContractsCard chain={launch.chain} />
     </div>
   );
@@ -908,6 +995,9 @@ function SolanaBigRedCard(props: {
   notOfferedLabel: string;
   usd: ReturnType<typeof useUsdDisplay>;
   read: BigRedReadPayload | null;
+  /** Sigma's route failed (not the chain) — see BigRedCard. */
+  serverError: string | null;
+  onRetry: () => void;
   loading: boolean;
   busy: BigRedBusy;
   notice: { kind: "ok" | "err"; text: string } | null;
@@ -925,6 +1015,19 @@ function SolanaBigRedCard(props: {
   if (!read && loading) {
     return (
       <div className={cn(CARD, "p-5 text-[13px] text-ink-400")}>Reading the vault and Big Red state from the chain…</div>
+    );
+  }
+  if (props.serverError) {
+    return (
+      <div className={cn(CARD, "p-5")}>
+        <div className="text-[14px] font-bold text-white">Couldn&apos;t reach Sigma&apos;s server</div>
+        <p className="mt-1 max-w-md text-[13px] leading-relaxed text-ink-400">
+          The Big Red read did not come back ({props.serverError}). Nothing here was read from the chain.
+        </p>
+        <div className="mt-3">
+          <ActionButton icon={<Repeat2 size={13} />} label="Retry" title="Read Big Red again" onClick={props.onRetry} small />
+        </div>
+      </div>
     );
   }
   if (!read) {
@@ -964,7 +1067,12 @@ function SolanaBigRedCard(props: {
   const fmtInMarketUnit = (raw: string): string =>
     isQuote ? `${fmtUnits(raw, v.quote?.decimals ?? 0)} ${pairLabel}` : fmtNative(lamportsToSol(raw), "SOL");
   const chainBps = v.state.buybackBps;
-  const draftBps = props.splitDraft ?? chainBps;
+  // Never armed: disabled with buyback_bps 0 (the program's 20–80 range
+  // excludes 0, so this is "no split was ever written", not a 0/100 split).
+  // A handed-over state also reads 0 but hides the split entirely. The draft
+  // is seeded at the default and the label never calls it "on chain".
+  const notArmed = !v.state.enabled && !v.state.handedOver && chainBps === 0;
+  const draftBps = props.splitDraft ?? (notArmed ? BIG_RED_BUYBACK_BPS_DEFAULT : chainBps);
   const buyback = draftBps / 100;
   const lp = 100 - buyback;
   const potNative = isQuote ? null : lamportsToSol(v.pot.raw);
@@ -1024,7 +1132,15 @@ function SolanaBigRedCard(props: {
   // or the legacy whole-leg Gold row above) is not OFFERED Big Red at all —
   // the Enable button is withheld rather than greyed, and so is the top-up of
   // a pot that cannot fire while Big Red is off (review spec#14).
-  const notOffered = props.goldStandard && !v.state.enabled;
+  // …and the chain's own: once the creator fees are handed to a fee sharing
+  // config, configure_big_red refuses every call (CreatorFeesHandedOver) and
+  // a pot could never fire, so arming, the split and the top-up are withheld
+  // with the reason. Reclaim stays — a pot left from before is still theirs.
+  const handedOver = v.state.handedOver;
+  const notOffered = (props.goldStandard || handedOver) && !v.state.enabled;
+  const notOfferedTitle = handedOver
+    ? FEE_SHARING_BIG_RED_UNAVAILABLE_COPY
+    : `Big Red isn't offered on a ${props.notOfferedLabel} launch`;
 
   const parseTopUp = (): bigint | null => {
     const n = Number(props.topUpInput);
@@ -1055,10 +1171,30 @@ function SolanaBigRedCard(props: {
         </span>
       </div>
 
-      {/* Split — the chain's buyback_bps; the slider is a draft until saved. */}
-      <div className="mt-5">
+      {handedOver ? (
+        <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400" role="status">
+          <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
+          <span>
+            {FEE_SHARING_BIG_RED_UNAVAILABLE_COPY} Arming, the split and top-ups are off; a pot left from before can
+            still be reclaimed.
+          </span>
+        </div>
+      ) : null}
+
+      {/* Split — the chain's buyback_bps; the slider is a draft until saved.
+          Hidden once handed over: the field then holds a flag, not a share. */}
+      <div className={cn("mt-5", handedOver && "hidden")}>
         <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-500">
-          <span>Buyback ↔ liquidity split {splitChanged ? "(unsaved draft)" : "(on chain)"}</span>
+          <span>
+            Buyback ↔ liquidity split{" "}
+            {notArmed
+              ? splitChanged
+                ? "(not armed · unsaved draft)"
+                : "(not armed · default shown)"
+              : splitChanged
+                ? "(unsaved draft)"
+                : "(on chain)"}
+          </span>
           <span className="tabular-nums text-ink-400">
             {buyback}% / {lp}%
           </span>
@@ -1143,7 +1279,7 @@ function SolanaBigRedCard(props: {
           value={v.pool ? (v.pool.graduated ? "Live" : "Seeded, not graduated") : "Not yet"}
           sub={
             v.pool
-              ? `${fmtInMarketUnit(v.pool.solReserves)} reserves · ${v.pool.largeCap ? "LARGE" : "STANDARD"} tier`
+              ? `${fmtInMarketUnit(v.pool.solReserves)} reserves · ${v.pool.largeTier ? "LARGE" : "STANDARD"} tier`
               : "Big Red fires against the pool after graduation"
           }
         />
@@ -1156,7 +1292,7 @@ function SolanaBigRedCard(props: {
           icon={<Flame size={15} />}
           label={busy === "fire" ? "Firing…" : autoArmed && canAuto ? "Fire (auto trigger met)" : "Fire now"}
           disabled={busy !== null || notOffered || !(canAuto || canManual)}
-          title={notOffered ? `Big Red isn't offered on a ${props.notOfferedLabel} launch` : fireTitle}
+          title={notOffered ? notOfferedTitle : fireTitle}
           onClick={props.onFire}
         />
         <div className="inline-flex items-stretch overflow-hidden rounded-xl ring-1 ring-inset ring-white/5">
@@ -1178,7 +1314,7 @@ function SolanaBigRedCard(props: {
             disabled={busy !== null || notOffered || !walletAddress || topUpAmount === null}
             title={
               notOffered
-                ? `Big Red isn't offered on a ${props.notOfferedLabel} launch`
+                ? notOfferedTitle
                 : !walletAddress
                 ? "Connect your Sigma wallet"
                 : topUpAmount === null
@@ -1667,6 +1803,12 @@ export function LiquidityPanel({
   // (No useUsdDisplay here: this component renders no converted figure. The
   // binding that used to sit on this line was unused — the only `usd.` in its
   // body is inside the comment below explaining why the raise is NOT printed.)
+  // The tier the pool TRADES at, read from the chain (reserves, not the row):
+  // the creator-fee sentence and the "Fee tier" stat below follow it. And the
+  // handover: once the creator fees are handed over, the creator swap fee is
+  // paid to the fee sharing list, not to the creator reading this tab.
+  const tier = useLaunchFeeTier(preview ? null : launch.mint, launch.chain);
+  const handedOver = useHandedOver(launch.chain === "solana" && !preview ? launch.mint : null);
   if (launch.phase !== "graduated") {
     // Pre-graduation: no AMM pool yet — show curve progress.
     // NULL is "not measured", not zero. A bar pinned at 0% for a market that
@@ -1706,6 +1848,9 @@ export function LiquidityPanel({
   }
 
   const pool = launch.pool;
+  // The chain's tier when it has answered with a pool tier; else the indexed
+  // pool's; else unknown. Never a dash while the chain has said which.
+  const feeTierName = tier.stage === "dex" && launch.chain === "solana" ? (tier.id === "dex_large" ? "LARGE" : "STANDARD") : pool ? pool.feeTier : null;
   return (
     <div className="space-y-4">
       {preview ? (
@@ -1717,8 +1862,8 @@ export function LiquidityPanel({
         <MiniStat label="Pool TVL" value={pool ? formatCompactUsd(pool.tvlUsd) : "—"} />
         <MiniStat
           label="Fee tier"
-          value={pool ? pool.feeTier : "—"}
-          valueClass={pool ? "text-green-400" : "text-ink-400"}
+          value={feeTierName ?? "—"}
+          valueClass={feeTierName ? "text-green-400" : "text-ink-400"}
         />
         <MiniStat
           label="Your LP position"
@@ -1750,11 +1895,19 @@ export function LiquidityPanel({
         </div>
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
           <Lock size={14} className="mt-0.5 shrink-0 text-ink-500" />
-          <span>
-            The initial graduation liquidity is permanently locked — you earn the{" "}
-            {DEX_CREATOR_FEE_LABEL} creator swap fee on it but can't withdraw it. Only LP
-            you add yourself (or via Big Red) is withdrawable.
-          </span>
+          {handedOver ? (
+            <span>
+              The initial graduation liquidity is permanently locked and can&apos;t be withdrawn. The{" "}
+              {tierCreatorFeeLabel(tier)} creator swap fee on it is paid to the fee sharing list, not to you. Only LP
+              you add yourself is withdrawable.
+            </span>
+          ) : (
+            <span>
+              The initial graduation liquidity is permanently locked — you earn the{" "}
+              {tierCreatorFeeLabel(tier)} creator swap fee on it but can&apos;t withdraw it. Only LP
+              you add yourself (or via Big Red) is withdrawable.
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -2306,17 +2459,50 @@ export function GoldPanel({
   /** True when the launch itself is demo data. */
   preview?: boolean;
 }) {
-  const flaggedGold = Boolean(launch.features.gold || launch.features.goldenHour);
+  // Gold = a holders share above 0, read through the ONE badge resolver
+  // (the split, or a legacy whole-leg Gold/Golden Hour flag). Founder,
+  // 2026-11-17: a token that isn't Gold gets no Gold panel at all — no stats,
+  // no hour picker, no window — whatever a stray GoldConfig on chain says.
+  const isGold =
+    (resolveTokenBadges({ ...launch.features, chain: badgeChainFrom(launch.chain) }).split?.holdersBps ?? 0) > 0;
   // The launch's locked split, when the row carries one (fee-split pivot):
   // the copy below prices the HOLDERS share and the hour's waiver from it. A
   // pre-pivot Gold launch has none and reads the legacy whole-leg copy.
   const goldSplit = splitFromFeatures(launch.features);
   const configured = isGoldProgramConfigured();
   const solana = launch.chain === "solana";
+  // Fee sharing: once the creator leg is handed to a locked list, holders
+  // earn nothing new and the hour waives the WHOLE creator fee instead of
+  // the holders share — the copy below has to say that, not the split's rule.
+  // `sawFrozen`: the chain itself refused a save with HourFrozenAtHandover.
+  // The handover read is cached for about a minute, so right after a
+  // handover it can still say "no"; the chain's refusal is the better fact.
+  const [sawFrozen, setSawFrozen] = useState(false);
+  const handedOverRead = useHandedOver(solana && !preview ? launch.mint : null);
+  const handedOver = handedOverRead || sawFrozen;
+  // The hour is FROZEN at the handover (founder, 2026-11-16): the Gold
+  // program refuses set_gold_hour once the creator fees are handed over, so
+  // this panel offers no save it knows will be refused. Solana only — fee
+  // sharing does not exist on Robinhood, and `handedOver` is never true there.
+  const hourLocked = solana && handedOver;
+  // The tier the coin TRADES at — the figures below are the pool's, not the
+  // bonding curve's, once it graduates (0.30% total past the cliff).
+  const tier = useLaunchFeeTier(preview ? null : launch.mint, launch.chain);
   // undefined = loading; null = no GoldConfig on chain for this mint.
   const [snap, setSnap] = useState<GoldRewardsSnapshot | null | undefined>(undefined);
   const [readError, setReadError] = useState<string | null>(null);
-  const [hour, setHour] = useState<number>(launch.goldHourUtc ?? 18);
+  // The picker's starting pick only — never shown as a figure until a chain
+  // read answers (the editor below is withheld until then). 255 in the row
+  // is "no hour" and is never a pick.
+  const [hour, setHour] = useState<number>(isGoldHourUtc(launch.goldHourUtc) ? launch.goldHourUtc : 18);
+  // A coin with NO hour on chain has nothing to show in the picker: the
+  // starting value above is a fallback, so until the creator picks one the
+  // select, the window and the strip show no hour at all (never 18:00 as if
+  // it were the coin's). Reset per launch — the panel is not keyed by mint.
+  const [pickedFor, setPickedFor] = useState<string | null>(null);
+  const pickedByUser = pickedFor === launch.mint;
+  // Bumped by "Retry" after a failed chain read.
+  const [readNonce, setReadNonce] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveNote, setSaveNote] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   // What Sigma's row holds (TokenLaunch.goldHourUtc). Starts from the prop
@@ -2335,6 +2521,12 @@ export function GoldPanel({
   const { readGold: readEvmGold, setGoldHour: setEvmGoldHour, walletAddress: evmWallet } = evmClaims;
   const [evmGold, setEvmGold] = useState<EvmGoldRead | null | undefined>(undefined);
   const [evmGoldError, setEvmGoldError] = useState<string | null>(null);
+  // Locked: the picker shows the hour the chain holds, never an unsaved pick
+  // made before the handover answer arrived.
+  const lockedChainHour = hourLocked ? (snap?.config.hourUtc ?? null) : null;
+  useEffect(() => {
+    if (lockedChainHour !== null && lockedChainHour <= 23) setHour(lockedChainHour);
+  }, [lockedChainHour]);
   const evmMint = !solana && /^0x[0-9a-fA-F]{40}$/.test(launch.mint) ? (launch.mint as `0x${string}`) : null;
 
   useEffect(() => {
@@ -2350,7 +2542,7 @@ export function GoldPanel({
         if (!alive) return;
         setEvmGold(g);
         setEvmGoldError(null);
-        setHour(g.hourUtc);
+        if (isGoldHourUtc(g.hourUtc)) setHour(g.hourUtc);
       })
       .catch((e: Error) => {
         if (!alive) return;
@@ -2379,12 +2571,15 @@ export function GoldPanel({
         alive = false;
       };
     }
+    setSnap(undefined);
+    setReadError(null);
     readGoldRewards(goldConnection(), mintPk, null)
       .then((s) => {
         if (!alive) return;
         setSnap(s);
         setReadError(null);
-        if (s) setHour(s.config.hourUtc);
+        // 255 is the chain's "no hour": never a pick, never printed as a time.
+        if (s && s.config.hourUtc <= 23) setHour(s.config.hourUtc);
       })
       .catch((e: Error) => {
         if (!alive) return;
@@ -2394,9 +2589,10 @@ export function GoldPanel({
     return () => {
       alive = false;
     };
-  }, [launch.mint, configured, solana, preview]);
+  }, [launch.mint, configured, solana, preview, readNonce]);
 
-  if (!flaggedGold && snap !== undefined && !snap) {
+  // Not Gold: the panel is hidden entirely, before any chain read is shown.
+  if (!isGold) {
     return (
       <div className="space-y-3">
         <GoldHeader launch={launch} preview={preview} />
@@ -2410,7 +2606,19 @@ export function GoldPanel({
   }
 
   const chainHour = solana ? (snap?.config.hourUtc ?? null) : (evmGold?.hourUtc ?? null);
-  const dirty = chainHour !== null && hour !== chainHour;
+  // NO HOUR (the Gold config holds 255): the coin never discounts. Nothing
+  // below may print 255 as a time, count down to it, draw its window or
+  // promise a waiver. `chainNoHour` is the Solana chain SAYING so — never a
+  // read that has not answered.
+  const chainHasHour = chainHour !== null && chainHour <= 23;
+  const chainNoHour = solana && !!snap && !chainHasHour;
+  // Handed over with no hour: nothing can be set any more, so the picker,
+  // the window and the strip go. Not handed over: the chain still accepts
+  // set_gold_hour, so the picker stays and a pick is a real, saveable change.
+  const noHourForGood = chainNoHour && hourLocked;
+  // No hour on chain and nothing picked yet: no figure, no save.
+  const noPick = chainNoHour && !pickedByUser;
+  const dirty = chainHour !== null && hour !== chainHour && !noPick;
   const endHour = (hour + 1) % 24;
   const signer = solana ? readGoldSignerAddress() : evmWallet;
   const chainCreator = solana ? (snap ? snap.config.creator.toBase58() : null) : (evmGold?.creator ?? null);
@@ -2498,7 +2706,7 @@ export function GoldPanel({
 
   const save = async () => {
     if (!solana) return saveEvm();
-    if (!snap || !signer) return;
+    if (!snap || !signer || hourLocked) return;
     setSaving(true);
     setSaveNote(null);
     try {
@@ -2520,7 +2728,17 @@ export function GoldPanel({
         setSaveNote({ tone: "ok", text: `Window saved: ${fmtH(hour)}–${fmtH(endHour)} UTC (${sig.slice(0, 8)}…)` });
       }
     } catch (e) {
-      setSaveNote({ tone: "err", text: (e as Error).message });
+      // The Gold program's own refusal, in words (describeTxError's row),
+      // rather than `custom program error: 0x177a`.
+      const logs = logsFromSendError(e);
+      const programError = parseProgramErrorFromLogs(logs);
+      if (programError?.name === "HourFrozenAtHandover") setSawFrozen(true);
+      setSaveNote({
+        tone: "err",
+        text: programError
+          ? describeTxError({ code: "SEND_FAILED", message: (e as Error).message, programError })
+          : (e as Error).message,
+      });
     } finally {
       setSaving(false);
     }
@@ -2556,15 +2774,19 @@ export function GoldPanel({
           </div>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
+            {!hasGoldHour(evmGold.hourUtc) ? (
+              <MiniStat label="Hour on chain" value="No hour" />
+            ) : (
             <MiniStat
               label={
                 isGoldHour(nowSecs, evmGold.hourUtc)
                   ? "Hour on chain · live now"
-                  : `Hour on chain · next in ${Math.floor(secondsUntilGoldHour(nowSecs, evmGold.hourUtc) / 3600)}h ${Math.floor((secondsUntilGoldHour(nowSecs, evmGold.hourUtc) % 3600) / 60)}m`
+                  : `Hour on chain · next ${untilLabelFor(secondsUntilGoldHour(nowSecs, evmGold.hourUtc))}`
               }
               value={`${fmtH(evmGold.hourUtc)}–${fmtH((evmGold.hourUtc + 1) % 24)} UTC`}
               valueClass="text-amber-300"
             />
+            )}
             <MiniStat label="Not yet reflected to holders" value={fmtNative(Number(evmGold.freshWei) / 1e18, "ETH")} />
           </div>
         )
@@ -2579,9 +2801,18 @@ export function GoldPanel({
           Preview data — there is no market on chain to read.
         </div>
       ) : readError ? (
-        <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
-          <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
-          Couldn&apos;t read this market&apos;s Gold config right now ({readError}).
+        <div className={cn(CARD, "flex flex-wrap items-center gap-2 p-4 text-[12px] leading-relaxed text-ink-400")}>
+          <span className="min-w-0 flex-1">
+            <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
+            Couldn&apos;t read this market&apos;s Gold config right now ({readError}).
+          </span>
+          <ActionButton
+            icon={<Repeat2 size={13} />}
+            label="Retry"
+            title="Read the Gold config again"
+            onClick={() => setReadNonce((n) => n + 1)}
+            small
+          />
         </div>
       ) : snap === undefined ? (
         <div className={cn(CARD, "p-4 text-[12px] text-ink-500")}>Reading the chain…</div>
@@ -2594,15 +2825,19 @@ export function GoldPanel({
         <div className="grid gap-3 sm:grid-cols-3">
           <MiniStat label="Reflected to holders" value={formatSol(snap.totalReflected)} />
           <MiniStat label="Holders enrolled" value={snap.config.holders.toLocaleString("en-US")} />
-          <MiniStat
-            label={
-              isGoldHour(nowSecs, snap.config.hourUtc)
-                ? "Hour on chain · live now"
-                : `Hour on chain · next in ${Math.floor(secondsUntilGoldHour(nowSecs, snap.config.hourUtc) / 3600)}h ${Math.floor((secondsUntilGoldHour(nowSecs, snap.config.hourUtc) % 3600) / 60)}m`
-            }
-            value={`${fmtH(snap.config.hourUtc)}–${fmtH((snap.config.hourUtc + 1) % 24)} UTC`}
-            valueClass="text-amber-300"
-          />
+          {chainNoHour ? (
+            <MiniStat label="Hour on chain" value="No hour" />
+          ) : (
+            <MiniStat
+              label={
+                isGoldHour(nowSecs, snap.config.hourUtc)
+                  ? "Hour on chain · live now"
+                  : `Hour on chain · next ${untilLabelFor(secondsUntilGoldHour(nowSecs, snap.config.hourUtc))}`
+              }
+              value={`${fmtH(snap.config.hourUtc)}–${fmtH((snap.config.hourUtc + 1) % 24)} UTC`}
+              valueClass="text-amber-300"
+            />
+          )}
           {/* Fees that land while no enrolled wallet holds a balance are not
               reflected to anyone: the program lets them wait, and the first
               eligible wallet takes them whole. Their own line, never folded
@@ -2618,6 +2853,12 @@ export function GoldPanel({
         </div>
       )}
 
+      {/* The copy, the picker, the window and the strip wait for a chain read.
+          Before one answers (or when it failed, or there is nothing to read)
+          the only hour this panel has is the picker's starting value — a
+          fallback, not a fact — and it is never shown as a window. A demo
+          launch keeps the editor under its Preview label. */}
+      {hasChainRead || preview ? (
       <div className={cn(CARD, "p-5")}>
         <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
           {/* Every figure here is a fees.ts label, never typed: this panel renders
@@ -2627,40 +2868,91 @@ export function GoldPanel({
               leg reflects and the hour waives that share only; a legacy Gold
               launch (no split) reflects the whole leg and the hour waives it
               all. Both figures come from the row's split, never typed. */}
-          {goldSplit ? (
+          {handedOver && chainNoHour ? (
             <>
-              The holders share of every creator fee on ${launch.ticker} — {holdersFeeLabelFor(launch.chain, goldSplit)} of
-              the {tradeFeeLabelFor(launch.chain)} total — reflects to{" "}
+              ${launch.ticker}&apos;s creator fees are handed to a fee sharing list, so nothing new reflects to
+              holders. This coin has no creator&apos;s hour, so traders pay the {tierTradeFeeLabel(tier)} total at
+              every hour.
+            </>
+          ) : chainNoHour ? (
+            <>
+              ${launch.ticker} has no creator&apos;s hour: traders pay the {tierTradeFeeLabel(tier)} total at every
+              hour, and nothing is waived. The chain still accepts an hour until the creator fees are handed over.
+              Setting one is one-way: an hour can be moved afterwards but never removed.{" "}
+              {/* What an hour set NOW would waive depends on the holders
+                  share: nothing when it is 0, that share when the split has
+                  one, the whole leg on a legacy (no split) Gold launch. */}
+              {goldSplit && goldSplit.holdersBps === 0 ? (
+                <>
+                  With no holders share it waives nothing today; if the creator fees are later handed to a fee
+                  sharing list, the whole creator fee is waived in that hour every day, for good.
+                </>
+              ) : goldSplit ? (
+                <>
+                  Once set, the holders share isn&apos;t charged in that hour every day: traders pay{" "}
+                  {tierGoldHourTradeFeeLabel(tier, goldSplit)}. If the creator fees are later handed to a fee sharing
+                  list, the whole creator fee is waived in that hour instead, for good.
+                </>
+              ) : (
+                <>
+                  Once set, the creator leg isn&apos;t charged in that hour every day: traders pay{" "}
+                  {tierCreatorLegWaivedFeeLabel(tier)}.
+                </>
+              )}
+            </>
+          ) : handedOver ? (
+            <>
+              ${launch.ticker}&apos;s creator fees are handed to a fee sharing list, so nothing new reflects to
+              holders. One hour every day the whole creator fee <b className="text-ink-200">isn&apos;t charged at all</b>:
+              traders pay {tierCreatorLegWaivedFeeLabel(tier)} instead of{" "}
+              {tierTradeFeeLabel(tier)}, the list is paid nothing for trades made in that hour, and nobody
+              receives the difference.
+            </>
+          ) : goldSplit ? (
+            <>
+              The holders share of every creator fee on ${launch.ticker} — {tierHoldersFeeLabel(tier, goldSplit)} of
+              the {tierTradeFeeLabel(tier)} total — reflects to{" "}
               {solana ? "enrolled holders in SOL" : "holders, pro-rata by balance, in ETH"}. One
               hour every day that share <b className="text-ink-200">isn&apos;t charged at all</b>: traders pay{" "}
-              {goldHourFeeLabelFor(launch.chain, goldSplit)}, the team wallet and you are paid as usual, and nobody
+              {tierGoldHourTradeFeeLabel(tier, goldSplit)}, the team wallet and you are paid as usual, and nobody
               receives the difference. Pick when.
             </>
           ) : (
             <>
-              Every creator fee on ${launch.ticker} — the {creatorFeeLabelFor(launch.chain)} leg of the{" "}
-              {tradeFeeLabelFor(launch.chain)} total — reflects to{" "}
+              Every creator fee on ${launch.ticker} — the {tierCreatorFeeLabel(tier)} leg of the{" "}
+              {tierTradeFeeLabel(tier)} total — reflects to{" "}
               {solana ? "enrolled holders in SOL" : "holders, pro-rata by balance, in ETH"}.
               One hour every day the creator leg <b className="text-ink-200">isn&apos;t charged at all</b>: traders
-              pay {goldHourFeeLabelFor(launch.chain)}, and nobody receives the difference. Pick when.
+              pay {tierCreatorLegWaivedFeeLabel(tier)}, and nobody receives the difference. Pick when.
             </>
           )}
         </p>
 
-        <div className="mt-5 grid gap-3 sm:grid-cols-3">
+        <div className={cn("mt-5 grid gap-3 sm:grid-cols-3", noHourForGood && "hidden")}>
           <div className="rounded-xl p-3">
             <label htmlFor="gold-start" className="text-[11px] text-ink-500">
               Daily start (UTC)
             </label>
             <select
               id="gold-start"
-              value={hour}
-              onChange={(e) => setHour(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-ink-700 bg-ink-900 px-2 py-1.5 text-[14px] font-bold tabular-nums text-white outline-none focus:border-amber-400/50"
+              value={noPick ? "" : hour}
+              disabled={hourLocked}
+              onChange={(e) => {
+                setHour(Number(e.target.value));
+                setPickedFor(launch.mint);
+              }}
+              className="mt-1 w-full rounded-lg border border-ink-700 bg-ink-900 px-2 py-1.5 text-[14px] font-bold tabular-nums text-white outline-none focus:border-amber-400/50 disabled:cursor-not-allowed disabled:opacity-60"
             >
+              {noPick ? (
+                <option value="" disabled>
+                  No hour · pick one
+                </option>
+              ) : null}
               {Array.from({ length: 24 }, (_, h) => (
                 <option key={h} value={h}>
-                  {fmtH(h)} UTC · {new Date(Date.UTC(2026, 0, 1, h)).toLocaleTimeString([], { hour: "numeric" })} local
+                  {/* Today's offset, as the create picker reads it — a
+                      January anchor would be an hour off all summer. */}
+                  {fmtH(h)} UTC · {localHourLabel(h)} local
                 </option>
               ))}
             </select>
@@ -2672,24 +2964,28 @@ export function GoldPanel({
             </div>
           </div>
           <div className="rounded-xl p-3">
-            <div className="text-[11px] text-ink-500">{dirty ? "New window" : "Window"}</div>
-            <div className="mt-1.5 text-[14px] font-bold tabular-nums text-amber-300">
-              {fmtH(hour)}–{fmtH(endHour)} UTC
+            <div className="text-[11px] text-ink-500">{chainNoHour ? "If saved" : dirty ? "New window" : "Window"}</div>
+            <div className={cn("mt-1.5 text-[14px] font-bold tabular-nums", noPick ? "text-ink-500" : "text-amber-300")}>
+              {noPick ? "—" : `${fmtH(hour)}–${fmtH(endHour)} UTC`}
             </div>
           </div>
         </div>
 
         {/* 24h strip — the hour band visualized. Square ends per the branding gate. */}
-        <div className="mt-5">
+        <div className={cn("mt-5", noHourForGood && "hidden")}>
           <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-500">
-            <span>24h schedule</span>
-            <span className="tabular-nums text-amber-300/90">
-              {fmtH(hour)}–{fmtH(endHour)}
+            <span>{chainNoHour ? "24h schedule · if saved" : "24h schedule"}</span>
+            <span className={cn("tabular-nums", noPick ? "text-ink-500" : "text-amber-300/90")}>
+              {noPick ? "—" : `${fmtH(hour)}–${fmtH(endHour)}`}
             </span>
           </div>
           <div className="flex h-2.5 overflow-hidden rounded-md bg-ink-900">
-            <div style={{ width: `${(hour / 24) * 100}%` }} />
-            <div className="rounded-sm bg-amber-400" style={{ width: `${(1 / 24) * 100}%` }} />
+            {noPick ? null : (
+              <>
+                <div style={{ width: `${(hour / 24) * 100}%` }} />
+                <div className="rounded-sm bg-amber-400" style={{ width: `${(1 / 24) * 100}%` }} />
+              </>
+            )}
           </div>
           <div className="mt-1 flex justify-between text-[10px] tabular-nums text-ink-600">
             <span>00:00</span>
@@ -2699,27 +2995,47 @@ export function GoldPanel({
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={!hasChainRead || !isCreator || !dirty || saving}
-            onClick={save}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-400/15 px-4 text-[13px] font-bold text-amber-300 ring-1 ring-inset ring-amber-400/40 transition hover:bg-amber-400/25 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Coins size={15} /> {saving ? "Saving…" : "Save window"}
-          </button>
-          {hasChainRead && !signer ? <span className="text-[11px] text-ink-500">Connect the creator wallet to save.</span> : null}
-          {hasChainRead && signer && !isCreator && chainCreator ? (
+          {/* Handed over: the chain refuses every move of the hour from here
+              on, so there is no save to offer — only the reason. */}
+          {noHourForGood ? (
+            <span className="text-[12px] leading-relaxed text-ink-400">
+              This coin has no creator&apos;s hour, and none can be added now that the creator fees are handed over.
+            </span>
+          ) : null}
+          {noHourForGood ? null : (
+          <>
+          {hourLocked ? (
+            <span className="text-[12px] leading-relaxed text-ink-400">
+              The hour was locked when the creator fees were handed over, and it can no longer be moved.
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={!hasChainRead || !isCreator || !dirty || saving}
+              onClick={save}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-400/15 px-4 text-[13px] font-bold text-amber-300 ring-1 ring-inset ring-amber-400/40 transition hover:bg-amber-400/25 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Coins size={15} /> {saving ? "Saving…" : "Save window"}
+            </button>
+          )}
+          </>
+          )}
+          {!hourLocked && hasChainRead && !signer ? <span className="text-[11px] text-ink-500">Connect the creator wallet to save.</span> : null}
+          {!hourLocked && hasChainRead && signer && !isCreator && chainCreator ? (
             <span className="text-[11px] text-ink-500">Only the creator wallet ({chainCreator.slice(0, solana ? 4 : 6)}…) can move the hour.</span>
           ) : null}
-          {hasChainRead && isCreator && !dirty ? <span className="text-[11px] text-ink-500">This is the hour on chain.</span> : null}
+          {!hourLocked && hasChainRead && isCreator && !dirty && !chainNoHour ? <span className="text-[11px] text-ink-500">This is the hour on chain.</span> : null}
+          {!hourLocked && chainNoHour ? (
+            <span className="text-[11px] text-ink-500">No hour is set on chain. Saving sets the one picked above; it can be moved later, never removed.</span>
+          ) : null}
           {/* The chain and Sigma's row disagree (a mirror that failed after a
               confirmed setGoldHour). Re-mirror the chain's hour; no signing. */}
-          {hasChainRead && isCreator && !preview && chainHour !== null && mirroredHour !== chainHour ? (
+          {hasChainRead && isCreator && !preview && chainHour !== null && chainHasHour && mirroredHour !== chainHour ? (
             <button
               type="button"
               disabled={syncing || saving}
               onClick={syncToSigma}
-              title={`Sigma's records show ${mirroredHour === null ? "no hour" : `${fmtH(mirroredHour)} UTC`}; the chain holds ${fmtH(chainHour)} UTC.`}
+              title={`Sigma's records show ${mirroredHour === null || !isGoldHourUtc(mirroredHour) ? "no hour" : `${fmtH(mirroredHour)} UTC`}; the chain holds ${fmtH(chainHour)} UTC.`}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold text-ink-200 ring-1 ring-inset ring-ink-700 transition hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {syncing ? "Syncing…" : "Sync to Sigma"}
@@ -2730,7 +3046,7 @@ export function GoldPanel({
           ) : null}
         </div>
 
-        <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
+        <div className={cn("mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400", hourLocked && "hidden")}>
           <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
           <span>
             Saving signs <code>{solana ? "set_gold_hour" : "setGoldHour"}</code> with your wallet; the{" "}
@@ -2739,6 +3055,7 @@ export function GoldPanel({
           </span>
         </div>
       </div>
+      ) : null}
     </div>
   );
 }
@@ -2754,7 +3071,9 @@ function GoldHeader({
     <div className="flex flex-wrap items-center gap-2.5">
       <Coins size={18} className="text-amber-300" />
       <h2 className="text-lg font-bold text-white">Gold</h2>
-      <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
+      <span className="text-[12px] text-ink-500" title={`${launch.name} · ${launch.mint}`}>
+        · ${launch.ticker}
+      </span>
       <span className="ml-auto flex items-center gap-2">{preview ? <DemoChip /> : null}</span>
     </div>
   );

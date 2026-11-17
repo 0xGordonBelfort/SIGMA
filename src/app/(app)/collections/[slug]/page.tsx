@@ -84,7 +84,7 @@ export default async function CollectionProfilePage({
               // A sample's creator is a stand-in handle, not an account.
               <span className="text-ink-300">@{c.creator.username}</span>
             ) : (
-              <Link href={`/${c.creator.username}`} className="text-blue-400 hover:underline">
+              <Link href={`/profile/${c.creator.username}`} className="text-blue-400 hover:underline">
                 @{c.creator.username}
               </Link>
             )}

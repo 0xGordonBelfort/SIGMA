@@ -48,6 +48,7 @@ import {
   QUICK_BUY_MAX_USD,
   QUICK_BUY_DEFAULTS,
 } from "@/lib/quickbuy";
+import { MAX_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 
 /* ── Building blocks (moved verbatim from SigmaTopBar, spacing re-tuned
    for the wider column: the label/desc column now has ~340px instead of
@@ -408,13 +409,30 @@ export function TradeSettingsPanel({
                   inputMode="decimal"
                   step={1}
                   min={0}
-                  max={100}
+                  max={MAX_SLIPPAGE_PCT}
                   defaultValue={quickBuy.maxSlippagePct}
                   data-testid="setting-slippage"
                   onChange={(e) => {
+                    // Same ceiling the servers enforce (the quote route 400s
+                    // above it), so the field can never arm a value no trade
+                    // will accept.
                     const n = Number(e.target.value);
-                    if (Number.isFinite(n) && n > 0 && n <= 100)
+                    if (Number.isFinite(n) && n > 0 && n <= MAX_SLIPPAGE_PCT)
                       writeQuickBuy({ ...quickBuy, maxSlippagePct: n });
+                  }}
+                  onBlur={(e) => {
+                    // Re-seed from what was actually stored: an out-of-range
+                    // entry (150, 0, blank) used to stay on screen while the
+                    // store kept the previous value.
+                    const n = Number(e.currentTarget.value);
+                    if (!Number.isFinite(n) || n <= 0) {
+                      e.currentTarget.value = String(quickBuy.maxSlippagePct);
+                      return;
+                    }
+                    const clamped = Math.min(MAX_SLIPPAGE_PCT, n);
+                    e.currentTarget.value = String(clamped);
+                    if (clamped !== quickBuy.maxSlippagePct)
+                      writeQuickBuy({ ...quickBuy, maxSlippagePct: clamped });
                   }}
                   className="min-w-0 flex-1 bg-transparent text-right font-mono text-[12.5px] font-bold tabular-nums text-white focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
@@ -427,10 +445,10 @@ export function TradeSettingsPanel({
             <input
               type="range"
               min={1}
-              max={50}
+              max={MAX_SLIPPAGE_PCT}
               step={1}
               value={Math.min(
-                50,
+                MAX_SLIPPAGE_PCT,
                 Math.max(1, Math.round(quickBuy.maxSlippagePct))
               )}
               aria-label="Max slippage slider"

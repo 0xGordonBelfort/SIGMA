@@ -12,6 +12,7 @@ import type { TokenLaunch } from "@prisma/client";
 
 import { raisedNativeWhole } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
+import { displayableBuybackBps } from "@/lib/feeSharing/constants";
 
 export interface LaunchCardData {
   mint: string;
@@ -114,6 +115,15 @@ export interface LaunchCardData {
    *  limitation; /api/launchpad/[mint] (the cold deep link and every
    *  communities ticket) includes it. */
   chatEnabled?: boolean;
+  /** The Sigma account behind the launch (TokenLaunch.createdBy): its
+   *  @username and avatar. `creator` stays the creator WALLET; these say who
+   *  that wallet is. ABSENT when the caller's read did not include the
+   *  relation (like `chatEnabled`); null when it did and the launch has no
+   *  account (a wallet-only creator — readers show the short address, no @,
+   *  no Follow, no badge probe). /api/launchpad/live, /api/launchpad/[mint]
+   *  and /api/launchpad/newest include it. */
+  creatorUsername?: string | null;
+  creatorAvatarUrl?: string | null;
   /** Zero Capital: when the creator's `claim` moved the grant out of the
    *  vault, ISO; null while it sits there. Optional so hand-built adapters
    *  stay valid; absent and null read the same (not claimed / not a Zero
@@ -181,6 +191,9 @@ export type CardLaunchRow = TokenLaunch & {
   /** Loaded → `chatEnabled` is on the wire; a launch with no Community row
    *  reads chat ON (the back-fill creates one with the column defaults). */
   community?: { chatEnabled: boolean } | null;
+  /** Loaded → `creatorUsername` / `creatorAvatarUrl` are on the wire (null
+   *  for a launch with no Sigma account behind it). */
+  createdBy?: { username: string; avatarUrl: string | null } | null;
 };
 
 /** Map a Prisma TokenLaunch row into the same shape FakeSigmaLaunch
@@ -287,11 +300,24 @@ export function serializeForCard(row: CardLaunchRow): LaunchCardData {
     quoteAssetKey: row.quoteAssetKey,
     // Pass-through, nullable. A null split is "not recorded", and the panel
     // that used to print 50 for it now has to say so.
-    bigRedBuybackBps: row.bigRedBuybackBps,
+    // The DB mirror only ever holds a real share (the write routes bound it
+    // and the chain sync stores null when Big Red is off), but the field it
+    // mirrors carries the handed-over flag on a shared market — never let
+    // that value through as a figure.
+    bigRedBuybackBps: displayableBuybackBps(row.bigRedBuybackBps),
     goldHourUtc: row.goldHourUtc,
     // Only when the read included the relation, so every caller that does
     // not keeps serializing exactly the payload it did.
     ...(row.community !== undefined ? { chatEnabled: row.community?.chatEnabled ?? true } : {}),
+    // The creator's account, again only when the read joined it: a read
+    // without the relation keeps the payload it had, and a joined launch with
+    // no account says null (wallet-only) rather than nothing.
+    ...(row.createdBy !== undefined
+      ? {
+          creatorUsername: row.createdBy?.username ?? null,
+          creatorAvatarUrl: row.createdBy?.avatarUrl ?? null,
+        }
+      : {}),
   };
 }
 

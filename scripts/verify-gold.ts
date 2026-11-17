@@ -157,10 +157,38 @@ async function main(): Promise<void> {
       holder: pda.holderStatePda(MINT, WALLET),
       system_program: SYS,
     });
+    // set_gold_hour — THREE accounts since 2026-11-16 (founder decision D4,
+    // pivot doc §6.9.1b): the launchpad's ["creator_handoff", mint] is
+    // appended last, required and read-only, and the hour is frozen once the
+    // launchpad has written a record there. The expected address is derived
+    // HERE from the launchpad's own source (its declare_id! and HANDOFF_SEED),
+    // not through the client helper the builder uses.
+    const lpDeclaredForHandoff = grab(read("programs/sigma-launchpad/src/lib.rs"), new RegExp(`declare_id!\\("(${B58})"\\)`));
+    const lpHandoffSeed = grab(read("programs/sigma-launchpad/src/constants.rs"), /^pub const HANDOFF_SEED: &\[u8\] = b"([^"]*)";/m);
+    check(!!lpDeclaredForHandoff && !!lpHandoffSeed, "the launchpad's declare_id! and HANDOFF_SEED are readable");
+    const HANDOFF =
+      lpDeclaredForHandoff && lpHandoffSeed
+        ? PublicKey.findProgramAddressSync([Buffer.from(lpHandoffSeed), MINT.toBuffer()], new PublicKey(lpDeclaredForHandoff))[0]
+        : SYS;
     compare("set_gold_hour", encode.buildSetGoldHourInstruction({ mint: MINT, creator: CREATOR, hourUtc: 9 }), ixByName("set_gold_hour"), {
       config: pda.goldConfigPda(MINT),
       creator: CREATOR,
+      creator_handoff: HANDOFF,
     });
+    {
+      const accts = ixByName("set_gold_hour").accounts;
+      eq(accts.map((a) => a.name), ["config", "creator", "creator_handoff"], "set_gold_hour's accounts are exactly config · creator · creator_handoff — the handoff record APPENDED LAST (2026-11-16); the two deployed slots did not move");
+      const h = accts[2];
+      check(!!h && !h.writable && !h.signer && !h.optional, "…and creator_handoff is REQUIRED (not optional), read-only and not a signer — it cannot be left out");
+      const hp = h?.pda as { seeds?: { kind: string; value?: number[]; path?: string }[]; program?: { kind: string; value?: number[] } } | undefined;
+      check(
+        !!hp && hp.seeds?.length === 2 &&
+          hp.seeds[0]!.kind === "const" && Buffer.from(hp.seeds[0]!.value ?? []).toString("utf8") === "creator_handoff" &&
+          hp.seeds[1]!.kind === "account" && hp.seeds[1]!.path === "config.mint" &&
+          hp.program?.kind === "const" && !!lpDeclaredForHandoff && new PublicKey(Buffer.from(hp.program.value ?? [])).toBase58() === lpDeclaredForHandoff,
+        "…and the IDL pins it: seeds [\"creator_handoff\", config.mint] under the LAUNCHPAD's program id — no other address can stand in the slot"
+      );
+    }
     eq(Buffer.from(encode.buildSetGoldHourInstruction({ mint: MINT, creator: CREATOR, hourUtc: 23 }).data)[8], 23, "set_gold_hour: hour_utc is the u8 at offset 8");
     eq(ixByName("set_gold_hour").args.map((a) => a.name), ["hour_utc"], "set_gold_hour takes exactly hour_utc");
     compare("sync", encode.buildSyncInstruction({ mint: MINT }), ixByName("sync"), {
@@ -206,8 +234,8 @@ async function main(): Promise<void> {
     // Errors — the names the suite and describeTxError key on.
     eq(
       (goldIdl.errors ?? []).map((e) => `${e.code} ${e.name}`),
-      ["6000 Unauthorized", "6001 NotTransferring", "6002 BadHour", "6003 MintNotHooked", "6004 AlreadyEnrolled", "6005 NothingToClaim", "6006 MathOverflow", "6007 PaperHandsTaxDue", "6008 BadRow", "6009 BadAmount"],
-      "sigma-gold errors are the spec §3 seven, then the paper-hands three APPENDED (6007 PaperHandsTaxDue, 6008 BadRow, 6009 BadAmount) — Rule 2, nothing renumbered"
+      ["6000 Unauthorized", "6001 NotTransferring", "6002 BadHour", "6003 MintNotHooked", "6004 AlreadyEnrolled", "6005 NothingToClaim", "6006 MathOverflow", "6007 PaperHandsTaxDue", "6008 BadRow", "6009 BadAmount", "6010 HourFrozenAtHandover"],
+      "sigma-gold errors are the spec §3 seven, then the paper-hands three APPENDED (6007 PaperHandsTaxDue, 6008 BadRow, 6009 BadAmount), then HourFrozenAtHandover APPENDED LAST (6010, 2026-11-16) — Rule 2, nothing renumbered"
     );
   }
   if (lpIdl) {
@@ -298,8 +326,10 @@ async function main(): Promise<void> {
       // roster stays exact so the NEXT append has to be written here too.
       ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported", "6026 TeamWalletMissing", "6027 SplitConfigMismatch", "6028 SplitMissing",
         // Review 2026-11-01's five, appended after SplitMissing.
-        "6029 QuoteMintHasAuthority", "6030 FeeVaultMissing", "6031 FeeVaultEmpty", "6032 FeeVaultTopUpExceedsProceeds", "6033 PoolTokenAccountTampered"],
-      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), the split's three after them, then the 2026-11-01 review's five"
+        "6029 QuoteMintHasAuthority", "6030 FeeVaultMissing", "6031 FeeVaultEmpty", "6032 FeeVaultTopUpExceedsProceeds", "6033 PoolTokenAccountTampered",
+        // The reserve-derived fee tier (2026-11-15): set_pool_tier's refusal, appended LAST.
+        "6034 TierIsReserveDerived"],
+      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), the split's three after them, then the 2026-11-01 review's five, then TierIsReserveDerived (6034)"
     );
     check(dexIdl.instructions.find((i) => i.name === "swap")!.accounts.length === 19, "swap keeps its 19 named accounts: the gold config and vault ride in remaining accounts, no slot moved");
   }
@@ -414,6 +444,133 @@ async function main(): Promise<void> {
     const seedV = grab(src, /pub const (?:GOLD_)?VAULT_SEED: &\[u8\] = b"(gold_vault)"/);
     check(seedC === "gold" && seedV === "gold_vault", `${name} spells the seeds "gold" / "gold_vault"`);
   }
+  /* ── 3b. The hour is frozen at the fee handover (D4, 2026-11-16) ──── */
+  // docs/fee-split-pivot-2026-10-11.md §6.9.1b. Read from the SOURCE: the IDL
+  // pins above say the slot exists and where it points; these say the handler
+  // actually refuses on it, and that nothing else can move the hour.
+  console.log("\n── 3b. The Golden Hour freezes at the fee handover ──");
+  {
+    const stripRs = (src: string | null): string => (src ?? "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    const cutTests = (src: string): string => {
+      const at = src.indexOf("#[cfg(test)]");
+      return at < 0 ? src : src.slice(0, at);
+    };
+    const lib = stripRs(goldLib);
+    const consts = stripRs(goldConst);
+    const errs = stripRs(read("programs/sigma-gold/src/errors.rs"));
+    const mathSrc = cutTests(stripRs(read("programs/sigma-gold/src/math.rs")));
+    const lpConsts = stripRs(lpConst);
+    const seedOf = (src: string, name: string): string | null => new RegExp(`pub const ${name}: &\\[u8\\] = b"([^"]*)";`).exec(src)?.[1] ?? null;
+    const goldSeed = seedOf(consts, "LAUNCHPAD_HANDOFF_SEED");
+    const lpSeed = seedOf(lpConsts, "HANDOFF_SEED");
+    check(
+      goldSeed !== null && goldSeed === lpSeed && goldSeed === "creator_handoff",
+      "sigma-gold LAUNCHPAD_HANDOFF_SEED == the launchpad's HANDOFF_SEED (b\"creator_handoff\") — a drifted mirror derives an address nothing ever creates, and the freeze would silently never fire",
+      `gold says ${JSON.stringify(goldSeed)}, the launchpad says ${JSON.stringify(lpSeed)}`
+    );
+    check(seedOf('pub const LAUNCHPAD_HANDOFF_SEED: &[u8] = b"creator_handof";', "LAUNCHPAD_HANDOFF_SEED") === "creator_handof", "…and the reader still parses a drifted seed rather than silently reading null");
+    const structAt = lib.indexOf("pub struct SetGoldHour<'info>");
+    const structBody = structAt < 0 ? "" : lib.slice(structAt, lib.indexOf("\n}\n", structAt));
+    check(
+      /pub config: Account<'info, GoldConfig>,\s*pub creator: Signer<'info>,\s*#\[account\(\s*seeds = \[LAUNCHPAD_HANDOFF_SEED, config\.mint\.as_ref\(\)\],\s*bump,\s*seeds::program = LAUNCHPAD_PROGRAM_ID,\s*\)\]\s*pub creator_handoff: UncheckedAccount<'info>,\s*$/.test(structBody),
+      "SetGoldHour ends config · creator · creator_handoff, the last one an UncheckedAccount pinned by seeds [LAUNCHPAD_HANDOFF_SEED, config.mint] with seeds::program = LAUNCHPAD_PROGRAM_ID — a named, required account (not Option, not a remaining account)"
+    );
+    check(!/Option<[^>]*>\s*,?\s*$/.test(structBody) && !/creator_handoff: Option</.test(lib), "…and it is not an Option");
+    const fnAt = lib.indexOf("pub fn set_gold_hour(");
+    const fnBody = fnAt < 0 ? "" : lib.slice(fnAt, lib.indexOf("\n    }\n", fnAt));
+    const refuseAt = fnBody.search(/require!\(\s*!math::is_handed_over\(handoff\.owner, &LAUNCHPAD_PROGRAM_ID, handoff\.data_is_empty\(\)\),\s*GoldError::HourFrozenAtHandover\s*\);/);
+    const writeAt = fnBody.indexOf("c.hour_utc = hour_utc;");
+    check(
+      /let handoff = &ctx\.accounts\.creator_handoff;/.test(fnBody) && refuseAt >= 0 && writeAt > refuseAt && !/remaining_accounts/.test(fnBody),
+      "set_gold_hour refuses HourFrozenAtHandover when creator_handoff is the launchpad's record — BEFORE the one line that writes the hour — and reads no remaining account"
+    );
+    check(
+      /pub fn is_handed_over\(handoff_owner: &Pubkey, launchpad: &Pubkey, handoff_data_is_empty: bool\) -> bool \{\s*handoff_owner == launchpad && !handoff_data_is_empty\s*\}/.test(mathSrc),
+      "math::is_handed_over is exactly `owner == launchpad && !data_is_empty` — launchpad-OWNED and holding DATA, so lamports sent to the address (system-owned, dataless) freeze nothing"
+    );
+    // Every write of hour_utc in the crate, comments and tests stripped.
+    const goldFiles = ["lib", "state", "constants", "errors", "events", "math", "paperhands"];
+    const writes = goldFiles.flatMap((f) => {
+      const src = cutTests(stripRs(read(`programs/sigma-gold/src/${f}.rs`)));
+      return [...src.matchAll(/\bhour_utc\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)/g)].map(() => f);
+    });
+    const libNoTests = cutTests(lib);
+    const initAt = libNoTests.indexOf("pub fn initialize(");
+    const setAt = libNoTests.indexOf("pub fn set_gold_hour(");
+    const enrollAt = libNoTests.indexOf("pub fn enroll(");
+    const writeIdx = [...libNoTests.matchAll(/\bhour_utc\s*=(?!=)/g)].map((m) => m.index ?? -1);
+    check(
+      writes.length === 2 && writes.every((f) => f === "lib") && writeIdx.length === 2 && initAt >= 0 && setAt > initAt && enrollAt > setAt &&
+        writeIdx[0]! > initAt && writeIdx[0]! < setAt && writeIdx[1]! > setAt && writeIdx[1]! < enrollAt &&
+        !/&mut\s+[\w.()*]*\bhour_utc\b/.test(goldFiles.map((f) => cutTests(stripRs(read(`programs/sigma-gold/src/${f}.rs`)))).join("\n")),
+      "hour_utc is written in exactly two places in the whole crate — `initialize` (once, at creation) and `set_gold_hour` (the guarded setter) — and never borrowed mutably: no third writer can move a frozen hour",
+      `writes by file: ${JSON.stringify(writes)}`
+    );
+    const variants = [...errs.matchAll(/^\s*([A-Z][A-Za-z]+),\s*$/gm)].map((m) => m[1]);
+    check(variants.length === 11 && variants[variants.length - 1] === "HourFrozenAtHandover" && variants.indexOf("HourFrozenAtHandover") === 10, "GoldError has eleven variants and HourFrozenAtHandover is the LAST (appended — codes are wire)", `variants: ${variants.join(", ")}`);
+    const txErr = read("src/lib/solana/describeTxError.ts") ?? "";
+    check(/6010: \[\s*"HourFrozenAtHandover",/.test(txErr), "describeTxError maps Gold 6010 HourFrozenAtHandover to a sentence");
+    const dash = read("src/components/dashboard/DashboardPanels.tsx") ?? "";
+    check(
+      /const programError = parseProgramErrorFromLogs\(logs\);\s*if \(programError\?\.name === "HourFrozenAtHandover"\) setSawFrozen\(true\);/.test(dash) &&
+        /text: programError\s*\? describeTxError\(\{ code: "SEND_FAILED", message: \(e as Error\)\.message, programError \}\)/.test(dash) &&
+        /const handedOver = handedOverRead \|\| sawFrozen;/.test(dash),
+      "the Gold panel's save DELIVERS that sentence: a refused set_gold_hour is parsed from the logs and shown through describeTxError (never `custom program error: 0x177a`), and the chain's own refusal locks the panel even while the cached handover read still says no"
+    );
+    check(
+      /const hourLocked = solana && handedOver;/.test(dash) && /\{hourLocked \? \(\s*<span[^>]*>\s*The hour was locked when the creator fees were handed over, and it can no longer be moved\.\s*<\/span>\s*\) : \(\s*<button/.test(dash) && /disabled=\{hourLocked\}/.test(dash) && /if \(!snap \|\| !signer \|\| hourLocked\) return;/.test(dash),
+      "the dashboard's Gold panel offers no save on a handed-over coin: the picker is disabled, \"Save window\" is replaced by one sentence, and save() returns before building a transaction the chain would refuse"
+    );
+    // NO HOUR (2026-11-16). The Gold config's hour is 255 on a coin with no
+    // creator's hour. The panel printed it as a time ("255:00–16:00 UTC"),
+    // counted down to it, drew its window and promised a waiver the chain
+    // never gives. Pinned: the chain's 255 never becomes the pick, the stat
+    // and the copy branch on `chainNoHour`, a handed-over no-hour coin hides
+    // the picker and says nothing can be added, and the rewards block prints
+    // no hour chip and no waiver without `hasHour`.
+    check(
+      /if \(s && s\.config\.hourUtc <= 23\) setHour\(s\.config\.hourUtc\);/.test(dash) &&
+        /const chainHasHour = chainHour !== null && chainHour <= 23;/.test(dash) &&
+        /const chainNoHour = solana && !!snap && !chainHasHour;/.test(dash) &&
+        /const noHourForGood = chainNoHour && hourLocked;/.test(dash) &&
+        /\{chainNoHour \? \(\s*<MiniStat label="Hour on chain" value="No hour" \/>/.test(dash) &&
+        /\{handedOver && chainNoHour \? \(/.test(dash) && /\) : chainNoHour \? \(/.test(dash) &&
+        /This coin has no creator&apos;s hour, and none can be added now that the creator fees are handed over\./.test(dash) &&
+        /\{noHourForGood \? null : \(/.test(dash) &&
+        (dash.match(/noHourForGood && "hidden"/g) ?? []).length === 2 &&
+        /chainHour !== null && chainHasHour && mirroredHour !== chainHour/.test(dash),
+      "a coin with NO hour (255 on chain) is never given one by the Gold panel: 255 is never the pick, the stat reads \"No hour\", the copy has its own two arms (handed over / not), a handed-over no-hour coin hides the picker, the window and the strip and says none can be added, and Sync to Sigma never offers to mirror 255"
+    );
+    const rewardsFile = read("src/components/gold/GoldRewardsBlock.tsx") ?? "";
+    // The Solana block is everything before the Robinhood twin; the twin is
+    // pinned on its own just below (it gained its own `hasHour` arms in the
+    // 2026-11-17 e2e fixes, so a whole-file count of three would read a
+    // correctly gated twin as a missing Solana arm).
+    const twinAt = rewardsFile.indexOf("function RobinhoodGoldRewards(");
+    const rewards = twinAt < 0 ? rewardsFile : rewardsFile.slice(0, twinAt);
+    const twin = twinAt < 0 ? "" : rewardsFile.slice(twinAt);
+    check(
+      /const hasHour = Number\.isInteger\(config\.hourUtc\) && config\.hourUtc >= 0 && config\.hourUtc <= MAX_HOUR_UTC;/.test(rewards) &&
+        /\{handedOver && !hasHour \? \(/.test(rewards) && /\) : !hasHour \? \(\s*<span[^>]*>\s*No creator&apos;s hour\s*<\/span>/.test(rewards) &&
+        (rewards.match(/\{hasHour \? \(/g) ?? []).length === 3 &&
+        /handedOverNoHourInfo\(totalLabel\)/.test(rewards) && !/HANDED_OVER_NO_HOUR_INFO/.test(rewards) &&
+        (rewardsFile.match(/setInterval\(\(\) => setNowSecs\(Math\.floor\(Date\.now\(\) \/ 1000\)\), CLOCK_TICK_MS\)/g) ?? []).length === 2 &&
+        /const CLOCK_TICK_MS = 15_000;/.test(rewardsFile),
+      "the rewards block does the same: no hour chip, no countdown and no waiver sentence without `hasHour` (handed over or not), its handed-over no-hour sentence is priced at the tier's total (never the bonding constant), and both of its clocks tick every 15 s like useHandover"
+    );
+    check(
+      twinAt >= 0 &&
+        /const hasHour = hasGoldHour\(gold\.hourUtc\);/.test(twin) &&
+        /const untilLabel = hasHour \? untilLabelFor\(secondsUntilGoldHour\(nowSecs, gold\.hourUtc\)\) : "";/.test(twin) &&
+        /\) : hasHour \? \(\s*<span/.test(twin) && /\) : \(\s*<span[^>]*>\s*No creator&apos;s hour\s*<\/span>/.test(twin) &&
+        (twin.match(/\{hasHour \? \(/g) ?? []).length === 1 &&
+        /export function hasGoldHour\(hourUtc: number\): boolean \{\s*return Number\.isInteger\(hourUtc\) && hourUtc >= 0 && hourUtc <= MAX_HOUR_UTC;\s*\}/.test(read("src/lib/gold/encode.ts") ?? ""),
+      "…and its Robinhood twin likewise: the hour chip, the countdown and the waiver sentence are gated on `hasHour` (hasGoldHour, the same 0..23 test), and a no-hour coin reads \"No creator's hour\""
+    );
+    const encSrc = read("src/lib/gold/encode.ts") ?? "";
+    check(/keys: \[mut\(goldConfigPda\(a\.mint\)\), signerRo\(a\.creator\), ro\(deriveCreatorHandoff\(a\.mint\)\[0\]\)\],/.test(encSrc), "buildSetGoldHourInstruction derives the third account with the launchpad's own deriveCreatorHandoff (programs.ts) — one spelling of the seed on the client");
+  }
+
   const envExample = read(".env.example");
   const envHasGold = !!envExample && /NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID=/.test(envExample);
   console.log(
@@ -526,7 +683,9 @@ async function main(): Promise<void> {
   // once more, same rule.
   // 2026-11-14: sigma_nft_auction appended after sigma_zerocap (escrowed
   // mpl-core auctions, docs/auction-settlement-scope-2026-11-14.md) — same rule.
-  check(!!read("scripts/test-localnet.sh")?.includes("sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty sigma_zerocap sigma_nft_auction)"), "scripts/test-localnet.sh PROGRAM_NAMES includes sigma_gold");
+  // 2026-11-15: sigma_fee_sharing appended after sigma_nft_auction (the fee
+  // sharing program, tests/fee-sharing.ts) — same rule.
+  check(!!read("scripts/test-localnet.sh")?.includes("sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty sigma_zerocap sigma_nft_auction sigma_fee_sharing)"), "scripts/test-localnet.sh PROGRAM_NAMES includes sigma_gold");
   check(!!read("scripts/verify-caller-accounts.ts")?.includes('"sigma_gold"'), "scripts/verify-caller-accounts.ts IDL_NAMES includes sigma_gold");
   // package.json is outside this gate's owner's set: reported, not failed,
   // with the exact line the orchestrator adds.

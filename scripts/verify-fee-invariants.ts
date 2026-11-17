@@ -26,7 +26,7 @@
 //
 // Exit code 1 on any mismatch.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
 import { readSolResolved } from "./lib/sol-libs.mjs";
@@ -1631,12 +1631,22 @@ function main() {
     // MinTokensOutZero (6114), never a renumbering; §B of
     // verify-deployed-idl-parity proves the deployed tail still leads.
     const ZEROCAP_ERRORS = ["ZeroCapAccountsMissing"];
+    // 6116–6119 — fee sharing's four (founder, 2026-11-15; docs/fee-split-pivot-
+    // 2026-10-11.md §6.9): CreatorFeesHandedOver (configure_big_red ONLY —
+    // init_quote_config is closed by the handover's quote lock, in the system
+    // program, and raises no code of ours), HandoffBigRedEnabled and
+    // HandoffQuoteMarket (the handover's own two refusals), HandoffAccountsMissing
+    // (a handed-over trade or migrate that hides the handoff record — omission is
+    // REFUSED, the rule SplitMissing encodes). MOVED BY DESIGN on 2026-11-15 —
+    // one more append after ZeroCapAccountsMissing (6115), never a renumbering.
+    // §4e below pins what these four GUARD; this pins their names and order.
+    const SHARING_ERRORS = ["CreatorFeesHandedOver", "HandoffBigRedEnabled", "HandoffQuoteMarket", "HandoffAccountsMissing"];
     const tailAt = lpErrors.indexOf("BagworkAccumulatorShort");
     const lpTail = tailAt < 0 ? [] : lpErrors.slice(tailAt + 1);
     check(
       tailAt === 61 &&
-        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS]),
-      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115) — in §6.5's, the 2026-10-17, the 2026-11-01 review's and the 2026-11-06 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
+        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS, ...SHARING_ERRORS]),
+      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115), then fee sharing's four (CreatorFeesHandedOver 6116 · HandoffBigRedEnabled 6117 · HandoffQuoteMarket 6118 · HandoffAccountsMissing 6119) — in §6.5's, the 2026-10-17, the 2026-11-01 review's, the 2026-11-06 and the 2026-11-15 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
       `appended: ${lpTail.join(", ")}`
     );
     // ── The launchpad's INSTRUCTION roster, exact (as verify-gold pins gold's) ──
@@ -1653,7 +1663,12 @@ function main() {
     // again on 2026-11-06 by Zero Capital's ONE append (create_launch_zerocap —
     // docs/zero-capital-launch-2026-11-06.md §8.1: v2's eleven args, v2's
     // accounts plus the four zerocap slots, sharing the create body through
-    // the crate-level SplitCreateParts seam so no second door opened).
+    // the crate-level SplitCreateParts seam so no second door opened), and on
+    // 2026-11-15 by fee sharing's ONE append (hand_over_creator_fees — §6.9:
+    // no args, CPI-guarded by the fee program's config signer; §4e pins that
+    // it is the handoff record's and the sentinel's only writer). This roster
+    // is also why LaunchSplit has no setter: no name here writes one after
+    // create, and hand_over_creator_fees takes the record read-only (§4e).
     {
       const idlPath = join(ROOT, "target/idl/sigma_launchpad.json");
       const LAUNCHPAD_INSTRUCTIONS = [
@@ -1669,6 +1684,9 @@ function main() {
         // t35u: the program-created hooked mint, for the one-transaction
         // create + first buy, which creates the ATA (same body as v1/v2 via create_launch_split_body!).
         "create_launch_split_v3",
+        // Fee sharing, 2026-11-15: the creator-initiated, one-way handover of
+        // the whole creator leg to the fee program's per-mint config.
+        "hand_over_creator_fees",
       ];
       const lpIdlIx = existsSync(idlPath)
         ? ((JSON.parse(readFileSync(idlPath, "utf8")) as { instructions: { name: string }[] }).instructions ?? []).map((i) => i.name).sort()
@@ -1679,6 +1697,40 @@ function main() {
         lpIdlIx === null
           ? "target/idl/sigma_launchpad.json is missing — run `anchor build`"
           : `extra: ${lpIdlIx.filter((n) => !LAUNCHPAD_INSTRUCTIONS.includes(n)).join(", ") || "none"}; missing: ${LAUNCHPAD_INSTRUCTIONS.filter((n) => !lpIdlIx.includes(n)).join(", ") || "none"}`
+      );
+      // …and off the SOURCE, as §4e reads the fee program's. The IDL above is
+      // the COMMITTED one (CI restores target/idl, it does not rebuild it), so
+      // an instruction added in source alone would otherwise be invisible to
+      // every pin in this file until somebody rebuilt. Every fn directly
+      // inside the mod (one level of braces down) is an instruction.
+      const modAt = lpLib.indexOf("pub mod sigma_launchpad");
+      const modOpen = modAt < 0 ? -1 : lpLib.indexOf("{", modAt);
+      const lpModFns: string[] = [];
+      if (modOpen >= 0) {
+        let depth = 0;
+        let end = modOpen;
+        for (let i = modOpen; i < lpLib.length; i++) {
+          if (lpLib[i] === "{") depth++;
+          else if (lpLib[i] === "}" && --depth === 0) { end = i; break; }
+        }
+        depth = 0;
+        const body = lpLib.slice(modOpen + 1, end);
+        const FN = /\bfn\s+([a-z0-9_]+)/y;
+        for (let i = 0; i < body.length; i++) {
+          if (body[i] === "{") depth++;
+          else if (body[i] === "}") depth--;
+          else if (depth === 0 && body[i] === "f") {
+            FN.lastIndex = i;
+            const m = FN.exec(body);
+            if (m && !/\w/.test(body[i - 1] ?? " ")) lpModFns.push(m[1]);
+          }
+        }
+      }
+      lpModFns.sort();
+      check(
+        JSON.stringify(lpModFns) === JSON.stringify([...LAUNCHPAD_INSTRUCTIONS].sort()),
+        `and the #[program] mod's SOURCE declares exactly the same ${LAUNCHPAD_INSTRUCTIONS.length} — an instruction added in source without a rebuilt IDL is still a door this roster sees`,
+        `extra in source: ${lpModFns.filter((n) => !LAUNCHPAD_INSTRUCTIONS.includes(n)).join(", ") || "none"}; missing from source: ${LAUNCHPAD_INSTRUCTIONS.filter((n) => !lpModFns.includes(n)).join(", ") || "none"}`
       );
       // The body took a lifetime on 2026-11-06 (`fn create_launch_split_impl<'info>(`)
       // so v1, v2 and create_launch_zerocap can hand it borrowed account parts
@@ -1738,10 +1790,13 @@ function main() {
     );
     const dexErrors = variantsOf(readFileSync(join(ROOT, "programs/sigma-dex/src/errors.rs"), "utf8"));
     check(
-      JSON.stringify(dexErrors.slice(-9)) === JSON.stringify(["GoldQuotePoolUnsupported", "TeamWalletMissing", "SplitConfigMismatch", "SplitMissing",
+      JSON.stringify(dexErrors.slice(-10)) === JSON.stringify(["GoldQuotePoolUnsupported", "TeamWalletMissing", "SplitConfigMismatch", "SplitMissing",
         // Review 2026-11-01, appended after SplitMissing.
-        "QuoteMintHasAuthority", "FeeVaultMissing", "FeeVaultEmpty", "FeeVaultTopUpExceedsProceeds", "PoolTokenAccountTampered"]),
-      `the DEX's error roster ends GoldQuotePoolUnsupported (6025), TeamWalletMissing (6026), SplitConfigMismatch (6027), SplitMissing (6028) — the split codes appended after the deployed tail — then the 2026-11-01 review's five (QuoteMintHasAuthority 6029 … PoolTokenAccountTampered 6033) (${dexErrors.length} variants)`
+        "QuoteMintHasAuthority", "FeeVaultMissing", "FeeVaultEmpty", "FeeVaultTopUpExceedsProceeds", "PoolTokenAccountTampered",
+        // The reserve-derived fee tier (2026-11-15): set_pool_tier's refusal,
+        // appended LAST — moved deliberately with §4f, which pins what it guards.
+        "TierIsReserveDerived"]) && dexErrors.length === 35,
+      `the DEX's error roster ends GoldQuotePoolUnsupported (6025), TeamWalletMissing (6026), SplitConfigMismatch (6027), SplitMissing (6028) — the split codes appended after the deployed tail — then the 2026-11-01 review's five (QuoteMintHasAuthority 6029 … PoolTokenAccountTampered 6033), then TierIsReserveDerived (6034), the reserve-derived tier's one append (${dexErrors.length} variants)`
     );
     check(
       /require!\(gold\.is_none\(\), DexError::SplitMissing\)/.test(dexLib),
@@ -2039,6 +2094,1258 @@ function main() {
     check(
       !/redirected to the trader/i.test(feesRawSrc) && !/paid back to the trader/i.test(feesRawSrc),
       "and no docblock anywhere in fees.ts still describes the creator leg as redirected or paid back to the trader — that kind is gone"
+    );
+  }
+
+  // ── 4e. FEE SHARING: ONE WRITE, THEN LOCKED ──
+  // Founder, 2026-11-15 (docs/fee-split-pivot-2026-10-11.md §6.9). §4c pins a
+  // creator leg divided at creation by a record nothing can rewrite. That is
+  // still true of the RECORD. What moved is that a split market's creator may
+  // now hand the WHOLE leg — dev, team and holders cuts alike — to a per-mint
+  // sharing config owned by a third program (sigma-fee-sharing), and write
+  // that config's share list exactly once. So "locked forever" became a
+  // two-step promise, and this section is the gate for the second step:
+  //
+  //   PERMITTED  one handover per mint (creator-signed, CPI-guarded, one-way)
+  //              and one write of the share list (the write IS the lock).
+  //   FORBIDDEN  everything Pump's version of this leaves open: a second
+  //              write, a reset key, a transferable admin, a standalone
+  //              revoke, a closable or resizable config, a way back from the
+  //              handover, a trade that routes around it by leaving an
+  //              account out, and Big Red armed on a handed-over market.
+  //
+  // Read from the Rust source (comment-stripped, test modules cut out) and
+  // the built IDLs — the same two witnesses §4c uses. Nothing here is a
+  // count that "roughly" holds: every write of the fields that decide who is
+  // paid is ENUMERATED, so a new writer anywhere in the crate fails even if
+  // it is correctly guarded, and has to be argued into this list.
+  //
+  // ⚠️ WHAT "EVERY WRITE" MEANS HERE, AFTER THE 2026-11-15 AUDIT. This is a
+  // source lint, not a Rust write analysis, and its first version claimed
+  // more than it held: it matched `field =` only (so `&=`, `^=`, a `&mut`
+  // borrow, UFCS `Vec::push(&mut …)` and `*cfg = …` all passed), read the
+  // launchpad's lib.rs alone (five more source files were never scanned),
+  // stopped at the first `#[cfg(test)]` behind a tail check an `impl` block
+  // walked through, keyed the DEX's writer pin on a binding being NAMED `p`
+  // or `pool`, and never held the config's rent floor. Each is closed below
+  // the same way: the WHOLE crate is read from a pinned file list, the
+  // guarded names are pinned by MENTION COUNT per place (a new mention of any
+  // shape moves a count), writes are matched on any receiver with any
+  // assignment operator, and `&mut` borrows of the guarded fields are refused
+  // outright. A change that legitimately moves one of these moves the pin
+  // with it, deliberately.
+  console.log("\n── 4e. Fee sharing: one write, then locked ──");
+  {
+    // Everything from the first `#[cfg(test)]` on is host-test code in these
+    // three crates (pinned below, not assumed): a struct literal or a field
+    // write in a test is not a writer.
+    //
+    // ⚠️ BOTH HALVES ARE NEEDED. `cutTests` removes ONLY `#[cfg(test)] mod x
+    // { … }` blocks (brace-matched), so program code written AFTER a test
+    // module is still scanned — it used to slice at the first `#[cfg(test)]`
+    // and hide everything behind it. `tailIsOnlyTests` then requires that
+    // from the first `#[cfg(test)]` on, every column-0 line is one of exactly
+    // three things, in order: `#[cfg(test)]`, `mod <name> {`, `}`. It used to
+    // look for four shapes of program code and an `impl` block, a `pub(crate)
+    // fn`, a `const` or a `use` was none of them.
+    const cutTests = (src: string): string => {
+      let out = "";
+      let at = 0;
+      const TEST_MOD = /#\[cfg\(test\)\]\s*(?:pub(?:\([a-z]+\))?\s+)?mod\s+\w+\s*\{/g;
+      for (let m = TEST_MOD.exec(src); m; m = TEST_MOD.exec(src)) {
+        let depth = 0;
+        let end = -1;
+        for (let i = m.index + m[0].length - 1; i < src.length; i++) {
+          if (src[i] === "{") depth++;
+          else if (src[i] === "}" && --depth === 0) { end = i + 1; break; }
+        }
+        if (end < 0) break; // unbalanced: leave the rest in, to be scanned
+        out += src.slice(at, m.index);
+        at = end;
+        TEST_MOD.lastIndex = end;
+      }
+      return out + src.slice(at);
+    };
+    const tailIsOnlyTests = (src: string): boolean => {
+      const i = src.indexOf("#[cfg(test)]");
+      if (i < 0) return true;
+      if (i > 0 && src[i - 1] !== "\n") return false;
+      const items = src.slice(i).split("\n").filter((l) => /^\S/.test(l)).map((l) => l.trimEnd());
+      return (
+        items.length % 3 === 0 &&
+        items.every((l, k) => (k % 3 === 0 ? l === "#[cfg(test)]" : k % 3 === 1 ? /^mod [a-z0-9_]+ \{$/.test(l) : l === "}"))
+      );
+    };
+    /** Every `.rs` under `dir`, recursively, as sorted `/`-joined relative paths. */
+    const rsFiles = (dir: string, base = ""): string[] =>
+      !existsSync(join(ROOT, dir, base))
+        ? []
+        : readdirSync(join(ROOT, dir, base))
+            .sort()
+            .flatMap((n) =>
+              statSync(join(ROOT, dir, base, n)).isDirectory() ? rsFiles(dir, base ? `${base}/${n}` : n) : n.endsWith(".rs") ? [base ? `${base}/${n}` : n] : []
+            );
+    const readCrate = (dir: string) => new Map(rsFiles(dir).map((f) => [f, stripComments(readFileSync(join(ROOT, dir, f), "utf8"), ".rs")] as const));
+    /** `name@file=count` for every file of a crate that mentions `re`, sorted. */
+    const mentions = (crate: Map<string, string>, re: RegExp): string =>
+      [...crate].map(([f, src]) => [f, (src.match(re) ?? []).length] as const).filter(([, n]) => n > 0).map(([f, n]) => `${f}=${n}`).join(", ");
+    /** The name of the fn a source offset sits in (the last `fn` declared before it). */
+    const fnAt = (src: string, at: number): string => [...src.slice(0, at).matchAll(/\bfn\s+([a-z0-9_]+)/g)].pop()?.[1] ?? "(top level)";
+    // Any Rust assignment operator. `(?![=>])` after it keeps `==` and a
+    // match arm's `=>` out.
+    const ASSIGN = String.raw`((?:<<|>>|[-+*\/|&^%])?=)(?![=>])`;
+    /** [start, end) of the `{…}` block that follows the first match of `sig`. */
+    const blockSpan = (src: string, sig: RegExp): [number, number] | null => {
+      const m = sig.exec(src);
+      if (!m) return null;
+      const open = src.indexOf("{", m.index + m[0].length);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let i = open; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}" && --depth === 0) return [open + 1, i];
+      }
+      return null;
+    };
+    const block = (src: string, sig: RegExp): string => {
+      const s = blockSpan(src, sig);
+      return s ? src.slice(s[0], s[1]) : "";
+    };
+    const within = (at: number, span: [number, number] | null): boolean => !!span && at >= span[0] && at < span[1];
+    const allAt = (src: string, re: RegExp): number[] => [...src.matchAll(re)].map((m) => m.index ?? -1);
+    const ordered = (...at: number[]): boolean => at.every((v, i) => v >= 0 && (i === 0 || at[i - 1] < v));
+    const idlInstructions = (name: string): string[] | null => {
+      const p = join(ROOT, `target/idl/${name}.json`);
+      return existsSync(p)
+        ? ((JSON.parse(readFileSync(p, "utf8")) as { instructions: { name: string }[] }).instructions ?? []).map((i) => i.name).sort()
+        : null;
+    };
+
+    const FEE_DIR = "programs/sigma-fee-sharing/src";
+    const feeStripped = readCrate(FEE_DIR);
+    const feeFileNames = [...feeStripped.keys()];
+    const fee = new Map([...feeStripped].map(([f, s]) => [f, cutTests(s)] as const));
+    const feeLib = fee.get("lib.rs") ?? "";
+    const feeMath = fee.get("math.rs") ?? "";
+    const feeConsts = fee.get("constants.rs") ?? "";
+    const feeState = fee.get("state.rs") ?? "";
+    // The launchpad and the DEX are read WHOLE as well — every source file,
+    // by a pinned list. `lp` / `dex` are still lib.rs alone (where the shape
+    // pins below look for a handler or an Accounts struct); `lpAll` / `dexAll`
+    // are the whole crate, and every "only writer" / "never" claim runs there.
+    const lpStripped = readCrate("programs/sigma-launchpad/src");
+    const lpCrate = new Map([...lpStripped].map(([f, src]) => [f, cutTests(src)] as const));
+    const lpAll = [...lpCrate.values()].join("\n");
+    const lp = lpCrate.get("lib.rs") ?? "";
+    const lpConst = stripComments(readFileSync(LAUNCHPAD_RS, "utf8"), ".rs");
+    const lpState = stripComments(readFileSync(join(ROOT, "programs/sigma-launchpad/src/state.rs"), "utf8"), ".rs");
+    const dexStripped = readCrate("programs/sigma-dex/src");
+    const dexCrate = new Map([...dexStripped].map(([f, src]) => [f, cutTests(src)] as const));
+    const dexAll = [...dexCrate.values()].join("\n");
+    const dex = dexCrate.get("lib.rs") ?? "";
+    const dexConsts = stripComments(readFileSync(DEX_RS, "utf8"), ".rs");
+    const LP_FILES = ["big_red.rs", "constants.rs", "curve.rs", "errors.rs", "events.rs", "lib.rs", "marketing/math.rs", "marketing/merkle.rs", "marketing/mod.rs", "marketing/state.rs", "state.rs"];
+    const DEX_FILES = ["constants.rs", "errors.rs", "events.rs", "lib.rs", "math.rs", "state.rs"];
+    const badTails = [
+      ...[...feeStripped].filter(([, src]) => !tailIsOnlyTests(src)).map(([f]) => `sigma-fee-sharing/${f}`),
+      ...[...lpStripped].filter(([, src]) => !tailIsOnlyTests(src)).map(([f]) => `sigma-launchpad/${f}`),
+      ...[...dexStripped].filter(([, src]) => !tailIsOnlyTests(src)).map(([f]) => `sigma-dex/${f}`),
+    ];
+    check(
+      JSON.stringify(feeFileNames) === JSON.stringify(["constants.rs", "errors.rs", "events.rs", "lib.rs", "math.rs", "state.rs"]) &&
+        JSON.stringify([...lpStripped.keys()]) === JSON.stringify(LP_FILES) &&
+        JSON.stringify([...dexStripped.keys()]) === JSON.stringify(DEX_FILES),
+      `the scan reads all three crates WHOLE, each by a pinned file list — the fee program (${feeFileNames.length} files), the launchpad (${lpStripped.size}, marketing/ included) and the DEX (${dexStripped.size}) — so a helper in a file this gate never opened cannot be a writer`,
+      `fee: ${feeFileNames.join(", ")} · launchpad: ${[...lpStripped.keys()].join(", ")} · DEX: ${[...dexStripped.keys()].join(", ")} — a new source file must be added to its list by name`
+    );
+    check(
+      badTails.length === 0,
+      "and in every one of those files, from the first #[cfg(test)] to the end, each column-0 line is `#[cfg(test)]`, `mod <name> {` or `}` and nothing else — no impl block, fn, const or use sits behind a test module (and one that did would still be scanned: only the test modules themselves are cut)",
+      `program code after a test module in: ${badTails.join(", ")} — move it above the first #[cfg(test)]`
+    );
+
+    // ── The fee program: three doors, and none of them is a way back ──
+    // Anchor turns every fn inside the #[program] mod into an instruction, so
+    // the roster is read twice: off the built IDL and off the mod's source.
+    // The names Pump's fee-sharing program carries for exactly the doors the
+    // founder closed (a CTO admin, a reset, a transfer, a standalone revoke)
+    // are refused BY NAME as well, on every fn in the crate, so a helper that
+    // does the same thing under an honest name still has to get past the
+    // write enumeration below and one under those names cannot exist at all.
+    //
+    // ⚠️ THE IDL IS A COMMITTED FILE THAT GIT IGNORES. `.gitignore` drops
+    // `target/`, so every program's IDL and .so are in the repo only because
+    // somebody force-added them, and CI restores them with `git checkout --
+    // target/idl target/deploy` — it never builds. A `git add -A` commit
+    // leaves sigma_fee_sharing's two files behind and this section fails on a
+    // fresh checkout with nothing to say why (sigma-zerocap did exactly that
+    // on PR #38). So the failure says both halves of what to do.
+    const FEE_ARTIFACT_HINT =
+      "target/idl/sigma_fee_sharing.json is missing.\n" +
+      "        Locally (never built): `anchor build -p sigma_fee_sharing && anchor idl build -p sigma_fee_sharing -o target/idl/sigma_fee_sharing.json`.\n" +
+      "        On CI or a fresh checkout (built, but never committed): target/ is git-ignored and CI only RESTORES committed files, so commit both with\n" +
+      "          git add -f target/idl/sigma_fee_sharing.json target/deploy/sigma_fee_sharing.so\n" +
+      "        (never target/deploy/sigma_fee_sharing-keypair.json).";
+    const FEE_INSTRUCTIONS = ["create_fee_sharing_config", "distribute_creator_fees_v2", "update_fee_shares_v2"];
+    const feeIdlIx = idlInstructions("sigma_fee_sharing");
+    const feeModSpan = blockSpan(feeLib, /pub mod sigma_fee_sharing\s*/);
+    const feeModFns = feeModSpan ? [...feeLib.slice(feeModSpan[0], feeModSpan[1]).matchAll(/\bfn\s+([a-z0-9_]+)/g)].map((m) => m[1]).sort() : [];
+    check(
+      feeIdlIx !== null && JSON.stringify(feeIdlIx) === JSON.stringify(FEE_INSTRUCTIONS) && JSON.stringify(feeModFns) === JSON.stringify(FEE_INSTRUCTIONS),
+      `the fee program exposes EXACTLY three instructions — ${FEE_INSTRUCTIONS.join(", ")} — in the built IDL and in the #[program] mod's source alike`,
+      feeIdlIx === null
+        ? FEE_ARTIFACT_HINT
+        : `IDL: ${feeIdlIx.join(", ")}; mod: ${feeModFns.join(", ")}`
+    );
+    const FORBIDDEN_DOOR = /admin|cto|reset|transfer|revoke|close|(?:^|_)set_/i;
+    const feeFnNames = [...fee.values()].flatMap((s) => [...s.matchAll(/\bfn\s+([a-z0-9_]+)/g)].map((m) => m[1]));
+    const badDoors = [...new Set([...feeFnNames, ...(feeIdlIx ?? [])])].filter((n) => FORBIDDEN_DOOR.test(n));
+    check(
+      feeFnNames.length >= 3 && badDoors.length === 0,
+      `and no function in the crate (${feeFnNames.length} read) is named like an admin / cto / reset / transfer / revoke / close / set_ door — the lock has no key under any of those names`,
+      `named like a door: ${badDoors.join(", ")}`
+    );
+
+    // ── Who is paid is decided by three fields, and each write is listed ──
+    const createSpan = blockSpan(feeLib, /pub fn create_fee_sharing_config\(ctx: Context<CreateFeeSharingConfig>\) -> Result<\(\)>\s*/);
+    const updateSpan = blockSpan(feeLib, /pub fn update_fee_shares_v2\(\s*ctx: Context<UpdateFeeSharesV2>,\s*shareholders: Vec<Shareholder>,?\s*\) -> Result<\(\)>\s*/);
+    const distributeSpan = blockSpan(feeLib, /pub fn distribute_creator_fees_v2\(ctx: Context<DistributeCreatorFeesV2>\) -> Result<\(\)>\s*/);
+    const createBody = createSpan ? feeLib.slice(createSpan[0], createSpan[1]) : "";
+    const updateBody = updateSpan ? feeLib.slice(updateSpan[0], updateSpan[1]) : "";
+    const distributeBody = distributeSpan ? feeLib.slice(distributeSpan[0], distributeSpan[1]) : "";
+    // Four fields: the three that decide who is paid, and `owed` — the
+    // deferral ledger, which decides how much of the config's balance is
+    // already spoken for. A write is the field (indexed or not) followed by
+    // ANY assignment operator, so `admin_revoked &= false` and `^= true` are
+    // writes here and land on the roster under their operator.
+    const GUARDED = "shareholders|admin_revoked|admin|owed";
+    const FIELD_WRITE = new RegExp(String.raw`\.\s*(${GUARDED})\b\s*(\[[^\]]*\]\s*)?${ASSIGN}`, "g");
+    const feeLibSpans: [string, [number, number] | null][] = [
+      ["create", createSpan],
+      ["update", updateSpan],
+      ["distribute", distributeSpan],
+      ["CreateFeeSharingConfig", blockSpan(feeLib, /pub struct CreateFeeSharingConfig<'info>\s*/)],
+      ["UpdateFeeSharesV2", blockSpan(feeLib, /pub struct UpdateFeeSharesV2<'info>\s*/)],
+      ["DistributeCreatorFeesV2", blockSpan(feeLib, /pub struct DistributeCreatorFeesV2<'info>\s*/)],
+    ];
+    const feePlace = (file: string, at: number): string => (file !== "lib.rs" ? file : feeLibSpans.find(([, sp]) => within(at, sp))?.[0] ?? "ELSEWHERE");
+    const writeRoster = [...fee]
+      .flatMap(([f, src]) => [...src.matchAll(FIELD_WRITE)].map((m) => `${m[1]}${m[2] ? "[]" : ""}${m[3] === "=" ? "" : m[3]}@${feePlace(f, m.index ?? -1)}`))
+      .sort();
+    check(
+      JSON.stringify(writeRoster) ===
+        JSON.stringify(["admin@create", "admin_revoked@create", "admin_revoked@update", "owed@create", "owed@update", "owed[]@distribute", "shareholders@create", "shareholders@update"]),
+      "every assignment to `shareholders`, `admin`, `admin_revoked` and `owed` in the fee program — plain or compound (`&=`, `^=`, `|=` …), on any receiver, in any file — is one of eight, enumerated: create sets all four, update sets the list, the flag and the ledger, distribute writes one ledger slot per shareholder, and `admin` is never written again (no transfer of the role)",
+      `found: ${writeRoster.join(", ")}`
+    );
+    // …and every MENTION of them is counted, per place. An assignment is one
+    // way to change a field; a new mention is the precondition of all of them
+    // (an alias, a borrow, a method call, a read that becomes a branch), so a
+    // count that moves has to be argued into this table.
+    const FIELD_MENTION = new RegExp(String.raw`\.\s*(${GUARDED})\b`, "g");
+    const mentionCounts = new Map<string, number>();
+    for (const [f, src] of fee) for (const m of src.matchAll(FIELD_MENTION)) {
+      const k = `${m[1]}@${feePlace(f, m.index ?? -1)}`;
+      mentionCounts.set(k, (mentionCounts.get(k) ?? 0) + 1);
+    }
+    const mentionRoster = [...mentionCounts].map(([k, n]) => `${k}=${n}`).sort().join(", ");
+    const FEE_MENTIONS =
+      "admin@create=1, admin@update=2, admin_revoked@UpdateFeeSharesV2=1, admin_revoked@create=1, admin_revoked@update=1, " +
+      "owed@create=1, owed@distribute=3, owed@update=1, shareholders@create=1, shareholders@distribute=3, shareholders@update=1";
+    check(
+      mentionRoster === FEE_MENTIONS,
+      "and every dotted mention of those four fields in the crate is where this table says it is, by count — a new reader, alias or borrow of any shape moves a count before it can become a writer",
+      `found:    ${mentionRoster}\n        expected: ${FEE_MENTIONS}`
+    );
+    // The same three fields can be changed without an `=` on the field: a
+    // Vec mutated in place, the whole struct replaced, or the account's bytes
+    // written raw. None of those exists; each is refused by shape.
+    const feeAll = [...fee.values()].join("\n");
+    const IN_PLACE = /\.shareholders\s*\[[^\]]*\]\s*(?:\.\s*\w+\s*)?(?:<<|>>|[-+*/|&^%])?=(?![=>])|\.(?:shareholders|owed)\s*\.\s*(?:push|pop|clear|retain|iter_mut|extend\w*|insert|remove|swap_remove|truncate|swap|drain|resize|append|sort\w*|dedup\w*|get_mut|first_mut|last_mut|as_mut\w*|reverse|fill\w*|rotate_\w+)\b/;
+    // A `&mut` borrow of a guarded field is a write the assignment scan
+    // cannot follow (`let r = &mut cfg.admin_revoked; *r = false;`, `for s in
+    // &mut cfg.shareholders`, `Vec::push(&mut cfg.shareholders, s)`), so the
+    // borrow itself is refused.
+    const MUT_BORROW = new RegExp(String.raw`&mut\s+[\w.()*]*\.\s*(?:${GUARDED})\b`);
+    // `*cfg = …` / `**cfg = …` replaces the whole struct through a reference;
+    // `Self { … }` is how a constructor would build one without ever writing
+    // `SharingConfig {`.
+    const RAW_OR_WHOLE = /try_borrow_mut_data|\bdata\s*\.\s*borrow_mut\b|\bset_inner\b|\brealloc\b|\bresize\s*\(|\bclose\s*=|\.close\s*\(|\bassign\s*\(|\bset_owner\b|mem::(?:swap|replace|take)|ptr::write|\bunsafe\b|\*+\s*\w+\s*(?:<<|>>|[-+*/|&^%])?=(?![=>])|\bSelf\s*\{/;
+    const literalConfigs = (feeAll.match(/\bSharingConfig\s*\{/g) ?? []).length;
+    check(
+      !IN_PLACE.test(feeAll) && !MUT_BORROW.test(feeAll) && !RAW_OR_WHOLE.test(feeAll) && literalConfigs === 1 && /pub struct SharingConfig \{/.test(feeState),
+      "and no other shape of write exists in the crate: neither list is mutated in place, no guarded field is ever borrowed `&mut`, the config is never rebuilt (no struct literal, `Self { }`, `set_inner` or `*cfg = …`), its bytes are never written raw, and no realloc / resize / `close` / reassign is named — the DEX reads \"pool.creator is this program's config\" as proof of a handed-over pool, so a config that could go away would be a leak (a close BY LAMPORT DRAIN is held separately, by the rent-floor pin below)",
+      `in-place: ${IN_PLACE.exec(feeAll)?.[0] ?? "none"}; &mut borrow: ${MUT_BORROW.exec(feeAll)?.[0] ?? "none"}; raw/whole/realloc/close: ${RAW_OR_WHOLE.exec(feeAll)?.[0] ?? "none"}; \`SharingConfig {\` occurrences: ${literalConfigs} (the struct definition is the one allowed)`
+    );
+    check(
+      (createBody.match(/admin_revoked\s*=\s*false/g) ?? []).length === 1 &&
+        (updateBody.match(/admin_revoked\s*=\s*true/g) ?? []).length === 1 &&
+        (feeAll.match(/admin_revoked\s*=\s*false/g) ?? []).length === 1 &&
+        (feeAll.match(/admin_revoked\s*=\s*true/g) ?? []).length === 1 &&
+        /#\[account\(\s*init,\s*payer = creator,\s*space = CONFIG_SPACE,\s*seeds = \[SHARING_CONFIG_SEED, mint\.key\(\)\.as_ref\(\)\],\s*bump,\s*\)\]\s*pub sharing_config: Box<Account<'info, SharingConfig>>/.test(feeLib) &&
+        !/init_if_needed/.test(feeAll),
+      "`admin_revoked = false` is written once, by create, on an account `init` (never init_if_needed) makes one-shot per mint; `admin_revoked = true` once, by update — no instruction writes false after init, so the lock cannot be reopened"
+    );
+    const updateAccounts = block(feeLib, /pub struct UpdateFeeSharesV2<'info>\s*/);
+    check(
+      /#\[account\(mut\)\]\s*pub admin: Signer<'info>,/.test(updateAccounts) &&
+        /has_one = admin @ FeeSharingError::NotAdmin,\s*constraint = !sharing_config\.admin_revoked @ FeeSharingError::AdminRevoked,\s*\)\]\s*pub sharing_config: Box<Account<'info, SharingConfig>>/.test(updateAccounts) &&
+        /seeds = \[SHARING_CONFIG_SEED, sharing_config\.mint\.as_ref\(\)\],\s*bump = sharing_config\.bump,/.test(updateAccounts),
+      "update_fee_shares_v2 requires the config's own admin as signer (has_one → NotAdmin) AND `!admin_revoked` (→ AdminRevoked), in the Accounts constraints — refused before the handler runs, so the second write never starts"
+    );
+    // (a) validate, (b) sweep both venues, (c) pay the old shareholder, (d)
+    // write + lock. The ORDER is the rule: a list locked before the sweep
+    // would pay the new shareholders fees earned under the old one.
+    const upAt = (re: RegExp) => updateBody.search(re);
+    check(
+      ordered(
+        upAt(/math::validate_shares\(&shareholders, &forbidden\)\?;/),
+        upAt(/require!\(acc\.is_writable, FeeSharingError::ShareholderNotWritable\);/),
+        upAt(/\bsweep\(/),
+        upAt(/let floor = rent\.minimum_balance\(config_info\.data_len\(\)\);\s*let paid_to_admin = config_info\s*\.lamports\(\)\s*\.checked_sub\(floor\)\s*\.ok_or\(FeeSharingError::MathOverflow\)\?;/),
+        upAt(/let admin = ctx\.accounts\.admin\.to_account_info\(\);\s*require!\(\s*admin\s*\.lamports\(\)\s*\.checked_add\(paid_to_admin\)\s*\.map_or\(false, \|after\| after >= rent\.minimum_balance\(admin\.data_len\(\)\)\),\s*FeeSharingError::AdminNotPayable\s*\);/),
+        upAt(/\bpay\(&config_info, &admin, paid_to_admin\)\?;/),
+        upAt(/cfg\.owed = vec!\[0; shareholders\.len\(\)\];/),
+        upAt(/cfg\.shareholders = shareholders\.clone\(\);/),
+        upAt(/cfg\.admin_revoked = true;/)
+      ) &&
+        /acc\.owner == &System::id\(\)\s*&& !acc\.executable\s*&& acc\.lamports\(\) >= rent\.minimum_balance\(acc\.data_len\(\)\)/.test(updateBody) &&
+        (updateBody.match(/\bsweep\(/g) ?? []).length === 1 && (updateBody.match(/\bpay\(/g) ?? []).length === 1,
+      "and it runs in the one order that is fair to both sides: validate the list and every new wallet (writable, System-owned, not executable, funded) → sweep both venues → pay the old shareholder (the admin) everything accrued ABOVE THE CONFIG'S OWN RENT FLOOR, refusing by name (AdminNotPayable) when the credit could not land → write the list, zero the earmarks, set the lock — the list write and the lock are the same instruction"
+    );
+    // ── The config can never be drained closed ──
+    // `pay` is a raw lamport debit with no floor of its own, so what keeps
+    // the config alive is what its two callers pass it. An account drained to
+    // zero is purged and becomes System-owned: the DEX's is_handed_over turns
+    // false and every swap goes back to paying team and holders around the
+    // locked list, the launchpad keeps crediting a vault nothing can sweep,
+    // and the config cannot be recreated. The "never closed" pin above reads
+    // names (`close`, `realloc` …); this one holds the arithmetic.
+    const FLOOR = /rent\.minimum_balance\(config_info\.data_len\(\)\)/g;
+    check(
+      (feeAll.match(FLOOR) ?? []).length === 2 &&
+        (updateBody.match(/\blet floor\b/g) ?? []).length === 1 && (distributeBody.match(/\blet floor\b/g) ?? []).length === 1 &&
+        (feeAll.match(/\bfloor\b\s*(?:<<|>>|[-+*/|&^%])?=(?![=>])/g) ?? []).length === 2 &&
+        /let floor = rent\.minimum_balance\(config_info\.data_len\(\)\);\s*let paid_to_admin = config_info\s*\.lamports\(\)\s*\.checked_sub\(floor\)\s*\.ok_or\(FeeSharingError::MathOverflow\)\?;/.test(updateBody) &&
+        (updateBody.match(/\bpaid_to_admin\b\s*(?:<<|>>|[-+*/|&^%])?=(?![=>])/g) ?? []).length === 1 &&
+        /let floor = rent\.minimum_balance\(config_info\.data_len\(\)\);\s*let distributable = math::distributable\(config_info\.lamports\(\), floor, &cfg\.owed\)\s*\.ok_or\(FeeSharingError::MathOverflow\)\?;/.test(distributeBody) &&
+        (distributeBody.match(/\bdistributable\b\s*(?:<<|>>|[-+*/|&^%])?=(?![=>])/g) ?? []).length === 1 &&
+        /let config_info = ctx\.accounts\.sharing_config\.to_account_info\(\);/.test(updateBody) &&
+        /let config_info = ctx\.accounts\.sharing_config\.to_account_info\(\);/.test(distributeBody) &&
+        (feeAll.match(/\blet (?:mut )?config_info\b/g) ?? []).length === 2 &&
+        /let from_after = config\.lamports\(\)\.checked_sub\(amount\)\.ok_or\(FeeSharingError::MathOverflow\)\?;/.test(block(feeLib, /\nfn pay\(config: &AccountInfo, to: &AccountInfo, amount: u64\) -> Result<\(\)>\s*/)),
+      "the config keeps its own rent floor through every payout: update and distribute each define `floor` once, as rent.minimum_balance(config_info.data_len()) of the config itself (the only two such lines in the crate), update pays the admin exactly lamports − floor and distribute splits math::distributable(lamports, floor, owed) — so no payout can drain the config to zero and have the runtime purge it (a self-closing payout would un-hand the pool on the DEX)",
+      `rent.minimum_balance(config_info.data_len()) occurrences: ${(feeAll.match(FLOOR) ?? []).length} (2 pinned); \`floor\` assignments: ${(feeAll.match(/\bfloor\b\s*(?:<<|>>|[-+*/|&^%])?=(?![=>])/g) ?? []).length} (2); \`paid_to_admin\` assignments in update: ${(updateBody.match(/\bpaid_to_admin\b\s*(?:<<|>>|[-+*/|&^%])?=(?![=>])/g) ?? []).length} (1); \`distributable\` assignments in distribute: ${(distributeBody.match(/\bdistributable\b\s*(?:<<|>>|[-+*/|&^%])?=(?![=>])/g) ?? []).length} (1)`
+    );
+    // ── The error roster: wire from the first deploy, append-only ──
+    // The client decodes a refusal by its code (src/lib/solana/
+    // describeTxError.ts), so the ORDER is the contract. Read off the source
+    // enum and off the built IDL; AdminNotPayable (6011) was the first append
+    // (2026-11-15, the audit's empty-admin-wallet lock).
+    const FEE_ERRORS = [
+      "NotAdmin", "AdminRevoked", "BadShareholderCount", "ZeroShare", "SharesNotWhole", "DuplicateShareholder",
+      "ForbiddenShareholder", "ShareholderAccountsMismatch", "ShareholderNotWritable", "ShareholderNotFundedWallet", "MathOverflow",
+      "AdminNotPayable",
+    ];
+    const feeErrorsSrc = [...block(fee.get("errors.rs") ?? "", /pub enum FeeSharingError\s*/).matchAll(/^\s*([A-Z][A-Za-z0-9]+),\s*$/gm)].map((m) => m[1]);
+    const feeIdlPath = join(ROOT, "target/idl/sigma_fee_sharing.json");
+    const feeErrorsIdl = existsSync(feeIdlPath)
+      ? ((JSON.parse(readFileSync(feeIdlPath, "utf8")) as { errors?: { code: number; name: string }[] }).errors ?? []).map((e) => `${e.code}:${e.name}`)
+      : null;
+    check(
+      JSON.stringify(feeErrorsSrc) === JSON.stringify(FEE_ERRORS) &&
+        feeErrorsIdl !== null && JSON.stringify(feeErrorsIdl) === JSON.stringify(FEE_ERRORS.map((n, i) => `${6000 + i}:${n}`)),
+      `the fee program's error roster is exactly ${FEE_ERRORS.length} codes, 6000–${6000 + FEE_ERRORS.length - 1}, in this order in the source enum and in the built IDL alike — NotAdmin 6000 … MathOverflow 6010, then AdminNotPayable 6011 (append-only: a reorder or an insert renumbers every refusal the client decodes)`,
+      feeErrorsIdl === null
+        ? FEE_ARTIFACT_HINT
+        : `source: ${feeErrorsSrc.join(", ")}\n        IDL:    ${feeErrorsIdl.join(", ")}${JSON.stringify(feeErrorsSrc) === JSON.stringify(FEE_ERRORS) ? "\n        the source is right and the IDL is stale — rebuild it: `anchor idl build -p sigma_fee_sharing -o target/idl/sigma_fee_sharing.json`" : ""}`
+    );
+    const vaultPins = (accounts: string): boolean =>
+      /seeds = \[sigma_launchpad::constants::FEE_VAULT_SEED, sharing_config\.key\(\)\.as_ref\(\)\],\s*bump,\s*seeds::program = sigma_launchpad::ID,\s*\)\]\s*pub launchpad_fee_vault: SystemAccount<'info>/.test(accounts) &&
+      /seeds = \[sigma_dex::constants::FEE_VAULT_SEED, sharing_config\.key\(\)\.as_ref\(\)\],\s*bump,\s*seeds::program = sigma_dex::ID,\s*\)\]\s*pub dex_fee_vault: SystemAccount<'info>/.test(accounts);
+    const distributeAccounts = block(feeLib, /pub struct DistributeCreatorFeesV2<'info>\s*/);
+    check(
+      vaultPins(updateAccounts) && vaultPins(distributeAccounts),
+      "both venues' [\"fee_vault\", config] are REQUIRED, address-pinned named accounts on update and on distribute — \"this venue was not swept\" is not something a caller can arrange"
+    );
+    // THE CONFIG IS THE VAULT: a claim CPI after a direct lamport move fails
+    // UnbalancedInstruction, so the sweep (the only CPIs) precedes the first
+    // payout and neither handler names a CPI of its own.
+    const sweepBody = block(feeLib, /\nfn sweep<'info>\(/);
+    const payBody = block(feeLib, /\nfn pay\(config: &AccountInfo, to: &AccountInfo, amount: u64\) -> Result<\(\)>\s*/);
+    const NO_CPI = /cpi::|CpiContext|\binvoke(?:_signed)?\b/;
+    check(
+      !NO_CPI.test(updateBody) && !NO_CPI.test(distributeBody) && !NO_CPI.test(payBody) &&
+        (sweepBody.match(/cpi::claim_fee_vault\(/g) ?? []).length === 2 &&
+        /sigma_launchpad::cpi::claim_fee_vault\(/.test(sweepBody) && /sigma_dex::cpi::claim_fee_vault\(/.test(sweepBody) &&
+        (sweepBody.match(/recipient: config\.clone\(\),/g) ?? []).length === 2 &&
+        !/try_borrow_mut_lamports/.test(sweepBody) &&
+        (feeAll.match(/try_borrow_mut_lamports/g) ?? []).length === 2 && (payBody.match(/try_borrow_mut_lamports/g) ?? []).length === 2 &&
+        ordered(distributeBody.search(/\bsweep\(/), distributeBody.search(/\bpay\(&config_info, acc, pay_now\)\?;/)) &&
+        (distributeBody.match(/\bsweep\(/g) ?? []).length === 1 &&
+        (feeAll.match(/SystemAccount<'info>/g) ?? []).length === 8 &&
+        (feeAll.match(/\b(?:launchpad_fee_vault|dex_fee_vault): &?SystemAccount<'info>/g) ?? []).length === 8,
+      "the config is the vault: `sweep` is CPIs only (each venue's claim_fee_vault, the config PDA signing as the vault's recipient), `pay` is the only direct lamport move and debits the config itself, every handler sweeps BEFORE its first payout and names no CPI after — there is no separate vault account to unbalance an instruction (the crate's only SystemAccounts are the two venue vaults: on each of the three instructions and as sweep's two parameters, eight mentions)"
+    );
+    check(
+      !/has_one|constraint\s*=/.test(distributeAccounts) && /pub payer: Signer<'info>,/.test(distributeAccounts) && !/\.\s*admin(?:_revoked)?\b/.test(distributeBody) &&
+        ordered(
+          distributeBody.search(/require!\(ctx\.remaining_accounts\.len\(\) == n, FeeSharingError::ShareholderAccountsMismatch\);/),
+          distributeBody.search(/require_keys_eq!\(acc\.key\(\), s\.address, FeeSharingError::ShareholderAccountsMismatch\);/),
+          distributeBody.search(/require!\(acc\.is_writable, FeeSharingError::ShareholderNotWritable\);/),
+          distributeBody.search(/\bsweep\(/)
+        ) &&
+        /let \(pay_now, owed_after\) = math::ledger_step\(due, payable\);/.test(distributeBody) &&
+        /cfg\.owed\[i\] = owed_after;/.test(distributeBody),
+      "distribute_creator_fees_v2 is permissionless (no has_one, no constraint, never names `admin` or `admin_revoked`) and writes only the deferral ledger; the two things its CALLER chooses — which accounts ride and whether they are writable — are hard errors settled before the sweep, never a deferral (a deferral the caller could force would let anyone postpone a shareholder's money)"
+    );
+
+    // ── The list rule and the ledger arithmetic (math.rs) ──
+    // Pinned BY SOURCE. §4c executes the client's own splitCutsForTier because
+    // a client function exists to execute; the share ledger has no client twin
+    // that prices anything, and a mirror written here would only prove this
+    // file agrees with itself. The identity the host test
+    // `paid_plus_owed_plus_dust_is_the_distributable_plus_the_old_earmarks`
+    // asserts follows from four lines, so those four lines are what is held:
+    //   due_i   = owed_i + floor(distributable × bps_i / 10_000)   (dues)
+    //   dust    = distributable − Σ floor(…)                        (dues)
+    //   paid_i, owed'_i = (due_i, 0) or (0, due_i) — never partial  (ledger_step)
+    //   ⇒ Σ paid + Σ owed' + dust == distributable + Σ owed.
+    const validateBody = block(feeMath, /pub fn validate_shares\(/);
+    check(
+      /pub const MAX_SHAREHOLDERS: usize = 10;/.test(feeConsts) && /pub const BPS: u16 = 10_000;/.test(feeConsts) &&
+        /pub const CONFIG_SPACE: usize = 1024;/.test(feeConsts) &&
+        /if list\.is_empty\(\) \|\| list\.len\(\) > MAX_SHAREHOLDERS \{\s*return Err\(FeeSharingError::BadShareholderCount\);/.test(validateBody) &&
+        /let mut sum: u32 = 0;/.test(validateBody) &&
+        /if s\.share_bps == 0 \{\s*return Err\(FeeSharingError::ZeroShare\);/.test(validateBody) &&
+        /if forbidden\.contains\(&s\.address\) \{\s*return Err\(FeeSharingError::ForbiddenShareholder\);/.test(validateBody) &&
+        /if list\[\.\.i\]\.iter\(\)\.any\(\|p\| p\.address == s\.address\) \{\s*return Err\(FeeSharingError::DuplicateShareholder\);/.test(validateBody) &&
+        /sum \+= s\.share_bps as u32;/.test(validateBody) &&
+        /if sum != BPS as u32 \{\s*return Err\(FeeSharingError::SharesNotWhole\);/.test(validateBody) &&
+        /let forbidden = \[\s*ctx\.accounts\.sharing_config\.key\(\),\s*ctx\.accounts\.launchpad_fee_vault\.key\(\),\s*ctx\.accounts\.dex_fee_vault\.key\(\),\s*ctx\.accounts\.launchpad_program\.key\(\),\s*ctx\.accounts\.dex_program\.key\(\),\s*ctx\.accounts\.system_program\.key\(\),\s*crate::ID,\s*\];/.test(updateBody),
+      "the one list that can ever be written is 1..=10 shareholders, no zero share, no address twice, none of the config / its two fee vaults / the programs on the wire, summing to EXACTLY 10,000 bps (summed in u32, so u16 shares cannot wrap into a passing total) — in a 1024-byte config sized once for the longest list"
+    );
+    check(
+      /let share = share_of\(distributable, s\.share_bps\)\?;\s*split = split\.checked_add\(share\)\?;\s*out\.push\(o\.checked_add\(share\)\?\);/.test(feeMath) &&
+        /Some\(\(out, distributable\.checked_sub\(split\)\?\)\)/.test(feeMath) &&
+        /if shareholders\.len\(\) != owed\.len\(\) \{\s*return None;/.test(feeMath) &&
+        /\(distributable as u128\)\s*\.checked_mul\(share_bps as u128\)\?\s*\.checked_div\(BPS as u128\)\?;\s*u64::try_from\(v\)\.ok\(\)/.test(feeMath) &&
+        /let mut left = lamports\.checked_sub\(rent_floor\)\?;\s*for o in owed \{\s*left = left\.checked_sub\(\*o\)\?;/.test(feeMath) &&
+        /pub fn ledger_step\(due: u64, payable: bool\) -> \(u64, u64\) \{\s*if payable \{\s*\(due, 0\)\s*\} else \{\s*\(0, due\)\s*\}\s*\}/.test(feeMath) &&
+        /system_owned\s*&& !executable\s*&& lamports\.checked_add\(due\)\.map_or\(false, \|after\| after >= rent_min\)/.test(feeMath) &&
+        !/saturating_|wrapping_|unwrap_or/.test(feeMath) &&
+        /fn paid_plus_owed_plus_dust_is_the_distributable_plus_the_old_earmarks\(\)/.test(feeStripped.get("math.rs") ?? "") &&
+        /let distributable = math::distributable\(config_info\.lamports\(\), floor, &cfg\.owed\)/.test(distributeBody) &&
+        /let \(dues, dust\) = math::dues\(distributable, &cfg\.shareholders, &cfg\.owed\)/.test(distributeBody),
+      "the share math keeps Σ paid + Σ owed + dust == distributable (+ the earlier earmarks): distributable excludes the rent floor and every earmark; each due is the earmark plus a floored u128 share; the dust is distributable − Σ shares and is never earmarked; a shareholder is paid whole or deferred whole (never partially, never into anyone else's cut); nothing saturates — and the host test that asserts the identity still exists"
+    );
+
+    // ── The launchpad: one handover, one record, one flag ──
+    // The handed-over flag lives in BigRedState.buyback_bps (the one
+    // per-market account buy and sell already require by seeds — so no trade
+    // wire moved and it cannot be omitted). That makes every WRITE of
+    // buyback_bps part of this contract.
+    const handSpan = blockSpan(lp, /pub fn hand_over_creator_fees\(ctx: Context<HandOverCreatorFees>\) -> Result<\(\)>\s*/);
+    const handBody = handSpan ? lp.slice(handSpan[0], handSpan[1]) : "";
+    const handAccounts = block(lp, /pub struct HandOverCreatorFees<'info>\s*/);
+    // Every assignment to buyback_bps in the WHOLE crate, on any receiver,
+    // with any operator (`|= 0xffff` and `&= 0` are writes too); a compound
+    // one is listed with its operator, so it can never equal the roster.
+    const bbWrites = [...lpAll.matchAll(new RegExp(String.raw`\.\s*buyback_bps\b\s*${ASSIGN}\s*([^;]+);`, "g"))]
+      .map((m) => (m[1] === "=" ? "" : `${m[1]} `) + m[2].trim())
+      .sort();
+    const bbMutBorrow = /&mut\s+[\w.()*]*\.\s*buyback_bps\b/.exec(lpAll)?.[0] ?? null;
+    const sentinelAt = allAt(lp, /BIG_RED_HANDED_OVER_SENTINEL/g);
+    // Mention counts, per file, across the crate. A helper in big_red.rs or
+    // marketing/ that touches the flag, a second reader of the sentinel, a
+    // direct `ctx.accounts.creator_handoff.recipient = …` — each is a new
+    // mention before it is anything else.
+    const LP_MENTIONS: [string, RegExp, string][] = [
+      ["buyback_bps", /\bbuyback_bps\b/g, "events.rs=1, lib.rs=12, state.rs=1"],
+      ["BIG_RED_HANDED_OVER_SENTINEL", /\bBIG_RED_HANDED_OVER_SENTINEL\b/g, "constants.rs=2, lib.rs=2"],
+      ["creator_handoff", /\bcreator_handoff\b/g, "constants.rs=1, errors.rs=1, lib.rs=5"],
+      ["CreatorHandoff", /\bCreatorHandoff\b/g, "lib.rs=7, state.rs=1"],
+      ["LaunchSplit", /\bLaunchSplit\b/g, "lib.rs=12, marketing/mod.rs=2, state.rs=1"],
+      ["launch_split", /\blaunch_split\b/g, "lib.rs=8"],
+    ];
+    const lpMentionDrift = LP_MENTIONS.map(([name, re, want]) => [name, mentions(lpCrate, re), want] as const).filter(([, got, want]) => got !== want);
+    check(
+      lpMentionDrift.length === 0,
+      `every mention of ${LP_MENTIONS.map(([n]) => n).join(", ")} in the launchpad's ${lpCrate.size} source files is where it was, by count per file — a new writer, alias, borrow or reader of the flag, the handoff record or the split record, in ANY file, moves a count`,
+      lpMentionDrift.map(([name, got, want]) => `${name}: found ${got || "none"} — pinned ${want}`).join("\n        ")
+    );
+    const sentinelWriteAt = lp.search(/ctx\.accounts\.big_red_state\.buyback_bps = BIG_RED_HANDED_OVER_SENTINEL;/);
+    check(
+      /pub const BIG_RED_HANDED_OVER_SENTINEL: u16 = u16::MAX;/.test(lpConst) &&
+        /const _: \(\) = assert!\(\s*BIG_RED_HANDED_OVER_SENTINEL > 10_000,/.test(lpConst) &&
+        JSON.stringify(bbWrites) === JSON.stringify(["0", "0", "BIG_RED_HANDED_OVER_SENTINEL", "buyback_bps"]) && bbMutBorrow === null &&
+        sentinelAt.length === 2 && within(sentinelWriteAt, handSpan) &&
+        /fn creator_fees_handed_over\(brs: &BigRedState\) -> bool \{\s*brs\.buyback_bps == BIG_RED_HANDED_OVER_SENTINEL\s*\}/.test(lp) &&
+        (lpAll.match(/\bBigRedState\s*\{/g) ?? []).length === 1 && /pub struct BigRedState \{/.test(lpState) && !/u16::MAX/.test(lp),
+      "the handed-over flag is BigRedState.buyback_bps == BIG_RED_HANDED_OVER_SENTINEL (u16::MAX, asserted at compile time to sit above the 10,000 the slider can reach); across the whole crate buyback_bps has four assignments of any operator — the two inits (0), configure_big_red (its checked argument) and hand_over_creator_fees (the sentinel) — it is never borrowed `&mut`, BigRedState is never built as a literal, and the sentinel is written ONLY in the handover, read only by creator_fees_handed_over",
+      `buyback_bps writes: ${bbWrites.join(" | ")}; &mut borrow: ${bbMutBorrow ?? "none"}; sentinel mentions in lib.rs: ${sentinelAt.length}; \`BigRedState {\` occurrences: ${(lpAll.match(/\bBigRedState\s*\{/g) ?? []).length} (the struct definition is the one allowed)`
+    );
+    // Every field assignment in the handover's body, in order: the record's
+    // three and the flag. A fifth — the record's recipient written a second
+    // time, directly or through `h` — is not on the list.
+    const handFieldWrites = [...handBody.matchAll(new RegExp(String.raw`\b(\w+(?:\.\w+)+)\s*${ASSIGN}`, "g"))].map((m) => `${m[1]} ${m[2]}`);
+    check(
+      /#\[account\]\s*#\[derive\(InitSpace\)\]\s*pub struct CreatorHandoff \{\s*pub mint: Pubkey,\s*pub recipient: Pubkey,\s*pub bump: u8,\s*\}/.test(lpState) &&
+        (lp.match(/Account<'info, CreatorHandoff>/g) ?? []).length === 1 &&
+        /#\[account\(\s*init,\s*payer = creator,\s*space = 8 \+ CreatorHandoff::INIT_SPACE,\s*seeds = \[HANDOFF_SEED, market\.mint\.as_ref\(\)\],\s*bump,\s*\)\]\s*pub creator_handoff: Box<Account<'info, CreatorHandoff>>,/.test(handAccounts) &&
+        !/init_if_needed|\bclose\s*=|\brealloc\b/.test(handAccounts) &&
+        (lpAll.match(/&mut\s+[\w.()*]*\bcreator_handoff\b/g) ?? []).length === 1 &&
+        /let h = &mut ctx\.accounts\.creator_handoff;\s*h\.mint = mint_key;\s*h\.recipient = recipient;\s*h\.bump = ctx\.bumps\.creator_handoff;/.test(handBody) &&
+        JSON.stringify(handFieldWrites) === JSON.stringify(["h.mint =", "h.recipient =", "h.bump =", "ctx.accounts.big_red_state.buyback_bps ="]) &&
+        (handBody.match(/&mut\b/g) ?? []).length === 1 &&
+        (lpAll.match(/\bCreatorHandoff\s*\{/g) ?? []).length === 1 &&
+        /#\[account\(seeds = \[HANDOFF_SEED, mint\.key\(\)\.as_ref\(\)\], bump\)\]\s*pub creator_handoff: UncheckedAccount<'info>,/.test(block(lp, /pub struct Migrate<'info>\s*/)),
+      "CreatorHandoff { mint, recipient, bump } has exactly ONE writer: hand_over_creator_fees, on an `init` account (never init_if_needed, never closed) — its body assigns four fields and no fifth (the record's three, once each, then the flag), the record is borrowed `&mut` once in the whole crate and never built as a literal, so a second handover fails before the handler, nothing un-hands a market, and migrate takes the record read-only",
+      `field assignments in hand_over_creator_fees: ${handFieldWrites.join(" | ")}; &mut borrows of creator_handoff in the crate: ${(lpAll.match(/&mut\s+[\w.()*]*\bcreator_handoff\b/g) ?? []).length}`
+    );
+    check(
+      /#\[account\(\s*seeds = \[MARKET_SEED, market\.mint\.as_ref\(\)\],\s*bump = market\.bump,\s*has_one = creator,\s*\)\]\s*pub market: Box<Account<'info, Market>>,/.test(handAccounts) &&
+        /#\[account\(mut\)\]\s*pub creator: Signer<'info>,/.test(handAccounts) &&
+        /#\[account\(\s*seeds = \[SHARING_CONFIG_SEED, market\.mint\.as_ref\(\)\],\s*bump,\s*seeds::program = FEE_SHARING_PROGRAM_ID,\s*\)\]\s*pub sharing_config: Signer<'info>,/.test(handAccounts) &&
+        /let recipient = ctx\.accounts\.sharing_config\.key\(\);/.test(handBody),
+      "the handover is CREATOR-initiated and CPI-guarded: the market's creator signs (has_one = creator) AND the fee program's [\"sharing-config\", mint] signs — a signature only that program can produce, only for that mint — and the recipient recorded is that config, nothing the caller names"
+    );
+    check(
+      ordered(
+        handBody.search(/require!\(!ctx\.accounts\.big_red_state\.enabled, LaunchpadError::HandoffBigRedEnabled\);/),
+        handBody.search(/require!\(ctx\.accounts\.quote_config\.data_is_empty\(\), LaunchpadError::HandoffQuoteMarket\);/),
+        handBody.search(/h\.recipient = recipient;/),
+        handBody.search(/ctx\.accounts\.big_red_state\.buyback_bps = BIG_RED_HANDED_OVER_SENTINEL;/),
+        handBody.search(/sigma_dex::cpi::set_pool_creator\(/)
+      ) &&
+        /#\[account\(seeds = \[QUOTE_SEED, market\.mint\.as_ref\(\)\], bump\)\]\s*pub quote_config: UncheckedAccount<'info>,/.test(handAccounts) &&
+        /if ctx\.accounts\.market\.migrated \{/.test(handBody),
+      "it refuses while Big Red is enabled (HandoffBigRedEnabled) and on a quote/pair market (HandoffQuoteMarket — the config holds SOL only), both before anything is written; a market already on the DEX has its pool's creator repointed in the same instruction"
+    );
+    // LaunchSplit — §4c's "no setter" is the instruction roster above (no name
+    // on it writes the record after create). Held here too, by shape, because
+    // the handover is the first non-create instruction to NAME the record: it
+    // takes it typed and read-only, and the only `&mut` borrow of it in the
+    // program is still the shared create body's.
+    check(
+      (lp.match(/pub launch_split: Box<Account<'info, LaunchSplit>>,/g) ?? []).length === 4 &&
+        (lp.match(/#\[account\(\s*init,\s*payer = creator,\s*space = 8 \+ LaunchSplit::INIT_SPACE,\s*seeds = \[SPLIT_SEED, mint\.key\(\)\.as_ref\(\)\],\s*bump\s*\)\]\s*pub launch_split: Box<Account<'info, LaunchSplit>>,/g) ?? []).length === 3 &&
+        /#\[account\(seeds = \[SPLIT_SEED, market\.mint\.as_ref\(\)\], bump = launch_split\.bump\)\]\s*pub launch_split: Box<Account<'info, LaunchSplit>>,/.test(handAccounts) &&
+        (lpAll.match(/Account<'info, LaunchSplit>/g) ?? []).length === 5 &&
+        /#\[account\(seeds = \[SPLIT_SEED, allocation\.mint\.as_ref\(\)\], bump = split\.bump\)\]\s*pub split: Box<Account<'info, LaunchSplit>>,/.test(lpCrate.get("marketing/mod.rs") ?? "") &&
+        (lpAll.match(/&mut\s+[\w.()*]*\b(?:launch_split|split)\b/g) ?? []).length === 1 &&
+        (lp.match(/&mut ctx\.accounts\.launch_split\b/g) ?? []).length === 1 &&
+        !/launch_split/.test(handBody) && (lpAll.match(/\bLaunchSplit\s*\{/g) ?? []).length === 1 && /pub struct LaunchSplit \{/.test(lpState),
+      "LaunchSplit still has NO setter: five typed sites in the whole crate — the three create contexts (`init`), the handover, which names it read-only as its split-markets-only gate and never touches it in the body, and pay_paper_hands_tax's read-only `split` in marketing/mod.rs; the one `&mut` borrow anywhere is the shared create body's and the record is never built as a literal. The split record of a handed-over market is unchanged; it is simply no longer what the leg is divided by",
+      `typed sites: ${(lpAll.match(/Account<'info, LaunchSplit>/g) ?? []).length}; &mut borrows: ${(lpAll.match(/&mut\s+[\w.()*]*\b(?:launch_split|split)\b/g) ?? []).map((m) => m).join(" | ") || "none"}; \`LaunchSplit {\` occurrences: ${(lpAll.match(/\bLaunchSplit\s*\{/g) ?? []).length}`
+    );
+    // Big Red and the handover are mutually exclusive, in both directions,
+    // for good: the handover refuses an enabled Big Red (above) and
+    // configure_big_red refuses a handed-over market on its FIRST line —
+    // enable and disable alike, since either call rewrites the field the flag
+    // lives in.
+    //
+    // ⚠️ init_quote_config IS CLOSED TOO, AND NOT BY A LINE OF ITS OWN. It is
+    // DEPLOYED and its account list is frozen (verify-quote-registry §13c:
+    // nine accounts, as at 8d86e23b). An earlier revision of fee sharing
+    // appended a tenth — a `big_red_state` to read the flag from — which
+    // would have bricked every caller already running, and that gate refused
+    // it. The handover instead SQUATS the account init_quote_config must
+    // `init`: it leaves a NativeQuoteLock at ["quote_vault", mint], the
+    // mechanism create_launch_bagwork and create_launch_zerocap already use.
+    // So what is pinned here is (a) init_quote_config is UNTOUCHED — no flag
+    // read, no big_red_state slot — and (b) the handover cannot finish
+    // without that lock in place.
+    const HANDED_OVER_REFUSAL = /^\s*require!\(\s*!creator_fees_handed_over\(&ctx\.accounts\.big_red_state\),\s*LaunchpadError::CreatorFeesHandedOver\s*\);/;
+    const configureBody = block(lp, /pub fn configure_big_red\(\s*ctx: Context<ConfigureBigRed>,\s*enabled: bool,\s*buyback_bps: u16,\s*target_sol: u64,?\s*\) -> Result<\(\)>\s*/);
+    const initQuoteBody = block(lp, /pub fn init_quote_config\(ctx: Context<InitQuoteConfig>\) -> Result<\(\)>\s*/);
+    check(
+      HANDED_OVER_REFUSAL.test(configureBody) &&
+        ordered(
+          configureBody.search(/require!\(buyback_bps <= 10_000, LaunchpadError::BigRedBadConfig\);/),
+          configureBody.search(/brs\.enabled = /),
+        ) &&
+        ordered(
+          configureBody.search(/require!\(buyback_bps <= 10_000, LaunchpadError::BigRedBadConfig\);/),
+          configureBody.search(/brs\.buyback_bps = buyback_bps;/)
+        ),
+      "configure_big_red refuses on the sentinel as its FIRST statement, before any write (CreatorFeesHandedOver, 6116 — handed over ⇒ Big Red can never be enabled ⇒ execute_big_red never reaches the DEX with a creator that is not pool.creator), and can never write the sentinel itself (≤ 10,000 is required before its writes)"
+    );
+    const initQuoteAccounts = block(lp, /pub struct InitQuoteConfig<'info>\s*/);
+    const initQuoteIdl = (() => {
+      try {
+        const idl = JSON.parse(readFileSync(join(ROOT, "target", "idl", "sigma_launchpad.json"), "utf8")) as { instructions: { name: string; accounts: { name: string }[] }[] };
+        return idl.instructions.find((i) => i.name === "init_quote_config")?.accounts.map((a) => a.name) ?? null;
+      } catch {
+        return null;
+      }
+    })();
+    const INIT_QUOTE_WIRE = ["market", "quote_mint", "quote_config", "quote_vault", "big_red_quote_vault", "big_red_vault", "creator", "quote_token_program", "system_program"];
+    check(
+      initQuoteBody.length > 0 && !/creator_fees_handed_over|big_red_state|CreatorFeesHandedOver/.test(initQuoteBody) &&
+        initQuoteAccounts.length > 0 && !/big_red_state|BIG_RED_STATE_SEED|BigRedState/.test(initQuoteAccounts) &&
+        JSON.stringify([...initQuoteAccounts.matchAll(/^\s*pub (\w+):/gm)].map((m) => m[1])) === JSON.stringify(INIT_QUOTE_WIRE) &&
+        initQuoteIdl !== null && JSON.stringify(initQuoteIdl) === JSON.stringify(INIT_QUOTE_WIRE),
+      "init_quote_config's wire is UNCHANGED by fee sharing: the nine accounts it was deployed with, in source and in the built IDL, no big_red_state slot and no read of the handed-over flag — a deployed instruction's account list is frozen (verify-quote-registry §13c), so the refusal is NOT a line in it",
+      `source slots: ${[...initQuoteAccounts.matchAll(/^\s*pub (\w+):/gm)].map((m) => m[1]).join(", ") || "none"}; IDL: ${initQuoteIdl?.join(", ") ?? "target/idl/sigma_launchpad.json unreadable — run \`anchor build\`"}`
+    );
+    const ensureLockBody = block(lp, /\nfn ensure_quote_lock<'info>\(/);
+    const lockExistsBody = block(lp, /\nfn quote_lock_exists\(lock: &AccountInfo, mint: &Pubkey\) -> Result<bool>\s*/);
+    const handSlots = [...handAccounts.matchAll(/^\s*pub (\w+):/gm)].map((m) => m[1]);
+    check(
+      /#\[account\(mut, seeds = \[QUOTE_VAULT_SEED, market\.mint\.as_ref\(\)\], bump\)\]\s*pub quote_lock: UncheckedAccount<'info>,/.test(handAccounts) &&
+        handSlots.length === 14 && handSlots[13] === "quote_lock" &&
+        /#\[account\(\s*init,\s*payer = creator,\s*seeds = \[QUOTE_VAULT_SEED, market\.mint\.as_ref\(\)\],\s*bump,\s*token::mint = quote_mint,/.test(initQuoteAccounts) &&
+        ordered(
+          handBody.search(/require!\(ctx\.accounts\.quote_config\.data_is_empty\(\), LaunchpadError::HandoffQuoteMarket\);/),
+          handBody.search(/ensure_quote_lock\(\s*&ctx\.accounts\.quote_lock\.to_account_info\(\),\s*&ctx\.accounts\.creator\.to_account_info\(\),\s*&ctx\.accounts\.system_program\.to_account_info\(\),\s*&mint_key,\s*ctx\.bumps\.quote_lock,\s*\)\?;/),
+          handBody.search(/h\.recipient = recipient;/),
+          handBody.search(/ctx\.accounts\.big_red_state\.buyback_bps = BIG_RED_HANDED_OVER_SENTINEL;/)
+        ) &&
+        (lp.match(/\bensure_quote_lock\(/g) ?? []).length === 1 && ensureLockBody.length > 0 &&
+        /if quote_lock_exists\(lock, mint\)\? \{\s*return Ok\(\(\)\);\s*\}/.test(ensureLockBody) &&
+        /let space = 8 \+ NativeQuoteLock::INIT_SPACE;/.test(ensureLockBody) &&
+        /let seeds: &\[&\[u8\]\] = &\[QUOTE_VAULT_SEED, mint\.as_ref\(\), &\[bump\]\];/.test(ensureLockBody) &&
+        ordered(
+          ensureLockBody.search(/system_program::create_account\(/),
+          ensureLockBody.search(/system_program::allocate\(/),
+          ensureLockBody.search(/system_program::assign\(/),
+          ensureLockBody.search(/NativeQuoteLock \{ mint: \*mint, bump \}\.try_serialize\(&mut out\)\?;/)
+        ) &&
+        (ensureLockBody.match(/&crate::ID/g) ?? []).length === 2 && !/\breturn Ok\(\(\)\);[\s\S]*\breturn Ok\(\(\)\);/.test(ensureLockBody) &&
+        /if lock\.owner == &crate::ID \{[\s\S]*?NativeQuoteLock::try_deserialize\(&mut slice\)[\s\S]*?require_keys_eq!\(l\.mint, \*mint, LaunchpadError::HandoffQuoteMarket\);\s*return Ok\(true\);\s*\}/.test(lockExistsBody) &&
+        /require!\(\s*lock\.owner == &system_program::ID && lock\.data_is_empty\(\),\s*LaunchpadError::HandoffQuoteMarket\s*\);\s*Ok\(false\)/.test(lockExistsBody),
+      "a handed-over market can never become a pair market, by the RUNTIME and not by a branch: hand_over_creator_fees (14 slots, quote_lock LAST, seeds-bound to [\"quote_vault\", mint] — the very address InitQuoteConfig.quote_vault is `init` on) cannot write the record or the flag before ensure_quote_lock has left a NativeQuoteLock there, so init_quote_config fails in the system program's allocate for the rest of the market's life. The lock is created by hand, not by `init`: an existing lock of this mint is accepted as it stands (a Zero Capital launch is born with one), an untouched or merely lamport-funded address is created / topped up + allocated + assigned to this program, and anything else is refused (HandoffQuoteMarket) — no init_if_needed on the struct (pinned above with the record's `init`)",
+      `HandOverCreatorFees slots: ${handSlots.join(", ")}; ensure_quote_lock call sites: ${(lp.match(/\bensure_quote_lock\(/g) ?? []).length} (the handover's, and only that)`
+    );
+    // The trade path. Decided BEFORE the split arm and the legacy arm, so no
+    // cut below can be taken; the record is found in the remaining accounts
+    // and its ABSENCE IS A REFUSAL — the rule SplitMissing encodes (§4c).
+    const tradeArm = (body: string): { ok: boolean; arm: string } => {
+      const at = body.indexOf("if creator_fees_handed_over(&ctx.accounts.big_red_state) {");
+      const splitAt = body.indexOf("} else if let Some(s) = split.as_ref() {");
+      const legacyAt = body.search(/let referral_cut = if referral_dest\.is_some\(\) \{ legs\.referral \} else \{ 0 \};/);
+      const guardAt = body.indexOf("if fee > 0 && creator_slice > 0 {");
+      return { ok: ordered(guardAt, at, splitAt, legacyAt), arm: at >= 0 && splitAt > at ? body.slice(at, splitAt) : "" };
+    };
+    const buyArm = tradeArm(block(lp, /pub fn buy<'info>\(/));
+    const sellArm = tradeArm(block(lp, /pub fn sell<'info>\(/));
+    // ── THE GOLDEN HOUR, AFTER A HANDOVER (second round, 2026-11-15) ──
+    // Decision 2: inside the launch's hour the creator's cut is ZERO — the
+    // WHOLE creator_slice is waived (not charged on a buy, returned on a
+    // sell) and the config's vault receives nothing; outside the hour, and on
+    // a market with no hour, the whole leg goes to the config. This section
+    // used to pin "no waiver after a handover"; it now pins the waiver's exact
+    // shape, so it still fails if the waiver is REMOVED (the arm, the helper
+    // bodies and the mention counts are exact) and if it is WIDENED — to a
+    // figure other than `creator_slice` (Sigma's or the LP's leg, the whole
+    // fee), to a second place that reads `creator_leg_waived`, or to a trade
+    // that no longer has to show the record and the vault.
+    const norm = (t: string): string => t.replace(/\s+/g, " ").trim();
+    const BUY_ARM = norm(`if creator_fees_handed_over(&ctx.accounts.big_red_state) {
+      creator_leg_waived = pay_handed_over_leg_from_user(
+        &ctx.accounts.market.mint,
+        &ctx.accounts.system_program.to_account_info(),
+        &ctx.accounts.user.to_account_info(),
+        ctx.remaining_accounts,
+        creator_slice,
+        gold.as_ref().map(|g| g.hour_utc),
+      )?;
+      if creator_leg_waived > 0 { split_paid = Some((0, 0, 0)); }`);
+    const SELL_ARM = norm(`if creator_fees_handed_over(&ctx.accounts.big_red_state) {
+      let (top, waived) = pay_handed_over_leg_from_market(
+        &ctx.accounts.market,
+        &ctx.accounts.user.to_account_info(),
+        ctx.remaining_accounts,
+        creator_slice,
+        gold.as_ref().map(|g| g.hour_utc),
+      )?;
+      seller_top_up = seller_top_up.checked_add(top).ok_or(LaunchpadError::MathOverflow)?;
+      creator_leg_waived = waived;
+      if waived > 0 { split_paid = Some((0, 0, 0)); }`);
+    check(
+      buyArm.ok && sellArm.ok && norm(buyArm.arm) === BUY_ARM && norm(sellArm.arm) === SELL_ARM &&
+        (lp.match(/creator_fees_handed_over\(&ctx\.accounts\.big_red_state\)/g) ?? []).length === 3,
+      "on buy and on sell the handed-over arm PRECEDES the split arm and the legacy arm and is EXACTLY one call — the whole creator_slice and the Gold route's hour go in, what the hour waived comes out: no team, no holders, no dev, no Big Red, no referral, and nothing but creator_slice for the hour to waive — buy_v2 / sell_v2 carry no such arm because a quote market can never be handed over, and a handed-over market can never become one (3 readers of the flag: buy, sell, configure_big_red — init_quote_config reads nothing and is closed by the quote lock)",
+      `buy arm ordered: ${buyArm.ok}; sell arm ordered: ${sellArm.ok}\n        buy arm:  ${norm(buyArm.arm)}\n        expected: ${BUY_ARM}\n        sell arm: ${norm(sellArm.arm)}\n        expected: ${SELL_ARM}`
+    );
+    const WAIVED_BODY = norm(`match hour_utc {
+      Some(h) if sigma_gold::math::is_gold_hour(now, h) => creator_slice,
+      _ => 0,
+    }`);
+    const PAY_USER_BODY = norm(`let (recipient, v) = find_handoff_vault(market_mint, remaining)?;
+      let waived = handed_over_leg_waived(creator_slice, hour_utc, Clock::get()?.unix_timestamp);
+      if waived > 0 { return Ok(waived); }
+      let top = credit_vault_from_user(system_program_ai, user, v, creator_slice)?;
+      emit!(FeeVaultCredited { mint: *market_mint, recipient, role: 3, amount: creator_slice, rent_top_up: top });
+      Ok(0)`);
+    const PAY_MARKET_BODY = norm(`let (recipient, v) = find_handoff_vault(&market.mint, remaining)?;
+      let waived = handed_over_leg_waived(creator_slice, hour_utc, Clock::get()?.unix_timestamp);
+      if waived > 0 { debit_market(market, seller, waived)?; return Ok((0, waived)); }
+      let top = credit_vault_from_market(market, v, creator_slice)?;
+      emit!(FeeVaultCredited { mint: market.mint, recipient, role: 3, amount: creator_slice, rent_top_up: top });
+      Ok((top, 0))`);
+    const waivedBody = norm(block(lp, /\nfn handed_over_leg_waived\(creator_slice: u64, hour_utc: Option<u8>, now: i64\) -> u64\s*/));
+    const payUserBody = norm(block(lp, /\nfn pay_handed_over_leg_from_user<'info>\([^)]*\) -> Result<u64>\s*/));
+    const payMarketBody = norm(block(lp, /\nfn pay_handed_over_leg_from_market<'info>\([^)]*\) -> Result<\(u64, u64\)>\s*/));
+    const waivedCalls = (lp.match(/\bhanded_over_leg_waived\(/g) ?? []).length;
+    const waivedMentions = (lp.match(/\bcreator_leg_waived\b/g) ?? []).length;
+    const buyBody = block(lp, /pub fn buy<'info>\(/);
+    const sellBody = block(lp, /pub fn sell<'info>\(/);
+    check(
+      waivedBody === WAIVED_BODY && payUserBody === PAY_USER_BODY && payMarketBody === PAY_MARKET_BODY &&
+        waivedCalls === 3 && waivedMentions === 13 &&
+        /sol_amount: sol_for_curve\s*\.checked_add\(fee\)\s*\.and_then\(\|v\| v\.checked_sub\(creator_leg_waived\)\)/.test(buyBody) &&
+        /sol_amount: seller_receives\s*\.checked_add\(creator_leg_waived\)/.test(sellBody) &&
+        /let to_market = sol_for_curve\s*\.checked_add\(lp_cut\)\s*\.and_then\(\|v\| v\.checked_add\(treasury_cut\)\)\s*\.and_then\(\|v\| v\.checked_add\(snipe_fee\)\)/.test(buyBody) &&
+        (buyBody.match(/protocol_fee_reserve\s*\.checked_add\(treasury_cut\)/g) ?? []).length === 1 &&
+        (sellBody.match(/protocol_fee_reserve\s*\.checked_add\(treasury_cut\)/g) ?? []).length === 1 &&
+        /m\.lp_fee_reserve = m\.lp_fee_reserve\.checked_add\(lp_cut\)/.test(sellBody),
+      "the Golden Hour on a handed-over market waives the WHOLE creator_slice and nothing else: handed_over_leg_waived is all-or-nothing on the Gold route's hour (no route, 255 → 0), and each pay helper resolves the handoff record AND the config's vault FIRST (so both are required in the hour), then either waives — nothing to the vault on a buy, debit_market back to the seller on a sell — or credits the whole slice as role 3; Sigma's and the LP legs still ride from the full fee (to_market, protocol_fee_reserve, lp_fee_reserve untouched), and TradeEvent.sol_amount nets exactly the waived leg",
+      `handed_over_leg_waived body exact: ${waivedBody === WAIVED_BODY}; buy helper exact: ${payUserBody === PAY_USER_BODY}; sell helper exact: ${payMarketBody === PAY_MARKET_BODY}; handed_over_leg_waived( mentions: ${waivedCalls} (want 3: the fn and its two callers); creator_leg_waived mentions: ${waivedMentions} (want 13)\n        buy helper:  ${payUserBody}\n        sell helper: ${payMarketBody}`
+    );
+    check(
+      /let h = find_creator_handoff\(market_mint, remaining\)\?\s*\.ok_or\(LaunchpadError::HandoffAccountsMissing\)\?;\s*Ok\(\(h\.recipient, find_fee_vault\(&h\.recipient, remaining\)\?\)\)/.test(lp) &&
+        /fn find_creator_handoff\(market_mint: &Pubkey, remaining: &\[AccountInfo\]\) -> Result<Option<CreatorHandoff>>/.test(lp) &&
+        /if ai\.owner != &crate::ID \|\| ai\.data_is_empty\(\) \{\s*continue;/.test(block(lp, /fn find_creator_handoff\(/)) &&
+        /&\[HANDOFF_SEED, market_mint\.as_ref\(\), &\[h\.bump\]\],\s*&crate::ID,/.test(lp) &&
+        /let top = credit_vault_from_user\(system_program_ai, user, v, creator_slice\)\?;\s*emit!\(FeeVaultCredited \{ mint: \*market_mint, recipient, role: 3, amount: creator_slice, rent_top_up: top \}\);/.test(lp) &&
+        (lp.match(/\bfind_handoff_vault\(/g) ?? []).length === 2 &&
+        /let top = credit_vault_from_market\(market, v, creator_slice\)\?;\s*emit!\(FeeVaultCredited \{ mint: market\.mint, recipient, role: 3, amount: creator_slice, rent_top_up: top \}\);/.test(lp),
+      "the leg goes to the launchpad's [\"fee_vault\", handoff.recipient] of the record found BY CONTENT in the remaining accounts (owner, discriminator, mint, address re-derived from the stored bump); a handed-over trade that hides the record is REFUSED (HandoffAccountsMissing) — never folded to the old three destinations, in the Golden Hour as outside it (find_handoff_vault is called twice — the FIRST statement of each pay helper, before the hour is consulted) — and reports FeeVaultCredited role 3 for the whole slice whenever it is paid"
+    );
+    check(
+      /let creator = migrate_pool_creator\(&ctx\.accounts\.creator_handoff, &mint_key, creator\)\?;/.test(block(lp, /pub fn migrate<'info>\(/)) &&
+        /require_keys_eq!\(h\.mint, \*mint, LaunchpadError::HandoffAccountsMissing\);/.test(block(lp, /\nfn migrate_pool_creator\(/)),
+      "and migrate seeds the DEX pool with the record's recipient when one exists (a required, seeds-bound slot the keeper cannot leave out) — a market handed over before graduation is handed over on the DEX from its first swap"
+    );
+
+    // ── The DEX: one-way repoint, whole gross leg, by derived address ──
+    const DEX_INSTRUCTIONS = [
+      "add_liquidity", "claim_fee_vault", "init_pool", "init_pool_quote", "initialize_config", "remove_liquidity",
+      "seed_pool", "set_pool_tier", "swap", "update_config",
+      // Fee sharing, 2026-11-15 — the DEX's ONE append (no new error code:
+      // §4c's roster tail is where it was).
+      "set_pool_creator",
+    ].sort();
+    const dexIdlIx = idlInstructions("sigma_dex");
+    check(
+      dexIdlIx !== null && JSON.stringify(dexIdlIx) === JSON.stringify(DEX_INSTRUCTIONS),
+      `the DEX IDL's instruction roster is exactly the ${DEX_INSTRUCTIONS.length} named — the ten it had plus set_pool_creator, and no other door onto pool.creator`,
+      dexIdlIx === null
+        ? "target/idl/sigma_dex.json is missing — run `anchor build`"
+        : `extra: ${dexIdlIx.filter((n) => !DEX_INSTRUCTIONS.includes(n)).join(", ") || "none"}; missing: ${DEX_INSTRUCTIONS.filter((n) => !dexIdlIx.includes(n)).join(", ") || "none"}`
+    );
+    const setCreatorBody = block(dex, /pub fn set_pool_creator\(ctx: Context<SetPoolCreator>, new_creator: Pubkey\) -> Result<\(\)>\s*/);
+    const setCreatorAccounts = block(dex, /pub struct SetPoolCreator<'info>\s*/);
+    // ⚠️ NOT KEYED ON A BINDING NAME. This matched `p.creator =` / `pool.creator
+    // =` only, so `let pl = &mut ctx.accounts.pool; pl.creator = old;` inside
+    // an existing instruction was invisible. Every assignment to ANY
+    // `.creator`, on any receiver, with any operator, in any DEX source file
+    // is now listed with the fn it sits in — the three Pool writers and the
+    // four writes of the per-swap fee struct's field of the same name (which
+    // is told apart by WHERE it is written, never by what its binding is
+    // called: a pool aliased as `fees` in set_pool_tier is still a new line).
+    const creatorWrites = [...dexCrate]
+      .flatMap(([f, src]) =>
+        [...src.matchAll(new RegExp(String.raw`\.\s*creator\b\s*${ASSIGN}\s*([^;]+);`, "g"))].map(
+          (m) => `${f === "lib.rs" ? "" : `${f}:`}${fnAt(src, m.index ?? 0)}: ${m[1] === "=" ? "" : `${m[1]} `}${m[2].trim()}`
+        )
+      )
+      .sort();
+    const DEX_CREATOR_WRITES = JSON.stringify([
+      "apply_split: cuts.dev", "fold_sub_rent_fees: 0",
+      "init_pool: Pubkey::default()", "seed_pool: creator", "set_pool_creator: new_creator",
+      // Second round, 2026-11-15: the handed-over pool's dev-position leg,
+      // less what its Golden Hour waived — one on the buy leg, one on the sell.
+      "swap: fees.creator.checked_sub(dev_waived).ok_or(DexError::MathOverflow)?",
+      "swap: fees.creator.checked_sub(dev_waived).ok_or(DexError::MathOverflow)?",
+      "swap: to_vault", "swap: to_vault",
+    ]);
+    const creatorMutBorrow = /&mut\s+[\w.()*]*\.\s*creator\b/.exec(dexAll)?.[0] ?? null;
+    const POOL_WHOLE = /mem::(?:swap|replace|take)|ptr::write|\bset_inner\b|try_borrow_mut_data|\bdata\s*\.\s*borrow_mut\b|\*+\s*\w+\s*(?:<<|>>|[-+*/|&^%])?=(?![=>])/;
+    const poolLiterals = (dexAll.match(/\bPool\s*\{/g) ?? []).length;
+    check(
+      JSON.stringify(creatorWrites) === DEX_CREATOR_WRITES && creatorMutBorrow === null && !POOL_WHOLE.test(dexAll) && poolLiterals === 1,
+      "every assignment to a `.creator` field anywhere in the DEX — any receiver, any operator, any file — is enumerated with the fn it sits in: three write Pool.creator (the init path: none; seed_pool: the launchpad's creator; set_pool_creator: the config) and six write the per-swap fee struct's creator amount (apply_split, the rent fold, the legacy Gold arm twice, and the handed-over hour's `− dev_waived` twice); no `.creator` is ever borrowed `&mut`, and no Pool is replaced whole (no literal, `set_inner`, `mem::replace`, `*p = …` or raw data write)",
+      `found:    ${JSON.stringify(creatorWrites)}\n        expected: ${DEX_CREATOR_WRITES}\n        &mut borrow: ${creatorMutBorrow ?? "none"}; whole-struct write: ${POOL_WHOLE.exec(dexAll)?.[0] ?? "none"}; \`Pool {\` occurrences: ${poolLiterals} (the struct definition is the one allowed)`
+    );
+    check(
+      ordered(
+          setCreatorBody.search(/require_keys_eq!\(new_creator, sharing_config_address\(&mint\), DexError::BadCreatorAccount\);/),
+          setCreatorBody.search(/require!\(p\.graduated && p\.creator != Pubkey::default\(\), DexError::NotGraduated\);/),
+          setCreatorBody.search(/p\.creator = new_creator;/)
+        ) &&
+        /seeds = \[LAUNCHPAD_MARKET_SEED, token_mint\.key\(\)\.as_ref\(\)\],\s*bump,\s*seeds::program = LAUNCHPAD_PROGRAM_ID,\s*\)\]\s*pub authority: Signer<'info>,/.test(setCreatorAccounts) &&
+        /has_one = token_mint,/.test(setCreatorAccounts),
+      "set_pool_creator is callable only by the launchpad's market PDA (seed_pool's guard) and can write ONE value — the fee program's config derived from the pool's own mint — so it is one-way by construction: of pool.creator's three writers (enumerated above) none sets it back"
+    );
+    check(
+      /fn sharing_config_address\(mint: &Pubkey\) -> Pubkey \{\s*Pubkey::find_program_address\(&\[SHARING_CONFIG_SEED, mint\.as_ref\(\)\], &FEE_SHARING_PROGRAM_ID\)\.0\s*\}/.test(dex) &&
+        /fn is_handed_over\(creator: &AccountInfo, mint: &Pubkey\) -> bool \{\s*\*creator\.owner == FEE_SHARING_PROGRAM_ID && \*creator\.key == sharing_config_address\(mint\)\s*\}/.test(dex) &&
+        /fn handed_over_split\(\) -> Split \{\s*Split \{\s*team_wallet: Pubkey::default\(\),\s*team_bps: 0,\s*dev_bps: SPLIT_LEG_BPS,\s*holders_bps: 0,\s*bump: 0,\s*\}\s*\}/.test(dex) &&
+        /let launch_split = if handed_over \{\s*Some\(handed_over_split\(\)\)\s*\} else if has_creator \{\s*find_launch_split\(&ctx\.accounts\.token_mint\.key\(\), ctx\.remaining_accounts\)\?\s*\} else \{\s*None\s*\};/.test(dex) &&
+        /handed_over = is_handed_over\(c\.as_ref\(\), &ctx\.accounts\.token_mint\.key\(\)\);/.test(dex) &&
+        /let creator_role: u8 = if handed_over \{ 3 \} else \{ 0 \};/.test(dex) &&
+        /let split_paid = if handed_over \{ split_paid\.filter\(\|\(_, waived\)\| \*waived > 0\) \} else \{ split_paid \};/.test(dex),
+      "and swap treats a pool as handed over only when pool.creator IS that derived address (the owner is a prefilter, never the proof — a wallet can assign itself to any program): the recorded split is not read, the whole GROSS creator leg rides the dev position (team 0 / dev SPLIT_LEG_BPS / holders 0) to the DEX's [\"fee_vault\", pool.creator], reported as FeeVaultCredited role 3 with no SplitPaid — except inside the Golden Hour, when SplitPaid carries the waiver"
+    );
+    // ── The DEX's Golden Hour on a handed-over pool (second round) ──
+    // The same rule as the curve: the WHOLE gross creator leg, and only it.
+    // `waived_in_hour` returns every cut `apply_split` carved when the pool
+    // is handed over (on the synthetic split: the one dev-position cut), on
+    // the Gold route's hour; swap then takes it out of `fees.creator` alone.
+    // Mention counts are exact, so a waiver that reached `fees.house` or
+    // `fees.lp` — or was dropped — moves one.
+    const waivedInHour = norm(block(dex, /\nfn waived_in_hour\(\s*cuts: Option<&SplitCuts>,\s*hour_utc: Option<u8>,\s*now: i64,\s*fees: &FeeAmounts,\s*sol_leg: u64,\s*tier: &FeeSplit,\s*handed_over: bool,\s*\) -> Result<u64>\s*/));
+    const WAIVED_IN_HOUR = norm(`let Some(hour) = hour_utc else { return Ok(0) };
+      if !is_gold_hour(now, hour) { return Ok(0); }
+      match cuts {
+        Some(c) if handed_over => c
+          .team
+          .checked_add(c.dev)
+          .and_then(|v| v.checked_add(c.holders))
+          .ok_or_else(|| DexError::MathOverflow.into()),
+        Some(c) => Ok(c.holders),
+        None if fees.creator > 0 => gold_hour_waiver(fees, sol_leg, tier),
+        None => Ok(0),
+      }`);
+    const swapBody = block(dex, /pub fn swap<'info>\(/);
+    const count = (src: string, re: RegExp): number => (src.match(re) ?? []).length;
+    const dexHour = {
+      calls: count(dex, /\bwaived_in_hour\(/g),
+      callsWithFlag: count(swapBody, /&split,\s*handed_over,\s*\)\?;\s*let \(dev_waived, holders_waived\) = if handed_over \{ \(gold_waived, 0\) \} else \{ \(0, gold_waived\) \};/g),
+      goldWaived: count(dex, /\bgold_waived\b/g),
+      devWaived: count(dex, /\bdev_waived\b/g),
+      holdersWaived: count(dex, /\bholders_waived\b/g),
+      vaultRequired: count(swapBody, /if dev_waived > 0 \{\s*require!\(creator_vault\.is_some\(\), DexError::FeeVaultMissing\);\s*\}\s*fees\.creator = fees\.creator\.checked_sub\(dev_waived\)\.ok_or\(DexError::MathOverflow\)\?;\s*if fees\.creator > 0 \{/g),
+      holdersLeg: count(swapBody, /holders_to_vault = c\.holders\.checked_sub\(holders_waived\)\.ok_or\(DexError::MathOverflow\)\?;/g),
+      houseWrites: count(dex, new RegExp(String.raw`\.\s*house\b\s*${ASSIGN}`, "g")),
+      lpWrites: count(dex, new RegExp(String.raw`\.\s*lp\b\s*${ASSIGN}`, "g")),
+    };
+    const DEX_HOUR = { calls: 3, callsWithFlag: 2, goldWaived: 12, devWaived: 6, holdersWaived: 4, vaultRequired: 2, holdersLeg: 2, houseWrites: 2, lpWrites: 1 };
+    check(
+      waivedInHour === WAIVED_IN_HOUR && JSON.stringify(dexHour) === JSON.stringify(DEX_HOUR) &&
+        /pay_from_user\(q, &sys, &user_ai, &ctx\.accounts\.treasury\.to_account_info\(\),\s*ctx\.accounts\.treasury_quote\.as_deref\(\), fees\.house\)\?;/.test(swapBody) &&
+        /pay_from_pool\(q, &ctx\.accounts\.pool, pool_seeds, &ctx\.accounts\.treasury\.to_account_info\(\),\s*ctx\.accounts\.treasury_quote\.as_deref\(\), fees\.house\)\?;/.test(swapBody) &&
+        /amount_in\.checked_sub\(gold_waived\)\.ok_or\(DexError::MathOverflow\)\?,/.test(swapBody) &&
+        /let seller_payout = trader_receives\.checked_add\(gold_waived\)\.ok_or\(DexError::MathOverflow\)\?;/.test(swapBody) &&
+        /let sol_out = out_gross\.checked_sub\(fees\.lp\)\.ok_or\(DexError::MathOverflow\)\?;/.test(swapBody),
+      "inside the Golden Hour a handed-over pool waives the WHOLE gross creator leg and nothing else, on every tier: waived_in_hour returns every cut apply_split carved when (and only when) the pool is handed over and the Gold route's hour is on (no route, 255 → 0); both swap legs pass the flag, take the waiver out of fees.creator ALONE (the config's vault still required on the wire), leave the holders leg's own waiver as it was, pay House its full fees.house, and move the pool's reserves by the same out_gross − lp / to_pool as outside the hour — the buyer is charged amount_in − waived, the seller paid trader_net + waived",
+      `waived_in_hour body exact: ${waivedInHour === WAIVED_IN_HOUR}\n        found:    ${JSON.stringify(dexHour)}\n        expected: ${JSON.stringify(DEX_HOUR)}`
+    );
+
+    // ── One program id, three copies and a manifest ──
+    // A launchpad copy that differs refuses every handover (loud). A DEX copy
+    // that differs does NOT fail a swap — it pays the leg by the old split
+    // (silent), which is why this is pinned here as well as in
+    // verify-launchpad-id-parity §K.
+    const idOf = (src: string, re: RegExp): string | null => re.exec(src)?.[1] ?? null;
+    const feeDeclared = idOf(feeLib, /declare_id!\("([1-9A-HJ-NP-Za-km-z]{32,44})"\)/);
+    const lpFeeId = idOf(lpConst, /pub const FEE_SHARING_PROGRAM_ID: (?:anchor_lang::prelude::)?Pubkey =\s*(?:anchor_lang::)?pubkey!\("([1-9A-HJ-NP-Za-km-z]{32,44})"\)/);
+    const dexFeeId = idOf(dexConsts, /pub const FEE_SHARING_PROGRAM_ID: (?:anchor_lang::prelude::)?Pubkey =\s*(?:anchor_lang::)?pubkey!\("([1-9A-HJ-NP-Za-km-z]{32,44})"\)/);
+    const anchorToml = readFileSync(join(ROOT, "Anchor.toml"), "utf8");
+    const localnetTable = /\[programs\.localnet\]([\s\S]*?)(?=\n\[|$)/.exec(anchorToml)?.[1] ?? "";
+    const tomlFeeId = idOf(localnetTable, /^sigma_fee_sharing\s*=\s*"([1-9A-HJ-NP-Za-km-z]{32,44})"/m);
+    const feeIdlAddress = existsSync(join(ROOT, "target/idl/sigma_fee_sharing.json"))
+      ? (JSON.parse(readFileSync(join(ROOT, "target/idl/sigma_fee_sharing.json"), "utf8")) as { address?: string }).address ?? null
+      : null;
+    check(
+      !!feeDeclared && feeDeclared === lpFeeId && feeDeclared === dexFeeId && feeDeclared === tomlFeeId && feeDeclared === feeIdlAddress,
+      `the three copies of FEE_SHARING_PROGRAM_ID agree — the fee crate's declare_id!, the launchpad's constant and the DEX's constant — and so do Anchor.toml [programs.localnet] and the built IDL (${feeDeclared})`,
+      `declare_id! ${feeDeclared} · launchpad ${lpFeeId} · DEX ${dexFeeId} · Anchor.toml ${tomlFeeId} · IDL ${feeIdlAddress}${feeIdlAddress === null ? `\n        ${FEE_ARTIFACT_HINT}` : ""}`
+    );
+    const SEED = /pub const SHARING_CONFIG_SEED: &\[u8\] = b"sharing-config";/;
+    check(
+      SEED.test(feeConsts) && SEED.test(lpConst) && SEED.test(dexConsts) &&
+        /pub const HANDOFF_SEED: &\[u8\] = b"creator_handoff";/.test(lpConst),
+      "and all three derive the config from the same seed (b\"sharing-config\"); the launchpad's own record is [b\"creator_handoff\", mint]"
+    );
+
+    // ── One deploy order, stated the same way in all three places ──
+    // clients → DEX → launchpad (after `solana program extend`) → fee program
+    // LAST. Nothing on chain enforces it, so the only thing holding it is
+    // that every place a person would look says the same thing — and on
+    // 2026-11-15 they did not: the doc put the fee program before the
+    // launchpad, an implementer's report put it after, and the DEX source
+    // still carried "DEPLOY THE LAUNCHPAD BEFORE THE DEX" with no scope.
+    // Why this order: no handover can exist before the fee program is on
+    // chain (its config PDA is the handover's required signer), and the DEX
+    // must already route a config-owned pool.creator whole before any
+    // launchpad that can seed one is deployed — an old DEX would carve the leg
+    // by the recorded split and pay the team and holders around the locked
+    // list, silently. Read RAW: these are comments and prose.
+    const ORDER = /clients\s*→\s*(?:\/\/\s*)?DEX\s*→\s*(?:\/\/\s*)?launchpad\s*→\s*(?:\/\/\s*)?fee program/;
+    const docPath = join(ROOT, "docs/fee-split-pivot-2026-10-11.md");
+    const doc = existsSync(docPath) ? readFileSync(docPath, "utf8") : "";
+    const deploySection = doc.slice(Math.max(0, doc.indexOf("#### 6.9.8 Deploy order")), doc.indexOf("#### 6.9.9") < 0 ? undefined : doc.indexOf("#### 6.9.9"));
+    const lpRaw = readFileSync(join(ROOT, "programs/sigma-launchpad/src/lib.rs"), "utf8");
+    const dexRaw = readFileSync(join(ROOT, "programs/sigma-dex/src/lib.rs"), "utf8");
+    const stepAt = (re: RegExp) => deploySection.search(re);
+    // The size the doc quotes is READ OFF THE BUILT .so, not pasted here: the
+    // figure is what tells whoever deploys how far to `solana program
+    // extend`, and a literal in this file went stale the first time the
+    // program grew (the quote lock, 2026-11-15) while the check stayed green.
+    const lpSoPath = join(ROOT, "target/deploy/sigma_launchpad.so");
+    const lpSoBytes = existsSync(lpSoPath) ? statSync(lpSoPath).size : null;
+    check(
+      ORDER.test(deploySection) &&
+        ordered(stepAt(/^1\. \*\*Clients first\*\*/m), stepAt(/^2\. \*\*DEX\*\*/m), stepAt(/^3\. \*\*Launchpad — after the DEX, and `solana program extend` FIRST\.\*\*/m), stepAt(/^4\. \*\*Fee program, LAST\*\*/m)) &&
+        !/^\d\. \*\*Fee program[^\n]*\n(?:(?!^#### )[\s\S])*^\d\. \*\*Launchpad/m.test(deploySection) &&
+        lpSoBytes !== null && deploySection.includes(`${lpSoBytes.toLocaleString("en-US")} B against 1,814,368 B of programdata`) &&
+        deploySection.includes(`${(lpSoBytes - 1_814_368).toLocaleString("en-US")} B over`) &&
+        /Never upgrade the launchpad while the DEX on chain lacks\s+`set_pool_creator`/.test(deploySection) &&
+        ORDER.test(lpRaw) && ORDER.test(dexRaw),
+      "the deploy order is ONE order wherever it is written — docs §6.9.8's four steps, the launchpad's note on the handover's DEX CPI and the DEX's note on SeedPool all say clients → DEX → launchpad (after `solana program extend`: the built sigma_launchpad.so's real byte size against 1,814,368 B of programdata, and the overshoot, both exactly as the doc quotes them) → fee program LAST, and the doc says never to upgrade the launchpad while the deployed DEX lacks set_pool_creator",
+      `target/deploy/sigma_launchpad.so: ${lpSoBytes ?? "missing"} B; docs §6.9.8 states the order: ${ORDER.test(deploySection)}; its steps are in that order: ${ordered(stepAt(/^1\. \*\*Clients first\*\*/m), stepAt(/^2\. \*\*DEX\*\*/m), stepAt(/^3\. \*\*Launchpad — after the DEX, and `solana program extend` FIRST\.\*\*/m), stepAt(/^4\. \*\*Fee program, LAST\*\*/m))}; launchpad source: ${ORDER.test(lpRaw)}; DEX source: ${ORDER.test(dexRaw)}`
+    );
+  }
+
+  // ── 4e-bis. THE GOLDEN HOUR FREEZES AT THE HANDOVER ──
+  // Founder decision D4, 2026-11-16 (docs/fee-split-pivot-2026-10-11.md
+  // §6.9.1b). §4e pins that the share list locks. On a handed-over market the
+  // WHOLE creator leg is waived inside the mint's Golden Hour, so "locked"
+  // meant little while the creator could still re-point that hour at the
+  // busiest hour of the day. The hour now freezes when the launchpad writes
+  // ["creator_handoff", mint]: sigma-gold's `set_gold_hour` names that address
+  // as a required, seeds-pinned account and refuses once it is the
+  // launchpad's record. scripts/verify-gold.ts §3b holds the same facts with
+  // the IDL and the client beside them; this is the fee gate's copy, because
+  // the promise it protects is the share list's.
+  console.log("\n── 4e-bis. The Golden Hour freezes at the handover ──");
+  {
+    const rs = (rel: string): string => {
+      const p = join(ROOT, rel);
+      return existsSync(p) ? stripComments(readFileSync(p, "utf8"), ".rs") : "";
+    };
+    const noTests = (src: string): string => {
+      const at = src.indexOf("#[cfg(test)]");
+      return at < 0 ? src : src.slice(0, at);
+    };
+    const goldLibSrc = noTests(rs("programs/sigma-gold/src/lib.rs"));
+    const goldMathSrc = noTests(rs("programs/sigma-gold/src/math.rs"));
+    const goldConstSrc = rs("programs/sigma-gold/src/constants.rs");
+    const goldErrSrc = rs("programs/sigma-gold/src/errors.rs");
+    const lpConstSrc = rs("programs/sigma-launchpad/src/constants.rs");
+    const lpAllSrc = ["lib.rs", "state.rs", "constants.rs"].map((f) => noTests(rs(`programs/sigma-launchpad/src/${f}`))).join("\n");
+    const setFn = goldLibSrc.slice(Math.max(0, goldLibSrc.indexOf("pub fn set_gold_hour(")), goldLibSrc.indexOf("pub fn enroll("));
+    const refuseAt = setFn.search(/require!\(\s*!math::is_handed_over\(handoff\.owner, &LAUNCHPAD_PROGRAM_ID, handoff\.data_is_empty\(\)\),\s*GoldError::HourFrozenAtHandover\s*\);/);
+    const writeAt = setFn.indexOf("c.hour_utc = hour_utc;");
+    check(
+      /pub const LAUNCHPAD_HANDOFF_SEED: &\[u8\] = b"creator_handoff";/.test(goldConstSrc) &&
+        /pub const HANDOFF_SEED: &\[u8\] = b"creator_handoff";/.test(lpConstSrc) &&
+        /pub creator: Signer<'info>,\s*#\[account\(\s*seeds = \[LAUNCHPAD_HANDOFF_SEED, config\.mint\.as_ref\(\)\],\s*bump,\s*seeds::program = LAUNCHPAD_PROGRAM_ID,\s*\)\]\s*pub creator_handoff: UncheckedAccount<'info>,\s*\}/.test(goldLibSrc) &&
+        refuseAt >= 0 && writeAt > refuseAt &&
+        /pub fn is_handed_over\(handoff_owner: &Pubkey, launchpad: &Pubkey, handoff_data_is_empty: bool\) -> bool \{\s*handoff_owner == launchpad && !handoff_data_is_empty\s*\}/.test(goldMathSrc),
+      "set_gold_hour REQUIRES the launchpad's [\"creator_handoff\", mint] (seeds-pinned under the launchpad's id, the same seed bytes the launchpad inits) and refuses HourFrozenAtHandover — before it writes the hour — once that address is launchpad-OWNED and holds DATA; lamports alone freeze nothing"
+    );
+    const hourWrites = (goldLibSrc + "\n" + goldMathSrc + "\n" + noTests(rs("programs/sigma-gold/src/paperhands.rs")) + "\n" + noTests(rs("programs/sigma-gold/src/state.rs"))).match(/\bhour_utc\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)/g) ?? [];
+    check(
+      hourWrites.length === 2 && /pub fn initialize\([\s\S]*?c\.hour_utc = hour_utc;[\s\S]*?pub fn set_gold_hour\(/.test(goldLibSrc) && writeAt >= 0,
+      "and nothing else can move it: hour_utc is assigned in exactly two places in sigma-gold — `initialize` (creation) and the guarded `set_gold_hour`",
+      `assignments found: ${hourWrites.length}`
+    );
+    check(
+      /#\[msg\("[^"]*"\)\]\s*HourFrozenAtHandover,\s*\}\s*$/.test(goldErrSrc.trimEnd() + "\n"),
+      "HourFrozenAtHandover is the LAST GoldError variant (6010) — appended, nothing renumbered"
+    );
+    // The freeze is permanent only while the record is: created by `init` in
+    // hand_over_creator_fees (§4e pins that as its one writer) and never
+    // closed, reassigned or resized anywhere in the launchpad.
+    const closesHandoff = /close\s*=\s*\w+[^\]]*\]\s*pub creator_handoff/.test(lpAllSrc) || /creator_handoff[\w.()]*\.(?:close|realloc|resize|assign)\(/.test(lpAllSrc);
+    const handoffInits = (lpAllSrc.match(/#\[account\(\s*init,[^\]]*seeds = \[HANDOFF_SEED,/g) ?? []).length;
+    const closeAttrs = [...lpAllSrc.matchAll(/close = (\w+),\s*\)\]\s*pub (\w+):/g)].map((m) => m[2]);
+    check(
+      !closesHandoff && handoffInits === 1 && closeAttrs.every((n) => n === "contribution"),
+      "and the record the freeze reads is permanent: the launchpad `init`s [HANDOFF_SEED, mint] in exactly one place and closes only Contribution rows — never a CreatorHandoff",
+      `inits: ${handoffInits}; closed account fields in the launchpad: ${closeAttrs.join(", ") || "none"}`
+    );
+    const docP = join(ROOT, "docs/fee-split-pivot-2026-10-11.md");
+    const docS = existsSync(docP) ? readFileSync(docP, "utf8") : "";
+    const sec = docS.slice(Math.max(0, docS.indexOf("#### 6.9.1b ")), docS.indexOf("#### 6.9.2 ") < 0 ? undefined : docS.indexOf("#### 6.9.2 "));
+    const dep = docS.slice(Math.max(0, docS.indexOf("#### 6.9.8 Deploy order")), docS.indexOf("#### 6.9.9") < 0 ? undefined : docS.indexOf("#### 6.9.9"));
+    const goldSo = join(ROOT, "target/deploy/sigma_gold.so");
+    const goldBytes = existsSync(goldSo) ? statSync(goldSo).size : null;
+    check(
+      /^#### 6\.9\.1b Amendment, 2026-11-16 — the Golden Hour freezes at the handover \(D4\)$/m.test(docS) &&
+        /HourFrozenAtHandover` \(6010/.test(sec) && /owned by the launchpad and holds\s+data/.test(sec) && /in an instruction\s+BEFORE it/.test(sec) &&
+        /CLOSED 2026-11-16 — founder decision D4: the hour is FROZEN AT THE FEE\s+HANDOFF/.test(docS) &&
+        !/Whether the hour\s+should freeze at the handover or at the lock is an open product question/.test(docS) &&
+        /\*\*sigma-gold — added 2026-11-16 \(§6\.9\.1b\): any time after step 1, and\s+BEFORE step 4\.\*\*/.test(dep) &&
+        goldBytes !== null && dep.includes(`Size: ${goldBytes.toLocaleString("en-US")} B.`) && sec.includes(`${goldBytes.toLocaleString("en-US")} B`),
+      "docs §6.9.1b records it (the rule, the error code, the owner-and-data test, the same-transaction order), §6.9.1a's open note is CLOSED, and §6.9.8 places the Gold upgrade after the clients and BEFORE the fee program, quoting the built sigma_gold.so's real size",
+      `target/deploy/sigma_gold.so: ${goldBytes ?? "missing"} B`
+    );
+  }
+
+  // ── 4f. THE DEX FEE TIER IS DERIVED FROM THE POOL'S OWN RESERVES ──
+  // Founder, 2026-11-15. On every swap of a pool the launchpad seeded, the
+  // Solana DEX computes
+  //     market cap (lamports) = mint supply × sol_reserves ÷ token_reserves
+  // from the PRE-TRADE stored reserves and the mint's live supply, and
+  // charges the LARGE split at or above LARGE_TIER_MARKET_CAP_LAMPORTS
+  // (170,455 SOL ≈ $15M at about $88/SOL, November 2026) and STANDARD below.
+  // No oracle, no keeper, no authority signature; the stored `Pool.large_cap`
+  // prices nothing and `set_pool_tier` refuses. The total is rounded UP on a
+  // Sigma-launched pool; the recipient legs are floored; LP is the remainder.
+  //
+  // ⚠️ THIS SECTION REPLACES A PIN THAT SAID THE OPPOSITE. The rosters above
+  // and verify-badges §4 used to hold "the tier is the pool's own flag —
+  // never a market-cap guess", which was right while a flag decided the fee.
+  // The rates did not move (§3 still pins all ten STD/LARGE constants); what
+  // moved is WHO DECIDES between them.
+  //
+  // WHAT IS PINNED, AND THE TWO MUTATIONS IT WAS PROVEN AGAINST (2026-11-15,
+  // each applied to programs/ under a restore trap, programs/ byte-identical
+  // afterwards):
+  //   (M1) the threshold compared against POST-trade reserves — `swap` passing
+  //        `sol_res.saturating_add(amount_in)` to the helper: the "pre-trade"
+  //        check below fails; and on localnet, against the mutated build,
+  //        tests/big-red.ts's "the swap that CROSSES the line…" spec fails
+  //        (the creator's vault received 13,719,605 — the LARGE 5 bps — where
+  //        the STANDARD leg is 137,196,050). The Rust units CANNOT see this
+  //        one: the mutation is at the handler's call site, which no host
+  //        test executes. That spec first passed against the mutant, because
+  //        it crossed by only half a SOL; it now overshoots by 25 and asserts
+  //        that even the weakest post-trade reading would say LARGE.
+  //   (M2) the tier applied to an UN-GRADUATED pool — `graduated &&` dropped
+  //        from `swap_tier_is_large`: the "scope guard" check below fails,
+  //        and so do sigma-dex's `an_ungraduated_pool_is_never_tiered` and
+  //        sigma-launchpad's `big_red::tier_tests::the_tier_is_computed_from_
+  //        reserves_and_the_stored_flag_is_ignored`. (The FEE such a pool
+  //        pays would still be Tier 2's — `fee_split` tests `!graduated`
+  //        first — which is the second guard, pinned just below.)
+  // Read off STRIPPED source with the #[cfg(test)] modules cut, so neither a
+  // comment nor a test can answer for the handler.
+  console.log("\n── 4f. The DEX fee tier is derived from the pool's own reserves ──");
+  {
+    const rs = (rel: string): string => {
+      const src = stripComments(readFileSync(join(ROOT, rel), "utf8"), ".rs");
+      const at = src.search(/#\[cfg\(test\)\]\s*mod\s+\w+\s*\{/);
+      return at < 0 ? src : src.slice(0, at);
+    };
+    const bodyOf = (src: string, sig: RegExp): string => {
+      const m = sig.exec(src);
+      if (!m) return "";
+      const open = src.indexOf("{", m.index + m[0].length);
+      if (open < 0) return "";
+      let depth = 0;
+      for (let i = open; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}" && --depth === 0) return src.slice(open + 1, i);
+      }
+      return "";
+    };
+    const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
+    const dexC = rs("programs/sigma-dex/src/constants.rs");
+    const dexL = rs("programs/sigma-dex/src/lib.rs");
+    const dexState = rs("programs/sigma-dex/src/state.rs");
+    const lpL = rs("programs/sigma-launchpad/src/lib.rs");
+    const lpBigRed = rs("programs/sigma-launchpad/src/big_red.rs");
+
+    // ── The constant: lamports, compiled, one number ──
+    const T = /pub const LARGE_TIER_MARKET_CAP_LAMPORTS: u64 = ([0-9_]+);/.exec(dexC)?.[1]?.replace(/_/g, "") ?? null;
+    check(
+      T === "170455000000000" && BigInt(T) === 170_455n * 1_000_000_000n,
+      `LARGE_TIER_MARKET_CAP_LAMPORTS is 170,455 SOL in lamports (${T}) — a named, compiled u64, no dollar figure on chain`
+    );
+    const rawConst = readFileSync(DEX_RS, "utf8");
+    check(
+      /roughly \$15M at\s+(?:\/\/\/\s*)?about \$88\/SOL/.test(rawConst) && /November 2026/.test(rawConst) && /Pyth/.test(rawConst),
+      "and its comment records the basis — roughly $15M at about $88/SOL, November 2026 — and that it is revisited when Pyth lands"
+    );
+
+    // ── The comparison: cross-multiplied in u128, false on an empty side ──
+    const isLarge = flat(bodyOf(dexC, /pub const fn is_large_cap\(supply: u64, sol_reserves: u64, token_reserves: u64\) -> bool/));
+    check(
+      isLarge ===
+        "if sol_reserves == 0 || token_reserves == 0 { return false; } (supply as u128) * (sol_reserves as u128) >= (LARGE_TIER_MARKET_CAP_LAMPORTS as u128) * (token_reserves as u128)",
+      "is_large_cap(supply, sol_reserves, token_reserves) is the cross-multiplication `supply × sol ≥ threshold × token` in u128 — no division — and false when either reserve is 0",
+      `body: ${isLarge || "(fn not found with that exact signature)"}`
+    );
+    // ── The scope guard (M2) ──
+    const tierFn = flat(bodyOf(dexC, /pub const fn swap_tier_is_large\(\s*graduated: bool,\s*is_quote: bool,\s*supply: u64,\s*sol_reserves: u64,\s*token_reserves: u64,?\s*\) -> bool/));
+    check(
+      tierFn === "graduated && !is_quote && is_large_cap(supply, sol_reserves, token_reserves)",
+      "the scope guard: swap_tier_is_large is `graduated && !is_quote && is_large_cap(..)` — a pool Sigma did not launch and a pair pool never reach the tier maths (M2)",
+      `body: ${tierFn || "(fn not found with that exact signature)"}`
+    );
+    // ── fee_split itself did not move ──
+    const feeSplit = flat(bodyOf(dexC, /pub const fn fee_split\(large_cap: bool, graduated: bool\) -> FeeSplit/));
+    check(
+      /^if !graduated \{ FeeSplit \{ total: TIER2_FEE_BPS, creator: TIER2_CREATOR_FEE_BPS, referral: TIER2_REFERRAL_FEE_BPS, house: TIER2_HOUSE_FEE_BPS, lp: TIER2_LP_FEE_BPS, \} \} else if large_cap \{ FeeSplit \{ total: LARGE_FEE_BPS, creator: LARGE_CREATOR_FEE_BPS, referral: LARGE_REFERRAL_FEE_BPS, house: LARGE_HOUSE_FEE_BPS, lp: LARGE_LP_FEE_BPS, \} \} else \{ FeeSplit \{ total: DEFAULT_FEE_BPS, creator: STD_CREATOR_FEE_BPS, referral: STD_REFERRAL_FEE_BPS, house: STD_HOUSE_FEE_BPS, lp: STD_LP_FEE_BPS, \} \}$/.test(feeSplit),
+      "fee_split(large_cap: bool, graduated: bool) keeps its signature and its three arms — !graduated → TIER 2 FIRST, then LARGE, then STANDARD; only the bool it is handed changed"
+    );
+    check(
+      rustConst(DEX_RS, "TIER2_FEE_BPS") === 70 && rustConst(DEX_RS, "TIER2_CREATOR_FEE_BPS") === 0 && rustConst(DEX_RS, "TIER2_REFERRAL_FEE_BPS") === 20 &&
+        rustConst(DEX_RS, "TIER2_HOUSE_FEE_BPS") === 50 && rustConst(DEX_RS, "TIER2_LP_FEE_BPS") === 0 &&
+        FEE_TIERS.nonplatform_solana.totalBps === 70 && FEE_TIERS.nonplatform_solana.split.referral === 20 && FEE_TIERS.nonplatform_solana.split.house === 50 &&
+        FEE_TIERS.nonplatform_evm.totalBps === 50 && FEE_TIERS.nonplatform_evm.split.referral === 10 && FEE_TIERS.nonplatform_evm.split.house === 40,
+      "and the schedule for a token Sigma did NOT launch is where it was: Solana 0.70% (referral 20 + Sigma 50, no creator, no LP) in the program and in fees.ts; EVM 0.50% (referral 10 + Sigma 40) in fees.ts — no contract charges it"
+    );
+
+    // ── swap: the tier from the PRE-TRADE reserves and the live supply (M1) ──
+    const swap = bodyOf(dexL, /pub fn swap<'info>\(/);
+    const swapF = flat(swap);
+    const readAt = swapF.indexOf("let (sol_res, token_res, graduated, creator_key) = { let p = &ctx.accounts.pool; (p.sol_reserves, p.token_reserves, p.graduated, p.creator) };");
+    const emptyAt = swapF.indexOf("require!(sol_res > 0 && token_res > 0, DexError::EmptyPool);");
+    const quoteAt = swapF.indexOf("let is_quote = !ctx.accounts.pool_quote.data_is_empty();");
+    const tierAt = swapF.indexOf("let large_cap = swap_tier_is_large( graduated, is_quote, ctx.accounts.token_mint.supply, sol_res, token_res, ); let split = fee_split(large_cap, graduated);");
+    const firstMove = Math.min(
+      ...[/pay_from_user\(/, /pay_from_pool\(/, /transfer_pool_token\(/, /credit_leg_from_\w+\(/, /\.sol_reserves = /, /\.token_reserves = /]
+        .map((re) => swapF.search(re))
+        .filter((i) => i >= 0)
+    );
+    check(
+      readAt >= 0 && readAt < emptyAt && emptyAt < quoteAt && quoteAt < tierAt && tierAt < firstMove &&
+        (swapF.match(/swap_tier_is_large\(/g) ?? []).length === 1 && (swapF.match(/\bfee_split\(/g) ?? []).length === 1 &&
+        !/(?<![.\w])(?:sol_res|token_res|large_cap|split)\s*(?:[-+*\/]?=)(?![=>])/.test(swapF.replace("let large_cap = swap_tier_is_large(", "").replace("let split = fee_split(", "")) &&
+        (swapF.match(/let \(sol_res, token_res/g) ?? []).length === 1 && !/let (?:mut )?(?:sol_res|token_res|large_cap|split)\b/.test(swapF.replace("let large_cap = swap_tier_is_large(", "").replace("let split = fee_split(", "")),
+      "swap decides the tier ONCE, from the stored reserves it read at the top (`sol_res`, `token_res` — never reassigned) and `token_mint.supply`, after the EmptyPool refusal and BEFORE any transfer or reserve write: the PRE-TRADE tier (M1)",
+      `read@${readAt} empty@${emptyAt} is_quote@${quoteAt} tier@${tierAt} first transfer/reserve write@${firstMove}`
+    );
+    // ── Nothing prices off the stored flag any more ──
+    const flagReads = (src: string): string[] => [...src.matchAll(/[^\n]*\.large_cap\b[^\n]*/g)].map((m) => m[0].trim());
+    const dexReads = flagReads(dexL);
+    check(
+      dexReads.length === 1 && /^p\.large_cap = false;/.test(dexReads[0]) && flagReads(lpL).length === 0 && flagReads(lpBigRed).length === 0 &&
+        flagReads(rs("programs/sigma-fee-sharing/src/lib.rs")).length === 0,
+      "`Pool.large_cap` is touched by exactly ONE line on chain — init_pool's `p.large_cap = false` — and READ by none: not the DEX, not the launchpad (Big Red), not the fee program",
+      `sigma-dex: ${JSON.stringify(dexReads)} · sigma-launchpad lib.rs: ${JSON.stringify(flagReads(lpL))} · big_red.rs: ${JSON.stringify(flagReads(lpBigRed))}`
+    );
+    check(
+      /pub fee_bps: u16,/.test(dexState) && /pub large_cap: bool,\s*pub auth_bump: u8,\s*pub bump: u8,/.test(dexState) &&
+        JSON.stringify([...dexL.matchAll(/[^\n]*(?<!default_)\bfee_bps\b[^\n]*/g)].map((m) => m[0].trim()).filter((l) => !/pub fee_bps: u16,|default_fee_bps: (?:u16|Option<u16>)/.test(l))) ===
+          JSON.stringify(["p.fee_bps = cfg.default_fee_bps;"]),
+      "the Pool layout is unchanged (fee_bps and large_cap still sit where they sat, before the two bumps) and `fee_bps` is written once, at init_pool, and read by nothing"
+    );
+    // ── set_pool_tier refuses; the event is never emitted ──
+    const setTier = flat(bodyOf(dexL, /pub fn set_pool_tier\(_ctx: Context<SetPoolTier>, large_cap: bool\) -> Result<\(\)>/));
+    const dexEvents = rs("programs/sigma-dex/src/events.rs");
+    check(
+      setTier === "let _ = large_cap; err!(DexError::TierIsReserveDerived)" && !/emit!\(PoolTierChanged/.test(dexL) &&
+        /pub struct PoolTierChanged \{\s*pub pool: Pubkey,\s*pub large_cap: bool,\s*pub fee_bps: u16,\s*\}/.test(dexEvents) &&
+        /pub struct SetPoolTier<'info> \{[\s\S]*?has_one = authority[\s\S]*?pub authority: Signer<'info>,\s*\}/.test(dexL),
+      "set_pool_tier cannot affect a fee: its whole body is the refusal `TierIsReserveDerived` — it writes nothing and emits nothing — while its name, its `large_cap` argument, its authority-gated accounts and the PoolTierChanged definition stay on the wire (the deployed IDL is append-only)",
+      `body: ${setTier || "(fn not found with that exact signature)"}`
+    );
+    // ── The rounding rule ──
+    const feeTotal = flat(bodyOf(dexC, /pub const fn trade_fee_total\(sol_leg: u64, total_bps: u16, graduated: bool\) -> Option<u64>/));
+    const computeFees = flat(bodyOf(dexL, /\nfn compute_fees\(\s*sol_leg: u64,\s*split: &FeeSplit,\s*has_creator: bool,\s*referrer: Referrer,\s*graduated: bool,?\s*\) -> Result<FeeAmounts>/));
+    check(
+      feeTotal.startsWith("let num = (sol_leg as u128) * (total_bps as u128); let den = BPS_DENOMINATOR as u128; let v = if graduated { (num + den - 1) / den } else { num / den };") &&
+        computeFees.startsWith("let total = trade_fee_total(sol_leg, split.total, graduated).ok_or(DexError::MathOverflow)?; let mut creator = bps_of(sol_leg, split.creator)?; let mut referral = bps_of(sol_leg, split.referral)?; let mut house = bps_of(sol_leg, split.house)?;") &&
+        /let lp = total\.checked_sub\(non_lp\)\.ok_or\(DexError::MathOverflow\)\?;/.test(computeFees) &&
+        (swapF.match(/compute_fees\((?:amount_in|out_gross), &split, has_creator, referrer_kind, graduated\)\?/g) ?? []).length === 2 &&
+        /\(amount as u128\)\s*\.checked_mul\(bps as u128\)\s*\.ok_or\(DexError::MathOverflow\)\?\s*\/ BPS_DENOMINATOR as u128/.test(bodyOf(dexL, /\nfn bps_of\(amount: u64, bps: u16\) -> Result<u64>/)),
+      "the TOTAL fee is rounded UP on a Sigma-launched pool — ceil(leg × total_bps / 10,000) — and floored on the Tier 2 arm as before; creator, referral and Sigma stay floored (bps_of) and LP = total − the others, on the buy leg and the sell leg alike",
+      `trade_fee_total: ${feeTotal.slice(0, 160) || "(not found)"} · compute_fees: ${computeFees.slice(0, 120) || "(not found)"}`
+    );
+    check(
+      /let trader_net = out_gross\.checked_sub\(fees\.total\)\.ok_or\(DexError::MathOverflow\)\?;\s*require!\(trader_net > 0, DexError::ZeroOutput\);/.test(swap),
+      "and a sale the rounded-up fee would take WHOLE (gross output of one base unit) is refused as a zero-output sale, not filled for nothing"
+    );
+
+    // ── Big Red prices its buys with the SAME helper, per leg ──
+    const exec = bodyOf(lpL, /pub fn execute_big_red<'info>\(/);
+    const execF = flat(exec);
+    const gateAt = execF.indexOf("let pool_is_quote = !ctx.accounts.pool_quote.data_is_empty(); let large_cap = big_red::pool_is_large(&pool0, pool_is_quote, ctx.accounts.mint.supply);");
+    const autoAt = execF.indexOf("let manual = if !auto_fired && threshold_met && !large_cap {");
+    const legAAt = execF.indexOf("big_red::expected_buy_out(buyback_sol, sr, tr, large_cap, pool0.graduated)?;");
+    const legBAt = execF.indexOf("let pool1 = read_pool(&ctx.accounts.pool.to_account_info())?; ctx.accounts.mint.reload()?; let large_b = big_red::pool_is_large(&pool1, pool_is_quote, ctx.accounts.mint.supply); let (sr, tr) = (pool1.sol_reserves, pool1.token_reserves); let quote = big_red::expected_buy_out(lp_buy_sol, sr, tr, large_b, pool1.graduated)?;");
+    const firstCpi = execF.indexOf("sigma_dex::cpi::swap(");
+    check(
+      flat(bodyOf(lpBigRed, /pub fn pool_is_large\(pool: &Pool, is_quote: bool, supply: u64\) -> bool/)) ===
+        "swap_tier_is_large(pool.graduated, is_quote, supply, pool.sol_reserves, pool.token_reserves)" &&
+        /use sigma_dex::constants::\{fee_split, swap_tier_is_large, trade_fee_total\};/.test(lpBigRed) &&
+        gateAt >= 0 && gateAt < autoAt && autoAt < legAAt && legAAt < firstCpi && firstCpi < legBAt &&
+        (execF.match(/big_red::pool_is_large\(/g) ?? []).length === 2 && (execF.match(/big_red::expected_buy_out\(/g) ?? []).length === 2,
+      "Big Red computes the SAME tier with the DEX's own helper from the reserves it reads plus the mint's supply: once before LEG A (which is also what the permissionless AUTO gate keys on — `!large_cap`), and AGAIN for LEG B from the pool re-read and the mint reloaded after LEG A moved the reserves",
+      `gate@${gateAt} auto@${autoAt} legA@${legAAt} first swap CPI@${firstCpi} legB@${legBAt}`
+    );
+    const expected = flat(bodyOf(lpBigRed, /pub fn expected_buy_out\(\s*sol_in: u64,\s*sol_res: u64,\s*token_res: u64,\s*large_cap: bool,\s*graduated: bool,?\s*\) -> Result<u64>/));
+    check(
+      expected ===
+        "let total_bps = fee_split(large_cap, graduated).total; let fee = trade_fee_total(sol_in, total_bps, graduated).ok_or(LaunchpadError::MathOverflow)?; let principal = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?; dex_math::swap_out(sol_res, token_res, principal, 0).map_err(|_| LaunchpadError::MathOverflow.into())",
+      "and its expected-out uses the DEX's rounded-up total (trade_fee_total), so its minimum-out is never optimistic by a lamport against what the swap delivers",
+      `body: ${expected || "(fn not found with that exact signature)"}`
+    );
+
+    // ── The mirrors, and the fixtures that no longer flip a flag ──
+    const tierLib = existsSync(join(ROOT, "tests/lib/dex-tier.ts")) ? readFileSync(join(ROOT, "tests/lib/dex-tier.ts"), "utf8") : "";
+    check(
+      /^const LARGE_TIER_MARKET_CAP_LAMPORTS = 170_455_000_000_000;$/m.test(tierLib) &&
+        /if \(solReserves === 0n \|\| tokenReserves === 0n\) return false;\s*return supply \* solReserves >= LARGE_TIER_CAP \* tokenReserves;/.test(tierLib),
+      "tests/lib/dex-tier.ts mirrors the constant (verify-test-constants compares the value) and the comparison, bit for bit"
+    );
+    const testFiles = readdirSync(join(ROOT, "tests")).filter((f) => f.endsWith(".ts"));
+    const setCalls = [...testFiles.map((f) => `tests/${f}`), "scripts/launchpad-e2e.ts"]
+      .map((rel) => [rel, (stripComments(readFileSync(join(ROOT, rel), "utf8")).match(/\.setPoolTier\(/g) ?? []).length] as const)
+      .filter(([, n]) => n > 0);
+    const bigRedSpec = readFileSync(join(ROOT, "tests/big-red.ts"), "utf8");
+    check(
+      JSON.stringify(setCalls) === JSON.stringify([["tests/big-red.ts", 1], ["scripts/launchpad-e2e.ts", 1]]) &&
+        /assert\.match\(msg, \/TierIsReserveDerived\|6034\|0x1792\//.test(bigRedSpec) &&
+        /tierRefused = \/TierIsReserveDerived\|6034\|0x1792\//.test(readFileSync(join(ROOT, "scripts/launchpad-e2e.ts"), "utf8")) &&
+        !/setLargeTier\(/.test(stripComments(bigRedSpec)),
+      "no localnet spec reaches the LARGE tier through set_pool_tier any more: the only two calls left (tests/big-red.ts, scripts/launchpad-e2e.ts) assert its REFUSAL, and every LARGE-tier fixture buys the pool across the line",
+      `setPoolTier call sites: ${JSON.stringify(setCalls)}`
+    );
+    check(
+      ["the swap that CROSSES the line is charged the PRE-TRADE tier", "the NEXT swap is charged 0.30% with the LARGE legs", "a SELL that drops the cap back UNDER the line is charged the LARGE tier (pre-trade)",
+        "BIG RED above the line: a permissionless AUTO fire is REFUSED", "BIG RED under the line again", "a QUOTE pool is PINNED TO STANDARD"].every((t) => bigRedSpec.includes(`it("${t}`)) &&
+        /it\("LARGE tier BY RESERVES/.test(readFileSync(join(ROOT, "tests/fee-sharing.ts"), "utf8")) &&
+        /it\("the split pool follows the tier/.test(readFileSync(join(ROOT, "tests/fee-split.ts"), "utf8")),
+      "and the lamport-level proofs exist where trades are: the crossing swap, the next one, the sell back through the line, Big Red on both sides, a quote pool pinned, a handed-over pool and a split pool following the tier (tests/big-red.ts, tests/fee-sharing.ts, tests/fee-split.ts)"
+    );
+
+    // ── The client mirror (src/** — read, never edited from here) ──
+    const clientPath = join(ROOT, "src/lib/solana/dexPoolDecode.ts");
+    const client = existsSync(clientPath) ? stripComments(readFileSync(clientPath, "utf8")) : "";
+    const clientT = /export const LARGE_TIER_MARKET_CAP_LAMPORTS = ([0-9_]+)n;/.exec(client)?.[1]?.replace(/_/g, "") ?? null;
+    check(
+      clientT !== null && clientT === T,
+      `the client's quote maths mirrors the SAME constant (src/lib/solana/dexPoolDecode.ts LARGE_TIER_MARKET_CAP_LAMPORTS = ${clientT}) — a quote priced at another line is off by 1% at the boundary`
+    );
+    check(
+      /return supply \* solReserves >= LARGE_TIER_MARKET_CAP_LAMPORTS \* tokenReserves;/.test(client) &&
+        /if \(!pool\.graduated \|\| isQuotePool \|\| supply === null\) return false;/.test(client),
+      "and the same rule with the same scope guard: cross-multiplied, `>=`, never for an un-graduated pool or a pair pool (and STANDARD — the higher fee — when the supply could not be read)"
+    );
+
+    // ── The decision is written down where the flag + keeper decision lived ──
+    const pivotDoc = existsSync(join(ROOT, "docs/fee-split-pivot-2026-10-11.md")) ? readFileSync(join(ROOT, "docs/fee-split-pivot-2026-10-11.md"), "utf8") : "";
+    const pairsDoc = existsSync(join(ROOT, "docs/custom-pairs.md")) ? readFileSync(join(ROOT, "docs/custom-pairs.md"), "utf8") : "";
+    check(
+      [pivotDoc, pairsDoc].every((d) => /LARGE_TIER_MARKET_CAP_LAMPORTS/.test(d) && /170,455 SOL/.test(d) && /\$88\/SOL/.test(d) && /TierIsReserveDerived/.test(d) && /D24/.test(d)),
+      "docs/fee-split-pivot-2026-10-11.md and docs/custom-pairs.md both record it: the rule, the constant and its ~$88/SOL basis, set_pool_tier's refusal, and SELL_RATE_LIMITER_SPEC.md D24 (the 404's cap-invariant 130 bps)"
+    );
+    // ── The founder's three tier decisions of 2026-11-16 are DECIDED, not open ──
+    // D1 one rate per swap from the pre-trade reserves (the explicit rule);
+    // D2 D24 stands — the 404 never tiers, and its build inherits that;
+    // D3 the swap min-out stays on the 1.30% quote. None changed code: the
+    // pins above already hold the behaviour. What can rot is the RECORD — a
+    // later edit that re-opens one, or "fixes" the floor to the 0.30% quote.
+    const sec = (from: string, to: string): string => pivotDoc.slice(Math.max(0, pivotDoc.indexOf(from)), pivotDoc.indexOf(to) < 0 ? undefined : pivotDoc.indexOf(to));
+    const s6107 = sec("#### 6.10.7 Deploy", "#### 6.10.8 ");
+    const s6108 = sec("#### 6.10.8 ", "#### 6.10.9 ");
+    const s61010 = pivotDoc.slice(Math.max(0, pivotDoc.indexOf("#### 6.10.10 ")));
+    check(
+      /^#### 6\.10\.10 DECIDED 2026-11-16 — ONE RATE PER SWAP, FROM THE PRE-TRADE RESERVES \(the explicit rule\)$/m.test(pivotDoc) &&
+        /once per swap, when the swap is priced, from the\s+>?\s*PRE-trade reserves/.test(s61010) && /whole swap pays 1\.30%/.test(s61010) && /whole swap pays 0\.30%/.test(s61010) &&
+        /No per-side\s+>?\s*splitting, no band, no stored state/.test(s61010) && /Known consequences, ACCEPTED/.test(s61010) && /Push, then sell/.test(s61010) && /creator-side mirror/.test(s61010) &&
+        /Considered and rejected/.test(s61010) && !/^#### 6\.10\.\d+ OPEN\b/m.test(pivotDoc) && !/Ways to close it, none built/.test(pivotDoc),
+      "D1 (2026-11-16): §6.10.10 is the EXPLICIT RULE — one rate per swap from the pre-trade reserves, 1.30% under the line and 0.30% at or above it for the whole swap, no per-side splitting, no band, no stored state — with push-then-sell, order splitting and the creator-side mirror recorded as ACCEPTED consequences; no §6.10 heading is still OPEN"
+    );
+    check(
+      /^#### 6\.10\.8 DECIDED 2026-11-16 — the 404 stays at 1\.30% at every market cap \(D24 stands\)$/m.test(pivotDoc) &&
+        /D24 stands/.test(s6108) && /never takes the 0\.30% tier/.test(s6108) && /inherits/.test(s6108) && /`swap_tier_is_large`[^.]*reads FIRST/.test(s6108.replace(/\s+/g, " ")) &&
+        /DECIDED 2026-11-16 — `SELL_RATE_LIMITER_SPEC\.md` D24 stands/.test(pairsDoc) && !/OPEN — `SELL_RATE_LIMITER_SPEC\.md` D24/.test(pairsDoc),
+      "D2 (2026-11-16): §6.10.8 and custom-pairs §5.7g record D24 as STANDING — the 404 is 1.30% at every market cap, never takes the 0.30% tier, and its build inherits that through a creation-time fact swap_tier_is_large reads first"
+    );
+    check(
+      /DECIDED 2026-11-16 \(founder decision D3\) — the slippage floor stays on\s+the 1\.30% quote/.test(s6107) && /extra tolerance on large pools is accepted/.test(s6107),
+      "D3 (2026-11-16): §6.10.7 records that the swap min-out stays built on the 1.30% (STANDARD) quote and the extra ~1% tolerance on large pools is accepted"
     );
   }
 

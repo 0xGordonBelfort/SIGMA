@@ -96,8 +96,34 @@ jobs:
       # the tracked files back; cargo never writes to either directory.
       - name: restore the committed target/idl and target/deploy
         run: git checkout -- target/idl target/deploy
-      - name: cargo test (launchpad, DEX, Gold, NFT auction)
-        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold -p sigma-nft-auction
+      # The restore above brings back TRACKED files only, and `target/` is
+      # git-ignored: a program whose IDL and .so were never force-added is
+      # simply absent here, and the gates below then fail on a missing file
+      # with a hint to build it — which is not what is wrong. sigma-zerocap did
+      # this on PR #38; sigma-fee-sharing (2026-11-15) is the next program a
+      # plain `git add -A` leaves behind. Checked for every program the
+      # localnet suite loads, so the failure names the commit step.
+      - name: every program's IDL and .so are committed (force-added over .gitignore)
+        run: |
+          missing=0
+          names=$(sed -n 's/^PROGRAM_NAMES=(\(.*\))$/\1/p' scripts/test-localnet.sh)
+          [ -n "$names" ] || { echo "::error::could not read PROGRAM_NAMES from scripts/test-localnet.sh"; exit 1; }
+          for n in $names; do
+            for f in "target/idl/$n.json" "target/deploy/$n.so"; do
+              if ! git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+                echo "::error::$f is not committed. target/ is git-ignored and CI restores committed files, it does not build them. On the branch, run: git add -f target/idl/$n.json target/deploy/$n.so (never target/deploy/$n-keypair.json), then commit."
+                missing=1
+              fi
+            done
+          done
+          exit $missing
+      # sigma-fee-sharing joined 2026-11-15: its math.rs host tests are where
+      # the share-list rule and the deferral ledger (Σ paid + Σ owed + dust ==
+      # distributable) are executed; verify-fee-invariants §4e pins the source
+      # they test. It links the launchpad and the DEX with `cpi`, so this one
+      # invocation also proves the three crates still compile together.
+      - name: cargo test (launchpad, DEX, Gold, NFT auction, fee sharing)
+        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold -p sigma-nft-auction -p sigma-fee-sharing
 
       # verify-client-ordinals checks every client builder against the IDLs.
       # The root programs' IDLs are committed under target/idl; the diamonds

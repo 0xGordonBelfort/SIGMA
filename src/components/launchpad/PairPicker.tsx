@@ -136,10 +136,14 @@ export function PairPicker({
     tabRefs.current[id]?.focus();
   };
 
+  // ⚠️ grid-cols-[minmax(0,1fr)], NOT the implicit track: below sm an
+  // implicit `auto` column sizes to the rows' min-content — the full nowrap
+  // width of a greyed row's reason line — so `truncate` never engaged and the
+  // list pushed the page to 646–756 px at 390 (e2e sweep 2026-11-17).
   const renderRows = (list: readonly Scored[], withTabLabel: boolean) => (
-    <ul className="grid gap-1.5 sm:grid-cols-2">
+    <ul className="grid grid-cols-[minmax(0,1fr)] gap-1.5 sm:grid-cols-2">
       {list.map(({ row, a }) => (
-        <li key={row.key}>
+        <li key={row.key} className="min-w-0">
           <PairRowButton
             row={row}
             a={a}
@@ -184,7 +188,7 @@ export function PairPicker({
           {collapsibleAdvanced ? (
             // The SOL bubble as-is, and the Advanced bubble beside it in the
             // same grid cell size (the two-column grid renderRows uses).
-            <div className="grid gap-1.5 sm:grid-cols-2">
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5 sm:grid-cols-2">
               {pinned.map(({ row, a }) => (
                 <PairRowButton key={row.key} row={row} a={a} selected={value === row.key} onPick={onChange} tabLabel={null} />
               ))}

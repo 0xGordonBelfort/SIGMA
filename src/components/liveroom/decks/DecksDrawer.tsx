@@ -18,6 +18,7 @@
 // (chart + metrics, or the Add Liquidity screen for a pool) INSIDE the drawer.
 // Vertical SNAP scrolling (2 cards per row) — no parallax. MOCK: no real trade.
 
+import { seededSeries } from "@/lib/streams/seededSeries";
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import {
   createContext,
@@ -162,6 +163,26 @@ const _fair = liveFairLaunches(true);
 // "$SIGMA", but the live fair-launch fixtures don't include it — so a click
 // deep-link couldn't resolve its chart. Seed it here (cloned shape, relabeled)
 // so clicking a $SIGMA bubble lands straight on its chart + Trade button.
+const SIGMA_FIXTURE_MARKET = (() => {
+  const priceUsd = 0.0184;
+  const supply = 1_000_000_000;
+  // Deterministic seeded walk, rescaled so its last point IS the price and the
+  // 24h change is read off the same line the sparkline draws.
+  const raw = seededSeries("sigma-room-flagship", 48);
+  const k = priceUsd / raw[raw.length - 1];
+  const chartSeries = raw.map((v) => v * k);
+  const change24h =
+    Math.round(((chartSeries[chartSeries.length - 1] / chartSeries[0] - 1) * 100) * 10) / 10;
+  return {
+    priceUsd,
+    change24h,
+    marketCapUsd: priceUsd * supply,
+    volumeUsd24h: 2_460_000,
+    holders: 8_420,
+    athUsd: priceUsd * 1.34,
+    chartSeries,
+  } satisfies Partial<FakeSigmaLaunch>;
+})();
 const SIGMA_TOKEN: FakeSigmaLaunch = {
   ..._fair[0],
   mint: "sigma-room-flagship",
@@ -172,6 +193,9 @@ const SIGMA_TOKEN: FakeSigmaLaunch = {
   // Null the cloned photo so TokenGraphic renders the "Σ" glyph, not WIF's image.
   imageUrl: null,
   logoUrl: null,
+  // Its OWN fixture figures. Only identity used to be overridden, so the
+  // $SIGMA row showed WIF's exact price / MC / 24h directly above dogwifhat.
+  ...SIGMA_FIXTURE_MARKET,
 };
 // DEMO SEAM. Every card tab below is fixture inventory — invented prices,
 // market caps, raises, APRs and odds. Rendering those beside Buy / Add
@@ -837,6 +861,12 @@ export function DecksDrawer({
   // no item is wired to a real post/DM/pin engine in the room yet, and a tap
   // must never claim success or silently do nothing.
   const panelRef = useRef<HTMLDivElement>(null);
+  // The header tab row's single scale factor (see the row's comment). Measure
+  // at zoom 1 — the in-flow extent from the first control to the last, with
+  // the flex-1 slot at its min width — then zoom by available / natural.
+  // `zoom` (not transform) so the row's box really shrinks and the + popup is
+  // not trapped in a transformed ancestor. Wide drawers measure ≤ 1: no zoom.
+  const tabRowRef = useRef<HTMLDivElement>(null);
   const [cardMenu, setCardMenu] = useState<{
     style: CSSProperties;
     onAction?: (action: string) => void;
@@ -907,6 +937,25 @@ export function DecksDrawer({
   // whole active deck — every cue card, its canvas art and its 7-seg tickers —
   // rendering behind the room.
   const contentMounted = useDrawerContentMounted(open);
+  useLayoutEffect(() => {
+    const row = tabRowRef.current;
+    const box = row?.parentElement;
+    if (!row || !box) return;
+    const fit = () => {
+      row.style.zoom = "";
+      const first = row.firstElementChild as HTMLElement | null;
+      const last = row.lastElementChild as HTMLElement | null;
+      if (!first || !last) return;
+      const natural = last.offsetLeft + last.offsetWidth - first.offsetLeft;
+      const available = row.clientWidth;
+      const f = natural > 0 && available > 0 ? Math.min(1, available / natural) : 1;
+      row.style.zoom = f < 1 ? String(Math.floor(f * 1000) / 1000) : "";
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [contentMounted, showTradeMode, showPredictMode, showSearch, showVaultButton]);
   // The checkpoint the unmounted panels park their user state in. The shell
   // itself never unmounts (only `open` toggles), so a ref here outlives both the
   // close→open cycle AND the tab→tab cycle that swaps one panel for another.
@@ -1349,7 +1398,12 @@ export function DecksDrawer({
                 {/* Icons stay LEFT-packed on every tab/view so hiding the search
                     field (on Swap / Predictions / sub-views) never slides them —
                     no header reflow when switching tabs. */}
-                <div className="flex items-center gap-1">
+                {/* One scale factor for the whole row (tabRowRef): when the
+                    icons plus the BUY/SELL or YES/NO switch's 92px minimum
+                    do not fit (a phone), the row is zoomed as one block, so
+                    icons, glyphs, gaps and switch faces all shrink together
+                    instead of any one control being crushed. */}
+                <div ref={tabRowRef} className="flex items-center gap-1">
                   {/* + — FIRST. Opens the Create Token / Link Token popup. */}
                   <div className="relative shrink-0">
                     <button
@@ -1463,7 +1517,7 @@ export function DecksDrawer({
                       the bolt turns. */}
                   {showTradeMode && (
                     <div
-                      className="flex min-w-0 flex-1 items-center gap-1.5 pl-0.5"
+                      className="flex min-w-[92px] flex-1 items-center gap-1.5 pl-0.5"
                       data-testid="deck-trade-mode"
                     >
                       {(["buy", "sell"] as const).map((m) => {
@@ -1504,7 +1558,7 @@ export function DecksDrawer({
                       disagree about what the next tap stakes. */}
                   {showPredictMode && detail?.kind === "market" && (
                     <div
-                      className="flex min-w-0 flex-1 items-center gap-1.5 pl-0.5"
+                      className="flex min-w-[92px] flex-1 items-center gap-1.5 pl-0.5"
                       data-testid="deck-predict-mode"
                     >
                       {(["yes", "no"] as const).map((side) => {

@@ -27,7 +27,8 @@ import {
   useWalletMe,
 } from "@/components/wallet/WalletIdentityHeader";
 import { formatCount } from "@/lib/streams/format";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { tryFundWallet, useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { FundWalletModal } from "@/components/wallet/FundWalletModal";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   useLedgerBalance,
@@ -294,6 +295,8 @@ function WalletDropdown() {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  // Fallback when Privy's on-ramp refuses: the send-crypto address sheet.
+  const [fundOpen, setFundOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   // REAL balances — the kit used to hardcode $3,687 / 24.50 SOL / a fake
   // address for every user. Null-safe outside the app providers (previews):
@@ -414,7 +417,9 @@ function WalletDropdown() {
                 type="button"
                 onClick={() => {
                   setOpen(false);
-                  void wallet.fundWallet();
+                  void tryFundWallet(wallet).then((ok) => {
+                    if (!ok) setFundOpen(true);
+                  });
                 }}
                 className={TILE}
               >
@@ -452,6 +457,14 @@ function WalletDropdown() {
           </div>
       </TopBarMenuPortal>
       {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
+      {fundOpen && (
+        <FundWalletModal
+          address={wallet.address}
+          canApplePay={false}
+          onApplePay={() => {}}
+          onClose={() => setFundOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -464,6 +477,7 @@ function WalletDropdown() {
 export function SigmaTopBar({
   search,
   onSearchChange,
+  searchPlaceholder = "Search for coins and users...",
   onSearchSubmit,
   searchInputRef,
   onBack,
@@ -478,6 +492,10 @@ export function SigmaTopBar({
 }: {
   search?: string;
   onSearchChange?: (v: string) => void;
+  /** What the field actually searches. Hosts that rebind the field (the
+   *  Launchpad's Liquidity mode filters POOLS) pass their own copy; the
+   *  default is the global coins-and-users search. */
+  searchPlaceholder?: string;
   /* ── OPTIONAL wiring props — DIVERGENCE from the canonical kit @
      e4d3cfc (feat/diamonds-landing). All default-preserving: leave them
      unset and the bar renders pixel-identical to the shipped kit (back /
@@ -595,7 +613,7 @@ export function SigmaTopBar({
               onSearchSubmit(value);
             }
           }}
-          placeholder="Search for coins and users..."
+          placeholder={searchPlaceholder}
           className="min-w-0 flex-1 truncate bg-transparent text-[13.5px] text-white placeholder:text-[#8b938b] focus:outline-none"
         />
         {/* MOBILE: shrink-0 chips inside the bar's ONLY shrinkable item — they

@@ -62,10 +62,13 @@ import {
   AGENT_GLYPH,
   BADGE_INFO,
   CONTRACT_GLYPHS,
+  HANDED_OVER_FEE_ROW_LABEL,
+  HANDED_OVER_WAIVED_NOTE,
   MARKETING_GLYPH,
   badgeChainFrom,
   badgeInfoFor,
   chainPillFor,
+  handedOverBadgeInfo,
   resolveTokenBadges,
   splitFromFeatures,
   type BadgeGlyph,
@@ -78,12 +81,16 @@ import { useCreatorBadgesProbe } from "@/components/org/HandleBadges";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
+import { useHandedOver, useHandover } from "@/lib/feeSharing/useHandedOver";
+import { useLaunchGoldHour } from "@/lib/gold/useLaunchGoldHour";
 import {
+  computeTradeFeesForTier,
   getTokenTradeFees,
   toFeeChain,
   feeLabel,
   type TradeFeeBreakdown,
   type FeeStage,
+  feeChainOfTier,
 } from "@/lib/launchpad/fees";
 import { toggleFavoriteMint } from "@/lib/launchpad/useLocalFavorites";
 import { useTokenQuote } from "./useTokenQuote";
@@ -1405,8 +1412,15 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   label={contractGlyph.label}
                   icon={<contractGlyph.icon size={18} />}
                   // Row-aware: the Split popover prints THIS row's three
-                  // shares (badgeInfoFor), never the generic sentence.
-                  desc={badgeInfoFor(badges.contract, badges.chain, badges.split)}
+                  // shares (badgeInfoFor), never the generic sentence —
+                  // priced at the row's own tier (the one its Fast Buy
+                  // quotes), not the bonding stage.
+                  desc={badgeInfoFor(badges.contract, badges.chain, badges.split, tradeFee.tier)}
+                  // A handed-over coin's split no longer pays: asked on
+                  // hover, and the popover then says so instead. No tier is
+                  // passed: the row's tier is an estimate from market cap, so
+                  // the handed-over sentence prints no total here.
+                  handedOver={{ mint: launch.mint, desc: handedOverBadgeInfo(badges.contract) }}
                 />
               ) : null}
               {sideGlyphs.map((g) => (
@@ -1578,6 +1592,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
             <FastBuyButton
               ticker={launch.ticker}
               tradeFee={tradeFee}
+              mint={launch.mint}
               amountUsd={quickBuyUsd}
               compact={dense}
               onBuy={(e) => {
@@ -1624,16 +1639,41 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
  */
 export function FeeHoverPopover({
   ticker,
-  tradeFee,
+  tradeFee: rowTradeFee,
+  mint,
   className,
   children,
 }: {
   ticker: string;
   tradeFee: TradeFeeBreakdown;
+  /** The row's mint. When given, the popover asks — only while open — whether
+   *  the creator leg was handed to a fee sharing list, and if so shows the
+   *  leg as ONE row instead of the split the row was created with. Inside
+   *  that coin's creator's hour (when it has one) the chain waives the whole
+   *  leg, and the quote says so: the row reads 0 and the total drops by it. */
+  mint?: string;
   className?: string;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const handover = useHandover(open ? mint : null);
+  // NOT handed over, with a holders share: inside the creator's hour the chain
+  // waives that share and the trader keeps it. The hour is the chain's, asked
+  // — like the handover — only while the popover is open, so a board of rows
+  // costs no reads. Outside the hour, with no hour, or before the read
+  // answers, the row's ordinary breakdown stands (never a discount the chain
+  // will not give).
+  const rowSplit = rowTradeFee.split;
+  const splitHour = useLaunchGoldHour(
+    open ? mint : null,
+    feeChainOfTier(rowTradeFee.tier),
+    open && !handover.handedOver && !!rowSplit && rowSplit.holdersBps > 0
+  );
+  const tradeFee = handover.handedOver
+    ? computeTradeFeesForTier(rowTradeFee.tier, { handedOver: true, goldHour: handover.inHour })
+    : splitHour.inHour && rowSplit
+      ? computeTradeFeesForTier(rowTradeFee.tier, { hasReferrer: rowTradeFee.hasReferrer, split: rowSplit, goldHour: true })
+      : rowTradeFee;
   // `placed` gates visibility: the modal renders hidden first so we can
   // measure its real height, then we position it (flipping below the button
   // when there isn't room above) and reveal it. This avoids the top row's
@@ -1753,12 +1793,15 @@ export function FeeHoverPopover({
 function FastBuyButton({
   ticker,
   tradeFee,
+  mint,
   amountUsd,
   compact = false,
   onBuy,
 }: {
   ticker: string;
   tradeFee: TradeFeeBreakdown;
+  /** The row's mint — lets the fee popover learn of a handover on hover. */
+  mint?: string;
   /** Quick-buy amount (DOLLARS) threaded from the column toolbar. */
   amountUsd: number;
   /** Round 35 (item 2): dock-density variant — tighter paddings, smaller
@@ -1768,15 +1811,15 @@ function FastBuyButton({
   onBuy: (e: React.MouseEvent) => void;
 }) {
   return (
-    <FeeHoverPopover ticker={ticker} tradeFee={tradeFee}>
+    <FeeHoverPopover ticker={ticker} tradeFee={tradeFee} mint={mint}>
       <button
         type="button"
-        aria-label={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} ${
-          tradeFee.stage === "dex" ? "DEX" : "bonding-curve"
-        } fee`}
-        title={`Fast buy ${ticker} · ${feeLabel(tradeFee.totalBps)} trading fee (${
-          tradeFee.tier.label
-        })`}
+        // No rate in the label or the title: the button is drawn for every
+        // row without asking whether the coin is handed over or in its
+        // creator's hour, so a figure here could be the wrong one. The live
+        // rate is the popover's, which does ask.
+        aria-label={`Fast buy ${ticker} · ${tradeFee.stage === "dex" ? "DEX" : "bonding-curve"} fee applies`}
+        title={`Fast buy ${ticker} · trading fee applies (${tradeFee.tier.label})`}
         onClick={onBuy}
         className={cn(
           "inline-flex items-center rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95",
@@ -1790,6 +1833,20 @@ function FastBuyButton({
       </button>
     </FeeHoverPopover>
   );
+}
+
+/** The CSS zoom in force on `el` (its own `zoom` times every ancestor's), so
+ *  an offset/client layout value times this is in getBoundingClientRect's
+ *  viewport px. `currentCSSZoom` where the engine has it; otherwise read off
+ *  an untransformed box (layout width vs painted width); 1 when unknowable. */
+function cssZoomOf(el: HTMLElement): number {
+  const native = (el as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom;
+  if (typeof native === "number" && native > 0) return native;
+  if (el.offsetWidth > 0 && !el.style.transform && getComputedStyle(el).transform === "none") {
+    const k = el.getBoundingClientRect().width / el.offsetWidth;
+    if (k > 0) return k;
+  }
+  return 1;
 }
 
 /** Hover-revealed popover. The parent wrapper carries the named group
@@ -1849,7 +1906,17 @@ export function Popover({
     if (!el || !trigger) return;
     {
       const r = trigger.getBoundingClientRect();
-      const h = el.offsetHeight || 0;
+      // CSS ZOOM (2026-11-17): the Terminal's columns render their rows at
+      // one scale factor via `zoom` (TerminalBoard's useRowScale). Under
+      // zoom, getBoundingClientRect is in VIEWPORT px while offset*/client*
+      // are the element's own UNZOOMED px — measured in Chromium at zoom 0.6
+      // a 208px card reads offsetWidth 208 but paints 125px wide. Every
+      // layout value below is scaled by the zoom in force on its element
+      // before it meets a rect, and the final translate (which the zoom
+      // multiplies again) is divided back out. z = 1 everywhere else. Read
+      // off the trigger: the card itself sits at scale-95 (a transform).
+      const z = cssZoomOf(trigger);
+      const h = (el.offsetHeight || 0) * z;
       const spaceBelow = window.innerHeight - r.bottom;
       const spaceAbove = r.top;
       setFlip(spaceBelow < h + 14 && spaceAbove > spaceBelow);
@@ -1885,12 +1952,12 @@ export function Popover({
       //     back off-screen, alternating on every hover.
       // offsetLeft/offsetWidth are untransformed layout values, so this
       // reads the same natural position on every hover and is idempotent.
-      const w = el.offsetWidth;
+      const w = el.offsetWidth * z;
       const op = el.offsetParent as HTMLElement | null;
       if (w > 0) {
         const natLeft =
-          (op ? op.getBoundingClientRect().left + op.clientLeft : 0) +
-          el.offsetLeft;
+          (op ? op.getBoundingClientRect().left + op.clientLeft * cssZoomOf(op) : 0) +
+          el.offsetLeft * z;
         const natRight = natLeft + w;
 
         // The bound is NOT the window — it is the innermost box that
@@ -1912,10 +1979,12 @@ export function Popover({
           if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
             const ab = a.getBoundingClientRect();
             // clientLeft/clientWidth = the PADDING box minus any scrollbar,
-            // which is exactly what the clip rectangle is.
-            const l = ab.left + a.clientLeft;
+            // which is exactly what the clip rectangle is (scaled to
+            // viewport px by the zoom in force on that ancestor).
+            const za = cssZoomOf(a);
+            const l = ab.left + a.clientLeft * za;
             boundL = Math.max(boundL, l);
-            boundR = Math.min(boundR, l + a.clientWidth);
+            boundR = Math.min(boundR, l + a.clientWidth * za);
           }
         }
 
@@ -1925,7 +1994,8 @@ export function Popover({
         // A card wider than its clip box can't satisfy both edges; pin the
         // LEFT one so the copy starts where it can be read.
         if (natLeft + dx < boundL + M) dx = boundL + M - natLeft;
-        el.style.translate = dx ? `${Math.round(dx)}px` : "";
+        // dx is in viewport px; the card's own zoom scales its translate.
+        el.style.translate = dx ? `${Math.round(dx / z)}px` : "";
       }
     }
   }, []);
@@ -2225,12 +2295,29 @@ function FeeBreakdown({
         // really does fold to house unattributed. "Team wallet" there would
         // name a creator who does not exist. Hence the flag rather than a
         // hardcoded string.
-        label: fee.tier.referralInsideCreator ? "Team wallet" : "Referral",
+        // A SPLIT's team share is the creator's team wallet on EVERY tier —
+        // including the large pool, whose tier does not carry the flag — so
+        // the split decides first.
+        label: fee.split || fee.tier.referralInsideCreator ? "Team wallet" : "Referral",
         bps: r.team,
         tone: "text-fuchsia-300",
       },
     ] as { key: string; label: string; note?: string; bps: number; tone: string }[]
-  ).filter((row) => row.bps > 0);
+  )
+    .filter((row) => row.bps > 0)
+    // A handed-over coin: the breakdown carries the whole creator leg in the
+    // one `dev` row (no team, no holders), and it is paid to the locked fee
+    // sharing list — so the row is named for that, not "Dev".
+    .map((row) => (fee.handedOver && row.key === "dev" ? { ...row, label: HANDED_OVER_FEE_ROW_LABEL } : row));
+  // Inside a handed-over coin's creator's hour the chain waives that whole
+  // leg: the row above is gone (its bps is 0 and a zero leg is never printed
+  // as a figure), the total is already the lower one, and this line says
+  // which fee the trader is not paying — the leg's figure, struck through.
+  const waivedLegBps = fee.handedOver ? (fee.creatorLegWaivedBps ?? 0) : 0;
+  // What the trade costs right now. A split coin's waived holders share is
+  // still inside `totalBps` (`recipients.waived`), so it comes off here; a
+  // handed-over coin's waived leg is already out of it.
+  const liveTotalBps = fee.totalBps - r.waived;
   return (
     <div>
       <div className="flex items-center justify-between">
@@ -2239,11 +2326,12 @@ function FeeBreakdown({
           className="text-[13px] font-extrabold tabular-nums text-green-300"
           style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)" }}
         >
-          {feeLabel(fee.totalBps)}
+          {feeLabel(liveTotalBps)}
         </span>
       </div>
       <div className="mt-0.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">
         {stageLabel}
+        {r.waived > 0 ? " · creator's hour" : ""}
       </div>
       <div className="mt-2 space-y-1 border-t border-ink-700 pt-2">
         {rows.map((row) => (
@@ -2260,11 +2348,25 @@ function FeeBreakdown({
                 {row.note && <span className="text-ink-500"> {row.note}</span>}
               </span>
             </span>
-            <span className={cn("font-extrabold tabular-nums", row.tone)}>
+            {/* The waived holders share is not charged: its figure is struck
+                through so the rows above it still add up to the total. */}
+            <span className={cn("font-extrabold tabular-nums", row.tone, row.key === "holders" && r.waived > 0 && "line-through opacity-60")}>
               {feeLabel(row.bps)}
             </span>
           </div>
         ))}
+        {waivedLegBps > 0 ? (
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-current text-ink-500" />
+              <span className="text-ink-300">
+                {HANDED_OVER_FEE_ROW_LABEL}
+                <span className="text-ink-500"> {HANDED_OVER_WAIVED_NOTE}</span>
+              </span>
+            </span>
+            <span className="font-extrabold tabular-nums text-ink-500 line-through">{feeLabel(waivedLegBps)}</span>
+          </div>
+        ) : null}
       </div>
       <p className="mt-2 text-[9.5px] leading-snug text-ink-500">
         {stageNote(fee.stage, ticker)}
@@ -2307,6 +2409,7 @@ export function FeatureIcon({
   label,
   tone,
   desc: descOverride,
+  handedOver: handedOverCopy,
 }: {
   icon: React.ReactNode;
   label: string;
@@ -2314,7 +2417,12 @@ export function FeatureIcon({
   /** Row-aware popover copy (the Split glyph's three shares). Falls back to
    *  FEATURE_INFO[label] — the generic sentence — when absent. */
   desc?: string;
+  /** The row's mint and the copy to show INSTEAD when that coin's creator leg
+   *  was handed to a fee sharing list. Asked on first hover, never before. */
+  handedOver?: { mint: string; desc: string };
 }) {
+  const [hovered, setHovered] = useState(false);
+  const isHandedOver = useHandedOver(hovered ? handedOverCopy?.mint : null);
   const map = {
     green: { fg: "text-green-300", glow: "rgba(74,222,128,0.55)" },
     rose: { fg: "text-rose-300", glow: "rgba(248,113,113,0.55)" },
@@ -2325,13 +2433,13 @@ export function FeatureIcon({
     blue: { fg: "text-sky-300", glow: "rgba(56,189,248,0.55)" },
     neutral: { fg: "text-ink-100", glow: "rgba(255,255,255,0.35)" },
   }[tone];
-  const desc = descOverride ?? FEATURE_INFO[label] ?? label;
+  const desc = (isHandedOver ? handedOverCopy?.desc : undefined) ?? descOverride ?? FEATURE_INFO[label] ?? label;
   // No bordered tile — the glyphs sit bare with just their colored glow.
   // (The boxed ring/border was removed per design; size + color + glow
   // are unchanged so the icons read exactly as before, minus the outline.)
   // Wrapped in a group so each contract icon gets an informative popover.
   return (
-    <span className="group/feat relative inline-flex">
+    <span className="group/feat relative inline-flex" onMouseEnter={handedOverCopy ? () => setHovered(true) : undefined}>
       <span
         aria-label={label}
         className={cn(

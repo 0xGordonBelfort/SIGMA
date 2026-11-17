@@ -34,6 +34,7 @@ import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { goldProgramId, isGoldProgramConfigured } from "@/lib/gold/pda";
 import { SIGMA_PROGRAM_ID, isSigmaConfigured } from "./programs";
 import { DEX_PROGRAM_ID, isDexConfigured } from "./dexPrograms";
+import { feeSharingProgramId, isFeeSharingProgramConfigured } from "@/lib/feeSharing/pda";
 import type { ProgramError } from "./txErrorLogs";
 
 /** sigma-launchpad — the Big Red rows (6022–6031, 6037) and, since the pivot,
@@ -137,6 +138,55 @@ const LAUNCHPAD: Record<number, [name: string, sentence: string]> = {
   6112: ["FeeVaultTopUpExceedsProceeds", "This sale is too small to cover a fee vault's one-time rent deposit. Sell a larger amount; nothing moved."],
   6113: ["MigrationFeeExceedsLiquidity", "The graduated liquidity cannot cover the migration fee."],
   6114: ["MinTokensOutZero", "The buy had no minimum-tokens floor. Refresh the quote and try again; nothing moved."],
+  // ── Fee sharing (programs/sigma-launchpad/src/errors.rs, appended after
+  // Zero Capital's 6115). The hook reads every one of these off the chain
+  // before the prompt, so a creator sees them only on a race. ──
+  6116: [
+    "CreatorFeesHandedOver",
+    "This launch's creator fees were handed to a fee sharing config, so Big Red can no longer be configured on it.",
+  ],
+  6117: ["HandoffBigRedEnabled", "Big Red is enabled on this launch. Disable it first, then set up fee sharing; nothing moved."],
+  6118: [
+    "HandoffQuoteMarket",
+    "This launch trades against a pair asset and pays its creator fees in that asset, so they cannot be shared through a fee sharing config.",
+  ],
+  6119: [
+    "HandoffAccountsMissing",
+    "This launch's creator fees are shared, and the trade did not carry the accounts that say so. Retry — the client appends them; nothing moved.",
+  ],
+};
+
+/** sigma-fee-sharing — the whole roster (programs/sigma-fee-sharing/src/
+ *  errors.rs, in declaration order; target/idl/sigma_fee_sharing.json agrees
+ *  and the crate's `error_codes_are_the_wire` test pins the numbers).
+ *  useSigma.lockFeeShares validates the list and reads every shareholder
+ *  wallet before the prompt, so these are what a race or another client
+ *  produces. */
+const FEE_SHARING: Record<number, [name: string, sentence: string]> = {
+  6000: ["NotAdmin", "Only the wallet that set up fee sharing for this launch can write its share list."],
+  6001: ["AdminRevoked", "This launch's share list is already locked. It was written once and can never be changed."],
+  6002: ["BadShareholderCount", "A share list holds between one and ten shareholders."],
+  6003: ["ZeroShare", "Every shareholder's share must be above zero."],
+  6004: ["SharesNotWhole", "The shares must add up to exactly the whole — no more, no less."],
+  6005: ["DuplicateShareholder", "The same address appears twice in the share list. Each wallet appears once; combine their shares."],
+  6006: ["ForbiddenShareholder", "A shareholder cannot be the fee sharing config, one of its vaults or a program."],
+  6007: [
+    "ShareholderAccountsMismatch",
+    "The shareholder accounts passed with this transaction do not match the list, one per entry in its order. Refresh and retry; nothing moved.",
+  ],
+  6008: ["ShareholderNotWritable", "A shareholder account was passed read-only. Refresh and retry — the client passes them writable; nothing moved."],
+  6009: [
+    "ShareholderNotFundedWallet",
+    "Every shareholder must already be a funded wallet: one of them does not exist yet, is below the network's minimum balance, or is an account owned by a program. Nothing was written.",
+  ],
+  6010: ["MathOverflow", "The fee sharing arithmetic overflowed."],
+  // Appended 2026-11-15. The lock pays the fees accrued before it to the
+  // admin; useSigma.lockFeeShares reads the wallet and refuses this before
+  // the prompt (FEE_SHARING_ADMIN_NOT_PAYABLE), so it is a race's error.
+  6011: [
+    "AdminNotPayable",
+    "The admin wallet cannot receive the fees accrued before the lock without falling below the network's rent minimum. Fund the wallet and retry; nothing was written.",
+  ],
 };
 
 export interface DescribableTxError {
@@ -147,7 +197,8 @@ export interface DescribableTxError {
 
 /** sigma-gold — the composite hook (target/idl/sigma_gold.json), by code. The
  *  three paper-hands rows (6007–6009) are the pivot's appends; 6007 is the
- *  one a seller can hit, and the sell paths prepay it in the same transaction. */
+ *  one a seller can hit, and the sell paths prepay it in the same transaction.
+ *  6010 was appended 2026-11-16: the hour is frozen at the fee handover. */
 const GOLD: Record<number, [name: string, sentence: string]> = {
   6000: ["Unauthorized", "Only the launch creator may change the Golden Hour."],
   6001: ["NotTransferring", "The Gold hook may only run inside a transfer of its mint."],
@@ -163,6 +214,10 @@ const GOLD: Record<number, [name: string, sentence: string]> = {
   ],
   6008: ["BadRow", "The paper-hands row passed with this transaction is missing or is not this wallet's. Retry — the client derives it; nothing moved."],
   6009: ["BadAmount", "The amount must be greater than zero, and a claim total cannot shrink."],
+  6010: [
+    "HourFrozenAtHandover",
+    "The Golden Hour was locked when this coin's creator fees were handed over. It can no longer be moved; nothing changed.",
+  ],
 };
 
 /** SPL Token / Token-2022 — the few codes a Sigma trade can actually hit.
@@ -219,6 +274,9 @@ function lookup(pe: ProgramError): [name: string, sentence: string] | null {
   if (isGoldProgramConfigured() && pe.programId === goldProgramId().toBase58()) {
     return GOLD[pe.code] ?? null;
   }
+  if (isFeeSharingProgramConfigured() && pe.programId === feeSharingProgramId().toBase58()) {
+    return FEE_SHARING[pe.code] ?? null;
+  }
   if (pe.programId === TOKEN_2022_PROGRAM_ID.toBase58() || pe.programId === TOKEN_PROGRAM_ID.toBase58()) {
     return TOKEN[pe.code] ?? null;
   }
@@ -254,6 +312,9 @@ const SELF_DESCRIBING = new Set([
   "BIG_RED_STATE_MISSING",
   "DEX_CONFIG_UNREADABLE",
   "MARKET_NOT_FOUND",
+  // configureBigRed / topUpBigRed on a market whose creator fees were handed
+  // to a fee sharing config — the mirror of CreatorFeesHandedOver (6116).
+  "BIG_RED_HANDED_OVER",
   // configureBigRed(enabled) on a LEGACY Gold launch — the mirror of the
   // program's GoldMarket refusal, written for the creator before the prompt.
   "GOLD_MARKET",
@@ -297,6 +358,42 @@ const SELF_DESCRIBING = new Set([
   "INVALID_HASHTAG",
   "HASHTAG_CHECK_FAILED",
   "MARKETING_NOT_READY",
+  // Fee sharing (useSigma.lockFeeShares /
+  // distributeCreatorFees) — every refusal is read off the chain and written
+  // for the creator before the prompt. The first nine are
+  // `FEE_SHARING_${FeeSharingCreateBlocker}` (src/lib/feeSharing/read.ts).
+  "FEE_SHARING_NOT_CONFIGURED",
+  "FEE_SHARING_VENUES_NOT_CONFIGURED",
+  "FEE_SHARING_PROGRAM_NOT_DEPLOYED",
+  "FEE_SHARING_MARKET_NOT_FOUND",
+  "FEE_SHARING_ALREADY_CREATED",
+  "FEE_SHARING_BIG_RED_STATE_MISSING",
+  "FEE_SHARING_NO_SPLIT",
+  "FEE_SHARING_PAIR_MARKET",
+  "FEE_SHARING_BIG_RED_ENABLED",
+  "FEE_SHARING_NOT_CREATOR",
+  "FEE_SHARING_INSUFFICIENT_SOL",
+  "FEE_SHARING_LIST_INVALID",
+  "FEE_SHARING_LOCKED",
+  "FEE_SHARING_NOT_ADMIN",
+  "FEE_SHARING_SHAREHOLDER_NOT_FUNDED",
+  // The create and the lock, measured before the prompt, would not fit one
+  // packet. Unreachable for a list the rule admits (seven wallets).
+  "FEE_SHARING_TOO_LARGE",
+  "FEE_SHARING_NO_CONFIG",
+  "FEE_SHARING_NOTHING_TO_DISTRIBUTE",
+  // No shareholder wallet can receive its amount right now (the program
+  // would land, earmark everything and pay nobody).
+  "FEE_SHARING_NOTHING_PAYABLE",
+  // The lock pays the accrued fees to the admin first; the pre-prompt twin
+  // of the program's AdminNotPayable (6011).
+  "FEE_SHARING_ADMIN_NOT_PAYABLE",
+  // A buy or sell stopped BEFORE the prompt because the client could not
+  // read where the market's creator leg goes (RPC error), or read the
+  // handed-over flag without its record — the trade would be refused on
+  // chain (HandoffAccountsMissing, 6119).
+  "CREATOR_LEG_UNREADABLE",
+  "HANDOFF_RECORD_UNREADABLE",
 ]);
 
 /**

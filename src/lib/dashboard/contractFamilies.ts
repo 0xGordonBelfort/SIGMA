@@ -106,13 +106,14 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
       "Mint extra supply into a pre-launch marketing allocation and pay it to the people who actually posted about your token — or, founder-curated, to the wallets you assign.",
     // The standalone sigma_marketing program on devnet is RETIRED (the
     // launchpad refuses its create path); the mechanic lives inside the
-    // launchpad program since the fee-split pivot, which the deployed devnet
-    // launchpad predates. Written, not deployed — never "devnet".
+    // launchpad program. That launchpad was upgraded on devnet with it
+    // (docs/pre-launch-marketing-2026-10-17.md, "Applied and deployed",
+    // 2026-10-18; upgraded again 2026-11-07) — a record, not a reading here.
     solana: {
-      state: "code",
-      label: "Written, not deployed — part of the launchpad program",
+      state: "devnet",
+      label: "Devnet — part of the launchpad program",
       ref: null,
-      unverified: false,
+      unverified: true,
     },
     // Not a gap — a decision. A v1 contract with vesting existed and was
     // DELETED rather than left as a stale twin, and the EVM write path is
@@ -170,13 +171,13 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
       ref: null,
       unverified: false,
     },
-    // A pre-pivot sigma_gold build is on devnet (recorded 2026-10-11, zero
-    // accounts); the composite hook the split launch needs is written on top
-    // of it and NOT deployed. The chip says devnet because bytecode is there
-    // — and says which bytecode, so nobody reads it as the split's hook.
+    // sigma_gold, with the composite hook the split launch needs, was
+    // redeployed to devnet on 2026-11-07 (docs/launchpad-audit-2026-11-06.md
+    // §3.5 asked for it; the deployed-IDL parity gate was re-recorded green).
+    // Recorded, not read from the chain here.
     solana: {
       state: "devnet",
-      label: "Devnet — pre-pivot build; the composite hook awaits the redeploy",
+      label: "Devnet only",
       ref: null,
       unverified: true,
     },
@@ -224,11 +225,11 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     title: "Fee split",
     subtitle:
       "Your creator leg, divided at creation across a team wallet, you and your holders — locked forever.",
-    // Written across the launchpad, the DEX, sigma_gold and the EVM curve on
-    // feat/marketing-allocation (docs/fee-split-pivot-2026-10-11.md §6); the
-    // deployed devnet programs predate it, so no chain answers a split launch
-    // until the founder extends and redeploys. "code", not "devnet".
-    solana: { state: "code", label: "Written, not deployed", ref: null, unverified: false },
+    // Written across the launchpad, the DEX, sigma_gold and the EVM curve
+    // (docs/fee-split-pivot-2026-10-11.md §6). The Solana programs carrying it
+    // were redeployed to devnet (2026-10-17, again 2026-11-07), and every
+    // launch on beta is created with a split. The EVM curve is not deployed.
+    solana: { state: "devnet", label: "Devnet only", ref: null, unverified: true },
     evm: { state: "code", label: "Written, not deployed", ref: null, unverified: false },
     headline: {
       kind: "facts",
@@ -265,30 +266,39 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     // not given it — now it has one.
     title: "NFT Drops",
     subtitle:
-      "Your own ERC-721 collection: fixed supply, your mint price, minted straight to collectors.",
+      "Your own collection: fixed supply, your mint price, minted straight to collectors.",
     evm: {
       state: "code",
       label: "Written, not deployed",
       ref: null,
       unverified: false,
     },
-    // No Solana mint program exists under programs/, and no Metaplex,
-    // Bubblegum or account-compression dependency appears anywhere.
-    solana: { ...NOT_BUILT, label: "Not built" },
+    // The Solana path is Metaplex Core (mpl-core) collections and assets
+    // with the royalty declared to Sigma's royalty program
+    // (docs/nft-mint-path-2026-11-09.md): live on devnet, and the first beta
+    // mint landed 2026-11-10. Recorded, not read from the chain here.
+    solana: {
+      state: "devnet",
+      label: "Devnet — Metaplex Core collections",
+      ref: null,
+      unverified: true,
+    },
     headline: {
       kind: "facts",
       lines: [
         "Fixed max supply, set once at deploy",
-        "5% platform fee on each mint",
+        // SIGMA_NFT_MINT_FEE_BPS (src/lib/solana/nftCore.ts) and
+        // PLATFORM_MINT_FEE_BPS (contracts/evm/SigmaNFTCollection.sol), both
+        // 100 bps — the founder's 1% on both chains, 2026-11-10.
+        "1% platform fee on each mint",
         "Robinhood Chain (4663) — Ethereum uses the same contract",
       ],
     },
     // ⚠️ THIS CARD MUST NOT SHOW A MINTED COUNT, FLOOR, VOLUME OR REVENUE.
-    // No collection has ever been deployed, NEXT_PUBLIC_COLLECTIONS_ONCHAIN is
-    // unset so every on-chain Collection column is null by construction, and
-    // the marketplace figures on beta are DEMO_MODE fixtures. "0 minted" would
-    // be indistinguishable from a deployed collection nobody bought.
-    note: "No collection deployed yet, and the app has read-only access — mint, claim and freeze have no caller.",
+    // It carries no fetched data (see the header), and the marketplace
+    // figures on beta are DEMO_MODE fixtures. "0 minted" would be
+    // indistinguishable from a collection nobody bought.
+    note: "Solana collections are created and minted from the app on devnet. The Robinhood contract is written; no collection is deployed there yet.",
   },
   {
     key: "nft3",

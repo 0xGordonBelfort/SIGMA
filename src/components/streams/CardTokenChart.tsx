@@ -12,6 +12,7 @@
 "use client";
 
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
+import { isValidMintParam } from "@/lib/launchpad/mintParam";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { seededSeries } from "@/lib/streams/seededSeries";
 import { Sparkline } from "./Sparkline";
@@ -25,9 +26,10 @@ export function CardTokenChart({
    *  hover (the video takes over) — only the small rest sparkline is shown. */
   expandOnHover?: boolean;
 }) {
-  // Synthetic DEMO mints ("Demo…") aren't valid base58 — skip the fetch (it would
-  // 400) and let the DEMO seeded fallback draw the line.
-  const fetchMint = mint.startsWith("Demo") ? null : mint;
+  // Synthetic fixture mints ("Demo…", "<ticker>sigmadex") aren't valid base58 —
+  // skip the fetch (it would 400) and let the DEMO seeded fallback draw the
+  // line. Same predicate the chart route applies, so nothing it refuses is sent.
+  const fetchMint = isValidMintParam(mint) ? mint : null;
   const demo = useDemoMode();
   const { priceSeries, loading } = useTokenChart({
     mint: fetchMint,

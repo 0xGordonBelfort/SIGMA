@@ -117,6 +117,19 @@ sigma_zerocap = "4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2"
 # Keypair generated 2026-11-14 and kept in ~/.sigma-keys/ beside the others,
 # never in git. NOT DEPLOYED anywhere yet (localnet only).
 sigma_nft_auction = "Cjne8t7nYrCqqLKsKqRy7MtQsDvZetvUHWsvjLDVCy6f"
+# sigma_fee_sharing — a launch's whole creator leg handed to a per-mint config
+# with a share list written once (programs/sigma-fee-sharing/src/lib.rs header).
+# MUST EQUAL `declare_id!` in programs/sigma-fee-sharing/src/lib.rs, AND the
+# `FEE_SHARING_PROGRAM_ID` literal in BOTH programs/sigma-launchpad/src/constants.rs
+# and programs/sigma-dex/src/constants.rs: the launchpad admits the handover
+# only from this id's ["sharing-config", mint] signer, and the DEX recognises a
+# handed-over pool by deriving that same address. A DEX copy that differs does
+# not fail a swap — it pays the leg by the old split.
+# Keypair generated 2026-11-15 at target/deploy/sigma_fee_sharing-keypair.json
+# (git-ignored; `cargo clean` empties that directory, so it needs its copy in
+# ~/.sigma-keys/ beside the others before the first deploy). NOT DEPLOYED
+# anywhere yet (localnet only), and deliberately absent from [programs.devnet].
+sigma_fee_sharing = "EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo"
 
 [programs.devnet]
 prediction_escrow = "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
