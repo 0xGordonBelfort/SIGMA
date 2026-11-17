@@ -293,7 +293,7 @@ export function PairPicker({
                   }`}
                 >
                   <span className="block truncate text-xs font-medium">{tab.label}</span>
-                  <span className="block truncate font-mono text-[10px] leading-tight text-ink-500">
+                  <span className="block font-mono text-[10px] leading-tight text-ink-500">
                     {available} available · {rows.length} listed
                   </span>
                 </button>

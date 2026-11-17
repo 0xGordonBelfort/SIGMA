@@ -153,9 +153,20 @@ check(modalSrc.includes("/api/mint/chains"), "CreateCollectionModal consumes tha
 // ⚠️ TIED TO THE `disabled` BINDING, not merely present. The bare substring
 // passed with the expression renamed to `dimmed` and used only for opacity —
 // the chain then LOOKS unavailable and is still clickable.
+// ⚠️ ONE STRICTER FORM IS ADMITTED (e2e sweep 2026-11-17): a Diamonds-priced
+// drop has no on-chain mint leg (the server 400s DIAMONDS_NOT_ON_CHAIN), so the
+// modal also disables every chain while the price is in Diamonds. That form
+// can only disable MORE chains, never fewer — the deployable-set term is still
+// required verbatim in both, and `isSol` must stay the SOL-currency test.
 check(
-  /const disabled = c !== null && !deployableChains\.has\(c\);/.test(modalSrc),
+  /const disabled = c !== null && (?:!deployableChains\.has\(c\)|\(!isSol \|\| !deployableChains\.has\(c\)\));/.test(
+    modalSrc
+  ),
   "the picker's `disabled` IS derived from the server's deployable set"
+);
+check(
+  !/\(!isSol \|\|/.test(modalSrc) || /const isSol = currency === "SOL";/.test(modalSrc),
+  "and the Diamonds term, when present, reads the SOL-currency flag, not a constant"
 );
 check(
   /disabled=\{disabled\}/.test(modalSrc),

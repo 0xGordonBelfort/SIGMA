@@ -170,10 +170,19 @@ function ChainChipLogo({ chain, size = 16 }: { chain: Chain; size?: number }) {
   );
 }
 
-/** A Solana public key's shape (base58, 32–44 characters). The team wallet
- *  here is a Solana wallet — this console's split runs on the Solana path. */
+/** A team wallet's shape on the picked chain — the same two shapes GET
+ *  /api/launchpad/referral/check accepts: a Solana public key (base58,
+ *  32–44 characters) on Solana, a 0x address (40 hex) on the EVM chips. */
 const SOLANA_ADDRESS_SHAPE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-const TEAM_WALLET_SHAPE_COPY = "That isn't a Solana wallet address.";
+const EVM_ADDRESS_SHAPE = /^0x[0-9a-fA-F]{40}$/;
+function teamWalletShapeOk(chain: Chain | null, wallet: string): boolean {
+  if (chain === "SOLANA") return SOLANA_ADDRESS_SHAPE.test(wallet);
+  if (chain === null) return SOLANA_ADDRESS_SHAPE.test(wallet) || EVM_ADDRESS_SHAPE.test(wallet);
+  return EVM_ADDRESS_SHAPE.test(wallet);
+}
+function teamWalletShapeCopy(chain: Chain | null): string {
+  return chain === null ? "That isn't a wallet address." : `That isn't a ${CHAIN_LABEL[chain]} wallet address.`;
+}
 
 /** The chain the console opens on, already selected (founder 2026-11-08:
  *  "default the chain selector to Solana selected, not grayed out", and the
@@ -529,9 +538,10 @@ export function CreateConsole({
     }
     // A malformed address is refused here in creator words; the route's own
     // 400 copy ("Pass ?wallet= …") is written for API callers (e2e sweep
-    // 2026-11-17). Base58, 32–44 characters: a Solana public key.
-    if (!SOLANA_ADDRESS_SHAPE.test(wallet)) {
-      setTeamCheck({ wallet, status: "refused", message: TEAM_WALLET_SHAPE_COPY });
+    // 2026-11-17). The shape follows the picked chain: a 0x address is a
+    // valid Robinhood wallet and must not be called "not a Solana wallet".
+    if (!teamWalletShapeOk(chain, wallet)) {
+      setTeamCheck({ wallet, status: "refused", message: teamWalletShapeCopy(chain) });
       return;
     }
     let alive = true;
@@ -549,7 +559,7 @@ export function CreateConsole({
           } | null;
           if (!alive) return;
           if (r.status === 400) {
-            setTeamCheck({ wallet, status: "refused", message: TEAM_WALLET_SHAPE_COPY });
+            setTeamCheck({ wallet, status: "refused", message: teamWalletShapeCopy(chain) });
             return;
           }
           if (!r.ok || !body) {
@@ -577,7 +587,7 @@ export function CreateConsole({
       alive = false;
       clearTimeout(timer);
     };
-  }, [teamWallet, split.team]);
+  }, [teamWallet, split.team, chain]);
 
   /* The timer's range follows the marketing switch (founder 2026-11-08):
      0–24 h without an allocation, 24 h–21 d with one. Flipping the switch
@@ -1848,8 +1858,12 @@ function NftMechanics({
  *  rate is withheld (null) until the oracle has answered and while it is
  *  down, so the line says so rather than showing a stale figure. */
 function solEquivalentLine(priceUsd: string, solUsd: number | null): string {
-  const usd = Number(priceUsd);
-  if (!priceUsd || !Number.isFinite(usd) || usd <= 0) return "Buyers pay in SOL at the live rate when they mint.";
+  // The same shape the form's validation accepts (plain decimal, no "1e3" or
+  // "0x10", which Number() would happily read), so the line never prices a
+  // value the submit row refuses.
+  const t = priceUsd.trim();
+  const usd = /^(\d+(\.\d*)?|\.\d+)$/.test(t) ? Number(t) : NaN;
+  if (!t || !Number.isFinite(usd) || usd <= 0 || usd > NFT_MAX_PRICE_USD) return "Buyers pay in SOL at the live rate when they mint.";
   if (solUsd === null || solUsd <= 0) return "SOL equivalent unavailable \u2014 the price feed hasn't answered.";
   const sol = usd / solUsd;
   const shown = sol >= 1 ? sol.toFixed(2) : sol >= 0.01 ? sol.toFixed(3) : sol.toFixed(4);
@@ -3154,7 +3168,7 @@ function ContractStep({
                   id="create-team-wallet"
                   value={teamWallet}
                   onChange={(e) => setTeamWallet(e.target.value.trim())}
-                  placeholder="Solana address — not your own"
+                  placeholder={`${CHAIN_LABEL[chain]} address — not your own`}
                   spellCheck={false}
                   className={cn(INPUT, "font-mono text-[13.5px]")}
                 />
