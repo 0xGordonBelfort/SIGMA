@@ -41,8 +41,16 @@ export function isEvmLaunchpadConfigured(): boolean {
  *  id cannot drift from src/lib/wallets/chains.ts. */
 export const EVM_LAUNCHPAD_CHAIN_ID = CHAINS.robinhood.evmChainId as number;
 
-/** Why the EVM launchpad is unavailable, or null when it is available. */
-export function evmLaunchpadUnavailableReason(): string | null {
+/** What a USER is told when the EVM launchpad is unavailable. Plain copy
+ *  only: this string reaches the create screens through GET
+ *  /api/launchpad/chains and the claim / Big Red surfaces through the EVM
+ *  hooks, so it must never carry the operator's deploy instructions (e2e
+ *  sweep 2026-11-17, R1) and must read on all of them — not launch-only. */
+export const EVM_LAUNCHPAD_UNAVAILABLE_COPY = "Robinhood isn't open on Sigma yet.";
+
+/** The OPERATOR's note — how to make the EVM launchpad available. For server
+ *  logs only; never render it. */
+export function evmLaunchpadOperatorNote(): string | null {
   if (isEvmLaunchpadConfigured()) return null;
   return (
     "Robinhood launches need the bonding-curve contract deployed on chain " +
@@ -50,4 +58,19 @@ export function evmLaunchpadUnavailableReason(): string | null {
     "`npm run deploy:evm:launchpad -- --execute` and set " +
     "NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM to the address it prints."
   );
+}
+
+let operatorNoteLogged = false;
+
+/** Why the EVM launchpad is unavailable (creator-facing), or null when it is
+ *  available. Becomes null on its own once NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM is
+ *  set to a real address. On the server the operator note is logged once so
+ *  the deploy step is still visible to whoever reads the logs. */
+export function evmLaunchpadUnavailableReason(): string | null {
+  if (isEvmLaunchpadConfigured()) return null;
+  if (typeof window === "undefined" && !operatorNoteLogged) {
+    operatorNoteLogged = true;
+    console.warn(`[launchpad] ${evmLaunchpadOperatorNote()}`);
+  }
+  return EVM_LAUNCHPAD_UNAVAILABLE_COPY;
 }

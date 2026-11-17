@@ -67,6 +67,7 @@ import {
   BIG_RED_BUYBACK_BPS_MAX,
   BIG_RED_BUYBACK_BPS_MIN,
   describeStep,
+  isLaunchLinkShape,
   PipelineError,
   runFairLaunchPipeline,
   type LaunchPipelineStep,
@@ -169,6 +170,11 @@ function ChainChipLogo({ chain, size = 16 }: { chain: Chain; size?: number }) {
   );
 }
 
+/** A Solana public key's shape (base58, 32–44 characters). The team wallet
+ *  here is a Solana wallet — this console's split runs on the Solana path. */
+const SOLANA_ADDRESS_SHAPE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const TEAM_WALLET_SHAPE_COPY = "That isn't a Solana wallet address.";
+
 /** The chain the console opens on, already selected (founder 2026-11-08:
  *  "default the chain selector to Solana selected, not grayed out", and the
  *  same day's correction: "Robinhood is live and must stay selectable
@@ -199,12 +205,21 @@ const CHAIN_AVAILABILITY: Record<CreateKind, Record<Chain, boolean>> = {
 
 /** Why a chip is greyed. One sentence, specific — "Coming soon" tells a
  *  creator nothing about whether to wait or pick another chain. */
+/*  ⚠️ EACH LINE MUST AGREE WITH THE SUBMIT ROW BELOW IT (e2e sweep
+    2026-11-17): the NFTs line used to call Robinhood collections open while
+    the submit row refused them, and the Hybrid line called hybrids open on
+    two chains while no hybrid can be created anywhere. */
 const UNAVAILABLE_REASON: Record<CreateKind, string> = {
   coins: "Solana and Robinhood launches are open — Ethereum, Base and BNB unlock later and use this same form.",
-  presale: "Solana and Robinhood pre-sales are open — Ethereum, Base and BNB unlock later and use this same form.",
-  nfts: "Solana and Robinhood collections are open — Ethereum, Base and BNB unlock later and use this same form.",
-  hybrids: "Solana and Robinhood hybrids are open — Ethereum, Base and BNB unlock later and use this same form.",
+  presale: "Solana pre-sales are open — Robinhood pre-sales aren't available yet. Ethereum, Base and BNB unlock later and use this same form.",
+  nfts: "Solana collections are open — Robinhood collections open once the EVM mint path is live. Ethereum, Base and BNB unlock later and use this same form.",
+  hybrids: "Hybrids open once the 404 contract is deployed — on Solana and Robinhood first. Ethereum, Base and BNB unlock later and use this same form.",
 };
+
+/** The Coins line when GET /api/launchpad/chains reports Robinhood
+ *  unavailable — the chip is greyed then, and the line says so plainly. */
+const COINS_ROBINHOOD_CLOSED_REASON =
+  "Solana launches are open — Robinhood launches aren't open yet. Ethereum, Base and BNB unlock later and use this same form.";
 
 /* ══════════════════════════════════════════════════════════════════════
    PER-CHAIN MECHANICS — THE PART THAT ACTUALLY DIFFERS
@@ -512,6 +527,13 @@ export function CreateConsole({
       setTeamCheck(null);
       return;
     }
+    // A malformed address is refused here in creator words; the route's own
+    // 400 copy ("Pass ?wallet= …") is written for API callers (e2e sweep
+    // 2026-11-17). Base58, 32–44 characters: a Solana public key.
+    if (!SOLANA_ADDRESS_SHAPE.test(wallet)) {
+      setTeamCheck({ wallet, status: "refused", message: TEAM_WALLET_SHAPE_COPY });
+      return;
+    }
     let alive = true;
     setTeamCheck({ wallet, status: "checking" });
     const timer = setTimeout(() => {
@@ -526,12 +548,15 @@ export function CreateConsole({
             message?: string;
           } | null;
           if (!alive) return;
+          if (r.status === 400) {
+            setTeamCheck({ wallet, status: "refused", message: TEAM_WALLET_SHAPE_COPY });
+            return;
+          }
           if (!r.ok || !body) {
             setTeamCheck({
               wallet,
               status: "error",
               message:
-                body?.message ??
                 (r.status === 401
                   ? "Sign in to check a team wallet."
                   : "Couldn't check that wallet. Try again in a moment."),
@@ -562,7 +587,24 @@ export function CreateConsole({
     setLaunchHours((h) => Math.min(hi, Math.max(lo, h)));
   }, [marketingOn]);
 
-  const available = CHAIN_AVAILABILITY[kind];
+  /* Robinhood COIN launches follow the server's verdict (GET
+     /api/launchpad/chains, decided from NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM and
+     the curve's pause flag): a chip that stays live while the feed reports it
+     unavailable only fails a step later (e2e R1). Until the feed answers the
+     matrix stands; the moment the address is set the chip lights on its own. */
+  const robinhoodLaunchClosed =
+    launchChains.find((c) => c.chain === "robinhood")?.available === false;
+  const available: Record<Chain, boolean> =
+    kind === "coins" && robinhoodLaunchClosed
+      ? { ...CHAIN_AVAILABILITY[kind], ROBINHOOD: false }
+      : CHAIN_AVAILABILITY[kind];
+  const chainLine =
+    kind === "coins" && robinhoodLaunchClosed ? COINS_ROBINHOOD_CLOSED_REASON : UNAVAILABLE_REASON[kind];
+  // A Robinhood pick made before the feed answered "closed" falls back to the
+  // default chain rather than holding a chip that is now greyed.
+  useEffect(() => {
+    if (kind === "coins" && robinhoodLaunchClosed && chain === "ROBINHOOD") setChain(DEFAULT_CHAIN);
+  }, [kind, robinhoodLaunchClosed, chain]);
   const locked = chain === null;
 
   /* ⚠️ THE DEPLOY NOTE IS ABOUT COLLECTIONS, SO IT ONLY APPLIES WHERE A
@@ -574,7 +616,10 @@ export function CreateConsole({
      something true about a subsystem their launch never reaches. Caught in
      review on 2026-10-13, when exactly that string appeared on the Solana
      chip under Coins. */
-  const noteApplies = kind !== "coins";
+  // Hybrids are not collections either: the mint adapter's note ("Creating
+  // collections on this chain isn't available yet") on a Hybrid chip read as
+  // a second, contradicting verdict (e2e sweep 2026-11-17).
+  const noteApplies = kind === "nfts";
 
   /* The Solana coin path is live from this page (2026-11-07). */
   const solanaCoin = kind === "coins" && chain === "SOLANA";
@@ -617,8 +662,13 @@ export function CreateConsole({
   // The ceilings mirror POST /api/collections' MAX_SUPPLY and MAX_AMOUNT
   // (not exported from a route file), so 200000 is refused here with a
   // reason instead of a bare INVALID_BODY (audit F149, wave 2).
-  const supplyNum = Number(supply);
-  const priceNum = price.trim() === "" ? 0 : Number(price);
+  // The inputs keep exactly what was typed or pasted (a mask that stripped
+  // "1.5" to "15" or "1e16" to "116" turned a typo into a different valid
+  // number, e2e sweep 2026-11-17); the shape is checked here instead, and the
+  // whole-number message below says what is wrong.
+  const supplyNum = /^\d+$/.test(supply.trim()) ? Number(supply.trim()) : NaN;
+  const priceNum =
+    price.trim() === "" ? 0 : /^(\d+(\.\d*)?|\.\d+)$/.test(price.trim()) ? Number(price.trim()) : NaN;
   const nftFieldsOk =
     kind !== "nfts" ||
     (Number.isInteger(supplyNum) &&
@@ -634,6 +684,13 @@ export function CreateConsole({
   // The @handle is OPTIONAL: leave it blank to keep your current one. A typed
   // handle must check out, because it is claimed on submit (audit F035).
   const handleOk = handle.trim() === "" || handleState.kind === "ok";
+
+  // The links go to the metadata route, which refuses a malformed one — but
+  // only AFTER the chain confirmed, leaving a live coin with no name, art or
+  // links (e2e sweep 2026-11-17). Checked here on the route's own rule, plus
+  // no spaces in an X handle, so the button stays off with a reason.
+  const socialsCheck = socialLinkIssues(socials);
+  const socialsOk = socialsCheck.website === null && socialsCheck.x === null;
 
   const fieldsReady =
     name.trim().length > 0 &&
@@ -651,7 +708,8 @@ export function CreateConsole({
     bigRedOk &&
     timerOk &&
     goldOk &&
-    nftFieldsOk;
+    nftFieldsOk &&
+    socialsOk;
 
   /* ⚠️ WHAT EACH TAB CAN ACTUALLY CREATE TODAY, AND WHY.
 
@@ -1166,7 +1224,9 @@ export function CreateConsole({
                   aria-pressed={selected}
                   title={
                     !offered
-                      ? UNAVAILABLE_REASON[kind]
+                      ? c === "ROBINHOOD" && kind === "coins" && robinhoodLaunchClosed
+                        ? "Robinhood launches aren't open yet."
+                        : chainLine
                       : noteApplies
                         ? note || undefined
                         : undefined
@@ -1204,9 +1264,9 @@ export function CreateConsole({
 
           {/* The greyed chip explains itself in place rather than on hover
               alone — a tooltip is not available to a touch viewer. */}
-          {UNAVAILABLE_REASON[kind] ? (
+          {chainLine ? (
             <p className="mt-2.5 text-[12.5px] text-[#6f776f]">
-              {UNAVAILABLE_REASON[kind]}
+              {chainLine}
             </p>
           ) : null}
         </div>
@@ -1232,7 +1292,9 @@ export function CreateConsole({
           disabled={locked}
           aria-busy={locked}
           className={cn(
-            "rounded-2xl border border-[#232723] bg-[#151815] p-3.5 transition-opacity duration-200",
+            // min-w-0: a <fieldset> defaults to min-inline-size: min-content,
+            // which held the form at 435 px inside a 358 px column at 390.
+            "min-w-0 rounded-2xl border border-[#232723] bg-[#151815] p-3.5 transition-opacity duration-200",
             locked ? "opacity-45" : "opacity-100"
           )}
         >
@@ -1505,6 +1567,8 @@ export function CreateConsole({
                                   ? `Supply must be a whole number from 1 to ${NFT_MAX_SUPPLY.toLocaleString()}, and the price a dollar amount (blank for free).`
                                   : !handleOk
                                     ? "Pick an available @handle, or leave it blank to keep your current one."
+                                    : !socialsOk
+                                      ? "Fix the link under Socials, or leave it empty."
                                     : `Name, ${kind === "coins" ? "ticker" : "symbol"} and both graphics are required.`}
               </span>
             ) : null}
@@ -1820,7 +1884,7 @@ function NftFields({
           <input
             id="create-supply"
             value={supply}
-            onChange={(e) => setSupply(e.target.value.replace(/[^0-9]/g, ""))}
+            onChange={(e) => setSupply(e.target.value)}
             inputMode="numeric"
             placeholder="5000"
             className={cn(INPUT, "tabular-nums")}
@@ -1842,7 +1906,7 @@ function NftFields({
             <input
               id="create-price"
               value={price}
-              onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
+              onChange={(e) => setPrice(e.target.value)}
               inputMode="decimal"
               placeholder="25"
               className={cn(INPUT, "pl-7 tabular-nums")}
@@ -2443,6 +2507,7 @@ function AccountSetup({
    *  saveSigmaPage — the copy must not promise a save that does not happen. */
   savesPage: boolean;
 }) {
+  const linkIssues = socialLinkIssues(socials);
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <div className="mb-2.5">
@@ -2562,8 +2627,15 @@ function AccountSetup({
                 setSocials({ ...socials, website: e.target.value })
               }
               placeholder="yourproject.fun"
+              aria-invalid={linkIssues.website !== null}
+              aria-describedby={linkIssues.website !== null ? "create-site-issue" : undefined}
               className={INPUT}
             />
+            {linkIssues.website !== null ? (
+              <p id="create-site-issue" role="alert" className="mt-1 text-[12px] leading-snug text-rose-300">
+                {linkIssues.website}
+              </p>
+            ) : null}
           </Field>
           {(
             [
@@ -2585,9 +2657,16 @@ function AccountSetup({
                     setSocials({ ...socials, [key]: e.target.value.replace(/^@+/, "") })
                   }
                   placeholder="yourproject"
+                  aria-invalid={key === "x" && linkIssues.x !== null}
+                  aria-describedby={key === "x" && linkIssues.x !== null ? `${id}-issue` : undefined}
                   className={cn(INPUT, "pl-7")}
                 />
               </div>
+              {key === "x" && linkIssues.x !== null ? (
+                <p id={`${id}-issue`} role="alert" className="mt-1 text-[12px] leading-snug text-rose-300">
+                  {linkIssues.x}
+                </p>
+              ) : null}
             </Field>
           ))}
         </div>
@@ -2780,6 +2859,18 @@ function taglineFrom(description: string, name: string): string {
 
 /** The account fields take a bare handle / domain (their placeholders); the
  *  metadata route validates URLs. */
+/** Why a typed link would be refused, per field, or null when it is fine
+ *  (empty included). The metadata route's rule (isLaunchLinkShape) on the
+ *  value socialUrl will send; an X handle also may not contain spaces. */
+function socialLinkIssues(socials: Socials): { website: string | null; x: string | null } {
+  const web = socialUrl("web", socials.website);
+  const x = socialUrl("x", socials.x);
+  return {
+    website: web && !isLaunchLinkShape(web) ? "That isn't a valid website address." : null,
+    x: x && (/\s/.test(socials.x.trim()) || !isLaunchLinkShape(x)) ? "That isn't a valid X handle or link." : null,
+  };
+}
+
 function socialUrl(kind: "x" | "web", v: string): string | undefined {
   const t = v.trim();
   if (!t) return undefined;
@@ -3610,10 +3701,10 @@ function HybridMechanics({
   return (
     <>
       <ul className="grid gap-1.5">
-        <Mech label="Peg" value="One collection \u21c4 one token" />
+        <Mech label="Peg" value={"One collection \u21c4 one token"} />
         <Mech
           label="Mechanic"
-          value="Escrow the NFT, hold the tokens \u2014 return the tokens, the NFT comes back"
+          value={"Escrow the NFT, hold the tokens \u2014 return the tokens, the NFT comes back"}
         />
       </ul>
 
@@ -3730,9 +3821,11 @@ function Mech({
   return (
     <li className="flex items-baseline justify-between gap-3">
       <span className="text-[13px] text-[#c7cec7]">{label}</span>
+      {/* min-w-0, not shrink-0: a sentence-long value (the Hybrid "Mechanic"
+          row) wraps inside the column instead of widening the page. */}
       <span
         className={cn(
-          "shrink-0 text-right text-[13px] font-semibold",
+          "min-w-0 text-right text-[13px] font-semibold",
           muted ? "text-[#6f776f]" : "text-white"
         )}
       >

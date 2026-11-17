@@ -367,6 +367,25 @@ export async function runFairLaunchPipeline(
     }
   }
 
+  // ── Links: refuse what the metadata route would refuse, BEFORE a mint is claimed ──
+  // The route runs isValidUrl on every link and answers VALIDATION_FAILED,
+  // which is terminal — but it runs in step 4, after the chain confirmed. A
+  // mistyped website therefore used to leave a live, paid-for coin with no
+  // name, art or links (e2e sweep 2026-11-17). Same shape rule, checked here.
+  for (const [label, url] of [
+    ["website", input.socials.website],
+    ["X link", input.socials.twitter],
+    ["Telegram link", input.socials.telegram],
+  ] as const) {
+    if (url && !isLaunchLinkShape(url)) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "BAD_SOCIAL_URL",
+        message: `That ${label} isn't a valid link — fix it or leave it empty, then launch.`,
+      });
+    }
+  }
+
   // ── Zero Capital: refuse what the hook would refuse, BEFORE a mint is claimed ──
   // The card is greyed on a cluster without the program, so reaching this is
   // a stale page or a hand-built call; and Big Red is Gold's sibling pick,
@@ -651,8 +670,12 @@ export async function runFairLaunchPipeline(
   // a failed launch that succeeded, and the retry it invites cannot re-create
   // an `init`ed mint. The vault is simply not yet armed — configure_big_red
   // can be sent again from the dashboard — and the form says exactly that.
-  // The metadata write below still runs with bigRedButton = true so the
-  // dashboard shows the Big Red panel the fix lives in.
+  // The metadata write below records Big Red (bigRedButton,
+  // bigRedBuybackBps) ONLY when this step confirmed: the board, the live feed
+  // and the badge read that row, and a failed arm advertised as armed at the
+  // form's split was the e2e sweep's 2026-11-17 finding. The dashboard's Big
+  // Red panel reads the chain and stays reachable from Manage; arming it there
+  // POSTs /api/launchpad/[mint]/bigred, which syncs the row.
   let bigRedOutcome: LaunchPipelineResult["bigRed"];
   if (bigRed) {
     onStep?.("configuring-big-red");
@@ -777,7 +800,8 @@ export async function runFairLaunchPipeline(
       // The Golden Hour only when holders have a share — persisted as
       // `goldHourUtc`, null otherwise (the chain holds NO_GOLD_HOUR).
       goldHourUtc: split.holdersBps > 0 ? hourUtc : undefined,
-      bigRed,
+      // Only an ARMED Big Red is recorded (step 3b above).
+      bigRed: bigRedOutcome && "signature" in bigRedOutcome ? bigRed : undefined,
       quoteAssetKey: input.quoteAssetKey,
       whitelist: input.whitelist,
       agent: input.agent,
@@ -969,6 +993,27 @@ async function recordCuratedPublish(mint: string, signature: string): Promise<bo
       body: JSON.stringify({ signature }),
     });
     return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** The metadata route's link rule (isValidUrl in
+ *  src/app/api/launchpad/metadata/route.ts): parses as a URL, with a host,
+ *  once a bare value is given https://. Exported so the forms can disable
+ *  their submit on the same rule rather than learn it after signing.
+ *
+ *  STRICTER than the route on purpose: this runs in the browser, and
+ *  Chromium's URL parser accepts values Node's refuses — "not a url!!"
+ *  parses there with hostname "not%20a%20url!!", while the route (Node)
+ *  throws and answers VALIDATION_FAILED after the coin is live. So no
+ *  whitespace anywhere, and the host must be plain [A-Za-z0-9._-] (an IDN
+ *  host arrives punycoded, which passes), which both parsers agree on. */
+export function isLaunchLinkShape(s: string): boolean {
+  if (/\s/.test(s)) return false;
+  try {
+    const u = new URL(s.startsWith("http") ? s : `https://${s}`);
+    return !!u.hostname && /^[A-Za-z0-9._-]+$/.test(u.hostname);
   } catch {
     return false;
   }
