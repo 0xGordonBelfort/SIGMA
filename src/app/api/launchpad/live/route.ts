@@ -7,6 +7,20 @@
 //   • ?kind=fair    → only FAIR_LAUNCH rows (default for /dex)
 //   • ?kind=presale → only PUMP_MAX presales
 //   • (omit)        → both, merged
+//   • ?handover=<mint>,<mint>,… → ONLY the handover flags for those mints
+//     (at most 100): `{ handedOver: { [mint]: true | false | null } }`; a
+//     mint that is not one of our Solana launches is null, never read. The
+//     Terminal board's rows ask this once per page of rows, so a Split
+//     popover knows a handed-over coin before anyone hovers it.
+//
+// HANDED OVER (fee sharing, 2026-11-17). Every Solana row's `features` carries
+// `handedOver`: true when the launchpad's ["creator_handoff", mint] record
+// exists — from then on the chain pays the whole creator leg to a fee sharing
+// list, and the row's stored split describes the launch as CREATED, not what
+// it pays. null when the chain did not answer in time (readHandoverFlags
+// fails soft and never holds the feed up) or the row is not on Solana. A
+// consumer that describes the split must not print it for `true`, and should
+// not assert it for `null`.
 //
 // Behavior on empty/missing pool: returns `{ launches: [] }` with
 // 200. The caller (server page) falls back to the fake static data
@@ -19,13 +33,40 @@ import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
+import { readHandoverFlags } from "@/lib/feeSharing/handoverFlags";
 import type { TokenLaunchKind, TokenLaunchStatus } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
 
+/** The most the launch feed waits on the handover read (see below). */
+const FEED_HANDOVER_BUDGET_MS = 300;
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const kind = searchParams.get("kind"); // "fair" | "presale" | null
+
+  const handoverParam = searchParams.get("handover");
+  if (handoverParam !== null) {
+    const mints = [...new Set(handoverParam.split(",").map((m) => m.trim()).filter(Boolean))];
+    if (mints.length > 100) {
+      return NextResponse.json({ error: "TOO_MANY_MINTS", message: "At most 100 mints." }, { status: 400 });
+    }
+    // Only OUR Solana launches are read: any other string answers null with
+    // no RPC call, so this unauthenticated mode cannot be used to drive
+    // arbitrary reads through the server's key-bearing endpoint.
+    const answer: Record<string, boolean | null> = Object.fromEntries(mints.map((m) => [m, null]));
+    try {
+      const ours = await prisma.tokenLaunch.findMany({
+        where: { mint: { in: mints }, chain: "solana" },
+        select: { mint: true },
+      });
+      const flags = await readHandoverFlags(ours.map((r) => r.mint));
+      for (const [m, v] of flags) answer[m] = v;
+    } catch (e) {
+      console.warn("[launchpad/live] handover lookup failed:", e instanceof Error ? e.message : e);
+    }
+    return NextResponse.json({ handedOver: answer });
+  }
 
   // Filter map — different surface, different status set:
   //   • /dex shows status=LIVE | GRADUATED (graduated tokens still
@@ -96,8 +137,19 @@ export async function GET(req: Request) {
         createdBy: { select: { username: true, avatarUrl: true } },
       },
     });
+    const cards = rows.map(serializeForCard);
+    // A short budget: the feed waits at most FEED_HANDOVER_BUDGET_MS for the
+    // chain; a read still out keeps going and fills the cache for the next
+    // request, and its rows say null (unknown) meanwhile.
+    const flags = await readHandoverFlags(
+      cards.filter((c) => c.chain === "solana").map((c) => c.mint),
+      { timeoutMs: FEED_HANDOVER_BUDGET_MS }
+    );
     return NextResponse.json({
-      launches: rows.map(serializeForCard),
+      launches: cards.map((c) => ({
+        ...c,
+        features: { ...c.features, handedOver: c.chain === "solana" ? (flags.get(c.mint) ?? null) : null },
+      })),
     });
   } catch (e) {
     console.error("[launchpad/live] query failed:", e);

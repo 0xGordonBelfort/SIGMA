@@ -541,6 +541,20 @@ export function handedOverBadgeInfo(badge: TokenContractBadge, tier?: FeeTier | 
   return BADGE_INFO[badge];
 }
 
+/** While a surface does not yet know whether the coin is handed over (its
+ *  read has not answered, or failed), it says neither story: no shares, no
+ *  holders share, no creator's hour — only what holds either way. */
+export const HANDOVER_UNKNOWN_INFO =
+  "Creator fee split, locked at creation. Checking whether the creator has handed this coin's creator fee to a fee sharing list; either way the total fee never rises.";
+
+/** The popover sentence for a resolved badge while the handover is unknown —
+ *  in place of `badgeInfoFor` / `handedOverBadgeInfo` until one applies. */
+export function handoverUnknownBadgeInfo(badge: TokenContractBadge): string {
+  if (badge === "split") return HANDOVER_UNKNOWN_INFO;
+  if (badge === "zeroCap") return `${BADGE_INFO.zeroCap} ${HANDOVER_UNKNOWN_INFO}`;
+  return BADGE_INFO[badge];
+}
+
 /** Exposed for the gate: the Sigma-take rule above, as the label fees.ts prints. */
 export function sigmaFeeLabelFor(chain: BadgeChain): string {
   return feeLabel(sigmaBpsFor(chain));
