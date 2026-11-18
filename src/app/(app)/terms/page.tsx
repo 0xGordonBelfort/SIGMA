@@ -96,7 +96,7 @@ export default async function TermsPage() {
         Questions? Email{" "}
         <a
           href="mailto:legal@sigma.app"
-          className="underline hover:text-white"
+          className="relative before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] underline hover:text-white"
         >
           legal@sigma.app
         </a>

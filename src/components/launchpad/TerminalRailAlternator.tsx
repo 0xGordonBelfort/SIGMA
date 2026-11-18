@@ -173,8 +173,8 @@ export function TerminalRailAlternator({
         // Shares [grid-area:rail] with the two (0-height) wrappers, so the
         // slot keeps the carousel's place in the layout and disappears the
         // instant either side ranks a token. Honest copy only — no fixtures.
-        <div className="[grid-area:rail] flex items-center justify-center py-6">
-          <p className="text-[12px] text-ink-500">
+        <div className="[grid-area:rail] flex items-center justify-center px-4 py-6">
+          <p className="text-center text-[12px] text-ink-500">
             Nothing trending yet — tokens appear here as launches gain volume.
           </p>
         </div>

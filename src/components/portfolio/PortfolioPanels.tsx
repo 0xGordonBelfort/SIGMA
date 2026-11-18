@@ -618,7 +618,7 @@ export function OverviewPanel({
             <button
               type="button"
               onClick={() => onTab("tokens")}
-              className="inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300"
+              className="relative inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300 before:absolute before:-inset-x-1 before:-inset-y-2 before:content-['']"
             >
               View all <ArrowRight size={14} />
             </button>
@@ -657,7 +657,7 @@ export function OverviewPanel({
               <button
                 type="button"
                 onClick={() => onTab("liquidity")}
-                className="inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300"
+                className="relative inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300 before:absolute before:-inset-x-1 before:-inset-y-2 before:content-['']"
               >
                 Manage <ArrowRight size={14} />
               </button>
@@ -684,7 +684,7 @@ export function OverviewPanel({
               <button
                 type="button"
                 onClick={() => onTab("activity")}
-                className="inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300"
+                className="relative inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300 before:absolute before:-inset-x-1 before:-inset-y-2 before:content-['']"
               >
                 View all <ArrowRight size={14} />
               </button>

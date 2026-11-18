@@ -93,7 +93,7 @@ function InfoBubble({
           }
         }}
         onBlur={() => setDismissed(false)}
-        className="inline-flex cursor-help items-center rounded text-ink-500 outline-none transition hover:text-ink-300 focus-visible:text-ink-300"
+        className="relative inline-flex cursor-help items-center rounded text-ink-500 before:absolute before:-inset-2 before:content-[''] outline-none transition hover:text-ink-300 focus-visible:text-ink-300"
       >
         <Info size={13} aria-hidden />
       </button>

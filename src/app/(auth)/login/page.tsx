@@ -219,7 +219,7 @@ function LoginInner() {
                   type="button"
                   onClick={handleForgotPassword}
                   disabled={resetLoading}
-                  className="text-[12px] font-semibold text-[#9aa6b2] underline-offset-4 transition hover:text-[#bbf7d0] hover:underline disabled:opacity-60"
+                  className="relative text-[12px] font-semibold text-[#9aa6b2] underline-offset-4 before:absolute before:-inset-x-1 before:-inset-y-1.5 before:content-[''] transition hover:text-[#bbf7d0] hover:underline disabled:opacity-60"
                 >
                   {resetLoading ? "Sending reset link…" : "Forgot password?"}
                 </button>
@@ -248,7 +248,7 @@ function LoginInner() {
           New here?{" "}
           <Link
             href="/signup"
-            className="font-bold text-[#86efac] underline decoration-[#86efac]/40 underline-offset-4 transition hover:text-[#bbf7d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86efac] focus-visible:ring-offset-2 focus-visible:ring-offset-[#161618]"
+            className="relative before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] font-bold text-[#86efac] underline decoration-[#86efac]/40 underline-offset-4 transition hover:text-[#bbf7d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86efac] focus-visible:ring-offset-2 focus-visible:ring-offset-[#161618]"
           >
             Create account
           </Link>

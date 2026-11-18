@@ -78,13 +78,14 @@ export default async function CollectionProfilePage({
           <h1 className="truncate text-[22px] font-extrabold tracking-tight text-white">
             {c.name}
           </h1>
-          <p className="truncate text-[12.5px] text-ink-400">
+          {/* -my-2 py-2: room inside the truncate clip for the creator link's invisible hit area; layout unchanged. */}
+          <p className="-my-2 truncate py-2 text-[12.5px] text-ink-400">
             {c.symbol ? `${c.symbol} · ` : ""}by{" "}
             {c.demo ? (
               // A sample's creator is a stand-in handle, not an account.
               <span className="text-ink-300">@{c.creator.username}</span>
             ) : (
-              <Link href={`/profile/${c.creator.username}`} className="text-blue-400 hover:underline">
+              <Link href={`/profile/${c.creator.username}`} className="relative before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] text-blue-400 hover:underline">
                 @{c.creator.username}
               </Link>
             )}
