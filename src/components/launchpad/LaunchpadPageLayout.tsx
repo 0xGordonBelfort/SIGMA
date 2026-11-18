@@ -2016,15 +2016,26 @@ export function LaunchpadPageLayout({
  *  the row's width over the tray's natural width, clamped to [0.5, 1], and
  *  applied as CSS zoom so layout (the centring mirror included) scales with
  *  it. The natural width is the visual extent divided by the k in force, so
- *  the measurement does not feed back on itself. */
-function useTrayScale(enabled: boolean) {
+ *  the measurement does not feed back on itself.
+ *
+ *  Swap (liquidity) mode, 2026-11-18 mobile pass (M4): the SAME k now
+ *  applies there too, so the one header block has one scale in both modes.
+ *  In that mode the row also carries the pool controls (layout toggle ·
+ *  Filter · priority fee), so the block is tray + controls + the row gap:
+ *  k = row / (tray + gap + controls), all three drawn at k (the gap via
+ *  `gap`, returned here). Before this the hook was disabled in Swap mode
+ *  and the tray simply clipped ("ALL POO", My Positions off-screen) at
+ *  phone widths while the board tray beside it scaled. */
+const TRAY_ROW_GAP = 10; // the row's gap-2.5, at design size
+function useTrayScale(withControls: boolean) {
   const ref = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
   const [k, setK] = useState(1);
   const kRef = useRef(1);
   useLayoutEffect(() => {
     const el = ref.current;
     const row = el?.parentElement;
-    if (!enabled || !el || !row) {
+    if (!el || !row) {
       kRef.current = 1;
       setK(1);
       return;
@@ -2035,8 +2046,15 @@ function useTrayScale(enabled: boolean) {
       for (const child of Array.from(el.children)) {
         right = Math.max(right, child.getBoundingClientRect().right);
       }
-      const natural = (right - left) / kRef.current;
-      const avail = row.clientWidth;
+      let natural = (right - left) / kRef.current;
+      const controls = withControls ? controlsRef.current : null;
+      if (controls) {
+        natural +=
+          TRAY_ROW_GAP + controls.getBoundingClientRect().width / kRef.current;
+      }
+      // 1px of slack: the zoomed boxes round to device pixels, and an exact
+      // fit left the tray's right border shaved off by the scroller.
+      const avail = row.clientWidth - 1;
       if (natural <= 0 || avail <= 0) return;
       const next = Math.max(0.5, Math.min(1, avail / natural));
       if (Math.abs(next - kRef.current) > 0.005) {
@@ -2048,9 +2066,10 @@ function useTrayScale(enabled: boolean) {
     const ro = new ResizeObserver(measure);
     ro.observe(row);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
+    if (withControls && controlsRef.current) ro.observe(controlsRef.current);
     return () => ro.disconnect();
-  }, [enabled]);
-  return { ref, k };
+  }, [withControls]);
+  return { ref, controlsRef, k, gap: TRAY_ROW_GAP * k };
 }
 
 function TerminalHeader({
@@ -2091,7 +2110,7 @@ function TerminalHeader({
   // mounts on the cue tabs and overlapped the pair. The figures remain
   // on the All Pools / My Positions stat strip (their original home).
   // Swap mode shares the row with its controls and keeps the scroller.
-  const tray = useTrayScale(!liquidityMode);
+  const tray = useTrayScale(liquidityMode);
   return (
     <div
       className={cn(
@@ -2112,7 +2131,11 @@ function TerminalHeader({
           sub-tabs + controls) but the remaining group stays centered
           the same way. mt-9 (round-6 review): ~30px more breathing room
           under Row 1 — the sticky header block simply grows taller. ── */}
-      <div className="relative mt-1 flex items-center justify-center gap-2.5">
+      <div
+        className="relative mt-1 flex items-center justify-center gap-2.5"
+        // The row gap scales with the tray's k (one block, one scale).
+        style={tray.k < 1 ? { columnGap: tray.gap } : undefined}
+      >
         {/* Round 36 (item 2): the r27 TVL + Volume corner pills are GONE
             from this row on every tab (they collided with the round-35
             dock column on the cue tabs; the r31 gates predate it). The
@@ -2293,7 +2316,22 @@ function TerminalHeader({
             the liquidity sub-tabs (parent owns the state). Natural width —
             the old fixed w-[572px] existed for the removed search field. */}
         {liquidityMode && (
-          <div className="flex shrink-0 items-center gap-2">
+          // Drawn at the tray's k (M4: one block, one scale). The Filter
+          // panel is a popover hanging off this cluster, not part of the
+          // row, so it is zoomed back by 1/k and keeps its design size
+          // (nested CSS zoom multiplies).
+          <div
+            ref={tray.controlsRef}
+            className="flex shrink-0 items-center gap-2 [&_[role=menu]]:[zoom:var(--tray-unzoom)]"
+            style={
+              tray.k < 1
+                ? ({
+                    zoom: tray.k,
+                    "--tray-unzoom": 1 / tray.k,
+                  } as React.CSSProperties)
+                : undefined
+            }
+          >
             {liquidityControls}
           </div>
         )}
