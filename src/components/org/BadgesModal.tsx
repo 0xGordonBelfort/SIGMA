@@ -913,39 +913,20 @@ export function BadgesModal({
             CTAs use, so the modal reads as one right-hand action rail
             from the top of the frame to the bottom. */}
         <div className="px-6 pt-4">
-          <div className="rounded-2xl border border-white/10 bg-ink-900/60 p-4 flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <div
-                role="group"
-                aria-label="Billing period"
-                className="inline-flex items-center gap-1 p-1 rounded-full border border-white/10 bg-ink-950/70"
-              >
-                <span
-                  aria-current="true"
-                  className="h-7 px-3 inline-flex items-center rounded-full bg-white/10 text-white text-[11px] font-bold tracking-tight"
-                >
-                  Monthly
-                </span>
-                <button
-                  type="button"
-                  disabled
-                  aria-disabled="true"
-                  title="Yearly billing isn't available yet"
-                  className="h-7 pl-3 pr-1.5 inline-flex items-center gap-1.5 rounded-full bg-transparent text-ink-500 text-[11px] font-bold tracking-tight opacity-60 cursor-not-allowed"
-                >
-                  Save with yearly billing
-                  <span className="px-1.5 py-0.5 rounded-full border border-ink-600 text-[9px] uppercase tracking-wide leading-none text-ink-500">
-                    Soon
-                  </span>
-                </button>
-              </div>
+          {/* flex-wrap, not a breakpoint: the referral rail stays beside
+              the pill whenever both fit (every desktop / tablet width —
+              identical to before) and only drops under it when the row
+              itself is too narrow to hold 240 + 16 + 200. */}
+          <div className="rounded-2xl border border-white/10 bg-ink-900/60 p-4 flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-[1_1_240px]">
+              <BillingPeriodPill />
               <p className="mt-2 text-[10px] leading-snug text-ink-500">
                 Yearly coming soon — every tier bills monthly for now. A
                 referral entered here applies to whichever tier you buy.
               </p>
             </div>
 
-            <div className="w-[200px] shrink-0">
+            <div className="w-[200px] max-w-full shrink-0">
               <span className="block text-[10px] font-bold uppercase tracking-wide text-ink-500 mb-1">
                 Referral (optional)
               </span>
@@ -1559,6 +1540,81 @@ function TierRow({
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/* ── BillingPeriodPill ─────────────────────────────────────────────
+ * The Monthly / "Save with yearly billing · Soon" segmented pill. It is
+ * 270px wide at design size, which is wider than the row's left column
+ * on a phone, so it scales as ONE block: k = its measured column width
+ * / 270, and every dimension (height, padding, gaps, type) is design*k.
+ * k is floored at 9/11 so the 11px labels never drop under 9px; the
+ * 9px "Soon" chip text already sits on that floor and holds, so k is
+ * taken against 280 (270 + the ~10px that held chip text needs back
+ * once everything around it shrinks) — at full size k is 1 regardless,
+ * since the desktop column is 380 wide. Below the
+ * floor (≈ a 320px phone) the yearly label may wrap to a second line
+ * inside the same pill rather than spilling out of it. */
+const BILLING_PILL_DESIGN_W = 280;
+
+function BillingPeriodPill() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const compute = () => setWidth(el.getBoundingClientRect().width);
+    compute();
+    const ro = new ResizeObserver(compute);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // 0 until measured → design size, so the first paint is never mis-scaled.
+  const k =
+    width > 0
+      ? Math.min(1, Math.max(9 / 11, width / BILLING_PILL_DESIGN_W))
+      : 1;
+  const px = (n: number) => `${n * k}px`;
+
+  return (
+    <div ref={ref} className="w-full min-w-0">
+      <div
+        role="group"
+        aria-label="Billing period"
+        className="max-w-full inline-flex items-center rounded-full border border-white/10 bg-ink-950/70"
+        style={{ gap: px(4), padding: px(4) }}
+      >
+        <span
+          aria-current="true"
+          className="shrink-0 inline-flex items-center rounded-full bg-white/10 text-white font-bold tracking-tight"
+          style={{ height: px(28), paddingInline: px(12), fontSize: px(11) }}
+        >
+          Monthly
+        </span>
+        <button
+          type="button"
+          disabled
+          aria-disabled="true"
+          title="Yearly billing isn't available yet"
+          className="min-w-0 inline-flex items-center rounded-full bg-transparent text-ink-500 font-bold tracking-tight text-left opacity-60 cursor-not-allowed"
+          style={{
+            minHeight: px(28),
+            paddingLeft: px(12),
+            paddingRight: px(6),
+            gap: px(6),
+            fontSize: px(11),
+          }}
+        >
+          <span className="min-w-0">Save with yearly billing</span>
+          <span
+            className="shrink-0 rounded-full border border-ink-600 text-[9px] uppercase tracking-wide leading-none text-ink-500"
+            style={{ paddingInline: px(6), paddingBlock: px(2) }}
+          >
+            Soon
+          </span>
+        </button>
+      </div>
     </div>
   );
 }
