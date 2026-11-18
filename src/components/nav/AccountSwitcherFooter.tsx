@@ -92,6 +92,11 @@ const PortfolioPanel = portfolio.Component;
 
 /** Warm the portfolio panel from an idle tick, so the wallet row opens it in
  *  one commit instead of flashing an empty popover. */
+/** PortfolioPanel's design width (its `w-[320px]`) and the floor on its
+ *  fit scale — 0.82 keeps the panel's smallest 11px copy at 9px. */
+const PORTFOLIO_DESIGN_W = 320;
+const PORTFOLIO_MIN_K = 0.82;
+
 export function preloadPortfolioPanel(): void {
   portfolio.warm();
 }
@@ -283,10 +288,29 @@ export function AccountSwitcherFooter({
   // dropdown (and stack it under the Sigma Terminal content). Rendering
   // the panel in a body portal with fixed coords escapes both the clip
   // and the stacking context so it always paints on top.
+  // `maxHeight` is the room above the trigger in px (measured, not 100vh —
+  // on phones 100vh is taller than the visible viewport). `k` is the
+  // panel's ONE scale factor (app-wide rule: same design, smaller): the
+  // panel is authored at PORTFOLIO_DESIGN_W, and when the viewport to the
+  // right of the trigger is narrower than that it zooms by k instead of
+  // spilling off-screen. 1 everywhere it already fits (every desktop).
   const [portfolioCoords, setPortfolioCoords] = useState<{
     left: number;
     bottom: number;
+    maxHeight: number;
+    k: number;
   } | null>(null);
+  // Scroll affordance for the panel's own scroll box: shows a bottom fade
+  // while content (Buy crypto / History / the account row with Sign out)
+  // sits below the visible window.
+  const portfolioScrollRef = useRef<HTMLDivElement>(null);
+  const [portfolioMoreBelow, setPortfolioMoreBelow] = useState(false);
+  const updatePortfolioMoreBelow = () => {
+    const el = portfolioScrollRef.current;
+    if (!el) return;
+    const more = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+    setPortfolioMoreBelow((m) => (m === more ? m : more));
+  };
   const portfolioCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
@@ -324,9 +348,20 @@ export function AccountSwitcherFooter({
     const el = portfolioTriggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    const k = Math.min(
+      1,
+      Math.max(
+        PORTFOLIO_MIN_K,
+        (window.innerWidth - r.left - 8) / PORTFOLIO_DESIGN_W
+      )
+    );
     setPortfolioCoords({
       left: r.left,
       bottom: window.innerHeight - r.top + 8,
+      // Same expression the old `calc(100vh - bottom - 8px)` meant: the
+      // space between the viewport top and the trigger, less both 8px gaps.
+      maxHeight: Math.max(0, r.top - 16),
+      k,
     });
   };
   const openPortfolio = () => {
@@ -400,6 +435,20 @@ export function AccountSwitcherFooter({
       window.removeEventListener("scroll", reposition, true);
     };
   }, [portfolioOpen]);
+
+  // Keep the "more below" fade honest as the panel's content loads in
+  // (balances, the identity header) and as the window resizes.
+  const portfolioPlaced = portfolioCoords !== null;
+  useEffect(() => {
+    if (!portfolioOpen) return;
+    const el = portfolioScrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(updatePortfolioMoreBelow);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    updatePortfolioMoreBelow();
+    return () => ro.disconnect();
+  }, [portfolioOpen, portfolioPlaced]);
 
   // Clear any pending hover-close timer on unmount.
   useEffect(() => () => cancelPortfolioClose(), []);
@@ -1022,12 +1071,26 @@ export function AccountSwitcherFooter({
               // measured from the trigger, so this expression is the
               // exact space available; the 8px matches the offset in
               // that same measurement.
-              maxHeight: `calc(100vh - ${portfolioCoords.bottom}px - 8px)`,
-              overflowY: "auto",
+              // (The cap itself — portfolioCoords.maxHeight, the room
+              // above the trigger — is applied on the scroll box below.)
             }}
             onMouseEnter={cancelPortfolioClose}
             onMouseLeave={schedulePortfolioClose}
           >
+            <div
+              ref={portfolioScrollRef}
+              onScroll={updatePortfolioMoreBelow}
+              // The scroll box is this inner div, not the positioned
+              // portal div: the portal div only positions, this box carries
+              // the top clamp (in real, unzoomed px) and scrolls, so the
+              // sticky fade below has a scroll container to stick to.
+              style={{ maxHeight: portfolioCoords.maxHeight, overflowY: "auto", overscrollBehavior: "contain" }}
+            >
+            {/* ONE scale factor k (see portfolioCoords). The wrapper is
+                the zoomed box, so the outer div's left/bottom/max-height
+                stay in real px; CSS zoom scales the layout box too, so a
+                k<1 panel is genuinely narrower — nothing spills. */}
+            <div style={portfolioCoords.k < 1 ? { zoom: portfolioCoords.k } : undefined}>
             {/* +5px top padding (pt-4 16px → 21px) grows the
                 bottom-anchored panel's height by 5px, raising its
                 top edge to fully cover the element peeking through
@@ -1081,6 +1144,20 @@ export function AccountSwitcherFooter({
               me={walletMe}
               accountMenu={accountMenu}
             />
+            </div>
+            {/* "More below" fade — sticky to the scroll box's bottom edge,
+                inset 1px each side so the panel's border stays visible,
+                and pointer-transparent. Fades into the panel's own
+                #151815 ground. */}
+            <div
+              aria-hidden
+              data-scroll-fade="bottom"
+              className={cn(
+                "pointer-events-none sticky bottom-0 mx-px -mt-12 h-12 bg-gradient-to-t from-[#151815] to-transparent transition-opacity duration-150",
+                portfolioMoreBelow ? "opacity-100" : "opacity-0"
+              )}
+            />
+            </div>
           </div>,
           document.body
         )}

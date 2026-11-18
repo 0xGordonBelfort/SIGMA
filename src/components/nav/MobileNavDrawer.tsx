@@ -34,7 +34,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 // ── LAZY ────────────────────────────────────────────────────────────────
 // AppShell imports this drawer statically (it is the mobile nav), so its
@@ -153,6 +153,31 @@ export function MobileNavDrawer({
   const unread = useUnreadNotifications();
   const asideRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  // Nav-list scroll affordance — which edges have rows beyond them.
+  const navRef = useRef<HTMLElement>(null);
+  const navListRef = useRef<HTMLDivElement>(null);
+  const [navFades, setNavFades] = useState({ top: false, bottom: false });
+  const updateNavFades = useCallback(() => {
+    const el = navRef.current;
+    if (!el) return;
+    const top = el.scrollTop > 1;
+    const bottom = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+    setNavFades((f) =>
+      f.top === top && f.bottom === bottom ? f : { top, bottom }
+    );
+  }, []);
+  // Re-measure whenever the box or the list changes size (orientation,
+  // URL bar, the Settings sub-list expanding) and on every open.
+  useEffect(() => {
+    const el = navRef.current;
+    const list = navListRef.current;
+    if (!el || !list) return;
+    const ro = new ResizeObserver(updateNavFades);
+    ro.observe(el);
+    ro.observe(list);
+    updateNavFades();
+    return () => ro.disconnect();
+  }, [updateNavFades, open]);
   // MAXX AI modal — opened from the dedicated nav row below Communities.
   // Closing the drawer is fine; the modal portals to <body> and
   // stays mounted independently.
@@ -389,7 +414,12 @@ export function MobileNavDrawer({
       // below via `position: fixed; height: 100dvh`, so it never
       // depends on this wrapper's height.
       className={cn(
-        "lg:hidden fixed inset-0 z-50 transition-opacity duration-200",
+        // z-[105]: ABOVE BottomMobileNav (z-[100]) so the open drawer and
+        // its backdrop cover the bottom bar instead of the bar painting over
+        // the drawer's footer. Still below everything the drawer itself
+        // opens: the Σ wallet panel portal (z 120), MAXX AI (z-[200]) and
+        // the modal tier (z-[300]+).
+        "lg:hidden fixed inset-0 z-[105] transition-opacity duration-200",
         open ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
       )}
       aria-hidden={!open}
@@ -400,31 +430,35 @@ export function MobileNavDrawer({
         onClick={onClose}
       />
 
-      {/* Drawer — simple `h-screen` + `pb-24` (96px bottom padding).
+      {/* Drawer — full visible height, footer pinned, list scrolls.
           ───────────────────────────────────────────────────────
-          We tried clever solutions (100dvh, safe-area-inset math
-          on header + footer) and the Connect Wallet button kept
-          getting clipped on iPhone 14/16 Pro Max. The pragmatic
-          fix that actually works on every device is to take the
-          full 100vh and reserve a fat constant 96px breathing
-          gutter at the bottom. That gutter is bigger than any
-          iOS browser chrome (URL bar collapsed/expanded, home
-          indicator, gesture bar combined), so the footer is
-          always above the chrome — no math, no edge cases.
+          History: this used to be `h-screen` + a fixed 96px `pb-24`
+          gutter, because the Connect Wallet row kept getting clipped
+          on iPhone 14/16 Pro Max. Two things were stacked there: 100vh
+          is the LARGEST viewport on iOS (taller than what shows under
+          an expanded URL bar), and the z-[100] bottom bar painted OVER
+          the z-50 drawer. The gutter hid both, at the price of 96px of
+          nav list on every phone — in landscape (390px tall) it left a
+          92px list window for 664px of rows.
+          Now each cause is fixed at the source: the wrapper sits above
+          the bottom bar (z-[105]), and where the browser has dynamic
+          viewport units the drawer is `100dvh` (the VISIBLE height,
+          URL bar included or not) with only the home-indicator inset
+          as bottom padding. Browsers without dvh keep the old
+          h-screen + pb-24 pair untouched.
           Layout: strict 3-part flex column.
             ┌─ HEADER (shrink-0) ───────┐  identity tile
-            │ MIDDLE (flex-1, scrolls)  │  the long nav list
-            └─ FOOTER (shrink-0) ───────┘  Connect Wallet + Sigma + ⋯ + points
-          The footer is the last child of the flex column, so
-          `pb-24` on the aside pushes the footer's bottom edge
-          96px above the viewport bottom.
+            │ MIDDLE (flex-1, scrolls)  │  the long nav list, edge fades
+            └─ FOOTER (shrink-0) ───────┘  search + Σ wallet + points
+          The middle keeps a 2-row floor; below that the aside ITSELF
+          scrolls, so no row and no footer control is ever unreachable.
           Width: capped at 300px so big phones don't get a
           half-screen drawer; 78% floor on small phones keeps
           enough page peek that the modal nature is obvious. */}
       <aside
         ref={asideRef}
         className={cn(
-          "fixed top-0 left-0 w-[78%] max-w-[300px] h-screen pb-24 bg-ink-900 border-r border-ink-700 flex flex-col transition-transform duration-200 overflow-hidden",
+          "fixed top-0 left-0 w-[78%] max-w-[300px] h-screen pb-24 supports-[height:100dvh]:h-dvh supports-[height:100dvh]:pb-[env(safe-area-inset-bottom)] bg-ink-900 border-r border-ink-700 flex flex-col transition-transform duration-200 overflow-x-hidden overflow-y-auto overscroll-contain",
           open ? "translate-x-0" : "-translate-x-full"
         )}
         role="dialog"
@@ -432,9 +466,8 @@ export function MobileNavDrawer({
         aria-label="Navigation"
       >
         {/* ── FIXED HEADER ─────────────────────────────────────────
-            Plain `pt-4` (16px) — no safe-area math. The drawer
-            already eats a fat `pb-24` gutter at the bottom; we keep
-            the top simple to match. If the Dynamic Island ever
+            Plain `pt-4` (16px) — no safe-area math; we keep the top
+            simple. If the Dynamic Island ever
             ends up overlapping the identity tile on a particular
             phone, bump this to `pt-12` rather than re-introducing
             env(safe-area-inset-top). */}
@@ -495,8 +528,17 @@ export function MobileNavDrawer({
         </div>
 
         {/* ── SCROLLING MIDDLE — the long nav list ─────────────── */}
-        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-2">
-          <div className="flex flex-col gap-0.5">
+        {/* Scroll affordance: top / bottom fades that show only while
+            there are rows beyond that edge, so a list cut mid-row reads as
+            "more below" instead of "this is all". Pointer-transparent;
+            the gradient ends in the aside's own bg-ink-900. */}
+        <div className="relative flex-1 min-h-[104px] flex flex-col">
+        <nav
+          ref={navRef}
+          onScroll={updateNavFades}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2"
+        >
+          <div ref={navListRef} className="flex flex-col gap-0.5">
             {items.map((item) => {
               const Icon = item.icon;
               const active =
@@ -671,14 +713,30 @@ export function MobileNavDrawer({
             })}
           </div>
         </nav>
+          <div
+            aria-hidden
+            data-scroll-fade="top"
+            className={cn(
+              "pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-ink-900 to-transparent transition-opacity duration-150",
+              navFades.top ? "opacity-100" : "opacity-0"
+            )}
+          />
+          <div
+            aria-hidden
+            data-scroll-fade="bottom"
+            className={cn(
+              "pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-ink-900 to-transparent transition-opacity duration-150",
+              navFades.bottom ? "opacity-100" : "opacity-0"
+            )}
+          />
+        </div>
 
         {/* ── FIXED FOOTER ─────────────────────────────────────────
-            No safe-area-inset math here — the parent aside already
-            reserves a 96px (`pb-24`) gutter beneath us, so the
-            Connect Wallet button + Sigma/⋯ row + points pill always
-            sit comfortably above any iOS / Android browser chrome.
-            Footer's own bottom padding is just `pb-3` for breathing
-            room between the points pill and the aside's gutter. */}
+            No safe-area-inset math here — the parent aside pads its
+            bottom by env(safe-area-inset-bottom) (or the legacy 96px
+            gutter where dvh is unsupported), so the search bar + Σ
+            row + points pill sit above the home indicator. Footer's
+            own bottom padding is just `pb-3` for breathing room. */}
         <div
           className="shrink-0 px-3 pt-2 pb-3 border-t border-ink-700/60"
         >

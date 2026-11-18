@@ -313,7 +313,10 @@ export function PortfolioPanel({
             title="Swap"
             onClick={() => router.push("/dex")}
             className={cn(
-              "inline-flex h-6 w-6 items-center justify-center rounded-md hover:text-white hover:bg-white/[0.06]",
+              // Invisible hit area (24px glyph box → 30×40 target): ±3px
+              // across so it stops at the 6px gap to its neighbour, ±8px
+              // down. No visual change.
+              "relative inline-flex h-6 w-6 items-center justify-center rounded-md hover:text-white hover:bg-white/[0.06] before:absolute before:-inset-x-[3px] before:-inset-y-2",
               SNAP
             )}
           >
@@ -326,7 +329,7 @@ export function PortfolioPanel({
             aria-pressed={hidden}
             onClick={() => setHidden((h) => !h)}
             className={cn(
-              "inline-flex h-6 w-6 items-center justify-center rounded-md hover:text-white hover:bg-white/[0.06]",
+              "relative inline-flex h-6 w-6 items-center justify-center rounded-md hover:text-white hover:bg-white/[0.06] before:absolute before:-inset-x-[3px] before:-inset-y-2",
               SNAP
             )}
           >
@@ -535,7 +538,8 @@ function PanelTabHeader({
         onClick={onBack}
         aria-label="Back to wallet"
         className={cn(
-          "inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-400 hover:text-white hover:bg-white/[0.06]",
+          // Invisible 40×40 hit area around the 24px back chevron.
+          "relative inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-400 hover:text-white hover:bg-white/[0.06] before:absolute before:-inset-2",
           SNAP
         )}
       >
