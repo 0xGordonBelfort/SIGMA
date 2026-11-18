@@ -36,6 +36,7 @@ import {
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
+import { MAX_AI_EMBED } from "@/features/max-ai/flags";
 import { BondingBar } from "./BondingBar";
 import { HeaderActionRow } from "./HeaderActionRow";
 import { SigmaTopBar } from "@/components/chrome/SigmaTopBar";
@@ -1436,6 +1437,10 @@ export function tv2FmtPrice(v: number) {
 // so the charting library never runs on the server — the same guard the app's
 // live token chart uses. It draws the candles + volume + the coordinate-mapped
 // callout overlay; ChartPanel just overlays the OHLC readout on top.
+const MaxAiTv2Embed = dynamic(
+  () => import("@/features/max-ai/sigma/MaxAiTv2Embed").then((m) => m.MaxAiTv2Embed),
+  { ssr: false }
+);
 const Tv2Chart = dynamic(() => import("./Tv2Chart"), {
   ssr: false,
   loading: () => (
@@ -1530,7 +1535,13 @@ function ChartPanel({
           it preventDefault()ed every tick there, so About / Holders / Audit /
           Recent callouts were unreachable by scrolling. Drag-to-pan, pinch,
           axis-drag and double-click-reset are unchanged. */}
-      <Tv2Chart series={series} ui={ui} wheelScrollsPage />
+      {MAX_AI_EMBED ? (
+        // Flagged (NEXT_PUBLIC_MAX_AI_EMBED): the same chart, with the Max AI
+        // widget laid over it. Flag off → the line below, byte for byte.
+        <MaxAiTv2Embed series={series} ui={ui} Chart={Tv2Chart} />
+      ) : (
+        <Tv2Chart series={series} ui={ui} wheelScrollsPage />
+      )}
     </div>
   );
 }
