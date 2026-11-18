@@ -13,7 +13,15 @@
 //     goes to the host's profile, since there's nothing to play yet.
 // Either way: a duration badge + "streamed Nh ago" + (when captured) tuned-in
 // count, and a ⋮ share menu (Repost / Quote Post / React / Send via DM) in the footer.
-import { memo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  memo,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import Link from "next/link";
 import { Disc } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -28,6 +36,75 @@ import { formatRelative } from "@/lib/utils";
 import type { ReplayCardVM } from "@/lib/streams/liveTypes";
 
 const noopSubscribe = () => () => {};
+
+/* Responsive scaling (app-wide rule: the SAME card at a smaller size, never a
+ * compact layout). The footer + reaction row are authored for the desktop
+ * card (~208 px wide in the 6-column shelf at 1440). One factor k is derived
+ * from this card's own measured width and every footer dimension is written
+ * as design*k. The floor is 0.75, not 0.5: the 12 px meta line would fall
+ * under the 9 px legibility floor below it (the 2-column phone card is
+ * ~136 px, raw k 0.65). Hairlines (the avatar ring) stay 1 px. */
+const CARD_DESIGN_W = 208;
+const CARD_MIN_K = 0.75;
+
+// Layout effect on the client so the first painted frame already carries the
+// measured k (no one-frame flash at desktop size on phones); plain effect on
+// the server, where layout effects warn and there is nothing to measure.
+const useIsoLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function useCardScale() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  useIsoLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const compute = () => {
+      const w = el.getBoundingClientRect().width;
+      if (!w) return;
+      const next = Math.min(1, Math.max(CARD_MIN_K, w / CARD_DESIGN_W));
+      setK((prev) => (Math.abs(prev - next) > 0.005 ? next : prev));
+    };
+    compute();
+    const ro = new ResizeObserver(compute);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, k] as const;
+}
+
+/* A squeezable meta fragment ("· 10/4/2026", "· 1.2K tuned in"). It gives way
+ * first (truncates), and once it is squeezed below ~2.5em — too narrow to show
+ * anything but its leading "·" — it hides itself instead of leaving a stray
+ * dot after the badges. visibility (not display) so it keeps its flex slot and
+ * the observer still sees it grow back when the card widens. */
+function MetaFragment({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [hidden, setHidden] = useState(false);
+  useIsoLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const check = () => {
+      const fs = parseFloat(getComputedStyle(el).fontSize) || 12;
+      const next = el.getBoundingClientRect().width < fs * 2.5;
+      setHidden((prev) => (prev === next ? prev : next));
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <span
+      ref={ref}
+      data-replay-meta
+      className="min-w-0 truncate text-ink-400"
+      style={{ flexShrink: 1000, visibility: hidden ? "hidden" : undefined }}
+    >
+      {children}
+    </span>
+  );
+}
 
 export const ReplayCard = memo(function ReplayCard({
   replay,
@@ -44,6 +121,8 @@ export const ReplayCard = memo(function ReplayCard({
   // Drives the hover preview imperatively (no re-render on hover), mirroring
   // LiveCard. Null/no-op when there's no recording (no HoverPlayVideo mounted).
   const videoRef = useRef<HoverPlayVideoHandle>(null);
+  const [cardRef, k] = useCardScale();
+  const px = (n: number) => n * k;
 
   // Clip-editor target — only used when there's a recording to clip. The editor
   // is mode-aware: a VIDEO room maps to STAGE, an AUDIO space stays AUDIO.
@@ -83,6 +162,8 @@ export const ReplayCard = memo(function ReplayCard({
 
   return (
     <div
+      ref={cardRef}
+      data-replay-card
       className="group min-w-0 transition-transform duration-200 ease-out hover:-translate-y-1.5"
       onMouseEnter={() => videoRef.current?.play()}
       onMouseLeave={() => videoRef.current?.pause()}
@@ -145,26 +226,42 @@ export const ReplayCard = memo(function ReplayCard({
         </div>
 
         {/* ── Footer: host avatar + title + @handle · metrics + ⋮ menu ── */}
-        <div className="mt-2.5 flex items-center gap-2.5 px-0.5 min-w-0">
+        <div
+          className="flex min-w-0 items-center px-0.5"
+          style={{ marginTop: px(10), gap: px(10) }}
+        >
           <Avatar
             src={replay.host.avatarUrl}
             alt={replay.host.displayName ?? replay.host.username}
-            size={40}
+            size={Math.round(px(40))}
             className="shrink-0 ring-1 ring-ink-700"
           />
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[13.5px] font-bold leading-tight text-white">
+            <div
+              data-replay-title
+              className="truncate font-bold leading-tight text-white"
+              style={{ fontSize: px(13.5) }}
+            >
               {replay.title}
             </div>
-            <div className="mt-0.5 flex min-w-0 items-center gap-x-1 text-[12px] font-medium leading-tight text-ink-200">
-              <span className="truncate">@{replay.host.username}</span>
+            {/* Shrink order: the date / tuned-in text gives way first (huge
+                flex-shrink weight, truncates), the @handle keeps at least a
+                few characters (min width in em), the badges never shrink.
+                overflow-hidden so nothing here can widen the page. */}
+            <div
+              className="flex min-w-0 items-center overflow-hidden font-medium leading-tight text-ink-200"
+              style={{ marginTop: px(2), columnGap: px(4), fontSize: px(12) }}
+            >
+              <span data-replay-handle className="min-w-[3em] shrink truncate">
+                @{replay.host.username}
+              </span>
               {replay.host.badges?.length ? (
-                <BadgeRow badges={replay.host.badges} size={13} max={2} />
+                <span className="inline-flex shrink-0">
+                  <BadgeRow badges={replay.host.badges} size={Math.round(px(13))} max={2} />
+                </span>
               ) : null}
-              {postedAgo && <span className="shrink-0 text-ink-400">· {postedAgo}</span>}
-              {tunedIn && (
-                <span className="shrink-0 text-ink-400">· {tunedIn} tuned in</span>
-              )}
+              {postedAgo && <MetaFragment>· {postedAgo}</MetaFragment>}
+              {tunedIn && <MetaFragment>· {tunedIn} tuned in</MetaFragment>}
             </div>
           </div>
           {/* ⋮ share menu — relative z-20 keeps the trigger above the stretched
@@ -199,7 +296,9 @@ export const ReplayCard = memo(function ReplayCard({
           streamId={replay.id}
           heartCount={replay.heartCount}
           diamondCount={replay.diamondCount}
-          className="mt-2 px-0.5"
+          scale={k}
+          className="px-0.5"
+          style={{ marginTop: px(8) }}
         />
       )}
 

@@ -24,7 +24,7 @@
  * before it will store spaceType = CREATOR.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { BadgeCheck, Loader2, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
@@ -105,6 +105,45 @@ const PHASE_LABEL: Record<string, string> = {
   graduated: "Graduated",
 };
 
+/* The search input's placeholder, longest first. The full line is ~334 px at
+ * 13 px and the input is only ~174–244 px wide on a phone, so it was cut
+ * mid-word. Same field, same type size — the input measures itself and shows
+ * the longest phrasing that fits (the copy shortens; the layout does not). */
+const PLACEHOLDERS = [
+  "Link a ticker — search $TICKER, name, or paste a mint",
+  "Search $TICKER, name, or paste a mint",
+  "Search $TICKER or paste a mint",
+  "$TICKER or mint",
+] as const;
+
+function useFittingPlaceholder(
+  inputRef: RefObject<HTMLInputElement | null>,
+  mounted: boolean,
+): string {
+  const [text, setText] = useState<string>(PLACEHOLDERS[0]);
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!mounted || !el) return;
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return;
+    const compute = () => {
+      const cs = getComputedStyle(el);
+      ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const avail = el.clientWidth;
+      if (!avail) return;
+      const fit =
+        PLACEHOLDERS.find((p) => ctx.measureText(p).width <= avail) ??
+        PLACEHOLDERS[PLACEHOLDERS.length - 1];
+      setText(fit);
+    };
+    compute();
+    const ro = new ResizeObserver(compute);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [inputRef, mounted]);
+  return text;
+}
+
 export function TokenLinkField({
   value,
   onChange,
@@ -126,6 +165,7 @@ export function TokenLinkField({
   const [resolving, setResolving] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const placeholder = useFittingPlaceholder(inputRef, !value);
 
   /* The searchable universe is built LAZILY, on first focus, so the composer
      never pays for a fetch on mount just because the Go Live panel opened.
@@ -337,8 +377,10 @@ export function TokenLinkField({
               if (results[0]) select(results[0]);
             }
           }}
-          placeholder="Link a ticker — search $TICKER, name, or paste a mint"
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-white outline-none placeholder:text-ink-400"
+          placeholder={placeholder}
+          // h-full: the input fills the 40 px row (it was a 20 px strip in
+          // the middle) so the whole bar is the tap target — no visual change.
+          className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-white outline-none placeholder:text-ink-400"
         />
         {resolving ? (
           <Loader2 size={13} className="shrink-0 animate-spin text-ink-400" />

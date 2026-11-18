@@ -9,7 +9,7 @@
 // without the portal animation. (The /dev preview wraps itself in the provider.)
 "use client";
 
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { Heart } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
@@ -23,6 +23,8 @@ export function LiveCardReactions({
   heartCount: heartCount0 = 0,
   diamondCount: diamondCount0 = 0,
   className,
+  style,
+  scale = 1,
 }: {
   /** Stream id — the once-per-hour cooldown key (sigma:heart:<id>). */
   streamId: string;
@@ -31,6 +33,11 @@ export function LiveCardReactions({
   heartCount?: number;
   diamondCount?: number;
   className?: string;
+  style?: CSSProperties;
+  /** Block scale factor k from the host card (ReplayCard measures its own
+   *  width). Every dimension below is design*k; 1 = the authored size, so
+   *  callers that pass nothing (LiveCard) render exactly as before. */
+  scale?: number;
 }) {
   const rewards = useDiamondRewards();
   const heartBtnRef = useRef<HTMLButtonElement>(null);
@@ -109,14 +116,18 @@ export function LiveCardReactions({
   };
 
   return (
-    <div className={cn("flex items-center justify-between gap-2", className)}>
+    <div
+      className={cn("flex items-center justify-between", className)}
+      style={{ gap: 8 * scale, ...style }}
+    >
       {/* Diamonds — bottom-left */}
       <span
         ref={diamondChipRef}
-        className="relative inline-flex items-center gap-1 text-[13px] font-extrabold tabular-nums text-green-300"
+        className="relative inline-flex items-center font-extrabold tabular-nums text-green-300"
+        style={{ gap: 4 * scale, fontSize: 13 * scale }}
         title={`${diamondCount.toLocaleString()} diamonds`}
       >
-        <DiamondGlyph size={14} className="shrink-0" />
+        <DiamondGlyph size={14 * scale} className="shrink-0" />
         <span key={diamondCount} className="sigma-count-pop">
           {formatCount(diamondCount)}
         </span>
@@ -140,13 +151,16 @@ export function LiveCardReactions({
         aria-pressed={hearted}
         aria-label="Heart this stream to earn a diamond"
         title={`${heartCount.toLocaleString()} hearts · tap to earn ${hearted ? "another " : "a "}diamond`}
+        style={{ gap: 4 * scale, fontSize: 13 * scale }}
         className={cn(
-          "inline-flex items-center gap-1 rounded text-[13px] font-extrabold tabular-nums transition-transform duration-150 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/70",
+          // before: an invisible ~44 px-tall hit area around the 15–20 px-tall
+          // counter (mobile tap target) — no visual change.
+          "relative inline-flex items-center rounded font-extrabold tabular-nums transition-transform before:absolute before:-inset-x-2 before:-inset-y-3.5 before:content-[''] duration-150 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/70",
           hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
         )}
       >
         <Heart
-          size={14}
+          size={14 * scale}
           fill="currentColor"
           strokeWidth={0}
           className={cn("shrink-0 transition-transform duration-150", hearted && "scale-110")}
