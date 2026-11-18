@@ -12,7 +12,7 @@
 // Solana, the SigmaBigRed vault on Robinhood) and its buttons sign transactions
 // through useSigma / useEvmBigRed — see the panel's own header for the rules.
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type CSSProperties } from "react";
 import { PublicKey } from "@solana/web3.js";
 import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL, creatorFeeLabelFor, tierCreatorFeeLabel, tierCreatorLegWaivedFeeLabel, tierGoldHourTradeFeeLabel, tierHoldersFeeLabel, tierTradeFeeLabel, tradeFeeLabelFor } from "@/lib/launchpad/fees";
 import { useLaunchFeeTier } from "@/lib/launchpad/useLaunchFeeTier";
@@ -275,6 +275,49 @@ function EmptyState({
   );
 }
 
+/* ── Block scale (app-wide responsive rule) ────────────────────────── */
+
+/** ONE scale factor per block: the same design, smaller — never a re-flow.
+ *  Put `ref` on a plain full-width measuring box and `style` on the block
+ *  inside it. Under `designW` of available width the block keeps its design
+ *  width and zooms by k = w / designW (CSS zoom scales the layout box too —
+ *  type, gaps, padding, radii, art, height — so nothing spills and the aspect
+ *  holds). The 1px card outline is divided back by k so the hairline stays
+ *  1px. Same pattern as TradeViewV2's useFitZoom (not exported there).
+ *  The design widths below are chosen so k stays >= 0.5 down to a 320px
+ *  phone (288px of content); the dashboard design itself is locked. */
+function useBlockZoom(designW: number, hairline = false) {
+  // Callback ref held in state: the box may mount after the hook (behind a
+  // tab, or once data arrives), and the observer must follow it.
+  const [el, ref] = useState<HTMLDivElement | null>(null);
+  const [k, setK] = useState(1);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      const next = w > 0 && w < designW ? w / designW : 1;
+      setK((prev) => (Math.abs(prev - next) > 0.001 ? next : prev));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el, designW]);
+  const style: CSSProperties | undefined =
+    k < 1
+      ? { width: designW, zoom: k, ...(hairline ? { borderWidth: 1 / k } : null) }
+      : undefined;
+  return { ref, style };
+}
+
+/** Design widths (px) the dashboard blocks are scaled from on narrow screens. */
+const LAUNCHES_DESIGN_W = 560;
+const ENGAGEMENT_TABLE_DESIGN_W = 560;
+/** Five KPI tiles. The demo "Preview" chip widens the label row, so the
+ *  design is wider when it shows. */
+const ENGAGEMENT_KPI_DESIGN_W = 576;
+const ENGAGEMENT_KPI_DEMO_DESIGN_W = 760;
+
 /* ── Launches table ────────────────────────────────────────────────── */
 
 // ONE grid for the header and every row: the table owns the column tracks and
@@ -387,8 +430,11 @@ function LaunchesTable({
   onManage: (mint: string) => void;
   showFeatures?: boolean;
 }) {
+  const fit = useBlockZoom(LAUNCHES_DESIGN_W, true);
   return (
+    <div ref={fit.ref}>
     <div
+      style={fit.style}
       className={cn(
         CARD,
         "grid gap-y-0.5 overflow-hidden p-1.5",
@@ -416,6 +462,7 @@ function LaunchesTable({
       {launches.map((l) => (
         <LaunchRow key={l.mint} launch={l} onManage={onManage} showFeatures={showFeatures} />
       ))}
+    </div>
     </div>
   );
 }
@@ -833,7 +880,7 @@ function BigRedCard({
               type="button"
               onClick={() => void refresh()}
               disabled={loading}
-              className="rounded-lg border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-400 hover:text-white disabled:opacity-50"
+              className="relative rounded-lg border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-400 before:absolute before:-inset-x-2 before:-inset-y-3 before:content-[''] hover:text-white disabled:opacity-50"
               title="Re-read the vault and state from the chain"
             >
               {loading ? "Reading…" : "Refresh"}
@@ -2247,7 +2294,7 @@ export function OverviewPanel({
             <button
               type="button"
               onClick={() => onTab("tokens")}
-              className="inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300"
+              className="relative inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 before:absolute before:-inset-x-2 before:-inset-y-3 before:content-[''] hover:text-green-300"
             >
               Manage all <ArrowRight size={14} />
             </button>
@@ -2280,7 +2327,7 @@ export function OverviewPanel({
               <button
                 type="button"
                 onClick={() => onTab("bigred")}
-                className="inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 hover:text-green-300"
+                className="relative inline-flex items-center gap-1 text-[13px] font-semibold text-green-400 before:absolute before:-inset-x-2 before:-inset-y-3 before:content-[''] hover:text-green-300"
               >
                 Open settings <ArrowRight size={14} />
               </button>
@@ -3120,6 +3167,10 @@ export function EngagementPanel({ data }: { data: DashboardData }) {
     }),
     [rows, demo]
   );
+  const kpiFit = useBlockZoom(
+    demo ? ENGAGEMENT_KPI_DEMO_DESIGN_W : ENGAGEMENT_KPI_DESIGN_W
+  );
+  const tableFit = useBlockZoom(ENGAGEMENT_TABLE_DESIGN_W, true);
 
   if (data.launches.length === 0) {
     return (
@@ -3137,14 +3188,18 @@ export function EngagementPanel({ data }: { data: DashboardData }) {
           preview under the demo switch, "—" without it (holders are the one
           real column). */}
       <SectionHeader title="Engagement" demo={demo} />
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5">
+      {/* One 5-tile row at every width (it used to hop 2 → 5 at lg). */}
+      <div ref={kpiFit.ref}>
+      <div style={kpiFit.style} className="grid grid-cols-5 gap-2.5">
         <EngagementKpi icon={<Heart size={14} />} label="Hearts" value={totals.hearts} rgb="251,113,133" />
         <EngagementKpi icon={<MessageCircle size={14} />} label="Replies" value={totals.replies} rgb="96,165,250" />
         <EngagementKpi icon={<Repeat2 size={14} />} label="Reposts" value={totals.reposts} rgb="52,211,153" />
         <EngagementKpi icon={<Megaphone size={14} />} label="Calls" value={totals.calls} rgb="251,191,36" />
         <EngagementKpi icon={<Users size={14} />} label="Holders" value={totals.holders} rgb="167,139,250" real />
       </div>
-      <div className={cn(CARD, "mt-4 divide-y divide-white/[0.05] overflow-hidden")}>
+      </div>
+      <div ref={tableFit.ref} className="mt-4">
+      <div style={tableFit.style} className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
         <div className="grid grid-cols-[1.7fr_1fr_1fr_1fr_1fr_1fr] gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600">
           <span>Token</span>
           <span className="text-right">Hearts</span>
@@ -3179,6 +3234,7 @@ export function EngagementPanel({ data }: { data: DashboardData }) {
             </div>
           </div>
         ))}
+      </div>
       </div>
       <div className="mt-3 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
         <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
