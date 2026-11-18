@@ -194,6 +194,17 @@ function teamWalletShapeCopy(chain: Chain | null): string {
  *  a chain is a matrix flip, not a redesign. */
 const DEFAULT_CHAIN: Chain = "SOLANA";
 
+/* Every range on the console draws a 4 px track (h-1) — and a 4 px box is a
+ * 4 px tap target: the mobile survey (2026-11-18, M21) found taps more than
+ * 6–9 px off the thumb missed. The box is now 28 px tall (12 px of padding
+ * above and below the 4 px content box) and the negative margin hands that
+ * height straight back, so layout does not move. The track is painted on the
+ * content box only (bg-clip-content), and the radius is 2px / 14px so the
+ * content box's own corners come out at 2 px — exactly what rounded-full
+ * gave the 4 px track. Same pixels, a 28 px hit area. */
+const RANGE_TRACK =
+  "-my-3 box-content h-1 w-full appearance-none rounded-[2px/14px] bg-[#2b302b] bg-clip-content py-3 align-[-12px] accent-green-400";
+
 /** Which chains each tab offers (founder 2026-11-08, corrected the same
  *  day): Solana (the default) and Robinhood on every tab; Ethereum, Base
  *  and BNB listed, greyed, unavailable until their create flows unlock.
@@ -1967,7 +1978,7 @@ function NftFields({
           value={royaltyBps}
           onChange={(e) => setRoyaltyBps(Number(e.target.value))}
           aria-label="Creator royalty, basis points"
-          className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+          className={cn(RANGE_TRACK, "cursor-pointer")}
         />
         <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
           Charged on secondary sales, capped at 5%. Set once at creation and
@@ -2259,7 +2270,7 @@ function PresaleFields({
           value={deadlineDays}
           onChange={(e) => setDeadlineDays(Number(e.target.value))}
           aria-label="Days until the raise closes"
-          className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+          className={cn(RANGE_TRACK, "cursor-pointer")}
         />
         <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
           Closes when the cap is hit or after {deadlineDays} day
@@ -2758,7 +2769,7 @@ function LaunchTimer({
         value={hours}
         onChange={(e) => setHours(Number(e.target.value))}
         aria-label="Hours until trading opens"
-        className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+        className={cn(RANGE_TRACK, "cursor-pointer")}
       />
       <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
         {hours === 0
@@ -3137,6 +3148,7 @@ function ContractStep({
                   value={split[k]}
                   disabled={derived || frozen}
                   aria-readonly={derived || undefined}
+                  aria-label={`${label} share of the creator leg`}
                   onChange={(e) => {
                     if (derived || frozen) return;
                     const v = Math.min(max, Math.max(0, Number(e.target.value)));
@@ -3144,7 +3156,7 @@ function ContractStep({
                     setSplit({ ...next, dev: leg - next.team - next.holders });
                   }}
                   className={cn(
-                    "h-1 w-full appearance-none rounded-full bg-[#2b302b] accent-green-400",
+                    RANGE_TRACK,
                     derived ? "cursor-default opacity-70" : "cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                   )}
                 />
@@ -3270,7 +3282,7 @@ function ContractStep({
               value={bigRed.buybackBps}
               onChange={(e) => setBigRed({ ...bigRed, buybackBps: Number(e.target.value) })}
               aria-label="Big Red buyback share"
-              className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+              className={cn(RANGE_TRACK, "cursor-pointer")}
             />
           </div>
         </div>
@@ -3584,7 +3596,7 @@ function MarketingBoltOn({
             value={pct}
             onChange={(e) => setPct(Number(e.target.value))}
             aria-label="Airdrop allocation, percent of supply"
-            className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+            className={cn(RANGE_TRACK, "cursor-pointer")}
           />
           <p className="mt-1 text-[12px] text-[#6f776f]">
             Extra supply minted on top of the billion — ten million per percent.
@@ -3619,7 +3631,7 @@ function MarketingBoltOn({
               value={windowIdx}
               onChange={(e) => setWindowIdx(Number(e.target.value))}
               aria-label="Airdrop window"
-              className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+              className={cn(RANGE_TRACK, "cursor-pointer")}
             />
           </div>
 
