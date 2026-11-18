@@ -1,37 +1,37 @@
 {
-  "recordedAt": "2026-11-15T09:12:20.152Z",
+  "recordedAt": "2026-11-18T00:00:47.577Z",
   "programs": {
     "sigma_launchpad": {
       "so": {
-        "bytes": 1805864,
-        "sha256": "402e44e57ca392018e74a63ab9128b558d54d650bb3885ff60acc452ffa04c65"
+        "bytes": 1872408,
+        "sha256": "e910eb3b230c67f80433de60a694222f66c94997c112ab2da5655cbb3b468d09"
       },
       "idl": {
-        "bytes": 348583,
-        "sha256": "d0944d591519f1330a675d960acff7478ecad34053df164836e704f5cdcd4d06"
+        "bytes": 367093,
+        "sha256": "e8447e51c5f961f7458fcafa8d408d626700f472610ebbbbdc53d449e227c0ca"
       },
       "baselineIdl": {
-        "bytes": 348583,
-        "sha256": "d0944d591519f1330a675d960acff7478ecad34053df164836e704f5cdcd4d06"
+        "bytes": 367093,
+        "sha256": "e8447e51c5f961f7458fcafa8d408d626700f472610ebbbbdc53d449e227c0ca"
       },
-      "deployedCommit": "13b42ee262c754e0aa38db708624ee8940f12791",
-      "recordedAt": "2026-11-07T23:07:41.663Z"
+      "deployedCommit": "c4e6c01d6a613623314f48bfea6563ec05b7ebdf",
+      "recordedAt": "2026-11-18T00:00:47.577Z"
     },
     "sigma_dex": {
       "so": {
-        "bytes": 596232,
-        "sha256": "89106467f30adb5c9bb520c73294f65703727843c939d948c3e060f20a0b0a24"
+        "bytes": 605600,
+        "sha256": "e1ce64e21920504f6a5bae5062f44b3cd1e218728079610b383e62b591e2b7a7"
       },
       "idl": {
-        "bytes": 70486,
-        "sha256": "9d305b44a9fa38276f34c1418a35c64ed67949f96d6312e025f39b045bbf15fd"
+        "bytes": 76515,
+        "sha256": "f34047be4e4ed607be952648f544de2ec498a14605645058c67df1dfe648f185"
       },
       "baselineIdl": {
-        "bytes": 70486,
-        "sha256": "9d305b44a9fa38276f34c1418a35c64ed67949f96d6312e025f39b045bbf15fd"
+        "bytes": 76515,
+        "sha256": "f34047be4e4ed607be952648f544de2ec498a14605645058c67df1dfe648f185"
       },
-      "deployedCommit": "13b42ee262c754e0aa38db708624ee8940f12791",
-      "recordedAt": "2026-11-07T23:07:41.663Z"
+      "deployedCommit": "c4e6c01d6a613623314f48bfea6563ec05b7ebdf",
+      "recordedAt": "2026-11-18T00:00:47.577Z"
     },
     "sigma_zerocap": {
       "so": {
@@ -51,19 +51,19 @@
     },
     "sigma_gold": {
       "so": {
-        "bytes": 342584,
-        "sha256": "a36b92c4fd33361c446e062ca4d1413a62932b0e30c8f173b4d6b5f230b428fd"
+        "bytes": 345720,
+        "sha256": "033bcc7887c9e3564b0a5e5f59ceac95e7fecd6ac71683cbd662eac410143817"
       },
       "idl": {
-        "bytes": 40794,
-        "sha256": "db660b951f2298226a206da0d91c56d6e3672b4514771005b09b7d84f47681f8"
+        "bytes": 44226,
+        "sha256": "79f4e641955887bee7e39abe5e888b035bf48602603dfa81e783faf4c8a471f1"
       },
       "baselineIdl": {
-        "bytes": 40794,
-        "sha256": "db660b951f2298226a206da0d91c56d6e3672b4514771005b09b7d84f47681f8"
+        "bytes": 44226,
+        "sha256": "79f4e641955887bee7e39abe5e888b035bf48602603dfa81e783faf4c8a471f1"
       },
-      "deployedCommit": "13b42ee262c754e0aa38db708624ee8940f12791",
-      "recordedAt": "2026-11-08T02:12:47.889Z"
+      "deployedCommit": "c4e6c01d6a613623314f48bfea6563ec05b7ebdf",
+      "recordedAt": "2026-11-18T00:00:47.577Z"
     },
     "sigma_nft_royalty": {
       "so": {
@@ -96,6 +96,22 @@
       },
       "deployedCommit": "5b44a9ad34abcc650a24dd0cdb4d105b748c9345",
       "recordedAt": "2026-11-15T09:12:20.152Z"
+    },
+    "sigma_fee_sharing": {
+      "so": {
+        "bytes": 278720,
+        "sha256": "bd21b09517916b5f94f7800f26fbf01bdc7937322e24fc18267fad952301ff3e"
+      },
+      "idl": {
+        "bytes": 36779,
+        "sha256": "331f2c29756580bf4cef44e1dc6d95fb4a6f2ea9cb1dc0cefdcae228b0ca6143"
+      },
+      "baselineIdl": {
+        "bytes": 36779,
+        "sha256": "331f2c29756580bf4cef44e1dc6d95fb4a6f2ea9cb1dc0cefdcae228b0ca6143"
+      },
+      "deployedCommit": "c4e6c01d6a613623314f48bfea6563ec05b7ebdf",
+      "recordedAt": "2026-11-18T00:00:47.577Z"
     }
   }
 }

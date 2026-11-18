@@ -135,11 +135,22 @@ const DEPLOYED_COMMIT = "0468e7e3dbb9b0b9d8336defe397d506e0d8281a";
  *  (slot 519865480, sha256 a36b92c4…, 342_584 B, dumped back and matched byte
  *  for byte). Named as 13b42ee2 because that is the commit whose program
  *  sources it carries. NFT royalty remains the 0468e7e3 build. */
+/** 2026-11-17: fee sharing (PR 82, merged with the e2e fixes as PR 83) went
+ *  to devnet in the PR's order — DEX, launchpad (after a 58_040 B extend),
+ *  Gold, then sigma_fee_sharing's first deploy — all built from main
+ *  c4e6c01d, each one-shot deployed through the project RPC with the deploy
+ *  wallet paying and its own upgrade authority signing, each dumped back and
+ *  matched byte for byte: DEX slot 523441275 (sig 3ERbiFmS…, 605_600 B),
+ *  launchpad slot 523441682 (sig 2zEA4rL4…, 1_872_408 B), Gold slot
+ *  523441794 (sig iHwzkkAk…, 345_720 B), sigma_fee_sharing
+ *  EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo slot 523441877
+ *  (sig 4UhDjn33…, 278_720 B, upgrade authority the deploy wallet). */
 const DEPLOYED: Record<string, string> = {
-  sigma_launchpad: "13b42ee262c754e0aa38db708624ee8940f12791",
-  sigma_dex: "13b42ee262c754e0aa38db708624ee8940f12791",
+  sigma_launchpad: "c4e6c01d6a613623314f48bfea6563ec05b7ebdf",
+  sigma_dex: "c4e6c01d6a613623314f48bfea6563ec05b7ebdf",
   sigma_zerocap: "13b42ee262c754e0aa38db708624ee8940f12791",
-  sigma_gold: "13b42ee262c754e0aa38db708624ee8940f12791",
+  sigma_gold: "c4e6c01d6a613623314f48bfea6563ec05b7ebdf",
+  sigma_fee_sharing: "c4e6c01d6a613623314f48bfea6563ec05b7ebdf",
   sigma_nft_royalty: DEPLOYED_COMMIT,
   // First deployed 2026-11-15 (slot 522496240, sig 27DHvyoB…) on the
   // founder's go: the D6 unwind build merged to main as PR 79 (5b44a9ad), its
@@ -172,7 +183,10 @@ const PROGRAMDATA: Record<string, number> = {
   // Raised again 2026-11-06 via `solana program extend … 10240` (the loader
   // refuses smaller extends) for the db12bb06 build, 1_811_064 B: 3_304 B of
   // headroom.
-  sigma_launchpad: 1_814_368,
+  // Raised again 2026-11-17 via `solana program extend … 58040` (signed and
+  // paid by the launchpad's upgrade authority 78YMDp…) for the fee-sharing
+  // build, 1_872_408 B: ZERO headroom again.
+  sigma_launchpad: 1_872_408,
   sigma_dex: 759_344,
   // First deployed 2026-11-07 at exactly its .so (programdata
   // CqWPBws6UqnfSfTpQp9HoxjXhzF95ekHVdMFTuVExV3i, upgrade authority the deploy
@@ -207,6 +221,12 @@ const PROGRAMDATA: Record<string, number> = {
   // `solana program extend Cjne8t7nYrCqqLKsKqRy7MtQsDvZetvUHWsvjLDVCy6f <bytes>`
   // first; raise this figure when that happens, never before.
   sigma_nft_auction: 476_904,
+  // First deployed 2026-11-17 at exactly its .so (upgrade authority the deploy
+  // wallet). ZERO HEADROOM, like every first deploy: the next build that grows
+  // by one byte needs
+  // `solana program extend EkC4tM9q89B3KUw2Z8U4ShY7hYbHmRGwRB6ydg1LtAJo <bytes>`
+  // first; raise this figure when that happens, never before.
+  sigma_fee_sharing: 278_720,
   // Deployed 2026-10-04 at exactly its then .so; the local build is already
   // 824 B larger (SnapshotNotMonotonic 6020 was appended after the deploy), so
   // this row is RED until an extend — a true statement about a build that could
@@ -236,7 +256,9 @@ const PROGRAMDATA: Record<string, number> = {
  *  13b42ee2, so its wire is pinned from the start. */
 /** sigma_nft_auction joined 2026-11-15 with its first deploy: a baseline
  *  exists at 5b44a9ad, so its wire is pinned from the start. */
-const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_zerocap", "sigma_gold", "sigma_nft_royalty", "sigma_nft_auction"];
+/** sigma_fee_sharing joined 2026-11-17 with its first deploy: a baseline
+ *  exists at c4e6c01d, so its wire is pinned from the start. */
+const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_zerocap", "sigma_gold", "sigma_nft_royalty", "sigma_nft_auction", "sigma_fee_sharing"];
 
 /** Deployed and capacity-checked but outside wire parity: everything in
  *  PROGRAMDATA that PROGRAMS does not cover. DERIVED, so a program added to the
