@@ -62,6 +62,7 @@ export function detect(bars: Bar[]): Detection[] {
       ],
     ];
     const edge = dir === 1 ? top : bottom;
+    const name = dir === 1 ? "Bull flag" : "Bear flag";
     const zoneEnd = t(Math.min(last, c + flag * 2));
     out.push({
       id: dir === 1 ? "bull-flag" : "bear-flag",
@@ -89,10 +90,11 @@ export function detect(bars: Bar[]): Detection[] {
         },
       ],
       why: [
-        `A ${(bestMove * 100).toFixed(1)}% ${dir === 1 ? "run up" : "drop"} over ${pole} candles forms the pole.`,
-        `Price then paused in a tight channel ${dir === 1 ? "drifting down" : "drifting up"} against the move.`,
-        `The pause held ${Math.round((1 - (rest.hi - rest.lo) / height) * 100)}% of the pole's range.`,
-        "The zones project the pole's height from the channel edge.",
+        dir === 1
+          ? `${name}: ${(bestMove * 100).toFixed(1)}% run-up over ${pole} candles from the pole.`
+          : `${name}: ${(bestMove * 100).toFixed(1)}% drop over ${pole} candles, consolidating below the breakdown.`,
+        `${name}: ${c - b}-candle pause in a channel drifting ${dir === 1 ? "down" : "up"} against the move, ${Math.round(((rest.hi - rest.lo) / height) * 100)}% as tall as the pole.`,
+        `${name}: zones project the pole's ${((height / bars[a].close) * 100).toFixed(1)}% height from the channel edge.`,
       ],
     });
   }
@@ -155,10 +157,9 @@ export function detect(bars: Bar[]): Detection[] {
           },
         ],
         why: [
-          `A rounded low over ${w} candles with both rims within ${((Math.abs(bars[a].high - bars[b].high) / rim) * 100).toFixed(1)}% of each other.`,
-          `The cup is ${((depth / rim) * 100).toFixed(1)}% deep.`,
-          "A shallow pullback after the right rim forms the handle.",
-          "The zones project the cup's depth from the rim.",
+          `Cup and handle: ${((depth / rim) * 100).toFixed(1)}% deep rounded base over ${w} candles, rims within ${((Math.abs(bars[a].high - bars[b].high) / rim) * 100).toFixed(1)}% of each other.`,
+          `Cup and handle: ${(((rim - dip) / rim) * 100).toFixed(1)}% pullback over ${c - b} candles after the right rim forms the handle.`,
+          `Cup and handle: zones project the cup's ${((depth / rim) * 100).toFixed(1)}% depth from the rim.`,
         ],
       });
     }
@@ -184,9 +185,8 @@ export function detect(bars: Bar[]): Detection[] {
       outline: [],
       zones: [],
       why: [
-        `${ups} of the last ${w} candles closed ${bullish ? "up" : "at or above their open"}.`,
-        `Price moved ${(drift * 100).toFixed(1)}% across that window.`,
-        "Sentiment reads candle balance only. It does not forecast price.",
+        `${bullish ? "Bullish" : "Bearish"} sentiment: ${bullish ? ups : w - ups} of the last ${w} candles closed ${bullish ? "up" : "down"}, a ${(drift * 100).toFixed(1)}% move across the window.`,
+        `${bullish ? "Bullish" : "Bearish"} sentiment: reads candle balance only. It does not forecast price.`,
       ],
     });
   }

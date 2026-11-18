@@ -16,24 +16,51 @@ export interface TradeDraft {
 export interface CheckContext {
   bars: Bar[];
   detections: Detection[];
-  /** Scheduled events for this market, hours from now. MOCK in this pass. */
-  events: { label: string; inHours: number }[];
-  /** The user's recent closed trades on this market, newest first. MOCK. */
-  recent: { side: "buy" | "sell"; pnl: number }[];
+  /** Scheduled events for this market, hours from now. null = no source, so
+   *  the news check is reported as not checked. */
+  events: { label: string; inHours: number }[] | null;
+  /** The user's recent closed trades on this market, newest first. null = no
+   *  source, so the revenge-trade check is reported as not checked. */
+  recent: { side: "buy" | "sell"; pnl: number }[] | null;
 }
 
 export interface CheckItem {
   key: string;
   label: string;
-  pass: boolean;
+  /** null = not checked: there is no data source for it on this surface. An
+   *  unchecked item never fails the ticket and never earns its weight. */
+  pass: boolean | null;
   detail: string;
+  /** Share of the confidence figure this check carries. The seven sum to 100. */
+  weight: number;
 }
 
 export interface CheckResult {
   verdict: "PASS" | "NO TRADE";
   reason: string;
   items: CheckItem[];
+  /** CONFIDENCE, 0–100: the weights of the checks that passed, added up.
+   *  It measures how complete the ticket's risk plan is. It is not a win
+   *  probability and not a historical hit rate. */
+  confidence: number;
+  /** Reward-to-risk of the ticket, or null without a valid stop and target. */
+  ratio: number | null;
+  checked: number;
 }
+
+/** How much each check protects the trade. Sums to 100. */
+export const CHECK_WEIGHTS = {
+  stop: 20,
+  ratio: 20,
+  wrong: 15,
+  trend: 15,
+  news: 10,
+  revenge: 10,
+  level: 10,
+} as const;
+
+export const CONFIDENCE_DEFINITION =
+  "Share of the seven checks passed, weighted by how much each one protects the trade. Not a win probability.";
 
 // Biggest-reason order when several checks fail.
 const SEVERITY = ["stop", "ratio", "wrong", "trend", "news", "revenge", "level"];
@@ -69,14 +96,15 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
   const ratio = risk && reward != null && reward > 0 ? reward / risk : null;
 
   // 6. Major news in the next 24 hours.
-  const news = ctx.events.find((e) => e.inHours <= 24);
+  const news = ctx.events?.find((e) => e.inHours <= 24);
 
   // 7. Revenge trade — the last two closed trades were losses on this side.
-  const lastTwo = ctx.recent.slice(0, 2);
+  const lastTwo = ctx.recent?.slice(0, 2) ?? [];
   const revenge =
     lastTwo.length === 2 && lastTwo.every((t) => t.side === draft.side && t.pnl < 0);
 
-  const items: CheckItem[] = [
+  const items: CheckItem[] = (
+    [
     {
       key: "trend",
       label: "With the trend",
@@ -119,25 +147,42 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
     {
       key: "news",
       label: "No major news in 24h",
-      pass: !news,
-      detail: news ? `${news.label} in ${news.inHours}h.` : "Nothing scheduled in the next 24 hours.",
+      pass: ctx.events == null ? null : !news,
+      detail:
+        ctx.events == null
+          ? "Not checked — no events feed yet."
+          : news
+            ? `${news.label} in ${news.inHours}h.`
+            : "Nothing scheduled in the next 24 hours.",
     },
     {
       key: "revenge",
       label: "Not a revenge trade",
-      pass: !revenge,
-      detail: revenge
-        ? `Your last two ${long ? "longs" : "shorts"} here closed at a loss.`
-        : "No streak of recent losses on this side.",
+      pass: ctx.recent == null ? null : !revenge,
+      detail:
+        ctx.recent == null
+          ? "Not checked — no trade history yet."
+          : revenge
+            ? `Your last two ${long ? "longs" : "shorts"} here closed at a loss.`
+            : "No streak of recent losses on this side.",
     },
-  ];
+    ] as Omit<CheckItem, "weight">[]
+  ).map((i) => ({ ...i, weight: CHECK_WEIGHTS[i.key as keyof typeof CHECK_WEIGHTS] }));
 
   const failed = items
-    .filter((i) => !i.pass)
+    .filter((i) => i.pass === false)
     .sort((a, b) => SEVERITY.indexOf(a.key) - SEVERITY.indexOf(b.key));
+  const checked = items.filter((i) => i.pass != null).length;
   return {
     verdict: failed.length ? "NO TRADE" : "PASS",
-    reason: failed[0]?.detail ?? "All seven checks passed.",
+    reason:
+      failed[0]?.detail ??
+      (checked === items.length
+        ? "All seven checks passed."
+        : `All ${checked} checks that could be run passed.`),
     items,
+    confidence: items.reduce((sum, i) => sum + (i.pass ? i.weight : 0), 0),
+    ratio,
+    checked,
   };
 }

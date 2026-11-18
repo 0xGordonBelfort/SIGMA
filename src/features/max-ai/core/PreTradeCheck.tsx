@@ -2,9 +2,10 @@
 // Pre-trade check card. A green PASS or red NO TRADE badge, the single biggest
 // reason, and the seven checks. It grades the ticket the user wrote — it does
 // not suggest a trade and it never blocks the confirm step.
-import { Check, X } from "lucide-react";
+import { Check, Minus, X } from "lucide-react";
 import { cn } from "../host";
 import { MICRO } from "../tokens";
+import { ConfidenceWheel } from "./ConfidenceWheel";
 import { Disclaimer } from "./MaxAiToggle";
 import type { CheckResult } from "./riskCheck";
 
@@ -40,16 +41,27 @@ export function PreTradeCheck({
       <p className={cn("mt-1.5 font-semibold text-white", compact ? "text-[11.5px]" : "text-[12.5px]")}>
         {result.reason}
       </p>
-      <ul className={cn("mt-2", compact ? "space-y-1" : "space-y-1.5")}>
+      <ConfidenceWheel result={result} size={compact ? 44 : 52} className="mt-2.5" />
+      <ul className={cn("mt-3", compact ? "space-y-1" : "space-y-1.5")}>
         {result.items.map((i) => (
           <li key={i.key} className="flex items-start gap-2">
             <span
               className={cn(
                 "mt-px flex h-4 w-4 shrink-0 items-center justify-center rounded-full",
-                i.pass ? "bg-green-500/[0.16] text-green-300" : "bg-[#fb7185]/[0.16] text-[#fb7185]"
+                i.pass == null
+                  ? "bg-[#1e221e] text-[#8b938b]"
+                  : i.pass
+                    ? "bg-green-500/[0.16] text-green-300"
+                    : "bg-[#fb7185]/[0.16] text-[#fb7185]"
               )}
             >
-              {i.pass ? <Check size={10} strokeWidth={3} /> : <X size={10} strokeWidth={3} />}
+              {i.pass == null ? (
+                <Minus size={10} strokeWidth={3} />
+              ) : i.pass ? (
+                <Check size={10} strokeWidth={3} />
+              ) : (
+                <X size={10} strokeWidth={3} />
+              )}
             </span>
             <span className="min-w-0">
               <span className="block text-[12px] font-bold text-white">{i.label}</span>
