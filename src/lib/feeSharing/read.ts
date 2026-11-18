@@ -125,6 +125,11 @@ export interface FeeSharingView {
     config: bigint;
     /** The sum of the three — what `distribute_creator_fees_v2` would divide. */
     distributable: bigint;
+    /** True when `distributable` is rounding dust: every shareholder's floored
+     *  share of it is 0 lamports (`splitsToNothing`), so a distribution would
+     *  divide it into nothing and leave it where it is. A round always leaves
+     *  up to (shareholders − 1) such lamports in the config. */
+    belowSplit: boolean;
     /** Earmarked for shareholders a past distribution could not pay; paid to
      *  them, and only them, the first time they can be. */
     owed: bigint;
@@ -245,6 +250,7 @@ export async function readFeeSharingView(connection: Connection, mint: PublicKey
       dexVault,
       config: inConfig,
       distributable: launchpadVault + dexVault + inConfig,
+      belowSplit: splitsToNothing(launchpadVault + dexVault + inConfig, config.shareholders),
       owed,
     };
   }
@@ -261,6 +267,51 @@ export async function readFeeSharingView(connection: Connection, mint: PublicKey
     balances,
     walletRentFloor: rent0,
   };
+}
+
+/**
+ * True when a distribution of `distributable` would give EVERY shareholder 0
+ * lamports of new money — math.rs `share_of` (`distributable × share_bps /
+ * 10_000`, floored) is 0 for each share, so `dues` adds nothing to any
+ * earmark and all of it stays in the config as dust. Zero counts as nothing
+ * too. Pure: the panel and the hook judge "too small to split" with it, and
+ * never as a fault of any wallet.
+ */
+export function splitsToNothing(distributable: bigint, shareholders: readonly { shareBps: number }[]): boolean {
+  return shareholders.every((s) => (distributable * BigInt(s.shareBps)) / BigInt(SHARE_BPS_TOTAL) === 0n);
+}
+
+/** The smallest amount `formatFeeSol` prints with the usual four decimals. */
+const FEE_SOL_FOUR_DECIMALS = 100_000n; // 0.0001 SOL
+
+/**
+ * Lamports as SOL for the fee sharing figures. From 0.0001 SOL up it reads
+ * exactly like `formatSol` (four decimals, truncated, trailing zeros
+ * dropped). Below that — a real payout of a few tens of thousands of
+ * lamports, or rounding dust — it keeps three significant digits instead of
+ * collapsing to "<0.0001 SOL": 66,782 lamports → "0.0000668 SOL", 1 lamport →
+ * "0.000000001 SOL".
+ */
+export function formatFeeSol(lamports: bigint): string {
+  const negative = lamports < 0n;
+  const abs = negative ? -lamports : lamports;
+  const sign = negative ? "-" : "";
+  if (abs === 0n) return "0 SOL";
+  if (abs < FEE_SOL_FOUR_DECIMALS) {
+    const digits = abs.toString().length; // 1..5
+    const step = digits > 3 ? 10n ** BigInt(digits - 3) : 1n;
+    const rounded = ((abs + step / 2n) / step) * step;
+    if (rounded < FEE_SOL_FOUR_DECIMALS) {
+      const decimals = 9 - (digits - 3 > 0 ? digits - 3 : 0);
+      const frac = rounded.toString().padStart(9, "0").slice(0, decimals).replace(/0+$/, "");
+      return `${sign}0.${frac} SOL`;
+    }
+    // 99,950+ lamports round up to the four-decimal floor itself.
+    return `${sign}0.0001 SOL`;
+  }
+  const whole = abs / 1_000_000_000n;
+  const frac = (abs % 1_000_000_000n).toString().padStart(9, "0").slice(0, 4).replace(/0+$/, "");
+  return `${sign}${whole.toLocaleString("en-US")}${frac ? `.${frac}` : ""} SOL`;
 }
 
 /** One shareholder the lock would be refused for, and why. */
@@ -347,6 +398,11 @@ export interface DistributionPreview {
   wouldPayWallets: number;
   /** Lamports that would stay earmarked for wallets that cannot be paid. */
   wouldHold: bigint;
+  /** The new money is rounding dust (`splitsToNothing`): no shareholder's
+   *  share of it reaches 1 lamport, so a round adds nothing to anyone. When
+   *  nothing is held either, "nothing payable" means "too small to split",
+   *  never "the wallets cannot receive it". */
+  belowSplit: boolean;
 }
 
 /**
@@ -392,6 +448,7 @@ export async function previewDistribution(connection: Connection, view: FeeShari
     wouldPay: paid.reduce((a, e) => a + e.due, 0n),
     wouldPayWallets: paid.length,
     wouldHold: entries.filter((e) => !e.payable).reduce((a, e) => a + e.due, 0n),
+    belowSplit: splitsToNothing(distributable, shareholders),
   };
 }
 
