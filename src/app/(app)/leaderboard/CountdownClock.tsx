@@ -2,7 +2,13 @@
 
 // Doomsday digital clock counting down to the airdrop.
 // Black-and-white aesthetic — fixed-width digits, hairline border boxes.
-import { useEffect, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 
 // April 13, 2028 at 7 PM Eastern.
 // In April, US Eastern is on EDT (UTC-4), so 7 PM EDT = 23:00 UTC.
@@ -31,6 +37,42 @@ function diff(now: Date): Parts {
   return { days, hours, minutes, seconds, done: false };
 }
 
+/** Design width (px) of the md clock: four cells wide enough for the 3-digit
+ *  day count at 36px and the SECONDS label at 10px tracking-widest. At or
+ *  above it the grid stays fluid (up to max-w-md) exactly as before. */
+const MD_DESIGN_W = 420;
+/** The sm clock's design width — same rule, its own smaller cells. */
+const SM_DESIGN_W = 300;
+
+/** ONE scale factor for the whole clock (app-wide responsive rule: the same
+ *  design, smaller — never a re-flow). Below the design width the grid keeps
+ *  its design width and zooms by k = w / designW, so the digits, labels,
+ *  gaps, padding, radii and the cell height all shrink together and nothing
+ *  spills past a cell border. `--hair` divides the 1px cell border back by k
+ *  so the hairline stays 1px. */
+function useClockZoom(designW: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      const next = w > 0 && w < designW ? Math.max(0.5, w / designW) : 1;
+      setK((prev) => (Math.abs(prev - next) > 0.001 ? next : prev));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [designW]);
+  const style: CSSProperties | undefined =
+    k < 1
+      ? ({ width: designW, zoom: k, "--hair": `${1 / k}px` } as CSSProperties)
+      : undefined;
+  return { ref, style };
+}
+
 export function CountdownClock({
   variant = "bitcoin",
   size = "md",
@@ -51,6 +93,7 @@ export function CountdownClock({
   size?: "md" | "sm";
 } = {}) {
   const [parts, setParts] = useState<Parts>(() => diff(new Date()));
+  const fit = useClockZoom(size === "sm" ? SM_DESIGN_W : MD_DESIGN_W);
 
   useEffect(() => {
     const id = setInterval(() => setParts(diff(new Date())), 1000);
@@ -83,11 +126,15 @@ export function CountdownClock({
   }
 
   return (
+    // Measuring box: the grid inside may be zoomed, so the available width
+    // is read from this unzoomed wrapper.
+    <div ref={fit.ref} className="max-w-md mx-auto">
     <div
+      style={fit.style}
       className={
         size === "sm"
-          ? "grid grid-cols-4 gap-1.5 max-w-md mx-auto"
-          : "grid grid-cols-4 gap-3 max-w-md mx-auto"
+          ? "grid grid-cols-4 gap-1.5"
+          : "grid grid-cols-4 gap-3"
       }
     >
       <Cell
@@ -115,6 +162,7 @@ export function CountdownClock({
         variant={variant}
         size={size}
       />
+    </div>
     </div>
   );
 }
@@ -150,7 +198,9 @@ function Cell({
           : isOutline
             ? "rounded-xl border border-green-500/60 bg-ink-800 text-center"
             : "rounded-xl border border-ink-400 bg-ink-800 text-center") +
-        (isSm ? " px-1.5 py-2" : " p-3 rounded-2xl")
+        (isSm ? " px-1.5 py-2" : " p-3 rounded-2xl") +
+        // 1px at any zoom (the clock sets --hair = 1/k when it scales).
+        " [border-width:var(--hair,1px)]"
       }
       style={
         isBitcoin
@@ -171,8 +221,12 @@ function Cell({
         // flash a placeholder on every load.
         suppressHydrationWarning
         className={
-          "font-extrabold tabular-nums tracking-wider leading-none " +
-          (isSm ? "text-2xl" : "text-3xl sm:text-4xl") +
+          "font-extrabold tabular-nums tracking-wider " +
+          // One design size; phones get it through the clock's zoom, not a
+          // breakpoint hop (was text-3xl sm:text-4xl).
+          // leading-10 on md: the old sm:text-4xl's 40px line box beat
+          // leading-none from its media query, so 40px IS the design height.
+          (isSm ? "text-2xl leading-none" : "text-4xl leading-10") +
           " " +
           (isBitcoin ? "text-green-400" : "text-white")
         }

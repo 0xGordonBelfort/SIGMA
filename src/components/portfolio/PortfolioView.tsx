@@ -9,7 +9,14 @@
 // count (passed from the server shell). The holdings / LP / activity sections are
 // the demo fallback until their read layers land — flagged with a "Preview data"
 // chip per the agreed plan. No funds move here; Deposit hands off to the wallet.
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -69,6 +76,85 @@ const ALLOC_COLORS = {
   positions: "45,212,191",
 } as const;
 
+/** ONE scale factor per block (app-wide responsive rule: the same design,
+ *  smaller — never a breakpoint re-flow). `outerRef` goes on an unzoomed
+ *  full-width measuring box, `innerRef` + `style` on the block inside it.
+ *  The block's design width comes from its OWN content (`measureDesign`,
+ *  read in unzoomed px — offsetWidth ignores an ancestor's zoom), so a long
+ *  real figure widens the design instead of overflowing its tile. Under that
+ *  width the block keeps its design width and zooms by k = available / design
+ *  (CSS zoom scales type, gaps, padding, radii, icons and the block height
+ *  together, so the aspect holds). `--hair` divides the 1px borders back by k
+ *  so hairlines stay 1px. At or above the design width nothing changes —
+ *  desktop renders exactly as before. Below the floor the block stops
+ *  shrinking and `clipped` lets the measuring box scroll sideways rather than
+ *  cut the last tile off. */
+function useRowZoom(measureDesign: (inner: HTMLDivElement) => number) {
+  const outerRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState({ k: 1, designW: 0, clipped: false });
+  useLayoutEffect(() => {
+    const outer = outerRef.current;
+    const inner = innerRef.current;
+    if (!outer || !inner) return;
+    const measure = () => {
+      const avail = outer.clientWidth;
+      const designW = Math.ceil(measureDesign(inner));
+      const k =
+        avail > 0 && designW > avail ? Math.max(0.4, avail / designW) : 1;
+      const clipped = k < 1 && designW * k > avail + 0.5;
+      setFit((prev) =>
+        Math.abs(prev.k - k) > 0.001 ||
+        prev.designW !== designW ||
+        prev.clipped !== clipped
+          ? { k, designW, clipped }
+          : prev
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(outer);
+    ro.observe(inner);
+    inner
+      .querySelectorAll<HTMLElement>("[data-fit-measure]")
+      .forEach((el) => ro.observe(el));
+    return () => ro.disconnect();
+  }, [measureDesign]);
+  const { k, designW, clipped } = fit;
+  const style: CSSProperties | undefined =
+    k < 1
+      ? ({ width: designW, zoom: k, "--hair": `${1 / k}px` } as CSSProperties)
+      : undefined;
+  return { outerRef, innerRef, style, clipped };
+}
+
+/** Header row (wordmark + wallet chip + refresh) on one line: its design
+ *  width is the wordmark, the 12px gap and the chip cluster at their natural
+ *  widths — whatever the chip currently says ("Not connected" or an
+ *  address) — so it only zooms when the row genuinely does not fit. */
+function headerDesignW(inner: HTMLDivElement): number {
+  let w = 0;
+  inner
+    .querySelectorAll<HTMLElement>(":scope > [data-fit-measure]")
+    .forEach((el) => (w += el.offsetWidth));
+  return w + 12;
+}
+
+/** The five KPI tiles in one row (the desktop arrangement). Each tile must
+ *  hold the widest of the five figures on one line, so the row's design width
+ *  is five of those tiles (figure + 2×12px padding + 2×1px border) plus four
+ *  8px gaps — never less than 600px, the width the "—" placeholders and the
+ *  labels need. A "$123,456" or a 7-digit diamond count therefore widens the
+ *  design (smaller k) instead of running into the next tile. */
+const KPI_MIN_DESIGN_W = 600;
+function kpiDesignW(inner: HTMLDivElement): number {
+  let widest = 0;
+  inner
+    .querySelectorAll<HTMLElement>("[data-fit-measure]")
+    .forEach((el) => (widest = Math.max(widest, el.offsetWidth)));
+  return Math.max(KPI_MIN_DESIGN_W, 5 * (widest + 24 + 2) + 4 * 8);
+}
+
 export function PortfolioView({
   data,
   creator,
@@ -109,6 +195,8 @@ export function PortfolioView({
   // anyone who has never launched a token.
   const [mode, setMode] = useState<DashboardMode>("holdings");
   const [tab, setTab] = useState<PortfolioTab>("overview");
+  const headerFit = useRowZoom(headerDesignW);
+  const kpiFit = useRowZoom(kpiDesignW);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   // Fallback when Privy's on-ramp refuses: the send-crypto address sheet.
   const [fundOpen, setFundOpen] = useState(false);
@@ -561,8 +649,19 @@ export function PortfolioView({
     <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4">
       <div className="mx-auto max-w-[1280px]">
       {/* ── Header row: wordmark + live wallet chip ── */}
-      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex shrink-0 items-center gap-2.5">
+      {/* Measuring box; the row inside zooms by k when the wordmark + chip
+          cluster no longer fit side by side, so the wallet chip stays on the
+          wordmark's line instead of wrapping. */}
+      <div
+        ref={headerFit.outerRef}
+        className={cn("mb-3", headerFit.clipped && "overflow-x-auto")}
+      >
+      <div
+        ref={headerFit.innerRef}
+        style={headerFit.style}
+        className="flex items-center gap-x-3 gap-y-2"
+      >
+        <div data-fit-measure className="flex shrink-0 items-center gap-2.5">
           <span className="grid h-9 w-9 place-items-center avatar-square bg-green-400/15 text-green-300">
             <Wallet size={20} />
           </span>
@@ -571,12 +670,12 @@ export function PortfolioView({
               hub too. The ROUTE is still /portfolio; only the label moved. */}
           <h1 className="text-[22px] font-black tracking-[0.04em] text-white">Dashboard</h1>
         </div>
-        <div className="ml-auto flex items-center gap-2.5">
+        <div data-fit-measure className="ml-auto flex shrink-0 items-center gap-2.5">
           <button
             type="button"
             onClick={copyAddr}
             disabled={!address}
-            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#232723] px-3 text-[13px] font-semibold text-ink-300 transition-colors hover:bg-[#1e221e] disabled:cursor-default disabled:opacity-70"
+            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#232723] [border-width:var(--hair,1px)] px-3 text-[13px] font-semibold text-ink-300 transition-colors hover:bg-[#1e221e] disabled:cursor-default disabled:opacity-70"
           >
             <Wallet size={15} className="text-ink-400" />
             <span className="tabular-nums">{shortAddr}</span>
@@ -601,11 +700,12 @@ export function PortfolioView({
               void positions.refresh();
             }}
             aria-label="Refresh balances"
-            className="grid h-9 w-9 place-items-center rounded-xl border border-[#232723] text-ink-300 transition-colors hover:bg-[#1e221e]"
+            className="grid h-9 w-9 place-items-center rounded-xl border border-[#232723] [border-width:var(--hair,1px)] text-ink-300 transition-colors hover:bg-[#1e221e]"
           >
             <RefreshCw size={16} />
           </button>
         </div>
+      </div>
       </div>
 
       {/* ── Holdings ⇄ Creator ── the top-level scope for the merged
@@ -762,7 +862,19 @@ export function PortfolioView({
       )}
 
       {/* ── KPI tiles ── */}
-      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+      {/* One row of five at every width (was 2→3→5 by breakpoint, which left
+          a lone Collectibles tile on phones); when the row's design width
+          (five tiles each wide enough for the widest figure) does not fit,
+          the row zooms by k instead. */}
+      <div
+        ref={kpiFit.outerRef}
+        className={cn("mb-3", kpiFit.clipped && "overflow-x-auto")}
+      >
+      <div
+        ref={kpiFit.innerRef}
+        style={kpiFit.style}
+        className="grid grid-cols-[repeat(5,minmax(0,1fr))] gap-2"
+      >
         <KpiTile
           accent
           label="Liquid · USD + SOL"
@@ -830,6 +942,7 @@ export function PortfolioView({
           }
           subClass="text-amber-400"
         />
+      </div>
       </div>
 
       {/* ── Tabs ── */}
@@ -1027,12 +1140,13 @@ function KpiTile({
   return (
     <div
       className={cn(
-        "rounded-xl border bg-[#151815] p-3",
+        "min-w-0 rounded-xl border [border-width:var(--hair,1px)] bg-[#151815] p-3",
         accent ? "border-green-400/25 bg-[#151815]" : "border-[#232723]"
       )}
     >
       <div className="truncate text-[11px] text-ink-500">{label}</div>
       <div
+        data-fit-measure
         className={cn(
           // 19 -> 25px, +33% (founder 2026-10-11) — Liquid, Token holdings,
           // LP positions, Green Diamonds, Collectibles, all five through this
@@ -1040,7 +1154,11 @@ function KpiTile({
           // default line box fit inside the tile's padding, at 25px it does
           // not and every tile would grow ~6px. The tiles stay the size they
           // are; only the figures grow.
-          "mt-1 flex items-center gap-1 text-[25px] font-extrabold leading-none tabular-nums",
+          // w-max + nowrap: the figure is one line at its natural width (it
+          // is left-aligned, so nothing moves) and that width is what the
+          // row's k is derived from — a long figure never wraps or crosses
+          // into the next tile.
+          "mt-1 flex w-max items-center gap-1 whitespace-nowrap text-[25px] font-extrabold leading-none tabular-nums",
           valueClass ?? "text-white"
         )}
       >
