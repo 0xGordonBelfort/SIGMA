@@ -9,7 +9,7 @@
 // otherwise, flagged "Preview data". Earnings + Big Red pot are demo until their
 // read layers land, and the Big Red controls are captured-intent only (the program
 // is not wired to the app yet). No funds move here.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -24,7 +24,7 @@ import { formatUsd, formatCompactUsd, formatPct, deltaColor } from "@/lib/portfo
 import type { DashboardData } from "@/lib/dashboard/types";
 import type { MembershipDemo } from "@/components/wallet/PanelMembershipTab";
 import type { CreatorSubsState } from "@/app/(app)/settings/CreatorSubsCard";
-import { DashboardTabs, type DashboardTab } from "./DashboardTabs";
+import { DashboardTabs, isDashboardTab, type DashboardTab } from "./DashboardTabs";
 import { ContractFamiliesPanel } from "./ContractFamiliesPanel";
 import {
   OverviewPanel,
@@ -38,6 +38,47 @@ import {
   BigRedPanel,
   LiquidityPanel,
 } from "./DashboardPanels";
+
+// ⚠️ A MANAGE CLICK MUST NEVER BE LOST OR SILENTLY REPLACED (PR 82 e2e,
+// 2026-11-17). "Manage $E2EF" clicked before the page hydrated did nothing —
+// the button had no handler yet — and the Big Red tab, opened by hand a moment
+// later, showed the NEWEST launch ($E2EG's 60/40 list) instead of the coin the
+// creator asked for. Two fixes, both standalone-only (embedded, /portfolio
+// mounts this hub after a mode click, long after hydration, and owns its URL):
+//
+//   1. The selection lives in the URL — /dashboard?tab=bigred&mint=<mint> —
+//      restored on mount and written back on every change, so a deep link,
+//      a reload or Back lands on the token that was picked.
+//   2. Until React hydrates, a tiny inline listener (CAPTURE_SCRIPT) records
+//      clicks on "Manage <ticker>" and on the section tabs; the mount effect
+//      replays the last one. The listener is removed on hydration.
+//
+// The window keys the inline script shares with the mount effect.
+const PENDING_KEY = "__sigmaDashPending";
+const CAPTURE_KEY = "__sigmaDashCapture";
+type PendingNav = { tab?: string; mint?: string };
+
+/** Tabs that render ONE token — the only ones whose URL carries ?mint. */
+const PER_TOKEN_TABS: ReadonlySet<DashboardTab> = new Set(["bigred", "gold", "liquidity"]);
+
+/** Built per render from the creator's launches: aria-label → mint. The
+ *  Manage button is labelled `Manage ${ticker}` (DashboardPanels LaunchRow);
+ *  a ticker two launches share is dropped rather than guessed at, so an
+ *  ambiguous early click falls back to "nothing happened" — never the wrong
+ *  coin. */
+function captureScript(launches: DashboardData["launches"]): string {
+  const counts = new Map<string, number>();
+  for (const l of launches) counts.set(l.ticker, (counts.get(l.ticker) ?? 0) + 1);
+  const byLabel: Record<string, string> = {};
+  for (const l of launches) {
+    if (counts.get(l.ticker) === 1) byLabel[`Manage ${l.ticker}`] = l.mint;
+  }
+  // JSON in a <script>: escape "<" so a ticker can never close the tag.
+  const map = JSON.stringify(byLabel).replace(/</g, "\\u003c");
+  return `(function(){var w=window;if(w.${CAPTURE_KEY})return;var M=${map};var f=function(e){var t=e.target;if(!t||!t.closest||!t.closest("[data-dash-root]"))return;var b=t.closest("[data-dash-tab],button[aria-label]");if(!b)return;var p=w.${PENDING_KEY}||{};var k=b.getAttribute("data-dash-tab");if(k){w.${PENDING_KEY}={tab:k,mint:p.mint};return;}var m=M[b.getAttribute("aria-label")];if(m)w.${PENDING_KEY}={tab:"bigred",mint:m};};w.${CAPTURE_KEY}=f;document.addEventListener("click",f,true);})();`;
+}
+
+const noopSubscribe = () => () => {};
 
 export function DashboardView({
   data,
@@ -92,6 +133,46 @@ export function DashboardView({
     setTab("bigred");
   };
 
+  // true on the server AND during hydration (React uses the server snapshot
+  // there), false afterwards and on a client-side navigation. The capture
+  // script therefore ships in the server HTML, hydrates without a mismatch,
+  // and is never created on the client (React would not run it anyway).
+  const preHydration = useSyncExternalStore(noopSubscribe, () => false, () => true);
+
+  // Restore: a click captured before hydration wins (it is the newer intent),
+  // then the URL. A mint that is not one of this creator's launches is
+  // ignored — the panels' own fallback stays visible, never a phantom coin.
+  useEffect(() => {
+    if (embedded) return;
+    const w = window as unknown as Record<string, unknown>;
+    const capture = w[CAPTURE_KEY] as EventListener | undefined;
+    if (capture) document.removeEventListener("click", capture, true);
+    delete w[CAPTURE_KEY];
+    const pending = w[PENDING_KEY] as PendingNav | undefined;
+    delete w[PENDING_KEY];
+    const q = new URLSearchParams(window.location.search);
+    const nextTab = pending?.tab ?? q.get("tab");
+    const nextMint = pending?.mint ?? q.get("mint");
+    if (nextMint && data.launches.some((l) => l.mint === nextMint)) setSelected(nextMint);
+    if (isDashboardTab(nextTab)) setTab(nextTab);
+    // Mount-only: later changes flow the other way (state → URL, below).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Write the selection back so reload / Back / a copied link keep it.
+  // replaceState, not push: switching tabs is not navigation.
+  useEffect(() => {
+    if (embedded) return;
+    const url = new URL(window.location.href);
+    if (tab === "overview") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", tab);
+    if (PER_TOKEN_TABS.has(tab) && selected) url.searchParams.set("mint", selected);
+    else url.searchParams.delete("mint");
+    if (url.href !== window.location.href) {
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }, [embedded, tab, selected]);
+
   const createToken = (
     <Link
       href="/launchpad"
@@ -111,6 +192,7 @@ export function DashboardView({
     // Embedded, the HOST already painted it; painting again would double the
     // padding and stripe the column.
     <div
+      data-dash-root=""
       className={
         embedded
           ? "contents"
@@ -118,6 +200,9 @@ export function DashboardView({
       }
     >
       <div className={embedded ? "contents" : "mx-auto max-w-[1280px]"}>
+      {!embedded && preHydration ? (
+        <script dangerouslySetInnerHTML={{ __html: captureScript(data.launches) }} />
+      ) : null}
       {/* ── Header row ── Standalone only: embedded, the host owns the <h1>
           and the icon disc, and a second h1 would both duplicate the visible
           title and break the document outline. The CTA survives either way. */}
