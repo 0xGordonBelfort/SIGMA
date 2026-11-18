@@ -20,7 +20,7 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   Check,
@@ -161,6 +161,21 @@ export function SigmaWalletSection({
     return value.toFixed(precision).replace(/\.?0+$/, "") || "0";
   }
 
+  // One scale factor for the balance tiles + action row (the app-wide
+  // "same design, smaller" rule): measured against the composition's own
+  // natural width, never a breakpoint. k = 1 on desktop, so nothing changes
+  // there; on a phone the whole block shrinks together instead of clipping
+  // the balance and wrapping the label and button copy.
+  const fit = useWalletBlockScale();
+  const k = fit.k;
+  const px = (design: number) => design * k;
+  const btnStyle = {
+    height: px(40),
+    paddingInline: px(20),
+    gap: px(8),
+    fontSize: textPx(14, k),
+  };
+
   return (
     <section aria-labelledby="sigma-wallet-heading" className="space-y-3">
       {/* Heading + supporting copy. The Sigma mark sits inline with
@@ -195,8 +210,10 @@ export function SigmaWalletSection({
           a shimmering skeleton bar in place of the balance so the
           user sees the wallet is actively loading rather than a
           confusing dash placeholder. */}
-      <div className="grid grid-cols-2 gap-3">
+      <div ref={fit.ref}>
+      <div className="grid grid-cols-2" style={{ gap: px(12) }}>
         <BalanceTile
+          k={k}
           label="SOL"
           gradientClass={SOL_GRADIENT}
           value={
@@ -207,6 +224,7 @@ export function SigmaWalletSection({
           accent="violet"
         />
         <BalanceTile
+          k={k}
           label="USD Balance"
           gradientClass={USDC_GRADIENT}
           value={
@@ -234,22 +252,32 @@ export function SigmaWalletSection({
           left the buttons frozen for accounts where Privy hasn't
           returned and the Prisma fallback is also null. The modals
           themselves handle every address state internally. */}
-      <div className="grid grid-cols-2 gap-3 pt-1">
+      <div
+        className="grid grid-cols-2"
+        style={{ gap: px(12), marginTop: px(12), paddingTop: px(4) }}
+      >
         <Button
           onClick={() => setFundOpen(true)}
-          className="w-full inline-flex items-center justify-center gap-2"
+          className="w-full inline-flex items-center justify-center"
+          style={btnStyle}
         >
-          <ArrowDownToLine size={14} />
-          Fund Wallet
+          <ArrowDownToLine size={px(14)} className="shrink-0" />
+          <span data-fit="btn" className="whitespace-nowrap">
+            Fund Wallet
+          </span>
         </Button>
         <Button
           variant="secondary"
           onClick={() => setAddressOpen(true)}
-          className="w-full inline-flex items-center justify-center gap-2"
+          className="w-full inline-flex items-center justify-center"
+          style={btnStyle}
         >
-          <Wallet size={14} />
-          View Wallet Address
+          <Wallet size={px(14)} className="shrink-0" />
+          <span data-fit="btn" className="whitespace-nowrap">
+            View Wallet Address
+          </span>
         </Button>
+      </div>
       </div>
 
       {/* Re-pairing. An account and a wallet are 1:1 and the pairing used to
@@ -302,11 +330,14 @@ export function SigmaWalletSection({
 /* ─── Balance tile ───────────────────────────────────────────────── */
 
 function BalanceTile({
+  k,
   label,
   gradientClass,
   value,
   accent,
 }: {
+  /** The block's scale factor (see useWalletBlockScale). */
+  k: number;
   /** Top-left asset label, e.g. "SOL" or "USDC". */
   label: string;
   /** Tailwind gradient classes painted directly onto the tile
@@ -326,14 +357,24 @@ function BalanceTile({
   return (
     <div
       className={
-        "relative rounded-2xl border border-ink-700 ring-1 overflow-hidden min-h-[180px] " +
+        "relative border border-ink-700 ring-1 overflow-hidden " +
         gradientClass +
         " " +
         ring
       }
+      style={{ borderRadius: 10 * k, minHeight: 180 * k }}
     >
       {/* Top-left label — clean white per spec. */}
-      <span className="relative inline-block px-4 pt-3 text-sm font-extrabold tracking-widest text-white uppercase">
+      <span
+        data-fit="label"
+        className="relative inline-block whitespace-nowrap font-extrabold tracking-widest text-white uppercase"
+        style={{
+          paddingInline: 16 * k,
+          paddingTop: 12 * k,
+          fontSize: textPx(14, k),
+          lineHeight: 20 / 14,
+        }}
+      >
         {label}
       </span>
 
@@ -341,13 +382,88 @@ function BalanceTile({
           monospace columns so a $1,234.56 balance doesn't shift
           as it ticks. The drop-shadow gives the number weight
           on top of the gradient. */}
-      <div className="relative flex items-center justify-center px-4 pb-4 pt-2 min-h-[140px]">
-        <span className="text-4xl font-extrabold text-white tabular-nums leading-none drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]">
+      <div
+        className="relative flex items-center justify-center"
+        style={{
+          paddingInline: 16 * k,
+          paddingBottom: 16 * k,
+          paddingTop: 8 * k,
+          minHeight: 140 * k,
+        }}
+      >
+        <span
+          data-fit="value"
+          className="whitespace-nowrap font-extrabold text-white tabular-nums leading-none drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]"
+          style={{ fontSize: 36 * k }}
+        >
           {value}
         </span>
       </div>
     </div>
   );
+}
+
+/* ─── Block scale ────────────────────────────────────────────────── */
+
+/** Small UI text follows k but never drops under 9px (the legibility floor
+ *  the rest of the mobile pass holds to). The floor only engages at the very
+ *  narrowest widths, where the scaled padding absorbs the difference. */
+function textPx(design: number, k: number): number {
+  return Math.max(9, design * k);
+}
+
+/** Design-scale chrome around each measured run of text: tile = 1px borders
+ *  + px-4 each side; button = 1px borders + px-5 each side + 14px icon + 8px
+ *  gap. Column gap between the two cells = 12px. */
+const TILE_CHROME = 2 + 32;
+const BTN_CHROME = 2 + 40 + 14 + 8;
+const COL_GAP = 12;
+
+/** k for the wallet tiles + action row: the largest scale in [0.5, 1] at
+ *  which every value, label and button label fits its half-width cell on one
+ *  line. Natural (k = 1) text widths are recovered from the rendered widths
+ *  by dividing out each run's current font scale, so there is no feedback
+ *  loop. Two equal columns of width (W - 12k) / 2 hold a need N when
+ *  k <= W / (2N + 12). */
+function useWalletBlockScale() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const natural = (sel: string, designFs: number) => {
+      let max = 0;
+      el.querySelectorAll<HTMLElement>(sel).forEach((n) => {
+        const cs = getComputedStyle(n);
+        const fs = parseFloat(cs.fontSize) || designFs;
+        const pad =
+          (parseFloat(cs.paddingLeft) || 0) +
+          (parseFloat(cs.paddingRight) || 0);
+        const w = (n.getBoundingClientRect().width - pad) * (designFs / fs);
+        if (w > max) max = w;
+      });
+      return max;
+    };
+    const measure = () => {
+      const W = el.getBoundingClientRect().width;
+      if (!W) return;
+      const need = Math.max(
+        natural('[data-fit="value"]', 36) + TILE_CHROME,
+        natural('[data-fit="label"]', 14) + TILE_CHROME,
+        natural('[data-fit="btn"]', 14) + BTN_CHROME,
+      );
+      const next = Math.min(1, Math.max(0.5, W / (2 * need + COL_GAP)));
+      setK((prev) => (Math.abs(prev - next) > 0.01 ? next : prev));
+    };
+    measure();
+    // The block box (viewport changes) and each balance (it ticks in from
+    // "—" once the RPC / ledger answers) both re-derive k.
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    el.querySelectorAll('[data-fit="value"]').forEach((n) => ro.observe(n));
+    return () => ro.disconnect();
+  }, []);
+  return { ref, k };
 }
 
 /* ─── Address modal ──────────────────────────────────────────────── */

@@ -176,7 +176,9 @@ export function CreatorSubsCard({ demo }: { demo?: CreatorSubsState }) {
           disabled={saving || !state.entitled || !state.migrated}
           onClick={() => void save(!state.enabled)}
           className={cn(
-            "relative h-6 w-11 shrink-0 rounded-full border transition-colors",
+            // Invisible hit area: the 44x24 pill stays as drawn, the tap target
+            // grows to ~60x40 (mobile pass L6).
+            "relative h-6 w-11 shrink-0 rounded-full border transition-colors before:absolute before:-inset-x-2 before:-inset-y-2 before:content-['']",
             state.enabled
               ? "bg-green-500/90 border-green-400"
               : "bg-ink-800 border-ink-600",

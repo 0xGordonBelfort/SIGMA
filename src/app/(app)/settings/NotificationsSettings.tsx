@@ -183,7 +183,8 @@ function ToggleRow({
         onClick={onChange}
         aria-pressed={checked}
         className={
-          "relative h-6 w-11 rounded-full border transition shrink-0 " +
+          // before: = invisible hit area (≈60x40) around the 44x24 pill.
+          "relative h-6 w-11 rounded-full border transition shrink-0 before:absolute before:-inset-x-2 before:-inset-y-2 before:content-[''] " +
           (checked
             ? "bg-white border-white"
             : "bg-transparent border-ink-500")

@@ -259,7 +259,8 @@ function MembershipUpgradeCard({
           doesn't exist anywhere, so the link silently did nothing. */}
       <Link
         href="/renew"
-        className="block text-center text-[12px] text-ink-300 hover:text-white transition"
+        // before: = invisible hit area, 18px line → ~42px tap target.
+        className="relative block text-center text-[12px] text-ink-300 hover:text-white transition before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']"
       >
         Pay with USDC on Solana instead →
       </Link>
