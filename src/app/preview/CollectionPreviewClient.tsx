@@ -62,9 +62,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -689,6 +691,104 @@ function useDebounced<T>(value: T, ms = 300): T {
   return v;
 }
 
+/* ────────────────────────────────────────────────────────────────────
+   ONE SCALE FACTOR PER BLOCK (app-wide responsive rule)
+   ────────────────────────────────────────────────────────────────────
+
+   The same design at a smaller size, never a breakpoint hop: a block whose
+   measured box is narrower than its design width zooms by ONE k. CSS `zoom`
+   scales the layout box too, so type, gaps, padding, radii and art all go
+   to design*k together and nothing spills; an auto-width block fills
+   box/k of its own space, so it lays out exactly as it does at the design
+   width.
+
+   THE FLOOR IS THE TYPE, NOT A LAYOUT: each block passes the k at which its
+   smallest design type reaches 9px (`typeFloorK`). Below that k holds and
+   the block's own wrapping / scrolling takes the remainder. Whether a block
+   may go under 9px is founder question Q8 — this constant is the one place
+   the answer lands. Same pattern as TradeViewV2's useFitZoom (not exported,
+   so it is mirrored here rather than imported). */
+
+/** The k at which `smallestPx` reads as 9px, never above 1. */
+function typeFloorK(smallestPx: number): number {
+  return Math.min(1, 9 / smallestPx);
+}
+
+/** Fixed design width: put `ref` on a plain full-width measuring box and
+ *  `style` on the block inside it. */
+function useDesignFit(designW: number, minK: number) {
+  const [el, ref] = useState<HTMLDivElement | null>(null);
+  const [k, setK] = useState(1);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      const next = w > 0 && w < designW ? Math.max(minK, w / designW) : 1;
+      setK((prev) => (Math.abs(prev - next) > 0.004 ? next : prev));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el, designW, minK]);
+  const style: CSSProperties | undefined = k < 1 ? { zoom: k } : undefined;
+  return { ref, style, k };
+}
+
+/** Design width MEASURED from a one-line strip's own content (its children's
+ *  natural widths + the flex gaps + its padding), for strips whose copy
+ *  changes (the sweep bar's note, the footer's rate). Put `ref` on the
+ *  measuring box and `rowRef` + `style` on the strip; the strip's children
+ *  are shrink-0, so offsetWidth is their natural width, and it reads in the
+ *  strip's own (unzoomed) space, so k never feeds back into it. A strip
+ *  that cannot fit at `minK` is left at k = 1 (see measure). */
+function useContentFit(minK: number) {
+  const [el, ref] = useState<HTMLDivElement | null>(null);
+  const [row, rowRef] = useState<HTMLElement | null>(null);
+  const [k, setK] = useState(1);
+  useLayoutEffect(() => {
+    if (!el || !row) return;
+    const measure = () => {
+      const kids = Array.from(row.children) as HTMLElement[];
+      const cs = getComputedStyle(row);
+      const gap = parseFloat(cs.columnGap) || 0;
+      const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const designW = Math.ceil(
+        kids.reduce((sum, c) => sum + c.offsetWidth, 0) + gap * Math.max(0, kids.length - 1) + pad
+      );
+      const w = el.clientWidth;
+      // ALL OR NOTHING for a scroll strip: if even the floor k cannot fit
+      // the content, a half-shrunk strip still hides its tail behind the
+      // scroll and only makes the type smaller, so it stays at the design
+      // size and keeps its scroll (held on Q8).
+      const fitK = w > 0 && designW > 0 ? w / designW : 1;
+      const next = fitK < 1 && fitK >= minK ? fitK : 1;
+      setK((prev) => (Math.abs(prev - next) > 0.004 ? next : prev));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    const watch = () => {
+      ro.disconnect();
+      ro.observe(el);
+      for (const c of Array.from(row.children)) ro.observe(c);
+    };
+    watch();
+    // A child that appears or goes (the sweep note, the sample chip) changes
+    // the content width without resizing anything already observed.
+    const mo = new MutationObserver(() => {
+      watch();
+      measure();
+    });
+    mo.observe(row, { childList: true });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, [el, row, minK]);
+  const style: CSSProperties | undefined = k < 1 ? { zoom: k } : undefined;
+  return { ref, rowRef, style, k };
+}
+
 /* ════════════════════════════════════════════════════════════════════
    THE FIXTURES, ADAPTED TO THE WIRE SHAPE
    ════════════════════════════════════════════════════════════════════
@@ -1232,6 +1332,18 @@ function Stat({
  *  arithmetic lives. */
 const BANNER_H = "clamp(280px, calc(100vh - 500px), 720px)";
 
+/** The identity strip's design width — the box it lays out in on a 768
+ *  tablet, the narrowest width it was signed off at. Below it the strip
+ *  zooms by one k (useDesignFit) instead of re-flowing, and the banner's
+ *  BANNER_H becomes a MIN height: the banner grows to the strip's scaled
+ *  height plus `HERO_HEADROOM` of art, so the name can never be pushed up
+ *  out of the clipped banner (mobile pass 2026-11-18, H3). On every width
+ *  where the strip already fit, BANNER_H still wins and nothing moves. */
+const HERO_DESIGN_W = 728;
+const HERO_HEADROOM = 64;
+/** The strip's smallest type is the 10px sample chip. */
+const HERO_MIN_K = typeFloorK(10);
+
 /** Month + year, from an ISO string. Null-safe: a collection with no
  *  createdAt prints an em dash rather than "Invalid Date". */
 function monthYear(iso: string | null | undefined): string {
@@ -1263,6 +1375,7 @@ function CollectionHeader({
   const socialsGap = gapReason(c.gaps, "socials");
   const royaltyGap = gapReason(c.gaps, "royaltyPct");
   const floorGap = gapReason(c.gaps, "floorUsd") ?? gapReason(c.gaps, "listings");
+  const fit = useDesignFit(HERO_DESIGN_W, HERO_MIN_K);
 
   /** THE HEART, optimistically.
    *
@@ -1365,15 +1478,22 @@ function CollectionHeader({
       )}
 
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2.5">
+        {/* flex-wrap: where the name and the seven icons cannot share a
+            line, the icons drop under the name instead of squeezing it to
+            one word per line. Where they fit (every desktop width) it is
+            the same single row. */}
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
           <h1
             className={cn(
-              "m-0 flex items-center gap-2 font-extrabold tracking-[-0.02em] text-white",
+              "m-0 flex min-w-0 max-w-full items-center gap-2 font-extrabold tracking-[-0.02em] text-white",
               collapsed ? "text-[22px]" : "text-[34px]"
             )}
             style={collapsed ? undefined : { textShadow: "0 2px 18px rgba(0,0,0,.6)" }}
           >
-            {c.name}
+            {/* The full name, always: where it cannot hold one line it wraps
+                (an ellipsis would hide it on touch, where title= never
+                shows). On every width where it fits this is one line. */}
+            <span className="min-w-0 [overflow-wrap:anywhere]">{c.name}</span>
             {c.verified && <Seal size={collapsed ? 15 : 20} />}
           </h1>
           <SampleChip
@@ -1605,17 +1725,23 @@ function CollectionHeader({
     </button>
   );
 
+  // The hairline stays outside the zoom (1px at every k); everything inside
+  // — padding, avatar, type, icons, the toggle — is design*k.
   if (collapsed) {
     return (
-      <div className="relative border-b border-ink-700 px-5 pb-3 pt-4">
-        {identity}
-        {toggle}
+      <div className="border-b border-ink-700">
+        <div ref={fit.ref}>
+          <div className="relative px-5 pb-3 pt-4" style={fit.style}>
+            {identity}
+            {toggle}
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="relative w-full overflow-hidden" style={{ height: BANNER_H }}>
+    <div className="relative flex w-full flex-col justify-end overflow-hidden" style={{ minHeight: BANNER_H }}>
       {c.bannerUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={c.bannerUrl} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />
@@ -1652,8 +1778,16 @@ function CollectionHeader({
             "linear-gradient(180deg,rgba(14,16,14,0) 30%,rgba(14,16,14,.30) 56%,rgba(14,16,14,.72) 78%,rgba(14,16,14,.95) 92%,#0e100e 100%)",
         }}
       />
-      <div className="absolute inset-x-0 bottom-0 z-10 px-5 pb-4">{identity}</div>
-      {toggle}
+      {/* IN FLOW, not absolute: the strip sits on the banner's floor
+          (justify-end) and the banner is at least BANNER_H, so where it
+          fits this is the old bottom-pinned overlay pixel for pixel; where
+          it does not, the banner grows instead of clipping the name. */}
+      <div ref={fit.ref} className="relative z-10">
+        <div className="relative px-5 pb-4" style={{ paddingTop: HERO_HEADROOM, ...fit.style }}>
+          {identity}
+          {toggle}
+        </div>
+      </div>
     </div>
   );
 }
@@ -2469,6 +2603,9 @@ function SweepBar({
   const [maxPer, setMaxPer] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // One k for the whole bar, from its own content width; smallest type is
+  // the 10px sample chip. Under the floor the strip keeps its scroll.
+  const fit = useContentFit(typeFloorK(10));
 
   const listed = items.filter((n) => n.listed && n.priceUsd != null);
   const ceiling = Number(maxPer) > 0 ? Number(maxPer) : Infinity;
@@ -2539,7 +2676,14 @@ function SweepBar({
   }, [busy, collectionKey, picked, pool, side]);
 
   return (
-    <div className="no-scrollbar flex h-[52px] shrink-0 items-center gap-3 overflow-x-auto border-t border-ink-700 px-5" style={{ scrollbarWidth: "none" }}>
+    // The hairline sits on the measuring box (1px at every k); the strip is
+    // 51 so the pair still totals the design's 52.
+    <div ref={fit.ref} className="shrink-0 border-t border-ink-700">
+    <div
+      ref={fit.rowRef}
+      className="no-scrollbar flex h-[51px] items-center gap-3 overflow-x-auto px-5"
+      style={{ scrollbarWidth: "none", ...fit.style }}
+    >
       <div className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-ink-700 p-1">
         {(["Buy", "Sell"] as const).map((sd) => (
           <button
@@ -2631,6 +2775,7 @@ function SweepBar({
               : "Buy floor"}
         </button>
       </div>
+    </div>
     </div>
   );
 }
@@ -2923,6 +3068,9 @@ function ExploreCard({
 /** FIVE TO SIX ACROSS, measured (founder 2026-10-08). The rail reads its own
  *  box, so retracting the dock or collapsing the left nav widens the cards
  *  rather than only revealing more of them. */
+/** The rail header's design width: the 768 tablet's rail box. */
+const RAIL_HEAD_DESIGN_W = 728;
+
 function ExploreRail({
   rail,
   currency,
@@ -2936,6 +3084,9 @@ function ExploreRail({
   const [perView, setPerView] = useState(6);
   const Icon = RAIL_ICON[rail.key] ?? Tag;
   const sale = isSaleRail(rail.key);
+  // The rail's header row is one block on one k (smallest type: the 10px
+  // sample chip); the card track already sizes itself off its own box.
+  const headFit = useDesignFit(RAIL_HEAD_DESIGN_W, typeFloorK(10));
 
   useEffect(() => {
     const el = trackRef.current;
@@ -2960,13 +3111,19 @@ function ExploreRail({
 
   return (
     <section className="pb-7" data-testid={`explore-rail-${rail.key}`}>
-      <div className="mb-3 flex items-center gap-3">
+      <div ref={headFit.ref} className="mb-3">
+      <div className="flex items-center gap-3" style={headFit.style}>
         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-green-400">
           <Icon size={16} />
         </span>
         <div className="min-w-0">
-          <h2 className="m-0 flex min-w-0 items-center gap-2 truncate text-[22px] font-extrabold tracking-[-0.02em] text-white">
-            {rail.title}
+          {/* The ellipsis lives on an inner span: `truncate` on a flex
+              container clips without one. */}
+          <h2
+            className="m-0 flex min-w-0 items-center gap-2 text-[22px] font-extrabold tracking-[-0.02em] text-white"
+            title={rail.title}
+          >
+            <span className="min-w-0 truncate">{rail.title}</span>
             <SampleChip source={rail.source} gaps={rail.gaps} note={rail.subtitle} />
           </h2>
           {/* THE RAIL'S OWN SENTENCE. Two of these say "ranked on real rarity
@@ -2994,6 +3151,7 @@ function ExploreRail({
             <ChevronsLeft size={16} className="rotate-180" />
           </button>
         </div>
+      </div>
       </div>
       {rail.items.length === 0 ? (
         // Viewer copy only (founder 2026-11-12). The rail's gap reason is a
@@ -6766,6 +6924,10 @@ function MarketplaceFooter({
   rate: number | null;
   symbol: string;
 }) {
+  // One k from the footer's own content width; its smallest copy is the
+  // 10.5px MiniToggle (the 8px balance glyph is a pre-existing badge, not
+  // copy).
+  const fit = useContentFit(typeFloorK(10.5));
   const legal = [
     "Platform Terms",
     "Wallet & Onramp Terms",
@@ -6779,7 +6941,12 @@ function MarketplaceFooter({
     { label: "Instagram", icon: <Instagram size={13} /> },
   ];
   return (
-    <footer className="no-scrollbar flex h-9 shrink-0 items-center gap-4 overflow-x-auto border-t border-ink-700 px-5 text-[11px] text-ink-400" style={{ scrollbarWidth: "none" }}>
+    <div ref={fit.ref} className="shrink-0 border-t border-ink-700">
+    <footer
+      ref={fit.rowRef}
+      className="no-scrollbar flex h-[35px] items-center gap-4 overflow-x-auto px-5 text-[11px] text-ink-400"
+      style={{ scrollbarWidth: "none", ...fit.style }}
+    >
       <span className="flex shrink-0 items-center gap-1.5 font-bold text-white">
         <span className="h-1.5 w-1.5 rounded-full bg-green-400" />
         Live
@@ -6857,6 +7024,7 @@ function MarketplaceFooter({
         />
       </span>
     </footer>
+    </div>
   );
 }
 
