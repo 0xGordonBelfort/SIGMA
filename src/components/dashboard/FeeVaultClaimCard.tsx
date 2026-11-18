@@ -98,11 +98,11 @@ export function FeeVaultClaimCard() {
           <Loader2 size={12} className="animate-spin" /> Reading vaults…
         </p>
       ) : (
-        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           {vaults.map((v) => {
             const empty = v.claimable <= 0n;
             return (
-              <div key={v.venue} className="flex items-center justify-between gap-2 rounded-md border border-[#232723] px-2.5 py-2">
+              <div key={v.venue} className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-[#232723] px-2.5 py-2">
                 <div className="min-w-0">
                   <div className="truncate text-[10.5px] text-ink-500">{VENUE_LABEL[v.venue].title}</div>
                   <div className="text-[15px] font-extrabold tabular-nums text-white">{formatSol(v.claimable)}</div>
@@ -113,7 +113,7 @@ export function FeeVaultClaimCard() {
                   onClick={() => void claim(v.venue)}
                   disabled={empty || busy != null}
                   className={cn(
-                    "shrink-0 h-8 rounded-md px-3 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-50",
+                    "shrink-0 h-8 whitespace-nowrap rounded-md px-3 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-50",
                     empty ? "bg-ink-800 text-ink-400" : "bg-green-500 text-black hover:bg-green-400"
                   )}
                 >

@@ -23,6 +23,7 @@ import {
   type NotificationRowData,
 } from "@/lib/demoNotifications";
 import Link from "next/link";
+import type { CSSProperties } from "react";
 import { NotificationRow } from "@/components/notifications/NotificationRow";
 
 /** Rows per page. Older pages are server-rendered through `?before=<ISO>`
@@ -31,6 +32,14 @@ import { NotificationRow } from "@/components/notifications/NotificationRow";
 const PAGE_SIZE = 50;
 
 export const dynamic = "force-dynamic";
+
+/** Design widths (px) of the header row: tile 36 + gap 10 + "Notifications"
+ *  151 + gap 12 + pill, with a little slack. The "All caught up" pill is the
+ *  wider one. Below these the row scales by k (see the header comment). */
+const NOTIF_HEADER_DESIGN_W = 336;
+const NOTIF_HEADER_DESIGN_W_UNREAD = 300;
+/** n design px at the header's k. */
+const nu = (n: number) => `calc(${n} * var(--u))`;
 
 export default async function NotificationsPage({
   searchParams,
@@ -166,29 +175,52 @@ export default async function NotificationsPage({
   return (
     <div className="mx-auto max-w-[680px]">
       {/* Header — same grammar as the Portfolio / Communities pages: a green
-          rounded glyph tile + black wordmark, with a live unread pill. */}
-      <div className="mb-6 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
-            <Bell size={19} />
+          rounded glyph tile + black wordmark, with a live unread pill.
+          ONE scale for the row (app-wide rule: the same design, smaller).
+          The wrapper is a size container; `--u` is one design px times
+          k = clamp(0.5, width / design, 1), so below the row's design width
+          the tile, glyph, title, pill and gaps all shrink together instead
+          of the title clipping or the pill wrapping. At k = 1 every value is
+          the original px. Hairline rings stay 1px. */}
+      <div
+        className="mb-6 [container-type:inline-size]"
+        style={{ "--u": `clamp(0.5px, 100cqw / ${unreadCount > 0 ? NOTIF_HEADER_DESIGN_W_UNREAD : NOTIF_HEADER_DESIGN_W}, 1px)` } as CSSProperties}
+      >
+      <div className="flex items-center justify-between" style={{ gap: nu(12) }}>
+        <div className="flex min-w-0 items-center" style={{ gap: nu(10) }}>
+          <span
+            className="grid shrink-0 place-items-center bg-green-400/15 text-green-300"
+            style={{ width: nu(36), height: nu(36), borderRadius: nu(10) /* rounded-2xl on the corner scale */ }}
+          >
+            <Bell size={19} style={{ width: nu(19), height: nu(19) }} />
           </span>
-          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
+          <h1
+            className="whitespace-nowrap font-black tracking-[0.04em] text-white"
+            style={{ fontSize: nu(22) }}
+          >
             Notifications
           </h1>
         </div>
         {unreadCount > 0 ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-green-400/12 px-3 py-1 text-[12px] font-bold text-green-300 ring-1 ring-inset ring-green-400/25">
+          <span
+            className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-green-400/12 font-bold text-green-300 ring-1 ring-inset ring-green-400/25"
+            style={{ gap: nu(6), padding: `${nu(4)} ${nu(12)}`, fontSize: nu(12) }}
+          >
             <span
-              className="h-1.5 w-1.5 rounded-full bg-green-400"
-              style={{ boxShadow: "0 0 6px rgba(74,222,128,0.9)" }}
+              className="rounded-full bg-green-400"
+              style={{ width: nu(6), height: nu(6), boxShadow: "0 0 6px rgba(74,222,128,0.9)" }}
             />
             {unreadCount} new
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-ink-800 px-3 py-1 text-[12px] font-semibold text-ink-400 ring-1 ring-inset ring-white/5">
-            <CheckCircle2 size={13} /> All caught up
+          <span
+            className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-ink-800 font-semibold text-ink-400 ring-1 ring-inset ring-white/5"
+            style={{ gap: nu(6), padding: `${nu(4)} ${nu(12)}`, fontSize: nu(12) }}
+          >
+            <CheckCircle2 size={13} className="shrink-0" style={{ width: nu(13), height: nu(13) }} /> All caught up
           </span>
         )}
+      </div>
       </div>
 
       {withMocks.length === 0 ? (

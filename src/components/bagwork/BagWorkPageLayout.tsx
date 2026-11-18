@@ -471,8 +471,8 @@ export function BagWorkPageLayout({
           <Chip active={currency === "TOKEN"} onClick={() => setCurrency("TOKEN")} label="◆ Coins" />
         </div>
 
-        <div className="ml-auto flex items-center gap-3">
-          <div className="flex h-11 w-56 items-center gap-2 rounded-2xl border border-ink-700 bg-ink-800 px-3.5 transition-colors focus-within:border-white/25 sm:w-80 lg:w-96">
+        <div className="ml-auto flex min-w-0 max-w-full items-center gap-3">
+          <div className="flex h-11 w-56 min-w-0 items-center gap-2 rounded-2xl border border-ink-700 bg-ink-800 px-3.5 transition-colors focus-within:border-white/25 sm:w-80 lg:w-96">
             <Search size={15} className="shrink-0 text-ink-500" aria-hidden />
             <input
               type="search"
@@ -493,14 +493,14 @@ export function BagWorkPageLayout({
             <button
               type="button"
               onClick={openPost}
-              className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-green-500 px-4 text-sm font-extrabold uppercase tracking-wide text-black transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              className="inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl bg-green-500 px-4 text-sm font-extrabold uppercase tracking-wide text-black transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <Plus size={16} strokeWidth={2.6} /> Create bounty
             </button>
           ) : (
             <Link
               href="/renew?kind=matrix"
-              className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-extrabold uppercase tracking-wide text-ink-300 ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out hover:-translate-y-px hover:bg-ink-700 hover:text-white"
+              className="inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl bg-ink-800 px-4 text-sm font-extrabold uppercase tracking-wide text-ink-300 ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out hover:-translate-y-px hover:bg-ink-700 hover:text-white"
             >
               <Lock size={14} /> Create bounty
             </Link>

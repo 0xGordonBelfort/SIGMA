@@ -13,6 +13,7 @@
 // the ticker's procedural hue gradient — paint, never data.
 
 import Link from "next/link";
+import type { CSSProperties } from "react";
 import { ArrowLeft, CandlestickChart, Twitter, Send, Globe2, ExternalLink, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
@@ -82,6 +83,22 @@ function Stat({ label, value, valueClass }: { label: string; value: string; valu
   );
 }
 
+/** n design px at the stagger band's k (see the band's comment). */
+const cu = (n: number) => `calc(${n} * var(--u))`;
+
+/** The stagger band's natural width in design px: art 96 + its 8 inset,
+ *  gap 12, the + (36 + gap 8) when the chat is on, and the Trade link
+ *  (2 border + 28 padding + 14 glyph + 6 gap + the label). The label is
+ *  estimated at 8.5px a character of 14px semibold, a little over the
+ *  measured average, so a wide ticker still fits. Floored at 320 so the
+ *  band keeps k = 1 at 390 and up, exactly as before. The truncate on the
+ *  label is only a backstop for a ticker past k = 0.5. */
+function bandDesignW(ticker: string, chatOn: boolean): number {
+  const label = `Trade $${ticker}`.length * 8.5;
+  const natural = 104 + 12 + (chatOn ? 44 : 0) + 50 + label;
+  return Math.max(320, Math.ceil(natural));
+}
+
 export function CommunityProfile({ data }: { data: CommunityProfileData }) {
   const up = (data.change24hPct ?? 0) >= 0;
   const chatOn = data.chatEnabled !== false;
@@ -97,7 +114,7 @@ export function CommunityProfile({ data }: { data: CommunityProfileData }) {
           room the creator chose not to have. */}
       <Link
         href={`/c/${data.mint}`}
-        className="mb-4 mt-4 inline-flex items-center gap-1.5 text-sm text-ink-400 transition hover:text-white"
+        className="relative mb-4 mt-4 inline-flex items-center gap-1.5 text-sm text-ink-400 transition before:absolute before:-inset-x-2 before:-inset-y-2 hover:text-white"
       >
         <ArrowLeft size={16} /> {data.name} {chatOn ? "chat" : "community"}
       </Link>
@@ -153,30 +170,68 @@ export function CommunityProfile({ data }: { data: CommunityProfileData }) {
 
       {/* Stagger band — square token art half over the banner edge, the
           CTA right-aligned on the same eye-line (Open chat, or the trading
-          view when the creator launched without a chat). */}
-      <div className="flex items-end justify-between gap-3">
-        <div className="relative -mt-12 ml-2 shrink-0">
-          <span className="relative block h-24 w-24 overflow-hidden rounded-2xl bg-ink-900 ring-4 ring-ink-900">
-            <CommunityArt
-              ticker={data.ticker}
-              motif={data.motif}
-              hue={data.hue}
-              imageUrl={data.imageUrl}
-              tag="profile"
-            />
-          </span>
-        </div>
-        <div className="flex items-center gap-2 pt-3">
-          {/* The + links the token's BACKEND CHAT (beta item 9, founder
-              2026-10-23) — hidden when the creator launched without one.
-              The trade CTA stays: the trading view is always there. */}
-          <TokenChatPlus mint={data.mint} chatOn={chatOn} />
-          <Link
-            href={`/launchpad?tab=dex&v2=${data.mint}`}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-green-400/50 bg-green-400/10 px-3.5 text-sm font-semibold text-green-300 transition hover:bg-green-400/20"
-          >
-            <CandlestickChart size={14} /> Trade ${data.ticker}
-          </Link>
+          view when the creator launched without a chat).
+          ONE scale for the band (app-wide rule: the same design, smaller).
+          The wrapper is a size container; `--u` is one design px times
+          k = clamp(0.5, width / design, 1), where the design width is the
+          band's own natural width (art, +, and a Trade label sized to this
+          ticker). Below it the art, ring, overlap, buttons, padding, type and
+          gaps shrink together, so the CTA keeps its whole label. At k = 1
+          every value is the original px; the 1px borders stay 1px. */}
+      <div
+        className="[container-type:inline-size]"
+        style={{ "--u": `clamp(0.5px, 100cqw / ${bandDesignW(data.ticker, chatOn)}, 1px)` } as CSSProperties}
+      >
+        <div className="flex items-end justify-between" style={{ gap: cu(12) }}>
+          <div className="relative shrink-0" style={{ marginTop: cu(-48), marginLeft: cu(8) }}>
+            <span
+              className="relative block overflow-hidden bg-ink-900 ring-ink-900"
+              style={{
+                width: cu(96),
+                height: cu(96),
+                borderRadius: cu(10) /* rounded-2xl on the corner scale */,
+                // ring-4 ring-ink-900, scaled with the art.
+                boxShadow: `0 0 0 ${cu(4)} var(--tw-ring-color)`,
+              }}
+            >
+              <CommunityArt
+                ticker={data.ticker}
+                motif={data.motif}
+                hue={data.hue}
+                imageUrl={data.imageUrl}
+                tag="profile"
+              />
+            </span>
+          </div>
+          <div className="flex min-w-0 items-center" style={{ gap: cu(8), paddingTop: cu(12) }}>
+            {/* The + links the token's BACKEND CHAT (beta item 9, founder
+                2026-10-23) — hidden when the creator launched without one.
+                The trade CTA stays: the trading view is always there.
+                The + is sized by its own classes; this wrapper scales its
+                36px box and 18px glyph with the band. */}
+            <span
+              className="contents [&>a>svg]:!h-[var(--plus-glyph)] [&>a>svg]:!w-[var(--plus-glyph)] [&>a]:!h-[var(--plus)] [&>a]:!w-[var(--plus)]"
+              style={{ "--plus": cu(36), "--plus-glyph": cu(18) } as CSSProperties}
+            >
+              <TokenChatPlus mint={data.mint} chatOn={chatOn} />
+            </span>
+            <Link
+              href={`/launchpad?tab=dex&v2=${data.mint}`}
+              className="inline-flex min-w-0 items-center whitespace-nowrap border border-green-400/50 bg-green-400/10 font-semibold text-green-300 transition hover:bg-green-400/20"
+              style={{
+                height: cu(36),
+                gap: cu(6),
+                paddingLeft: cu(14),
+                paddingRight: cu(14),
+                borderRadius: cu(5) /* rounded-lg on the corner scale */,
+                fontSize: cu(14),
+                lineHeight: cu(20),
+              }}
+            >
+              <CandlestickChart size={14} className="shrink-0" style={{ width: cu(14), height: cu(14) }} />
+              <span className="truncate">Trade ${data.ticker}</span>
+            </Link>
+          </div>
         </div>
       </div>
 

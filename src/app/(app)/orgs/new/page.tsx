@@ -104,7 +104,7 @@ export default function NewOrgPage() {
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="relative w-20 h-20 rounded-2xl bg-ink-800 border border-ink-600 hover:border-white transition flex items-center justify-center overflow-hidden"
+              className="relative w-20 h-20 shrink-0 rounded-2xl bg-ink-800 border border-ink-600 hover:border-white transition flex items-center justify-center overflow-hidden"
               disabled={uploading}
             >
               {badgeUrl ? (

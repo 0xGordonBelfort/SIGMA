@@ -32,6 +32,31 @@ const SORT_OPTIONS: { key: DiamondSort; label: string; short: string }[] = [
   { key: "newest", label: "Newest", short: "Newest" },
 ];
 
+// The tier pill track's design width (All/Gold/Blue/Green at h-9, px-3.5,
+// text-sm, gap-1, p-1, 1px border ≈ 297px, rounded up). Below it the track
+// takes ONE scale factor k from the toolbar's own measured width and every
+// dimension becomes design*k — the same pills smaller, never a wrap or a
+// different layout (app-wide responsive rule). Hairlines stay 1px.
+const TIER_TRACK_DESIGN_W = 300;
+
+function useToolbarScale() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const w = el.clientWidth;
+      if (w > 0) setK(Math.min(1, Math.max(0.5, w / TIER_TRACK_DESIGN_W)));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, k] as const;
+}
+
 export function DiamondBrowseToolbar({
   tier,
   onTierChange,
@@ -47,13 +72,18 @@ export function DiamondBrowseToolbar({
   sort: DiamondSort;
   onSortChange: (s: DiamondSort) => void;
 }) {
+  const [toolbarRef, k] = useToolbarScale();
+  // At k == 1 no inline sizing is emitted, so desktop renders off the classes alone.
+  const scaled = k < 1;
+  const px = (design: number) => `${design * k}px`;
   return (
-    <div className="flex flex-wrap items-center gap-3">
+    <div ref={toolbarRef} className="flex flex-wrap items-center gap-3">
       {/* ── Tier filter — DiamondMarketTabs pill grammar, tier-tinted active states ── */}
       <div
         role="group"
         aria-label="Filter by tier"
         className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1"
+        style={scaled ? { gap: px(4), padding: px(4), borderRadius: px(10) } : undefined}
       >
         {TIER_FILTERS.map((f) => {
           const active = f.key === tier;
@@ -73,14 +103,25 @@ export function DiamondBrowseToolbar({
                     : "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
                   : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
               )}
-              style={
-                active && rgb
+              style={{
+                ...(active && rgb
                   ? { background: `rgba(${rgb},0.16)`, boxShadow: `inset 0 0 0 1px rgba(${rgb},0.45)` }
-                  : undefined
-              }
+                  : null),
+                ...(scaled
+                  ? {
+                      height: px(36),
+                      paddingLeft: px(14),
+                      paddingRight: px(14),
+                      gap: px(6),
+                      fontSize: px(14),
+                      lineHeight: px(20),
+                      borderRadius: px(8),
+                    }
+                  : null),
+              }}
             >
               {rgb ? (
-                <Gem size={13} style={{ color: `rgb(${rgb})` }} aria-hidden />
+                <Gem size={13 * k} style={{ color: `rgb(${rgb})` }} aria-hidden />
               ) : null}
               {f.label}
             </button>
@@ -89,9 +130,9 @@ export function DiamondBrowseToolbar({
       </div>
 
       {/* ── Right cluster: seller search + sort ── */}
-      <div className="ml-auto flex items-center gap-3">
+      <div className="ml-auto flex min-w-0 max-w-full items-center gap-3">
         {/* Seller search — compact MessagesSidebar field, clearable */}
-        <div className="flex h-11 w-48 items-center gap-2 rounded-2xl border border-ink-700 bg-ink-800 px-3.5 transition-colors focus-within:border-white/25 sm:w-56">
+        <div className="flex h-11 w-48 min-w-0 items-center gap-2 rounded-2xl border border-ink-700 bg-ink-800 px-3.5 transition-colors focus-within:border-white/25 sm:w-56">
           <Search size={15} className="shrink-0 text-ink-500" aria-hidden />
           <input
             type="search"
@@ -144,13 +185,13 @@ function SortMenu({ value, onChange }: { value: DiamondSort; onChange: (s: Diamo
   }, [open]);
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative shrink-0">
       <button
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-11 items-center gap-1.5 rounded-2xl border border-ink-700 bg-ink-800 px-3.5 text-sm font-bold text-white transition hover:bg-ink-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        className="inline-flex h-11 items-center gap-1.5 whitespace-nowrap rounded-2xl border border-ink-700 bg-ink-800 px-3.5 text-sm font-bold text-white transition hover:bg-ink-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
       >
         <ArrowUpDown size={15} className="text-ink-400" aria-hidden />
         <span className="font-semibold text-ink-400">Sort</span>
