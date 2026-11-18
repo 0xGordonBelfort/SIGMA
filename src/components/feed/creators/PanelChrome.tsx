@@ -33,7 +33,9 @@ export function PanelTabRow<K extends string>({
     <div
       role="tablist"
       aria-label="Panel view"
-      className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overflow-y-hidden"
+      // self-stretch: the strip spans the header's full height, so the
+      // tabs' invisible hit areas below are not clipped by overflow-y.
+      className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 self-stretch overflow-x-auto overflow-y-hidden"
       style={{ scrollbarWidth: "none" }}
     >
       {tabs.map(([key, label], i) => (
@@ -45,7 +47,11 @@ export function PanelTabRow<K extends string>({
             aria-selected={active === key}
             onClick={() => onChange(key)}
             className={cn(
-              "flex-none whitespace-nowrap text-[12px] font-bold tracking-tight transition-colors",
+              "relative flex-none whitespace-nowrap text-[12px] font-bold tracking-tight transition-colors",
+              // Hit area: the label is 18px tall; an invisible ::before
+              // fills the header height and half of each side gap. No
+              // visual change.
+              "before:absolute before:-inset-x-2 before:-inset-y-[11px] before:content-['']",
               "focus:outline-none focus-visible:underline focus-visible:underline-offset-4",
               active === key
                 ? "text-white"

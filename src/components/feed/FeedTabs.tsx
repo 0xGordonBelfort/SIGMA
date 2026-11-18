@@ -541,6 +541,8 @@ export function FeedTabs({
   const sentinelRef = useRef<HTMLDivElement>(null);
   /** Whether the Feed tile's Global/Following menu is open. */
   const [feedMenuOpen, setFeedMenuOpen] = useState(false);
+  // Mobile 3-pill switcher: ONE scale factor from the grid's own box.
+  const [switcherRef, switcherK] = useSwitcherScale();
   /** Which mode the Feed tile is showing — survives switching to another
    *  tab and back, so the tile does not silently reset to Global. */
   const [feedMode, setFeedMode] = useState<FeedMode>("global");
@@ -804,13 +806,18 @@ export function FeedTabs({
         >
           <SigmaMark size={26} />
         </button>
-        <div className="flex-1 grid grid-cols-3 gap-1.5 px-2 py-1.5">
+        <div
+          ref={switcherRef}
+          className="min-w-0 flex-1 grid grid-cols-3 py-1.5"
+          style={{ columnGap: 6 * switcherK, paddingInline: 8 * switcherK }}
+        >
           <TabButton
             active={tab === "creators"}
             onClick={() => setTab("creators")}
-            icon={<Coins size={13} />}
+            icon={<Coins size={13 * switcherK} />}
             label="Trenches"
             dense
+            k={switcherK}
           />
           <FeedTabButton
             active={onFeed}
@@ -822,13 +829,15 @@ export function FeedTabs({
               setTab(m === "following" ? "following" : "foryou");
             }}
             dense
+            k={switcherK}
           />
           <TabButton
             active={tab === "thesis"}
             onClick={() => setTab("thesis")}
-            icon={<ThesisMarketGlyph size={13} />}
+            icon={<ThesisMarketGlyph size={13 * switcherK} />}
             label="Thesis"
             dense
+            k={switcherK}
           />
         </div>
         {/* Beta controls (demo switch + feedback pad) — MobileTopBar hides
@@ -1106,6 +1115,7 @@ function FeedTabButton({
   onOpenChange,
   onPick,
   dense = false,
+  k = 1,
 }: {
   active: boolean;
   mode: FeedMode;
@@ -1113,11 +1123,18 @@ function FeedTabButton({
   onOpenChange: (v: boolean) => void;
   onPick: (mode: FeedMode) => void;
   dense?: boolean;
+  /** Mobile bar scale factor (see useSwitcherScale); 1 on desktop. */
+  k?: number;
 }) {
   const label = mode === "following" ? "Feed · Following" : "Feed · Global";
   return (
-    <div className="relative">
+    <div className="relative min-w-0">
       <div
+        style={
+          dense
+            ? { gap: 4 * k, paddingInline: 4 * k, borderRadius: 8 * k }
+            : undefined
+        }
         className={cn(
           "group relative flex w-full items-center justify-center gap-1 rounded-xl border text-center transition-all duration-150 ease-out",
           dense ? "h-full px-1" : "h-11 px-2",
@@ -1131,7 +1148,8 @@ function FeedTabButton({
           onClick={() => onPick(mode)}
           aria-pressed={active}
           title={label}
-          className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 focus-visible:outline-none"
+          style={dense ? { gap: 6 * k } : undefined}
+          className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 self-stretch focus-visible:outline-none"
         >
           <span
             aria-hidden
@@ -1141,12 +1159,13 @@ function FeedTabButton({
             )}
           >
             {mode === "following" ? (
-              <UserCheck size={dense ? 13 : 14} />
+              <UserCheck size={dense ? 13 * k : 14} />
             ) : (
-              <Globe size={dense ? 13 : 14} />
+              <Globe size={dense ? 13 * k : 14} />
             )}
           </span>
           <span
+            style={dense ? { fontSize: 11 * k } : undefined}
             className={cn(
               "truncate transition-colors",
               dense ? "text-[11px]" : "text-[13px]",
@@ -1166,12 +1185,16 @@ function FeedTabButton({
           aria-label="Switch feed between global and following"
           title="Global or Following"
           className={cn(
-            "shrink-0 rounded-md p-0.5 transition-colors focus-visible:outline-none",
+            // Hit area: the glyph is ~16px square, so the button also
+            // stretches to the tile's height and an invisible ::before
+            // widens it sideways — no visual change.
+            "relative shrink-0 self-stretch inline-flex items-center rounded-md p-0.5 transition-colors focus-visible:outline-none",
+            "before:absolute before:inset-y-0 before:-inset-x-1.5 before:content-['']",
             active ? "text-ink-300 hover:text-white" : "text-ink-500 hover:text-ink-200"
           )}
         >
           <ChevronDown
-            size={dense ? 12 : 13}
+            size={dense ? 12 * k : 13}
             className={cn("transition-transform", open && "rotate-180")}
           />
         </button>
@@ -1620,6 +1643,7 @@ function TabButton({
   icon,
   label,
   dense = false,
+  k = 1,
 }: {
   active: boolean;
   onClick: () => void;
@@ -1627,6 +1651,8 @@ function TabButton({
   label: string;
   /** Mobile bar density — smaller type, fills the 44px row. */
   dense?: boolean;
+  /** Mobile bar scale factor (see useSwitcherScale); 1 on desktop. */
+  k?: number;
 }) {
   return (
     <button
@@ -1634,6 +1660,11 @@ function TabButton({
       onClick={onClick}
       aria-pressed={active}
       title={label}
+      style={
+        dense
+          ? { gap: 6 * k, paddingInline: 4 * k, borderRadius: 8 * k }
+          : undefined
+      }
       className={cn(
         "group relative inline-flex items-center justify-center gap-1.5 rounded-xl border text-center transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black",
         dense ? "h-full px-1" : "h-11 px-2",
@@ -1654,6 +1685,7 @@ function TabButton({
         {icon}
       </span>
       <span
+        style={dense ? { fontSize: 11 * k } : undefined}
         className={cn(
           "truncate transition-colors",
           dense ? "text-[11px]" : "text-[13px]",
@@ -1667,6 +1699,7 @@ function TabButton({
       {active && (
         <span
           aria-hidden
+          style={dense ? { width: 32 * k } : undefined}
           className={cn(
             "absolute left-1/2 h-[3px] w-8 -translate-x-1/2 rounded-full bg-green-400",
             dense ? "bottom-[3px]" : "bottom-1"
@@ -1677,3 +1710,32 @@ function TabButton({
   );
 }
 
+/* The mobile 3-pill switcher's scale factor. THE RULE (founder, app-wide):
+ * the same design at a smaller size — ONE k from the grid's own measured
+ * box against the width the pills were drawn for, and every dimension
+ * inside (type, glyphs, gaps, padding, radii) is design*k. Never a
+ * breakpoint hop. SWITCHER_DESIGN_W is the narrowest grid at which
+ * "Trenches" sets un-truncated at 11px (measured: needs ~275); above it
+ * k holds at 1, so 360px+ phones are untouched. The bar height (h-14) is
+ * NOT scaled — held for the founder's landscape-bar question. */
+const SWITCHER_DESIGN_W = 296;
+
+function useSwitcherScale() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const compute = () => {
+      const w = el.getBoundingClientRect().width;
+      if (!w) return;
+      const next = Math.min(1, Math.max(0.5, w / SWITCHER_DESIGN_W));
+      setK((prev) => (Math.abs(prev - next) > 0.005 ? next : prev));
+    };
+    compute();
+    const ro = new ResizeObserver(compute);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, k] as const;
+}
