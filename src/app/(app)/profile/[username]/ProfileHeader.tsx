@@ -43,6 +43,7 @@ import {
   type EditableProfile,
 } from "@/components/profile/EditProfileModal";
 import { XConnectButton } from "@/components/marketing/XConnectButton";
+import { useStripScale, stripStyle } from "./ProfileTabs";
 
 /** The PERSISTED enum — mirrors `FollowNotify` in prisma/schema.prisma
  *  exactly. Anything the bell writes has to be one of these. */
@@ -251,6 +252,10 @@ export function ProfileHeader({
   });
   const [editOpen, setEditOpen] = useState(false);
   const actionFit = useFitRowScale();
+  // The 5-tile stat strip: one k from its own width (design × k), the same
+  // design width as the content tabs below, so the two strips match.
+  const [statRef, statK] = useStripScale();
+  const statStyle = stripStyle(statK);
   const [pinCommunitiesOpen, setPinCommunitiesOpen] = useState(false);
   // Followers / Following open as a searchable modal (beta item 3); the
   // tiles keep their hrefs so a middle-click or a new tab still lands on
@@ -1080,14 +1085,16 @@ export function ProfileHeader({
         {/* All five profile stats — uniform rounded tiles in the wallet
             panel's quick-action language (recessed ink-950 face, hairline
             border, green-tinted hover), all clickable. */}
-        <div className="mt-4 grid grid-cols-5 gap-1.5 sm:gap-2">
+        <div ref={statRef} className="mt-4 grid grid-cols-5" style={statStyle.grid}>
           <StatTile
+            k={statK}
             href={`/profile/${user.username}/following`}
             value={user.followingCount}
             label="Following"
             onOpen={() => setFollowList("following")}
           />
           <StatTile
+            k={statK}
             href={`/profile/${user.username}/followers`}
             value={followersCount}
             label="Followers"
@@ -1098,16 +1105,19 @@ export function ProfileHeader({
               destination, and "how many people pay for this creator" earns
               that slot far more than a number that never changes what you do. */}
           <StatTile
+            k={statK}
             href={`/profile/${user.username}/subscribers`}
             value={user.subscriberCount}
             label="Subscribers"
           />
           <StatTile
+            k={statK}
             href={`/profile/${user.username}/streams`}
             value={user.streamCount}
             label="Streams"
           />
           <StatTile
+            k={statK}
             href={`/profile/${user.username}/referrals`}
             value={user.referralCount}
             label="Referrals"
@@ -1391,11 +1401,14 @@ function InlineBellMenu({
  * hover), with the value stacked over an uppercase label.
  */
 function StatTile({
+  k,
   href,
   value,
   label,
   onOpen,
 }: {
+  /** The strip's scale (useStripScale): every size is design × k. */
+  k: number;
   href: string;
   value: number;
   label: string;
@@ -1403,6 +1416,7 @@ function StatTile({
    *  middle-click, cmd-click and new tabs. */
   onOpen?: () => void;
 }) {
+  const st = stripStyle(k);
   return (
     <Link
       href={href}
@@ -1417,12 +1431,19 @@ function StatTile({
       }
       data-testid={onOpen ? `profile-stat-${label.toLowerCase()}` : undefined}
       title={`${value.toLocaleString()} ${label.toLowerCase()}`}
-      className="group flex flex-col items-center justify-center gap-0.5 rounded-xl border border-ink-700/70 bg-ink-950 px-1 py-2.5 sm:py-3 text-center transition-all duration-150 ease-out hover:border-green-400/40 hover:bg-ink-800 hover:-translate-y-px active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+      style={st.tile}
+      className="group flex flex-col items-center justify-center border border-ink-700/70 bg-ink-950 text-center transition-all duration-150 ease-out hover:border-green-400/40 hover:bg-ink-800 hover:-translate-y-px active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
     >
-      <span className="text-base sm:text-lg font-extrabold tabular-nums leading-tight text-white">
+      <span
+        className="font-extrabold tabular-nums leading-tight text-white"
+        style={st.value}
+      >
         {formatCount(value)}
       </span>
-      <span className="w-full truncate text-[9px] sm:text-[11px] font-semibold uppercase tracking-wide sm:tracking-wider text-ink-400 transition-colors group-hover:text-green-300">
+      <span
+        className="w-full truncate font-semibold uppercase tracking-wider text-ink-400 transition-colors group-hover:text-green-300"
+        style={st.label}
+      >
         {label}
       </span>
     </Link>

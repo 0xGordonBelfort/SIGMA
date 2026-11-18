@@ -38,6 +38,9 @@ import {
   useTv2Trades,
   type Tv2HolderRow,
 } from "@/components/launchpad/tradeViewV2/useTv2Tables";
+// The strip's one scale factor (design × k), shared with the user
+// profile's strips so a token page and a trader page land on the same k.
+import { useStripScale, stripStyle } from "@/app/(app)/profile/[username]/ProfileTabs";
 
 export type TokenProfileTab = "posts" | "holders" | "thesis" | "devwallet" | "swaps";
 
@@ -53,14 +56,14 @@ export const TOKEN_PROFILE_TABS: { id: TokenProfileTab; label: string }[] = [
 /** ProfileTabs' tile chrome, verbatim (pinned by the gate). */
 const tileClass = (isActive: boolean) =>
   cn(
-    "group flex items-center justify-center rounded-xl border min-h-[40px] px-1 py-2.5 sm:py-3 text-center transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black",
+    "group flex items-center justify-center border min-h-[40px] text-center transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black",
     isActive
       ? "border-green-400/40 bg-ink-800 -translate-y-px"
       : "border-ink-700/70 bg-ink-950 hover:border-green-400/40 hover:bg-ink-800 hover:-translate-y-px"
   );
 const labelClass = (isActive: boolean) =>
   cn(
-    "w-full truncate text-[9px] sm:text-[11px] font-semibold uppercase tracking-wide sm:tracking-wider transition-colors",
+    "w-full truncate font-semibold uppercase tracking-wider transition-colors",
     isActive ? "text-white" : "text-ink-400 group-hover:text-green-300"
   );
 
@@ -170,9 +173,13 @@ export function TokenProfileTabs({
   description: string | null;
 }) {
   const [tab, setTab] = useState<TokenProfileTab>("posts");
+  const [stripRef, k] = useStripScale();
+  const st = stripStyle(k);
   return (
     <div className="mt-4">
-      <div className="grid grid-cols-5 gap-1.5 sm:gap-2" role="tablist" aria-label="Token profile sections">
+      {/* The gap classes are the design (8px at sm:+); st.grid's inline gap
+          (8 × k) is what renders. */}
+      <div ref={stripRef} className="grid grid-cols-5 gap-1.5 sm:gap-2" role="tablist" aria-label="Token profile sections" style={st.grid}>
         {TOKEN_PROFILE_TABS.map((t) => (
           <button
             key={t.id}
@@ -182,8 +189,11 @@ export function TokenProfileTabs({
             onClick={() => setTab(t.id)}
             data-testid={`token-profile-tab-${t.id}`}
             className={tileClass(tab === t.id)}
+            style={st.tile}
           >
-            <span className={labelClass(tab === t.id)}>{t.label}</span>
+            <span className={labelClass(tab === t.id)} style={st.label}>
+              {t.label}
+            </span>
           </button>
         ))}
       </div>
