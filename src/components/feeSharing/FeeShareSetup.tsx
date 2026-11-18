@@ -71,7 +71,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
 import { AlertTriangle, Check, Info, Loader2, Lock, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatSol } from "@/lib/gold/send";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 import { describeTxError } from "@/lib/solana/describeTxError";
 import { NoWalletError, NotConfiguredError, TxError, useSigma } from "@/lib/solana/useSigma";
@@ -82,6 +81,7 @@ import {
   SHARE_PROGRAM_CONTROLLED_ACK_LABEL,
   describeFeeSharingCreateBlocker,
   forbiddenShareholderAddresses,
+  formatFeeSol,
   isOffCurveAddress,
   shareListTooLongSentence,
   validateShareList,
@@ -581,22 +581,22 @@ export function FeeShareSetup({
             tone: "info",
             text:
               `The transaction confirmed (${sig}), but no wallet could be paid by it.` +
-              (held > 0n ? ` ${formatSol(held)} stays held for the wallets it belongs to.` : ""),
+              (held > 0n ? ` ${formatFeeSol(held)} stays held for the wallets it belongs to.` : ""),
           });
         } else if (outcome && held > 0n) {
           setNotice({
             tone: "info",
-            text: `Paid ${formatSol(outcome.paid)} to ${outcome.paidWallets} of ${outcome.wallets} wallets · ${sig}. ${formatSol(held)} is held for wallets that cannot receive it yet.`,
+            text: `Paid ${formatFeeSol(outcome.paid)} to ${outcome.paidWallets} of ${outcome.wallets} wallets · ${sig}. ${formatFeeSol(held)} is held for wallets that cannot receive it yet.`,
           });
         } else if (outcome) {
           setNotice({
             tone: "ok",
-            text: `Paid ${formatSol(outcome.paid)} to ${outcome.paidWallets === 1 ? "1 wallet" : `${outcome.paidWallets} wallets`} · ${sig}`,
+            text: `Paid ${formatFeeSol(outcome.paid)} to ${outcome.paidWallets === 1 ? "1 wallet" : `${outcome.paidWallets} wallets`} · ${sig}`,
           });
         } else if (held > 0n) {
           setNotice({
             tone: "info",
-            text: `The distribution confirmed (${sig}), but the amounts it paid could not be read back yet. ${formatSol(held)} is held for wallets that could not receive it.`,
+            text: `The distribution confirmed (${sig}), but the amounts it paid could not be read back yet. ${formatFeeSol(held)} is held for wallets that could not receive it.`,
           });
         } else {
           setNotice({
@@ -606,6 +606,19 @@ export function FeeShareSetup({
         }
       }
     } catch (e) {
+      // "Nothing payable" from the hook names the wallets. When the amount it
+      // judged was only rounding dust (the chain moved since this screen read
+      // it), no wallet is at fault: say the amount is too small to split.
+      if (action === "distribute" && e instanceof TxError && e.code === "FEE_SHARING_NOTHING_PAYABLE") {
+        const now = await refresh();
+        if (now?.balances?.belowSplit && now.balances.owed === 0n) {
+          setNotice({
+            tone: "info",
+            text: `Nothing to distribute yet — the ${formatFeeSol(now.balances.distributable)} here is rounding too small to split into any share. Nothing was sent.`,
+          });
+          return;
+        }
+      }
       fail(e);
     } finally {
       setBusy(null);
@@ -771,32 +784,41 @@ export function FeeShareSetup({
   const balances = view.balances;
   // Nothing above the floors and nothing held back: the call would land, pay
   // nobody and cost the caller the network fee (the hook refuses it too).
-  const nothingToPay = !balances || (balances.distributable === 0n && balances.owed === 0n);
+  //
+  // "Nothing" includes rounding dust: an amount so small that every
+  // shareholder's floored share of it is 0 lamports (the program's own
+  // `share_of`). A round always leaves up to (shareholders − 1) such lamports
+  // behind, and dividing them would pay nobody — that is "too small to
+  // split", never a fault of any wallet.
+  const noNewMoney = !!balances && (balances.distributable === 0n || balances.belowSplit);
+  const nothingToPay = !balances || (noNewMoney && balances.owed === 0n);
   // Nothing new, but an amount is held for a wallet a past distribution could
   // not pay. The press is the only way to pay it once that wallet can be
   // credited, so it stays available — labelled for what it does. The hook
   // reads the wallets first and refuses, before the prompt, a press that
   // would pay nobody.
-  const onlyHeld = !!balances && balances.distributable === 0n && balances.owed > 0n;
+  const onlyHeld = !!balances && noNewMoney && balances.owed > 0n;
+  /** Lamports of rounding dust shown as such, not as money to distribute. */
+  const dust = balances?.belowSplit ? balances.distributable : 0n;
   const payout =
     config && balances ? (
       <div className={cn(V.panel, "mt-3")}>
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <div>
             <div className={V.label}>Ready to distribute</div>
-            <div className={V.figure}>{formatSol(balances.distributable)}</div>
+            <div className={V.figure}>{formatFeeSol(balances.distributable - dust)}</div>
           </div>
           <dl className={V.dl}>
             <dt className={V.dt}>Bonding-curve fees</dt>
-            <dd className={V.dd}>{formatSol(balances.launchpadVault)}</dd>
+            <dd className={V.dd}>{formatFeeSol(balances.launchpadVault)}</dd>
             <dt className={V.dt}>Pool fees</dt>
-            <dd className={V.dd}>{formatSol(balances.dexVault)}</dd>
+            <dd className={V.dd}>{formatFeeSol(balances.dexVault)}</dd>
             <dt className={V.dt}>Already collected</dt>
-            <dd className={V.dd}>{formatSol(balances.config)}</dd>
+            <dd className={V.dd}>{formatFeeSol(balances.config)}</dd>
             {balances.owed > 0n ? (
               <>
                 <dt className={V.dt}>Held for unpaid wallets</dt>
-                <dd className={V.dd}>{formatSol(balances.owed)}</dd>
+                <dd className={V.dd}>{formatFeeSol(balances.owed)}</dd>
               </>
             ) : null}
           </dl>
@@ -807,9 +829,17 @@ export function FeeShareSetup({
           priority fee or tip their own trade settings add). A wallet that cannot be paid yet keeps its amount held
           for it — nobody else can take it.
         </p>
+        {dust > 0n ? (
+          <p className={cn("mt-1.5", V.finePlain)}>
+            {dust === 1n ? "1 lamport" : `${dust.toLocaleString("en-US")} lamports`} of rounding{" "}
+            {dust === 1n ? "stays" : "stay"} with this list — too little to split into{" "}
+            {config.shareholders.length === 1 ? "its share" : `${config.shareholders.length} shares`}. It is paid out with
+            the next fees that accrue.
+          </p>
+        ) : null}
         {onlyHeld ? (
           <p className={cn("mt-1.5", V.finePlain)}>
-            No new fees have accrued. {formatSol(balances.owed)} is held for{" "}
+            No new fees have accrued. {formatFeeSol(balances.owed)} is held for{" "}
             {config.owed.filter((o) => o > 0n).length === 1 ? "a wallet" : "wallets"} that could not be paid — an empty
             wallet, or one that is no longer an ordinary account. It is paid the next time a distribution runs and that
             wallet can receive it; until then a retry is refused before anything is signed.
@@ -869,7 +899,7 @@ export function FeeShareSetup({
                   </span>
                   <span className={cn("block", V.sub)}>
                     {address === walletAddress ? "Your wallet · " : ""}
-                    {owed > 0n ? `${formatSol(owed)} held for this wallet — paid on the next distribution it can receive` : "Nothing owed"}
+                    {owed > 0n ? `${formatFeeSol(owed)} held for this wallet — paid on the next distribution it can receive` : "Nothing owed"}
                   </span>
                 </span>
                 <span className="shrink-0 text-right max-[480px]:ml-7 max-[480px]:flex max-[480px]:items-baseline max-[480px]:gap-2 max-[480px]:text-left">
@@ -1073,7 +1103,7 @@ export function FeeShareSetup({
         Every wallet must already exist and hold some SOL — a share cannot be given to an empty address, a token
         account or a program. Every wallet in the list is checked on chain before anything is signed.
         {!config && view.createCostLamports > 0n
-          ? ` Setting this up deposits about ${formatSol(view.createCostLamports)} of account rent from your wallet, on top of the network fee.`
+          ? ` Setting this up deposits about ${formatFeeSol(view.createCostLamports)} of account rent from your wallet, on top of the network fee.`
           : ""}
       </p>
 

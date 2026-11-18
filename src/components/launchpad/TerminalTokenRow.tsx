@@ -29,7 +29,7 @@
 //     wallet + followers), 𝕏 (social/contract links), T10 pill (holder
 //     breakdown). Smaller stats expose a title tooltip.
 
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
@@ -69,6 +69,7 @@ import {
   badgeInfoFor,
   chainPillFor,
   handedOverBadgeInfo,
+  handoverUnknownBadgeInfo,
   resolveTokenBadges,
   splitFromFeatures,
   type BadgeGlyph,
@@ -81,7 +82,7 @@ import { useCreatorBadgesProbe } from "@/components/org/HandleBadges";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
-import { useHandedOver, useHandover } from "@/lib/feeSharing/useHandedOver";
+import { useHandover } from "@/lib/feeSharing/useHandedOver";
 import { useLaunchGoldHour } from "@/lib/gold/useLaunchGoldHour";
 import {
   computeTradeFeesForTier,
@@ -1416,11 +1417,24 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   // priced at the row's own tier (the one its Fast Buy
                   // quotes), not the bonding stage.
                   desc={badgeInfoFor(badges.contract, badges.chain, badges.split, tradeFee.tier)}
-                  // A handed-over coin's split no longer pays: asked on
-                  // hover, and the popover then says so instead. No tier is
-                  // passed: the row's tier is an estimate from market cap, so
-                  // the handed-over sentence prints no total here.
-                  handedOver={{ mint: launch.mint, desc: handedOverBadgeInfo(badges.contract) }}
+                  // A handed-over coin's split no longer pays. The board asks
+                  // for every row's flag in one batched read on mount (or
+                  // takes it off the row, when the feed carried it), the
+                  // hover re-asks the chain, and until either answers the
+                  // popover says neither story (handoverUnknownBadgeInfo).
+                  // No tier is passed: the row's tier is an estimate from
+                  // market cap, so the handed-over sentence prints no total.
+                  // Solana only — a Robinhood row has no handover.
+                  handedOver={
+                    badges.chain === "solana"
+                      ? {
+                          mint: launch.mint,
+                          initial: handedOverOfFeatures(features),
+                          desc: handedOverBadgeInfo(badges.contract),
+                          unknownDesc: handoverUnknownBadgeInfo(badges.contract),
+                        }
+                      : undefined
+                  }
                 />
               ) : null}
               {sideGlyphs.map((g) => (
@@ -2404,6 +2418,124 @@ export const FEATURE_INFO: Record<string, string> = {
     "Liquidity is paired against USDC instead of SOL, so the price is quoted directly in dollars.",
 };
 
+/* ── The board's handover flags ──────────────────────────────────────────
+ * One batched question per page of rows — /api/launchpad/live?handover=…,
+ * the launchpad's ["creator_handoff", mint] records read with
+ * getMultipleAccountsInfo on the server — so a Split popover knows a
+ * handed-over coin BEFORE anyone hovers it, instead of printing the creation
+ * split (team / dev / holders, the holders share's hour) that no longer pays.
+ *
+ * true is kept for good (a handover is permanent). false is re-asked after
+ * HANDOVER_FALSE_TTL_MS, and still shown meanwhile. An unanswered mint (the
+ * RPC failed or timed out: the route says null) stays unknown and is asked
+ * again on the next mount or hover (which also asks the chain through the Big
+ * Red read route); until then the popover shows neutral copy.
+ */
+const HANDOVER_FALSE_TTL_MS = 60_000;
+const HANDOVER_BATCH_MAX = 100;
+const HANDOVER_MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const handoverFlags = new Map<string, { at: number; handedOver: boolean }>();
+const handoverQueued = new Set<string>();
+const handoverInflight = new Set<string>();
+const handoverListeners = new Set<() => void>();
+let handoverTimer: ReturnType<typeof setTimeout> | null = null;
+
+function rememberHandover(mint: string, handedOver: boolean) {
+  const prev = handoverFlags.get(mint);
+  // Never take a true back.
+  if (prev?.handedOver && !handedOver) return;
+  handoverFlags.set(mint, { at: Date.now(), handedOver });
+  if (prev?.handedOver !== handedOver) handoverListeners.forEach((l) => l());
+}
+
+function flushHandoverQueue() {
+  handoverTimer = null;
+  const mints = [...handoverQueued].slice(0, HANDOVER_BATCH_MAX);
+  mints.forEach((m) => {
+    handoverQueued.delete(m);
+    handoverInflight.add(m);
+  });
+  if (handoverQueued.size > 0) handoverTimer = setTimeout(flushHandoverQueue, 0);
+  if (mints.length === 0) return;
+  fetch(`/api/launchpad/live?handover=${mints.join(",")}`, { cache: "no-store" })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((payload: { handedOver?: Record<string, unknown> } | null) => {
+      const flags = payload?.handedOver ?? {};
+      for (const m of mints) {
+        const v = flags[m];
+        if (typeof v === "boolean") rememberHandover(m, v);
+      }
+    })
+    .catch(() => {})
+    .finally(() => mints.forEach((m) => handoverInflight.delete(m)));
+}
+
+function askHandover(mint: string) {
+  const hit = handoverFlags.get(mint);
+  if (hit && (hit.handedOver || Date.now() - hit.at < HANDOVER_FALSE_TTL_MS)) return;
+  if (handoverInflight.has(mint) || handoverQueued.has(mint)) return;
+  handoverQueued.add(mint);
+  // Rows mounting in the same tick share one request.
+  if (!handoverTimer) handoverTimer = setTimeout(flushHandoverQueue, 30);
+}
+
+/* The hover refresh: the Big Red read route's `view.state.handedOver` (the
+ * chain's BigRedState, the same source useHandedOver asks), written into the
+ * board cache above. Unlike useHandedOver it tells "no" apart from "not yet
+ * answered", so an unknown can settle to false (the creation split) as well
+ * as true, and a true it finds stays after the pointer leaves. An answer
+ * with no state (unconfigured cluster, failed RPC) changes nothing. */
+const handoverChainInflight = new Set<string>();
+
+function refreshHandoverFromChain(mint: string) {
+  const hit = handoverFlags.get(mint);
+  if (hit && (hit.handedOver || Date.now() - hit.at < HANDOVER_FALSE_TTL_MS)) return;
+  if (handoverChainInflight.has(mint)) return;
+  handoverChainInflight.add(mint);
+  fetch(`/api/launchpad/${mint}/bigred`, { cache: "no-store" })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((payload: { view?: { state?: { handedOver?: unknown } } } | null) => {
+      const state = payload?.view?.state;
+      if (state) rememberHandover(mint, state.handedOver === true);
+    })
+    .catch(() => {})
+    .finally(() => handoverChainInflight.delete(mint));
+}
+
+function subscribeHandover(cb: () => void) {
+  handoverListeners.add(cb);
+  return () => {
+    handoverListeners.delete(cb);
+  };
+}
+
+/** The handover flag a row's feed carried: boolean, or null/undefined when
+ *  the feed did not say (or could not read it). */
+function handedOverOfFeatures(features: object): boolean | null {
+  const v = (features as { handedOver?: unknown }).handedOver;
+  return typeof v === "boolean" ? v : null;
+}
+
+/** This mint's handover as the board knows it: true / false, or null while
+ *  unknown. A non-Solana identity (or none) is false: nothing to hand over. */
+function useBoardHandover(mint: string | null | undefined, initial: boolean | null | undefined, hoverCount: number): boolean | null {
+  const key = mint && HANDOVER_MINT.test(mint) ? mint : null;
+  if (key && typeof initial === "boolean" && !handoverFlags.has(key)) {
+    // Seeded from the feed during render: a cache write, no subscriber fires.
+    handoverFlags.set(key, { at: Date.now(), handedOver: initial });
+  }
+  useEffect(() => {
+    if (!key) return;
+    askHandover(key);
+    if (hoverCount > 0) refreshHandoverFromChain(key);
+  }, [key, hoverCount]);
+  return useSyncExternalStore(
+    subscribeHandover,
+    () => (key ? (handoverFlags.get(key)?.handedOver ?? null) : false),
+    () => (key ? (typeof initial === "boolean" ? initial : null) : false)
+  );
+}
+
 export function FeatureIcon({
   icon,
   label,
@@ -2418,11 +2550,19 @@ export function FeatureIcon({
    *  FEATURE_INFO[label] — the generic sentence — when absent. */
   desc?: string;
   /** The row's mint and the copy to show INSTEAD when that coin's creator leg
-   *  was handed to a fee sharing list. Asked on first hover, never before. */
-  handedOver?: { mint: string; desc: string };
+   *  was handed to a fee sharing list (`desc`), or while that is not yet
+   *  known (`unknownDesc`). `initial` is the flag the row's feed carried, if
+   *  any; otherwise the board's batched read answers it on mount, and the
+   *  first hover re-asks the chain. */
+  handedOver?: { mint: string; desc: string; unknownDesc: string; initial?: boolean | null };
 }) {
-  const [hovered, setHovered] = useState(false);
-  const isHandedOver = useHandedOver(hovered ? handedOverCopy?.mint : null);
+  // Counts hovers, so each one re-asks (both askers skip a fresh answer).
+  const [hoverCount, setHoverCount] = useState(0);
+  // true / false / null ("not known yet"). The batched read answers it on
+  // mount; hovering re-asks (the batch and the chain) for an unknown or stale
+  // answer, and whatever either finds is kept for every row of that mint.
+  const boardFlag = useBoardHandover(handedOverCopy?.mint, handedOverCopy?.initial, hoverCount);
+  const handover: boolean | null = !handedOverCopy ? false : boardFlag;
   const map = {
     green: { fg: "text-green-300", glow: "rgba(74,222,128,0.55)" },
     rose: { fg: "text-rose-300", glow: "rgba(248,113,113,0.55)" },
@@ -2433,13 +2573,17 @@ export function FeatureIcon({
     blue: { fg: "text-sky-300", glow: "rgba(56,189,248,0.55)" },
     neutral: { fg: "text-ink-100", glow: "rgba(255,255,255,0.35)" },
   }[tone];
-  const desc = (isHandedOver ? handedOverCopy?.desc : undefined) ?? descOverride ?? FEATURE_INFO[label] ?? label;
+  const desc =
+    (handover === true ? handedOverCopy?.desc : handover === null ? handedOverCopy?.unknownDesc : undefined) ??
+    descOverride ??
+    FEATURE_INFO[label] ??
+    label;
   // No bordered tile — the glyphs sit bare with just their colored glow.
   // (The boxed ring/border was removed per design; size + color + glow
   // are unchanged so the icons read exactly as before, minus the outline.)
   // Wrapped in a group so each contract icon gets an informative popover.
   return (
-    <span className="group/feat relative inline-flex" onMouseEnter={handedOverCopy ? () => setHovered(true) : undefined}>
+    <span className="group/feat relative inline-flex" onMouseEnter={handedOverCopy ? () => setHoverCount((n) => n + 1) : undefined}>
       <span
         aria-label={label}
         className={cn(

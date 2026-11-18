@@ -56,6 +56,13 @@ const TABS: { key: DashboardTab; label: string; dot?: boolean }[] = [
   { key: "tools", label: "Tools" },
 ];
 
+/** Narrows a URL value (?tab=…) to a real tab key. DashboardView restores the
+ *  tab from the URL and from clicks captured before hydration, and neither
+ *  source is trusted to name a tab that exists. */
+export function isDashboardTab(v: unknown): v is DashboardTab {
+  return typeof v === "string" && TABS.some((t) => t.key === v);
+}
+
 export function DashboardTabs({
   value,
   onChange,
@@ -88,6 +95,9 @@ export function DashboardTabs({
             type="button"
             role="tab"
             aria-selected={active}
+            // Read by DashboardView's pre-hydration click capture: a tab
+            // clicked before React attaches its handler is replayed from this.
+            data-dash-tab={t.key}
             onClick={() => onChange(t.key)}
             className={cn(
               "inline-flex h-9 shrink-0 items-center gap-2 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",

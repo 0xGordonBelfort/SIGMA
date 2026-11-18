@@ -2748,6 +2748,17 @@ export function useSigma(): UseSigmaApi {
           code: "FEE_SHARING_NOTHING_TO_DISTRIBUTE",
         });
       }
+      // Only rounding dust left (every shareholder's floored share is 0) and
+      // nothing earmarked: the call would land and pay nobody. Say so plainly
+      // rather than blaming the wallets below.
+      if (view.balances.belowSplit && view.balances.owed === 0n) {
+        throw new TxError({
+          message:
+            "Nothing to distribute yet — only a few lamports of rounding remain, too small to split between the shareholders. " +
+            "They stay in the list and go out with the next fees.",
+          code: "FEE_SHARING_NOTHING_TO_DISTRIBUTE",
+        });
+      }
       // There is something — but can anyone RECEIVE it? The program does not
       // fail when no wallet can be credited: it earmarks every cut and
       // returns Ok. So a wallet emptied since the lock, or one below the
