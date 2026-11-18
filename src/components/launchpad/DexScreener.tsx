@@ -171,6 +171,9 @@ const ACTION_GRID =
 /** The least room kept between the Filter cluster and the time range when
  *  the strip moves left to put NFTs over the 7d column (founder 2026-11-03). */
 const STRIP_FILTER_GAP_PX = 8;
+/** The below-lg clearing margin of the Time Range group (ml-[176px]); the
+ *  Filter/Time Range cluster's one fit scale is measured against it. */
+const NAV_CLUSTER_ML_PX = 176;
 
 /* ── number formatters (file-local) ── */
 /** USD, abbreviated. Takes null since the row's Market Cap and Liquidity are
@@ -2168,11 +2171,15 @@ function DexRowItem({
                   boosts={h.boosts}
                 />
               </div>
-              {/* NAME (never truncated) + tagline (truncates) */}
-              <div className="mt-0.5 flex items-baseline gap-1.5 leading-tight">
+              {/* NAME + tagline. The name never shrinks (shrink-0) while the
+                  tagline has room; the tagline gives way first. max-w-full caps
+                  the name at the cell, so a name too long for the cell on its
+                  own ends in an ellipsis rather than a hard cut (mobile pass
+                  2026-11-18, L3). */}
+              <div className="mt-0.5 flex min-w-0 items-baseline gap-1.5 leading-tight">
                 <span
                   className={cn(
-                    "shrink-0 whitespace-nowrap text-[12px] font-semibold",
+                    "max-w-full shrink-0 truncate text-[12px] font-semibold",
                     boosted ? "text-amber-300 animate-boost-name" : "text-ink-200"
                   )}
                 >
@@ -2637,6 +2644,39 @@ export function DexScreener({
   // scroll; on the NFTs tab (no table) the last placement holds.
   const sevenDayHeadRef = useRef<HTMLSpanElement | null>(null);
   const [stripMargin, setStripMargin] = useState<number | null>(null);
+  // ── ONE scale factor for the Filter/switch + Time Range cluster (mobile
+  // pass 2026-11-18, M1; app-wide rule: the same design smaller, never a
+  // re-flow). The cluster's design width is the 176px clearing margin plus
+  // the Time Range's natural width; where the row is narrower than that
+  // (phones under ~350px of content) both halves zoom by the same k, so the
+  // margin, pills, type and radii shrink together and the 24h pill no longer
+  // pushes the page sideways. k = 1 (no style at all) wherever it fits,
+  // which is every lg+ width, so desktop is untouched. offsetWidth reads the
+  // group in its own unzoomed space, so k never feeds back into itself.
+  // Applied straight to the two nodes (not through their style props): the
+  // gates pin those JSX attributes (verify-dex-pass, verify-sigma-filters),
+  // and React only ever diffs the properties it set itself, so the zoom
+  // survives every stripMargin render. Below lg stripMargin is always null.
+  useLayoutEffect(() => {
+    const row = navRowRef.current;
+    const group = timeRangeRef.current;
+    const cluster = farLeftRef.current;
+    if (!row || !group || !cluster) return;
+    const fit = () => {
+      const avail = row.clientWidth;
+      // +1: offsetWidth rounds, so the fitted group never ends a hair past the row.
+      const designW = NAV_CLUSTER_ML_PX + group.offsetWidth + 1;
+      const k = avail > 0 && avail < designW ? Math.max(0.5, avail / designW) : 1;
+      const zoom = k < 1 ? String(k) : "";
+      if (group.style.zoom !== zoom) group.style.zoom = zoom;
+      if (cluster.style.zoom !== zoom) cluster.style.zoom = zoom;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(row);
+    ro.observe(group);
+    return () => ro.disconnect();
+  }, []);
   const alignStrip = useCallback(() => {
     const strip = subTabsRef.current;
     const group = timeRangeRef.current;
@@ -3013,7 +3053,7 @@ export function DexScreener({
             )}
           >
             <span>Token</span>
-            <span className="text-center text-[8.5px] tracking-normal text-ink-600">
+            <span className="text-center text-[9px] tracking-normal text-ink-600">
               Tags
             </span>
             <span className="text-right text-sky-300/90">MCap</span>
