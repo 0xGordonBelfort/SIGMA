@@ -7,7 +7,7 @@ import { createPublicClient, createWalletClient, http, parseEther, formatEther, 
 import { privateKeyToAccount } from "viem/accounts";
 import { readFileSync } from "fs";
 
-const DEVNET_RPC = "https://api.devnet.solana.com";
+const DEVNET_RPC = process.env.SOLANA_RPC_URL?.trim() || "https://api.devnet.solana.com";
 const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"; // devnet genesis hash
 const RH_TESTNET_RPC = "https://rpc.testnet.chain.robinhood.com";
 const RH_TESTNET_ID = 46630;

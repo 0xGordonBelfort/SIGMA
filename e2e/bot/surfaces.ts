@@ -22,7 +22,9 @@ export type Ctx = {
 };
 export type Surface = { id: string; title: string; file: string; run: (c: Ctx) => Promise<void> };
 
-const DEVNET = new Connection("https://api.devnet.solana.com", "confirmed");
+// The project RPC when set (the public endpoint rate-limits — a 429 here was
+// swallowed and read as "no transaction"), else the public devnet endpoint.
+const DEVNET = new Connection(process.env.SOLANA_RPC_URL?.trim() || "https://api.devnet.solana.com", "confirmed");
 const BOT_SOL = "H38BxFaVna4E7DqUCysiXaGN3HJPBnfZtEuR2RXRKFug";
 const TREASURY_SOL = "2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp";
 
