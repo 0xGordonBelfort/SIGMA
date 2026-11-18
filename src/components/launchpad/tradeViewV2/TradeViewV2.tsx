@@ -1128,6 +1128,41 @@ function useFitZoom(designW: number) {
   return { ref, style };
 }
 
+/** useFitZoom with the design width MEASURED from the row's own content
+ *  (sum of its children's natural widths + the flex gaps) instead of a
+ *  constant that drifts from the copy. Put `ref` on the measuring box and
+ *  `rowRef` + `style` on the flex row; the row's children must not shrink
+ *  (shrink-0), so their offsetWidth is their natural width. offsetWidth
+ *  reads in the row's own (unzoomed) space, so k never feeds back into the
+ *  measurement. */
+function useFitZoomToContent() {
+  const [el, ref] = useState<HTMLDivElement | null>(null);
+  const [row, rowRef] = useState<HTMLDivElement | null>(null);
+  const [fit, setFit] = useState<{ k: number; designW: number }>({ k: 1, designW: 0 });
+  useLayoutEffect(() => {
+    if (!el || !row) return;
+    const measure = () => {
+      const kids = Array.from(row.children) as HTMLElement[];
+      const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+      const designW = Math.ceil(
+        kids.reduce((sum, c) => sum + c.offsetWidth, 0) + gap * Math.max(0, kids.length - 1)
+      );
+      const w = el.clientWidth;
+      const k = designW > 0 && w > 0 && w < designW ? w / designW : 1;
+      setFit((f) => (f.k === k && f.designW === designW ? f : { k, designW }));
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    // Children too: copy that loads late (e.g. the Top 10 figure) widens them.
+    for (const c of Array.from(row.children)) ro.observe(c);
+    measure();
+    return () => ro.disconnect();
+  }, [el, row]);
+  const style: CSSProperties | undefined =
+    fit.k < 1 ? { width: fit.designW, zoom: fit.k } : undefined;
+  return { ref, rowRef, style };
+}
+
 /** Row of chart display controls above the plot (12h · settings · toggles).
  *  The chart-type button now opens the working Chart-settings dropdown. */
 function ChartControls({ ui }: { ui: ChartUi }) {
@@ -1153,7 +1188,11 @@ function ChartControls({ ui }: { ui: ChartUi }) {
           aria-label="Chart settings"
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
-          className={cx("transition", open ? "text-white" : "text-[#8b938b] hover:text-white")}
+          // Invisible hit area: the 15x12 glyph alone was the whole target.
+          className={cx(
+            "relative transition before:absolute before:-inset-2 before:content-['']",
+            open ? "text-white" : "text-[#8b938b] hover:text-white"
+          )}
         >
           {/* two-candle glyph */}
           <svg width="15" height="12" viewBox="0 0 15 12" fill="none" stroke="currentColor" strokeWidth="1.4">
@@ -2205,10 +2244,6 @@ function useHandleBadges(handles: string[]): Record<string, UserBadge[]> {
   return map;
 }
 
-/** Holders tab header (tabs · Top 10 · Bubble map) one-line design width
- *  (measured: ~273px with a 2-dp Top 10 figure). */
-const HOLDERS_HEAD_DESIGN_W = 290;
-
 function HoldersPanel() {
   const TOKEN = useTv2Display();
   const [tab, setTab] = useState<"holders" | "trades">("holders");
@@ -2216,7 +2251,10 @@ function HoldersPanel() {
   const TAB_LABEL: Record<"holders" | "trades", string> = { holders: "Holders", trades: "Swaps" };
   const [holderIdx, setHolderIdx] = useState<number | null>(null);
   const holders = useTv2Holders(TOKEN.mint);
-  const holdersHeadFit = useFitZoom(HOLDERS_HEAD_DESIGN_W);
+  // Holders tab header (tabs · Top 10 · Bubble map): its one-line design
+  // width is measured from the row itself (~400px with a 2-dp Top 10
+  // figure; the old 290 constant let the page widen to 450 at 390).
+  const holdersHeadFit = useFitZoomToContent();
   // THESES (founder 2026-10-23, beta item 27): a holder's written
   // conviction, inline on their row — the latest callout quote the holder
   // posted on this token, with its heart count. Liked theses float up:
@@ -2407,6 +2445,7 @@ function HoldersPanel() {
                 past the viewport on a phone. */}
             <div ref={holdersHeadFit.ref}>
             <div
+              ref={holdersHeadFit.rowRef}
               className="flex items-center justify-between gap-3"
               style={holdersHeadFit.style}
             >
@@ -3637,7 +3676,8 @@ export function TradePanel({
             onClick={() =>
               onOpenTradeSettings ? onOpenTradeSettings() : setFeeModalOpen(true)
             }
-            className="text-[#8b938b] hover:text-white"
+            // Invisible hit area: the 14px glyph alone was the whole target.
+            className="relative text-[#8b938b] before:absolute before:-inset-2 before:content-[''] hover:text-white"
           >
             <Settings size={controlsSize === "lg" ? 19 : 14} />
           </button>
