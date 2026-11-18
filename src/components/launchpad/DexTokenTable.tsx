@@ -115,7 +115,9 @@ export function DexTokenTable({
               reliably paint box-shadow on row-group boxes either — the
               shadow must live on the th cells themselves. */}
           <thead className="bg-ink-950 sticky top-0 z-10 [&>tr>th]:shadow-[inset_0_-1px_0_0_rgba(35,39,35,0.8)]">
-            <tr className="text-left text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
+            {/* whitespace-nowrap: a narrow table must never break a label
+                mid-word ("MARKET CAP" used to wrap to "MAR/CA"). */}
+            <tr className="text-left text-[10px] uppercase font-extrabold tracking-wider text-ink-400 whitespace-nowrap">
               <th className="px-2 py-2.5 w-8" aria-label="Favorite" />
               <th className="px-1 py-2.5 w-8 text-right tabular-nums">#</th>
               <th className="px-2 py-2.5 min-w-[180px]">Token</th>
@@ -211,8 +213,11 @@ export function DexTokenTable({
                           : `Favorite ${token.ticker}`
                       }
                       title={starred ? "Unfavorite" : "Favorite"}
+                      // before: = an invisible 40x44 tap area around the
+                      // 24px star (no visual change); it stays inside the
+                      // cell's own padding.
                       className={cn(
-                        "h-6 w-6 inline-flex items-center justify-center rounded transition-colors",
+                        "relative h-6 w-6 inline-flex items-center justify-center rounded transition-colors before:absolute before:-inset-x-2 before:-inset-y-2.5",
                         starred
                           ? "text-yellow-300 hover:text-yellow-200"
                           : "text-ink-600 hover:text-ink-300"
@@ -356,8 +361,10 @@ function HeaderCell({
       <button
         type="button"
         onClick={() => onSort(col)}
+        // before: = an invisible hit area filling the th's own padding
+        // (the label alone was a 34x15 target); no visual change.
         className={cn(
-          "inline-flex items-center gap-1 transition-colors uppercase font-extrabold tracking-wider",
+          "relative inline-flex items-center gap-1 transition-colors uppercase font-extrabold tracking-wider before:absolute before:-inset-x-2 before:-inset-y-2.5",
           active ? "text-white" : "text-ink-400 hover:text-ink-200",
           align === "right" && "ml-auto"
         )}
