@@ -162,6 +162,21 @@ Single source: `features/max-ai/copy.ts`.
 Rules: sentence case; "…" for loading; "Couldn't …" for failure; "possible" on every zone;
 no imperatives about trading. "Buy" and "Sell" appear only as the user's own ticket side.
 
+## 7a. Changes after the first pass (2026-11-18)
+
+- **Confidence wheel** on the pre-trade card. The figure is *checks passed, weighted* (stop
+  loss 20, at least 2:1 20, where I would be wrong 15, with the trend 15, no major news 10,
+  not a revenge trade 10, a clear level 10). Hover, focus or tap opens the definition — "Share
+  of the seven checks passed, weighted by how much each one protects the trade. Not a win
+  probability." — and the weight each check earned. Reward-to-risk sits beside it and turns
+  red under 2:1. The ring is green only on PASS.
+- **Reasons** lead with the pattern and the measured move: "Bull flag: 9.2% run-up over 11
+  candles from the pole."
+- **The order ticket and pre-trade card moved to Sigma's Perps tab** (`04-perps-plan.md`).
+  `/max-ai` is signals only; §3's "Bring-your-own-bot" panel and "Prefill ticket" no longer
+  appear there. The mock bot connection is gone.
+- **Automated orders** panel, opt-in and dry-run (`04-perps-plan.md` §4).
+
 ## 8. Assumptions
 
 1. **Module location.** `src/features/max-ai/`, a new convention for this repo, chosen so the

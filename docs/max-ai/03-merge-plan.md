@@ -26,6 +26,16 @@ Not touched: `programs/`, `contracts/`, `prisma/`, env files, deploy config, `gl
 `src/app/api/max/**`, anything under live spaces. No global CSS, no new dependency
 (lightweight-charts and lucide-react were already installed).
 
+Added on 2026-11-18 (perps and automation):
+
+| File | Change | With flags off |
+|---|---|---|
+| `src/components/launchpad/LaunchpadPageLayout.tsx` | import `SIGMA_PERPS` + lazy `PerpsTab`; the `perps` branch renders it, and the tab's strike-through and "coming soon" note are skipped | placeholder, strike-through and note render as before |
+
+New and isolated: `src/features/perps/**`, `src/features/automation/**`,
+`src/app/perps-preview/**` (dev only). `.env.example` gains the variable names only.
+See `04-perps-plan.md`.
+
 ## Flags
 
 | Flag | Effect |
@@ -33,7 +43,9 @@ Not touched: `programs/`, `contracts/`, `prisma/`, env files, deploy config, `gl
 | `NEXT_PUBLIC_MAX_AI_CHART_VIEW=1` | `/max-ai` and `/max-ai/site` reachable outside dev; nav row shown |
 | `NEXT_PUBLIC_MAX_AI_EMBED=1` | widget on the expanded trading view |
 
-Both unset in every environment today. Setting them is a deploy-config step for the founder.
+| `NEXT_PUBLIC_SIGMA_PERPS=1` | Perps tab filled with read-only Hyperliquid testnet markets |
+
+All unset in every environment today. Setting them is a deploy-config step for the founder.
 
 ## Checks run on this branch
 

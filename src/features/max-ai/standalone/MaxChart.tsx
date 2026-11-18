@@ -58,6 +58,7 @@ export default function MaxChart({
   const indRef = useRef<Partial<Record<IndicatorKey, ISeriesApi<"Line">>>>({});
   const onAdapterRef = useRef(onAdapter);
   onAdapterRef.current = onAdapter;
+  const fitKeyRef = useRef<string | null>(null);
   const includeRef = useRef<number[]>([]);
   includeRef.current = includePrices ?? [];
   const includeKey = (includePrices ?? []).join(",");
@@ -140,6 +141,7 @@ export default function MaxChart({
       priceRef.current = null;
       volRef.current = null;
       indRef.current = {};
+      fitKeyRef.current = null;
     };
   }, [showVolume, showTimeAxis]);
 
@@ -182,7 +184,13 @@ export default function MaxChart({
       }
       if (on && s) s.setData(ema(bars, ind.period));
     }
-    chart.timeScale().fitContent();
+    // Fit only when the SERIES changes (new market or timeframe), never on a
+    // live tick — a fit on every update would undo the reader's pan and zoom.
+    const key = `${bars[0]?.time}:${bars[1]?.time}:${Math.round(Math.log10(bars[0]?.close || 1) * 4)}`;
+    if (fitKeyRef.current !== key) {
+      fitKeyRef.current = key;
+      chart.timeScale().fitContent();
+    }
   }, [bars, indicators, showVolume, showTimeAxis]);
 
   // Re-run the autoscale when the prices to keep in view change.

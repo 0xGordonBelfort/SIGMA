@@ -126,6 +126,12 @@ import {
   PerpsStrikeLine,
   PerpsComingSoonNote,
 } from "./PerpsComingSoonScribble";
+import dynamic from "next/dynamic";
+import { SIGMA_PERPS } from "@/features/perps/config";
+const PerpsTab = dynamic(
+  () => import("@/features/perps/PerpsTab").then((m) => m.PerpsTab),
+  { ssr: false }
+);
 // The TerminalEntry → Tv2TokenData mapper used to be DEFINED here (see the
 // note in ./entryToTv2Token for why it moved). It is re-exported below so
 // every existing `import { entryToTv2Token } from ".../LaunchpadPageLayout"`
@@ -1846,17 +1852,23 @@ export function LaunchpadPageLayout({
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
-          <div className="min-h-0 flex-1 flex items-center justify-center p-10 text-center">
-            <div className="max-w-sm">
-              <div className="text-sm font-semibold text-ink-200 mb-1">
-                Perps — perpetual futures coming soon
-              </div>
-              <div className="text-xs text-ink-400">
-                Long and short your favorite Sigma tokens with leverage.
-                Browse launches on the other Terminal tabs meanwhile.
+          {SIGMA_PERPS ? (
+            // Flagged (NEXT_PUBLIC_SIGMA_PERPS): live read-only Hyperliquid
+            // TESTNET markets. Flag off → the placeholder below, unchanged.
+            <PerpsTab />
+          ) : (
+            <div className="min-h-0 flex-1 flex items-center justify-center p-10 text-center">
+              <div className="max-w-sm">
+                <div className="text-sm font-semibold text-ink-200 mb-1">
+                  Perps — perpetual futures coming soon
+                </div>
+                <div className="text-xs text-ink-400">
+                  Long and short your favorite Sigma tokens with leverage.
+                  Browse launches on the other Terminal tabs meanwhile.
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       ) : (
         // Fixed-height flex column so the Terminal header + Top
@@ -2270,7 +2282,7 @@ function TerminalHeader({
                   />
                   {/* `active` mirrors TabButton's selected lift/scale so the
                       stroke rides with the pill instead of detaching. */}
-                  <PerpsStrikeLine active={activeTab === "perps"} />
+                  {!SIGMA_PERPS && <PerpsStrikeLine active={activeTab === "perps"} />}
                 </span>
               </>
             )}
@@ -2285,7 +2297,13 @@ function TerminalHeader({
               ⚠️ Its 98px (ml-1.5 + w-[92px]) is mirrored as the scroller's
               pl-[98px] above — that is what keeps the TRAY centred in this
               row. Change one and you must change the other. */}
-          {!liquidityMode && <PerpsComingSoonNote />}
+          {!liquidityMode &&
+            (SIGMA_PERPS ? (
+              // Same 98px the note occupies, so the tray stays centred.
+              <span aria-hidden className="ml-1.5 w-[92px] shrink-0" />
+            ) : (
+              <PerpsComingSoonNote />
+            ))}
         </div>
 
         {/* Swap mode: the remaining non-search controls (layout toggle ·

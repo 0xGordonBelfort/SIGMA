@@ -2,22 +2,24 @@
 // Max AI — the standalone chart view (the hero size of the core). Benchmarked
 // on Sigma's expanded trading view (tradeViewV2/TradeViewV2.tsx): the same
 // page tone, the same 1fr / 400px grid, the same card, chart options,
-// timeframe buttons and Buy / Sell recipes.
+// and timeframe buttons. Signals only — the order ticket and the pre-trade
+// check live on Sigma's Perps tab (src/features/perps).
 import { useCallback, useMemo, useState } from "react";
+import { AutomationPanel } from "@/features/automation/AutomationPanel";
+import { SIGMA_PERPS } from "@/features/perps/config";
 import Link from "next/link";
-import { ArrowLeft, ScanLine } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ScanLine } from "lucide-react";
 import { cn, formatCompactUsd, formatPct } from "../host";
 import { COPY, MARKET_LABEL } from "../copy";
 import { CARD, MICRO, PILL_OFF, PILL_ON, PILL_TRACK } from "../tokens";
 import { fmtPrice } from "../format";
-import type { Detection, Market, MarketKind, MaxAiStatus } from "../types";
+import type { Market, MarketKind, MaxAiStatus } from "../types";
 import { MaxAiProvider, useMaxAi } from "../core/MaxAiProvider";
 import { Disclaimer, MaxAiMark, MaxAiToggle, MockTag } from "../core/MaxAiToggle";
 import { SignalsRail } from "../core/SignalsRail";
 import { detect } from "../core/detect";
 import { MOCK_EXCHANGE, findMarket, marketsOf } from "../mock/markets";
 import { TIMEFRAMES, mockBars, type Timeframe } from "../mock/series";
-import { BotPanel, EMPTY_TICKET, type TicketFields } from "./BotPanel";
 import { ChartStage } from "./ChartStage";
 import { MarketPulse } from "./MarketPulse";
 import { INDICATORS, type IndicatorKey } from "./MaxChart";
@@ -28,14 +30,12 @@ export type ForcedState = "loading" | "empty" | "no-signals" | "error";
 
 export function MaxAiChartView({
   forceState,
-  initialBotConnected = false,
   defaultEnabled = true,
   persist = true,
   backHref,
 }: {
   /** Design-review only: pin the view in one of its states. */
   forceState?: ForcedState;
-  initialBotConnected?: boolean;
   defaultEnabled?: boolean;
   persist?: boolean;
   /** Set when opened from Sigma — shows the way back. */
@@ -45,7 +45,6 @@ export function MaxAiChartView({
   const [symbol, setSymbol] = useState("BTC-PERP");
   const [tf, setTf] = useState<Timeframe>("1H");
   const [indicators, setIndicators] = useState<IndicatorKey[]>([]);
-  const [ticket, setTicket] = useState<TicketFields>(EMPTY_TICKET);
   const [forced, setForced] = useState(forceState);
 
   const market = findMarket(symbol);
@@ -65,23 +64,8 @@ export function MaxAiChartView({
   const pick = useCallback((m: Market) => {
     setKind(m.kind);
     setSymbol(m.symbol);
-    setTicket(EMPTY_TICKET);
   }, []);
   const retry = useCallback(() => setForced(undefined), []);
-
-  const prefill = useCallback((d: Detection) => {
-    const entry = d.zones.find((z) => z.role === "entry");
-    const exit = d.zones.find((z) => z.role === "exit");
-    if (!entry) return;
-    const mid = (z: { low: number; high: number }) => String(+((z.low + z.high) / 2).toPrecision(6));
-    setTicket((t) => ({
-      ...t,
-      side: d.bias === "bullish" ? "buy" : "sell",
-      type: "limit",
-      price: mid(entry),
-      target: exit ? mid(exit) : t.target,
-    }));
-  }, []);
 
   const lastBar = bars[bars.length - 1];
 
@@ -286,16 +270,31 @@ export function MaxAiChartView({
 
             {/* ── Right: signals + bot ────────────────────────────────── */}
             <div className="space-y-3.5">
-              <SignalsCard onPrefill={prefill} />
+              <SignalsCard />
+              {/* Trading lives on Sigma's Perps tab; this view stays signals. */}
+              {SIGMA_PERPS && (
+                <Link
+                  href="/launchpad?tab=perps"
+                  className={cn(
+                    CARD,
+                    "flex items-center gap-3 p-4 transition-colors duration-150 hover:bg-[#1e221e]"
+                  )}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[13px] font-semibold text-white">Perps on Sigma</p>
+                    <p className="text-[11.5px] text-[#8b938b]">
+                      Live markets, the order ticket and the pre-trade check.
+                    </p>
+                  </div>
+                  <ArrowUpRight size={16} className="shrink-0 text-[#c9d1c9]" />
+                </Link>
+              )}
               <section className={cn(CARD, "p-4")}>
-                <BotPanel
-                  key={symbol}
-                  market={market}
-                  bars={bars}
+                <AutomationPanel
+                  assetClass={kind}
+                  symbol={market.symbol}
+                  price={market.price}
                   detections={detections}
-                  ticket={ticket}
-                  onTicket={setTicket}
-                  initialConnected={initialBotConnected}
                 />
               </section>
             </div>
@@ -307,7 +306,7 @@ export function MaxAiChartView({
 }
 
 /** The signals rail card, or the one-line off state when Max AI is toggled off. */
-function SignalsCard({ onPrefill }: { onPrefill: (d: Detection) => void }) {
+function SignalsCard() {
   const { enabled, setEnabled } = useMaxAi();
   if (!enabled)
     return (
@@ -328,7 +327,7 @@ function SignalsCard({ onPrefill }: { onPrefill: (d: Detection) => void }) {
     );
   return (
     <section className={cn(CARD, "p-4")}>
-      <SignalsRail onPrefill={onPrefill} />
+      <SignalsRail />
     </section>
   );
 }

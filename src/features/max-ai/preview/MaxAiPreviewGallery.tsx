@@ -15,7 +15,6 @@ import { runPreTradeCheck } from "../core/riskCheck";
 import { findMarket } from "../mock/markets";
 import { mockBars } from "../mock/series";
 import { ExtensionSidePanel } from "../extension/ExtensionSidePanel";
-import { BotPanel, EMPTY_TICKET } from "../standalone/BotPanel";
 import { ChartStage } from "../standalone/ChartStage";
 import { MaxAiWidget } from "../widget/MaxAiWidget";
 import type { MaxAiStatus } from "../types";
@@ -37,7 +36,7 @@ const STANDALONE_LINKS: [string, string][] = [
   ["Empty", "/max-ai?state=empty"],
   ["No signals", "/max-ai?state=no-signals"],
   ["Error", "/max-ai?state=error"],
-  ["Bot connected", "/max-ai?bot=connected"],
+  ["Perps tab (needs NEXT_PUBLIC_SIGMA_PERPS=1)", "/launchpad?tab=perps"],
   ["Landing (maxai.xyz)", "/max-ai/site"],
 ];
 
@@ -157,9 +156,6 @@ export function MaxAiPreviewGallery() {
             </Frame>
             <Frame title="Pre-trade check — no trade">
               <PreTradeCheck result={pass.fail} />
-            </Frame>
-            <Frame title="Bot not connected">
-              <BotPanel market={market} bars={bars} detections={detections} ticket={EMPTY_TICKET} onTicket={() => {}} />
             </Frame>
             <Frame title="Toggle — both sizes">
               <div className="flex flex-col gap-4">

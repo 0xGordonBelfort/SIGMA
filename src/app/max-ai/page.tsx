@@ -1,7 +1,7 @@
 // Max AI — the standalone full chart view. Flagged: reachable in development,
 // or anywhere NEXT_PUBLIC_MAX_AI_CHART_VIEW=1. Design pass: all data is mock.
 //
-// `?state=loading|empty|no-signals|error`, `?bot=connected` and `?max=off`
+// `?state=loading|empty|no-signals|error` and `?max=off`
 // pin the view in one of its states for design review.
 import { notFound } from "next/navigation";
 import { MAX_AI_CHART_VIEW } from "@/features/max-ai/flags";
@@ -23,7 +23,6 @@ export default async function MaxAiPage({
   return (
     <MaxAiChartView
       forceState={state}
-      initialBotConnected={sp.bot === "connected"}
       // A pinned off state must not be overwritten by a remembered toggle.
       defaultEnabled={!off}
       persist={!off}
