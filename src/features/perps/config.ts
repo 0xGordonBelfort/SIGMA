@@ -29,7 +29,15 @@ export const HL_ENDPOINTS = {
 export const PERPS_TRADING_REGION: "blocked" | "open" =
   process.env.NEXT_PUBLIC_SIGMA_PERPS_REGION_GATE === "open" ? "open" : "blocked";
 
-// ── Builder code (used by the trading pass; read-only pass only displays it) ──
+/** SECOND FLAG, off by default: lets the order ticket send orders to
+ *  Hyperliquid TESTNET through the server-held agent key. Needs SIGMA_PERPS,
+ *  the region gate set to "open", and a development build as well — see
+ *  server/testnet.ts `executionBlockedReason`. Automation stays dry-run
+ *  whatever this is set to. */
+export const PERPS_TESTNET_EXECUTION =
+  process.env.NEXT_PUBLIC_SIGMA_PERPS_TESTNET_EXECUTION === "1";
+
+// ── Builder code ─────────────────────────────────────────────────────────────
 // Hyperliquid caps builder fees at 0.1% on perps (docs: Trading → Builder
 // codes, checked 2026-11-18). `f` on an order is in TENTHS of a basis point.
 export const HL_PERPS_BUILDER_FEE_CAP_TENTHS_BP = 100; // 0.1%

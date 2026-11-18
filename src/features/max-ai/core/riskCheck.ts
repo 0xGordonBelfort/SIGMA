@@ -15,7 +15,9 @@ export interface TradeDraft {
 
 export interface CheckContext {
   bars: Bar[];
-  detections: Detection[];
+  /** null = no detection source on this surface, so "a clear level" is
+   *  reported as not checked. */
+  detections: Detection[] | null;
   /** Scheduled events for this market, hours from now. null = no source, so
    *  the news check is reported as not checked. */
   events: { label: string; inHours: number }[] | null;
@@ -78,7 +80,7 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
   const withTrend = long === up;
 
   // 2. A clear level — the entry sits in (or within 0.3% of) a detected zone.
-  const zones = detections.flatMap((d) => d.zones.filter((z) => z.role === "entry"));
+  const zones = (detections ?? []).flatMap((d) => d.zones.filter((z) => z.role === "entry"));
   const atLevel =
     entry != null && zones.some((z) => entry >= z.low * 0.997 && entry <= z.high * 1.003);
 
@@ -116,8 +118,13 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
     {
       key: "level",
       label: "A clear level",
-      pass: atLevel,
-      detail: atLevel ? "Entry sits at a detected zone." : "Entry isn't at a detected level.",
+      pass: detections == null ? null : atLevel,
+      detail:
+        detections == null
+          ? "Not checked — detections are off on live markets."
+          : atLevel
+            ? "Entry sits at a detected zone."
+            : "Entry isn't at a detected level.",
     },
     {
       key: "wrong",

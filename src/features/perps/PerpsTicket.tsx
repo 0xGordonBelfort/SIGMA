@@ -1,12 +1,13 @@
 "use client";
-// Perps order ticket + pre-trade check. READ-ONLY PASS: the ticket computes,
-// rounds and reviews an order, and stops there. There is no signing code in
-// this module yet, so the final button is disabled and says why — it never
-// pretends an order went anywhere. Trading arrives with the builder-code pass
-// (approve builder fee → approve agent → agent-signed orders), on testnet.
+// Perps order ticket + pre-trade check. The ticket computes, rounds and
+// reviews an order. Whether Confirm can SEND it depends on the second flag:
+//   • execution off (the default): the final button is disabled and says why.
+//   • execution on: Confirm order posts to this app's testnet route, which
+//     signs with the server-held agent key and sends to Hyperliquid TESTNET.
+// It never reports a success it did not get back from the venue.
 import { useMemo, useState } from "react";
 import { cn } from "@/features/max-ai/host";
-import { INPUT, MICRO, PILL_OFF, PILL_ON, PILL_TRACK, WELL } from "@/features/max-ai/tokens";
+import { INPUT, PILL_OFF, PILL_ON, PILL_TRACK, WELL } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Bar, Detection } from "@/features/max-ai/types";
 import { PreTradeCheck, VerdictBadge } from "@/features/max-ai/core/PreTradeCheck";
@@ -17,6 +18,7 @@ import {
   tenthsBpToPercent,
 } from "./config";
 import type { PerpMarket } from "./hl/client";
+import type { Testnet } from "./useTestnet";
 import { roundPrice, roundSize } from "./hl/rounding";
 
 export interface TicketFields {
@@ -80,8 +82,10 @@ export function PerpsTicket({
   detections,
   ticket,
   onTicket,
+  testnet,
   className,
 }: {
+  testnet: Testnet;
   market: PerpMarket;
   bars: Bar[];
   detections: Detection[];
@@ -90,6 +94,10 @@ export function PerpsTicket({
   className?: string;
 }) {
   const [reviewing, setReviewing] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const exec = testnet.state;
+  const canSend = exec.enabled && !exec.halted;
   const set = (patch: Partial<TicketFields>) => {
     setReviewing(false);
     onTicket({ ...ticket, ...patch });
@@ -109,7 +117,14 @@ export function PerpsTicket({
   // News and trade history have no source yet, so those two checks report
   // "not checked" rather than passing on invented data.
   const check = useMemo(
-    () => runPreTradeCheck(draft, { bars, detections, events: null, recent: null }),
+    () =>
+      runPreTradeCheck(draft, {
+        bars,
+        // No detections on live candles yet → "a clear level" is not checked.
+        detections: detections.length ? detections : null,
+        events: null,
+        recent: null,
+      }),
     [draft, bars, detections]
   );
 
@@ -255,21 +270,67 @@ export function PerpsTicket({
             </button>
             <button
               type="button"
-              disabled
-              className="h-12 rounded-xl bg-[#232723] text-[14px] font-bold text-[#8b938b]"
+              disabled={!canSend || sending}
+              onClick={async () => {
+                if (draft.size == null) return;
+                setSending(true);
+                const r = await testnet.place({
+                  coin: market.coin,
+                  side: ticket.side,
+                  type: ticket.type,
+                  price: ticket.type === "limit" ? px : null,
+                  sizeUsd: draft.size,
+                });
+                const o = r.order as
+                  | { status: string; size: string; price: string; avgPx?: string }
+                  | undefined;
+                setResult(
+                  r.ok && o
+                    ? {
+                        ok: true,
+                        text:
+                          o.status === "filled"
+                            ? `Filled ${o.size} ${market.coin} at ${fmtPrice(Number(o.avgPx))} on testnet.`
+                            : `Resting on testnet: ${o.size} ${market.coin} at ${fmtPrice(Number(o.price))}.`,
+                      }
+                    : { ok: false, text: `Order not placed — ${r.error ?? "no reason given"}` }
+                );
+                setSending(false);
+                setReviewing(false);
+              }}
+              className={cn(
+                "h-12 rounded-xl text-[14px] font-bold transition",
+                !canSend || sending
+                  ? "bg-[#232723] text-[#8b938b]"
+                  : buy
+                    ? "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
+                    : "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
+              )}
             >
-              Trading not enabled yet
+              {sending
+                ? "Sending…"
+                : canSend
+                  ? "Confirm order"
+                  : exec.halted
+                    ? "Trading is halted"
+                    : "Trading not enabled yet"}
             </button>
           </div>
         </div>
       )}
+      {result && (
+        <p className={cn("mt-2 text-[12px] font-semibold", result.ok ? "text-white" : "text-[#fb7185]")}>
+          {result.text}
+        </p>
+      )}
       <p className="mt-2 text-[10.5px] text-[#646c64]">
-        {blocked
-          ? "Perps trading is switched off for every region until the region list is decided. Nothing is sent from this ticket."
-          : "Testnet order signing is not wired yet. Nothing is sent from this ticket."}
-      </p>
-      <p className={cn(MICRO, "mt-3 text-[9px] normal-case tracking-normal")}>
-        When trading opens, every order waits for your confirm.
+        {canSend
+          ? "Confirm sends this order to Hyperliquid testnet through the test wallet's agent. Stop and target are used by the check only and are not sent."
+          : exec.flagged
+            ? `Nothing is sent from this ticket. ${exec.reason ?? ""}`
+            : blocked
+              ? "Perps trading is switched off for every region until the region list is decided. Nothing is sent from this ticket."
+              : "Testnet execution is switched off. Nothing is sent from this ticket."}
       </p>
     </div>
   );

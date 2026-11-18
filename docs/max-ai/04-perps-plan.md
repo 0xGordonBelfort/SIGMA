@@ -1,8 +1,11 @@
 # Max AI — 04 · Perps on Hyperliquid, and automated orders
 
-Status at this commit: **A and B are built. C (trading) is parked** until a testnet builder
-address and a funded test wallet exist. Nothing here places an order, connects a wallet or
-holds a key. Mainnet is refused in code.
+Status at this commit: **A, B and C are built. C is unproven past the venue's door**: orders
+reach Hyperliquid testnet correctly signed, and are refused because the test wallet has no
+testnet USDC yet (§2a). Mainnet is refused in code. Automation is dry-run only.
+
+"DevNet" in the founder's go-ahead is read as **Hyperliquid testnet** — Hyperliquid's public
+networks are mainnet and testnet.
 
 ## 1. What is built
 
@@ -24,8 +27,11 @@ holds a key. Mainnet is refused in code.
 - **Checks 6 and 7** (news, revenge trade) report "Not checked" on this surface: there is no
   events feed or trade history yet, and inventing either on a live-data page would be a lie.
   Unchecked items never fail the ticket and never earn their weight in the confidence figure.
-- **Detections** on live candles come from the placeholder matcher (`max-ai/core/detect.ts`),
-  and the rail says so. They read closed candles only.
+- **Detections are off on live candles** (founder 2026-11-18). The placeholder matcher drew a
+  bull flag inside a downtrend; until the real matcher lands, live markets carry no overlay,
+  no rail rows and no pattern triggers, and the "clear level" check reads "Not checked". On
+  mock charts the placeholder's detections wear a "Demo" tag. The same rule applies to the
+  Sigma embed: a series built from real trades gets none.
 
 Files: `src/features/perps/` — `config.ts`, `hl/client.ts`, `hl/ws.ts`, `hl/rounding.ts`,
 `hooks.ts`, `PerpsTab.tsx`, `MarketList.tsx`, `OrderBook.tsx`, `PerpsTicket.tsx`.
@@ -53,7 +59,7 @@ Not added: Hyperliquid's hosts in the Content-Security-Policy `connect-src` list
 reports. That file is deploy config and was left alone; add the two hosts before the policy
 is enforced.
 
-## 2. C — trading on testnet (parked)
+## 2. C — trading on testnet (design)
 
 Flow, unchanged from the brief:
 
@@ -69,14 +75,79 @@ Rules carried into the code: one agent per process with an atomic millisecond no
 retired agent key is never reused; addresses are lowercased before signing; every order
 needs the user's confirm.
 
-**Needed to start:** a testnet builder address, a test wallet with testnet USDC, and your
-go-ahead to run signatures in the browser. As I recall the testnet faucet only serves
-addresses that have used mainnet, which is why the wallet has to be yours.
+## 2a. C — what is built (2026-11-18)
 
-**The SDK.** `@nktkas/hyperliquid` is approved but not installed yet. B needs no SDK (plain
-`fetch` and one WebSocket), and this worktree shares `node_modules` with the main checkout
-and every other worktree — `npm install` here would rewrite that shared folder against this
-branch's lockfile. It goes in with C, installed from a checkout with its own `node_modules`.
+**Keys.** `node scripts/perps-testnet-setup.mjs keys` created three fresh testnet-only keys
+in `.env.local` (git-ignored). The script prints public addresses only; no private key is
+printed, logged or committed.
+
+| Role | Public address | Private key is read by |
+|---|---|---|
+| Sigma builder (builder only) | `0xf555182d37956999a890b5f095a2bc3aaacedaf6` | nothing in the app |
+| Test wallet (main) | `0xb4045eda43facbb4a635fda0242cc3904e2dc84a` | the setup script only, to sign the two approvals |
+| Agent / API wallet | `0x53a041d4875c2440213760110d70c3f9cc8e2bd8` | the app's server routes |
+
+The main key never touches the app. The app holds only the agent key, which can place and
+cancel and cannot withdraw. Note: this worktree's `.env.local` is a link to the main
+checkout's file, so the five new lines (three keys, two public addresses) are in that file.
+
+**Script.** `keys` · `status` · `approve` (test wallet signs `approveBuilderFee` up to 0.05%
+and `approveAgent`) · `revoke-agent` (approves a throwaway address under the same agent
+name, which retires the real one, then blanks the stored key — a retired key is never
+reused). The transport is hard-wired to testnet.
+
+**Server.** `src/features/perps/server/testnet.ts` and four routes under
+`/api/perps/testnet/`: `state`, `order`, `cancel`, `kill`. One agent client per process, on
+`globalThis`; the SDK keeps the atomic millisecond nonce. Orders carry
+`builder: { b, f }` from config. A market order is sent as an immediate-or-cancel limit 5%
+through the mid. Prices and sizes are formatted by the SDK's `formatPrice` / `formatSize`.
+
+**Switches — all must be on, and the second flag is off by default:**
+
+| Switch | Value needed |
+|---|---|
+| `NEXT_PUBLIC_SIGMA_PERPS` | `1` |
+| `NEXT_PUBLIC_SIGMA_PERPS_TESTNET_EXECUTION` (the second flag) | `1` |
+| `NEXT_PUBLIC_SIGMA_PERPS_REGION_GATE` | `open` |
+| build | development — the route refuses in a production build, because it is one shared test wallet behind an unauthenticated route |
+| `HL_TESTNET_AGENT_PRIVATE_KEY`, `HL_TESTNET_USER_ADDRESS` | set |
+
+Further refusals in the route: the request must carry `confirmed: true` (sent only by the
+Confirm order button); one order is at most $1,000; nothing is sent while halted.
+
+**Kill switch.** "Cancel all and halt" halts order placement in the server process, cancels
+every resting order, and requests `scheduleCancel`. Hyperliquid only allows `scheduleCancel`
+for accounts with enough traded volume, so a refusal is reported in the panel, not hidden.
+Revoking the agent needs the main wallet's signature, so it is the script's `revoke-agent`.
+The halt is held in memory: a server restart clears it.
+
+**UI.** With the second flag on, the ticket's last button becomes "Confirm order" and a
+"Testnet account" panel shows account value, approvals, positions, open orders (with
+Cancel), recent fills and the kill switch. The result line repeats what the venue returned.
+Stop and target are used by the pre-trade check only; TP/SL orders are a production item.
+
+**Automation stays dry-run** with the second flag on. No venue adapter is wired.
+
+**Proven:** both signature paths recover to the right address. The script's `approve` came
+back "Must deposit before performing actions. User: 0xb404…c84a" (the test wallet), and an
+order from the ticket came back "User or API Wallet 0x53a0…2bd8 does not exist" (the agent).
+The refusals for an unconfirmed order, an order over $1,000 and an order while halted all
+fire; halt and resume work.
+
+**Not proven — blocked on funding:** a resting order, a fill, a cancel of a real order, the
+builder fee appearing on a fill, `scheduleCancel`. To unblock:
+
+1. Send testnet USDC to the test wallet and at least 100 to the builder (addresses above).
+   The testnet faucet is a wallet-connect page, and as I recall it only serves addresses
+   that have used mainnet — a fresh key cannot use it, so the transfer has to come from an
+   account of yours that already holds testnet USDC.
+2. `node scripts/perps-testnet-setup.mjs approve`, then `status`.
+3. Place a small limit order from the ticket.
+
+**The SDK** is `@nktkas/hyperliquid` **0.32.2**, pinned. 0.33 needs Node 22.12 or later; the
+repo and CI are on Node 20, and 0.32.2 is the newest that supports it (it asks for 20.19;
+this machine has 20.18 and ran it with an engine warning only). The worktree now has its own
+`node_modules` instead of the link to the main checkout's.
 
 ## 3. Where agent keys live — tradeoffs for the production decision
 
@@ -128,14 +199,15 @@ does not choose them." Whether that framing is enough is a compliance call.
 
 ## 5. Open questions
 
-1. Builder wallet and test wallet for C (or keep C parked).
+1. Testnet USDC for the test wallet and the builder (§2a).
 2. Agent key storage for production: C or D if automation ships; A or B otherwise.
 3. Region list. The gate exists and is blocked for everyone.
-4. Who is "Mitchell" for go-aheads on real trades — the same person as the founder, or a
-   second approver? The code has no notion of an approver; it is a process rule today.
+4. Mitchell is the only approver for real trades (founder 2026-11-18). The code has no notion
+   of an approver; it is a process rule, and mainnet stays refused in code.
 5. Memes / stocks limit orders need a keeper design (who watches, who signs, who pays gas —
    gas policy must stay out of contracts).
-6. Is a pattern-triggered automated order acceptable under "detection, not advice"?
+6. **Compliance review before anything beyond testnet:** automated execution of rules sits
+   against "Detection, not advice." Nothing past dry-run should be enabled until that review.
 7. Events feed and trade history for checks 6 and 7.
 
 ## 6. Verified / not verified

@@ -1,0 +1,39 @@
+// POST /api/perps/testnet/order — place ONE order on Hyperliquid TESTNET with
+// the agent key. Refused unless every switch is on (see executionBlockedReason)
+// and the request says the user confirmed it.
+import { NextResponse } from "next/server";
+import {
+  errorMessage,
+  executionBlockedReason,
+  placeOrder,
+} from "@/features/perps/server/testnet";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+export async function POST(req: Request) {
+  const blocked = executionBlockedReason();
+  if (blocked) return NextResponse.json({ ok: false, error: blocked }, { status: 403 });
+
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || body.confirmed !== true) {
+    return NextResponse.json({ ok: false, error: "The order was not confirmed." }, { status: 400 });
+  }
+  const side = body.side === "sell" ? "sell" : body.side === "buy" ? "buy" : null;
+  const type = body.type === "market" ? "market" : body.type === "limit" ? "limit" : null;
+  if (typeof body.coin !== "string" || !side || !type || typeof body.sizeUsd !== "number") {
+    return NextResponse.json({ ok: false, error: "The order is incomplete." }, { status: 400 });
+  }
+  try {
+    const order = await placeOrder({
+      coin: body.coin,
+      side,
+      type,
+      price: typeof body.price === "number" ? body.price : null,
+      sizeUsd: body.sizeUsd,
+    });
+    return NextResponse.json({ ok: true, order });
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: errorMessage(e) }, { status: 422 });
+  }
+}

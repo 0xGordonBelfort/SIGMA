@@ -22,6 +22,9 @@ interface MaxAiState {
   setEnabled: (on: boolean) => void;
   status: MaxAiStatus;
   detections: Detection[];
+  /** True while detections come from the placeholder matcher. Every surface
+   *  that lists them then wears a "Demo" tag. */
+  demo: boolean;
   selectedId: string | null;
   selected: Detection | null;
   select: (id: string | null) => void;
@@ -35,9 +38,13 @@ export function MaxAiProvider({
   status = "ready",
   defaultEnabled = true,
   persist = true,
+  demo = true,
   onRetry,
   children,
 }: {
+  /** Detections are from the placeholder matcher (the only one that exists
+   *  today). Set false only when a real matcher supplies them. */
+  demo?: boolean;
   detections: Detection[];
   status?: MaxAiStatus;
   defaultEnabled?: boolean;
@@ -96,12 +103,13 @@ export function MaxAiProvider({
       setEnabled,
       status,
       detections,
+      demo,
       selectedId: effectiveId,
       selected: detections.find((d) => d.id === effectiveId) ?? null,
       select: setSelectedId,
       onRetry,
     }),
-    [enabled, setEnabled, status, detections, effectiveId, onRetry]
+    [enabled, setEnabled, status, detections, demo, effectiveId, onRetry]
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

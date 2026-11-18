@@ -7,9 +7,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType }
 import type { Series } from "@/components/launchpad/tradeViewV2/tv2ChartMath";
 import type { ChartUi } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import type { Tv2ChartHandle } from "@/components/launchpad/tradeViewV2/Tv2Chart";
-import type { Bar } from "../types";
+import type { Bar, Detection } from "../types";
 import { createLightweightAdapter } from "../adapters/lightweightCharts";
 import { MaxAiWidget } from "../widget/MaxAiWidget";
+
+const NO_DETECTIONS: Detection[] = [];
 
 export function MaxAiTv2Embed({
   series,
@@ -73,7 +75,14 @@ export function MaxAiTv2Embed({
   return (
     <>
       <Chart series={series} ui={ui} wheelScrollsPage onChartHandle={setHandle} />
-      <MaxAiWidget bars={bars} adapter={adapter} onEnabledChange={onEnabledChange} />
+      <MaxAiWidget
+        bars={bars}
+        adapter={adapter}
+        // Placeholder detections are for demo series only. A series built
+        // from real trades (`isReal`) gets none until the real matcher lands.
+        detections={series.isReal ? NO_DETECTIONS : undefined}
+        onEnabledChange={onEnabledChange}
+      />
     </>
   );
 }

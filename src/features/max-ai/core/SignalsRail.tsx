@@ -22,7 +22,7 @@ export function SignalsRail({
   onPrefill?: (d: Detection) => void;
   className?: string;
 }) {
-  const { enabled, status, detections, selectedId, select, onRetry } = useMaxAi();
+  const { enabled, status, detections, demo, selectedId, select, onRetry } = useMaxAi();
   if (!enabled) return null;
 
   return (
@@ -33,6 +33,14 @@ export function SignalsRail({
           {status === "ready" && detections.length > 0 && (
             <span className="rounded bg-[#1e221e] px-1.5 text-[10px] font-bold tabular-nums text-[#c9d1c9]">
               {detections.length}
+            </span>
+          )}
+          {demo && status === "ready" && detections.length > 0 && (
+            <span
+              title="Placed by a placeholder pattern matcher on mock data, to show the design. Not the Max AI model."
+              className="rounded border border-[#2c322c] px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-[#8b938b]"
+            >
+              Demo
             </span>
           )}
         </div>

@@ -11,7 +11,6 @@ import type { Detection, MaxAiStatus } from "@/features/max-ai/types";
 import { MaxAiProvider, useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { Disclaimer, MaxAiMark, MaxAiToggle } from "@/features/max-ai/core/MaxAiToggle";
 import { SignalsRail } from "@/features/max-ai/core/SignalsRail";
-import { detect } from "@/features/max-ai/core/detect";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import { INDICATORS, type IndicatorKey } from "@/features/max-ai/standalone/MaxChart";
 import { AutomationPanel } from "@/features/automation/AutomationPanel";
@@ -21,8 +20,11 @@ import { useBook, useCandles, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
 import { OrderBook } from "./OrderBook";
 import { EMPTY_TICKET, PerpsTicket, type TicketFields } from "./PerpsTicket";
+import { TestnetOrders } from "./TestnetOrders";
+import { useTestnet } from "./useTestnet";
 
 const COIN_KEY = "sigma:perps:coin";
+const LIVE_DETECTIONS: Detection[] = [];
 
 export function PerpsTab() {
   const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
@@ -30,6 +32,7 @@ export function PerpsTab() {
   const [interval, setInterval_] = useState<Interval>("1h");
   const [indicators, setIndicators] = useState<IndicatorKey[]>([]);
   const [ticket, setTicket] = useState<TicketFields>(EMPTY_TICKET);
+  const testnet = useTestnet();
 
   // Default to the remembered market, else BTC, else the most traded.
   useEffect(() => {
@@ -59,14 +62,13 @@ export function PerpsTab() {
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval);
   const book = useBook(coin);
 
-  // Detections read CLOSED candles only, so they do not re-form on every tick
-  // of the live one.
-  const lastClosed = bars.length > 1 ? bars[bars.length - 2].time : 0;
-  const detections = useMemo(
-    () => (bars.length > 1 ? detect(bars.slice(0, -1)) : []),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [coin, interval, lastClosed]
-  );
+  // NO DETECTIONS ON LIVE CANDLES (founder 2026-11-18). The only matcher in
+  // the repo is the placeholder in max-ai/core/detect.ts, which places its
+  // templates on the best-scoring window whether or not the pattern is there
+  // — it drew a bull flag inside a downtrend. Until the real Max AI matcher
+  // lands, live markets carry none: no overlay, no rail rows, no pattern
+  // triggers. LIVE_DETECTIONS is the single switch to flip when it does.
+  const detections = LIVE_DETECTIONS;
 
   const prices = useMemo(
     () => Object.fromEntries(markets.map((m) => [m.coin, m.markPx])),
@@ -151,7 +153,7 @@ export function PerpsTab() {
               }
               className="rounded border border-[#eab308]/40 bg-[#eab308]/10 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide text-[#eab308]"
             >
-              Testnet · read only
+              {testnet.state.enabled ? "Testnet · execution on" : "Testnet · read only"}
             </span>
             <div className="flex items-center gap-2 rounded-xl border border-[#232723] bg-[#151815] py-1 pl-2.5 pr-1.5">
               <MaxAiMark className="text-[11px]" />
@@ -252,7 +254,13 @@ export function PerpsTab() {
                   detections={detections}
                   ticket={ticket}
                   onTicket={setTicket}
+                  testnet={testnet}
                 />
+              </section>
+            )}
+            {testnet.state.flagged && (
+              <section className={cn(CARD, "p-3")}>
+                <TestnetOrders testnet={testnet} />
               </section>
             )}
             {market && (
@@ -274,14 +282,27 @@ export function PerpsTab() {
 }
 
 function SignalsSection({ onPrefill }: { onPrefill: (d: Detection) => void }) {
-  const { enabled } = useMaxAi();
+  const { enabled, detections } = useMaxAi();
   if (!enabled) return null;
+  if (detections.length === 0)
+    return (
+      <section className={cn(CARD, "p-3")}>
+        <div className="flex items-center justify-between gap-2">
+          <span className={MICRO}>Signals</span>
+          <Disclaimer />
+        </div>
+        <p className="mt-2 text-[12px] font-semibold text-white">
+          Detections are off on live markets.
+        </p>
+        <p className="mt-0.5 text-[11.5px] text-[#8b938b]">
+          They switch on here when the Max AI pattern matcher is ready. Demo detections stay on
+          the mock charts only.
+        </p>
+      </section>
+    );
   return (
     <section className={cn(CARD, "p-3")}>
       <SignalsRail onPrefill={onPrefill} />
-      <p className="mt-2 text-[10px] text-[#646c64]">
-        Detections here come from a placeholder pattern matcher, not the Max AI model.
-      </p>
     </section>
   );
 }
