@@ -16,7 +16,7 @@ import { PreTradeCheck } from "../core/PreTradeCheck";
 import { SignalsRail } from "../core/SignalsRail";
 import { detect } from "../core/detect";
 import { runPreTradeCheck } from "../core/riskCheck";
-import { MOCK_EVENTS, MOCK_RECENT, findMarket } from "../mock/markets";
+import { MOCK_EQUITY, MOCK_EVENTS, findMarket, mockBook } from "../mock/markets";
 import { mockBars } from "../mock/series";
 
 export function ExtensionSidePanel({
@@ -33,9 +33,9 @@ export function ExtensionSidePanel({
     () =>
       runPreTradeCheck(
         { side: "buy", type: "market", price: null, size: 250, stop: market.price * 0.97, target: market.price * 1.04 },
-        { bars, detections, events: MOCK_EVENTS[symbol] ?? [], recent: MOCK_RECENT[symbol] ?? [] }
+        { bars, events: MOCK_EVENTS[symbol] ?? [], equity: MOCK_EQUITY, book: mockBook(market.price) }
       ),
-    [bars, detections, symbol, market.price]
+    [bars, symbol, market.price]
   );
   return (
     <MaxAiProvider detections={detections} defaultEnabled={defaultEnabled} persist={false}>

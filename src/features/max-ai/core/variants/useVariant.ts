@@ -7,7 +7,7 @@ import { useSyncExternalStore } from "react";
 
 export const VARIANTS = [
   { id: 1, name: "Classic", note: "Stacked: badge, wheel, full list" },
-  { id: 2, name: "Dial", note: "Large centred wheel, checks as tiles" },
+  { id: 2, name: "Dial", note: "Large centred wheel; checks collapse and step through" },
   { id: 3, name: "Ledger", note: "Dense: weighted bar and a score table" },
   { id: 4, name: "Banner", note: "Verdict-first colour band, failures on top" },
   { id: 5, name: "Quiet", note: "Minimal: one line, thin bar, list on demand" },

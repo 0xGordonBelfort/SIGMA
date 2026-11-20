@@ -254,6 +254,7 @@ export function PerpsTab() {
                   market={market}
                   bars={bars}
                   detections={detections}
+                  book={book}
                   ticket={ticket}
                   onTicket={setTicket}
                   testnet={testnet}

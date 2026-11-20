@@ -1,6 +1,7 @@
 // MOCK DATA — every number in this file is invented for the design pass.
 // Nothing here is a live price, a real volume or a real event.
 import type { Market, MarketKind } from "../types";
+import type { BookSnapshot, MarketEvent } from "../core/riskCheck";
 
 export const MOCK_EXCHANGE = "Hyperliquid";
 
@@ -38,15 +39,15 @@ export const MOCK_PULSE = {
 };
 
 /** Scheduled events per market, hours from now. Feeds the pre-trade check. */
-export const MOCK_EVENTS: Record<string, { label: string; inHours: number }[]> = {
-  "SOL-PERP": [{ label: "Solana token unlock", inHours: 14 }],
-  "ETH-PERP": [{ label: "FOMC rate decision", inHours: 19 }],
+export const MOCK_EVENTS: Record<string, MarketEvent[]> = {
+  "SOL-PERP": [{ label: "Solana token unlock", inHours: 14, impact: "minor" }],
+  "ETH-PERP": [{ label: "Fed rate decision", inHours: 19, impact: "major" }],
 };
 
-/** The user's recent closed trades per market, newest first. */
-export const MOCK_RECENT: Record<string, { side: "buy" | "sell"; pnl: number }[]> = {
-  "HYPE-PERP": [
-    { side: "buy", pnl: -84 },
-    { side: "buy", pnl: -132 },
-  ],
-};
+/** A demo account and a healthy demo order book, for the mock surfaces. */
+export const MOCK_EQUITY = 10_000;
+export const mockBook = (price: number): BookSnapshot => ({
+  bid: price * 0.9998,
+  ask: price * 1.0002,
+  depthUsd: 400_000,
+});

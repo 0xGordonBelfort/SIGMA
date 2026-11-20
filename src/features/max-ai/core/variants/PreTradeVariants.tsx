@@ -2,6 +2,7 @@
 // Variants 2–5 of the pre-trade card. Each draws the same CheckResult; none
 // computes anything. Variant 1 is the original card in ../PreTradeCheck.tsx.
 import { useState } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "../../host";
 import { MICRO } from "../../tokens";
 import type { CheckResult } from "../riskCheck";
@@ -36,9 +37,26 @@ function Badge({ result }: { result: CheckResult }) {
   );
 }
 
-/** 2 · Dial — the wheel is the hero, centred; checks are a two-column tile grid. */
+/** 2 · Dial — the wheel is the hero, centred. The seven checks sit under it
+ *  as collapsed rows: one opens at a time, by tapping it or by stepping
+ *  through them with the arrows. */
 export function DialVariant({ result, compact, className }: VariantProps) {
   const size = compact ? 76 : 96;
+  const items = result.items;
+  // undefined = the reader has not chosen yet, so the biggest problem opens:
+  // the first hard failure, else the first warning, else nothing.
+  const [chosen, setChosen] = useState<string | null | undefined>(undefined);
+  const auto =
+    items.find((i) => i.pass === false && !i.soft && i.detail === result.reason)?.key ??
+    items.find((i) => i.pass === false && !i.soft)?.key ??
+    items.find((i) => i.pass === false)?.key ??
+    null;
+  const open = chosen === undefined ? auto : chosen;
+  const openIndex = items.findIndex((i) => i.key === open);
+  const step = (dir: 1 | -1) => {
+    const next = openIndex < 0 ? (dir === 1 ? 0 : items.length - 1) : openIndex + dir;
+    setChosen(items[(next + items.length) % items.length].key);
+  };
   return (
     <div className={className}>
       <span className={MICRO}>Pre-trade check</span>
@@ -66,24 +84,62 @@ export function DialVariant({ result, compact, className }: VariantProps) {
         </p>
         <RatioFigure result={result} className="mt-1.5" />
       </div>
-      <ul className="mt-3 grid grid-cols-2 gap-1.5">
-        {result.items.map((i) => {
-          const failed = i.pass === false;
-          return (
-            <li
+
+      <div className="mt-3 flex items-center justify-between gap-2">
+        {/* Seven marks, one per check; the open one is ringed. */}
+        <span className="flex items-center gap-1" aria-hidden>
+          {items.map((i) => (
+            <span
               key={i.key}
-              title={`${statusWord(i)} — ${i.detail}`}
-              className={cn(
-                "rounded-lg bg-[#1e221e]/70 px-2 py-1.5",
-                failed && !compact && "col-span-2"
-              )}
+              className={cn("h-1.5 w-4 rounded-full", i.key === open && "ring-1 ring-white ring-offset-1 ring-offset-[#151815]")}
+              style={{ background: i.pass == null ? "#232723" : itemColor(i.pass, i.soft) }}
+            />
+          ))}
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="mr-1 text-[10px] font-bold tabular-nums text-[#8b938b]">
+            {openIndex < 0 ? `${items.length} checks` : `${openIndex + 1} of ${items.length}`}
+          </span>
+          {([-1, 1] as const).map((dir) => (
+            <button
+              key={dir}
+              type="button"
+              aria-label={dir === 1 ? "Next check" : "Previous check"}
+              onClick={() => step(dir)}
+              className="flex h-6 w-6 items-center justify-center rounded-md border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:border-white/20 hover:text-white"
             >
-              <span className="flex items-center gap-1.5">
-                <CheckIcon pass={i.pass} size={14} />
-                <span className="min-w-0 truncate text-[11px] font-bold text-white">{i.label}</span>
-              </span>
-              {failed && !compact && (
-                <span className="mt-0.5 block text-[11px] text-[#8b938b]">{i.detail}</span>
+              {dir === 1 ? <ChevronRight size={13} /> : <ChevronLeft size={13} />}
+            </button>
+          ))}
+        </span>
+      </div>
+
+      <ul className="mt-2 space-y-1">
+        {items.map((i) => {
+          const isOpen = i.key === open;
+          return (
+            <li key={i.key} className={cn("rounded-lg", isOpen ? "bg-[#1e221e]" : "bg-[#1e221e]/50")}>
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => setChosen(isOpen ? null : i.key)}
+                className="flex w-full items-center gap-2 px-2 py-1.5 text-left"
+              >
+                <CheckIcon pass={i.pass} soft={i.soft} size={14} />
+                <span className="min-w-0 flex-1 truncate text-[11.5px] font-bold text-white">{i.label}</span>
+                <ChevronDown
+                  size={13}
+                  className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", isOpen && "rotate-180")}
+                />
+              </button>
+              {isOpen && (
+                <div className="animate-sigma-overlay-in px-2 pb-2 pl-[30px]">
+                  <p className="text-[11.5px] text-[#c9d1c9]">{i.detail}</p>
+                  <p className="mt-0.5 text-[10px] tabular-nums text-[#8b938b]">
+                    {statusWord(i)} · {i.pass ? i.weight : 0} of {i.weight} points
+                    {i.soft ? " · warns, never blocks" : ""}
+                  </p>
+                </div>
               )}
             </li>
           );
@@ -125,7 +181,7 @@ export function LedgerVariant({ result, compact, className }: VariantProps) {
             style={{
               flexGrow: i.weight,
               flexBasis: 0,
-              background: i.pass == null ? "#232723" : itemColor(i.pass),
+              background: i.pass == null ? "#232723" : itemColor(i.pass, i.soft),
               opacity: i.pass === true && result.verdict !== "PASS" ? 0.45 : 1,
             }}
           />
@@ -141,7 +197,7 @@ export function LedgerVariant({ result, compact, className }: VariantProps) {
             title={i.detail}
             className="flex items-center gap-2 border-b border-[#232723] py-1"
           >
-            <CheckIcon pass={i.pass} size={13} />
+            <CheckIcon pass={i.pass} soft={i.soft} size={13} />
             <span className="min-w-0 flex-1 truncate text-[11.5px]">
               <span className="font-bold text-white">{i.label}</span>
               {!compact && <span className="text-[#8b938b]"> · {i.detail}</span>}
@@ -160,7 +216,7 @@ export function LedgerVariant({ result, compact, className }: VariantProps) {
 /** 4 · Banner — the verdict is a colour band; what failed comes first. */
 export function BannerVariant({ result, compact, className }: VariantProps) {
   const pass = result.verdict === "PASS";
-  const failed = result.items.filter((i) => i.pass === false);
+  const failed = result.items.filter((i) => i.pass === false && !i.soft);
   const unchecked = result.items.filter((i) => i.pass == null);
   const passed = result.items.filter((i) => i.pass === true);
   return (
@@ -288,7 +344,7 @@ export function QuietVariant({ result, compact, className }: VariantProps) {
               key={i.key}
               title={`${i.label}: ${statusWord(i)}`}
               className="h-1.5 w-3.5 rounded-full"
-              style={{ background: i.pass == null ? "#232723" : itemColor(i.pass) }}
+              style={{ background: i.pass == null ? "#232723" : itemColor(i.pass, i.soft) }}
             />
           ))}
         </span>
@@ -307,7 +363,7 @@ export function QuietVariant({ result, compact, className }: VariantProps) {
             <li key={i.key} className="flex items-start gap-2 text-[11.5px]">
               <span
                 className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ background: i.pass == null ? "#646c64" : itemColor(i.pass) }}
+                style={{ background: i.pass == null ? "#646c64" : itemColor(i.pass, i.soft) }}
               />
               <span className="min-w-0">
                 <span className="font-bold text-white">{i.label}</span>

@@ -11,13 +11,17 @@ import { INPUT, PILL_OFF, PILL_ON, PILL_TRACK, WELL } from "@/features/max-ai/to
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Bar, Detection } from "@/features/max-ai/types";
 import { PreTradeCheck, VerdictBadge } from "@/features/max-ai/core/PreTradeCheck";
-import { runPreTradeCheck, type TradeDraft } from "@/features/max-ai/core/riskCheck";
+import {
+  DEPTH_WINDOW_PCT,
+  runPreTradeCheck,
+  type TradeDraft,
+} from "@/features/max-ai/core/riskCheck";
 import {
   BUILDER_FEE_TENTHS_BP,
   PERPS_TRADING_REGION,
   tenthsBpToPercent,
 } from "./config";
-import type { PerpMarket } from "./hl/client";
+import type { Book, PerpMarket } from "./hl/client";
 import type { Testnet } from "./useTestnet";
 import { roundPrice, roundSize } from "./hl/rounding";
 
@@ -80,6 +84,7 @@ export function PerpsTicket({
   market,
   bars,
   detections,
+  book,
   ticket,
   onTicket,
   testnet,
@@ -87,8 +92,11 @@ export function PerpsTicket({
 }: {
   testnet: Testnet;
   market: PerpMarket;
+  /** Live candles from the tab's own feed; the card's chart draws these. */
   bars: Bar[];
   detections: Detection[];
+  /** Live order book, for the liquidity and spread check. */
+  book: Book | null;
   ticket: TicketFields;
   onTicket: (t: TicketFields) => void;
   className?: string;
@@ -114,19 +122,27 @@ export function PerpsTicket({
     }),
     [ticket]
   );
-  // News and trade history have no source yet, so those two checks report
-  // "not checked" rather than passing on invented data.
+  // Size risk reads the test wallet's account value; liquidity reads the live
+  // order book. News has no feed yet, so it reports "not checked" rather than
+  // passing on invented data.
+  const equity = exec.account?.accountValue ?? null;
+  const bookSnap = useMemo(() => {
+    const bid = book?.bids[0]?.px;
+    const ask = book?.asks[0]?.px;
+    if (!book || !bid || !ask) return null;
+    // The side this order takes: a buy lifts asks, a sell hits bids.
+    const takes = ticket.side === "buy" ? book.asks : book.bids;
+    const touch = ticket.side === "buy" ? ask : bid;
+    const depthUsd = takes
+      .filter((l) => (Math.abs(l.px - touch) / touch) * 100 <= DEPTH_WINDOW_PCT)
+      .reduce((sum, l) => sum + l.px * l.sz, 0);
+    return { bid, ask, depthUsd };
+  }, [book, ticket.side]);
   const check = useMemo(
-    () =>
-      runPreTradeCheck(draft, {
-        bars,
-        // No detections on live candles yet → "a clear level" is not checked.
-        detections: detections.length ? detections : null,
-        events: null,
-        recent: null,
-      }),
-    [draft, bars, detections]
+    () => runPreTradeCheck(draft, { bars, events: null, equity, book: bookSnap }),
+    [draft, bars, equity, bookSnap]
   );
+  const zones = useMemo(() => detections.flatMap((d) => d.zones), [detections]);
 
   // What Hyperliquid would actually accept: 5 significant figures and at most
   // (6 − szDecimals) decimals on the price, szDecimals on the size.
@@ -215,7 +231,11 @@ export function PerpsTicket({
             </p>
           )}
 
-          <PreTradeCheck result={check} className={cn(WELL, "mt-3 p-3")} />
+          <PreTradeCheck
+            result={check}
+            chart={{ bars, zones, live: true, symbol: `${market.coin}-PERP` }}
+            className={cn(WELL, "mt-3 p-3")}
+          />
 
           <button
             type="button"

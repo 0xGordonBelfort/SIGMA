@@ -35,6 +35,8 @@ export const COLOR = {
   down: "#dd6b76",
   /** TradeViewV2 sell / loss text. */
   rose: "#fb7185",
+  /** A soft warning. The same amber as the chart's EMA 9 line. */
+  warn: "#eab308",
 } as const;
 
 export const biasColor = (bias: "bullish" | "bearish") =>

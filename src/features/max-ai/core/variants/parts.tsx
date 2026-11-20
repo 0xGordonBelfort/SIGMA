@@ -4,7 +4,7 @@
 // hover, focus or tap away; green appears only on PASS; reward-to-risk is its
 // own figure and turns red under 2:1.
 import { useId, useState, type ReactNode } from "react";
-import { Check, Minus, X } from "lucide-react";
+import { Check, Minus, TriangleAlert, X } from "lucide-react";
 import { cn } from "../../host";
 import { COLOR } from "../../tokens";
 import { Disclaimer } from "../MaxAiToggle";
@@ -13,8 +13,9 @@ import { CONFIDENCE_DEFINITION, type CheckItem, type CheckResult } from "../risk
 export const verdictColor = (result: CheckResult) =>
   result.verdict === "PASS" ? COLOR.up : COLOR.rose;
 
-export const itemColor = (pass: boolean | null) =>
-  pass == null ? COLOR.faint : pass ? COLOR.up : COLOR.rose;
+/** A soft check that did not pass is a warning (amber), never a failure. */
+export const itemColor = (pass: boolean | null, soft?: boolean) =>
+  pass == null ? COLOR.faint : pass ? COLOR.up : soft ? COLOR.warn : COLOR.rose;
 
 /** A button that opens the confidence definition and the weight table. */
 export function ConfidenceTip({
@@ -142,8 +143,17 @@ export function RatioFigure({ result, className }: { result: CheckResult; classN
   );
 }
 
-export function CheckIcon({ pass, size = 16 }: { pass: boolean | null; size?: number }) {
+export function CheckIcon({
+  pass,
+  soft,
+  size = 16,
+}: {
+  pass: boolean | null;
+  soft?: boolean;
+  size?: number;
+}) {
   const glyph = Math.round(size * 0.62);
+  const warn = pass === false && soft;
   return (
     <span
       style={{ width: size, height: size }}
@@ -153,13 +163,17 @@ export function CheckIcon({ pass, size = 16 }: { pass: boolean | null; size?: nu
           ? "bg-[#1e221e] text-[#8b938b]"
           : pass
             ? "bg-green-500/[0.16] text-green-300"
-            : "bg-[#fb7185]/[0.16] text-[#fb7185]"
+            : warn
+              ? "bg-[#eab308]/[0.16] text-[#eab308]"
+              : "bg-[#fb7185]/[0.16] text-[#fb7185]"
       )}
     >
       {pass == null ? (
         <Minus size={glyph} strokeWidth={3} />
       ) : pass ? (
         <Check size={glyph} strokeWidth={3} />
+      ) : warn ? (
+        <TriangleAlert size={glyph} strokeWidth={2.5} />
       ) : (
         <X size={glyph} strokeWidth={3} />
       )}
@@ -168,8 +182,28 @@ export function CheckIcon({ pass, size = 16 }: { pass: boolean | null; size?: nu
 }
 
 export const statusWord = (i: CheckItem) =>
-  i.pass == null ? "Not checked" : i.pass ? "Passed" : "Failed";
+  i.pass == null ? "Not checked" : i.pass ? "Passed" : i.soft ? "Warning" : "Failed";
 
+/** The soft-warning disclaimer. It flags the ticket and blocks nothing. */
+export function SoftWarnings({ result, className }: { result: CheckResult; className?: string }) {
+  if (result.warnings.length === 0) return null;
+  return (
+    <div
+      role="note"
+      className={cn("rounded-lg border border-[#eab308]/30 bg-[#eab308]/[0.08] p-2.5", className)}
+    >
+      {result.warnings.map((w) => (
+        <p key={w.key} className="flex items-start gap-1.5 text-[11.5px] font-semibold text-[#eab308]">
+          <TriangleAlert size={13} className="mt-px shrink-0" />
+          <span>{w.detail}</span>
+        </p>
+      ))}
+      <p className="mt-1 text-[10.5px] text-[#8b938b]">
+        A warning only. You can still place this order.
+      </p>
+    </div>
+  );
+}
 export function CardFooter() {
   return (
     <>

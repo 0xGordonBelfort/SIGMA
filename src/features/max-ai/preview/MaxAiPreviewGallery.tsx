@@ -13,7 +13,7 @@ import { PreTradeCheck } from "../core/PreTradeCheck";
 import { SignalsRail } from "../core/SignalsRail";
 import { detect } from "../core/detect";
 import { runPreTradeCheck } from "../core/riskCheck";
-import { findMarket } from "../mock/markets";
+import { MOCK_EQUITY, findMarket, mockBook } from "../mock/markets";
 import { mockBars } from "../mock/series";
 import { ExtensionSidePanel } from "../extension/ExtensionSidePanel";
 import { ChartStage } from "../standalone/ChartStage";
@@ -48,7 +48,7 @@ export function MaxAiPreviewGallery() {
   const pass = useMemo(() => {
     const entry = detections.flatMap((d) => d.zones).find((z) => z.role === "entry");
     const price = entry ? (entry.low + entry.high) / 2 : market.price;
-    const ctx = { bars, detections, events: [], recent: [] };
+    const ctx = { bars, events: [], equity: MOCK_EQUITY, book: mockBook(price) };
     return {
       pass: runPreTradeCheck(
         { side: "buy", type: "limit", price, size: 250, stop: price * 0.98, target: price * 1.05 },
@@ -56,7 +56,7 @@ export function MaxAiPreviewGallery() {
       ),
       fail: runPreTradeCheck(
         { side: "buy", type: "limit", price, size: 250, stop: null, target: null },
-        { ...ctx, events: [{ label: "Solana token unlock", inHours: 14 }] }
+        { ...ctx, events: [{ label: "Fed rate decision", inHours: 14, impact: "major" as const }] }
       ),
     };
   }, [bars, detections, market.price]);
