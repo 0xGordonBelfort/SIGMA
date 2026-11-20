@@ -3,6 +3,7 @@
 // pass: live Hyperliquid TESTNET markets, candles, order book, funding and
 // open interest, with the Max AI core (overlay, signals rail, pre-trade check)
 // running on the real candles. No wallet is touched and nothing is signed.
+import { VariantSwitcher } from "@/features/max-ai/core/variants/VariantSwitcher";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
@@ -105,6 +106,7 @@ export function PerpsTab() {
 
   return (
     <MaxAiProvider detections={detections} status={status} onRetry={retry}>
+      <VariantSwitcher />
       <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4 pt-1 text-white">
         {/* ── Market strip ─────────────────────────────────────────── */}
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2">

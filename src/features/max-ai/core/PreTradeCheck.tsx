@@ -8,6 +8,8 @@ import { MICRO } from "../tokens";
 import { ConfidenceWheel } from "./ConfidenceWheel";
 import { Disclaimer } from "./MaxAiToggle";
 import type { CheckResult } from "./riskCheck";
+import { BannerVariant, DialVariant, LedgerVariant, QuietVariant } from "./variants/PreTradeVariants";
+import { useVariant } from "./variants/useVariant";
 
 export function VerdictBadge({ verdict }: { verdict: CheckResult["verdict"] }) {
   const pass = verdict === "PASS";
@@ -32,6 +34,13 @@ export function PreTradeCheck({
   compact?: boolean;
   className?: string;
 }) {
+  // Design review: `?maxv=1..5` or the corner switcher picks the layout. The
+  // result is the same in every variant; 1 is the original card below.
+  const variant = useVariant();
+  if (variant === 2) return <DialVariant result={result} compact={compact} className={className} />;
+  if (variant === 3) return <LedgerVariant result={result} compact={compact} className={className} />;
+  if (variant === 4) return <BannerVariant result={result} compact={compact} className={className} />;
+  if (variant === 5) return <QuietVariant result={result} compact={compact} className={className} />;
   return (
     <div className={className}>
       <div className="flex items-center justify-between gap-2">

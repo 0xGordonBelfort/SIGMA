@@ -1,0 +1,182 @@
+"use client";
+// Shared pieces for the pre-trade card variants. Every variant keeps the same
+// rules: the confidence figure is never shown without its definition one
+// hover, focus or tap away; green appears only on PASS; reward-to-risk is its
+// own figure and turns red under 2:1.
+import { useId, useState, type ReactNode } from "react";
+import { Check, Minus, X } from "lucide-react";
+import { cn } from "../../host";
+import { COLOR } from "../../tokens";
+import { Disclaimer } from "../MaxAiToggle";
+import { CONFIDENCE_DEFINITION, type CheckItem, type CheckResult } from "../riskCheck";
+
+export const verdictColor = (result: CheckResult) =>
+  result.verdict === "PASS" ? COLOR.up : COLOR.rose;
+
+export const itemColor = (pass: boolean | null) =>
+  pass == null ? COLOR.faint : pass ? COLOR.up : COLOR.rose;
+
+/** A button that opens the confidence definition and the weight table. */
+export function ConfidenceTip({
+  result,
+  children,
+  className,
+  tipClassName = "left-0",
+}: {
+  result: CheckResult;
+  children: ReactNode;
+  className?: string;
+  tipClassName?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const tipId = useId();
+  return (
+    <span className="relative inline-flex">
+      <button
+        type="button"
+        aria-describedby={tipId}
+        aria-label={`Confidence ${result.confidence}%. ${CONFIDENCE_DEFINITION}`}
+        onMouseEnter={() => setOpen(true)}
+        onMouseLeave={() => setOpen(false)}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onClick={() => setOpen((o) => !o)}
+        className={cn(
+          "relative shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+          className
+        )}
+      >
+        {children}
+      </button>
+      <span
+        id={tipId}
+        role="tooltip"
+        hidden={!open}
+        className={cn(
+          // `hidden` the class, not only the attribute: a display utility would
+          // otherwise override the attribute and leave the tip showing.
+          open ? "block" : "hidden",
+          "absolute top-full z-30 mt-2 w-[250px] animate-sigma-overlay-in rounded-xl border border-[#232723] bg-[#151815] p-3 text-left shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]",
+          tipClassName
+        )}
+      >
+        <span className="block text-[11.5px] font-semibold text-white">{CONFIDENCE_DEFINITION}</span>
+        <span className="mt-2 block space-y-1">
+          {result.items.map((i) => (
+            <span key={i.key} className="flex items-center justify-between gap-3 text-[11px]">
+              <span className={i.pass ? "text-[#c9d1c9]" : "text-[#8b938b]"}>{i.label}</span>
+              <span className="tabular-nums text-[#8b938b]">
+                {i.pass ? i.weight : 0} / {i.weight}
+              </span>
+            </span>
+          ))}
+        </span>
+        {result.checked < result.items.length && (
+          <span className="mt-2 block text-[10px] text-[#646c64]">
+            {result.items.length - result.checked} not checked yet. Unchecked items earn nothing.
+          </span>
+        )}
+      </span>
+    </span>
+  );
+}
+
+/** The ring alone, with the percentage inside. */
+export function Ring({
+  result,
+  size,
+  stroke = 5,
+  textClassName = "text-[12px]",
+}: {
+  result: CheckResult;
+  size: number;
+  stroke?: number;
+  textClassName?: string;
+}) {
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  return (
+    <span className="relative block" style={{ width: size, height: size }}>
+      <svg width={size} height={size} className="-rotate-90">
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={COLOR.border} strokeWidth={stroke} />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={verdictColor(result)}
+          strokeWidth={stroke}
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={c * (1 - result.confidence / 100)}
+          className="transition-[stroke-dashoffset] duration-300 ease-out"
+        />
+      </svg>
+      <span
+        className={cn(
+          "absolute inset-0 flex items-center justify-center font-extrabold tabular-nums text-white",
+          textClassName
+        )}
+      >
+        {result.confidence}%
+      </span>
+    </span>
+  );
+}
+
+export function RatioFigure({ result, className }: { result: CheckResult; className?: string }) {
+  const poor = result.ratio != null && result.ratio < 2;
+  return (
+    <span className={cn("inline-flex items-baseline gap-1.5", className)}>
+      <span className="text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">Reward to risk</span>
+      <span
+        className={cn(
+          "text-[13px] font-extrabold tabular-nums",
+          result.ratio == null ? "text-[#8b938b]" : poor ? "text-[#fb7185]" : "text-white"
+        )}
+      >
+        {result.ratio == null ? "—" : `${result.ratio.toFixed(1)}:1`}
+      </span>
+      {poor && <span className="text-[10px] font-bold text-[#fb7185]">under 2:1</span>}
+    </span>
+  );
+}
+
+export function CheckIcon({ pass, size = 16 }: { pass: boolean | null; size?: number }) {
+  const glyph = Math.round(size * 0.62);
+  return (
+    <span
+      style={{ width: size, height: size }}
+      className={cn(
+        "flex shrink-0 items-center justify-center rounded-full",
+        pass == null
+          ? "bg-[#1e221e] text-[#8b938b]"
+          : pass
+            ? "bg-green-500/[0.16] text-green-300"
+            : "bg-[#fb7185]/[0.16] text-[#fb7185]"
+      )}
+    >
+      {pass == null ? (
+        <Minus size={glyph} strokeWidth={3} />
+      ) : pass ? (
+        <Check size={glyph} strokeWidth={3} />
+      ) : (
+        <X size={glyph} strokeWidth={3} />
+      )}
+    </span>
+  );
+}
+
+export const statusWord = (i: CheckItem) =>
+  i.pass == null ? "Not checked" : i.pass ? "Passed" : "Failed";
+
+export function CardFooter() {
+  return (
+    <>
+      <p className="mt-2 text-[10px] font-semibold text-[#646c64]">
+        A risk check on your own ticket, not a trade call.
+      </p>
+      <Disclaimer />
+    </>
+  );
+}

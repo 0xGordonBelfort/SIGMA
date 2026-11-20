@@ -2,6 +2,7 @@
 // Storybook-style preview of Max AI (the repo has no Storybook). Every frame
 // is the real component with its own un-persisted provider, so "on" and "off"
 // can sit side by side.
+import { VariantSwitcher } from "../core/variants/VariantSwitcher";
 import { useMemo, type ReactNode } from "react";
 import Link from "next/link";
 import { cn } from "../host";
@@ -91,6 +92,7 @@ export function MaxAiPreviewGallery() {
 
   return (
     <div className="min-h-screen bg-[#0e100e] font-sans text-white antialiased">
+      <VariantSwitcher />
       <div className="mx-auto w-full max-w-[1400px] space-y-8 px-5 py-6">
         <header className="flex flex-wrap items-center gap-3">
           <MaxAiMark className="text-[18px]" />
