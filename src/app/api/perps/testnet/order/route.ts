@@ -31,6 +31,7 @@ export async function POST(req: Request) {
       type,
       price: typeof body.price === "number" ? body.price : null,
       sizeUsd: body.sizeUsd,
+      reduceOnly: body.reduceOnly === true,
     });
     return NextResponse.json({ ok: true, order });
   } catch (e) {

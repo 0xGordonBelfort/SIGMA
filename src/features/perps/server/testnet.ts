@@ -25,7 +25,7 @@ import {
 export const MAX_ORDER_USD = 1000;
 /** A market order is sent as an immediate-or-cancel limit this far through
  *  the mark, which is how Hyperliquid's own front end does it. */
-const MARKET_SLIPPAGE = 0.05;
+const MARKET_SLIPPAGE = 0.02;
 
 /** Why execution is unavailable, or null when every switch is on. */
 export function executionBlockedReason(): string | null {
@@ -49,7 +49,7 @@ interface Runtime {
   info: InfoClient;
   /** App-side kill switch: while true, no order is sent. */
   halted: boolean;
-  meta: { at: number; universe: { name: string; szDecimals: number }[] } | null;
+  meta: { at: number; universe: { name: string; szDecimals: number; maxLeverage: number }[] } | null;
 }
 
 // ONE agent client per process (the SDK keeps an atomic millisecond nonce per
@@ -103,6 +103,8 @@ export interface OrderInput {
   type: "limit" | "market";
   price: number | null;
   sizeUsd: number;
+  /** Only ever shrinks an open position. Used to close. */
+  reduceOnly?: boolean;
 }
 
 export interface OrderResult {
@@ -126,16 +128,31 @@ export async function placeOrder(input: OrderInput): Promise<OrderResult> {
   const isBuy = input.side === "buy";
 
   let px: number;
+  // Size comes from the reference price, never from the slippage bound.
+  let ref: number;
   if (input.type === "limit") {
     if (!(input.price && input.price > 0)) throw new Error("A limit order needs a price.");
     px = input.price;
+    ref = px;
   } else {
-    const mid = Number((await rt.info.allMids())[input.coin]);
+    const [, ctxs] = await rt.info.metaAndAssetCtxs();
+    const mid = Number(ctxs[asset]?.midPx ?? ctxs[asset]?.markPx);
+    const oracle = Number(ctxs[asset]?.oraclePx);
     if (!(mid > 0)) throw new Error("No price for this market.");
     px = mid * (isBuy ? 1 + MARKET_SLIPPAGE : 1 - MARKET_SLIPPAGE);
+    // The venue refuses any price further than about 1 / maxLeverage from its
+    // ORACLE ("Price too far from oracle"). That band is inferred from testnet
+    // behaviour, not documented, so the price is held just inside it. On
+    // testnet the oracle can sit outside the book, and then a "market" order
+    // rests at the band's edge instead of filling.
+    if (oracle > 0) {
+      const band = (1 / uni[asset].maxLeverage) * 0.98;
+      px = isBuy ? Math.min(px, oracle * (1 + band)) : Math.max(px, oracle * (1 - band));
+    }
+    ref = mid;
   }
   const p = formatPrice(px, szDecimals);
-  const s = formatSize(input.sizeUsd / px, szDecimals);
+  const s = formatSize(input.sizeUsd / ref, szDecimals);
   if (!(Number(s) > 0)) throw new Error("Size is below this market's minimum.");
 
   const res = await exchange().order({
@@ -145,7 +162,7 @@ export async function placeOrder(input: OrderInput): Promise<OrderResult> {
         b: isBuy,
         p,
         s,
-        r: false,
+        r: input.reduceOnly === true,
         t: { limit: { tif: input.type === "limit" ? "Gtc" : "FrontendMarket" } },
       },
     ],
