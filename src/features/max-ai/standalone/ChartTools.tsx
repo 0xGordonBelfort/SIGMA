@@ -20,6 +20,11 @@
 // the base chart and work with it on or off, for anyone), draw anything on the
 // chart itself (MaxChart does that), touch storage during render, or offer a
 // tool the chart cannot draw from the candles it holds.
+//
+// Liquidations is the one tool that is not arithmetic of the candles: its
+// bands come from the page's liquidation read. So it is offered only where the
+// caller says the chart has that read (`liquidations`), and its name carries
+// "(est.)" for as long as the read is Sigma's own model.
 import { useCallback, useEffect, useId, useRef, useSyncExternalStore } from "react";
 import { CandlestickChart, ChevronDown, LineChart, SlidersHorizontal } from "lucide-react";
 import { cn } from "../host";
@@ -27,6 +32,8 @@ import { cn } from "../host";
 /** In the order the menu reads. Colours are the lines' own: the three EMAs use
  *  the colours the pre-trade chart already draws them in. */
 export const CHART_TOOLS = [
+  // `color` is the long side's; the row's chip shows both sides (see the menu).
+  { key: "liquidations", label: "Liquidations", color: "#4ade80" },
   { key: "rsi", label: "RSI (14)", color: "#c9d1c9" },
   { key: "ema9", label: "EMA 9", color: "#eab308" },
   { key: "ema21", label: "EMA 21", color: "#38bdf8" },
@@ -40,6 +47,7 @@ export type ChartToolKey = (typeof CHART_TOOLS)[number]["key"];
 /** Candles a tool needs before it has a single value to draw. A tool the
  *  current series cannot fill is left out of the row rather than shown dead. */
 export const CHART_TOOL_MIN_BARS: Record<ChartToolKey, number> = {
+  liquidations: 1,
   rsi: 15,
   ema9: 9,
   ema21: 21,
@@ -140,6 +148,9 @@ export function useChartTools(enabled = true): ChartToolsState {
   return useSyncExternalStore(subscribe, enabled ? readState : defaultState, defaultState);
 }
 
+/** The short-liquidation side of the Liquidations chip. */
+const LIQ_SHORT_COLOR = "#fb7185";
+
 const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
 
 /** The extender. Lay it inside a `relative` chart box; it pins itself to the
@@ -147,10 +158,15 @@ const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:rin
  *  (bottom-left). */
 export function ChartTools({
   barCount,
+  liquidations,
   className,
 }: {
   /** Candles on the chart — decides which tools can be drawn at all. */
   barCount: number;
+  /** Given only where the chart has a liquidation read to draw: the
+   *  Liquidations row is offered, named "(est.)" while `estimated` is true.
+   *  Absent, the row is not offered and a stored choice of it is ignored. */
+  liquidations?: { estimated: boolean };
   className?: string;
 }) {
   const { expanded, tools, view } = useChartTools();
@@ -184,7 +200,9 @@ export function ChartTools({
     return () => document.removeEventListener("pointerdown", onPointer);
   }, [expanded, setExpanded]);
 
-  const offered = CHART_TOOLS.filter((t) => barCount >= CHART_TOOL_MIN_BARS[t.key]);
+  const offered = CHART_TOOLS.filter(
+    (t) => barCount >= CHART_TOOL_MIN_BARS[t.key] && (t.key !== "liquidations" || liquidations !== undefined)
+  );
   const shown = offered.filter((t) => tools.includes(t.key)).length;
 
   return (
@@ -258,6 +276,7 @@ export function ChartTools({
           </div>
           {offered.map((t) => {
             const on = tools.includes(t.key);
+            const liq = t.key === "liquidations";
             return (
               <button
                 key={t.key}
@@ -275,9 +294,21 @@ export function ChartTools({
                 <span
                   aria-hidden
                   className="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] border-[1.5px]"
-                  style={{ borderColor: t.color, backgroundColor: on ? t.color : "transparent" }}
+                  style={
+                    liq
+                      ? {
+                          // Two sides, two colours: green half and rose half.
+                          borderColor: `${t.color} ${LIQ_SHORT_COLOR} ${LIQ_SHORT_COLOR} ${t.color}`,
+                          background: on
+                            ? `linear-gradient(90deg, ${t.color} 50%, ${LIQ_SHORT_COLOR} 50%)`
+                            : "transparent",
+                        }
+                      : { borderColor: t.color, backgroundColor: on ? t.color : "transparent" }
+                  }
                 />
-                <span className="flex-1 truncate text-left">{t.label}</span>
+                <span className="flex-1 truncate text-left">
+                  {liq && liquidations?.estimated !== false ? `${t.label} (est.)` : t.label}
+                </span>
                 <span aria-hidden className={cn("shrink-0 text-[10px]", on ? "text-[#4ade80]" : "text-[#8b938b]")}>
                   {on ? "On" : "Off"}
                 </span>

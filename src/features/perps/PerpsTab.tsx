@@ -101,6 +101,7 @@ import type { MacroFeed } from "@/features/max-ai/core/analysisTypes";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
+import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
 import { useBook, useCandles, useContextStale, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
@@ -413,6 +414,14 @@ function useHoldPressedStill() {
 // That covers the whole tab, not only the right-hand column: a non-subscriber's
 // provider is given NO detections (so the chart overlay has nothing to draw)
 // and the ticket's Max AI switch is drawn locked.
+/** Before the first read arrives (or with no market): the tool is offered,
+ *  nothing is drawn. One object, so the chart is not handed a new one a render. */
+const NO_LIQUIDATIONS: ChartLiquidations = { clusters: null, estimated: true };
+/** The network this tab's candles, and so the chart's price axis, are read
+ *  from. Typed as the union so the comparison with a source's network stays a
+ *  real one on the day the tab is pointed at the other. */
+const CHART_NETWORK: "mainnet" | "testnet" = "testnet";
+
 export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean } = {}) {
   const { markets, state: marketsState, retry: retryMarkets, fetchedAt: marketsAt, failed: marketsFailed } = usePerpMarkets();
   // The strip's four market figures are the venue's own, from the polled
@@ -427,6 +436,10 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   // The candle interval everything below is keyed on. LIVE is 1m.
   const interval: Interval = liveMode ? LIVE_INTERVAL : timeframe;
   const [ticket, setTicket] = useState<TicketFields>(EMPTY_TICKET);
+  // The liquidation read lives in TicketStack (one mount per market); what the
+  // chart's Liquidations tool draws is that same read, handed up. Tagged with
+  // its coin so a switch of market never draws the last coin's clusters.
+  const [liquidations, setLiquidations] = useState<(ChartLiquidations & { coin: string }) | null>(null);
   const testnet = useTestnet();
   // The position strip under the chart is on screen exactly when this is
   // true (PositionStrip.tsx); the chart's floor below `lg` depends on it.
@@ -739,6 +752,9 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                     fills={chartFills}
                     fillUnit={coin ?? undefined}
                     orders={chartOrders}
+                    liquidations={
+                      liquidations !== null && liquidations.coin === coin ? liquidations : NO_LIQUIDATIONS
+                    }
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
@@ -851,6 +867,7 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                     onTicket={setTicket}
                     testnet={testnet}
                     maxAiSubscribed={maxAiSubscribed}
+                    onLiquidations={setLiquidations}
                   />
                 ) : (
                   <>
@@ -1056,9 +1073,13 @@ function TicketStack({
   onTicket,
   testnet,
   maxAiSubscribed,
+  onLiquidations,
 }: {
   /** From PerpsTab's prop of the same name; only passed on from here. */
   maxAiSubscribed: boolean;
+  /** Told the clusters of this market's ONE liquidation read (the Signals
+   *  card's own, same range and exchange) for the chart's Liquidations tool. */
+  onLiquidations: (l: ChartLiquidations & { coin: string }) => void;
   /** The order book card (keyed "book"). It is placed HERE, beside the ticket
    *  card, because the two change places in the single column. */
   orderBook: ReactElement;
@@ -1093,6 +1114,27 @@ function TicketStack({
     live,
     barsLoading,
   });
+  // Handed up rather than read a second time: a second useLiquidationHeat
+  // would double the candle and source requests and could sit on another
+  // range. Null while the read is loading or unavailable; a stale read keeps
+  // its last clusters, as the Signals card does.
+  //
+  // WHICH clusters: the ones on THIS chart's prices. The read's `heat` becomes
+  // an outside source's map the moment that source answers, and that map is
+  // on real-market prices with its sides decided against the real-market
+  // mark; laid on this chart's axis the bands would sit at prices that are
+  // not the chart's, and a long band could land above the price. The bands
+  // carry no label to say so, so they take an outside map only when its
+  // network is the chart's own; otherwise Sigma's own model for this market
+  // (`estimate`, the same on every path of the read) under "(est.)".
+  const heatRead = analysis.analysis.heat;
+  const liqOutside = heatRead?.source?.kind === "coinglass" && heatRead.source.network === CHART_NETWORK;
+  const liqClusters = (liqOutside ? heatRead?.heat?.clusters : heatRead?.estimate?.heat?.clusters) ?? null;
+  const liqEstimated = !liqOutside;
+  const coinOfRead = market.coin;
+  useEffect(() => {
+    onLiquidations({ coin: coinOfRead, clusters: liqClusters, estimated: liqEstimated });
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise
