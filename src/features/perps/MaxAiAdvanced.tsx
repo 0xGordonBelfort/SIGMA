@@ -94,7 +94,9 @@ import {
   type MarketRead,
 } from "@/features/max-ai/core/marketRead";
 import type { CheckResult } from "@/features/max-ai/core/riskCheck";
-import { MacroPanel, countdown } from "@/features/max-ai/macro/MacroPanel";
+import type { LiqFreshness, LiqTotals } from "@/features/max-ai/core/analysisTypes";
+import { CatalystsFreshness, MacroPanel, catalystsStale, countdown } from "@/features/max-ai/macro/MacroPanel";
+import { Freshness } from "@/features/max-ai/core/Freshness";
 import { PredictionStrip } from "@/features/max-ai/macro/PredictionStrip";
 import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
@@ -944,12 +946,23 @@ type RowKey = "metrics" | "patterns" | "catalysts";
 function AreaDropdown({
   title,
   summary,
+  fresh,
+  stale = false,
   open,
   onToggle,
   children,
 }: {
   title: string;
   summary?: ReactNode;
+  /** The block's figures are a kept copy. The closed row says so in one
+   *  word before its summary — which is printed from that kept copy and
+   *  would otherwise read as current; the open row's `fresh` line carries
+   *  it, with the time. */
+  stale?: boolean;
+  /** The block's freshness line. It takes the summary's place while the row
+   *  is open — the right of the block's heading row, as on every other
+   *  block — and is not drawn while it is closed. */
+  fresh?: ReactNode;
   open: boolean;
   onToggle: () => void;
   children: ReactNode;
@@ -972,8 +985,10 @@ function AreaDropdown({
           className={cn("flex h-8 w-full min-w-0 items-center gap-2 rounded-md text-left max-lg:h-10", FOCUS_RING)}
         >
           <span className={cn(MICRO, "shrink-0")}>{title}</span>
+          {/* Its own item, never truncated: it is the summary that gives way. */}
+          {!open && stale && <span className="shrink-0 text-[10px] font-semibold text-[#eab308]">Stale</span>}
           <span className="min-w-0 flex-1 truncate text-right text-[11px] font-semibold tabular-nums text-[#c9d1c9]">
-            {open ? null : (summary ?? <span className="text-[#8b938b]">—</span>)}
+            {open ? (fresh ?? null) : (summary ?? <span className="text-[#8b938b]">—</span>)}
           </span>
           <ChevronDown
             size={13}
@@ -1051,6 +1066,14 @@ export function MaxAiSections({
   const trend = check.items.find((i) => i.key === "trend");
   const leanShort = read.coverage === 0 ? null : LEAN_SHORT[read.lean];
   const nextEvent = now === null ? undefined : macro?.feed?.events.find((e) => e.at > now);
+  const fearGreed = macro?.feed?.fearGreed ?? null;
+  const catalystsAreStale = macro ? catalystsStale(macro.feed, macro.state) : false;
+  // `heat` is the whole return of useLiquidationHeat (PerpsTicket hands it
+  // over as it is), which also carries where the figures came from and
+  // when. The shared AnalysisInput type does not list those three yet, so
+  // they are read through this wider view; each is optional here, and the
+  // card draws no status line for one that is absent.
+  const liq: (typeof heat & { totals?: LiqTotals; heatmap?: LiqFreshness; perExchange?: boolean }) | undefined = heat;
 
   return (
     <div className={cn("min-w-0", className)}>
@@ -1102,6 +1125,9 @@ export function MaxAiSections({
             onExchange={heat.onExchange}
             source={heat.source}
             extras={heat.extras}
+            totals={liq?.totals}
+            heatmap={liq?.heatmap}
+            perExchange={liq?.perExchange}
             symbol={symbol}
             levelsOnly
             className="min-w-0"
@@ -1115,7 +1141,14 @@ export function MaxAiSections({
           a block of the card, not a dropdown row — its own label, then every
           market in one list drawn on the card's colour (`embedded`). */}
       <AreaSection tight>
-        <PredictionStrip predictions={macro?.feed?.predictions} state={macro?.state ?? "error"} embedded />
+        <PredictionStrip
+          predictions={macro?.feed?.predictions}
+          state={macro?.state ?? "error"}
+          embedded
+          // "BTC-PERP" → "BTC": the strip prefers the crypto question that
+          // names the market on screen.
+          coin={symbol.replace(/-PERP$/, "")}
+        />
       </AreaSection>
 
       <AreaDropdown
@@ -1138,6 +1171,28 @@ export function MaxAiSections({
             )
           }
         />
+        {/* The one signal here that is read from an outside publisher. Its
+            time is the publisher's own stamp (one reading a day, so the day
+            is printed); "Stale" when the latest read failed and this is the
+            reading kept from before. No reading: no line — the panel's own
+            row already says the signal has no data. */}
+        {fearGreed && (
+          // One line in every state: the label never wraps, and when
+          // "Stale" makes the status too long for the column it is the
+          // source's name that is cut short, so the row keeps its height
+          // when a read fails and when it recovers.
+          <p className="mt-2 flex items-center justify-between gap-2">
+            <span className={cn(MICRO, "shrink-0 whitespace-nowrap")}>Fear and Greed</span>
+            <Freshness
+              source={`via ${fearGreed.source}`}
+              asOf={fearGreed.asOf}
+              withDate
+              stale={fearGreed.stale === true || macro?.state === "error"}
+              name="Fear and Greed"
+              className="shrink"
+            />
+          </p>
+        )}
       </AreaDropdown>
 
       <AreaDropdown
@@ -1152,11 +1207,18 @@ export function MaxAiSections({
         title="Scheduled catalysts"
         summary={
           nextEvent && now !== null
-            ? `${nextEvent.title} · ${countdown(nextEvent.at - now)}`
+            ? // Stale: the row's "Stale" word takes the room the event's name
+              // had, so the countdown — the row's one figure — is never the
+              // part cut off. The name is in the row once it is open.
+              catalystsAreStale
+              ? countdown(nextEvent.at - now)
+              : `${nextEvent.title} · ${countdown(nextEvent.at - now)}`
             : macro?.state === "loading"
               ? "Loading…"
               : undefined
         }
+        fresh={macro ? <CatalystsFreshness feed={macro.feed} state={macro.state} announce={false} /> : undefined}
+        stale={catalystsAreStale}
         {...row("catalysts")}
       >
         {macro ? (

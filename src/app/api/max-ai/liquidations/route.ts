@@ -1,12 +1,18 @@
 // GET /api/max-ai/liquidations?coin=BTC&exchange=binance&range=24h — the
-// liquidation card's outside source, as JSON in Sigma's own reduced shape
-// (LiquidationsReply). Public, read-only market context. It must never read
-// cookies, headers or any auth data, never return CoinGlass's own payload or
-// message (their API terms forbid relaying it), never echo a parameter back,
-// and never expose the API key: that stays inside the server module.
+// liquidation card's outside sources, as JSON in Sigma's own reduced shape
+// (LiquidationsResponse): the map payload plus, separately for the long/short
+// totals and for the heat map, whose figure it is, when it was read and
+// whether it is stale. The sources are chosen by configuration in
+// liquidations/registry.ts and asked HERE, on the server, so an upstream's
+// rate limit and CORS never depend on a visitor. Public, read-only market
+// context. It must never read cookies, headers or any auth data, never return
+// a source's own payload or message (CoinGlass's API terms forbid relaying
+// it), never echo a parameter back, never send a number no source supplied,
+// and never expose an API key: that stays inside the server module.
 import { NextResponse } from "next/server";
 import { MAX_AI_CHART_VIEW, MAX_AI_EMBED } from "@/features/max-ai/flags";
-import { getLiquidations, parseLiquidationsQuery } from "@/features/max-ai/liquidations/coinglass";
+import { parseLiquidationsQuery } from "@/features/max-ai/liquidations/coinglass";
+import { getLiquidationsResponse } from "@/features/max-ai/liquidations/registry";
 import { SIGMA_PERPS } from "@/features/perps/config";
 
 export const dynamic = "force-dynamic";
@@ -30,8 +36,8 @@ export async function GET(request: Request) {
     range: params.get("range"),
   });
   if (!parsed.ok) return NextResponse.json({ error: parsed.message }, { status: 400, headers: NO_STORE });
-  // getLiquidations does not throw; a failed source arrives as heat: null
-  // plus the plain reason. It caches upstream itself, so the response is not
-  // cached again.
-  return NextResponse.json(await getLiquidations(parsed.query), { headers: NO_STORE });
+  // The chain does not throw; a source that fails or has nothing arrives as
+  // Sigma's estimate named with the plain reason and no number. It caches
+  // upstream itself, so the response is not cached again.
+  return NextResponse.json(await getLiquidationsResponse(parsed.query), { headers: NO_STORE });
 }

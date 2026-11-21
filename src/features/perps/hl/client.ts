@@ -37,6 +37,12 @@ export interface PerpMarket {
   impactAsk: number | null;
   /** Key for the market's margin tiers; see fetchMarginTiers. */
   marginTableId: number;
+  /** Which of the strip's four figures the venue did NOT send as a number
+   *  in this reply. `volume24h`, `funding` and `openInterest` above read 0
+   *  in that case (the models that consume them need a number), and a
+   *  surface that prints them must print "—" for a field listed here
+   *  rather than that 0. Empty on a normal reply. */
+  absent: readonly ("oracle" | "volume" | "openInterest" | "funding")[];
 }
 
 export interface BookLevel {
@@ -103,6 +109,12 @@ export async function fetchMarkets(signal?: AbortSignal): Promise<PerpMarket[]> 
     const mark = Number(c.markPx);
     const prev = Number(c.prevDayPx);
     if (!Number.isFinite(mark) || mark <= 0) return;
+    const absent: PerpMarket["absent"][number][] = [];
+    const oracle = numOrNull(c.oraclePx);
+    if (oracle === null || oracle <= 0) absent.push("oracle");
+    if (numOrNull(c.dayNtlVlm) === null) absent.push("volume");
+    if (numOrNull(c.openInterest) === null) absent.push("openInterest");
+    if (numOrNull(c.funding) === null) absent.push("funding");
     out.push({
       coin: u.name,
       szDecimals: u.szDecimals,
@@ -120,6 +132,7 @@ export async function fetchMarkets(signal?: AbortSignal): Promise<PerpMarket[]> 
       // use their max leverage AS the id (SOL: maxLeverage 10, id 10), so
       // that is the venue's own convention, not a guess, if it is ever absent.
       marginTableId: u.marginTableId ?? u.maxLeverage,
+      absent,
     });
   });
   return out.sort((a, b) => b.volume24h - a.volume24h);

@@ -534,6 +534,38 @@ async function main() {
   const recorded = readSentiment(real.feed);
   check("recorded: falling hike odds on the recorded day lean up", recorded.lean === "up" && recorded.detail.startsWith("Odds of “25 bps increase” (Fed Decision in December?) fell 4 points"), `${recorded.lean} — ${recorded.detail}`);
 
+  // ── The three rows the Signals card shows ───────────────────────────────
+  // The rule is the strip's (pickTopMarkets); the feed's order is this file's.
+  const { pickTopMarkets } = await import("./PredictionStrip");
+  const ordered = [
+    pm({ question: "Fed Decision in December?", topic: "fed" }),
+    pm({ question: "How many Fed rate cuts in 2026?", topic: "fed" }),
+    pm({ question: "November Inflation US", topic: "inflation" }),
+    pm({ question: "Will Ethereum dip to $1,500?", topic: "crypto" }),
+    pm({ question: "Will Bitcoin dip to $55,000?", topic: "crypto" }),
+  ];
+  const names = (list: PredictionMarket[]) => list.map((m) => m.question).join(" | ");
+  const forBtc = pickTopMarkets(ordered, "BTC");
+  check(
+    "top three: the rate decision, the crypto question naming the coin on screen, then the feed's next",
+    names(forBtc) === "Fed Decision in December? | Will Bitcoin dip to $55,000? | How many Fed rate cuts in 2026?",
+    names(forBtc)
+  );
+  const forOther = pickTopMarkets(ordered, "DOGE");
+  check(
+    "top three: a coin no question names takes the feed's first crypto market",
+    names(forOther) === "Fed Decision in December? | Will Ethereum dip to $1,500? | How many Fed rate cuts in 2026?",
+    names(forOther)
+  );
+  check("top three: the same list gives the same three", names(pickTopMarkets(ordered, "BTC")) === names(forBtc), names(forBtc));
+  const noCrypto = pickTopMarkets(ordered.slice(0, 3), "BTC");
+  check("top three: a topic with no market gives its place to the feed's order", noCrypto.length === 3 && noCrypto[1].topic === "fed", names(noCrypto));
+  check("top three: never more than three, never a duplicate, fewer when the feed is short", pickTopMarkets(ordered).length === 3 && new Set(forBtc).size === 3 && pickTopMarkets(ordered.slice(0, 2), "BTC").length === 2 && pickTopMarkets([], "BTC").length === 0, "3 / unique / 2 / 0");
+  // The feed's order never depends on the order the listings arrived in.
+  const fwd = rankCandidates(Object.values(FIXTURES), now()).map((c) => c.id).join(",");
+  const rev = rankCandidates(Object.values(FIXTURES).reverse(), now()).map((c) => c.id).join(",");
+  check("ranking: the same events in another arrival order give the same list", fwd === rev && fwd.length > 0, fwd);
+
   console.log(failed === 0 ? "\nAll checks passed." : `\n${failed} check(s) FAILED.`);
   if (failed > 0) process.exit(1);
 }

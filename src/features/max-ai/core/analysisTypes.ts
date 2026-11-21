@@ -97,12 +97,34 @@ export interface MacroFeed {
   geopolitical: { connected: boolean; note: string; items: { title: string; at: number }[] };
   /** Sources that failed this time, in plain words. */
   errors: string[];
+  /** When each Fed-sourced block was last READ from its source, and whether
+   *  what is shown is a copy kept through a failed refresh. Optional so a
+   *  reply from before this field still parses; absent reads as "unknown". */
+  freshness?: {
+    // Each optional as well: a reply held in the browser from a build that
+    // sent fewer of them must still render.
+    calendar?: FeedFreshness;
+    rate?: FeedFreshness;
+    /** The share prices: `asOf` is the newest on-chain update among the
+     *  feeds (the source's own time). Never stale: a failed read shows no
+     *  prices at all rather than old ones. */
+    indices?: FeedFreshness;
+  };
   /** Prediction-market odds on macro questions. Optional: absent or null
    *  when that source is not connected. */
   predictions?: PredictionFeed | null;
   /** The crypto Fear and Greed index. Optional: absent or null when that
    *  source is not connected. */
   fearGreed?: FearGreed | null;
+}
+
+/** How old one block of the macro feed is. */
+export interface FeedFreshness {
+  /** When the source last answered, epoch ms. Null = it never has on this
+   *  server (the calendar then shows the dates compiled into the build). */
+  asOf: number | null;
+  /** True when the latest attempt failed and an older copy is shown. */
+  stale: boolean;
 }
 
 /** The crypto Fear and Greed index as its publisher reports it: one number
@@ -119,6 +141,9 @@ export interface FearGreed {
   asOf: number;
   /** Who publishes it, for the credit line. */
   source: string;
+  /** True when the latest read of the publisher failed and this is the last
+   *  good reading, kept for a bounded time. Absent = current. */
+  stale?: boolean;
 }
 
 /** The live tick the host feeds the chart. */
@@ -256,6 +281,49 @@ export interface LiqExtras {
   openInterestWhat: string | null;
 }
 
+/** Where one figure on the liquidation card came from and how old it is. The
+ *  card prints this beside the figure, so a reader can always tell a real
+ *  outside reading from Sigma's own model, and a current one from a kept one. */
+export interface LiqFreshness {
+  /** `id` is stable ("coinglass", "sigma-estimate"); `label` is what a reader
+   *  sees ("CoinGlass", "Sigma estimate"). */
+  source: { id: string; label: string };
+  /** True = Sigma's own model is what is shown, because no outside source has
+   *  answered for this selection. False = an outside source's figure. (An
+   *  outside heat map can itself be that source's model; this flag only says
+   *  whose figure it is.) */
+  estimated: boolean;
+  /** When the figure was read, epoch ms. Null until something has loaded. */
+  asOf: number | null;
+  /** "source" = the source's own timestamp; "fetch" = when Sigma read it. */
+  asOfFrom: "source" | "fetch" | null;
+  /** True when the latest attempt failed and what is shown is the previous
+   *  good value. */
+  stale: boolean;
+  /** Why the preferred source is not what is shown, or why the last attempt
+   *  failed. Short, plain, and never an upstream message. */
+  error?: string;
+  /** Attribution link, when the source's terms ask for one. */
+  url?: string;
+}
+
+/** The long and short liquidation totals with their own freshness, apart from
+ *  the heat map's: the two can come from different sources. */
+export interface LiqTotals extends LiqFreshness {
+  /** Null = no figure (nothing loaded). Never a placeholder number. */
+  longUsd: number | null;
+  shortUsd: number | null;
+  /** "usd" = US dollars. "intensity" = a source's model output that is NOT a
+   *  dollar amount (CoinGlass's heat map) and must be printed without "$". */
+  unit: "usd" | "intensity";
+  /** How many venues the totals cover, when the source says. */
+  venues: number | null;
+  window: LiqRange;
+  /** False = the active source cannot split by exchange, so the exchange
+   *  control would show one number under every label and should be disabled. */
+  perExchange: boolean;
+}
+
 /** Price levels worked out by fixed rules for the side the USER already
  *  chose on the ticket. They never propose a direction, they are never sent
  *  anywhere, and the user accepts or ignores them. Analysis, not advice. */
@@ -307,4 +375,7 @@ export interface PredictionFeed {
   /** Where the odds come from and when they were read. */
   note: string;
   asOf: number | null;
+  /** True when the latest read of the venue failed and these are the last
+   *  good odds, kept for a bounded time. Absent = current. */
+  stale?: boolean;
 }

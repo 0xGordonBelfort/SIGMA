@@ -1,7 +1,7 @@
 "use client";
 // Live read-only perps data: markets (polled), candles and the order book
 // (snapshot, then the WebSocket feed).
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { Bar } from "@/features/max-ai/types";
 import {
   candleToBar,
@@ -19,10 +19,39 @@ import { subscribe } from "./hl/ws";
 
 export type LoadState = "loading" | "ready" | "error";
 
+// When the market context on screen was read and whether its latest refresh
+// failed, as a tiny store: the tab polls it once (usePerpMarkets), and a
+// reader several components down (the liquidation estimate, which is built
+// on that context's mark and open interest) must be able to say "stale"
+// without the flag being threaded through every component between them.
+interface ContextRead {
+  fetchedAt: number | null;
+  failed: boolean;
+}
+const NO_READ: ContextRead = { fetchedAt: null, failed: false };
+let contextRead: ContextRead = NO_READ;
+const contextListeners = new Set<() => void>();
+function publishContextRead(next: ContextRead) {
+  contextRead = next;
+  contextListeners.forEach((fn) => fn());
+}
+const subscribeContextRead = (onChange: () => void) => {
+  contextListeners.add(onChange);
+  return () => {
+    contextListeners.delete(onChange);
+  };
+};
+const readContextRead = () => contextRead;
+const contextReadOnServer = () => NO_READ;
+
 export function usePerpMarkets(pollMs = 5000) {
   const [markets, setMarkets] = useState<PerpMarket[]>([]);
   const [state, setState] = useState<LoadState>("loading");
   const [nonce, setNonce] = useState(0);
+  // When the list on screen was read, and whether the latest refresh failed:
+  // the strip's figures are the last good ones in that case, and it says so.
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -32,8 +61,14 @@ export function usePerpMarkets(pollMs = 5000) {
         const m = await fetchMarkets(ctl.signal);
         setMarkets(m);
         setState("ready");
+        const at = Date.now();
+        setFetchedAt(at);
+        setFailed(false);
+        publishContextRead({ fetchedAt: at, failed: false });
       } catch {
         if (ctl.signal.aborted) return;
+        setFailed(true);
+        publishContextRead({ fetchedAt: contextRead.fetchedAt, failed: true });
         // A failed refresh keeps the last good list; only a failed FIRST load
         // is an error state.
         if (first) setState("error");
@@ -45,13 +80,40 @@ export function usePerpMarkets(pollMs = 5000) {
     return () => {
       ctl.abort();
       clearTimeout(timer);
+      // Nothing is polling any more: a reader mounted later must not find
+      // the last tab's read and call it stale.
+      publishContextRead(NO_READ);
     };
   }, [pollMs, nonce]);
   const retry = useCallback(() => {
     setState("loading");
     setNonce((n) => n + 1);
   }, []);
-  return { markets, state, retry };
+  return { markets, state, retry, fetchedAt, failed };
+}
+
+/** True when the market context on screen is not current: the latest
+ *  refresh failed, or nothing has arrived for `maxAgeMs` (a hung request
+ *  never fails, it just stops answering). False before the first load —
+ *  there is nothing on screen to call old. The clock is read on a timer,
+ *  never during render. */
+export function useContextStale(fetchedAt: number | null, failed: boolean, maxAgeMs = 30_000): boolean {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    setLate(false);
+    if (fetchedAt === null) return;
+    const id = setTimeout(() => setLate(true), Math.max(0, fetchedAt + maxAgeMs - Date.now()));
+    return () => clearTimeout(id);
+  }, [fetchedAt, maxAgeMs]);
+  return fetchedAt !== null && (failed || late);
+}
+
+/** The same flag for a reader that does not hold usePerpMarkets' return:
+ *  true when the market context the tab is polling is not current. False
+ *  where nothing is polling it. */
+export function useMarketContextStale(maxAgeMs = 30_000): boolean {
+  const read = useSyncExternalStore(subscribeContextRead, readContextRead, contextReadOnServer);
+  return useContextStale(read.fetchedAt, read.failed, maxAgeMs);
 }
 
 const EMPTY_BARS: Bar[] = [];

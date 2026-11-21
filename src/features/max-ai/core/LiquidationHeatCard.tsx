@@ -48,6 +48,21 @@
 // or the clock while rendering, and never word anything as an instruction:
 // detection, not advice.
 //
+// WHERE EACH FIGURE CAME FROM, AND WHEN (founder, 2026-11-21: "every metric
+// card must show a last-updated timestamp and a stale state if the fetch
+// fails … mark the card estimated until a real source responds"). Given the
+// optional `totals` / `heatmap` props, the two figures and the map each
+// carry one status line: the source's name, the time it was read, and
+// "Stale" when the latest read failed and the previous one is shown. Those
+// lines are drawn in every mode, `levelsOnly` included — they are status,
+// not explanation. Totals from an outside source that answered replace the
+// model's two figures and are printed with that source's venue count when
+// it gave one; they are never mixed with another range's. The lines must
+// never print the hook's `error` text (it is connection wording), and the
+// exchange selector is disabled, not hidden, when the sources in use cannot
+// split by exchange (`perExchange` false) — one figure under four labels
+// would read as four readings.
+//
 // `levelsOnly` (the perps tab's Signals card; founder, 2026-11-21: "keep
 // signal levels only, cut everything below it" and "a single charcoal
 // background throughout — no two-tone bubbles") is the one exception to the
@@ -80,10 +95,13 @@ import {
   type HeatCluster,
   type LiqExchange,
   type LiqExtras,
+  type LiqFreshness,
   type LiqRange,
   type LiqSource,
+  type LiqTotals,
   type LiquidationHeat,
 } from "./analysisTypes";
+import { Freshness } from "./Freshness";
 import { formatLiquidationUsd as formatDollars } from "./liquidation";
 import {
   HEAT_MAX_CLUSTERS_PER_SIDE,
@@ -1236,30 +1254,60 @@ function SideFigure({ figure, word, side }: { figure: string; word: string; side
  *  neither may be removed. It must never print a currency sign on CoinGlass's
  *  sizes (the SizeFormat context decides), never a ratio worked out here (the
  *  sentence comes from liquidationBiasSentence), and never a figure when there is no heat. */
-function RatioBlock({ heat, range, levelsOnly }: { heat: LiquidationHeat | null; range: LiqRange; levelsOnly: boolean }) {
-  const formatSize = useContext(SizeFormat);
+function RatioBlock({
+  heat,
+  range,
+  levelsOnly,
+  totals,
+  loading,
+}: {
+  heat: LiquidationHeat | null;
+  range: LiqRange;
+  levelsOnly: boolean;
+  /** The outside source's two totals for THIS range, or null: then the
+   *  figures are the heat's own. */
+  totals: { longUsd: number; shortUsd: number; unit: LiqTotals["unit"] } | null;
+  /** The first answer has not arrived: a skeleton, never a figure or a dash
+   *  that could be read as "nothing there". */
+  loading: boolean;
+}) {
+  const heatFormat = useContext(SizeFormat);
+  // An outside total says its own unit; the heat's figures follow the map's.
+  const formatSize = totals ? (totals.unit === "usd" ? formatDollars : formatIntensity) : heatFormat;
+  // The two numbers every part of this block prints. With an outside total
+  // they are that source's; otherwise the heat's; with neither, none.
+  const sides = totals ?? (heat ? { longUsd: heat.longUsd, shortUsd: heat.shortUsd } : null);
+  // The sentence is worked out from the heat's own two figures, so it is
+  // only printed under them — never under another source's totals.
   // The formatter goes in so the sentence never names a larger side under
   // two figures that print the same (see liquidationBiasSentence).
-  const words = heat ? liquidationBiasSentence(heat, formatSize) : null;
-  const total = heat ? heat.longUsd + heat.shortUsd : 0;
-  // Each side that holds anything keeps a visible sliver of the bar.
-  const longPct = heat && total > 0 ? (heat.longUsd <= 0 ? 0 : heat.shortUsd <= 0 ? 100 : Math.min(97, Math.max(3, (heat.longUsd / total) * 100))) : 50;
+  const words = heat && !totals ? liquidationBiasSentence(heat, formatSize) : null;
+  const total = sides ? sides.longUsd + sides.shortUsd : 0;
+  // Each side that holds anything keeps a visible sliver of the bar. (No
+  // width is worked out without two real figures: the bar is then the plain
+  // grey track below.)
+  const longPct = sides && total > 0 ? (sides.longUsd <= 0 ? 0 : sides.shortUsd <= 0 ? 100 : Math.min(97, Math.max(3, (sides.longUsd / total) * 100))) : null;
   // Intensity, not notional, when the sizes are CoinGlass's (see SizeFormat).
   const outside = formatSize === formatIntensity;
   const what = outside ? "Model intensity, not dollars" : "Liquidation levels";
   // The bar is a picture of the same two numbers, so its name states both.
-  const barName = heat
-    ? `${outside ? "Liquidation levels by CoinGlass's model intensity (not a dollar amount)" : "Liquidation levels"} over ${rangeLong(range)}: ${formatSize(heat.longUsd)} longs against ${formatSize(heat.shortUsd)} shorts${words ? `. ${words}` : ""}. A model, not positions.`
+  const barName = sides
+    ? `${outside ? "Liquidation levels by CoinGlass's model intensity (not a dollar amount)" : "Liquidation levels"} over ${rangeLong(range)}: ${formatSize(sides.longUsd)} longs against ${formatSize(sides.shortUsd)} shorts${words ? `. ${words}` : ""}.${totals && totals.unit === "usd" ? "" : " A model, not positions."}`
     : "Liquidation levels not available yet.";
   return (
     <div>
       {/* The figures scale with this line's own width: see FIGURE_SIZE. */}
       <p className="flex h-7 items-baseline gap-x-1 overflow-hidden whitespace-nowrap pt-[3px] [container-type:inline-size]">
-        {heat ? (
+        {sides ? (
           <>
-            <SideFigure figure={formatSize(heat.longUsd)} word="longs" side="long" />
+            <SideFigure figure={formatSize(sides.longUsd)} word="longs" side="long" />
             <span className="text-[11px] leading-none text-[#8b938b]">vs</span>
-            <SideFigure figure={formatSize(heat.shortUsd)} word="shorts" side="short" />
+            <SideFigure figure={formatSize(sides.shortUsd)} word="shorts" side="short" />
+          </>
+        ) : loading ? (
+          <>
+            <span className="sr-only">Loading liquidation figures.</span>
+            <span aria-hidden className="h-[18px] w-40 max-w-full animate-pulse self-center rounded bg-[#1e221e]" />
           </>
         ) : (
           <>
@@ -1295,13 +1343,13 @@ function RatioBlock({ heat, range, levelsOnly }: { heat: LiquidationHeat | null;
         // it is left clear rather than drawn in a second tone.
         className={cn("mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full", !levelsOnly && "bg-[#0e100e]")}
       >
-        {heat && total > 0 ? (
+        {longPct !== null ? (
           <>
             {longPct > 0 && <span className="h-full rounded-full border border-[#4ade80] bg-[#4ade80]/[0.24]" style={{ width: `${longPct}%` }} />}
             {longPct < 100 && <span className="h-full min-w-0 flex-1 rounded-full border border-[#fb7185] bg-[#fb7185]/[0.24]" />}
           </>
         ) : (
-          <span className="h-full w-full rounded-full bg-[#1e221e]" />
+          <span className={cn("h-full w-full rounded-full bg-[#1e221e]", loading && "animate-pulse")} />
         )}
       </div>
       {/* Sized for the longest sentence at a 280px column. */}
@@ -1311,6 +1359,47 @@ function RatioBlock({ heat, range, levelsOnly }: { heat: LiquidationHeat | null;
         </p>
       )}
     </div>
+  );
+}
+
+// ── Status lines ─────────────────────────────────────────────────────────────
+/** One status line of a set height: whose figure this is (the source's own
+ *  name, and its venue count when it reported one) at the left, when it was
+ *  read at the right. Before the first answer it is a skeleton. The
+ *  `error` on the freshness block is deliberately not read here. */
+function StatusLine({
+  fresh,
+  venues,
+  loading,
+  name,
+  tagged = false,
+}: {
+  fresh: LiqFreshness;
+  venues?: number | null;
+  loading: boolean;
+  /** Which of the card's two lines this is, for the announcement only. */
+  name: string;
+  /** Carry the "Estimated" tag on this line: the map's, when the header's
+   *  tag has been dropped because the totals above are a real source's. */
+  tagged?: boolean;
+}) {
+  return (
+    <p className="flex h-4 min-w-0 items-center justify-between gap-2 text-[10px] font-semibold leading-4">
+      {loading ? (
+        <span aria-hidden className="h-2.5 w-24 animate-pulse rounded bg-[#1e221e]" />
+      ) : (
+        <span className="min-w-0 truncate tabular-nums text-[#8b938b]">
+          {fresh.source.label}
+          {venues != null && venues > 0 && ` · ${venues} ${venues === 1 ? "venue" : "venues"}`}
+        </span>
+      )}
+      {/* No second "Estimated" tag here while the card's header carries the
+          one tag: Sigma's own figures are named as such at the left of this
+          line, and an outside source's line names that source instead, which
+          is what says its figure is not the model's. `tagged` is the one
+          case the header's tag is gone. */}
+      <Freshness asOf={fresh.asOf} stale={fresh.stale} loading={loading} estimated={tagged} name={name} />
+    </p>
   );
 }
 
@@ -1445,10 +1534,21 @@ export function LiquidationHeatCard({
   onExchange,
   source,
   extras,
+  totals,
+  heatmap,
+  perExchange,
   symbol,
   levelsOnly = false,
   className,
 }: {
+  /** Where the two figures came from and when (useLiquidationHeat). Absent:
+   *  no status line, and the figures are the heat's own. */
+  totals?: LiqTotals;
+  /** The same for the map. */
+  heatmap?: LiqFreshness;
+  /** False = the sources in use cannot split by exchange: the selector is
+   *  shown disabled. Absent = not known, the selector is as it was. */
+  perExchange?: boolean;
   heat: LiquidationHeat | null;
   range: LiqRange;
   onRange: (r: LiqRange) => void;
@@ -1513,6 +1613,20 @@ export function LiquidationHeatCard({
   // picture. The model widens the frame so this should not arise, but a map
   // with nothing in it is still never drawn as a reading: it is said in words.
   const drawn = shown !== null && shown.maxUsd > 0 && (shown.clusters?.length ?? 0) > 0;
+  // An outside source's totals are printed only when that source answered
+  // for THIS range with both figures; anything less and the figures are the
+  // heat's own (or none). A total is never carried across ranges.
+  const outsideTotals =
+    totals && !totals.estimated && totals.window === range && totals.longUsd !== null && totals.shortUsd !== null
+      ? { longUsd: totals.longUsd, shortUsd: totals.shortUsd, unit: totals.unit }
+      : null;
+  // Real dollar totals from an outside source are not an estimate, so the
+  // header's "Estimated" tag — which reads as covering the whole card — is
+  // not drawn over them; it moves to the map's own line, because every map
+  // there is (Sigma's or CoinGlass's) is a model. Totals in a source's
+  // intensity are that source's model too and keep the header tag.
+  const realTotals = outsideTotals !== null && outsideTotals.unit === "usd" && heatmap !== undefined;
+  const fixedExchange = perExchange === false;
 
   const boxText = shown
     ? "Every estimated level sits outside the price range shown."
@@ -1568,16 +1682,18 @@ export function LiquidationHeatCard({
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <span className={MICRO}>Liquidation levels</span>
-          <span
-            title={
-              fromCoinglass
-                ? "CoinGlass's own model of where liquidations would sit. Not observed liquidations."
-                : "Modelled from open interest, traded volume and leverage tiers. Not real positions."
-            }
-            className="rounded border border-[#232723] px-1.5 py-px text-[10px] font-bold uppercase leading-[14px] tracking-wide text-[#8b938b]"
-          >
-            Estimated
-          </span>
+          {!realTotals && (
+            <span
+              title={
+                fromCoinglass
+                  ? "CoinGlass's own model of where liquidations would sit. Not observed liquidations."
+                  : "Modelled from open interest, traded volume and leverage tiers. Not real positions."
+              }
+              className="rounded border border-[#232723] px-1.5 py-px text-[10px] font-bold uppercase leading-[14px] tracking-wide text-[#8b938b]"
+            >
+              Estimated
+            </span>
+          )}
         </div>
         <div className="flex min-w-0 items-center gap-1.5">
           {exchange !== undefined && onExchange && (
@@ -1591,13 +1707,18 @@ export function LiquidationHeatCard({
               <select
                 id={selectId}
                 value={exchange}
+                // Disabled, not hidden, when no source in use can split by
+                // exchange: every label would show the same figure.
+                disabled={fixedExchange}
+                aria-disabled={fixedExchange}
                 onChange={(e) => {
                   const next = LIQ_EXCHANGES.find((x) => x.id === e.target.value);
                   if (next) onExchange(next.id);
                 }}
                 className={cn(
                   INPUT,
-                  "h-7 w-auto min-w-0 cursor-pointer px-1.5 text-[11px] font-bold [color-scheme:dark] focus-visible:ring-2 focus-visible:ring-white"
+                  "h-7 w-auto min-w-0 px-1.5 text-[11px] font-bold [color-scheme:dark] focus-visible:ring-2 focus-visible:ring-white",
+                  fixedExchange ? "cursor-not-allowed text-[#646c64] opacity-100" : "cursor-pointer"
                 )}
               >
                 {LIQ_EXCHANGES.map((x) => (
@@ -1636,10 +1757,17 @@ export function LiquidationHeatCard({
         : source && <SourceLine source={source} />}
 
       <div className="mt-2">
-        <RatioBlock heat={shown} range={range} levelsOnly={levelsOnly} />
+        {/* The figures' own status: an outside source's totals, or the model
+            they are read off. Under an outside total the figure is that
+            source's even while the map is still loading. */}
+        {totals && (
+          <StatusLine name="Liquidation totals" fresh={totals} venues={outsideTotals ? totals.venues : null} loading={loading && !outsideTotals} />
+        )}
+        <RatioBlock heat={shown} range={range} levelsOnly={levelsOnly} totals={outsideTotals} loading={loading && !outsideTotals} />
       </div>
 
       <div className="mt-2">
+        {heatmap && <StatusLine name="Liquidation map" fresh={heatmap} loading={loading} tagged={realTotals} />}
         {shown && drawn ? (
           // Keyed by range, source and exchange so the highlight and the fade
           // restart with the map.

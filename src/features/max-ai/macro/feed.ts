@@ -54,6 +54,9 @@ interface Slot<T> {
   ttl: number;
   /** The last GOOD value. Kept through a failed refresh. */
   value: T | null;
+  /** When that good value was read, epoch ms. Optional: a slot made before
+   *  a hot reload added the field has none. */
+  goodAt?: number;
   error: string | null;
   inflight: Promise<void> | null;
 }
@@ -69,13 +72,14 @@ async function cached<T>(
   ttl: number,
   load: () => Promise<T>,
   failTtl: number = FAIL_TTL_MS
-): Promise<{ value: T | null; error: string | null }> {
+): Promise<{ value: T | null; error: string | null; goodAt: number | null }> {
   const slot = (cache[key] ??= { at: 0, ttl: 0, value: null, error: null, inflight: null }) as Slot<T>;
   if (Date.now() - slot.at >= slot.ttl) {
     // Concurrent requests share one fetch.
     slot.inflight ??= load()
       .then((value) => {
         slot.value = value;
+        slot.goodAt = Date.now();
         slot.error = null;
         slot.ttl = ttl;
       })
@@ -89,8 +93,36 @@ async function cached<T>(
       });
     await slot.inflight;
   }
-  return { value: slot.value, error: slot.error };
+  // A slot filled before `goodAt` existed (kept across a hot reload) has a
+  // good value and no stamp: its last attempt, when that one succeeded, is
+  // the read it came from.
+  const goodAt = slot.goodAt ?? (slot.value !== null && slot.error === null ? slot.at : null);
+  return { value: slot.value, error: slot.error, goodAt };
 }
+
+/** The last good reading of a source that itself returns null on a failed
+ *  read (the odds, the index). A refresh that fails inside `keepMs` of the
+ *  last good one hands that one back marked stale, so one missed request
+ *  does not blank a figure the reader was looking at; past `keepMs` it is
+ *  dropped and the block says it has no data. Never a made-up value: only
+ *  what the source itself last returned. */
+const kept: Record<string, { at: number; value: unknown } | undefined> = ((
+  globalThis as typeof globalThis & { __maxAiMacroKept?: Record<string, { at: number; value: unknown } | undefined> }
+).__maxAiMacroKept ??= {});
+/** Exported for feed.check.ts only. */
+export function keepLast<T extends { stale?: boolean }>(key: string, fresh: T | null, keepMs: number, now: number): T | null {
+  if (fresh !== null) {
+    kept[key] = { at: now, value: fresh };
+    return fresh;
+  }
+  const last = kept[key];
+  if (!last || now - last.at > keepMs) return null;
+  return { ...(last.value as T), stale: true };
+}
+/** Odds move by the minute: a kept list older than this is not shown. */
+const PREDICTIONS_KEEP_MS = 15 * 60_000;
+/** The index is published once a day, so a kept reading is good for longer. */
+const FEAR_GREED_KEEP_MS = 6 * 3_600_000;
 
 async function fetchText(url: string, init?: RequestInit): Promise<string> {
   const res = await fetch(url, {
@@ -198,8 +230,10 @@ export async function getMacroFeed(): Promise<MacroFeed> {
   // Feeds left out of an otherwise good read, each with its reason.
   else if (read) errors.push(...read.errors);
 
-  // Prediction-market odds: null when they could not be read, with the
-  // reason in `errors`; never a stale or made-up list.
+  // Prediction-market odds: the reason for a failed read goes in `errors`.
+  // What is SHOWN for that read is decided below (keepLast): the last good
+  // list, marked stale, for up to 15 minutes, then nothing. Never a made-up
+  // list, and never a kept one without its stale mark.
   if (predictionsInTime === null) {
     errors.push(
       `Prediction-market odds were still being read after ${PREDICTIONS_WAIT_MS / 1000} seconds; the next refresh picks up the result.`
@@ -209,8 +243,10 @@ export async function getMacroFeed(): Promise<MacroFeed> {
     errors.push(...predictionsInTime.errors);
   }
 
-  // The Fear and Greed index: null when it could not be read or is stale,
-  // with the reason in `errors`; never a remembered or made-up number.
+  // The Fear and Greed index: the reason for a failed read goes in `errors`.
+  // As with the odds, the last good reading stands in below, marked stale,
+  // for up to 6 hours (it is published once a day), then nothing. Never a
+  // made-up number, and never a kept one without its stale mark.
   if (fearGreedInTime === null) {
     errors.push(
       `Fear and Greed was still being read after ${FEAR_GREED_WAIT_MS / 1000} seconds; the next refresh picks up the result.`
@@ -221,6 +257,12 @@ export async function getMacroFeed(): Promise<MacroFeed> {
   }
 
   const asOf = Date.now();
+  // A read that was merely slow (null here) is a failed attempt for this
+  // response too: the kept copy, if any, is what is shown. A kept reading
+  // still counts in the confluence score for as long as it is shown — the
+  // score and the block always read the same figure.
+  const predictions = keepLast("predictions", predictionsInTime?.feed ?? null, PREDICTIONS_KEEP_MS, asOf);
+  const fearGreed = keepLast("fear-greed", fearGreedInTime?.reading ?? null, FEAR_GREED_KEEP_MS, asOf);
   const events = mergeFomc(calendar.value ?? [], STATIC_FOMC).filter((e) => e.at >= asOf - RECENT_WINDOW_MS);
 
   return {
@@ -233,7 +275,12 @@ export async function getMacroFeed(): Promise<MacroFeed> {
     rate: rate.value,
     geopolitical: { connected: false, note: GEO_NOTE, items: [] },
     errors,
-    predictions: predictionsInTime?.feed ?? null,
-    fearGreed: fearGreedInTime?.reading ?? null,
+    freshness: {
+      calendar: { asOf: calendar.goodAt, stale: calendar.error !== null },
+      rate: { asOf: rate.goodAt, stale: rate.error !== null },
+      indices: { asOf: read?.asOf ?? null, stale: false },
+    },
+    predictions,
+    fearGreed,
   };
 }

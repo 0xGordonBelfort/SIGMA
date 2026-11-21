@@ -367,11 +367,15 @@ export function candidateFromEvent(raw: unknown, now: number): Candidate | null 
   };
 }
 
+// The id is the last key so the order never depends on which listing
+// request happened to answer first: the same replies give the same list.
 const byRank = (a: Candidate, b: Candidate) =>
-  TOPIC_RANK[a.topic] - TOPIC_RANK[b.topic] || (b.volume24hUsd ?? 0) - (a.volume24hUsd ?? 0);
+  TOPIC_RANK[a.topic] - TOPIC_RANK[b.topic] ||
+  (b.volume24hUsd ?? 0) - (a.volume24hUsd ?? 0) ||
+  (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /** Events → the ranked list: topic priority (fed, inflation, election,
- *  crypto, other), then 24-hour volume; at most TOPIC_CAP per topic, spare
+ *  crypto, other), then 24-hour volume, then id; at most TOPIC_CAP per topic, spare
  *  room refilled in rank order; never more than MAX_MARKETS. */
 export function rankCandidates(events: readonly unknown[], now: number): Candidate[] {
   const seen = new Set<string>();
