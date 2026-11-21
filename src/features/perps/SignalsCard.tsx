@@ -106,7 +106,7 @@ function Readout({ patternsChecked }: { patternsChecked: boolean }) {
           tag is drawn here rather than lost as a side effect of that class. */}
       {demo && explainerOpen && (
         <p className="mb-1.5 flex min-w-0 items-center gap-1.5 text-[11px] text-[#8b938b]">
-          <span className="shrink-0 rounded border border-[#2c322c] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#c9d1c9]">
+          <span className="shrink-0 rounded border border-[#35322e] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#c9d1c9]">
             Demo
           </span>
           <span className="min-w-0">Marked as demo detections.</span>

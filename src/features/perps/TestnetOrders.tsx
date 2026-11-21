@@ -1,17 +1,23 @@
 "use client";
-// Testnet account card: the kill switch, then the account value, positions,
-// resting orders and recent fills for the shared test wallet. Rendered only
-// when the execution flag is on. The kill switch ("Cancel all and halt") and
-// its Resume are PINNED: they must never sit inside the collapsible part, so
-// stopping takes one press with nothing to expand first. This file must never
-// place an order — it only halts, resumes and cancels.
+// The testnet account: the kill switch, then the account value, positions,
+// resting orders (each with its Cancel) and recent fills for the shared test
+// wallet. It is the BODY of the account menu in the tab's top strip
+// (AccountMenu.tsx) — it used to be a card in the right-hand column and was
+// moved up, not removed: without it a resting order could not be cancelled
+// from the app at all. Rendered only when the execution flag is on.
+// It draws no frame of its own and nothing in it collapses: the kill switch
+// ("Cancel all and halt") and its Resume are the first thing in the menu, so
+// stopping is one press once the menu is open. This file must never place an
+// order — it only halts, resumes and cancels — and the wiring of those three
+// (testnet.kill / testnet.resume / testnet.cancel) must not change here.
 import { useState } from "react";
 import { OctagonX } from "lucide-react";
 import { cn, formatRelative } from "@/features/max-ai/host";
-import { CARD, MICRO, WELL } from "@/features/max-ai/tokens";
+import { MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
+import { COLUMN_WELL } from "./columnTheme";
 import type { Testnet } from "./useTestnet";
-import { FOCUS_RING, SECTION_TITLE, SidebarSection } from "./SidebarSection";
+import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE } from "./SidebarSection";
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const usd = (n: number) => `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
@@ -22,26 +28,56 @@ const FILLS_SHOWN = 3;
 const withoutVenueName = (text: string) =>
   text.replace(/\bHyperliquid\s+testnet\b/gi, "the test network").replace(/\bHyperliquid\b/gi, "the venue");
 
-export function TestnetOrders({ testnet, className }: { testnet: Testnet; className?: string }) {
+/** What the last halt, resume or cancel did, and whether one is in flight.
+ *  `attention` is true when that result is one a user should not miss: the
+ *  action failed, or a halt could not cancel the resting orders. */
+export interface TestnetFeedback {
+  note: string | null;
+  busy: boolean;
+  attention: boolean;
+}
+export const NO_TESTNET_FEEDBACK: TestnetFeedback = { note: null, busy: false, attention: false };
+
+export function TestnetOrders({
+  testnet,
+  feedback,
+  onFeedback,
+  className,
+}: {
+  testnet: Testnet;
+  /** The result note and busy flag, held by whoever mounts this. The account
+   *  menu unmounts this component every time it closes; kept in here, the
+   *  outcome of a halt still in flight would be lost and the buttons would
+   *  re-enable mid-request on reopening. Left out, they are kept locally. */
+  feedback?: TestnetFeedback;
+  onFeedback?: (next: TestnetFeedback) => void;
+  className?: string;
+}) {
   const { state } = testnet;
-  const [note, setNote] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [local, setLocal] = useState<TestnetFeedback>(NO_TESTNET_FEEDBACK);
+  const held = feedback !== undefined && onFeedback !== undefined;
+  const { note, busy } = held ? feedback : local;
+  const setFeedback = held ? onFeedback : setLocal;
   const [allFills, setAllFills] = useState(false);
   const a = state.account;
 
-  // Open when there is something live to watch (a position or a resting
-  // order), closed when there is not. A reader's own toggle holds only while
-  // that stays the same: a first fill re-opens a card they closed when empty.
-  const active = a != null && (a.positions.length > 0 || a.orders.length > 0);
-  const [choice, setChoice] = useState<{ open: boolean; whileActive: boolean } | null>(null);
-  const open = choice && choice.whileActive === active ? choice.open : active;
-
   type Reply = { ok: boolean; error?: string; [k: string]: unknown };
   const run = async (fn: () => Promise<Reply>, done: string | ((r: Reply) => string)) => {
-    setBusy(true);
-    const r = await fn();
-    setNote(r.ok ? (typeof done === "string" ? done : done(r)) : (r.error ?? "That didn't go through."));
-    setBusy(false);
+    // The previous note stays up while the next action is in flight.
+    setFeedback({ note, busy: true, attention: false });
+    let r: Reply;
+    try {
+      r = await fn();
+    } catch {
+      // No reply at all: the buttons must not stay disabled for good, and
+      // the outcome is not known either way.
+      r = { ok: false, error: "No reply from Sigma, so it is not known whether that went through." };
+    }
+    setFeedback({
+      note: r.ok ? (typeof done === "string" ? done : done(r)) : (r.error ?? "That didn't go through."),
+      busy: false,
+      attention: !r.ok || Boolean(r.cancelError),
+    });
   };
   // Says exactly what the venue did — never "cancelled" for a cancel that failed.
   const killNote = (r: Reply) =>
@@ -62,10 +98,12 @@ export function TestnetOrders({ testnet, className }: { testnet: Testnet; classN
 
   if (!state.enabled)
     return (
-      <section className={cn(CARD, "min-w-0 p-3", className)}>
+      <div className={cn("min-w-0", className)}>
         <h2 className={SECTION_TITLE}>Testnet account</h2>
-        <p className="mt-1.5 text-[12px] text-[#8b938b]">{state.reason && withoutVenueName(state.reason)}</p>
-      </section>
+        <p className="mt-1.5 text-[12px] text-[#8b938b]">
+          {state.reason ? withoutVenueName(state.reason) : "Testnet execution is not available."}
+        </p>
+      </div>
     );
 
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -86,16 +124,16 @@ export function TestnetOrders({ testnet, className }: { testnet: Testnet; classN
   const fills = a ? (allFills ? a.fills : a.fills.slice(0, FILLS_SHOWN)) : [];
 
   return (
-    <SidebarSection
-      title="Testnet account"
-      summary={<span className="tabular-nums">{summary}</span>}
-      open={open}
-      onToggle={() => setChoice({ open: !open, whileActive: active })}
-      className={className}
-      pinned={
-        <>
+    <div className={cn("min-w-0", className)}>
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className={cn(SECTION_TITLE, "shrink-0")}>Testnet account</h2>
+        <span className="min-w-0 truncate text-right text-[11px] font-semibold tabular-nums text-[#8b938b]">
+          {summary}
+        </span>
+      </div>
+      {/* First in the menu, never behind a further toggle. */}
           {state.halted ? (
-            <div className={cn(WELL, "mt-2.5 border-[#fb7185]/40 p-2.5")}>
+            <div className={cn(COLUMN_WELL, "mt-2.5 border-[#fb7185]/40 p-2.5")}>
               <p className="text-[12.5px] font-semibold text-[#fb7185]">Trading is halted.</p>
               <p className="mt-0.5 text-[11.5px] text-[#8b938b]">
                 No order can be sent. To retire the agent as well, run the setup script&apos;s
@@ -106,7 +144,8 @@ export function TestnetOrders({ testnet, className }: { testnet: Testnet; classN
                 disabled={busy}
                 onClick={() => run(testnet.resume, "Trading resumed.")}
                 className={cn(
-                  "mt-2 h-8 rounded-lg border border-[#232723] bg-[#161916] px-3 text-[12px] font-bold text-[#c9d1c9] transition hover:border-white/20 hover:text-white",
+                  "mt-2 h-8 rounded-lg px-3 text-[12px] font-bold",
+                  COLUMN_BUTTON,
                   FOCUS_RING
                 )}
               >
@@ -126,13 +165,15 @@ export function TestnetOrders({ testnet, className }: { testnet: Testnet; classN
               <OctagonX size={15} aria-hidden /> Cancel all and halt
             </button>
           )}
-          {/* What the last halt, resume or cancel did, and any venue error:
-              pinned too, so the answer to a press is never behind a toggle. */}
-          {note && <p className="mt-1.5 text-[11.5px] text-[#c9d1c9]">{withoutVenueName(note)}</p>}
+          {/* What the last halt, resume or cancel did, and any venue error,
+              directly under the control that was pressed. */}
+          {note && (
+            <p role="status" className="mt-1.5 text-[11.5px] text-[#c9d1c9]">
+              {withoutVenueName(note)}
+            </p>
+          )}
           {state.error && <p className="mt-1.5 text-[11.5px] text-[#fb7185]">{withoutVenueName(state.error)}</p>}
-        </>
-      }
-    >
+      <div className="mt-2.5 border-t border-[#35322e] pt-2.5">
       {!a ? (
         <p className="text-[12px] text-[#8b938b]">
           {failed ? "The test wallet could not be read." : "Loading the test wallet…"}
@@ -250,6 +291,7 @@ export function TestnetOrders({ testnet, className }: { testnet: Testnet; classN
           )}
         </>
       )}
-    </SidebarSection>
+      </div>
+    </div>
   );
 }

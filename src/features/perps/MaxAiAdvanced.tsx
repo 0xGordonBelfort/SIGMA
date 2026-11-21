@@ -1,96 +1,167 @@
 "use client";
-// The headline row of the order ticket: the confidence wheel, centred, with
-// the Max AI bubble to its right. The bubble opens and closes the advanced
-// section that the ticket draws directly underneath (chart, checks, market
-// read, liquidation estimate).
-// Three states, and the wheel's space is the same size in all of them so the
-// ticket below never jumps:
+// The Max AI parts of the order ticket card:
+//   • MaxAiTopRow — the row directly under "Order ticket": the risk emblem on
+//     the left, the confidence wheel in the centre, and on the right the
+//     BULLISH / BEARISH badge above the Max AI switch. Under it, the wheel's
+//     caption and the "Advanced" chevron.
+//   • MaxAiAdvancedSections — what the advanced section holds: four closed,
+//     expandable sections in a fixed order (liquidation levels, confluences,
+//     prediction markets, scheduled catalysts).
+// The wheel has four states, and its space is the same size in all of them so
+// the ticket below never jumps:
 //   • graded      – the wheel with its percentage, inside ConfidenceTip.
-//   • not graded  – an empty dashed ring and no number: an empty ticket has
-//                   nothing to grade, and a percentage there would be made up.
-//   • locked      – (not subscribed) a grey ring with a lock. The percentage,
-//                   the per-check tip and anything else from the check are NOT
-//                   RENDERED — not hidden with CSS — whatever the ticket holds.
+//   • no position – the full ring, grey, reading 0%: nothing is graded yet.
+//   • off         – Max AI is switched off: the grey ring and no number.
+//   • locked      – (not subscribed) the grey ring with a lock. No percentage
+//                   (not even 0%), no badge, no emblem and no advanced section
+//                   are RENDERED — not hidden with CSS — whatever the ticket
+//                   holds.
+// The switch is the real Max AI switch (useMaxAi: the same state that turns
+// the chart overlay on). The badge is the market read's lean and nothing else:
+// "neutral" or no data prints NEUTRAL, never an invented direction, and it
+// replaces every good-or-bad-trade wording.
 // This file must never decide the subscription itself (no billing import; it
-// is told through `subscribed`), never word a verdict (the words live in the
-// risk emblem's panel) and never send, block or delay an order.
-import { useEffect, useRef, useState } from "react";
+// is told through `subscribed`), never word a verdict, never send, block or
+// delay an order, and never read storage or the clock during render. Its
+// surfaces are the right column's warm charcoal (columnTheme.ts).
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import { ChevronDown, Lock } from "lucide-react";
-import { cn } from "@/features/max-ai/host";
-import { COLOR } from "@/features/max-ai/tokens";
+import { cn, formatCompactUsd } from "@/features/max-ai/host";
+import { MICRO } from "@/features/max-ai/tokens";
+import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { MaxAiMark } from "@/features/max-ai/core/MaxAiToggle";
-import { ConfidenceTip, Ring } from "@/features/max-ai/core/variants/parts";
+import { ConfidenceTip, verdictColor } from "@/features/max-ai/core/variants/parts";
+import { LiquidationHeatCard } from "@/features/max-ai/core/LiquidationHeatCard";
+import { MarketReadPanel } from "@/features/max-ai/core/MarketReadPanel";
+import type { Lean } from "@/features/max-ai/core/marketRead";
 import type { CheckResult } from "@/features/max-ai/core/riskCheck";
+import { MacroPanel, countdown } from "@/features/max-ai/macro/MacroPanel";
+import { PredictionStrip } from "@/features/max-ai/macro/PredictionStrip";
+import { COLUMN } from "./columnTheme";
+import type { PerpsAnalysis } from "./PerpsTicket";
+import { RiskEmblem } from "./RiskEmblem";
 import { FOCUS_RING } from "./SidebarSection";
+
+// The chart engine touches the DOM, so it loads on the client only.
+const AnalysisChart = dynamic(() => import("@/features/max-ai/core/AnalysisChart"), { ssr: false });
 
 /** Remembers whether the reader left the advanced section open. */
 export const MAXAI_ADVANCED_OPEN_KEY = "sigma:perps:maxai-advanced-open";
 
-/** The one sentence a non-subscriber gets, on the bubble and nowhere longer. */
+/** Remembers which of the four advanced sections are open. */
+export const ADVANCED_SECTIONS_KEY = "sigma:perps:advanced-sections:v1";
+
+/** The one sentence a non-subscriber gets, under the locked row. */
 export const MAXAI_SUBSCRIPTION_NOTE = "Max AI is part of the Sigma subscription";
 
 /** The ticket card's inner width under which the wheel steps down: a 300px
- *  column less the card's own padding and border. */
-const NARROW_ROW_PX = 274;
+ *  column less the column's and the card's own padding and border. */
+const NARROW_ROW_PX = 262;
 
-/** A ring with no reading in it. `dashed` is the empty ticket; solid is the
- *  locked state, which carries a glyph instead of a number. */
-function BlankRing({
+/** The ring. `pct` null draws the grey track alone; a number adds the arc. */
+function Wheel({
   size,
   stroke,
-  dashed,
+  pct,
+  color,
   children,
 }: {
   size: number;
   stroke: number;
-  dashed?: boolean;
-  children?: React.ReactNode;
+  pct: number | null;
+  color?: string;
+  children?: ReactNode;
 }) {
   const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
   return (
     <span className="relative block" style={{ width: size, height: size }}>
-      <svg width={size} height={size} aria-hidden>
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          fill="none"
-          stroke={dashed ? COLOR.faint : COLOR.border}
-          strokeWidth={dashed ? 2 : stroke}
-          strokeDasharray={dashed ? "5 6" : undefined}
-        />
+      <svg width={size} height={size} className="-rotate-90" aria-hidden>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={COLUMN.border} strokeWidth={stroke} />
+        {pct != null && pct > 0 && (
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            stroke={color}
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={c}
+            strokeDashoffset={c * (1 - pct / 100)}
+            className="transition-[stroke-dashoffset] duration-300 ease-out"
+          />
+        )}
       </svg>
-      {children && (
-        <span className="absolute inset-0 flex items-center justify-center text-[#646c64]">{children}</span>
+      {children != null && (
+        <span className="absolute inset-0 flex items-center justify-center">{children}</span>
       )}
     </span>
   );
 }
 
-export function MaxAiHeadline({
+const LEAN_BADGE: Record<Lean, { word: string; spoken: string; className: string }> = {
+  up: {
+    word: "Bullish",
+    spoken: "bullish",
+    className: "border-[#4ade80]/50 bg-[#4ade80]/[0.10] text-[#4ade80]",
+  },
+  down: {
+    word: "Bearish",
+    spoken: "bearish",
+    className: "border-[#fb7185]/50 bg-[#fb7185]/[0.10] text-[#fb7185]",
+  },
+  neutral: {
+    word: "Neutral",
+    spoken: "neutral",
+    className: "border-[#35322e] bg-[#2b2927] text-[#8b938b]",
+  },
+};
+
+/** The Max AI switch: its name, then the track. In a narrow column the side
+ *  cell (76px at a 280px column) is narrower than the two side by side, so
+ *  the name sits above the track there instead of spilling out of the cell. */
+const SWITCH_ROW = "group inline-flex h-7 max-w-full items-center gap-1 rounded-lg px-0.5";
+const SWITCH_STACKED = "h-auto flex-col gap-0.5 py-0.5";
+
+/** The height the badge and its caption take, kept when there is no badge so
+ *  the switch under it does not move when a position appears. */
+const BADGE_SLOT = "h-[36px]";
+
+export function MaxAiTopRow({
   result,
   graded,
   subscribed,
-  open,
-  onToggle,
+  lean,
+  advancedOpen,
+  onAdvancedToggle,
+  onEnabledChange,
   controlsId,
   className,
 }: {
-  /** The check result. Only read when `subscribed` and `graded` are both true. */
+  /** The check result. Only read when subscribed, switched on and `graded`. */
   result: CheckResult;
-  /** True when there is a position to grade: a sendable ticket, or an entry
-   *  with both a stop and a target. */
+  /** True when there is a position on the table: a sendable ticket, or an
+   *  entry with both a stop and a target. */
   graded: boolean;
   /** The subscription gate, decided by the tab and only passed through here. */
   subscribed: boolean;
-  /** Whether the advanced section is open. Ignored when not subscribed. */
-  open: boolean;
-  onToggle: () => void;
+  /** The market read's lean (analysis.read.lean). Only shown with a position. */
+  lean: Lean;
+  /** Whether the advanced section is showing. */
+  advancedOpen: boolean;
+  /** The "Advanced" chevron: collapse or reopen while Max AI stays on. */
+  onAdvancedToggle: () => void;
+  /** Told after the switch is pressed, with the new state, so the ticket can
+   *  open the advanced section when Max AI is turned on. */
+  onEnabledChange: (on: boolean) => void;
   /** The id of the advanced section, for aria-controls while it is mounted. */
   controlsId: string;
   className?: string;
 }) {
-  // 88px, or 72px in a column under 300px. Measured after mount (never during
+  const { enabled, setEnabled } = useMaxAi();
+  // 88px, or 72px in a narrow column. Measured after mount (never during
   // render), so the first paint uses the large size.
   const rowRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
@@ -103,81 +174,415 @@ export function MaxAiHeadline({
   }, []);
   const size = narrow ? 72 : 88;
   const stroke = narrow ? 6 : 7;
-  const expanded = subscribed && open;
+  const noteId = useId();
+  // Max AI output exists only for a subscriber with the switch on.
+  const live = subscribed && enabled;
+  const badge = LEAN_BADGE[lean];
+  const figure = narrow ? "text-[17px]" : "text-[20px]";
 
   return (
     <div className={className}>
-      {/* Equal side cells keep the wheel on the card's centre line: the left
-          one is empty and exactly as wide as the one holding the bubble. */}
+      {/* Equal side cells keep the wheel on the card's centre line. */}
       <div ref={rowRef} className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
-        <span aria-hidden />
+        {/* LEFT: the risk emblem. Its panel is placed against this cell. */}
+        <div className="flex min-w-0 items-center justify-center self-stretch">
+          {live && <RiskEmblem result={result} />}
+        </div>
+
+        {/* CENTRE: the wheel. */}
         {!subscribed ? (
-          <BlankRing size={size} stroke={stroke}>
-            <Lock size={narrow ? 20 : 24} aria-hidden />
-          </BlankRing>
+          <Wheel size={size} stroke={stroke} pct={null}>
+            <Lock size={narrow ? 20 : 24} aria-hidden className="text-[#8b938b]" />
+          </Wheel>
+        ) : !enabled ? (
+          <Wheel size={size} stroke={stroke} pct={null} />
         ) : graded ? (
           // The tip is centred under the wheel by a fixed offset (it is 250px
           // wide), so it stays inside the column, which clips sideways.
-          <ConfidenceTip result={result} className="rounded-full" tipClassName="left-[calc(50%-125px)]">
-            <Ring
-              result={result}
-              size={size}
-              stroke={stroke}
-              textClassName={narrow ? "text-[17px]" : "text-[20px]"}
-            />
+          <ConfidenceTip
+            result={result}
+            className="rounded-full"
+            tipClassName="left-[calc(50%-125px)] border-[#35322e] bg-[#232220]"
+          >
+            <Wheel size={size} stroke={stroke} pct={result.confidence} color={verdictColor(result)}>
+              <span className={cn("font-extrabold tabular-nums text-white", figure)}>{result.confidence}%</span>
+            </Wheel>
           </ConfidenceTip>
         ) : (
-          <BlankRing size={size} stroke={stroke} dashed />
+          // No position on the table: the same ring, grey, at zero. The
+          // number is in the muted colour and the words below say why.
+          <span role="img" aria-label="Confidence 0%. There is no position on the ticket to grade yet.">
+            <Wheel size={size} stroke={stroke} pct={0}>
+              <span aria-hidden className={cn("font-extrabold tabular-nums text-[#8b938b]", figure)}>
+                0%
+              </span>
+            </Wheel>
+          </span>
         )}
-        {subscribed ? (
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-controls={expanded ? controlsId : undefined}
-            aria-label={expanded ? "Max AI: hide the advanced analysis" : "Max AI: show the advanced analysis"}
-            onClick={onToggle}
-            className={cn(
-              "inline-flex h-7 min-w-0 items-center gap-1 justify-self-center rounded-full border px-2 transition-colors duration-150",
-              FOCUS_RING,
-              expanded
-                ? "border-green-400/40 bg-[#1e221e]"
-                : "border-[#232723] bg-[#0e100e] hover:border-white/20"
+
+        {/* RIGHT: the market-read badge above the Max AI switch. */}
+        <div className="flex min-w-0 flex-col items-center gap-1.5">
+          <div className={cn("flex flex-col items-center justify-end", BADGE_SLOT)}>
+            {live && graded && (
+              <span
+                role="img"
+                aria-label={`Market read: ${badge.spoken}. A weighted read of market signals, not a forecast.`}
+                data-market-read={lean}
+                className="flex animate-sigma-overlay-in flex-col items-center"
+              >
+                <span
+                  className={cn(
+                    "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-extrabold uppercase leading-none tracking-wider",
+                    badge.className
+                  )}
+                >
+                  {badge.word}
+                </span>
+                <span className="mt-0.5 text-[10px] font-semibold leading-[14px] text-[#8b938b]">Market read</span>
+              </span>
             )}
-          >
-            <MaxAiMark className="whitespace-nowrap text-[11px]" />
-            <ChevronDown
-              size={13}
-              aria-hidden
-              className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", expanded && "rotate-180")}
-            />
-          </button>
-        ) : (
-          // aria-disabled rather than disabled: it stays focusable, so the
-          // reason can be reached by keyboard and by a tap, and it does nothing.
+          </div>
+          {subscribed ? (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enabled}
+              aria-label="Max AI"
+              data-maxai-switch
+              onClick={() => {
+                const next = !enabled;
+                setEnabled(next);
+                onEnabledChange(next);
+              }}
+              className={cn(SWITCH_ROW, narrow && SWITCH_STACKED, FOCUS_RING)}
+            >
+              <MaxAiMark className="whitespace-nowrap text-[11px]" />
+              {/* The house `sm` switch (MaxAiToggle), on the charcoal. On and
+                  off differ by knob position as well as by colour. */}
+              <span
+                aria-hidden
+                className={cn(
+                  "relative box-border h-4 w-7 shrink-0 rounded-full border transition-colors duration-150",
+                  enabled ? "border-green-400 bg-green-500" : "border-[#4a4640] bg-[#35322e]"
+                )}
+              >
+                <span
+                  className={cn(
+                    "absolute top-[1px] h-3 w-3 rounded-full shadow-[0_1px_2px_rgba(0,0,0,0.5)] transition-[left,background-color] duration-150",
+                    enabled ? "left-[13px] bg-black" : "left-[1px] bg-[#8a938a]"
+                  )}
+                />
+              </span>
+            </button>
+          ) : (
+            // aria-disabled rather than disabled: it stays focusable, so the
+            // reason (the sentence under the row) is read out, and it does
+            // nothing when pressed.
+            <button
+              type="button"
+              role="switch"
+              aria-checked={false}
+              aria-disabled="true"
+              aria-label="Max AI, locked"
+              aria-describedby={noteId}
+              data-maxai-switch="locked"
+              className={cn(SWITCH_ROW, narrow && SWITCH_STACKED, "cursor-not-allowed", FOCUS_RING)}
+            >
+              <span className="opacity-40 grayscale">
+                <MaxAiMark className="whitespace-nowrap text-[11px]" />
+              </span>
+              {/* The greyed track with a lock where the knob would be: the
+                  same width as the live switch, so it fits the same cell at
+                  280px, and "locked" is a glyph, not only a colour. */}
+              <span
+                aria-hidden
+                className="box-border flex h-4 w-7 shrink-0 items-center justify-center rounded-full border border-[#4a4640] bg-[#2b2927]"
+              >
+                <Lock size={10} strokeWidth={2.5} className="text-[#8b938b]" />
+              </span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {!subscribed ? (
+        <p id={noteId} className="mt-1.5 text-center text-[11px] font-semibold leading-snug text-[#8b938b]">
+          {MAXAI_SUBSCRIPTION_NOTE}
+        </p>
+      ) : (
+        <p className="mt-1.5 text-center text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+          {enabled ? "Checks passed, weighted" : "Max AI is off"}
+        </p>
+      )}
+
+      {/* Collapses or reopens the advanced section while Max AI stays on. */}
+      {live && (
+        <div className="mt-1 flex justify-center">
           <button
             type="button"
-            aria-disabled="true"
-            aria-label={MAXAI_SUBSCRIPTION_NOTE}
-            title={MAXAI_SUBSCRIPTION_NOTE}
+            aria-expanded={advancedOpen}
+            aria-controls={advancedOpen ? controlsId : undefined}
+            onClick={onAdvancedToggle}
             className={cn(
-              "inline-flex h-7 min-w-0 cursor-not-allowed items-center gap-1 justify-self-center rounded-full border border-[#232723] bg-[#0e100e] px-2",
+              "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white",
               FOCUS_RING
             )}
           >
-            <span className="opacity-40 grayscale">
-              <MaxAiMark className="whitespace-nowrap text-[11px]" />
-            </span>
-            <Lock size={12} aria-hidden className="shrink-0 text-[#646c64]" />
+            Advanced
+            <ChevronDown
+              size={13}
+              aria-hidden
+              className={cn("shrink-0 transition-transform duration-150", advancedOpen && "rotate-180")}
+            />
           </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── The advanced section ─────────────────────────────────────────────────────
+type SectionKey = "liquidation" | "confluences" | "predictions" | "catalysts";
+const SECTION_KEYS: SectionKey[] = ["liquidation", "confluences", "predictions", "catalysts"];
+/** All four closed until the reader opens one. */
+const ALL_CLOSED: Record<SectionKey, boolean> = {
+  liquidation: false,
+  confluences: false,
+  predictions: false,
+  catalysts: false,
+};
+
+function Section({
+  title,
+  summary,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  /** One line, shown only while closed. */
+  summary: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const bodyId = useId();
+  return (
+    <section className="min-w-0 border-t border-[#35322e]">
+      <h3>
+        {/* The summary has its own line: beside the title it would be the
+            first thing a 280px column cuts off. */}
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? bodyId : undefined}
+          onClick={onToggle}
+          className={cn("block w-full min-w-0 rounded-md py-2 text-left", FOCUS_RING)}
+        >
+          <span className="flex items-center justify-between gap-2">
+            <span className={cn(MICRO, "min-w-0 truncate text-[#c9d1c9]")}>{title}</span>
+            <ChevronDown
+              size={13}
+              aria-hidden
+              className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", open && "rotate-180")}
+            />
+          </span>
+          {!open && (
+            <span className="mt-0.5 block truncate text-[11px] font-semibold tabular-nums text-[#8b938b]">
+              <span className="sr-only">: </span>
+              {summary}
+            </span>
+          )}
+        </button>
+      </h3>
+      {open && (
+        <div id={bodyId} className="min-w-0 animate-sigma-overlay-in pb-3">
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// The clock for the catalysts summary, as an external store: the server
+// snapshot is null, so no countdown is rendered until the browser has mounted.
+const TICK_MS = 30_000;
+const subscribeClock = (onTick: () => void) => {
+  const id = setInterval(onTick, TICK_MS);
+  return () => clearInterval(id);
+};
+const clockNow = () => Math.floor(Date.now() / TICK_MS) * TICK_MS;
+const clockOnServer = () => null;
+
+/** "<1%", "88%", ">99%" — the same wording the prediction strip uses. */
+const oddsText = (p: number) => {
+  const pct = p * 100;
+  return pct < 1 ? "<1%" : pct > 99 ? ">99%" : `${Math.round(pct)}%`;
+};
+
+/** The four sections the advanced box holds, in the founder's order, all
+ *  closed by default. The seven check rows are NOT listed here: they are in
+ *  the risk emblem's panel. Nothing here changes the checks or the wheel. */
+export function MaxAiAdvancedSections({
+  analysis,
+  symbol,
+  className,
+}: {
+  /** The one analysis object the ticket also reads (usePerpsAnalysis). */
+  analysis: PerpsAnalysis;
+  /** The market's display name, e.g. "BTC-PERP". */
+  symbol: string;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(ALL_CLOSED);
+  // The stored choice arrives after mount; only real booleans for the four
+  // known keys are taken from it.
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(ADVANCED_SECTIONS_KEY);
+      if (!raw) return;
+      const stored: unknown = JSON.parse(raw);
+      if (stored === null || typeof stored !== "object") return;
+      const next = { ...ALL_CLOSED };
+      for (const k of SECTION_KEYS) {
+        const v = (stored as Record<string, unknown>)[k];
+        if (typeof v === "boolean") next[k] = v;
+      }
+      setOpen(next);
+    } catch {
+      // Storage blocked or unreadable: all four stay closed.
+    }
+  }, []);
+  const toggle = (k: SectionKey) =>
+    setOpen((o) => {
+      const next = { ...o, [k]: !o[k] };
+      try {
+        window.localStorage.setItem(ADVANCED_SECTIONS_KEY, JSON.stringify(next));
+      } catch {
+        // The choice still applies for this visit.
+      }
+      return next;
+    });
+  const now = useSyncExternalStore(subscribeClock, clockNow, clockOnServer);
+
+  const { check, chart } = analysis;
+  const { read, macro, heat } = analysis.analysis;
+
+  // 1. Liquidation levels: the two figures for the selected range, ALWAYS
+  // from Sigma's own estimate (heat.estimate), which is in dollars and is what
+  // "Est." means here. heat.heat can be an outside source's map, whose sizes
+  // are model intensity and not dollars; this line does not print the source,
+  // so it must not print those figures. When the open card is showing the
+  // outside source, the summary names it instead of giving numbers.
+  const est = heat?.estimate;
+  const estReady = est != null && est.state === "ready" && est.heat != null && est.heat.range === heat?.range;
+  const liquidationSummary =
+    heat == null || est == null
+      ? "Not available"
+      : heat.source?.kind === "coinglass"
+        ? "CoinGlass model · sizes are not dollars"
+        : estReady && est.heat
+          ? `Est. ${formatCompactUsd(est.heat.longUsd)} longs · ${formatCompactUsd(est.heat.shortUsd)} shorts`
+          : est.state === "loading" || est.state === "ready"
+            ? "Loading…"
+            : "Not available";
+
+  // 3. Prediction markets: the leading market's outcome and its odds.
+  const lead = macro?.feed?.predictions?.markets[0];
+  const predictionSummary = lead
+    ? `${lead.outcome} · odds ${oddsText(lead.probability)}`
+    : macro?.feed?.predictions
+      ? "No active markets"
+      : macro?.state === "loading"
+        ? "Loading…"
+        : "Not connected";
+
+  // 4. Scheduled catalysts: the next major event and how far off it is.
+  const nextMajor =
+    now === null ? undefined : macro?.feed?.events.find((e) => e.impact === "major" && e.at > now);
+  const catalystSummary = !macro
+    ? "Not connected"
+    : macro.state === "loading" && !macro.feed
+      ? "Loading…"
+      : !macro.feed
+        ? "Feed not connected"
+        : nextMajor && now !== null
+          ? `${nextMajor.title} ${countdown(nextMajor.at - now)}`
+          : "No Fed decision listed";
+
+  return (
+    <div className={cn("min-w-0", className)}>
+      <Section
+        title="Liquidation levels"
+        summary={liquidationSummary}
+        open={open.liquidation}
+        onToggle={() => toggle("liquidation")}
+      >
+        {heat ? (
+          <LiquidationHeatCard
+            heat={heat.heat}
+            range={heat.range}
+            onRange={heat.onRange}
+            state={heat.state}
+            exchange={heat.exchange}
+            onExchange={heat.onExchange}
+            source={heat.source}
+            extras={heat.extras}
+            symbol={symbol}
+            className="min-w-0"
+          />
+        ) : (
+          <p className="text-[12px] text-[#8b938b]">The liquidation estimate is not available here.</p>
         )}
-      </div>
-      <p className="mt-1.5 text-center text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
-        {!subscribed
-          ? "Max AI · subscription"
-          : graded
-            ? "Checks passed, weighted"
-            : "Fill in the ticket to grade it"}
-      </p>
+      </Section>
+
+      <Section
+        title="Confluences"
+        summary={read.headline}
+        open={open.confluences}
+        onToggle={() => toggle("confluences")}
+      >
+        <AnalysisChart
+          bars={chart.bars}
+          detections={chart.detections}
+          liquidation={chart.liquidation}
+          liquidationState={chart.liquidationState}
+          stale={chart.stale}
+          livePrice={chart.livePrice}
+          live={chart.live}
+          symbol={chart.symbol}
+          result={check}
+        />
+        {/* The section header is the label; the panel prints its coverage. */}
+        <MarketReadPanel read={read} hideLabel className="mt-3 border-t border-[#35322e] pt-3" />
+      </Section>
+
+      <Section
+        title="Prediction markets"
+        summary={predictionSummary}
+        open={open.predictions}
+        onToggle={() => toggle("predictions")}
+      >
+        <PredictionStrip predictions={macro?.feed?.predictions} state={macro?.state ?? "error"} />
+      </Section>
+
+      <Section
+        title="Scheduled catalysts"
+        summary={catalystSummary}
+        open={open.catalysts}
+        onToggle={() => toggle("catalysts")}
+      >
+        {macro ? (
+          // Flattened: this is a section of the ticket card, not a card in it.
+          <MacroPanel
+            feed={macro.feed}
+            state={macro.state}
+            className="max-w-none rounded-none border-0 bg-transparent p-0"
+          />
+        ) : (
+          <p className="text-[12px] text-[#8b938b]">Scheduled events are not connected here.</p>
+        )}
+      </Section>
     </div>
   );
 }

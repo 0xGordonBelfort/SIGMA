@@ -14,7 +14,7 @@ function LeanIcon({ lean }: { lean: Lean | null }) {
   const Icon = lean === "up" ? ArrowUp : lean === "down" ? ArrowDown : Minus;
   return (
     <span
-      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#1e221e]"
+      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#2b2927]"
       style={{ color: leanColor(lean) }}
     >
       <Icon size={10} strokeWidth={3} />
@@ -41,14 +41,14 @@ export function MarketReadPanel({
     <div className={className}>
       <div className="flex items-center justify-between gap-2">
         <span className={MICRO}>{hideLabel ? `${read.coverage}% of signals have data` : "Market read"}</span>
-        <span className="shrink-0 rounded border border-[#2c322c] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+        <span className="shrink-0 rounded border border-[#35322e] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
           Not a forecast
         </span>
       </div>
       <p className="mt-1.5 text-[13px] font-extrabold" style={{ color: leanColor(read.lean) }}>
         {read.headline}
       </p>
-      <div className="relative mt-2 h-1.5 rounded-full bg-[#232723]" aria-hidden>
+      <div className="relative mt-2 h-1.5 rounded-full bg-[#35322e]" aria-hidden>
         <span className="absolute inset-y-0 left-1/2 w-px bg-[#646c64]" />
         <span
           className="absolute top-1/2 h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full transition-[left] duration-300 ease-out"

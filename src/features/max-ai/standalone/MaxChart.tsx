@@ -4,7 +4,21 @@
 // background, #8b938b axis text at 11px, the faint white grid, #4ade80 /
 // #dd6b76 candles with a dashed last-price line and a bottom volume band.
 // It hands a ChartAdapter up so the Max AI overlay can draw on it.
-import { useEffect, useRef } from "react";
+//
+// Chart tools (ChartTools.tsx) add EMA lines to the price pane and an RSI and
+// a MACD pane UNDER it. The panes are separate chart instances whose time
+// scales follow the price pane's. A pane leads the price pane ONLY while the
+// reader is dragging or wheeling that pane; every other change of a pane's
+// range (a new axis width, a resize, fresh data) is programmatic and is
+// answered by putting the pane back on the price pane's range, never by moving
+// the price pane.
+//
+// This file must never: recreate the price chart because a tool was toggled
+// (that would throw away the reader's pan and zoom and the overlay's adapter),
+// fit on a live tick, compute an indicator itself (core/indicators.ts is the
+// one implementation), or draw any analysis output — only candles and the
+// arithmetic of candles.
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   CrosshairMode,
   LineStyle,
@@ -12,57 +26,312 @@ import {
   type AutoscaleInfo,
   type IChartApi,
   type ISeriesApi,
+  type LogicalRange,
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { Bar, ChartAdapter } from "../types";
 import { COLOR } from "../tokens";
 import { fmtPrice } from "../format";
 import { createLightweightAdapter } from "../adapters/lightweightCharts";
+import { alignedPoints, cleanBars, definedPoints } from "../core/chartLayers";
+import { ema, last as lastDefined, macd, rsi } from "../core/indicators";
+import { CHART_TOOLS, type ChartToolKey } from "./ChartTools";
 
+/** The legacy toggle set (EMA 9 / EMA 21 under the chart). Kept as it was for
+ *  the callers that still pass `indicators`; the full set is CHART_TOOLS. */
 export const INDICATORS = [
   { key: "ema9", label: "EMA 9", color: "#eab308", period: 9 },
   { key: "ema21", label: "EMA 21", color: "#38bdf8", period: 21 },
 ] as const;
 export type IndicatorKey = (typeof INDICATORS)[number]["key"];
 
-function ema(bars: Bar[], period: number) {
-  const k = 2 / (period + 1);
-  let v = bars[0]?.close ?? 0;
-  return bars.map((b) => {
-    v = b.close * k + v * (1 - k);
-    return { time: b.time as UTCTimestamp, value: v };
-  });
+const EMA_LINES: { key: ChartToolKey; period: number }[] = [
+  { key: "ema9", period: 9 },
+  { key: "ema21", period: 21 },
+  { key: "ema50", period: 50 },
+  { key: "ema200", period: 200 },
+];
+const toolColor = (key: ChartToolKey) => CHART_TOOLS.find((t) => t.key === key)!.color;
+
+const RSI_PERIOD = 14;
+const RSI_H = 64;
+const MACD_H = 76;
+/** Room the bottom-most pane gives its time axis. */
+const TIME_AXIS_H = 26;
+const MACD_COLOR = toolColor("macd");
+const SIGNAL_COLOR = COLOR.muted;
+
+const LINE_QUIET = {
+  lineWidth: 1 as const,
+  priceLineVisible: false,
+  lastValueVisible: false,
+  crosshairMarkerVisible: false,
+};
+
+/** MACD is a price difference, so its size follows the market's price. */
+function fmtMacd(v: number): string {
+  const a = Math.abs(v);
+  if (a >= 1000) return v.toFixed(0);
+  if (a >= 1) return v.toFixed(2);
+  if (a === 0) return "0";
+  return v.toPrecision(2);
 }
+
+/** How long after the reader's last touch a pane may still lead: covers the
+ *  library's kinetic scroll after a flick. */
+const LEAD_MS = 2000;
+const sameRange = (a: LogicalRange, b: LogicalRange) =>
+  Math.abs(a.from - b.from) < 1e-3 && Math.abs(a.to - b.to) < 1e-3;
+
+const paneOptions = (el: HTMLElement) => ({
+  width: el.clientWidth || 1,
+  height: el.clientHeight || 1,
+  layout: {
+    background: { color: "transparent" },
+    textColor: COLOR.muted,
+    fontSize: 11,
+    attributionLogo: false, // shown once, on the price pane
+  },
+  grid: {
+    vertLines: { color: "rgba(255,255,255,0.028)" },
+    horzLines: { color: "rgba(255,255,255,0.04)" },
+  },
+  timeScale: {
+    visible: false,
+    borderVisible: false,
+    timeVisible: true,
+    secondsVisible: false,
+    // A change of plot width (the axis being widened to match the price
+    // pane's) rescales the bars instead of moving the range's left edge.
+    lockVisibleTimeRangeOnResize: true,
+  },
+  crosshair: { mode: CrosshairMode.Normal },
+});
+
+type Charts = { main: IChartApi | null; rsi: IChartApi | null; macd: IChartApi | null };
 
 export default function MaxChart({
   bars,
-  indicators = [],
+  indicators,
+  tools,
   showVolume = true,
   showTimeAxis = true,
   includePrices,
+  overlay,
   onAdapter,
 }: {
   /** Prices the y-axis must keep in view — the selected detection's zones,
    *  which usually project beyond the candles. */
   includePrices?: number[];
   bars: Bar[];
+  /** Legacy: EMA lines only. Ignored when `tools` is given. */
   indicators?: IndicatorKey[];
+  /** The full tool set. When given it decides everything, the volume band
+   *  included, and `indicators` / `showVolume` are not consulted. */
+  tools?: ChartToolKey[];
   showVolume?: boolean;
   showTimeAxis?: boolean;
+  /** Laid over the PRICE pane only (never over the RSI / MACD panes), so
+   *  whatever draws through the adapter shares that pane's box exactly. */
+  overlay?: React.ReactNode;
   onAdapter: (adapter: ChartAdapter | null) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const chartRef = useRef<IChartApi | null>(null);
+  const rsiWrapRef = useRef<HTMLDivElement | null>(null);
+  const macdWrapRef = useRef<HTMLDivElement | null>(null);
+  const charts = useRef<Charts>({ main: null, rsi: null, macd: null });
   const priceRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volRef = useRef<ISeriesApi<"Histogram"> | null>(null);
-  const indRef = useRef<Partial<Record<IndicatorKey, ISeriesApi<"Line">>>>({});
+  const emaRef = useRef<Partial<Record<ChartToolKey, ISeriesApi<"Line">>>>({});
+  const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const macdSeriesRef = useRef<{
+    hist: ISeriesApi<"Histogram">;
+    macd: ISeriesApi<"Line">;
+    signal: ISeriesApi<"Line">;
+  } | null>(null);
   const onAdapterRef = useRef(onAdapter);
   onAdapterRef.current = onAdapter;
   const fitKeyRef = useRef<string | null>(null);
   const includeRef = useRef<number[]>([]);
   includeRef.current = includePrices ?? [];
   const includeKey = (includePrices ?? []).join(",");
+  /** The overlay's subscribers. The library reports pans, zooms and width
+   *  changes itself, but NOT a change of the pane's height — which is exactly
+   *  what adding or removing a pane is — so those are reported from here. */
+  const adapterSubs = useRef(new Set<() => void>());
+  const scaleWidthRef = useRef(0);
+  /** Set when the series changes: the shared axis width is a floor, so it is
+   *  dropped and measured again or it could only ever grow. */
+  const remeasureRef = useRef(false);
+  /** The pane the reader's hand is on, if any (see the header). */
+  const leadRef = useRef<{ chart: IChartApi | null; down: boolean; until: number }>({
+    chart: null,
+    down: false,
+    until: 0,
+  });
+  // With the tool set, the price pane keeps its candles in view when its plot
+  // changes width (a pane's wider axis arriving or leaving). The legacy path
+  // keeps the library's default.
+  const lockRange = tools !== undefined;
 
+  // One switchboard for both ways of asking: the tool list, or the legacy props.
+  const activeKey = (tools ?? [...(indicators ?? []), ...(showVolume ? (["volume"] as const) : [])])
+    .slice()
+    .sort()
+    .join(",");
+  const active = useMemo(() => new Set(activeKey ? activeKey.split(",") : []), [activeKey]);
+  const volumeOn = active.has("volume");
+  const rsiOn = active.has("rsi");
+  const macdOn = active.has("macd");
+  const emaKey = EMA_LINES.filter((e) => active.has(e.key))
+    .map((e) => e.key)
+    .join(",");
+
+  // Strictly increasing times and finite numbers, or the library throws.
+  const clean = useMemo(() => cleanBars(bars), [bars]);
+  const times = useMemo(() => clean.map((b) => b.time as UTCTimestamp), [clean]);
+  const closes = useMemo(() => clean.map((b) => b.close), [clean]);
+  const rsiValues = useMemo(() => (rsiOn ? rsi(closes, RSI_PERIOD) : null), [closes, rsiOn]);
+  const macdValues = useMemo(() => (macdOn ? macd(closes) : null), [closes, macdOn]);
+
+  // ── Panes in step with the price pane ────────────────────────────────────
+  /** Price-axis widths equal on every pane (so the plots end at the same x),
+   *  the panes on the price pane's visible range, and the overlay told. */
+  const sync = useCallback((): boolean => {
+    const { main, rsi: rsiPane, macd: macdPane } = charts.current;
+    if (!main) return false;
+    const panes = [rsiPane, macdPane].filter((c): c is IChartApi => c != null);
+    if (remeasureRef.current) {
+      remeasureRef.current = false;
+      if (scaleWidthRef.current !== 0) {
+        scaleWidthRef.current = 0;
+        for (const c of [main, ...panes]) c.applyOptions({ rightPriceScale: { minimumWidth: 0 } });
+        // The natural widths exist only after the next paint: ask to be run again.
+        return true;
+      }
+    }
+    if (panes.length === 0) {
+      if (scaleWidthRef.current !== 0) {
+        scaleWidthRef.current = 0;
+        main.applyOptions({ rightPriceScale: { minimumWidth: 0 } });
+      }
+    } else {
+      // The widest axis wins: a pane's labels can be wider than the price's.
+      let w = main.priceScale("right").width();
+      for (const p of panes) w = Math.max(w, p.priceScale("right").width());
+      if (w > 0) {
+        scaleWidthRef.current = w;
+        for (const c of [main, ...panes])
+          if (c.priceScale("right").width() !== w) c.applyOptions({ rightPriceScale: { minimumWidth: w } });
+      }
+      const range = main.timeScale().getVisibleLogicalRange();
+      if (range)
+        for (const p of panes) {
+          const cur = p.timeScale().getVisibleLogicalRange();
+          if (!cur || !sameRange(cur, range)) p.timeScale().setVisibleLogicalRange(range);
+        }
+    }
+    adapterSubs.current.forEach((fn) => fn());
+    return false;
+  }, []);
+  const syncRaf = useRef(0);
+  const scheduleSync = useCallback(() => {
+    cancelAnimationFrame(syncRaf.current);
+    // Twice: the chart lays out on the frame after new data or a new size.
+    // (And twice more after a width reset, which needs a paint of its own.)
+    const step = (left: number) => {
+      syncRaf.current = requestAnimationFrame(() => {
+        const next = sync() ? 2 : left - 1;
+        if (next > 0) step(next);
+      });
+    };
+    step(2);
+  }, [sync]);
+  useEffect(() => () => cancelAnimationFrame(syncRaf.current), []);
+
+  // Every chart holds one entry per candle (the panes pad with whitespace), so
+  // the same logical range means the same candles on all of them.
+  const link = useCallback((source: IChartApi) => {
+    let busy = false;
+    const handler = (range: LogicalRange | null) => {
+      if (!range || busy) return;
+      const main = charts.current.main;
+      const lead = leadRef.current;
+      const leading = source === main || (lead.chart === source && (lead.down || performance.now() < lead.until));
+      busy = true;
+      try {
+        if (!leading) {
+          // Nobody's hand is on this pane, so this change was not the reader's:
+          // the pane goes back to the price pane's range and nothing travels up.
+          const want = main?.timeScale().getVisibleLogicalRange();
+          if (want && !sameRange(want, range)) source.timeScale().setVisibleLogicalRange(want);
+          return;
+        }
+        for (const other of Object.values(charts.current)) {
+          if (!other || other === source) continue;
+          const cur = other.timeScale().getVisibleLogicalRange();
+          // A follower that is already on this range is left alone, which
+          // ends the echo.
+          if (cur && sameRange(cur, range)) continue;
+          other.timeScale().setVisibleLogicalRange(range);
+        }
+      } finally {
+        busy = false;
+      }
+    };
+    source.timeScale().subscribeVisibleLogicalRangeChange(handler);
+    return () => {
+      try {
+        source.timeScale().unsubscribeVisibleLogicalRangeChange(handler);
+      } catch {
+        /* chart already removed */
+      }
+    };
+  }, []);
+  /** Marks a pane as led by the reader while a pointer is down on it, and for
+   *  LEAD_MS after the last press, wheel or touch (the kinetic tail). */
+  const trackLead = useCallback((el: HTMLElement, chart: IChartApi) => {
+    const press = () => {
+      leadRef.current = { chart, down: true, until: 0 };
+    };
+    const nudge = () => {
+      const cur = leadRef.current;
+      leadRef.current = { chart, down: cur.chart === chart && cur.down, until: performance.now() + LEAD_MS };
+    };
+    const release = () => {
+      if (leadRef.current.chart === chart)
+        leadRef.current = { chart, down: false, until: performance.now() + LEAD_MS };
+    };
+    el.addEventListener("pointerdown", press);
+    el.addEventListener("touchstart", press, { passive: true });
+    el.addEventListener("wheel", nudge, { passive: true });
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("touchend", release);
+    return () => {
+      el.removeEventListener("pointerdown", press);
+      el.removeEventListener("touchstart", press);
+      el.removeEventListener("wheel", nudge);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("touchend", release);
+      if (leadRef.current.chart === chart) leadRef.current = { chart: null, down: false, until: 0 };
+    };
+  }, []);
+  /** A new pane starts with the price pane's axis width, so its plot is the
+   *  right width before it is given a range. */
+  const paneAxisWidth = useCallback(
+    () => Math.max(scaleWidthRef.current, charts.current.main?.priceScale("right").width() ?? 0),
+    []
+  );
+  /** Set in the same tick as a pane's data, so the pane never paints a range
+   *  of its own that the price pane would then follow. */
+  const followMain = useCallback((pane: IChartApi | null) => {
+    const range = charts.current.main?.timeScale().getVisibleLogicalRange();
+    if (pane && range) pane.timeScale().setVisibleLogicalRange(range);
+  }, []);
+
+  // ── Price pane: created once, for the life of the component ──────────────
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
@@ -79,20 +348,14 @@ export default function MaxChart({
         vertLines: { color: "rgba(255,255,255,0.028)" },
         horzLines: { color: "rgba(255,255,255,0.04)" },
       },
-      timeScale: {
-        visible: showTimeAxis,
-        borderVisible: false,
-        timeVisible: true,
-        secondsVisible: false,
-      },
-      rightPriceScale: {
-        borderVisible: false,
-        scaleMargins: showVolume ? { top: 0.12, bottom: 0.26 } : { top: 0.12, bottom: 0.08 },
-      },
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
+      rightPriceScale: { borderVisible: false },
       crosshair: { mode: CrosshairMode.Normal },
       localization: { priceFormatter: (v: number) => fmtPrice(v).slice(1) },
     });
-    chartRef.current = chart;
+    const registry = charts.current;
+    const subs = adapterSubs.current;
+    registry.main = chart;
     priceRef.current = chart.addCandlestickSeries({
       upColor: COLOR.up,
       downColor: COLOR.down,
@@ -118,7 +381,69 @@ export default function MaxChart({
         };
       },
     });
-    if (showVolume) {
+    const unlink = link(chart);
+    const ro = new ResizeObserver(() => {
+      chart.applyOptions({ width: el.clientWidth, height: el.clientHeight });
+      // A pane opening or closing changes this pane's height and nothing else.
+      scheduleSync();
+    });
+    ro.observe(el);
+    const base = createLightweightAdapter(chart, () => priceRef.current);
+    onAdapterRef.current({
+      ...base,
+      subscribe(onChange) {
+        const off = base.subscribe(onChange);
+        subs.add(onChange);
+        return () => {
+          subs.delete(onChange);
+          off();
+        };
+      },
+    });
+    return () => {
+      onAdapterRef.current(null);
+      unlink();
+      ro.disconnect();
+      chart.remove();
+      registry.main = null;
+      priceRef.current = null;
+      volRef.current = null;
+      emaRef.current = {};
+      fitKeyRef.current = null;
+      scaleWidthRef.current = 0;
+    };
+  }, [link, scheduleSync]);
+
+  // Candles.
+  useEffect(() => {
+    const chart = charts.current.main;
+    const price = priceRef.current;
+    if (!chart || !price) return;
+    price.setData(
+      clean.map((b) => ({
+        time: b.time as UTCTimestamp,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      }))
+    );
+    // Fit only when the SERIES changes (new market or timeframe), never on a
+    // live tick — a fit on every update would undo the reader's pan and zoom.
+    const key = `${clean[0]?.time}:${clean[1]?.time}:${Math.round(Math.log10(clean[0]?.close || 1) * 4)}`;
+    if (fitKeyRef.current !== key) {
+      fitKeyRef.current = key;
+      remeasureRef.current = true;
+      chart.timeScale().fitContent();
+    }
+    scheduleSync();
+  }, [clean, scheduleSync]);
+
+  // Volume band: a series added to and removed from the same chart.
+  useEffect(() => {
+    const chart = charts.current.main;
+    if (!chart) return;
+    if (volumeOn && !volRef.current) {
       const vol = chart.addHistogramSeries({
         priceFormat: { type: "volume" },
         priceScaleId: "",
@@ -128,76 +453,217 @@ export default function MaxChart({
       vol.priceScale().applyOptions({ scaleMargins: { top: 0.78, bottom: 0 } });
       volRef.current = vol;
     }
-    const ro = new ResizeObserver(() => {
-      chart.applyOptions({ width: el.clientWidth, height: el.clientHeight });
-    });
-    ro.observe(el);
-    onAdapterRef.current(createLightweightAdapter(chart, () => priceRef.current));
-    return () => {
-      onAdapterRef.current(null);
-      ro.disconnect();
-      chart.remove();
-      chartRef.current = null;
-      priceRef.current = null;
+    if (!volumeOn && volRef.current) {
+      chart.removeSeries(volRef.current);
       volRef.current = null;
-      indRef.current = {};
-      fitKeyRef.current = null;
-    };
-  }, [showVolume, showTimeAxis]);
-
-  useEffect(() => {
-    const chart = chartRef.current;
-    const price = priceRef.current;
-    if (!chart || !price) return;
-    price.setData(
-      bars.map((b) => ({
-        time: b.time as UTCTimestamp,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }))
-    );
+    }
+    // The candles keep clear of the band while it is there.
+    chart.priceScale("right").applyOptions({
+      scaleMargins: volumeOn ? { top: 0.12, bottom: 0.26 } : { top: 0.12, bottom: 0.08 },
+    });
     volRef.current?.setData(
-      bars.map((b) => ({
+      clean.map((b) => ({
         time: b.time as UTCTimestamp,
-        value: b.volume,
+        value: Number.isFinite(b.volume) ? b.volume : 0,
         color: b.close >= b.open ? "rgba(74,222,128,0.5)" : "rgba(221,107,118,0.5)",
       }))
     );
-    for (const ind of INDICATORS) {
-      const on = indicators.includes(ind.key);
-      let s = indRef.current[ind.key];
-      if (on && !s) {
-        s = chart.addLineSeries({
-          color: ind.color,
-          lineWidth: 1,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: false,
-        });
-        indRef.current[ind.key] = s;
+    scheduleSync();
+  }, [clean, volumeOn, scheduleSync]);
+
+  // EMA lines on the price pane.
+  useEffect(() => {
+    const chart = charts.current.main;
+    if (!chart) return;
+    const on = new Set(emaKey ? emaKey.split(",") : []);
+    for (const line of EMA_LINES) {
+      let s = emaRef.current[line.key];
+      if (on.has(line.key) && !s) {
+        s = chart.addLineSeries({ ...LINE_QUIET, color: toolColor(line.key) });
+        emaRef.current[line.key] = s;
       }
-      if (!on && s) {
+      if (!on.has(line.key) && s) {
         chart.removeSeries(s);
-        delete indRef.current[ind.key];
+        delete emaRef.current[line.key];
+        s = undefined;
       }
-      if (on && s) s.setData(ema(bars, ind.period));
+      // Nulls (not enough candles yet) are dropped, never drawn as zero.
+      if (s) s.setData(definedPoints(times, ema(closes, line.period)));
     }
-    // Fit only when the SERIES changes (new market or timeframe), never on a
-    // live tick — a fit on every update would undo the reader's pan and zoom.
-    const key = `${bars[0]?.time}:${bars[1]?.time}:${Math.round(Math.log10(bars[0]?.close || 1) * 4)}`;
-    if (fitKeyRef.current !== key) {
-      fitKeyRef.current = key;
-      chart.timeScale().fitContent();
-    }
-  }, [bars, indicators, showVolume, showTimeAxis]);
+  }, [times, closes, emaKey]);
+
+  // ── RSI pane ─────────────────────────────────────────────────────────────
+  useEffect(() => {
+    const el = rsiWrapRef.current;
+    if (!rsiOn || !el) return;
+    const chart = createChart(el, {
+      ...paneOptions(el),
+      rightPriceScale: {
+        borderVisible: false,
+        scaleMargins: { top: 0.1, bottom: 0.1 },
+        minimumWidth: paneAxisWidth(),
+      },
+      localization: { priceFormatter: (v: number) => v.toFixed(0) },
+    });
+    const s = chart.addLineSeries({
+      ...LINE_QUIET,
+      color: toolColor("rsi"),
+      // RSI lives on 0–100 whatever the visible stretch happens to span.
+      autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+    });
+    for (const price of [30, 70])
+      s.createPriceLine({
+        price,
+        color: COLOR.faint,
+        lineWidth: 1,
+        lineStyle: LineStyle.Solid, // dashes are kept for the live-price line
+        axisLabelVisible: true,
+        title: "",
+      });
+    const registry = charts.current;
+    registry.rsi = chart;
+    rsiSeriesRef.current = s;
+    const unlink = link(chart);
+    const unlead = trackLead(el, chart);
+    const ro = new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth, height: el.clientHeight }));
+    ro.observe(el);
+    return () => {
+      unlink();
+      unlead();
+      ro.disconnect();
+      chart.remove();
+      registry.rsi = null;
+      rsiSeriesRef.current = null;
+    };
+  }, [rsiOn, link, trackLead, paneAxisWidth]);
+  useEffect(() => {
+    const s = rsiSeriesRef.current;
+    if (!s || !rsiValues) return;
+    // One entry per candle (whitespace before the RSI exists), so the pane's
+    // candle numbering is the price pane's.
+    s.setData(alignedPoints(times, rsiValues));
+    followMain(charts.current.rsi);
+    scheduleSync();
+  }, [times, rsiValues, followMain, scheduleSync]);
+
+  // ── MACD pane ────────────────────────────────────────────────────────────
+  useEffect(() => {
+    const el = macdWrapRef.current;
+    if (!macdOn || !el) return;
+    const chart = createChart(el, {
+      ...paneOptions(el),
+      rightPriceScale: {
+        borderVisible: false,
+        scaleMargins: { top: 0.14, bottom: 0.08 },
+        minimumWidth: paneAxisWidth(),
+      },
+      localization: { priceFormatter: fmtMacd },
+    });
+    const priceFormat = { type: "custom" as const, formatter: fmtMacd, minMove: 0.00000001 };
+    const hist = chart.addHistogramSeries({ priceFormat, priceLineVisible: false, lastValueVisible: false });
+    const macdLine = chart.addLineSeries({ ...LINE_QUIET, priceFormat, color: MACD_COLOR });
+    const signal = chart.addLineSeries({ ...LINE_QUIET, priceFormat, color: SIGNAL_COLOR });
+    const registry = charts.current;
+    registry.macd = chart;
+    macdSeriesRef.current = { hist, macd: macdLine, signal };
+    const unlink = link(chart);
+    const unlead = trackLead(el, chart);
+    const ro = new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth, height: el.clientHeight }));
+    ro.observe(el);
+    return () => {
+      unlink();
+      unlead();
+      ro.disconnect();
+      chart.remove();
+      registry.macd = null;
+      macdSeriesRef.current = null;
+    };
+  }, [macdOn, link, trackLead, paneAxisWidth]);
+  useEffect(() => {
+    const s = macdSeriesRef.current;
+    if (!s || !macdValues) return;
+    s.hist.setData(
+      alignedPoints(
+        times,
+        macdValues.map((m) => m.hist)
+      ).map((p) =>
+        "value" in p ? { ...p, color: p.value >= 0 ? "rgba(74,222,128,0.55)" : "rgba(251,113,133,0.55)" } : p
+      )
+    );
+    s.macd.setData(
+      alignedPoints(
+        times,
+        macdValues.map((m) => m.macd)
+      )
+    );
+    s.signal.setData(
+      alignedPoints(
+        times,
+        macdValues.map((m) => m.signal)
+      )
+    );
+    followMain(charts.current.macd);
+    scheduleSync();
+  }, [times, macdValues, followMain, scheduleSync]);
+
+  // The time axis sits on the bottom-most pane only.
+  useEffect(() => {
+    charts.current.main?.applyOptions({
+      timeScale: { visible: showTimeAxis && !rsiOn && !macdOn, lockVisibleTimeRangeOnResize: lockRange },
+    });
+    charts.current.rsi?.applyOptions({ timeScale: { visible: showTimeAxis && !macdOn } });
+    charts.current.macd?.applyOptions({ timeScale: { visible: showTimeAxis } });
+    scheduleSync();
+  }, [showTimeAxis, rsiOn, macdOn, lockRange, scheduleSync]);
 
   // Re-run the autoscale when the prices to keep in view change.
   useEffect(() => {
-    chartRef.current?.priceScale("right").applyOptions({ autoScale: true });
+    charts.current.main?.priceScale("right").applyOptions({ autoScale: true });
     priceRef.current?.applyOptions({});
   }, [includeKey]);
 
-  return <div ref={wrapRef} className="absolute inset-0" />;
+  const rsiNow = rsiValues ? lastDefined(rsiValues) : null;
+  const macdNow = macdValues ? (macdValues[macdValues.length - 1] ?? null) : null;
+  const axisH = showTimeAxis ? TIME_AXIS_H : 0;
+  const PANE_LABEL =
+    "pointer-events-none absolute left-1.5 top-0.5 text-[10px] font-bold tabular-nums text-[#8b938b]";
+
+  return (
+    // The outer box keeps its height: the price pane gives way to the panes.
+    <div className="absolute inset-0 flex flex-col overflow-hidden">
+      <div className="relative min-h-[96px] flex-1">
+        <div ref={wrapRef} className="absolute inset-0" />
+        {overlay}
+      </div>
+      {rsiOn && (
+        <div
+          className="relative min-h-[40px] shrink overflow-hidden border-t border-[#232723]"
+          style={{ height: RSI_H + (macdOn ? 0 : axisH) }}
+        >
+          <div ref={rsiWrapRef} className="absolute inset-0" />
+          <p className={PANE_LABEL}>
+            RSI {RSI_PERIOD}
+            <span className="ml-1 text-[#c9d1c9]">{rsiNow == null ? "—" : rsiNow.toFixed(1)}</span>
+          </p>
+        </div>
+      )}
+      {macdOn && (
+        <div
+          className="relative min-h-[40px] shrink overflow-hidden border-t border-[#232723]"
+          style={{ height: MACD_H + axisH }}
+        >
+          <div ref={macdWrapRef} className="absolute inset-0" />
+          <p className={PANE_LABEL}>
+            MACD 12 26 9
+            <span className="ml-1" style={{ color: MACD_COLOR }}>
+              {macdNow?.macd == null ? "—" : fmtMacd(macdNow.macd)}
+            </span>
+            <span className="ml-1 text-[#8b938b]">
+              signal {macdNow?.signal == null ? "—" : fmtMacd(macdNow.signal)}
+            </span>
+          </p>
+        </div>
+      )}
+    </div>
+  );
 }

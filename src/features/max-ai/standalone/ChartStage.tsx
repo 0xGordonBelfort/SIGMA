@@ -1,6 +1,12 @@
 "use client";
 // A chart with the Max AI overlay on it, plus the loading / empty / error
 // states of the chart itself. Shared by the standalone view and the previews.
+//
+// With `tools` on, the chart-tools extender sits in the chart's top-left corner
+// and this component owns the tool choice (stored per browser by ChartTools);
+// the legacy `indicators` prop is then ignored. The tools belong to the base
+// chart: they must never depend on whether the overlay is on, or on who is
+// looking.
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle, CandlestickChart } from "lucide-react";
@@ -9,6 +15,7 @@ import type { Bar, ChartAdapter } from "../types";
 import { useMaxAi } from "../core/MaxAiProvider";
 import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
+import { CHART_TOOL_MIN_BARS, ChartTools, useChartTools } from "./ChartTools";
 
 const MaxChart = dynamic(() => import("./MaxChart"), { ssr: false });
 
@@ -16,13 +23,17 @@ export function ChartStage({
   bars,
   state = "ready",
   indicators,
+  tools = false,
   compact = false,
   onRetry,
   children,
 }: {
   bars: Bar[];
   state?: "ready" | "loading" | "empty" | "error";
+  /** Legacy EMA toggles, owned by the caller. Ignored when `tools` is on. */
   indicators?: IndicatorKey[];
+  /** Show the chart-tools extender and let this component own the tool set. */
+  tools?: boolean;
   compact?: boolean;
   onRetry?: () => void;
   /** Extra chrome laid over the chart (the widget's control pill). */
@@ -31,6 +42,7 @@ export function ChartStage({
   const [adapter, setAdapter] = useState<ChartAdapter | null>(null);
   const { enabled, selected } = useMaxAi();
   const zonePrices = enabled && selected ? selected.zones.flatMap((z) => [z.low, z.high]) : [];
+  const toolState = useChartTools(tools);
 
   if (state === "loading")
     return (
@@ -70,6 +82,28 @@ export function ChartStage({
           </button>
         )}
       </div>
+    );
+  }
+
+  if (tools) {
+    // A stored tool the current series is too short for is simply not drawn
+    // (and not offered) until there are candles enough.
+    const drawn = toolState.tools.filter((k) => bars.length >= CHART_TOOL_MIN_BARS[k]);
+    return (
+      <>
+        <MaxChart
+          bars={bars}
+          tools={drawn}
+          showTimeAxis={!compact}
+          includePrices={zonePrices}
+          onAdapter={setAdapter}
+          // Inside the price pane, so the overlay never spills onto the RSI /
+          // MACD panes and its box is the box the adapter measures.
+          overlay={<OverlayLayer adapter={adapter} compact={compact} />}
+        />
+        <ChartTools barCount={bars.length} />
+        {children?.(adapter)}
+      </>
     );
   }
 

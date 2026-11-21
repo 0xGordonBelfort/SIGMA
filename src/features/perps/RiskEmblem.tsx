@@ -1,28 +1,27 @@
 "use client";
-// The risk emblem: a small square button beside the ticket's Trade button, and
-// the ONLY place in the ticket where the pre-trade verdict is put into words.
-// It opens a panel with the plain verdict, its basis, the biggest reason and
-// the seven checks — on hover, on keyboard focus and on a tap, because a
-// hover-only explanation cannot be reached on a phone or by keyboard.
+// The risk emblem: a small square button to the left of the confidence wheel
+// in the ticket's top row, and the ONLY place in the ticket where the seven
+// pre-trade checks are listed. It opens a panel with the count of checks
+// passed and failed, the biggest reason and the seven checks — on hover, on
+// keyboard focus and on a tap, because a hover-only explanation cannot be
+// reached on a phone or by keyboard.
 // The panel is drawn in a portal with fixed coordinates: the right-hand column
 // is a scroller that clips sideways (overflow-x-hidden), so an absolutely
-// placed panel could be cut off by it. It is placed above or below the row
-// the emblem sits in (its parent element — the Trade button's row), never over
-// it, so nothing that dismisses it sits on the Trade button.
-// This file must never send, block, delay or disable an order, and must never
-// compute a verdict: it only draws the CheckResult it is given.
+// placed panel could be cut off by it. It is placed above or below the cell
+// the emblem sits in (its parent element), never over the emblem itself. A
+// press on the panel is swallowed (it neither dismisses the panel nor reaches
+// what is behind it), so it can never turn into a press on Trade.
+// This file must never send, block, delay or disable an order, must never
+// compute a verdict (it only draws the CheckResult it is given) and must never
+// word one: no "good" or "bad" trade, only what the checks found. Its surfaces
+// are the right column's warm charcoal (columnTheme.ts).
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, CircleAlert, Info, TriangleAlert } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { COLOR } from "@/features/max-ai/tokens";
-import {
-  verdictBasis,
-  verdictLabel,
-  type CheckItem,
-  type CheckResult,
-} from "@/features/max-ai/core/riskCheck";
-import { CheckIcon, statusWord, verdictColor } from "@/features/max-ai/core/variants/parts";
+import type { CheckItem, CheckResult } from "@/features/max-ai/core/riskCheck";
+import { CheckIcon, statusWord } from "@/features/max-ai/core/variants/parts";
 
 /** What the emblem is saying, worst first. Colour AND glyph change together. */
 export type RiskEmblemState = "failed" | "warning" | "unchecked" | "passed";
@@ -47,7 +46,7 @@ const LOOK: Record<RiskEmblemState, { color: string; box: string; name: string }
   },
   unchecked: {
     color: COLOR.muted,
-    box: "border-[#232723] bg-[#161916]",
+    box: "border-[#35322e] bg-[#2b2927]",
     name: "some checks could not be run",
   },
   passed: {
@@ -74,6 +73,24 @@ function Glyph({ state }: { state: RiskEmblemState }) {
 const rank = (i: CheckItem) => (i.pass === false ? (i.soft ? 1 : 0) : 2);
 
 const PANEL_WIDTH = 248;
+/** "6 of 7 checks passed, 1 failed": what the checks found, in counts. It is
+ *  the panel's first line and replaces any verdict wording. */
+export function checkCountLine(result: CheckResult): string {
+  const total = result.items.length;
+  const passed = result.items.filter((i) => i.pass === true).length;
+  const failed = result.items.filter((i) => i.pass === false && !i.soft).length;
+  const warned = result.warnings.length;
+  const unchecked = total - result.checked;
+  return [
+    `${passed} of ${total} checks passed`,
+    failed > 0 ? `${failed} failed` : "",
+    warned > 0 ? `${warned} ${warned === 1 ? "warning" : "warnings"}` : "",
+    unchecked > 0 ? `${unchecked} not checked` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
 /** Clear space kept between the panel and the button row / the screen edge. */
 const GAP = 8;
 
@@ -100,16 +117,17 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
     setPinned(false);
   }, []);
 
-  // Where the panel goes: right edge on the emblem's right edge (so it grows
-  // leftward, into the card), above the row when it fits there, else below,
-  // else whichever side has more room with its own scroll.
+  // Where the panel goes: left edge on the emblem's left edge (the emblem sits
+  // at the left of the card, so the panel grows rightward, into the column),
+  // above the row when it fits there, else below, else whichever side has
+  // more room with its own scroll.
   const measure = useCallback(() => {
     const button = buttonRef.current;
     const panel = panelRef.current;
     if (!button || !panel) return;
     const b = button.getBoundingClientRect();
-    // Vertically it clears the whole ROW the emblem sits in (the Trade button
-    // is taller than the emblem), so the panel never touches the Trade button.
+    // Vertically it clears the whole CELL the emblem sits in (as tall as the
+    // wheel beside it), so the panel never covers the top row.
     const row = button.parentElement?.getBoundingClientRect() ?? b;
     const vw = document.documentElement.clientWidth;
     const vh = document.documentElement.clientHeight;
@@ -129,7 +147,7 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
     // cannot reach. In a very short window it is simply a short scroller.
     const maxHeight = Math.max(0, Math.min(height, goUp ? above : below));
     setPlace({
-      left: Math.max(GAP, Math.min(b.right - width, vw - width - GAP)),
+      left: Math.max(GAP, Math.min(b.left, vw - width - GAP)),
       top: goUp ? Math.max(GAP, row.top - GAP - maxHeight) : row.bottom + GAP,
       maxHeight,
     });
@@ -228,17 +246,18 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
               // Not shown until it has been measured and placed.
               visibility: place ? "visible" : "hidden",
             }}
-            className="fixed z-50 max-w-[calc(100vw-16px)] animate-sigma-overlay-in overflow-y-auto rounded-xl border border-[#232723] bg-[#151815] p-3 text-left text-white shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
+            className="fixed z-50 max-w-[calc(100vw-16px)] animate-sigma-overlay-in overflow-y-auto rounded-xl border border-[#35322e] bg-[#232220] p-3 text-left text-white shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
           >
-            <p
-              className="text-[12px] font-extrabold uppercase tracking-wide"
-              style={{ color: verdictColor(result) }}
-            >
-              {verdictLabel(result.verdict)}
+            {/* The count first. The colour repeats the emblem's; the words
+                carry the meaning. No verdict is worded here or anywhere. */}
+            <p className="text-[12px] font-extrabold tabular-nums" style={{ color: look.color }}>
+              {checkCountLine(result)}
             </p>
-            <p className="mt-0.5 text-[10.5px] font-semibold text-[#8b938b]">{verdictBasis(result)}</p>
+            <p className="mt-0.5 text-[10.5px] font-semibold text-[#8b938b]">
+              The checks grade the risk plan on your own ticket. Not a prediction.
+            </p>
             <p className="mt-1.5 text-[12px] font-semibold text-white">{result.reason}</p>
-            <ul className="mt-2 space-y-1 border-t border-[#232723] pt-2">
+            <ul className="mt-2 space-y-1 border-t border-[#35322e] pt-2">
               {rows.map((i) => {
                 const flagged = i.pass === false;
                 return (
@@ -271,8 +290,8 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
                 {result.warnings.map((w) => w.detail).join(" ")} A warning only.
               </p>
             )}
-            <p className="mt-2 border-t border-[#232723] pt-2 text-[10.5px] leading-snug text-[#8b938b]">
-              This is a risk check on your own ticket. It never blocks the Trade button.
+            <p className="mt-2 border-t border-[#35322e] pt-2 text-[10.5px] leading-snug text-[#8b938b]">
+              The checks never block the Trade button.
             </p>
           </div>,
           document.body

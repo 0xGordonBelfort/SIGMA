@@ -217,7 +217,9 @@ function ReadDial({ read, size, stroke }: { read: MarketRead | null; size: numbe
 /** Liquidation levels: the ring is split between the two ESTIMATED pools.
  *  Short liquidations sit above price, so their arc is centred on the top of
  *  the ring; long liquidations sit below price, so theirs is centred on the
- *  bottom. The centre always carries "est." — this is a model, never real
+ *  bottom. Longs are GREEN and shorts are RED here as in every liquidation
+ *  view (founder, 2026-11-21); never the other way round. The centre always
+ *  carries "est." — this is a model, never real
  *  positions, and the picture must say so on its own. */
 function LiquidationDial({ map, size, stroke }: { map: LiquidationMap | null; size: number; stroke: number }) {
   const total = map == null ? 0 : Math.max(0, map.longUsd) + Math.max(0, map.shortUsd);
@@ -235,8 +237,8 @@ function LiquidationDial({ map, size, stroke }: { map: LiquidationMap | null; si
       : total <= 0 || map.heavier === "balanced"
         ? COLOR.soft
         : map.heavier === "long"
-          ? COLOR.rose
-          : COLOR.up;
+          ? COLOR.up
+          : COLOR.rose;
   return (
     <Dial
       size={size}
@@ -269,7 +271,7 @@ function LiquidationDial({ map, size, stroke }: { map: LiquidationMap | null; si
             {short > 0 && (
               <circle
                 {...common}
-                stroke={COLOR.up}
+                stroke={COLOR.rose}
                 strokeDasharray={`${short} ${c}`}
                 strokeDashoffset={short / 2}
               />
@@ -277,7 +279,7 @@ function LiquidationDial({ map, size, stroke }: { map: LiquidationMap | null; si
             {long > 0 && (
               <circle
                 {...common}
-                stroke={COLOR.rose}
+                stroke={COLOR.up}
                 strokeDasharray={`${long} ${c}`}
                 strokeDashoffset={long / 2 - c / 2}
               />
@@ -798,7 +800,7 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
               ? "Above"
               : "Even";
   const liqColor =
-    map == null ? COLOR.faint : mapEmpty || map.heavier === "balanced" ? COLOR.soft : map.heavier === "long" ? COLOR.rose : COLOR.up;
+    map == null ? COLOR.faint : mapEmpty || map.heavier === "balanced" ? COLOR.soft : map.heavier === "long" ? COLOR.up : COLOR.rose;
 
   const volume = analysis?.volume;
   const volumeRead = volume?.read ?? null;

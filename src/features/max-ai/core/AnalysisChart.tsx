@@ -28,7 +28,8 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { cn } from "../host";
-import { COLOR, PILL_OFF, PILL_ON, biasColor } from "../tokens";
+import { COLUMN } from "../../perps/columnTheme";
+import { COLOR, PILL_OFF, biasColor } from "../tokens";
 import { fmtPrice } from "../format";
 import { KIND_LABEL } from "../copy";
 import type { Bar, Detection } from "../types";
@@ -90,8 +91,9 @@ interface LegendEntry {
   label: string;
   /** What the button is called aloud and in its tooltip. */
   name: string;
-  /** One square per colour the overlay draws in (patterns and liquidation
-   *  clusters have a green and a red side). */
+  /** One square per colour the overlay draws in (patterns have a green and
+   *  a red side). Liquidations take one neutral square: their sides, green
+   *  for longs and red for shorts, are named in the notes under the chart. */
   colors: string[];
   /** The ticket has no such level, so there is nothing to switch. The entry
    *  stays in the row so it does not jump as the reader types. */
@@ -138,6 +140,11 @@ interface PatternLabel extends LabelBox {
 }
 /** A liquidation bar with where its size label ended up: the distance of the
  *  label's right edge from the plot's right edge, or null for no label. */
+/** Size of the text this file draws over the plot (pattern names and the
+ *  liquidation "$… est." labels), in px: nothing a reader needs is under 10.
+ *  The label boxes are measured with the same number, so it must be changed
+ *  here and nowhere else. */
+const OVERLAY_TEXT = 10;
 interface LiqDrawn extends LiqBar {
   labelRight: number | null;
 }
@@ -504,8 +511,8 @@ export default function AnalysisChart({
         if (lines.length === 0 && !span && zones.length === 0) continue;
         patterns.push({ id: d.id, color, lines, span, zones });
         const text = KIND_LABEL[d.kind];
-        const w = labelWidth(text, 8.5);
-        const h = 11;
+        const w = labelWidth(text, OVERLAY_TEXT);
+        const h = 13;
         // Just above and behind the pattern's last point, so the label does
         // not sit on the candles that come after it.
         if (anchor) wanted.push({ id: d.id, text, color, x: anchor.x - w, y: anchor.y - h - 4, w, h });
@@ -526,8 +533,8 @@ export default function AnalysisChart({
         // toward keeping clear. The label names a price level, so it only
         // ever slides sideways — onto its own bar if need be — never to
         // another height.
-        const w = labelWidth(`${formatLiquidationUsd(b.usd)} est.`, 8.5);
-        const natural = { id: b.key, x: width - b.width - 4 - w, y: b.top + b.height / 2 - 4, w, h: 9 };
+        const w = labelWidth(`${formatLiquidationUsd(b.usd)} est.`, OVERLAY_TEXT);
+        const natural = { id: b.key, x: width - b.width - 4 - w, y: b.top + b.height / 2 - 5, w, h: 10 };
         const box = slideClear(natural, width, fixed);
         if (box) liqText.push(box);
         return { ...b, labelRight: box ? width - box.x - box.w : null };
@@ -1188,7 +1195,10 @@ export default function AnalysisChart({
       key: "liquidations",
       label: "Liquidations (est.)",
       name: "Estimated liquidation levels",
-      colors: [COLOR.rose, COLOR.up],
+      // One neutral square: it only says shown or hidden. Which colour is
+      // which side is said in words in the notes under the chart, never by
+      // a pair of unlabelled squares.
+      colors: [COLOR.muted],
     },
     // Panels, not lines: a neutral square.
     { key: "rsi", label: "RSI", name: `RSI ${RSI_PERIOD} panel`, colors: [COLOR.muted] },
@@ -1212,19 +1222,19 @@ export default function AnalysisChart({
           {reconnecting ? (
             <span
               title="The price feed is reconnecting; the price shown may be old"
-              className="flex shrink-0 items-center gap-1 text-[9px] font-bold uppercase tracking-wide text-[#8b938b]"
+              className="flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-[#8b938b]"
             >
               {/* Steady, not pulsing: a pulse reads as ticks arriving. */}
               <span className="h-1.5 w-1.5 rounded-full bg-[#646c64]" />
               Reconnecting
             </span>
           ) : live ? (
-            <span className="flex shrink-0 items-center gap-1 text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">
+            <span className="flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#4ade80]" />
               Live
             </span>
           ) : (
-            <span className="shrink-0 rounded border border-[#232723] px-1 text-[9px] font-bold uppercase tracking-wide text-[#646c64]">
+            <span className="shrink-0 rounded border border-[#35322e] px-1 text-[10px] font-bold uppercase tracking-wide text-[#646c64]">
               Demo
             </span>
           )}
@@ -1232,7 +1242,7 @@ export default function AnalysisChart({
         <span
           role="group"
           aria-label="Chart view"
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[#232723] bg-[#0e100e] p-0.5"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[#35322e] bg-[#1c1b19] p-0.5"
         >
           {(["candles", "line"] as const).map((v) => (
             <button
@@ -1242,7 +1252,7 @@ export default function AnalysisChart({
               onClick={() => setView(v)}
               className={cn(
                 "h-6 rounded-md px-2 text-[10.5px] font-bold capitalize transition-colors duration-150",
-                view === v ? PILL_ON : PILL_OFF
+                view === v ? "bg-[#2b2927] text-white" : PILL_OFF
               )}
             >
               {v}
@@ -1312,20 +1322,31 @@ export default function AnalysisChart({
           ))}
           {overlay.liq.map((b) => (
             <div key={b.key}>
+              {/* Longs green, shorts red. A light fill so the candles and
+                  the size label read through it. The only solid edge is the
+                  1px LEFT end: these bars are 2 to 7px tall (2px at the
+                  usual zoom), so a top and bottom edge would be the whole
+                  bar and paint it as an opaque line. Never add one. */}
               <div
                 className={cn(
-                  "absolute right-0 rounded-l-sm",
-                  b.side === "long" ? "bg-[#fb7185]/[0.35]" : "bg-[#4ade80]/[0.35]"
+                  "absolute right-0 border-l",
+                  b.side === "long" ? "border-[#4ade80] bg-[#4ade80]/[0.22]" : "border-[#fb7185] bg-[#fb7185]/[0.22]"
                 )}
                 style={{ top: b.top, height: b.height, width: b.width }}
               />
               {b.labelRight != null && (
                 <span
                   className={cn(
-                    "absolute whitespace-nowrap text-[8.5px] font-bold leading-none tabular-nums",
-                    b.side === "long" ? "text-[#fb7185]" : "text-[#4ade80]"
+                    "absolute whitespace-nowrap text-[10px] font-bold leading-none tabular-nums",
+                    b.side === "long" ? "text-[#4ade80]" : "text-[#fb7185]"
                   )}
-                  style={{ right: b.labelRight, top: b.top + b.height / 2 - 4 }}
+                  // A halo in the card's colour, as the pattern names have:
+                  // the figure stays readable over candles and over its bar.
+                  style={{
+                    right: b.labelRight,
+                    top: b.top + b.height / 2 - 5,
+                    textShadow: `0 0 2px ${COLUMN.card}, 0 0 2px ${COLUMN.card}, 0 0 3px ${COLUMN.card}`,
+                  }}
                 >
                   {formatLiquidationUsd(b.usd)} est.
                 </span>
@@ -1376,11 +1397,11 @@ export default function AnalysisChart({
                   key={l.id}
                   x={l.x + 3}
                   y={l.y + l.h - 2.5}
-                  fontSize={8.5}
+                  fontSize={OVERLAY_TEXT}
                   fontWeight={800}
                   fill={l.color}
                   // A card-coloured halo keeps the name readable over candles.
-                  stroke={COLOR.card}
+                  stroke={COLUMN.card}
                   strokeWidth={3}
                   paintOrder="stroke"
                   style={{ textTransform: "uppercase", letterSpacing: "0.04em" }}
@@ -1401,7 +1422,7 @@ export default function AnalysisChart({
       {layers.rsi && (
         <div className="relative overflow-hidden" style={{ height: RSI_H + (layers.macd ? 0 : TIME_AXIS_H) }}>
           <div ref={rsiWrapRef} className="absolute inset-0" />
-          <p className="pointer-events-none absolute left-1 top-0.5 text-[9px] font-bold tabular-nums text-[#8b938b]">
+          <p className="pointer-events-none absolute left-1 top-0.5 text-[10px] font-bold tabular-nums text-[#8b938b]">
             RSI {RSI_PERIOD}
             <span className="ml-1 text-[#c9d1c9]">{rsiNow == null ? "—" : rsiNow.toFixed(1)}</span>
           </p>
@@ -1410,7 +1431,7 @@ export default function AnalysisChart({
       {layers.macd && (
         <div className="relative overflow-hidden" style={{ height: MACD_H + TIME_AXIS_H }}>
           <div ref={macdWrapRef} className="absolute inset-0" />
-          <p className="pointer-events-none absolute left-1 top-0.5 text-[9px] font-bold tabular-nums text-[#8b938b]">
+          <p className="pointer-events-none absolute left-1 top-0.5 text-[10px] font-bold tabular-nums text-[#8b938b]">
             MACD 12 26 9
             <span className="ml-1" style={{ color: MACD_COLOR }}>
               {macdNow?.macd == null ? "—" : fmtMacd(macdNow.macd)}
@@ -1432,16 +1453,20 @@ export default function AnalysisChart({
         {layers.patterns && <span>Green outline = bullish pattern, red = bearish</span>}
         {layers.liquidations &&
           (liquidation ? (
-            // The bars are only explained while some are actually on the plot;
-            // clusters outside the visible prices are said to be out of view.
-            overlay.liq.length > 0 ? (
-              <>
+            // The colour key is in words, in each side's own colour, for as
+            // long as the layer is on: the legend square above is neutral.
+            // Clusters outside the visible prices are said to be out of view.
+            <>
+              {overlay.liq.length > 0 ? (
                 <span className="text-[#c9d1c9]">Liquidation levels are estimated</span>
-                <span>Red bars = long side, green = short side (est.)</span>
-              </>
-            ) : (
-              <span>No estimated liquidation levels in this price range</span>
-            )
+              ) : (
+                <span>No estimated liquidation levels in this price range</span>
+              )}
+              <span>
+                <span className="text-[#4ade80]">Green bars = long side</span>,{" "}
+                <span className="text-[#fb7185]">red = short side</span> (est.)
+              </span>
+            </>
           ) : (liquidationState ?? "unavailable") === "loading" ? (
             <span>Liquidation estimate loading…</span>
           ) : (

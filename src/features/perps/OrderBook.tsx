@@ -1,9 +1,10 @@
 "use client";
 // The order book at the top of the perps tab's right-hand column: the best
-// few levels on each side of the live Hyperliquid TESTNET book, with the
+// few levels on each side of the live test-network book, with the
 // spread between them. Read-only — a row is not a button and it must never
 // fill the ticket or send anything. With no book it shows a skeleton or a
-// plain "no resting orders" line, never an invented level.
+// plain "no resting orders" line, never an invented level. Its surfaces are the
+// right column's warm charcoal (columnTheme.ts), never the house green-black.
 import { cn } from "@/features/max-ai/host";
 import { MICRO } from "@/features/max-ai/tokens";
 import { SECTION_TITLE } from "./SidebarSection";
@@ -49,7 +50,7 @@ export function OrderBook({ book, coin, className }: { book: Book | null; coin: 
         <div className="mt-2 space-y-1">
           {/* As tall as the loaded book, so the ticket below does not jump. */}
           {Array.from({ length: DEPTH * 2 + 1 }, (_, i) => (
-            <div key={i} className="h-[18px] animate-pulse rounded bg-[#1e221e]" />
+            <div key={i} className="h-[18px] animate-pulse rounded bg-[#2b2927]" />
           ))}
         </div>
       ) : asks.length === 0 && bids.length === 0 ? (

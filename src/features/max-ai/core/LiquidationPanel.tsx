@@ -3,23 +3,27 @@
 // short pools either side of price, the largest clusters, and who is paying
 // to hold. Presentation only — it draws what it is handed. It must never show
 // the estimate without the word "Estimated", never draw a number when the map
-// is missing, never tell the two sides apart by colour alone, and never word
-// anything as an instruction.
-import { useState } from "react";
+// is missing, never tell the two sides apart by colour alone, never colour the
+// long side anything but green or the short side anything but red (founder,
+// 2026-11-21 — the same in every liquidation view), and never word anything
+// as an instruction. Its surfaces are the right column's warm charcoal
+// (perps/columnTheme.ts), not the house green-black.
+import { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "../host";
 import { fmtPrice } from "../format";
-import { COLOR, MICRO, WELL } from "../tokens";
+import { COLUMN_WELL as WELL } from "../../perps/columnTheme";
+import { COLOR, MICRO } from "../tokens";
 import type { LiquidationCluster, LiquidationMap, PositioningSkew } from "./analysisTypes";
 // The model's own formatter, not the app-wide compact one: the headline
 // sentence is written with it, and two formatters printed the same pool two
 // ways on one panel ("$1.63M" under a sentence saying "$1.6M").
 import { describeLiquidation, formatLiquidationUsd as formatUsd } from "./liquidation";
 
-/** Long liquidations sit BELOW price (rose), short liquidations ABOVE (green).
+/** Long liquidations sit BELOW price (green), short liquidations ABOVE (red).
  *  The same two colours everywhere in this panel, always next to the words. */
-const LONG_COLOR = COLOR.rose;
-const SHORT_COLOR = COLOR.up;
+const LONG_COLOR = COLOR.up;
+const SHORT_COLOR = COLOR.rose;
 
 const NO_FEED =
   "The test network this estimate is built on publishes no liquidation feed and no long/short ratio. This is a model built from open interest, where recent volume traded and the market's leverage tiers — not real positions.";
@@ -56,7 +60,11 @@ function ClusterRow({ c, markPx, max }: { c: LiquidationCluster; markPx: number;
         className="absolute inset-y-0.5 left-0 rounded-sm opacity-15"
         style={{ width: `${max > 0 ? Math.max(2, (c.usd / max) * 100) : 0}%`, backgroundColor: color }}
       />
-      <span className="relative text-[#c9d1c9]">{fmtPrice(c.price)}</span>
+      {/* The price in its side's colour, as the heat card prints it; the
+          side itself is named by the heading over the list. */}
+      <span className="relative font-semibold" style={{ color }}>
+        {fmtPrice(c.price)}
+      </span>
       <span className="relative flex items-center gap-2">
         <span className="text-[#8b938b]">
           {dist > 0 ? "+" : "−"}
@@ -80,13 +88,14 @@ export function LiquidationPanel({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const methodId = useId();
 
   const header = (
     <div className="flex items-center justify-between gap-2">
       <span className={MICRO}>Liquidation levels</span>
       <span
         title="Modelled from open interest and leverage tiers. Not real positions."
-        className="rounded border border-[#2c322c] px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-[#8b938b]"
+        className="rounded border border-[#35322e] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]"
       >
         Estimated
       </span>
@@ -94,15 +103,15 @@ export function LiquidationPanel({
   );
 
   const positioningBlock = positioning && (
-    <div className="mt-3 border-t border-[#232723] pt-2.5">
+    <div className="mt-3 border-t border-[#35322e] pt-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className={MICRO}>Positioning (funding / premium)</span>
-        <span className="rounded bg-[#1e221e] px-1.5 py-px text-[10px] font-bold text-[#c9d1c9]">
+        <span className="rounded bg-[#2b2927] px-1.5 py-px text-[10px] font-bold text-[#c9d1c9]">
           {LEAN_LABEL[positioning.lean]}
         </span>
       </div>
       <p className="mt-1 text-[12px] leading-snug text-[#c9d1c9]">{positioning.detail}</p>
-      <p className="mt-0.5 text-[10px] leading-snug text-[#646c64]">
+      <p className="mt-0.5 text-[10px] leading-snug text-[#8b938b]">
         Who is paying to hold — not a head count. Open longs and shorts are always equal in size.
       </p>
     </div>
@@ -113,7 +122,7 @@ export function LiquidationPanel({
       <div className={className}>
         {header}
         <p className="mt-2 text-[12px] text-[#8b938b]">Building the liquidation estimate…</p>
-        <div className="mt-2 h-2 animate-pulse rounded-full bg-[#1e221e]" />
+        <div className="mt-2 h-2 animate-pulse rounded-full bg-[#2b2927]" />
       </div>
     );
   }
@@ -153,7 +162,9 @@ export function LiquidationPanel({
       <p className="mt-2 text-[13px] font-semibold leading-snug text-white">{headline}</p>
       <p className="mt-1 text-[12px] leading-snug text-[#c9d1c9]">{detail}</p>
 
-      {/* Two-sided bar: long pool (below price) left, short pool (above) right. */}
+      {/* Two-sided bar: long pool (below price) left in green, short pool
+          (above) right in red. A light fill inside a solid edge of the same
+          hue, like the heat card's bar. */}
       <div className="mt-3">
         <div className="flex items-end justify-between gap-2 text-[11px] tabular-nums">
           <span className="min-w-0">
@@ -172,12 +183,18 @@ export function LiquidationPanel({
         <div
           role="img"
           aria-label={`Estimated long liquidations below price ${formatUsd(map.longUsd)}, estimated short liquidations above price ${formatUsd(map.shortUsd)}`}
-          className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#1e221e]"
+          className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#2b2927]"
         >
           {total > 0 && (
             <>
-              <span style={{ width: `${longShare}%`, backgroundColor: LONG_COLOR }} />
-              <span style={{ width: `${100 - longShare}%`, backgroundColor: SHORT_COLOR }} />
+              <span
+                className="rounded-full border"
+                style={{ width: `${longShare}%`, borderColor: LONG_COLOR, backgroundColor: `${LONG_COLOR}3d` }}
+              />
+              <span
+                className="rounded-full border"
+                style={{ width: `${100 - longShare}%`, borderColor: SHORT_COLOR, backgroundColor: `${SHORT_COLOR}3d` }}
+              />
             </>
           )}
         </div>
@@ -187,7 +204,7 @@ export function LiquidationPanel({
       </div>
 
       {/* Largest clusters, laid out as a price ladder around the mark. */}
-      <div className={cn(WELL, "mt-3 overflow-hidden bg-[#0e100e]")}>
+      <div className={cn(WELL, "mt-3 overflow-hidden bg-[#1c1b19]")}>
         <p className="px-2 pt-1.5 text-[10px] text-[#8b938b]">
           <span style={{ color: SHORT_COLOR }}>Short liquidations</span> · largest estimated clusters within{" "}
           {map.windowPct}% above
@@ -199,9 +216,9 @@ export function LiquidationPanel({
             ))}
           </ul>
         ) : (
-          <p className="px-2 py-1 text-[11px] text-[#646c64]">None within {map.windowPct}% in the estimate.</p>
+          <p className="px-2 py-1 text-[11px] text-[#8b938b]">None within {map.windowPct}% in the estimate.</p>
         )}
-        <div className="flex items-center justify-between border-y border-[#232723] bg-[#151815] px-2 py-1 text-[11px] tabular-nums">
+        <div className="flex items-center justify-between border-y border-[#35322e] bg-[#232220] px-2 py-1 text-[11px] tabular-nums">
           {/* The mark the estimate was built on. It is refreshed once price
               drifts ~0.05%, so it can trail a live header price by that much. */}
           <span className="text-[#8b938b]" title="The mark price this estimate was built on.">
@@ -220,24 +237,26 @@ export function LiquidationPanel({
             ))}
           </ul>
         ) : (
-          <p className="px-2 py-1 text-[11px] text-[#646c64]">None within {map.windowPct}% in the estimate.</p>
+          <p className="px-2 py-1 text-[11px] text-[#8b938b]">None within {map.windowPct}% in the estimate.</p>
         )}
       </div>
 
       {positioningBlock}
 
-      <div className="mt-3 border-t border-[#232723] pt-2">
+      <div className="mt-3 border-t border-[#35322e] pt-2">
         <button
           type="button"
           aria-expanded={open}
+          // Only while the region exists: it is not in the page when closed.
+          aria-controls={open ? methodId : undefined}
           onClick={() => setOpen((v) => !v)}
-          className="flex w-full items-center justify-between gap-2 text-left text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white"
+          className="flex w-full items-center justify-between gap-2 rounded text-left text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
         >
           How this is estimated
-          <ChevronDown className={cn("h-3.5 w-3.5 transition-transform duration-150", open && "rotate-180")} />
+          <ChevronDown aria-hidden className={cn("h-3.5 w-3.5 transition-transform duration-150", open && "rotate-180")} />
         </button>
         {open && (
-          <div className="animate-sigma-overlay-in mt-2 space-y-1.5 text-[11px] leading-snug text-[#8b938b]">
+          <div id={methodId} className="animate-sigma-overlay-in mt-2 space-y-1.5 text-[11px] leading-snug text-[#8b938b]">
             <p className="text-[#c9d1c9]">{NO_FEED}</p>
             <ul className="list-disc space-y-1 pl-4">
               {map.assumptions.map((a) => (

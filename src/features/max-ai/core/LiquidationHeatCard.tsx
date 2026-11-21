@@ -1,11 +1,13 @@
 "use client";
 // The liquidation card: WHERE the estimated liquidation clusters sit, at
 // which prices, and how the long side compares with the short side for the
-// selected range (24H / 1W / 1M). Always visible, top to bottom: the header,
+// selected range (24H / 1W / 1M). Always visible, top to bottom: the ticker
+// being analysed (when the caller names it), the header,
 // the source line (and its amber fallback notice), the headline (the long and
 // short liquidation figures large, their ratio in words small and grey
 // under them), a simplified map (one bar per cluster — price up the
-// side, time left to right, brightness for notional) and a one-line reading
+// side, time left to right, a translucent fill and a solid edge whose
+// strength follows notional) and a one-line reading
 // of the highlighted group. Folded behind ONE disclosure, "Clusters and
 // method" (closed by default, remembered in localStorage): the full reading,
 // the lists of clusters a reader quotes from, coverage, the legend, the
@@ -36,6 +38,11 @@
 // anything observed liquidations, never draw empty axes as if they were data
 // (loading / unavailable / nothing-in-frame are said in words), never tell
 // anything apart by colour alone (sides are named, figures are printed),
+// never colour the long side anything but green or the short side anything
+// but red (founder, 2026-11-21: longs green, shorts red, in every view), never
+// bring back a square or dot swatch for a side (the side is carried by the
+// side's WORD, printed in the side's colour), never fill a bar so heavily
+// that a label or the price line over it is hard to read,
 // never change height between ranges or states, never read window, storage
 // or the clock while rendering, and never word anything as an instruction:
 // detection, not advice.
@@ -53,7 +60,8 @@ import {
 } from "react";
 import { ChevronDown, TriangleAlert } from "lucide-react";
 import { cn } from "../host";
-import { COLOR, INPUT, MICRO, PILL_OFF, PILL_ON, PILL_TRACK, WELL } from "../tokens";
+import { COLUMN, COLUMN_WELL } from "../../perps/columnTheme";
+import { MICRO, PILL_OFF } from "../tokens";
 import {
   LIQ_EXCHANGES,
   LIQ_RANGES,
@@ -86,6 +94,22 @@ const COINGLASS_MODEL =
 const SizeFormat = createContext<(n: number) => string>(formatDollars);
 const formatIntensity = (n: number) => formatDollars(n).replace("$", "");
 const ATTRIBUTION = "Data Source: CoinGlass";
+
+// ── Surfaces ─────────────────────────────────────────────────────────────────
+// This card sits in the perps tab's right column, whose surfaces are one warm
+// charcoal family (perps/columnTheme.ts). The house PILL_TRACK / PILL_ON /
+// INPUT are green-black, so their charcoal twins live here: same shape, the
+// column's surface. Literal hex in the class strings because Tailwind only
+// sees whole class names. Text colours and the accents are the house ones.
+const WELL = COLUMN_WELL;
+const PILL_TRACK = "inline-flex items-center gap-1 rounded-xl border border-[#35322e] bg-[#1c1b19] p-1";
+const PILL_ON = "bg-[#2b2927] text-white";
+const INPUT =
+  "h-9 w-full rounded-lg border border-[#35322e] bg-[#2b2927] px-2.5 text-[13px] tabular-nums text-white placeholder:text-[#646c64] focus:border-green-400/50 focus:outline-none";
+/** One side's text colour: longs green, shorts red. Always on the side's own
+ *  word or on a figure that sits next to it — never the only thing that says
+ *  which side it is. */
+const SIDE_TEXT: Record<HeatCluster["side"], string> = { long: "text-[#4ade80]", short: "text-[#fb7185]" };
 /** Where the one disclosure's open state is remembered. Read in an effect,
  *  never while rendering. */
 const DETAILS_KEY = "maxai:liq-details-open";
@@ -105,6 +129,10 @@ const GUTTER_W = 118;
 const LEADER_W = 8;
 /** One gutter label line. */
 const LABEL_H = 12;
+/** The ticker line at the very top of the card, when the caller names the
+ *  market: one line of this height plus TICKER_GAP under it, in every state. */
+const TICKER_H = 20;
+const TICKER_GAP = 6;
 /** One row of the cluster list. */
 const ROW_H = 20;
 /** A bar is this thick at least wherever there is room, so a half-percent
@@ -112,7 +140,7 @@ const ROW_H = 20;
 const MIN_BAR = 5;
 /** Where groups crowd (a month's frame is a pixel or two per band) their
  *  bars are thinned, a pixel at a time, down to this — and no further: a
- *  thinner bar could not carry its brightness. */
+ *  thinner bar would be two edges with no fill between them. */
 const THIN_BAR = 3;
 /** Clear space kept between bars that share any stretch of time, so two
  *  groups never read as one. Always kept; a bar that cannot have it is left
@@ -127,33 +155,53 @@ const MAX_OFF = 3;
  *  across the line would say the opposite. */
 const MARK_WALL = 1;
 
-// ── Brightness ───────────────────────────────────────────────────────────────
-/** One hue per side — the same two the ratio bar uses — and BRIGHTNESS for
- *  estimated notional: opacity runs from BRIGHT_MIN (a group of next to
- *  nothing) to 1 (the largest STANDING group shown) along
- *  sqrt(usd / largest standing group). The square root because notional is
- *  heavy-tailed: on a linear scale one group is bright and the rest are
- *  invisible. The top of the scale is the largest standing group, not the
- *  largest group of any kind: an already-reached group is only an outline,
- *  and if it set the scale no solid bar would ever reach "bright". The scale
- *  starts at zero rather than at the smallest group so that two groups of
- *  nearly the same size are nearly the same brightness. It is shared by both
- *  sides, so a bright bar above price and one below hold similar notional.
- *  The side itself is never carried by the hue alone: long liquidations sit
- *  below price, shorts above, and the list names them. */
+// ── Colour and brightness ────────────────────────────────────────────────────
+/** One hue per side — LONGS GREEN, SHORTS RED, the same two the headline, the
+ *  ratio bar and the lists use — and BRIGHTNESS for estimated notional. A bar
+ *  is a TRANSLUCENT fill (FILL_MIN to FILL_MAX) inside a thin solid edge of
+ *  the same hue (EDGE_MIN to 1): the fill is kept light so the price line,
+ *  the edge prices and anything else drawn over a bar read clearly, and the
+ *  edge keeps the bar's shape and carries most of the brightness. Both run
+ *  along sqrt(usd / largest STANDING group shown). The square root because
+ *  notional is heavy-tailed: on a linear scale one group is bright and the
+ *  rest are invisible. The top of the scale is the largest standing group,
+ *  not the largest group of any kind: an already-reached group is only a
+ *  dashed outline, and if it set the scale no standing bar would ever reach
+ *  "bright". The scale starts at zero rather than at the smallest group so
+ *  that two groups of nearly the same size are nearly the same brightness. It
+ *  is shared by both sides, so a bright bar above price and one below hold
+ *  similar notional. The side itself is never carried by the hue alone: long
+ *  liquidations sit below price, shorts above, and the list names them.
+ *  FILL_MAX must never be raised past ~0.28: above it the bars start to hide
+ *  what is drawn over them, which is what the founder asked to be fixed. */
 const SIDE_RGB: Record<HeatCluster["side"], readonly [number, number, number]> = {
-  long: [251, 113, 133], // #fb7185
-  short: [74, 222, 128], // #4ade80
+  long: [74, 222, 128], // #4ade80
+  short: [251, 113, 133], // #fb7185
 };
-const BRIGHT_MIN = 0.28;
+const FILL_MIN = 0.18;
+const FILL_MAX = 0.28;
+const EDGE_MIN = 0.5;
+/** 0 (a group of next to nothing) to 1 (the largest group on the scale). */
 const brightness = (usd: number, largest: number) =>
-  largest > 0 && usd > 0 ? BRIGHT_MIN + (1 - BRIGHT_MIN) * Math.sqrt(Math.min(1, usd / largest)) : BRIGHT_MIN;
+  largest > 0 && usd > 0 ? Math.sqrt(Math.min(1, usd / largest)) : 0;
+const fillAlpha = (b: number) => FILL_MIN + (FILL_MAX - FILL_MIN) * b;
+const edgeAlpha = (b: number) => EDGE_MIN + (1 - EDGE_MIN) * b;
 const rgba = (side: HeatCluster["side"], alpha: number) => {
   const [r, g, b] = SIDE_RGB[side];
   return `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
 };
+/** The well the map is drawn on, as numbers: the legend's ramp is the bar's
+ *  translucent fill worked out OVER this colour, so that an edge gradient can
+ *  sit behind it without showing through. */
+const WELL_RGB = [0x1c, 0x1b, 0x19] as const; // COLUMN.bg
+const over = (side: HeatCluster["side"], alpha: number) => {
+  const mix = SIDE_RGB[side].map((v, i) => Math.round(v * alpha + WELL_RGB[i] * (1 - alpha)));
+  return `rgb(${mix[0]},${mix[1]},${mix[2]})`;
+};
+/** The legend's picture of the scale: the same fill and the same edge as the
+ *  bars, dim on the left and bright on the right. */
 const legendRamp = (side: HeatCluster["side"]) =>
-  `linear-gradient(to right, ${rgba(side, BRIGHT_MIN)}, ${rgba(side, 1)})`;
+  `linear-gradient(to right, ${over(side, FILL_MIN)}, ${over(side, FILL_MAX)}) padding-box, linear-gradient(to right, ${rgba(side, EDGE_MIN)}, ${rgba(side, 1)}) border-box`;
 
 // ── Words and numbers ────────────────────────────────────────────────────────
 /** Short price: no cents on four-digit prices. Fixed locale, so it reads the
@@ -245,13 +293,13 @@ function tryStack(slots: Slot[], yOf: (p: number) => number, a: number, b: numbe
   for (let i = 0; i + 1 < n; i += 1) {
     const up = slots[i];
     const dn = slots[i + 1];
-    const over = up.bottom + BAR_GAP - dn.top;
-    if (over <= 0) continue;
+    const overlap = up.bottom + BAR_GAP - dn.top;
+    if (overlap <= 0) continue;
     const spareUp = Math.max(0, up.bottom - up.top - up.min);
     const spareDn = Math.max(0, dn.bottom - dn.top - dn.min);
-    const giveUp = Math.min(spareUp, Math.max(over / 2, over - spareDn));
+    const giveUp = Math.min(spareUp, Math.max(overlap / 2, overlap - spareDn));
     up.bottom -= giveUp;
-    dn.top += Math.min(spareDn, over - giveUp);
+    dn.top += Math.min(spareDn, overlap - giveUp);
   }
   // Still more bar than room: take the excess from whatever is above the
   // minimums, in proportion. The first line of this function guarantees
@@ -505,27 +553,38 @@ function draw(
     const bh = b.bottom - b.top;
     const c = b.cluster;
     if (c.standing) {
-      ctx.fillStyle = rgba(c.side, brightness(c.usd, largest));
+      // A light fill inside a solid edge of the same hue: what is drawn over
+      // the bar stays readable, and the edge keeps the bar's shape.
+      const bright = brightness(c.usd, largest);
+      ctx.fillStyle = rgba(c.side, fillAlpha(bright));
       roundedRect(ctx, x0, b.top, x1 - x0, bh);
       ctx.fill();
-    } else {
-      // Price already reached this group: hollow and dim, so it reads as
-      // swept rather than as notional resting there now.
-      ctx.fillStyle = rgba(c.side, 0.07);
-      roundedRect(ctx, x0, b.top, x1 - x0, bh);
-      ctx.fill();
-      // Its outline has a scale of its own (dim to less dim), so a large
-      // reached group neither sets nor reaches the solid bars' "bright".
-      ctx.strokeStyle = rgba(c.side, 0.25 + 0.3 * brightness(c.usd, largestAny));
+      ctx.setLineDash([]);
+      ctx.strokeStyle = rgba(c.side, edgeAlpha(bright));
       ctx.lineWidth = 1;
       roundedRect(ctx, x0 + 0.5, b.top + 0.5, x1 - x0 - 1, bh - 1);
       ctx.stroke();
+    } else {
+      // Price already reached this group: all but hollow, dim and DASHED, so
+      // it reads as swept rather than as notional resting there now — and is
+      // told from a standing bar by its line, not by its dimness alone.
+      ctx.fillStyle = rgba(c.side, 0.05);
+      roundedRect(ctx, x0, b.top, x1 - x0, bh);
+      ctx.fill();
+      // Its outline has a scale of its own (dim to less dim), so a large
+      // reached group neither sets nor reaches the standing bars' "bright".
+      ctx.setLineDash([3, 2]);
+      ctx.strokeStyle = rgba(c.side, 0.3 + 0.25 * brightness(c.usd, largestAny));
+      ctx.lineWidth = 1;
+      roundedRect(ctx, x0 + 0.5, b.top + 0.5, x1 - x0 - 1, bh - 1);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
     hits.push({ id: c.id, x0, x1, top: b.top, bottom: b.bottom });
   }
 
-  // The price path. A dark underlay first so the white line stays readable
-  // where it crosses the brightest bars.
+  // The price path. An underlay in the well's own colour first so the white
+  // line stays readable where it crosses a bar's edge.
   const trace = () => {
     ctx.beginPath();
     heat.closes.forEach((p, c) => {
@@ -537,7 +596,7 @@ function draw(
   };
   ctx.lineJoin = "round";
   ctx.setLineDash([]);
-  ctx.strokeStyle = "rgba(14,16,14,0.85)";
+  ctx.strokeStyle = "rgba(28,27,25,0.85)"; // COLUMN.bg
   ctx.lineWidth = 3;
   trace();
   ctx.strokeStyle = "#ffffff";
@@ -561,7 +620,7 @@ function draw(
   if (on) {
     const bw = on.x1 - on.x0;
     const bh = on.bottom - on.top;
-    ctx.strokeStyle = COLOR.page;
+    ctx.strokeStyle = COLUMN.bg;
     ctx.lineWidth = 3;
     roundedRect(ctx, on.x0 - 1, on.top - 1, bw + 2, bh + 2);
     ctx.stroke();
@@ -574,16 +633,17 @@ function draw(
 }
 
 // ── One row of the list ──────────────────────────────────────────────────────
+/** No swatch: the side is the heading over the list (a word, in the side's
+ *  colour) and the row's own price, printed in that colour too. The size is
+ *  the printed "est." figure; how bright a group is stays on the map. */
 function ClusterRow({
   cluster,
-  largest,
   active,
   pinned,
   onPoint,
   onPin,
 }: {
   cluster: HeatCluster;
-  largest: number;
   active: boolean;
   pinned: boolean;
   onPoint: (id: string | null) => void;
@@ -606,16 +666,11 @@ function ClusterRow({
           "flex w-full items-center gap-1.5 rounded px-1 text-left text-[11px] tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white",
           // The highlight is a white inner line as well as a fill, so it does
           // not depend on telling two dark greys apart.
-          active ? "bg-[#1e221e] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.75)]" : "hover:bg-[#1e221e]"
+          active ? "bg-[#2b2927] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.75)]" : "hover:bg-[#2b2927]"
         )}
         style={{ height: ROW_H }}
       >
-        {/* The bar's own colour on the map's own background, so the swatch
-            and the bar are the same brightness. */}
-        <span aria-hidden className="h-2 w-2 shrink-0 overflow-hidden rounded-[2px] bg-[#0e100e]">
-          <span className="block h-full w-full" style={{ backgroundColor: rgba(cluster.side, brightness(cluster.usd, largest)) }} />
-        </span>
-        <span className="shrink-0 font-bold text-white">{axisPrice(cluster.price)}</span>
+        <span className={cn("shrink-0 font-bold", SIDE_TEXT[cluster.side])}>{axisPrice(cluster.price)}</span>
         <span className="shrink-0 text-[#8b938b]">{distance(cluster.distancePct)}</span>
         <span className="min-w-0 flex-1 truncate text-right text-[#c9d1c9]">est. {formatSize(cluster.usd)}</span>
       </button>
@@ -624,13 +679,13 @@ function ClusterRow({
 }
 
 function ClusterGroup({
-  title,
+  side,
   rows,
   ...rest
 }: {
-  title: string;
+  /** Which side this list is: short groups stand above price, long below. */
+  side: HeatCluster["side"];
   rows: HeatCluster[];
-  largest: number;
   activeId: string | null;
   pinnedId: string | null;
   onPoint: (id: string | null) => void;
@@ -638,12 +693,16 @@ function ClusterGroup({
 }) {
   return (
     <div>
-      <p className="h-4 truncate text-[10px] font-semibold leading-4 text-[#8b938b]">{title}</p>
+      {/* Where it stands in grey, the side's own words in the side's colour. */}
+      <p className="h-4 truncate text-[10px] font-semibold leading-4 text-[#8b938b]">
+        {side === "short" ? "Above price" : "Below price"} ·{" "}
+        <span className={SIDE_TEXT[side]}>est. {side} liquidations</span>
+      </p>
       {/* Room for the most groups a side can have, so the list is the same
           height whichever range is selected. */}
       <ul style={{ height: ROW_H * HEAT_MAX_CLUSTERS_PER_SIDE }}>
         {rows.length === 0 ? (
-          <li className="flex items-center px-1 text-[11px] text-[#646c64]" style={{ height: ROW_H }}>
+          <li className="flex items-center px-1 text-[11px] text-[#8b938b]" style={{ height: ROW_H }}>
             No estimated group standing inside the price range shown
           </li>
         ) : (
@@ -651,7 +710,6 @@ function ClusterGroup({
             <ClusterRow
               key={c.id}
               cluster={c}
-              largest={rest.largest}
               active={rest.activeId === c.id}
               pinned={rest.pinnedId === c.id}
               onPoint={rest.onPoint}
@@ -811,10 +869,10 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
   // level was "reached" — the same care as the visible text, for a reader who
   // hears this instead of seeing it.
   const label = [
-    `Estimated liquidation clusters for ${rangeLong(heat.range)}: price on the vertical axis with higher prices at the top, time left to right, one bar per estimated group, ${
+    `Estimated liquidation clusters for ${rangeLong(heat.range)}: price on the vertical axis with higher prices at the top, time left to right, one bar per estimated group, long-side groups in green and short-side groups in red, ${
       outside
-        ? "brighter bars have more of CoinGlass's model intensity, outlined bars are groups gone from the newest column"
-        : "brighter bars hold more estimated notional, outlined bars are groups price already reached"
+        ? "brighter bars have more of CoinGlass's model intensity, dashed outlines are groups gone from the newest column"
+        : "brighter bars hold more estimated notional, dashed outlines are groups price already reached"
     }, the solid line is the closing price and the dashed line is the mark at ${axisPrice(heat.markPx)}.`,
     `Estimated liquidation ${outside ? "intensity" : "notional"}, long side against short side: ${ratioSaid}.`,
     `Estimated long liquidations ${formatSize(heat.longUsd)}, estimated short liquidations ${formatSize(heat.shortUsd)}.`,
@@ -834,11 +892,14 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
   // in full inside the disclosure.
   let readout = "No group selected. Pointing at a bar or a row reads one group; so do the arrow keys on the map.";
   let brief = "Point at or tap a bar to read one group.";
+  // The side's words at the head of the brief line, printed in its colour.
+  let briefSide: { side: HeatCluster["side"]; words: string } | null = null;
   if (active) {
     const side = active.side === "long" ? "Est. long liquidations" : "Est. short liquidations";
     const from = timeLabel(heat.times[Math.min(heat.times.length - 1, Math.max(0, active.startCol))], clock);
     const until = timeLabel(heat.times[Math.min(heat.times.length - 1, Math.max(0, active.endCol))], clock);
-    brief = `${side} ${axisPrice(active.price)} · est. ${formatSize(active.usd)} · ${
+    briefSide = { side: active.side, words: side };
+    brief = `${axisPrice(active.price)} · est. ${formatSize(active.usd)} · ${
       active.standing ? "standing" : `${outside ? "gone" : "reached"} ${timeLabel(heat.times[Math.min(heat.times.length - 1, Math.max(0, active.endCol))], false)}`
     }`;
     readout = `${side} · ${axisPrice(active.low)} to ${axisPrice(active.high)} · est. ${formatSize(active.usd)} · ${outside ? "on the map" : "traded"} from ${from} · ${
@@ -858,7 +919,7 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
             : `${sweptLong + sweptShort === 1 ? "was" : "were"} reached by price inside this range.`
         } ${
           sweptOff === 0
-            ? "Outlined on the map, not listed."
+            ? "Dashed outlines on the map, not listed."
             : `Not listed; ${sweptLong + sweptShort - sweptOff} of ${sweptLong + sweptShort} have room on the map as outlines.`
         }`
       : outside
@@ -875,12 +936,12 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
           ? `The groups shown hold ${share(coverage.short)} of the estimated short side. Nothing estimated on the long side.`
           : "Nothing is estimated standing on either side.";
 
-  const EDGE = "pointer-events-none absolute left-1 rounded-sm bg-[#0e100e]/80 px-0.5 text-[10px] leading-none tabular-nums";
-  const listProps = { largest, activeId, pinnedId, onPoint: point, onPin: togglePin };
+  const EDGE = "pointer-events-none absolute left-1 rounded-sm bg-[#1c1b19]/80 px-0.5 text-[10px] leading-none tabular-nums";
+  const listProps = { activeId, pinnedId, onPoint: point, onPin: togglePin };
   return (
     <>
       <div className="flex">
-        <div ref={boxRef} className={cn(WELL, "relative min-w-0 flex-1 overflow-hidden bg-[#0e100e]")} style={{ height: MAP_H + 2 }}>
+        <div ref={boxRef} className={cn(WELL, "relative min-w-0 flex-1 overflow-hidden bg-[#1c1b19]")} style={{ height: MAP_H + 2 }}>
           <canvas
             ref={canvasRef}
             role="img"
@@ -960,7 +1021,9 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
               )}
               style={{ left: LEADER_W + 2, top: r2(y + 1 - LABEL_H / 2), height: LABEL_H, lineHeight: `${LABEL_H}px` }}
             >
-              <span className={box.cluster.id === activeId ? "font-semibold" : "text-[#c9d1c9]"}>{axisPrice(box.cluster.price)}</span>{" "}
+              {/* The price in its side's colour (green below the mark, red
+                  above it); white while it is the highlighted group. */}
+              <span className={box.cluster.id === activeId ? "font-semibold" : SIDE_TEXT[box.cluster.side]}>{axisPrice(box.cluster.price)}</span>{" "}
               est. {formatSize(box.cluster.usd)}
             </span>
           ))}
@@ -968,7 +1031,7 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
       </div>
       {/* The time edge under the map; under the gutter, how many labels did
           not fit (they are in the list inside the disclosure). */}
-      <div className="mt-1 flex h-3.5 items-center text-[10px] leading-none tabular-nums text-[#646c64]">
+      <div className="mt-1 flex h-3.5 items-center text-[10px] leading-none tabular-nums text-[#8b938b]">
         <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 whitespace-nowrap">
           <span className="shrink-0">{timeLabel(heat.times[0], heat.range === "24h")}</span>
           <span className="flex min-w-0 items-center gap-1">
@@ -988,6 +1051,7 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
       <p aria-live="polite" title={readout} className="mt-1 h-[15px] text-[10px] leading-[15px] tabular-nums text-[#c9d1c9]">
         <span className="sr-only">{readout}</span>
         <span aria-hidden className="block truncate">
+          {briefSide && <span className={SIDE_TEXT[briefSide.side]}>{briefSide.words} </span>}
           {brief}
         </span>
       </p>
@@ -1002,8 +1066,8 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
             {readout}
           </p>
           <div className="mt-2 space-y-2" style={{ height: LIST_H }}>
-            <ClusterGroup title="Above price · est. short liquidations" rows={above} {...listProps} />
-            <ClusterGroup title="Below price · est. long liquidations" rows={below} {...listProps} />
+            <ClusterGroup side="short" rows={above} {...listProps} />
+            <ClusterGroup side="long" rows={below} {...listProps} />
           </div>
           <p className="mt-2 min-h-[30px] text-[10px] leading-[15px] tabular-nums text-[#8b938b]">{coverageLine}</p>
           {/* Three lines: the longest wording of this sentence at a 280px column. */}
@@ -1024,7 +1088,7 @@ function ViewPlaceholder({ loading, text, open, toggle }: { loading: boolean; te
         className={cn(
           WELL,
           "flex items-center justify-center px-3 text-center text-[12px] leading-snug",
-          loading ? "animate-pulse bg-[#1e221e] text-[#8b938b]" : "bg-[#0e100e] text-[#c9d1c9]"
+          loading ? "animate-pulse bg-[#2b2927] text-[#8b938b]" : "bg-[#1c1b19] text-[#c9d1c9]"
         )}
         style={{ height: MAP_H + 2 }}
       >
@@ -1037,7 +1101,7 @@ function ViewPlaceholder({ loading, text, open, toggle }: { loading: boolean; te
         <>
           <div aria-hidden className="mt-2 h-[45px]" />
           <div aria-hidden className="mt-2" style={{ height: LIST_H }}>
-            {loading && <div className="h-full animate-pulse rounded-lg bg-[#1e221e]" />}
+            {loading && <div className="h-full animate-pulse rounded-lg bg-[#2b2927]" />}
           </div>
           <div aria-hidden className="mt-2 min-h-[30px]" />
           <div aria-hidden className="min-h-[45px]" />
@@ -1060,18 +1124,14 @@ function ViewPlaceholder({ loading, text, open, toggle }: { loading: boolean; te
  *  280px: an overrun cuts the word "shorts" silently. */
 const FIGURE_SIZE = "[font-size:clamp(15px,9.26cqw_-_7.8px,21px)]";
 
-/** One side of the headline: the figure large and white, then the side's
- *  name small. The side colour is only the small square beside the WORD — the
- *  word names the side, the figure stays white so it is legible. */
-function SideFigure({ figure, word, dot }: { figure: string; word: string; dot: string }) {
+/** One side of the headline: the figure large, then the side's name small —
+ *  BOTH in the side's colour (green for longs, red for shorts). No square or
+ *  dot beside the word: the word names the side and the colour repeats it. */
+function SideFigure({ figure, word, side }: { figure: string; word: string; side: HeatCluster["side"] }) {
   return (
     <>
-      <span className={cn("font-bold leading-none tabular-nums text-white", FIGURE_SIZE)}>{figure}</span>
-      {/* The square is placed, not flowed, so the word keeps the figure's baseline. */}
-      <span className="relative pl-2 text-[11px] leading-none text-[#c9d1c9]">
-        <span aria-hidden className="absolute left-0 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-[1px]" style={{ backgroundColor: dot }} />
-        {word}
-      </span>
+      <span className={cn("font-bold leading-none tabular-nums", SIDE_TEXT[side], FIGURE_SIZE)}>{figure}</span>
+      <span className={cn("text-[11px] font-semibold leading-none", SIDE_TEXT[side])}>{word}</span>
     </>
   );
 }
@@ -1079,7 +1139,9 @@ function SideFigure({ figure, word, dot }: { figure: string; word: string; dot: 
 /** The headline: the two liquidation figures for the heat in hand — longs
  *  first, shorts second, large — then their ratio in words, small and grey,
  *  on its own line under them, then a caption naming what they are and the
- *  range, then the same two numbers as a proportional bar.
+ *  range, then the same two numbers as a proportional bar: longs on the left
+ *  in green, shorts on the right in red, each a translucent fill inside a
+ *  solid edge like the bars on the map.
  *
  *  No state of its own and nothing memoised: every figure is read off `heat`
  *  on each render, a new range is a new heat, so 24H / 1W / 1M each print
@@ -1116,9 +1178,9 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
       <p className="flex h-7 items-baseline gap-x-1 overflow-hidden whitespace-nowrap pt-[3px] [container-type:inline-size]">
         {heat ? (
           <>
-            <SideFigure figure={formatSize(heat.longUsd)} word="longs" dot={COLOR.rose} />
+            <SideFigure figure={formatSize(heat.longUsd)} word="longs" side="long" />
             <span className="text-[11px] leading-none text-[#8b938b]">vs</span>
-            <SideFigure figure={formatSize(heat.shortUsd)} word="shorts" dot={COLOR.up} />
+            <SideFigure figure={formatSize(heat.shortUsd)} word="shorts" side="short" />
           </>
         ) : (
           <>
@@ -1140,14 +1202,14 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
       <p className="h-[14px] truncate text-[10px] leading-[14px] text-[#8b938b]">
         {what} · {rangeShort(range)}
       </p>
-      <div role="img" aria-label={barName} className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#0e100e]">
+      <div role="img" aria-label={barName} className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#1c1b19]">
         {heat && total > 0 ? (
           <>
-            {longPct > 0 && <span className="h-full rounded-full bg-[#fb7185]" style={{ width: `${longPct}%` }} />}
-            {longPct < 100 && <span className="h-full min-w-0 flex-1 rounded-full bg-[#4ade80]" />}
+            {longPct > 0 && <span className="h-full rounded-full border border-[#4ade80] bg-[#4ade80]/[0.24]" style={{ width: `${longPct}%` }} />}
+            {longPct < 100 && <span className="h-full min-w-0 flex-1 rounded-full border border-[#fb7185] bg-[#fb7185]/[0.24]" />}
           </>
         ) : (
-          <span className="h-full w-full rounded-full bg-[#1e221e]" />
+          <span className="h-full w-full rounded-full bg-[#2b2927]" />
         )}
       </div>
       {/* Sized for the longest sentence at a 280px column. */}
@@ -1248,7 +1310,7 @@ function SourceExtras({ extras, live }: { extras: LiqExtras | null; live: boolea
   const FIGURE = "text-[13px] font-bold leading-5 tabular-nums text-white";
   const WHAT = "text-[11px] leading-[15px] text-[#8b938b]";
   return (
-    <div className="mt-2 space-y-2 border-t border-[#232723] pt-2">
+    <div className="mt-2 space-y-2 border-t border-[#35322e] pt-2">
       <p className={MICRO}>Also from the source</p>
       <div className={SLOT}>
         <p className={TITLE}>Long / short by accounts</p>
@@ -1290,6 +1352,7 @@ export function LiquidationHeatCard({
   onExchange,
   source,
   extras,
+  symbol,
   className,
 }: {
   heat: LiquidationHeat | null;
@@ -1303,6 +1366,9 @@ export function LiquidationHeatCard({
   source?: LiqSource;
   /** The outside source's own figures; null or absent = none shown. */
   extras?: LiqExtras | null;
+  /** The market being analysed, e.g. "BTC-PERP": printed as the card's first
+   *  line. Absent = no line at all (and no space kept for one). */
+  symbol?: string;
   className?: string;
 }) {
   // The one disclosure. Closed on the server and on first paint; the
@@ -1366,7 +1432,7 @@ export function LiquidationHeatCard({
   // The one disclosure's button. It is handed to the map block, which places
   // it directly under the one-line reading and above the lists it opens.
   const toggle = (
-    <div className="mt-2 border-t border-[#232723] pt-2">
+    <div className="mt-2 border-t border-[#35322e] pt-2">
       <button
         type="button"
         aria-expanded={open}
@@ -1383,6 +1449,18 @@ export function LiquidationHeatCard({
   return (
     <SizeFormat.Provider value={fromCoinglass ? formatIntensity : formatDollars}>
     <div className={className}>
+      {/* The ticker being analysed, first. One line of a set height whatever
+          the state, so a card with a ticker is taller by exactly this line in
+          every range, exchange and state; a card without one has no line. */}
+      {symbol !== undefined && symbol !== "" && (
+        <p
+          className="truncate text-[13px] font-bold tabular-nums text-white"
+          style={{ height: TICKER_H, lineHeight: `${TICKER_H}px`, marginBottom: TICKER_GAP }}
+        >
+          <span className="sr-only">Liquidation levels for </span>
+          {symbol}
+        </p>
+      )}
       {/* The controls drop to their own line when the column is narrow — in
           every state alike, so the height still does not depend on the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
@@ -1394,7 +1472,7 @@ export function LiquidationHeatCard({
                 ? "CoinGlass's own model of where liquidations would sit. Not observed liquidations."
                 : "Modelled from open interest, traded volume and leverage tiers. Not real positions."
             }
-            className="rounded border border-[#2c322c] px-1.5 py-px text-[10px] font-bold uppercase leading-[14px] tracking-wide text-[#8b938b]"
+            className="rounded border border-[#35322e] px-1.5 py-px text-[10px] font-bold uppercase leading-[14px] tracking-wide text-[#8b938b]"
           >
             Estimated
           </span>
@@ -1467,25 +1545,26 @@ export function LiquidationHeatCard({
 
       {open && (
         <div id={detailsId}>
-          {/* Legend: brightness in words as well as colour, and the outline. */}
+          {/* Legend: brightness in words as well as colour, and the outline.
+              Long side's ramp (green) first, short side's (red) second. */}
           <div className="mt-1.5 flex h-3.5 items-center gap-1.5 text-[10px] leading-none text-[#8b938b]">
             <span>dim</span>
             <span aria-hidden className="flex h-1.5 min-w-0 flex-1 gap-0.5">
               <span
-                className="h-full min-w-0 flex-1 rounded-full bg-[#0e100e]"
-                style={drawn ? { backgroundImage: legendRamp("long") } : undefined}
+                className="h-full min-w-0 flex-1 rounded-full border border-transparent bg-[#1c1b19]"
+                style={drawn ? { background: legendRamp("long") } : undefined}
               />
               <span
-                className="h-full min-w-0 flex-1 rounded-full bg-[#0e100e]"
-                style={drawn ? { backgroundImage: legendRamp("short") } : undefined}
+                className="h-full min-w-0 flex-1 rounded-full border border-transparent bg-[#1c1b19]"
+                style={drawn ? { background: legendRamp("short") } : undefined}
               />
             </span>
             <span>bright</span>
           </div>
-          <p className="mt-0.5 min-h-[28px] text-[10px] leading-[14px] text-[#646c64]">
+          <p className="mt-0.5 min-h-[28px] text-[10px] leading-[14px] text-[#8b938b]">
             {fromCoinglass
-              ? "Brightness = CoinGlass's model intensity in the group. Outlined = gone from the newest column."
-              : "Brightness = est. liquidation notional in the group. Outlined = price already reached it."}
+              ? "Brightness = CoinGlass's model intensity in the group. Dashed = gone from the newest column."
+              : "Brightness = est. liquidation notional in the group. Dashed = price already reached it."}
           </p>
 
           {/* Min-height sized for the longest wording at a 280px column, so a
@@ -1498,7 +1577,7 @@ export function LiquidationHeatCard({
               length follows the heat (and there is none while loading), so it
               sits in a box of one set height that scrolls — the open card is
               then the same height for every range, exchange and state. */}
-          <div className="mt-2 border-t border-[#232723] pt-2">
+          <div className="mt-2 border-t border-[#35322e] pt-2">
             <p id={`${detailsId}-how`} className={MICRO}>
               How this is estimated
             </p>
@@ -1527,7 +1606,8 @@ export function LiquidationHeatCard({
                   </li>
                   <li>
                     Brightness follows the square root of a group&apos;s estimated {fromCoinglass ? "size" : "notional"}{" "}
-                    against the largest standing group shown, so small groups stay visible. Bars are kept readable
+                    against the largest standing group shown, so small groups stay visible. Long-side bars are green and
+                    short-side bars red, lightly filled inside a solid edge. Bars are kept readable
                     rather than exact: each is at least {THIN_BAR} pixels thick ({MIN_BAR} where there is room) with{" "}
                     {BAR_GAP} clear pixels between neighbours, so on a wide price range a bar can cover more than its
                     band and sit up to {MAX_OFF} pixels from its price, never across the mark line. A group with no

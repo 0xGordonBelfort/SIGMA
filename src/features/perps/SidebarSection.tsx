@@ -4,16 +4,63 @@
 // never hide a safety control (a kill switch goes in `pinned`, which is always
 // drawn) and it never reads storage during render, so the server and the
 // first client paint agree.
+// It also holds the few class recipes and the focus helper that every file in
+// the column shares, so the column's warm charcoal (columnTheme.ts) is written
+// once: nothing in the right column may fall back to the house green-black
+// surfaces (#0e100e / #151815 / #232723 / #1e221e).
 import { useCallback, useId, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
-import { CARD } from "@/features/max-ai/tokens";
+import { COLUMN_CARD } from "./columnTheme";
 
 /** One heading style for every card in the column, collapsible or not. */
 export const SECTION_TITLE = "text-[12px] font-bold uppercase tracking-[0.08em] text-[#c9d1c9]";
 
 /** The focus ring every control in the column shows for keyboard users. */
 export const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+
+/** The house INPUT (max-ai/tokens.ts) on the column's charcoal: same shape and
+ *  text, COLUMN.tile behind it and COLUMN.border around it. */
+export const COLUMN_INPUT =
+  "h-9 w-full rounded-lg border border-[#35322e] bg-[#2b2927] px-2.5 text-[13px] tabular-nums text-white placeholder:text-[#8b938b] focus:border-green-400/50 focus:outline-none";
+/** The house PILL_TRACK / PILL_ON on the column's charcoal. */
+export const COLUMN_PILL_TRACK =
+  "inline-flex items-center gap-1 rounded-xl border border-[#35322e] bg-[#1c1b19] p-1";
+export const COLUMN_PILL_ON = "bg-[#35322e] text-white";
+/** A quiet secondary button on a column card. */
+export const COLUMN_BUTTON =
+  "border border-[#35322e] bg-[#2b2927] text-[#c9d1c9] transition hover:border-white/20 hover:text-white";
+
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Keeps Tab inside `container` (a modal or an open menu): Tab on the last
+ *  control goes to the first and Shift+Tab on the first goes to the last. Call
+ *  it from a keydown handler; it does nothing for any other key. */
+export function keepTabInside(e: { key: string; shiftKey: boolean; preventDefault: () => void }, container: HTMLElement | null) {
+  if (e.key !== "Tab" || !container) return;
+  const items = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+    (el) => el.getClientRects().length > 0
+  );
+  if (items.length === 0) {
+    e.preventDefault();
+    container.focus();
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  // Focus on the container itself (where a menu's focus lands when it opens)
+  // counts as "before the first control".
+  const outside = active === container || !container.contains(active);
+  if (e.shiftKey && (active === first || outside)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (active === last || outside)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
 
 // Same-tab subscribers. The browser's `storage` event only fires in OTHER
 // tabs, so a toggle here has to tell its own listeners.
@@ -96,7 +143,7 @@ export function SidebarSection({
 }) {
   const bodyId = useId();
   return (
-    <section className={cn(CARD, "min-w-0 p-3", className)}>
+    <section className={cn(COLUMN_CARD, "min-w-0 p-3", className)}>
       <h2>
         <button
           type="button"

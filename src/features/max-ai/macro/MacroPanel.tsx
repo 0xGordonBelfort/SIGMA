@@ -8,7 +8,10 @@
 import { useSyncExternalStore } from "react";
 import { ArrowDown, ArrowUp, CalendarClock, Minus } from "lucide-react";
 import { cn } from "../host";
-import { CARD, COLOR, MICRO, WELL } from "../tokens";
+// The right column's warm charcoal surfaces, not the house green-black: this
+// panel sits in that column.
+import { COLUMN_CARD as CARD, COLUMN_WELL as WELL } from "../../perps/columnTheme";
+import { COLOR, MICRO } from "../tokens";
 import type { IndexQuote, MacroEvent, MacroFeed } from "../core/analysisTypes";
 import type { MacroState } from "./useMacro";
 
@@ -68,7 +71,7 @@ function EventRow({ e, now }: { e: MacroEvent; now: number }) {
           <span className="truncate text-[12px] font-bold text-white">{e.title}</span>
           {e.impact === "major" && (
             <span
-              className="shrink-0 rounded border px-1 text-[9px] font-extrabold uppercase tracking-wider"
+              className="shrink-0 rounded border px-1 text-[10px] font-extrabold uppercase tracking-wider"
               style={{ color: COLOR.warn, borderColor: `${COLOR.warn}55` }}
             >
               Major
@@ -77,7 +80,7 @@ function EventRow({ e, now }: { e: MacroEvent; now: number }) {
           {/* Visible, not only in the tooltip: a tentative date must not
               read like a confirmed one on a touch screen. */}
           {e.note?.includes("tentative") && (
-            <span className="shrink-0 rounded border border-[#2c322c] px-1 text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">
+            <span className="shrink-0 rounded border border-[#35322e] px-1 text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
               Tentative
             </span>
           )}
@@ -175,7 +178,7 @@ export function MacroPanel({
           {now === null ? null : upcoming.length === 0 ? (
             <p className={NOTE}>No upcoming scheduled events in the feed.</p>
           ) : (
-            <ul className={cn(WELL, "divide-y divide-[#232723] bg-[#0e100e]")}>
+            <ul className={cn(WELL, "divide-y divide-[#35322e] bg-[#1c1b19]")}>
               {upcoming.map((e) => (
                 <EventRow key={e.id} e={e} now={now} />
               ))}
@@ -206,7 +209,7 @@ export function MacroPanel({
             {feed.indices && feed.indices.length > 0 && (
               <ul
                 aria-label="ETF and share prices with approximate 24-hour change"
-                className={cn(WELL, "mt-1.5 divide-y divide-[#232723] bg-[#0e100e]")}
+                className={cn(WELL, "mt-1.5 divide-y divide-[#35322e] bg-[#1c1b19]")}
               >
                 {feed.indices.map((q) => (
                   <IndexRow key={q.symbol} q={q} />
