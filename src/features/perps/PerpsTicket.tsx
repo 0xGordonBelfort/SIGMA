@@ -771,7 +771,10 @@ export function PerpsTicket({
           wording already fills two lines for BTC, and a longer coin name or
           size would wrap to a third. The market wording is kept short for
           the same reason. */}
-      <p className="mt-2 min-h-[48px] text-[11px] leading-4 tabular-nums text-[#8b938b]">
+      {/* Two lines, fixed (founder, 2026-11-21: close the gap above Trade).
+          The height is exact, not a minimum, so a third wrapped line at a
+          very narrow column is clipped instead of pushing Trade down. */}
+      <p className="mt-1.5 h-8 overflow-hidden text-[11px] leading-4 tabular-nums text-[#8b938b]">
         {ready ? (
           <>
             Rounds to {contracts} {market.coin} at{" "}
@@ -817,7 +820,7 @@ export function PerpsTicket({
           disables or delays Trade.
           The wrapper around this row and the chips only groups the two
           things that can send; it has no handlers. */}
-      <div className="mt-3" data-senders>
+      <div className="mt-2" data-senders>
       <div className="flex items-center gap-2">
         <button
           type="button"
