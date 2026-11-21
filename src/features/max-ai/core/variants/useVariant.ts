@@ -14,6 +14,9 @@ export const VARIANTS = [
 ] as const;
 export type VariantId = (typeof VARIANTS)[number]["id"];
 
+/** The Dial is the chosen layout; the others stay for comparison. */
+export const DEFAULT_VARIANT: VariantId = 2;
+
 const PARAM = "maxv";
 const KEY = "maxai:variant";
 const EVENT = "maxai:variant-change";
@@ -33,7 +36,7 @@ function read(): VariantId {
   } catch {
     // Storage can be blocked; the default still renders.
   }
-  current = v ?? 1;
+  current = v ?? DEFAULT_VARIANT;
   return current;
 }
 
@@ -55,10 +58,10 @@ function subscribe(cb: () => void) {
   return () => window.removeEventListener(EVENT, cb);
 }
 
-/** The server and the first client paint both draw variant 1; the stored or
- *  URL choice applies right after hydration. */
+/** The server and the first client paint both draw the default; the stored
+ *  or URL choice applies right after hydration. */
 export function useVariant(): VariantId {
-  return useSyncExternalStore(subscribe, read, () => 1 as VariantId);
+  return useSyncExternalStore(subscribe, read, () => DEFAULT_VARIANT);
 }
 
 /** The switcher shows in development, or anywhere the URL carries `maxv`. */

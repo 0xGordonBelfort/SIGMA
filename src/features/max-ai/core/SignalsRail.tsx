@@ -116,8 +116,14 @@ export function SignalsRail({
                       Detected {formatRelative(new Date(d.detectedAt * 1000))}
                     </span>
                   </span>
-                  <span className="flex w-[74px] shrink-0 flex-col items-end gap-1">
+                  <span
+                    className="flex w-[74px] shrink-0 flex-col items-end gap-1"
+                    title={`Rule fit ${fmtConfidence(d.confidence)}. How closely the candles match the pattern's rules. Not a win probability.`}
+                  >
                     <span className="text-[11px] font-bold tabular-nums text-[#c9d1c9]">
+                      <span className="mr-1 text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">
+                        Fit
+                      </span>
                       {fmtConfidence(d.confidence)}
                     </span>
                     <span className="h-1 w-full overflow-hidden rounded-full bg-[#232723]">

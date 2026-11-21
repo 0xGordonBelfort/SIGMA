@@ -7,20 +7,31 @@ import { cn } from "../host";
 import { MICRO } from "../tokens";
 import { ConfidenceWheel } from "./ConfidenceWheel";
 import { Disclaimer } from "./MaxAiToggle";
-import type { Bar, Zone } from "../types";
+import type { Bar, Detection } from "../types";
+import type { LiquidationMap } from "./analysisTypes";
+import { AnalysisSections, type AnalysisInput } from "./AnalysisSections";
 import type { CheckResult } from "./riskCheck";
 import { BannerVariant, DialVariant, LedgerVariant, QuietVariant } from "./variants/PreTradeVariants";
 import { CheckIcon, SoftWarnings } from "./variants/parts";
 import { useVariant } from "./variants/useVariant";
 
 // The chart engine touches the DOM, so it loads on the client only.
-const PreTradeChart = dynamic(() => import("./PreTradeChart"), { ssr: false });
+const AnalysisChart = dynamic(() => import("./AnalysisChart"), { ssr: false });
 
-/** What the card needs to draw its chart. The candles are the host's own
- *  feed; the card holds no data source. */
+/** What the card needs to draw its chart. The candles, the live tick and the
+ *  estimates all come from the host's own feeds; the card holds no source. */
 export interface PreTradeChartInput {
   bars: Bar[];
-  zones?: Zone[];
+  /** Chart patterns to draw on the candles. */
+  detections?: Detection[];
+  /** The ESTIMATED liquidation map, drawn as clusters at the right edge. */
+  liquidation?: LiquidationMap | null;
+  /** Whether the estimate is loading, drawn, or not available. */
+  liquidationState?: "loading" | "ready" | "unavailable";
+  /** Latest mid-price tick. Omit on mock surfaces. */
+  livePrice?: number | null;
+  /** True while the live tick connection is down: the price may be old. */
+  stale?: boolean;
   live?: boolean;
   symbol?: string;
 }
@@ -44,12 +55,15 @@ export function PreTradeCheck({
   compact = false,
   className,
   chart,
+  analysis,
 }: {
   result: CheckResult;
   compact?: boolean;
   className?: string;
   /** Omit to show the card without a chart. */
   chart?: PreTradeChartInput;
+  /** The market-analysis sections under the checks. Omit to show none. */
+  analysis?: AnalysisInput;
 }) {
   // Design review: `?maxv=1..5` or the corner switcher picks the layout. The
   // result is the same in every variant; 1 is the original card below.
@@ -67,9 +81,13 @@ export function PreTradeCheck({
   return (
     <div className={className}>
       {chart && (
-        <PreTradeChart
+        <AnalysisChart
           bars={chart.bars}
-          zones={chart.zones}
+          detections={chart.detections}
+          liquidation={chart.liquidation}
+          liquidationState={chart.liquidationState}
+          stale={chart.stale}
+          livePrice={chart.livePrice}
           live={chart.live}
           symbol={chart.symbol}
           result={result}
@@ -79,6 +97,7 @@ export function PreTradeCheck({
       )}
       <SoftWarnings result={result} className="mb-3" />
       <Body result={result} compact={compact} />
+      {analysis && <AnalysisSections analysis={analysis} className="mt-3" />}
     </div>
   );
 }

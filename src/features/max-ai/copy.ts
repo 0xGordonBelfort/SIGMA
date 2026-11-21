@@ -46,6 +46,9 @@ export const COPY = {
 
 export const KIND_LABEL: Record<DetectionKind, string> = {
   "cup-and-handle": "Cup and handle",
+  "head-and-shoulders": "Head and shoulders",
+  "double-top": "Double top",
+  "double-bottom": "Double bottom",
   "bull-flag": "Bull flag",
   "bear-flag": "Bear flag",
   "bullish-sentiment": "Bullish sentiment",

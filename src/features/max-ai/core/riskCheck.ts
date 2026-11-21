@@ -4,6 +4,7 @@
 // hard: any one failing returns NO TRADE with the single biggest reason. One
 // — size risk — is SOFT: it flags a high-risk ticket and never blocks it.
 import type { Bar } from "../types";
+import { ema, last as lastValue } from "./indicators";
 
 export interface TradeDraft {
   side: "buy" | "sell";
@@ -19,9 +20,11 @@ export type EventImpact = "major" | "minor";
 
 export interface MarketEvent {
   label: string;
+  /** Hours from now; may be fractional. */
   inHours: number;
-  /** major = market-wide macro (a Fed decision, CPI, jobs data). minor =
-   *  one name or one sector (an earnings call, a token unlock). */
+  /** major = a market-wide macro decision. Today the only tracked source is
+   *  the Fed's calendar, so only an FOMC decision arrives as major. minor =
+   *  everything else (a press conference, minutes, an earnings call). */
   impact: EventImpact;
 }
 
@@ -77,8 +80,9 @@ export interface CheckResult {
     entry: number | null;
     stop: number | null;
     target: number | null;
-    /** The 50-candle average the trend check compares against. */
-    trendAvg: number | null;
+    /** The two EMAs the trend check compares, at the latest candle. */
+    ema21: number | null;
+    ema50: number | null;
   };
 }
 
@@ -93,8 +97,9 @@ export const CHECK_WEIGHTS = {
   size: 10,
 } as const;
 
-/** Candles in the trend average. */
-export const TREND_WINDOW = 50;
+/** Trend: the fast and slow EMA periods whose crossover defines it. */
+export const TREND_FAST = 21;
+export const TREND_SLOW = 50;
 /** Size risk: warn when a stopped-out ticket would lose more than this share
  *  of account equity. A warning, never a block. */
 export const RISK_WARN_PCT = 2;
@@ -113,6 +118,7 @@ export const CONFIDENCE_DEFINITION =
 // Biggest-reason order when several hard checks fail.
 const SEVERITY = ["stop", "ratio", "wrong", "trend", "liquidity", "news"];
 
+const inHoursText = (h: number) => (h < 1 ? "in under 1h" : `in ${Math.round(h)}h`);
 const pct = (n: number) => `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`;
 
 export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckResult {
@@ -121,12 +127,18 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
   const last = bars[bars.length - 1]?.close ?? null;
   const entry = draft.type === "market" ? last : draft.price;
 
-  // 1. With or against the trend — last close against the 50-candle average.
-  const window = bars.slice(-TREND_WINDOW);
-  const avg = window.length
-    ? window.reduce((s, b) => s + b.close, 0) / window.length
-    : null;
-  const up = last != null && avg != null && last >= avg;
+  // 1. With or against the trend — the 21 EMA against the 50 EMA. The trend
+  // is up while the fast average is above the slow one and down while it is
+  // below; the crossover is where it flips.
+  const closes = bars.map((b) => b.close);
+  const ema21 = lastValue(ema(closes, TREND_FAST));
+  const ema50 = lastValue(ema(closes, TREND_SLOW));
+  // Two averages within a millionth of each other are level, not a trend —
+  // a dead-flat market must not read as an uptrend.
+  const level =
+    ema21 != null && ema50 != null && Math.abs(ema21 - ema50) <= Math.abs(ema50) * 1e-6;
+  const trendKnown = ema21 != null && ema50 != null && !level;
+  const up = trendKnown && ema21! > ema50!;
   const withTrend = long === up;
 
   // 2. Where I would be wrong — the stop is on the losing side of the entry.
@@ -173,13 +185,14 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
       {
         key: "trend",
         label: "With the trend",
-        pass: avg == null ? null : withTrend,
-        detail:
-          avg == null
-            ? "Not checked — no candles yet."
-            : withTrend
-              ? `Price is ${up ? "above" : "below"} its ${TREND_WINDOW}-candle average.`
-              : `A ${long ? "buy" : "sell"} goes against the ${TREND_WINDOW}-candle trend.`,
+        pass: trendKnown ? withTrend : null,
+        detail: level
+          ? `Not checked — the ${TREND_FAST} and ${TREND_SLOW} EMA are level, so there is no trend to compare.`
+          : !trendKnown
+          ? `Not checked — needs ${TREND_SLOW} candles.`
+          : withTrend
+            ? `The ${TREND_FAST} EMA is ${up ? "above" : "below"} the ${TREND_SLOW} EMA.`
+            : `A ${long ? "buy" : "sell"} goes against the trend: the ${TREND_FAST} EMA is ${up ? "above" : "below"} the ${TREND_SLOW} EMA.`,
       },
       {
         key: "wrong",
@@ -203,7 +216,9 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
         pass: ratio != null && ratio >= 2,
         detail:
           ratio == null
-            ? "Needs a stop and a target to measure."
+            ? reward != null && reward <= 0 && risk != null
+              ? "The target is on the wrong side of the entry."
+              : "Needs a stop and a target to measure."
             : `Reward to risk is ${ratio.toFixed(1)}:1.`,
       },
       {
@@ -215,7 +230,9 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
           riskPct == null
             ? ctx.equity == null
               ? "Not checked — account balance unknown."
-              : "Not checked — needs a size and a stop to measure."
+              : ctx.equity <= 0
+                ? "Not checked — the account balance is zero."
+                : "Not checked — needs a size and a stop to measure."
             : riskPct <= RISK_WARN_PCT
               ? `A stop-out costs ${pct(riskPct)} of your account.`
               : `High risk: a stop-out costs ${pct(riskPct)} of your account, above ${RISK_WARN_PCT}%.`,
@@ -235,16 +252,19 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
       },
       {
         key: "news",
-        label: `No major news in ${NEWS_WINDOW_HOURS}h`,
+        // Named for what is actually tracked. The only scheduled events with
+        // a verified source are the Fed's; a green tick must not imply that
+        // CPI, jobs data or any other news was looked at.
+        label: `No Fed decision in ${NEWS_WINDOW_HOURS}h`,
         pass: ctx.events == null ? null : !major,
         detail:
           ctx.events == null
-            ? "Not checked — no events feed yet."
+            ? "Not checked — the events feed is not connected."
             : major
-              ? `Major event: ${major.label} in ${major.inHours}h.`
+              ? `Major event: ${major.label} ${inHoursText(major.inHours)}.`
               : minor
-                ? `Only minor: ${minor.label} in ${minor.inHours}h.`
-                : `Nothing scheduled in the next ${NEWS_WINDOW_HOURS} hours.`,
+                ? `No Fed decision. Minor: ${minor.label} ${inHoursText(minor.inHours)}. CPI, jobs data and other news are not tracked.`
+                : `No Fed decision in the next ${NEWS_WINDOW_HOURS} hours. CPI, jobs data and other news are not tracked.`,
       },
     ] as Omit<CheckItem, "weight">[]
   ).map((i) => ({ ...i, weight: CHECK_WEIGHTS[i.key as keyof typeof CHECK_WEIGHTS] }));
@@ -272,7 +292,8 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
       entry,
       stop: stopSet ? draft.stop : null,
       target: draft.target != null && draft.target > 0 ? draft.target : null,
-      trendAvg: avg,
+      ema21,
+      ema50,
     },
   };
 }

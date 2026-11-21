@@ -1,0 +1,133 @@
+"use client";
+// The market-analysis half of the pre-trade card: the weighted market read,
+// the estimated liquidation levels and the scheduled catalysts, each in a
+// section that opens and closes. Everything here DESCRIBES the market. None
+// of it changes PASS / NO TRADE and none of it is a trade call.
+import { useEffect, useState, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
+import { cn } from "../host";
+import { MICRO } from "../tokens";
+import type { LiquidationMap, MacroFeed, PositioningSkew } from "./analysisTypes";
+import { LiquidationPanel } from "./LiquidationPanel";
+import { MarketReadPanel } from "./MarketReadPanel";
+import type { MarketRead } from "./marketRead";
+import { MacroPanel } from "../macro/MacroPanel";
+import type { MacroState } from "../macro/useMacro";
+
+export interface AnalysisInput {
+  read: MarketRead;
+  liquidation: {
+    map: LiquidationMap | null;
+    positioning: PositioningSkew | null;
+    state: "loading" | "ready" | "unavailable";
+  };
+  /** Omit on a surface with no macro feed. */
+  macro?: { feed: MacroFeed | null; state: MacroState };
+}
+
+type SectionKey = "read" | "liquidation" | "macro";
+const OPEN_KEY = "maxai:analysis-open";
+const DEFAULT_OPEN: Record<SectionKey, boolean> = { read: true, liquidation: true, macro: false };
+
+function Section({
+  title,
+  summary,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  summary: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section className="border-t border-[#232723]">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex w-full items-center gap-2 py-2 text-left"
+      >
+        <span className={cn(MICRO, "shrink-0")}>{title}</span>
+        <span className="min-w-0 flex-1 truncate text-right text-[11px] font-semibold text-[#c9d1c9]">
+          {open ? "" : summary}
+        </span>
+        <ChevronDown
+          size={13}
+          className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", open && "rotate-180")}
+        />
+      </button>
+      {open && <div className="animate-sigma-overlay-in pb-3">{children}</div>}
+    </section>
+  );
+}
+
+export function AnalysisSections({ analysis, className }: { analysis: AnalysisInput; className?: string }) {
+  const [open, setOpen] = useState(DEFAULT_OPEN);
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(OPEN_KEY);
+      if (raw) setOpen((o) => ({ ...o, ...(JSON.parse(raw) as Partial<Record<SectionKey, boolean>>) }));
+    } catch {
+      // Storage blocked or unreadable: the defaults stand.
+    }
+  }, []);
+  const toggle = (k: SectionKey) =>
+    setOpen((o) => {
+      const next = { ...o, [k]: !o[k] };
+      try {
+        window.localStorage.setItem(OPEN_KEY, JSON.stringify(next));
+      } catch {
+        // The choice still applies for this visit.
+      }
+      return next;
+    });
+
+  const { read, liquidation, macro } = analysis;
+  const liq = liquidation.map;
+  const nextMajor = macro?.feed?.events.find((e) => e.impact === "major" && e.at > Date.now());
+  return (
+    <div className={className}>
+      <Section title="Market read" summary={read.headline} open={open.read} onToggle={() => toggle("read")}>
+        {/* The panel carries its own label; the section header replaces it. */}
+        <MarketReadPanel read={read} hideLabel />
+      </Section>
+      <Section
+        title="Liquidation levels"
+        summary={
+          liq == null
+            ? liquidation.state === "loading"
+              ? "Loading…"
+              : "No estimate"
+            : liq.heavier === "balanced"
+              ? "Estimated: balanced"
+              : `Estimated: heavier ${liq.heavier === "long" ? "below" : "above"} price`
+        }
+        open={open.liquidation}
+        onToggle={() => toggle("liquidation")}
+      >
+        <LiquidationPanel map={liquidation.map} positioning={liquidation.positioning} state={liquidation.state} />
+      </Section>
+      {macro && (
+        <Section
+          title="Scheduled catalysts"
+          summary={
+            macro.state === "loading"
+              ? "Loading…"
+              : macro.state === "error" && !macro.feed
+                ? "Feed not connected"
+                : nextMajor
+                  ? `Next: ${nextMajor.title}`
+                  : "No Fed decision listed"
+          }
+          open={open.macro}
+          onToggle={() => toggle("macro")}
+        >
+          <MacroPanel feed={macro.feed} state={macro.state} />
+        </Section>
+      )}
+    </div>
+  );
+}

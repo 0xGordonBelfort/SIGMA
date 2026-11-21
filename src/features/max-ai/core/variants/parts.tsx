@@ -199,7 +199,7 @@ export function SoftWarnings({ result, className }: { result: CheckResult; class
         </p>
       ))}
       <p className="mt-1 text-[10.5px] text-[#8b938b]">
-        A warning only. You can still place this order.
+        A warning only. It does not block the order.
       </p>
     </div>
   );

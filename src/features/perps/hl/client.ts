@@ -29,6 +29,14 @@ export interface PerpMarket {
   funding: number;
   /** Open interest in USD (contracts × mark). */
   openInterest: number;
+  /** Premium to the oracle as a fraction (0.0005 = 0.05%), or null when the
+   *  venue sends none. Never defaulted to 0: zero is a real reading. */
+  premium: number | null;
+  /** Impact bid / ask — the raw ingredients of the premium. Null when absent. */
+  impactBid: number | null;
+  impactAsk: number | null;
+  /** Key for the market's margin tiers; see fetchMarginTiers. */
+  marginTableId: number;
 }
 
 export interface BookLevel {
@@ -53,7 +61,19 @@ async function info<T>(body: Record<string, unknown>, signal?: AbortSignal): Pro
 }
 
 interface RawMeta {
-  universe: { name: string; szDecimals: number; maxLeverage: number; isDelisted?: boolean }[];
+  universe: {
+    name: string;
+    szDecimals: number;
+    maxLeverage: number;
+    marginTableId?: number;
+    isDelisted?: boolean;
+  }[];
+  marginTables?: [number, RawMarginTable][];
+}
+interface RawMarginTable {
+  description: string;
+  /** `lowerBound` is USDC notional, as a string. */
+  marginTiers: { lowerBound: string; maxLeverage: number }[];
 }
 interface RawCtx {
   funding: string;
@@ -62,7 +82,17 @@ interface RawCtx {
   dayNtlVlm: string;
   oraclePx: string;
   markPx: string;
+  premium?: string | null;
+  /** [impactBid, impactAsk]. */
+  impactPxs?: string[] | null;
 }
+
+/** A venue string as a number, or null when it is absent or not a number. */
+const numOrNull = (v: string | null | undefined): number | null => {
+  if (v == null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
 
 export async function fetchMarkets(signal?: AbortSignal): Promise<PerpMarket[]> {
   const [meta, ctxs] = await info<[RawMeta, RawCtx[]]>({ type: "metaAndAssetCtxs" }, signal);
@@ -83,9 +113,41 @@ export async function fetchMarkets(signal?: AbortSignal): Promise<PerpMarket[]> 
       volume24h: Number(c.dayNtlVlm) || 0,
       funding: Number(c.funding) || 0,
       openInterest: (Number(c.openInterest) || 0) * mark,
+      premium: numOrNull(c.premium),
+      impactBid: numOrNull(c.impactPxs?.[0]),
+      impactAsk: numOrNull(c.impactPxs?.[1]),
+      // Live universes always carry the id. Markets with a single flat tier
+      // use their max leverage AS the id (SOL: maxLeverage 10, id 10), so
+      // that is the venue's own convention, not a guess, if it is ever absent.
+      marginTableId: u.marginTableId ?? u.maxLeverage,
     });
   });
   return out.sort((a, b) => b.volume24h - a.volume24h);
+}
+
+const parseTiers = (t: RawMarginTable | null | undefined) =>
+  (t?.marginTiers ?? [])
+    .map((x) => ({ lowerBound: Number(x.lowerBound), maxLeverage: Number(x.maxLeverage) }))
+    .filter((x) => Number.isFinite(x.lowerBound) && Number.isFinite(x.maxLeverage) && x.maxLeverage > 0)
+    .sort((a, b) => a.lowerBound - b.lowerBound);
+
+/** The margin tiers for one table, lowest notional first. `meta.marginTables`
+ *  lists only the multi-tier tables (ids 50 and up on testnet); most markets
+ *  point at a flat single-tier id that is not in that list, so those are read
+ *  with the `marginTable` request instead. Throws when the venue returns no
+ *  tiers — the caller shows "unavailable", it never assumes a tier. */
+export async function fetchMarginTiers(
+  marginTableId: number,
+  signal?: AbortSignal
+): Promise<{ lowerBound: number; maxLeverage: number }[]> {
+  const meta = await info<RawMeta>({ type: "meta" }, signal);
+  const listed = meta.marginTables?.find(([id]) => id === marginTableId)?.[1];
+  let tiers = parseTiers(listed);
+  if (tiers.length === 0) {
+    tiers = parseTiers(await info<RawMarginTable | null>({ type: "marginTable", id: marginTableId }, signal));
+  }
+  if (tiers.length === 0) throw new Error("HL_MARGIN_TIERS_MISSING");
+  return tiers;
 }
 
 export interface RawCandle {

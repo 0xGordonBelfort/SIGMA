@@ -16,6 +16,9 @@ export interface Bar {
 
 export type DetectionKind =
   | "cup-and-handle"
+  | "head-and-shoulders"
+  | "double-top"
+  | "double-bottom"
   | "bull-flag"
   | "bear-flag"
   | "bullish-sentiment"

@@ -1,8 +1,9 @@
 "use client";
-// Sigma Perps — the body of the Sigma Terminal's Perps tab. READ-ONLY in this
-// pass: live Hyperliquid TESTNET markets, candles, order book, funding and
-// open interest, with the Max AI core (overlay, signals rail, pre-trade check)
-// running on the real candles. No wallet is touched and nothing is signed.
+// Sigma Perps — the body of the Sigma Terminal's Perps tab: live Hyperliquid
+// TESTNET markets, candles, order book, funding and open interest, with the
+// Max AI core (overlay, signals rail, pre-trade check) running on the real
+// candles. Nothing here touches a wallet or signs; the ticket's Confirm is
+// the only path to the testnet order route.
 import { VariantSwitcher } from "@/features/max-ai/core/variants/VariantSwitcher";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
@@ -10,6 +11,9 @@ import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Detection, MaxAiStatus } from "@/features/max-ai/types";
 import { MaxAiProvider, useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
+import { detectPatterns } from "@/features/max-ai/core/patterns";
+import { useMacro } from "@/features/max-ai/macro/useMacro";
+import { INTERVAL_MS } from "./hl/client";
 import { Disclaimer, MaxAiMark, MaxAiToggle } from "@/features/max-ai/core/MaxAiToggle";
 import { SignalsRail } from "@/features/max-ai/core/SignalsRail";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
@@ -25,7 +29,8 @@ import { TestnetOrders } from "./TestnetOrders";
 import { useTestnet } from "./useTestnet";
 
 const COIN_KEY = "sigma:perps:coin";
-const LIVE_DETECTIONS: Detection[] = [];
+/** The detector needs this many closed candles before it can run. */
+const PATTERN_MIN_BARS = 60;
 
 export function PerpsTab() {
   const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
@@ -63,13 +68,32 @@ export function PerpsTab() {
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval);
   const book = useBook(coin);
 
-  // NO DETECTIONS ON LIVE CANDLES (founder 2026-11-18). The only matcher in
-  // the repo is the placeholder in max-ai/core/detect.ts, which places its
-  // templates on the best-scoring window whether or not the pattern is there
-  // — it drew a bull flag inside a downtrend. Until the real Max AI matcher
-  // lands, live markets carry none: no overlay, no rail rows, no pattern
-  // triggers. LIVE_DETECTIONS is the single switch to flip when it does.
-  const detections = LIVE_DETECTIONS;
+  // PATTERNS ON LIVE CANDLES come from the rule-based detector in
+  // max-ai/core/patterns.ts, which returns nothing unless a full rule set is
+  // met (the old placeholder in detect.ts force-fitted templates and stays on
+  // the mock gallery only). It reads CLOSED candles: the forming one is
+  // dropped so a pattern cannot flicker with every tick, and the memo key
+  // changes only when a candle closes.
+  // The venue sends no candle for an interval with no trade yet, so on a quiet
+  // market the last bar is already closed — it is dropped only while its
+  // interval is still running.
+  const lastBar = bars[bars.length - 1];
+  const lastIsForming =
+    lastBar != null && Date.now() / 1000 < lastBar.time + INTERVAL_MS[interval] / 1000;
+  const closedCount = bars.length - (lastIsForming ? 1 : 0);
+  const closedKey = `${coin}:${interval}:${closedCount}:${bars[closedCount - 1]?.time ?? 0}`;
+  const detections: Detection[] = useMemo(
+    () => detectPatterns(bars.slice(0, closedCount)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on closed candles, not on every tick
+    [closedKey]
+  );
+  /** False when there are too few closed candles for the detector to run, so
+   *  "no pattern" is never shown for a chart that was not analysed. */
+  const patternsChecked = closedCount >= PATTERN_MIN_BARS;
+  // One macro feed for the tab. The ticket remounts on every market switch;
+  // held here, the Fed calendar is not refetched and the news check does not
+  // drop to "not checked" each time.
+  const macro = useMacro();
 
   const prices = useMemo(
     () => Object.fromEntries(markets.map((m) => [m.coin, m.markPx])),
@@ -89,20 +113,6 @@ export function PerpsTab() {
     retryMarkets();
     retryCandles();
   }, [retryMarkets, retryCandles]);
-
-  const prefill = useCallback((d: Detection) => {
-    const entry = d.zones.find((z) => z.role === "entry");
-    const exit = d.zones.find((z) => z.role === "exit");
-    if (!entry) return;
-    const mid = (z: { low: number; high: number }) => String(+((z.low + z.high) / 2).toPrecision(5));
-    setTicket((t) => ({
-      ...t,
-      side: d.bias === "bullish" ? "buy" : "sell",
-      type: "limit",
-      price: mid(entry),
-      target: exit ? mid(exit) : t.target,
-    }));
-  }, []);
 
   return (
     <MaxAiProvider detections={detections} status={status} onRetry={retry}>
@@ -246,7 +256,7 @@ export function PerpsTab() {
             <section className={cn(CARD, "p-3")}>
               <OrderBook book={book} coin={coin ?? ""} />
             </section>
-            <SignalsSection onPrefill={prefill} />
+            <SignalsSection patternsChecked={patternsChecked} />
             {market && (
               <section className={cn(CARD, "p-3")}>
                 <PerpsTicket
@@ -254,6 +264,8 @@ export function PerpsTab() {
                   market={market}
                   bars={bars}
                   detections={detections}
+                  patternsChecked={patternsChecked}
+                  macro={macro}
                   book={book}
                   ticket={ticket}
                   onTicket={setTicket}
@@ -284,7 +296,11 @@ export function PerpsTab() {
   );
 }
 
-function SignalsSection({ onPrefill }: { onPrefill: (d: Detection) => void }) {
+// NO "Prefill ticket" ON LIVE MARKETS. Prefill writes a side, a price and a
+// target into the user's ticket from a detected pattern, which is a proposed
+// trade — the opposite of "Detection, not advice." It stays on the mock
+// gallery; whether it may exist on live data is the founder's call.
+function SignalsSection({ patternsChecked }: { patternsChecked: boolean }) {
   const { enabled, detections } = useMaxAi();
   if (!enabled) return null;
   if (detections.length === 0)
@@ -295,17 +311,17 @@ function SignalsSection({ onPrefill }: { onPrefill: (d: Detection) => void }) {
           <Disclaimer />
         </div>
         <p className="mt-2 text-[12px] font-semibold text-white">
-          Detections are off on live markets.
+          {patternsChecked ? "No pattern on this chart right now." : "Not enough closed candles to check for patterns."}
         </p>
         <p className="mt-0.5 text-[11.5px] text-[#8b938b]">
-          They switch on here when the Max AI pattern matcher is ready. Demo detections stay on
-          the mock charts only.
+          The detector looks for head and shoulders, double tops and bottoms, and cup and handle
+          on closed candles. It reports one only when every rule is met.
         </p>
       </section>
     );
   return (
     <section className={cn(CARD, "p-3")}>
-      <SignalsRail onPrefill={onPrefill} />
+      <SignalsRail />
     </section>
   );
 }

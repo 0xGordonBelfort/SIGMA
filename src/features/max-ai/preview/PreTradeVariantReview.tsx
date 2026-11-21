@@ -8,6 +8,9 @@ import { MaxAiMark } from "../core/MaxAiToggle";
 import { PreTradeCheck } from "../core/PreTradeCheck";
 import { detect } from "../core/detect";
 import { runPreTradeCheck } from "../core/riskCheck";
+import { buildLiquidationMap } from "../core/liquidation";
+import { readMarket } from "../core/marketRead";
+import { useMacro } from "../macro/useMacro";
 import { VariantSwitcher } from "../core/variants/VariantSwitcher";
 import { VARIANTS, useVariant } from "../core/variants/useVariant";
 import { MOCK_EQUITY, findMarket, mockBook } from "../mock/markets";
@@ -15,30 +18,45 @@ import { mockBars } from "../mock/series";
 
 export function PreTradeVariantReview() {
   const variant = useVariant();
+  // The Fed calendar is real even here; everything else on this page is mock.
+  const macro = useMacro();
   const active = VARIANTS.find((v) => v.id === variant);
   const market = findMarket("SOL-PERP");
   const bars = useMemo(() => mockBars(market.symbol, "4H", market.price), [market]);
   const samples = useMemo(() => {
-    const zones = detect(bars).flatMap((d) => d.zones);
-    const entry = zones.find((z) => z.role === "entry");
+    // DEMO DATA: the placeholder matcher and a liquidation estimate built
+    // from invented open interest, so every layer has something to draw.
+    const detections = detect(bars);
+    const entry = detections.flatMap((d) => d.zones).find((z) => z.role === "entry");
     const price = entry ? (entry.low + entry.high) / 2 : market.price;
     const ctx = { bars, events: [], equity: MOCK_EQUITY, book: mockBook(price) };
-    const full = { side: "buy" as const, type: "limit" as const, price, size: 250 };
+    // The mock series trends down (21 EMA under the 50), so the sample tickets
+    // are sells: stops above the entry, targets below.
+    const full = { side: "sell" as const, type: "limit" as const, price, size: 250 };
+    const liquidation = buildLiquidationMap({
+      bars,
+      markPx: market.price,
+      openInterest: 120_000,
+      maxLeverage: 20,
+      marginTiers: [{ lowerBound: 0, maxLeverage: 20 }],
+    });
     return {
-      zones,
+      detections,
+      liquidation,
+      read: readMarket({ bars, liquidation, detections }),
       list: [
         {
           title: "Passing ticket",
           note: "Stop and target set, 2.5:1. A minor event only.",
           result: runPreTradeCheck(
-            { ...full, stop: price * 0.98, target: price * 1.05 },
+            { ...full, stop: price * 1.02, target: price * 0.95 },
             { ...ctx, events: [{ label: "Coinbase earnings", inHours: 9, impact: "minor" as const }] }
           ),
         },
         {
           title: "High-risk warning",
           note: "Same plan at $20,000: a stop-out costs 4% of a $10,000 account.",
-          result: runPreTradeCheck({ ...full, size: 20_000, stop: price * 0.98, target: price * 1.05 }, ctx),
+          result: runPreTradeCheck({ ...full, size: 20_000, stop: price * 1.02, target: price * 0.95 }, ctx),
         },
         {
           title: "Failing ticket",
@@ -53,10 +71,10 @@ export function PreTradeVariantReview() {
           ),
         },
         {
-          title: "Live market today",
-          note: "1.5:1, and no events feed yet.",
+          title: "Thin plan, news not checked",
+          note: "1.5:1, with the events feed passed as not connected.",
           result: runPreTradeCheck(
-            { ...full, stop: price * 0.98, target: price * 1.03 },
+            { ...full, stop: price * 1.02, target: price * 0.97 },
             { ...ctx, events: null }
           ),
         },
@@ -75,7 +93,7 @@ export function PreTradeVariantReview() {
           </h1>
         </header>
         <p className="mt-1 text-[12px] text-[#8b938b]">
-          {active?.note}. Mock data. Switch with the pill at the bottom right.
+          {active?.note}. Demo data: the chart, the tickets, the patterns, the liquidation estimate and the market read are all invented here. Only the Fed calendar is real. The live version is on the Perps tab. Switch layout with the pill at the bottom right.
         </p>
         <div className="mt-4 grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {samples.list.map((s) => (
@@ -84,7 +102,21 @@ export function PreTradeVariantReview() {
               <p className="mt-0.5 text-[11px] text-[#646c64]">{s.note}</p>
               <PreTradeCheck
                 result={s.result}
-                chart={{ bars, zones: samples.zones, symbol: market.symbol }}
+                chart={{
+                  bars,
+                  detections: samples.detections,
+                  liquidation: samples.liquidation,
+                  symbol: market.symbol,
+                }}
+                analysis={{
+                  read: samples.read,
+                  liquidation: {
+                    map: samples.liquidation,
+                    positioning: null,
+                    state: samples.liquidation ? "ready" : "unavailable",
+                  },
+                  macro,
+                }}
                 className={cn(CARD, "mt-2 p-3")}
               />
             </div>

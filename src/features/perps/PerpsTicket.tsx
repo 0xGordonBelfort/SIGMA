@@ -23,6 +23,12 @@ import {
 } from "./config";
 import type { Book, PerpMarket } from "./hl/client";
 import type { Testnet } from "./useTestnet";
+import { readMarket } from "@/features/max-ai/core/marketRead";
+import { toMarketEvents } from "@/features/max-ai/macro/fomc";
+import type { MacroState } from "@/features/max-ai/macro/useMacro";
+import type { MacroFeed } from "@/features/max-ai/core/analysisTypes";
+import { useLiquidationMap } from "./useLiquidationMap";
+import { useLivePrice } from "./useLivePrice";
 import { roundPrice, roundSize } from "./hl/rounding";
 
 export interface TicketFields {
@@ -84,6 +90,8 @@ export function PerpsTicket({
   market,
   bars,
   detections,
+  patternsChecked,
+  macro,
   book,
   ticket,
   onTicket,
@@ -95,6 +103,10 @@ export function PerpsTicket({
   /** Live candles from the tab's own feed; the card's chart draws these. */
   bars: Bar[];
   detections: Detection[];
+  /** False when there were too few closed candles to look for patterns. */
+  patternsChecked: boolean;
+  /** The tab's macro feed (the Fed calendar), shared across market switches. */
+  macro: { feed: MacroFeed | null; state: MacroState };
   /** Live order book, for the liquidity and spread check. */
   book: Book | null;
   ticket: TicketFields;
@@ -138,11 +150,24 @@ export function PerpsTicket({
       .reduce((sum, l) => sum + l.px * l.sz, 0);
     return { bid, ask, depthUsd };
   }, [book, ticket.side]);
-  const check = useMemo(
-    () => runPreTradeCheck(draft, { bars, events: null, equity, book: bookSnap }),
-    [draft, bars, equity, bookSnap]
+  // Scheduled macro events come from the Fed's own calendar (server route).
+  // Until the feed has loaded the news check reads "not checked".
+  const events = useMemo(
+    () => (macro.feed ? toMarketEvents(macro.feed.events, Date.now()) : null),
+    [macro.feed]
   );
-  const zones = useMemo(() => detections.flatMap((d) => d.zones), [detections]);
+  const check = useMemo(
+    () => runPreTradeCheck(draft, { bars, events, equity, book: bookSnap }),
+    [draft, bars, events, equity, bookSnap]
+  );
+  // The market side of the card: the tick-by-tick price, the ESTIMATED
+  // liquidation map and the weighted read. None of it changes the verdict.
+  const live = useLivePrice(market.coin);
+  const liquidation = useLiquidationMap(market);
+  const read = useMemo(
+    () => readMarket({ bars, liquidation: liquidation.map, detections: patternsChecked ? detections : null }),
+    [bars, liquidation.map, detections, patternsChecked]
+  );
 
   // What Hyperliquid would actually accept: 5 significant figures and at most
   // (6 − szDecimals) decimals on the price, szDecimals on the size.
@@ -233,7 +258,19 @@ export function PerpsTicket({
 
           <PreTradeCheck
             result={check}
-            chart={{ bars, zones, live: true, symbol: `${market.coin}-PERP` }}
+            chart={{
+              bars,
+              detections,
+              liquidation: liquidation.map,
+              liquidationState: liquidation.state,
+              livePrice: live.price.mid ?? live.price.mark,
+              // `live` says these are real venue candles, not demo. `stale`
+              // says the tick socket is down, so the price shown may be old.
+              live: true,
+              stale: !live.connected,
+              symbol: `${market.coin}-PERP`,
+            }}
+            analysis={{ read, liquidation, macro }}
             className={cn(WELL, "mt-3 p-3")}
           />
 

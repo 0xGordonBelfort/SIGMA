@@ -105,7 +105,9 @@ function placeLabels(
         const y = adapter.priceToY(p.price);
         if (y != null) top = Math.min(top, y);
       }
-    const text = `${KIND_LABEL[d.kind]} · ${fmtConfidence(d.confidence)}`;
+    // "fit" names the figure: how closely the candles match the rules, not
+    // a probability.
+    const text = `${KIND_LABEL[d.kind]} · fit ${fmtConfidence(d.confidence)}`;
     const w = text.length * fs * 0.62 + 22;
     const h = fs + 10;
     const x = Math.max(4, Math.min(x0, (plotW ?? Infinity) - w - 4));
