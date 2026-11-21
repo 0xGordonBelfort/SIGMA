@@ -440,6 +440,18 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   // chart's Liquidations tool draws is that same read, handed up. Tagged with
   // its coin so a switch of market never draws the last coin's clusters.
   const [liquidations, setLiquidations] = useState<(ChartLiquidations & { coin: string }) | null>(null);
+  // Between two markets the clusters are withheld, but the range is not a
+  // market's: it is the page's one, so the chart's timeframe pills keep it
+  // (and its setter) while the next market's read arrives.
+  const chartLiquidations = useMemo<ChartLiquidations>(
+    () =>
+      liquidations === null
+        ? NO_LIQUIDATIONS
+        : liquidations.coin === coin
+          ? liquidations
+          : { ...NO_LIQUIDATIONS, range: liquidations.range, onRange: liquidations.onRange },
+    [liquidations, coin]
+  );
   const testnet = useTestnet();
   // The position strip under the chart is on screen exactly when this is
   // true (PositionStrip.tsx); the chart's floor below `lg` depends on it.
@@ -752,9 +764,7 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                     fills={chartFills}
                     fillUnit={coin ?? undefined}
                     orders={chartOrders}
-                    liquidations={
-                      liquidations !== null && liquidations.coin === coin ? liquidations : NO_LIQUIDATIONS
-                    }
+                    liquidations={chartLiquidations}
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
@@ -1131,10 +1141,21 @@ function TicketStack({
   const liqOutside = heatRead?.source?.kind === "coinglass" && heatRead.source.network === CHART_NETWORK;
   const liqClusters = (liqOutside ? heatRead?.heat?.clusters : heatRead?.estimate?.heat?.clusters) ?? null;
   const liqEstimated = !liqOutside;
+  // The range goes up with them, and its setter: the chart's Liquidations
+  // dropdown sets the SAME range the Signals card's pills set, on this one
+  // read. There is no second range to drift from it.
+  const liqRange = heatRead?.range;
+  const liqOnRange = heatRead?.onRange;
   const coinOfRead = market.coin;
   useEffect(() => {
-    onLiquidations({ coin: coinOfRead, clusters: liqClusters, estimated: liqEstimated });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated]);
+    onLiquidations({
+      coin: coinOfRead,
+      clusters: liqClusters,
+      estimated: liqEstimated,
+      range: liqRange,
+      onRange: liqOnRange,
+    });
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise

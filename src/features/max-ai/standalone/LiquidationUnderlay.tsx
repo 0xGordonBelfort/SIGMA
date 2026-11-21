@@ -1,33 +1,46 @@
 "use client";
-// The Liquidations chart tool: the liquidation clusters as faint horizontal
+// The Liquidations chart layer: the liquidation clusters as faint horizontal
 // bands UNDER the candles, each across its cluster's price range and the whole
-// width of the plot. Green where longs would be liquidated, rose where shorts
-// would.
+// width of the plot — green where longs would be liquidated, rose where shorts
+// would — and, OVER the candles, one small label per band that says how much
+// is there. Colour alone only says direction; a trader needs the size.
 //
-// It is a DOM layer that MaxChart lays BEFORE the chart's canvases in the price
-// pane, inside a box MaxChart keeps at the plot's size. The chart's background
-// is transparent, so everything the chart paints — grid, candles, lines, the
-// volume band — and every layer above the chart is drawn over these bands, and
-// the price axis and time axis are never covered. Being under the canvases it
-// can take no pointer input either way; pointer-events is off as well, so that
-// stays true wherever the layer is mounted.
+// Two layers, one component, one measuring pass:
+//  - The BANDS are a DOM layer that MaxChart lays BEFORE the chart's canvases
+//    in the price pane, inside a box MaxChart keeps at the plot's size. The
+//    chart's background is transparent, so everything the chart paints is
+//    drawn over them. Under the canvases they can take no pointer input, and
+//    pointer-events is off as well: the crosshair, the chart drag, the axis
+//    drag and the fill-dot hovers work exactly as with the layer off.
+//  - The LABELS (and the popover a label opens) are portalled into the same
+//    price pane AFTER the canvases, so they can be read and pressed. Only the
+//    label is a target. They sit under the fill dots and order rings in
+//    z-order, so a dot a label overlaps still gets its own hover and click.
+//    A band whose label has no room (a larger neighbour took the row) keeps
+//    the same button, drawn as a short strip at the plot's left edge on the
+//    band's own row: every band in view can be opened, with pointer or keys.
 //
-// This file must never: invent a band (it draws the clusters it is handed, and
-// with none it draws nothing), draw a cluster price has already swept (a band
-// across the whole chart says the level is still waiting), print anything, hold
-// a position in React state (the bands are re-measured in frames that run only
-// while the price scale may be moving), or compute a cluster itself
-// (core/liquidationHeat.ts and the liquidation source do that).
-import { useEffect, useMemo, useRef } from "react";
+// This file must never: invent a band or a figure (it draws the clusters it is
+// handed; a side the data does not report is "—", never 0), draw a cluster
+// price has already swept, print a sentence (labels, figures and field names
+// only), hold a position in React state (bands and labels are re-measured in
+// frames that run only while the price scale may be moving), or compute a
+// cluster itself (core/liquidationHeat.ts and the liquidation source do that).
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ChartAdapter } from "../types";
-import type { HeatCluster } from "../core/analysisTypes";
+import type { HeatCluster, LiqRange } from "../core/analysisTypes";
+import { liquidationTimeframeLabel } from "./LiquidationTools";
 
 /** What the chart is given to draw: the shared liquidation read's clusters
- *  (null while it is loading or unavailable) and whether they are Sigma's own
- *  model, which is what the menu's "(est.)" says. */
+ *  (null while it is loading or unavailable), whether they are Sigma's own
+ *  model (which is what every "est." says), and the page's ONE liquidation
+ *  range with its setter — the Signals card's own, never a copy. */
 export interface ChartLiquidations {
   clusters: readonly HeatCluster[] | null;
   estimated: boolean;
+  range?: LiqRange;
+  onRange?: (r: LiqRange) => void;
 }
 
 const LONG = "#4ade80";
@@ -39,6 +52,30 @@ const MAX_OPACITY = 0.18;
 /** A cluster narrower than this on screen is still drawn this thick, centred
  *  on it, or a zoomed-out chart would lose it between two pixel rows. */
 const MIN_BAND_PX = 3;
+/** This many of the largest clusters get a hairline on each edge, so the
+ *  levels that matter most are found before any figure is read. */
+const EDGED = 3;
+const EDGE_OPACITY = 0.35;
+
+/** One label's height, and the air kept between two. */
+const LABEL_H = 14;
+const LABEL_GAP = 1;
+/** How far a label may leave its band's centre to clear a neighbour. */
+const LABEL_NUDGE = LABEL_H / 2;
+/** Inside the plot's left edge. The right edge has the last-price label. The
+ *  first STRIP_W pixels are the strips' column, so a label never covers one. */
+const LABEL_LEFT = 8;
+/** A band without a label is opened through a strip this wide, and at least
+ *  this tall (a 3px band would otherwise be a 3px target). */
+const STRIP_W = 6;
+const STRIP_MIN_H = 8;
+/** The dropdown triggers' rows at the plot's top (they sit 8px in, 28px tall):
+ *  the same 40 the fill dots keep out of. */
+const CORNER_H = 40;
+const PILL_BG = "rgba(21, 24, 21, 0.85)";
+/** The chart library's mark, bottom-left of the plot: 35×19, 10px in. A label
+ *  whose row crosses it starts to its right instead of on top of it. */
+const MARK_CORNER = { w: 50, h: 34 };
 
 export interface LiquidationBand {
   id: string;
@@ -46,11 +83,24 @@ export interface LiquidationBand {
   low: number;
   high: number;
   /** MIN_OPACITY for the smallest standing cluster to MAX_OPACITY for the
-   *  largest, linear in the cluster's size. */
+   *  largest, linear in `usd`. */
   opacity: number;
+  /** The dominant side's notional, USD — the figure the label prints. The
+   *  opacity and the rank read the same figure, so band and label agree. */
+  usd: number;
+  /** Each side's notional at this level, USD; null when the data does not
+   *  report that side (never a guessed 0). */
+  longUsd: number | null;
+  shortUsd: number | null;
+  /** The side the label names and the band is coloured for: the larger of the
+   *  two when both are known, the cluster's own otherwise. */
+  dominant: "long" | "short";
+  /** One of the EDGED largest. */
+  edged: boolean;
 }
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const amount = (v: unknown): number | null => (finite(v) && v >= 0 ? v : null);
 
 /** The clusters worth a band. An outside source's clusters arrive as JSON, so
  *  the shape is checked here rather than trusted: one bad row is dropped, it
@@ -69,42 +119,183 @@ export function liquidationBands(clusters: readonly HeatCluster[] | null | undef
       c.high >= c.low
   );
   if (kept.length === 0) return [];
+  const sized = kept.map((c) => {
+    // The model's clusters carry both sides, counted (SidedHeatCluster). A
+    // cluster without the pair is one side only: its own figure is `usd` and
+    // the other is unknown, which is not the same as nothing.
+    const sided = c as HeatCluster & { longUsd?: unknown; shortUsd?: unknown };
+    const pair = amount(sided.longUsd) !== null && amount(sided.shortUsd) !== null;
+    const longUsd = pair ? amount(sided.longUsd) : c.side === "long" ? c.usd : null;
+    const shortUsd = pair ? amount(sided.shortUsd) : c.side === "short" ? c.usd : null;
+    const dominant: "long" | "short" =
+      longUsd !== null && shortUsd !== null && longUsd !== shortUsd ? (longUsd > shortUsd ? "long" : "short") : c.side;
+    // ONE figure for the label, the colour, the opacity and the rank. Were
+    // the band sized by the cluster's own side while the label printed the
+    // larger opposite side, a faint green band would carry a rose figure.
+    const usd = (dominant === "long" ? longUsd : shortUsd) ?? c.usd;
+    return { c, longUsd, shortUsd, dominant, usd };
+  });
   let min = Infinity;
   let max = -Infinity;
-  for (const c of kept) {
-    min = Math.min(min, c.usd);
-    max = Math.max(max, c.usd);
+  for (const z of sized) {
+    min = Math.min(min, z.usd);
+    max = Math.max(max, z.usd);
   }
   const span = max - min;
-  return kept.map((c, i) => ({
+  const edged = new Set([...sized].sort((a, b) => b.usd - a.usd).slice(0, EDGED));
+  return sized.map((z, i) => ({
     // The index keeps two rows with one id (possible in outside data) apart.
-    id: `${c.side}:${i}:${c.low}:${c.high}`,
-    side: c.side,
-    low: c.low,
-    high: c.high,
+    id: `${z.c.side}:${i}:${z.c.low}:${z.c.high}`,
+    side: z.c.side,
+    low: z.c.low,
+    high: z.c.high,
     // One cluster, or all the same size: none is "smaller", so none is faint.
-    opacity: span > 0 ? MIN_OPACITY + ((c.usd - min) / span) * (MAX_OPACITY - MIN_OPACITY) : MAX_OPACITY,
+    opacity: span > 0 ? MIN_OPACITY + ((z.usd - min) / span) * (MAX_OPACITY - MIN_OPACITY) : MAX_OPACITY,
+    usd: z.usd,
+    longUsd: z.longUsd,
+    shortUsd: z.shortUsd,
+    dominant: z.dominant,
+    edged: edged.has(z),
   }));
 }
+
+/** "$774K", "$1.2M", "$3.4B": whole thousands, one decimal from a million up.
+ *  A figure that rounds up to the next unit is written in that unit ("$1.0M",
+ *  never "$1000K"; "$1K", never "$1000"). */
+export function compactUsd(usd: number): string {
+  if (!Number.isFinite(usd) || usd < 0) return "—";
+  if (usd >= 999_950_000) return `$${(usd / 1e9).toFixed(1)}B`;
+  if (usd >= 999_500) return `$${(usd / 1e6).toFixed(1)}M`;
+  if (usd >= 999.5) return `$${Math.round(usd / 1e3)}K`;
+  return `$${Math.round(usd)}`;
+}
+
+/** The full figure to the dollar, with thousands separators; "—" for a side
+ *  the data does not report. */
+export function exactUsd(usd: number | null): string {
+  return usd === null ? "—" : `$${Math.round(usd).toLocaleString("en-US")}`;
+}
+
+/** A cluster edge as a price: whole dollars from 1,000 up (the edges are band
+ *  boundaries, not quotes), cents below, and enough digits under a dollar. */
+function edgePrice(p: number): string {
+  if (p >= 1_000) return `$${Math.round(p).toLocaleString("en-US")}`;
+  if (p >= 1) return `$${p.toFixed(2)}`;
+  return `$${p.toPrecision(4)}`;
+}
+export const liquidationPriceRange = (b: Pick<LiquidationBand, "low" | "high">) =>
+  `${edgePrice(b.low)} – ${edgePrice(b.high)}`;
+
+/** "est. $774K longs" — the dominant side's figure, "est." while the model. */
+export function liquidationLabel(b: LiquidationBand, estimated: boolean): string {
+  return `${estimated ? "est. " : ""}${compactUsd(b.usd)} ${b.dominant === "long" ? "longs" : "shorts"}`;
+}
+
+/** The two forms of a band's button. They are set on the element, not through
+ *  React, because which form a button takes is decided in the measuring pass
+ *  (it depends on where the price scale puts its neighbours). */
+function asLabel(el: HTMLElement) {
+  el.style.width = "";
+  el.style.height = `${LABEL_H}px`;
+  el.style.padding = "";
+  el.style.borderRadius = "";
+  el.style.backgroundColor = PILL_BG;
+  const text = el.firstElementChild as HTMLElement | null;
+  if (text) text.style.display = "";
+}
+function asStrip(el: HTMLElement, h: number) {
+  el.style.width = `${STRIP_W}px`;
+  el.style.height = `${h}px`;
+  el.style.padding = "0";
+  el.style.borderRadius = "0 2px 2px 0";
+  // The band's own colour at full strength: the strip is the band's handle.
+  el.style.backgroundColor = el.dataset.liquidationLabel === "long" ? LONG : SHORT;
+  const text = el.firstElementChild as HTMLElement | null;
+  if (text) text.style.display = "none";
+}
+
+const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
 
 export function LiquidationUnderlay({
   adapter,
   clusters,
+  estimated = true,
+  range,
+  cornerWidth = 0,
 }: {
   adapter: ChartAdapter | null;
   clusters: readonly HeatCluster[] | null;
+  /** The clusters are Sigma's own model: every label and the popover say so. */
+  estimated?: boolean;
+  /** The timeframe the clusters were read over, for the popover. */
+  range?: LiqRange;
+  /** Width of the controls in the plot's top-left corner (the two dropdown
+   *  triggers). A label in their rows starts to their right. */
+  cornerWidth?: number;
 }) {
   const bands = useMemo(() => liquidationBands(clusters), [clusters]);
+  // Labels are real buttons in reading order: highest price first, so Tab
+  // walks them top to bottom as they lie on the chart.
+  const labels = useMemo(() => [...bands].sort((a, b) => b.high - a.high || b.low - a.low), [bands]);
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const labelLayerRef = useRef<HTMLDivElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  // The price pane, found from the bands' box: MaxChart's plot-sized box holds
+  // it, and that sits in the pane beside the chart. The labels are portalled
+  // there so they are AFTER the canvases; a callback ref, so no effect has to
+  // set state to say where it is.
+  const [pane, setPane] = useState<HTMLElement | null>(null);
+  const setBox = useCallback((el: HTMLDivElement | null) => {
+    boxRef.current = el;
+    setPane(el?.parentElement?.parentElement ?? null);
+  }, []);
+
+  // ── The open popover ──────────────────────────────────────────────────────
+  const [open, setOpen] = useState<string | null>(null);
+  // A timeframe change or new clusters that no longer hold the open one close
+  // it — decided while rendering, so a popover never shows one frame of the
+  // last range's figures under the new range's name. A refresh that keeps the
+  // cluster keeps the popover, with the fresh figures.
+  const [seen, setSeen] = useState({ range, bands });
+  if (seen.range !== range || seen.bands !== bands) {
+    setSeen({ range, bands });
+    if (open !== null && (seen.range !== range || !bands.some((b) => b.id === open))) setOpen(null);
+  }
+  const shown = open === null ? null : (bands.find((b) => b.id === open) ?? null);
+  const openRef = useRef<string | null>(null);
+  const placeRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const box = boxRef.current;
+    const layer = labelLayerRef.current;
     if (!adapter || !box || bands.length === 0) return;
+    const labelEls = new Map<string, HTMLElement>();
+    layer?.querySelectorAll<HTMLElement>("[data-liquidation-label]").forEach((el) => {
+      if (el.dataset.id) labelEls.set(el.dataset.id, el);
+    });
+    // A label's width is its text's and the text is fixed for these bands, so
+    // it is measured once here (the labels are laid out but not yet visible),
+    // not on every frame of a drag.
+    // A button left as a strip by the last run of this effect is put back to
+    // its label form first, or its strip's width would be read as the text's.
+    const widths = new Map<string, number>();
+    labelEls.forEach((el, id) => {
+      asLabel(el);
+      widths.set(id, el.offsetWidth);
+    });
     let raf = 0;
     let dirty = true;
     let probe = "";
     const place = () => {
+      const width = box.clientWidth;
       const height = box.clientHeight;
+      if (layer) {
+        // The labels' layer is the plot and nothing but the plot: a label can
+        // never be drawn on the price axis or the time axis.
+        layer.style.width = `${width}px`;
+        layer.style.height = `${height}px`;
+      }
+      const inView: { band: LiquidationBand; top: number; bottom: number; centre: number }[] = [];
       for (let i = 0; i < bands.length; i += 1) {
         const el = box.children[i] as HTMLElement | undefined;
         if (!el) continue;
@@ -121,7 +312,7 @@ export function LiquidationUnderlay({
           top = Math.round((a + b) / 2 - MIN_BAND_PX / 2);
           h = MIN_BAND_PX;
         }
-        // Outside the visible prices: not painted at all.
+        // Outside the visible prices: not painted at all, and no label.
         if (top + h <= 0 || top >= height) {
           el.style.display = "none";
           continue;
@@ -129,8 +320,116 @@ export function LiquidationUnderlay({
         el.style.display = "block";
         el.style.top = `${top}px`;
         el.style.height = `${h}px`;
+        // The part of the band that is on screen. A band cut by the plot's
+        // edge is labelled at the middle of what the reader can see of it, not
+        // at the middle of a band that is mostly off the plot.
+        const seenTop = Math.max(0, top);
+        const seenBottom = Math.min(height, top + h);
+        inView.push({ band: bands[i], top: seenTop, bottom: seenBottom, centre: (seenTop + seenBottom) / 2 });
+      }
+
+      // ── Labels, in the same pass ──────────────────────────────────────────
+      // Largest first: the larger cluster keeps its place on its band's centre
+      // and a smaller neighbour gives way — moved by at most half a line, and
+      // drawn as a strip when that is not enough.
+      const anchors = new Map<string, { x: number; y: number; h: number; strip: boolean }>();
+      if (height >= LABEL_H) {
+        const ys: number[] = [];
+        const clear = (y: number) =>
+          y >= 0 && y <= height - LABEL_H && ys.every((o) => Math.abs(o - y) >= LABEL_H + LABEL_GAP);
+        // Where a label on row y starts: the plot's left edge, or right of
+        // what already lives there — the dropdown triggers at the top and the
+        // chart library's mark at the bottom. null: the whole label does not
+        // fit on that row (never a cut one).
+        const startX = (y: number, w: number): number | null => {
+          let x = LABEL_LEFT;
+          if (cornerWidth > 0 && y < CORNER_H) x = cornerWidth + LABEL_LEFT;
+          else if (y + LABEL_H > height - MARK_CORNER.h) x = MARK_CORNER.w + LABEL_LEFT;
+          return x + w <= width ? x : null;
+        };
+        for (const { band, centre } of [...inView].sort((p, q) => q.band.usd - p.band.usd)) {
+          const w = widths.get(band.id) ?? 0;
+          const want = Math.min(height - LABEL_H, Math.max(0, Math.round(centre - LABEL_H / 2)));
+          const rows = [want];
+          const hit = ys.find((o) => Math.abs(o - want) < LABEL_H + LABEL_GAP);
+          if (hit !== undefined) rows.push(want < hit ? hit - LABEL_H - LABEL_GAP : hit + LABEL_H + LABEL_GAP);
+          // On a plot too narrow to start right of the triggers or the mark,
+          // the first row clear of them — when that is still on the band.
+          rows.push(CORNER_H, height - MARK_CORNER.h - LABEL_H);
+          for (const y of rows) {
+            if (Math.abs(y - want) > LABEL_NUDGE || !clear(y)) continue;
+            const x = startX(y, w);
+            if (x === null) continue;
+            ys.push(y);
+            anchors.set(band.id, { x, y, h: LABEL_H, strip: false });
+            break;
+          }
+        }
+      }
+      // ── Strips: every band in view that got no label ──────────────────────
+      const strips = inView
+        .filter((v) => !anchors.has(v.band.id))
+        .map((v) => {
+          const h = Math.min(height, Math.max(STRIP_MIN_H, v.bottom - v.top));
+          const top = Math.min(height - h, Math.max(0, Math.round(v.centre - h / 2)));
+          return { id: v.band.id, top, bottom: top + h, centre: v.centre };
+        })
+        .sort((p, q) => p.top - q.top || p.centre - q.centre);
+      // Two thin bands a few pixels apart: their strips share the rows between
+      // them, split halfway, so neither covers the other.
+      for (let i = 1; i < strips.length; i += 1) {
+        const prev = strips[i - 1];
+        const cur = strips[i];
+        if (cur.top >= prev.bottom) continue;
+        const mid = Math.min(cur.bottom - 1, Math.max(prev.top + 1, Math.round((prev.centre + cur.centre) / 2)));
+        prev.bottom = mid;
+        cur.top = mid;
+      }
+      for (const st of strips) anchors.set(st.id, { x: 0, y: st.top, h: st.bottom - st.top, strip: true });
+
+      labelEls.forEach((el, id) => {
+        const at = anchors.get(id);
+        if (!at) {
+          // Not `display: none` (the width is measured from the laid-out box),
+          // and a hidden button is out of the tab order either way.
+          el.style.visibility = "hidden";
+          return;
+        }
+        if (at.strip) asStrip(el, at.h);
+        else asLabel(el);
+        el.style.visibility = "visible";
+        el.style.left = `${at.x}px`;
+        el.style.top = `${at.y}px`;
+      });
+
+      // ── The popover follows its label or strip, and closes when the band
+      //    has left the plot ─────────────────────────────────────────────────
+      const openId = openRef.current;
+      const pop = popRef.current;
+      if (openId !== null) {
+        const at = anchors.get(openId);
+        if (!at) setOpen(null);
+        else if (pop) {
+          const ph = pop.offsetHeight;
+          const pw = pop.offsetWidth;
+          let left = at.x;
+          let top: number;
+          if (at.strip) {
+            // Beside the strip, which may be as tall as the plot.
+            left = STRIP_W + 4;
+            top = Math.max(0, Math.min(at.y, height - ph));
+          } else {
+            const below = at.y + at.h + 4;
+            // Under the label; over it when there is no room under.
+            top = below + ph <= height ? below : Math.max(0, at.y - 4 - ph);
+          }
+          pop.style.left = `${Math.max(0, Math.min(left, width - pw - 4))}px`;
+          pop.style.top = `${top}px`;
+          pop.style.visibility = "visible";
+        }
       }
     };
+    placeRef.current = place;
     // Frames run only while something may be moving the price scale, and stop
     // once it has sat still for two of them (the chart lays out on the frame
     // after an event, hence two). The chart's notifications start them; so do
@@ -149,7 +448,7 @@ export function LiquidationUnderlay({
     let quiet = 0;
     const frame = () => {
       raf = 0;
-      const mark = `${adapter.priceToY(first.high)}:${adapter.priceToY(first.low)}:${box.clientHeight}`;
+      const mark = `${adapter.priceToY(first.high)}:${adapter.priceToY(first.low)}:${box.clientWidth}:${box.clientHeight}`;
       if (dirty || mark !== probe) {
         dirty = false;
         probe = mark;
@@ -169,7 +468,7 @@ export function LiquidationUnderlay({
     // The price pane: this layer's box sits in MaxChart's plot-sized box, which
     // sits in the pane beside the chart, so the chart's pointer events pass
     // through it on their way up.
-    const pane = box.parentElement?.parentElement ?? null;
+    const paneEl = box.parentElement?.parentElement ?? null;
     const down = () => {
       held = true;
       wake();
@@ -185,32 +484,161 @@ export function LiquidationUnderlay({
       until = performance.now() + TAIL_MS;
       wake();
     };
-    pane?.addEventListener("pointerdown", down, { passive: true });
-    pane?.addEventListener("wheel", wheel, { passive: true });
+    paneEl?.addEventListener("pointerdown", down, { passive: true });
+    paneEl?.addEventListener("wheel", wheel, { passive: true });
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
     wake();
     return () => {
+      placeRef.current = null;
       off();
-      pane?.removeEventListener("pointerdown", down);
-      pane?.removeEventListener("wheel", wheel);
+      paneEl?.removeEventListener("pointerdown", down);
+      paneEl?.removeEventListener("wheel", wheel);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
       cancelAnimationFrame(raf);
     };
-  }, [adapter, bands]);
+    // `pane`: the labels exist only once the pane is known, and they are
+    // looked up when this effect starts.
+    // `estimated`: it changes every label's text, and so its width.
+  }, [adapter, bands, cornerWidth, pane, estimated]);
+
+  // The popover is placed in the commit that mounts it, beside its label, so
+  // it is never seen at the plot's corner first. No frame is started for it.
+  useLayoutEffect(() => {
+    openRef.current = open;
+    if (open !== null) placeRef.current?.();
+  }, [open]);
+
+  // Open: Escape and a press anywhere else close it. A press on the open
+  // label is left to its own click (the second click closes), and a press in
+  // the popover is not "outside".
+  useEffect(() => {
+    if (open === null) return;
+    const onPointer = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (popRef.current?.contains(t)) return;
+      if (t?.closest?.("[data-liquidation-label]")?.getAttribute("data-id") === open) return;
+      setOpen(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(null);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const timeframe = range ? liquidationTimeframeLabel(range) : "";
 
   return (
-    <div ref={boxRef} aria-hidden data-liquidation-underlay className="pointer-events-none absolute inset-0">
-      {bands.map((b) => (
-        <div
-          key={b.id}
-          data-liquidation-band={b.side}
-          className="absolute inset-x-0"
-          // Hidden until the first measure, so a band never flashes at the top.
-          style={{ display: "none", backgroundColor: b.side === "long" ? LONG : SHORT, opacity: b.opacity }}
-        />
-      ))}
+    <div ref={setBox} aria-hidden data-liquidation-underlay className="pointer-events-none absolute inset-0">
+      {bands.map((b) => {
+        const color = b.dominant === "long" ? LONG : SHORT;
+        return (
+          <div
+            key={b.id}
+            data-liquidation-band={b.dominant}
+            data-edged={b.edged ? "" : undefined}
+            className="absolute inset-x-0"
+            // Hidden until the first measure, so a band never flashes at the top.
+            style={{ display: "none" }}
+          >
+            <div className="absolute inset-0" style={{ backgroundColor: color, opacity: b.opacity }} />
+            {/* The edges are their own element: inside the fill they would be
+                dimmed by its opacity, and the largest levels are the ones that
+                must read at a glance. */}
+            {b.edged && (
+              <div
+                className="absolute inset-0 border-y"
+                style={{ borderColor: color, opacity: EDGE_OPACITY }}
+              />
+            )}
+          </div>
+        );
+      })}
+      {pane &&
+        createPortal(
+          <>
+            {/* z-[4]: over the chart's canvases, under the analysis overlay
+                (z-[5]) and the fill dots and order rings (z-[6]), which keep
+                their own hover and click where a label lies over them. */}
+            <div
+              ref={labelLayerRef}
+              data-liquidation-labels
+              className="pointer-events-none absolute left-0 top-0 z-[4] overflow-hidden"
+            >
+              {labels.map((b) => {
+                const text = liquidationLabel(b, estimated);
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    data-liquidation-label={b.dominant}
+                    data-id={b.id}
+                    aria-expanded={open === b.id}
+                    aria-label={`${text}, ${liquidationPriceRange(b)}`}
+                    onClick={() => setOpen(open === b.id ? null : b.id)}
+                    className={`pointer-events-auto absolute flex cursor-pointer items-center whitespace-nowrap rounded px-1 text-[10px] font-bold tabular-nums ${FOCUS}`}
+                    style={{
+                      height: LABEL_H,
+                      lineHeight: `${LABEL_H}px`,
+                      color: b.dominant === "long" ? LONG : SHORT,
+                      // The card's colour, not quite solid: readable on a
+                      // candle, and the candle is still there behind it.
+                      backgroundColor: PILL_BG,
+                      // Until the first measure.
+                      visibility: "hidden",
+                    }}
+                  >
+                    <span>{text}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {shown && (
+              // z-[7]: what the reader just asked for is not drawn under a dot;
+              // the dropdowns (z-10) still open over it.
+              <div className="pointer-events-none absolute left-0 top-0 z-[7]">
+                <div
+                  ref={popRef}
+                  role="group"
+                  aria-label="Liquidations"
+                  data-liquidation-popover
+                  className="pointer-events-auto absolute w-max animate-sigma-overlay-in rounded-lg border border-[#232723] bg-[#0e100e]/95 px-2 py-1.5 text-[11px] leading-4 text-[#c9d1c9] shadow-xl shadow-black/60 backdrop-blur-sm"
+                  style={{ visibility: "hidden" }}
+                >
+                  <p className="flex items-center gap-1.5 font-bold text-white">
+                    Liquidations
+                    {estimated && (
+                      <span className="rounded border border-[#232723] px-1 text-[10px] font-bold leading-[14px] text-[#8b938b]">
+                        est.
+                      </span>
+                    )}
+                  </p>
+                  <dl className="mt-0.5 grid grid-cols-[auto_auto] gap-x-3 tabular-nums">
+                    <dt className="text-[#8b938b]">Price</dt>
+                    <dd className="text-right font-bold text-white">{liquidationPriceRange(shown)}</dd>
+                    <dt style={{ color: LONG }}>Longs</dt>
+                    <dd className="text-right font-bold text-white">{exactUsd(shown.longUsd)}</dd>
+                    <dt style={{ color: SHORT }}>Shorts</dt>
+                    <dd className="text-right font-bold text-white">{exactUsd(shown.shortUsd)}</dd>
+                    {timeframe && (
+                      <>
+                        <dt className="text-[#8b938b]">Timeframe</dt>
+                        <dd className="text-right text-white">{timeframe}</dd>
+                      </>
+                    )}
+                  </dl>
+                </div>
+              </div>
+            )}
+          </>,
+          pane
+        )}
     </div>
   );
 }

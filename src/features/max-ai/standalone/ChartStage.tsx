@@ -15,9 +15,10 @@
 // they are drawn whether the overlay is on or off. `orders` adds the reader's
 // open limit orders to the same layer, on the same terms.
 //
-// `liquidations` (with `tools`) offers the Liquidations tool and, while the
-// reader has it on, lays the clusters UNDER the candles (LiquidationUnderlay).
-// The layer is mounted only then: off, or with no clusters, it costs nothing.
+// `liquidations` (with `tools`) puts the Liquidations dropdown beside the tools
+// one and, while the reader has it on, lays the clusters UNDER the candles with
+// their size labels over them (LiquidationUnderlay). The layer is mounted only
+// then: off, or with no clusters, it costs nothing.
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle, CandlestickChart } from "lucide-react";
@@ -28,11 +29,17 @@ import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
 import { CHART_TOOL_MIN_BARS, ChartTools, useChartTools } from "./ChartTools";
 import { FillDots, type ChartFill, type ChartOrder, type Rect } from "./FillDots";
+import { LiquidationTools } from "./LiquidationTools";
 import { LiquidationUnderlay, type ChartLiquidations } from "./LiquidationUnderlay";
 
 /** The chart-tools button's corner (it sits 8px in, 28px tall), which a fill
  *  dot must not slide under. */
 const TOOLS_CORNER: Rect[] = [{ x: 0, y: 0, w: 62, h: 40 }];
+/** The same corner with the Liquidations trigger beside the tools one (8px in,
+ *  48px, a 4px gap, then the mark, the word and the arrow). Dots and the
+ *  liquidation labels both keep out of it. */
+const TOOLS_CORNER_WIDE_W = 184;
+const TOOLS_CORNER_WIDE: Rect[] = [{ x: 0, y: 0, w: TOOLS_CORNER_WIDE_W, h: 40 }];
 
 /** One array for "no fills", so the dots layer is not handed a new list on
  *  every render when only orders were passed. */
@@ -152,20 +159,42 @@ export function ChartStage({
           showTimeAxis={!compact}
           includePrices={zonePrices}
           onAdapter={setAdapter}
-          underlay={clusters ? <LiquidationUnderlay adapter={adapter} clusters={clusters} /> : null}
+          underlay={
+            clusters ? (
+              <LiquidationUnderlay
+                adapter={adapter}
+                clusters={clusters}
+                estimated={liquidations?.estimated ?? true}
+                range={liquidations?.range}
+                cornerWidth={TOOLS_CORNER_WIDE_W}
+              />
+            ) : null
+          }
           // Inside the price pane, so the overlay never spills onto the RSI /
           // MACD panes and its box is the box the adapter measures.
           overlay={
             <>
               <OverlayLayer adapter={adapter} compact={compact} />
-              {dots(TOOLS_CORNER)}
+              {dots(liquidations ? TOOLS_CORNER_WIDE : TOOLS_CORNER)}
             </>
           }
         />
-        <ChartTools
-          barCount={bars.length}
-          liquidations={liquidations ? { estimated: liquidations.estimated } : undefined}
-        />
+        {/* One row in the corner: the tools extender, then Liquidations to its
+            right. The row is only as large as the two triggers; each menu
+            drops from its own trigger. ChartTools pins itself when it stands
+            alone, so in the row it is told to stand in the flow. */}
+        {liquidations ? (
+          <div className="absolute left-2 top-2 z-10 flex items-start gap-1">
+            <ChartTools barCount={bars.length} className="relative left-0 top-0 z-auto" />
+            <LiquidationTools
+              estimated={liquidations.estimated}
+              range={liquidations.range}
+              onRange={liquidations.onRange}
+            />
+          </div>
+        ) : (
+          <ChartTools barCount={bars.length} />
+        )}
         {children?.(adapter)}
       </>
     );
