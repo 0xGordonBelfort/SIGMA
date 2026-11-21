@@ -19,25 +19,35 @@
 // rendered only while a position is open, so a flat wallet's chart keeps the
 // whole column.
 // THE RIGHT-HAND COLUMN IS BOTTOM-ANCHORED from the grid's breakpoint up
-// (founder, 2026-11-21): it is exactly as tall as the other two columns and
-// does not scroll. The order book is the one flexible card — it takes all
-// the height the ticket and the Signals card leave and shows as many rows as
-// fit (OrderBook.tsx), and is hidden whole when not one row a side fits — so
-// the Signals card's bottom edge is the column's,
-// level with the market list and the chart. A ticket that gets taller (Limit,
-// the TP / SL fields) grows UPWARD into the book: Place Order, the chips and
-// the Signals card stay where they are. The Signals card opens upward too,
-// with its header on its bottom edge, to a height set by the column alone
-// (SignalsCard.tsx), so the same holds while it is open: the book is gone
-// by then, and a taller ticket goes out of the column's top, which scrolls.
+// (founder, 2026-11-21): it is exactly as tall as the other two columns, and
+// with the Signals card closed it has nothing to scroll. The order book is
+// the one flexible card — it takes all the height the ticket and the Signals
+// header leave and shows as many rows as fit (OrderBook.tsx), and is hidden
+// whole when not one row a side fits — so the Signals header's bottom edge
+// is the column's, level with the market list and the chart. A ticket that
+// gets taller (Limit, the TP / SL fields) grows UPWARD into the book: Place
+// Order, the chips and the Signals header stay where they are.
+// THE SIGNALS CARD OPENS DOWNWARD, PAST THAT BASELINE (founder, 2026-11-21):
+// its body takes no height in the stack (SignalsCard.tsx), so the book keeps
+// its rows, the ticket and the Signals header do not move, and the column —
+// alone; the page and the other two columns do not grow — scrolls down to
+// the rest of the body, with a thin scrollbar in the page's right padding,
+// beside the cards (it narrows nothing). The ticket's upward growth is the
+// same while the column is scrolled, because the stack's height is still the
+// column's. Closing the card puts the column back at its top.
+// ON A WINDOW TOO SHORT for the ticket and the Signals header together (the
+// book has nothing left to give) the stack is taller than the column, and the
+// column is kept scrolled to the stack's BOTTOM: the growth still leaves by
+// the column's top, and Place Order, the chips and the Signals header still
+// do not move (useHoldPressedStill).
 // The right-hand column reads, top to bottom: order book; order ticket (the
 // check button that runs the score, the confluence wheel and the market-read
 // badge; the controls; Place Order with the quick-buy bolt; size chips — and
 // the card ends there); the Signals card, the column's ONE dropdown (founder,
 // 2026-11-21): its header holds the Max AI switch, and its body is the
-// confluence chart, then one-line dropdown rows closed by default
-// (liquidation levels, signal metrics, patterns, prediction markets,
-// scheduled catalysts), then the checks line directly above the
+// confluence chart, the liquidation card at full size, then one-line
+// dropdown rows closed by default (signal metrics, patterns, prediction
+// markets, scheduled catalysts), then the checks line directly above the
 // market-analysis block. Nothing follows it: the automated orders card was
 // removed from this tab (founder, 2026-11-21). Its
 // surfaces are the SAME house two-tone ones as the first two columns (a warm
@@ -148,18 +158,22 @@ function useSingleColumn(): boolean {
   return useSyncExternalStore(subscribeDesktop, isSingleColumn, singleColumnOnServer);
 }
 
-/** ORDER SAFETY, wherever the column scrolls. From the grid's breakpoint up
- *  the column is bottom-anchored and normally has nothing to scroll, and this
- *  hook then does nothing. When it does scroll there (the last resort), it
- *  overflows upward from its bottom edge, where scrollTop is zero and goes
- *  negative: a press that shortens the column moves scrollTop TOWARD zero,
- *  which this hook reads as nothing lost, and the bottom edge — the Signals
- *  header — is what stays still. So the hook is what it was for under the
- *  breakpoint only, where the column is the pane's scroller as it always
- *  was and scrolls from its top. There the Signals card sits
+/** The longest the ticket takes no pointer input after a press on the Signals
+ *  header put the column back at its top: longer than a double-click. */
+const SETTLE_MS = 700;
+/** A pointer that has travelled this far from that press is no longer the
+ *  second half of a double-click: it was moved on purpose, and the ticket
+ *  takes input again at once. */
+const SETTLE_MOVE_PX = 6;
+
+/** ORDER SAFETY, wherever the column scrolls: under the grid's breakpoint
+ *  (the column is the pane's scroller, as it always was) and from it up
+ *  while the Signals card is open (its body is below the column's baseline).
+ *  Either way the Signals body sits
  *  further down the column than Place Order and the chips, so a press that
- *  makes it shorter (collapsing it, switching Max AI off, closing a
- *  disclosure in it, dismissing the levels box) can leave the column's
+ *  makes it shorter (closing a dropdown row or a disclosure in it,
+ *  dismissing the levels box; under the breakpoint also collapsing the card
+ *  or switching Max AI off) can leave the column's
  *  scroller with less to scroll than it is scrolled: the browser clamps
  *  scrollTop and everything above slides DOWN — on a tall window far enough
  *  to put Place Order or a size chip under the pointer that just pressed, where a
@@ -169,16 +183,43 @@ function useSingleColumn(): boolean {
  *  trailing spacer grown by exactly what the scroller lacks. The spacer is
  *  given back as the reader scrolls up (or as content grows again), so it is
  *  never a standing gap.
- *  The second read is in an animation frame (and a zero timer, see below), NOT in a React commit of this
+ *  THE ONE EXCEPTION, from the breakpoint up: a press on the Signals header
+ *  that takes the body away (collapsing the card, switching Max AI off).
+ *  The column then has nothing under its baseline and goes back to its top,
+ *  clean, with no spacer — which slides the header down from under the
+ *  pointer and brings the ticket's chips or Place Order to where it was. So
+ *  from that press, for SETTLE_MS, the ticket card takes no pointer input
+ *  (`data-settling` on the scroller; the card's class in TicketStack reads
+ *  it): the second half of a double-click lands on nothing. It is set in
+ *  the press itself, before anything has moved, and ends as soon as the
+ *  pointer is moved away from where it pressed (a deliberate move to the
+ *  ticket is not swallowed), or after SETTLE_MS. With the column at its
+ *  resting position nothing moves and nothing is shielded.
+ *  THE RESTING POSITION is the column's top wherever the stack fits the
+ *  column, which is every window the book has a row in. Where the ticket and
+ *  the Signals header alone are taller than the column (a window under about
+ *  670px high, less with a Limit ticket) it is the stack's BOTTOM: the column
+ *  is kept scrolled by exactly what the stack overflows, so the Signals
+ *  header stays on the baseline and the overflow leaves by the column's top.
+ *  A ticket that grows there (Limit, the TP / SL fields) would otherwise
+ *  grow DOWNWARD, sliding Place Order and the chips under the pointer that
+ *  pressed; so a press in the ticket is followed the same way as one below
+ *  it — the Signals header's place on screen is read before the press is
+ *  handled and again before the next paint, and the column is scrolled by
+ *  whatever the header moved. Where the stack fits, the header never moves
+ *  and this does nothing. That is the ONE thing done for a press inside the
+ *  ticket card: scroll position only.
+ *  The second read is in an animation frame or a zero timer, whichever is first (see below), NOT in a React commit of this
  *  component: for a real click the browser runs microtasks between listeners,
  *  so anything this hook rendered from its own listener committed BEFORE
  *  React had handled the press, saw nothing moved and stood down (only
  *  script-driven clicks passed). A frame callback runs after every commit the
  *  press causes, in whichever component, and before anything is painted.
- *  Presses inside the order ticket card are left alone: nothing about Place Order's
- *  own surroundings is changed from here.
- *  Returns the ref for that spacer, which must be the LAST child of the
- *  stack inside the scroller (`[data-perps-column]`). */
+ *  Presses inside the order ticket card get the scroll hold above and
+ *  nothing else: no spacer, no shield, nothing about Place Order's own
+ *  surroundings is changed from here.
+ *  Returns the ref for that spacer, which must be the LAST thing the
+ *  scroller (`[data-perps-column]`) holds: the Signals card's `tail`. */
 function useHoldPressedStill() {
   const spacerRef = useRef<HTMLDivElement>(null);
 
@@ -187,10 +228,48 @@ function useHoldPressedStill() {
     // The spacer is the last child of the column's stack; the stack's parent
     // is the scroller.
     const scroller = spacer?.closest<HTMLElement>("[data-perps-column]");
-    if (!spacer || !scroller) return;
+    const stack = spacer?.closest<HTMLElement>("[data-perps-stack]");
+    if (!spacer || !scroller || !stack) return;
     let pad = 0;
     let frame = 0;
     let timer = 0;
+    let holdFrame = 0;
+    let holdTimer = 0;
+    let shield = 0;
+    /** What the stack overflowed the column by when it was last looked at. */
+    let lastOver = 0;
+
+    /** How much taller the stack is than the column: the resting scroll
+     *  position. Zero wherever the stack fits, and under the breakpoint,
+     *  where the column scrolls from its top. */
+    const over = () => {
+      if (isSingleColumn()) return 0;
+      const by = stack.getBoundingClientRect().height - scroller.getBoundingClientRect().height;
+      return by > 0.5 ? by : 0;
+    };
+    /** Follow a change in that overflow nothing here was told about (the
+     *  window resized, the first layout, a ticket that changed height
+     *  without a press): the column is scrolled by the change, so a column
+     *  at rest stays at rest. A press has already been followed by the time
+     *  this runs, and then there is no change left. */
+    const followOver = () => {
+      const now = over();
+      const delta = now - lastOver;
+      lastOver = now;
+      if (delta !== 0 && !isSingleColumn()) scroller.scrollTop += delta;
+    };
+    const headerTop = () => scroller.querySelector("[data-signals-header]")?.getBoundingClientRect().top ?? null;
+
+    const endShield = () => {
+      window.clearTimeout(shield);
+      window.removeEventListener("pointermove", onShieldMove, true);
+      scroller.removeAttribute("data-settling");
+    };
+    let pressX = 0;
+    let pressY = 0;
+    function onShieldMove(e: PointerEvent) {
+      if (Math.hypot(e.clientX - pressX, e.clientY - pressY) > SETTLE_MOVE_PX) endShield();
+    }
 
     /** Give back as much of the spacer as can go without moving anything. */
     const giveBack = () => {
@@ -202,14 +281,70 @@ function useHoldPressedStill() {
     };
 
     // Capture phase on the scroller: this runs before React's own handler for
-    // the same click, so the scrollTop read here is the one before anything
-    // changed. A keyboard press on a button arrives as a click too.
-    const onPress = (e: MouseEvent) => {
-      if (e.target instanceof Element && e.target.closest("[data-ticket-card]")) return;
+    // the same press, so what is read here is from before anything changed.
+    // A keyboard press on a button arrives as a click too; `change` is for
+    // the controls that do not click.
+    const onPress = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest("[data-ticket-card]")) {
+        // Scroll position only: see THE RESTING POSITION above.
+        if (isSingleColumn()) return;
+        const top = headerTop();
+        if (top == null) return;
+        cancelAnimationFrame(holdFrame);
+        window.clearTimeout(holdTimer);
+        const hold = () => {
+          // Once: see `settle` below.
+          cancelAnimationFrame(holdFrame);
+          window.clearTimeout(holdTimer);
+          const now = headerTop();
+          // Reading the header's place lays the column out, so a clamp has
+          // happened by now and is part of what is measured.
+          if (now != null && Math.abs(now - top) > 0.5) scroller.scrollTop += now - top;
+          lastOver = over();
+        };
+        holdFrame = requestAnimationFrame(hold);
+        holdTimer = window.setTimeout(hold, 0);
+        return;
+      }
+      if (e.type !== "click") return;
       const before = scroller.scrollTop;
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
+      // The exception: see above. Decided here, in the press, from what is
+      // on screen before React has handled it.
+      const closing =
+        before > lastOver + 0.5 &&
+        !isSingleColumn() &&
+        e.target instanceof Element &&
+        e.target.closest("[data-signals-header]") !== null &&
+        scroller.querySelector("[data-signals-body]") !== null;
+      if (closing) {
+        endShield();
+        scroller.setAttribute("data-settling", "");
+        if (e instanceof MouseEvent) {
+          pressX = e.clientX;
+          pressY = e.clientY;
+          window.addEventListener("pointermove", onShieldMove, true);
+        }
+        shield = window.setTimeout(endShield, SETTLE_MS);
+      }
       const settle = () => {
+        // ONCE, by whichever of the two below comes first. What this
+        // compares against was read at the press; run a second time after a
+        // late frame (seconds, in a pane that is not on screen) it would
+        // take a scroll or a reopening made since for something the press
+        // cost, and undo it.
+        cancelAnimationFrame(frame);
+        window.clearTimeout(timer);
+        if (closing && scroller.querySelector("[data-signals-body]") === null) {
+          pad = 0;
+          spacer.style.height = "";
+          // The resting position: the top, or the stack's bottom on a window
+          // the stack does not fit.
+          lastOver = over();
+          scroller.scrollTop = lastOver;
+          return;
+        }
         // Reading scrollTop lays the column out, so a clamp has happened by now.
         const lost = before - scroller.scrollTop;
         if (lost <= 0.5) {
@@ -238,17 +373,29 @@ function useHoldPressedStill() {
       // measured in an unfocused pane), and hit-testing does not wait for
       // one — a second press in that gap landed on the slid column. A zero
       // timer is a task of its own, so it too runs after every commit the
-      // press caused. The later of the two finds nothing lost.
+      // press caused. The first to run cancels the other.
       frame = requestAnimationFrame(settle);
       timer = window.setTimeout(settle, 0);
     };
+    // Observer callbacks run after layout and before the paint, so the frame
+    // in which the window or the ticket changed height is already drawn at
+    // the resting position. The first callback is the first layout.
+    const observer = new ResizeObserver(followOver);
+    observer.observe(stack);
+    observer.observe(scroller);
     scroller.addEventListener("click", onPress, true);
+    scroller.addEventListener("change", onPress, true);
     scroller.addEventListener("scroll", giveBack, { passive: true });
     return () => {
+      observer.disconnect();
       scroller.removeEventListener("click", onPress, true);
+      scroller.removeEventListener("change", onPress, true);
       scroller.removeEventListener("scroll", giveBack);
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
+      cancelAnimationFrame(holdFrame);
+      window.clearTimeout(holdTimer);
+      endShield();
       spacer.style.height = "";
     };
   }, []);
@@ -399,8 +546,7 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
     // so it is given exactly what the ticket and the Signals card leave,
     // down to nothing. The SLOT is the flex item and clips: the card inside
     // has padding and a border, which a flex item cannot shrink below, and
-    // the Signals card's open height is worked out on the book taking no
-    // room at all. When the book cannot show one whole row a side it says
+    // on a short window a Limit ticket leaves less than that. When the book cannot show one whole row a side it says
     // so (`data-book-depth="0"`) and the card is hidden, frame and all,
     // rather than left as a strip cut by the column's edge; still laid out,
     // so it is measured and returns when there is room.
@@ -608,36 +754,54 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
               {/* The scroller, and inside it the ONE stack of cards. Under
                   `lg` every card keeps its own height and the column scrolls
                   from its top, as it always did. From `lg` the column is as
-                  tall as its grid row and BOTTOM-ANCHORED: the stack is at
-                  least that tall, the book card flexes, the ticket keeps its
-                  height, the Signals card is last and its bottom edge is the
-                  column's. It still may scroll, as the last resort only —
-                  the ticket and the Signals card not fitting together once
-                  the book has gone — and then it must overflow UPWARD, so the
-                  Signals header stays on the column's bottom edge under the
-                  pointer that opened it. `flex-col-reverse` with a single
-                  child does exactly that with no script: the scroller's
-                  origin is its bottom edge, while the stack inside keeps the
-                  document's order (book, ticket, Signals) for the keyboard.
-                  It is a size container from `lg` so the Signals card can
-                  cap itself at a share of the COLUMN's height, whatever
-                  height the stack has grown to.
-                  From `lg` no scrollbar is drawn and no gutter is kept for
-                  one: the column does not scroll by default, and a bar that
-                  came with the last-resort scroll would narrow every card
-                  by its width and re-wrap the ticket under the pointer. The
-                  cards' right edge is the page content's. */}
+                  tall as its grid row and the stack is BOTTOM-ANCHORED in
+                  it: the book card flexes, the ticket keeps its height, the
+                  Signals header is last and its bottom edge is the column's.
+                  The open Signals body is below that edge and takes no
+                  height in the stack, so it is the one thing the column
+                  scrolls to, downward, from its top.
+                  From `lg` the scroller is 12px wider than its 328px track,
+                  into the page's own right padding, and the stack keeps the
+                  track's width: a thin scrollbar, where the browser draws
+                  one that takes room, is drawn in those 12px, beside the
+                  cards and never over them. So the bar that appears when
+                  the card opens (with the body cut by the column's bottom
+                  edge, it is what says there is more) narrows nothing and
+                  re-wraps nothing under the pointer, and the cards' right
+                  edge is still the page content's.
+                  WHICH BAR: the house one (globals.css: 6px, a thumb that
+                  is always drawn) wherever the browser takes its styling.
+                  `scrollbar-width` is therefore NOT set there — setting it
+                  switches that styling off and hands the column the
+                  system's bar, which on a system with overlay scrollbars
+                  draws nothing at rest: the card would open with no sign of
+                  it but the chevron, its body being under the baseline.
+                  Only a browser without that styling gets the thin system
+                  bar, so its bar still fits the 12px.
+                  `overflow-anchor: none` from `lg`: with the column
+                  scrolled, the browser's scroll anchoring would hold the
+                  ticket's TOP still when the ticket grows into the book
+                  (it scrolls back by the growth), which is Place Order and
+                  the chips sliding down under the pointer. Unanchored, the
+                  scroll position stays and the growth goes upward, as it
+                  does with the column at its top. */}
               <div
                 data-perps-column
-                className="relative flex min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 [scrollbar-gutter:stable] lg:flex-col-reverse lg:rounded-none lg:p-0 lg:[container-type:size] lg:[scrollbar-gutter:auto] lg:[scrollbar-width:none] lg:[&::-webkit-scrollbar]:hidden"
+                className="relative flex min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 [scrollbar-gutter:stable] lg:-mr-3 lg:rounded-none lg:p-0 lg:[overflow-anchor:none] lg:[scrollbar-gutter:auto] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
               >
-              {/* From `lg` the stack is exactly the column's height (a zero
-                  basis that grows, and no content minimum), so the cards in
-                  it flex and shrink against that height. When their floors
-                  do not fit they overflow it, and `justify-end` sends that
-                  overflow out of the TOP of the stack, which is the side
-                  the scroller can reach. */}
-              <div className="flex min-w-0 flex-col gap-1.5 max-lg:shrink-0 max-lg:[&>*]:shrink-0 lg:min-h-0 lg:flex-[1_0_0px] lg:justify-end">
+              {/* From `lg` the stack is the column's height exactly (it
+                  grows to it, and its own content is less: the book's basis
+                  is zero and the Signals body has no height here), so the
+                  cards flex against that height and `justify-end` holds
+                  them on its bottom edge. Only when the ticket and the
+                  Signals header alone are taller than the column (a window
+                  under about 670px high) is the stack its content's height
+                  instead: the column then scrolls to all of it, nothing is
+                  cut off out of reach, and it rests scrolled to the stack's
+                  bottom (useHoldPressedStill), so the Signals header is
+                  still on the baseline and a growing ticket still grows
+                  upward. `data-perps-stack` is how that hook finds it. */}
+              <div data-perps-stack className="flex min-w-0 flex-col gap-1.5 max-lg:shrink-0 max-lg:[&>*]:shrink-0 lg:w-[328px] lg:flex-[1_0_auto] lg:justify-end">
                 {market ? (
                   // Keyed by market: a switch remounts the ticket (its sending
                   // state and last result line) and the price / liquidation hooks
@@ -908,10 +1072,17 @@ function TicketStack({
     // `p[role=status]` that is a child of its root.
     // Under `lg` the card is top-anchored and the line is in flow, as it
     // always was.
+    // `data-settling` (useHoldPressedStill): for the moment after the
+    // Signals card was closed with the column scrolled, the card takes no
+    // pointer input, so a second press cannot land on it as it slides back.
     <section
       key="ticket"
       data-ticket-card
-      className={cn(COLUMN_CARD, "min-w-0 p-3 lg:relative lg:shrink-0 lg:pb-[38px]", RESULT_LINE_IN_SLOT)}
+      className={cn(
+        COLUMN_CARD,
+        "min-w-0 p-3 lg:relative lg:shrink-0 lg:pb-[38px] lg:[[data-settling]_&]:pointer-events-none",
+        RESULT_LINE_IN_SLOT
+      )}
     >
       <PerpsTicket
         market={market}
@@ -932,10 +1103,10 @@ function TicketStack({
       {singleColumn ? [ticketCard, orderBook] : [orderBook, ticketCard]}
       {/* THE ONE MAX AI CARD, at every width, and one instance of its body:
           a single dropdown with the Max AI switch in its header. Its body,
-          in the founder's order: the confluence chart, then the dropdown
-          rows — liquidation levels, signal metrics, patterns (the card's
-          own readout, handed back here to be that row's content),
-          prediction markets, scheduled catalysts — and last the
+          in the founder's order: the confluence chart, the liquidation
+          card at full size, then the dropdown rows — signal metrics,
+          patterns (the card's own readout, handed back here to be that
+          row's content), prediction markets, scheduled catalysts — and last the
           checks line with the market-analysis block directly under it (the
           seven check rows are in the checks line's panel). The body is handed
           over for a subscriber only; the card draws it only with Max AI on. */}
@@ -943,6 +1114,11 @@ function TicketStack({
         patternsChecked={patternsChecked}
         locked={!maxAiSubscribed}
         noteId={MAXAI_SUBSCRIPTION_NOTE_ID}
+        // useHoldPressedStill's spacer: the last thing in the column, after
+        // the Signals body, zero-height until a press below the ticket
+        // would otherwise let the scroller clamp. Rendered for a
+        // non-subscriber too: the Signals card collapses for everyone.
+        tail={<div ref={spacerRef} aria-hidden />}
         area={
           maxAiSubscribed
             ? (patterns) => (
@@ -970,13 +1146,6 @@ function TicketStack({
             : undefined
         }
       />
-      {/* useHoldPressedStill's spacer: the column's last child, zero-height
-          until a press below the ticket would otherwise let the scroller
-          clamp. The negative margin cancels the flex gap, so at rest it adds
-          nothing and the Signals card's bottom edge is the column's.
-          Rendered for a non-subscriber too: the Signals card collapses for
-          everyone. */}
-      <div ref={spacerRef} aria-hidden className="-mt-1.5 shrink-0" />
     </>
   );
 }

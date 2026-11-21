@@ -135,10 +135,16 @@ const NOTE = "text-[11px] leading-snug text-[#8b938b]";
 export function MacroPanel({
   feed,
   state,
+  brief = false,
   className,
 }: {
   feed: MacroFeed | null;
   state: MacroState;
+  /** True on a surface that already says what this panel is (the Signals
+   *  card's "Scheduled catalysts" row): the two explanatory paragraphs under
+   *  the header are not printed. The events, their dates and every source
+   *  line stay. */
+  brief?: boolean;
   className?: string;
 }) {
   const now = useSyncExternalStore(subscribeClock, clockNow, clockOnServer);
@@ -151,23 +157,27 @@ export function MacroPanel({
         <CalendarClock className="h-3.5 w-3.5 text-[#8b938b]" aria-hidden />
         <h3 className={MICRO}>Scheduled catalysts</h3>
       </header>
-      <p className={cn(NOTE, "mt-1.5")}>
-        The &ldquo;buy the rumor, sell the news&rdquo; pattern: markets often move ahead of a
-        scheduled event and can reverse once it lands. Past behaviour does not predict this one.
-      </p>
-      <p className={cn(NOTE, "mt-1.5")}>
-        Scheduled events come from the Federal Reserve&rsquo;s calendar. Sigma reads no news or
-        event feed from an oracle; the prices below are read on-chain.
-      </p>
+      {!brief && (
+        <>
+          <p className={cn(NOTE, "mt-1.5")}>
+            The &ldquo;buy the rumor, sell the news&rdquo; pattern: markets often move ahead of a
+            scheduled event and can reverse once it lands. Past behaviour does not predict this one.
+          </p>
+          <p className={cn(NOTE, "mt-1.5")}>
+            Scheduled events come from the Federal Reserve&rsquo;s calendar. Sigma reads no news or
+            event feed from an oracle; the prices below are read on-chain.
+          </p>
+        </>
+      )}
 
       {!feed ? (
-        <p className={cn(NOTE, "mt-3 animate-sigma-overlay-in")}>
+        <p className={cn(NOTE, brief ? "animate-sigma-overlay-in" : "mt-3 animate-sigma-overlay-in")}>
           {state === "error"
             ? "The macro feed could not be reached. No events are shown."
             : "Loading scheduled events."}
         </p>
       ) : (
-        <div className="mt-3 animate-sigma-overlay-in space-y-3">
+        <div className={cn("animate-sigma-overlay-in space-y-3", !brief && "mt-3")}>
           {within24h && (
             <p className="text-[11px] leading-snug" style={{ color: COLOR.warn }}>
               Major macro event within 24h. Volatility and spreads have historically widened

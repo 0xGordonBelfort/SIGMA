@@ -9,11 +9,12 @@
 //   • MaxAiSwitch — the Max AI on/off switch, drawn in the Signals card's
 //     header where the status label used to be.
 //   • MaxAiSections — the body of the Signals card (founder, 2026-11-21):
-//     the confluence chart, always on screen, then five one-line dropdown
-//     rows, closed by default and remembered: liquidation levels (directly
-//     under the chart), signal metrics (the trend line, the lean and the
-//     weighted signals that used to sit with the chart), patterns (handed in
-//     by the card), prediction markets, scheduled catalysts.
+//     the confluence chart and, directly under it, the liquidation card at
+//     its full size — both always on screen — then four one-line dropdown
+//     rows, closed by default and remembered: signal metrics (the trend
+//     line, the lean and the weighted signals that used to sit with the
+//     chart), patterns (handed in by the card), prediction markets,
+//     scheduled catalysts.
 //   • MaxAiChecksLine — the risk checks' count, a button that opens the
 //     seven checks (RiskEmblem.tsx); the card's last block, directly above
 //     the market analysis.
@@ -77,7 +78,7 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, Lock, Minus } from "lucide-reac
 import { cn } from "@/features/max-ai/host";
 import { COLOR, MICRO } from "@/features/max-ai/tokens";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
-import { LiquidationHeatCard, LiquidationTotals } from "@/features/max-ai/core/LiquidationHeatCard";
+import { LiquidationHeatCard } from "@/features/max-ai/core/LiquidationHeatCard";
 import { MarketReadPanel } from "@/features/max-ai/core/MarketReadPanel";
 import {
   CONFLUENCE_DEFINITION,
@@ -899,8 +900,8 @@ export function MaxAiChecksLine({ result, className }: { result: CheckResult; cl
 }
 
 // ── The Signals card's body ──────────────────────────────────────────────────
-/** One always-visible block of the Signals card's body (the chart; the
- *  pattern block when it is the whole body). No chevron and no state. A
+/** One always-visible block of the Signals card's body (the chart, the
+ *  liquidation card; the pattern block when it is the whole body). No chevron and no state. A
  *  hairline separates it from the block above; the first has none, the
  *  card's header is directly over it.
  *  `title` is left out where the content prints its own label. */
@@ -924,7 +925,7 @@ export function AreaSection({
 
 /** The one storage key for every dropdown row's open/closed choice. */
 const ROWS_OPEN_KEY = "sigma:perps:signals-rows-open";
-type RowKey = "liquidation" | "metrics" | "patterns" | "predictions" | "catalysts";
+type RowKey = "metrics" | "patterns" | "predictions" | "catalysts";
 
 /** One dropdown row of the Signals card's body: a single line when closed
  *  (the label, a one-figure summary at the right, the chevron), its content
@@ -1009,8 +1010,9 @@ const LEAN_SHORT: Record<Lean, { word: string; color: string }> = {
 };
 
 /** The Signals card's body above the checks line, in the founder's order: the
- *  confluence chart, then the dropdown rows — liquidation levels, signal
- *  metrics, patterns, prediction markets, scheduled catalysts. The seven
+ *  confluence chart; the liquidation card, whole and always on screen; then
+ *  the dropdown rows — signal metrics, patterns, prediction markets,
+ *  scheduled catalysts. The seven
  *  check rows are NOT listed here: they are in the checks line's panel.
  *  Nothing here changes the checks or the wheel (Signal metrics lists the
  *  MARKET's own read; the wheel scores the same signals, with the
@@ -1053,15 +1055,14 @@ export function MaxAiSections({
       <AreaSection tight>
         {/* The chart's notes line (its last child) is not drawn here: the
             trend it names is in Signal metrics and the liquidation sides are
-            named, in their colours, on the row directly under the chart.
-            The card's body is a short window (about 300px on a laptop), and
-            the rows under the chart have to be in it when the card opens.
-            So the chart is at its compact size — the smaller plot, and the
-            RSI and MACD panes off until the reader switches them on — and
-            its legend is ONE line that scrolls sideways (a thin bar shows
-            there is more) instead of three wrapped ones; its entries keep
-            their width. The 2px of padding keeps the entries' focus rings
-            inside the scroller's clip. */}
+            named, in their colours, in the card directly under the chart.
+            The chart is at its compact size — the smaller plot, and the
+            RSI and MACD panes off until the reader switches them on — so
+            that the liquidation card under it starts within the first
+            scroll of the column; its legend is ONE line that scrolls
+            sideways (a thin bar shows there is more) instead of three
+            wrapped ones; its entries keep their width. The 2px of padding
+            keeps the entries' focus rings inside the scroller's clip. */}
         <AnalysisChart
           bars={chart.bars}
           detections={chart.detections}
@@ -1077,11 +1078,12 @@ export function MaxAiSections({
         />
       </AreaSection>
 
-      <AreaDropdown
-        title="Liquidation levels"
-        summary={heat ? <LiquidationTotals heat={heat.heat} range={heat.range} state={heat.state} source={heat.source} /> : undefined}
-        {...row("liquidation")}
-      >
+      {/* AT FULL SIZE AND ALWAYS ON SCREEN (founder, 2026-11-21): not a
+          dropdown row and nothing of it taken out — the card prints its own
+          "Liquidation levels" label, its exchange and range controls, the
+          map, the two estimated figures, the bias sentence and its own
+          "Clusters and method" disclosure. Everything under it is a row. */}
+      <AreaSection tight>
         {heat ? (
           <LiquidationHeatCard
             heat={heat.heat}
@@ -1093,13 +1095,12 @@ export function MaxAiSections({
             source={heat.source}
             extras={heat.extras}
             symbol={symbol}
-            hideLabel
             className="min-w-0"
           />
         ) : (
           <p className="text-[12px] text-[#8b938b]">The liquidation estimate is not available here.</p>
         )}
-      </AreaDropdown>
+      </AreaSection>
 
       <AreaDropdown
         title="Signal metrics"
@@ -1152,6 +1153,9 @@ export function MaxAiSections({
           <MacroPanel
             feed={macro.feed}
             state={macro.state}
+            // The row's label already names the panel: its two explanatory
+            // paragraphs are not repeated here.
+            brief
             className="max-w-none rounded-none border-0 bg-transparent p-0 [&>header]:hidden [&>header+p]:mt-0"
           />
         ) : (

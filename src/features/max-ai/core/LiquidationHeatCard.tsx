@@ -1326,41 +1326,6 @@ function SourceExtras({ extras, live }: { extras: LiqExtras | null; live: boolea
   );
 }
 
-/** The two totals in short form, for a closed dropdown row: "L $1.2M · S
- *  $0.8M", each in its side's colour, the side also said in words for a
- *  screen reader. It reads the same heat the card would draw, under the same
- *  rule (ready, and this range's), and never prints a currency sign on an
- *  outside source's sizes. Loading is said only while loading; with no
- *  estimate for this range it is a dash, so the row never ends in a blank. */
-export function LiquidationTotals({
-  heat,
-  range,
-  state,
-  source,
-}: {
-  heat: LiquidationHeat | null;
-  range: LiqRange;
-  state: "loading" | "ready" | "unavailable";
-  source?: LiqSource;
-}) {
-  const ready = state === "ready" && heat !== null && heat.range === range;
-  if (!ready) return state === "loading" ? <>Loading…</> : <span className="text-[#8b938b]">—</span>;
-  const format = source?.kind === "coinglass" ? formatIntensity : formatDollars;
-  return (
-    <>
-      <span className="text-[#4ade80]">
-        <span aria-hidden>L</span>
-        <span className="sr-only">Longs</span> {format(heat.longUsd)}
-      </span>
-      <span className="text-[#8b938b]"> · </span>
-      <span className="text-[#fb7185]">
-        <span aria-hidden>S</span>
-        <span className="sr-only">Shorts</span> {format(heat.shortUsd)}
-      </span>
-    </>
-  );
-}
-
 export function LiquidationHeatCard({
   heat,
   range,
@@ -1371,16 +1336,12 @@ export function LiquidationHeatCard({
   source,
   extras,
   symbol,
-  hideLabel = false,
   className,
 }: {
   heat: LiquidationHeat | null;
   range: LiqRange;
   onRange: (r: LiqRange) => void;
   state: "loading" | "ready" | "unavailable";
-  /** True when a parent already prints the "Liquidation levels" label (the
-   *  Signals card's dropdown row). The "Estimated" tag stays either way. */
-  hideLabel?: boolean;
   /** The venue asked for, and its setter. Both are needed for the selector. */
   exchange?: LiqExchange;
   onExchange?: (e: LiqExchange) => void;
@@ -1487,7 +1448,7 @@ export function LiquidationHeatCard({
           every state alike, so the height still does not depend on the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
         <div className="flex min-w-0 items-center gap-2">
-          {!hideLabel && <span className={MICRO}>Liquidation levels</span>}
+          <span className={MICRO}>Liquidation levels</span>
           <span
             title={
               fromCoinglass

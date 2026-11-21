@@ -13,15 +13,19 @@
 // HOW MANY ROWS depends on `fill`:
 //   – `fill` (the desktop column, founder 2026-11-21): the card is the ONE
 //     flexible thing in a bottom-anchored column, so it is handed whatever
-//     height the ticket and the Signals card leave, and shows as many rows a
+//     height the ticket and the Signals header leave, and shows as many rows a
 //     side as fit in it whole, up to MAX_DEPTH. When the ticket grows (Limit,
 //     the TP / SL fields) the book gives up rows; nothing below it moves. The
 //     rows share the body's exact height, so the last one is never cut and
-//     nothing scrolls. When not even MIN_DEPTH rows a side fit (a short
-//     window; the open Signals card) it reports a depth of ZERO and draws
-//     nothing, and its caller hides the whole card (`data-book-depth="0"`):
-//     a card cut by the column's edge reads as broken, an absent one does
-//     not. Its height is still the column's, so it comes back by itself.
+//     nothing scrolls. It shows MIN_DEPTH rows a side or more wherever
+//     they fit; on a window too short for that, the one row a side that
+//     does (SHORT_DEPTH). When not even that fits (a short window with a
+//     Limit ticket) it reports a depth of ZERO and draws nothing, and its
+//     caller hides the whole card (`data-book-depth="0"`): a card cut by
+//     the column's edge reads as broken, an absent one does not. Its height
+//     is still the column's, so it comes back by itself. The open Signals
+//     card never takes room from it: that card's body is below the column's
+//     baseline.
 //   – not `fill` (the single column under the grid's breakpoint): DEPTH rows
 //     a side at ROW_PX each, a fixed natural height, as it always was.
 import { useLayoutEffect, useRef, useState } from "react";
@@ -34,11 +38,15 @@ import type { Book, BookLevel } from "./hl/client";
 
 /** Rows a side where the card is not stretched. */
 const DEPTH = 5;
-/** The fewest rows a side a stretched card shows; with room for less it is
- *  hidden. One, not two: on a 720px-tall window one row a side is all that
- *  fits beside the ticket, and the best bid and ask are worth more there
- *  than no book. */
-const MIN_DEPTH = 1;
+/** The fewest rows a side a stretched card shows where the window allows
+ *  it: a column of 683px or more beside a Market ticket, 744px beside a
+ *  Limit one. */
+const MIN_DEPTH = 2;
+/** What a stretched card falls back to when MIN_DEPTH do not fit: on a
+ *  720px-tall window one row a side is all there is room for beside a Market
+ *  ticket, and the best bid and ask are worth more there than no book. With
+ *  room for less than this the card is hidden. */
+const SHORT_DEPTH = 1;
 /** A cap on the rows a side, not the feed's limit (the feed's levels are
  *  kept as they come); a taller card shows no more than this. */
 const MAX_DEPTH = 20;
@@ -48,10 +56,11 @@ const ROW_PX = 18;
 const ROW_GAP_PX = 1;
 /** The spread row with its margins (`my-0.5`). */
 const SPREAD_PX = ROW_PX + 4;
-/** The most rows a side that fit `height` whole; 0 when MIN_DEPTH do not. */
+/** The most rows a side that fit `height` whole: MIN_DEPTH or more, else
+ *  SHORT_DEPTH when that fits, else 0. */
 const rowsFor = (height: number) => {
   const n = Math.min(MAX_DEPTH, Math.floor((height - SPREAD_PX + 2 * ROW_GAP_PX) / (2 * (ROW_PX + ROW_GAP_PX))));
-  return n < MIN_DEPTH ? 0 : n;
+  return n >= MIN_DEPTH ? n : n >= SHORT_DEPTH ? SHORT_DEPTH : 0;
 };
 
 /** A fixed row, and a row that shares a stretched body: never under ROW_PX

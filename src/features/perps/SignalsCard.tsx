@@ -7,32 +7,29 @@
 // show/hide button, never inside it, so pressing it cannot collapse the card.
 // BODY: whatever the tab hands in through `area`, which is given this card's
 // pattern readout to place (the tab's order, founder 2026-11-21: the
-// confluence chart, then one-line dropdown rows closed by default —
-// liquidation levels, signal metrics, patterns, prediction markets, scheduled
-// catalysts — then the checks line and the market analysis). The readout is
+// confluence chart, the liquidation card at full size, then one-line dropdown
+// rows closed by default — signal metrics, patterns, prediction markets,
+// scheduled catalysts — then the checks line and the market analysis). The readout is
 // handed over BARE: the tab puts it in its own "Patterns" row. Without an
 // `area` (no market selected) the body is the pattern block alone, titled
 // here.
-// FROM THE GRID'S BREAKPOINT UP THE CARD IS BOTTOM-ANCHORED AND OPENS UPWARD
-// (founder, 2026-11-21): it is the last card of a column that does not
-// scroll, its bottom edge is the column's, and its HEADER IS ON ITS BOTTOM
-// EDGE with the body above it. So the header never moves when the card opens
-// or closes: a second press lands on the same header, never on the ticket's
-// Place Order or a size chip, which is where a header at the top of a card
-// growing upward would have left the pointer after a close. The body is
-// still after the header in the document (and in focus order); only the
-// drawing is reversed. It is CLOSED until the reader opens it, so the
-// default column is the order book filling everything above the ticket.
-// Open, its body scrolls inside it and its height is set by the COLUMN
-// ALONE (OPEN_HEIGHT): what the column has left beside a Market ticket,
-// between a floor and 60% of the column. The order book above gives way
-// whole (PerpsTab.tsx hides it). Because the height does not depend on the
-// ticket, a ticket that grows while this card is open (Limit, TP / SL)
-// cannot squeeze it and slide Place Order down: the ticket goes out of the
-// column's top instead, and the column scrolls, upward, with this card
-// still on its bottom edge.
-// Under the breakpoint it is the plain card it was: header, then body, at
-// natural height.
+// THE CARD IS TWO BOXES DRAWN AS ONE: the header box, and under it the body
+// box, which exists only while the card is open. The header box is the last
+// card of the column's stack, on the column's bottom edge (the shared
+// baseline). FROM THE GRID'S BREAKPOINT UP THE BODY EXTENDS DOWNWARD, PAST
+// THAT BASELINE (founder, 2026-11-21): the body's wrapper takes no height in
+// the stack, so opening the card changes nothing above it — the order book
+// keeps its rows, the ticket and this header stay where they are — and the
+// body is drawn below the header at its own natural height, which the column
+// scrolls to. There is no inner scroller and no height worked out here. The
+// header does not move when the card opens or closes, so a second press
+// lands on the same header. Closing a card the column was scrolled for is the
+// one press that does move things (the column goes back to where it rests): the tab
+// handles that (useHoldPressedStill in PerpsTab.tsx), which is why the header
+// is marked `data-signals-header` and the body `data-signals-body`.
+// It is CLOSED until the reader opens it.
+// Under the breakpoint the two boxes are in the flow, one under the other,
+// at natural height.
 // MAX AI OFF: the header only — the switch reads off, the chevron is hidden and
 // the title is not a control, because there is no body to show.
 // It is also the seam for the subscription gate — perps trading stays free,
@@ -50,16 +47,15 @@ import { COLUMN_CARD } from "./columnTheme";
 import { AreaSection, MaxAiSwitch } from "./MaxAiAdvanced";
 import { FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
 
-/** The open card's greatest height from `lg`, for the tab's full body: all
- *  of the column but a Market ticket and the stack's two gaps (477 + 12),
- *  so opening it scrolls nothing at the ticket's default; never under 300px
- *  (or 60% of a column shorter than 500px), never over 60% of the column.
- *  `cqh` is the column's height: it is the size container, and the stack
- *  the card sits in can be taller than it. The 489px is the one figure here
- *  that follows the ticket's layout; when the ticket's Market height
- *  changes, the cost of a stale figure is a few pixels of book slot or of
- *  column scroll, not a moved control. */
-const OPEN_HEIGHT = "lg:max-h-[clamp(min(300px,60cqh),calc(100cqh_-_489px),60cqh)]";
+/** The header box while the body box hangs under it: square bottom corners
+ *  and no bottom line, so the two read as one card. The border is kept and
+ *  made transparent, not removed: removing it would make the box 1px shorter
+ *  and move the header when the card opens. */
+const HEADER_JOINED = "rounded-b-none border-b-transparent";
+/** The body box: the card's frame without its top. It is pulled up over the
+ *  header box's transparent bottom line (1px) and 2px of its padding, which
+ *  leaves the 10px between header and body the card always had. */
+const BODY_BOX = "relative -mt-[3px] min-w-0 rounded-b-2xl border border-t-0 border-[#232723] bg-[#151815] px-3 pb-3";
 
 /** Remembers whether the reader left the Signals card open. */
 const SIGNALS_OPEN_KEY = "sigma:perps:signals-open";
@@ -69,6 +65,7 @@ export function SignalsCard({
   locked = false,
   area,
   noteId,
+  tail,
   className,
 }: {
   /** False when there were too few closed candles for the detector to run,
@@ -86,6 +83,10 @@ export function SignalsCard({
   /** The id of the subscription sentence under the ticket's wheel, when a
    *  ticket is on screen: the locked switch names it as its description. */
   noteId?: string;
+  /** Rendered after the body box, outside the card's frame and at the very
+   *  end of what the column scrolls: the tab's scroll-holding spacer. It is
+   *  always mounted at the same place, open or closed. */
+  tail?: ReactNode;
   className?: string;
 }) {
   const [stored, setOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
@@ -96,93 +97,86 @@ export function SignalsCard({
   const hasBody = locked || enabled;
   const open = stored && hasBody;
   return (
-    // `relative`: the containing block of the `sr-only` spans inside the
-    // body's blocks, so none of them is positioned against the column.
-    <section
-      className={cn(
-        COLUMN_CARD,
-        // Never squeezed by what is above it (`shrink-0`): its height is
-        // its content's, up to a cap that only the column decides.
-        "relative min-w-0 p-3 lg:flex lg:shrink-0 lg:flex-col-reverse",
-        // The tab's full body is long and gets the worked-out share. A
-        // short body (the locked block, the pattern block alone) and the
-        // bare header keep their own height, under 60% of the column.
-        open && !locked && area ? OPEN_HEIGHT : "lg:max-h-[60cqh]",
-        className
-      )}
-    >
-      <div className="relative flex min-w-0 shrink-0 items-center gap-2">
-        <h2 className="min-w-0 flex-1">
-          <button
-            type="button"
-            disabled={!hasBody}
-            aria-expanded={open}
-            // Only while the body exists: with an unmounted body the id would
-            // point at nothing, which assistive technology reads as broken.
-            aria-controls={open ? bodyId : undefined}
-            onClick={() => setOpen(!stored)}
+    <>
+      {/* `relative`: the containing block of the header's stretched press
+          area. `lg:shrink-0`: the stack never squeezes the header. */}
+      <section className={cn(COLUMN_CARD, "relative min-w-0 p-3 lg:shrink-0", open && HEADER_JOINED, className)}>
+        <div data-signals-header className="relative flex min-w-0 shrink-0 items-center gap-2">
+          <h2 className="min-w-0 flex-1">
+            <button
+              type="button"
+              disabled={!hasBody}
+              aria-expanded={open}
+              // Only while the body exists: with an unmounted body the id would
+              // point at nothing, which assistive technology reads as broken.
+              aria-controls={open ? bodyId : undefined}
+              onClick={() => setOpen(!stored)}
+              className={cn(
+                // The `after` box stretches the press over the whole header
+                // line — the chevron and the space before the switch included —
+                // while the switch, a sibling drawn above it, keeps its own.
+                "flex w-full min-w-0 items-center gap-2 rounded-md text-left after:absolute after:inset-0 disabled:after:hidden",
+                FOCUS_RING
+              )}
+            >
+              <MaxAiMark className="shrink-0 text-[11px]" />
+              {/* The two sit apart by flex gap only, which is not text: without
+                  this separator the button's name reads as one run-on word. */}
+              <span className="sr-only">, </span>
+              <span className={cn(SECTION_TITLE, "min-w-0 truncate")}>Signals</span>
+            </button>
+          </h2>
+          <MaxAiSwitch
+            subscribed={!locked}
+            describedBy={locked ? noteId : undefined}
+            // Turning Max AI on opens the card; turning it off needs no write,
+            // the body is gone while it is off and the stored choice is kept.
+            onEnabledChange={(on) => {
+              if (on) setOpen(true);
+            }}
+            className="relative z-10"
+          />
+          {/* Hidden, not removed, with Max AI off: it keeps its place, so the
+              switch beside it does not slide from under the pointer that just
+              pressed it. */}
+          <ChevronDown
+            size={14}
+            aria-hidden
             className={cn(
-              // The `after` box stretches the press over the whole header
-              // line — the chevron and the space before the switch included —
-              // while the switch, a sibling drawn above it, keeps its own.
-              "flex w-full min-w-0 items-center gap-2 rounded-md text-left after:absolute after:inset-0 disabled:after:hidden",
-              FOCUS_RING
+              "pointer-events-none shrink-0 text-[#8b938b] transition-transform duration-150",
+              open && "rotate-180",
+              !hasBody && "invisible"
             )}
-          >
-            <MaxAiMark className="shrink-0 text-[11px]" />
-            {/* The two sit apart by flex gap only, which is not text: without
-                this separator the button's name reads as one run-on word. */}
-            <span className="sr-only">, </span>
-            <span className={cn(SECTION_TITLE, "min-w-0 truncate")}>Signals</span>
-          </button>
-        </h2>
-        <MaxAiSwitch
-          subscribed={!locked}
-          describedBy={locked ? noteId : undefined}
-          // Turning Max AI on opens the card; turning it off needs no write,
-          // the body is gone while it is off and the stored choice is kept.
-          onEnabledChange={(on) => {
-            if (on) setOpen(true);
-          }}
-          className="relative z-10"
-        />
-        {/* Hidden, not removed, with Max AI off: it keeps its place, so the
-            switch beside it does not slide from under the pointer that just
-            pressed it. */}
-        <ChevronDown
-          size={14}
-          aria-hidden
-          className={cn(
-            "pointer-events-none shrink-0 text-[#8b938b] transition-transform duration-150",
-            // It points the way the body goes away: from `lg` the card
-            // opens upward, so the two states are the other way round there.
-            open ? "rotate-180 lg:rotate-0" : "lg:rotate-180",
-            !hasBody && "invisible"
-          )}
-        />
-      </div>
-      {open && (
-        // From `lg`: above the header, and the part of the card that
-        // scrolls. `relative` makes it the containing block of the `sr-only`
-        // spans in its blocks — against the card they would sit below the
-        // scrolled body's edge and give the column something to scroll. The
-        // side padding, cancelled by the margin, keeps focus rings at the
-        // body's edges from being clipped.
-        <div
-          id={bodyId}
-          data-maxai-area={locked ? undefined : ""}
-          className="relative mt-2.5 min-w-0 animate-sigma-overlay-in lg:-mx-1 lg:mb-2.5 lg:mt-0 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:px-1 lg:[scrollbar-width:thin]"
-        >
-          {locked ? (
-            <p className="text-[12px] text-[#c9d1c9]">
-              Max AI signals are part of the Sigma subscription. Perps trading stays free.
-            </p>
-          ) : (
-            <Body patternsChecked={patternsChecked} area={area} />
-          )}
+          />
         </div>
-      )}
-    </section>
+      </section>
+      {/* What hangs under the header box. The negative margin cancels the
+          stack's gap, so closed (and empty) it adds nothing and the header
+          box's bottom edge is the column's. From `lg` it has NO HEIGHT in the
+          stack whatever it holds: the body overflows it downward, past the
+          column's baseline, where the column's scroll reaches it — so nothing
+          above is resized or moved by the card opening. Always mounted, so
+          `tail` keeps its element. */}
+      <div className="-mt-1.5 min-w-0 lg:h-0 lg:shrink-0">
+        {open && (
+          // `relative` (in BODY_BOX): the containing block of the `sr-only`
+          // spans in the body's blocks, so none is positioned against the
+          // column.
+          <div id={bodyId} data-signals-body data-maxai-area={locked ? undefined : ""} className={BODY_BOX}>
+            <div className="min-w-0 animate-sigma-overlay-in">
+              {locked ? (
+                <p className="text-[12px] text-[#c9d1c9]">
+                  Max AI signals are part of the Sigma subscription. Perps trading stays free.
+                </p>
+              ) : (
+                <Body patternsChecked={patternsChecked} area={area} />
+              )}
+            </div>
+          </div>
+        )}
+        {tail}
+      </div>
+    </>
   );
 }
 

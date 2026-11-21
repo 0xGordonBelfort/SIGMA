@@ -987,6 +987,10 @@ export function PerpsTicket({
       {result && (
         <p
           role="status"
+          // The tab draws this line cut to one line from its grid's
+          // breakpoint up; the title carries the whole sentence there for a
+          // reader who cannot hover it open.
+          title={result.text}
           className={cn("mt-2 text-[12px] font-semibold", result.ok ? "text-white" : "text-[#fb7185]")}
         >
           {result.text}
