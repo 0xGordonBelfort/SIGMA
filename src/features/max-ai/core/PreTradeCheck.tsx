@@ -13,6 +13,7 @@ import { AnalysisSections, type AnalysisInput } from "./AnalysisSections";
 import type { CheckResult } from "./riskCheck";
 import { BannerVariant, DialVariant, LedgerVariant, QuietVariant } from "./variants/PreTradeVariants";
 import { CheckIcon, SoftWarnings } from "./variants/parts";
+import { FULL_LAYOUTS } from "./variants/layouts";
 import { useVariant } from "./variants/useVariant";
 
 // The chart engine touches the DOM, so it loads on the client only.
@@ -68,33 +69,45 @@ export function PreTradeCheck({
   // Design review: `?maxv=1..5` or the corner switcher picks the layout. The
   // result is the same in every variant; 1 is the original card below.
   const variant = useVariant();
+  const chartNode = chart ? (
+    <AnalysisChart
+      bars={chart.bars}
+      detections={chart.detections}
+      liquidation={chart.liquidation}
+      liquidationState={chart.liquidationState}
+      stale={chart.stale}
+      livePrice={chart.livePrice}
+      live={chart.live}
+      symbol={chart.symbol}
+      result={result}
+      compact={compact}
+    />
+  ) : null;
+
+  // Variants 6–10 arrange the whole card themselves.
+  const Layout = FULL_LAYOUTS[variant];
+  if (Layout) {
+    return (
+      <div className={className}>
+        <Layout result={result} compact={compact} chart={chartNode} analysis={analysis} />
+      </div>
+    );
+  }
+
+  // Variants 1–5 restyle the checks inside one fixed stack.
   const Body =
-    variant === 2
-      ? DialVariant
-      : variant === 3
-        ? LedgerVariant
-        : variant === 4
-          ? BannerVariant
-          : variant === 5
-            ? QuietVariant
-            : ClassicVariant;
+    variant === 3
+      ? LedgerVariant
+      : variant === 4
+        ? BannerVariant
+        : variant === 5
+          ? QuietVariant
+          : variant === 1
+            ? ClassicVariant
+            : DialVariant;
   return (
     <div className={className}>
-      {chart && (
-        <AnalysisChart
-          bars={chart.bars}
-          detections={chart.detections}
-          liquidation={chart.liquidation}
-          liquidationState={chart.liquidationState}
-          stale={chart.stale}
-          livePrice={chart.livePrice}
-          live={chart.live}
-          symbol={chart.symbol}
-          result={result}
-          compact={compact}
-          className="mb-3 border-b border-[#232723] pb-3"
-        />
-      )}
+      {chartNode && <div className="mb-3 border-b border-[#232723] pb-3">{chartNode}</div>}
       <SoftWarnings result={result} className="mb-3" />
       <Body result={result} compact={compact} />
       {analysis && <AnalysisSections analysis={analysis} className="mt-3" />}
