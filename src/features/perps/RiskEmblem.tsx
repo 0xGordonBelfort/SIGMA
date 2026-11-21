@@ -1,81 +1,56 @@
 "use client";
-// The risk emblem: a small square button at the left of the ticket's top row,
-// and the ONLY place in the ticket where the seven pre-trade checks appear
-// (the wheel beside it is the confluence score, a different figure, and the
-// emblem does not depend on it). It opens a panel with the count of checks
-// passed and failed, the biggest reason and the seven checks — on hover, on
-// keyboard focus and on a tap, because a hover-only explanation cannot be
-// reached on a phone or by keyboard.
+// The risk checks' line and its panel. The line is the checks' count ("2 of 7
+// checks passed, 1 warning") drawn as a real button in the Signals card,
+// directly above the market analysis; it opens a panel with the count, the
+// biggest reason and the seven checks — on hover, on keyboard focus and on a
+// tap, because a hover-only explanation cannot be reached on a phone or by
+// keyboard. (Until 2026-11-21 the panel hung off a square emblem at the left
+// of the ticket's wheel; that spot is now the button that runs the confluence
+// score, so the checks moved here. The file keeps its name: the tab imports
+// from it.)
 // The panel is drawn in a portal with fixed coordinates: the right-hand column
 // is a scroller that clips sideways (overflow-x-hidden), so an absolutely
-// placed panel could be cut off by it. It is placed above or below the cell
-// the emblem sits in (its parent element), never over the emblem itself. A
-// press on the panel is swallowed (it neither dismisses the panel nor reaches
-// what is behind it), so it can never turn into a press on Trade.
+// placed panel could be cut off by it. It is placed above or below the line,
+// never over it. A press on the panel is swallowed (it neither dismisses the
+// panel nor reaches what is behind it), so it can never turn into a press on
+// a control under it.
 // This file must never send, block, delay or disable an order, must never
 // compute a verdict (it only draws the CheckResult it is given) and must never
-// word one: no "good" or "bad" trade, only what the checks found. Its surfaces
-// are the house ones, the same as the rest of the tab (columnTheme.ts).
+// word one: only what the checks found. Its surfaces are the house ones, the
+// same as the rest of the tab (columnTheme.ts).
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, CircleAlert, Info, TriangleAlert } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { COLOR } from "@/features/max-ai/tokens";
 import type { CheckItem, CheckResult } from "@/features/max-ai/core/riskCheck";
 import { CheckIcon, statusWord } from "@/features/max-ai/core/variants/parts";
 
-/** What the emblem is saying, worst first. Colour AND glyph change together. */
-export type RiskEmblemState = "failed" | "warning" | "unchecked" | "passed";
+/** What the checks found, worst first. Only tints the panel's first line;
+ *  the words there carry the meaning. */
+type ChecksState = "failed" | "warning" | "unchecked" | "passed";
 
-export function riskEmblemState(result: CheckResult): RiskEmblemState {
+function checksState(result: CheckResult): ChecksState {
   if (result.items.some((i) => i.pass === false && !i.soft)) return "failed";
   if (result.warnings.length > 0) return "warning";
   if (result.checked < result.items.length) return "unchecked";
   return "passed";
 }
 
-const LOOK: Record<RiskEmblemState, { color: string; box: string; name: string }> = {
-  failed: {
-    color: COLOR.rose,
-    box: "border-[#fb7185]/50 bg-[#fb7185]/[0.12]",
-    name: "a check failed",
-  },
-  warning: {
-    color: COLOR.warn,
-    box: "border-[#eab308]/50 bg-[#eab308]/[0.12]",
-    name: "a warning",
-  },
-  unchecked: {
-    color: COLOR.muted,
-    box: "border-[#232723] bg-[#1e221e]",
-    name: "some checks could not be run",
-  },
-  passed: {
-    color: COLOR.up,
-    box: "border-[#4ade80]/40 bg-[#4ade80]/[0.10]",
-    name: "all checks passed",
-  },
+const STATE_COLOR: Record<ChecksState, string> = {
+  failed: COLOR.rose,
+  warning: COLOR.warn,
+  unchecked: COLOR.muted,
+  passed: COLOR.up,
 };
-
-function Glyph({ state }: { state: RiskEmblemState }) {
-  const p = { size: 16, strokeWidth: 2.5, "aria-hidden": true } as const;
-  return state === "failed" ? (
-    <CircleAlert {...p} />
-  ) : state === "warning" ? (
-    <TriangleAlert {...p} />
-  ) : state === "unchecked" ? (
-    <Info {...p} />
-  ) : (
-    <Check {...p} strokeWidth={3} />
-  );
-}
 
 /** Failed first, then warnings, then the rest in their usual order. */
 const rank = (i: CheckItem) => (i.pass === false ? (i.soft ? 1 : 0) : 2);
 
 const PANEL_WIDTH = 248;
 /** "6 of 7 checks passed, 1 failed": what the checks found, in counts. It is
- *  the panel's first line and replaces any verdict wording. */
+ *  the line itself and the panel's first line, and replaces any verdict
+ *  wording. */
 export function checkCountLine(result: CheckResult): string {
   const total = result.items.length;
   const passed = result.items.filter((i) => i.pass === true).length;
@@ -101,9 +76,12 @@ interface Place {
   maxHeight: number;
 }
 
-export function RiskEmblem({ result, className }: { result: CheckResult; className?: string }) {
-  const state = riskEmblemState(result);
-  const look = LOOK[state];
+export function ChecksLine({ result, className }: { result: CheckResult; className?: string }) {
+  const color = STATE_COLOR[checksState(result)];
+  const line = checkCountLine(result);
+  // "2 of 7" | " checks passed, 1 warning": the count in the soft colour, the
+  // rest muted, as the line has always been drawn.
+  const cut = line.indexOf(" checks");
   const panelId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -118,23 +96,21 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
     setPinned(false);
   }, []);
 
-  // Where the panel goes: left edge on the emblem's left edge (the emblem sits
+  // Where the panel goes: left edge on the line's left edge (the line starts
   // at the left of the card, so the panel grows rightward, into the column),
-  // above the row when it fits there, else below, else whichever side has
+  // above the line when it fits there, else below, else whichever side has
   // more room with its own scroll.
   const measure = useCallback(() => {
     const button = buttonRef.current;
     const panel = panelRef.current;
     if (!button || !panel) return;
     const b = button.getBoundingClientRect();
-    // Vertically it clears the whole CELL the emblem sits in (as tall as the
-    // wheel beside it), so the panel never covers the top row.
-    const row = button.parentElement?.getBoundingClientRect() ?? b;
+    const row = b;
     const vw = document.documentElement.clientWidth;
     const vh = document.documentElement.clientHeight;
     const width = panel.offsetWidth;
     const height = panel.scrollHeight;
-    // The row has been scrolled out of view: a panel left behind would be
+    // The line has been scrolled out of view: a panel left behind would be
     // pinned to nothing, so it closes.
     if (row.bottom <= 0 || row.top >= vh) {
       close();
@@ -194,10 +170,11 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
       <button
         ref={buttonRef}
         type="button"
-        aria-label={`Risk checks: ${look.name}. Show the summary.`}
+        // The visible text is the name; this only adds what a press does.
+        aria-label={`${line}. Show the checks.`}
         aria-expanded={open}
         aria-describedby={open ? panelId : undefined}
-        data-risk-emblem={state}
+        data-checks-line
         // Mouse only: a touch also fires an enter, and opening there would
         // make the click that follows close it again.
         onPointerEnter={(e) => {
@@ -219,15 +196,31 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
             setPinned(true);
           }
         }}
-        style={{ color: look.color }}
         className={cn(
-          "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition",
+          // As wide as its words, so the panel opens for a pointer on the
+          // line and not for one crossing the empty space beside it. 40px
+          // tall under the tab's `lg`, where it is a touch target.
+          "group flex max-w-full items-center gap-1 rounded-md text-left text-[11px] font-semibold leading-4 tabular-nums text-[#8b938b] transition-colors hover:text-[#c9d1c9] max-lg:min-h-10",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
-          look.box,
           className
         )}
       >
-        <Glyph state={state} />
+        <span className="min-w-0">
+          {cut > 0 ? (
+            <>
+              <span className="text-[#c9d1c9]">{line.slice(0, cut)}</span>
+              {line.slice(cut)}
+            </>
+          ) : (
+            line
+          )}
+        </span>
+        {/* Says "this opens", and which way it is, without a word. */}
+        <ChevronDown
+          size={12}
+          aria-hidden
+          className={cn("shrink-0 transition-transform duration-150", open && "rotate-180")}
+        />
       </button>
       {open &&
         createPortal(
@@ -235,8 +228,8 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
             ref={panelRef}
             id={panelId}
             role="tooltip"
-            data-risk-emblem-panel
-            // Keeps focus on the emblem while the panel is pressed or scrolled,
+            data-checks-panel
+            // Keeps focus on the line while the panel is pressed or scrolled,
             // so the blur handler does not close it under the reader's finger.
             onMouseDown={(e) => e.preventDefault()}
             style={{
@@ -249,10 +242,10 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
             }}
             className="fixed z-50 max-w-[calc(100vw-16px)] animate-sigma-overlay-in overflow-y-auto rounded-xl border border-[#232723] bg-[#151815] p-3 text-left text-white shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
           >
-            {/* The count first. The colour repeats the emblem's; the words
-                carry the meaning. No verdict is worded here or anywhere. */}
-            <p className="text-[12px] font-extrabold tabular-nums" style={{ color: look.color }}>
-              {checkCountLine(result)}
+            {/* The count first. The colour only repeats what the words say.
+                No verdict is worded here or anywhere. */}
+            <p className="text-[12px] font-extrabold tabular-nums" style={{ color }}>
+              {line}
             </p>
             <p className="mt-0.5 text-[10.5px] font-semibold text-[#8b938b]">
               The checks grade the risk plan on your own ticket. Not a prediction.
@@ -292,7 +285,7 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
               </p>
             )}
             <p className="mt-2 border-t border-[#232723] pt-2 text-[10.5px] leading-snug text-[#8b938b]">
-              The checks never block the Trade button.
+              The checks never block the Place Order button.
             </p>
           </div>,
           document.body

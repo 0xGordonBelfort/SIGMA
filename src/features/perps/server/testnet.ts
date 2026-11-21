@@ -29,8 +29,16 @@ export const MAX_ORDER_USD = 1000;
  *  two in step. */
 export const MAX_LEVERAGE = 40;
 /** A market order is sent as an immediate-or-cancel limit this far through
- *  the mark, which is how Hyperliquid's own front end does it. */
+ *  the mark, which is how Hyperliquid's own front end does it. This is the
+ *  allowance for a caller that names none (and for every close); the ticket
+ *  sends its own, see OrderInput.slippagePct. */
 const MARKET_SLIPPAGE = 0.02;
+/** What a caller may ask for instead, in percent. The ticket's slippage field
+ *  clamps to the same range (useTestnet.ts); keep the two in step. */
+export const MIN_SLIPPAGE_PCT = 0.05;
+export const MAX_SLIPPAGE_PCT = 5;
+export const validSlippagePct = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v >= MIN_SLIPPAGE_PCT && v <= MAX_SLIPPAGE_PCT;
 
 /** Why execution is unavailable, or null when every switch is on. */
 export function executionBlockedReason(): string | null {
@@ -129,6 +137,11 @@ export interface OrderInput {
   sizeUsd: number;
   /** Only ever shrinks an open position. Used to close. */
   reduceOnly?: boolean;
+  /** MARKET orders only: how far through the mid the order may be priced, in
+   *  percent (0.5 = 0.5%). Left out: MARKET_SLIPPAGE. It only ever replaces
+   *  that allowance; the oracle band below still caps the price. Ignored for
+   *  a limit order. */
+  slippagePct?: number | null;
 }
 
 export interface OrderResult {
@@ -163,7 +176,13 @@ export async function placeOrder(input: OrderInput): Promise<OrderResult> {
     const mid = Number(ctxs[asset]?.midPx ?? ctxs[asset]?.markPx);
     const oracle = Number(ctxs[asset]?.oraclePx);
     if (!(mid > 0)) throw new Error("No price for this market.");
-    px = mid * (isBuy ? 1 + MARKET_SLIPPAGE : 1 - MARKET_SLIPPAGE);
+    // Checked here as well as in the route: a number outside the range must
+    // never widen (or invert) the price, whoever the caller is.
+    if (input.slippagePct != null && !validSlippagePct(input.slippagePct)) {
+      throw new Error(`Slippage must be between ${MIN_SLIPPAGE_PCT}% and ${MAX_SLIPPAGE_PCT}%.`);
+    }
+    const slippage = input.slippagePct != null ? input.slippagePct / 100 : MARKET_SLIPPAGE;
+    px = mid * (isBuy ? 1 + slippage : 1 - slippage);
     // The venue refuses any price further than about 1 / maxLeverage from its
     // ORACLE ("Price too far from oracle"). That band is inferred from testnet
     // behaviour, not documented, so the price is held just inside it. On

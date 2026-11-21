@@ -11,6 +11,14 @@ export const MAX_LEVERAGE = 40;
  *  from the account (clamped to the market's own maximum). */
 export const DEFAULT_LEVERAGE = 10;
 
+/** The ticket's slippage field, in percent: where it starts, and the range it
+ *  is clamped to. The server refuses anything outside the same range
+ *  (server/testnet.ts MIN_SLIPPAGE_PCT / MAX_SLIPPAGE_PCT); keep them in step. */
+export const DEFAULT_SLIPPAGE_PCT = 0.5;
+export const MIN_SLIPPAGE_PCT = 0.05;
+export const MAX_SLIPPAGE_PCT = 5;
+export const SLIPPAGE_STEP_PCT = 0.05;
+
 export interface TestnetPosition {
   coin: string;
   /** Signed, in coin: negative is a short. */
@@ -139,6 +147,9 @@ export function useTestnet() {
       type: "limit" | "market";
       price: number | null;
       sizeUsd: number;
+      /** Market orders: the most the price may be through the mid, in
+       *  percent. Left out, the server uses its own allowance. */
+      slippagePct?: number;
     }) => {
       const r = await post("order", { ...order, confirmed: true });
       refresh();

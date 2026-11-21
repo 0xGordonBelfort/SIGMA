@@ -37,13 +37,13 @@ const REARM_MS = 800;
 const withoutVenueName = (text: string) =>
   text.replace(/\bHyperliquid\s+testnet\b/gi, "the test network").replace(/\bHyperliquid\b/gi, "the venue");
 
-const known = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n);
+export const known = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n);
 const money = (n: number) =>
   `$${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const usd = (n: number | null | undefined) => (known(n) ? money(n) : "—");
+export const usd = (n: number | null | undefined) => (known(n) ? money(n) : "—");
 /** A signed amount: the sign is written out, so colour is never the only
  *  thing telling a gain from a loss. Zero carries no sign. */
-const signedUsd = (n: number | null | undefined) =>
+export const signedUsd = (n: number | null | undefined) =>
   known(n) ? `${n > 0 ? "+" : n < 0 ? "−" : ""}${money(n)}` : "—";
 const signedPct = (fraction: number | null | undefined) =>
   known(fraction)
@@ -55,8 +55,14 @@ const signedPct = (fraction: number | null | undefined) =>
  *  the 541px middle column. */
 const price = (n: number | null | undefined) =>
   known(n) && Math.abs(n) >= 10_000 ? `$${Math.round(n).toLocaleString("en-US")}` : fmtPrice(n);
-const tone = (n: number | null | undefined) =>
+export const tone = (n: number | null | undefined) =>
   !known(n) || n === 0 ? "text-white" : n > 0 ? "text-[#4ade80]" : "text-[#fb7185]";
+/** A position's unrealised PNL. With the tab's live mark for its market it is
+ *  size × (mark − entry), so it moves with the price; without one it is the
+ *  venue's own figure. Exported because the account lines above the order
+ *  book show the same number: one formula, so the two can never disagree. */
+export const positionPnl = (p: TestnetPosition, liveMark: number | null): number =>
+  known(liveMark) && liveMark > 0 && known(p.entryPx) ? p.size * (liveMark - p.entryPx) : p.unrealizedPnl;
 
 function Cell({
   label,
@@ -90,7 +96,7 @@ function PositionLine({ p, liveMark }: { p: TestnetPosition; liveMark: number | 
   const live = known(liveMark) && liveMark > 0 ? liveMark : null;
   const mark = live ?? (known(p.positionValue) && abs > 0 ? p.positionValue / abs : null);
   const value = live != null ? abs * live : p.positionValue;
-  const pnl = live != null && known(p.entryPx) ? p.size * (live - p.entryPx) : p.unrealizedPnl;
+  const pnl = positionPnl(p, live);
   // The venue's "return on equity" is PNL over the margin the position was
   // opened with (entry value / leverage); the live figure uses the same base
   // so the percentage does not jump when a market is selected.

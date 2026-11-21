@@ -1,6 +1,6 @@
 "use client";
 // Quick buy for the perps ticket: the stored settings, the hook the ticket
-// reads them through, and the lightning-bolt button beside Trade that opens
+// reads them through, and the lightning-bolt button beside Place Order that opens
 // the settings in a small modal.
 // It mirrors Sigma's existing header Quick Buy (components/chrome/
 // SigmaTopBar.tsx + TradeSettingsPanel.tsx) — the same bolt trigger with an
@@ -9,7 +9,7 @@
 // at the foot — but it shares NO state with it: that store spends real money
 // on spot buys, this one only ever shapes a test-network perps ticket.
 // What the settings do, all of it in PerpsTicket / PerpsTab:
-//   • presets      – the four size chips under Trade.
+//   • presets      – the four size chips under Place Order.
 //   • orderType    – the type a FRESH ticket starts with after a market switch.
 //   • instant      – when on, a size chip sends the order at once.
 // This file must never send an order, never import the order hook, and never
@@ -41,13 +41,20 @@ export interface QuickBuySettings {
   presets: [number, number, number, number];
   /** The type a fresh ticket starts with after a market switch. */
   orderType: QuickBuyOrderType;
+  /** True once the user has pressed the modal's order-type selector. Every
+   *  write stores the whole object, so before Market became the default a
+   *  user who only edited a preset had "limit" stored without ever choosing
+   *  it; a stored "limit" counts only with this beside it. */
+  orderTypeChosen?: boolean;
   /** True: a size chip sends the order at once. Off by default. */
   instant: boolean;
 }
 
 export const QUICK_BUY_DEFAULTS: QuickBuySettings = {
   presets: [50, 100, 250, 500],
-  orderType: "limit",
+  // Market (founder, 2026-11-21). A stored choice is kept as it is: see
+  // validate().
+  orderType: "market",
   instant: false,
 };
 
@@ -64,7 +71,11 @@ function validate(raw: unknown): QuickBuySettings {
   ) as QuickBuySettings["presets"];
   return {
     presets,
-    orderType: r.orderType === "market" ? "market" : "limit",
+    // Only a "limit" the user chose is Limit (see orderTypeChosen); a
+    // missing or unreadable value, and the old default carried along by
+    // another setting's write, is the default.
+    orderType: r.orderType === "limit" && r.orderTypeChosen === true ? "limit" : QUICK_BUY_DEFAULTS.orderType,
+    ...(r.orderTypeChosen === true ? { orderTypeChosen: true } : {}),
     instant: r.instant === true,
   };
 }
@@ -173,7 +184,7 @@ export function useQuickBuy(): {
 }
 
 // ── The bolt ─────────────────────────────────────────────────────────────────
-/** The lightning-bolt button beside Trade. It only opens the settings; it can
+/** The lightning-bolt button beside Place Order. It only opens the settings; it can
  *  never send an order. Amber and filled while instant buy is on, and its name
  *  says so, so the armed state is never carried by colour alone. */
 export function QuickBuyButton({ className }: { className?: string }) {
@@ -340,7 +351,7 @@ function QuickBuyModal({ onClose }: { onClose: () => void }) {
   return createPortal(
     // Centred over the viewport, so it is never off-screen whatever the width
     // of the column the bolt sits in. A press on the scrim closes it — ON
-    // CLICK, NEVER ON POINTERDOWN. The scrim covers Trade and the size chips;
+    // CLICK, NEVER ON POINTERDOWN. The scrim covers Place Order and the size chips;
     // unmounted on pointerdown, a touch's click (hit-tested after the finger
     // lifts) would land on whatever was underneath and could send an order.
     // Closing on click keeps the scrim in place until the click has been
@@ -439,7 +450,7 @@ function QuickBuyModal({ onClose }: { onClose: () => void }) {
               ))}
             </div>
             <p className="mt-1 text-[11px] leading-snug text-[#8b938b]">
-              These are the size chips under the Trade button.
+              These are the size chips under the Place Order button.
             </p>
           </div>
 
@@ -448,12 +459,12 @@ function QuickBuyModal({ onClose }: { onClose: () => void }) {
               Default order type
             </span>
             <div className={cn(COLUMN_PILL_TRACK, "mt-1.5 flex w-full")}>
-              {(["limit", "market"] as const).map((t) => (
+              {(["market", "limit"] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
                   aria-pressed={settings.orderType === t}
-                  onClick={() => update({ orderType: t })}
+                  onClick={() => update({ orderType: t, orderTypeChosen: true })}
                   className={cn(
                     "h-8 flex-1 rounded-lg text-[12px] font-bold capitalize transition-colors duration-150",
                     FOCUS_RING,

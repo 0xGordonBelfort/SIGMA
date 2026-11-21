@@ -7,6 +7,7 @@ import {
   executionBlockedReason,
   fromThisApp,
   placeOrder,
+  validSlippagePct,
 } from "@/features/perps/server/testnet";
 
 export const dynamic = "force-dynamic";
@@ -28,6 +29,12 @@ export async function POST(req: Request) {
   if (typeof body.coin !== "string" || !side || !type || typeof body.sizeUsd !== "number") {
     return NextResponse.json({ ok: false, error: "The order is incomplete." }, { status: 400 });
   }
+  // Optional. Absent (or null) keeps the server's own allowance; present, it
+  // must be a number in range — a bad one is refused, never quietly replaced.
+  const slippagePct = body.slippagePct ?? null;
+  if (slippagePct !== null && !validSlippagePct(slippagePct)) {
+    return NextResponse.json({ ok: false, error: "The slippage is out of range." }, { status: 400 });
+  }
   try {
     const order = await placeOrder({
       coin: body.coin,
@@ -36,6 +43,7 @@ export async function POST(req: Request) {
       price: typeof body.price === "number" ? body.price : null,
       sizeUsd: body.sizeUsd,
       reduceOnly: body.reduceOnly === true,
+      slippagePct: type === "market" ? slippagePct : null,
     });
     return NextResponse.json({ ok: true, order });
   } catch (e) {

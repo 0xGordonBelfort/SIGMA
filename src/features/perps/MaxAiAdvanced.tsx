@@ -1,29 +1,38 @@
 "use client";
 // The Max AI parts of the perps tab's right-hand column:
 //   • MaxAiTopRow — in the order ticket card, the row directly under the
-//     "Order ticket" heading and above Buy / Sell (founder, 2026-11-21): the
-//     risk emblem on the left, the CONFLUENCE wheel in the centre, and on the
-//     right the BULLISH / BEARISH badge above the Max AI switch. Under it,
-//     the wheel's caption.
+//     "Order ticket" heading and above Long / Short (founder, 2026-11-21):
+//     the round check button that RUNS the confluence score on the left, the
+//     CONFLUENCE wheel in the centre, and on the right the BULLISH / BEARISH
+//     badge above the Max AI switch. Under it, the wheel's caption.
 //   • MaxAiSections — the four closed, expandable sections of the Max AI
 //     area, in a fixed order (liquidation levels, confluences, prediction
 //     markets, scheduled catalysts). The area has no card of its own: it is
 //     the lower part of the Signals card (founder, 2026-11-21: everything
 //     Max AI in the column belongs under the one Signals heading), and that
 //     card's header is the single show/hide for all of it.
-//   • MaxAiChecksLine — the risk checks' count, in the emblem's own words;
-//     the area's last block, directly above the market analysis.
+//   • MaxAiChecksLine — the risk checks' count, a button that opens the
+//     seven checks (RiskEmblem.tsx); the area's last block, directly above
+//     the market analysis.
 // THE WHEEL SHOWS THE CONFLUENCE SCORE (founder, 2026-11-21): how much of the
 // weighted market-signal set agrees with the side on the ticket
 // (confluenceFor in marketRead.ts). It is NOT the risk checks' figure any
 // more: the stop loss, the 2:1 check, size risk and the rest are risk
-// management and live only behind the emblem, so typing a stop cannot move
-// the wheel. Its colour is the score's band, never the risk verdict.
+// management and live only behind the checks line in the Signals card, so
+// typing a stop cannot move the wheel. Its colour is the score's band, never the risk verdict.
+// THE SCORE IS RUN BY THE CHECK BUTTON (founder, 2026-11-21). Until it is
+// pressed for the ticket on screen the wheel is the grey 0% ring and there is
+// no badge. A press shows the loader for at least RUN_MIN_MS and then the
+// score; from then on the score is live and re-runs with the loader whenever
+// its levels change. It is forgotten (grey ring again) when the size is
+// cleared, when Max AI is switched off and on a market switch (the ticket
+// remounts). The button is analysis only: it never sends, arms or confirms an
+// order, and must never be given a handler that does.
 // The wheel has these states, and its space is the same size in all of them
 // so the ticket below never jumps:
 //   • scored     – the ring with the score, inside a button that opens the
-//                  list of signals. Needs only an ENTRY (a side plus a market
-//                  order or a limit price); no size, stop or target.
+//                  list of signals. Needs the score to have been run and an
+//                  ENTRY (a side plus a market order or a limit price).
 //   • working    – the SAME ring, drawn as the grey track alone (no arc and
 //                  no colour left over from the last score), with the dotted
 //                  cube turning in its centre where the number goes. While
@@ -33,10 +42,11 @@
 //                  score is computed from (until COMPUTE_SETTLE_MS after the
 //                  last change). The ring is not a way into the signals panel
 //                  for that time, and does not name a score.
-//   • no entry   – the full ring, grey, reading 0%: nothing to measure yet.
+//   • not run    – (and: no entry) the full ring, grey, reading 0%: nothing
+//                  has been measured yet.
 //   • off        – Max AI is switched off: the grey ring and no number.
 //   • locked     – (not subscribed) the grey ring with a lock. No percentage
-//                  (not even 0%), no badge, no emblem, no loader, no tip and
+//                  (not even 0%), no badge, no check button, no loader, no tip and
 //                  no Max AI area are RENDERED — not hidden with CSS —
 //                  whatever the ticket holds.
 // The switch is the real Max AI switch (useMaxAi: the same state that turns
@@ -60,7 +70,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ArrowDown, ArrowUp, ChevronDown, Lock, Minus } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, Lock, Minus } from "lucide-react";
 import { cn, formatCompactUsd } from "@/features/max-ai/host";
 import { COLOR, MICRO } from "@/features/max-ai/tokens";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
@@ -82,7 +92,7 @@ import { PredictionStrip } from "@/features/max-ai/macro/PredictionStrip";
 import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
 import type { PerpsAnalysis } from "./PerpsTicket";
-import { RiskEmblem, checkCountLine } from "./RiskEmblem";
+import { ChecksLine } from "./RiskEmblem";
 import { FOCUS_RING } from "./SidebarSection";
 
 // The chart engine touches the DOM, so it loads on the client only.
@@ -101,8 +111,9 @@ export const MAXAI_SECTIONS_KEY = "sigma:perps:advanced-sections:v1";
 /** The one sentence a non-subscriber gets, under the locked row. */
 export const MAXAI_SUBSCRIPTION_NOTE = "Max AI is part of the Sigma subscription";
 
-/** The ticket card's inner width under which the wheel steps down: a 300px
- *  column less the column's and the card's own padding and border. */
+/** The ticket card's inner width under which the Max AI switch stacks its
+ *  name above its track: a 300px column less the column's and the card's own
+ *  padding and border. */
 const NARROW_ROW_PX = 262;
 
 /** The ring. `pct` null draws the grey track alone; a number adds the arc. */
@@ -169,7 +180,7 @@ const LEAN_BADGE: Record<Lean, { word: string; spoken: string; className: string
  *  cell (76px at a 280px column) is narrower than the two side by side, so
  *  the name sits above the track there instead of spilling out of the cell. */
 // `max-lg:`: under the tab grid's breakpoint the row is used by touch, so the
-// emblem, this switch and the section headers are at least 40px tall there.
+// check button, this switch and the section headers are at least 40px tall there.
 // Desktop sizes are untouched.
 const SWITCH_ROW = "group inline-flex h-7 max-w-full items-center gap-1 rounded-lg px-0.5 max-lg:min-h-10";
 const SWITCH_STACKED = "h-auto flex-col gap-0.5 py-0.5";
@@ -186,6 +197,10 @@ export const confluenceColor = (score: number) =>
 
 /** Once shown, the loader stays at least this long, so it never flashes. */
 const LOADER_MIN_MS = 300;
+/** A press on the check button shows the loader (and the button's pulse) for
+ *  at least this long: with every input already in hand the score is instant,
+ *  and a pulse shorter than this cannot be seen to have happened. */
+const RUN_MIN_MS = 600;
 /** A source that never answers must not leave the wheel spinning: after this
  *  long the score is shown from whatever signals have data. */
 const LOADER_MAX_MS = 8000;
@@ -286,17 +301,25 @@ function LeanGlyph({ lean }: { lean: Lean | null }) {
 const TIP_WIDTH = 264;
 const TIP_GAP = 8;
 
-/** The cube's drawn size inside the ring, per wheel size. The ring's inner
- *  circle is 74px across at the 88px wheel and 60px at the 72px one; the
- *  cube's square must fit it corner to corner (its diagonal is 57px and 45px)
- *  with room to spare, because a turning cube reaches its square's edges. */
-const CUBE_IN_WHEEL = { wide: 40, narrow: 32 } as const;
+/** The wheel: 72px across with a 6px ring at every column width (it was 88px
+ *  in a wide column until the ticket was compacted, 2026-11-21, so that Place
+ *  Order is on screen without scrolling). */
+const WHEEL_PX = 72;
+const WHEEL_STROKE = 6;
+/** The cube's drawn size inside the ring. The ring's inner circle is 60px
+ *  across; the cube's square must fit it corner to corner (its diagonal is
+ *  45px) with room to spare, because a turning cube reaches its square's
+ *  edges. */
+const CUBE_IN_WHEEL = 32;
+
+/** The ticket's side as the ticket names it. */
+const sideWord = (side: "buy" | "sell") => (side === "buy" ? "long" : "short");
 
 /** The wheel as a button, and the panel it opens: what the score is, the
  *  seven signals with their weights and which way each leans against the
  *  ticket's side, and how many had data. Opens on hover, on keyboard focus
  *  and on a tap (pinned), and closes on Escape or a press outside — the same
- *  pattern as the risk emblem's panel. Drawn in a portal with fixed
+ *  pattern as the checks line's panel. Drawn in a portal with fixed
  *  coordinates because the column clips sideways. A press on the panel is
  *  swallowed, so it can never become a press on what is behind it.
  *  `busy` (the score is being worked out): the button stays where it is — it
@@ -408,7 +431,7 @@ function ConfluenceTip({
             ? "Confluence: working out the score."
             : score == null
               ? "Confluence: no market signal has data yet. Show the signals."
-              : `Confluence ${score}% for this ${side}. Show the signals.`
+              : `Confluence ${score}% for this ${sideWord(side)}. Show the signals.`
         }
         aria-disabled={busy || undefined}
         aria-expanded={open && !busy}
@@ -464,7 +487,7 @@ function ConfluenceTip({
               className="text-[12px] font-extrabold tabular-nums"
               style={{ color: score == null ? COLOR.muted : confluenceColor(score) }}
             >
-              {score == null ? "Confluence: no signal has data yet" : `Confluence ${score}% for this ${side}`}
+              {score == null ? "Confluence: no signal has data yet" : `Confluence ${score}% for this ${sideWord(side)}`}
             </p>
             <p className="mt-0.5 text-[11px] leading-snug text-[#8b938b]">{CONFLUENCE_DEFINITION}</p>
             <ul className="mt-2 space-y-1.5 border-t border-[#232723] pt-2">
@@ -491,9 +514,9 @@ function ConfluenceTip({
                       ) : f.lean === "neutral" ? (
                         <span className="text-[#8b938b]">counts half</span>
                       ) : f.lean === want ? (
-                        <span className="font-semibold text-[#4ade80]">with this {side}</span>
+                        <span className="font-semibold text-[#4ade80]">with this {sideWord(side)}</span>
                       ) : (
-                        <span className="font-semibold text-[#fb7185]">against this {side}</span>
+                        <span className="font-semibold text-[#fb7185]">against this {sideWord(side)}</span>
                       )}
                     </span>
                     {/* The credit belongs beside a reading. A signal with no
@@ -509,7 +532,7 @@ function ConfluenceTip({
               {withData} of {read.factors.length} signals have data
             </p>
             <p className="mt-1 text-[10.5px] leading-snug text-[#8b938b]">
-              Risk checks such as the stop loss are separate: see the emblem.
+              Risk checks such as the stop loss are separate: see the checks count under Signals.
             </p>
           </div>,
           document.body
@@ -519,8 +542,8 @@ function ConfluenceTip({
 }
 
 export function MaxAiTopRow({
-  result,
   hasEntry,
+  hasSize,
   side,
   read,
   confluenceRead,
@@ -530,11 +553,14 @@ export function MaxAiTopRow({
   onEnabledChange,
   className,
 }: {
-  /** The risk-check result. Read by the emblem ONLY; the wheel never sees it. */
-  result: CheckResult;
   /** True when the ticket has an entry: a side plus either a market order or
-   *  a limit price. No size, stop or target is needed. */
+   *  a limit price. */
   hasEntry: boolean;
+  /** True when the ticket has a usable size. The size is not an input of the
+   *  score; it is what makes the ticket worth scoring, so the check button is
+   *  disabled without one and a score that was run is forgotten when it is
+   *  cleared. */
+  hasSize: boolean;
   /** The side on the ticket: what the signals are measured against. */
   side: "buy" | "sell";
   /** The MARKET's own read (analysis.read): the badge's lean. Nothing from
@@ -561,8 +587,8 @@ export function MaxAiTopRow({
   className?: string;
 }) {
   const { enabled, setEnabled } = useMaxAi();
-  // 88px, or 72px in a narrow column. Measured after mount (never during
-  // render), so the first paint uses the large size.
+  // A narrow column stacks the switch. Measured after mount (never during
+  // render), so the first paint is the wide layout.
   const rowRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
@@ -572,52 +598,133 @@ export function MaxAiTopRow({
     ro.observe(row);
     return () => ro.disconnect();
   }, []);
-  const size = narrow ? 72 : 88;
-  const stroke = narrow ? 6 : 7;
+  const size = WHEEL_PX;
+  const stroke = WHEEL_STROKE;
   const noteId = useId();
   // Max AI output exists only for a subscriber with the switch on.
   const live = subscribed && enabled;
   const lean = read.lean;
   const badge = LEAN_BADGE[lean];
+  // The figure keeps its size (compacting must not shrink type); only a
+  // narrow column, where it always was 17px, steps down.
   const figure = narrow ? "text-[17px]" : "text-[20px]";
   // The wheel and its tip score the path-aware read; the badge above reads
   // the market's own (`read`). They are the same object until the ticket has
   // a target on its side of the entry.
   const scored = confluenceRead ?? read;
   const confluence = confluenceFor(scored, side);
-  // Never for a non-subscriber, with Max AI off or without an entry.
-  const loaderWanted = live && hasEntry;
+  // WHETHER THE SCORE HAS BEEN RUN for this ticket. Set only by the check
+  // button; dropped during render (state adjusted from props, so no frame
+  // shows a score that should be gone) when the size is cleared or Max AI
+  // goes off. A market switch remounts the ticket, which starts it false.
+  const [run, setRun] = useState(false);
+  if (run && !(live && hasSize)) setRun(false);
+  // The press's own minimum window. A timer only; restarted by a second
+  // press, cleared on unmount. "first" is the press that runs a score that
+  // was not on screen: the badge waits for that one to land.
+  const [pressed, setPressed] = useState<false | "first" | "again">(false);
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (pressTimer.current) clearTimeout(pressTimer.current);
+    },
+    []
+  );
+  const runnable = live && hasSize && hasEntry;
+  const runScore = () => {
+    // Analysis only: this sets two flags of this row and nothing else.
+    if (!runnable) return;
+    setRun(true);
+    setPressed(run ? "again" : "first");
+    if (pressTimer.current) clearTimeout(pressTimer.current);
+    pressTimer.current = setTimeout(() => {
+      pressTimer.current = null;
+      setPressed(false);
+    }, RUN_MIN_MS);
+  };
+  // The score is on screen (or being worked out): it was run, and the ticket
+  // still has what it needs. A limit ticket whose price is cleared shows the
+  // grey ring until the price is back, without a second press.
+  const scoring = run && runnable;
+  // Never for a non-subscriber, with Max AI off, without an entry or before
+  // the button has been pressed.
+  const loaderWanted = scoring;
   const inputsLoading = useLoaderGate(pending, loaderWanted);
   // The user is changing the score's levels. The window (500 ms) is longer
   // than the loader's minimum display, so it needs no hold of its own.
   const computing = useComputingWindow(scoreKey) && loaderWanted;
   // One loader for both reasons: it is the same element across keystrokes,
   // so the cube keeps turning instead of restarting.
-  const working = inputsLoading || computing;
+  const working = inputsLoading || computing || (pressed !== false && scoring);
 
   return (
     <div className={className}>
       {/* Equal side cells keep the wheel on the card's centre line. */}
       <div ref={rowRef} className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
-        {/* LEFT: the risk emblem, the only home of the risk checks. Its panel
-            is placed against this cell. It sits on the card's text column
-            (flush left, the same left edge as the headings below the row)
-            and 3px under the cell's centre line (founder, 2026-11-21). */}
+        {/* LEFT: the button that runs the score, in the spot and footprint
+            the risk emblem had: on the card's text column (flush left, the
+            same left edge as the headings below the row) and 3px under the
+            cell's centre line (founder, 2026-11-21). The cell is kept when
+            there is no button (not subscribed, Max AI off), so the wheel
+            stays on the card's centre line.
+            ROUND, OUTLINED AND SMALL on purpose: Place Order is a wide solid
+            bar, and the two must never be mistaken for each other. Grey and
+            disabled until the ticket has a size (and a limit ticket a
+            price); green once pressed; a ring pulses around it while the
+            score is being worked out and stops when it lands. The state is
+            also in aria-pressed / aria-busy and in the tick's weight, so the
+            colour is not the only carrier. */}
         <div className="flex min-w-0 items-center justify-start self-stretch">
-          {live && <RiskEmblem result={result} className="translate-y-[3px] max-lg:h-10 max-lg:w-10" />}
+          {live && (
+            <button
+              type="button"
+              disabled={!runnable}
+              aria-label="Run the confluence score"
+              aria-pressed={scoring}
+              aria-busy={working}
+              data-confluence-run={working ? "running" : scoring ? "done" : "idle"}
+              onClick={runScore}
+              className={cn(
+                "relative flex h-7 w-7 shrink-0 translate-y-[3px] items-center justify-center rounded-full border transition-colors duration-150 max-lg:h-10 max-lg:w-10",
+                FOCUS_RING,
+                scoring
+                  ? "border-[#4ade80]/50 bg-[#4ade80]/[0.12] text-[#4ade80]"
+                  : runnable
+                    ? "border-[#232723] bg-[#1e221e] text-[#8b938b] hover:border-white/20 hover:text-white"
+                    : "cursor-not-allowed border-[#232723] bg-[#1e221e] text-[#646c64]"
+              )}
+            >
+              {working && (
+                <>
+                  {/* The pulse: a ring that grows and fades. It takes no
+                      pointer input and no layout space. */}
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0 animate-ping rounded-full border border-[#4ade80] motion-reduce:hidden"
+                  />
+                  {/* Reduced motion: the same ring, standing still. */}
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute -inset-[3px] hidden rounded-full border border-[#4ade80]/60 motion-reduce:block"
+                  />
+                </>
+              )}
+              <Check size={16} strokeWidth={scoring ? 3 : 2} aria-hidden />
+            </button>
+          )}
         </div>
 
         {/* CENTRE: the wheel. */}
         {!subscribed ? (
           <Wheel size={size} stroke={stroke} pct={null}>
-            <Lock size={narrow ? 20 : 24} aria-hidden className="text-[#8b938b]" />
+            <Lock size={20} aria-hidden className="text-[#8b938b]" />
           </Wheel>
         ) : !enabled ? (
           <Wheel size={size} stroke={stroke} pct={null} />
-        ) : !hasEntry ? (
-          // No entry on the ticket: the same ring, grey, at zero. The number
-          // is in the muted colour.
-          <span role="img" aria-label="Confluence 0%. There is no entry on the ticket to measure yet.">
+        ) : !scoring ? (
+          // Not run yet (or nothing to run it on): the same ring, grey, at
+          // zero. The number is in the muted colour.
+          <span role="img" aria-label="Confluence 0%. The score has not been run for this ticket.">
             <Wheel size={size} stroke={stroke} pct={0}>
               <span aria-hidden className={cn("font-extrabold tabular-nums text-[#8b938b]", figure)}>
                 0%
@@ -655,7 +762,7 @@ export function MaxAiTopRow({
                 keystroke), so the cube keeps turning instead of restarting. */}
             {working && (
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <CubeLoader box={narrow ? CUBE_IN_WHEEL.narrow : CUBE_IN_WHEEL.wide} />
+                <CubeLoader box={CUBE_IN_WHEEL} />
               </span>
             )}
           </span>
@@ -665,10 +772,11 @@ export function MaxAiTopRow({
         <div className="flex min-w-0 flex-col items-center gap-1.5">
           <div className={cn("flex flex-col items-center justify-end", BADGE_SLOT)}>
             {/* Not while the INPUTS are still arriving: a lean worked out
-                from them would sit beside "working". It stays through the
-                computing window, though: the market's own read does not
-                depend on the levels being typed. */}
-            {live && hasEntry && !inputsLoading && (
+                from them would sit beside "working". Not during the FIRST
+                press's window either: the badge and the score land together.
+                It stays through every later computing window, though: the
+                market's own read does not depend on the levels being typed. */}
+            {scoring && !inputsLoading && pressed !== "first" && (
               <span
                 role="img"
                 aria-label={`Market read: ${badge.spoken}. A weighted read of market signals, not a forecast.`}
@@ -751,11 +859,11 @@ export function MaxAiTopRow({
       </div>
 
       {!subscribed ? (
-        <p id={noteId} className="mt-1.5 text-center text-[11px] font-semibold leading-snug text-[#8b938b]">
+        <p id={noteId} className="mt-0.5 text-center text-[11px] font-semibold leading-snug text-[#8b938b]">
           {MAXAI_SUBSCRIPTION_NOTE}
         </p>
       ) : (
-        <p className="mt-1.5 text-center text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+        <p className="mt-0.5 text-center text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
           {enabled ? "Confluence" : "Max AI is off"}
         </p>
       )}
@@ -763,29 +871,12 @@ export function MaxAiTopRow({
   );
 }
 
-/** What the risk checks found, as a count, in exactly the words the emblem's
- *  panel uses (checkCountLine) so the two can never differ. It is drawn after
- *  the four sections, directly above the market-analysis block. Plain text: not a banner, not a control. The count is
- *  in the soft colour, the rest muted; the words carry the meaning. */
+/** What the risk checks found, as a count, and the way into the seven checks
+ *  themselves: the line is a button that opens their panel (ChecksLine in
+ *  RiskEmblem.tsx, which words both, so the two can never differ). It is
+ *  drawn after the four sections, directly above the market-analysis block. */
 export function MaxAiChecksLine({ result, className }: { result: CheckResult; className?: string }) {
-  const line = checkCountLine(result);
-  // "2 of 7" | " checks passed, 1 warning"
-  const cut = line.indexOf(" checks");
-  return (
-    <p
-      data-checks-line
-      className={cn("text-[11px] font-semibold leading-4 tabular-nums text-[#8b938b]", className)}
-    >
-      {cut > 0 ? (
-        <>
-          <span className="text-[#c9d1c9]">{line.slice(0, cut)}</span>
-          {line.slice(cut)}
-        </>
-      ) : (
-        line
-      )}
-    </p>
-  );
+  return <ChecksLine result={result} className={className} />;
 }
 
 // ── The Max AI area's four sections ──────────────────────────────────────────
@@ -873,7 +964,7 @@ const oddsText = (p: number) => {
 
 /** The four sections the Max AI area starts with, in the founder's order, all
  *  closed by default. The seven check rows are NOT listed here: they are in
- *  the risk emblem's panel. Nothing here changes the checks or the wheel
+ *  the checks line's panel. Nothing here changes the checks or the wheel
  *  (the Confluences section lists the MARKET's own read; the wheel scores
  *  the same signals, with the liquidation one read along the ticket's path
  *  once the ticket has a target). */
