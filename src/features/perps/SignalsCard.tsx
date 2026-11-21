@@ -1,24 +1,29 @@
 "use client";
-// The Max AI Signals card on the perps tab: a collapsible card that sits
-// directly under the order ticket and directly above the Max AI area's card,
-// and holds the pattern readout. It is also
-// the seam for the subscription gate — perps trading stays free, Max AI
-// signals need the subscription. It must never decide `locked` itself (no
-// billing or subscription import here), and while locked it must never put
-// pattern data in the DOM, not even hidden. It proposes no trade.
+// The Max AI Signals card on the perps tab: the ONE collapsible Max AI card
+// in the right-hand column, directly under the order ticket. It holds the
+// pattern readout and, under it, the Max AI area the tab hands in (`area`:
+// the four sections, the checks line, the market analysis) — founder,
+// 2026-11-21: all of it belongs under the one Signals heading, so this card's
+// header and stored open state are the single show/hide for everything.
+// It is also the seam for the subscription gate — perps trading stays free,
+// Max AI signals need the subscription. It must never decide `locked` itself
+// (no billing or subscription import here), and while locked it must never
+// put pattern data or the area in the DOM, not even hidden. It proposes no
+// trade.
+import type { ReactNode } from "react";
 import { Lock } from "lucide-react";
+import { cn } from "@/features/max-ai/host";
 import { COPY } from "@/features/max-ai/copy";
 import { Disclaimer, MaxAiMark } from "@/features/max-ai/core/MaxAiToggle";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { SignalsRail } from "@/features/max-ai/core/SignalsRail";
+import { SIGNALS_OPEN_KEY } from "./MaxAiAdvanced";
 import { SidebarSection, usePersistedOpen } from "./SidebarSection";
-
-/** Remembers whether the reader left the card open. */
-export const SIGNALS_OPEN_KEY = "sigma:perps:signals-open";
 
 export function SignalsCard({
   patternsChecked,
   locked = false,
+  area,
   className,
 }: {
   /** False when there were too few closed candles for the detector to run,
@@ -26,6 +31,11 @@ export function SignalsCard({
   patternsChecked: boolean;
   /** The subscription gate. True swaps the readout for one plain block. */
   locked?: boolean;
+  /** The Max AI area, drawn under the readout for a subscriber with Max AI
+   *  switched on and for nobody else. It is mounted only while the card is
+   *  open (the body is not kept mounted): it owns chart instances and live
+   *  subscriptions, and there must never be a second copy of it. */
+  area?: ReactNode;
   className?: string;
 }) {
   const [open, setOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, true);
@@ -36,16 +46,35 @@ export function SignalsCard({
       summary={locked ? <LockedSummary /> : <Summary patternsChecked={patternsChecked} />}
       open={open}
       onToggle={() => setOpen(!open)}
-      className={className}
+      // `relative`: the containing block of the `sr-only` spans inside the
+      // area's sections, so none of them is positioned against the column.
+      className={cn("relative", className)}
     >
       {locked ? (
         <p className="text-[12px] text-[#c9d1c9]">
           Max AI signals are part of the Sigma subscription. Perps trading stays free.
         </p>
       ) : (
-        <Readout patternsChecked={patternsChecked} />
+        <>
+          <Readout patternsChecked={patternsChecked} />
+          {area != null && <MaxAiArea>{area}</MaxAiArea>}
+        </>
       )}
     </SidebarSection>
+  );
+}
+
+// Split from the card so the Max AI switch is only READ when the card is not
+// locked. Off renders nothing at all: with Max AI off the card is exactly the
+// readout's own "off" line. The rule separates the readout from the sections;
+// the first section draws none of its own.
+function MaxAiArea({ children }: { children: ReactNode }) {
+  const { enabled } = useMaxAi();
+  if (!enabled) return null;
+  return (
+    <div data-maxai-area className="mt-2.5 min-w-0 border-t border-[#232723]">
+      {children}
+    </div>
   );
 }
 

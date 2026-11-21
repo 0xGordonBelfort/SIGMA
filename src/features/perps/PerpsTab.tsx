@@ -4,20 +4,25 @@
 // core (overlay, signals rail, pre-trade checks) running on the real candles.
 // Nothing here touches a wallet or signs; the ticket's trade() is the only
 // path to the testnet order route (one click, no review step).
-// The top strip carries the market figures, the Testnet badge (which reads
-// "halted" while trading is halted) and the test wallet's balance, which opens
-// the account menu: positions, open orders with their Cancel, fills and the
-// kill switch. Those controls used to be a card in the right-hand column; they
-// were MOVED to the menu, not removed, because without them a resting order
-// could not be cancelled from the app.
+// The top strip carries the market figures and nothing else: the Testnet
+// badge and the test wallet's balance were removed from it (founder,
+// 2026-11-21 — the wallet balance already lives in the header). The balance
+// button was also the door to the account menu (open orders with their
+// Cancel, fills, the kill switch and Resume); that menu was MOVED, not
+// removed — its trigger is an icon button in the order ticket's title row
+// (AccountMenu.tsx), and it shows a halt on itself.
+// THE MIDDLE COLUMN is the chart card and, directly under it, the position
+// strip (PositionStrip.tsx): one line per open position with Close All,
+// rendered only while a position is open, so a flat wallet's chart keeps the
+// whole column.
 // The right-hand column reads, top to bottom: order book; order ticket (the
 // risk emblem, confluence wheel, market-read badge and Max AI switch; the
 // controls; Trade with the quick-buy bolt; size chips — and the card ends
-// there); Signals; then the Max AI area, a card of its own (founder,
-// 2026-11-21: "max signals and below is where the advance metrics should
-// reside") — liquidation levels, confluences, prediction markets, scheduled
-// catalysts, then the checks line directly above the market-analysis block;
-// automated orders. Its
+// there); the Signals card, which holds the pattern readout and then the Max
+// AI area (founder, 2026-11-21: all of Max AI in this column belongs under
+// the one Signals heading) — liquidation levels, confluences, prediction
+// markets, scheduled catalysts, then the checks line directly above the
+// market-analysis block; automated orders. Its
 // surfaces are the SAME house two-tone ones as the first two columns (a warm
 // charcoal was tried and reverted; columnTheme.ts).
 // THE TIMEFRAME ROW ends with LIVE, after 1W: one-minute candles with the
@@ -35,13 +40,13 @@
 // for real.
 // BELOW THE GRID'S ONE BREAKPOINT (Tailwind `lg`, 1024px) the tab is a single
 // column and the sequence changes (founder, 2026-11-21): chart, order ticket,
-// order book, then Signals, the Max AI area and automated orders as on
-// desktop. The market list is not in the flow there (it is hidden under `lg`,
+// order book, then Signals (with the Max AI area inside it) and automated
+// orders as on desktop. The market list is not in the flow there (it is hidden under `lg`,
 // as it always was). Only the SEQUENCE of the ticket and the book changes:
 // they are two keyed elements rendered in the other order there (so focus
 // order follows the screen, and neither remounts; see useSingleColumn). The
-// Max AI area is one element at one place in the column at every width, so
-// there is never a second instance of its charts and hooks.
+// Max AI area is one element at one place in the Signals card at every
+// width, so there is never a second instance of its charts and hooks.
 import { VariantSwitcher } from "@/features/max-ai/core/variants/VariantSwitcher";
 import {
   useCallback,
@@ -69,7 +74,6 @@ import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import { AutomationPanel } from "@/features/automation/AutomationPanel";
 import { useAutomation } from "@/features/automation/useAutomation";
 import { OctagonX } from "lucide-react";
-import { PERPS_MAINNET_REFUSED } from "./config";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
 import { useBook, useCandles, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
@@ -85,11 +89,12 @@ import { AnalysisLevelsBox } from "@/features/max-ai/core/AnalysisLevelsBox";
 import { computeAnalysisLevels, snapAnalysisLevels } from "@/features/max-ai/core/analysisLevels";
 import { MAX_AI_SUGGESTED_LEVELS } from "@/features/max-ai/flags";
 import { roundPrice } from "./hl/rounding";
-import { COLUMN_BUTTON, FOCUS_RING, SidebarSection } from "./SidebarSection";
+import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE, SidebarSection } from "./SidebarSection";
 import { SignalsCard } from "./SignalsCard";
 import { AccountMenu } from "./AccountMenu";
+import { PositionStrip } from "./PositionStrip";
 import { COLUMN_CARD } from "./columnTheme";
-import { MaxAiAdvancedCard, MaxAiAdvancedSections, MaxAiChecksLine } from "./MaxAiAdvanced";
+import { MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
 import { useLivePrice, type LivePriceFeed } from "./useLivePrice";
 import { useTestnet, type Testnet } from "./useTestnet";
@@ -126,8 +131,8 @@ function useSingleColumn(): boolean {
   return useSyncExternalStore(subscribeDesktop, isSingleColumn, singleColumnOnServer);
 }
 
-/** ORDER SAFETY, at every width. Signals, the Max AI area and the automated
- *  orders card flow at natural height further down the column than Trade and
+/** ORDER SAFETY, at every width. The Signals card (the Max AI area is inside
+ *  it) and the automated orders card flow at natural height further down the column than Trade and
  *  the chips, so a press that makes one of them shorter (collapsing a card,
  *  closing a long section, dismissing the levels box) can leave the column's
  *  scroller with less to scroll than it is scrolled: the browser clamps
@@ -223,6 +228,9 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   const interval: Interval = liveMode ? LIVE_INTERVAL : timeframe;
   const [ticket, setTicket] = useState<TicketFields>(EMPTY_TICKET);
   const testnet = useTestnet();
+  // The position strip under the chart is on screen exactly when this is
+  // true (PositionStrip.tsx); the chart's floor below `lg` depends on it.
+  const hasOpenPosition = (testnet.state.account?.positions.length ?? 0) > 0;
 
   // Default to the remembered market, else BTC, else the most traded.
   useEffect(() => {
@@ -398,36 +406,6 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
               </div>
             ))}
           </dl>
-          <div className="ml-auto flex items-center gap-3">
-            {/* A halt is shown HERE, without opening the account menu: the
-                badge changes its words and its glyph and fills in, so the
-                state is not carried by colour alone. */}
-            {testnet.state.halted ? (
-              <span
-                role="status"
-                title="Trading is halted on the test network. No order can be sent until it is resumed from the testnet balance menu."
-                className="inline-flex items-center gap-1 rounded border border-[#eab308] bg-[#eab308] px-1.5 py-px text-[10px] font-extrabold uppercase tracking-wide text-black"
-              >
-                <OctagonX size={11} aria-hidden /> Testnet · halted
-              </span>
-            ) : (
-              <span
-                title={
-                  PERPS_MAINNET_REFUSED
-                    ? "Mainnet was requested and refused. This build only talks to the test network."
-                    : "Test network. Prices here are not real market prices."
-                }
-                className="rounded border border-[#eab308]/40 bg-[#eab308]/10 px-1.5 py-px text-[10px] font-extrabold uppercase tracking-wide text-[#eab308]"
-              >
-                {testnet.state.enabled ? "Testnet · execution on" : "Testnet · read only"}
-              </span>
-            )}
-            {/* The test wallet's balance; opens the account menu (orders with
-                their Cancel, fills, the kill switch). Renders nothing when
-                execution is not flagged. The Max AI switch that used to sit
-                here is in the ticket's top row now. */}
-            <AccountMenu testnet={testnet} />
-          </div>
         </div>
 
         {/* ── Three columns ────────────────────────────────────────── */}
@@ -462,7 +440,31 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
           <LiveFeed coin={coin}>
             {(live) => (
               <>
-              <section className={cn(CARD, "flex min-h-[360px] min-w-0 flex-col gap-2 p-3")}>
+              {/* The middle column: the chart takes all the height the strip
+                  under it does not use, and the strip is not there at all
+                  while the wallet is flat.
+                  The chart's flex BASIS is its 360px floor (not its content),
+                  and this wrapper has no min-height of its own: its smallest
+                  height is then exactly chart floor + strip, which is what
+                  the single-column grid gives its row. With `min-h-0` here
+                  that row was sized as if the strip were not there and the
+                  strip was drawn under the order ticket. */}
+              <div className="flex min-w-0 flex-col gap-3">
+              {/* Below `lg` the columns are stacked in a fixed pane, so any
+                  height added here comes straight out of the order ticket's
+                  scroll window. While a position is open the chart therefore
+                  gives up one strip line and the gap (about 50 + 12, plus a scrollbar
+                  where the browser draws one): the middle
+                  column keeps its 360px and the ticket keeps its height. */}
+              <section
+                className={cn(
+                  CARD,
+                  "flex min-w-0 flex-col gap-2 p-3",
+                  hasOpenPosition
+                    ? "min-h-[287px] flex-[1_0_287px] lg:min-h-[360px] lg:flex-[1_0_360px]"
+                    : "min-h-[360px] flex-[1_0_360px]"
+                )}
+              >
                 <div className="relative min-h-0 flex-1 select-none">
                   {/* `tools`: the chart draws its own indicator menu, top left. */}
                   <ChartStage
@@ -498,6 +500,15 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                   <Disclaimer className="ml-auto" />
                 </div>
               </section>
+              {/* The selected market's line follows the live mark this
+                  <LiveFeed> already holds; no second subscription. */}
+              <PositionStrip
+                testnet={testnet}
+                coin={coin}
+                liveMark={live.price.mark}
+                className="shrink-0"
+              />
+              </div>
 
               {/* ── Right-hand column ──────────────────────────────────── */}
               {/* `relative` makes this scroller the containing block for any
@@ -537,6 +548,16 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                 ) : (
                   <>
                     {orderBookCard}
+                    {/* No market, so no ticket — and the ticket's title row is
+                        where Cancel, the kill switch and Resume are opened
+                        from. They must be reachable when the market list
+                        cannot be loaded too, so the title row stands alone. */}
+                    {testnet.state.flagged && (
+                      <section className={cn(COLUMN_CARD, "flex min-w-0 items-center justify-between gap-2 p-3")}>
+                        <h2 className={SECTION_TITLE}>Order ticket</h2>
+                        <AccountMenu testnet={testnet} className="-my-1" />
+                      </section>
+                    )}
                     <SignalsCard patternsChecked={patternsChecked} locked={!maxAiSubscribed} />
                   </>
                 )}
@@ -565,19 +586,20 @@ function LiveFeed({ coin, children }: { coin: Parameters<typeof useLivePrice>[0]
  *  sub-section, never a card frame and no side padding of its own, so there
  *  is no card inside a card. NO rule above it: its heading sits directly
  *  under the area's checks line, with nothing between the two. It is the
- *  card's last block, so the card's own padding is the space under it. */
-const ADVANCED_SUBSECTION = "min-w-0 pt-1";
+ *  Signals card's last block, so the card's own padding is the space under it. */
+const AREA_SUBSECTION = "min-w-0 pt-1";
 
-/** The order ticket card, the Signals card and the Max AI area: the blocks
+/** The order ticket card and the Signals card with its Max AI area: the blocks
  *  that share one ticket. usePerpsAnalysis runs HERE, once and always —
  *  outside the Max AI area — so the ticket's confluence wheel and risk emblem
  *  work with that area closed, read the same analysis object as the sections
  *  inside it, and the liquidation / volume hooks are mounted once per market
  *  (the live price comes from the tab's single mount).
  *  ORDER IS FIXED: the ticket card (heading, top row with the wheel, controls,
- *  Trade, size chips — it ends there); the Signals card immediately after it;
- *  then the Max AI area's card, which mounts its body only while open and is
- *  not rendered at all for a non-subscriber or with Max AI off. Everything in
+ *  Trade, size chips — it ends there); the Signals card immediately after it,
+ *  with the Max AI area as its lower part. The card mounts its body only
+ *  while open, and the area is not rendered at all for a non-subscriber or
+ *  with Max AI off. Everything in
  *  this component is keyed by market, so the area starts over on a switch.
  *  The ticket fields stay in PerpsTab (`ticket` / `onTicket`): anything that
  *  fills them — see withTicketLevels in PerpsTicket.tsx — goes through
@@ -637,8 +659,8 @@ function TicketStack({
   });
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Max AI area,
-  // which is unmounted while closed, and would otherwise forget them on every
-  // collapse. Same lifetime as before — this component is keyed by market.
+  // which is unmounted while the Signals card is closed, and would otherwise
+  // forget them on every collapse. Same lifetime as before — this component is keyed by market.
   const [levelsDismissed, setLevelsDismissed] = useState(false);
   const [levelsAskedFor, setLevelsAskedFor] = useState<"buy" | "sell" | null>(null);
   const singleColumn = useSingleColumn();
@@ -663,34 +685,41 @@ function TicketStack({
           order is the order on screen; the keys make it a move, so neither
           card remounts when the window crosses the breakpoint. */}
       {singleColumn ? [ticketCard, orderBook] : [orderBook, ticketCard]}
-      <SignalsCard patternsChecked={patternsChecked} locked={!maxAiSubscribed} />
-      {/* THE MAX AI AREA: directly under Signals at every width, one
-          instance. In the founder's order: liquidation levels, confluences,
-          prediction markets, scheduled catalysts (the seven check rows are in
-          the risk emblem's panel instead), and last the checks line with the
-          market-analysis block directly under it. */}
-      {maxAiSubscribed && (
-        <MaxAiAdvancedCard>
-          <MaxAiAdvancedSections analysis={analysis} symbol={`${market.coin}-PERP`} />
-          <div className="border-t border-[#232723] pt-2.5">
-            <MaxAiChecksLine result={analysis.check} />
-            {MAX_AI_SUGGESTED_LEVELS && (
-              <AnalysisLevelsSlot
-                market={market}
-                interval={interval}
-                closedBars={closedBars}
-                ticket={ticket}
-                onTicket={onTicket}
-                dismissed={levelsDismissed}
-                onDismissed={setLevelsDismissed}
-                askedFor={levelsAskedFor}
-                onAskedFor={setLevelsAskedFor}
-                className={ADVANCED_SUBSECTION}
-              />
-            )}
-          </div>
-        </MaxAiAdvancedCard>
-      )}
+      {/* THE ONE MAX AI CARD, at every width: Signals, and inside it — under
+          the pattern readout — the Max AI area, one instance. In the
+          founder's order: liquidation levels, confluences, prediction
+          markets, scheduled catalysts (the seven check rows are in the risk
+          emblem's panel instead), and last the checks line with the
+          market-analysis block directly under it. The area is handed over
+          for a subscriber only; the card draws it only with Max AI on. */}
+      <SignalsCard
+        patternsChecked={patternsChecked}
+        locked={!maxAiSubscribed}
+        area={
+          maxAiSubscribed ? (
+            <>
+              <MaxAiSections analysis={analysis} symbol={`${market.coin}-PERP`} />
+              <div className="border-t border-[#232723] pt-2.5">
+                <MaxAiChecksLine result={analysis.check} />
+                {MAX_AI_SUGGESTED_LEVELS && (
+                  <AnalysisLevelsSlot
+                    market={market}
+                    interval={interval}
+                    closedBars={closedBars}
+                    ticket={ticket}
+                    onTicket={onTicket}
+                    dismissed={levelsDismissed}
+                    onDismissed={setLevelsDismissed}
+                    askedFor={levelsAskedFor}
+                    onAskedFor={setLevelsAskedFor}
+                    className={AREA_SUBSECTION}
+                  />
+                )}
+              </div>
+            </>
+          ) : undefined
+        }
+      />
       {/* useHoldPressedStill's spacer: last in the column (the automation card
           follows it in the DOM, hence `order`), zero-height until a press
           below the ticket would otherwise let the scroller clamp. The negative
@@ -735,7 +764,7 @@ function AnalysisLevelsSlot({
   askedFor: "buy" | "sell" | null;
   onAskedFor: (side: "buy" | "sell" | null) => void;
   /** The frame of whichever of its three states is showing. It lives inside
-   *  the Max AI area's card, so the caller passes a sub-section, not a card. */
+   *  the Signals card, so the caller passes a sub-section, not a card. */
   className: string;
 }) {
   const side = ticket.side;

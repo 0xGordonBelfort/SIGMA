@@ -4,11 +4,38 @@
 import { useCallback, useEffect, useState } from "react";
 import { PERPS_TESTNET_EXECUTION } from "./config";
 
+export interface TestnetPosition {
+  coin: string;
+  /** Signed, in coin: negative is a short. */
+  size: number;
+  entryPx: number;
+  unrealizedPnl: number;
+  positionValue: number;
+  /** Unrealised PNL over the margin in use, as a fraction. */
+  returnOnEquity: number;
+  liquidationPx: number | null;
+  marginUsed: number;
+  leverage: { type: string; value: number };
+  /** The venue's sign: funding PAID since the position opened. */
+  cumFundingSinceOpen: number;
+}
+
+/** One line of the close route's answer. */
+export interface TestnetCloseResult {
+  coin: string;
+  ok: boolean;
+  status?: "filled";
+  size?: string;
+  price?: string;
+  avgPx?: string;
+  error?: string;
+}
+
 export interface TestnetAccount {
   user: string;
   accountValue: number;
   withdrawable: number;
-  positions: { coin: string; size: number; entryPx: number; unrealizedPnl: number }[];
+  positions: TestnetPosition[];
   orders: { coin: string; oid: number; side: "buy" | "sell"; price: number; size: number; at: number }[];
   fills: {
     coin: string;
@@ -102,6 +129,15 @@ export function useTestnet() {
       sizeUsd: number;
     }) => {
       const r = await post("order", { ...order, confirmed: true });
+      refresh();
+      return r;
+    },
+    /** Close every open position. Carries NO size, side or market: the
+     *  server reads the positions itself and sends reduce-only orders for
+     *  them. `confirmed: true` is only ever sent from the position strip's
+     *  second ("Confirm close") press. */
+    closeAll: async () => {
+      const r = await post("close", { confirmed: true });
       refresh();
       return r;
     },

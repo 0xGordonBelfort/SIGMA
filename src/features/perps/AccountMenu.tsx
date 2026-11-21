@@ -1,32 +1,31 @@
 "use client";
-// The test wallet's balance in the perps tab's top strip, and the menu it
-// opens: everything the "Testnet account" card used to show in the right-hand
-// column — account value, agent and fee approval, positions, open orders EACH
+// The door to the test wallet's orders and trading controls: a small icon
+// button at the right end of the order ticket's title row, and the menu it
+// opens — account value, agent and fee approval, positions, open orders EACH
 // WITH ITS CANCEL, recent fills, and the kill switch ("Cancel all and halt" /
 // "Resume") with its result note.
-// WHY IT IS A MENU AND NOT GONE: the founder asked for cancel and halt to
-// leave the column because the Testnet badge covers them; the badge is only a
-// label, and without these controls a resting order could not be cancelled
-// from the app at all. So they moved here (integrator's decision), and the
-// top strip itself shows a halt without the menu being opened (PerpsTab turns
-// the badge to "halted").
+// WHY IT IS A MENU AND NOT GONE: these are the only Cancel for a resting
+// order and the only halt / resume in the app. They first left the right-hand
+// column for a balance button in the tab's top strip; the founder then had
+// the testnet badge and that balance removed (2026-11-21: the wallet balance
+// is already in the header), so the trigger moved here and carries NO figure
+// and no badge. It is reachable flat, with positions, and while halted.
+// A HALT IS SHOWN ON THE TRIGGER ITSELF, without opening the menu: a rose dot
+// on the icon, and the button's name (spoken, and its tooltip) says trading
+// is halted — the dot is never the only carrier.
 // The menu is drawn in a portal with fixed coordinates so no scroller can clip
 // it, takes focus when it opens, keeps Tab inside, and closes on Escape or a
-// press outside, returning focus to the balance button.
-// This file must never place an order, never show a balance the testnet state
-// did not carry ("Balance not available" instead), and never render anything
-// when execution is not flagged — exactly when the old card was not rendered.
+// press outside, returning focus to the trigger.
+// This file must never place an order, and never render anything when
+// execution is not flagged — exactly when the old card was not rendered.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ChevronDown, Wallet } from "lucide-react";
+import { AlertTriangle, MoreHorizontal } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { COLUMN_CARD } from "./columnTheme";
 import { FOCUS_RING, keepTabInside } from "./SidebarSection";
 import { NO_TESTNET_FEEDBACK, TestnetOrders, type TestnetFeedback } from "./TestnetOrders";
 import type { Testnet } from "./useTestnet";
-
-const usd = (n: number) =>
-  `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const MENU_WIDTH = 320;
 /** Clear space kept between the menu and the button / the screen edge. */
@@ -52,7 +51,7 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
   // must still be disabled while the request is out).
   const [feedback, setFeedback] = useState<TestnetFeedback>(NO_TESTNET_FEEDBACK);
   // A result that needs attention (the action failed, or a halt could not
-  // cancel resting orders) is marked on the balance button itself until the
+  // cancel resting orders) is marked on the trigger itself until the
   // menu, where the note is, has been opened.
   const [seen, setSeen] = useState(true);
   const onFeedback = useCallback((next: TestnetFeedback) => {
@@ -71,9 +70,12 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
     if (returnFocus) buttonRef.current?.focus();
   }, []);
 
-  // Under the button, its right edge on the button's right edge, pulled back
-  // inside the viewport on a narrow screen; as tall as the room below allows,
-  // scrolling inside itself past that.
+  // Its right edge on the button's right edge, pulled back inside the
+  // viewport on a narrow screen. Under the button when the whole menu fits
+  // there. The trigger sits mid-page (lower still on a phone), so often it
+  // does not: then the menu is slid UP just far enough to show all of itself,
+  // and only a menu taller than the screen scrolls inside itself. The halt,
+  // Resume and Cancel must never be left in a sliver under the button.
   const measure = useCallback(() => {
     const button = buttonRef.current;
     const menu = menuRef.current;
@@ -82,11 +84,21 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
     const vw = document.documentElement.clientWidth;
     const vh = document.documentElement.clientHeight;
     const width = menu.offsetWidth;
-    setPlace({
+    // scrollHeight is the content's height whatever max-height is in force;
+    // the two borders are not part of it.
+    const wanted = menu.scrollHeight + (menu.offsetHeight - menu.clientHeight);
+    const maxHeight = Math.max(0, vh - GAP * 2);
+    const height = Math.min(wanted, maxHeight);
+    const next = {
       left: Math.max(GAP, Math.min(b.right - width, vw - width - GAP)),
-      top: b.bottom + GAP,
-      maxHeight: Math.max(120, vh - b.bottom - GAP * 2),
-    });
+      top: Math.max(GAP, Math.min(b.bottom + GAP, vh - GAP - height)),
+      maxHeight,
+    };
+    // Scrolling inside the menu lands here too; an unchanged place must not
+    // re-render it.
+    setPlace((prev) =>
+      prev && prev.left === next.left && prev.top === next.top && prev.maxHeight === next.maxHeight ? prev : next
+    );
   }, []);
 
   useLayoutEffect(() => {
@@ -94,9 +106,15 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
     measure();
     window.addEventListener("scroll", measure, true);
     window.addEventListener("resize", measure);
+    // The account inside refreshes every few seconds and its lists grow and
+    // shrink; the place depends on the content's height.
+    const body = menuRef.current?.firstElementChild;
+    const watch = body && typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (body && watch) watch.observe(body);
     return () => {
       window.removeEventListener("scroll", measure, true);
       window.removeEventListener("resize", measure);
+      watch?.disconnect();
     };
   }, [open, measure]);
 
@@ -134,21 +152,31 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
   // Not flagged: the old card was not rendered either.
   if (!state.flagged) return null;
 
-  const value = state.account?.accountValue;
-  const known = typeof value === "number" && Number.isFinite(value);
+  // The button has no text, so its whole meaning is this name: what it
+  // opens, and the two states its glyphs stand for.
+  const name = [
+    "Orders and trading controls",
+    state.halted ? "Trading is halted" : "",
+    unseen ? "The last halt, resume or cancel did not fully go through" : "",
+  ]
+    .filter(Boolean)
+    .join(". ");
 
   return (
     <>
       <button
         ref={buttonRef}
         type="button"
+        aria-label={name}
+        title={name}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         data-account-menu-button
+        data-halted={state.halted || undefined}
         onClick={() => (open ? close(false) : setOpen(true))}
         className={cn(
-          "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-semibold transition",
+          "relative inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border px-1.5 transition",
           FOCUS_RING,
           open
             ? "border-white/25 bg-[#1e221e] text-white"
@@ -156,31 +184,20 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
           className
         )}
       >
-        <Wallet size={13} aria-hidden className="shrink-0 text-[#8b938b]" />
-        {known ? (
-          <>
-            {/* The trailing space is for the button's spoken name; the gap
-                between the two is drawn by the flex row. */}
-            {/* In a squeezed strip the label gives way, never the figure. */}
-            <span className="min-w-0 truncate text-[#8b938b]">Testnet balance </span>
-            <span className="shrink-0 font-bold tabular-nums text-white">{usd(value)}</span>
-          </>
-        ) : (
-          <span className="truncate">Balance not available</span>
-        )}
-        {/* Not colour alone: a glyph, and words for a screen reader. */}
+        <MoreHorizontal size={14} aria-hidden className="shrink-0" />
+        {/* A failed halt, resume or cancel: a glyph, with the words in the
+            button's name. */}
         {unseen && (
-          <>
-            <AlertTriangle size={12} aria-hidden data-account-attention className="shrink-0 text-[#eab308]" />
-            <span className="sr-only">. The last halt, resume or cancel did not fully go through</span>
-          </>
+          <AlertTriangle size={12} aria-hidden data-account-attention className="shrink-0 text-[#eab308]" />
         )}
-        <span className="sr-only">. Opens the testnet account.</span>
-        <ChevronDown
-          size={12}
-          aria-hidden
-          className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", open && "rotate-180")}
-        />
+        {/* Trading is halted: the dot, with the words in the button's name. */}
+        {state.halted && (
+          <span
+            aria-hidden
+            data-halted-dot
+            className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[#fb7185] ring-2 ring-[#151815]"
+          />
+        )}
       </button>
       {open &&
         createPortal(
@@ -188,7 +205,7 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
             ref={menuRef}
             id={menuId}
             role="dialog"
-            aria-label="Testnet account"
+            aria-label="Orders and trading controls"
             data-account-menu
             tabIndex={-1}
             style={{

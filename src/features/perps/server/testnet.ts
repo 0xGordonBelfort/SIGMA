@@ -187,6 +187,114 @@ export async function placeOrder(input: OrderInput): Promise<OrderResult> {
   throw new Error(typeof st === "object" && "error" in st ? st.error : "Order was not accepted.");
 }
 
+export interface CloseResult {
+  coin: string;
+  ok: boolean;
+  status?: "filled";
+  size?: string;
+  price?: string;
+  avgPx?: string;
+  error?: string;
+}
+
+/** Close every open position: one reduce-only immediate-or-cancel order per
+ *  position, on the opposite side, for the position's whole size.
+ *  NOT STOPPED BY THE KILL SWITCH, on purpose: the halt exists to stop NEW
+ *  risk, and a close can only take risk off — a halted user must still be
+ *  able to get flat.
+ *  NOT HELD TO MAX_ORDER_USD either, and that is why nothing here comes from
+ *  the caller: the positions are read from the venue at this moment, the size
+ *  is the position's own, and `r: true` means the venue will not let the
+ *  order open or grow anything. The cap on ordinary orders (placeOrder) is
+ *  untouched.
+ *  Priced as placeOrder prices a market order (MARKET_SLIPPAGE through the
+ *  mid, held inside the oracle band); keep the two in step. The tif is plain
+ *  "Ioc", so a close that cannot match is reported as failed instead of being
+ *  left resting at the band's edge. Ioc can also match PART of the size and
+ *  cancel the rest; the venue calls that "filled" too, so the filled size is
+ *  compared with the size sent and a part close is reported as not done.
+ *  One request per position: the SDK throws on any refused order, and a
+ *  refusal on one market must not hide what happened on another. */
+export async function closeAllPositions(): Promise<CloseResult[]> {
+  const user = userAddress();
+  if (!user) throw new Error("No test wallet address is configured.");
+  const rt = runtime();
+  const [uni, state, [, ctxs]] = await Promise.all([
+    universe(),
+    rt.info.clearinghouseState({ user }),
+    rt.info.metaAndAssetCtxs(),
+  ]);
+  const open = state.assetPositions.map((p) => p.position).filter((p) => Number(p.szi) !== 0);
+  const results: CloseResult[] = [];
+  for (const pos of open) {
+    const coin = pos.coin;
+    try {
+      const asset = uni.findIndex((u) => u.name === coin);
+      if (asset < 0) throw new Error("Unknown market.");
+      const { szDecimals, maxLeverage } = uni[asset];
+      // A long is closed by selling, a short by buying.
+      const isBuy = Number(pos.szi) < 0;
+      const mid = Number(ctxs[asset]?.midPx ?? ctxs[asset]?.markPx);
+      const oracle = Number(ctxs[asset]?.oraclePx);
+      if (!(mid > 0)) throw new Error("No price for this market.");
+      let px = mid * (isBuy ? 1 + MARKET_SLIPPAGE : 1 - MARKET_SLIPPAGE);
+      if (oracle > 0) {
+        const band = (1 / maxLeverage) * 0.98;
+        px = isBuy ? Math.min(px, oracle * (1 + band)) : Math.max(px, oracle * (1 - band));
+      }
+      const p = formatPrice(px, szDecimals);
+      // The venue's own size string, sign dropped: no float in between, so
+      // the close is for exactly the position and not a rounding of it.
+      const s = formatSize(pos.szi.replace(/^-/, ""), szDecimals);
+      const res = await exchange().order({
+        orders: [{ a: asset, b: isBuy, p, s, r: true, t: { limit: { tif: "Ioc" } } }],
+        grouping: "na",
+        // Same builder terms as every other order; nothing about the fee is
+        // different for a close.
+        ...(BUILDER_ADDRESS
+          ? { builder: { b: BUILDER_ADDRESS as `0x${string}`, f: BUILDER_FEE_TENTHS_BP } }
+          : {}),
+      });
+      const st = res.response.data.statuses[0] as
+        | { resting: { oid: number } }
+        | { filled: { oid: number; avgPx: string; totalSz?: string } }
+        | { error: string }
+        | string;
+      if (typeof st === "object" && "filled" in st) {
+        const filled = Number(st.filled.totalSz);
+        if (filled >= Number(s)) {
+          results.push({ coin, ok: true, status: "filled", size: s, price: p, avgPx: st.filled.avgPx });
+        } else {
+          // Part of the position is still open (or the venue did not say how
+          // much filled): never report that as closed.
+          results.push({
+            coin,
+            ok: false,
+            size: s,
+            price: p,
+            avgPx: st.filled.avgPx,
+            error: Number.isFinite(filled)
+              ? `Partly closed: ${st.filled.totalSz} of ${s}`
+              : "The filled size was not reported.",
+          });
+        }
+      } else if (typeof st === "object" && "resting" in st) {
+        // Cannot happen with Ioc; if it ever does, the position is still open.
+        results.push({ coin, ok: false, size: s, price: p, error: "The close is resting, not filled." });
+      } else {
+        results.push({
+          coin,
+          ok: false,
+          error: typeof st === "object" && "error" in st ? st.error : "Close was not accepted.",
+        });
+      }
+    } catch (e) {
+      results.push({ coin, ok: false, error: errorMessage(e) });
+    }
+  }
+  return results;
+}
+
 async function openOrders() {
   const user = userAddress();
   if (!user) return [];
@@ -257,6 +365,17 @@ export async function accountState() {
         size: Number(p.szi),
         entryPx: Number(p.entryPx),
         unrealizedPnl: Number(p.unrealizedPnl),
+        // The rest of the venue's position row, for the position strip.
+        positionValue: Number(p.positionValue),
+        /** Unrealised PNL over the margin in use, as a fraction. */
+        returnOnEquity: Number(p.returnOnEquity),
+        /** Null when the venue gives none (a position that cannot be liquidated). */
+        liquidationPx: p.liquidationPx == null ? null : Number(p.liquidationPx),
+        marginUsed: Number(p.marginUsed),
+        leverage: { type: p.leverage.type, value: p.leverage.value },
+        /** The venue's own sign: what the position has PAID since it opened
+         *  (negative when it has received). */
+        cumFundingSinceOpen: Number(p.cumFunding.sinceOpen),
       })),
     orders: orders.map((o) => ({
       coin: o.coin,

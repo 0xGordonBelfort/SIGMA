@@ -83,6 +83,7 @@ import {
   tenthsBpToPercent,
 } from "./config";
 import type { Book, PerpMarket } from "./hl/client";
+import { AccountMenu } from "./AccountMenu";
 import type { Testnet } from "./useTestnet";
 import { pathForTicket, readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
 import { toMarketEvents } from "@/features/max-ai/macro/fomc";
@@ -598,9 +599,15 @@ export function PerpsTicket({
     <div className={className}>
       <div className="flex items-center justify-between gap-2">
         <h2 className={SECTION_TITLE}>Order ticket</h2>
-        <span className="truncate text-[11px] font-semibold tabular-nums text-[#8b938b]">
+        <span className="ml-auto truncate text-[11px] font-semibold tabular-nums text-[#8b938b]">
           Up to {market.maxLeverage}× · {market.coin}-PERP
         </span>
+        {/* The only door to Cancel, "Cancel all and halt" and Resume now that
+            the balance button is gone from the tab's top strip. It opens a
+            menu and can do nothing else; it renders nothing when execution is
+            not flagged. The negative margin keeps this row the height it had,
+            so nothing below it in the card moves. */}
+        <AccountMenu testnet={testnet} className="-my-1" />
       </div>
 
       {/* The top row, directly under the heading and above Buy / Sell

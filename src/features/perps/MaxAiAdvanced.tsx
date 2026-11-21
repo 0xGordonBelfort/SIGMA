@@ -5,13 +5,12 @@
 //     risk emblem on the left, the CONFLUENCE wheel in the centre, and on the
 //     right the BULLISH / BEARISH badge above the Max AI switch. Under it,
 //     the wheel's caption.
-//   • MaxAiAdvancedCard — the Max AI area: a card of its own directly under
-//     the Signals card (founder, 2026-11-21: the advanced metrics live from
-//     Signals downward). Its header is the "Advanced" chevron that collapses
-//     or reopens the whole area while Max AI stays on.
-//   • MaxAiAdvancedSections — the four closed, expandable sections the area
-//     starts with, in a fixed order (liquidation levels, confluences,
-//     prediction markets, scheduled catalysts).
+//   • MaxAiSections — the four closed, expandable sections of the Max AI
+//     area, in a fixed order (liquidation levels, confluences, prediction
+//     markets, scheduled catalysts). The area has no card of its own: it is
+//     the lower part of the Signals card (founder, 2026-11-21: everything
+//     Max AI in the column belongs under the one Signals heading), and that
+//     card's header is the single show/hide for all of it.
 //   • MaxAiChecksLine — the risk checks' count, in the emblem's own words;
 //     the area's last block, directly above the market analysis.
 // THE WHEEL SHOWS THE CONFLUENCE SCORE (founder, 2026-11-21): how much of the
@@ -84,16 +83,26 @@ import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
 import type { PerpsAnalysis } from "./PerpsTicket";
 import { RiskEmblem, checkCountLine } from "./RiskEmblem";
-import { FOCUS_RING, SidebarSection, usePersistedOpen } from "./SidebarSection";
+import { FOCUS_RING } from "./SidebarSection";
 
 // The chart engine touches the DOM, so it loads on the client only.
 const AnalysisChart = dynamic(() => import("@/features/max-ai/core/AnalysisChart"), { ssr: false });
 
-/** Remembers whether the reader left the Advanced card open. */
-export const MAXAI_ADVANCED_OPEN_KEY = "sigma:perps:maxai-advanced-open";
+/** Remembers whether the reader left the Signals card open. Declared here,
+ *  not in SignalsCard.tsx, because the ticket's Max AI switch writes it too
+ *  (on = open) and the ticket imports from this file. */
+export const SIGNALS_OPEN_KEY = "sigma:perps:signals-open";
 
-/** Remembers which of the Advanced card's four sections are open. */
-export const ADVANCED_SECTIONS_KEY = "sigma:perps:advanced-sections:v1";
+/** The ticket's import name for the key its Max AI switch writes. The Max AI
+ *  area is inside the Signals card now, so "open the area" means "open that
+ *  card": the same stored key, and no key of the area's own. Kept under this
+ *  name only because PerpsTicket.tsx imports it. */
+export const MAXAI_ADVANCED_OPEN_KEY = SIGNALS_OPEN_KEY;
+
+/** Remembers which of the Max AI area's four sections are open. The stored
+ *  name predates the merge into the Signals card and is kept so nobody's
+ *  saved choice is lost. */
+export const MAXAI_SECTIONS_KEY = "sigma:perps:advanced-sections:v1";
 
 /** The one sentence a non-subscriber gets, under the locked row. */
 export const MAXAI_SUBSCRIPTION_NOTE = "Max AI is part of the Sigma subscription";
@@ -552,7 +561,8 @@ export function MaxAiTopRow({
   /** The subscription gate, decided by the tab and only passed through here. */
   subscribed: boolean;
   /** Told after the switch is pressed, with the new state, so the ticket can
-   *  open the Max AI area (under the Signals card) when Max AI is turned on. */
+   *  open the Signals card (which holds the Max AI area) when Max AI is
+   *  turned on. */
   onEnabledChange: (on: boolean) => void;
   className?: string;
 }) {
@@ -759,36 +769,6 @@ export function MaxAiTopRow({
   );
 }
 
-/** THE MAX AI AREA: one card, directly under the Signals card and framed
- *  like it (SidebarSection), so the column reads as one system. Its header is
- *  the "Advanced" chevron — it used to be a bare chevron under the ticket's
- *  size chips; the ticket card now ends at the chips, and the control sits on
- *  the thing it opens. The open/closed choice is the same stored key as
- *  before, which the ticket's Max AI switch also writes (on = open).
- *  It renders NOTHING with Max AI switched off, and the caller does not
- *  render it for a non-subscriber. The body is mounted only while open: it
- *  holds chart instances, and there must never be a second copy of it. */
-export function MaxAiAdvancedCard({ children }: { children: ReactNode }) {
-  const { enabled } = useMaxAi();
-  // Closed by default; the stored choice arrives after hydration (never read
-  // during render).
-  const [open, setOpen] = usePersistedOpen(MAXAI_ADVANCED_OPEN_KEY, false);
-  if (!enabled) return null;
-  return (
-    <SidebarSection
-      title="Advanced"
-      lead={<MaxAiMark className="shrink-0 text-[11px]" />}
-      open={open}
-      onToggle={() => setOpen(!open)}
-      // `relative`: the containing block of the `sr-only` spans inside the
-      // sections, so none of them is positioned against the column.
-      className="relative"
-    >
-      {children}
-    </SidebarSection>
-  );
-}
-
 /** What the risk checks found, as a count, in exactly the words the emblem's
  *  panel uses (checkCountLine) so the two can never differ. It is drawn after
  *  the four sections, directly above the market-analysis block. Plain text: not a banner, not a control. The count is
@@ -814,7 +794,7 @@ export function MaxAiChecksLine({ result, className }: { result: CheckResult; cl
   );
 }
 
-// ── The Advanced card's four sections ────────────────────────────────────────
+// ── The Max AI area's four sections ──────────────────────────────────────────
 type SectionKey = "liquidation" | "confluences" | "predictions" | "catalysts";
 const SECTION_KEYS: SectionKey[] = ["liquidation", "confluences", "predictions", "catalysts"];
 /** All four closed until the reader opens one. */
@@ -841,7 +821,7 @@ function Section({
 }) {
   const bodyId = useId();
   return (
-    // No rule above the first one: it sits directly under the card's header.
+    // No rule above the first one: the area's own top rule is already there.
     <section className="min-w-0 border-t border-[#232723] first:border-t-0">
       <h3>
         {/* The summary has its own line: beside the title it would be the
@@ -903,7 +883,7 @@ const oddsText = (p: number) => {
  *  (the Confluences section lists the MARKET's own read; the wheel scores
  *  the same signals, with the liquidation one read along the ticket's path
  *  once the ticket has a target). */
-export function MaxAiAdvancedSections({
+export function MaxAiSections({
   analysis,
   symbol,
   className,
@@ -919,7 +899,7 @@ export function MaxAiAdvancedSections({
   // known keys are taken from it.
   useEffect(() => {
     try {
-      const raw = window.localStorage.getItem(ADVANCED_SECTIONS_KEY);
+      const raw = window.localStorage.getItem(MAXAI_SECTIONS_KEY);
       if (!raw) return;
       const stored: unknown = JSON.parse(raw);
       if (stored === null || typeof stored !== "object") return;
@@ -937,7 +917,7 @@ export function MaxAiAdvancedSections({
     setOpen((o) => {
       const next = { ...o, [k]: !o[k] };
       try {
-        window.localStorage.setItem(ADVANCED_SECTIONS_KEY, JSON.stringify(next));
+        window.localStorage.setItem(MAXAI_SECTIONS_KEY, JSON.stringify(next));
       } catch {
         // The choice still applies for this visit.
       }
