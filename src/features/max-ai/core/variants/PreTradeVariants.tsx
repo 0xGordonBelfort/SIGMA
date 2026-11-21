@@ -98,7 +98,7 @@ export function DialVariant({ result, compact, className }: VariantProps) {
         </span>
         <span className="flex items-center gap-1">
           <span className="mr-1 text-[10px] font-bold tabular-nums text-[#8b938b]">
-            {openIndex < 0 ? `${items.length} checks` : `${openIndex + 1} of ${items.length}`}
+            {openIndex < 0 ? `All ${items.length} checks` : `Check ${openIndex + 1} of ${items.length}`}
           </span>
           {([-1, 1] as const).map((dir) => (
             <button

@@ -27,7 +27,9 @@ import { readMarket } from "@/features/max-ai/core/marketRead";
 import { toMarketEvents } from "@/features/max-ai/macro/fomc";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { MacroFeed } from "@/features/max-ai/core/analysisTypes";
+import { useLiquidationHeat } from "./useLiquidationHeat";
 import { useLiquidationMap } from "./useLiquidationMap";
+import { useVolumeRead } from "./useVolumeRead";
 import { useLivePrice } from "./useLivePrice";
 import { roundPrice, roundSize } from "./hl/rounding";
 
@@ -164,6 +166,11 @@ export function PerpsTicket({
   // liquidation map and the weighted read. None of it changes the verdict.
   const live = useLivePrice(market.coin);
   const liquidation = useLiquidationMap(market);
+  // The same estimate over time, with its own 24H / 1W / 1M range, and the
+  // market's volume against its own average. Neither feeds the verdict or
+  // the market read.
+  const heat = useLiquidationHeat(market);
+  const volume = useVolumeRead(market);
   const read = useMemo(
     () => readMarket({ bars, liquidation: liquidation.map, detections: patternsChecked ? detections : null }),
     [bars, liquidation.map, detections, patternsChecked]
@@ -270,7 +277,7 @@ export function PerpsTicket({
               stale: !live.connected,
               symbol: `${market.coin}-PERP`,
             }}
-            analysis={{ read, liquidation, macro }}
+            analysis={{ read, liquidation, macro, heat, volume }}
             className={cn(WELL, "mt-3 p-3")}
           />
 

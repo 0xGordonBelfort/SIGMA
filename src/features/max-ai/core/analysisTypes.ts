@@ -110,3 +110,59 @@ export interface LivePrice {
   /** Time of the latest tick, epoch ms. */
   time: number | null;
 }
+
+/** How far back the liquidation heat map looks. */
+export type LiqRange = "24h" | "1w" | "1m";
+export const LIQ_RANGES: { id: LiqRange; label: string; long: string }[] = [
+  { id: "24h", label: "24H", long: "the last 24 hours" },
+  { id: "1w", label: "1W", long: "the last week" },
+  { id: "1m", label: "1M", long: "the last month" },
+];
+
+/** The liquidation estimate laid out over TIME: a grid of price rows by time
+ *  columns. A level appears in the column where the volume that implies it
+ *  traded and runs right until price reached it (it would have been
+ *  liquidated) or to the latest column. Like LiquidationMap it is a MODEL —
+ *  never real positions — and every surface that draws it says "estimated". */
+export interface LiquidationHeat {
+  estimated: true;
+  range: LiqRange;
+  /** Column start times, unix SECONDS, ascending. */
+  times: number[];
+  /** Row centre prices, ascending (row 0 is the lowest price). */
+  prices: number[];
+  /** Height of one row in price units. */
+  rowStep: number;
+  /** Estimated notional per cell in USD, row-major: cells[row * times.length + col]. */
+  cells: number[];
+  /** The largest single cell, USD. 0 when the grid is empty. */
+  maxUsd: number;
+  /** Closing price per column, for the price line. Same length as `times`. */
+  closes: number[];
+  /** Mark price the estimate was built against. */
+  markPx: number;
+  /** Levels still standing at the latest column: long liquidations below
+   *  price and short liquidations above, USD, across the whole grid. */
+  longUsd: number;
+  shortUsd: number;
+  heavier: "long" | "short" | "balanced";
+  ratio: number | null;
+  assumptions: string[];
+}
+
+/** This market's traded volume against its own recent average. Measured, not
+ *  modelled — but it describes activity, never direction. */
+export interface VolumeRead {
+  /** Notional traded in the last 24 hours, USD. */
+  volume24hUsd: number;
+  /** Mean daily notional over the comparison days, USD; null without history. */
+  avgDailyUsd: number | null;
+  /** volume24hUsd / avgDailyUsd, or null. */
+  ratio: number | null;
+  /** null = no history to compare against. */
+  level: "high" | "typical" | "low" | null;
+  /** How many full days the average covers. */
+  days: number;
+  /** One descriptive sentence. */
+  detail: string;
+}

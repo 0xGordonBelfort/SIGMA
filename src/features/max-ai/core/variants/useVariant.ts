@@ -15,14 +15,15 @@ export const VARIANTS = [
   // market analysis, not only the checks.
   { id: 6, name: "Tabs", note: "Verdict strip, then Checks / Market / Liquidations / Catalysts tabs" },
   { id: 7, name: "Brief", note: "Three headline tiles first, everything else folded away" },
-  { id: 8, name: "Twin dials", note: "Ticket confidence and market read side by side" },
+  { id: 8, name: "Twin dials", note: "Four cue cards — ticket, market read, liquidation, volume — with the heat map card below" },
   { id: 9, name: "Story", note: "A numbered walk: your ticket, the market, liquidations, what is scheduled" },
   { id: 10, name: "Terminal", note: "Dense: chart first, every check and signal in one table" },
 ] as const;
 export type VariantId = (typeof VARIANTS)[number]["id"];
 
-/** The Dial is the chosen layout; the others stay for comparison. */
-export const DEFAULT_VARIANT: VariantId = 2;
+/** Twin dials is the chosen layout (founder, 2026-11-21); the others stay
+ *  for comparison. */
+export const DEFAULT_VARIANT: VariantId = 8;
 
 const PARAM = "maxv";
 const KEY = "maxai:variant";

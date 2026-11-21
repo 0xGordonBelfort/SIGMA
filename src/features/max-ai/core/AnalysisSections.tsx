@@ -7,7 +7,14 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "../host";
 import { MICRO } from "../tokens";
-import type { LiquidationMap, MacroFeed, PositioningSkew } from "./analysisTypes";
+import type {
+  LiqRange,
+  LiquidationHeat,
+  LiquidationMap,
+  MacroFeed,
+  PositioningSkew,
+  VolumeRead,
+} from "./analysisTypes";
 import { LiquidationPanel } from "./LiquidationPanel";
 import { MarketReadPanel } from "./MarketReadPanel";
 import type { MarketRead } from "./marketRead";
@@ -23,6 +30,16 @@ export interface AnalysisInput {
   };
   /** Omit on a surface with no macro feed. */
   macro?: { feed: MacroFeed | null; state: MacroState };
+  /** The liquidation estimate over time, with its range toggle. Omit on a
+   *  surface that has none; the heat-map card is then not drawn. */
+  heat?: {
+    heat: LiquidationHeat | null;
+    range: LiqRange;
+    onRange: (r: LiqRange) => void;
+    state: "loading" | "ready" | "unavailable";
+  };
+  /** This market's volume against its own average. Omit when not available. */
+  volume?: { read: VolumeRead | null; state: "loading" | "ready" | "unavailable" };
 }
 
 type SectionKey = "read" | "liquidation" | "macro";

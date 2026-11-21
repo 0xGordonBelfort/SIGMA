@@ -14,19 +14,24 @@ export function VariantSwitcher() {
   return (
     <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-1">
       <span className="rounded-md bg-[#0e100e]/90 px-1.5 py-0.5 text-[10px] font-semibold text-[#8b938b]">
-        {active?.name} · {active?.note}
+        Design {variant} of {VARIANTS.length} · {active?.name} · {active?.note}
       </span>
       <div
         role="group"
-        aria-label="Pre-trade card design variant"
+        aria-label={`Pre-trade card design, ${VARIANTS.length} to choose from`}
         className={cn(PILL_TRACK, "shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]")}
       >
-        <span className={cn(MICRO, "px-1.5")}>Variant</span>
+        {/* "Design", with the total, so the count of DESIGNS is never mistaken
+            for the seven CHECKS the card itself counts. */}
+        <span className={cn(MICRO, "px-1.5")}>
+          Design {variant}/{VARIANTS.length}
+        </span>
         {VARIANTS.map((v) => (
           <button
             key={v.id}
             type="button"
-            title={`${v.name} — ${v.note}`}
+            title={`Design ${v.id} of ${VARIANTS.length}: ${v.name} — ${v.note}`}
+            aria-label={`Design ${v.id} of ${VARIANTS.length}: ${v.name}`}
             aria-pressed={v.id === variant}
             onClick={() => setVariant(v.id)}
             className={cn(

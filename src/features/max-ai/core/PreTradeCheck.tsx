@@ -13,6 +13,7 @@ import { AnalysisSections, type AnalysisInput } from "./AnalysisSections";
 import type { CheckResult } from "./riskCheck";
 import { BannerVariant, DialVariant, LedgerVariant, QuietVariant } from "./variants/PreTradeVariants";
 import { CheckIcon, SoftWarnings } from "./variants/parts";
+import { LiquidationHeatCard } from "./LiquidationHeatCard";
 import { FULL_LAYOUTS } from "./variants/layouts";
 import { useVariant } from "./variants/useVariant";
 
@@ -36,6 +37,9 @@ export interface PreTradeChartInput {
   live?: boolean;
   symbol?: string;
 }
+
+/** The one layout whose liquidation estimate lives in a separate card. */
+const HEAT_CARD_VARIANT = 8;
 
 export function VerdictBadge({ verdict }: { verdict: CheckResult["verdict"] }) {
   const pass = verdict === "PASS";
@@ -87,9 +91,20 @@ export function PreTradeCheck({
   // Variants 6–10 arrange the whole card themselves.
   const Layout = FULL_LAYOUTS[variant];
   if (Layout) {
+    // Twin dials moves the liquidation estimate out of the main card into its
+    // own heat-map card directly below. Other layouts keep it inside.
+    const heat = variant === HEAT_CARD_VARIANT ? analysis?.heat : undefined;
     return (
-      <div className={className}>
-        <Layout result={result} compact={compact} chart={chartNode} analysis={analysis} />
+      <div data-maxai-card>
+        <div className={className}>
+          <Layout result={result} compact={compact} chart={chartNode} analysis={analysis} />
+        </div>
+        {heat && (
+          // The id is what the layout's liquidation cue card scrolls to.
+          <div id="maxai-liq-heat" data-maxai-liq-heat className={className}>
+            <LiquidationHeatCard heat={heat.heat} range={heat.range} onRange={heat.onRange} state={heat.state} />
+          </div>
+        )}
       </div>
     );
   }

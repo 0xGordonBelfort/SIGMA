@@ -1,14 +1,17 @@
 "use client";
 // Design review for the pre-trade card: four sample tickets and the corner
 // switcher, nothing else. `?maxv=1..5` or the switcher flips the layout.
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { cn } from "../host";
 import { CARD, MICRO } from "../tokens";
 import { MaxAiMark } from "../core/MaxAiToggle";
 import { PreTradeCheck } from "../core/PreTradeCheck";
 import { detect } from "../core/detect";
 import { runPreTradeCheck } from "../core/riskCheck";
+import type { LiqRange } from "../core/analysisTypes";
 import { buildLiquidationMap } from "../core/liquidation";
+import { buildLiquidationHeat } from "../core/liquidationHeat";
+import { readVolume } from "../core/volumeRead";
 import { readMarket } from "../core/marketRead";
 import { useMacro } from "../macro/useMacro";
 import { VariantSwitcher } from "../core/variants/VariantSwitcher";
@@ -23,6 +26,30 @@ export function PreTradeVariantReview() {
   const active = VARIANTS.find((v) => v.id === variant);
   const market = findMarket("SOL-PERP");
   const bars = useMemo(() => mockBars(market.symbol, "4H", market.price), [market]);
+  // DEMO heat map and volume: invented open interest over mock candles, one
+  // series per range so the toggle has something different to show.
+  const [range, setRange] = useState<LiqRange>("24h");
+  const heat = useMemo(() => {
+    const tf = range === "24h" ? "15M" : range === "1w" ? "1H" : "4H";
+    const count = range === "24h" ? 96 : range === "1w" ? 168 : 180;
+    return buildLiquidationHeat({
+      bars: mockBars(market.symbol, tf, market.price, count),
+      range,
+      markPx: market.price,
+      openInterest: 120_000,
+      maxLeverage: 20,
+      marginTiers: [{ lowerBound: 0, maxLeverage: 20 }],
+    });
+  }, [range, market]);
+  const volume = useMemo(
+    () =>
+      readVolume({
+        volume24hUsd: market.volume24h,
+        // Thirty invented days around 70% of today's figure.
+        dailyUsd: Array.from({ length: 30 }, (_, i) => market.volume24h * (0.55 + ((i * 37) % 30) / 100)),
+      }),
+    [market]
+  );
   const samples = useMemo(() => {
     // DEMO DATA: the placeholder matcher and a liquidation estimate built
     // from invented open interest, so every layer has something to draw.
@@ -89,11 +116,11 @@ export function PreTradeVariantReview() {
         <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <MaxAiMark className="text-[18px]" />
           <h1 className="text-[13px] font-bold uppercase tracking-[0.08em] text-[#c9d1c9]">
-            Pre-trade card · variant {variant} · {active?.name}
+            Pre-trade card · design {variant} of {VARIANTS.length} · {active?.name}
           </h1>
         </header>
         <p className="mt-1 text-[12px] text-[#8b938b]">
-          {active?.note}. Demo data: the chart, the tickets, the patterns, the liquidation estimate and the market read are all invented here. Only the Fed calendar is real. The live version is on the Perps tab. Switch layout with the pill at the bottom right.
+          {active?.note}. Demo data: the chart, the tickets, the patterns, the liquidation estimate and heat map, the volume figure and the market read are all invented here. Only the Fed calendar is real. The live version is on the Perps tab. Switch layout with the pill at the bottom right.
         </p>
         <div className="mt-4 grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {samples.list.map((s) => (
@@ -116,6 +143,8 @@ export function PreTradeVariantReview() {
                     state: samples.liquidation ? "ready" : "unavailable",
                   },
                   macro,
+                  heat: { heat, range, onRange: setRange, state: heat ? "ready" : "unavailable" },
+                  volume: { read: volume, state: volume ? "ready" : "unavailable" },
                 }}
                 className={cn(CARD, "mt-2 p-3")}
               />
