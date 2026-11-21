@@ -7,9 +7,9 @@
 // THE TOP STRIP carries the market figures (oracle, 24h volume, open interest,
 // funding) and, after them in the same cells, the account's three (founder,
 // 2026-11-21): what is available to trade, the position in the market on
-// screen and its PNL. They were a block above the order book, which cost the
-// book two rows a side; the block is gone and the book is back to full
-// height. The Testnet badge and a balance BUTTON were removed from the strip
+// screen and its PNL. From the grid's breakpoint up the seven are equal
+// tracks across everything to the right of the lead, so the strip uses the
+// whole width of the page. The Testnet badge and a balance BUTTON were removed from the strip
 // earlier the same day; that button was also the door to the account menu
 // (open orders with their Cancel, fills, the kill switch and Resume), which
 // was MOVED, not removed — its trigger is an icon button in the order
@@ -18,13 +18,26 @@
 // strip (PositionStrip.tsx): one line per open position with Close All,
 // rendered only while a position is open, so a flat wallet's chart keeps the
 // whole column.
+// THE RIGHT-HAND COLUMN IS BOTTOM-ANCHORED from the grid's breakpoint up
+// (founder, 2026-11-21): it is exactly as tall as the other two columns and
+// does not scroll. The order book is the one flexible card — it takes all
+// the height the ticket and the Signals card leave and shows as many rows as
+// fit (OrderBook.tsx), and is hidden whole when not one row a side fits — so
+// the Signals card's bottom edge is the column's,
+// level with the market list and the chart. A ticket that gets taller (Limit,
+// the TP / SL fields) grows UPWARD into the book: Place Order, the chips and
+// the Signals card stay where they are. The Signals card opens upward too,
+// with its header on its bottom edge, to a height set by the column alone
+// (SignalsCard.tsx), so the same holds while it is open: the book is gone
+// by then, and a taller ticket goes out of the column's top, which scrolls.
 // The right-hand column reads, top to bottom: order book; order ticket (the
 // check button that runs the score, the confluence wheel and the market-read
 // badge; the controls; Place Order with the quick-buy bolt; size chips — and
 // the card ends there); the Signals card, the column's ONE dropdown (founder,
-// 2026-11-21): its header holds the Max AI switch, and its body is flat —
-// the indicator chart, liquidation levels, patterns, prediction markets,
-// scheduled catalysts, then the checks line directly above the
+// 2026-11-21): its header holds the Max AI switch, and its body is the
+// confluence chart, then one-line dropdown rows closed by default
+// (liquidation levels, signal metrics, patterns, prediction markets,
+// scheduled catalysts), then the checks line directly above the
 // market-analysis block. Nothing follows it: the automated orders card was
 // removed from this tab (founder, 2026-11-21). Its
 // surfaces are the SAME house two-tone ones as the first two columns (a warm
@@ -135,7 +148,15 @@ function useSingleColumn(): boolean {
   return useSyncExternalStore(subscribeDesktop, isSingleColumn, singleColumnOnServer);
 }
 
-/** ORDER SAFETY, at every width. The Signals card flows at natural height
+/** ORDER SAFETY, wherever the column scrolls. From the grid's breakpoint up
+ *  the column is bottom-anchored and normally has nothing to scroll, and this
+ *  hook then does nothing. When it does scroll there (the last resort), it
+ *  overflows upward from its bottom edge, where scrollTop is zero and goes
+ *  negative: a press that shortens the column moves scrollTop TOWARD zero,
+ *  which this hook reads as nothing lost, and the bottom edge — the Signals
+ *  header — is what stays still. So the hook is what it was for under the
+ *  breakpoint only, where the column is the pane's scroller as it always
+ *  was and scrolls from its top. There the Signals card sits
  *  further down the column than Place Order and the chips, so a press that
  *  makes it shorter (collapsing it, switching Max AI off, closing a
  *  disclosure in it, dismissing the levels box) can leave the column's
@@ -156,13 +177,16 @@ function useSingleColumn(): boolean {
  *  press causes, in whichever component, and before anything is painted.
  *  Presses inside the order ticket card are left alone: nothing about Place Order's
  *  own surroundings is changed from here.
- *  Returns the ref for that spacer, which must be the scroller's LAST child. */
+ *  Returns the ref for that spacer, which must be the LAST child of the
+ *  stack inside the scroller (`[data-perps-column]`). */
 function useHoldPressedStill() {
   const spacerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const spacer = spacerRef.current;
-    const scroller = spacer?.parentElement;
+    // The spacer is the last child of the column's stack; the stack's parent
+    // is the scroller.
+    const scroller = spacer?.closest<HTMLElement>("[data-perps-column]");
     if (!spacer || !scroller) return;
     let pad = 0;
     let frame = 0;
@@ -256,6 +280,8 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   // The position strip under the chart is on screen exactly when this is
   // true (PositionStrip.tsx); the chart's floor below `lg` depends on it.
   const hasOpenPosition = (testnet.state.account?.positions.length ?? 0) > 0;
+  // The order book is stretched by the column only where there are columns.
+  const singleColumn = useSingleColumn();
 
   // Default to the remembered market, else BTC, else the most traded.
   useEffect(() => {
@@ -369,9 +395,25 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
 
   // Handed to TicketStack when there is a market (see `orderBook` there).
   const orderBookCard = (
-    <section key="book" className={cn(COLUMN_CARD, "min-w-0 p-3")}>
-      <OrderBook book={book} coin={coin ?? ""} />
-    </section>
+    // From `lg` the column's ONE flexible card: a zero basis and no floor,
+    // so it is given exactly what the ticket and the Signals card leave,
+    // down to nothing. The SLOT is the flex item and clips: the card inside
+    // has padding and a border, which a flex item cannot shrink below, and
+    // the Signals card's open height is worked out on the book taking no
+    // room at all. When the book cannot show one whole row a side it says
+    // so (`data-book-depth="0"`) and the card is hidden, frame and all,
+    // rather than left as a strip cut by the column's edge; still laid out,
+    // so it is measured and returns when there is room.
+    <div key="book" className="min-w-0 lg:min-h-0 lg:flex-[1_1_0px] lg:overflow-hidden">
+      <section
+        className={cn(
+          COLUMN_CARD,
+          "min-w-0 p-3 lg:flex lg:h-full lg:flex-col lg:has-[[data-book-depth='0']]:invisible"
+        )}
+      >
+        <OrderBook book={book} coin={coin ?? ""} fill={!singleColumn} className="lg:min-h-0 lg:flex-1" />
+      </section>
+    </div>
   );
   // The strip's market figures and the market list are built HERE, outside
   // <LiveFeed>, so each element keeps its identity across price ticks and
@@ -400,15 +442,14 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
     <>
       <StripCell label="Oracle">{fmtPrice(market?.oraclePx)}</StripCell>
       <StripCell label="24h volume">{formatCompactUsd(market?.volume24h)}</StripCell>
-      {/* The first to give way, so the account's three always have their
-          room: with a position and a five-figure PNL the full line is about
-          1,050px wide, which a window under 1100px does not have. That width
-          is an estimate; MARKET_CELLS drops whatever still does not fit.
-          Only from the grid's breakpoint up — under it nothing is dropped. */}
-      <StripCell label="Open interest" className="lg:max-[1099px]:hidden">
+      {/* The two that give way, whole, so the other five always have a track
+          wide enough for their figures: Open interest first, then Funding.
+          By the room the cells actually have (STRIP_CELLS), and only from
+          the grid's breakpoint up — under it nothing is dropped. */}
+      <StripCell label="Open interest" className={DROP_FIRST}>
         {formatCompactUsd(market?.openInterest)}
       </StripCell>
-      <StripCell label="Funding / h">
+      <StripCell label="Funding / h" className={DROP_SECOND}>
         {market ? `${market.funding >= 0 ? "+" : ""}${(market.funding * 100).toFixed(4)}%` : "—"}
       </StripCell>
     </>
@@ -465,16 +506,23 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
             take a line and slide a control under a pointer. */}
         <div className="flex min-w-0 flex-col gap-y-2 lg:flex-row lg:items-center lg:gap-x-6">
           {stripLead}
-          <div className="flex min-w-0 flex-col gap-y-1 lg:flex-row lg:gap-x-5">
-            <dl className={MARKET_CELLS}>{marketCells}</dl>
-            <dl className={ACCOUNT_CELLS}>
-              <AccountCells account={testnet.state.account} coin={coin} liveMark={live.price.mark} />
-            </dl>
+          <div className={STRIP_ROOM}>
+            <div className={STRIP_CELLS}>
+              <dl className={MARKET_CELLS}>{marketCells}</dl>
+              <dl className={ACCOUNT_CELLS}>
+                <AccountCells account={testnet.state.account} coin={coin} liveMark={live.price.mark} />
+              </dl>
+            </div>
           </div>
         </div>
 
         {/* ── Three columns ────────────────────────────────────────── */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[230px_minmax(0,1fr)_340px]">
+        {/* One row, as tall as the pane: every column is stretched to it, so
+            the three bottoms are one line whatever each column holds. The
+            right-hand track is the 328px its cards always were; the column
+            has no padding of its own from `lg`, so its cards' edges are the
+            page's right edge and the row's top and bottom. */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[230px_minmax(0,1fr)_328px]">
           {marketListCard}
 
           {/* The chart and the right-hand column stay direct children of the
@@ -557,9 +605,39 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                   clip and makes the whole page scroll.
                   The column's background and cards are the house two-tone
                   surfaces, the same as the first two columns (COLUMN.bg). */}
-              {/* A flex column: `gap` spaces the cards and `shrink-0` keeps a
-                  card at its own height. */}
-              <div className="relative flex min-h-0 min-w-0 flex-col gap-1.5 overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 [scrollbar-gutter:stable] [&>*]:shrink-0">
+              {/* The scroller, and inside it the ONE stack of cards. Under
+                  `lg` every card keeps its own height and the column scrolls
+                  from its top, as it always did. From `lg` the column is as
+                  tall as its grid row and BOTTOM-ANCHORED: the stack is at
+                  least that tall, the book card flexes, the ticket keeps its
+                  height, the Signals card is last and its bottom edge is the
+                  column's. It still may scroll, as the last resort only —
+                  the ticket and the Signals card not fitting together once
+                  the book has gone — and then it must overflow UPWARD, so the
+                  Signals header stays on the column's bottom edge under the
+                  pointer that opened it. `flex-col-reverse` with a single
+                  child does exactly that with no script: the scroller's
+                  origin is its bottom edge, while the stack inside keeps the
+                  document's order (book, ticket, Signals) for the keyboard.
+                  It is a size container from `lg` so the Signals card can
+                  cap itself at a share of the COLUMN's height, whatever
+                  height the stack has grown to.
+                  From `lg` no scrollbar is drawn and no gutter is kept for
+                  one: the column does not scroll by default, and a bar that
+                  came with the last-resort scroll would narrow every card
+                  by its width and re-wrap the ticket under the pointer. The
+                  cards' right edge is the page content's. */}
+              <div
+                data-perps-column
+                className="relative flex min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 [scrollbar-gutter:stable] lg:flex-col-reverse lg:rounded-none lg:p-0 lg:[container-type:size] lg:[scrollbar-gutter:auto] lg:[scrollbar-width:none] lg:[&::-webkit-scrollbar]:hidden"
+              >
+              {/* From `lg` the stack is exactly the column's height (a zero
+                  basis that grows, and no content minimum), so the cards in
+                  it flex and shrink against that height. When their floors
+                  do not fit they overflow it, and `justify-end` sends that
+                  overflow out of the TOP of the stack, which is the side
+                  the scroller can reach. */}
+              <div className="flex min-w-0 flex-col gap-1.5 max-lg:shrink-0 max-lg:[&>*]:shrink-0 lg:min-h-0 lg:flex-[1_0_0px] lg:justify-end">
                 {market ? (
                   // Keyed by market: a switch remounts the ticket (its sending
                   // state and last result line) and the price / liquidation hooks
@@ -599,6 +677,7 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                   </>
                 )}
               </div>
+              </div>
               </>
         </div>
       </div>
@@ -608,21 +687,45 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   );
 }
 
-/** The strip's market figures. They are the ones that give way.
- *  From `lg`: one cell-high line that wraps and is clipped, so a cell with no
- *  room left goes to a second line nobody sees — a WHOLE cell is dropped (the
- *  last first), by the room there actually is, and never half a figure. The
- *  33px is one cell: the label's line and the value's. Its shrink weight
- *  makes it take the whole shortfall before the account's cells take any.
- *  Below `lg`: one line that scrolls sideways inside itself when it is too
- *  long; the scrollbar is not drawn, so it cannot add height either. The
- *  gap is a step tighter there so the four fit a 390px screen unscrolled. */
+/** The ticket's result line from `lg`, written on the ticket CARD because
+ *  the ticket itself is not to change: out of the flow at the place it would
+ *  have had (no `top`, so its static position: 8px under the chips), one
+ *  line; in full while the pointer is on it, on the card's own surface so
+ *  what it covers does not show through. */
+const RESULT_LINE_IN_SLOT = [
+  "lg:[&>div>p[role=status]]:absolute lg:[&>div>p[role=status]]:inset-x-3 lg:[&>div>p[role=status]]:z-20",
+  "lg:[&>div>p[role=status]]:truncate lg:[&>div>p[role=status]]:rounded-sm lg:[&>div>p[role=status]]:bg-[#151815]",
+  "lg:[&>div>p[role=status]:hover]:whitespace-normal",
+  "lg:[&>div>p[role=status]:hover]:shadow-[0_0_0_4px_#151815,0_0_0_5px_#232723]",
+].join(" ");
+
+/** The room the seven cells have: everything to the right of the lead. From
+ *  `lg` it is a size container, so the two cells that give way can be
+ *  dropped by this room itself — which is what is left after the lead, whose
+ *  width follows the market's name and price — and not by the window's. */
+const STRIP_ROOM = "min-w-0 lg:flex-1 lg:[container-type:inline-size]";
+/** From `lg`: one line of EQUAL tracks, one per cell that is shown, across
+ *  all of STRIP_ROOM, each cell at the left of its track. The two lists
+ *  below are `contents` there, so the seven cells are this grid's own items
+ *  and a dropped cell takes its track with it.
+ *  Below `lg`: the two lists stacked, as two of the strip's three lines. */
+const STRIP_CELLS =
+  "flex min-w-0 flex-col gap-y-1 lg:grid lg:grid-flow-col lg:auto-cols-[minmax(0,1fr)] lg:gap-x-4";
+/** A track has to hold its cell's figure and the gap: Available and PNL are
+ *  money and are never cut, and a six-figure balance or a five-figure PNL is
+ *  about 90px. So seven tracks need 7 × 106 of room and six need 6 × 106;
+ *  with less, Open interest goes, then Funding. The position is the one cell
+ *  that shortens instead, with an ellipsis. */
+const DROP_FIRST = "lg:[@container(max-width:741px)]:hidden";
+const DROP_SECOND = "lg:[@container(max-width:635px)]:hidden";
+/** The strip's market figures. Below `lg`: one line that scrolls sideways
+ *  inside itself when it is too long; the scrollbar is not drawn, so it
+ *  cannot add height. The gap is a step tight so the four fit a 390px screen
+ *  unscrolled. */
 const MARKET_CELLS =
-  "flex min-w-0 gap-x-4 gap-y-2 max-lg:overflow-x-auto max-lg:[scrollbar-width:none] max-lg:[&::-webkit-scrollbar]:hidden lg:h-[33px] lg:flex-[0_999_auto] lg:flex-wrap lg:gap-x-5 lg:overflow-hidden";
-/** The account's three: always one line, at every width. Available and PNL
- *  are money and are never cut; the position is the cell that shortens, with
- *  an ellipsis, if a line ever cannot hold all three. */
-const ACCOUNT_CELLS = "flex min-w-0 gap-x-5";
+  "flex min-w-0 gap-x-4 gap-y-2 max-lg:overflow-x-auto max-lg:[scrollbar-width:none] max-lg:[&::-webkit-scrollbar]:hidden lg:contents";
+/** The account's three: always one line, at every width. */
+const ACCOUNT_CELLS = "flex min-w-0 gap-x-5 lg:contents";
 
 /** One figure of the top strip: its label over its value. */
 function StripCell({
@@ -790,7 +893,26 @@ function TicketStack({
   const spacerRef = useHoldPressedStill();
   const ticketCard = (
     // `data-ticket-card`: useHoldPressedStill leaves presses in here alone.
-    <section key="ticket" data-ticket-card className={cn(COLUMN_CARD, "min-w-0 p-3")}>
+    // From `lg` the card is bottom-anchored, so anything that makes it
+    // taller pushes Place Order and the chips UP. The result line arrives on
+    // its own, after the reply, with the pointer still on Place Order — so
+    // its one line is RESERVED under the chips (26px: the line and its 8px
+    // margin) and the line itself is taken OUT of the flow, into that slot:
+    // the card's height is the same with it and without it, at any length.
+    // It is one line there, cut with an ellipsis (the app's own sentences
+    // run to three lines at this width, and each extra line used to move a
+    // size chip to where Place Order had been). Under the pointer it opens
+    // in full, downward, over the card's edge — an overlay, so still
+    // nothing moves. The whole sentence stays in the status region for a
+    // screen reader. The selector is PerpsTicket's result line: the one
+    // `p[role=status]` that is a child of its root.
+    // Under `lg` the card is top-anchored and the line is in flow, as it
+    // always was.
+    <section
+      key="ticket"
+      data-ticket-card
+      className={cn(COLUMN_CARD, "min-w-0 p-3 lg:relative lg:shrink-0 lg:pb-[38px]", RESULT_LINE_IN_SLOT)}
+    >
       <PerpsTicket
         market={market}
         ticket={ticket}
@@ -809,10 +931,11 @@ function TicketStack({
           card remounts when the window crosses the breakpoint. */}
       {singleColumn ? [ticketCard, orderBook] : [orderBook, ticketCard]}
       {/* THE ONE MAX AI CARD, at every width, and one instance of its body:
-          a single dropdown with the Max AI switch in its header. Its body is
-          flat, in the founder's order: the indicator chart, liquidation
-          levels, patterns (the card's own block, handed back here to be
-          placed third), prediction markets, scheduled catalysts, and last the
+          a single dropdown with the Max AI switch in its header. Its body,
+          in the founder's order: the confluence chart, then the dropdown
+          rows — liquidation levels, signal metrics, patterns (the card's
+          own readout, handed back here to be that row's content),
+          prediction markets, scheduled catalysts — and last the
           checks line with the market-analysis block directly under it (the
           seven check rows are in the checks line's panel). The body is handed
           over for a subscriber only; the card draws it only with Max AI on. */}
@@ -850,9 +973,10 @@ function TicketStack({
       {/* useHoldPressedStill's spacer: the column's last child, zero-height
           until a press below the ticket would otherwise let the scroller
           clamp. The negative margin cancels the flex gap, so at rest it adds
-          nothing. Rendered for a non-subscriber too: the Signals card
-          collapses for everyone. */}
-      <div ref={spacerRef} aria-hidden className="-mt-1.5" />
+          nothing and the Signals card's bottom edge is the column's.
+          Rendered for a non-subscriber too: the Signals card collapses for
+          everyone. */}
+      <div ref={spacerRef} aria-hidden className="-mt-1.5 shrink-0" />
     </>
   );
 }

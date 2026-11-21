@@ -2,6 +2,7 @@
 // The market read, drawn: one headline, a two-way bar, and the seven signals
 // with their weights. Purely descriptive — it sits beside the seven checks
 // and never changes PASS / NO TRADE.
+import type { ReactNode } from "react";
 import { ArrowDown, ArrowUp, Minus } from "lucide-react";
 import { cn } from "../host";
 import { COLOR, MICRO } from "../tokens";
@@ -28,9 +29,14 @@ const leanWord = (l: Lean | null) =>
 export function MarketReadPanel({
   read,
   hideLabel = false,
+  lead,
   className,
 }: {
   read: MarketRead;
+  /** One line drawn directly above the headline (the perps tab's trend
+   *  line, which used to sit under the chart). Omitted: nothing is drawn and
+   *  the panel is as it was. */
+  lead?: ReactNode;
   /** True when a parent already shows the "Market read" label. */
   hideLabel?: boolean;
   className?: string;
@@ -45,7 +51,8 @@ export function MarketReadPanel({
           Not a forecast
         </span>
       </div>
-      <p className="mt-1.5 text-[13px] font-extrabold" style={{ color: leanColor(read.lean) }}>
+      {lead != null && <div className="mt-1.5">{lead}</div>}
+      <p className={cn(lead != null ? "mt-0.5" : "mt-1.5", "text-[13px] font-extrabold")} style={{ color: leanColor(read.lean) }}>
         {read.headline}
       </p>
       <div className="relative mt-2 h-1.5 rounded-full bg-[#232723]" aria-hidden>

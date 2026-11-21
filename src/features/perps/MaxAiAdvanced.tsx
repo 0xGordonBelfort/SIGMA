@@ -8,11 +8,12 @@
 //     row for the Signals card's header (founder, 2026-11-21).
 //   • MaxAiSwitch — the Max AI on/off switch, drawn in the Signals card's
 //     header where the status label used to be.
-//   • MaxAiSections — the body of the Signals card, FLAT: no section opens
-//     or closes on its own, the card's header is the one dropdown (founder,
-//     2026-11-21). In order: the indicator chart with its metrics
-//     (Confluences), liquidation levels, patterns (handed in by the card),
-//     prediction markets, scheduled catalysts.
+//   • MaxAiSections — the body of the Signals card (founder, 2026-11-21):
+//     the confluence chart, always on screen, then five one-line dropdown
+//     rows, closed by default and remembered: liquidation levels (directly
+//     under the chart), signal metrics (the trend line, the lean and the
+//     weighted signals that used to sit with the chart), patterns (handed in
+//     by the card), prediction markets, scheduled catalysts.
 //   • MaxAiChecksLine — the risk checks' count, a button that opens the
 //     seven checks (RiskEmblem.tsx); the card's last block, directly above
 //     the market analysis.
@@ -67,15 +68,16 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ArrowDown, ArrowUp, Check, Lock, Minus } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, Lock, Minus } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { COLOR, MICRO } from "@/features/max-ai/tokens";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
-import { LiquidationHeatCard } from "@/features/max-ai/core/LiquidationHeatCard";
+import { LiquidationHeatCard, LiquidationTotals } from "@/features/max-ai/core/LiquidationHeatCard";
 import { MarketReadPanel } from "@/features/max-ai/core/MarketReadPanel";
 import {
   CONFLUENCE_DEFINITION,
@@ -87,13 +89,13 @@ import {
   type MarketRead,
 } from "@/features/max-ai/core/marketRead";
 import type { CheckResult } from "@/features/max-ai/core/riskCheck";
-import { MacroPanel } from "@/features/max-ai/macro/MacroPanel";
-import { PredictionStrip } from "@/features/max-ai/macro/PredictionStrip";
+import { MacroPanel, countdown } from "@/features/max-ai/macro/MacroPanel";
+import { PredictionStrip, oddsText } from "@/features/max-ai/macro/PredictionStrip";
 import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
 import type { PerpsAnalysis } from "./PerpsTicket";
 import { ChecksLine } from "./RiskEmblem";
-import { FOCUS_RING } from "./SidebarSection";
+import { FOCUS_RING, usePersistedFlags } from "./SidebarSection";
 
 // The chart engine touches the DOM, so it loads on the client only.
 const AnalysisChart = dynamic(() => import("@/features/max-ai/core/AnalysisChart"), { ssr: false });
@@ -897,27 +899,123 @@ export function MaxAiChecksLine({ result, className }: { result: CheckResult; cl
 }
 
 // ── The Signals card's body ──────────────────────────────────────────────────
-/** One block of the Signals card's body. Always on screen while the card is
- *  open: there is no chevron and no state here (founder, 2026-11-21 — the
- *  card's header is the one dropdown). A hairline separates it from the block
- *  above; the first has none, the card's header is directly over it.
+/** One always-visible block of the Signals card's body (the chart; the
+ *  pattern block when it is the whole body). No chevron and no state. A
+ *  hairline separates it from the block above; the first has none, the
+ *  card's header is directly over it.
  *  `title` is left out where the content prints its own label. */
-export function AreaSection({ title, children }: { title?: string; children: ReactNode }) {
+export function AreaSection({
+  title,
+  tight = false,
+  children,
+}: {
+  title?: string;
+  /** Less room under the block, where dropdown rows follow it directly. */
+  tight?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <section className="min-w-0 border-t border-[#232723] py-3 first:border-t-0 first:pt-0">
+    <section className={cn("min-w-0 border-t border-[#232723] first:border-t-0 first:pt-0", tight ? "pb-2 pt-3" : "py-3")}>
       {title != null && <h3 className={cn(MICRO, "mb-2")}>{title}</h3>}
       {children}
     </section>
   );
 }
 
+/** The one storage key for every dropdown row's open/closed choice. */
+const ROWS_OPEN_KEY = "sigma:perps:signals-rows-open";
+type RowKey = "liquidation" | "metrics" | "patterns" | "predictions" | "catalysts";
+
+/** One dropdown row of the Signals card's body: a single line when closed
+ *  (the label, a one-figure summary at the right, the chevron), its content
+ *  under it when open. The content is MOUNTED ONLY WHILE OPEN: nothing the
+ *  score reads lives in it (the analysis object is built by the ticket's
+ *  hook whether or not a row is open), so a closed row costs nothing and
+ *  cannot stall the wheel. The summary is dropped while open: the content
+ *  under it says the same thing in full. A closed row with no figure to
+ *  give ends in a dash, never in a blank. */
+function AreaDropdown({
+  title,
+  summary,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  summary?: ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const panelId = useId();
+  return (
+    <section className="min-w-0 border-t border-[#232723]">
+      <h3>
+        <button
+          type="button"
+          aria-expanded={open}
+          // Only while the panel exists: an id that points at nothing reads
+          // as broken to assistive technology.
+          aria-controls={open ? panelId : undefined}
+          data-signals-row={title}
+          onClick={onToggle}
+          // `max-lg:`: under the tab grid's breakpoint the card is used by
+          // touch, so the row is 40px tall there. A set height: a row with
+          // no summary is the same line as one with.
+          className={cn("flex h-8 w-full min-w-0 items-center gap-2 rounded-md text-left max-lg:h-10", FOCUS_RING)}
+        >
+          <span className={cn(MICRO, "shrink-0")}>{title}</span>
+          <span className="min-w-0 flex-1 truncate text-right text-[11px] font-semibold tabular-nums text-[#c9d1c9]">
+            {open ? null : (summary ?? <span className="text-[#8b938b]">—</span>)}
+          </span>
+          <ChevronDown
+            size={13}
+            aria-hidden
+            className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", open && "rotate-180")}
+          />
+        </button>
+      </h3>
+      {open && (
+        <div id={panelId} className="min-w-0 animate-sigma-overlay-in pb-3 pt-1">
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// The clock for the catalysts row's countdown, as an external store: the
+// server snapshot is null, so no time is rendered until the browser has
+// mounted, and the clock is never read during render.
+const CLOCK_TICK_MS = 30_000;
+const subscribeClock = (onTick: () => void) => {
+  const id = setInterval(onTick, CLOCK_TICK_MS);
+  return () => clearInterval(id);
+};
+// Quantised so the snapshot is stable between ticks, as the hook requires.
+const clockNow = () => Math.floor(Date.now() / CLOCK_TICK_MS) * CLOCK_TICK_MS;
+const clockOnServer = () => null;
+
+const LEGEND_ONE_LINE = [
+  "[&>[role=group]]:-mx-0.5 [&>[role=group]]:flex-nowrap [&>[role=group]]:overflow-x-auto [&>[role=group]]:p-0.5",
+  "[&>[role=group]]:overscroll-x-contain [&>[role=group]]:[scrollbar-width:thin]",
+  "[&>[role=group]>button]:max-w-none [&>[role=group]>button]:shrink-0",
+].join(" ");
+
+const LEAN_SHORT: Record<Lean, { word: string; color: string }> = {
+  up: { word: "Lean up", color: COLOR.up },
+  down: { word: "Lean down", color: COLOR.rose },
+  neutral: { word: "Mixed", color: COLOR.muted },
+};
+
 /** The Signals card's body above the checks line, in the founder's order: the
- *  indicator chart with its metrics, liquidation levels, patterns, prediction
- *  markets, scheduled catalysts. The seven check rows are NOT listed here:
- *  they are in the checks line's panel. Nothing here changes the checks or
- *  the wheel (Confluences lists the MARKET's own read; the wheel scores the
- *  same signals, with the liquidation one read along the ticket's path once
- *  the ticket has a target). */
+ *  confluence chart, then the dropdown rows — liquidation levels, signal
+ *  metrics, patterns, prediction markets, scheduled catalysts. The seven
+ *  check rows are NOT listed here: they are in the checks line's panel.
+ *  Nothing here changes the checks or the wheel (Signal metrics lists the
+ *  MARKET's own read; the wheel scores the same signals, with the
+ *  liquidation one read along the ticket's path once the ticket has a
+ *  target). */
 export function MaxAiSections({
   analysis,
   symbol,
@@ -928,17 +1026,42 @@ export function MaxAiSections({
   analysis: PerpsAnalysis;
   /** The market's display name, e.g. "BTC-PERP". */
   symbol: string;
-  /** The pattern readout, a finished block (SignalsCard owns it). It is
-   *  placed third, between liquidation levels and prediction markets. */
+  /** The pattern readout, bare (SignalsCard owns it). It is the content of
+   *  the "Patterns" row. */
   patterns: ReactNode;
   className?: string;
 }) {
   const { check, chart } = analysis;
   const { read, macro, heat } = analysis.analysis;
+  const { detections, status } = useMaxAi();
+  const [rows, setRow] = usePersistedFlags(ROWS_OPEN_KEY);
+  const row = (key: RowKey) => ({ open: rows[key] === true, onToggle: () => setRow(key, rows[key] !== true) });
+  const now = useSyncExternalStore(subscribeClock, clockNow, clockOnServer);
+
+  // The trend line, moved out from under the chart: the same check item the
+  // chart's own note reads, so the two can never differ.
+  const trend = check.items.find((i) => i.key === "trend");
+  const leanShort = read.coverage === 0 ? null : LEAN_SHORT[read.lean];
+  const topMarket = macro?.feed?.predictions?.markets[0];
+  const nextEvent = now === null ? undefined : macro?.feed?.events.find((e) => e.at > now);
 
   return (
     <div className={cn("min-w-0", className)}>
-      <AreaSection title="Confluences">
+      {/* No title: the chart's own header line names the market, and the
+          title's line is a line of the rows under the chart that the card's
+          short window would not show. */}
+      <AreaSection tight>
+        {/* The chart's notes line (its last child) is not drawn here: the
+            trend it names is in Signal metrics and the liquidation sides are
+            named, in their colours, on the row directly under the chart.
+            The card's body is a short window (about 300px on a laptop), and
+            the rows under the chart have to be in it when the card opens.
+            So the chart is at its compact size — the smaller plot, and the
+            RSI and MACD panes off until the reader switches them on — and
+            its legend is ONE line that scrolls sideways (a thin bar shows
+            there is more) instead of three wrapped ones; its entries keep
+            their width. The 2px of padding keeps the entries' focus rings
+            inside the scroller's clip. */}
         <AnalysisChart
           bars={chart.bars}
           detections={chart.detections}
@@ -949,13 +1072,16 @@ export function MaxAiSections({
           live={chart.live}
           symbol={chart.symbol}
           result={check}
+          compact
+          className={cn("[&>p:last-child]:hidden", LEGEND_ONE_LINE)}
         />
-        {/* The block's heading is the label; the panel prints its coverage. */}
-        <MarketReadPanel read={read} hideLabel className="mt-3 border-t border-[#232723] pt-3" />
       </AreaSection>
 
-      {/* The card prints its own "Liquidation levels" label. */}
-      <AreaSection>
+      <AreaDropdown
+        title="Liquidation levels"
+        summary={heat ? <LiquidationTotals heat={heat.heat} range={heat.range} state={heat.state} source={heat.source} /> : undefined}
+        {...row("liquidation")}
+      >
         {heat ? (
           <LiquidationHeatCard
             heat={heat.heat}
@@ -967,33 +1093,71 @@ export function MaxAiSections({
             source={heat.source}
             extras={heat.extras}
             symbol={symbol}
+            hideLabel
             className="min-w-0"
           />
         ) : (
           <p className="text-[12px] text-[#8b938b]">The liquidation estimate is not available here.</p>
         )}
-      </AreaSection>
+      </AreaDropdown>
 
-      {patterns}
+      <AreaDropdown
+        title="Signal metrics"
+        summary={leanShort && <span style={{ color: leanShort.color }}>{leanShort.word}</span>}
+        {...row("metrics")}
+      >
+        <MarketReadPanel
+          read={read}
+          hideLabel
+          lead={
+            trend?.pass != null && (
+              <p className={cn("text-[11px] font-semibold", trend.pass ? "text-[#c9d1c9]" : "text-[#fb7185]")}>
+                {trend.pass ? "With the trend" : "Against the trend"}
+              </p>
+            )
+          }
+        />
+      </AreaDropdown>
 
-      {/* The strip prints its own "Prediction markets" label. */}
-      <AreaSection>
-        <PredictionStrip predictions={macro?.feed?.predictions} state={macro?.state ?? "error"} />
-      </AreaSection>
+      <AreaDropdown
+        title="Patterns"
+        summary={status === "ready" && detections.length > 0 ? detections.length : undefined}
+        {...row("patterns")}
+      >
+        {patterns}
+      </AreaDropdown>
 
-      {/* The panel prints its own "Scheduled catalysts" label. */}
-      <AreaSection>
+      <AreaDropdown
+        title="Prediction markets"
+        summary={topMarket ? oddsText(topMarket.probability) : macro?.state === "loading" ? "Loading…" : undefined}
+        {...row("predictions")}
+      >
+        <PredictionStrip predictions={macro?.feed?.predictions} state={macro?.state ?? "error"} embedded />
+      </AreaDropdown>
+
+      <AreaDropdown
+        title="Scheduled catalysts"
+        summary={
+          nextEvent && now !== null
+            ? `${nextEvent.title} · ${countdown(nextEvent.at - now)}`
+            : macro?.state === "loading"
+              ? "Loading…"
+              : undefined
+        }
+        {...row("catalysts")}
+      >
         {macro ? (
-          // Flattened: this is a block of the Signals card, not a card in it.
+          // Flattened: this is a row of the Signals card, not a card in it,
+          // and the row's own label replaces the panel's header.
           <MacroPanel
             feed={macro.feed}
             state={macro.state}
-            className="max-w-none rounded-none border-0 bg-transparent p-0"
+            className="max-w-none rounded-none border-0 bg-transparent p-0 [&>header]:hidden [&>header+p]:mt-0"
           />
         ) : (
-          <p className="text-[12px] text-[#8b938b]">Scheduled events are not connected here.</p>
+          <p className="text-[12px] text-[#8b938b]">No scheduled events are shown here.</p>
         )}
-      </AreaSection>
+      </AreaDropdown>
     </div>
   );
 }
