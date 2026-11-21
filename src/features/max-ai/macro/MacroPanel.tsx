@@ -14,6 +14,7 @@ import { COLUMN_CARD as CARD, COLUMN_WELL as WELL } from "../../perps/columnThem
 import { COLOR, MICRO } from "../tokens";
 import type { IndexQuote, MacroEvent, MacroFeed } from "../core/analysisTypes";
 import type { MacroState } from "./useMacro";
+import { Freshness } from "../core/Freshness";
 
 const MAX_EVENTS = 5;
 const TICK_MS = 30_000;
@@ -132,6 +133,45 @@ function IndexRow({ q }: { q: IndexQuote }) {
 
 const NOTE = "text-[11px] leading-snug text-[#8b938b]";
 
+/** True when the events listed are a kept copy: the calendar's own refresh
+ *  failed, or the feed did not answer the latest request. One rule for the
+ *  freshness line and for the closed row's mark on the Signals card. */
+export function catalystsStale(feed: MacroFeed | null, state: MacroState): boolean {
+  return feed !== null && (feed.freshness?.calendar?.stale === true || state === "error");
+}
+
+/** When the scheduled events were last read from the Fed's calendar, and
+ *  whether what is listed is a kept copy: the calendar's own refresh failed,
+ *  or the feed itself did not answer the latest request. With no time (the
+ *  calendar has never answered on this server) the dates are the ones
+ *  compiled into the build, which is "Stale" with no clock. */
+export function CatalystsFreshness({
+  feed,
+  state,
+  announce,
+  className,
+}: {
+  feed: MacroFeed | null;
+  state: MacroState;
+  announce?: boolean;
+  className?: string;
+}) {
+  const calendar = feed?.freshness?.calendar;
+  return (
+    <Freshness
+      asOf={calendar?.asOf}
+      // With its day: the calendar is re-read every six hours and a kept
+      // copy has no age limit, so a bare clock time could be yesterday's.
+      withDate
+      stale={catalystsStale(feed, state)}
+      loading={feed === null && state === "loading"}
+      announce={announce}
+      name="Scheduled catalysts"
+      className={className}
+    />
+  );
+}
+
 export function MacroPanel({
   feed,
   state,
@@ -161,9 +201,17 @@ export function MacroPanel({
 
   return (
     <section className={cn(CARD, "w-full max-w-[300px] p-3", className)}>
-      <header className="flex items-center gap-1.5">
+      {/* The freshness line is the header's second line, always: beside the
+          title a dated "Stale · …" does not fit this panel's 250px, and a
+          line that wraps only when a read fails would move the panel. It
+          stays INSIDE the header so a surface that hides the header (the
+          Signals card's row prints its own) hides it too. */}
+      <header className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
         <CalendarClock className="h-3.5 w-3.5 text-[#8b938b]" aria-hidden />
         <h3 className={MICRO}>Scheduled catalysts</h3>
+        <span className="flex basis-full">
+          <CatalystsFreshness feed={feed} state={state} />
+        </span>
       </header>
       {!brief && (
         <>
@@ -204,7 +252,18 @@ export function MacroPanel({
           )}
 
           <div>
-            <p className={MICRO}>Policy rate</p>
+            <div className="flex items-baseline justify-between gap-2">
+              <p className={MICRO}>Policy rate</p>
+              {/* When the Fed's statement feed was last read; "Stale" when
+                  its latest read failed and the line is the one kept. */}
+              <Freshness
+                asOf={feed.freshness?.rate?.asOf}
+                // Re-read every six hours, like the calendar: with its day.
+                withDate
+                stale={feed.rate !== null && (feed.freshness?.rate?.stale === true || state === "error")}
+                name="Policy rate"
+              />
+            </div>
             {feed.rate ? (
               <p className="mt-1 text-[11px] leading-snug tabular-nums text-[#c9d1c9]">
                 {feed.rate.label}
@@ -220,9 +279,20 @@ export function MacroPanel({
           </div>
 
           <div>
-            <div className="flex items-baseline justify-between gap-2">
-              <p className={MICRO}>ETF and tech share prices</p>
-              <p className="shrink-0 text-[10px] font-semibold text-[#8b938b]">via Chainlink</p>
+            <p className={MICRO}>ETF and tech share prices</p>
+            {/* The newest on-chain update among the feeds, with its day:
+                share prices stand still over a weekend. On its own line,
+                always: this label, the source and a dated time do not fit
+                one line of a 274px column, and a row that wraps only in
+                some states would move everything under it. */}
+            <div className="mt-0.5 flex">
+              <Freshness
+                source="via Chainlink"
+                asOf={feed.freshness?.indices?.asOf}
+                withDate
+                stale={feed.indices !== null && state === "error"}
+                name="Share prices"
+              />
             </div>
             {feed.indices && feed.indices.length > 0 && (
               <ul

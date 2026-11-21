@@ -53,6 +53,11 @@ export interface LiquidationsReply {
   heat: LiquidationHeat | null;
   extras: LiqExtras | null;
   source: LiqSource;
+  /** When Sigma READ the heat map from CoinGlass, epoch ms — the time of the
+   *  upstream request, not of this call (answers are cached for a minute, and
+   *  the card's "last updated" must not restart on every cache hit). Set only
+   *  when `heat` is. Not CoinGlass's own update_time, which is not read. */
+  fetchedAt?: number;
 }
 export interface LiquidationsQuery {
   coin: string;
@@ -686,7 +691,7 @@ export function mapHeatmap(
   };
 }
 
-function loadHeat(q: LiquidationsQuery, key: string): Promise<Outcome<{ heat: LiquidationHeat; what: string }>> {
+function loadHeat(q: LiquidationsQuery, key: string): Promise<Outcome<{ heat: LiquidationHeat; what: string; at: number }>> {
   return cached(`heat|${q.coin}|${q.exchange}|${q.range}`, HEAT_TTL_MS, async () => {
     // Every branch first confirms the coin against a list CoinGlass publishes
     // (cached for a day), so a symbol CoinGlass does not list costs no
@@ -726,7 +731,7 @@ function loadHeat(q: LiquidationsQuery, key: string): Promise<Outcome<{ heat: Li
     if (!res.ok) return res;
     const mapped = mapHeatmap(res.value, { range: q.range, target });
     if (mapped.kind !== "ok") return failed(mapped.kind);
-    return { ok: true, value: { heat: mapped.heat, what: target.what } };
+    return { ok: true, value: { heat: mapped.heat, what: target.what, at: Date.now() } };
   });
 }
 
@@ -879,6 +884,7 @@ export async function getLiquidations(q: LiquidationsQuery): Promise<Liquidation
         fallbackReason: null,
         url: ATTRIBUTION_URL,
       },
+      fetchedAt: heat.value.at,
     };
   } catch {
     // Nothing above should throw; if it does, the reason stays generic so no

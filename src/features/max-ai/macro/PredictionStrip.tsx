@@ -2,8 +2,10 @@
 // The sentiment strip of the catalysts area: the two or three most relevant
 // macro prediction markets, each with its odds, its 24-hour move and a small
 // chart of the odds over that day, and one toggle for the rest. (`embedded`,
-// the perps tab's Signals card: every market in ONE list drawn directly on
-// the card — no well, no toggle.)
+// the perps tab's Signals card: the THREE most relevant markets and no
+// others, in one list drawn directly on the card — no well, no toggle; see
+// pickTopMarkets for the rule.) The heading row carries when the odds were
+// read and whether they are a kept copy (Freshness).
 // It describes what traders on those markets are paying. It must never read
 // as a forecast or an instruction, never draw a chart or a change the feed
 // did not carry, never page or scroll without end (the "more" list is a
@@ -15,6 +17,7 @@ import { ArrowDown, ArrowUp, ChevronDown, Minus } from "lucide-react";
 import { cn } from "../host";
 import { COLUMN_WELL as WELL } from "../../perps/columnTheme";
 import { COLOR, MICRO } from "../tokens";
+import { Freshness } from "../core/Freshness";
 
 // The house ROW hover on the right column's warm charcoal (perps/columnTheme.ts,
 // COLUMN.tile): this strip sits in that column, not on the green-black.
@@ -39,6 +42,48 @@ export const oddsText = (p: number) => {
   const pct = p * 100;
   return pct < 1 ? "<1%" : pct > 99 ? ">99%" : `${Math.round(pct)}%`;
 };
+
+/** The words a crypto question uses for a coin, by the coin's ticker. Only
+ *  used to PREFER a market about the coin on screen; a coin not listed here
+ *  is matched by its ticker alone. */
+const COIN_WORDS: Record<string, readonly string[]> = {
+  BTC: ["bitcoin", "btc"],
+  ETH: ["ethereum", "ether", "eth"],
+  SOL: ["solana", "sol"],
+};
+
+/** THE RELEVANCE RULE for the three rows the Signals card shows, in full.
+ *  It is a pure function of the feed's list (and the coin on screen), so the
+ *  same feed always gives the same three, in the same order:
+ *   1. the first rate-decision ("fed") market of the feed;
+ *   2. the first crypto market whose question names the coin on screen, or,
+ *      when none does (or no coin is given), the first crypto market;
+ *   3. then the feed's own order fills what is left of the three.
+ *  "First" is the feed's order, which polymarket.ts fixes: topic priority
+ *  (fed, inflation, election, crypto, other), then 24-hour volume, then id.
+ *  Nothing here scores, weights or reorders by anything else, and a topic
+ *  with no market simply gives its place to step 3. */
+export function pickTopMarkets(markets: readonly PredictionMarket[], coin?: string | null, count = TOP): PredictionMarket[] {
+  const picked: PredictionMarket[] = [];
+  const take = (m: PredictionMarket | undefined) => {
+    if (m && picked.length < count && !picked.includes(m)) picked.push(m);
+  };
+  take(markets.find((m) => m.topic === "fed"));
+  const crypto = markets.filter((m) => m.topic === "crypto");
+  const words = coin ? (COIN_WORDS[coin.toUpperCase()] ?? [coin.toLowerCase()]) : [];
+  const named = crypto.find((m) => {
+    const q = m.question.toLowerCase();
+    // Letters and digits only, so a ticker can never be read as a pattern;
+    // one with nothing left matches nothing.
+    return words.some((w) => {
+      const plain = w.replace(/[^a-z0-9]/g, "");
+      return plain !== "" && new RegExp(`\\b${plain}\\b`).test(q);
+    });
+  });
+  take(named ?? crypto[0]);
+  for (const m of markets) take(m);
+  return picked;
+}
 
 function Sparkline({ history }: { history: number[] }) {
   const lo = Math.min(...history);
@@ -141,8 +186,12 @@ export function PredictionStrip({
   predictions,
   state,
   embedded = false,
+  coin,
   className,
 }: {
+  /** The market on screen, as its ticker ("BTC"): `embedded` prefers the
+   *  crypto question that names it (pickTopMarkets). */
+  coin?: string | null;
   /** The macro feed's prediction block. null or undefined: not connected. */
   predictions: PredictionFeed | null | undefined;
   state: MacroState;
@@ -152,7 +201,8 @@ export function PredictionStrip({
    *  EVERY market of the feed in one list, in flow at its full height (the
    *  column is the scroller; a second one nested in it traps the wheel),
    *  directly on the card's colour — no well, no border, no "More markets"
-   *  toggle. Hairlines separate the rows. */
+   *  toggle. Hairlines separate the rows. THREE rows, the most relevant
+   *  (pickTopMarkets); the rest of the feed is not drawn here. */
   embedded?: boolean;
   className?: string;
 }) {
@@ -172,7 +222,15 @@ export function PredictionStrip({
     <div className={cn("min-w-0", className)}>
       <div className="flex items-baseline justify-between gap-2">
         <h3 className={MICRO}>Prediction markets</h3>
-        <p className="shrink-0 text-[10px] font-semibold text-[#8b938b]">via Polymarket</p>
+        {/* The attribution, then when the odds were read. A kept copy (the
+            venue or the feed did not answer the latest read) is "Stale". */}
+        <Freshness
+          source="via Polymarket"
+          asOf={predictions?.asOf}
+          stale={predictions != null && (predictions.stale === true || state === "error")}
+          loading={!predictions && state === "loading"}
+          name="Prediction markets"
+        />
       </div>
 
       {!predictions ? (
@@ -185,7 +243,7 @@ export function PredictionStrip({
         <p className={cn(NOTE, "mt-1.5 animate-sigma-overlay-in")}>No macro prediction markets are active right now.</p>
       ) : embedded ? (
         <ul className="mt-0.5 animate-sigma-overlay-in divide-y divide-[#232723]">
-          {markets.slice(0, MAX_SHOWN).map((m) => (
+          {pickTopMarkets(markets, coin).map((m) => (
             <Row key={m.id} m={m} flat />
           ))}
         </ul>
@@ -244,7 +302,7 @@ export function PredictionStrip({
           {predictions && markets.length > 0 ? ` ${predictions.note}` : ""}
         </p>
       )}
-      {state === "error" && predictions && (
+      {!embedded && state === "error" && predictions && (
         <p className="mt-0.5 text-[10px] leading-snug text-[#8b938b]">The last refresh failed. Showing the previous read.</p>
       )}
     </div>

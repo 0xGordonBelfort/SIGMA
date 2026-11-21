@@ -102,7 +102,7 @@ import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
-import { useBook, useCandles, usePerpMarkets } from "./hooks";
+import { useBook, useCandles, useContextStale, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
 import { OrderBook } from "./OrderBook";
 import {
@@ -414,7 +414,11 @@ function useHoldPressedStill() {
 // provider is given NO detections (so the chart overlay has nothing to draw)
 // and the ticket's Max AI switch is drawn locked.
 export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean } = {}) {
-  const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
+  const { markets, state: marketsState, retry: retryMarkets, fetchedAt: marketsAt, failed: marketsFailed } = usePerpMarkets();
+  // The strip's four market figures are the venue's own, from the polled
+  // market context. When that has stopped answering they are still the last
+  // ones read, so they are muted and tagged rather than left looking live.
+  const contextStale = useContextStale(marketsAt, marketsFailed);
   const [coin, setCoin] = useState<string | null>(null);
   // The selected timeframe is not stored (it never was): a reload starts on
   // 1h, LIVE included.
@@ -567,13 +571,16 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   const stripLead = (
     <div className="flex shrink-0 items-baseline gap-2.5">
       <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>
-      <span className="text-[22px] font-bold leading-none tracking-tight tabular-nums">
+      {/* The mark and the 24h change are from the same polled reply as the
+          four cells: when that reply is a kept one they are muted with them,
+          so the strip's largest figure does not go on reading as live. */}
+      <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", contextStale && "text-[#8b938b]")}>
         {fmtPrice(market?.markPx)}
       </span>
       <span
         className={cn(
           "text-[12px] font-bold tabular-nums",
-          !market?.change24h
+          !market?.change24h || contextStale
             ? "text-[#8b938b]"
             : market.change24h > 0
               ? "text-[#4ade80]"
@@ -582,21 +589,42 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
       >
         {formatPct(market?.change24h)}
       </span>
+      {/* Under the grid's breakpoint the market figures are one line that
+          can scroll sideways, where a tag at its end could sit off screen.
+          There it closes this line instead, which never scrolls. */}
+      {contextStale && <StaleTag className="ml-auto text-[10px] lg:hidden" />}
     </div>
   );
+  // Each of the four is the venue's own figure for this market (oracle
+  // price, 24h notional, open interest as contracts × mark, hourly funding).
+  // One the venue left out of its reply is "—", never the 0 the models use.
+  const has = (field: PerpMarket["absent"][number]) => market !== null && !market.absent.includes(field);
+  const staleValue = contextStale ? "text-[#8b938b]" : undefined;
+  // From the breakpoint up only: under it the tag is on the lead line.
+  const staleTag = contextStale ? <StaleTag className="ml-1.5 max-lg:hidden" /> : null;
   const marketCells = (
     <>
-      <StripCell label="Oracle">{fmtPrice(market?.oraclePx)}</StripCell>
-      <StripCell label="24h volume">{formatCompactUsd(market?.volume24h)}</StripCell>
+      <StripCell label="Oracle" valueClassName={staleValue}>
+        {has("oracle") ? fmtPrice(market?.oraclePx) : "—"}
+      </StripCell>
+      {/* The tag closes the market figures. It sits in the last of them that
+          is on screen: Funding, or 24h volume once Funding has given way. */}
+      <StripCell
+        label="24h volume"
+        valueClassName={staleValue}
+        tag={staleTag && <span className={TAG_WHEN_FUNDING_DROPPED}>{staleTag}</span>}
+      >
+        {has("volume") ? formatCompactUsd(market?.volume24h) : "—"}
+      </StripCell>
       {/* The two that give way, whole, so the other five always have a track
           wide enough for their figures: Open interest first, then Funding.
           By the room the cells actually have (STRIP_CELLS), and only from
           the grid's breakpoint up — under it nothing is dropped. */}
-      <StripCell label="Open interest" className={DROP_FIRST}>
-        {formatCompactUsd(market?.openInterest)}
+      <StripCell label="Open interest" className={DROP_FIRST} valueClassName={staleValue}>
+        {has("openInterest") ? formatCompactUsd(market?.openInterest) : "—"}
       </StripCell>
-      <StripCell label="Funding / h" className={DROP_SECOND}>
-        {market ? `${market.funding >= 0 ? "+" : ""}${(market.funding * 100).toFixed(4)}%` : "—"}
+      <StripCell label="Funding / h" className={DROP_SECOND} valueClassName={staleValue} tag={staleTag}>
+        {market && has("funding") ? `${market.funding >= 0 ? "+" : ""}${(market.funding * 100).toFixed(4)}%` : "—"}
       </StripCell>
     </>
   );
@@ -891,21 +919,39 @@ const MARKET_CELLS =
 /** The account's three: always one line, at every width. */
 const ACCOUNT_CELLS = "flex min-w-0 gap-x-5 lg:contents";
 
+/** Shown only where the Funding cell is not: the same room rule as
+ *  DROP_SECOND, the other way round. Under `lg` Funding is always there. */
+const TAG_WHEN_FUNDING_DROPPED = "hidden lg:[@container(max-width:635px)]:inline";
+// (The tag inside carries `max-lg:hidden` itself; this wrapper only decides
+// which of the two cells shows it from the breakpoint up.)
+
+/** The strip's one freshness mark: the market figures are the last ones
+ *  read, not current. On the label's line, so the strip keeps its height. */
+function StaleTag({ className }: { className?: string }) {
+  return <span className={cn("font-bold normal-case tracking-normal text-[#eab308]", className)}>Stale</span>;
+}
+
 /** One figure of the top strip: its label over its value. */
 function StripCell({
   label,
   className,
   valueClassName,
+  tag,
   children,
 }: {
   label: string;
   className?: string;
   valueClassName?: string;
+  /** Printed after the label, on its line. */
+  tag?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <div className={cn("shrink-0", className)}>
-      <dt className={cn(MICRO, "whitespace-nowrap")}>{label}</dt>
+      <dt className={cn(MICRO, "whitespace-nowrap")}>
+        {label}
+        {tag}
+      </dt>
       <dd className={cn("whitespace-nowrap text-[12px] font-bold tabular-nums", valueClassName)}>{children}</dd>
     </div>
   );

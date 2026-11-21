@@ -7,6 +7,12 @@
 // model run over them. Read-only: the public info endpoint on the configured
 // (testnet) host through hl/client, and GET /api/max-ai/liquidations.
 //
+// It also says, separately for the long/short totals and for the map, whose
+// figure is on screen, when it was read and whether it is stale (`totals`,
+// `heatmap`), and whether any connected source can split by exchange
+// (`perExchange`). Which outside sources exist is the server's business
+// (liquidations/registry.ts); nothing here names one to ask.
+//
 // It must never sign, place an order or talk to CoinGlass directly (the key
 // is server-side only); never show one selection's picture under another
 // selection's label; never show the estimate without a `source` that says it
@@ -23,13 +29,16 @@ import {
   LIQ_RANGES,
   type LiqExchange,
   type LiqExtras,
+  type LiqFreshness,
   type LiqRange,
   type LiqSource,
+  type LiqTotals,
   type LiquidationHeat,
 } from "@/features/max-ai/core/analysisTypes";
 import type { MarginTier } from "@/features/max-ai/core/liquidation";
 import { HEAT_CANDLES, buildLiquidationHeat } from "@/features/max-ai/core/liquidationHeat";
 import { fetchCandles, fetchMarginTiers, type PerpMarket } from "./hl/client";
+import { useMarketContextStale } from "./hooks";
 
 // ── The selected range and exchange ──────────────────────────────────────────
 // A tiny external store over localStorage per choice, so the card can be
@@ -119,7 +128,26 @@ interface Remote {
   /** Non-null only when source.kind is "coinglass". */
   heat: LiquidationHeat | null;
   extras: LiqExtras | null;
+  /** The route's own account of the totals and of the heat map: whose figure,
+   *  how old, stale or not. Null when the route could not be reached or sent
+   *  no such block — the estimate is then described by this hook alone. */
+  totals: LiqTotals | null;
+  heatmap: LiqFreshness | null;
+  /** Whether any connected source can split by exchange. */
+  perExchange: boolean;
 }
+/** A reply with no picture and nothing from the route about freshness. */
+const bare = (source: LiqSource): Remote => ({ source, heat: null, extras: null, totals: null, heatmap: null, perExchange: false });
+/** Sigma's own model: the id and label the route uses for it too
+ *  (SIGMA_ESTIMATE in liquidations/source.ts). */
+const SIGMA_ESTIMATE = { id: "sigma-estimate", label: "Sigma estimate" } as const;
+/** The model as THIS hook builds it. The route can only name the estimate;
+ *  the hook knows what it is built on — the test network's candles, open
+ *  interest and margin tiers, whose open interest is a tiny fraction of the
+ *  real market's — so the label a reader sees beside the two totals and the
+ *  map says so (the same words the route's `source.label` uses). Without it
+ *  "$3.1M longs" reads as an estimate of the real market. */
+const MODEL_SOURCE = { id: SIGMA_ESTIMATE.id, label: ESTIMATE_LABEL } as const;
 const remoteKey = (coin: string, exchange: LiqExchange, range: LiqRange) => `${coin}|${exchange}|${range}`;
 /** CoinGlass's heatmap is cached a minute server-side; asking more often
  *  would only return the same reply. */
@@ -140,15 +168,71 @@ let notConnected: Remote | null = null;
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** The route's reasons are short by construction; this only stops a reply
+ *  that is not ours from putting a paragraph on the card. */
+const MAX_ERROR_CHARS = 160;
+
+/** One freshness block, or null if it is not the agreed shape. */
+function readFreshness(v: unknown): LiqFreshness | null {
+  if (!isObj(v) || !isObj(v.source)) return null;
+  const { id, label } = v.source;
+  if (typeof id !== "string" || id === "" || typeof label !== "string" || label === "") return null;
+  if (typeof v.estimated !== "boolean" || typeof v.stale !== "boolean") return null;
+  const asOf = finite(v.asOf) && v.asOf > 0 ? v.asOf : null;
+  // An outside figure with no time cannot be shown as "last updated".
+  if (!v.estimated && asOf === null) return null;
+  return {
+    source: { id, label },
+    estimated: v.estimated,
+    asOf,
+    asOfFrom: asOf === null ? null : v.asOfFrom === "source" ? "source" : "fetch",
+    stale: v.stale,
+    ...(typeof v.error === "string" && v.error !== "" ? { error: v.error.slice(0, MAX_ERROR_CHARS) } : {}),
+    // Only ever an https link: the card may put it in an href.
+    ...(typeof v.url === "string" && v.url.startsWith("https://") ? { url: v.url } : {}),
+  };
+}
+
+function readTotals(v: unknown, range: LiqRange): LiqTotals | null {
+  const f = readFreshness(v);
+  if (f === null || !isObj(v)) return null;
+  const amount = (x: unknown) => (finite(x) && x >= 0 ? x : null);
+  const longUsd = amount(v.longUsd);
+  const shortUsd = amount(v.shortUsd);
+  // An outside total must be both figures, for the range on screen.
+  if (!f.estimated && (longUsd === null || shortUsd === null || v.window !== range)) return null;
+  return {
+    ...f,
+    // The estimate's figures come from this hook's own model, never the route.
+    longUsd: f.estimated ? null : longUsd,
+    shortUsd: f.estimated ? null : shortUsd,
+    unit: v.unit === "intensity" ? "intensity" : "usd",
+    venues: finite(v.venues) && Number.isInteger(v.venues) && v.venues > 0 ? v.venues : null,
+    window: range,
+    perExchange: v.perExchange === true,
+  };
+}
+
 /** Reads the route's JSON. Anything that is not the agreed shape is null
  *  ("could not be reached"): a half-read reply is never drawn. */
 function readReply(body: unknown, range: LiqRange): Remote | null {
   if (!isObj(body) || !isObj(body.source)) return null;
   const s = body.source;
   if (typeof s.label !== "string" || s.label === "") return null;
+  const totals = readTotals(body.totals, range);
+  const heatmap = readFreshness(body.heatmap);
+  const perExchange = body.perExchange === true;
   if (s.kind === "estimate") {
     if (typeof s.fallbackReason !== "string" || s.fallbackReason === "") return null;
-    return { source: estimateBecause(s.fallbackReason), heat: null, extras: null };
+    // With no outside map, a heat-map block that claims one is not ours.
+    return {
+      source: estimateBecause(s.fallbackReason),
+      heat: null,
+      extras: null,
+      totals,
+      heatmap: heatmap !== null && heatmap.estimated ? heatmap : null,
+      perExchange,
+    };
   }
   if (s.kind !== "coinglass" || s.network !== "mainnet") return null;
   const h = body.heat;
@@ -156,6 +240,9 @@ function readReply(body: unknown, range: LiqRange): Remote | null {
   const arrays = [h.clusters, h.times, h.prices, h.cells, h.closes, h.assumptions];
   if (!arrays.every(Array.isArray)) return null;
   if (![h.rowStep, h.maxUsd, h.markPx, h.longUsd, h.shortUsd].every(finite)) return null;
+  // An outside map is only drawn with the route's account of when it was
+  // read: without it the card could not say how old the picture is.
+  if (heatmap === null || heatmap.estimated) return null;
   const times = h.times as unknown[];
   if (times.length === 0 || (h.closes as unknown[]).length !== times.length || (h.prices as unknown[]).length === 0) return null;
 
@@ -185,6 +272,9 @@ function readReply(body: unknown, range: LiqRange): Remote | null {
     },
     heat: h as unknown as LiquidationHeat,
     extras,
+    totals,
+    heatmap,
+    perExchange,
   };
 }
 
@@ -198,10 +288,10 @@ async function askRoute(coin: string, exchange: LiqExchange, range: LiqRange, si
   try {
     const qs = new URLSearchParams({ coin, exchange, range });
     const res = await fetch(`/api/max-ai/liquidations?${qs.toString()}`, { signal: ctl.signal, cache: "no-store" });
-    if (!res.ok) return { source: UNREACHABLE, heat: null, extras: null };
-    return readReply(await res.json(), range) ?? { source: UNREACHABLE, heat: null, extras: null };
+    if (!res.ok) return bare(UNREACHABLE);
+    return readReply(await res.json(), range) ?? bare(UNREACHABLE);
   } catch {
-    return signal.aborted ? null : { source: UNREACHABLE, heat: null, extras: null };
+    return signal.aborted ? null : bare(UNREACHABLE);
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", stop);
@@ -286,6 +376,17 @@ export function useLiquidationHeat(
    *  whatever `heat` is and whichever exchange is picked. Never CoinGlass
    *  data: this is what a consumer that does not print `source` reads. */
   estimate: { heat: LiquidationHeat | null; state: "loading" | "ready" | "unavailable" };
+  /** The long and short totals to print, with whose they are, when they were
+   *  read and whether they are stale. `estimated: true` = Sigma's own model
+   *  (no outside source answered); the figures are null until it has loaded,
+   *  never a placeholder. Check `unit` before printing a "$". */
+  totals: LiqTotals;
+  /** The same account for the map in `heat`. */
+  heatmap: LiqFreshness;
+  /** False = no connected source can split by exchange: `exchange` reads
+   *  "all" and the control should be disabled rather than show one figure
+   *  under every label. */
+  perExchange: boolean;
 } {
   const outsideHeat = opts?.outsideHeat === true;
   const range = useSyncExternalStore(rangeStore.subscribe, rangeStore.read, rangeStore.server);
@@ -301,7 +402,10 @@ export function useLiquidationHeat(
   const key = coin === null ? null : keyOf(coin, range);
 
   // `bars: null` = the first request for that coin + range failed.
-  const [fetched, setFetched] = useState<{ key: string; bars: Bar[] | null } | null>(null);
+  // `at` = when the bars shown were read; `stale` = the latest refresh failed
+  // and these are the previous good set. Both are set in the effect, never
+  // during render.
+  const [fetched, setFetched] = useState<{ key: string; bars: Bar[] | null; at: number | null; stale: boolean } | null>(null);
   useEffect(() => {
     if (coin === null) return;
     const k = keyOf(coin, range);
@@ -317,8 +421,9 @@ export function useLiquidationHeat(
           const nowS = Date.now() / 1000;
           const step = spec.seconds / spec.count;
           const closed = bars.filter((b) => b.time + step <= nowS);
-          candleCache.set(k, { bars: closed, at: Date.now() });
-          setFetched({ key: k, bars: closed });
+          const at = Date.now();
+          candleCache.set(k, { bars: closed, at });
+          setFetched({ key: k, bars: closed, at, stale: false });
         })
         .catch(() => {
           if (ctl.signal.aborted) return;
@@ -326,11 +431,11 @@ export function useLiquidationHeat(
           // never loaded is "unavailable" — and only once its retries are
           // spent (until then the range still reads as loading).
           const kept = candleCache.get(k);
-          if (kept) setFetched({ key: k, bars: kept.bars });
+          if (kept) setFetched({ key: k, bars: kept.bars, at: kept.at, stale: true });
           else if (retriesLeft > 0) {
             clearTimeout(retry);
             retry = setTimeout(() => load(retriesLeft - 1), CANDLE_RETRY_MS);
-          } else setFetched({ key: k, bars: null });
+          } else setFetched({ key: k, bars: null, at: null, stale: false });
         });
     // A range seen moments ago is not asked for again on every toggle.
     const cached = candleCache.get(k);
@@ -348,6 +453,16 @@ export function useLiquidationHeat(
   // empty on the server and at hydration. undefined = loading; null = failed.
   const bars: Bar[] | null | undefined =
     key === null ? undefined : fetched !== null && fetched.key === key ? fetched.bars : candleCache.get(key)?.bars;
+
+  // When the estimate's candles were read: the time printed for it. Its
+  // other two inputs, the mark and the open interest, come from the polled
+  // market context; when THAT has stopped answering the estimate is standing
+  // on kept inputs too, so it is stale for the same reason the strip's
+  // figures are — whatever the candles say.
+  const mine = key !== null && fetched !== null && fetched.key === key ? fetched : null;
+  const modelAt: number | null = key === null ? null : mine !== null ? mine.at : (candleCache.get(key)?.at ?? null);
+  const contextStale = useMarketContextStale();
+  const modelStale = (mine !== null && mine.stale) || contextStale;
 
   const tableId = market?.marginTableId ?? null;
   // `tiers: null` = the request for that id failed, retries included.
@@ -490,8 +605,53 @@ export function useLiquidationHeat(
         : (remoteCache.get(rk)?.reply ?? notConnected ?? undefined);
 
   // `estimate` is the same on every path: Sigma's own, never CoinGlass's.
-  const base = { range, onRange, exchange, onExchange, estimate: { heat, state: localState } };
-  if (!market || coin === null) return { ...base, heat, state: localState, source: PLAIN_ESTIMATE, extras: null };
+  // Known only once the route has answered; until then the stored choice is
+  // shown as it is.
+  const perExchange = reply?.perExchange === true;
+  const base = {
+    range,
+    onRange,
+    exchange: reply !== undefined && !perExchange ? ("all" as const) : exchange,
+    onExchange,
+    estimate: { heat, state: localState },
+    perExchange,
+  };
+
+  // Sigma's model, described: its own figures and the time its candles were
+  // read. `error` is why an outside source is not what is shown, when the
+  // route gave a reason.
+  const modelFreshness = (error: string | undefined, loaded: boolean): LiqFreshness => ({
+    source: MODEL_SOURCE,
+    estimated: true,
+    asOf: loaded ? modelAt : null,
+    asOfFrom: loaded && modelAt !== null ? "fetch" : null,
+    stale: loaded && modelStale,
+    ...(error ? { error } : {}),
+  });
+  const modelTotals = (error: string | undefined, shown: LiquidationHeat | null): LiqTotals => ({
+    ...modelFreshness(error, shown !== null),
+    longUsd: shown?.longUsd ?? null,
+    shortUsd: shown?.shortUsd ?? null,
+    unit: "usd",
+    venues: null,
+    window: range,
+    perExchange: false,
+  });
+  /** The estimate on screen, with the route's reasons (if any) attached. */
+  const asEstimate = (totalsError?: string, heatError?: string) => ({
+    totals: modelTotals(totalsError, heat),
+    heatmap: modelFreshness(heatError, heat !== null),
+  });
+  const unreachable = reply?.source.fallbackReason === UNREACHABLE_REASON ? UNREACHABLE_REASON : undefined;
+  const totalsWhy = reply?.totals?.error ?? unreachable;
+  const heatWhy = reply?.heatmap?.error ?? unreachable;
+  // An outside total in US dollars stands on its own beside any map. One in
+  // a source's own intensity only means something beside that source's map,
+  // so it is used only where that map is what `heat` is.
+  const outsideTotals = reply?.totals && !reply.totals.estimated ? reply.totals : null;
+  const usdTotals = outsideTotals !== null && outsideTotals.unit === "usd" ? outsideTotals : null;
+
+  if (!market || coin === null) return { ...base, heat, state: localState, source: PLAIN_ESTIMATE, extras: null, ...asEstimate() };
   if (!askable) {
     return {
       ...base,
@@ -499,6 +659,7 @@ export function useLiquidationHeat(
       state: localState,
       source: estimateBecause(`CoinGlass was not asked: ${coin} is not a plain coin symbol`),
       extras: null,
+      ...asEstimate(),
     };
   }
   // Nothing is known for this selection yet. A caller that will draw
@@ -507,15 +668,51 @@ export function useLiquidationHeat(
   // draws the estimate keeps it, as it did before there was an outside source.
   if (reply === undefined) {
     return outsideHeat
-      ? { ...base, heat: null, state: "loading", source: CHECKING, extras: null }
-      : { ...base, heat, state: localState, source: PLAIN_ESTIMATE, extras: null };
+      ? {
+          ...base,
+          heat: null,
+          state: "loading",
+          source: CHECKING,
+          extras: null,
+          totals: modelTotals(undefined, null),
+          heatmap: modelFreshness(undefined, false),
+        }
+      : { ...base, heat, state: localState, source: PLAIN_ESTIMATE, extras: null, ...asEstimate() };
   }
   if (reply.source.kind === "coinglass" && reply.heat !== null) {
-    if (outsideHeat) return { ...base, heat: reply.heat, state: "ready", source: reply.source, extras: reply.extras };
+    if (outsideHeat) {
+      return {
+        ...base,
+        heat: reply.heat,
+        state: "ready",
+        source: reply.source,
+        extras: reply.extras,
+        totals: outsideTotals ?? modelTotals(totalsWhy, heat),
+        // readReply refuses an outside map without its freshness block, so
+        // the fallback here is unreachable; it exists for the type only.
+        heatmap: reply.heatmap ?? modelFreshness(heatWhy, false),
+      };
+    }
     // Served, but this caller cannot label it: the estimate, and the reason.
-    return { ...base, heat, state: localState, source: NOT_SHOWN, extras: null };
+    return {
+      ...base,
+      heat,
+      state: localState,
+      source: NOT_SHOWN,
+      extras: null,
+      totals: usdTotals ?? modelTotals(totalsWhy, heat),
+      heatmap: modelFreshness(heatWhy, heat !== null),
+    };
   }
   // CoinGlass is not serving this selection: the one estimate there is —
   // Hyperliquid testnet, whichever exchange was picked — with the reason.
-  return { ...base, heat, state: localState, source: reply.source, extras: null };
+  return {
+    ...base,
+    heat,
+    state: localState,
+    source: reply.source,
+    extras: null,
+    totals: usdTotals ?? modelTotals(totalsWhy, heat),
+    heatmap: modelFreshness(heatWhy, heat !== null),
+  };
 }
