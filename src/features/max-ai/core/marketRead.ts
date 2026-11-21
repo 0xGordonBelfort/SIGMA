@@ -11,13 +11,24 @@
 //
 // The user's stop loss is NOT a signal here and must not become one: it is
 // risk management, one of the seven checks, and says nothing about the
-// market.
+// market. Nothing in this file takes a stop as an input.
+//
+// Fear and Greed is read AGAINST the crowd (founder, 2026-11-21): fear leans
+// up and greed leans down, and every sentence it prints says so.
+//
+// confluenceFor() measures the same seven signals against the SIDE on a
+// ticket: the figure the ticket's wheel shows. With a target on the ticket's
+// side of the entry, the liquidation signal is measured along the path from
+// the entry to that target. That path-aware read is for the wheel only: the
+// market's own lean (the badge, the Confluences summary) is the read WITHOUT
+// a path, so a user's take-profit can never move "what the market leans".
 //
 // It is separate from the seven-check confidence figure, which grades the
 // user's own risk plan. Nothing here changes PASS / NO TRADE.
 import type { Bar, Detection } from "../types";
 import type { FearGreed, LiquidationMap, PredictionFeed, PredictionMarket } from "./analysisTypes";
 import { ema, last, macd, rsi } from "./indicators";
+import { HEAVIER_RATIO, formatLiquidationUsd } from "./liquidation";
 
 export type Lean = "up" | "down" | "neutral";
 
@@ -50,10 +61,11 @@ export interface MarketRead {
  *  and Greed is heavy but strictly below them. Listed in the order the
  *  signals are returned and drawn: by weight, descending. */
 export const READ_WEIGHTS = { liquidation: 30, feargreed: 20, trend: 15, macd: 10, pattern: 10, sentiment: 10, rsi: 5 } as const;
-/** Fear and Greed (0–100) above this leans up, as greed. */
-export const FEAR_GREED_UP = 55;
-/** Fear and Greed below this leans down, as fear. */
-export const FEAR_GREED_DOWN = 45;
+/** Fear and Greed (0–100) above this is greed. Read against the crowd, so it
+ *  leans DOWN. */
+export const FEAR_GREED_GREED = 55;
+/** Fear and Greed below this is fear. Read against the crowd, so it leans UP. */
+export const FEAR_GREED_FEAR = 45;
 /** At or above this, and at or below FEAR_GREED_STRETCHED_LOW, the reading
  *  is named as historically stretched. */
 export const FEAR_GREED_STRETCHED_HIGH = 75;
@@ -67,7 +79,7 @@ export const RSI_HIGH = 70;
 export const RSI_LOW = 30;
 
 export const READ_DEFINITION =
-  "Seven market signals combined with fixed weights: liquidation estimate 30, Fear and Greed 20, trend 15, MACD 10, chart pattern 10, prediction markets 10, RSI 5. The weights are a design choice, not a measured edge. A description of current conditions, not a forecast and not a trade call.";
+  "Seven market signals combined with fixed weights: liquidation estimate 30, Fear and Greed 20, trend 15, MACD 10, chart pattern 10, prediction markets 10, RSI 5. Fear and Greed is read as a contrarian signal: fear leans up and greed leans down. The weights are a design choice, not a measured edge. A description of current conditions, not a forecast and not a trade call.";
 
 const fix = (n: number, d = 1) => n.toFixed(d);
 
@@ -123,13 +135,13 @@ export function readSentiment(predictions: PredictionFeed | null | undefined): {
   return { lean, detail: `${move}${m.leanRule ? ` ${m.leanRule}` : ""}${net === 0 ? " Markets with a rule moved both ways and cancel out." : ""}` };
 }
 
-/** The Fear and Greed signal. The index is read as a sentiment gauge: above
- *  FEAR_GREED_UP (55) leans up (greed), below FEAR_GREED_DOWN (45) leans
- *  down (fear), 45–55 is neutral. At 75 or above and at 25 or below the
- *  detail adds that the reading is historically stretched; that does NOT
- *  flip the lean, the same treatment the RSI signal gets. `lean` is null
- *  when the index is absent or not a number from 0 to 100 — no data, which
- *  is not the same as neutral. */
+/** The Fear and Greed signal, read AGAINST the crowd: below FEAR_GREED_FEAR
+ *  (45, fear) leans UP, above FEAR_GREED_GREED (55, greed) leans DOWN, 45–55
+ *  is neutral. At 25 or below and at 75 or above the detail names the
+ *  reading as historically stretched. Whenever it leans, the sentence states
+ *  the contrarian rule, so a reader who sees "Extreme Fear" beside "leans up"
+ *  is told why. `lean` is null when the index is absent or not a number from
+ *  0 to 100 — no data, which is not the same as neutral. */
 export function readFearGreedSignal(fearGreed: FearGreed | null | undefined): { lean: Lean | null; detail: string } {
   if (fearGreed == null || !Number.isFinite(fearGreed.value) || fearGreed.value < 0 || fearGreed.value > 100) {
     return { lean: null, detail: "Fear and Greed is not connected on this surface." };
@@ -138,10 +150,85 @@ export function readFearGreedSignal(fearGreed: FearGreed | null | undefined): { 
   // disagree (44.6 would otherwise lean down while the text says 45).
   const v = Math.round(fearGreed.value);
   const stretched = v >= FEAR_GREED_STRETCHED_HIGH || v <= FEAR_GREED_STRETCHED_LOW;
+  const lean: Lean = v < FEAR_GREED_FEAR ? "up" : v > FEAR_GREED_GREED ? "down" : "neutral";
   return {
-    lean: v > FEAR_GREED_UP ? "up" : v < FEAR_GREED_DOWN ? "down" : "neutral",
-    detail: `Fear and Greed is ${fix(v, 0)} (${fearGreed.label})${stretched ? ", historically stretched" : ""}.`,
+    lean,
+    detail: `Fear and Greed is ${fix(v, 0)} (${fearGreed.label})${stretched ? ", historically stretched" : ""}.${
+      lean === "neutral" ? "" : ` Read against the crowd: leans ${lean}.`
+    }`,
   };
+}
+
+/** The liquidation signal measured ALONG THE PATH from an entry to a target:
+ *  the estimated notional of clusters priced between the two (inclusive),
+ *  against the notional the same distance on the other side of the entry.
+ *  More on the path than behind leans toward the target, less leans away,
+ *  and inside the model's own noise band (HEAVIER_RATIO, the band the
+ *  whole-window reading uses) it is neutral.
+ *
+ *  Returns null — the caller then keeps the whole-window reading — when:
+ *   • the path has no length or is not a pair of positive prices;
+ *   • the entry, the target or the mirror of the target behind the entry lies
+ *     OUTSIDE the band the estimate covers (markPx ± windowPct). The map has
+ *     no clusters out there, so a span reaching past the band would be
+ *     compared against a side the model never looked at. This is also what
+ *     keeps a half-typed target ("5" on the way to "58000") from being read
+ *     as a path;
+ *   • the map has no cluster in either span.
+ *  It does not know the ticket's side: whether a target is on the right side
+ *  of the entry for a buy or a sell is the caller's question (pathForTicket). */
+export function readLiquidationPath(
+  map: LiquidationMap,
+  path: { entry: number; target: number }
+): { lean: Lean; detail: string; onPathUsd: number; behindUsd: number } | null {
+  const { entry, target } = path;
+  if (!Number.isFinite(entry) || !Number.isFinite(target) || entry <= 0 || target <= 0 || entry === target) return null;
+  const distance = Math.abs(target - entry);
+  const up = target > entry;
+  const mirror = up ? entry - distance : entry + distance;
+  // A hair of slack so a target typed exactly on the band's edge is inside.
+  const slack = map.markPx * 1e-9;
+  const low = map.markPx * (1 - map.windowPct / 100) - slack;
+  const high = map.markPx * (1 + map.windowPct / 100) + slack;
+  if (!(low < high) || [entry, target, mirror].some((p) => p < low || p > high)) return null;
+  let onPathUsd = 0;
+  let behindUsd = 0;
+  for (const c of map.clusters) {
+    if (!Number.isFinite(c.usd) || c.usd <= 0) continue;
+    const offset = up ? c.price - entry : entry - c.price;
+    if (offset >= 0 && offset <= distance) onPathUsd += c.usd;
+    // A cluster exactly at the entry is on the path, not also behind it.
+    else if (offset < 0 && -offset <= distance) behindUsd += c.usd;
+  }
+  if (onPathUsd === 0 && behindUsd === 0) return null;
+  const toward: Lean = up ? "up" : "down";
+  const away: Lean = up ? "down" : "up";
+  const lean: Lean =
+    onPathUsd > behindUsd * HEAVIER_RATIO ? toward : behindUsd > onPathUsd * HEAVIER_RATIO ? away : "neutral";
+  // An empty span is "none estimated", never "$0": this is a model's
+  // estimate, and a printed zero would read as a measured one.
+  const detail =
+    onPathUsd === 0
+      ? `No estimated liquidation levels sit between the entry and the target, against an estimated ${formatLiquidationUsd(behindUsd)} the same distance the other way.`
+      : `An estimated ${formatLiquidationUsd(onPathUsd)} of liquidation levels sits between the entry and the target, against ${
+          behindUsd === 0 ? "none estimated" : formatLiquidationUsd(behindUsd)
+        } the same distance the other way.`;
+  return { lean, onPathUsd, behindUsd, detail };
+}
+
+/** The path a TICKET hands to readMarket, or undefined when there is none to
+ *  read. A target only makes a path when it is on the ticket's own side of
+ *  the entry: above it for a buy, below it for a sell. A target on the wrong
+ *  side (a dropped digit, or one still being typed) is not a path, and the
+ *  whole-window reading stands. The stop loss is not a parameter on purpose. */
+export function pathForTicket(
+  side: "buy" | "sell",
+  entry: number | null | undefined,
+  target: number | null | undefined
+): { entry: number; target: number } | undefined {
+  if (entry == null || target == null || !Number.isFinite(entry) || !Number.isFinite(target) || entry <= 0 || target <= 0) return undefined;
+  if (side === "buy" ? target <= entry : target >= entry) return undefined;
+  return { entry, target };
 }
 
 export function readMarket(input: {
@@ -154,6 +241,11 @@ export function readMarket(input: {
   /** The crypto Fear and Greed index. Omitted or null: that signal has no
    *  data and carries nothing; every other signal is unaffected. */
   fearGreed?: FearGreed | null;
+  /** The ticket's entry and, when the user has typed one, its target. With a
+   *  target the liquidation signal is measured along that path; without one
+   *  (or when omitted) it is the whole-window reading. A stop is deliberately
+   *  not part of this: it is risk management, not a market signal. */
+  path?: { entry: number; target: number | null };
 }): MarketRead {
   const closes = input.bars.map((b) => b.close);
   const e21 = last(ema(closes, 21));
@@ -169,6 +261,10 @@ export function readMarket(input: {
   const isForming = (d: Detection) => (d as { state?: string }).state === "forming";
   const sentiment = readSentiment(input.predictions);
   const mood = readFearGreedSignal(input.fearGreed);
+  const onPath =
+    liq != null && input.path != null && input.path.target != null
+      ? readLiquidationPath(liq, { entry: input.path.entry, target: input.path.target })
+      : null;
   const pattern = (input.detections ?? [])
     .filter((d) => d.outline.length > 0)
     .sort((a, b) => b.confidence - a.confidence)[0];
@@ -181,10 +277,14 @@ export function readMarket(input: {
       estimated: true,
       // The larger pool is where forced orders would be largest. A heavier
       // LONG pool sits below price, so the lean is down, and the reverse.
-      lean: liq == null ? null : liq.heavier === "long" ? "down" : liq.heavier === "short" ? "up" : "neutral",
+      // With an entry and a target the same estimate is read along that path
+      // instead (readLiquidationPath).
+      lean: liq == null ? null : onPath ? onPath.lean : liq.heavier === "long" ? "down" : liq.heavier === "short" ? "up" : "neutral",
       detail:
         liq == null
           ? "No estimate for this market."
+          : onPath
+            ? onPath.detail
           : liq.heavier === "balanced"
             ? "Estimated liquidation pools above and below price are similar in size."
             : `The larger estimated liquidation pool sits ${liq.heavier === "long" ? "below" : "above"} price${
@@ -289,4 +389,60 @@ export function readMarket(input: {
             ? "Signals lean down"
             : "Signals are mixed",
   };
+}
+
+export const CONFLUENCE_DEFINITION =
+  "How much of the weighted signal set agrees with the side on your ticket. Not a win probability and not a forecast.";
+
+/** At or above this the confluence score is drawn green; at or below
+ *  CONFLUENCE_LOW, rose; between them, neutral grey. */
+export const CONFLUENCE_HIGH = 60;
+export const CONFLUENCE_LOW = 40;
+
+export interface Confluence {
+  /** 0–100, or null when no signal has data. */
+  score: number | null;
+  /** Weight of the signals leaning the ticket's way. */
+  withSide: number;
+  /** Weight of the signals leaning the other way. */
+  against: number;
+  /** Weight of the signals that have data and lean neither way. */
+  neutral: number;
+  /** withSide + against + neutral: the weight that had data. */
+  coverage: number;
+}
+
+/** THE CONFLUENCE SCORE: the market read measured against a ticket's side.
+ *  Over the signals that have data (lean !== null):
+ *    withSide = weight leaning the ticket's way (up for a buy, down for a sell)
+ *    against  = weight leaning the other way
+ *    neutral  = weight leaning neither way
+ *    score    = round(100 × (withSide + 0.5 × neutral) / (withSide + against + neutral))
+ *  So every signal agreeing reads 100, every one opposing reads 0, and an
+ *  even split or an all-neutral read is 50. A signal with no data is left out
+ *  of both halves, so a missing source cannot pull the figure either way.
+ *  ROUNDING: an exact half rounds TOWARD 50 (2.5 → 3, 97.5 → 97), so a buy
+ *  and a sell on the same read always sum to exactly 100; rounding both
+ *  halves up would print 3 and 98. Done on whole numbers (the weights are
+ *  integers) so no float can land a hair either side of the half.
+ *  It takes the read and the side and NOTHING else from the ticket: the size
+ *  and the stop loss cannot move it (they belong to the risk checks). */
+export function confluenceFor(read: MarketRead, side: "buy" | "sell"): Confluence {
+  const want: Lean = side === "buy" ? "up" : "down";
+  let withSide = 0;
+  let against = 0;
+  let neutral = 0;
+  for (const f of read.factors) {
+    if (f.lean == null) continue;
+    if (f.lean === "neutral") neutral += f.weight;
+    else if (f.lean === want) withSide += f.weight;
+    else against += f.weight;
+  }
+  const coverage = withSide + against + neutral;
+  // score = num / den, with num and den whole numbers.
+  const num = 100 * (2 * withSide + neutral);
+  const den = 2 * coverage;
+  const score =
+    coverage > 0 ? (withSide > against ? Math.ceil((2 * num - den) / (2 * den)) : Math.floor((2 * num + den) / (2 * den))) : null;
+  return { score, withSide, against, neutral, coverage };
 }

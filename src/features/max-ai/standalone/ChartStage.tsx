@@ -7,6 +7,12 @@
 // the legacy `indicators` prop is then ignored. The tools belong to the base
 // chart: they must never depend on whether the overlay is on, or on who is
 // looking.
+//
+// `liveMode` / `livePrice` make the chart tick (MaxChart) and `fills` draws the
+// reader's own filled trades on the price pane (FillDots). All three are
+// optional, and a caller that passes none of them gets the chart exactly as it
+// was before they existed. The fills are the reader's account, not analysis:
+// they are drawn whether the overlay is on or off.
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle, CandlestickChart } from "lucide-react";
@@ -16,6 +22,11 @@ import { useMaxAi } from "../core/MaxAiProvider";
 import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
 import { CHART_TOOL_MIN_BARS, ChartTools, useChartTools } from "./ChartTools";
+import { FillDots, type ChartFill, type Rect } from "./FillDots";
+
+/** The chart-tools button's corner (it sits 8px in, 28px tall), which a fill
+ *  dot must not slide under. */
+const TOOLS_CORNER: Rect[] = [{ x: 0, y: 0, w: 62, h: 40 }];
 
 const MaxChart = dynamic(() => import("./MaxChart"), { ssr: false });
 
@@ -26,8 +37,24 @@ export function ChartStage({
   tools = false,
   compact = false,
   onRetry,
+  liveMode,
+  livePrice,
+  fills,
+  fillUnit,
   children,
 }: {
+  /** The LIVE timeframe is selected (the bars are then one-minute candles):
+   *  the last candle, or the line's end, follows `livePrice`. */
+  liveMode?: boolean;
+  /** The latest live price. Read only while `liveMode` is on; null or absent
+   *  when there is no live feed, and the candles are then shown as delivered. */
+  livePrice?: number | null;
+  /** The reader's filled trades on this market, drawn as dots on the candles
+   *  that contain them. */
+  fills?: ChartFill[];
+  /** What a fill's size counts ("BTC"), for the dot's readout. Optional: the
+   *  size is shown bare without it. */
+  fillUnit?: string;
   bars: Bar[];
   state?: "ready" | "loading" | "empty" | "error";
   /** Legacy EMA toggles, owned by the caller. Ignored when `tools` is on. */
@@ -43,6 +70,10 @@ export function ChartStage({
   const { enabled, selected } = useMaxAi();
   const zonePrices = enabled && selected ? selected.zones.flatMap((z) => [z.low, z.high]) : [];
   const toolState = useChartTools(tools);
+  const dots = (avoid?: Rect[]) =>
+    fills && fills.length > 0 ? (
+      <FillDots adapter={adapter} bars={bars} fills={fills} unit={fillUnit} avoid={avoid} />
+    ) : null;
 
   if (state === "loading")
     return (
@@ -94,12 +125,20 @@ export function ChartStage({
         <MaxChart
           bars={bars}
           tools={drawn}
+          view={toolState.view}
+          liveMode={liveMode}
+          livePrice={livePrice}
           showTimeAxis={!compact}
           includePrices={zonePrices}
           onAdapter={setAdapter}
           // Inside the price pane, so the overlay never spills onto the RSI /
           // MACD panes and its box is the box the adapter measures.
-          overlay={<OverlayLayer adapter={adapter} compact={compact} />}
+          overlay={
+            <>
+              <OverlayLayer adapter={adapter} compact={compact} />
+              {dots(TOOLS_CORNER)}
+            </>
+          }
         />
         <ChartTools barCount={bars.length} />
         {children?.(adapter)}
@@ -116,8 +155,12 @@ export function ChartStage({
         showTimeAxis={!compact}
         includePrices={zonePrices}
         onAdapter={setAdapter}
+        liveMode={liveMode}
+        livePrice={livePrice}
       />
       <OverlayLayer adapter={adapter} compact={compact} />
+      {/* No panes on this path, so the stage's box is the price pane's. */}
+      {dots()}
       {children?.(adapter)}
     </>
   );

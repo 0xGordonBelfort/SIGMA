@@ -12,12 +12,16 @@
 // with the themed `ink-*` scale, and this chart lives outside the themed app
 // shell. The look is re-created here in literal house hex instead.
 //
+// The menu's first row is the Candles | Line choice: how the price itself is
+// drawn is a property of the base chart like the tools are, so it is stored
+// with them and every chart on the page shows the same one.
+//
 // This file must never: read or name the analysis layer (the tools belong to
 // the base chart and work with it on or off, for anyone), draw anything on the
 // chart itself (MaxChart does that), touch storage during render, or offer a
 // tool the chart cannot draw from the candles it holds.
 import { useCallback, useEffect, useId, useRef, useSyncExternalStore } from "react";
-import { ChevronDown, SlidersHorizontal } from "lucide-react";
+import { CandlestickChart, ChevronDown, LineChart, SlidersHorizontal } from "lucide-react";
 import { cn } from "../host";
 
 /** In the order the menu reads. Colours are the lines' own: the three EMAs use
@@ -45,9 +49,18 @@ export const CHART_TOOL_MIN_BARS: Record<ChartToolKey, number> = {
   volume: 1,
 };
 
+/** How the price is drawn: one candle per interval, or a line through the
+ *  closes. */
+export const CHART_VIEWS = [
+  { key: "candles", label: "Candles", Icon: CandlestickChart },
+  { key: "line", label: "Line", Icon: LineChart },
+] as const;
+export type ChartView = (typeof CHART_VIEWS)[number]["key"];
+
 export interface ChartToolsState {
   expanded: boolean;
   tools: ChartToolKey[];
+  view: ChartView;
 }
 
 export const CHART_TOOLS_STORAGE_KEY = "sigma:perps:chart-tools:v1";
@@ -55,6 +68,7 @@ export const CHART_TOOLS_STORAGE_KEY = "sigma:perps:chart-tools:v1";
 export const DEFAULT_CHART_TOOLS: ChartToolsState = Object.freeze({
   expanded: false,
   tools: ["volume"] as ChartToolKey[],
+  view: "candles",
 });
 
 const KNOWN = new Set<string>(CHART_TOOLS.map((t) => t.key));
@@ -71,11 +85,13 @@ export function parseStoredChartTools(raw: string | null | undefined): ChartTool
     return DEFAULT_CHART_TOOLS;
   }
   if (typeof v !== "object" || v === null || Array.isArray(v)) return DEFAULT_CHART_TOOLS;
-  const o = v as { expanded?: unknown; tools?: unknown };
+  const o = v as { expanded?: unknown; tools?: unknown; view?: unknown };
   const expanded = typeof o.expanded === "boolean" ? o.expanded : DEFAULT_CHART_TOOLS.expanded;
-  if (!Array.isArray(o.tools)) return { expanded, tools: DEFAULT_CHART_TOOLS.tools };
+  // Entries written before the view existed simply lack it: candles, as then.
+  const view: ChartView = o.view === "line" ? "line" : DEFAULT_CHART_TOOLS.view;
+  if (!Array.isArray(o.tools)) return { expanded, tools: DEFAULT_CHART_TOOLS.tools, view };
   const picked = new Set(o.tools.filter((k): k is string => typeof k === "string" && KNOWN.has(k)));
-  return { expanded, tools: CHART_TOOLS.map((t) => t.key).filter((k) => picked.has(k)) };
+  return { expanded, tools: CHART_TOOLS.map((t) => t.key).filter((k) => picked.has(k)), view };
 }
 
 // ── One small store, so every chart on the page shows the same choice ───────
@@ -137,7 +153,7 @@ export function ChartTools({
   barCount: number;
   className?: string;
 }) {
-  const { expanded, tools } = useChartTools();
+  const { expanded, tools, view } = useChartTools();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const groupId = useId();
@@ -149,6 +165,11 @@ export function ChartTools({
     if (on.has(key)) on.delete(key);
     else on.add(key);
     writeState({ ...cur, tools: CHART_TOOLS.map((t) => t.key).filter((k) => on.has(k)) });
+  }, []);
+
+  const setView = useCallback((next: ChartView) => {
+    const cur = readState();
+    if (cur.view !== next) writeState({ ...cur, view: next });
   }, []);
 
   // A press anywhere outside closes the menu, as on Sigma's other charts —
@@ -207,6 +228,34 @@ export function ChartTools({
           aria-label="Chart tools"
           className="absolute left-0 top-full mt-1 flex w-max min-w-[168px] max-w-[calc(100vw-2rem)] animate-sigma-overlay-in flex-col gap-0.5 rounded-xl border border-[#232723] bg-[#0e100e]/95 p-1 shadow-xl shadow-black/60 backdrop-blur-sm"
         >
+          {/* Two pressed-state buttons rather than one switch: both names stay
+              readable, and the pressed one is marked by fill, weight and
+              aria-pressed, not by colour alone. */}
+          <div
+            role="group"
+            aria-label="Price drawn as"
+            className="mb-0.5 flex gap-0.5 border-b border-[#232723] pb-1"
+          >
+            {CHART_VIEWS.map(({ key, label, Icon }) => {
+              const on = view === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => setView(key)}
+                  className={cn(
+                    "flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-bold transition",
+                    on ? "bg-[#1e221e] text-white" : "text-[#8b938b] hover:bg-[#151815] hover:text-white",
+                    FOCUS
+                  )}
+                >
+                  <Icon size={13} aria-hidden />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
           {offered.map((t) => {
             const on = tools.includes(t.key);
             return (

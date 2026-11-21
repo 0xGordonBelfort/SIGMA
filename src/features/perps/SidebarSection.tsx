@@ -5,9 +5,9 @@
 // drawn) and it never reads storage during render, so the server and the
 // first client paint agree.
 // It also holds the few class recipes and the focus helper that every file in
-// the column shares, so the column's warm charcoal (columnTheme.ts) is written
-// once: nothing in the right column may fall back to the house green-black
-// surfaces (#0e100e / #151815 / #232723 / #1e221e).
+// the column shares, so the column's surfaces are written once. They are the
+// house two-tone ones (#0e100e / #151815 / #232723 / #1e221e), the same as
+// the rest of the tab: a warm charcoal was tried and reverted (columnTheme.ts).
 import { useCallback, useId, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
@@ -19,11 +19,11 @@ export const SECTION_TITLE = "text-[12px] font-bold uppercase tracking-[0.08em] 
 /** The focus ring every control in the column shows for keyboard users. */
 export const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
 
-/** The house INPUT (max-ai/tokens.ts) on the column's charcoal: same shape and
- *  text, COLUMN.tile behind it and COLUMN.border around it. */
+/** The house INPUT (max-ai/tokens.ts) for the column: same shape and text,
+ *  COLUMN.tile behind it and COLUMN.border around it. */
 export const COLUMN_INPUT =
   "h-9 w-full rounded-lg border border-[#232723] bg-[#1e221e] px-2.5 text-[13px] tabular-nums text-white placeholder:text-[#8b938b] focus:border-green-400/50 focus:outline-none";
-/** The house PILL_TRACK / PILL_ON on the column's charcoal. */
+/** The house PILL_TRACK / PILL_ON for the column. */
 export const COLUMN_PILL_TRACK =
   "inline-flex items-center gap-1 rounded-xl border border-[#232723] bg-[#0e100e] p-1";
 export const COLUMN_PILL_ON = "bg-[#232723] text-white";

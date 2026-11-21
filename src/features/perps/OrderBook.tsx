@@ -4,7 +4,7 @@
 // spread between them. Read-only — a row is not a button and it must never
 // fill the ticket or send anything. With no book it shows a skeleton or a
 // plain "no resting orders" line, never an invented level. Its surfaces are the
-// right column's warm charcoal (columnTheme.ts), never the house green-black.
+// house ones, the same as the rest of the tab (columnTheme.ts).
 import { cn } from "@/features/max-ai/host";
 import { MICRO } from "@/features/max-ai/tokens";
 import { SECTION_TITLE } from "./SidebarSection";

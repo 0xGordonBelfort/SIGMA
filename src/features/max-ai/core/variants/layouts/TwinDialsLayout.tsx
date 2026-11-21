@@ -677,6 +677,9 @@ function SignalsList({
               >
                 {f.detail}
               </p>
+              {/* The publisher's credit, right under the number it credits
+                  (as MarketReadPanel prints it). */}
+              {f.source && <p className="text-[10px] font-semibold text-[#8b938b]">{f.source}</p>}
               <p className="mt-0.5 text-[10px] tabular-nums text-[#8b938b]">
                 Signal {n + 1} of {read.factors.length} · {leanWord(f.lean)} · {f.lean == null ? 0 : f.weight} of{" "}
                 {f.weight} weight

@@ -476,7 +476,7 @@ async function main() {
   );
   check(
     "definition: lists the seven weights and says what it is not",
-    ["30", "20", "15", "prediction markets 10", "design choice", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
+    ["30", "20", "15", "prediction markets 10", "contrarian", "design choice", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
     READ_DEFINITION
   );
 

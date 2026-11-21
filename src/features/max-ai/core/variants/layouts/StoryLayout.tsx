@@ -284,6 +284,9 @@ function SignalRow({ factor, compact }: { factor: ReadFactor; compact: boolean }
           <span className="tabular-nums text-[#646c64]">Weight {factor.weight}% · </span>
           {factor.detail}
         </span>
+        {/* The publisher's credit, on its own line right under the number
+            it credits (as MarketReadPanel prints it). */}
+        {factor.source && <span className="block text-[10px] font-semibold text-[#8b938b]">{factor.source}</span>}
       </span>
     </li>
   );

@@ -1,16 +1,22 @@
 "use client";
 // Perps order ticket, and the ONE place the pre-trade analysis is computed.
 //   • usePerpsAnalysis() turns the ticket fields into the draft, runs the
-//     seven-check result once and mounts the live-price / liquidation / volume
-//     hooks once. The ticket's confidence wheel and risk emblem and the
-//     advanced section the ticket opens all read that same object, so they
-//     can never disagree — and they work with the advanced section closed,
-//     because the hooks live here and not inside it.
-//   • The card reads, top to bottom: the top row (risk emblem, confidence
+//     seven-check result once and mounts the liquidation / volume hooks once
+//     (the live price is mounted by the tab and handed in). The ticket's
+//     confluence wheel and risk emblem and the advanced section the ticket
+//     opens all read that same object, so they can never disagree — and they
+//     work with the advanced section closed, because the hooks live here and
+//     not inside it.
+//   • TWO SEPARATE FIGURES: the wheel is the CONFLUENCE score — the market
+//     read measured against the ticket's side, from the entry (and the target
+//     when there is one on the ticket's side of it). The market-read badge is
+//     the market's OWN read and never takes the ticket's path. The risk checks (stop loss, 2:1, size risk, …) are
+//     behind the emblem only. The stop loss and the size reach the checks and
+//     never the read.
+//   • The card reads, top to bottom: the top row (risk emblem, confluence
 //     wheel, market-read badge above the Max AI switch), the high-risk notice,
 //     the advanced section the switch opens, the ticket controls, the Trade
-//     row (Trade + the quick-buy bolt), the size chips, the result line and
-//     the line saying what Trade does.
+//     row (Trade + the quick-buy bolt), the size chips and the result line.
 //   • PerpsTicket computes and rounds an order and sends it through ONE
 //     function, trade(). There is no review screen and no confirmation step
 //     (founder, 2026-11-20): one click on Trade sends. Whether it CAN send
@@ -44,7 +50,8 @@
 // controls, Trade, the chips and the result line work exactly as for a
 // subscriber: perps trading stays free.
 // User-facing copy here never names the venue; it does say "test network".
-// Surfaces are the right column's warm charcoal (columnTheme.ts).
+// Surfaces are the house ones, the same as the rest of the tab
+// (columnTheme.ts).
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Zap } from "lucide-react";
@@ -66,14 +73,14 @@ import {
 } from "./config";
 import type { Book, PerpMarket } from "./hl/client";
 import type { Testnet } from "./useTestnet";
-import { readMarket } from "@/features/max-ai/core/marketRead";
+import { pathForTicket, readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
 import { toMarketEvents } from "@/features/max-ai/macro/fomc";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { MacroFeed } from "@/features/max-ai/core/analysisTypes";
 import { useLiquidationHeat } from "./useLiquidationHeat";
 import { useLiquidationMap } from "./useLiquidationMap";
 import { useVolumeRead } from "./useVolumeRead";
-import { useLivePrice } from "./useLivePrice";
+import type { LivePriceFeed } from "./useLivePrice";
 import { roundPrice, roundSize } from "./hl/rounding";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { SoftWarnings } from "@/features/max-ai/core/variants/parts";
@@ -178,11 +185,23 @@ export interface PerpsAnalysis {
   /** Ready to pass to <PreTradeCheck analysis>. `heat` is the whole return of
    *  useLiquidationHeat, so fields added to it flow through untouched. */
   analysis: AnalysisInput;
+  /** True while an input of the market read is still arriving (the candles,
+   *  the liquidation estimate or the macro feed). The confluence wheel shows
+   *  its loader for this, when the ticket has an entry. */
+  readPending: boolean;
+  /** The read the confluence WHEEL scores. `analysis.read` is the market's
+   *  own read (the badge, the Confluences section); this one measures the
+   *  liquidation signal along the ticket's entry-to-target path when the
+   *  ticket has a target on its own side of the entry, and is otherwise the
+   *  very same object as `analysis.read`. */
+  confluenceRead: MarketRead;
 }
 
 /** Owns the draft and all derived analysis for the ticket. Call it ONCE per
  *  market (the caller is keyed by market, so a switch remounts it): calling it
- *  twice would open two price sockets and could grade two different drafts. */
+ *  twice would run the liquidation hooks twice and could grade two different
+ *  drafts. The live price is NOT mounted here: the tab mounts useLivePrice
+ *  once per market (its main chart needs the same value) and passes it in. */
 export function usePerpsAnalysis({
   market,
   bars,
@@ -192,6 +211,8 @@ export function usePerpsAnalysis({
   book,
   ticket,
   equity,
+  live,
+  barsLoading = false,
 }: {
   market: PerpMarket;
   /** Live candles from the tab's own feed; the card's chart draws these. */
@@ -208,6 +229,10 @@ export function usePerpsAnalysis({
   /** The test wallet's account value, for the size-risk check. Null when
    *  there is no account: the check then reads "not checked". */
   equity: number | null;
+  /** The tab's single useLivePrice(market.coin) result. */
+  live: LivePriceFeed;
+  /** True while the tab's candles for this market are still loading. */
+  barsLoading?: boolean;
 }): PerpsAnalysis {
   const draft: TradeDraft = useMemo(
     () => ({
@@ -243,9 +268,9 @@ export function usePerpsAnalysis({
     () => runPreTradeCheck(draft, { bars, events, equity, book: bookSnap }),
     [draft, bars, events, equity, bookSnap]
   );
-  // The market side of the card: the tick-by-tick price, the ESTIMATED
-  // liquidation map and the weighted read. None of it changes the verdict.
-  const live = useLivePrice(market.coin);
+  // The market side of the card: the tick-by-tick price (from the tab), the
+  // ESTIMATED liquidation map and the weighted read. None of it changes the
+  // verdict.
   const liquidation = useLiquidationMap(market);
   // The same estimate over time, with its own range, and the market's volume
   // against its own average. Neither feeds the verdict or the market read.
@@ -253,6 +278,13 @@ export function usePerpsAnalysis({
   // reader of a dollar figure uses heat.estimate instead.
   const heat = useLiquidationHeat(market, { outsideHeat: true });
   const volume = useVolumeRead(market);
+  // TWO READS, on purpose.
+  // `read` is the MARKET's own read: no path, nothing from the ticket. The
+  // BULLISH / BEARISH badge, the Confluences summary and the signal list show
+  // this one, so a target the user types can never change what "the market
+  // leans" says.
+  const fearGreed = macro.feed?.fearGreed ?? null;
+  const predictions = macro.feed?.predictions ?? null;
   const read = useMemo(
     () =>
       readMarket({
@@ -261,11 +293,39 @@ export function usePerpsAnalysis({
         detections: patternsChecked ? detections : null,
         // The macro feed's sentiment index, when the feed carries one. Null
         // (feed not loaded, or no index in it) is "no data" to the read.
-        fearGreed: macro.feed?.fearGreed ?? null,
+        fearGreed,
+        // The prediction-market signal, from the same macro feed.
+        predictions,
       }),
-    [bars, liquidation.map, detections, patternsChecked, macro.feed]
+    [bars, liquidation.map, detections, patternsChecked, fearGreed, predictions]
+  );
+  // `confluenceRead` is the read the WHEEL scores: the same signals, with the
+  // liquidation signal measured along the ticket's path once there is a
+  // target ON THE TICKET'S SIDE of the entry (pathForTicket; a wrong-side or
+  // half-typed target is no path). Without one it IS `read` — same object.
+  // The entry is the one the ticket itself uses: the market's mark for a
+  // market ticket, NOT the tick-by-tick mid, which would re-run the read ten
+  // times a second and let a cluster beside the entry flicker the score.
+  // The stop loss is deliberately not handed over: it is risk management.
+  const pathEntry = draft.type === "market" ? market.markPx : draft.price;
+  const path = useMemo(() => pathForTicket(draft.side, pathEntry, draft.target), [draft.side, pathEntry, draft.target]);
+  const confluenceRead = useMemo(
+    () =>
+      path
+        ? readMarket({
+            bars,
+            liquidation: liquidation.map,
+            detections: patternsChecked ? detections : null,
+            fearGreed,
+            predictions,
+            path,
+          })
+        : read,
+    [read, path, bars, liquidation.map, detections, patternsChecked, fearGreed, predictions]
   );
   return {
+    confluenceRead,
+    readPending: barsLoading || liquidation.state === "loading" || macro.state === "loading",
     draft,
     check,
     chart: {
@@ -420,10 +480,10 @@ export function PerpsTicket({
     draft.size != null && entry != null ? roundSize(draft.size / entry, market.szDecimals) : null;
   const ready = draft.size != null && px != null && contracts != null && contracts > 0;
   const buy = ticket.side === "buy";
-  // A position to grade: a sendable ticket, OR an entry with both a stop and
-  // a target (levels filled in before a size is typed). Anything less gets
-  // the empty ring: a percentage for an empty ticket would grade nothing.
-  const graded = ready || (entry != null && draft.stop != null && draft.target != null);
+  // AN ENTRY is all the confluence wheel and the market-read badge need: a
+  // side (always set) plus a market order or a limit price. No size, stop or
+  // target. Without one the wheel is the empty ring.
+  const hasEntry = entry != null && entry > 0;
   const sendable = ready && canSend && !sending && !cooling;
   // Whether a size chip SENDS. Instant buy alone is not enough: with trading
   // halted or not enabled, or a limit ticket that has no valid price yet, a
@@ -514,9 +574,12 @@ export function PerpsTicket({
       <MaxAiTopRow
         className="mt-3"
         result={check}
-        graded={graded}
+        hasEntry={hasEntry}
+        side={ticket.side}
+        read={analysis.analysis.read}
+        confluenceRead={analysis.confluenceRead}
+        pending={analysis.readPending}
         subscribed={maxAiSubscribed}
-        lean={analysis.analysis.read.lean}
         advancedOpen={advancedOpen}
         onAdvancedToggle={() => {
           scrollToAdvanced.current = advancedDetached && !advancedStored;

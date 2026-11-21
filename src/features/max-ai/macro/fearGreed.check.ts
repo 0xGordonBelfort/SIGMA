@@ -171,7 +171,7 @@ async function main() {
   );
   check(
     "definition: lists the seven weights and says what it is not",
-    ["Seven", "liquidation estimate 30", "Fear and Greed 20", "trend 15", "MACD 10", "chart pattern 10", "prediction markets 10", "RSI 5", "design choice", "current conditions", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
+    ["Seven", "liquidation estimate 30", "Fear and Greed 20", "trend 15", "MACD 10", "chart pattern 10", "prediction markets 10", "RSI 5", "design choice", "contrarian", "fear leans up", "greed leans down", "current conditions", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
     READ_DEFINITION
   );
 
@@ -190,18 +190,22 @@ async function main() {
   check("tag: credited to its publisher and not marked as an estimate", row?.source === "via Alternative.me" && row.estimated === undefined && row.label === "Fear and Greed", `${row?.source}`);
 
   const cases: [number, string, string, string][] = [
-    [23, "Extreme Fear", "down", "Fear and Greed is 23 (Extreme Fear), historically stretched."],
-    [25, "Extreme Fear", "down", "Fear and Greed is 25 (Extreme Fear), historically stretched."],
-    [26, "Fear", "down", "Fear and Greed is 26 (Fear)."],
-    [44, "Fear", "down", "Fear and Greed is 44 (Fear)."],
+    // Read AGAINST the crowd: fear leans up, greed leans down, and the
+    // sentence says so whenever it leans. 24/25, 44/45, 55/56 and 75/76 are
+    // the edges of the stretched and the neutral bands.
+    [12, "Extreme Fear", "up", "Fear and Greed is 12 (Extreme Fear), historically stretched. Read against the crowd: leans up."],
+    [24, "Extreme Fear", "up", "Fear and Greed is 24 (Extreme Fear), historically stretched. Read against the crowd: leans up."],
+    [25, "Extreme Fear", "up", "Fear and Greed is 25 (Extreme Fear), historically stretched. Read against the crowd: leans up."],
+    [26, "Fear", "up", "Fear and Greed is 26 (Fear). Read against the crowd: leans up."],
+    [44, "Fear", "up", "Fear and Greed is 44 (Fear). Read against the crowd: leans up."],
     [45, "Fear", "neutral", "Fear and Greed is 45 (Fear)."],
     [50, "Neutral", "neutral", "Fear and Greed is 50 (Neutral)."],
     [55, "Greed", "neutral", "Fear and Greed is 55 (Greed)."],
-    [56, "Greed", "up", "Fear and Greed is 56 (Greed)."],
-    [61, "Greed", "up", "Fear and Greed is 61 (Greed)."],
-    [74, "Greed", "up", "Fear and Greed is 74 (Greed)."],
-    [75, "Extreme Greed", "up", "Fear and Greed is 75 (Extreme Greed), historically stretched."],
-    [80, "Extreme Greed", "up", "Fear and Greed is 80 (Extreme Greed), historically stretched."],
+    [56, "Greed", "down", "Fear and Greed is 56 (Greed). Read against the crowd: leans down."],
+    [61, "Greed", "down", "Fear and Greed is 61 (Greed). Read against the crowd: leans down."],
+    [74, "Greed", "down", "Fear and Greed is 74 (Greed). Read against the crowd: leans down."],
+    [75, "Extreme Greed", "down", "Fear and Greed is 75 (Extreme Greed), historically stretched. Read against the crowd: leans down."],
+    [76, "Extreme Greed", "down", "Fear and Greed is 76 (Extreme Greed), historically stretched. Read against the crowd: leans down."],
   ];
   for (const [value, label, lean, detail] of cases) {
     const f = signalOf(fg(value, label));
@@ -224,10 +228,10 @@ async function main() {
     six(without) === six(greedy) && six(without) === six(readMarket({ ...base, fearGreed: null })),
     without.factors.filter((f) => f.key !== "feargreed").map((f) => `${f.key} ${f.lean}`).join(", ")
   );
-  // A fearful index against a rising chart: the read moves by exactly the
-  // signal's weight and nothing else.
+  // Contrarian: against a rising chart a GREEDY index pulls the read down,
+  // and a fearful one agrees with the chart, so it cannot lower it.
   const fearful = readMarket({ ...base, fearGreed: fg(23, "Extreme Fear") });
-  check("score: a fearful index pulls a rising chart's read down", fearful.score < without.score && greedy.score === without.score, `${without.score} → ${fearful.score} (fear), ${greedy.score} (greed)`);
+  check("score: a greedy index pulls a rising chart's read down and a fearful one does not", greedy.score < without.score && fearful.score >= without.score, `${without.score} → ${greedy.score} (greed), ${fearful.score} (fear)`);
 
   // ── Against the module as it was before this signal ───────────────────
   const snapshotPath = process.env.MARKET_READ_SNAPSHOT;

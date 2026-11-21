@@ -13,11 +13,26 @@
 // answered by putting the pane back on the price pane's range, never by moving
 // the price pane.
 //
-// This file must never: recreate the price chart because a tool was toggled
-// (that would throw away the reader's pan and zoom and the overlay's adapter),
-// fit on a live tick, compute an indicator itself (core/indicators.ts is the
-// one implementation), or draw any analysis output — only candles and the
-// arithmetic of candles.
+// The price is drawn as candles or as a line through the closes (`view`). A
+// change of view replaces the SERIES on the same chart — the chart instance,
+// its adapter and the reader's visible range all stay.
+//
+// LIVE (`liveMode` with a finite `livePrice`): the last point is eased toward
+// the latest price in ONE requestAnimationFrame loop that talks to the series
+// with update() — never React state per frame, never setData per frame. The
+// loop stops while the tab is hidden and on unmount; a candle that has closed
+// is never repainted with a later price; a new `bars` array always wins; the
+// head snaps instead of easing after the tab was hidden. With `liveMode` off
+// `livePrice` is not read at all: every other timeframe moves only when its
+// candle feed does. Following the newest candle while the reader has not
+// panned away is the library's own right-edge tracking
+// (shiftVisibleRangeOnNewBar, on by default) and is not re-implemented here.
+//
+// This file must never: recreate the price chart because a tool or the view
+// was toggled (that would throw away the reader's pan and zoom and the
+// overlay's adapter), fit on a live tick, compute an indicator itself
+// (core/indicators.ts is the one implementation), or draw any analysis output
+// — only candles and the arithmetic of candles.
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   CrosshairMode,
@@ -25,6 +40,7 @@ import {
   createChart,
   type AutoscaleInfo,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type LogicalRange,
   type UTCTimestamp,
@@ -33,9 +49,17 @@ import type { Bar, ChartAdapter } from "../types";
 import { COLOR } from "../tokens";
 import { fmtPrice } from "../format";
 import { createLightweightAdapter } from "../adapters/lightweightCharts";
-import { alignedPoints, cleanBars, definedPoints } from "../core/chartLayers";
+import {
+  alignedPoints,
+  barInterval,
+  cleanBars,
+  definedPoints,
+  easeStep,
+  headSlot,
+  isForming,
+} from "../core/chartLayers";
 import { ema, last as lastDefined, macd, rsi } from "../core/indicators";
-import { CHART_TOOLS, type ChartToolKey } from "./ChartTools";
+import { CHART_TOOLS, type ChartToolKey, type ChartView } from "./ChartTools";
 
 /** The legacy toggle set (EMA 9 / EMA 21 under the chart). Kept as it was for
  *  the callers that still pass `indicators`; the full set is CHART_TOOLS. */
@@ -109,6 +133,10 @@ const paneOptions = (el: HTMLElement) => ({
 });
 
 type Charts = { main: IChartApi | null; rsi: IChartApi | null; macd: IChartApi | null };
+/** The price series, tagged so each update is given the shape it takes. */
+type MainSeries =
+  | { kind: "candles"; series: ISeriesApi<"Candlestick"> }
+  | { kind: "line"; series: ISeriesApi<"Line"> };
 
 export default function MaxChart({
   bars,
@@ -119,7 +147,16 @@ export default function MaxChart({
   includePrices,
   overlay,
   onAdapter,
+  view = "candles",
+  liveMode = false,
+  livePrice,
 }: {
+  /** Candles, or a line through the closes. */
+  view?: ChartView;
+  /** The LIVE timeframe is selected: the last point follows `livePrice`. */
+  liveMode?: boolean;
+  /** Latest live price. Read only while `liveMode` is on. */
+  livePrice?: number | null;
   /** Prices the y-axis must keep in view — the selected detection's zones,
    *  which usually project beyond the candles. */
   includePrices?: number[];
@@ -140,7 +177,25 @@ export default function MaxChart({
   const rsiWrapRef = useRef<HTMLDivElement | null>(null);
   const macdWrapRef = useRef<HTMLDivElement | null>(null);
   const charts = useRef<Charts>({ main: null, rsi: null, macd: null });
-  const priceRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  /** The same series as mainRef, for the adapter (which only measures). */
+  const priceRef = useRef<ISeriesApi<"Candlestick"> | ISeriesApi<"Line"> | null>(null);
+  const mainRef = useRef<MainSeries | null>(null);
+  /** The reader's range across a change of view (the series are replaced). */
+  const keepRangeRef = useRef<LogicalRange | null>(null);
+  // The live head. Refs, not state: they change on every frame.
+  const targetRef = useRef<number | null>(null);
+  const easedRef = useRef<number | null>(null);
+  const paintedRef = useRef<number | null>(null);
+  /** High / low of the forming candle as the head has stretched them. */
+  const wickRef = useRef<{ high: number; low: number } | null>(null);
+  /** The time slot the line's head point sits in (it may be one past the
+   *  last delivered candle — see headSlot). */
+  const headTimeRef = useRef<number | null>(null);
+  /** Points on the line series, the head's extra slot included (0 = none set).
+   *  Lets setMainData see that it is about to take a point away. */
+  const linePointsRef = useRef(0);
+  /** The live price as its own line, while the last candle is closed. */
+  const liveLineRef = useRef<IPriceLine | null>(null);
   const volRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const emaRef = useRef<Partial<Record<ChartToolKey, ISeriesApi<"Line">>>>({});
   const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -191,6 +246,13 @@ export default function MaxChart({
   const clean = useMemo(() => cleanBars(bars), [bars]);
   const times = useMemo(() => clean.map((b) => b.time as UTCTimestamp), [clean]);
   const closes = useMemo(() => clean.map((b) => b.close), [clean]);
+  const cleanRef = useRef(clean);
+  cleanRef.current = clean;
+  const intervalRef = useRef<number | null>(null);
+  intervalRef.current = useMemo(() => barInterval(clean), [clean]);
+  const liveOn = liveMode && livePrice != null && Number.isFinite(livePrice);
+  targetRef.current = liveOn ? (livePrice as number) : null;
+  const hasBars = clean.length > 0;
   const rsiValues = useMemo(() => (rsiOn ? rsi(closes, RSI_PERIOD) : null), [closes, rsiOn]);
   const macdValues = useMemo(() => (macdOn ? macd(closes) : null), [closes, macdOn]);
 
@@ -356,31 +418,6 @@ export default function MaxChart({
     const registry = charts.current;
     const subs = adapterSubs.current;
     registry.main = chart;
-    priceRef.current = chart.addCandlestickSeries({
-      upColor: COLOR.up,
-      downColor: COLOR.down,
-      borderUpColor: COLOR.up,
-      borderDownColor: COLOR.down,
-      wickUpColor: COLOR.up,
-      wickDownColor: COLOR.down,
-      priceLineVisible: true,
-      priceLineColor: COLOR.up,
-      priceLineStyle: LineStyle.Dashed,
-      priceLineWidth: 1,
-      lastValueVisible: true,
-      priceFormat: { type: "price", minMove: 0.00000001, precision: 8 },
-      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
-        const info = original();
-        if (!info?.priceRange || includeRef.current.length === 0) return info;
-        return {
-          ...info,
-          priceRange: {
-            minValue: Math.min(info.priceRange.minValue, ...includeRef.current),
-            maxValue: Math.max(info.priceRange.maxValue, ...includeRef.current),
-          },
-        };
-      },
-    });
     const unlink = link(chart);
     const ro = new ResizeObserver(() => {
       chart.applyOptions({ width: el.clientWidth, height: el.clientHeight });
@@ -407,6 +444,9 @@ export default function MaxChart({
       chart.remove();
       registry.main = null;
       priceRef.current = null;
+      mainRef.current = null;
+      liveLineRef.current = null;
+      keepRangeRef.current = null;
       volRef.current = null;
       emaRef.current = {};
       fitKeyRef.current = null;
@@ -414,20 +454,232 @@ export default function MaxChart({
     };
   }, [link, scheduleSync]);
 
+  // ── The price series: candles or a line, replaced when the view changes ──
+  useEffect(() => {
+    const chart = charts.current.main;
+    if (!chart) return;
+    const shared = {
+      priceLineVisible: true,
+      priceLineColor: COLOR.up,
+      priceLineStyle: LineStyle.Dashed,
+      priceLineWidth: 1 as const,
+      lastValueVisible: true,
+      priceFormat: { type: "price" as const, minMove: 0.00000001, precision: 8 },
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
+        const info = original();
+        if (!info?.priceRange || includeRef.current.length === 0) return info;
+        return {
+          ...info,
+          priceRange: {
+            minValue: Math.min(info.priceRange.minValue, ...includeRef.current),
+            maxValue: Math.max(info.priceRange.maxValue, ...includeRef.current),
+          },
+        };
+      },
+    };
+    const main: MainSeries =
+      view === "line"
+        ? {
+            kind: "line",
+            series: chart.addLineSeries({ ...shared, color: COLOR.up, lineWidth: 2, crosshairMarkerVisible: false }),
+          }
+        : {
+            kind: "candles",
+            series: chart.addCandlestickSeries({
+              ...shared,
+              upColor: COLOR.up,
+              downColor: COLOR.down,
+              borderUpColor: COLOR.up,
+              borderDownColor: COLOR.down,
+              wickUpColor: COLOR.up,
+              wickDownColor: COLOR.down,
+            }),
+          };
+    mainRef.current = main;
+    priceRef.current = main.series;
+    const registry = charts.current;
+    return () => {
+      wickRef.current = null;
+      headTimeRef.current = null;
+      paintedRef.current = null;
+      linePointsRef.current = 0;
+      // On unmount the chart's own cleanup ran first and took every series
+      // with it; there is nothing left to remove.
+      if (registry.main !== chart) return;
+      try {
+        keepRangeRef.current = chart.timeScale().getVisibleLogicalRange();
+        chart.removeSeries(main.series);
+        // The volume band and the EMAs go too and are added back after the
+        // new price series, so they keep their place in the drawing order
+        // (lines over the candles, never under them).
+        if (volRef.current) chart.removeSeries(volRef.current);
+        for (const s of Object.values(emaRef.current)) if (s) chart.removeSeries(s);
+      } catch {
+        /* chart already removed */
+      }
+      volRef.current = null;
+      emaRef.current = {};
+      mainRef.current = null;
+      priceRef.current = null;
+      liveLineRef.current = null; // went with its series
+    };
+  }, [view]);
+
+  /** The host's candles onto the price series, exactly as delivered. Whatever
+   *  the live head had painted is gone after this: the host's bars win.
+   *
+   *  `head` is the eased live price when LIVE is ticking. In Line view it goes
+   *  into the SAME setData call, in the slot the head belongs in, rather than
+   *  being dropped here and added back by paintHead: the library moves a
+   *  panned-away view one candle for every point taken off the end and does
+   *  not move it back when the point returns, so drop-and-re-add walked the
+   *  reader's view left on every candle message during the head's extra slot.
+   *  When a point does have to come off (LIVE left, or the live price lost,
+   *  during that slot) the reader's range is put back by hand. */
+  const setMainData = useCallback((head: number | null = null) => {
+    const main = mainRef.current;
+    if (!main) return;
+    const all = cleanRef.current;
+    wickRef.current = null;
+    headTimeRef.current = null;
+    paintedRef.current = null;
+    if (main.kind === "line") {
+      const points = all.map((b) => ({ time: b.time as UTCTimestamp, value: b.close }));
+      const bar = all[all.length - 1];
+      if (head != null && bar) {
+        const t = headSlot(bar.time, intervalRef.current, Date.now() / 1000);
+        if (t > bar.time) points.push({ time: t as UTCTimestamp, value: head });
+        else points[points.length - 1] = { time: bar.time as UTCTimestamp, value: head };
+        headTimeRef.current = t;
+        paintedRef.current = head;
+      }
+      const before = linePointsRef.current;
+      const scale = charts.current.main?.timeScale();
+      const range = before > points.length ? scale?.getVisibleLogicalRange() : null;
+      main.series.setData(points);
+      linePointsRef.current = points.length;
+      // Only when the last point was off-screen: a view sitting on the right
+      // edge is the library's to keep there.
+      if (range && range.to < before - 1) scale?.setVisibleLogicalRange(range);
+    } else
+      main.series.setData(
+        all.map((b) => ({
+          time: b.time as UTCTimestamp,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        }))
+      );
+  }, []);
+
+  // ── The live head ────────────────────────────────────────────────────────
+  /** While the last candle is closed and the next has not been delivered, the
+   *  live price is shown as a line of its own and the series' own last-price
+   *  line is hidden: two labels at two prices would read as two last prices. */
+  const setLiveLine = useCallback((price: number | null) => {
+    const main = mainRef.current;
+    if (!main) return;
+    const line = liveLineRef.current;
+    if (price == null) {
+      if (!line) return;
+      main.series.removePriceLine(line);
+      liveLineRef.current = null;
+      main.series.applyOptions({ priceLineVisible: true, lastValueVisible: true });
+    } else if (line) {
+      line.applyOptions({ price });
+    } else {
+      main.series.applyOptions({ priceLineVisible: false, lastValueVisible: false });
+      liveLineRef.current = main.series.createPriceLine({
+        price,
+        color: COLOR.up,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "",
+      });
+    }
+  }, []);
+  /** One update of the last point only. Candles: the host's open stands, the
+   *  close follows the eased price and the wick grows when the price leaves
+   *  the range — but only while that candle is still forming. Line: the head
+   *  point moves, and steps one slot on when the clock passes the candle's end
+   *  so the line keeps extending until the next candle is delivered. */
+  const paintHead = useCallback(
+    (value: number) => {
+      const main = mainRef.current;
+      const all = cleanRef.current;
+      const bar = all[all.length - 1];
+      if (!main || !bar) return;
+      const nowSec = Date.now() / 1000;
+      try {
+        if (main.kind === "line") {
+          const t = Math.max(headSlot(bar.time, intervalRef.current, nowSec), headTimeRef.current ?? bar.time);
+          headTimeRef.current = t;
+          main.series.update({ time: t as UTCTimestamp, value });
+          linePointsRef.current = all.length + (t > bar.time ? 1 : 0);
+        } else if (isForming(bar.time, intervalRef.current, nowSec)) {
+          setLiveLine(null);
+          const wick = wickRef.current ?? { high: bar.high, low: bar.low };
+          wick.high = Math.max(wick.high, value);
+          wick.low = Math.min(wick.low, value);
+          wickRef.current = wick;
+          main.series.update({
+            time: bar.time as UTCTimestamp,
+            open: bar.open,
+            high: wick.high,
+            low: wick.low,
+            close: value,
+          });
+        } else {
+          // The last candle has closed and the next has not arrived (a candle
+          // boundary, or a market with no trades). It never traded at the
+          // current price, so it goes back to the host's numbers and the live
+          // price moves as a line of its own.
+          if (wickRef.current) {
+            wickRef.current = null;
+            main.series.update({
+              time: bar.time as UTCTimestamp,
+              open: bar.open,
+              high: bar.high,
+              low: bar.low,
+              close: bar.close,
+            });
+          }
+          setLiveLine(value);
+        }
+        paintedRef.current = value;
+      } catch {
+        // A frame that lands mid-teardown is skipped; the next setData redraws.
+      }
+    },
+    [setLiveLine]
+  );
+  /** The live price is gone (or LIVE was left): the series goes back to what
+   *  the host sent, so nothing the head painted outlives the feed. */
+  const restoreHead = useCallback(() => {
+    try {
+      setLiveLine(null);
+      if (paintedRef.current != null) setMainData();
+    } catch {
+      /* mid-teardown; the next setData redraws */
+    }
+    wickRef.current = null;
+    headTimeRef.current = null;
+    paintedRef.current = null;
+  }, [setLiveLine, setMainData]);
+
   // Candles.
   useEffect(() => {
     const chart = charts.current.main;
-    const price = priceRef.current;
-    if (!chart || !price) return;
-    price.setData(
-      clean.map((b) => ({
-        time: b.time as UTCTimestamp,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }))
-    );
+    if (!chart || !mainRef.current) return;
+    // In LIVE the head goes straight back on the host's bars at the price it
+    // had reached, so a candle message is not a flicker — for the line, in the
+    // one setData (see setMainData).
+    const head = targetRef.current != null ? easedRef.current : null;
+    setMainData(head);
+    const keep = keepRangeRef.current;
+    keepRangeRef.current = null;
     // Fit only when the SERIES changes (new market or timeframe), never on a
     // live tick — a fit on every update would undo the reader's pan and zoom.
     const key = `${clean[0]?.time}:${clean[1]?.time}:${Math.round(Math.log10(clean[0]?.close || 1) * 4)}`;
@@ -435,9 +687,97 @@ export default function MaxChart({
       fitKeyRef.current = key;
       remeasureRef.current = true;
       chart.timeScale().fitContent();
+    } else if (keep) {
+      // Same candles on a new series (the view changed): the reader's pan and
+      // zoom are put back as they were.
+      chart.timeScale().setVisibleLogicalRange(keep);
     }
+    // Candles: the forming candle's close and wick are one update of a point
+    // that is already there, so no point is added or taken away.
+    if (head != null) paintHead(head);
     scheduleSync();
-  }, [clean, scheduleSync]);
+  }, [clean, view, setMainData, paintHead, scheduleSync]);
+
+  // One frame loop for the live head. Runs only in LIVE with a price and
+  // candles, and only while the tab is visible.
+  useEffect(() => {
+    if (!liveOn || !hasBars) {
+      // Dropped so the first tick of the next LIVE spell is a jump, not a
+      // slide from a price that may be minutes old.
+      easedRef.current = null;
+      restoreHead();
+      return;
+    }
+    const subs = adapterSubs.current;
+    let raf = 0;
+    let prev = 0;
+    let probe = "";
+    let resumed = false;
+    const frame = (now: number) => {
+      raf = requestAnimationFrame(frame);
+      const goal = targetRef.current;
+      const main = mainRef.current;
+      const all = cleanRef.current;
+      const bar = all[all.length - 1];
+      if (goal == null || !main || !bar) return;
+      // Capped so a long frame cannot be mistaken for elapsed easing time.
+      const dt = prev ? Math.min(now - prev, 100) : 0;
+      prev = now;
+      const cur = easedRef.current;
+      // A gap this wide is another market or a reconnect, not a move to
+      // animate across.
+      const jump = cur == null || Math.abs(goal - cur) > Math.abs(goal) * 0.2;
+      const next = jump ? goal : easeStep(cur, goal, dt);
+      easedRef.current = next;
+      const nowSec = Date.now() / 1000;
+      // The clock passing the candle's end is a change too, and has to be
+      // noticed while the price sits still.
+      const slotMoved =
+        main.kind === "line" && headSlot(bar.time, intervalRef.current, nowSec) > (headTimeRef.current ?? bar.time);
+      const closed = main.kind === "candles" && !isForming(bar.time, intervalRef.current, nowSec);
+      if (next !== paintedRef.current || slotMoved || closed !== (liveLineRef.current != null) || resumed)
+        paintHead(next);
+      resumed = false;
+      // The head can push the autoscale, which the library reports to nobody:
+      // whatever is laid over the plot (the overlay, the fill dots) is told.
+      let mark = "";
+      try {
+        mark = `${main.series.priceToCoordinate(bar.open)}:${charts.current.main?.priceScale("right").width()}`;
+      } catch {
+        /* mid-teardown */
+      }
+      if (mark !== probe) {
+        probe = mark;
+        subs.forEach((fn) => fn());
+      }
+    };
+    const start = () => {
+      if (raf || document.hidden) return;
+      prev = 0;
+      raf = requestAnimationFrame(frame);
+    };
+    const stop = () => {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    };
+    const onVisibility = () => {
+      if (document.hidden) return stop();
+      // Coming back is a jump, not a move: the eased price is as old as the
+      // moment of hiding and the wick was stretched by it. Both are dropped,
+      // so the head lands on the current tick and the forming candle is
+      // repainted from the host's own high and low.
+      easedRef.current = null;
+      wickRef.current = null;
+      resumed = true;
+      start();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    start();
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [liveOn, hasBars, view, paintHead, restoreHead]);
 
   // Volume band: a series added to and removed from the same chart.
   useEffect(() => {
@@ -469,7 +809,8 @@ export default function MaxChart({
       }))
     );
     scheduleSync();
-  }, [clean, volumeOn, scheduleSync]);
+    // `view`: a change of view removed this series with the price series.
+  }, [clean, volumeOn, view, scheduleSync]);
 
   // EMA lines on the price pane.
   useEffect(() => {
@@ -490,7 +831,8 @@ export default function MaxChart({
       // Nulls (not enough candles yet) are dropped, never drawn as zero.
       if (s) s.setData(definedPoints(times, ema(closes, line.period)));
     }
-  }, [times, closes, emaKey]);
+    // `view`: a change of view removed these lines with the price series.
+  }, [times, closes, emaKey, view]);
 
   // ── RSI pane ─────────────────────────────────────────────────────────────
   useEffect(() => {

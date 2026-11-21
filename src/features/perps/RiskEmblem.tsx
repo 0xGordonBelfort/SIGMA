@@ -1,7 +1,8 @@
 "use client";
-// The risk emblem: a small square button to the left of the confidence wheel
-// in the ticket's top row, and the ONLY place in the ticket where the seven
-// pre-trade checks are listed. It opens a panel with the count of checks
+// The risk emblem: a small square button at the left of the ticket's top row,
+// and the ONLY place in the ticket where the seven pre-trade checks appear
+// (the wheel beside it is the confluence score, a different figure, and the
+// emblem does not depend on it). It opens a panel with the count of checks
 // passed and failed, the biggest reason and the seven checks — on hover, on
 // keyboard focus and on a tap, because a hover-only explanation cannot be
 // reached on a phone or by keyboard.
@@ -14,7 +15,7 @@
 // This file must never send, block, delay or disable an order, must never
 // compute a verdict (it only draws the CheckResult it is given) and must never
 // word one: no "good" or "bad" trade, only what the checks found. Its surfaces
-// are the right column's warm charcoal (columnTheme.ts).
+// are the house ones, the same as the rest of the tab (columnTheme.ts).
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, CircleAlert, Info, TriangleAlert } from "lucide-react";

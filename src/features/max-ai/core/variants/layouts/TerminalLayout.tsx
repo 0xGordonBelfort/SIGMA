@@ -345,6 +345,9 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
                     <p className={cn(detailText, "leading-snug", f.lean == null ? "text-[#8b938b]" : "text-[#c9d1c9]")}>
                       {f.detail}
                     </p>
+                    {/* The publisher's credit, right under the number it
+                        credits (as MarketReadPanel prints it). */}
+                    {f.source && <p className="text-[10px] font-semibold text-[#8b938b]">{f.source}</p>}
                     <p className="mt-0.5 text-[10px] tabular-nums text-[#8b938b]">
                       <span style={{ color: leanColor(f.lean) }}>{leanWord(f.lean)}</span> · weight {f.weight}%
                       {f.estimated ? " · estimated" : ""}

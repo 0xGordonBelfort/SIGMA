@@ -11,12 +11,19 @@
 // were MOVED to the menu, not removed, because without them a resting order
 // could not be cancelled from the app.
 // The right-hand column reads, top to bottom: order book, order ticket (risk
-// emblem, confidence wheel, market-read badge and Max AI switch; the advanced
+// emblem, confluence wheel, market-read badge and Max AI switch; the advanced
 // section the switch opens — analysis box, then liquidation levels,
 // confluences, prediction markets, scheduled catalysts — then the controls,
 // Trade with the quick-buy bolt, size chips), Signals, automated orders. Its
-// surfaces are ONE warm charcoal family (columnTheme.ts), not the two-tone
-// green-black the first two columns keep.
+// surfaces are the SAME house two-tone ones as the first two columns (a warm
+// charcoal was tried and reverted; columnTheme.ts).
+// THE TIMEFRAME ROW ends with LIVE, after 1W: one-minute candles with the
+// chart in its live mode. Everything keyed on the candle interval (pattern
+// detection, the analysis levels) treats LIVE as 1m.
+// The live price is mounted ONCE per market, in <LiveFeed> (useLivePrice),
+// and handed both to the main chart and down to the ticket's analysis: a
+// second mount would open a second set of subscriptions. It is a component
+// and not a hook in the tab body so a tick does not re-render the whole tab.
 // It must compute the pre-trade analysis once (TicketStack) so the wheel, the
 // emblem and the advanced section cannot disagree. `maxAiSubscribed` is the
 // single place the Max AI subscription gate is decided; nothing below reads
@@ -43,6 +50,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
@@ -82,9 +90,16 @@ import { AccountMenu } from "./AccountMenu";
 import { COLUMN_CARD } from "./columnTheme";
 import { MaxAiAdvancedSections } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
+import { useLivePrice, type LivePriceFeed } from "./useLivePrice";
 import { useTestnet, type Testnet } from "./useTestnet";
 
 const COIN_KEY = "sigma:perps:coin";
+/** The timeframe row: the venue's candle intervals, then LIVE. LIVE is not a
+ *  candle interval of its own — it is one-minute candles drawn in the chart's
+ *  live mode. */
+type Timeframe = Interval | "LIVE";
+const TIMEFRAMES: readonly Timeframe[] = [...INTERVALS, "LIVE"];
+const LIVE_INTERVAL: Interval = "1m";
 /** The detector needs this many closed candles before it can run. */
 const PATTERN_MIN_BARS = 60;
 /** What a non-subscriber's Max AI provider is given. One stable array, so the
@@ -211,7 +226,12 @@ function useHoldPressedStill(host: HTMLElement | null) {
 export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean } = {}) {
   const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
   const [coin, setCoin] = useState<string | null>(null);
-  const [interval, setInterval_] = useState<Interval>("1h");
+  // The selected timeframe is not stored (it never was): a reload starts on
+  // 1h, LIVE included.
+  const [timeframe, setTimeframe] = useState<Timeframe>("1h");
+  const liveMode = timeframe === "LIVE";
+  // The candle interval everything below is keyed on. LIVE is 1m.
+  const interval: Interval = liveMode ? LIVE_INTERVAL : timeframe;
   const [ticket, setTicket] = useState<TicketFields>(EMPTY_TICKET);
   const testnet = useTestnet();
 
@@ -248,6 +268,20 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   const market = markets.find((m) => m.coin === coin) ?? null;
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval);
   const book = useBook(coin);
+  // The live price is NOT read in this body: it ticks up to ten times a
+  // second, and a hook here would re-render the whole tab (market list,
+  // header, order book) on every tick. <LiveFeed> below mounts it once and
+  // re-renders only the chart and the ticket stack.
+  // The test wallet's fills on THIS market, as the chart draws them. Other
+  // markets' fills are left out; with no account there are none.
+  const accountFills = testnet.state.account?.fills;
+  const chartFills = useMemo(
+    () =>
+      (accountFills ?? [])
+        .filter((f) => f.coin === coin)
+        .map((f) => ({ time: Math.floor(f.at / 1000), side: f.side, price: f.price, size: f.size })),
+    [accountFills, coin]
+  );
 
   // PATTERNS ON LIVE CANDLES come from the rule-based detector in
   // max-ai/core/patterns.ts, which returns nothing unless a full rule set is
@@ -289,6 +323,11 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
     () => Object.fromEntries(markets.map((m) => [m.coin, m.markPx])),
     [markets]
   );
+  // Built here, outside <LiveFeed>, so its element keeps its identity across
+  // price ticks and React skips it: nothing in it reads the tick.
+  const automationCard = market ? (
+    <AutomationSection symbol={market.coin} price={market.markPx} prices={prices} detections={detections} />
+  ) : null;
 
   const chartState: "loading" | "ready" | "empty" | "error" =
     marketsState === "error" || candleState === "error"
@@ -418,89 +457,112 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
             )}
           </section>
 
-          <section className={cn(CARD, "flex min-h-[360px] min-w-0 flex-col gap-2 p-3")}>
-            <div className="relative min-h-0 flex-1 select-none">
-              {/* `tools`: the chart draws its own indicator menu, top left. */}
-              <ChartStage bars={bars} state={chartState} tools onRetry={retry} />
-            </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
-              <div className="flex items-center gap-0.5">
-                {INTERVALS.map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setInterval_(t)}
-                    className={cn(
-                      "rounded px-2 py-0.5 font-semibold uppercase transition",
-                      interval === t ? "bg-[#242824] text-white" : "text-[#8b938b] hover:text-white"
-                    )}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-              <Disclaimer className="ml-auto" />
-            </div>
-          </section>
-
-          {/* ── Right-hand column ──────────────────────────────────── */}
-          {/* `relative` makes this scroller the containing block for any
-              absolutely placed child (an sr-only label, a tooltip). Without
-              it such a child is positioned against the page, escapes the
-              clip and makes the whole page scroll.
-              The column has its OWN background, edge to edge (COLUMN.bg), and
-              every card on it is the same charcoal family, so the two-tone
-              green-black is gone from this column. */}
-          {/* Under `lg` the column becomes a flex column so one child — the
-              trailing spacer TicketStack keeps for useHoldPressedStill — can
-              be placed last with `order` although the automation card follows
-              it in the DOM: `gap` replaces the sibling margins, which follow
-              DOM order. `shrink-0` keeps a card at its own height there.
-              `data-settling` is set by the ticket for the moment its
-              "Advanced" chevron scrolls this column: the cards take no pointer
-              input while they are moving under a finger (the scroller itself
-              still does, so a touch can still scroll).
-              Nothing in the `max-lg:` set applies at desktop widths. */}
-          <div className="relative min-h-0 min-w-0 space-y-1.5 overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 max-lg:flex max-lg:flex-col max-lg:gap-1.5 max-lg:space-y-0 max-lg:[&>*]:shrink-0 max-lg:[&[data-settling]>*]:pointer-events-none">
-            {market ? (
-              // Keyed by market: a switch remounts the ticket (its sending
-              // state and last result line) and the price / liquidation hooks
-              // together, as it always did.
-              <TicketStack
-                key={market.coin}
-                market={market}
-                bars={bars}
-                interval={interval}
-                closedBars={closedBars}
-                detections={detections}
-                patternsChecked={patternsChecked}
-                macro={macro}
-                book={book}
-                orderBook={orderBookCard}
-                ticket={ticket}
-                onTicket={setTicket}
-                testnet={testnet}
-                maxAiSubscribed={maxAiSubscribed}
-              />
-            ) : (
+          {/* The chart and the right-hand column are the two readers of the
+              live price. They stay direct children of the grid (a fragment),
+              and only they re-render when it ticks. */}
+          <LiveFeed coin={coin}>
+            {(live) => (
               <>
-                {orderBookCard}
-                <SignalsCard patternsChecked={patternsChecked} locked={!maxAiSubscribed} />
+              <section className={cn(CARD, "flex min-h-[360px] min-w-0 flex-col gap-2 p-3")}>
+                <div className="relative min-h-0 flex-1 select-none">
+                  {/* `tools`: the chart draws its own indicator menu, top left. */}
+                  <ChartStage
+                    bars={bars}
+                    state={chartState}
+                    tools
+                    onRetry={retry}
+                    liveMode={liveMode}
+                    livePrice={live.price.mid ?? live.price.mark}
+                    fills={chartFills}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
+                  <div className="flex items-center gap-0.5" role="group" aria-label="Chart timeframe">
+                    {TIMEFRAMES.map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        aria-pressed={timeframe === t}
+                        onClick={() => setTimeframe(t)}
+                        className={cn(
+                          "rounded px-2 py-0.5 font-semibold uppercase transition",
+                          FOCUS_RING,
+                          timeframe === t ? "bg-[#242824] text-white" : "text-[#8b938b] hover:text-white"
+                        )}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                  <Disclaimer className="ml-auto" />
+                </div>
+              </section>
+
+              {/* ── Right-hand column ──────────────────────────────────── */}
+              {/* `relative` makes this scroller the containing block for any
+                  absolutely placed child (an sr-only label, a tooltip). Without
+                  it such a child is positioned against the page, escapes the
+                  clip and makes the whole page scroll.
+                  The column's background and cards are the house two-tone
+                  surfaces, the same as the first two columns (COLUMN.bg). */}
+              {/* Under `lg` the column becomes a flex column so one child — the
+                  trailing spacer TicketStack keeps for useHoldPressedStill — can
+                  be placed last with `order` although the automation card follows
+                  it in the DOM: `gap` replaces the sibling margins, which follow
+                  DOM order. `shrink-0` keeps a card at its own height there.
+                  `data-settling` is set by the ticket for the moment its
+                  "Advanced" chevron scrolls this column: the cards take no pointer
+                  input while they are moving under a finger (the scroller itself
+                  still does, so a touch can still scroll).
+                  Nothing in the `max-lg:` set applies at desktop widths. */}
+              <div className="relative min-h-0 min-w-0 space-y-1.5 overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 max-lg:flex max-lg:flex-col max-lg:gap-1.5 max-lg:space-y-0 max-lg:[&>*]:shrink-0 max-lg:[&[data-settling]>*]:pointer-events-none">
+                {market ? (
+                  // Keyed by market: a switch remounts the ticket (its sending
+                  // state and last result line) and the price / liquidation hooks
+                  // together, as it always did.
+                  <TicketStack
+                    key={market.coin}
+                    market={market}
+                    bars={bars}
+                    interval={interval}
+                    closedBars={closedBars}
+                    detections={detections}
+                    patternsChecked={patternsChecked}
+                    macro={macro}
+                    book={book}
+                    live={live}
+                    barsLoading={candleState === "loading"}
+                    orderBook={orderBookCard}
+                    ticket={ticket}
+                    onTicket={setTicket}
+                    testnet={testnet}
+                    maxAiSubscribed={maxAiSubscribed}
+                  />
+                ) : (
+                  <>
+                    {orderBookCard}
+                    <SignalsCard patternsChecked={patternsChecked} locked={!maxAiSubscribed} />
+                  </>
+                )}
+                {automationCard}
+              </div>
               </>
             )}
-            {market && (
-              <AutomationSection
-                symbol={market.coin}
-                price={market.markPx}
-                prices={prices}
-                detections={detections}
-              />
-            )}
-          </div>
+          </LiveFeed>
         </div>
       </div>
     </MaxAiProvider>
   );
+}
+
+/** The ONE live-price subscription per market (a second mount would open a
+ *  second set of subscriptions), as a component of its own so a tick
+ *  re-renders what it wraps and not the tab. Elements built by the tab and
+ *  only referenced inside (the order book card, the automation card) keep
+ *  their identity and are skipped. */
+function LiveFeed({ coin, children }: { coin: Parameters<typeof useLivePrice>[0]; children: (live: LivePriceFeed) => ReactNode }) {
+  const live = useLivePrice(coin);
+  return <>{children(live)}</>;
 }
 
 /** How a block is drawn INSIDE the ticket card's advanced section: a plain
@@ -510,10 +572,10 @@ const ADVANCED_SUBSECTION = "min-w-0 border-t border-[#232723] py-3";
 
 /** The order ticket card and the Signals card: the blocks that share one
  *  ticket. usePerpsAnalysis runs HERE, once and always — outside the advanced
- *  section — so the ticket's confidence wheel and risk emblem work with that
- *  section closed, read the same result object as the pre-trade check inside
- *  it, and the live price / liquidation / volume hooks are mounted once per
- *  market.
+ *  section — so the ticket's confluence wheel and risk emblem work with that
+ *  section closed, read the same analysis object as the sections inside it,
+ *  and the liquidation / volume hooks are mounted once per market (the live
+ *  price comes from the tab's single mount).
  *  ORDER IS FIXED: the ticket card (top row, advanced section, controls,
  *  Trade, size chips); the Signals card comes immediately after it;
  *  nothing goes between them. The advanced section is built here and handed to
@@ -531,6 +593,8 @@ function TicketStack({
   patternsChecked,
   macro,
   book,
+  live,
+  barsLoading,
   orderBook,
   ticket,
   onTicket,
@@ -552,6 +616,10 @@ function TicketStack({
   patternsChecked: boolean;
   macro: { feed: MacroFeed | null; state: MacroState };
   book: Book | null;
+  /** The tab's single live-price feed for this market. */
+  live: LivePriceFeed;
+  /** True while this market's candles are still loading. */
+  barsLoading: boolean;
   ticket: TicketFields;
   onTicket: (t: TicketFields) => void;
   testnet: Testnet;
@@ -566,6 +634,8 @@ function TicketStack({
     ticket,
     // Size risk reads the test wallet's account value.
     equity: testnet.state.account?.accountValue ?? null,
+    live,
+    barsLoading,
   });
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the advanced section,
