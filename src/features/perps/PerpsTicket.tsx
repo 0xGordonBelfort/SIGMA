@@ -739,7 +739,9 @@ export function PerpsTicket({
             {tenthsBpToPercent(BUILDER_FEE_TENTHS_BP)}
           </>
         ) : (
-          "The rounded order and the Sigma fee appear here once the ticket has a size."
+          // Empty on purpose: the space is held so Trade does not move, and no
+          // helper sentence is shown around the button (founder, 2026-11-21).
+          null
         )}
       </p>
 

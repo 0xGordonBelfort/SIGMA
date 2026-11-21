@@ -282,6 +282,16 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
         .map((f) => ({ time: Math.floor(f.at / 1000), side: f.side, price: f.price, size: f.size })),
     [accountFills, coin]
   );
+  // Its resting limit orders on this market, drawn on the chart until they
+  // fill (they then arrive in the fills above) or are cancelled.
+  const accountOrders = testnet.state.account?.orders;
+  const chartOrders = useMemo(
+    () =>
+      (accountOrders ?? [])
+        .filter((o) => o.coin === coin)
+        .map((o) => ({ id: o.oid, time: Math.floor(o.at / 1000), side: o.side, price: o.price, size: o.size })),
+    [accountOrders, coin]
+  );
 
   // PATTERNS ON LIVE CANDLES come from the rule-based detector in
   // max-ai/core/patterns.ts, which returns nothing unless a full rule set is
@@ -474,6 +484,8 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                     liveMode={liveMode}
                     livePrice={live.price.mid ?? live.price.mark}
                     fills={chartFills}
+                    fillUnit={coin ?? undefined}
+                    orders={chartOrders}
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">

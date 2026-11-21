@@ -12,7 +12,8 @@
 // reader's own filled trades on the price pane (FillDots). All three are
 // optional, and a caller that passes none of them gets the chart exactly as it
 // was before they existed. The fills are the reader's account, not analysis:
-// they are drawn whether the overlay is on or off.
+// they are drawn whether the overlay is on or off. `orders` adds the reader's
+// open limit orders to the same layer, on the same terms.
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle, CandlestickChart } from "lucide-react";
@@ -22,11 +23,15 @@ import { useMaxAi } from "../core/MaxAiProvider";
 import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
 import { CHART_TOOL_MIN_BARS, ChartTools, useChartTools } from "./ChartTools";
-import { FillDots, type ChartFill, type Rect } from "./FillDots";
+import { FillDots, type ChartFill, type ChartOrder, type Rect } from "./FillDots";
 
 /** The chart-tools button's corner (it sits 8px in, 28px tall), which a fill
  *  dot must not slide under. */
 const TOOLS_CORNER: Rect[] = [{ x: 0, y: 0, w: 62, h: 40 }];
+
+/** One array for "no fills", so the dots layer is not handed a new list on
+ *  every render when only orders were passed. */
+const NO_FILLS: ChartFill[] = [];
 
 const MaxChart = dynamic(() => import("./MaxChart"), { ssr: false });
 
@@ -40,6 +45,7 @@ export function ChartStage({
   liveMode,
   livePrice,
   fills,
+  orders,
   fillUnit,
   children,
 }: {
@@ -52,6 +58,10 @@ export function ChartStage({
   /** The reader's filled trades on this market, drawn as dots on the candles
    *  that contain them. */
   fills?: ChartFill[];
+  /** The reader's OPEN limit orders on this market (`time` = unix seconds the
+   *  order was placed), drawn as blue rings at their limit price. An order
+   *  that fills moves from here to `fills`. */
+  orders?: ChartOrder[];
   /** What a fill's size counts ("BTC"), for the dot's readout. Optional: the
    *  size is shown bare without it. */
   fillUnit?: string;
@@ -71,8 +81,8 @@ export function ChartStage({
   const zonePrices = enabled && selected ? selected.zones.flatMap((z) => [z.low, z.high]) : [];
   const toolState = useChartTools(tools);
   const dots = (avoid?: Rect[]) =>
-    fills && fills.length > 0 ? (
-      <FillDots adapter={adapter} bars={bars} fills={fills} unit={fillUnit} avoid={avoid} />
+    (fills && fills.length > 0) || (orders && orders.length > 0) ? (
+      <FillDots adapter={adapter} bars={bars} fills={fills ?? NO_FILLS} orders={orders} unit={fillUnit} avoid={avoid} />
     ) : null;
 
   if (state === "loading")

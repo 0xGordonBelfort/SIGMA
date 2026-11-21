@@ -13,8 +13,17 @@
 // cover, take pointer events anywhere but on a dot (the chart under it must
 // pan and zoom as if this layer were not there), or poll — positions are
 // re-measured from the chart's own change notifications, once per frame.
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp } from "lucide-react";
+//
+// The reader's OPEN limit orders ride the same layer: a blue ring at the limit
+// price with a faint dashed line running to the plot's right edge, because the
+// order is still waiting there. A ring, not a filled disc with an arrow, so an
+// order is never mistaken for a fill by anyone who cannot tell blue from green.
+// Nothing here turns a dot from blue to green or red: an order that fills
+// leaves `orders` and arrives in `fills`, and the two lists draw themselves. A
+// cancelled order is in neither list and simply goes. There is no cancel
+// control on a dot — cancelling lives in the account menu.
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Clock } from "lucide-react";
 import type { Bar, ChartAdapter } from "../types";
 import { barInterval, cleanBars } from "../core/chartLayers";
 
@@ -23,6 +32,17 @@ export interface ChartFill {
   time: number;
   side: "buy" | "sell";
   price: number;
+  size: number;
+}
+
+/** A resting limit order that has not (or not wholly) filled. */
+export interface ChartOrder {
+  id: number;
+  /** Unix seconds the order was placed. */
+  time: number;
+  side: "buy" | "sell";
+  price: number;
+  /** What is still open. */
   size: number;
 }
 
@@ -51,14 +71,39 @@ const NUDGE_TRIES = 8;
  *  rows of seventeen hold more than MAX_FILL_DOTS. */
 const NUDGE_ROWS = 3;
 
+/** Only the most recent open orders are drawn. */
+export const MAX_ORDER_DOTS = 40;
+
 const BUY = "#4ade80";
 const SELL = "#fb7185";
+const OPEN = "#38bdf8";
+/** The waiting line: the dot's blue, faint enough to sit behind the candles. */
+const OPEN_LINE = "rgba(56,189,248,0.45)";
 
 export interface SnappedFill {
   key: string;
   fill: ChartFill;
   /** Open time of the candle the fill happened in. */
   barTime: number;
+}
+
+/** Open time of the candle whose span contains `time`, or null when no loaded
+ *  candle does. `times` must be strictly increasing (cleanBars). */
+function barOpenFor(time: number, times: readonly number[], interval: number | null): number | null {
+  const n = times.length;
+  if (n === 0 || time < times[0]) return null;
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (times[mid] <= time) lo = mid;
+    else hi = mid - 1;
+  }
+  // Without an interval (a single candle) only a time equal to the candle's
+  // own open time can be said to belong to it.
+  const end = interval != null && interval > 0 ? times[lo] + interval : times[lo];
+  if (time !== times[lo] && time >= end) return null;
+  return times[lo];
 }
 
 /** Each fill on the candle whose span contains it, oldest first, capped at the
@@ -72,33 +117,146 @@ export function snapFillsToBars(
   interval: number | null,
   max = MAX_FILL_DOTS
 ): SnappedFill[] {
-  const n = times.length;
-  if (n === 0) return [];
+  if (times.length === 0) return [];
   const out: SnappedFill[] = [];
   const seen = new Map<string, number>();
   for (const fill of fills) {
     if (!fill || (fill.side !== "buy" && fill.side !== "sell")) continue;
     if (!Number.isFinite(fill.time) || !Number.isFinite(fill.price) || !Number.isFinite(fill.size)) continue;
-    if (fill.time < times[0]) continue;
-    let lo = 0;
-    let hi = n - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (times[mid] <= fill.time) lo = mid;
-      else hi = mid - 1;
-    }
-    // Without an interval (a single candle) only a fill at the candle's own
-    // open time can be said to belong to it.
-    const end = interval != null && interval > 0 ? times[lo] + interval : times[lo];
-    if (fill.time !== times[lo] && fill.time >= end) continue;
+    const barTime = barOpenFor(fill.time, times, interval);
+    if (barTime == null) continue;
     const base = `${fill.time}:${fill.side}:${fill.price}:${fill.size}`;
     const dup = seen.get(base) ?? 0;
     seen.set(base, dup + 1);
-    out.push({ key: dup ? `${base}:${dup}` : base, fill, barTime: times[lo] });
+    out.push({ key: dup ? `${base}:${dup}` : base, fill, barTime });
   }
   // Stable, so two fills in the same second keep the order they came in.
   out.sort((a, b) => a.fill.time - b.fill.time);
   return max > 0 && out.length > max ? out.slice(out.length - max) : out;
+}
+
+export interface SnappedOrder {
+  /** By order id, so a dot follows its order and goes when the id goes. */
+  key: string;
+  order: ChartOrder;
+  /** Open time of the candle the order was placed in; null when that candle
+   *  is not loaded (placed before the loaded range, or in a candle not yet
+   *  delivered) — the dot then waits at the plot's right edge. */
+  barTime: number | null;
+}
+
+/** The open orders to draw, oldest first, capped at the `max` most recent.
+ *  Unlike a fill, an order no candle covers is KEPT: it is still open, so it
+ *  still has to be seen. A repeated id is drawn once. */
+export function snapOrdersToBars(
+  orders: readonly ChartOrder[],
+  times: readonly number[],
+  interval: number | null,
+  max = MAX_ORDER_DOTS
+): SnappedOrder[] {
+  const out: SnappedOrder[] = [];
+  const seen = new Set<number>();
+  for (const order of orders) {
+    if (!order || (order.side !== "buy" && order.side !== "sell")) continue;
+    if (!Number.isFinite(order.id) || !Number.isFinite(order.time)) continue;
+    if (!Number.isFinite(order.price) || !Number.isFinite(order.size)) continue;
+    if (seen.has(order.id)) continue;
+    seen.add(order.id);
+    out.push({ key: `order:${order.id}`, order, barTime: barOpenFor(order.time, times, interval) });
+  }
+  out.sort((a, b) => a.order.time - b.order.time);
+  return max > 0 && out.length > max ? out.slice(out.length - max) : out;
+}
+
+/** What the previous account snapshot held, as far as the hand-over needs. */
+export interface HandOverMemo {
+  /** Side, limit price and open size by order id. */
+  orders: ReadonlyMap<number, { side: ChartOrder["side"]; price: number; size: number }>;
+  /** How many fills there were of each time / side / price / size. */
+  fillCounts: ReadonlyMap<string, number>;
+}
+
+const fillIdentity = (f: ChartFill) => `${f.time}:${f.side}:${f.price}:${f.size}`;
+
+export function handOverMemo(orders: readonly SnappedOrder[], fills: readonly ChartFill[]): HandOverMemo {
+  const sizes = new Map<number, { side: ChartOrder["side"]; price: number; size: number }>();
+  for (const o of orders) sizes.set(o.order.id, { side: o.order.side, price: o.order.price, size: o.order.size });
+  const fillCounts = new Map<string, number>();
+  for (const f of fills) {
+    if (!f) continue;
+    const k = fillIdentity(f);
+    fillCounts.set(k, (fillCounts.get(k) ?? 0) + 1);
+  }
+  return { orders: sizes, fillCounts };
+}
+
+/** Ids of open orders whose dot is withheld for THIS snapshot because their
+ *  fill has just arrived and the order list has not caught up.
+ *
+ *  The fills and the open orders are two lists, and one can be a moment ahead
+ *  of the other: a fill is reported while the order it closed is still listed.
+ *  Drawn as given, that is a blue dot and a green one for the same trade. So
+ *  an order is held back when a fill of its side at its exact price, dated in
+ *  the order's candle or later, is NEW since the previous snapshot while the
+ *  order's open size has not moved.
+ *
+ *  A plain "same side and price, so hide it" would be wrong for a PARTIAL
+ *  fill, which leaves the order open: there the open size shrinks in the same
+ *  snapshot the fill arrives in, so the order is not held and both are drawn.
+ *
+ *  Nor may a fill that belongs to ANOTHER order hide this one, or a live order
+ *  would blink out for a whole poll. So the new fills are treated as a
+ *  quantity to be accounted for, per side and price: first by the orders that
+ *  LEFT the list in this snapshot (a sibling resting at the same price that
+ *  filled explains its own fill), then by the listed orders, oldest first,
+ *  and an order is held only when what is left covers its whole open size. A
+ *  smaller new fill against an unchanged order is a partial fill whose order
+ *  row is late — both are drawn, which is what a partial fill looks like.
+ *
+ *  And it is held for one snapshot only — an order still listed in the next
+ *  one really is open, and an open order must never stay hidden. With no
+ *  previous snapshot (first load) the order list is taken at its word. */
+export function heldOrderIds(
+  prev: HandOverMemo | null,
+  orders: readonly SnappedOrder[],
+  fills: readonly ChartFill[]
+): Set<number> {
+  const held = new Set<number>();
+  if (!prev || orders.length === 0 || fills.length === 0) return held;
+  const seen = new Map<string, number>();
+  const fresh: ChartFill[] = [];
+  for (const f of fills) {
+    if (!f) continue;
+    const k = fillIdentity(f);
+    const n = (seen.get(k) ?? 0) + 1;
+    seen.set(k, n);
+    if (n > (prev.fillCounts.get(k) ?? 0)) fresh.push(f);
+  }
+  if (fresh.length === 0) return held;
+  const at = (side: string, price: number) => `${side}:${price}`;
+  // Fill quantity already explained, per side and price: by orders that left
+  // the list, then by each order held below.
+  const spent = new Map<string, number>();
+  const listed = new Set(orders.map((o) => o.order.id));
+  for (const [id, o] of prev.orders) {
+    if (listed.has(id)) continue;
+    const k = at(o.side, o.price);
+    spent.set(k, (spent.get(k) ?? 0) + o.size);
+  }
+  for (const { order, barTime } of orders) {
+    if (prev.orders.get(order.id)?.size !== order.size) continue;
+    const since = barTime ?? order.time;
+    let arrived = 0;
+    for (const f of fresh) if (f.side === order.side && f.price === order.price && f.time >= since) arrived += f.size;
+    const k = at(order.side, order.price);
+    const left = arrived - (spent.get(k) ?? 0);
+    // Sizes are sums of decimal fractions; a part in a billion is rounding.
+    if (order.size > 0 && left >= order.size * (1 - 1e-9)) {
+      held.add(order.id);
+      spent.set(k, (spent.get(k) ?? 0) + order.size);
+    }
+  }
+  return held;
 }
 
 export interface DotPoint {
@@ -214,12 +372,78 @@ export function fillTimeLabel(unixSec: number): string {
 }
 
 const sideWord = (side: ChartFill["side"]) => (side === "buy" ? "Bought" : "Sold");
-const sizeText = (fill: ChartFill, unit?: string) => `${exactDigits(fill.size)}${unit ? ` ${unit}` : ""}`;
+const sizeText = (fill: { size: number }, unit?: string) => `${exactDigits(fill.size)}${unit ? ` ${unit}` : ""}`;
 
 /** "Bought 0.00034 BTC at $57,247.00, 21 Nov 14:02". */
 export function fillLabel(fill: ChartFill, unit?: string): string {
   return `${sideWord(fill.side)} ${sizeText(fill, unit)} at ${exactPrice(fill.price)}, ${fillTimeLabel(fill.time)}`;
 }
+
+const orderSideWord = (side: ChartOrder["side"]) => (side === "buy" ? "Buy limit" : "Sell limit");
+
+/** "Open order · Buy limit 0.00041 BTC at $48,300.00 · placed 21 Nov 14:02". */
+export function orderLabel(order: ChartOrder, unit?: string): string {
+  return `Open order · ${orderSideWord(order.side)} ${sizeText(order, unit)} at ${exactPrice(order.price)} · placed ${fillTimeLabel(order.time)}`;
+}
+
+/** How much waiting line every open order keeps to the right of its dot. A
+ *  new order is placed in the newest candle, which a fitted chart draws at the
+ *  plot's very edge: without this the usual order would be a bare ring beside
+ *  the newest fills, with no line to say it is still waiting. */
+export const ORDER_LINE_STUB = 20;
+
+/** Where an open order's dot goes along the time axis: on the candle it was
+ *  placed in while that candle is on screen and leaves room for the line, else
+ *  near the plot's right edge — an order placed long ago, scrolled out of
+ *  view, or placed in the newest candles is still open and still has to be
+ *  seen at its price, with its line. `barX` is the candle's x, null when
+ *  unknown. */
+export function orderDotX(barX: number | null, width: number, radius = DOT_R): number {
+  // The whole ring on the plot and clear of the price axis, then the stub.
+  const edge = Math.max(0, width - radius - 1 - ORDER_LINE_STUB);
+  return barX == null || !Number.isFinite(barX) || barX < 0 || barX > edge ? edge : barX;
+}
+
+/** orderDotX, kept off the obstacles. A fill under the attribution logo or the
+ *  tools button is left out, but an order there is still open and must still
+ *  be seen: its dot goes to the right-edge place instead, at the same price. */
+export function orderSpotX(
+  barX: number | null,
+  y: number,
+  width: number,
+  obstacles: readonly Rect[],
+  radius = DOT_R
+): number {
+  const x = orderDotX(barX, width, radius);
+  return obstacles.some((o) => inRect(x, y, o, radius)) ? orderDotX(null, width, radius) : x;
+}
+
+/** Where an order's waiting line starts: at the dot's rim, or past any
+ *  obstacle lying on the line to the dot's right (the line must not be drawn
+ *  across the attribution logo or the tools button). */
+export function orderLineStart(x: number, y: number, obstacles: readonly Rect[], radius = DOT_R): number {
+  let from = x + radius;
+  for (const o of obstacles) {
+    if (y < o.y - 1 || y > o.y + o.h + 1) continue;
+    const right = o.x + o.w + 2;
+    if (right > from && o.x + o.w > x) from = right;
+  }
+  return from;
+}
+
+/** A dot as drawn. An open order's also carries its waiting line: from
+ *  `lineX` to the plot's right edge at `lineY`, the order's true price — the
+ *  dot itself may have been moved aside from it. */
+interface PlacedDot extends DotPoint {
+  lineX?: number;
+  lineY?: number;
+}
+
+const sameDot = (a: PlacedDot, b: PlacedDot) =>
+  a.key === b.key && a.x === b.x && a.y === b.y && a.lineX === b.lineX && a.lineY === b.lineY;
+
+const NO_HELD: ReadonlySet<number> = new Set<number>();
+const NO_ORDERS: readonly ChartOrder[] = [];
 
 /** The attribution logo's rectangle in the layer's own pixels, read from the
  *  DOM because it rides the pane's bottom edge. null when there is none. */
@@ -253,6 +477,7 @@ export function FillDots({
   adapter,
   bars,
   fills,
+  orders = NO_ORDERS,
   unit,
   avoid,
 }: {
@@ -260,6 +485,8 @@ export function FillDots({
   /** The candles on the chart: a fill is placed on the one that contains it. */
   bars: Bar[];
   fills: readonly ChartFill[];
+  /** The reader's open limit orders on this market. Absent = fills only. */
+  orders?: readonly ChartOrder[];
   /** What the size counts ("BTC"). Left out of the readout when not given. */
   unit?: string;
   /** Rectangles in the pane's pixels a dot must not cover. */
@@ -267,27 +494,49 @@ export function FillDots({
 }) {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const tipId = useId();
-  const [dots, setDots] = useState<DotPoint[]>([]);
+  const [dots, setDots] = useState<PlacedDot[]>([]);
   // `h` is the plot (where a dot may be); `layerH` is this layer, which also
   // covers the chart's time axis when the price pane carries it — and CSS
   // `bottom` is measured from the layer's edge, not the plot's.
-  const [box, setBox] = useState({ w: 0, h: 0, layerH: 0 });
+  // `plotW` is the plot without the price axis: where a waiting line ends.
+  const [box, setBox] = useState({ w: 0, h: 0, layerH: 0, plotW: 0 });
   const [open, setOpen] = useState<string | null>(null);
 
-  const snapped = useMemo(() => {
+  const [snapped, snappedOrders] = useMemo(() => {
     const clean = cleanBars(bars);
-    return snapFillsToBars(
-      fills,
-      clean.map((b) => b.time),
-      barInterval(clean)
-    );
-  }, [bars, fills]);
+    const times = clean.map((b) => b.time);
+    const interval = barInterval(clean);
+    return [snapFillsToBars(fills, times, interval), snapOrdersToBars(orders, times, interval)] as const;
+  }, [bars, fills, orders]);
   const byKey = useMemo(() => new Map(snapped.map((s) => [s.key, s])), [snapped]);
+
+  // The hand-over from open order to fill (see heldOrderIds). A layout effect,
+  // so the held set is in place before the browser paints the snapshot that
+  // brought the fill: the blue dot is gone in the same frame, never shown
+  // beside its own fill.
+  const [held, setHeld] = useState<ReadonlySet<number>>(NO_HELD);
+  const last = useRef<{ orders: readonly ChartOrder[]; fills: readonly ChartFill[]; memo: HandOverMemo } | null>(null);
+  useLayoutEffect(() => {
+    const prev = last.current;
+    // Same lists as last time (a re-run, or new candles only): not a new
+    // snapshot, and comparing it with itself would release every held order.
+    if (prev && prev.orders === orders && prev.fills === fills) return;
+    const next = heldOrderIds(prev?.memo ?? null, snappedOrders, fills);
+    last.current = { orders, fills, memo: handOverMemo(snappedOrders, fills) };
+    setHeld((cur) => (next.size === 0 ? (cur.size === 0 ? cur : NO_HELD) : next));
+  }, [orders, fills, snappedOrders]);
+  // Keyed by order id: an order that has left the prop has no entry here, and
+  // its dot is not rendered from this very render on, whatever `dots` holds.
+  const drawnOrders = useMemo(
+    () => (held.size ? snappedOrders.filter((s) => !held.has(s.order.id)) : snappedOrders),
+    [snappedOrders, held]
+  );
+  const orderByKey = useMemo(() => new Map(drawnOrders.map((s) => [s.key, s])), [drawnOrders]);
   const avoidKey = (avoid ?? []).map((r) => `${r.x},${r.y},${r.w},${r.h}`).join(";");
 
   const measure = useCallback(() => {
     const layer = layerRef.current;
-    if (!layer || !adapter || snapped.length === 0) {
+    if (!layer || !adapter || (snapped.length === 0 && drawnOrders.length === 0)) {
       setDots((prev) => (prev.length ? [] : prev));
       return;
     }
@@ -301,6 +550,8 @@ export function FillDots({
       // Half pixels are as fine as a dot can be seen to move.
       points.push({ key: s.key, x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 });
     }
+    // After the fills, so adding orders never moves a fill's dot: an order
+    // that lands on a fill is the one moved aside.
     const logo = logoRect(layer);
     const obstacles = avoidKey
       ? avoidKey.split(";").map((t) => {
@@ -309,20 +560,30 @@ export function FillDots({
         })
       : [];
     if (logo) obstacles.push(logo);
-    const next = spreadDots(points, width, height, obstacles);
+    const linePrice = new Map<string, number>();
+    for (const s of drawnOrders) {
+      const y = adapter.priceToY(s.order.price);
+      // No price mapping, or a price outside what the chart shows (spreadDots
+      // leaves those out): not drawn, and never pinned to the top or bottom.
+      if (y == null) continue;
+      const barX = s.barTime == null ? null : adapter.timeToX(s.barTime);
+      const py = Math.round(y * 2) / 2;
+      points.push({ key: s.key, x: Math.round(orderSpotX(barX, py, width, obstacles) * 2) / 2, y: py });
+      linePrice.set(s.key, py);
+    }
+    const next: PlacedDot[] = spreadDots(points, width, height, obstacles).map((d) => {
+      const lineY = linePrice.get(d.key);
+      return lineY == null ? d : { ...d, lineY, lineX: orderLineStart(d.x, lineY, obstacles) };
+    });
     // The chart reports every crosshair move; state changes only when a dot
     // actually moved.
-    setDots((prev) =>
-      prev.length === next.length && prev.every((p, i) => p.key === next[i].key && p.x === next[i].x && p.y === next[i].y)
-        ? prev
-        : next
-    );
+    setDots((prev) => (prev.length === next.length && prev.every((p, i) => sameDot(p, next[i])) ? prev : next));
     setBox((prev) =>
-      prev.w === layer.clientWidth && prev.h === height && prev.layerH === layer.clientHeight
+      prev.w === layer.clientWidth && prev.h === height && prev.layerH === layer.clientHeight && prev.plotW === width
         ? prev
-        : { w: layer.clientWidth, h: height, layerH: layer.clientHeight }
+        : { w: layer.clientWidth, h: height, layerH: layer.clientHeight, plotW: width }
     );
-  }, [adapter, snapped, avoidKey]);
+  }, [adapter, snapped, drawnOrders, avoidKey]);
 
   // One measure per frame however many notifications arrive in it.
   const raf = useRef(0);
@@ -360,6 +621,7 @@ export function FillDots({
 
   const shown = open == null ? null : dots.find((d) => d.key === open);
   const shownFill = shown ? byKey.get(shown.key)?.fill : undefined;
+  const shownOrder = shown ? orderByKey.get(shown.key)?.order : undefined;
   // The readout stays inside the chart: it opens toward whichever side and
   // whichever of above / below has the room.
   const tipLeft = shown ? shown.x > box.w / 2 : false;
@@ -371,7 +633,56 @@ export function FillDots({
     // otherwise take the pointer from the dots; the analysis overlay is z-[5]
     // and the chart-tools menu z-10, which must stay on top.
     <div ref={layerRef} className="pointer-events-none absolute inset-0 z-[6]">
+      {/* The waiting lines first, so every dot is drawn over them. */}
       {dots.map((d) => {
+        if (d.lineX == null || d.lineY == null || !orderByKey.has(d.key)) return null;
+        const w = box.plotW - d.lineX;
+        if (!(w > 2)) return null;
+        return (
+          <span
+            key={`${d.key}:line`}
+            aria-hidden
+            data-order-line=""
+            className="absolute border-t border-dashed"
+            style={{ left: d.lineX, top: d.lineY, width: w, borderColor: OPEN_LINE }}
+          />
+        );
+      })}
+      {dots.map((d) => {
+        const order = orderByKey.get(d.key)?.order;
+        if (order)
+          return (
+            <button
+              key={d.key}
+              type="button"
+              tabIndex={0}
+              data-fill-dot=""
+              data-order-dot=""
+              aria-label={orderLabel(order, unit)}
+              aria-describedby={open === d.key ? tipId : undefined}
+              className={`pointer-events-auto absolute flex h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 cursor-default items-center justify-center rounded-full ${FOCUS}`}
+              style={{ left: d.x, top: d.y }}
+              onPointerEnter={() => setOpen(d.key)}
+              onPointerLeave={(e) => {
+                if (document.activeElement !== e.currentTarget) setOpen((cur) => (cur === d.key ? null : cur));
+              }}
+              onFocus={() => setOpen(d.key)}
+              onBlur={() => setOpen((cur) => (cur === d.key ? null : cur))}
+              onClick={() => setOpen(d.key)}
+            >
+              {/* A ring: the fills' size and dark outline, but hollow — 2px of
+                  blue round a dark centre wider than the band itself, where
+                  a fill is a solid disc with an arrow. The shape, not the
+                  blue, says "not filled". */}
+              <span
+                aria-hidden
+                className="flex h-[14px] w-[14px] items-center justify-center rounded-full border-2 border-[#0e100e]"
+                style={{ backgroundColor: OPEN }}
+              >
+                <span className="h-[6px] w-[6px] rounded-full bg-[#0e100e]" />
+              </span>
+            </button>
+          );
         const fill = byKey.get(d.key)?.fill;
         if (!fill) return null;
         const buy = fill.side === "buy";
@@ -408,6 +719,31 @@ export function FillDots({
           </button>
         );
       })}
+      {shown && shownOrder && (
+        <div
+          id={tipId}
+          role="tooltip"
+          className="pointer-events-none absolute z-[1] w-max animate-sigma-overlay-in rounded-lg border border-[#232723] bg-[#0e100e]/95 px-2 py-1.5 text-[11px] leading-4 text-[#c9d1c9] shadow-xl shadow-black/60 backdrop-blur-sm"
+          style={{
+            ...(tipLeft ? { right: Math.max(0, box.w - shown.x + GAP) } : { left: shown.x + GAP }),
+            ...(tipAbove ? { bottom: Math.max(0, box.layerH - shown.y + GAP) } : { top: shown.y + GAP }),
+            maxWidth: Math.max(120, (tipLeft ? shown.x : box.w - shown.x) - GAP - 4),
+          }}
+        >
+          <p className="flex items-center gap-1 font-bold" style={{ color: OPEN }}>
+            <Clock size={11} aria-hidden />
+            Open order · {orderSideWord(shownOrder.side)}
+          </p>
+          <dl className="mt-0.5 grid grid-cols-[auto_auto] gap-x-3 tabular-nums">
+            <dt className="text-[#8b938b]">Limit price</dt>
+            <dd className="break-all text-right font-bold text-white">{exactPrice(shownOrder.price)}</dd>
+            <dt className="text-[#8b938b]">Size</dt>
+            <dd className="break-all text-right text-white">{sizeText(shownOrder, unit)}</dd>
+            <dt className="text-[#8b938b]">Placed</dt>
+            <dd className="text-right text-white">{fillTimeLabel(shownOrder.time)}</dd>
+          </dl>
+        </div>
+      )}
       {shown && shownFill && (
         <div
           id={tipId}
