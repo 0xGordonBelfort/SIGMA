@@ -9,12 +9,16 @@
 //   • MaxAiSwitch — the Max AI on/off switch, drawn in the Signals card's
 //     header where the status label used to be.
 //   • MaxAiSections — the body of the Signals card (founder, 2026-11-21):
-//     the confluence chart and, directly under it, the liquidation card at
-//     its full size — both always on screen — then four one-line dropdown
+//     the confluence chart and, directly under it, the liquidation levels
+//     (header, figures and map — no text under them) and the prediction
+//     markets, open — all always on screen — then three one-line dropdown
 //     rows, closed by default and remembered: signal metrics (the trend
 //     line, the lean and the weighted signals that used to sit with the
-//     chart), patterns (handed in by the card), prediction markets,
-//     scheduled catalysts.
+//     chart), patterns (handed in by the card), scheduled catalysts.
+//     EVERY BLOCK SITS DIRECTLY ON THE CARD'S OWN COLOUR (founder,
+//     2026-11-21: "a single charcoal background throughout — no two-tone
+//     bubbles"): no tile, well or bordered box inside the body; hairlines
+//     and spacing separate the blocks. Controls keep their own styling.
 //   • MaxAiChecksLine — the risk checks' count, a button that opens the
 //     seven checks (RiskEmblem.tsx); the card's last block, directly above
 //     the market analysis.
@@ -91,7 +95,7 @@ import {
 } from "@/features/max-ai/core/marketRead";
 import type { CheckResult } from "@/features/max-ai/core/riskCheck";
 import { MacroPanel, countdown } from "@/features/max-ai/macro/MacroPanel";
-import { PredictionStrip, oddsText } from "@/features/max-ai/macro/PredictionStrip";
+import { PredictionStrip } from "@/features/max-ai/macro/PredictionStrip";
 import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
 import type { PerpsAnalysis } from "./PerpsTicket";
@@ -901,7 +905,8 @@ export function MaxAiChecksLine({ result, className }: { result: CheckResult; cl
 
 // ── The Signals card's body ──────────────────────────────────────────────────
 /** One always-visible block of the Signals card's body (the chart, the
- *  liquidation card; the pattern block when it is the whole body). No chevron and no state. A
+ *  liquidation levels, the prediction markets; the pattern block when it is
+ *  the whole body). No chevron and no state. A
  *  hairline separates it from the block above; the first has none, the
  *  card's header is directly over it.
  *  `title` is left out where the content prints its own label. */
@@ -925,7 +930,8 @@ export function AreaSection({
 
 /** The one storage key for every dropdown row's open/closed choice. */
 const ROWS_OPEN_KEY = "sigma:perps:signals-rows-open";
-type RowKey = "metrics" | "patterns" | "predictions" | "catalysts";
+// (A stored "predictions" flag from when that block was a row is ignored.)
+type RowKey = "metrics" | "patterns" | "catalysts";
 
 /** One dropdown row of the Signals card's body: a single line when closed
  *  (the label, a one-figure summary at the right, the chevron), its content
@@ -1010,8 +1016,8 @@ const LEAN_SHORT: Record<Lean, { word: string; color: string }> = {
 };
 
 /** The Signals card's body above the checks line, in the founder's order: the
- *  confluence chart; the liquidation card, whole and always on screen; then
- *  the dropdown rows — signal metrics, patterns, prediction markets,
+ *  confluence chart; the liquidation levels; the prediction markets directly
+ *  under them, open; then the dropdown rows — signal metrics, patterns,
  *  scheduled catalysts. The seven
  *  check rows are NOT listed here: they are in the checks line's panel.
  *  Nothing here changes the checks or the wheel (Signal metrics lists the
@@ -1044,7 +1050,6 @@ export function MaxAiSections({
   // chart's own note reads, so the two can never differ.
   const trend = check.items.find((i) => i.key === "trend");
   const leanShort = read.coverage === 0 ? null : LEAN_SHORT[read.lean];
-  const topMarket = macro?.feed?.predictions?.markets[0];
   const nextEvent = now === null ? undefined : macro?.feed?.events.find((e) => e.at > now);
 
   return (
@@ -1078,11 +1083,14 @@ export function MaxAiSections({
         />
       </AreaSection>
 
-      {/* AT FULL SIZE AND ALWAYS ON SCREEN (founder, 2026-11-21): not a
-          dropdown row and nothing of it taken out — the card prints its own
-          "Liquidation levels" label, its exchange and range controls, the
-          map, the two estimated figures, the bias sentence and its own
-          "Clusters and method" disclosure. Everything under it is a row. */}
+      {/* ALWAYS ON SCREEN, LEVELS ONLY (founder, 2026-11-21: "strip the
+          explanatory text … keep signal levels only, cut everything below
+          it"): the card prints its "Liquidation levels" label with the
+          "Estimated" tag, its exchange and range controls, the two figures
+          with their bar and the map at full size — no bias sentence, no
+          source line, no caption and no "Clusters and method" disclosure,
+          and no well around the map. `levelsOnly` is this surface's alone:
+          every other consumer of the card keeps its text. */}
       <AreaSection tight>
         {heat ? (
           <LiquidationHeatCard
@@ -1095,11 +1103,19 @@ export function MaxAiSections({
             source={heat.source}
             extras={heat.extras}
             symbol={symbol}
+            levelsOnly
             className="min-w-0"
           />
         ) : (
           <p className="text-[12px] text-[#8b938b]">The liquidation estimate is not available here.</p>
         )}
+      </AreaSection>
+
+      {/* DIRECTLY UNDER THE LIQUIDATION LEVELS, OPEN (founder, 2026-11-21):
+          a block of the card, not a dropdown row — its own label, then every
+          market in one list drawn on the card's colour (`embedded`). */}
+      <AreaSection tight>
+        <PredictionStrip predictions={macro?.feed?.predictions} state={macro?.state ?? "error"} embedded />
       </AreaSection>
 
       <AreaDropdown
@@ -1110,6 +1126,10 @@ export function MaxAiSections({
         <MarketReadPanel
           read={read}
           hideLabel
+          // The lean glyphs' tile-coloured discs would be a second tone on
+          // this card: here the arrows sit on the card itself. Scoped to
+          // this surface; the panel is untouched for its other consumers.
+          className="[&_li>span:first-child>span]:bg-transparent"
           lead={
             trend?.pass != null && (
               <p className={cn("text-[11px] font-semibold", trend.pass ? "text-[#c9d1c9]" : "text-[#fb7185]")}>
@@ -1126,14 +1146,6 @@ export function MaxAiSections({
         {...row("patterns")}
       >
         {patterns}
-      </AreaDropdown>
-
-      <AreaDropdown
-        title="Prediction markets"
-        summary={topMarket ? oddsText(topMarket.probability) : macro?.state === "loading" ? "Loading…" : undefined}
-        {...row("predictions")}
-      >
-        <PredictionStrip predictions={macro?.feed?.predictions} state={macro?.state ?? "error"} embedded />
       </AreaDropdown>
 
       <AreaDropdown
@@ -1156,6 +1168,9 @@ export function MaxAiSections({
             // The row's label already names the panel: its two explanatory
             // paragraphs are not repeated here.
             brief
+            // No wells: its lists sit on the card's colour, like every
+            // other block here.
+            flat
             className="max-w-none rounded-none border-0 bg-transparent p-0 [&>header]:hidden [&>header+p]:mt-0"
           />
         ) : (

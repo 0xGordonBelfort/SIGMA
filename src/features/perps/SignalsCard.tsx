@@ -7,8 +7,8 @@
 // show/hide button, never inside it, so pressing it cannot collapse the card.
 // BODY: whatever the tab hands in through `area`, which is given this card's
 // pattern readout to place (the tab's order, founder 2026-11-21: the
-// confluence chart, the liquidation card at full size, then one-line dropdown
-// rows closed by default — signal metrics, patterns, prediction markets,
+// confluence chart, the liquidation levels, the prediction markets, then
+// one-line dropdown rows closed by default — signal metrics, patterns,
 // scheduled catalysts — then the checks line and the market analysis). The readout is
 // handed over BARE: the tab puts it in its own "Patterns" row. Without an
 // `area` (no market selected) the body is the pattern block alone, titled
@@ -56,6 +56,21 @@ const HEADER_JOINED = "rounded-b-none border-b-transparent";
  *  header box's transparent bottom line (1px) and 2px of its padding, which
  *  leaves the 10px between header and body the card always had. */
 const BODY_BOX = "relative -mt-[3px] min-w-0 rounded-b-2xl border border-t-0 border-[#232723] bg-[#151815] px-3 pb-3";
+/** ONE CHARCOAL THROUGHOUT THE BODY (founder, 2026-11-21: "a single charcoal
+ *  background throughout — no two-tone bubbles"). The blocks this tab builds
+ *  are flat by their own props; the market-analysis block is handed in from
+ *  the tab and draws its levels in the column's well (a `dl`), so that one
+ *  well is undone here, for this body only: no fill, no frame, flush rows. */
+const BODY_FLAT = "[&_dl]:rounded-none [&_dl]:border-0 [&_dl]:bg-transparent [&_dl>*]:px-0";
+/** The same for the pattern rail: its selected row is a filled, bordered
+ *  box. Here it keeps its place and loses the box (the explainer that opens
+ *  under it is what shows which one is selected). */
+const RAIL_FLAT =
+  "[&_div.rounded-lg.border]:border-transparent [&_div.rounded-lg.border]:bg-transparent " +
+  // The row's hover fill and the loading skeleton are the tile colour too:
+  // a second tone the moment a row is pointed at or the rail loads. (The
+  // rows are still buttons: the focus ring and the pointer say so.)
+  "[&_button[aria-expanded]:hover]:bg-transparent [&_.animate-pulse]:bg-transparent";
 
 /** Remembers whether the reader left the Signals card open. */
 const SIGNALS_OPEN_KEY = "sigma:perps:signals-open";
@@ -162,7 +177,7 @@ export function SignalsCard({
           // `relative` (in BODY_BOX): the containing block of the `sr-only`
           // spans in the body's blocks, so none is positioned against the
           // column.
-          <div id={bodyId} data-signals-body data-maxai-area={locked ? undefined : ""} className={BODY_BOX}>
+          <div id={bodyId} data-signals-body data-maxai-area={locked ? undefined : ""} className={cn(BODY_BOX, BODY_FLAT)}>
             <div className="min-w-0 animate-sigma-overlay-in">
               {locked ? (
                 <p className="text-[12px] text-[#c9d1c9]">
@@ -233,7 +248,7 @@ function Readout({ patternsChecked }: { patternsChecked: boolean }) {
           detection can never write a side, price or target into the ticket.
           The rail's own header row (a second "Signals" label and count) is
           hidden because this block's heading already names it. */}
-      <SignalsRail className="[&>*:nth-child(2)]:mt-0 [&>div:first-child]:hidden" />
+      <SignalsRail className={cn("[&>*:nth-child(2)]:mt-0 [&>div:first-child]:hidden", RAIL_FLAT)} />
       {!explainerOpen && <Disclaimer className="mt-1.5 text-[#8b938b]" />}
     </>
   );
