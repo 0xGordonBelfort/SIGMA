@@ -17,6 +17,7 @@ import { LiquidationPanel } from "../../LiquidationPanel";
 import { describeLiquidation } from "../../liquidation";
 import { READ_DEFINITION, type Lean, type ReadFactor } from "../../marketRead";
 import type { CheckItem, CheckResult } from "../../riskCheck";
+import { verdictLabel } from "../../riskCheck";
 import type { CardLayoutProps } from "../layoutTypes";
 import {
   CardFooter,
@@ -379,7 +380,7 @@ export function StoryLayout({ result, compact, chart, analysis }: CardLayoutProp
                 pass ? "bg-[#4ade80] text-[#052e16]" : "bg-[#fb7185] text-[#450a12]"
               )}
             >
-              {result.verdict}
+              {verdictLabel(result.verdict)}
             </span>
           }
           open={open.ticket}

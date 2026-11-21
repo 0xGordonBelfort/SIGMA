@@ -15,6 +15,7 @@ import { LiquidationPanel } from "../../LiquidationPanel";
 import { MarketReadPanel } from "../../MarketReadPanel";
 import type { Lean } from "../../marketRead";
 import type { CardLayoutProps } from "../layoutTypes";
+import { verdictLabel } from "../../riskCheck";
 import {
   CardFooter,
   CheckIcon,
@@ -225,7 +226,7 @@ export function BriefLayout({ result, compact, chart, analysis }: CardLayoutProp
           title="Your ticket"
           compact={compact}
           borderColor={`${verdictColor(result)}55`}
-          label={`Your ticket: ${result.verdict}. Opens the seven checks.`}
+          label={`Your ticket: ${verdictLabel(result.verdict)}. Opens the seven checks.`}
           controls={panelId("checks")}
           onOpen={() => openFromTile("checks")}
         >
@@ -233,7 +234,7 @@ export function BriefLayout({ result, compact, chart, analysis }: CardLayoutProp
             className={cn("whitespace-nowrap font-extrabold uppercase leading-tight", compact ? "text-[10.5px]" : "text-[11px]")}
             style={{ color: verdictColor(result) }}
           >
-            {result.verdict}
+            {verdictLabel(result.verdict)}
           </span>
           {/* Above the stretched tile button, so the tip stays its own target. */}
           <span className="relative z-10 flex self-start leading-none">

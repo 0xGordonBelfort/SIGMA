@@ -81,7 +81,16 @@ function Section({
   );
 }
 
-export function AnalysisSections({ analysis, className }: { analysis: AnalysisInput; className?: string }) {
+export function AnalysisSections({
+  analysis,
+  hideLiquidation = false,
+  className,
+}: {
+  analysis: AnalysisInput;
+  /** True when the liquidation estimate has its own card on the page. */
+  hideLiquidation?: boolean;
+  className?: string;
+}) {
   const [open, setOpen] = useState(DEFAULT_OPEN);
   useEffect(() => {
     try {
@@ -111,6 +120,7 @@ export function AnalysisSections({ analysis, className }: { analysis: AnalysisIn
         {/* The panel carries its own label; the section header replaces it. */}
         <MarketReadPanel read={read} hideLabel />
       </Section>
+      {!hideLiquidation && (
       <Section
         title="Liquidation levels"
         summary={
@@ -127,6 +137,7 @@ export function AnalysisSections({ analysis, className }: { analysis: AnalysisIn
       >
         <LiquidationPanel map={liquidation.map} positioning={liquidation.positioning} state={liquidation.state} />
       </Section>
+      )}
       {macro && (
         <Section
           title="Scheduled catalysts"

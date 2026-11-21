@@ -21,9 +21,9 @@ export const VARIANTS = [
 ] as const;
 export type VariantId = (typeof VARIANTS)[number]["id"];
 
-/** Twin dials is the chosen layout (founder, 2026-11-21); the others stay
- *  for comparison. */
-export const DEFAULT_VARIANT: VariantId = 8;
+/** The Dial is LOCKED as the final layout (founder, 2026-11-21). The other
+ *  nine stay reachable through the switcher for reference only. */
+export const DEFAULT_VARIANT: VariantId = 2;
 
 const PARAM = "maxv";
 const KEY = "maxai:variant";

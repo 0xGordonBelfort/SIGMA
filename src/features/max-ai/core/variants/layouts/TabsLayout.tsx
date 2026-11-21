@@ -12,6 +12,7 @@ import { MacroPanel, countdown } from "../../../macro/MacroPanel";
 import { LiquidationPanel } from "../../LiquidationPanel";
 import { MarketReadPanel } from "../../MarketReadPanel";
 import type { CheckItem, CheckResult } from "../../riskCheck";
+import { verdictLabel } from "../../riskCheck";
 import type { CardLayoutProps } from "../layoutTypes";
 import {
   CardFooter,
@@ -55,7 +56,7 @@ function Badge({ result }: { result: CheckResult }) {
         pass ? "bg-[#4ade80] text-[#052e16]" : "bg-[#fb7185] text-[#450a12]"
       )}
     >
-      {result.verdict}
+      {verdictLabel(result.verdict)}
     </span>
   );
 }
@@ -246,7 +247,7 @@ export function TabsLayout({ result, compact, chart, analysis }: CardLayoutProps
       return (
         <span className={HINT} style={{ color: verdictColor(result) }}>
           {passed}/{result.items.length}
-          <span className="sr-only"> checks passed, verdict {result.verdict}</span>
+          <span className="sr-only"> checks passed, verdict {verdictLabel(result.verdict)}</span>
         </span>
       );
     }

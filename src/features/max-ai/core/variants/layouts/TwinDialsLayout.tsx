@@ -19,6 +19,7 @@ import { LIQ_RANGES, type LiquidationHeat, type LiquidationMap, type VolumeRead 
 import { describeLiquidation, formatLiquidationUsd } from "../../liquidation";
 import { READ_DEFINITION, type Lean, type MarketRead, type ReadFactor } from "../../marketRead";
 import type { CheckResult } from "../../riskCheck";
+import { verdictLabel } from "../../riskCheck";
 import { VOLUME_DEFINITION, volumeWord } from "../../volumeRead";
 import type { CardLayoutProps } from "../layoutTypes";
 import {
@@ -834,7 +835,7 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
       <div className="grid grid-cols-2 gap-2">
         <CueCard
           label="Your ticket"
-          ariaLabel={`Your ticket: ${result.verdict}, confidence ${result.confidence}%, ${passed} of ${result.items.length} checks passed. Shows the checks list.`}
+          ariaLabel={`Your ticket: ${verdictLabel(result.verdict)}, confidence ${result.confidence}%, ${passed} of ${result.items.length} checks passed. Shows the checks list.`}
           onActivate={() => {
             setChecksOpen(true);
             setScrollRequest({ to: "checks" });
@@ -855,7 +856,7 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
               />
             </ConfidenceTip>
           }
-          word={<WordChip color={verdictColor(result)}>{result.verdict}</WordChip>}
+          word={<WordChip color={verdictColor(result)}>{verdictLabel(result.verdict)}</WordChip>}
           caption="Checks passed, weighted"
         />
 

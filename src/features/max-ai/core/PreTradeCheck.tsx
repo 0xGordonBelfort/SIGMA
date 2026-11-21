@@ -11,6 +11,7 @@ import type { Bar, Detection } from "../types";
 import type { LiquidationMap } from "./analysisTypes";
 import { AnalysisSections, type AnalysisInput } from "./AnalysisSections";
 import type { CheckResult } from "./riskCheck";
+import { verdictLabel } from "./riskCheck";
 import { BannerVariant, DialVariant, LedgerVariant, QuietVariant } from "./variants/PreTradeVariants";
 import { CheckIcon, SoftWarnings } from "./variants/parts";
 import { LiquidationHeatCard } from "./LiquidationHeatCard";
@@ -50,7 +51,7 @@ export function VerdictBadge({ verdict }: { verdict: CheckResult["verdict"] }) {
         pass ? "bg-[#4ade80] text-[#052e16]" : "bg-[#fb7185] text-[#450a12]"
       )}
     >
-      {verdict}
+      {verdictLabel(verdict)}
     </span>
   );
 }
@@ -120,12 +121,30 @@ export function PreTradeCheck({
           : variant === 1
             ? ClassicVariant
             : DialVariant;
+  // The locked Dial (and the other stacked variants) also give the
+  // liquidation estimate its own card below, where the page supplies one;
+  // the in-card liquidation section is then dropped so it is not shown twice.
+  const stackHeat = analysis?.heat;
   return (
-    <div className={className}>
-      {chartNode && <div className="mb-3 border-b border-[#232723] pb-3">{chartNode}</div>}
-      <SoftWarnings result={result} className="mb-3" />
-      <Body result={result} compact={compact} />
-      {analysis && <AnalysisSections analysis={analysis} className="mt-3" />}
+    <div data-maxai-card>
+      <div className={className}>
+        {chartNode && <div className="mb-3 border-b border-[#232723] pb-3">{chartNode}</div>}
+        <SoftWarnings result={result} className="mb-3" />
+        <Body result={result} compact={compact} />
+        {analysis && (
+          <AnalysisSections analysis={analysis} hideLiquidation={stackHeat != null} className="mt-3" />
+        )}
+      </div>
+      {stackHeat && (
+        <div id="maxai-liq-heat" data-maxai-liq-heat className={className}>
+          <LiquidationHeatCard
+            heat={stackHeat.heat}
+            range={stackHeat.range}
+            onRange={stackHeat.onRange}
+            state={stackHeat.state}
+          />
+        </div>
+      )}
     </div>
   );
 }

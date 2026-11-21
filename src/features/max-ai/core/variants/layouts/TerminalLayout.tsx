@@ -13,6 +13,7 @@ import { LiquidationPanel } from "../../LiquidationPanel";
 import { describeLiquidation, formatLiquidationUsd } from "../../liquidation";
 import { READ_DEFINITION, type Lean, type MarketRead } from "../../marketRead";
 import type { CheckResult } from "../../riskCheck";
+import { verdictLabel } from "../../riskCheck";
 import type { CardLayoutProps } from "../layoutTypes";
 import {
   CardFooter,
@@ -57,7 +58,7 @@ function VerdictBadge({ result }: { result: CheckResult }) {
         pass ? "bg-[#4ade80] text-[#052e16]" : "bg-[#fb7185] text-[#450a12]"
       )}
     >
-      {result.verdict}
+      {verdictLabel(result.verdict)}
     </span>
   );
 }

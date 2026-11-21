@@ -51,6 +51,7 @@ import {
   levelVisibility,
   parseStoredLayers,
   placeLabels,
+  slideClear,
   throttleWait,
   timeToLogical,
   type LabelBox,
@@ -135,13 +136,18 @@ interface PatternLabel extends LabelBox {
   text: string;
   color: string;
 }
+/** A liquidation bar with where its size label ended up: the distance of the
+ *  label's right edge from the plot's right edge, or null for no label. */
+interface LiqDrawn extends LiqBar {
+  labelRight: number | null;
+}
 interface Overlay {
   width: number;
   height: number;
   bands: Band[];
   patterns: PatternShape[];
   labels: PatternLabel[];
-  liq: LiqBar[];
+  liq: LiqDrawn[];
 }
 const NO_OVERLAY: Overlay = { width: 0, height: 0, bands: [], patterns: [], labels: [], liq: [] };
 
@@ -161,6 +167,36 @@ interface LevelLines {
   held: Record<LevelKey, HeldLine | null>;
 }
 const noLines = (): LevelLines => ({ series: null, held: { entry: null, stop: null, target: null } });
+
+/** The attribution logo as lightweight-charts 4.2 renders it: an anchor with
+ *  this id, appended to the cell of the chart's last pane (35×19, 10px in from
+ *  the pane's left and bottom edges). */
+const LOGO_SELECTOR = "a#tv-attr-logo";
+/** Clear space kept between the logo and any text of ours. */
+const LOGO_PAD = 4;
+
+/** The logo's rectangle in the overlay's own pixels, padded — the one thing on
+ *  the plot that is not ours to move, so our text is placed around it. Read
+ *  from the DOM rather than assumed, because it rides the pane's bottom edge
+ *  (which moves with the time axis and the panel layout) and a library update
+ *  may put it elsewhere. null when there is no logo to avoid. */
+function logoObstacle(el: HTMLElement, width: number, height: number): LabelBox | null {
+  const logo = el.querySelector<HTMLElement>(LOGO_SELECTOR);
+  if (!logo) return null;
+  const host = el.getBoundingClientRect();
+  const r = logo.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0 || host.width <= 0 || host.height <= 0) return null;
+  // Screen rects carry any scale an ancestor applies; the overlay is laid out
+  // in unscaled pixels.
+  const sx = el.offsetWidth / host.width || 1;
+  const sy = el.offsetHeight / host.height || 1;
+  const x = (r.left - host.left) * sx - LOGO_PAD;
+  const y = (r.top - host.top) * sy - LOGO_PAD;
+  const w = r.width * sx + LOGO_PAD * 2;
+  const h = r.height * sy + LOGO_PAD * 2;
+  if (x >= width || y >= height || x + w <= 0 || y + h <= 0) return null; // not over the plot
+  return { id: "logo", x, y, w, h };
+}
 
 const chartBase = (el: HTMLElement, timeVisible: boolean, logo: boolean) => ({
   width: el.clientWidth || 1,
@@ -476,11 +512,32 @@ export default function AnalysisChart({
         else if (span) wanted.push({ id: d.id, text, color, x: span.x + 3, y: 3, w, h });
       }
     }
-    const placed = placeLabels(wanted, width, height);
-    const labels = placed.map((b) => ({ ...wanted.find((wl) => wl.id === b.id)!, ...b }));
+    // Re-read on every pass: the logo moves with the pane's bottom edge, and
+    // every resize, view change and panel switch already ends up here.
+    const logo = logoObstacle(el, width, height);
+    const fixed = logo ? [logo] : [];
 
     const map = liquidationRef.current;
-    const liq = on.liquidations && map ? layoutLiquidation(map.clusters, y, width, height) : [];
+    const liqText: LabelBox[] = [];
+    const liq: LiqDrawn[] = (on.liquidations && map ? layoutLiquidation(map.clusters, y, width, height) : []).map(
+      (b) => {
+        if (!b.labelled) return { ...b, labelRight: null };
+        // Sized generously (the real text is narrower) so the estimate errs
+        // toward keeping clear. The label names a price level, so it only
+        // ever slides sideways — onto its own bar if need be — never to
+        // another height.
+        const w = labelWidth(`${formatLiquidationUsd(b.usd)} est.`, 8.5);
+        const natural = { id: b.key, x: width - b.width - 4 - w, y: b.top + b.height / 2 - 4, w, h: 9 };
+        const box = slideClear(natural, width, fixed);
+        if (box) liqText.push(box);
+        return { ...b, labelRight: box ? width - box.x - box.w : null };
+      }
+    );
+
+    // The liquidation labels are fixed to their levels, so the pattern names
+    // give way to them as well as to the logo.
+    const placed = placeLabels(wanted, width, height, 2, [...fixed, ...liqText]);
+    const labels = placed.map((b) => ({ ...wanted.find((wl) => wl.id === b.id)!, ...b }));
 
     // The panels' plots must end where the main plot ends, whatever the
     // price labels of this market happen to measure.
@@ -1262,13 +1319,13 @@ export default function AnalysisChart({
                 )}
                 style={{ top: b.top, height: b.height, width: b.width }}
               />
-              {b.labelled && (
+              {b.labelRight != null && (
                 <span
                   className={cn(
                     "absolute whitespace-nowrap text-[8.5px] font-bold leading-none tabular-nums",
                     b.side === "long" ? "text-[#fb7185]" : "text-[#4ade80]"
                   )}
-                  style={{ right: b.width + 4, top: b.top + b.height / 2 - 4 }}
+                  style={{ right: b.labelRight, top: b.top + b.height / 2 - 4 }}
                 >
                   {formatLiquidationUsd(b.usd)} est.
                 </span>

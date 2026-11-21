@@ -6,6 +6,7 @@ import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "../../host";
 import { MICRO } from "../../tokens";
 import type { CheckResult } from "../riskCheck";
+import { VERDICT_BASIS, verdictLabel } from "../riskCheck";
 import {
   CardFooter,
   CheckIcon,
@@ -32,7 +33,7 @@ function Badge({ result }: { result: CheckResult }) {
         pass ? "bg-[#4ade80] text-[#052e16]" : "bg-[#fb7185] text-[#450a12]"
       )}
     >
-      {result.verdict}
+      {verdictLabel(result.verdict)}
     </span>
   );
 }
@@ -79,6 +80,7 @@ export function DialVariant({ result, compact, className }: VariantProps) {
         <div className="mt-2">
           <Badge result={result} />
         </div>
+        <p className="mt-1 text-[10px] font-semibold text-[#8b938b]">{VERDICT_BASIS}</p>
         <p className={cn("mt-1.5 font-semibold text-white", compact ? "text-[11.5px]" : "text-[12.5px]")}>
           {result.reason}
         </p>
@@ -235,7 +237,7 @@ export function BannerVariant({ result, compact, className }: VariantProps) {
             className={cn("font-extrabold uppercase leading-tight tracking-wide", compact ? "text-[17px]" : "text-[20px]")}
             style={{ color: verdictColor(result) }}
           >
-            {result.verdict}
+            {verdictLabel(result.verdict)}
           </p>
           <p className={cn("mt-0.5 font-semibold text-white", compact ? "text-[11.5px]" : "text-[12.5px]")}>
             {result.reason}
@@ -313,7 +315,7 @@ export function QuietVariant({ result, compact, className }: VariantProps) {
             style={{ background: verdictColor(result) }}
           />
           <span className="text-[12px] font-extrabold uppercase tracking-wide" style={{ color: verdictColor(result) }}>
-            {result.verdict}
+            {verdictLabel(result.verdict)}
           </span>
           <span className="text-[10px] text-[#646c64]">Pre-trade check</span>
         </span>

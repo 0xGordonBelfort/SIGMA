@@ -112,6 +112,17 @@ export const DEPTH_SHARE_MAX_PCT = 25;
 /** News: how far ahead a scheduled event counts. */
 export const NEWS_WINDOW_HOURS = 24;
 
+/** How the verdict READS on screen (founder, 2026-11-21: plain words, not
+ *  just a percentage). The code keeps "PASS" / "NO TRADE" as the value. The
+ *  basis line always travels with it: the seven checks grade the ticket's
+ *  risk plan, they do not say whether the trade will work. */
+export const VERDICT_LABEL: Record<CheckResult["verdict"], string> = {
+  PASS: "Trade is good",
+  "NO TRADE": "Trade is not good",
+};
+export const verdictLabel = (v: CheckResult["verdict"]) => VERDICT_LABEL[v];
+export const VERDICT_BASIS = "By the seven risk checks. Not a prediction.";
+
 export const CONFIDENCE_DEFINITION =
   "Share of the seven checks passed, weighted by how much each one protects the trade. Not a win probability.";
 

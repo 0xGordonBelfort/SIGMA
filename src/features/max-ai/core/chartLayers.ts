@@ -295,9 +295,38 @@ const overlaps = (a: LabelBox, b: LabelBox, pad: number) =>
 /** Keeps each label inside the plot and clear of the ones placed before it:
  *  nudged down past whatever it hits, or up when there is no room below. A
  *  label that still cannot be placed is dropped rather than drawn on top of
- *  another. */
-export function placeLabels(wanted: LabelBox[], width: number, height: number, pad = 2): LabelBox[] {
+ *  another.
+ *
+ *  `obstacles` are rectangles no label may touch at all — things on the plot
+ *  that are not ours to move, such as the chart library's attribution logo
+ *  (already padded by the caller). A label that lands on one is tried just
+ *  above it, then just to its right, and is dropped when neither is free: a
+ *  missing name is better than an unreadable one. With no obstacles the
+ *  result is exactly what it was before they existed. */
+export function placeLabels(
+  wanted: LabelBox[],
+  width: number,
+  height: number,
+  pad = 2,
+  obstacles: readonly LabelBox[] = []
+): LabelBox[] {
   const placed: LabelBox[] = [];
+  /** The first free spot at or vertically past `from`, or null. */
+  const settle = (from: LabelBox): LabelBox | null => {
+    for (const dir of [1, -1]) {
+      let y = from.y;
+      for (let guard = 0; guard < 12; guard++) {
+        const probe = { ...from, y };
+        const hit = placed.find((p) => overlaps(probe, p, pad));
+        if (!hit) return probe;
+        y = dir > 0 ? hit.y + hit.h + pad : hit.y - from.h - pad;
+        if (y < 0 || y + from.h > height) break;
+      }
+    }
+    return null;
+  };
+  const blocker = (box: LabelBox) => obstacles.find((o) => overlaps(box, o, 0));
+  const inside = (box: LabelBox) => box.x >= 0 && box.y >= 0 && box.x + box.w <= width && box.y + box.h <= height;
   for (const want of wanted) {
     if (want.w > width || want.h > height) continue;
     const box = {
@@ -305,25 +334,41 @@ export function placeLabels(wanted: LabelBox[], width: number, height: number, p
       x: Math.max(0, Math.min(want.x, width - want.w)),
       y: Math.max(0, Math.min(want.y, height - want.h)),
     };
-    let ok = false;
-    for (const dir of [1, -1]) {
-      let y = box.y;
-      for (let guard = 0; guard < 12; guard++) {
-        const probe = { ...box, y };
-        const hit = placed.find((p) => overlaps(probe, p, pad));
-        if (!hit) {
-          box.y = y;
-          ok = true;
+    let spot = settle(box);
+    const hit = spot && blocker(spot);
+    if (spot && hit) {
+      // Above first: a name reads best over its pattern. The nudge past
+      // other labels can walk a candidate back onto an obstacle, so each
+      // one is re-checked after it settles.
+      const tries = [
+        { ...spot, y: hit.y - spot.h },
+        { ...spot, x: hit.x + hit.w },
+      ];
+      spot = null;
+      for (const t of tries) {
+        if (!inside(t)) continue;
+        const s = settle(t);
+        if (s && !blocker(s)) {
+          spot = s;
           break;
         }
-        y = dir > 0 ? hit.y + hit.h + pad : hit.y - box.h - pad;
-        if (y < 0 || y + box.h > height) break;
       }
-      if (ok) break;
     }
-    if (ok) placed.push(box);
+    if (spot) placed.push(spot);
   }
   return placed;
+}
+
+/** For a label tied to a price level, which may therefore not move up or
+ *  down: left where it is when clear of every obstacle, else slid just right
+ *  of the one it hits, else null (dropped) when that leaves the plot or lands
+ *  on another obstacle. */
+export function slideClear(box: LabelBox, width: number, obstacles: readonly LabelBox[]): LabelBox | null {
+  const hit = obstacles.find((o) => overlaps(box, o, 0));
+  if (!hit) return box;
+  const moved = { ...box, x: hit.x + hit.w };
+  if (moved.x + moved.w > width || obstacles.some((o) => overlaps(moved, o, 0))) return null;
+  return moved;
 }
 
 /** Approximate width of a short uppercase label, for placement only. */
