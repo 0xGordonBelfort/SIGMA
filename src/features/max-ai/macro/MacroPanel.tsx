@@ -80,7 +80,7 @@ function EventRow({ e, now }: { e: MacroEvent; now: number }) {
           {/* Visible, not only in the tooltip: a tentative date must not
               read like a confirmed one on a touch screen. */}
           {e.note?.includes("tentative") && (
-            <span className="shrink-0 rounded border border-[#35322e] px-1 text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+            <span className="shrink-0 rounded border border-[#232723] px-1 text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
               Tentative
             </span>
           )}
@@ -178,7 +178,7 @@ export function MacroPanel({
           {now === null ? null : upcoming.length === 0 ? (
             <p className={NOTE}>No upcoming scheduled events in the feed.</p>
           ) : (
-            <ul className={cn(WELL, "divide-y divide-[#35322e] bg-[#1c1b19]")}>
+            <ul className={cn(WELL, "divide-y divide-[#232723] bg-[#0e100e]")}>
               {upcoming.map((e) => (
                 <EventRow key={e.id} e={e} now={now} />
               ))}
@@ -209,7 +209,7 @@ export function MacroPanel({
             {feed.indices && feed.indices.length > 0 && (
               <ul
                 aria-label="ETF and share prices with approximate 24-hour change"
-                className={cn(WELL, "mt-1.5 divide-y divide-[#35322e] bg-[#1c1b19]")}
+                className={cn(WELL, "mt-1.5 divide-y divide-[#232723] bg-[#0e100e]")}
               >
                 {feed.indices.map((q) => (
                   <IndexRow key={q.symbol} q={q} />

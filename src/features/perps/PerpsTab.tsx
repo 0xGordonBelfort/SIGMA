@@ -461,7 +461,7 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
               input while they are moving under a finger (the scroller itself
               still does, so a touch can still scroll).
               Nothing in the `max-lg:` set applies at desktop widths. */}
-          <div className="relative min-h-0 min-w-0 space-y-1.5 overflow-x-hidden overflow-y-auto rounded-2xl bg-[#1c1b19] p-1.5 max-lg:flex max-lg:flex-col max-lg:gap-1.5 max-lg:space-y-0 max-lg:[&>*]:shrink-0 max-lg:[&[data-settling]>*]:pointer-events-none">
+          <div className="relative min-h-0 min-w-0 space-y-1.5 overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 max-lg:flex max-lg:flex-col max-lg:gap-1.5 max-lg:space-y-0 max-lg:[&>*]:shrink-0 max-lg:[&[data-settling]>*]:pointer-events-none">
             {market ? (
               // Keyed by market: a switch remounts the ticket (its sending
               // state and last result line) and the price / liquidation hooks
@@ -506,7 +506,7 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
 /** How a block is drawn INSIDE the ticket card's advanced section: a plain
  *  sub-section (a rule above, room above and below), never a card frame and
  *  no side padding of its own, so there is no card inside a card. */
-const ADVANCED_SUBSECTION = "min-w-0 border-t border-[#35322e] py-3";
+const ADVANCED_SUBSECTION = "min-w-0 border-t border-[#232723] py-3";
 
 /** The order ticket card and the Signals card: the blocks that share one
  *  ticket. usePerpsAnalysis runs HERE, once and always — outside the advanced
@@ -738,7 +738,7 @@ function AnalysisLevelsSlot({
       <div className={className}>
         <div className="flex items-center justify-between gap-2">
           <span className={MICRO}>Market analysis</span>
-          <span className="rounded border border-[#35322e] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+          <span className="rounded border border-[#232723] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
             Analysis, not advice
           </span>
         </div>

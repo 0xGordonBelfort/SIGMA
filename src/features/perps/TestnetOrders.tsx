@@ -173,7 +173,7 @@ export function TestnetOrders({
             </p>
           )}
           {state.error && <p className="mt-1.5 text-[11.5px] text-[#fb7185]">{withoutVenueName(state.error)}</p>}
-      <div className="mt-2.5 border-t border-[#35322e] pt-2.5">
+      <div className="mt-2.5 border-t border-[#232723] pt-2.5">
       {!a ? (
         <p className="text-[12px] text-[#8b938b]">
           {failed ? "The test wallet could not be read." : "Loading the test wallet…"}

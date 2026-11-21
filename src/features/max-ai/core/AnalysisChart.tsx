@@ -1234,7 +1234,7 @@ export default function AnalysisChart({
               Live
             </span>
           ) : (
-            <span className="shrink-0 rounded border border-[#35322e] px-1 text-[10px] font-bold uppercase tracking-wide text-[#646c64]">
+            <span className="shrink-0 rounded border border-[#232723] px-1 text-[10px] font-bold uppercase tracking-wide text-[#646c64]">
               Demo
             </span>
           )}
@@ -1242,7 +1242,7 @@ export default function AnalysisChart({
         <span
           role="group"
           aria-label="Chart view"
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[#35322e] bg-[#1c1b19] p-0.5"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[#232723] bg-[#0e100e] p-0.5"
         >
           {(["candles", "line"] as const).map((v) => (
             <button
@@ -1252,7 +1252,7 @@ export default function AnalysisChart({
               onClick={() => setView(v)}
               className={cn(
                 "h-6 rounded-md px-2 text-[10.5px] font-bold capitalize transition-colors duration-150",
-                view === v ? "bg-[#2b2927] text-white" : PILL_OFF
+                view === v ? "bg-[#1e221e] text-white" : PILL_OFF
               )}
             >
               {v}

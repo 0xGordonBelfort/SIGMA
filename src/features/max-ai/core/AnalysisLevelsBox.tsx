@@ -29,7 +29,7 @@ const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:rin
 const BUTTON = cn(
   // min-h, not h: a label that has to wrap in a narrow column grows the
   // button instead of spilling past its border.
-  "min-h-9 rounded-lg border border-[#35322e] px-3 py-1.5 text-[12px] font-bold leading-tight transition-colors duration-150",
+  "min-h-9 rounded-lg border border-[#232723] px-3 py-1.5 text-[12px] font-bold leading-tight transition-colors duration-150",
   FOCUS
 );
 
@@ -92,13 +92,13 @@ export function AnalysisLevelsBox({
   return (
     <section
       aria-labelledby={titleId}
-      className={cn(WELL, "min-w-0 animate-sigma-overlay-in bg-[#232220] p-3", className)}
+      className={cn(WELL, "min-w-0 animate-sigma-overlay-in bg-[#151815] p-3", className)}
     >
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <h3 id={titleId} className={MICRO}>
           Market analysis
         </h3>
-        <span className="rounded border border-[#35322e] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#c9d1c9]">
+        <span className="rounded border border-[#232723] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#c9d1c9]">
           Analysis, not advice
         </span>
       </div>
@@ -118,7 +118,7 @@ export function AnalysisLevelsBox({
             recommendation to trade.
           </p>
 
-          <dl className={cn(WELL, "mt-2.5 divide-y divide-[#35322e] bg-[#1c1b19]")}>
+          <dl className={cn(WELL, "mt-2.5 divide-y divide-[#232723] bg-[#0e100e]")}>
             <Row label="Entry" price={format(shown.entry)} basis={shown.basis.entry} />
             <Row label="Stop" price={format(shown.stop)} basis={shown.basis.stop} />
             <Row label="Target" price={format(shown.target)} basis={shown.basis.target} />
@@ -147,7 +147,7 @@ export function AnalysisLevelsBox({
                 "flex-auto",
                 applied
                   ? "cursor-default bg-transparent text-[#8b938b]"
-                  : "bg-[#2b2927] text-white hover:border-[#4a4640]"
+                  : "bg-[#1e221e] text-white hover:border-[#2c322c]"
               )}
             >
               {applied ? "Levels are on the ticket" : "Use these levels"}

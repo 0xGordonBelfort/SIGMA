@@ -102,10 +102,10 @@ const ATTRIBUTION = "Data Source: CoinGlass";
 // column's surface. Literal hex in the class strings because Tailwind only
 // sees whole class names. Text colours and the accents are the house ones.
 const WELL = COLUMN_WELL;
-const PILL_TRACK = "inline-flex items-center gap-1 rounded-xl border border-[#35322e] bg-[#1c1b19] p-1";
-const PILL_ON = "bg-[#2b2927] text-white";
+const PILL_TRACK = "inline-flex items-center gap-1 rounded-xl border border-[#232723] bg-[#0e100e] p-1";
+const PILL_ON = "bg-[#1e221e] text-white";
 const INPUT =
-  "h-9 w-full rounded-lg border border-[#35322e] bg-[#2b2927] px-2.5 text-[13px] tabular-nums text-white placeholder:text-[#646c64] focus:border-green-400/50 focus:outline-none";
+  "h-9 w-full rounded-lg border border-[#232723] bg-[#1e221e] px-2.5 text-[13px] tabular-nums text-white placeholder:text-[#646c64] focus:border-green-400/50 focus:outline-none";
 /** One side's text colour: longs green, shorts red. Always on the side's own
  *  word or on a figure that sits next to it — never the only thing that says
  *  which side it is. */
@@ -666,7 +666,7 @@ function ClusterRow({
           "flex w-full items-center gap-1.5 rounded px-1 text-left text-[11px] tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white",
           // The highlight is a white inner line as well as a fill, so it does
           // not depend on telling two dark greys apart.
-          active ? "bg-[#2b2927] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.75)]" : "hover:bg-[#2b2927]"
+          active ? "bg-[#1e221e] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.75)]" : "hover:bg-[#1e221e]"
         )}
         style={{ height: ROW_H }}
       >
@@ -938,12 +938,12 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
           ? `The groups shown hold ${share(coverage.short)} of the estimated short side. Nothing estimated on the long side.`
           : "Nothing is estimated standing on either side.";
 
-  const EDGE = "pointer-events-none absolute left-1 rounded-sm bg-[#1c1b19]/80 px-0.5 text-[10px] leading-none tabular-nums";
+  const EDGE = "pointer-events-none absolute left-1 rounded-sm bg-[#0e100e]/80 px-0.5 text-[10px] leading-none tabular-nums";
   const listProps = { activeId, pinnedId, onPoint: point, onPin: togglePin };
   return (
     <>
       <div className="flex">
-        <div ref={boxRef} className={cn(WELL, "relative min-w-0 flex-1 overflow-hidden bg-[#1c1b19]")} style={{ height: MAP_H + 2 }}>
+        <div ref={boxRef} className={cn(WELL, "relative min-w-0 flex-1 overflow-hidden bg-[#0e100e]")} style={{ height: MAP_H + 2 }}>
           <canvas
             ref={canvasRef}
             role="img"
@@ -1090,7 +1090,7 @@ function ViewPlaceholder({ loading, text, open, toggle }: { loading: boolean; te
         className={cn(
           WELL,
           "flex items-center justify-center px-3 text-center text-[12px] leading-snug",
-          loading ? "animate-pulse bg-[#2b2927] text-[#8b938b]" : "bg-[#1c1b19] text-[#c9d1c9]"
+          loading ? "animate-pulse bg-[#1e221e] text-[#8b938b]" : "bg-[#0e100e] text-[#c9d1c9]"
         )}
         style={{ height: MAP_H + 2 }}
       >
@@ -1103,7 +1103,7 @@ function ViewPlaceholder({ loading, text, open, toggle }: { loading: boolean; te
         <>
           <div aria-hidden className="mt-2 h-[45px]" />
           <div aria-hidden className="mt-2" style={{ height: LIST_H }}>
-            {loading && <div className="h-full animate-pulse rounded-lg bg-[#2b2927]" />}
+            {loading && <div className="h-full animate-pulse rounded-lg bg-[#1e221e]" />}
           </div>
           <div aria-hidden className="mt-2 min-h-[30px]" />
           <div aria-hidden className="min-h-[45px]" />
@@ -1209,14 +1209,14 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
       <p className="h-[14px] truncate text-[10px] leading-[14px] text-[#8b938b]">
         {what} · {rangeShort(range)}
       </p>
-      <div role="img" aria-label={barName} className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#1c1b19]">
+      <div role="img" aria-label={barName} className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#0e100e]">
         {heat && total > 0 ? (
           <>
             {longPct > 0 && <span className="h-full rounded-full border border-[#4ade80] bg-[#4ade80]/[0.24]" style={{ width: `${longPct}%` }} />}
             {longPct < 100 && <span className="h-full min-w-0 flex-1 rounded-full border border-[#fb7185] bg-[#fb7185]/[0.24]" />}
           </>
         ) : (
-          <span className="h-full w-full rounded-full bg-[#2b2927]" />
+          <span className="h-full w-full rounded-full bg-[#1e221e]" />
         )}
       </div>
       {/* Sized for the longest sentence at a 280px column. */}
@@ -1317,7 +1317,7 @@ function SourceExtras({ extras, live }: { extras: LiqExtras | null; live: boolea
   const FIGURE = "text-[13px] font-bold leading-5 tabular-nums text-white";
   const WHAT = "text-[11px] leading-[15px] text-[#8b938b]";
   return (
-    <div className="mt-2 space-y-2 border-t border-[#35322e] pt-2">
+    <div className="mt-2 space-y-2 border-t border-[#232723] pt-2">
       <p className={MICRO}>Also from the source</p>
       <div className={SLOT}>
         <p className={TITLE}>Long / short by accounts</p>
@@ -1439,7 +1439,7 @@ export function LiquidationHeatCard({
   // The one disclosure's button. It is handed to the map block, which places
   // it directly under the one-line reading and above the lists it opens.
   const toggle = (
-    <div className="mt-2 border-t border-[#35322e] pt-2">
+    <div className="mt-2 border-t border-[#232723] pt-2">
       <button
         type="button"
         aria-expanded={open}
@@ -1479,7 +1479,7 @@ export function LiquidationHeatCard({
                 ? "CoinGlass's own model of where liquidations would sit. Not observed liquidations."
                 : "Modelled from open interest, traded volume and leverage tiers. Not real positions."
             }
-            className="rounded border border-[#35322e] px-1.5 py-px text-[10px] font-bold uppercase leading-[14px] tracking-wide text-[#8b938b]"
+            className="rounded border border-[#232723] px-1.5 py-px text-[10px] font-bold uppercase leading-[14px] tracking-wide text-[#8b938b]"
           >
             Estimated
           </span>
@@ -1558,11 +1558,11 @@ export function LiquidationHeatCard({
             <span>dim</span>
             <span aria-hidden className="flex h-1.5 min-w-0 flex-1 gap-0.5">
               <span
-                className="h-full min-w-0 flex-1 rounded-full border border-transparent bg-[#1c1b19]"
+                className="h-full min-w-0 flex-1 rounded-full border border-transparent bg-[#0e100e]"
                 style={drawn ? { background: legendRamp("long") } : undefined}
               />
               <span
-                className="h-full min-w-0 flex-1 rounded-full border border-transparent bg-[#1c1b19]"
+                className="h-full min-w-0 flex-1 rounded-full border border-transparent bg-[#0e100e]"
                 style={drawn ? { background: legendRamp("short") } : undefined}
               />
             </span>
@@ -1584,7 +1584,7 @@ export function LiquidationHeatCard({
               length follows the heat (and there is none while loading), so it
               sits in a box of one set height that scrolls — the open card is
               then the same height for every range, exchange and state. */}
-          <div className="mt-2 border-t border-[#35322e] pt-2">
+          <div className="mt-2 border-t border-[#232723] pt-2">
             <p id={`${detailsId}-how`} className={MICRO}>
               How this is estimated
             </p>

@@ -16,7 +16,7 @@ import { COLOR, MICRO } from "../tokens";
 
 // The house ROW hover on the right column's warm charcoal (perps/columnTheme.ts,
 // COLUMN.tile): this strip sits in that column, not on the green-black.
-const ROW_HOVER = "transition-colors duration-150 hover:bg-[#2b2927]";
+const ROW_HOVER = "transition-colors duration-150 hover:bg-[#1e221e]";
 import type { PredictionFeed, PredictionMarket } from "../core/analysisTypes";
 import type { MacroState } from "./useMacro";
 
@@ -171,7 +171,7 @@ export function PredictionStrip({
         <p className={cn(NOTE, "mt-1.5 animate-sigma-overlay-in")}>No macro prediction markets are active right now.</p>
       ) : (
         <div className="mt-1.5 animate-sigma-overlay-in">
-          <ul className={cn(WELL, "divide-y divide-[#35322e] overflow-hidden bg-[#1c1b19]")}>
+          <ul className={cn(WELL, "divide-y divide-[#232723] overflow-hidden bg-[#0e100e]")}>
             {top.map((m) => (
               <Row key={m.id} m={m} />
             ))}
@@ -200,7 +200,7 @@ export function PredictionStrip({
                   id={listId}
                   className={cn(
                     WELL,
-                    "mt-1 max-h-[212px] animate-sigma-overlay-in divide-y divide-[#35322e] overflow-y-auto overflow-x-hidden bg-[#1c1b19]"
+                    "mt-1 max-h-[212px] animate-sigma-overlay-in divide-y divide-[#232723] overflow-y-auto overflow-x-hidden bg-[#0e100e]"
                   )}
                 >
                   {rest.map((m) => (

@@ -552,7 +552,7 @@ export function PerpsTicket({
           {check.warnings.length > 0 ? (
             <SoftWarnings result={check} />
           ) : (
-            <p className="flex h-full items-center rounded-lg border border-dashed border-[#35322e] px-2.5 text-[11px] leading-snug text-[#8b938b]">
+            <p className="flex h-full items-center rounded-lg border border-dashed border-[#232723] px-2.5 text-[11px] leading-snug text-[#8b938b]">
               A high-risk notice is shown here when the size-risk check flags this ticket.
             </p>
           )}
@@ -579,7 +579,7 @@ export function PerpsTicket({
           aria-label="Max AI advanced analysis"
           tabIndex={0}
           className={cn(
-            "relative mt-3 h-[min(56vh,440px)] min-w-0 animate-sigma-overlay-in overflow-x-hidden overflow-y-auto overscroll-contain border-b border-[#35322e] [scrollbar-width:thin]",
+            "relative mt-3 h-[min(56vh,440px)] min-w-0 animate-sigma-overlay-in overflow-x-hidden overflow-y-auto overscroll-contain border-b border-[#232723] [scrollbar-width:thin]",
             FOCUS_RING
           )}
         >
@@ -622,7 +622,7 @@ export function PerpsTicket({
                 ? s === "buy"
                   ? "bg-[#4ade80] text-[#052e16]"
                   : "bg-[#fb7185] text-[#450a12]"
-                : "border border-[#35322e] bg-[#2b2927] text-[#8b938b] hover:border-white/20 hover:text-white"
+                : "border border-[#232723] bg-[#1e221e] text-[#8b938b] hover:border-white/20 hover:text-white"
             )}
           >
             {s}
@@ -707,7 +707,7 @@ export function PerpsTicket({
             "h-11 min-w-0 flex-1 rounded-xl px-2 text-[14px] font-bold transition",
             FOCUS_RING,
             !sendable
-              ? "bg-[#35322e] text-[#8b938b]"
+              ? "bg-[#232723] text-[#8b938b]"
               : buy
                 ? "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
                 : "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"

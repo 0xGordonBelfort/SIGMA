@@ -207,7 +207,7 @@ export function QuickBuyButton({ className }: { className?: string }) {
           FOCUS_RING,
           armed
             ? "border-[#eab308]/60 bg-[#eab308]/[0.14] text-[#eab308]"
-            : "border-[#35322e] bg-[#2b2927] text-[#c9d1c9] hover:border-white/20 hover:text-white",
+            : "border-[#232723] bg-[#1e221e] text-[#c9d1c9] hover:border-white/20 hover:text-white",
           className
         )}
       >
@@ -241,7 +241,7 @@ function Switch({
       className={cn(
         "relative h-6 w-10 shrink-0 rounded-full border transition-colors duration-150",
         FOCUS_RING,
-        checked ? "border-[#eab308] bg-[#eab308]" : "border-[#4a4640] bg-[#35322e]"
+        checked ? "border-[#eab308] bg-[#eab308]" : "border-[#2c322c] bg-[#232723]"
       )}
     >
       <span
@@ -298,7 +298,7 @@ function PresetField({
           e.currentTarget.value = String(clamped);
           if (clamped !== value) onCommit(clamped);
         }}
-        className="h-10 w-full min-w-0 rounded-lg border border-[#35322e] bg-[#2b2927] pl-5 pr-1.5 text-right text-[13px] font-extrabold tabular-nums text-white focus:border-green-400/50 focus:outline-none"
+        className="h-10 w-full min-w-0 rounded-lg border border-[#232723] bg-[#1e221e] pl-5 pr-1.5 text-right text-[13px] font-extrabold tabular-nums text-white focus:border-green-400/50 focus:outline-none"
       />
     </label>
   );
@@ -368,7 +368,7 @@ function QuickBuyModal({ onClose }: { onClose: () => void }) {
           "flex max-h-full w-[min(320px,100%)] flex-col overflow-hidden text-white shadow-[0_18px_40px_-12px_rgba(0,0,0,0.8)] outline-none"
         )}
       >
-        <div className="flex items-center justify-between gap-2 border-b border-[#35322e] px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2 border-b border-[#232723] px-3 py-2.5">
           <h2 id={titleId} className="flex min-w-0 items-center gap-1.5 text-[13px] font-bold">
             <Zap
               size={15}
@@ -471,7 +471,7 @@ function QuickBuyModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#35322e] px-3 py-2.5">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#232723] px-3 py-2.5">
           <button
             type="button"
             onClick={reset}

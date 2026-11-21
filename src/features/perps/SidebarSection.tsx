@@ -22,14 +22,14 @@ export const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus
 /** The house INPUT (max-ai/tokens.ts) on the column's charcoal: same shape and
  *  text, COLUMN.tile behind it and COLUMN.border around it. */
 export const COLUMN_INPUT =
-  "h-9 w-full rounded-lg border border-[#35322e] bg-[#2b2927] px-2.5 text-[13px] tabular-nums text-white placeholder:text-[#8b938b] focus:border-green-400/50 focus:outline-none";
+  "h-9 w-full rounded-lg border border-[#232723] bg-[#1e221e] px-2.5 text-[13px] tabular-nums text-white placeholder:text-[#8b938b] focus:border-green-400/50 focus:outline-none";
 /** The house PILL_TRACK / PILL_ON on the column's charcoal. */
 export const COLUMN_PILL_TRACK =
-  "inline-flex items-center gap-1 rounded-xl border border-[#35322e] bg-[#1c1b19] p-1";
-export const COLUMN_PILL_ON = "bg-[#35322e] text-white";
+  "inline-flex items-center gap-1 rounded-xl border border-[#232723] bg-[#0e100e] p-1";
+export const COLUMN_PILL_ON = "bg-[#232723] text-white";
 /** A quiet secondary button on a column card. */
 export const COLUMN_BUTTON =
-  "border border-[#35322e] bg-[#2b2927] text-[#c9d1c9] transition hover:border-white/20 hover:text-white";
+  "border border-[#232723] bg-[#1e221e] text-[#c9d1c9] transition hover:border-white/20 hover:text-white";
 
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';

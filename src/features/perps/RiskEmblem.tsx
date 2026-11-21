@@ -46,7 +46,7 @@ const LOOK: Record<RiskEmblemState, { color: string; box: string; name: string }
   },
   unchecked: {
     color: COLOR.muted,
-    box: "border-[#35322e] bg-[#2b2927]",
+    box: "border-[#232723] bg-[#1e221e]",
     name: "some checks could not be run",
   },
   passed: {
@@ -246,7 +246,7 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
               // Not shown until it has been measured and placed.
               visibility: place ? "visible" : "hidden",
             }}
-            className="fixed z-50 max-w-[calc(100vw-16px)] animate-sigma-overlay-in overflow-y-auto rounded-xl border border-[#35322e] bg-[#232220] p-3 text-left text-white shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
+            className="fixed z-50 max-w-[calc(100vw-16px)] animate-sigma-overlay-in overflow-y-auto rounded-xl border border-[#232723] bg-[#151815] p-3 text-left text-white shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
           >
             {/* The count first. The colour repeats the emblem's; the words
                 carry the meaning. No verdict is worded here or anywhere. */}
@@ -257,7 +257,7 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
               The checks grade the risk plan on your own ticket. Not a prediction.
             </p>
             <p className="mt-1.5 text-[12px] font-semibold text-white">{result.reason}</p>
-            <ul className="mt-2 space-y-1 border-t border-[#35322e] pt-2">
+            <ul className="mt-2 space-y-1 border-t border-[#232723] pt-2">
               {rows.map((i) => {
                 const flagged = i.pass === false;
                 return (
@@ -290,7 +290,7 @@ export function RiskEmblem({ result, className }: { result: CheckResult; classNa
                 {result.warnings.map((w) => w.detail).join(" ")} A warning only.
               </p>
             )}
-            <p className="mt-2 border-t border-[#35322e] pt-2 text-[10.5px] leading-snug text-[#8b938b]">
+            <p className="mt-2 border-t border-[#232723] pt-2 text-[10.5px] leading-snug text-[#8b938b]">
               The checks never block the Trade button.
             </p>
           </div>,

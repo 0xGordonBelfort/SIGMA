@@ -115,7 +115,7 @@ const LEAN_BADGE: Record<Lean, { word: string; spoken: string; className: string
   neutral: {
     word: "Neutral",
     spoken: "neutral",
-    className: "border-[#35322e] bg-[#2b2927] text-[#8b938b]",
+    className: "border-[#232723] bg-[#1e221e] text-[#8b938b]",
   },
 };
 
@@ -205,7 +205,7 @@ export function MaxAiTopRow({
           <ConfidenceTip
             result={result}
             className="rounded-full"
-            tipClassName="left-[calc(50%-125px)] border-[#35322e] bg-[#232220]"
+            tipClassName="left-[calc(50%-125px)] border-[#232723] bg-[#151815]"
           >
             <Wheel size={size} stroke={stroke} pct={result.confidence} color={verdictColor(result)}>
               <span className={cn("font-extrabold tabular-nums text-white", figure)}>{result.confidence}%</span>
@@ -266,7 +266,7 @@ export function MaxAiTopRow({
                 aria-hidden
                 className={cn(
                   "relative box-border h-4 w-7 shrink-0 rounded-full border transition-colors duration-150",
-                  enabled ? "border-green-400 bg-green-500" : "border-[#4a4640] bg-[#35322e]"
+                  enabled ? "border-green-400 bg-green-500" : "border-[#2c322c] bg-[#232723]"
                 )}
               >
                 <span
@@ -299,7 +299,7 @@ export function MaxAiTopRow({
                   280px, and "locked" is a glyph, not only a colour. */}
               <span
                 aria-hidden
-                className="box-border flex h-4 w-7 shrink-0 items-center justify-center rounded-full border border-[#4a4640] bg-[#2b2927]"
+                className="box-border flex h-4 w-7 shrink-0 items-center justify-center rounded-full border border-[#2c322c] bg-[#1e221e]"
               >
                 <Lock size={10} strokeWidth={2.5} className="text-[#8b938b]" />
               </span>
@@ -381,7 +381,7 @@ function Section({
 }) {
   const bodyId = useId();
   return (
-    <section className="min-w-0 border-t border-[#35322e]">
+    <section className="min-w-0 border-t border-[#232723]">
       <h3>
         {/* The summary has its own line: beside the title it would be the
             first thing a 280px column cuts off. */}
@@ -570,7 +570,7 @@ export function MaxAiAdvancedSections({
           result={check}
         />
         {/* The section header is the label; the panel prints its coverage. */}
-        <MarketReadPanel read={read} hideLabel className="mt-3 border-t border-[#35322e] pt-3" />
+        <MarketReadPanel read={read} hideLabel className="mt-3 border-t border-[#232723] pt-3" />
       </Section>
 
       <Section

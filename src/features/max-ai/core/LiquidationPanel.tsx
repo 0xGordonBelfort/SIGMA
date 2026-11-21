@@ -95,7 +95,7 @@ export function LiquidationPanel({
       <span className={MICRO}>Liquidation levels</span>
       <span
         title="Modelled from open interest and leverage tiers. Not real positions."
-        className="rounded border border-[#35322e] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]"
+        className="rounded border border-[#232723] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]"
       >
         Estimated
       </span>
@@ -103,10 +103,10 @@ export function LiquidationPanel({
   );
 
   const positioningBlock = positioning && (
-    <div className="mt-3 border-t border-[#35322e] pt-2.5">
+    <div className="mt-3 border-t border-[#232723] pt-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className={MICRO}>Positioning (funding / premium)</span>
-        <span className="rounded bg-[#2b2927] px-1.5 py-px text-[10px] font-bold text-[#c9d1c9]">
+        <span className="rounded bg-[#1e221e] px-1.5 py-px text-[10px] font-bold text-[#c9d1c9]">
           {LEAN_LABEL[positioning.lean]}
         </span>
       </div>
@@ -122,7 +122,7 @@ export function LiquidationPanel({
       <div className={className}>
         {header}
         <p className="mt-2 text-[12px] text-[#8b938b]">Building the liquidation estimate…</p>
-        <div className="mt-2 h-2 animate-pulse rounded-full bg-[#2b2927]" />
+        <div className="mt-2 h-2 animate-pulse rounded-full bg-[#1e221e]" />
       </div>
     );
   }
@@ -183,7 +183,7 @@ export function LiquidationPanel({
         <div
           role="img"
           aria-label={`Estimated long liquidations below price ${formatUsd(map.longUsd)}, estimated short liquidations above price ${formatUsd(map.shortUsd)}`}
-          className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#2b2927]"
+          className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#1e221e]"
         >
           {total > 0 && (
             <>
@@ -204,7 +204,7 @@ export function LiquidationPanel({
       </div>
 
       {/* Largest clusters, laid out as a price ladder around the mark. */}
-      <div className={cn(WELL, "mt-3 overflow-hidden bg-[#1c1b19]")}>
+      <div className={cn(WELL, "mt-3 overflow-hidden bg-[#0e100e]")}>
         <p className="px-2 pt-1.5 text-[10px] text-[#8b938b]">
           <span style={{ color: SHORT_COLOR }}>Short liquidations</span> · largest estimated clusters within{" "}
           {map.windowPct}% above
@@ -218,7 +218,7 @@ export function LiquidationPanel({
         ) : (
           <p className="px-2 py-1 text-[11px] text-[#8b938b]">None within {map.windowPct}% in the estimate.</p>
         )}
-        <div className="flex items-center justify-between border-y border-[#35322e] bg-[#232220] px-2 py-1 text-[11px] tabular-nums">
+        <div className="flex items-center justify-between border-y border-[#232723] bg-[#151815] px-2 py-1 text-[11px] tabular-nums">
           {/* The mark the estimate was built on. It is refreshed once price
               drifts ~0.05%, so it can trail a live header price by that much. */}
           <span className="text-[#8b938b]" title="The mark price this estimate was built on.">
@@ -243,7 +243,7 @@ export function LiquidationPanel({
 
       {positioningBlock}
 
-      <div className="mt-3 border-t border-[#35322e] pt-2">
+      <div className="mt-3 border-t border-[#232723] pt-2">
         <button
           type="button"
           aria-expanded={open}

@@ -50,7 +50,7 @@ export function OrderBook({ book, coin, className }: { book: Book | null; coin: 
         <div className="mt-2 space-y-1">
           {/* As tall as the loaded book, so the ticket below does not jump. */}
           {Array.from({ length: DEPTH * 2 + 1 }, (_, i) => (
-            <div key={i} className="h-[18px] animate-pulse rounded bg-[#2b2927]" />
+            <div key={i} className="h-[18px] animate-pulse rounded bg-[#1e221e]" />
           ))}
         </div>
       ) : asks.length === 0 && bids.length === 0 ? (
