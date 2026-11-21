@@ -84,7 +84,7 @@ const rangeStore = choiceStore<LiqRange>("maxai:liq-heat-range", "24h", isRange)
 const exchangeStore = choiceStore<LiqExchange>("maxai:liq-exchange", "all", isExchange);
 
 // ── The outside source ───────────────────────────────────────────────────────
-const ESTIMATE_LABEL = "Sigma estimate · Hyperliquid testnet";
+const ESTIMATE_LABEL = "Sigma estimate · test-network data";
 /** Sigma's estimate with nothing to explain: no market yet. */
 const PLAIN_ESTIMATE: LiqSource = { kind: "estimate", network: "testnet", label: ESTIMATE_LABEL, fallbackReason: null };
 /** While the first answer for a selection is on its way. No picture is shown

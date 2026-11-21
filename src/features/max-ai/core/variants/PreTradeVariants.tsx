@@ -1,12 +1,14 @@
 "use client";
 // Variants 2–5 of the pre-trade card. Each draws the same CheckResult; none
 // computes anything. Variant 1 is the original card in ../PreTradeCheck.tsx.
+// Variant 2 (Dial) is the checks list only: its wheel moved to the order
+// ticket, so every surface that renders it shows the rows without a wheel.
 import { useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "../../host";
 import { MICRO } from "../../tokens";
 import type { CheckResult } from "../riskCheck";
-import { verdictBasis, verdictLabel } from "../riskCheck";
+import { verdictLabel } from "../riskCheck";
 import {
   CardFooter,
   CheckIcon,
@@ -38,14 +40,16 @@ function Badge({ result }: { result: CheckResult }) {
   );
 }
 
-/** 2 · Dial — the wheel is the hero, centred. The seven checks sit under it
- *  as collapsed rows: one opens at a time, by tapping it or by stepping
- *  through them with the arrows.
- *  LOCKED as the final layout: the 96px wheel, the element order and every
- *  behaviour stay as they are. Only the vertical gaps were tightened so the
- *  card fits the perps column; do not shrink the wheel to save more. */
+/** 2 · Dial — CHECKS ONLY. The confidence wheel, the verdict words, the basis
+ *  line, the reason and reward-to-risk used to be this card's hero; they now
+ *  live in the order ticket (the wheel directly under the Trade button, the
+ *  verdict inside the ticket's risk emblem), so this card must not draw them
+ *  again: no wheel, no verdict badge, no banner. What stays is one plain count
+ *  and the seven checks as collapsed rows: one opens at a time, by tapping it
+ *  or by stepping through them with the arrows.
+ *  LOCKED as the final layout for the rows: the element order and every
+ *  behaviour below stay as they are. */
 export function DialVariant({ result, compact, className }: VariantProps) {
-  const size = compact ? 76 : 96;
   const items = result.items;
   // undefined = the reader has not chosen yet, so the biggest problem opens:
   // the first hard failure, else the first warning, else nothing.
@@ -61,34 +65,31 @@ export function DialVariant({ result, compact, className }: VariantProps) {
     const next = openIndex < 0 ? (dir === 1 ? 0 : items.length - 1) : openIndex + dir;
     setChosen(items[(next + items.length) % items.length].key);
   };
+  // A count, not a verdict: "6 of 7 checks passed, 1 warning, 1 not checked".
+  // Worded as the other layouts' counters are, every number with its noun.
+  const passed = items.filter((i) => i.pass === true).length;
+  const failed = items.filter((i) => i.pass === false && !i.soft).length;
+  const warned = items.filter((i) => i.pass === false && i.soft).length;
+  const unchecked = items.filter((i) => i.pass == null).length;
+  const summary = [
+    `${passed} of ${items.length} checks passed`,
+    failed > 0 ? `${failed} failed` : null,
+    warned > 0 ? `${warned} ${warned === 1 ? "warning" : "warnings"}` : null,
+    unchecked > 0 ? `${unchecked} not checked` : null,
+  ]
+    .filter((p) => p != null)
+    .join(", ");
   return (
     <div className={className}>
       <span className={MICRO}>Pre-trade check</span>
-      <div className="mt-1.5 flex flex-col items-center text-center">
-        <ConfidenceTip
-          result={result}
-          className="rounded-full"
-          tipClassName="left-1/2 -translate-x-1/2"
-        >
-          <Ring
-            result={result}
-            size={size}
-            stroke={compact ? 6 : 7}
-            textClassName={compact ? "text-[17px]" : "text-[22px]"}
-          />
-        </ConfidenceTip>
-        <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
-          Checks passed, weighted
-        </p>
-        <div className="mt-1.5">
-          <Badge result={result} />
-        </div>
-        <p className="mt-0.5 text-[10px] font-semibold text-[#8b938b]">{verdictBasis(result)}</p>
-        <p className={cn("mt-1 font-semibold text-white", compact ? "text-[11.5px]" : "text-[12.5px]")}>
-          {result.reason}
-        </p>
-        <RatioFigure result={result} className="mt-1" />
-      </div>
+      <p
+        className={cn(
+          "mt-1 font-semibold tabular-nums text-[#c9d1c9]",
+          compact ? "text-[11.5px]" : "text-[12px]"
+        )}
+      >
+        {summary}
+      </p>
 
       <div className="mt-2 flex items-center justify-between gap-2">
         {/* Seven marks, one per check; the open one is ringed. */}

@@ -22,7 +22,7 @@ const LONG_COLOR = COLOR.rose;
 const SHORT_COLOR = COLOR.up;
 
 const NO_FEED =
-  "Hyperliquid publishes no liquidation feed and no long/short ratio. This is a model built from open interest, where recent volume traded and the market's leverage tiers — not real positions.";
+  "The test network this estimate is built on publishes no liquidation feed and no long/short ratio. This is a model built from open interest, where recent volume traded and the market's leverage tiers — not real positions.";
 
 const LEAN_LABEL: Record<PositioningSkew["lean"], string> = {
   long: "Long side paying up",

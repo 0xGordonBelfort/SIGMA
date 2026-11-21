@@ -2,28 +2,33 @@
 // Perps order ticket, and the ONE place the pre-trade analysis is computed.
 //   • usePerpsAnalysis() turns the ticket fields into the draft, runs the
 //     seven-check result once and mounts the live-price / liquidation / volume
-//     hooks once. The ticket's verdict strip and the pre-trade card further
-//     down the column both read that same object, so they can never disagree.
-//   • PerpsTicket computes, rounds and reviews an order. Whether Confirm can
-//     SEND it depends on the second flag:
-//       – execution off (the default): the final button is disabled and says why.
-//       – execution on: Confirm order posts to this app's testnet route, which
-//         signs with the server-held agent key and sends to Hyperliquid TESTNET.
+//     hooks once. The ticket's risk emblem and confidence wheel and the
+//     pre-trade card further down the column all read that same object, so
+//     they can never disagree.
+//   • PerpsTicket computes and rounds an order and sends it with ONE button.
+//     There is no review screen and no confirmation step (founder, 2026-11-20):
+//     one click on Trade sends. Whether it CAN send depends on the second flag:
+//       – execution off (the default): the button is disabled and says why.
+//       – execution on: Trade posts to this app's testnet route, which signs
+//         with the server-held agent key and sends to Hyperliquid TESTNET.
 // It must never report a success it did not get back from the venue, never add
-// a second way to send an order, and never let the verdict block Review or
-// Confirm: the check is a risk read on the user's own ticket, not a gate.
-import { useMemo, useState } from "react";
-import { TriangleAlert } from "lucide-react";
+// a second way to send an order (only the Trade button's click handler calls
+// testnet.place — no form, no Enter key, no fill-from-outside), never send
+// twice for one click, and never let the verdict block or delay Trade: the
+// check is a risk read on the user's own ticket, not a gate. The verdict is
+// worded only inside the emblem's panel — never as a banner in the ticket.
+// User-facing copy here never names the venue; it does say "test network".
+import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/features/max-ai/host";
-import { INPUT, PILL_OFF, PILL_ON, PILL_TRACK, WELL } from "@/features/max-ai/tokens";
+import { INPUT, PILL_OFF, PILL_ON, PILL_TRACK } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Bar, Detection } from "@/features/max-ai/types";
-import { VerdictBadge, type PreTradeChartInput } from "@/features/max-ai/core/PreTradeCheck";
+import type { PreTradeChartInput } from "@/features/max-ai/core/PreTradeCheck";
+import { ConfidenceTip, Ring } from "@/features/max-ai/core/variants/parts";
 import type { AnalysisInput } from "@/features/max-ai/core/AnalysisSections";
 import {
   DEPTH_WINDOW_PCT,
   runPreTradeCheck,
-  verdictBasis,
   type CheckResult,
   type TradeDraft,
 } from "@/features/max-ai/core/riskCheck";
@@ -44,6 +49,7 @@ import { useVolumeRead } from "./useVolumeRead";
 import { useLivePrice } from "./useLivePrice";
 import { roundPrice, roundSize } from "./hl/rounding";
 import { FOCUS_RING, SECTION_TITLE } from "./SidebarSection";
+import { RiskEmblem } from "./RiskEmblem";
 
 export interface TicketFields {
   side: "buy" | "sell";
@@ -108,9 +114,11 @@ const levelText = (n: number) =>
 /** THE SEAM FOR FILLING THE TICKET FROM OUTSIDE (e.g. an analysis-levels box).
  *  Returns a new TicketFields with the given levels written in; a level left
  *  out or null is not touched. Hand the result to the same `onTicket` the
- *  ticket uses. It changes neither the side, the type nor the size, and a new
- *  ticket object always drops the ticket out of its review step, so a filled
- *  level is never confirmed unseen. The price is only used by a LIMIT order. */
+ *  ticket uses. It changes neither the side, the type nor the size. Filling
+ *  the fields SENDS NOTHING: there is no review step any more, and the only
+ *  thing that sends an order is a click on the ticket's Trade button, which
+ *  sends whatever the fields hold at that moment. The price is only used by a
+ *  LIMIT order. */
 export function withTicketLevels(
   ticket: TicketFields,
   levels: { price?: number | null; stop?: number | null; target?: number | null }
@@ -233,6 +241,18 @@ export function usePerpsAnalysis({
   };
 }
 
+/** Server and venue messages can name the venue; user-facing copy must not.
+ *  The words are otherwise left exactly as they came back. */
+const withoutVenueName = (text: string) =>
+  text.replace(/\bHyperliquid\s+testnet\b/gi, "the test network").replace(/\bHyperliquid\b/gi, "the venue");
+
+/** How long Trade stays locked AFTER the reply to a send has landed. With no
+ *  review step, nothing else stands between a late second click and a second
+ *  identical order: the second half of a double click can arrive after a fast
+ *  reply (an OS double click may be ~500 ms apart). Longer than that, short
+ *  enough that a deliberate second order is not held up. */
+const REARM_MS = 800;
+
 export function PerpsTicket({
   market,
   ticket,
@@ -246,16 +266,25 @@ export function PerpsTicket({
   ticket: TicketFields;
   onTicket: (t: TicketFields) => void;
   /** From usePerpsAnalysis, called once by the column. The ticket reads the
-   *  draft and the verdict from it and computes neither itself. */
+   *  draft and the check result from it and computes neither itself. */
   analysis: PerpsAnalysis;
   className?: string;
 }) {
-  // The review step belongs to the exact ticket that was reviewed. Any change
-  // to the fields — typed here or written by a sibling through onTicket —
-  // makes a new ticket object and so drops back to the form.
-  const [reviewed, setReviewed] = useState<TicketFields | null>(null);
-  const reviewing = reviewed === ticket;
   const [sending, setSending] = useState(false);
+  // One click, one order. State updates too late to stop a double click (both
+  // clicks can run before the re-render that disables the button), so the
+  // lock is a ref set synchronously at the top of the handler.
+  const sendLock = useRef(false);
+  // The lock outlives the request by REARM_MS (see there). `cooling` is the
+  // same fact as state, so the button is drawn disabled for that time.
+  const [cooling, setCooling] = useState(false);
+  const rearmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (rearmTimer.current) clearTimeout(rearmTimer.current);
+    },
+    []
+  );
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const exec = testnet.state;
   const canSend = exec.enabled && !exec.halted;
@@ -271,6 +300,58 @@ export function PerpsTicket({
   const ready = draft.size != null && px != null && contracts != null && contracts > 0;
   const buy = ticket.side === "buy";
   const blocked = PERPS_TRADING_REGION === "blocked";
+  const poorRatio = check.ratio != null && check.ratio < 2;
+  const sendable = ready && canSend && !sending && !cooling;
+
+  // THE ONLY CALLER OF testnet.place, and only ever run from the Trade
+  // button's onClick. It re-checks every guard itself rather than trusting
+  // the button's disabled attribute.
+  const trade = async () => {
+    if (sendLock.current) return;
+    if (!ready || !canSend || draft.size == null) return;
+    sendLock.current = true;
+    setSending(true);
+    try {
+      const r = await testnet.place({
+        coin: market.coin,
+        side: ticket.side,
+        type: ticket.type,
+        price: ticket.type === "limit" ? px : null,
+        sizeUsd: draft.size,
+      });
+      const o = r.order as
+        | { status: string; size: string; price: string; avgPx?: string }
+        | undefined;
+      setResult(
+        r.ok && o
+          ? {
+              ok: true,
+              text:
+                o.status === "filled"
+                  ? `Filled ${o.size} ${market.coin} at ${fmtPrice(Number(o.avgPx))} on testnet.`
+                  : `Resting on testnet: ${o.size} ${market.coin} at ${fmtPrice(Number(o.price))}.`,
+            }
+          : { ok: false, text: `Order not placed — ${withoutVenueName(r.error ?? "no reason given")}` }
+      );
+    } catch {
+      // The request itself failed, so there is no answer either way. Saying
+      // "not placed" here would be a guess.
+      setResult({
+        ok: false,
+        text: "No reply from Sigma, so it is not known whether the order was placed. Check the testnet account below before trying again.",
+      });
+    } finally {
+      // The reply is in, so the label and the result line say so now — but
+      // the lock itself is only released after the cool-down.
+      setSending(false);
+      setCooling(true);
+      rearmTimer.current = setTimeout(() => {
+        rearmTimer.current = null;
+        sendLock.current = false;
+        setCooling(false);
+      }, REARM_MS);
+    }
+  };
 
   return (
     <div className={className}>
@@ -281,243 +362,181 @@ export function PerpsTicket({
         </span>
       </div>
 
-      {!reviewing ? (
-        <>
-          <div className="mt-2.5 grid grid-cols-2 gap-2">
-            {(["buy", "sell"] as const).map((s) => (
-              <button
-                key={s}
-                type="button"
-                aria-pressed={ticket.side === s}
-                onClick={() => set({ side: s })}
-                className={cn(
-                  "h-9 rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
-                  FOCUS_RING,
-                  ticket.side === s
-                    ? s === "buy"
-                      ? "bg-[#4ade80] text-[#052e16]"
-                      : "bg-[#fb7185] text-[#450a12]"
-                    : "border border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
-                )}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-          <div className={cn(PILL_TRACK, "mt-2 flex w-full")}>
-            {(["limit", "market"] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                aria-pressed={ticket.type === t}
-                onClick={() => set({ type: t })}
-                className={cn(
-                  "h-7 flex-1 rounded-lg text-[12px] font-bold capitalize transition-colors duration-150",
-                  FOCUS_RING,
-                  ticket.type === t ? PILL_ON : PILL_OFF
-                )}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <Field
-              label="Limit price"
-              value={ticket.type === "market" ? "" : ticket.price}
-              onChange={(v) => set({ price: v })}
-              disabled={ticket.type === "market"}
-              placeholder={ticket.type === "market" ? "Market" : "0.00"}
-            />
-            <Field label="Size (USD)" value={ticket.size} onChange={(v) => set({ size: v })} placeholder="0" />
-            <Field label="Stop loss" value={ticket.stop} onChange={(v) => set({ stop: v })} placeholder="Optional" />
-            <Field label="Target" value={ticket.target} onChange={(v) => set({ target: v })} placeholder="Optional" />
-          </div>
-          <div className="mt-2 flex gap-1.5">
-            {SIZE_PRESETS.map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => set({ size: String(p) })}
-                aria-label={`Set size to $${p}`}
-                className={cn(
-                  "h-8 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[12px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24]",
-                  FOCUS_RING
-                )}
-              >
-                ${p}
-              </button>
-            ))}
-          </div>
-          {ready && (
-            <p className="mt-2 text-[11px] tabular-nums text-[#8b938b]">
-              Rounds to {contracts} {market.coin} at {fmtPrice(px)}
-            </p>
-          )}
-
-          {/* The verdict in one line, from the SAME result the pre-trade card
-              further down the column draws. It informs; it never disables the
-              button below. */}
-          <div className={cn(WELL, "mt-2.5 px-2.5 py-2")} role="group" aria-label="Pre-trade check">
-            {/* One line at the column's normal width. In a narrower column the
-                reason drops under the badge instead of shrinking to a few
-                letters; it is still a single truncated line with the whole
-                sentence in its title and in the card below. */}
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="shrink-0 whitespace-nowrap">
-                <VerdictBadge verdict={check.verdict} />
-              </span>
-              <p
-                title={check.reason}
-                className="min-w-0 flex-[1_1_120px] truncate text-[11.5px] font-semibold text-[#c9d1c9]"
-              >
-                {check.reason}
-              </p>
-            </div>
-            <p className="mt-1 text-[10px] font-semibold text-[#8b938b]">{verdictBasis(check)}</p>
-            {check.warnings.length > 0 && (
-              <p
-                title={check.warnings.map((w) => w.detail).join(" ")}
-                className="mt-1 flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-[#eab308]"
-              >
-                <TriangleAlert size={12} aria-hidden className="shrink-0" />
-                <span className="min-w-0 truncate">
-                  {check.warnings[0].detail}
-                  {check.warnings.length > 1 ? ` (+${check.warnings.length - 1} more)` : ""}
-                </span>
-              </p>
-            )}
-          </div>
-
+      <div className="mt-2.5 grid grid-cols-2 gap-2">
+        {(["buy", "sell"] as const).map((s) => (
           <button
+            key={s}
             type="button"
-            disabled={!ready}
-            onClick={() => setReviewed(ticket)}
+            aria-pressed={ticket.side === s}
+            onClick={() => set({ side: s })}
             className={cn(
-              "mt-2.5 h-11 w-full rounded-xl text-[14px] font-bold transition",
+              "h-9 rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
               FOCUS_RING,
-              !ready
-                ? "bg-[#232723] text-[#8b938b]"
-                : buy
-                  ? "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
-                  : "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
+              ticket.side === s
+                ? s === "buy"
+                  ? "bg-[#4ade80] text-[#052e16]"
+                  : "bg-[#fb7185] text-[#450a12]"
+                : "border border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
             )}
           >
-            Review order
+            {s}
           </button>
-        </>
-      ) : (
-        <div className="mt-2.5 animate-sigma-overlay-in">
-          <div className={cn(WELL, "space-y-1 p-2.5 text-[12px]")}>
-            {[
-              ["Market", `${market.coin}-PERP`],
-              ["Side", buy ? "Buy" : "Sell"],
-              ["Type", ticket.type === "limit" ? "Limit" : "Market"],
-              ["Price", ticket.type === "limit" ? fmtPrice(px) : `Market (mark ${fmtPrice(px)})`],
-              ["Size", `${contracts} ${market.coin} · $${draft.size?.toLocaleString("en-US")}`],
-              ["Stop loss", fmtPrice(draft.stop)],
-              ["Target", fmtPrice(draft.target)],
-              ["Sigma fee", tenthsBpToPercent(BUILDER_FEE_TENTHS_BP)],
-              ["Venue", "Hyperliquid testnet"],
-            ].map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-3">
-                <span className="shrink-0 text-[#8b938b]">{k}</span>
-                <span className="min-w-0 break-words text-right font-semibold tabular-nums text-white">{v}</span>
-              </div>
-            ))}
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <span className="text-[#8b938b]">Pre-trade check</span>
-              <VerdictBadge verdict={check.verdict} />
-            </div>
-            <p className="text-[10px] font-semibold text-[#8b938b]">{verdictBasis(check)}</p>
-            {check.verdict === "NO TRADE" && (
-              <p className="text-[11px] text-[#fb7185]">{check.reason}</p>
+        ))}
+      </div>
+      <div className={cn(PILL_TRACK, "mt-2 flex w-full")}>
+        {(["limit", "market"] as const).map((t) => (
+          <button
+            key={t}
+            type="button"
+            aria-pressed={ticket.type === t}
+            onClick={() => set({ type: t })}
+            className={cn(
+              "h-7 flex-1 rounded-lg text-[12px] font-bold capitalize transition-colors duration-150",
+              FOCUS_RING,
+              ticket.type === t ? PILL_ON : PILL_OFF
             )}
-            {/* A passing ticket can still carry a high-risk warning; it must
-                reach the last screen before Confirm. */}
-            {check.warnings.map((w) => (
-              <p key={w.key} className="text-[11px] font-semibold text-[#eab308]">
-                {w.detail}
-              </p>
-            ))}
-          </div>
-          <div className="mt-2.5 grid grid-cols-[auto_1fr] gap-2">
-            <button
-              type="button"
-              onClick={() => setReviewed(null)}
-              className={cn(
-                "h-11 rounded-xl border border-[#232723] bg-[#161916] px-4 text-[13px] font-bold text-[#c9d1c9] transition hover:border-white/20 hover:text-white",
-                FOCUS_RING
-              )}
-            >
-              Back
-            </button>
-            <button
-              type="button"
-              disabled={!canSend || sending}
-              onClick={async () => {
-                if (draft.size == null) return;
-                setSending(true);
-                const r = await testnet.place({
-                  coin: market.coin,
-                  side: ticket.side,
-                  type: ticket.type,
-                  price: ticket.type === "limit" ? px : null,
-                  sizeUsd: draft.size,
-                });
-                const o = r.order as
-                  | { status: string; size: string; price: string; avgPx?: string }
-                  | undefined;
-                setResult(
-                  r.ok && o
-                    ? {
-                        ok: true,
-                        text:
-                          o.status === "filled"
-                            ? `Filled ${o.size} ${market.coin} at ${fmtPrice(Number(o.avgPx))} on testnet.`
-                            : `Resting on testnet: ${o.size} ${market.coin} at ${fmtPrice(Number(o.price))}.`,
-                      }
-                    : { ok: false, text: `Order not placed — ${r.error ?? "no reason given"}` }
-                );
-                setSending(false);
-                setReviewed(null);
-              }}
-              className={cn(
-                "h-11 min-w-0 rounded-xl text-[14px] font-bold transition",
-                FOCUS_RING,
-                !canSend || sending
-                  ? "bg-[#232723] text-[#8b938b]"
-                  : buy
-                    ? "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
-                    : "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
-              )}
-            >
-              {sending
-                ? "Sending…"
-                : canSend
-                  ? "Confirm order"
-                  : exec.halted
-                    ? "Trading is halted"
-                    : "Trading not enabled yet"}
-            </button>
-          </div>
-        </div>
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+      {/* Plain inputs, deliberately NOT inside a form: pressing Enter in a
+          field must never send an order. */}
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <Field
+          label="Limit price"
+          value={ticket.type === "market" ? "" : ticket.price}
+          onChange={(v) => set({ price: v })}
+          disabled={ticket.type === "market"}
+          placeholder={ticket.type === "market" ? "Market" : "0.00"}
+        />
+        <Field label="Size (USD)" value={ticket.size} onChange={(v) => set({ size: v })} placeholder="0" />
+        <Field label="Stop loss" value={ticket.stop} onChange={(v) => set({ stop: v })} placeholder="Optional" />
+        <Field label="Target" value={ticket.target} onChange={(v) => set({ target: v })} placeholder="Optional" />
+      </div>
+      <div className="mt-2 flex gap-1.5">
+        {SIZE_PRESETS.map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => set({ size: String(p) })}
+            aria-label={`Set size to $${p}`}
+            className={cn(
+              "h-8 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[12px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24]",
+              FOCUS_RING
+            )}
+          >
+            ${p}
+          </button>
+        ))}
+      </div>
+      {/* With no review screen, this line is where the rounded order and the
+          fee are shown before the click. */}
+      {ready && (
+        <p className="mt-2 text-[11px] tabular-nums text-[#8b938b]">
+          Rounds to {contracts} {market.coin} at{" "}
+          {ticket.type === "market" ? `the market price, now about ${fmtPrice(px)}` : fmtPrice(px)} · Sigma
+          fee {tenthsBpToPercent(BUILDER_FEE_TENTHS_BP)}
+        </p>
       )}
+
+      {/* Trade, and beside it the risk emblem: the only door to the verdict in
+          the ticket. The emblem is a sibling of the button, never inside it,
+          and nothing about the check disables or delays the button. */}
+      <div className="mt-2.5 flex items-center gap-2">
+        <button
+          type="button"
+          disabled={!sendable}
+          // Only a single, deliberate click sends. `detail` counts clicks in
+          // a burst: 2+ is the tail of a double or triple click and is dropped
+          // (a keyboard press reports 0 and goes through).
+          onClick={(e) => {
+            if (e.detail > 1) return;
+            void trade();
+          }}
+          // Holding Enter down auto-repeats, and each repeat would be a fresh
+          // click the moment the button re-arms. One key press, one order.
+          onKeyDown={(e) => {
+            if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+          }}
+          aria-label={
+            canSend && !sending ? `Trade: ${buy ? "buy" : "sell"} ${market.coin}` : undefined
+          }
+          className={cn(
+            "h-11 min-w-0 flex-1 rounded-xl px-2 text-[14px] font-bold transition",
+            FOCUS_RING,
+            !sendable
+              ? "bg-[#232723] text-[#8b938b]"
+              : buy
+                ? "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
+                : "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
+          )}
+        >
+          {sending
+            ? "Sending…"
+            : canSend
+              ? "Trade"
+              : exec.halted
+                ? "Trading is halted"
+                : "Trading not enabled yet"}
+        </button>
+        <RiskEmblem result={check} />
+      </div>
+
+      {/* The confidence wheel, directly under Trade. Its definition opens on
+          hover and on keyboard focus (ConfidenceTip, shared with the pre-trade
+          card). A click or tap toggles it, which after a hover or focus has
+          already opened it means it can end closed — that lives in
+          ConfidenceTip, not here. No verdict words here. */}
+      <div className="mt-2.5 flex min-w-0 items-center gap-3">
+        <ConfidenceTip result={check} className="rounded-full" tipClassName="left-0">
+          <Ring result={check} size={64} stroke={6} textClassName="text-[15px]" />
+        </ConfidenceTip>
+        <div className="min-w-0 flex-1">
+          <p className="text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+            Checks passed, weighted
+          </p>
+          {/* The ticket's own reward-to-risk line rather than the shared
+              RatioFigure: that one labels itself at 9px, under the 10px floor
+              for anything a user has to read. Same figure, same rules (red
+              under 2:1). */}
+          <p className="mt-1 flex flex-wrap items-baseline gap-x-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+              Reward to risk
+            </span>
+            <span
+              className={cn(
+                "text-[13px] font-extrabold tabular-nums",
+                check.ratio == null ? "text-[#8b938b]" : poorRatio ? "text-[#fb7185]" : "text-white"
+              )}
+            >
+              {check.ratio == null ? "—" : `${check.ratio.toFixed(1)}:1`}
+            </span>
+            {poorRatio && <span className="text-[10px] font-bold text-[#fb7185]">under 2:1</span>}
+          </p>
+        </div>
+      </div>
+
       {result && (
-        <p className={cn("mt-2 text-[12px] font-semibold", result.ok ? "text-white" : "text-[#fb7185]")}>
+        <p
+          role="status"
+          className={cn("mt-2 text-[12px] font-semibold", result.ok ? "text-white" : "text-[#fb7185]")}
+        >
           {result.text}
         </p>
       )}
-      {/* Says whether Confirm sends anything, so it is body-sized and in the
-          readable grey rather than the faint one. */}
+      {/* Says whether Trade sends anything, and that it does so at once, so it
+          is body-sized and in the readable grey rather than the faint one. */}
       <p className="mt-2 text-[11px] leading-snug text-[#8b938b]">
         {canSend
-          ? "Confirm sends this order to Hyperliquid testnet through the test wallet's agent. Stop and target are used by the check only and are not sent."
-          : exec.flagged
-            ? `Nothing is sent from this ticket. ${exec.reason ?? ""}`
-            : blocked
-              ? "Perps trading is switched off for every region until the region list is decided. Nothing is sent from this ticket."
-              : "Testnet execution is switched off. Nothing is sent from this ticket."}
+          ? "Trade sends this order straight away on the test network. There is no confirmation step. Stop and target are used by the checks only and are not sent."
+          : exec.halted
+            ? "Trading is halted. Nothing is sent from this ticket until it is resumed in the testnet account below."
+            : exec.flagged
+              ? `Nothing is sent from this ticket. ${withoutVenueName(exec.reason ?? "")}`.trim()
+              : blocked
+                ? "Perps trading is switched off for every region until the region list is decided. Nothing is sent from this ticket."
+                : "Testnet execution is switched off. Nothing is sent from this ticket."}
       </p>
     </div>
   );

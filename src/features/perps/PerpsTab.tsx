@@ -2,12 +2,14 @@
 // Sigma Perps — the body of the Sigma Terminal's Perps tab: live Hyperliquid
 // TESTNET markets, candles, order book, funding and open interest, with the
 // Max AI core (overlay, signals rail, pre-trade check) running on the real
-// candles. Nothing here touches a wallet or signs; the ticket's Confirm is
-// the only path to the testnet order route.
-// The right-hand column reads, top to bottom: order book, order ticket,
-// Signals, the pre-trade card(s), testnet account, automated orders. It must
-// never put a kill switch behind a toggle, and it must compute the pre-trade
-// analysis once (TicketStack) so the ticket and the card cannot disagree.
+// candles. Nothing here touches a wallet or signs; the ticket's Trade button
+// is the only path to the testnet order route (one click, no review step).
+// The right-hand column reads, top to bottom: order book, order ticket (Trade
+// button, risk emblem, confidence wheel), Signals, the pre-trade card(s),
+// testnet account, automated orders. It must never put a kill switch behind a
+// toggle, and it must compute the pre-trade analysis once (TicketStack) so
+// the ticket and the card cannot disagree. User-facing copy never names the
+// venue; it keeps "testnet" / "test network" so nobody takes this for real.
 import { VariantSwitcher } from "@/features/max-ai/core/variants/VariantSwitcher";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
@@ -191,8 +193,8 @@ export function PerpsTab() {
             <span
               title={
                 PERPS_MAINNET_REFUSED
-                  ? "Mainnet was requested and refused. This build only talks to Hyperliquid testnet."
-                  : "Hyperliquid testnet. Prices here are not real market prices."
+                  ? "Mainnet was requested and refused. This build only talks to the test network."
+                  : "Test network. Prices here are not real market prices."
               }
               className="rounded border border-[#eab308]/40 bg-[#eab308]/10 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide text-[#eab308]"
             >
@@ -210,7 +212,7 @@ export function PerpsTab() {
           <section className={cn(CARD, "hidden min-h-0 p-2.5 lg:flex lg:flex-col")}>
             {marketsState === "error" ? (
               <div className="p-2">
-                <p className="text-[12px] font-semibold">Couldn&apos;t reach Hyperliquid testnet.</p>
+                <p className="text-[12px] font-semibold">Couldn&apos;t reach the test network.</p>
                 <button
                   type="button"
                   onClick={retryMarkets}
@@ -293,8 +295,9 @@ export function PerpsTab() {
               <OrderBook book={book} coin={coin ?? ""} />
             </section>
             {market ? (
-              // Keyed by market: a switch remounts the ticket's review state
-              // and the price / liquidation hooks together, as it always did.
+              // Keyed by market: a switch remounts the ticket (its sending
+              // state and last result line) and the price / liquidation hooks
+              // together, as it always did.
               <TicketStack
                 key={market.coin}
                 market={market}
@@ -336,9 +339,13 @@ export function PerpsTab() {
 const SIGNALS_LOCKED = false;
 
 /** Order ticket, Signals and the pre-trade card(s): the three blocks that
- *  share one ticket. usePerpsAnalysis runs HERE, once, so the ticket's verdict
- *  strip and the pre-trade card read the same result object, and the live
- *  price / liquidation / volume hooks are mounted once per market.
+ *  share one ticket. usePerpsAnalysis runs HERE, once, so the ticket's risk
+ *  emblem and confidence wheel and the pre-trade card read the same result
+ *  object, and the live price / liquidation / volume hooks are mounted once
+ *  per market.
+ *  ORDER IS FIXED: the ticket card ends with Trade and, directly under it,
+ *  the confidence wheel; the Signals card comes immediately after the ticket
+ *  card (the spot where Max Signals will live); nothing goes between them.
  *  The ticket fields stay in PerpsTab (`ticket` / `onTicket`): anything that
  *  fills them — see withTicketLevels in PerpsTicket.tsx — goes through
  *  `onTicket` and is graded by the same check. */
@@ -417,9 +424,10 @@ function TicketStack({
 /** ANALYSIS LEVELS (behind MAX_AI_SUGGESTED_LEVELS, off until reviewed).
  *  Entry, stop and target worked out by fixed rules for the side the user has
  *  ALREADY chosen — it never picks a direction. "Use these levels" only fills
- *  three ticket fields through the same setter the inputs use, which also
- *  drops the ticket out of its review step, so nothing filled this way can be
- *  confirmed unseen. Nothing here can send an order. */
+ *  three ticket fields through the same setter the inputs use. Filling the
+ *  fields sends nothing: there is no review step, and the only thing that
+ *  sends an order is a click on the ticket's Trade button. Nothing here can
+ *  send an order, and nothing here may ever call testnet.place. */
 function AnalysisLevelsSlot({
   market,
   interval,

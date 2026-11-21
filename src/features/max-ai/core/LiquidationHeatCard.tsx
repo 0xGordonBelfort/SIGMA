@@ -69,7 +69,7 @@ import {
 } from "./liquidationHeat";
 
 const NO_FEED =
-  "Hyperliquid publishes no liquidation feed and no long/short positions ratio. These clusters and this ratio are modelled from open interest, where volume traded and the market's leverage tiers — not real positions.";
+  "The test network this estimate is built on publishes no liquidation feed and no long/short positions ratio. These clusters and this ratio are modelled from open interest, where volume traded and the market's leverage tiers — not real positions.";
 const COINGLASS_MODEL =
   "This map is CoinGlass's own model, at real-market prices. It is not observed liquidations and not real positions, and its sizes are model intensity, not dollar amounts.";
 
@@ -1119,10 +1119,10 @@ function SourceLine({ source, picture }: { source: LiqSource; picture: "shown" |
   // or missing too.
   const tail =
     picture === "shown"
-      ? "Showing Sigma's own estimate from Hyperliquid testnet instead."
+      ? "Showing Sigma's own estimate from test-network data instead."
       : picture === "loading"
-        ? "Sigma's own estimate from Hyperliquid testnet is loading instead."
-        : "Sigma's own estimate from Hyperliquid testnet is not available either.";
+        ? "Sigma's own estimate from test-network data is loading instead."
+        : "Sigma's own estimate from test-network data is not available either.";
   // The label already starts with the attribution; the rest names the venue.
   const rest = source.label.startsWith(ATTRIBUTION) ? source.label.slice(ATTRIBUTION.length) : ` · ${source.label}`;
   return (
@@ -1298,7 +1298,7 @@ export function LiquidationHeatCard({
     ? fromCoinglass
       ? // Kept no longer than the estimate's note below, which is what the
         // reserved height was measured for.
-        `From CoinGlass's heatmap for ${words}, at real-market prices. Sizes are model intensity, not dollars, so they carry no currency sign. The ratio counts every level in the newest column. Other figures on this ticket are Hyperliquid testnet's and will not match.`
+        `From CoinGlass's heatmap for ${words}, at real-market prices. Sizes are model intensity, not dollars, so they carry no currency sign. The ratio counts every level in the newest column. Other figures on this ticket are test-network figures and will not match.`
       : `Estimated from volume traded in ${words}. The ratio and the two figures count every level still standing, at any distance from price. The market read keeps a fixed ten-day estimate so that it does not change with the toggle.`
     : loading
       ? fromCoinglass

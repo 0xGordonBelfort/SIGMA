@@ -3,13 +3,13 @@
 import type { Market, MarketKind } from "../types";
 import type { BookSnapshot, MarketEvent } from "../core/riskCheck";
 
-export const MOCK_EXCHANGE = "Hyperliquid";
+export const MOCK_EXCHANGE = "Sigma";
 
 export const MOCK_MARKETS: Market[] = [
   { symbol: "BTC-PERP", name: "Bitcoin", kind: "perps", price: 104210.5, change24h: 1.8, volume24h: 2_840_000_000, fundingPct: 0.011, openInterest: 3_120_000_000 },
   { symbol: "ETH-PERP", name: "Ethereum", kind: "perps", price: 3862.4, change24h: -0.9, volume24h: 1_460_000_000, fundingPct: 0.008, openInterest: 1_780_000_000 },
   { symbol: "SOL-PERP", name: "Solana", kind: "perps", price: 182.44, change24h: 4.6, volume24h: 912_000_000, fundingPct: 0.019, openInterest: 644_000_000 },
-  { symbol: "HYPE-PERP", name: "Hyperliquid", kind: "perps", price: 41.27, change24h: -3.2, volume24h: 388_000_000, fundingPct: -0.004, openInterest: 291_000_000 },
+  { symbol: "HYPE-PERP", name: "HYPE", kind: "perps", price: 41.27, change24h: -3.2, volume24h: 388_000_000, fundingPct: -0.004, openInterest: 291_000_000 },
   { symbol: "WIF", name: "dogwifhat", kind: "memes", price: 1.84, change24h: 12.4, volume24h: 148_000_000 },
   { symbol: "BONK", name: "Bonk", kind: "memes", price: 0.00002481, change24h: -6.1, volume24h: 96_000_000 },
   { symbol: "DOGE", name: "Dogecoin", kind: "memes", price: 0.4127, change24h: 2.2, volume24h: 610_000_000 },

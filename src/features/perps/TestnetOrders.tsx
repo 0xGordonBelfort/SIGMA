@@ -17,6 +17,10 @@ const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const usd = (n: number) => `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 /** Fills shown before "Show all": enough to see the last order land. */
 const FILLS_SHOWN = 3;
+/** Server and venue messages can name the venue; user-facing copy must not.
+ *  The words are otherwise shown exactly as they came back. */
+const withoutVenueName = (text: string) =>
+  text.replace(/\bHyperliquid\s+testnet\b/gi, "the test network").replace(/\bHyperliquid\b/gi, "the venue");
 
 export function TestnetOrders({ testnet, className }: { testnet: Testnet; className?: string }) {
   const { state } = testnet;
@@ -60,7 +64,7 @@ export function TestnetOrders({ testnet, className }: { testnet: Testnet; classN
     return (
       <section className={cn(CARD, "min-w-0 p-3", className)}>
         <h2 className={SECTION_TITLE}>Testnet account</h2>
-        <p className="mt-1.5 text-[12px] text-[#8b938b]">{state.reason}</p>
+        <p className="mt-1.5 text-[12px] text-[#8b938b]">{state.reason && withoutVenueName(state.reason)}</p>
       </section>
     );
 
@@ -124,8 +128,8 @@ export function TestnetOrders({ testnet, className }: { testnet: Testnet; classN
           )}
           {/* What the last halt, resume or cancel did, and any venue error:
               pinned too, so the answer to a press is never behind a toggle. */}
-          {note && <p className="mt-1.5 text-[11.5px] text-[#c9d1c9]">{note}</p>}
-          {state.error && <p className="mt-1.5 text-[11.5px] text-[#fb7185]">{state.error}</p>}
+          {note && <p className="mt-1.5 text-[11.5px] text-[#c9d1c9]">{withoutVenueName(note)}</p>}
+          {state.error && <p className="mt-1.5 text-[11.5px] text-[#fb7185]">{withoutVenueName(state.error)}</p>}
         </>
       }
     >
@@ -152,7 +156,7 @@ export function TestnetOrders({ testnet, className }: { testnet: Testnet; classN
           <p className="mt-1.5 text-[11px] tabular-nums text-[#8b938b]">Test wallet {short(a.user)}</p>
           {a.accountValue === 0 && (
             <p className="mt-1.5 text-[11.5px] text-[#8b938b]">
-              This wallet has no testnet USDC yet, so Hyperliquid will refuse its orders.
+              This wallet has no testnet USDC yet, so its orders will be refused.
             </p>
           )}
 

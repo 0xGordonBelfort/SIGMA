@@ -97,6 +97,9 @@ export interface MacroFeed {
   geopolitical: { connected: boolean; note: string; items: { title: string; at: number }[] };
   /** Sources that failed this time, in plain words. */
   errors: string[];
+  /** Prediction-market odds on macro questions. Optional: absent or null
+   *  when that source is not connected. */
+  predictions?: PredictionFeed | null;
 }
 
 /** The live tick the host feeds the chart. */
@@ -246,4 +249,43 @@ export interface AnalysisLevels {
   ratio: number;
   /** How each level was worked out, one plain sentence each. */
   basis: { entry: string; stop: string; target: string };
+}
+
+/** One prediction market shown in the catalysts section. The odds are what
+ *  that market's traders are paying — a reading of sentiment, never a
+ *  forecast by Sigma. */
+export interface PredictionMarket {
+  id: string;
+  /** The market's own question, as its venue words it. */
+  question: string;
+  /** The outcome whose odds are shown, e.g. "Yes" or "25 bps cut". */
+  outcome: string;
+  /** That outcome's implied probability, 0..1. */
+  probability: number;
+  /** Change over the last 24 hours in percentage POINTS, or null if unknown. */
+  changePts24h: number | null;
+  /** The probability over the last 24 hours, oldest first, for the sparkline.
+   *  Empty when no history could be read — never back-filled. */
+  history: number[];
+  /** Notional traded in the last 24 hours, USD, or null. */
+  volume24hUsd: number | null;
+  /** When the market resolves, epoch ms, or null. */
+  endsAt: number | null;
+  topic: "fed" | "inflation" | "election" | "crypto" | "other";
+  /** Which way a RISE in these odds leans for risk assets, by a stated rule;
+   *  null when there is no defensible rule (an election, for instance). */
+  lean: "up" | "down" | null;
+  /** The rule behind `lean`, in plain words; null when lean is null. */
+  leanRule: string | null;
+  /** Link to the market on its venue. */
+  url: string;
+}
+
+/** The prediction-market block of the macro feed. */
+export interface PredictionFeed {
+  /** Most relevant first. */
+  markets: PredictionMarket[];
+  /** Where the odds come from and when they were read. */
+  note: string;
+  asOf: number | null;
 }

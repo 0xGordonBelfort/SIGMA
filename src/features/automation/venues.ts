@@ -23,7 +23,7 @@ export interface Venue {
 export const VENUES: Record<AssetClass, Venue> = {
   perps: {
     label: "Perps",
-    venue: "Hyperliquid",
+    venue: "Sigma Perps",
     network: "testnet",
     orderShape: "Resting limit order, agent-signed, carrying Sigma's builder code.",
     adapter: null,

@@ -30,7 +30,7 @@ const MARKET_SLIPPAGE = 0.02;
 /** Why execution is unavailable, or null when every switch is on. */
 export function executionBlockedReason(): string | null {
   if (!SIGMA_PERPS) return "Perps is switched off.";
-  if (PERPS_NETWORK !== "testnet") return "Only Hyperliquid testnet is allowed.";
+  if (PERPS_NETWORK !== "testnet") return "Only the test network is allowed.";
   if (!PERPS_TESTNET_EXECUTION) return "Testnet execution is switched off.";
   if (PERPS_TRADING_REGION !== "open") return "Trading is blocked by the region gate.";
   // One shared test wallet behind an unauthenticated route: a developer's

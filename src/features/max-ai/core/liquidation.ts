@@ -291,8 +291,8 @@ export function buildLiquidationMap(input: LiquidationInput): LiquidationMap | n
   const assumptions = [
     `Entry prices are estimated from ${p.barsUsed} candles: each candle's typical price weighted by its volume, with a ${p.halfLifeHours}-hour half-life so older volume counts less.`,
     `Each side is scaled to the full open interest (${usd(oi)}). Open longs and shorts are always equal in size, so the map cannot show more longs than shorts.`,
-    `Assumed leverage mix, not published by Hyperliquid: ${mixLine} of open interest. For this market that is ${resolvedLine}.`,
-    `Liquidation prices use Hyperliquid's published formula for an isolated position, with maintenance margin at half the initial margin of the ${fmtLev(p.tier0Max)} tier.`,
+    `Assumed leverage mix, not published by the test network: ${mixLine} of open interest. For this market that is ${resolvedLine}.`,
+    `Liquidation prices use the test network's published liquidation formula for an isolated position, with maintenance margin at half the initial margin of the ${fmtLev(p.tier0Max)} tier.`,
     `Levels the price has already crossed are left out: an estimated ${fmtShare(crossed.long / oi)} of modelled longs and ${fmtShare(crossed.short / oi)} of modelled shorts.`,
     ...(noLevel.long > 0 || noLevel.short > 0
       ? [

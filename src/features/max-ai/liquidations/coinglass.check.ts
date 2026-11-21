@@ -233,7 +233,7 @@ async function main() {
     assert.match(all, /CoinGlass's liquidation heatmap, not Sigma's estimate/);
     assert.match(all, /model-estimated distribution of liquidations/);
     assert.match(all, /Binance BTCUSDT, heatmap Model 2 \(\/api\/futures\/liquidation\/heatmap\/model2\), range 7d \(the last week\)/);
-    assert.match(all, /real-market \(mainnet\) prices.*not the Hyperliquid test network's/);
+    assert.match(all, /real-market \(mainnet\) prices.*not the test network's/);
     assert.match(all, /not liquidation amounts or dollar amounts/);
     assert.match(all, /CoinGlass offers no open interest by price level/);
   });
@@ -482,7 +482,8 @@ async function main() {
     assert.deepEqual(calls[0], { path: "/api/futures/supported-exchange-pairs", params: { exchange: "Hyperliquid" }, key: FAKE_KEY });
     assert.deepEqual(calls[1].params, { exchange: "Hyperliquid", symbol: "BTC-USD", range: "7d" });
     assert.deepEqual(calls.find((c) => c.path === "/api/hyperliquid/global-long-short-account-ratio/history")?.params, { symbol: "BTC", interval: "1h", limit: "168" });
-    assert.match(reply.extras?.accountRatio?.what ?? "", /on Hyperliquid BTC: a count of accounts/);
+    assert.match(reply.extras?.accountRatio?.what ?? "", /on the selected exchange \(BTC\): a count of accounts/);
+    assert.match(reply.extras?.openInterestWhat ?? "", /open interest on the selected exchange, every BTC contract/);
     assert.match(reply.heat?.assumptions.join("\n") ?? "", /does not document which exchanges its heatmap covers/);
     // The pairs list is remembered for a day: a second range asks for it once.
     await getLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "24h" });
@@ -592,7 +593,7 @@ async function main() {
     }
     fresh(() => Response.json({ code: "0" }));
     assertFallback(await getLiquidations({ coin: "SOL", exchange: "all", range: "1m" }), "CoinGlass has no all-exchange liquidation data for SOL");
-    assert.equal(reasonNoData("hyperliquid", "ETH"), "CoinGlass has no Hyperliquid liquidation data for ETH");
+    assert.equal(reasonNoData("hyperliquid", "ETH"), "CoinGlass has no liquidation data for ETH on the selected exchange");
   });
 
   await check("a failure is cached for 30 seconds", async () => {

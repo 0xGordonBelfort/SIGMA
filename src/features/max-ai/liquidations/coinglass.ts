@@ -86,7 +86,7 @@ export function parseLiquidationsQuery(raw: {
 }
 
 // ── The fallback reasons (the card prints these) ─────────────────────────────
-export const ESTIMATE_LABEL = "Sigma estimate · Hyperliquid testnet";
+export const ESTIMATE_LABEL = "Sigma estimate · test-network data";
 export const REASON_NOT_CONNECTED = "CoinGlass is not connected (no API key set)";
 /** Deliberately says nothing more: the upstream message can describe the key
  *  or the plan, and neither belongs on a user's screen. */
@@ -105,14 +105,20 @@ export const REASON_NO_ANSWER = "CoinGlass did not answer";
  *  differ from the docs, this is the line that says so. */
 export const REASON_UNREADABLE = "CoinGlass sent a reply Sigma could not read";
 export const REASON_BAD_REQUEST = "The liquidation request was not valid";
-const EXCHANGE_WORDS: Record<LiqExchange, string> = {
+// This one id is never spelled out in a sentence: its name appears only as the
+// selector option and in the CoinGlass source label (and the "Asked of
+// CoinGlass" line that repeats that label). Everything else — above all the
+// fallback notice — says "the selected exchange".
+const SELECTED = "the selected exchange";
+const EXCHANGE_WORDS: Record<Exclude<LiqExchange, "hyperliquid">, string> = {
   all: "all-exchange",
   binance: "Binance",
   kraken: "Kraken",
-  hyperliquid: "Hyperliquid",
 };
 export const reasonNoData = (exchange: LiqExchange, coin: string) =>
-  `CoinGlass has no ${EXCHANGE_WORDS[exchange]} liquidation data for ${coin}`;
+  exchange === "hyperliquid"
+    ? `CoinGlass has no liquidation data for ${coin} on ${SELECTED}`
+    : `CoinGlass has no ${EXCHANGE_WORDS[exchange]} liquidation data for ${coin}`;
 
 const fallback = (fallbackReason: string): LiquidationsReply => ({
   heat: null,
@@ -645,7 +651,7 @@ export function mapHeatmap(
     // The one line quoted from CoinGlass's own docs (§3).
     `This is CoinGlass's liquidation heatmap, not Sigma's estimate and not observed liquidations. CoinGlass's description: "A liquidation heatmap plots the model-estimated distribution of liquidations on a time–price plane."`,
     `Asked of CoinGlass: ${target.what}, heatmap ${HEAT_MODEL === "model2" ? "Model 2" : HEAT_MODEL} (${target.path}), range ${HEAT_RANGE[ctx.range]} (${RANGE_WORDS[ctx.range]}). One model is used throughout because CoinGlass says its three models cannot be compared with each other.`,
-    `Prices are real-market (mainnet) prices from CoinGlass's candles, not the Hyperliquid test network's. The mark shown is the close of the newest candle in CoinGlass's reply, so it will not match the price on the testnet ticket.`,
+    `Prices are real-market (mainnet) prices from CoinGlass's candles, not the test network's. The mark shown is the close of the newest candle in CoinGlass's reply, so it will not match the price on the testnet ticket.`,
     `Sizes are CoinGlass's model intensity. CoinGlass says they are not liquidation amounts or dollar amounts, so they are printed without a currency sign and only compare one level with another.`,
     `The two totals are the intensity standing in the newest column below the mark (long side) and above it (short side). They compare the sides; they are not an expected total.`,
     `CoinGlass's grid of ${nx} candles by ${ny} price levels is reduced to ${cols} columns by ${rows} rows: the newest column is the newest candle alone, every other column shows the largest value each price level had during its period, and price levels that fall in one row are added together.`,
@@ -769,7 +775,7 @@ function loadRatio(q: LiquidationsQuery, key: string): Promise<Outcome<NonNullab
     if (!parsed) return failed("unreadable");
     // Says exactly what is measured: ACCOUNTS, by count. Never "positions" —
     // that is a different CoinGlass endpoint and a different number.
-    const where = venue === "binance" ? `Binance ${pair}` : `Hyperliquid ${q.coin}`;
+    const where = venue === "binance" ? `Binance ${pair}` : `${SELECTED} (${q.coin})`;
     const what = `Accounts net long against accounts net short on ${where}: a count of accounts, not the size of their positions. Averaged over ${RANGE_WORDS[q.range]} (${parsed.rows} ${window.each} ${parsed.rows === 1 ? "reading" : "readings"}).`;
     return { ok: true, value: { long: parsed.long, short: parsed.short, what } };
   });
@@ -861,7 +867,7 @@ export async function getLiquidations(q: LiquidationsQuery): Promise<Liquidation
           ? null
           : query.exchange === "all"
             ? `${query.coin} futures open interest across every exchange CoinGlass tracks (its own market-wide total), in US dollars. Current; it does not follow the range.`
-            : `${query.coin} futures open interest on ${CG_EXCHANGE[query.exchange]}, every ${query.coin} contract CoinGlass tracks there, in US dollars. Current; it does not follow the range.`,
+            : `${query.coin} futures open interest on ${query.exchange === "hyperliquid" ? SELECTED : CG_EXCHANGE[query.exchange]}, every ${query.coin} contract CoinGlass tracks there, in US dollars. Current; it does not follow the range.`,
     };
     return {
       heat: heat.value.heat,
