@@ -88,8 +88,10 @@ const ESTIMATE_LABEL = "Sigma estimate · test-network data";
 /** Sigma's estimate with nothing to explain: no market yet. */
 const PLAIN_ESTIMATE: LiqSource = { kind: "estimate", network: "testnet", label: ESTIMATE_LABEL, fallbackReason: null };
 /** While the first answer for a selection is on its way. No picture is shown
- *  under it, so it names no source it cannot yet vouch for. */
-const CHECKING: LiqSource = { kind: "estimate", network: "testnet", label: "Checking CoinGlass…", fallbackReason: null };
+ *  under it, so it names no source it cannot yet vouch for. Nor does it
+ *  name the outside source: the card prints this label, and no connection
+ *  wording is shown anywhere (founder, 2026-11-21). */
+const CHECKING: LiqSource = { kind: "estimate", network: "testnet", label: "Checking the source…", fallbackReason: null };
 const estimateBecause = (fallbackReason: string): LiqSource => ({
   kind: "estimate",
   network: "testnet",

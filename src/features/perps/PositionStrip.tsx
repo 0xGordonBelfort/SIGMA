@@ -59,8 +59,9 @@ export const tone = (n: number | null | undefined) =>
   !known(n) || n === 0 ? "text-white" : n > 0 ? "text-[#4ade80]" : "text-[#fb7185]";
 /** A position's unrealised PNL. With the tab's live mark for its market it is
  *  size × (mark − entry), so it moves with the price; without one it is the
- *  venue's own figure. Exported because the account lines above the order
- *  book show the same number: one formula, so the two can never disagree. */
+ *  venue's own figure. Exported because the PNL cell at the end of the tab's
+ *  top strip shows the same number: one formula, so the two can never
+ *  disagree. */
 export const positionPnl = (p: TestnetPosition, liveMark: number | null): number =>
   known(liveMark) && liveMark > 0 && known(p.entryPx) ? p.size * (liveMark - p.entryPx) : p.unrealizedPnl;
 

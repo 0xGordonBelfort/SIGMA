@@ -3,7 +3,7 @@
 // which prices, and how the long side compares with the short side for the
 // selected range (24H / 1W / 1M). Always visible, top to bottom: the ticker
 // being analysed (when the caller names it), the header,
-// the source line (and its amber fallback notice), the headline (the long and
+// the source line, the headline (the long and
 // short liquidation figures large, their ratio as one plain sentence, small
 // and grey, under them), a simplified map (one bar per cluster — price up the
 // side, time left to right, a translucent fill and a solid edge whose
@@ -19,10 +19,11 @@
 // Given the optional `exchange` / `source` / `extras` props it also carries
 // the exchange selector, an always-visible SOURCE LINE saying what is
 // actually drawn (CoinGlass's heatmap at real-market prices, or Sigma's own
-// testnet estimate — with the reason in an amber notice when it fell back),
-// and the outside figures CoinGlass supplies. Without them it is exactly the
-// estimate-only card. With a source it must never: hide or collapse the
-// fallback notice, show CoinGlass data without the "Data Source: CoinGlass"
+// testnet estimate), and the outside figures CoinGlass supplies. A fallback
+// to the estimate is NOT announced (founder, 2026-11-21: the amber
+// "not connected" notice is gone in every state): the source line already
+// names what is drawn. Without them it is exactly the
+// estimate-only card. With a source it must never: show CoinGlass data without the "Data Source: CoinGlass"
 // attribution, print a currency sign on CoinGlass's sizes (they are model
 // intensity, not dollars), show a missing outside figure as 0 or a dash, or
 // let the account ratio pass for the estimated-liquidation ratio.
@@ -58,7 +59,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { ChevronDown, TriangleAlert } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { cn } from "../host";
 import { COLUMN, COLUMN_WELL } from "../../perps/columnTheme";
 import { MICRO, PILL_OFF } from "../tokens";
@@ -1228,31 +1229,17 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
 }
 
 // ── Source line and outside figures ──────────────────────────────────────────
-/** What is actually drawn, always visible directly under the header. On a
- *  fallback the reason is an amber notice in the page itself — never a
- *  tooltip, never behind a disclosure — because a reader who picked Binance
- *  and is looking at a testnet estimate has to be told so in plain sight.
- *
- *  The notice is kept tight — two lines at the 308px the column gives it —
- *  and the block has a minimum height (one source line and a three-line
- *  notice: the longest fallback wording at a 280px column) so that switching
- *  exchange or range does not move the card when one selection is served and
- *  the next is not. */
-function SourceLine({ source, picture }: { source: LiqSource; picture: "shown" | "loading" | "none" }) {
+/** What is actually drawn, always visible directly under the header: one
+ *  quiet line naming it. It says nothing about why (founder, 2026-11-21: no
+ *  fallback notice, no connection wording) — `source.fallbackReason` is still
+ *  carried by the hook and simply not printed. One line of a set height, so
+ *  switching exchange or range does not move the card. */
+function SourceLine({ source }: { source: LiqSource }) {
   const fromCoinglass = source.kind === "coinglass";
-  // The notice must not say an estimate is on screen when none is: the
-  // fallback has its own inputs (candles, leverage tiers) and can be loading
-  // or missing too.
-  const tail =
-    picture === "shown"
-      ? "Showing Sigma's own estimate from test-network data instead."
-      : picture === "loading"
-        ? "Sigma's own estimate from test-network data is loading instead."
-        : "Sigma's own estimate from test-network data is not available either.";
   // The label already starts with the attribution; the rest names the venue.
   const rest = source.label.startsWith(ATTRIBUTION) ? source.label.slice(ATTRIBUTION.length) : ` · ${source.label}`;
   return (
-    <div className="mt-2 min-h-[69px]">
+    <div className="mt-2 min-h-4">
       <p className="text-[11px] leading-4 text-[#c9d1c9]">
         {fromCoinglass ? (
           <>
@@ -1275,17 +1262,6 @@ function SourceLine({ source, picture }: { source: LiqSource; picture: "shown" |
           source.label
         )}
       </p>
-      {source.fallbackReason && (
-        // Same amber notice as the house SoftWarnings (variants/parts.tsx).
-        // The icon sits in the text's own flow and the padding is slight, so
-        // the reason and what is shown instead fit two lines at 308px.
-        <div role="note" className="mt-1 rounded-md border border-[#eab308]/30 bg-[#eab308]/[0.08] px-1.5 py-1">
-          <p className="break-words text-[10px] font-semibold leading-[13px] text-[#eab308]">
-            <TriangleAlert aria-hidden size={11} className="mr-1 inline-block align-[-1.5px]" />
-            {source.fallbackReason}. {tail}
-          </p>
-        </div>
-      )}
     </div>
   );
 }
@@ -1534,7 +1510,7 @@ export function LiquidationHeatCard({
         </div>
       </div>
 
-      {source && <SourceLine source={source} picture={shown ? "shown" : loading ? "loading" : "none"} />}
+      {source && <SourceLine source={source} />}
 
       <div className="mt-2">
         <RatioBlock heat={shown} range={range} />

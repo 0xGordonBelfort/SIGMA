@@ -33,7 +33,7 @@ const SPARK_MIN_SPAN = 0.04;
 
 /** "<1%", "88%", ">99%". Whole percents: the venue quotes in ticks, and a
  *  decimal here would claim more than a last trade says. */
-const oddsText = (p: number) => {
+export const oddsText = (p: number) => {
   const pct = p * 100;
   return pct < 1 ? "<1%" : pct > 99 ? ">99%" : `${Math.round(pct)}%`;
 };
@@ -135,11 +135,18 @@ function Row({ m }: { m: PredictionMarket }) {
 export function PredictionStrip({
   predictions,
   state,
+  embedded = false,
   className,
 }: {
   /** The macro feed's prediction block. null or undefined: not connected. */
   predictions: PredictionFeed | null | undefined;
   state: MacroState;
+  /** True inside a dropdown that already carries the "Prediction markets"
+   *  label and is itself the one thing that opens: the strip prints no label
+   *  of its own (the attribution stays) and has no "More markets" toggle —
+   *  the rest of the list is in its fixed-height box directly under the top
+   *  rows. */
+  embedded?: boolean;
   className?: string;
 }) {
   const [more, setMore] = useState(false);
@@ -156,8 +163,8 @@ export function PredictionStrip({
 
   return (
     <div className={cn("min-w-0", className)}>
-      <div className="flex items-baseline justify-between gap-2">
-        <h3 className={MICRO}>Prediction markets</h3>
+      <div className={cn("flex items-baseline gap-2", embedded ? "justify-end" : "justify-between")}>
+        {!embedded && <h3 className={MICRO}>Prediction markets</h3>}
         <p className="shrink-0 text-[10px] font-semibold text-[#8b938b]">via Polymarket</p>
       </div>
 
@@ -179,6 +186,7 @@ export function PredictionStrip({
 
           {rest.length > 0 && (
             <>
+              {!embedded && (
               <button
                 type="button"
                 aria-expanded={more}
@@ -193,14 +201,19 @@ export function PredictionStrip({
                   aria-hidden
                 />
               </button>
-              {more && (
+              )}
+              {(more || embedded) && (
                 // A fixed-height box that scrolls inside itself: the whole
                 // remainder is here, there is nothing further to load.
+                // Embedded, it is in flow at its full height: the caller's
+                // panel is already inside a scroller, and a second one
+                // nested in it traps the wheel.
                 <ul
                   id={listId}
                   className={cn(
                     WELL,
-                    "mt-1 max-h-[212px] animate-sigma-overlay-in divide-y divide-[#232723] overflow-y-auto overflow-x-hidden bg-[#0e100e]"
+                    embedded ? "mt-1.5 overflow-hidden" : "mt-1 max-h-[212px] overflow-y-auto overflow-x-hidden",
+                    "animate-sigma-overlay-in divide-y divide-[#232723] bg-[#0e100e]"
                   )}
                 >
                   {rest.map((m) => (

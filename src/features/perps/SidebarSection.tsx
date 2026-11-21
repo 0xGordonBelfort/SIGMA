@@ -1,17 +1,17 @@
 "use client";
-// The collapsible card used down the perps tab's right-hand column, plus the
-// small hook that remembers an open/closed choice. It is layout only: it must
-// never hide a safety control (a kill switch goes in `pinned`, which is always
-// drawn) and it never reads storage during render, so the server and the
-// first client paint agree.
-// It also holds the few class recipes and the focus helper that every file in
-// the column shares, so the column's surfaces are written once. They are the
-// house two-tone ones (#0e100e / #151815 / #232723 / #1e221e), the same as
-// the rest of the tab: a warm charcoal was tried and reverted (columnTheme.ts).
-import { useCallback, useId, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
-import { cn } from "@/features/max-ai/host";
-import { COLUMN_CARD } from "./columnTheme";
+// What the cards down the perps tab's right-hand column share: the few class
+// recipes and the focus helper, so the column's surfaces are written once,
+// and the small hook that remembers an open/closed choice. The hook never
+// reads storage during render, so the server and the first client paint
+// agree.
+// The collapsible card that gave this file its name is gone (founder,
+// 2026-11-21): the Signals card is the column's one dropdown and draws its
+// own header, because the Max AI switch sits in it beside the show/hide
+// button and a button cannot hold another.
+// The surfaces are the house two-tone ones (#0e100e / #151815 / #232723 /
+// #1e221e), the same as the rest of the tab: a warm charcoal was tried and
+// reverted (columnTheme.ts).
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 /** One heading style for every card in the column, collapsible or not. */
 export const SECTION_TITLE = "text-[12px] font-bold uppercase tracking-[0.08em] text-[#c9d1c9]";
@@ -112,75 +112,59 @@ export function usePersistedOpen(key: string, fallback: boolean): [boolean, (ope
   return [open, setOpen];
 }
 
-export function SidebarSection({
-  title,
-  lead,
-  badge,
-  summary,
-  open,
-  onToggle,
-  pinned,
-  keepMounted = false,
-  children,
-  className,
-}: {
-  title: string;
-  /** Drawn before the title, e.g. a small logo. */
-  lead?: ReactNode;
-  /** Drawn right after the title, e.g. a "Dry run" tag. */
-  badge?: ReactNode;
-  /** One short phrase at the right of the header. Truncates; never wraps. */
-  summary?: ReactNode;
-  open: boolean;
-  onToggle: () => void;
-  /** Always drawn, open or closed. Where a kill switch lives. */
-  pinned?: ReactNode;
-  /** Keep the body mounted while closed (hidden), for a child whose effects
-   *  must keep running. Leave false when a closed body must not be in the DOM. */
-  keepMounted?: boolean;
-  children: ReactNode;
-  className?: string;
-}) {
-  const bodyId = useId();
-  return (
-    <section className={cn(COLUMN_CARD, "min-w-0 p-3", className)}>
-      <h2>
-        <button
-          type="button"
-          aria-expanded={open}
-          // Only while the body exists: with a closed, unmounted body the id
-          // would point at nothing, which assistive technology reads as broken.
-          aria-controls={open || keepMounted ? bodyId : undefined}
-          onClick={onToggle}
-          className={cn("flex w-full min-w-0 items-center gap-2 rounded-md text-left", FOCUS_RING)}
-        >
-          {/* The parts sit apart by flex gap only, which is not text: without
-              these separators the button's name reads as one run-on word. */}
-          {lead}
-          {lead != null && <span className="sr-only">, </span>}
-          <span className={cn(SECTION_TITLE, "shrink-0")}>{title}</span>
-          {badge}
-          {summary != null && <span className="sr-only">, </span>}
-          <span className="min-w-0 flex-1 truncate text-right text-[11px] font-semibold text-[#8b938b]">
-            {summary}
-          </span>
-          <ChevronDown
-            size={14}
-            aria-hidden
-            className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", open && "rotate-180")}
-          />
-        </button>
-      </h2>
-      {pinned}
-      {open ? (
-        <div id={bodyId} className="mt-2.5 animate-sigma-overlay-in">
-          {children}
-        </div>
-      ) : keepMounted ? (
-        <div id={bodyId} hidden>
-          {children}
-        </div>
-      ) : null}
-    </section>
+// Used only when storage is blocked, as `memory` is for the single choices.
+const flagMemory = new Map<string, string>();
+
+function readFlags(key: string): string {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw !== null) return raw;
+  } catch {
+    // Storage blocked: fall through to this view's own memory.
+  }
+  return flagMemory.get(key) ?? "";
+}
+
+function parseFlags(raw: string): Record<string, boolean> {
+  if (raw === "") return {};
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return {};
+    const out: Record<string, boolean> = {};
+    for (const [k, on] of Object.entries(v)) if (typeof on === "boolean") out[k] = on;
+    return out;
+  } catch {
+    // Not ours, or damaged: every flag is at its default.
+    return {};
+  }
+}
+
+/** Several open/closed choices kept together under ONE localStorage key (the
+ *  Signals card's dropdown rows). A name that was never set is closed. The
+ *  store's snapshot is the raw string, which is stable between writes as the
+ *  hook requires; the server and the hydrating render get none, so nothing
+ *  reads storage during render and every row starts closed. */
+export function usePersistedFlags(key: string): [Record<string, boolean>, (name: string, open: boolean) => void] {
+  const raw = useSyncExternalStore(
+    subscribe,
+    () => readFlags(key),
+    () => ""
   );
+  const flags = useMemo(() => parseFlags(raw), [raw]);
+  const setFlag = useCallback(
+    (name: string, open: boolean) => {
+      // Built on what is stored NOW, not on the last render: two presses can
+      // land before React renders between them.
+      const next = JSON.stringify({ ...parseFlags(readFlags(key)), [name]: open });
+      flagMemory.set(key, next);
+      try {
+        window.localStorage.setItem(key, next);
+      } catch {
+        // Storage blocked: the in-memory value above carries this view.
+      }
+      listeners.forEach((l) => l());
+    },
+    [key]
+  );
+  return [flags, setFlag];
 }
