@@ -112,7 +112,10 @@ export function LiquidationTools({
         aria-label={`Liquidations, ${on ? "on" : "off"}`}
         title="Liquidations"
         data-liquidation-trigger={on ? "on" : "off"}
-        className={chartToolsTriggerClass(expanded)}
+        // No visible border on this trigger (founder, 2026-11-21). The border is
+        // made transparent rather than removed so the button keeps the tools
+        // trigger's exact size and nothing beside it shifts.
+        className={cn(chartToolsTriggerClass(expanded), "border-transparent hover:border-transparent")}
       >
         <Mark lit={on} />
         <span className="text-[11px] font-bold">Liquidations</span>
