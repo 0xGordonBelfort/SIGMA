@@ -1,16 +1,19 @@
 "use client";
-// The Max AI parts of the order ticket card:
-//   • MaxAiTopRow — the row directly under the "Order ticket" heading and
-//     above Buy / Sell (founder, 2026-11-21): the risk emblem on the left, the
-//     CONFLUENCE wheel in the centre, and on the right the BULLISH / BEARISH
-//     badge above the Max AI switch. Under it, the wheel's caption.
-//   • MaxAiAdvancedToggle — the "Advanced" chevron, under the size chips,
-//     that collapses or reopens the Max AI area.
-//   • MaxAiChecksLine — the area's first line: the risk checks' count, in
-//     the emblem's own words.
+// The Max AI parts of the perps tab's right-hand column:
+//   • MaxAiTopRow — in the order ticket card, the row directly under the
+//     "Order ticket" heading and above Buy / Sell (founder, 2026-11-21): the
+//     risk emblem on the left, the CONFLUENCE wheel in the centre, and on the
+//     right the BULLISH / BEARISH badge above the Max AI switch. Under it,
+//     the wheel's caption.
+//   • MaxAiAdvancedCard — the Max AI area: a card of its own directly under
+//     the Signals card (founder, 2026-11-21: the advanced metrics live from
+//     Signals downward). Its header is the "Advanced" chevron that collapses
+//     or reopens the whole area while Max AI stays on.
 //   • MaxAiAdvancedSections — the four closed, expandable sections the area
-//     holds, in a fixed order (liquidation levels, confluences, prediction
-//     markets, scheduled catalysts).
+//     starts with, in a fixed order (liquidation levels, confluences,
+//     prediction markets, scheduled catalysts).
+//   • MaxAiChecksLine — the risk checks' count, in the emblem's own words;
+//     the area's last block, directly above the market analysis.
 // THE WHEEL SHOWS THE CONFLUENCE SCORE (founder, 2026-11-21): how much of the
 // weighted market-signal set agrees with the side on the ticket
 // (confluenceFor in marketRead.ts). It is NOT the risk checks' figure any
@@ -35,7 +38,7 @@
 //   • off        – Max AI is switched off: the grey ring and no number.
 //   • locked     – (not subscribed) the grey ring with a lock. No percentage
 //                  (not even 0%), no badge, no emblem, no loader, no tip and
-//                  no advanced section are RENDERED — not hidden with CSS —
+//                  no Max AI area are RENDERED — not hidden with CSS —
 //                  whatever the ticket holds.
 // The switch is the real Max AI switch (useMaxAi: the same state that turns
 // the chart overlay on). The badge is the market read's own lean and nothing
@@ -81,15 +84,15 @@ import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
 import type { PerpsAnalysis } from "./PerpsTicket";
 import { RiskEmblem, checkCountLine } from "./RiskEmblem";
-import { FOCUS_RING } from "./SidebarSection";
+import { FOCUS_RING, SidebarSection, usePersistedOpen } from "./SidebarSection";
 
 // The chart engine touches the DOM, so it loads on the client only.
 const AnalysisChart = dynamic(() => import("@/features/max-ai/core/AnalysisChart"), { ssr: false });
 
-/** Remembers whether the reader left the advanced section open. */
+/** Remembers whether the reader left the Advanced card open. */
 export const MAXAI_ADVANCED_OPEN_KEY = "sigma:perps:maxai-advanced-open";
 
-/** Remembers which of the four advanced sections are open. */
+/** Remembers which of the Advanced card's four sections are open. */
 export const ADVANCED_SECTIONS_KEY = "sigma:perps:advanced-sections:v1";
 
 /** The one sentence a non-subscriber gets, under the locked row. */
@@ -549,7 +552,7 @@ export function MaxAiTopRow({
   /** The subscription gate, decided by the tab and only passed through here. */
   subscribed: boolean;
   /** Told after the switch is pressed, with the new state, so the ticket can
-   *  open the Max AI area when Max AI is turned on. */
+   *  open the Max AI area (under the Signals card) when Max AI is turned on. */
   onEnabledChange: (on: boolean) => void;
   className?: string;
 }) {
@@ -756,51 +759,39 @@ export function MaxAiTopRow({
   );
 }
 
-/** The "Advanced" chevron: collapses or reopens the Max AI area while Max AI
- *  stays on. It sits under the size chips, directly above the area it opens,
- *  so pressing it changes nothing above Trade. Under the tab grid's
- *  breakpoint it is pressed by touch and is the control that reveals (and
- *  scrolls to) the card further down, so it is 40px tall there. The caller
- *  renders it only for a subscriber with Max AI on. */
-export function MaxAiAdvancedToggle({
-  open,
-  onToggle,
-  controlsId,
-  className,
-}: {
-  /** Whether the Max AI area is showing. */
-  open: boolean;
-  onToggle: () => void;
-  /** The id of the area, for aria-controls while it is mounted. */
-  controlsId: string;
-  className?: string;
-}) {
+/** THE MAX AI AREA: one card, directly under the Signals card and framed
+ *  like it (SidebarSection), so the column reads as one system. Its header is
+ *  the "Advanced" chevron — it used to be a bare chevron under the ticket's
+ *  size chips; the ticket card now ends at the chips, and the control sits on
+ *  the thing it opens. The open/closed choice is the same stored key as
+ *  before, which the ticket's Max AI switch also writes (on = open).
+ *  It renders NOTHING with Max AI switched off, and the caller does not
+ *  render it for a non-subscriber. The body is mounted only while open: it
+ *  holds chart instances, and there must never be a second copy of it. */
+export function MaxAiAdvancedCard({ children }: { children: ReactNode }) {
+  const { enabled } = useMaxAi();
+  // Closed by default; the stored choice arrives after hydration (never read
+  // during render).
+  const [open, setOpen] = usePersistedOpen(MAXAI_ADVANCED_OPEN_KEY, false);
+  if (!enabled) return null;
   return (
-    <div className={cn("flex justify-center", className)}>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={open ? controlsId : undefined}
-        onClick={onToggle}
-        className={cn(
-          "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white max-lg:h-10",
-          FOCUS_RING
-        )}
-      >
-        Advanced
-        <ChevronDown
-          size={13}
-          aria-hidden
-          className={cn("shrink-0 transition-transform duration-150", open && "rotate-180")}
-        />
-      </button>
-    </div>
+    <SidebarSection
+      title="Advanced"
+      lead={<MaxAiMark className="shrink-0 text-[11px]" />}
+      open={open}
+      onToggle={() => setOpen(!open)}
+      // `relative`: the containing block of the `sr-only` spans inside the
+      // sections, so none of them is positioned against the column.
+      className="relative"
+    >
+      {children}
+    </SidebarSection>
   );
 }
 
-/** The first line of the Max AI area: what the risk checks found, as a count,
- *  in exactly the words the emblem's panel uses (checkCountLine) so the two
- *  can never differ. Plain text: not a banner, not a control. The count is
+/** What the risk checks found, as a count, in exactly the words the emblem's
+ *  panel uses (checkCountLine) so the two can never differ. It is drawn after
+ *  the four sections, directly above the market-analysis block. Plain text: not a banner, not a control. The count is
  *  in the soft colour, the rest muted; the words carry the meaning. */
 export function MaxAiChecksLine({ result, className }: { result: CheckResult; className?: string }) {
   const line = checkCountLine(result);
@@ -823,7 +814,7 @@ export function MaxAiChecksLine({ result, className }: { result: CheckResult; cl
   );
 }
 
-// ── The advanced section ─────────────────────────────────────────────────────
+// ── The Advanced card's four sections ────────────────────────────────────────
 type SectionKey = "liquidation" | "confluences" | "predictions" | "catalysts";
 const SECTION_KEYS: SectionKey[] = ["liquidation", "confluences", "predictions", "catalysts"];
 /** All four closed until the reader opens one. */
@@ -850,7 +841,8 @@ function Section({
 }) {
   const bodyId = useId();
   return (
-    <section className="min-w-0 border-t border-[#232723]">
+    // No rule above the first one: it sits directly under the card's header.
+    <section className="min-w-0 border-t border-[#232723] first:border-t-0">
       <h3>
         {/* The summary has its own line: beside the title it would be the
             first thing a 280px column cuts off. */}
@@ -905,7 +897,7 @@ const oddsText = (p: number) => {
   return pct < 1 ? "<1%" : pct > 99 ? ">99%" : `${Math.round(pct)}%`;
 };
 
-/** The four sections the advanced box holds, in the founder's order, all
+/** The four sections the Max AI area starts with, in the founder's order, all
  *  closed by default. The seven check rows are NOT listed here: they are in
  *  the risk emblem's panel. Nothing here changes the checks or the wheel
  *  (the Confluences section lists the MARKET's own read; the wheel scores
@@ -1061,7 +1053,7 @@ export function MaxAiAdvancedSections({
         onToggle={() => toggle("catalysts")}
       >
         {macro ? (
-          // Flattened: this is a section of the ticket card, not a card in it.
+          // Flattened: this is a section of the Max AI card, not a card in it.
           <MacroPanel
             feed={macro.feed}
             state={macro.state}

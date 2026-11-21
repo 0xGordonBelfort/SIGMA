@@ -1,6 +1,7 @@
 "use client";
 // The Max AI Signals card on the perps tab: a collapsible card that sits
-// directly under the order ticket and holds the pattern readout. It is also
+// directly under the order ticket and directly above the Max AI area's card,
+// and holds the pattern readout. It is also
 // the seam for the subscription gate — perps trading stays free, Max AI
 // signals need the subscription. It must never decide `locked` itself (no
 // billing or subscription import here), and while locked it must never put

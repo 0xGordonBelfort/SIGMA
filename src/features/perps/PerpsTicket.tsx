@@ -3,10 +3,10 @@
 //   • usePerpsAnalysis() turns the ticket fields into the draft, runs the
 //     seven-check result once and mounts the liquidation / volume hooks once
 //     (the live price is mounted by the tab and handed in). The ticket's
-//     confluence wheel and risk emblem and the advanced section the ticket
-//     opens all read that same object, so they can never disagree — and they
-//     work with the advanced section closed, because the hooks live here and
-//     not inside it.
+//     confluence wheel and risk emblem and the Max AI area the column draws
+//     under the Signals card all read that same object, so they can never
+//     disagree — and they work with that area closed, because the hooks live
+//     here and not inside it.
 //   • TWO SEPARATE FIGURES: the wheel is the CONFLUENCE score — the market
 //     read measured against the ticket's side, from the entry (and the target
 //     when there is one on the ticket's side of it). The market-read badge is
@@ -18,9 +18,11 @@
 //     emblem, confluence wheel, market-read badge above the Max AI switch),
 //     then the ticket controls (side, order type, fields, the "rounds to"
 //     line), the high-risk notice, the Trade row (Trade + the quick-buy
-//     bolt), the size chips, the result line, and only then the "Advanced"
-//     chevron and the Max AI area it opens. Nothing goes between the heading
-//     and the top row, or between the top row and Buy / Sell.
+//     bolt), the size chips and the result line — and the card ENDS there
+//     (founder, 2026-11-21: the advanced metrics live from the Signals card
+//     downward; the tab draws them, see TicketStack in PerpsTab.tsx). Nothing
+//     goes between the heading and the top row, or between the top row and
+//     Buy / Sell.
 //   • PerpsTicket computes and rounds an order and sends it through ONE
 //     function, trade(). There is no review screen and no confirmation step
 //     (founder, 2026-11-20): one click on Trade sends. Whether it CAN send
@@ -48,29 +50,21 @@
 //     thing in the card: nothing above the switch, Buy / Sell or Limit /
 //     Market ever changes height, so pressing them cannot move them;
 //   – the "rounds to" line always holds three lines of space;
-//   – the Max AI area is BELOW Trade and the chips;
+//   – nothing in the card sits below the chips but the result line;
 //   – the high-risk notice is the one thing above Trade that comes and goes.
 //     Its slot is a fixed height, and whether it is there is decided ONLY
 //     when the ticket is edited (never by a chip press, never by live data
 //     changing on its own), so Trade and the chips move only while the user
 //     is editing a field above them (see `noticeSlot` below). It is held
 //     empty only for a ticket on which a notice could arise without an edit.
-// The one way the area below can still move Trade ON SCREEN is the column's
-// scroller clamping when the area gets shorter; the tab holds the pressed
-// control still for that (`advancedFrameRef`, useHoldPressedStill in
-// PerpsTab.tsx).
-// SINGLE COLUMN (under the tab grid's `lg`): the Max AI area is not in the
-// ticket card at all — the tab hands over `advancedHost`, a card after the
-// order book, and the SAME single instance is portalled into it.
 // With `maxAiSubscribed` false it must render NO Max AI output at all (no
-// percentage, no badge, no emblem, no checks, no advanced section) while the
+// percentage, no badge, no emblem, no checks) while the
 // controls, Trade, the chips and the result line work exactly as for a
 // subscriber: perps trading stays free.
 // User-facing copy here never names the venue; it does say "test network".
 // Surfaces are the house ones, the same as the rest of the tab
 // (columnTheme.ts).
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { PILL_OFF } from "@/features/max-ai/tokens";
@@ -109,12 +103,7 @@ import {
   SECTION_TITLE,
   usePersistedOpen,
 } from "./SidebarSection";
-import {
-  MAXAI_ADVANCED_OPEN_KEY,
-  MaxAiAdvancedToggle,
-  MaxAiChecksLine,
-  MaxAiTopRow,
-} from "./MaxAiAdvanced";
+import { MAXAI_ADVANCED_OPEN_KEY, MaxAiTopRow } from "./MaxAiAdvanced";
 import { QUICK_BUY_MAX_USD, QuickBuyButton, useQuickBuy } from "./QuickBuy";
 
 export interface TicketFields {
@@ -393,10 +382,6 @@ const withoutVenueName = (text: string) =>
  *  reply (an OS double click may be ~500 ms apart). Longer than that, short
  *  enough that a deliberate second order is not held up. */
 const REARM_MS = 800;
-/** How long the single column's cards ignore the pointer after the "Advanced"
- *  chevron scrolls it (see scrollToAdvanced): longer than the smooth scroll
- *  (about half a second) and than the gap between the taps of a double tap. */
-const SETTLE_MS = 700;
 /** The notice slot is held for a size up to this much over the ticket's size
  *  and the chips: room for the account value or the mark to drift before the
  *  next edit without the notice needing a box that is not there. */
@@ -412,9 +397,6 @@ export function PerpsTicket({
   testnet,
   analysis,
   maxAiSubscribed = true,
-  advanced,
-  advancedHost,
-  advancedFrameRef,
   className,
 }: {
   testnet: Testnet;
@@ -428,78 +410,15 @@ export function PerpsTicket({
    *  through here. False: no Max AI output is rendered anywhere in the ticket.
    *  It never changes what Trade, the fields or the chips do. */
   maxAiSubscribed?: boolean;
-  /** What the Max AI switch opens: the Max AI area, drawn under the chips at
-   *  its natural height. It is mounted only while open, and never for a
-   *  non-subscriber or with Max AI off. */
-  advanced?: ReactNode;
-  /** Where the Max AI area is drawn. Left out (undefined): at the foot of
-   *  this card — the desktop layout. Given: the tab is a single column and
-   *  the area belongs in that element (a card after the order book); null
-   *  means the element is not in the DOM yet, and the area is then drawn
-   *  nowhere rather than inline. Either way exactly one instance is mounted. */
-  advancedHost?: HTMLElement | null;
-  /** Handed the element that wraps the "Advanced" chevron and the inline Max
-   *  AI area, so the tab can hold a pressed control still when the area gets
-   *  shorter (see the header). */
-  advancedFrameRef?: (el: HTMLDivElement | null) => void;
   className?: string;
 }) {
-  // Closed by default; the stored choice arrives after hydration (never read
-  // during render). Turning Max AI on opens it, turning it off closes it, and
-  // the "Advanced" chevron collapses it while Max AI stays on. A
-  // non-subscriber's section cannot be open, whatever is stored.
-  const [advancedStored, setAdvancedOpen] = usePersistedOpen(MAXAI_ADVANCED_OPEN_KEY, false);
+  // The Max AI area's open/closed choice. The area itself is drawn by the tab
+  // (under the Signals card), which reads the same stored key; the ticket only
+  // WRITES it, so that turning Max AI on opens the area.
+  const [, setAdvancedOpen] = usePersistedOpen(MAXAI_ADVANCED_OPEN_KEY, false);
   const { enabled: maxAiOn } = useMaxAi();
   // Max AI output exists only for a subscriber with the switch on.
   const maxAiLive = maxAiSubscribed && maxAiOn;
-  const advancedOpen = maxAiLive && advanced != null && advancedStored;
-  const advancedId = useId();
-  const advancedTitleId = useId();
-  const advancedDetached = advancedHost !== undefined;
-  // In the single column the section opens a card further down the page, out
-  // of sight of the chevron that opened it. Opening it FROM THE CHEVRON brings
-  // that card to the top so the reader sees where it went. The request is a
-  // ref set in the click and served in an effect, once the card has content;
-  // nothing else (the Max AI switch, a stored choice, a resize) scrolls.
-  // ORDER SAFETY: that scroll moves the whole column under the finger that
-  // just pressed the chevron — Trade and the size chips pass under it on the
-  // way, and a control of the card comes to rest there — so a double tap could
-  // press something the reader never aimed at. For SETTLE_MS (the scroll and a
-  // double tap's second press both fit in it) the column's cards take no
-  // pointer input: the tab's column reads `data-settling` (PerpsTab.tsx). The
-  // host's parent IS that column. The keyboard is not affected.
-  const scrollToAdvanced = useRef(false);
-  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    if (!scrollToAdvanced.current) return;
-    if (!advancedOpen || !advancedHost) {
-      // Closed again before it could be served: drop the request.
-      if (!advancedOpen) scrollToAdvanced.current = false;
-      return;
-    }
-    scrollToAdvanced.current = false;
-    const column = advancedHost.parentElement;
-    if (column) {
-      column.dataset.settling = "";
-      if (settleTimer.current) clearTimeout(settleTimer.current);
-      settleTimer.current = setTimeout(() => {
-        settleTimer.current = null;
-        delete column.dataset.settling;
-      }, SETTLE_MS);
-    }
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    advancedHost.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
-  }, [advancedOpen, advancedHost]);
-  // The guard must not outlive the ticket (a market switch remounts it) or
-  // the single column (the host goes away at desktop width).
-  useEffect(
-    () => () => {
-      if (settleTimer.current) clearTimeout(settleTimer.current);
-      settleTimer.current = null;
-      if (advancedHost?.parentElement) delete advancedHost.parentElement.dataset.settling;
-    },
-    [advancedHost]
-  );
   const quickBuy = useQuickBuy().settings;
   const [sending, setSending] = useState(false);
   // One click, one order. State updates too late to stop a double click (both
@@ -926,60 +845,6 @@ export function PerpsTicket({
           chips: no "sends to", no "no confirmation" line, no helper text. The
           testnet badge at the top of the tab already says execution is on. Do
           not re-add one when editing this component. */}
-
-      {/* THE MAX AI AREA, below everything that sends. The chevron collapses
-          or reopens it while Max AI stays on; both sit in one frame the tab
-          watches (advancedFrameRef). */}
-      <div ref={advancedFrameRef} className="min-w-0">
-        {maxAiLive && (
-          <MaxAiAdvancedToggle
-            className="mt-2"
-            open={advancedOpen}
-            controlsId={advancedId}
-            onToggle={() => {
-              scrollToAdvanced.current = advancedDetached && !advancedStored;
-              setAdvancedOpen(!advancedStored);
-            }}
-          />
-        )}
-        {/* Not mounted while closed. Natural height: it is under Trade and
-            the chips, so nothing it does can push them. The checks line is
-            its first line, directly above whatever the area starts with.
-            `relative` makes this box the containing block of the `sr-only`
-            spans inside the sections. */}
-        {advancedOpen && !advancedDetached && (
-          <div
-            id={advancedId}
-            role="region"
-            aria-label="Max AI advanced analysis"
-            className="relative mt-1 min-w-0 animate-sigma-overlay-in"
-          >
-            <MaxAiChecksLine result={check} />
-            {advanced}
-          </div>
-        )}
-      </div>
-      {/* The same area in the single column: portalled into the tab's host
-          card (after the order book), with a title because it no longer sits
-          in the card whose chevron opened it. Still one instance: this branch
-          and the one above are never both taken. */}
-      {advancedOpen &&
-        advancedHost != null &&
-        createPortal(
-          <div
-            id={advancedId}
-            role="region"
-            aria-labelledby={advancedTitleId}
-            className="relative min-w-0 animate-sigma-overlay-in"
-          >
-            <h2 id={advancedTitleId} className={cn(SECTION_TITLE, "pb-2")}>
-              Max AI analysis
-            </h2>
-            <MaxAiChecksLine result={check} />
-            {advanced}
-          </div>,
-          advancedHost
-        )}
     </div>
   );
 }
