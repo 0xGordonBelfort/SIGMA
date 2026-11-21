@@ -1231,7 +1231,7 @@ function SideFigure({ figure, word, side }: { figure: string; word: string; side
 
 /** The headline: the two liquidation figures for the heat in hand — longs
  *  first, shorts second, large — then their ratio as one plain sentence
- *  ("Liquidation bias is 2 to 1 toward longs"), small and grey, on its own
+ *  ("Long liquidations are 2 to 1, leaning short"), small and grey, on its own
  *  line under them, then a caption naming what they are and the
  *  range, then the same two numbers as a proportional bar: longs on the left
  *  in green, shorts on the right in red, each a translucent fill inside a
@@ -1318,8 +1318,8 @@ function RatioBlock({
           </>
         )}
       </p>
-      {/* The longest sentence ("…is more than 50 to 1 toward shorts") is
-          272px wide at 11px and the line is 254px in a 280px column, where
+      {/* The longest sentence ("Short liquidations are 50+ to 1, leaning long") fits the
+          254px line at 10px; it was 272px at 11px and the line is 254px in a 280px column, where
           truncating would cut the side's name — the one word that matters.
           So the text eases to 10px as the line narrows (11px from 282px up; about 4px spare at 254px)
           instead of the line growing: its height is set, with or without a

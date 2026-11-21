@@ -28,6 +28,11 @@
 // panned away is the library's own right-edge tracking
 // (shiftVisibleRangeOnNewBar, on by default) and is not re-implemented here.
 //
+// `underlay` is laid UNDER the price pane's canvases, in a box kept at the
+// plot's size (no price axis, no time axis). The chart's background is
+// transparent, so the grid, the candles and every line are painted over it.
+// The box is measured only while there is something in it.
+//
 // This file must never: recreate the price chart because a tool or the view
 // was toggled (that would throw away the reader's pan and zoom and the
 // overlay's adapter), fit on a live tick, compute an indicator itself
@@ -146,6 +151,7 @@ export default function MaxChart({
   showTimeAxis = true,
   includePrices,
   overlay,
+  underlay,
   onAdapter,
   view = "candles",
   liveMode = false,
@@ -171,9 +177,15 @@ export default function MaxChart({
   /** Laid over the PRICE pane only (never over the RSI / MACD panes), so
    *  whatever draws through the adapter shares that pane's box exactly. */
   overlay?: React.ReactNode;
+  /** Laid UNDER the candles, clipped to the price pane's plot (never under
+   *  the axes or the RSI / MACD panes). Null or absent = no box, no work. */
+  underlay?: React.ReactNode;
   onAdapter: (adapter: ChartAdapter | null) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const underRef = useRef<HTMLDivElement | null>(null);
+  /** The adapter handed up, kept so the underlay's box hears the same changes. */
+  const adapterRef = useRef<ChartAdapter | null>(null);
   const rsiWrapRef = useRef<HTMLDivElement | null>(null);
   const macdWrapRef = useRef<HTMLDivElement | null>(null);
   const charts = useRef<Charts>({ main: null, rsi: null, macd: null });
@@ -426,7 +438,7 @@ export default function MaxChart({
     });
     ro.observe(el);
     const base = createLightweightAdapter(chart, () => priceRef.current);
-    onAdapterRef.current({
+    const adapter: ChartAdapter = {
       ...base,
       subscribe(onChange) {
         const off = base.subscribe(onChange);
@@ -436,8 +448,11 @@ export default function MaxChart({
           off();
         };
       },
-    });
+    };
+    adapterRef.current = adapter;
+    onAdapterRef.current(adapter);
     return () => {
+      adapterRef.current = null;
       onAdapterRef.current(null);
       unlink();
       ro.disconnect();
@@ -453,6 +468,47 @@ export default function MaxChart({
       scaleWidthRef.current = 0;
     };
   }, [link, scheduleSync]);
+
+  // ── The underlay's box: the plot, and nothing but the plot ───────────────
+  const hasUnderlay = underlay != null;
+  useEffect(() => {
+    const adapter = adapterRef.current;
+    if (!hasUnderlay || !adapter) return;
+    let last = "";
+    const size = () => {
+      const main = charts.current.main;
+      const el = wrapRef.current;
+      const box = underRef.current;
+      if (!main || !el || !box) return;
+      try {
+        // The axes' sizes are the library's to say: the price axis widens with
+        // its labels and the time axis leaves when a pane opens under this one.
+        const w = Math.max(0, el.clientWidth - main.priceScale("right").width());
+        const h = Math.max(0, el.clientHeight - main.timeScale().height());
+        const next = `${w}:${h}`;
+        if (next === last) return;
+        last = next;
+        box.style.width = `${w}px`;
+        box.style.height = `${h}px`;
+      } catch {
+        /* mid-teardown */
+      }
+    };
+    // Declared after the chart's own effect, so the adapter exists; and before
+    // the underlay's own subscription, so the box is sized when it measures.
+    const off = adapter.subscribe(size);
+    // A drag or wheel on the price axis can widen it without any of those
+    // notifications. The plot's own canvas changes size exactly then, so it is
+    // watched too (the first canvas in the chart is the price pane's plot).
+    const plot = charts.current.main?.chartElement().querySelector("canvas") ?? null;
+    const ro = plot ? new ResizeObserver(size) : null;
+    if (plot && ro) ro.observe(plot);
+    size();
+    return () => {
+      off();
+      ro?.disconnect();
+    };
+  }, [hasUnderlay]);
 
   // ── The price series: candles or a line, replaced when the view changes ──
   useEffect(() => {
@@ -974,6 +1030,12 @@ export default function MaxChart({
     // The outer box keeps its height: the price pane gives way to the panes.
     <div className="absolute inset-0 flex flex-col overflow-hidden">
       <div className="relative min-h-[96px] flex-1">
+        {/* Before the chart in the DOM, so the chart's canvases paint over it. */}
+        {hasUnderlay && (
+          <div ref={underRef} className="pointer-events-none absolute left-0 top-0 overflow-hidden">
+            {underlay}
+          </div>
+        )}
         <div ref={wrapRef} className="absolute inset-0" />
         {overlay}
       </div>

@@ -29,6 +29,7 @@ import type { Bar, Detection } from "../types";
 import type { FearGreed, LiquidationMap, PredictionFeed, PredictionMarket } from "./analysisTypes";
 import { ema, last, macd, rsi } from "./indicators";
 import { HEAVIER_RATIO, formatLiquidationUsd } from "./liquidation";
+import { LIQUIDATION_EVEN_SENTENCE, liquidationBiasSentence } from "./liquidationHeat";
 
 export type Lean = "up" | "down" | "neutral";
 
@@ -285,11 +286,13 @@ export function readMarket(input: {
           ? "No estimate for this market."
           : onPath
             ? onPath.detail
-          : liq.heavier === "balanced"
-            ? "Estimated liquidation pools above and below price are similar in size."
-            : `The larger estimated liquidation pool sits ${liq.heavier === "long" ? "below" : "above"} price${
-                liq.ratio != null ? `, about ${fix(liq.ratio)}× the other side` : ""
-              }.`,
+          : // The same plain sentence the liquidation card prints, so the
+            // two never word one estimate two ways. The read's own noise band
+            // (HEAVIER_RATIO) is wider than the sentence's, and the lean above
+            // is decided by it: inside it the words say even, or a figure
+            // would name a lean the signal does not take.
+            // The full stop matches every other signal's detail line.
+            `${liq.heavier === "balanced" ? LIQUIDATION_EVEN_SENTENCE : (liquidationBiasSentence(liq) ?? LIQUIDATION_EVEN_SENTENCE)}.`,
     },
     {
       key: "feargreed",

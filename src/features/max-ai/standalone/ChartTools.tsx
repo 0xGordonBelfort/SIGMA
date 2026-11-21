@@ -20,6 +20,14 @@
 // the base chart and work with it on or off, for anyone), draw anything on the
 // chart itself (MaxChart does that), touch storage during render, or offer a
 // tool the chart cannot draw from the candles it holds.
+//
+// Liquidations is the one tool that is not arithmetic of the candles: its
+// bands come from the page's liquidation read. It has its own dropdown beside
+// this one (LiquidationTools.tsx) and no row here. Its on/off flag still lives
+// in THIS store, under the key it always had, so a reader who had it on keeps
+// it on and nothing has to be migrated; this menu only leaves it out of its
+// rows and its count. The trigger, panel, row and pill styles are exported so
+// the second dropdown is the same control, not a look-alike.
 import { useCallback, useEffect, useId, useRef, useSyncExternalStore } from "react";
 import { CandlestickChart, ChevronDown, LineChart, SlidersHorizontal } from "lucide-react";
 import { cn } from "../host";
@@ -27,6 +35,9 @@ import { cn } from "../host";
 /** In the order the menu reads. Colours are the lines' own: the three EMAs use
  *  the colours the pre-trade chart already draws them in. */
 export const CHART_TOOLS = [
+  // Not a row of this menu (see MENU_TOOLS): listed so the stored flag stays
+  // a known key. `color` is the long side's.
+  { key: "liquidations", label: "Liquidations", color: "#4ade80" },
   { key: "rsi", label: "RSI (14)", color: "#c9d1c9" },
   { key: "ema9", label: "EMA 9", color: "#eab308" },
   { key: "ema21", label: "EMA 21", color: "#38bdf8" },
@@ -40,6 +51,7 @@ export type ChartToolKey = (typeof CHART_TOOLS)[number]["key"];
 /** Candles a tool needs before it has a single value to draw. A tool the
  *  current series cannot fill is left out of the row rather than shown dead. */
 export const CHART_TOOL_MIN_BARS: Record<ChartToolKey, number> = {
+  liquidations: 1,
   rsi: 15,
   ema9: 9,
   ema21: 21,
@@ -72,6 +84,8 @@ export const DEFAULT_CHART_TOOLS: ChartToolsState = Object.freeze({
 });
 
 const KNOWN = new Set<string>(CHART_TOOLS.map((t) => t.key));
+/** The rows of this menu: every tool but Liquidations, which has its own. */
+const MENU_TOOLS = CHART_TOOLS.filter((t) => t.key !== "liquidations");
 
 /** Stored text → state. Anything that is not exactly the expected shape falls
  *  back field by field; unknown and repeated keys are dropped and the rest are
@@ -140,7 +154,41 @@ export function useChartTools(enabled = true): ChartToolsState {
   return useSyncExternalStore(subscribe, enabled ? readState : defaultState, defaultState);
 }
 
-const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+/** Turns one stored tool on or off. For the Liquidations dropdown, which
+ *  keeps its flag in this store; an event handler's call, never a render's. */
+export function setChartTool(key: ChartToolKey, on: boolean) {
+  const cur = readState();
+  if (cur.tools.includes(key) === on) return;
+  const next = new Set(cur.tools);
+  if (on) next.add(key);
+  else next.delete(key);
+  writeState({ ...cur, tools: CHART_TOOLS.map((t) => t.key).filter((k) => next.has(k)) });
+}
+
+export const CHART_TOOLS_FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+const FOCUS = CHART_TOOLS_FOCUS;
+
+// The four pieces of the dropdown, shared with LiquidationTools.
+export const chartToolsTriggerClass = (expanded: boolean) =>
+  cn(
+    "flex h-7 items-center gap-1 rounded-lg border border-[#232723] bg-[#151815]/90 px-2 text-[#c9d1c9] backdrop-blur-sm transition hover:border-white/20 hover:text-white",
+    expanded && "border-white/20 text-white",
+    FOCUS
+  );
+export const CHART_TOOLS_PANEL_CLASS =
+  "absolute left-0 top-full mt-1 flex w-max min-w-[168px] max-w-[calc(100vw-2rem)] animate-sigma-overlay-in flex-col gap-0.5 rounded-xl border border-[#232723] bg-[#0e100e]/95 p-1 shadow-xl shadow-black/60 backdrop-blur-sm";
+export const chartToolsRowClass = (on: boolean) =>
+  cn(
+    "flex h-7 w-full items-center gap-2 rounded-lg px-2 text-[11px] font-bold tabular-nums transition",
+    on ? "bg-[#1e221e] text-white" : "text-[#8b938b] hover:bg-[#151815] hover:text-white",
+    FOCUS
+  );
+export const chartToolsPillClass = (on: boolean) =>
+  cn(
+    "flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-bold tabular-nums transition",
+    on ? "bg-[#1e221e] text-white" : "text-[#8b938b] hover:bg-[#151815] hover:text-white",
+    FOCUS
+  );
 
 /** The extender. Lay it inside a `relative` chart box; it pins itself to the
  *  top-left corner, clear of the price axis (right) and the attribution logo
@@ -184,7 +232,7 @@ export function ChartTools({
     return () => document.removeEventListener("pointerdown", onPointer);
   }, [expanded, setExpanded]);
 
-  const offered = CHART_TOOLS.filter((t) => barCount >= CHART_TOOL_MIN_BARS[t.key]);
+  const offered = MENU_TOOLS.filter((t) => barCount >= CHART_TOOL_MIN_BARS[t.key]);
   const shown = offered.filter((t) => tools.includes(t.key)).length;
 
   return (
@@ -208,11 +256,7 @@ export function ChartTools({
         aria-controls={expanded ? groupId : undefined}
         aria-label={`Chart tools, ${shown} shown`}
         title="Chart tools"
-        className={cn(
-          "flex h-7 items-center gap-1 rounded-lg border border-[#232723] bg-[#151815]/90 px-2 text-[#c9d1c9] backdrop-blur-sm transition hover:border-white/20 hover:text-white",
-          expanded && "border-white/20 text-white",
-          FOCUS
-        )}
+        className={chartToolsTriggerClass(expanded)}
       >
         <SlidersHorizontal size={13} aria-hidden />
         <ChevronDown
@@ -226,7 +270,7 @@ export function ChartTools({
           id={groupId}
           role="group"
           aria-label="Chart tools"
-          className="absolute left-0 top-full mt-1 flex w-max min-w-[168px] max-w-[calc(100vw-2rem)] animate-sigma-overlay-in flex-col gap-0.5 rounded-xl border border-[#232723] bg-[#0e100e]/95 p-1 shadow-xl shadow-black/60 backdrop-blur-sm"
+          className={CHART_TOOLS_PANEL_CLASS}
         >
           {/* Two pressed-state buttons rather than one switch: both names stay
               readable, and the pressed one is marked by fill, weight and
@@ -244,11 +288,7 @@ export function ChartTools({
                   type="button"
                   aria-pressed={on}
                   onClick={() => setView(key)}
-                  className={cn(
-                    "flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-bold transition",
-                    on ? "bg-[#1e221e] text-white" : "text-[#8b938b] hover:bg-[#151815] hover:text-white",
-                    FOCUS
-                  )}
+                  className={chartToolsPillClass(on)}
                 >
                   <Icon size={13} aria-hidden />
                   {label}
@@ -264,11 +304,7 @@ export function ChartTools({
                 type="button"
                 aria-pressed={on}
                 onClick={() => toggle(t.key)}
-                className={cn(
-                  "flex h-7 w-full items-center gap-2 rounded-lg px-2 text-[11px] font-bold tabular-nums transition",
-                  on ? "bg-[#1e221e] text-white" : "text-[#8b938b] hover:bg-[#151815] hover:text-white",
-                  FOCUS
-                )}
+                className={chartToolsRowClass(on)}
               >
                 {/* Filled when shown, hollow when not — the shape and the word
                     carry the state; the colour only says which line it is. */}

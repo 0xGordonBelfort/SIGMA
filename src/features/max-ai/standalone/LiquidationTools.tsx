@@ -1,0 +1,163 @@
+"use client";
+// The Liquidations dropdown: the second control in the chart's top-left corner,
+// immediately right of the chart-tools extender. It holds the switch that lays
+// the liquidation clusters on the chart and the timeframe they are read over.
+//
+// It is the same control as ChartTools — trigger, panel, row and pill classes
+// are imported from it, not re-typed — because the founder's design is locked:
+// a second dropdown must not look like a second design.
+//
+// The on/off flag is ChartTools' stored "liquidations" tool (same key, same
+// default of off), so a reader who had the layer on before this dropdown
+// existed still has it on. The timeframe is NOT held here: it is the page's one
+// liquidation range, the Signals card's own, handed in with its setter. 1D here
+// is that card's 24H. Whether the menu is open is not stored: unlike the tools
+// column it is opened to change one thing and left.
+//
+// This file must never: hold a range of its own, read the liquidation data,
+// draw on the chart, or touch storage during render.
+import { useEffect, useId, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import type { LiqRange } from "../core/analysisTypes";
+import { cn } from "../host";
+import {
+  CHART_TOOLS_PANEL_CLASS,
+  chartToolsPillClass,
+  chartToolsRowClass,
+  chartToolsTriggerClass,
+  setChartTool,
+  useChartTools,
+} from "./ChartTools";
+
+const LONG = "#4ade80";
+const SHORT = "#fb7185";
+
+/** The page's ranges under the names a chart uses. The ids are the Signals
+ *  card's own; only the first one's name differs (its 24H is a chart's 1D). */
+export const LIQUIDATION_TIMEFRAMES: { id: LiqRange; label: string }[] = [
+  { id: "24h", label: "1D" },
+  { id: "1w", label: "1W" },
+  { id: "1m", label: "1M" },
+];
+export const liquidationTimeframeLabel = (range: LiqRange) =>
+  LIQUIDATION_TIMEFRAMES.find((t) => t.id === range)?.label ?? "";
+
+/** Two sides, two colours: a green half and a rose half. Filled when the layer
+ *  is on, hollow when it is off — the shape carries the state, not the hue. */
+function Mark({ lit }: { lit: boolean }) {
+  return (
+    <span
+      aria-hidden
+      className="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] border-[1.5px]"
+      style={{
+        borderColor: `${LONG} ${SHORT} ${SHORT} ${LONG}`,
+        background: lit ? `linear-gradient(90deg, ${LONG} 50%, ${SHORT} 50%)` : "transparent",
+      }}
+    />
+  );
+}
+
+/** Lay it beside <ChartTools> in the corner's row. */
+export function LiquidationTools({
+  estimated,
+  range,
+  onRange,
+  className,
+}: {
+  /** The clusters are Sigma's own model: the switch then carries "est.". */
+  estimated: boolean;
+  /** The page's one liquidation range and its setter. Without them the
+   *  timeframe pills are not offered (there is nothing for them to set). */
+  range?: LiqRange;
+  onRange?: (r: LiqRange) => void;
+  className?: string;
+}) {
+  const on = useChartTools().tools.includes("liquidations");
+  const [expanded, setExpanded] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const groupId = useId();
+
+  // A press anywhere outside closes it, as the tools menu does — including a
+  // press on the candles and a press on the tools trigger beside it, so the
+  // two menus are never open over each other.
+  useEffect(() => {
+    if (!expanded) return;
+    const onPointer = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setExpanded(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+  }, [expanded]);
+
+  const name = estimated ? "Liquidations (est.)" : "Liquidations";
+
+  return (
+    <div
+      ref={rootRef}
+      className={cn("relative", className)}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !expanded) return;
+        e.stopPropagation();
+        setExpanded(false);
+        triggerRef.current?.focus();
+      }}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setExpanded(!expanded)}
+        aria-expanded={expanded}
+        aria-controls={expanded ? groupId : undefined}
+        aria-label={`Liquidations, ${on ? "on" : "off"}`}
+        title="Liquidations"
+        data-liquidation-trigger={on ? "on" : "off"}
+        className={chartToolsTriggerClass(expanded)}
+      >
+        <Mark lit={on} />
+        <span className="text-[11px] font-bold">Liquidations</span>
+        <ChevronDown size={13} aria-hidden className={cn("transition-transform duration-150", expanded && "rotate-180")} />
+      </button>
+      {expanded && (
+        <div id={groupId} role="group" aria-label="Liquidations" className={CHART_TOOLS_PANEL_CLASS}>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={on}
+            aria-label={`Show on chart, ${name}`}
+            onClick={() => setChartTool("liquidations", !on)}
+            className={chartToolsRowClass(on)}
+          >
+            <Mark lit={on} />
+            <span className="flex-1 truncate text-left">Show on chart</span>
+            {/* The trigger already says what this is; the row says what the
+                switch does. The tag is the popover's own. */}
+            {estimated && (
+              <span className="shrink-0 rounded border border-[#232723] px-1 text-[10px] font-bold leading-[14px] text-[#8b938b]">
+                est.
+              </span>
+            )}
+            <span aria-hidden className={cn("shrink-0 text-[10px]", on ? "text-[#4ade80]" : "text-[#8b938b]")}>
+              {on ? "On" : "Off"}
+            </span>
+          </button>
+          {range !== undefined && onRange && (
+            <div role="group" aria-label="Timeframe" className="mt-0.5 flex gap-0.5 border-t border-[#232723] pt-1">
+              {LIQUIDATION_TIMEFRAMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={range === t.id}
+                  onClick={() => onRange(t.id)}
+                  className={chartToolsPillClass(range === t.id)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

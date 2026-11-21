@@ -545,6 +545,35 @@ const base = (bars: Bar[], markPx: number, range: LiqRange = "24h"): Liquidation
   );
   const offGrid = clusterHeatLevels([{ ...lv(98.2, 100, true), row: null }], 100);
   check("levels outside the picture are not grouped; bad mark gives no groups", offGrid.length === 0 && clusterHeatLevels([lv(98, 1, true)], NaN).length === 0, `${offGrid.length}`);
+  // Both sides of a standing cluster are counted from the levels: the own
+  // side is its usd, the other side is what stands inside [low, high] (a
+  // short level placed in a long cluster's band here, which the model itself
+  // never does), and a swept cluster carries neither figure.
+  const sided = clusterHeatLevels(
+    [lv(95.2, 70, true), { ...lv(95.3, 9, true), side: "short" }, lv(90.2, 40, false, 20)],
+    100
+  );
+  const sLong = sided.find((c) => c.side === "long" && c.standing);
+  const sSwept = sided.find((c) => !c.standing);
+  check(
+    "a standing cluster reports both sides' standing notional in its range; a swept one reports neither",
+    sLong?.longUsd === 70 && sLong.shortUsd === 9 && sSwept !== undefined && sSwept.longUsd === undefined && sSwept.shortUsd === undefined,
+    `long ${sLong?.longUsd} short ${sLong?.shortUsd} swept ${sSwept?.longUsd}/${sSwept?.shortUsd}`
+  );
+  const realBars = randomWalk(96, 900, 11);
+  const real = buildLiquidationHeat(base(realBars, realBars[95].close));
+  check(
+    "every standing cluster of a built heat has its own side equal to usd and a counted other side",
+    real !== null &&
+      real.clusters.filter((c) => c.standing).length > 0 &&
+      real.clusters
+        .filter((c) => c.standing)
+        .every((c) => {
+          const s = c as { longUsd?: number; shortUsd?: number };
+          return (c.side === "long" ? s.longUsd : s.shortUsd) === c.usd && Number.isFinite(c.side === "long" ? s.shortUsd : s.longUsd);
+        }),
+    `${real?.clusters.filter((c) => c.standing).length ?? 0} standing`
+  );
 }
 
 // 12. liquidationRatio.
@@ -572,26 +601,27 @@ const base = (bars: Bar[], markPx: number, range: LiqRange = "24h"): Liquidation
 }
 
 // 12a. liquidationBiasSentence: the headline's one-sentence wording of the
-//      same ratio — the larger side named, the number larger-to-smaller.
+//      same ratio — the larger side named, the number larger-to-smaller,
+//      and the contrarian lean (heavier longs lean short, and the reverse).
 {
   const w = (longUsd: number, shortUsd: number) => liquidationBiasSentence({ longUsd, shortUsd });
   const cases: [string, string | null, string | null][] = [
-    ["700 vs 100", w(700e6, 100e6), "Liquidation bias is 7 to 1 toward longs"],
-    ["780 vs 220", w(780e6, 220e6), "Liquidation bias is 3.5 to 1 toward longs"],
-    ["100 vs 140", w(100, 140), "Liquidation bias is 1.4 to 1 toward shorts"],
-    ["100 vs 103 (within 5%)", w(100, 103), "Liquidation bias is even"],
-    ["equal", w(5, 5), "Liquidation bias is even"],
-    ["short side zero", w(10, 0), "Liquidation bias is entirely toward longs"],
-    ["long side zero", w(0, 10), "Liquidation bias is entirely toward shorts"],
+    ["700 vs 100", w(700e6, 100e6), "Long liquidations are 7 to 1, leaning short"],
+    ["780 vs 220", w(780e6, 220e6), "Long liquidations are 3.5 to 1, leaning short"],
+    ["100 vs 140", w(100, 140), "Short liquidations are 1.4 to 1, leaning long"],
+    ["100 vs 103 (within 5%)", w(100, 103), "Long and short liquidations are even"],
+    ["equal", w(5, 5), "Long and short liquidations are even"],
+    ["short side zero", w(10, 0), "Liquidations are entirely long, leaning short"],
+    ["long side zero", w(0, 10), "Liquidations are entirely short, leaning long"],
     ["both zero", w(0, 0), null],
     ["NaN", w(NaN, 10), null],
-    ["9000 vs 1 is capped", w(9000, 1), "Liquidation bias is more than 50 to 1 toward longs"],
-    ["1 vs 320 is capped", w(1, 320), "Liquidation bias is more than 50 to 1 toward shorts"],
-    ["exactly 50 is not 'more than'", w(5000, 100), "Liquidation bias is 50 to 1 toward longs"],
-    ["10.4 is a whole number", w(1040, 100), "Liquidation bias is 10 to 1 toward longs"],
-    ["7.04 is within 0.05 of a whole number", w(704, 100), "Liquidation bias is 7 to 1 toward longs"],
-    ["6.96 is within 0.05 of a whole number", w(696, 100), "Liquidation bias is 7 to 1 toward longs"],
-    ["105 vs 100 (at the band edge)", w(105, 100), "Liquidation bias is 1.1 to 1 toward longs"],
+    ["9000 vs 1 is capped", w(9000, 1), "Long liquidations are 50+ to 1, leaning short"],
+    ["1 vs 320 is capped", w(1, 320), "Short liquidations are 50+ to 1, leaning long"],
+    ["exactly 50 is not '50+'", w(5000, 100), "Long liquidations are 50 to 1, leaning short"],
+    ["10.4 is a whole number", w(1040, 100), "Long liquidations are 10 to 1, leaning short"],
+    ["7.04 is within 0.05 of a whole number", w(704, 100), "Long liquidations are 7 to 1, leaning short"],
+    ["6.96 is within 0.05 of a whole number", w(696, 100), "Long liquidations are 7 to 1, leaning short"],
+    ["105 vs 100 (at the band edge)", w(105, 100), "Long liquidations are 1.1 to 1, leaning short"],
   ];
   for (const [name, got, want] of cases) check(`liquidationBiasSentence: ${name}`, got === want, String(got));
   // Given the card's formatter, the sentence never names a larger side under
@@ -599,15 +629,15 @@ const base = (bars: Bar[], markPx: number, range: LiqRange = "24h"): Liquidation
   const p = (longUsd: number, shortUsd: number) => liquidationBiasSentence({ longUsd, shortUsd }, formatLiquidationUsd);
   const intensity = (n: number) => formatLiquidationUsd(n).replace("$", "");
   const printedCases: [string, string | null, string | null][] = [
-    ["$1.2B vs $1.2B prints even", p(1.24e9, 1.16e9), "Liquidation bias is even"],
-    ["$1.2M vs $1.2M prints even", p(1.16e6, 1.24e6), "Liquidation bias is even"],
-    ["$1.2K vs $1.2K prints even", p(1240, 1160), "Liquidation bias is even"],
-    ["same without a currency sign", liquidationBiasSentence({ longUsd: 1.24e9, shortUsd: 1.16e9 }, intensity), "Liquidation bias is even"],
+    ["$1.2B vs $1.2B prints even", p(1.24e9, 1.16e9), "Long and short liquidations are even"],
+    ["$1.2M vs $1.2M prints even", p(1.16e6, 1.24e6), "Long and short liquidations are even"],
+    ["$1.2K vs $1.2K prints even", p(1240, 1160), "Long and short liquidations are even"],
+    ["same without a currency sign", liquidationBiasSentence({ longUsd: 1.24e9, shortUsd: 1.16e9 }, intensity), "Long and short liquidations are even"],
     ["$0 vs $0 from sub-dollar totals says nothing", p(0.4, 0.3), null],
     ["$0 vs $0 with one side empty says nothing", p(0.004, 0), null],
-    ["$1.3B vs $1.2B still names the side", p(1.26e9, 1.16e9), "Liquidation bias is 1.1 to 1 toward longs"],
-    ["different figures are untouched", p(18.6e6, 13.7e6), "Liquidation bias is 1.4 to 1 toward longs"],
-    ["one side empty is untouched", p(1200, 0), "Liquidation bias is entirely toward longs"],
+    ["$1.3B vs $1.2B still names the side", p(1.26e9, 1.16e9), "Long liquidations are 1.1 to 1, leaning short"],
+    ["different figures are untouched", p(18.6e6, 13.7e6), "Long liquidations are 1.4 to 1, leaning short"],
+    ["one side empty is untouched", p(1200, 0), "Liquidations are entirely long, leaning short"],
     ["both zero is still null", p(0, 0), null],
     ["NaN is still null", p(NaN, 10), null],
   ];
@@ -624,9 +654,9 @@ const base = (bars: Bar[], markPx: number, range: LiqRange = "24h"): Liquidation
     const want = !r
       ? null
       : r.larger === "even"
-        ? "Liquidation bias is even"
-        : `Liquidation bias is ${r.text.includes("+") ? "more than " : ""}${Math.max(r.long, r.short)} to 1 toward ${r.larger === "long" ? "longs" : "shorts"}`;
-    const n = Number(/is (?:more than )?([\d.]+) to 1/.exec(words ?? "")?.[1] ?? "1");
+        ? "Long and short liquidations are even"
+        : `${r.larger === "long" ? "Long" : "Short"} liquidations are ${Math.max(r.long, r.short)}${r.text.includes("+") ? "+" : ""} to 1, leaning ${r.larger === "long" ? "short" : "long"}`;
+    const n = Number(/are ([\d.]+)\+? to 1/.exec(words ?? "")?.[1] ?? "1");
     if (words !== want || n < 1 || /estimat|est\.|in favor|will|should/i.test(words ?? "")) drift.push(`${longUsd}/${shortUsd}: ${words}`);
   }
   check("liquidationBiasSentence: agrees with liquidationRatio over 400 pairs", drift.length === 0, drift.slice(0, 3).join("; ") || "400 pairs");

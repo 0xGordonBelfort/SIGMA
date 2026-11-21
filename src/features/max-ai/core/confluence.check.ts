@@ -167,7 +167,21 @@ const show = (c: ReturnType<typeof confluenceFor>) => `score ${c.score}, with ${
     { price: 103, side: "short", usd: 4_000_000 },
   ]);
   const old = liqOf(ahead);
-  check("path: no target is the whole-window reading (long pool heavier → leans down)", old.lean === "down" && old.detail.startsWith("The larger estimated liquidation pool sits below price"), `${old.lean} — ${old.detail}`);
+  check("path: no target is the whole-window reading (long pool heavier → leans down)", old.lean === "down" && old.detail === `Long liquidations are ${(9_500_000 / 4_000_000).toFixed(1)} to 1, leaning short.`, `${old.lean} — ${old.detail}`);
+  // The whole-window wording is the card's own sentence, and its lean word
+  // always agrees with the signal's lean (contrarian: heavier longs → short).
+  {
+    const words = (heavier: LiquidationMap["heavier"], long: number, short: number) =>
+      liqOf({ ...map([{ price: 95, side: "long", usd: long }, { price: 105, side: "short", usd: short }]), heavier });
+    const cases: [string, ReturnType<typeof liqOf>, "up" | "down" | "neutral", string][] = [
+      ["2 to 1 short-heavy leans long", words("short", 1_000_000, 2_000_000), "up", "Short liquidations are 2 to 1, leaning long."],
+      ["entirely long leans short", words("long", 1_000_000, 0), "down", "Liquidations are entirely long, leaning short."],
+      ["inside the read's balanced band says even", words("balanced", 1_200_000, 1_000_000), "neutral", "Long and short liquidations are even."],
+      ["both empty says even", words("balanced", 0, 0), "neutral", "Long and short liquidations are even."],
+    ];
+    for (const [name, f, lean, detail] of cases)
+      check(`wording: ${name}`, f.lean === lean && f.detail === detail, `${f.lean} — ${f.detail}`);
+  }
   const entryOnly = liqOf(ahead, { entry: 100, target: null });
   check("path: an entry with no target is IDENTICAL to the old reading", JSON.stringify(entryOnly) === JSON.stringify(old), `${entryOnly.lean} — ${entryOnly.detail}`);
   const up = liqOf(ahead, { entry: 100, target: 105 });

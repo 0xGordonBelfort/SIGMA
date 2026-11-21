@@ -330,6 +330,20 @@ interface Band {
   endCol: number;
 }
 
+/** A cluster with BOTH sides' standing notional inside its own price range.
+ *  `usd` stays the cluster's own side; a reader that prints "longs" and
+ *  "shorts" at a level needs the other side as a counted figure, not as an
+ *  assumed zero. Only STANDING clusters carry the pair (a swept cluster's
+ *  `usd` is what price already reached, which is neither figure). Optional so
+ *  clusters from a source that reports one side stay valid HeatClusters, and a
+ *  reader can tell "not reported" from 0. */
+export interface SidedHeatCluster extends HeatCluster {
+  /** Standing long-liquidation notional with a level in [low, high], USD. */
+  longUsd?: number;
+  /** Standing short-liquidation notional with a level in [low, high], USD. */
+  shortUsd?: number;
+}
+
 /** Groups modelled levels into clusters (see HEAT_CLUSTER_BAND_PCT).
  *
  *  Per side, in two passes over the same bands so groups never overlap:
@@ -357,7 +371,7 @@ export function clusterHeatLevels(
   levels: HeatLevel[],
   markPx: number,
   opts: { bandPct?: number; floor?: number; maxPerSide?: number } = {}
-): HeatCluster[] {
+): SidedHeatCluster[] {
   const bandPct = opts.bandPct ?? HEAT_CLUSTER_BAND_PCT;
   const floorShare = opts.floor ?? HEAT_CLUSTER_FLOOR;
   const cap = opts.maxPerSide ?? HEAT_MAX_CLUSTERS_PER_SIDE;
@@ -365,7 +379,7 @@ export function clusterHeatLevels(
   // One band is a fixed RATIO of price, so the ladder is even in log-price.
   const step = Math.log1p(bandPct / 100);
   if (!(step > 0) || !Number.isFinite(step)) return [];
-  const out: HeatCluster[] = [];
+  const out: SidedHeatCluster[] = [];
 
   for (const side of ["long", "short"] as const) {
     const standing = new Map<number, Band>();
@@ -442,6 +456,21 @@ export function clusterHeatLevels(
     kept
       .sort((a, b) => b.usd - a.usd)
       .forEach((c, rank) => out.push({ id: `${side}:${rank}`, ...c }));
+  }
+  // The other side inside each standing cluster's range is COUNTED from the
+  // same levels the clusters were grouped from, never taken as zero: the model
+  // puts standing longs below the mark and shorts above it, but that is the
+  // model's to show, not this function's to assume.
+  for (const c of out) {
+    if (!c.standing) continue;
+    let other = 0;
+    for (const lv of levels) {
+      if (lv.side === c.side || !lv.standing || lv.row === null) continue;
+      if (!(lv.usd > 0) || !Number.isFinite(lv.usd) || !pos(lv.price)) continue;
+      if (lv.price >= c.low && lv.price <= c.high) other += lv.usd;
+    }
+    c.longUsd = c.side === "long" ? c.usd : other;
+    c.shortUsd = c.side === "short" ? c.usd : other;
   }
   return out.sort((a, b) => b.usd - a.usd);
 }
@@ -617,17 +646,20 @@ export function liquidationRatio(
 }
 
 /** The same ratio as ONE plain sentence, for the small grey line under the
- *  two headline figures: "Liquidation bias is 7 to 1 toward longs",
- *  "Liquidation bias is 1.4 to 1 toward shorts". The LARGER side is named and
- *  the number always runs larger-to-smaller, so a reader never has to decode
- *  "1 to 1.4". "…is even" inside RATIO_EVEN_BAND, "…is entirely toward longs"
- *  / "…shorts" when the other side is empty, "…is more than 50 to 1 toward…"
- *  past RATIO_DISPLAY_CAP, null when there is nothing to compare (the card
- *  then prints nothing).
+ *  two headline figures and for the liquidation signal in Signal metrics:
+ *  "Long liquidations are 7 to 1, leaning short", "Short liquidations are 1.4
+ *  to 1, leaning long". The LARGER side is named and the number always runs
+ *  larger-to-smaller, so a reader never has to decode "1 to 1.4". "Long and
+ *  short liquidations are even" inside RATIO_EVEN_BAND, "Liquidations are
+ *  entirely long, leaning short" (and the short twin) when the other side is
+ *  empty, "…are 50+ to 1, …" past RATIO_DISPLAY_CAP, null when there
+ *  is nothing to compare (the card then prints nothing).
  *
- *  "toward", never "in favor of": a larger pool of long liquidations is
- *  pressure ON longs, and "in favor of longs" would read as good news for
- *  them. It says which side holds more, never what follows from it.
+ *  The lean is the contrarian one marketRead already reads (the founder's
+ *  rule, the same one Fear and Greed follows): stacked LONG liquidations sit
+ *  below price and a cascade through them runs DOWN, so a heavier long pool
+ *  leans short; a heavier short pool leans long, the squeeze running into it.
+ *  The words carry the rule so a trader does not have to know it.
  *
  *  Built on liquidationRatio and never on the raw totals, so the sentence
  *  cannot disagree with the figure every other part of the card reads. It
@@ -641,6 +673,7 @@ export function liquidationRatio(
  *  nothing when both print as zero, the same as two real zeros. This is the
  *  caller's rounding, never one of this helper's own; without `printed` the
  *  sentence is the ratio's alone. */
+export const LIQUIDATION_EVEN_SENTENCE = "Long and short liquidations are even";
 export function liquidationBiasSentence(
   heat: Pick<LiquidationHeat, "longUsd" | "shortUsd">,
   printed?: (n: number) => string,
@@ -649,17 +682,21 @@ export function liquidationBiasSentence(
   if (!r) return null;
   if (printed) {
     const longShown = printed(heat.longUsd);
-    if (longShown === printed(heat.shortUsd)) return longShown === printed(0) ? null : "Liquidation bias is even";
+    if (longShown === printed(heat.shortUsd)) return longShown === printed(0) ? null : LIQUIDATION_EVEN_SENTENCE;
   }
-  if (r.larger === "even") return "Liquidation bias is even";
-  const side = r.larger === "long" ? "longs" : "shorts";
-  if (r.long === 0 || r.short === 0) return `Liquidation bias is entirely toward ${side}`;
+  if (r.larger === "even") return LIQUIDATION_EVEN_SENTENCE;
+  // Contrarian: the heavier side's liquidations are the move's fuel the
+  // other way (see above).
+  const lean = r.larger === "long" ? "leaning short" : "leaning long";
+  if (r.long === 0 || r.short === 0) return `Liquidations are entirely ${r.larger}, ${lean}`;
   const multiple = Math.max(r.long, r.short);
   // A lean that rounds to "1 to 1" would name a side beside a figure saying
   // there is none; the figure is the one a reader checks, so it reads even.
-  if (multiple <= 1) return "Liquidation bias is even";
+  if (multiple <= 1) return LIQUIDATION_EVEN_SENTENCE;
   // liquidationRatio marks its cap with "+" in the text; the number alone
   // cannot tell "exactly 50" from "past 50".
-  const amount = r.text.includes("+") ? `more than ${multiple}` : String(multiple);
-  return `Liquidation bias is ${amount} to 1 toward ${side}`;
+  // "50+" rather than "more than 50": the long form overflowed the narrowest
+  // Signals card (254px of line) by a few pixels and cut off the side word.
+  const amount = r.text.includes("+") ? `${multiple}+` : String(multiple);
+  return `${r.larger === "long" ? "Long" : "Short"} liquidations are ${amount} to 1, ${lean}`;
 }
