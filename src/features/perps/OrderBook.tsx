@@ -17,12 +17,11 @@ import { SECTION_TITLE } from "./SidebarSection";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Book, BookLevel } from "./hl/client";
 
-// Three a side: with the account lines above this card, the ticket's Place
-// Order and size chips stay on screen without scrolling the column on a
-// 900px-tall window — on a Limit ticket too, which is two field rows taller
-// than a Market one (four a side cut the chips off there). The liquidity
-// check reads the full book anyway.
-const DEPTH = 3;
+// Five a side, the depth the card had before it was cut down to make room
+// for an account block above it (founder, 2026-11-21: that block is gone —
+// its figures are in the tab's top strip — and the book is back to full
+// height). The liquidity check reads the full book anyway.
+const DEPTH = 5;
 /** One row of the card, whatever it holds. */
 const ROW = "h-[18px]";
 

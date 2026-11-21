@@ -3,16 +3,18 @@
 //   • MaxAiTopRow — in the order ticket card, the row directly under the
 //     "Order ticket" heading and above Long / Short (founder, 2026-11-21):
 //     on the left the round check button that RUNS the confluence score
-//     with the BULLISH / BEARISH badge directly under it, the CONFLUENCE
-//     wheel in the centre, and on the right the Max AI switch.
-//   • MaxAiSections — the four closed, expandable sections of the Max AI
-//     area, in a fixed order (liquidation levels, confluences, prediction
-//     markets, scheduled catalysts). The area has no card of its own: it is
-//     the lower part of the Signals card (founder, 2026-11-21: everything
-//     Max AI in the column belongs under the one Signals heading), and that
-//     card's header is the single show/hide for all of it.
+//     with the BULLISH / BEARISH badge directly under it, and the CONFLUENCE
+//     wheel in the centre. Nothing at the right: the Max AI switch left this
+//     row for the Signals card's header (founder, 2026-11-21).
+//   • MaxAiSwitch — the Max AI on/off switch, drawn in the Signals card's
+//     header where the status label used to be.
+//   • MaxAiSections — the body of the Signals card, FLAT: no section opens
+//     or closes on its own, the card's header is the one dropdown (founder,
+//     2026-11-21). In order: the indicator chart with its metrics
+//     (Confluences), liquidation levels, patterns (handed in by the card),
+//     prediction markets, scheduled catalysts.
 //   • MaxAiChecksLine — the risk checks' count, a button that opens the
-//     seven checks (RiskEmblem.tsx); the area's last block, directly above
+//     seven checks (RiskEmblem.tsx); the card's last block, directly above
 //     the market analysis.
 // THE WHEEL SHOWS THE CONFLUENCE SCORE (founder, 2026-11-21): how much of the
 // weighted market-signal set agrees with the side on the ticket
@@ -65,16 +67,14 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ArrowDown, ArrowUp, Check, ChevronDown, Lock, Minus } from "lucide-react";
-import { cn, formatCompactUsd } from "@/features/max-ai/host";
+import { ArrowDown, ArrowUp, Check, Lock, Minus } from "lucide-react";
+import { cn } from "@/features/max-ai/host";
 import { COLOR, MICRO } from "@/features/max-ai/tokens";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
-import { MaxAiMark } from "@/features/max-ai/core/MaxAiToggle";
 import { LiquidationHeatCard } from "@/features/max-ai/core/LiquidationHeatCard";
 import { MarketReadPanel } from "@/features/max-ai/core/MarketReadPanel";
 import {
@@ -87,7 +87,7 @@ import {
   type MarketRead,
 } from "@/features/max-ai/core/marketRead";
 import type { CheckResult } from "@/features/max-ai/core/riskCheck";
-import { MacroPanel, countdown } from "@/features/max-ai/macro/MacroPanel";
+import { MacroPanel } from "@/features/max-ai/macro/MacroPanel";
 import { PredictionStrip } from "@/features/max-ai/macro/PredictionStrip";
 import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
@@ -98,22 +98,16 @@ import { FOCUS_RING } from "./SidebarSection";
 // The chart engine touches the DOM, so it loads on the client only.
 const AnalysisChart = dynamic(() => import("@/features/max-ai/core/AnalysisChart"), { ssr: false });
 
-/** Remembers whether the reader left the Signals card open. Declared here,
- *  not in SignalsCard.tsx, because the ticket's Max AI switch writes it too
- *  (on = open) and the ticket imports from this file. */
-export const SIGNALS_OPEN_KEY = "sigma:perps:signals-open";
-
-/** Remembers which of the Max AI area's four sections are open. The stored
- *  name predates the merge into the Signals card and is kept so nobody's
- *  saved choice is lost. */
-export const MAXAI_SECTIONS_KEY = "sigma:perps:advanced-sections:v1";
-
 /** The one sentence a non-subscriber gets, under the locked row. */
 export const MAXAI_SUBSCRIPTION_NOTE = "Max AI is part of the Sigma subscription";
+/** That sentence's element id. The locked switch now sits in another card
+ *  (the Signals header) and still names the sentence as its description, so
+ *  the id is shared rather than generated in the row. One ticket is mounted
+ *  at a time, so it is unique. */
+export const MAXAI_SUBSCRIPTION_NOTE_ID = "sigma-perps-maxai-subscription-note";
 
-/** The ticket card's inner width under which the Max AI switch stacks its
- *  name above its track: a 300px column less the column's and the card's own
- *  padding and border. */
+/** The ticket card's inner width under which the wheel's figure steps down:
+ *  a 300px column less the column's and the card's own padding and border. */
 const NARROW_ROW_PX = 262;
 
 /** The ring. `pct` null draws the grey track alone; a number adds the arc. */
@@ -176,14 +170,13 @@ const LEAN_BADGE: Record<Lean, { word: string; spoken: string; className: string
   },
 };
 
-/** The Max AI switch: its name, then the track. In a narrow column the side
- *  cell (76px at a 280px column) is narrower than the two side by side, so
- *  the name sits above the track there instead of spilling out of the cell. */
-// `max-lg:`: under the tab grid's breakpoint the row is used by touch, so the
-// check button, this switch and the section headers are at least 40px tall there.
-// Desktop sizes are untouched.
-const SWITCH_ROW = "group inline-flex h-7 max-w-full items-center gap-1 rounded-lg px-0.5 max-lg:min-h-10";
-const SWITCH_STACKED = "h-auto flex-col gap-0.5 py-0.5";
+/** The Max AI switch's own box: the track with a few px around it to press.
+ *  It is taller than the header line it sits on, so the negative margin keeps
+ *  that line the height it had.
+ *  `max-lg:`: under the tab grid's breakpoint the header is used by touch, so
+ *  the check button and this switch are at least 40px tall there. */
+const SWITCH_ROW =
+  "group -my-1.5 inline-flex h-7 shrink-0 items-center rounded-lg px-1 max-lg:min-h-10 max-lg:px-2";
 
 /** The left block — the check button with the badge under it. The block is
  *  exactly the button: it stays where the founder put it (flush left on the
@@ -556,7 +549,6 @@ export function MaxAiTopRow({
   pending,
   scoreKey,
   subscribed,
-  onEnabledChange,
   className,
 }: {
   /** True when the ticket has an entry: a side plus either a market order or
@@ -586,14 +578,10 @@ export function MaxAiTopRow({
   scoreKey: string;
   /** The subscription gate, decided by the tab and only passed through here. */
   subscribed: boolean;
-  /** Told after the switch is pressed, with the new state, so the ticket can
-   *  open the Signals card (which holds the Max AI area) when Max AI is
-   *  turned on. */
-  onEnabledChange: (on: boolean) => void;
   className?: string;
 }) {
-  const { enabled, setEnabled } = useMaxAi();
-  // A narrow column stacks the switch. Measured after mount (never during
+  const { enabled } = useMaxAi();
+  // A narrow column steps the figure down. Measured after mount (never during
   // render), so the first paint is the wide layout.
   const rowRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
@@ -606,7 +594,6 @@ export function MaxAiTopRow({
   }, []);
   const size = WHEEL_PX;
   const stroke = WHEEL_STROKE;
-  const noteId = useId();
   // Max AI output exists only for a subscriber with the switch on.
   const live = subscribed && enabled;
   const lean = read.lean;
@@ -800,73 +787,14 @@ export function MaxAiTopRow({
           </span>
         )}
 
-        {/* RIGHT: the Max AI switch, on the row's centre line. */}
-        <div className="flex min-w-0 flex-col items-center">
-          {subscribed ? (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={enabled}
-              aria-label="Max AI"
-              data-maxai-switch
-              onClick={() => {
-                const next = !enabled;
-                setEnabled(next);
-                onEnabledChange(next);
-              }}
-              className={cn(SWITCH_ROW, narrow && SWITCH_STACKED, FOCUS_RING)}
-            >
-              <MaxAiMark className="whitespace-nowrap text-[11px]" />
-              {/* The house `sm` switch (MaxAiToggle). On and off differ by
-                  knob position as well as by colour. */}
-              <span
-                aria-hidden
-                className={cn(
-                  "relative box-border h-4 w-7 shrink-0 rounded-full border transition-colors duration-150",
-                  enabled ? "border-green-400 bg-green-500" : "border-[#2c322c] bg-[#232723]"
-                )}
-              >
-                <span
-                  className={cn(
-                    "absolute top-[1px] h-3 w-3 rounded-full shadow-[0_1px_2px_rgba(0,0,0,0.5)] transition-[left,background-color] duration-150",
-                    enabled ? "left-[13px] bg-black" : "left-[1px] bg-[#8a938a]"
-                  )}
-                />
-              </span>
-            </button>
-          ) : (
-            // aria-disabled rather than disabled: it stays focusable, so the
-            // reason (the sentence under the row) is read out, and it does
-            // nothing when pressed.
-            <button
-              type="button"
-              role="switch"
-              aria-checked={false}
-              aria-disabled="true"
-              aria-label="Max AI, locked"
-              aria-describedby={noteId}
-              data-maxai-switch="locked"
-              className={cn(SWITCH_ROW, narrow && SWITCH_STACKED, "cursor-not-allowed", FOCUS_RING)}
-            >
-              <span className="opacity-40 grayscale">
-                <MaxAiMark className="whitespace-nowrap text-[11px]" />
-              </span>
-              {/* The greyed track with a lock where the knob would be: the
-                  same width as the live switch, so it fits the same cell at
-                  280px, and "locked" is a glyph, not only a colour. */}
-              <span
-                aria-hidden
-                className="box-border flex h-4 w-7 shrink-0 items-center justify-center rounded-full border border-[#2c322c] bg-[#1e221e]"
-              >
-                <Lock size={10} strokeWidth={2.5} className="text-[#8b938b]" />
-              </span>
-            </button>
-          )}
-        </div>
+        {/* RIGHT: nothing (the Max AI switch is in the Signals card's header
+            now). The cell is kept: the two equal side cells are what hold the
+            wheel on the card's centre line. */}
+        <div aria-hidden />
       </div>
 
       {!subscribed ? (
-        <p id={noteId} className="mt-0.5 text-center text-[11px] font-semibold leading-snug text-[#8b938b]">
+        <p id={MAXAI_SUBSCRIPTION_NOTE_ID} className="mt-0.5 text-center text-[11px] font-semibold leading-snug text-[#8b938b]">
           {MAXAI_SUBSCRIPTION_NOTE}
         </p>
       ) : (
@@ -878,198 +806,156 @@ export function MaxAiTopRow({
   );
 }
 
+/** The Max AI switch, in the Signals card's header (founder, 2026-11-21: it
+ *  sits where the card's status label was). It is the real switch — useMaxAi,
+ *  the same state that turns the chart overlay on — and the track alone: the
+ *  wordmark is the card's title, directly to its left, and its accessible
+ *  name is unchanged. A sibling of the card's show/hide button, never inside
+ *  it, so a press here cannot collapse the card. */
+export function MaxAiSwitch({
+  subscribed,
+  onEnabledChange,
+  describedBy,
+  className,
+}: {
+  /** The subscription gate, decided by the tab and only passed through here. */
+  subscribed: boolean;
+  /** Told after a press, with the new state. */
+  onEnabledChange?: (on: boolean) => void;
+  /** The id of the subscription sentence, when it is on screen. */
+  describedBy?: string;
+  className?: string;
+}) {
+  const { enabled, setEnabled } = useMaxAi();
+  if (subscribed)
+    return (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        aria-label="Max AI"
+        data-maxai-switch
+        onClick={(e) => {
+          e.stopPropagation();
+          const next = !enabled;
+          setEnabled(next);
+          onEnabledChange?.(next);
+        }}
+        className={cn(SWITCH_ROW, FOCUS_RING, className)}
+      >
+        {/* The house `sm` switch (MaxAiToggle). On and off differ by knob
+            position as well as by colour. */}
+        <span
+          aria-hidden
+          className={cn(
+            "relative box-border h-4 w-7 shrink-0 rounded-full border transition-colors duration-150",
+            enabled ? "border-green-400 bg-green-500" : "border-[#2c322c] bg-[#232723]"
+          )}
+        >
+          <span
+            className={cn(
+              "absolute top-[1px] h-3 w-3 rounded-full shadow-[0_1px_2px_rgba(0,0,0,0.5)] transition-[left,background-color] duration-150",
+              enabled ? "left-[13px] bg-black" : "left-[1px] bg-[#8a938a]"
+            )}
+          />
+        </span>
+      </button>
+    );
+  return (
+    // aria-disabled rather than disabled: it stays focusable, so the reason
+    // (the subscription sentence) is read out, and it does nothing when
+    // pressed.
+    <button
+      type="button"
+      role="switch"
+      aria-checked={false}
+      aria-disabled="true"
+      aria-label="Max AI, locked"
+      aria-describedby={describedBy}
+      data-maxai-switch="locked"
+      onClick={(e) => e.stopPropagation()}
+      className={cn(SWITCH_ROW, "cursor-not-allowed", FOCUS_RING, className)}
+    >
+      {/* The greyed track with a lock where the knob would be: the same width
+          as the live switch, and "locked" is a glyph, not only a colour. */}
+      <span
+        aria-hidden
+        className="box-border flex h-4 w-7 shrink-0 items-center justify-center rounded-full border border-[#2c322c] bg-[#1e221e]"
+      >
+        <Lock size={10} strokeWidth={2.5} className="text-[#8b938b]" />
+      </span>
+    </button>
+  );
+}
+
 /** What the risk checks found, as a count, and the way into the seven checks
  *  themselves: the line is a button that opens their panel (ChecksLine in
  *  RiskEmblem.tsx, which words both, so the two can never differ). It is
- *  drawn after the four sections, directly above the market-analysis block. */
+ *  drawn after the sections, directly above the market-analysis block. */
 export function MaxAiChecksLine({ result, className }: { result: CheckResult; className?: string }) {
   return <ChecksLine result={result} className={className} />;
 }
 
-// ── The Max AI area's four sections ──────────────────────────────────────────
-type SectionKey = "liquidation" | "confluences" | "predictions" | "catalysts";
-const SECTION_KEYS: SectionKey[] = ["liquidation", "confluences", "predictions", "catalysts"];
-/** All four closed until the reader opens one. */
-const ALL_CLOSED: Record<SectionKey, boolean> = {
-  liquidation: false,
-  confluences: false,
-  predictions: false,
-  catalysts: false,
-};
-
-function Section({
-  title,
-  summary,
-  open,
-  onToggle,
-  children,
-}: {
-  title: string;
-  /** One line, shown only while closed. */
-  summary: string;
-  open: boolean;
-  onToggle: () => void;
-  children: ReactNode;
-}) {
-  const bodyId = useId();
+// ── The Signals card's body ──────────────────────────────────────────────────
+/** One block of the Signals card's body. Always on screen while the card is
+ *  open: there is no chevron and no state here (founder, 2026-11-21 — the
+ *  card's header is the one dropdown). A hairline separates it from the block
+ *  above; the first has none, the card's header is directly over it.
+ *  `title` is left out where the content prints its own label. */
+export function AreaSection({ title, children }: { title?: string; children: ReactNode }) {
   return (
-    // No rule above the first one: the area's own top rule is already there.
-    <section className="min-w-0 border-t border-[#232723] first:border-t-0">
-      <h3>
-        {/* The summary has its own line: beside the title it would be the
-            first thing a 280px column cuts off. */}
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={open ? bodyId : undefined}
-          onClick={onToggle}
-          className={cn(
-            "block w-full min-w-0 rounded-md py-2 text-left max-lg:flex max-lg:min-h-10 max-lg:flex-col max-lg:justify-center",
-            FOCUS_RING
-          )}
-        >
-          <span className="flex items-center justify-between gap-2">
-            <span className={cn(MICRO, "min-w-0 truncate text-[#c9d1c9]")}>{title}</span>
-            <ChevronDown
-              size={13}
-              aria-hidden
-              className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", open && "rotate-180")}
-            />
-          </span>
-          {!open && (
-            <span className="mt-0.5 block truncate text-[11px] font-semibold tabular-nums text-[#8b938b]">
-              <span className="sr-only">: </span>
-              {summary}
-            </span>
-          )}
-        </button>
-      </h3>
-      {open && (
-        <div id={bodyId} className="min-w-0 animate-sigma-overlay-in pb-3">
-          {children}
-        </div>
-      )}
+    <section className="min-w-0 border-t border-[#232723] py-3 first:border-t-0 first:pt-0">
+      {title != null && <h3 className={cn(MICRO, "mb-2")}>{title}</h3>}
+      {children}
     </section>
   );
 }
 
-// The clock for the catalysts summary, as an external store: the server
-// snapshot is null, so no countdown is rendered until the browser has mounted.
-const TICK_MS = 30_000;
-const subscribeClock = (onTick: () => void) => {
-  const id = setInterval(onTick, TICK_MS);
-  return () => clearInterval(id);
-};
-const clockNow = () => Math.floor(Date.now() / TICK_MS) * TICK_MS;
-const clockOnServer = () => null;
-
-/** "<1%", "88%", ">99%" — the same wording the prediction strip uses. */
-const oddsText = (p: number) => {
-  const pct = p * 100;
-  return pct < 1 ? "<1%" : pct > 99 ? ">99%" : `${Math.round(pct)}%`;
-};
-
-/** The four sections the Max AI area starts with, in the founder's order, all
- *  closed by default. The seven check rows are NOT listed here: they are in
- *  the checks line's panel. Nothing here changes the checks or the wheel
- *  (the Confluences section lists the MARKET's own read; the wheel scores
- *  the same signals, with the liquidation one read along the ticket's path
- *  once the ticket has a target). */
+/** The Signals card's body above the checks line, in the founder's order: the
+ *  indicator chart with its metrics, liquidation levels, patterns, prediction
+ *  markets, scheduled catalysts. The seven check rows are NOT listed here:
+ *  they are in the checks line's panel. Nothing here changes the checks or
+ *  the wheel (Confluences lists the MARKET's own read; the wheel scores the
+ *  same signals, with the liquidation one read along the ticket's path once
+ *  the ticket has a target). */
 export function MaxAiSections({
   analysis,
   symbol,
+  patterns,
   className,
 }: {
   /** The one analysis object the ticket also reads (usePerpsAnalysis). */
   analysis: PerpsAnalysis;
   /** The market's display name, e.g. "BTC-PERP". */
   symbol: string;
+  /** The pattern readout, a finished block (SignalsCard owns it). It is
+   *  placed third, between liquidation levels and prediction markets. */
+  patterns: ReactNode;
   className?: string;
 }) {
-  const [open, setOpen] = useState(ALL_CLOSED);
-  // The stored choice arrives after mount; only real booleans for the four
-  // known keys are taken from it.
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(MAXAI_SECTIONS_KEY);
-      if (!raw) return;
-      const stored: unknown = JSON.parse(raw);
-      if (stored === null || typeof stored !== "object") return;
-      const next = { ...ALL_CLOSED };
-      for (const k of SECTION_KEYS) {
-        const v = (stored as Record<string, unknown>)[k];
-        if (typeof v === "boolean") next[k] = v;
-      }
-      setOpen(next);
-    } catch {
-      // Storage blocked or unreadable: all four stay closed.
-    }
-  }, []);
-  const toggle = (k: SectionKey) =>
-    setOpen((o) => {
-      const next = { ...o, [k]: !o[k] };
-      try {
-        window.localStorage.setItem(MAXAI_SECTIONS_KEY, JSON.stringify(next));
-      } catch {
-        // The choice still applies for this visit.
-      }
-      return next;
-    });
-  const now = useSyncExternalStore(subscribeClock, clockNow, clockOnServer);
-
   const { check, chart } = analysis;
   const { read, macro, heat } = analysis.analysis;
 
-  // 1. Liquidation levels: the two figures for the selected range, ALWAYS
-  // from Sigma's own estimate (heat.estimate), which is in dollars and is what
-  // "Est." means here. heat.heat can be an outside source's map, whose sizes
-  // are model intensity and not dollars; this line does not print the source,
-  // so it must not print those figures. When the open card is showing the
-  // outside source, the summary names it instead of giving numbers.
-  const est = heat?.estimate;
-  const estReady = est != null && est.state === "ready" && est.heat != null && est.heat.range === heat?.range;
-  const liquidationSummary =
-    heat == null || est == null
-      ? "Not available"
-      : heat.source?.kind === "coinglass"
-        ? "CoinGlass model · sizes are not dollars"
-        : estReady && est.heat
-          ? `Est. ${formatCompactUsd(est.heat.longUsd)} longs · ${formatCompactUsd(est.heat.shortUsd)} shorts`
-          : est.state === "loading" || est.state === "ready"
-            ? "Loading…"
-            : "Not available";
-
-  // 3. Prediction markets: the leading market's outcome and its odds.
-  const lead = macro?.feed?.predictions?.markets[0];
-  const predictionSummary = lead
-    ? `${lead.outcome} · odds ${oddsText(lead.probability)}`
-    : macro?.feed?.predictions
-      ? "No active markets"
-      : macro?.state === "loading"
-        ? "Loading…"
-        : "Not connected";
-
-  // 4. Scheduled catalysts: the next major event and how far off it is.
-  const nextMajor =
-    now === null ? undefined : macro?.feed?.events.find((e) => e.impact === "major" && e.at > now);
-  const catalystSummary = !macro
-    ? "Not connected"
-    : macro.state === "loading" && !macro.feed
-      ? "Loading…"
-      : !macro.feed
-        ? "Feed not connected"
-        : nextMajor && now !== null
-          ? `${nextMajor.title} ${countdown(nextMajor.at - now)}`
-          : "No Fed decision listed";
-
   return (
     <div className={cn("min-w-0", className)}>
-      <Section
-        title="Liquidation levels"
-        summary={liquidationSummary}
-        open={open.liquidation}
-        onToggle={() => toggle("liquidation")}
-      >
+      <AreaSection title="Confluences">
+        <AnalysisChart
+          bars={chart.bars}
+          detections={chart.detections}
+          liquidation={chart.liquidation}
+          liquidationState={chart.liquidationState}
+          stale={chart.stale}
+          livePrice={chart.livePrice}
+          live={chart.live}
+          symbol={chart.symbol}
+          result={check}
+        />
+        {/* The block's heading is the label; the panel prints its coverage. */}
+        <MarketReadPanel read={read} hideLabel className="mt-3 border-t border-[#232723] pt-3" />
+      </AreaSection>
+
+      {/* The card prints its own "Liquidation levels" label. */}
+      <AreaSection>
         {heat ? (
           <LiquidationHeatCard
             heat={heat.heat}
@@ -1086,46 +972,19 @@ export function MaxAiSections({
         ) : (
           <p className="text-[12px] text-[#8b938b]">The liquidation estimate is not available here.</p>
         )}
-      </Section>
+      </AreaSection>
 
-      <Section
-        title="Confluences"
-        summary={read.headline}
-        open={open.confluences}
-        onToggle={() => toggle("confluences")}
-      >
-        <AnalysisChart
-          bars={chart.bars}
-          detections={chart.detections}
-          liquidation={chart.liquidation}
-          liquidationState={chart.liquidationState}
-          stale={chart.stale}
-          livePrice={chart.livePrice}
-          live={chart.live}
-          symbol={chart.symbol}
-          result={check}
-        />
-        {/* The section header is the label; the panel prints its coverage. */}
-        <MarketReadPanel read={read} hideLabel className="mt-3 border-t border-[#232723] pt-3" />
-      </Section>
+      {patterns}
 
-      <Section
-        title="Prediction markets"
-        summary={predictionSummary}
-        open={open.predictions}
-        onToggle={() => toggle("predictions")}
-      >
+      {/* The strip prints its own "Prediction markets" label. */}
+      <AreaSection>
         <PredictionStrip predictions={macro?.feed?.predictions} state={macro?.state ?? "error"} />
-      </Section>
+      </AreaSection>
 
-      <Section
-        title="Scheduled catalysts"
-        summary={catalystSummary}
-        open={open.catalysts}
-        onToggle={() => toggle("catalysts")}
-      >
+      {/* The panel prints its own "Scheduled catalysts" label. */}
+      <AreaSection>
         {macro ? (
-          // Flattened: this is a section of the Max AI card, not a card in it.
+          // Flattened: this is a block of the Signals card, not a card in it.
           <MacroPanel
             feed={macro.feed}
             state={macro.state}
@@ -1134,7 +993,7 @@ export function MaxAiSections({
         ) : (
           <p className="text-[12px] text-[#8b938b]">Scheduled events are not connected here.</p>
         )}
-      </Section>
+      </AreaSection>
     </div>
   );
 }

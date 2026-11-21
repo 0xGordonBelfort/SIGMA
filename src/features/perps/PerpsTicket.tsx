@@ -3,10 +3,10 @@
 //   • usePerpsAnalysis() turns the ticket fields into the draft, runs the
 //     seven-check result once and mounts the liquidation / volume hooks once
 //     (the live price is mounted by the tab and handed in). The ticket's
-//     confluence wheel and the Max AI area the column draws under the Signals
-//     card (the checks line included) all read that same object, so they can
-//     never disagree — and they work with that area closed, because the
-//     hooks live here and not inside it.
+//     confluence wheel and the Signals card's body (the checks line
+//     included) all read that same object, so they can never disagree — and
+//     they work with that card closed, because the hooks live here and not
+//     inside it.
 //   • TWO SEPARATE FIGURES: the wheel is the CONFLUENCE score — the market
 //     read measured against the ticket's side, from the entry (and the Take
 //     Profit when there is one on the ticket's side of it). The market-read
@@ -16,7 +16,8 @@
 //     and never the read.
 //   • The card reads, top to bottom: the "Order ticket" heading, DIRECTLY
 //     under it the top row (the check button that runs the score with the
-//     market-read badge under it, the confluence wheel, the Max AI switch),
+//     market-read badge under it, and the confluence wheel centred; the Max
+//     AI switch is in the Signals card's header, not here),
 //     then Long / Short, Market / Limit (Market first and the default —
 //     founder, 2026-11-21), the fields, the leverage slider (the high-risk
 //     notice is a chip at the right of its label), the Place Order row
@@ -67,9 +68,9 @@
 // must stay:
 //   – the top row is the same height in every state of the wheel (the loader
 //     is drawn INSIDE the ring), of the check button (its pulse takes no
-//     layout space) and of the Max AI switch, and it is the first thing in
-//     the card: nothing above the switch or Long / Short ever changes
-//     height, so pressing them cannot move them;
+//     layout space) and of Max AI being on or off, and it is the first
+//     thing in the card: nothing above Long / Short ever changes height, so
+//     pressing them cannot move them;
 //   – Market / Limit and the TP / SL pill change the rows BELOW themselves
 //     only, and only when the user presses them;
 //   – the leverage slider is one fixed height (its result text takes the
@@ -121,9 +122,8 @@ import {
   COLUMN_PILL_TRACK,
   FOCUS_RING,
   SECTION_TITLE,
-  usePersistedOpen,
 } from "./SidebarSection";
-import { MaxAiTopRow, SIGNALS_OPEN_KEY } from "./MaxAiAdvanced";
+import { MaxAiTopRow } from "./MaxAiAdvanced";
 import { QUICK_BUY_MAX_USD, QuickBuyButton, useQuickBuy } from "./QuickBuy";
 
 export interface TicketFields {
@@ -581,10 +581,6 @@ export function PerpsTicket({
   maxAiSubscribed?: boolean;
   className?: string;
 }) {
-  // The Max AI area's open/closed choice. The area itself is drawn by the tab
-  // (under the Signals card), which reads the same stored key; the ticket only
-  // WRITES it, so that turning Max AI on opens the area.
-  const [, setAdvancedOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
   const { enabled: maxAiOn } = useMaxAi();
   // Max AI output exists only for a subscriber with the switch on.
   const maxAiLive = maxAiSubscribed && maxAiOn;
@@ -745,9 +741,9 @@ export function PerpsTicket({
 
       {/* The top row, directly under the heading and above Long / Short
           (founder, 2026-11-21). Its height is the same in every state of the
-          wheel (the loader is drawn inside the ring), of the check button and
-          of the switch, and nothing above it changes, so neither the switch
-          nor Long / Short under it ever moves. */}
+          wheel (the loader is drawn inside the ring) and of the check button,
+          and nothing above it changes, so Long / Short under it never moves.
+          The Max AI switch is not in it: it is in the Signals card's header. */}
       <MaxAiTopRow
         className="mt-2"
         hasEntry={hasEntry}
@@ -766,11 +762,6 @@ export function PerpsTicket({
         confluenceRead={analysis.confluenceRead}
         pending={analysis.readPending}
         subscribed={maxAiSubscribed}
-        // Turning Max AI on opens the Max AI area. Turning it off needs no
-        // write: the area is closed while Max AI is off.
-        onEnabledChange={(on) => {
-          if (on) setAdvancedOpen(true);
-        }}
       />
 
       {/* The side. The stored values stay "buy" / "sell" (the venue's words,
