@@ -5,6 +5,11 @@
 //   • a live head that eases toward the host's latest price tick
 //   • EMA 9 / 21 / 50 on the price pane, RSI and MACD as panels underneath
 //   • detected chart patterns and the ESTIMATED liquidation levels
+// Above the plot sits ONE legend: every overlay is a small square in its own
+// colour plus its name, and each is a real toggle button — filled square =
+// drawn, hollow square and muted name = switched off. The only dashed stroke
+// anywhere on the chart is the live-price line; every level, guide and
+// pattern outline is solid, so a dash always means "the price now".
 // It holds no data source of its own: candles, ticks, detections and the
 // liquidation estimate all arrive as props, and a missing one is said so in
 // words. It must never fetch, never sign, never invent a number, and never
@@ -43,6 +48,7 @@ import {
   isForming,
   labelWidth,
   layoutLiquidation,
+  levelVisibility,
   parseStoredLayers,
   placeLabels,
   throttleWait,
@@ -70,19 +76,38 @@ const MACD_COLOR = "#38bdf8";
 const SIGNAL_COLOR = "#eab308";
 
 const EMAS = [
-  { key: "ema9", period: 9, color: "#eab308", chip: "9" },
-  { key: "ema21", period: 21, color: "#38bdf8", chip: "21" },
-  { key: "ema50", period: 50, color: "#c084fc", chip: "50" },
+  { key: "ema9", period: 9, color: "#eab308" },
+  { key: "ema21", period: 21, color: "#38bdf8" },
+  { key: "ema50", period: 50, color: "#c084fc" },
 ] as const;
 type EmaKey = (typeof EMAS)[number]["key"];
 
-const CHIPS: { key: LayerKey; label: string; title: string; color?: string }[] = [
-  ...EMAS.map((e) => ({ key: e.key, label: e.chip, title: `EMA ${e.period}`, color: e.color })),
-  { key: "rsi", label: "RSI", title: `RSI ${RSI_PERIOD} panel` },
-  { key: "macd", label: "MACD", title: "MACD 12 26 9 panel" },
-  { key: "patterns", label: "Patterns", title: "Detected chart patterns" },
-  { key: "liquidations", label: "Liquidations", title: "Estimated liquidation levels" },
-];
+/** One entry of the legend above the chart. */
+interface LegendEntry {
+  key: LayerKey;
+  /** What the button shows. */
+  label: string;
+  /** What the button is called aloud and in its tooltip. */
+  name: string;
+  /** One square per colour the overlay draws in (patterns and liquidation
+   *  clusters have a green and a red side). */
+  colors: string[];
+  /** The ticket has no such level, so there is nothing to switch. The entry
+   *  stays in the row so it does not jump as the reader types. */
+  unset?: boolean;
+}
+
+/** The square that keys an overlay. Filled = drawn; hollow = switched off, so
+ *  on/off is told by shape as well as by colour. */
+function Swatch({ color, on }: { color: string; on: boolean }) {
+  return (
+    <span
+      aria-hidden
+      className="box-border h-2 w-2 shrink-0 rounded-[2px] border"
+      style={{ borderColor: color, background: on ? color : "transparent" }}
+    />
+  );
+}
 
 interface Band {
   key: string;
@@ -211,10 +236,16 @@ export default function AnalysisChart({
   // ── Reader's choices ─────────────────────────────────────────────────────
   const [view, setViewState] = useState<ChartView>("candles");
   const [overrides, setOverrides] = useState<Partial<LayerState>>({});
+  /** The switches as of the last tap, not the last render: two legend taps
+   *  can land before React renders between them, and the second must build
+   *  on the first instead of undoing it. */
+  const overridesRef = useRef<Partial<LayerState>>({});
   useEffect(() => {
     try {
       if (window.localStorage.getItem(VIEW_KEY) === "line") setViewState("line");
-      setOverrides(parseStoredLayers(window.localStorage.getItem(LAYERS_STORAGE_KEY)));
+      const stored = parseStoredLayers(window.localStorage.getItem(LAYERS_STORAGE_KEY));
+      overridesRef.current = stored;
+      setOverrides(stored);
     } catch {
       // Storage can be blocked; the defaults apply.
     }
@@ -231,7 +262,9 @@ export default function AnalysisChart({
   // keeps its own defaults for everything they never touched.
   const layers = useMemo(() => ({ ...defaultLayers(compact), ...overrides }), [compact, overrides]);
   const toggleLayer = (k: LayerKey) => {
-    const next = { ...overrides, [k]: !layers[k] };
+    const prev = overridesRef.current;
+    const next = { ...prev, [k]: !(prev[k] ?? defaultLayers(compact)[k]) };
+    overridesRef.current = next;
     setOverrides(next);
     try {
       window.localStorage.setItem(LAYERS_STORAGE_KEY, JSON.stringify(next));
@@ -289,9 +322,21 @@ export default function AnalysisChart({
   /** Which levels the axis was last auto-fitted around. */
   const autoKeyRef = useRef<string | null>(null);
   const fitKeyRef = useRef<string | null>(null);
+  /** Which of the three level switches were on at the last sync. */
+  const shownKeyRef = useRef<string | null>(null);
 
   const includeRef = useRef<number[]>([]);
-  includeRef.current = [entry, stop, target].filter((v): v is number => v != null);
+  // A level switched off is not drawn, so it must not hold the price axis
+  // open either: only the levels on the chart are kept in view.
+  const shownLevels = levelVisibility(layers);
+  // As plain booleans, so the price-line effect re-runs on these three
+  // switches only and not on every other legend tap.
+  const { entry: showEntry, stop: showStop, target: showTarget } = shownLevels;
+  includeRef.current = [
+    shownLevels.entry ? entry : null,
+    shownLevels.stop ? stop : null,
+    shownLevels.target ? target : null,
+  ].filter((v): v is number => v != null);
   const levelsRef = useRef({ entry, stop, target });
   levelsRef.current = { entry, stop, target };
   const barsRef = useRef(clean);
@@ -371,10 +416,12 @@ export default function AnalysisChart({
       bands.push({ key, top, height: bottom - top, className });
     };
     const lv = levelsRef.current;
-    band("risk", lv.entry, lv.stop, "bg-[#fb7185]/[0.10]");
-    band("reward", lv.entry, lv.target, "bg-[#4ade80]/[0.10]");
-
     const on = layersRef.current;
+    // A band is drawn only between two lines that are both on the chart.
+    const vis = levelVisibility(on);
+    if (vis.riskBand) band("risk", lv.entry, lv.stop, "bg-[#fb7185]/[0.10]");
+    if (vis.rewardBand) band("reward", lv.entry, lv.target, "bg-[#4ade80]/[0.10]");
+
     const patterns: PatternShape[] = [];
     const wanted: PatternLabel[] = [];
     const first = times[0];
@@ -667,6 +714,7 @@ export default function AnalysisChart({
       emaRef.current = {};
       linesRef.current = noLines(); // went with the chart
       autoKeyRef.current = null;
+      shownKeyRef.current = null;
       fitKeyRef.current = null;
       headTimeRef.current = null;
       wickRef.current = null;
@@ -758,14 +806,26 @@ export default function AnalysisChart({
     if (!main) return;
     if (linesRef.current.series !== main) linesRef.current = { ...noLines(), series: main };
     const held = linesRef.current.held;
-    const sync = (key: LevelKey, price: number | null, color: string, title: string, style: LineStyle) => {
+    // All three are solid: the live-price line is the only dashed line on the
+    // chart, so a dash always means "the price now", never a ticket level.
+    const shownNow: Record<LevelKey, boolean> = { entry: showEntry, stop: showStop, target: showTarget };
+    const sync = (key: LevelKey, value: number | null, color: string, title: string) => {
       const cur = held[key];
+      // Switched off in the legend is the same, to the chart, as not set.
+      const price = shownNow[key] ? value : null;
       if (price == null) {
         if (cur) main.removePriceLine(cur.line);
         held[key] = null;
       } else if (!cur) {
         held[key] = {
-          line: main.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title }),
+          line: main.createPriceLine({
+            price,
+            color,
+            lineWidth: 1,
+            lineStyle: LineStyle.Solid,
+            axisLabelVisible: true,
+            title,
+          }),
           price,
           color,
           title,
@@ -775,26 +835,48 @@ export default function AnalysisChart({
         held[key] = { line: cur.line, price, color, title };
       }
     };
-    sync("entry", entry, COLOR.soft, "Entry", LineStyle.Dotted);
-    sync("stop", stop, COLOR.rose, stopValid ? "Stop" : "Stop · wrong side", LineStyle.Solid);
+    sync("entry", entry, COLOR.soft, "Entry");
+    sync("stop", stop, COLOR.rose, stopValid ? "Stop" : "Stop · wrong side");
     sync(
       "target",
       target,
       ratioOk ? COLOR.up : COLOR.rose,
-      result.ratio == null ? "Target" : `Target · ${result.ratio.toFixed(1)}:1`,
-      LineStyle.Solid
+      result.ratio == null ? "Target" : `Target · ${result.ratio.toFixed(1)}:1`
     );
     // The axis is fitted again only when the set of levels really changes —
     // a stop or target moved, or the entry came or went. An entry drifting
     // with the last close is already inside the candles' own range.
-    const autoKey = `${entry != null}:${stop}:${target}`;
+    // The key is built from what is DRAWN, not from the raw ticket: a stop
+    // typed while Stop is hidden moves nothing on the chart, so it must not
+    // throw away the reader's own drag of the price axis.
+    const autoKey = `${showEntry && entry != null}:${showStop ? stop : null}:${showTarget ? target : null}`;
+    const shownKey = `${showEntry}:${showStop}:${showTarget}`;
+    const toggled = shownKeyRef.current != null && shownKeyRef.current !== shownKey;
+    shownKeyRef.current = shownKey;
     if (autoKeyRef.current !== autoKey) {
       autoKeyRef.current = autoKey;
-      charts.current.main?.priceScale("right").applyOptions({ autoScale: true });
+      const scale = charts.current.main?.priceScale("right");
+      // A legend tap changes what the axis has to keep in view, but only asks
+      // for a fit if the scale is fitting already: a reader who dragged the
+      // price axis keeps their range through a tap. An edited level always
+      // fits, or the new line could sit off the plot.
+      if (!toggled || scale?.options().autoScale) scale?.applyOptions({ autoScale: true });
     }
     // The risk / reward bands are measured from the entry, wherever it is now.
     scheduleMeasure();
-  }, [entry, stop, target, stopValid, ratioOk, result.ratio, view, scheduleMeasure]);
+  }, [
+    entry,
+    stop,
+    target,
+    stopValid,
+    ratioOk,
+    result.ratio,
+    view,
+    showEntry,
+    showStop,
+    showTarget,
+    scheduleMeasure,
+  ]);
 
   // ── RSI panel ────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -820,7 +902,8 @@ export default function AnalysisChart({
         price,
         color: COLOR.faint,
         lineWidth: 1,
-        lineStyle: LineStyle.Dashed,
+        // Solid and faint: dashes are kept for the live-price line alone.
+        lineStyle: LineStyle.Solid,
         axisLabelVisible: true,
         title: "",
       });
@@ -1036,21 +1119,23 @@ export default function AnalysisChart({
   const trend = result.items.find((i) => i.key === "trend");
   const rsiNow = lastDefined(rsiValues);
   const macdNow = macdValues[macdValues.length - 1] ?? null;
-  const drawnBias = new Set(
-    (detections ?? []).filter((d) => overlay.patterns.some((p) => p.id === d.id)).map((d) => d.bias)
-  );
-  const liqSides = new Set(overlay.liq.map((b) => b.side));
-  const legend: [string, string, boolean][] = [
-    ...EMAS.map(
-      (e): [string, string, boolean] => [e.color, `EMA ${e.period}`, layers[e.key] && clean.length >= e.period]
-    ),
-    [COLOR.soft, "Entry", entry != null],
-    [COLOR.rose, "Stop", stop != null],
-    [ratioOk ? COLOR.up : COLOR.rose, "Target", target != null],
-    [COLOR.up, "Bullish pattern", layers.patterns && drawnBias.has("bullish")],
-    [COLOR.rose, "Bearish pattern", layers.patterns && drawnBias.has("bearish")],
-    [COLOR.rose, "Long liquidations, est.", layers.liquidations && liqSides.has("long")],
-    [COLOR.up, "Short liquidations, est.", layers.liquidations && liqSides.has("short")],
+  // The legend's order is fixed and nothing is ever left out of it, so the
+  // row keeps its shape whatever the ticket or the feeds hold.
+  const legend: LegendEntry[] = [
+    ...EMAS.map((e): LegendEntry => ({ key: e.key, label: `EMA ${e.period}`, name: `EMA ${e.period}`, colors: [e.color] })),
+    { key: "entry", label: "Entry", name: "Entry", colors: [COLOR.soft], unset: entry == null },
+    { key: "stop", label: "Stop", name: "Stop", colors: [COLOR.rose], unset: stop == null },
+    { key: "target", label: "Target", name: "Target", colors: [ratioOk ? COLOR.up : COLOR.rose], unset: target == null },
+    { key: "patterns", label: "Patterns", name: "Detected chart patterns", colors: [COLOR.up, COLOR.rose] },
+    {
+      key: "liquidations",
+      label: "Liquidations (est.)",
+      name: "Estimated liquidation levels",
+      colors: [COLOR.rose, COLOR.up],
+    },
+    // Panels, not lines: a neutral square.
+    { key: "rsi", label: "RSI", name: `RSI ${RSI_PERIOD} panel`, colors: [COLOR.muted] },
+    { key: "macd", label: "MACD", name: "MACD 12 26 9 panel", colors: [COLOR.muted] },
   ];
 
   return (
@@ -1109,31 +1194,51 @@ export default function AnalysisChart({
         </span>
       </div>
 
-      <div role="group" aria-label="Chart layers" className="mt-1.5 flex flex-wrap gap-1">
-        {CHIPS.map((c) => (
-          <button
-            key={c.key}
-            type="button"
-            title={c.title}
-            aria-label={c.title}
-            aria-pressed={layers[c.key]}
-            onClick={() => toggleLayer(c.key)}
-            className={cn(
-              "inline-flex h-5 items-center gap-1 rounded-md border px-1.5 text-[9.5px] font-bold tabular-nums transition-colors duration-150",
-              layers[c.key]
-                ? "border-[#232723] bg-[#1e221e] text-white"
-                : "border-transparent text-[#646c64] hover:text-[#c9d1c9]"
-            )}
-          >
-            {c.color && (
-              <span
-                className="h-[2px] w-2 rounded-full"
-                style={{ background: c.color, opacity: layers[c.key] ? 1 : 0.4 }}
-              />
-            )}
-            {c.label}
-          </button>
-        ))}
+      {/* The one legend: each entry is the key AND the switch for its overlay. */}
+      <div role="group" aria-label="Chart overlays" className="mt-1.5 flex flex-wrap gap-x-0.5 gap-y-0.5">
+        {legend.map((l) => {
+          const on = layers[l.key];
+          const drawn = on && !l.unset;
+          const label = l.unset
+            ? // The stored switch still applies once the level exists, so say
+              // so now rather than let a typed stop silently draw nothing.
+              on
+              ? `${l.name}: not set on this ticket.`
+              : `${l.name}: not set on this ticket. Hidden when set.`
+            : on
+              ? `${l.name}: shown. Activate to hide.`
+              : `${l.name}: hidden. Activate to show.`;
+          return (
+            <button
+              key={l.key}
+              type="button"
+              title={label}
+              aria-label={label}
+              // No pressed state while the level does not exist: "pressed"
+              // would announce an overlay that is not on the chart.
+              aria-pressed={l.unset ? undefined : on}
+              // aria-disabled, not disabled: the entry stays reachable and is
+              // announced with its reason instead of vanishing from the row.
+              aria-disabled={l.unset || undefined}
+              onClick={() => {
+                if (!l.unset) toggleLayer(l.key);
+              }}
+              className={cn(
+                "inline-flex h-6 max-w-full items-center gap-1 rounded-md px-1 text-[10px] font-bold tabular-nums transition-colors duration-150",
+                "focus:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                drawn ? "text-[#c9d1c9] hover:text-white" : "text-[#646c64]",
+                l.unset ? "cursor-default" : !on && "hover:text-[#c9d1c9]"
+              )}
+            >
+              <span className="flex shrink-0 items-center gap-0.5">
+                {l.colors.map((c) => (
+                  <Swatch key={c} color={l.unset ? COLOR.faint : c} on={drawn} />
+                ))}
+              </span>
+              <span className="truncate">{l.unset ? `${l.label} (${on ? "not set" : "not set, off"})` : l.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       <div className={cn("relative mt-1.5 overflow-hidden", compact ? "h-[170px]" : "h-[220px]")}>
@@ -1192,7 +1297,6 @@ export default function AnalysisChart({
                       fillOpacity={0.06}
                       stroke={z.color}
                       strokeOpacity={0.4}
-                      strokeDasharray="4 3"
                       strokeWidth={1}
                     />
                   ))}
@@ -1261,23 +1365,26 @@ export default function AnalysisChart({
         </div>
       )}
 
-      <p className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[9.5px] font-semibold text-[#8b938b]">
-        {legend
-          .filter(([, , on]) => on)
-          .map(([color, label]) => (
-            <span key={label} className="flex items-center gap-1">
-              <span className="h-[2px] w-2.5 rounded-full" style={{ background: color }} />
-              {label}
-            </span>
-          ))}
+      {/* Notes in words — the keys themselves are the legend above. */}
+      <p className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] font-semibold text-[#8b938b]">
         {trend?.pass != null && (
           <span className={trend.pass ? "text-[#c9d1c9]" : "text-[#fb7185]"}>
             {trend.pass ? "With the trend" : "Against the trend"}
           </span>
         )}
+        {layers.patterns && <span>Green outline = bullish pattern, red = bearish</span>}
         {layers.liquidations &&
           (liquidation ? (
-            <span className="text-[#c9d1c9]">Liquidation levels are estimated</span>
+            // The bars are only explained while some are actually on the plot;
+            // clusters outside the visible prices are said to be out of view.
+            overlay.liq.length > 0 ? (
+              <>
+                <span className="text-[#c9d1c9]">Liquidation levels are estimated</span>
+                <span>Red bars = long side, green = short side (est.)</span>
+              </>
+            ) : (
+              <span>No estimated liquidation levels in this price range</span>
+            )
           ) : (liquidationState ?? "unavailable") === "loading" ? (
             <span>Liquidation estimate loading…</span>
           ) : (

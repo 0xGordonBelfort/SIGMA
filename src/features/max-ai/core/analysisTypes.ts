@@ -124,8 +124,36 @@ export const LIQ_RANGES: { id: LiqRange; label: string; long: string }[] = [
  *  traded and runs right until price reached it (it would have been
  *  liquidated) or to the latest column. Like LiquidationMap it is a MODEL —
  *  never real positions — and every surface that draws it says "estimated". */
+/** A CLUSTER: neighbouring estimated liquidation levels merged into one
+ *  readable group at a price band. This is what a reader builds a view
+ *  around, so it carries a single price to quote. Still a model. */
+export interface HeatCluster {
+  /** Stable within one heat: `${side}:${index}`. */
+  id: string;
+  /** "long" = long positions liquidated there (below price); "short" = above. */
+  side: "long" | "short";
+  /** Notional-weighted centre of the band — the price to quote. */
+  price: number;
+  /** The band's edges. */
+  low: number;
+  high: number;
+  /** Estimated notional in the group, USD. */
+  usd: number;
+  /** First and last column the group is alive in (inclusive). */
+  startCol: number;
+  endCol: number;
+  /** True when it still stands at the latest column; false when price has
+   *  already reached it inside the range. */
+  standing: boolean;
+  /** Distance of `price` from mark, in % (negative = below). */
+  distancePct: number;
+}
+
 export interface LiquidationHeat {
   estimated: true;
+  /** The standing and already-reached groups, largest first. At most a
+   *  handful per side, so the map reads as groups, not a blur. */
+  clusters: HeatCluster[];
   range: LiqRange;
   /** Column start times, unix SECONDS, ascending. */
   times: number[];

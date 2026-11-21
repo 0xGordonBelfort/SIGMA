@@ -10,7 +10,7 @@
 // liquidation.ts so the two estimates cannot drift apart), and never word a
 // sentence as an instruction: detection, not advice.
 import type { Bar } from "../types";
-import type { LiqRange, LiquidationHeat } from "./analysisTypes";
+import type { HeatCluster, LiqRange, LiquidationHeat } from "./analysisTypes";
 import {
   ASSUMED_LEVERAGE_MIX,
   HEAVIER_RATIO,
@@ -50,6 +50,32 @@ export const HEAT_GRID_PAD = 0.08;
  *  (shorts), plus this fraction of price so that level is not the edge row.
  *  Every candle's nearest level then lies inside the picture. */
 export const HEAT_GRID_LEVEL_MARGIN = 0.01;
+
+/** CLUSTERS. The per-level grid reads as a blur, so the levels are also merged
+ *  into a handful of groups a reader can quote a price for.
+ *
+ *  Width of one price band, in % of PRICE. Level notional is summed per
+ *  band; half a percent is narrow enough that a group still names a price and
+ *  wide enough that one leverage setting's levels from neighbouring candles
+ *  land in touching bands instead of a comb of single-candle slivers.
+ *
+ *  The bands are a FIXED ladder: band k runs from (1 + pct/100)^k to
+ *  (1 + pct/100)^(k+1), whatever the mark is. They were once counted from
+ *  the mark, and then every small move of the mark slid all the edges, so
+ *  the same levels merged and split into different groups at different
+ *  quoted prices from one rebuild to the next. A group a reader has quoted
+ *  must still be there at the same price a minute later. */
+export const HEAT_CLUSTER_BAND_PCT = 0.5;
+
+/** A band joins a group only when it holds at least this fraction of the
+ *  side's largest band. Without the floor a trickle of small levels between
+ *  two real groups would glue them into one long smear. */
+export const HEAT_CLUSTER_FLOOR = 0.06;
+
+/** At most this many groups per side are returned. More than a handful and
+ *  the map is a blur again; the rest stays in the two totals, and
+ *  clusterCoverage says how much of each side the shown groups hold. */
+export const HEAT_MAX_CLUSTERS_PER_SIDE = 5;
 
 const RANGE_WORDS: Record<LiqRange, string> = {
   "24h": "the last 24 hours",
@@ -296,6 +322,130 @@ export function modelHeatLevels(
   return m ? { levels: m.levels, barsUsed: m.barsUsed, buckets: m.buckets, cols: m.cols, rows: m.rows } : null;
 }
 
+interface Band {
+  usd: number;
+  /** Σ price × usd, for the notional-weighted centre. */
+  weighted: number;
+  startCol: number;
+  endCol: number;
+}
+
+/** Groups modelled levels into clusters (see HEAT_CLUSTER_BAND_PCT).
+ *
+ *  Per side, in two passes over the same bands so groups never overlap:
+ *  1. STANDING levels: a cluster is a maximal run of adjacent bands whose
+ *     standing notional is at least the floor. Its `usd` is the standing
+ *     notional only — a group price has partly reached reports what is LEFT,
+ *     not what was once there — and it runs to the last column.
+ *  2. Already-REACHED levels, in the bands no standing cluster occupies: the
+ *     same rule over reached notional. These end where price reached them
+ *     and are returned only to fill a side that has fewer standing groups
+ *     than the cap, so the map can show where price has already swept.
+ *
+ *  Bands sit on a fixed price ladder that does not depend on the mark (see
+ *  HEAT_CLUSTER_BAND_PCT), so the same levels give the same groups wherever
+ *  the mark is. The mark is used for two things only: `distancePct`, and
+ *  trimming the one band the mark is inside — standing longs are all below
+ *  the mark and standing shorts all above it, so a standing group's edge is
+ *  cut back to the mark instead of reaching across it. Levels outside the
+ *  grid's price frame are not grouped — they cannot be drawn — and stay in
+ *  the two totals.
+ *
+ *  Exposed so the self-check can hand it synthetic levels; the card reads
+ *  `heat.clusters`. */
+export function clusterHeatLevels(
+  levels: HeatLevel[],
+  markPx: number,
+  opts: { bandPct?: number; floor?: number; maxPerSide?: number } = {}
+): HeatCluster[] {
+  const bandPct = opts.bandPct ?? HEAT_CLUSTER_BAND_PCT;
+  const floorShare = opts.floor ?? HEAT_CLUSTER_FLOOR;
+  const cap = opts.maxPerSide ?? HEAT_MAX_CLUSTERS_PER_SIDE;
+  if (!pos(markPx) || !pos(bandPct) || !(floorShare >= 0) || !Number.isInteger(cap) || cap <= 0) return [];
+  // One band is a fixed RATIO of price, so the ladder is even in log-price.
+  const step = Math.log1p(bandPct / 100);
+  if (!(step > 0) || !Number.isFinite(step)) return [];
+  const out: HeatCluster[] = [];
+
+  for (const side of ["long", "short"] as const) {
+    const standing = new Map<number, Band>();
+    const reached = new Map<number, Band>();
+    for (const lv of levels) {
+      if (lv.side !== side || lv.row === null) continue;
+      if (!(lv.usd > 0) || !Number.isFinite(lv.usd) || !pos(lv.price)) continue;
+      const idx = Math.floor(Math.log(lv.price) / step);
+      const into = lv.standing ? standing : reached;
+      const b = into.get(idx);
+      if (b) {
+        b.usd += lv.usd;
+        b.weighted += lv.price * lv.usd;
+        if (lv.startCol < b.startCol) b.startCol = lv.startCol;
+        if (lv.endCol > b.endCol) b.endCol = lv.endCol;
+      } else into.set(idx, { usd: lv.usd, weighted: lv.price * lv.usd, startCol: lv.startCol, endCol: lv.endCol });
+    }
+
+    const runs = (bands: Map<number, Band>, isStanding: boolean, skip: Set<number>, taken: Set<number>) => {
+      const found: Omit<HeatCluster, "id">[] = [];
+      let largest = 0;
+      for (const [idx, b] of bands) if (!skip.has(idx) && b.usd > largest) largest = b.usd;
+      if (!(largest > 0)) return found;
+      const floor = largest * floorShare;
+      const idxs = [...bands.keys()].filter((i) => !skip.has(i) && bands.get(i)!.usd >= floor).sort((a, b) => a - b);
+      let i = 0;
+      while (i < idxs.length) {
+        let j = i;
+        while (j + 1 < idxs.length && idxs[j + 1] === idxs[j] + 1) j += 1;
+        let usd = 0;
+        let weighted = 0;
+        let startCol = Infinity;
+        let endCol = -Infinity;
+        for (let k = i; k <= j; k += 1) {
+          const b = bands.get(idxs[k])!;
+          usd += b.usd;
+          weighted += b.weighted;
+          if (b.startCol < startCol) startCol = b.startCol;
+          if (b.endCol > endCol) endCol = b.endCol;
+          taken.add(idxs[k]);
+        }
+        let low = Math.exp(idxs[i] * step);
+        let high = Math.exp((idxs[j] + 1) * step);
+        // The weighted mean lies inside the band edges; the clamp only takes
+        // off floating-point dust at an edge.
+        const price = Math.min(high, Math.max(low, weighted / usd));
+        // The band holding the mark: a standing group stops at the mark (its
+        // levels are all on one side of it), but never short of its own price.
+        if (isStanding && side === "long") high = Math.max(price, Math.min(high, markPx));
+        if (isStanding && side === "short") low = Math.min(price, Math.max(low, markPx));
+        found.push({
+          side,
+          price,
+          low,
+          high,
+          usd,
+          startCol,
+          endCol,
+          standing: isStanding,
+          distancePct: ((price - markPx) / markPx) * 100,
+        });
+        i = j + 1;
+      }
+      return found.sort((a, b) => b.usd - a.usd);
+    };
+
+    const occupied = new Set<number>();
+    const kept = runs(standing, true, new Set<number>(), occupied).slice(0, cap);
+    if (kept.length < cap) {
+      // `occupied` holds every band of every standing group (kept or not), so
+      // a swept group is never drawn on top of a standing one.
+      for (const c of runs(reached, false, occupied, new Set<number>()).slice(0, cap - kept.length)) kept.push(c);
+    }
+    kept
+      .sort((a, b) => b.usd - a.usd)
+      .forEach((c, rank) => out.push({ id: `${side}:${rank}`, ...c }));
+  }
+  return out.sort((a, b) => b.usd - a.usd);
+}
+
 const fmtLev = (l: number) => `${Number.isInteger(l) ? l : l.toFixed(1)}x`;
 const fmtShare = (f: number) => `${Math.round(f * 100)}%`;
 /** The frame's reach, one decimal so "8%" and "21.3%" both read true. */
@@ -343,6 +493,8 @@ export function buildLiquidationHeat(input: LiquidationHeatInput): LiquidationHe
         ? "long"
         : "short";
 
+  const clusters = clusterHeatLevels(m.levels, m.markPx);
+
   const oi = m.openInterestUsd;
   const span = HEAT_CANDLES[input.range];
   const mixLine = ASSUMED_LEVERAGE_MIX.map(
@@ -362,12 +514,14 @@ export function buildLiquidationHeat(input: LiquidationHeatInput): LiquidationHe
         ]
       : []),
     `The picture covers prices from ${fmtPad(1 - m.gridLow / m.low)} below the range's lowest low to ${fmtPad(m.gridHigh / m.high - 1)} above its highest high: at least ${Math.round(HEAT_GRID_PAD * 100)}% each way, and wide enough to hold the nearest modelled level (${fmtLev(m.mix[0].leverage)}) on each side. Levels further out are counted in the two totals but not drawn: an estimated ${fmtShare(total > 0 ? offGrid / total : 0)} of the modelled notional.`,
+    `Neighbouring levels are grouped into clusters: notional is summed in price bands ${HEAT_CLUSTER_BAND_PCT}% wide on a fixed price ladder that does not move with the mark, and touching bands holding at least ${Math.round(HEAT_CLUSTER_FLOOR * 100)}% of that side's largest band form one group, quoted at its notional-weighted price. Only the ${HEAT_MAX_CLUSTERS_PER_SIDE} largest groups per side inside the picture are drawn and listed; the two totals and the ratio still count every level. A group price has partly reached shows only the notional still standing.`,
     `Cross-margin accounts are liquidated on whole-account equity, not per position, so the estimate overstates levels close to price.`,
     `Hyperliquid publishes no liquidation feed and no long/short ratio. This is a model, not real positions.`,
   ];
 
   return {
     estimated: true,
+    clusters,
     range: input.range,
     times: m.times,
     prices: Array.from({ length: rows }, (_, r) => m.gridLow + (r + 0.5) * m.rowStep),
@@ -386,10 +540,78 @@ export function buildLiquidationHeat(input: LiquidationHeatInput): LiquidationHe
 
 /** Which pool is larger, in the same words describeLiquidation uses for the
  *  levels panel. Says where the larger estimated pool sits — never what to
- *  do, never "will". */
+ *  do, never "will".
+ *
+ *  The card prints this sentence directly under liquidationRatio's figure,
+ *  and the two use different thresholds on purpose: the figure reads "even"
+ *  only inside RATIO_EVEN_BAND (5%), while a side is CALLED larger only past
+ *  HEAVIER_RATIO (the leverage assumption alone can move the totals that
+ *  much). Between the two the figure shows a lean — "1.2 : 1" — so this must
+ *  not say "roughly balanced" beside it: it names the side and says the gap
+ *  is inside the model's margin. */
 export function describeLiquidationHeat(heat: LiquidationHeat): string {
   if (heat.longUsd <= 0 && heat.shortUsd <= 0) return "No estimated liquidations standing in this range";
   if (heat.heavier === "long") return "Larger estimated liquidation pool is below price";
   if (heat.heavier === "short") return "Larger estimated liquidation pool is above price";
+  const lean = liquidationRatio(heat)?.larger;
+  if (lean === "long") return "Estimated pool below price is slightly larger, inside the model's margin";
+  if (lean === "short") return "Estimated pool above price is slightly larger, inside the model's margin";
   return "Estimated liquidation pools are roughly balanced";
+}
+
+/** Share (0..1) of each side's standing notional that the shown STANDING
+ *  clusters account for. The totals count every level at any distance; the
+ *  clusters are the few largest groups inside the picture, so the card states
+ *  this share instead of letting the groups pass for the whole side. 0 when a
+ *  side has nothing standing. */
+export function clusterCoverage(heat: LiquidationHeat): { long: number; short: number } {
+  const sum = { long: 0, short: 0 };
+  for (const c of heat.clusters ?? []) if (c.standing && c.usd > 0 && Number.isFinite(c.usd)) sum[c.side] += c.usd;
+  const share = (part: number, whole: number) =>
+    whole > 0 && Number.isFinite(whole) ? Math.min(1, Math.max(0, part / whole)) : 0;
+  return { long: share(sum.long, heat.longUsd), short: share(sum.short, heat.shortUsd) };
+}
+
+/** The two sides read as "the same" inside this band, so a 1.03 : 1 that the
+ *  leverage assumption alone could move is not printed as a lean. */
+export const RATIO_EVEN_BAND = 1.05;
+/** Beyond this the exact multiple says nothing more than "one side dwarfs the
+ *  other", and a four-digit figure would not fit the headline. */
+export const RATIO_DISPLAY_CAP = 50;
+
+/** The ratio of ESTIMATED LIQUIDATION notional, long side first, with the
+ *  smaller side as 1: 700M against 100M is "7 : 1", 100 against 140 is
+ *  "1 : 1.4". One decimal below 10, whole numbers from 10, "50+" past the
+ *  cap. It is never a ratio of positions, traders or accounts — open longs
+ *  and shorts are always equal — only of how much modelled notional on each
+ *  side price has not yet reached. null when there is nothing to compare
+ *  (both sides 0, or a side that is not a finite non-negative number); a
+ *  single empty side is said in words instead of dividing by zero. */
+export function liquidationRatio(
+  heat: Pick<LiquidationHeat, "longUsd" | "shortUsd">
+): { long: number; short: number; text: string; larger: "long" | "short" | "even" } | null {
+  if (heat === null || typeof heat !== "object") return null;
+  const { longUsd, shortUsd } = heat;
+  if (typeof longUsd !== "number" || typeof shortUsd !== "number") return null;
+  if (!Number.isFinite(longUsd) || !Number.isFinite(shortUsd) || longUsd < 0 || shortUsd < 0) return null;
+  if (longUsd === 0 && shortUsd === 0) return null;
+  if (shortUsd === 0) return { long: 1, short: 0, text: "all long", larger: "long" };
+  if (longUsd === 0) return { long: 0, short: 1, text: "all short", larger: "short" };
+  const raw = Math.max(longUsd, shortUsd) / Math.min(longUsd, shortUsd);
+  if (!Number.isFinite(raw)) return null;
+  if (raw < RATIO_EVEN_BAND) return { long: 1, short: 1, text: "1 : 1", larger: "even" };
+  const larger = longUsd > shortUsd ? "long" : "short";
+  let value: number;
+  let shown: string;
+  if (raw > RATIO_DISPLAY_CAP) {
+    value = RATIO_DISPLAY_CAP;
+    shown = `${RATIO_DISPLAY_CAP}+`;
+  } else {
+    const oneDp = Math.round(raw * 10) / 10;
+    value = oneDp >= 10 ? Math.round(raw) : oneDp;
+    shown = String(value); // 7 prints "7", 1.4 prints "1.4"
+  }
+  return larger === "long"
+    ? { long: value, short: 1, text: `${shown} : 1`, larger }
+    : { long: 1, short: value, text: `1 : ${shown}`, larger };
 }

@@ -9,7 +9,22 @@ import type { LiquidationCluster } from "./analysisTypes";
 
 // ── Layers ─────────────────────────────────────────────────────────────────
 
-export const LAYER_KEYS = ["ema9", "ema21", "ema50", "rsi", "macd", "patterns", "liquidations"] as const;
+// The three ticket levels are layers like the rest, so the reader can clear
+// the chart down to the candles. New keys are only ever APPENDED: the stored
+// object is a partial keyed by name, so an entry written before a key existed
+// simply lacks it and the default applies.
+export const LAYER_KEYS = [
+  "ema9",
+  "ema21",
+  "ema50",
+  "rsi",
+  "macd",
+  "patterns",
+  "liquidations",
+  "entry",
+  "stop",
+  "target",
+] as const;
 export type LayerKey = (typeof LAYER_KEYS)[number];
 export type LayerState = Record<LayerKey, boolean>;
 
@@ -25,6 +40,29 @@ export function defaultLayers(compact: boolean): LayerState {
     macd: !compact,
     patterns: true,
     liquidations: true,
+    entry: true,
+    stop: true,
+    target: true,
+  };
+}
+
+/** Which of the ticket's drawings a set of switches leaves on the chart. The
+ *  bands hang off the entry: a risk band needs the entry AND the stop, a
+ *  reward band the entry AND the target — a band measured from a line that is
+ *  not drawn would be a shape with no stated edge. */
+export function levelVisibility(layers: Pick<LayerState, "entry" | "stop" | "target">): {
+  entry: boolean;
+  stop: boolean;
+  target: boolean;
+  riskBand: boolean;
+  rewardBand: boolean;
+} {
+  return {
+    entry: layers.entry,
+    stop: layers.stop,
+    target: layers.target,
+    riskBand: layers.entry && layers.stop,
+    rewardBand: layers.entry && layers.target,
   };
 }
 

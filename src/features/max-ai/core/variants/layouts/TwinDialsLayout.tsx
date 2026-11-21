@@ -15,7 +15,7 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronsDown, ChevronsUp, Equal, Minus
 import { cn } from "../../../host";
 import { COLOR, MICRO, WELL } from "../../../tokens";
 import { MacroPanel } from "../../../macro/MacroPanel";
-import type { LiquidationMap, VolumeRead } from "../../analysisTypes";
+import { LIQ_RANGES, type LiquidationHeat, type LiquidationMap, type VolumeRead } from "../../analysisTypes";
 import { describeLiquidation, formatLiquidationUsd } from "../../liquidation";
 import { READ_DEFINITION, type Lean, type MarketRead, type ReadFactor } from "../../marketRead";
 import type { CheckResult } from "../../riskCheck";
@@ -75,6 +75,26 @@ function findHeatMap(from: Element | null): Element | null {
 
 /** A usable estimate has two finite pools. Anything else is "no estimate":
  *  a broken number must never be drawn as a ring or worded as a reading. */
+/** The range-specific estimate in the shape the cue card draws: the two
+ *  pools and which is larger. Fields the cue card never reads are left empty. */
+function heatAsMap(heat: LiquidationHeat): LiquidationMap {
+  return {
+    estimated: true,
+    markPx: heat.markPx,
+    openInterestUsd: 0,
+    // The range estimate counts levels at any distance, so the only wording
+    // that reads this ("within N% of price", on an empty map) stays true.
+    windowPct: 100,
+    clusters: [],
+    longUsd: heat.longUsd,
+    shortUsd: heat.shortUsd,
+    heavier: heat.heavier,
+    ratio: heat.ratio,
+    largest: { long: null, short: null },
+    assumptions: heat.assumptions,
+  };
+}
+
 function usableMap(map: LiquidationMap | null | undefined): LiquidationMap | null {
   return map != null && Number.isFinite(map.longUsd) && Number.isFinite(map.shortUsd) ? map : null;
 }
@@ -749,7 +769,14 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
   const hasRead = read != null && read.coverage > 0;
   const macro = analysis?.macro;
 
-  const liquidation = analysis?.liquidation;
+  // Where the page has the liquidation card with its range toggle, this cue
+  // card follows THAT range, so the two never name different sides. Without
+  // it, the card falls back to the fixed ten-day estimate.
+  const heat = analysis?.heat;
+  const liquidation = heat
+    ? { map: heat.heat ? heatAsMap(heat.heat) : null, state: heat.state }
+    : analysis?.liquidation;
+  const liqRange = heat ? LIQ_RANGES.find((r) => r.id === heat.range) : undefined;
   const map = usableMap(liquidation?.map);
   const mapEmpty = map != null && map.longUsd <= 0 && map.shortUsd <= 0;
   const liqWord =
@@ -869,7 +896,7 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
           graphicSize={size}
           graphic={<LiquidationDial map={map} size={size} stroke={stroke} />}
           word={<WordChip color={liqColor}>{liqWord}</WordChip>}
-          caption="Estimated"
+          caption={liqRange ? `Estimated · ${liqRange.label}` : "Estimated"}
         />
 
         <CueCard

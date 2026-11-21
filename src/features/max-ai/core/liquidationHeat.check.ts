@@ -5,13 +5,19 @@
 // Math.random (a failure has to reproduce), and its numbers must never reach
 // the UI.
 import type { Bar } from "../types";
-import type { LiqRange } from "./analysisTypes";
+import type { HeatCluster, LiqRange } from "./analysisTypes";
 import { liquidationPrice } from "./liquidation";
 import {
   HEAT_CANDLES,
+  HEAT_CLUSTER_BAND_PCT,
+  HEAT_MAX_CLUSTERS_PER_SIDE,
   buildLiquidationHeat,
+  clusterCoverage,
+  clusterHeatLevels,
   describeLiquidationHeat,
+  liquidationRatio,
   modelHeatLevels,
+  type HeatLevel,
   type LiquidationHeatInput,
 } from "./liquidationHeat";
 
@@ -347,6 +353,287 @@ const base = (bars: Bar[], markPx: number, range: LiqRange = "24h"): Liquidation
     clean.cells.every((v, i) => Math.abs(v - again!.cells[i]) < 1e-6) &&
     Math.abs(clean.longUsd - again.longUsd) < 1e-6;
   check("shuffled candles with duplicates give the same grid without throwing", !threw && same, threw ? "threw" : `same ${same}`);
+}
+
+// 9. Clusters: the groups are well-formed on random walks of every range.
+{
+  const seeds = [7, 21, 99, 314];
+  const problems: string[] = [];
+  let seen = 0;
+  for (const seed of seeds) {
+    for (const range of ["24h", "1w", "1m"] as const) {
+      const bars = randomWalk(30 * 96, 900, seed);
+      const mark = bars[bars.length - 1].close;
+      const heat = buildLiquidationHeat(base(bars, mark, range));
+      const tag = `seed ${seed} ${range}`;
+      if (!heat) {
+        problems.push(`${tag}: no heat`);
+        continue;
+      }
+      const cs = heat.clusters;
+      seen += cs.length;
+      if (cs.length === 0) problems.push(`${tag}: no clusters`);
+      if (!cs.every((c, i) => i === 0 || c.usd <= cs[i - 1].usd)) problems.push(`${tag}: not sorted by usd`);
+      if (new Set(cs.map((c) => c.id)).size !== cs.length) problems.push(`${tag}: duplicate ids`);
+      const lastCol = heat.times.length - 1;
+      for (const side of ["long", "short"] as const) {
+        const mine = cs.filter((c) => c.side === side);
+        if (mine.length > HEAT_MAX_CLUSTERS_PER_SIDE) problems.push(`${tag}: ${mine.length} ${side} clusters`);
+        // ids are the usd rank within the side.
+        if (!mine.every((c, i) => c.id === `${side}:${i}`)) problems.push(`${tag}: ${side} ids out of rank order`);
+        const byLow = [...mine].sort((a, b) => a.low - b.low);
+        for (let i = 1; i < byLow.length; i += 1) {
+          if (byLow[i].low < byLow[i - 1].high - 1e-6) problems.push(`${tag}: ${side} clusters overlap`);
+        }
+        const standingUsd = mine.filter((c) => c.standing).reduce((sum, c) => sum + c.usd, 0);
+        const total = side === "long" ? heat.longUsd : heat.shortUsd;
+        if (standingUsd > total * (1 + 1e-9) + 1e-6) problems.push(`${tag}: ${side} standing clusters exceed the side total`);
+        // Reached groups only ever FILL a side that has too few standing ones.
+        const standingCount = mine.filter((c) => c.standing).length;
+        if (mine.some((c) => !c.standing) && standingCount >= HEAT_MAX_CLUSTERS_PER_SIDE) problems.push(`${tag}: reached ${side} group beside a full set`);
+      }
+      for (const c of cs) {
+        if (!(c.low <= c.price && c.price <= c.high)) problems.push(`${tag}: ${c.id} price outside its band`);
+        if (!(c.usd > 0) || !Number.isFinite(c.usd)) problems.push(`${tag}: ${c.id} usd ${c.usd}`);
+        if (c.startCol < 0 || c.endCol > lastCol || c.startCol > c.endCol) problems.push(`${tag}: ${c.id} columns ${c.startCol}–${c.endCol}`);
+        if (c.standing && c.endCol !== lastCol) problems.push(`${tag}: ${c.id} standing but ends early`);
+        if (c.standing && (c.side === "long" ? !(c.high <= mark + 1e-6 && c.price < mark) : !(c.low >= mark - 1e-6 && c.price > mark)))
+          problems.push(`${tag}: ${c.id} standing on the wrong side of mark`);
+        if (Math.abs(c.distancePct - ((c.price - mark) / mark) * 100) > 1e-9) problems.push(`${tag}: ${c.id} distancePct`);
+      }
+      const cov = clusterCoverage(heat);
+      if (!(cov.long >= 0 && cov.long <= 1 && cov.short >= 0 && cov.short <= 1)) problems.push(`${tag}: coverage ${cov.long}, ${cov.short}`);
+    }
+  }
+  check(
+    "clusters: capped per side, non-overlapping, price inside its band, standing ones on the correct side of mark, never more than the side total, coverage in 0..1",
+    problems.length === 0 && seen > 0,
+    problems.length ? problems.slice(0, 4).join("; ") : `${seen} clusters over ${seeds.length * 3} heats`
+  );
+}
+
+// 10. Two well-separated entry zones give two groups where one tight zone
+//     gives one. Near 100 a band is about 0.5 wide. The 40x long level of an
+//     entry at 100 sits at 98.73 and of an entry at 98.5 at 97.25: three
+//     bands apart, with empty bands between.
+{
+  const lv40 = (entry: number) => liquidationPrice(entry, 40, "long", 40);
+  const holding = (cs: HeatCluster[], price: number) => cs.find((c) => c.side === "long" && c.standing && c.low <= price && price <= c.high);
+  // Volume at 98.5 first, then a quiet climb, then volume at 100.
+  const two = path(96, (i) => (i < 30 ? 98.5 : i < 40 ? 98.5 + (i - 30) * 0.15 : 100), (i) => (i < 30 || i >= 40 ? 5 : 0));
+  const one = path(96, () => 100, () => 5);
+  const twoHeat = buildLiquidationHeat(base(two, 100));
+  const oneHeat = buildLiquidationHeat(base(one, 100));
+  const a = twoHeat ? holding(twoHeat.clusters, lv40(100)) : undefined;
+  const b = twoHeat ? holding(twoHeat.clusters, lv40(98.5)) : undefined;
+  const near = (h: typeof oneHeat) => (h ? h.clusters.filter((c) => c.side === "long" && c.standing && c.price > 96.8).length : -1);
+  check(
+    "two separated entry zones give two distinct long clusters; one tight zone gives one",
+    !!a && !!b && a.id !== b.id && a.low >= b.high && near(twoHeat) === 2 && near(oneHeat) === 1,
+    `two zones: ${a?.id} at ${a?.price.toFixed(2)} and ${b?.id} at ${b?.price.toFixed(2)} (${near(twoHeat)} groups above 96.8); one zone: ${near(oneHeat)} group`
+  );
+  // A group spans a whole number of bands, each a fixed RATIO of price, and
+  // its edges are rungs of the fixed ladder (a whole power of the ratio).
+  const step = Math.log1p(HEAT_CLUSTER_BAND_PCT / 100);
+  const whole = (x: number) => Math.abs(x - Math.round(x)) < 1e-6;
+  check(
+    "the band constant is the one the groups were cut with, on a ladder that does not depend on the mark",
+    !!a && whole(Math.log(a.high / a.low) / step) && whole(Math.log(a.low) / step) && Math.round(Math.log(a.high / a.low) / step) >= 1,
+    `band ${a?.low.toFixed(2)}–${a?.high.toFixed(2)} = ${a ? Math.round(Math.log(a.high / a.low) / step) : "?"} band(s) of ${HEAT_CLUSTER_BAND_PCT}%`
+  );
+}
+
+// 10b. STABILITY. The live hook rebuilds the model whenever the mark drifts
+//      0.05%. A group a reader has quoted must not move, merge or split
+//      because of that: with the same levels, the cluster set is the same at
+//      mark, mark + 0.05% and mark − 0.05% (only distancePct, and the edge of
+//      a band the mark itself is inside, may differ).
+{
+  const problems: string[] = [];
+  let compared = 0;
+  for (const seed of [7, 21, 99, 314]) {
+    for (const range of ["24h", "1w", "1m"] as const) {
+      const bars = randomWalk(30 * 96, 900, seed);
+      const mark = bars[bars.length - 1].close;
+      const m = modelHeatLevels(base(bars, mark, range));
+      if (!m) {
+        problems.push(`seed ${seed} ${range}: no levels`);
+        continue;
+      }
+      const ref = clusterHeatLevels(m.levels, mark);
+      for (const k of [1.0005, 0.9995]) {
+        const moved = clusterHeatLevels(m.levels, mark * k);
+        const tag = `seed ${seed} ${range} ×${k}`;
+        if (moved.length !== ref.length) {
+          problems.push(`${tag}: ${ref.length} groups became ${moved.length}`);
+          continue;
+        }
+        for (const c of ref) {
+          const d = moved.find((x) => x.id === c.id);
+          compared += 1;
+          // An edge may differ only where it was trimmed to the mark.
+          const edge = (a: number, b: number, mk: number, mk2: number) => a === b || a === mk || b === mk2;
+          if (!d || d.price !== c.price || d.usd !== c.usd || d.standing !== c.standing || d.startCol !== c.startCol || d.endCol !== c.endCol)
+            problems.push(`${tag}: ${c.id} at ${c.price.toFixed(2)} changed`);
+          else if (!edge(c.low, d.low, mark, mark * k) || !edge(c.high, d.high, mark, mark * k))
+            problems.push(`${tag}: ${c.id} band ${c.low.toFixed(2)}–${c.high.toFixed(2)} became ${d.low.toFixed(2)}–${d.high.toFixed(2)}`);
+        }
+      }
+    }
+  }
+  check(
+    "the same levels give the same clusters when the mark moves 0.05% either way",
+    problems.length === 0 && compared > 0,
+    problems.length ? problems.slice(0, 4).join("; ") : `${compared} groups compared, all at the same price, size and band`
+  );
+  // End to end through buildLiquidationHeat, where the mark also scales open
+  // interest in USD: a quiet market whose levels are all more than 1% from
+  // price keeps every group's quoted price and band to the cent.
+  const quiet = path(96, (i) => 100 + Math.sin(i / 7) * 0.2, () => 10);
+  const at = (mark: number) =>
+    (buildLiquidationHeat(base(quiet, mark))?.clusters ?? [])
+      .map((c) => `${c.side}@${c.price.toFixed(4)}[${c.low.toFixed(4)}-${c.high.toFixed(4)}]${c.standing ? "" : "x"}`)
+      .sort()
+      .join(" ");
+  const a0 = at(100);
+  check(
+    "a rebuilt heat 0.05% away quotes every group at the same price and band",
+    a0.length > 0 && at(100.05) === a0 && at(99.95) === a0,
+    `${a0.split(" ").length} groups, e.g. ${a0.split(" ")[0]}`
+  );
+}
+
+// 11. A group price has reached is returned as swept, and a partly-reached
+//     group reports only what is left.
+{
+  // Same path as case 3: volume at 100, up to 105, down to 95 (mark 95).
+  const mid = (i: number) => (i < 20 ? 100 : i < 40 ? 100 + (i - 20) * 0.25 : i < 80 ? 105 - (i - 40) * 0.25 : 95);
+  const heat = buildLiquidationHeat(base(path(96, mid, (i) => (i === 10 ? 5 : 0)), 95));
+  const swept = heat?.clusters.filter((c) => c.side === "long" && !c.standing) ?? [];
+  const lastCol = heat ? heat.times.length - 1 : -1;
+  check(
+    "long levels price fell through come back as swept groups that end before the last column",
+    swept.length > 0 && swept.every((c) => c.endCol < lastCol && c.price > 95),
+    swept.map((c) => `${c.price.toFixed(2)} cols ${c.startCol}–${c.endCol}`).join(", ") || "none"
+  );
+  const lv = (price: number, usd: number, standing: boolean, endCol = 47): HeatLevel => ({ side: "long", price, usd, startCol: 3, endCol, standing, row: 1 });
+  // One band (95.0–95.5 at mark 100) holding 70 standing and 30 reached.
+  const part = clusterHeatLevels([lv(95.2, 70, true), lv(95.3, 30, false, 20)], 100);
+  check(
+    "a partly-reached group is one standing cluster whose usd is the notional still standing",
+    part.length === 1 && part[0].standing && part[0].usd === 70 && part[0].endCol === 47,
+    part.map((c) => `${c.id} usd ${c.usd} standing ${c.standing}`).join(", ")
+  );
+  // Seven separated standing groups: only the cap's largest are kept.
+  const many = clusterHeatLevels(
+    Array.from({ length: 7 }, (_, i) => lv(98 - i * 2, 10 + i, true)),
+    100
+  );
+  check(
+    "more groups than the cap keeps the largest by usd",
+    many.length === HEAT_MAX_CLUSTERS_PER_SIDE && Math.min(...many.map((c) => c.usd)) === 12,
+    `${many.length} kept, smallest ${Math.min(...many.map((c) => c.usd))}`
+  );
+  // A noise band between two groups does not glue them (2 < 6% of 100).
+  const glue = clusterHeatLevels([lv(98.2, 100, true), lv(97.7, 2, true), lv(97.2, 80, true)], 100);
+  const glued = clusterHeatLevels([lv(98.2, 100, true), lv(97.7, 20, true), lv(97.2, 80, true)], 100);
+  check(
+    "a below-floor band separates two groups; an above-floor one joins them",
+    glue.length === 2 && glued.length === 1 && glued[0].usd === 200,
+    `below floor: ${glue.length} groups, above floor: ${glued.length} group`
+  );
+  const offGrid = clusterHeatLevels([{ ...lv(98.2, 100, true), row: null }], 100);
+  check("levels outside the picture are not grouped; bad mark gives no groups", offGrid.length === 0 && clusterHeatLevels([lv(98, 1, true)], NaN).length === 0, `${offGrid.length}`);
+}
+
+// 12. liquidationRatio.
+{
+  const r = (longUsd: number, shortUsd: number) => liquidationRatio({ longUsd, shortUsd });
+  const show = (x: ReturnType<typeof liquidationRatio>) => (x ? `${x.text} (${x.long}:${x.short}, ${x.larger})` : "null");
+  const cases: [string, ReturnType<typeof liquidationRatio>, (x: ReturnType<typeof liquidationRatio>) => boolean][] = [
+    ["700M vs 100M", r(700e6, 100e6), (x) => !!x && x.text === "7 : 1" && x.long === 7 && x.short === 1 && x.larger === "long"],
+    ["100 vs 140", r(100, 140), (x) => !!x && x.text === "1 : 1.4" && x.long === 1 && x.short === 1.4 && x.larger === "short"],
+    ["100 vs 103 (within 5%)", r(100, 103), (x) => !!x && x.text === "1 : 1" && x.larger === "even"],
+    ["equal", r(5, 5), (x) => !!x && x.text === "1 : 1" && x.larger === "even"],
+    ["105 vs 100 (at the band edge)", r(105, 100), (x) => !!x && x.text === "1.1 : 1" && x.larger === "long"],
+    ["9.96 : 1 rounds to a whole 10", r(996, 100), (x) => !!x && x.text === "10 : 1" && x.long === 10],
+    ["12.4 : 1 is a whole number", r(1240, 100), (x) => !!x && x.text === "12 : 1"],
+    ["1 : 320 is capped", r(1, 320), (x) => !!x && x.text === "1 : 50+" && x.short === 50 && x.larger === "short"],
+    ["9000 : 1 is capped", r(9000, 1), (x) => !!x && x.text === "50+ : 1" && x.long === 50],
+    ["short side zero", r(10, 0), (x) => !!x && x.text === "all long" && x.short === 0 && x.larger === "long"],
+    ["long side zero", r(0, 10), (x) => !!x && x.text === "all short" && x.long === 0 && x.larger === "short"],
+    ["both zero", r(0, 0), (x) => x === null],
+    ["NaN", r(NaN, 10), (x) => x === null],
+    ["Infinity", r(10, Infinity), (x) => x === null],
+    ["negative", r(-1, 10), (x) => x === null],
+  ];
+  for (const [name, got, ok] of cases) check(`liquidationRatio: ${name}`, ok(got), show(got));
+}
+
+// 12b. The sentence under the ratio never contradicts it: between the "even"
+//      band (5%) and the "larger" threshold (1.25) the figure shows a lean,
+//      so the sentence names that side instead of "roughly balanced".
+{
+  const flat = buildLiquidationHeat(base(path(96, () => 60_000, () => 1), 60_000));
+  const say = (longUsd: number, shortUsd: number) => {
+    if (!flat) return "";
+    const ratio = longUsd / shortUsd;
+    const big = Math.max(ratio, 1 / ratio);
+    return describeLiquidationHeat({
+      ...flat,
+      longUsd,
+      shortUsd,
+      ratio: big,
+      heavier: big < 1.25 ? "balanced" : longUsd > shortUsd ? "long" : "short",
+    });
+  };
+  const rows: [number, number, string][] = [
+    [1150, 1000, "Estimated pool below price is slightly larger, inside the model's margin"],
+    [1000, 1150, "Estimated pool above price is slightly larger, inside the model's margin"],
+    [1030, 1000, "Estimated liquidation pools are roughly balanced"],
+    [1300, 1000, "Larger estimated liquidation pool is below price"],
+    [1000, 1300, "Larger estimated liquidation pool is above price"],
+  ];
+  const wrong = rows.filter(([l, s, want]) => say(l, s) !== want);
+  const clash = rows.filter(([l, s]) => {
+    const r = liquidationRatio({ longUsd: l, shortUsd: s });
+    const balanced = say(l, s).includes("roughly balanced");
+    return (r?.larger === "even") !== balanced;
+  });
+  check(
+    "the sentence says 'roughly balanced' exactly when the ratio reads 1 : 1",
+    !!flat && wrong.length === 0 && clash.length === 0,
+    wrong.length ? `wrong for ${wrong.map(([l, s]) => `${l}/${s}: ${say(l, s)}`).join("; ")}` : `1150 vs 1000 reads "${liquidationRatio({ longUsd: 1150, shortUsd: 1000 })?.text}" · ${say(1150, 1000)}`
+  );
+}
+
+// 13. The three ranges on one 30-day series give different cluster sets, and
+//     the ratio is derived from each range's own totals.
+{
+  const bars = randomWalk(30 * 96, 900, 99);
+  const mark = bars[bars.length - 1].close;
+  const sig: string[] = [];
+  const texts: string[] = [];
+  for (const range of ["24h", "1w", "1m"] as const) {
+    const heat = buildLiquidationHeat(base(bars, mark, range));
+    sig.push(heat ? heat.clusters.map((c) => `${c.id}@${c.price.toFixed(2)}/${c.usd.toFixed(0)}/${c.standing}`).join("|") : "");
+    const ratio = heat ? liquidationRatio(heat) : null;
+    const again = heat ? liquidationRatio({ longUsd: heat.longUsd, shortUsd: heat.shortUsd }) : null;
+    texts.push(`${range} ${ratio?.text ?? "null"}${ratio?.text === again?.text ? "" : " (not derived from the totals)"}`);
+  }
+  check(
+    "24H, 1W and 1M give three different cluster sets",
+    sig.every((x) => x.length > 0) && new Set(sig).size === 3 && !texts.some((t) => t.includes("not derived")),
+    texts.join(", ")
+  );
+  const flat = buildLiquidationHeat(base(path(96, () => 60_000, () => 1), 60_000));
+  const banned = /\b(buy|sell|enter|exit|should|consider|will|wait|expect|target|magnet|real liquidations|actual)\b/i;
+  const line = flat?.assumptions.find((x) => x.includes("grouped into clusters"));
+  check(
+    "the assumptions explain the grouping, worded as detection",
+    !!line && !!flat && !banned.test(flat.assumptions.join(" ")),
+    line ? `${line.slice(0, 72)}…` : "no grouping line"
+  );
 }
 
 if (failed > 0) {
