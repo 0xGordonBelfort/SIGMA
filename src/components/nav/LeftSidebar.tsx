@@ -111,6 +111,7 @@ import {
   Gem,
   ChevronsLeft,
   ChevronsRight,
+  CandlestickChart,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
@@ -127,6 +128,7 @@ import {
   type LinkedAccountRow,
 } from "@/components/nav/AccountSwitcherFooter";
 import { cn } from "@/lib/utils";
+import { MAX_AI_CHART_VIEW } from "@/features/max-ai/flags";
 import { useTerminalMode } from "./TerminalModeContext";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
 
@@ -843,6 +845,27 @@ export function LeftSidebar({
                       </span>
                     </span>
                   </button>
+                )}
+                {/* Max AI chart view — ADDITIVE and flagged (design/max-ai-standalone).
+                    The MAXX AI row above is untouched: it still opens the
+                    modal / dock view, and every live-space Max mechanic is as
+                    it was. With NEXT_PUBLIC_MAX_AI_CHART_VIEW unset this
+                    renders nothing. See docs/max-ai/03-merge-plan.md. */}
+                {MAX_AI_CHART_VIEW && item.href === "/portfolio" && (
+                  <Link
+                    href="/max-ai"
+                    className="flex items-center gap-4 px-4 py-2.5 rounded-xl text-base transition-all duration-150 ease-out w-full text-left will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] text-ink-200 hover:bg-white/[0.10] hover:text-white hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
+                  >
+                    <NavIconTile>
+                      <CandlestickChart size={18} />
+                    </NavIconTile>
+                    <span className="flex-1 flex items-baseline gap-2">
+                      <span className="font-extrabold tracking-tight">Max AI chart</span>
+                      <span className="ml-auto text-[11px] font-semibold text-ink-400 opacity-50">
+                        Signals
+                      </span>
+                    </span>
+                  </Link>
                 )}
                 {/* Clips — round 27 (user-authorized): relocated OUT of the
                     main list into the bottom utility cluster (with the

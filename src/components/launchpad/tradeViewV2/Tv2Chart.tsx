@@ -78,6 +78,13 @@ const DOWN = "#dd6b76";
 const UP_VOL = "rgba(74,222,128,0.5)";
 const DOWN_VOL = "rgba(221,107,118,0.5)";
 
+export interface Tv2ChartHandle {
+  chart: IChartApi;
+  getPriceSeries: () => ISeriesApi<"Candlestick"> | ISeriesApi<"Area"> | null;
+  /** The synthetic bar times this chart is drawing, in candle order. */
+  getTimes: () => number[];
+}
+
 interface Placed {
   co: Series["callouts"][number]["co"];
   i: number;
@@ -95,7 +102,13 @@ export default function Tv2Chart({
   ui,
   tradeMarks,
   wheelScrollsPage = false,
+  onChartHandle,
 }: {
+  /** Optional, additive (design/max-ai-standalone): hands the live chart to an
+   *  overlay that needs time/price → pixel mapping — the flagged Max AI
+   *  widget. Called with null when the chart is torn down. Unset on every
+   *  existing mount, so nothing changes for them. */
+  onChartHandle?: (handle: Tv2ChartHandle | null) => void;
   series: Series;
   ui: ChartUi;
   /** This session's fills, pinned to the candles (founder 2026-08-16). Same
@@ -123,6 +136,8 @@ export default function Tv2Chart({
   // Emoji fallback for the creator-perch bubble when the token has no art.
   const launch = useTv2Launch();
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const onChartHandleRef = useRef(onChartHandle);
+  onChartHandleRef.current = onChartHandle;
   const chartRef = useRef<IChartApi | null>(null);
   const priceRef = useRef<ISeriesApi<"Candlestick"> | ISeriesApi<"Area"> | null>(null);
   const volRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -341,8 +356,14 @@ export default function Tv2Chart({
       reposition();
     });
     ro.observe(el);
+    onChartHandleRef.current?.({
+      chart,
+      getPriceSeries: () => priceRef.current,
+      getTimes: () => dataRef.current.times.map(Number),
+    });
 
     return () => {
+      onChartHandleRef.current?.(null);
       ro.disconnect();
       chart.timeScale().unsubscribeVisibleTimeRangeChange(reposition);
       chart.remove();

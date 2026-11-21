@@ -1,0 +1,735 @@
+// Runnable self-check for the CoinGlass client and its mapping:
+//   NODE_OPTIONS=--conditions=react-server npx tsx src/features/max-ai/liquidations/coinglass.check.ts
+// (the condition is what lets `import "server-only"` load outside Next — the
+// same switch package.json's verify:robinhood-nft uses).
+//
+// Every fixture is written from CoinGlass's DOCUMENTED response shapes; none
+// is a recorded reply, because no key existed. It must never touch the
+// network (global fetch is replaced before anything is called, and a request
+// to any unexpected host or path fails the run), never read a real key (the
+// one used is the literal placeholder below), and its numbers must never
+// reach the UI.
+import assert from "node:assert/strict";
+import { liquidationRatio } from "../core/liquidationHeat";
+import {
+  CG_MAX_COLS,
+  CG_MAX_ROWS,
+  ESTIMATE_LABEL,
+  REASON_BAD_REQUEST,
+  REASON_NOT_CONNECTED,
+  REASON_NO_ANSWER,
+  REASON_BUDGET,
+  REASON_RATE_LIMIT,
+  REASON_REFUSED,
+  REASON_REJECTED,
+  REASON_UNREADABLE,
+  getLiquidations,
+  mapHeatmap,
+  parseAccountRatio,
+  parseLiquidationsQuery,
+  parseOpenInterest,
+  parseSupportedCoins,
+  pickPairs,
+  reasonNoData,
+  resetLiquidationsCacheForCheck,
+  setLiquidationsDeadlineForCheck,
+  type LiquidationsReply,
+} from "./coinglass";
+
+/** A placeholder, not a credential: it only has to be non-empty and findable
+ *  if it ever leaked into a reply. */
+const FAKE_KEY = "check-placeholder-not-a-real-key";
+/** What an upstream error message might say. Must never reach a reply. */
+const UPSTREAM_MSG = "Upgrade plan: key ending 9f3a lacks permission";
+
+// ── Fixtures, from the documented shapes ─────────────────────────────────────
+/** Heatmap (research §3): y_axis numbers; candles [open time SECONDS, o, h, l,
+ *  c, volume] with 1–5 as strings; points [x index, y index, intensity];
+ *  update_time in MILLISECONDS. 96 five-minute candles, 41 levels 100 apart. */
+const T0 = 1_792_400_000;
+const LAST_CLOSE = 80_012.5;
+function heatmapFixture() {
+  const y_axis = Array.from({ length: 41 }, (_, j) => 78_000 + j * 100);
+  const price_candlesticks = Array.from({ length: 96 }, (_, i) => {
+    const close = i === 95 ? LAST_CLOSE : 80_000 + (i % 7) * 3;
+    return [T0 + i * 300, "80000.0", "80050.0", "79950.0", String(close), "15226815.9394"];
+  });
+  const liquidation_leverage_data: [number, number, number][] = [];
+  for (let i = 0; i < 96; i += 1) {
+    liquidation_leverage_data.push([i, 10, 3_000_000]); // 79,000: below price all the way
+    liquidation_leverage_data.push([i, 30, 1_000_000]); // 81,000: above price all the way
+    if (i <= 40) liquidation_leverage_data.push([i, 25, 2_000_000]); // 80,500: gone after candle 40
+  }
+  return { y_axis, liquidation_leverage_data, price_candlesticks, update_time: (T0 + 96 * 300) * 1000 };
+}
+/** Ratio history (§4): rows oldest first, percent fields already in %. */
+const ratioFixture = () => [
+  { time: 1_792_400_000_000, global_account_long_percent: 62.62, global_account_short_percent: 37.38, global_account_long_short_ratio: 1.68 },
+  { time: 1_792_403_600_000, global_account_long_percent: 63.29, global_account_short_percent: 36.71, global_account_long_short_ratio: 1.72 },
+];
+/** Open-interest exchange list (§5): first row "All", then one per exchange. */
+const oiFixture = () => [
+  { exchange: "All", symbol: "BTC", open_interest_usd: 52_887_496_162.2686, open_interest_quantity: 661_000 },
+  { exchange: "Binance", symbol: "BTC", open_interest_usd: 11_029_862_954.91149, open_interest_quantity: 137_800 },
+  { exchange: "OKX", symbol: "BTC", open_interest_usd: 4_000_000_000 },
+  { exchange: "Hyperliquid", symbol: "BTC", open_interest_usd: "3100000000.5" },
+];
+/** Supported pairs (docs page futures-suported-exchange-pairs): an object
+ *  keyed by exchange name. Kraken's real pair names are undocumented, so the
+ *  ones here are invented for the SHAPE only. */
+const pairsFixture = () => ({
+  Binance: [
+    { instrument_id: "BTCUSD_PERP", base_asset: "BTC", quote_asset: "USD", settlement_currency: "BTC" },
+    { instrument_id: "BTCUSDT", base_asset: "BTC", quote_asset: "USDT", settlement_currency: "USDT" },
+    { instrument_id: "BTCUSDT_261225", base_asset: "BTC", quote_asset: "USDT", settlement_currency: "USDT", expiry_time: 1_798_000_000_000 },
+    { instrument_id: "BTCUSDC", base_asset: "BTC", quote_asset: "USDC", settlement_currency: "USDC" },
+    { instrument_id: "ETHUSDT", base_asset: "ETH", quote_asset: "USDT", settlement_currency: "USDT" },
+    // Listed on Binance, but not as a USDT pair: never asked for in its place.
+    { instrument_id: "XYZUSDC", base_asset: "XYZ", quote_asset: "USDC", settlement_currency: "USDC" },
+    // Not an instrument name: upstream text must not reach a label.
+    { instrument_id: "<b>SOL USDT</b>", base_asset: "SOL", quote_asset: "USDT", settlement_currency: "USDT" },
+  ],
+  Hyperliquid: [{ instrument_id: "BTC-USD", base_asset: "BTC", quote_asset: "USD", settlement_currency: "USDC" }],
+  Kraken: [{ instrument_id: "SHAPE_ONLY_ETH", base_asset: "ETH", quote_asset: "USD", settlement_currency: "USD" }],
+});
+
+/** Supported coins: probed but its body is not in the research; read as a
+ *  plain array of symbols. */
+const coinsFixture = () => ["BTC", "ETH", "SOL"];
+
+// ── A fetch that is not the network ──────────────────────────────────────────
+type Handler = (url: URL) => Response | Promise<Response>;
+const calls: { path: string; params: Record<string, string>; key: string | null }[] = [];
+let handler: Handler = () => {
+  throw new Error("no handler set");
+};
+const ok = (data: unknown) => Response.json({ code: "0", msg: "success", data });
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(String(input));
+  assert.equal(url.origin, "https://open-api-v4.coinglass.com", "only CoinGlass's documented host is ever called");
+  assert.equal(init?.method ?? "GET", "GET", "read-only");
+  assert.ok(!url.pathname.includes("exchange/") || url.pathname.includes("supported-exchange") || url.pathname.includes("/exchange-list"), "no trading endpoint");
+  assert.ok(!url.search.includes(FAKE_KEY), "the key is never in the URL");
+  assert.equal(init?.redirect, "error", "a redirect is never followed (it would carry the key header with it)");
+  const headers = new Headers(init?.headers);
+  calls.push({ path: url.pathname, params: Object.fromEntries(url.searchParams), key: headers.get("CG-API-KEY") });
+  return handler(url);
+}) as typeof fetch;
+
+/** The documented happy path for every endpoint this module calls. */
+const happy: Handler = (url) => {
+  if (url.pathname.includes("/liquidation/")) return ok(heatmapFixture());
+  if (url.pathname.includes("long-short-account-ratio")) return ok(ratioFixture());
+  if (url.pathname.endsWith("/open-interest/exchange-list")) return ok(oiFixture());
+  if (url.pathname.endsWith("/supported-exchange-pairs")) return ok(pairsFixture());
+  if (url.pathname.endsWith("/supported-coins")) return ok(coinsFixture());
+  return new Response("not found", { status: 404 });
+};
+
+const realNow = Date.now;
+let clock = 1_800_000_000_000;
+Date.now = () => clock;
+
+/** `key: null` = the variable is not set at all. */
+function fresh(h: Handler, key: string | null = FAKE_KEY) {
+  resetLiquidationsCacheForCheck();
+  calls.length = 0;
+  handler = h;
+  if (key === null) delete process.env.COINGLASS_API_KEY;
+  else process.env.COINGLASS_API_KEY = key;
+}
+
+/** No reply may carry the upstream envelope, its message or the key. */
+function assertClean(reply: LiquidationsReply) {
+  const walk = (v: unknown, path: string) => {
+    if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}[${i}]`));
+    else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        assert.ok(!["code", "msg", "data", "details", "success"].includes(k), `envelope field "${k}" at ${path}`);
+        walk(x, `${path}.${k}`);
+      }
+    }
+  };
+  walk(reply, "reply");
+  const text = JSON.stringify(reply);
+  assert.ok(!text.includes(FAKE_KEY), "the key is in a reply");
+  assert.ok(!text.includes(UPSTREAM_MSG) && !text.includes("9f3a"), "the upstream message is in a reply");
+}
+function assertFallback(reply: LiquidationsReply, reason: string) {
+  assert.equal(reply.heat, null);
+  assert.equal(reply.extras, null);
+  assert.deepEqual(reply.source, { kind: "estimate", network: "testnet", label: ESTIMATE_LABEL, fallbackReason: reason });
+  assertClean(reply);
+}
+
+let passed = 0;
+async function check(name: string, fn: () => void | Promise<void>) {
+  await fn();
+  passed += 1;
+  console.log(`ok  ${name}`);
+}
+
+const TARGET = { path: "/api/futures/liquidation/heatmap/model2", what: "Binance BTCUSDT", exchange: "binance" as const };
+const BTC_BINANCE = { coin: "BTC", exchange: "binance" as const, range: "24h" as const };
+
+async function main() {
+  // ── Mapping ────────────────────────────────────────────────────────────────
+  await check("heatmap: grid sizes, units and the mark from the last candle", () => {
+    const m = mapHeatmap(heatmapFixture(), { range: "24h", target: TARGET });
+    assert.equal(m.kind, "ok");
+    if (m.kind !== "ok") return;
+    const h = m.heat;
+    assert.equal(h.estimated, true, "CoinGlass's map is a model: the flag stays");
+    assert.equal(h.range, "24h");
+    assert.equal(h.times.length, CG_MAX_COLS, "96 candles reduce to 48 columns");
+    assert.equal(h.prices.length, 41, "41 levels fit, so one row each");
+    assert.equal(h.cells.length, 48 * 41, "row-major grid");
+    assert.equal(h.closes.length, h.times.length);
+    assert.equal(h.times[0], T0, "column times are the candles' open times, in SECONDS");
+    // 95 earlier candles over 47 columns: column 1 starts at candle 3.
+    assert.equal(h.times[1], T0 + 900, "a column starts at its first candle");
+    assert.equal(h.times[47], T0 + 95 * 300, "the newest column is the newest candle alone");
+    assert.ok(h.times.every((t, i) => i === 0 || t > h.times[i - 1]), "ascending");
+    assert.equal(h.markPx, LAST_CLOSE, "mark is the newest candle's close, parsed from its string");
+    assert.equal(h.closes[47], LAST_CLOSE);
+    assert.ok(Math.abs(h.rowStep - 100) < 1e-9, "row height is the level spacing");
+    assert.ok(Math.abs(h.prices[0] - 78_000) < 1e-6 && Math.abs(h.prices[40] - 82_000) < 1e-6, "rows centred on the levels, ascending");
+    // A column takes the LARGEST value a level had in it: candles holding the
+    // same standing level must not double it.
+    assert.equal(h.cells[10 * 48 + 47], 3_000_000);
+    assert.equal(h.maxUsd, 3_000_000);
+  });
+
+  await check("heatmap: sides, totals, ratio text and quotable clusters", () => {
+    const m = mapHeatmap(heatmapFixture(), { range: "24h", target: TARGET });
+    assert.equal(m.kind, "ok");
+    if (m.kind !== "ok") return;
+    const h = m.heat;
+    assert.equal(h.longUsd, 3_000_000, "standing below the mark in the newest column");
+    assert.equal(h.shortUsd, 1_000_000, "standing above the mark in the newest column");
+    assert.equal(h.heavier, "long");
+    assert.equal(h.ratio, 3);
+    assert.equal(liquidationRatio(h)?.text, "3 : 1");
+    assert.ok(h.clusters.length >= 3, "clusters are not empty");
+    for (const c of h.clusters) {
+      assert.ok(Number.isFinite(c.price) && c.low <= c.price && c.price <= c.high, "a cluster has a price to quote inside its band");
+      assert.ok(c.usd > 0 && c.startCol >= 0 && c.endCol <= 47);
+    }
+    const long = h.clusters.find((c) => c.side === "long" && c.standing);
+    const short = h.clusters.find((c) => c.side === "short" && c.standing);
+    const swept = h.clusters.find((c) => !c.standing);
+    assert.ok(long && Math.abs(long.price - 79_000) < 1 && long.usd === 3_000_000 && long.price < h.markPx);
+    assert.ok(short && Math.abs(short.price - 81_000) < 1 && short.usd === 1_000_000 && short.price > h.markPx);
+    assert.ok(swept && Math.abs(swept.price - 80_500) < 1 && swept.side === "short", "the level that left the map is shown as reached, on the side it stood");
+    // Its last candle is 40, which is in column 19 (candles 39–40).
+    assert.equal(swept.endCol, 19, "a level ends in the column of its last candle");
+  });
+
+  await check("heatmap: the assumptions say what it is", () => {
+    const m = mapHeatmap(heatmapFixture(), { range: "1w", target: TARGET });
+    assert.equal(m.kind, "ok");
+    if (m.kind !== "ok") return;
+    const all = m.heat.assumptions.join("\n");
+    assert.match(all, /CoinGlass's liquidation heatmap, not Sigma's estimate/);
+    assert.match(all, /model-estimated distribution of liquidations/);
+    assert.match(all, /Binance BTCUSDT, heatmap Model 2 \(\/api\/futures\/liquidation\/heatmap\/model2\), range 7d \(the last week\)/);
+    assert.match(all, /real-market \(mainnet\) prices.*not the test network's/);
+    assert.match(all, /not liquidation amounts or dollar amounts/);
+    assert.match(all, /CoinGlass offers no open interest by price level/);
+  });
+
+  await check("heatmap: a large grid is reduced, a millisecond stamp is normalised", () => {
+    const big = {
+      y_axis: Array.from({ length: 300 }, (_, j) => 100 + j * 0.25),
+      price_candlesticks: Array.from({ length: 500 }, (_, i) => [(T0 + i * 60) * 1000, "150", "151", "149", "150.5", "1"]),
+      liquidation_leverage_data: Array.from({ length: 500 }, (_, i) => [i, 20, 5]),
+      update_time: 1,
+    };
+    const m = mapHeatmap(big, { range: "1m", target: TARGET });
+    assert.equal(m.kind, "ok");
+    if (m.kind !== "ok") return;
+    assert.equal(m.heat.times.length, CG_MAX_COLS);
+    assert.equal(m.heat.prices.length, CG_MAX_ROWS);
+    assert.equal(m.heat.cells.length, CG_MAX_COLS * CG_MAX_ROWS);
+    assert.equal(m.heat.times[0], T0);
+    assert.equal(m.heat.longUsd, 5, "the newest column is exactly the newest candle");
+  });
+
+  await check("heatmap: no triplet is dropped by the reduction", () => {
+    // 200 candles; one level on EVERY candle (so the reply is a standing map)
+    // and three more that each exist on a single candle no column would have
+    // sampled under a last-candle rule.
+    const y_axis = Array.from({ length: 21 }, (_, j) => 90 + j);
+    const price_candlesticks = Array.from({ length: 200 }, (_, i) => [T0 + i * 300, "100", "100.4", "99.6", "100.2", "1"]);
+    const liquidation_leverage_data: number[][] = Array.from({ length: 200 }, (_, i) => [i, 2, 40]);
+    liquidation_leverage_data.push([10, 0, 500], [11, 4, 500], [57, 16, 900]);
+    const m = mapHeatmap({ y_axis, price_candlesticks, liquidation_leverage_data }, { range: "1w", target: TARGET });
+    assert.equal(m.kind, "ok");
+    if (m.kind !== "ok") return;
+    const h = m.heat;
+    const cols = h.times.length;
+    const at = (row: number) => h.cells.slice(row * cols, (row + 1) * cols);
+    assert.equal(at(0).filter((v) => v === 500).length, 1, "the point at candle 10 is on the grid");
+    assert.equal(at(4).filter((v) => v === 500).length, 1, "the point at candle 11 is on the grid");
+    assert.equal(at(16).filter((v) => v === 900).length, 1, "the point at candle 57 is on the grid");
+    assert.equal(h.maxUsd, 900);
+    assert.ok(at(2).every((v) => v === 40), "a level on every candle is 40 in every column, never 80");
+    assert.equal(h.longUsd, 40);
+    assert.equal(h.shortUsd, 0);
+  });
+
+  await check("heatmap: a reply that is not a standing map is unreadable, never 'no data' and never drawn", () => {
+    const y_axis = Array.from({ length: 21 }, (_, j) => 90 + j);
+    const candles = (n: number) => Array.from({ length: n }, (_, i) => [T0 + i * 300, "100", "100.4", "99.6", "100.2", "1"]);
+    const ctx = { range: "1w" as const, target: TARGET };
+    // Event-shaped: points where levels begin, nothing on the newest candle.
+    assert.equal(
+      mapHeatmap({ y_axis, price_candlesticks: candles(200), liquidation_leverage_data: [[10, 0, 500], [11, 4, 500], [57, 1, 900]] }, ctx).kind,
+      "unreadable"
+    );
+    // Points on the newest candle that were not there one candle earlier.
+    assert.equal(
+      mapHeatmap({ y_axis, price_candlesticks: candles(200), liquidation_leverage_data: [[199, 0, 500], [199, 4, 500], [57, 1, 900]] }, ctx).kind,
+      "unreadable"
+    );
+    // One candle, one level exactly at the mark: on neither side, so there is
+    // no group and no total to quote.
+    assert.equal(
+      mapHeatmap({ y_axis: [100, 102], price_candlesticks: [[T0, "100", "100", "100", "100", "1"]], liquidation_leverage_data: [[0, 0, 7]] }, ctx).kind,
+      "unreadable"
+    );
+  });
+
+  await check("heatmap: a descending y_axis lands on the same rows", () => {
+    const f = heatmapFixture();
+    const flipped = {
+      ...f,
+      y_axis: [...f.y_axis].reverse(),
+      liquidation_leverage_data: f.liquidation_leverage_data.map(([x, y, v]) => [x, 40 - y, v]),
+    };
+    const a = mapHeatmap(f, { range: "24h", target: TARGET });
+    const b = mapHeatmap(flipped, { range: "24h", target: TARGET });
+    assert.ok(a.kind === "ok" && b.kind === "ok");
+    assert.deepEqual(b.heat.cells, a.heat.cells);
+  });
+
+  await check("heatmap: empty and unreadable payloads are never drawn", () => {
+    const f = heatmapFixture();
+    const ctx = { range: "24h" as const, target: TARGET };
+    assert.equal(mapHeatmap({ ...f, liquidation_leverage_data: [] }, ctx).kind, "empty");
+    assert.equal(mapHeatmap({ ...f, liquidation_leverage_data: f.liquidation_leverage_data.map(([x, y]) => [x, y, 0]) }, ctx).kind, "empty");
+    assert.equal(mapHeatmap({ ...f, y_axis: [] }, ctx).kind, "empty");
+    assert.equal(mapHeatmap(null, ctx).kind, "unreadable");
+    assert.equal(mapHeatmap([], ctx).kind, "unreadable");
+    assert.equal(mapHeatmap({ ...f, y_axis: "x" }, ctx).kind, "unreadable");
+    assert.equal(mapHeatmap({ ...f, y_axis: [80_000] }, ctx).kind, "unreadable", "one level has no row height");
+    assert.equal(mapHeatmap({ ...f, price_candlesticks: [[T0, "1", "1", "1", "abc", "1"]] }, ctx).kind, "unreadable");
+    assert.equal(mapHeatmap({ ...f, liquidation_leverage_data: [[999, 0, 5], ["a", 1, 2], [0, 0]] }, ctx).kind, "unreadable", "points that index outside the axes");
+  });
+
+  await check("ratio: mean of the documented percent fields, bad rows left out", () => {
+    const r = parseAccountRatio(ratioFixture());
+    assert.ok(r);
+    assert.equal(r.rows, 2);
+    assert.ok(Math.abs(r.long - 62.955) < 1e-9 && Math.abs(r.short - 37.045) < 1e-9);
+    // Fractions instead of percentages are not the documented units.
+    assert.equal(parseAccountRatio([{ global_account_long_percent: 0.62, global_account_short_percent: 0.38 }]), null);
+    assert.equal(parseAccountRatio([{ top_position_long_percent: 60, top_position_short_percent: 40 }]), null, "the POSITION ratio's fields are not read as accounts");
+    assert.equal(parseAccountRatio({}), null);
+    assert.equal(parseAccountRatio([]), null);
+  });
+
+  await check("open interest: the All row as given, strings accepted, others ignored", () => {
+    const m = parseOpenInterest(oiFixture());
+    assert.ok(m);
+    assert.equal(m.get("all"), 52_887_496_162.2686);
+    assert.equal(m.get("binance"), 11_029_862_954.91149);
+    assert.equal(m.get("hyperliquid"), 3_100_000_000.5);
+    assert.equal(m.has("kraken"), false, "an exchange CoinGlass did not return is absent, not 0");
+    assert.equal(m.has("okx"), false);
+    assert.equal(parseOpenInterest([{ exchange: "All", open_interest_usd: 0 }]), null);
+    assert.equal(parseOpenInterest("x"), null);
+  });
+
+  await check("coins: a plain array of symbols, anything else is 'could not tell'", () => {
+    assert.deepEqual([...(parseSupportedCoins(["BTC", "eth"]) ?? [])], ["BTC", "ETH"]);
+    assert.equal(parseSupportedCoins([]), null);
+    assert.equal(parseSupportedCoins([{ symbol: "BTC" }]), null);
+    assert.equal(parseSupportedCoins({ BTC: 1 }), null);
+  });
+
+  await check("pairs: the stable-margined perpetual, chosen explicitly", () => {
+    const b = pickPairs(pairsFixture(), "Binance");
+    assert.equal(b?.get("BTC"), "BTCUSDT", "not the coin-margined BTCUSD_PERP, not the delivery contract, USDT before USDC");
+    assert.equal(pickPairs(pairsFixture(), "hyperliquid")?.get("BTC"), "BTC-USD", "exchange key matched without regard to case");
+    assert.equal(pickPairs(pairsFixture(), "Kraken")?.get("BTC"), undefined);
+    assert.equal(b?.get("SOL"), undefined, "an id that is not an instrument name is not used");
+    assert.equal(
+      pickPairs({ Binance: [
+        { instrument_id: "BTCUSDT_X", base_asset: "BTC", settlement_currency: "USDT" },
+        { instrument_id: "BTCUSDT", base_asset: "BTC", settlement_currency: "USDT" },
+      ] }, "Binance")?.get("BTC"),
+      "BTCUSDT",
+      "between two USDT pairs the plain (shortest) name wins"
+    );
+  });
+
+  // ── Validation ─────────────────────────────────────────────────────────────
+  await check("validation rejects bad coin, exchange and range", async () => {
+    const good = { coin: "BTC", exchange: "all", range: "1w" };
+    assert.equal(parseLiquidationsQuery(good).ok, true);
+    for (const coin of ["", "btc", "BTC-USD", "BTC/USDT", "ABCDEFGHIJKLM", "BTC&x=1", "../x", null, 5]) {
+      assert.equal(parseLiquidationsQuery({ ...good, coin }).ok, false, `coin ${String(coin)}`);
+    }
+    for (const exchange of ["", "okx", "Binance", "ALL", null]) assert.equal(parseLiquidationsQuery({ ...good, exchange }).ok, false);
+    for (const range of ["", "7d", "24H", "1d", null]) assert.equal(parseLiquidationsQuery({ ...good, range }).ok, false);
+    // Called directly with junk, it still does not throw and asks nothing.
+    fresh(happy);
+    assertFallback(await getLiquidations({ coin: "btc; drop", exchange: "binance", range: "24h" }), REASON_BAD_REQUEST);
+    assertFallback(await getLiquidations(null as never), REASON_BAD_REQUEST);
+    assert.equal(calls.length, 0, "nothing is requested for an invalid query");
+  });
+
+  // ── No key ─────────────────────────────────────────────────────────────────
+  await check("with no key no request is attempted", async () => {
+    for (const key of [null, "", "   "]) {
+      fresh(happy, key);
+      for (const exchange of ["all", "binance", "kraken", "hyperliquid"] as const) {
+        for (const range of ["24h", "1w", "1m"] as const) {
+          assertFallback(await getLiquidations({ coin: "BTC", exchange, range }), REASON_NOT_CONNECTED);
+        }
+      }
+      assert.equal(calls.length, 0, "fetch was called without a key");
+    }
+  });
+
+  // ── Success ────────────────────────────────────────────────────────────────
+  await check("Binance: pair heatmap, account ratio and open interest", async () => {
+    fresh(happy);
+    const reply = await getLiquidations(BTC_BINANCE);
+    assertClean(reply);
+    assert.deepEqual(reply.source, {
+      kind: "coinglass",
+      network: "mainnet",
+      label: "Data Source: CoinGlass · Binance BTCUSDT",
+      fallbackReason: null,
+      url: "https://www.coinglass.com",
+    });
+    assert.equal(reply.heat?.markPx, LAST_CLOSE);
+    assert.ok(reply.extras?.accountRatio);
+    assert.ok(Math.abs(reply.extras.accountRatio.long - 62.955) < 1e-9);
+    assert.match(reply.extras.accountRatio.what, /^Accounts net long against accounts net short on Binance BTCUSDT: a count of accounts/);
+    assert.match(reply.extras.accountRatio.what, /Averaged over the last 24 hours \(2 one-hour readings\)/);
+    assert.equal(reply.extras.openInterestUsd, 11_029_862_954.91149);
+    assert.match(reply.extras.openInterestWhat ?? "", /on Binance/);
+    const heat = calls.find((c) => c.path === "/api/futures/liquidation/heatmap/model2");
+    assert.deepEqual(heat?.params, { exchange: "Binance", symbol: "BTCUSDT", range: "24h" });
+    assert.ok(calls.every((c) => c.key === FAKE_KEY), "the key travels in the CG-API-KEY header only");
+    assert.deepEqual(calls[0], { path: "/api/futures/supported-exchange-pairs", params: { exchange: "Binance" }, key: FAKE_KEY }, "the list confirms the coin before the heatmap is asked");
+    assert.deepEqual(
+      calls.find((c) => c.path === "/api/futures/global-long-short-account-ratio/history")?.params,
+      { exchange: "Binance", symbol: "BTCUSDT", interval: "1h", limit: "24" }
+    );
+    assert.equal(calls.length, 4);
+  });
+
+  await check("a coin CoinGlass does not list costs no heatmap request", async () => {
+    fresh(happy);
+    for (const coin of ["AAA1", "AAA2", "AAA3", "AAA4", "AAA5"]) {
+      assertFallback(await getLiquidations({ coin, exchange: "binance", range: "24h" }), `CoinGlass has no Binance liquidation data for ${coin}`);
+      assertFallback(await getLiquidations({ coin, exchange: "all", range: "24h" }), `CoinGlass has no all-exchange liquidation data for ${coin}`);
+    }
+    // Listed on Binance, but only as a USDC pair: the USDT perp is what is
+    // asked for, and nothing else in its place.
+    assertFallback(await getLiquidations({ coin: "XYZ", exchange: "binance", range: "24h" }), "CoinGlass has no Binance liquidation data for XYZ");
+    assert.deepEqual(calls.map((c) => c.path), ["/api/futures/supported-exchange-pairs", "/api/futures/supported-coins"], "two list lookups, however many made-up symbols");
+    // A coins list Sigma cannot read is not used as a gate: the map is asked.
+    fresh((url) => (url.pathname.endsWith("/supported-coins") ? ok({ not: "an array" }) : happy(url)));
+    assert.equal((await getLiquidations({ coin: "BTC", exchange: "all", range: "24h" })).source.kind, "coinglass");
+  });
+
+  await check("the range toggle maps to CoinGlass's range params", async () => {
+    for (const [range, cg, interval, limit] of [["24h", "24h", "1h", "24"], ["1w", "7d", "4h", "42"], ["1m", "30d", "1d", "30"]] as const) {
+      fresh(happy);
+      const reply = await getLiquidations({ coin: "ETH", exchange: "binance", range });
+      assert.equal(reply.heat?.range, range);
+      assert.equal(calls.find((c) => c.path.includes("/liquidation/"))?.params.range, cg);
+      const ratio = calls.find((c) => c.path.includes("long-short-account-ratio"))?.params;
+      assert.equal(ratio?.interval, interval);
+      assert.equal(ratio?.limit, limit);
+      assert.ok(calls.every((c) => !c.path.includes("/liquidation/map") && !c.path.includes("aggregated-map")), "the map endpoints (which spell a day 1d) are not used");
+    }
+  });
+
+  await check("All: the coin-level heatmap, the All open-interest row, no ratio", async () => {
+    fresh(happy);
+    const reply = await getLiquidations({ coin: "BTC", exchange: "all", range: "1w" });
+    assertClean(reply);
+    assert.equal(reply.source.label, "Data Source: CoinGlass · All exchanges BTC");
+    assert.deepEqual(calls[0], { path: "/api/futures/supported-coins", params: {}, key: FAKE_KEY });
+    assert.deepEqual(calls[1], { path: "/api/futures/liquidation/aggregated-heatmap/model2", params: { symbol: "BTC", range: "7d" }, key: FAKE_KEY });
+    assert.equal(reply.extras?.accountRatio, null, "CoinGlass has no all-exchange account ratio and none is made up");
+    assert.equal(calls.some((c) => c.path.includes("long-short")), false);
+    assert.equal(reply.extras?.openInterestUsd, 52_887_496_162.2686);
+    assert.match(reply.extras?.openInterestWhat ?? "", /its own market-wide total/);
+  });
+
+  await check("Hyperliquid: pair resolved from CoinGlass, its own ratio endpoint", async () => {
+    fresh(happy);
+    const reply = await getLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "1w" });
+    assertClean(reply);
+    assert.equal(reply.source.label, "Data Source: CoinGlass · Hyperliquid BTC-USD");
+    assert.deepEqual(calls[0], { path: "/api/futures/supported-exchange-pairs", params: { exchange: "Hyperliquid" }, key: FAKE_KEY });
+    assert.deepEqual(calls[1].params, { exchange: "Hyperliquid", symbol: "BTC-USD", range: "7d" });
+    assert.deepEqual(calls.find((c) => c.path === "/api/hyperliquid/global-long-short-account-ratio/history")?.params, { symbol: "BTC", interval: "1h", limit: "168" });
+    assert.match(reply.extras?.accountRatio?.what ?? "", /on the selected exchange \(BTC\): a count of accounts/);
+    assert.match(reply.extras?.openInterestWhat ?? "", /open interest on the selected exchange, every BTC contract/);
+    assert.match(reply.heat?.assumptions.join("\n") ?? "", /does not document which exchanges its heatmap covers/);
+    // The pairs list is remembered for a day: a second range asks for it once.
+    await getLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "24h" });
+    clock += 23 * 3_600_000;
+    await getLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "1m" });
+    assert.equal(calls.filter((c) => c.path.endsWith("/supported-exchange-pairs")).length, 1);
+    clock += 2 * 3_600_000;
+    await getLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "1m" });
+    assert.equal(calls.filter((c) => c.path.endsWith("/supported-exchange-pairs")).length, 2, "and again after 24 hours");
+  });
+
+  await check("Kraken: no ratio is asked for; an unresolved pair is 'no data'", async () => {
+    fresh(happy);
+    assertFallback(await getLiquidations({ coin: "BTC", exchange: "kraken", range: "24h" }), "CoinGlass has no Kraken liquidation data for BTC");
+    assert.equal(calls.length, 1, "only the pairs list was asked");
+    fresh(happy);
+    const eth = await getLiquidations({ coin: "ETH", exchange: "kraken", range: "24h" });
+    assertClean(eth);
+    assert.equal(eth.source.kind, "coinglass");
+    assert.equal(eth.extras?.accountRatio, null, "CoinGlass has no long/short ratio for Kraken");
+    assert.equal(eth.extras?.openInterestUsd, null, "no Kraken row came back, so no figure — not 0");
+    assert.equal(eth.extras?.openInterestWhat, null);
+    assert.equal(calls.some((c) => c.path.includes("long-short")), false);
+  });
+
+  await check("partial success keeps the heatmap and nulls the failed extra", async () => {
+    fresh((url) => (url.pathname.includes("long-short") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url)));
+    const a = await getLiquidations(BTC_BINANCE);
+    assertClean(a);
+    assert.equal(a.source.kind, "coinglass");
+    assert.ok(a.heat);
+    assert.equal(a.extras?.accountRatio, null);
+    assert.equal(a.extras?.openInterestUsd, 11_029_862_954.91149);
+    fresh((url) => (url.pathname.includes("open-interest") ? new Response("boom", { status: 500 }) : happy(url)));
+    const b = await getLiquidations(BTC_BINANCE);
+    assert.ok(b.heat && b.extras?.accountRatio);
+    assert.equal(b.extras.openInterestUsd, null);
+    assert.equal(b.extras.openInterestWhat, null);
+  });
+
+  // ── Failure paths ──────────────────────────────────────────────────────────
+  await check("refusals arrive as HTTP 200 with a code, and say nothing more", async () => {
+    for (const code of ["401", "403", 401]) {
+      fresh(() => Response.json({ code, msg: UPSTREAM_MSG }));
+      assertFallback(await getLiquidations(BTC_BINANCE), REASON_REFUSED);
+      assert.equal(calls.length, 1, "a refusal spends no further calls");
+    }
+    for (const status of [401, 403]) {
+      fresh(() => new Response(JSON.stringify({ code: String(status), msg: UPSTREAM_MSG }), { status }));
+      assertFallback(await getLiquidations(BTC_BINANCE), REASON_REFUSED);
+    }
+    // The heatmap itself refused (the plan), the lists served.
+    fresh((url) => (url.pathname.includes("/liquidation/") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url)));
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_REFUSED);
+    assert.equal(calls.length, 2, "a refused heatmap spends no calls on its extras");
+    // A refusal holds for the ENDPOINT, whatever the coin — and only for it.
+    assertFallback(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_REFUSED);
+    assert.equal(calls.length, 2, "the refused endpoint is not asked again for another coin");
+    clock += 31_000;
+    handler = happy;
+    assert.equal((await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" })).source.kind, "coinglass");
+  });
+
+  await check("code 400 means a bad key OR bad parameters, so it claims neither", async () => {
+    for (const h of [() => Response.json({ code: "400", msg: UPSTREAM_MSG }), () => new Response(JSON.stringify({ code: "400", msg: UPSTREAM_MSG }), { status: 400 })]) {
+      fresh(h);
+      assertFallback(await getLiquidations(BTC_BINANCE), REASON_REJECTED);
+    }
+    assert.ok(!REASON_REJECTED.includes("plan") && !REASON_REJECTED.includes("key"));
+  });
+
+  await check("no answer: network error, timeout, 5xx, 404, an error code", async () => {
+    const cases: Handler[] = [
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      () => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      },
+      () => new Response("bad gateway", { status: 502 }),
+      () => new Response(JSON.stringify({ code: "404", msg: UPSTREAM_MSG }), { status: 404 }),
+      () => Response.json({ code: "500", msg: UPSTREAM_MSG }),
+      () => Response.json({ msg: UPSTREAM_MSG }),
+    ];
+    for (const h of cases) {
+      fresh(h);
+      assertFallback(await getLiquidations(BTC_BINANCE), REASON_NO_ANSWER);
+    }
+  });
+
+  await check("an unreadable reply is said to be unreadable", async () => {
+    const cases: Handler[] = [
+      () => new Response("<html>", { status: 200 }),
+      () => Response.json(["not", "an", "envelope"]),
+      () => ok({ y_axis: "nope", liquidation_leverage_data: [], price_candlesticks: [] }),
+    ];
+    for (const h of cases) {
+      fresh(h);
+      assertFallback(await getLiquidations(BTC_BINANCE), REASON_UNREADABLE);
+    }
+  });
+
+  await check("empty data on code 0 is 'no data', named by exchange and coin", async () => {
+    for (const data of [null, [], {}, { y_axis: [], liquidation_leverage_data: [], price_candlesticks: [] }]) {
+      fresh((url) => (url.pathname.includes("/liquidation/") ? Response.json({ code: "0", msg: "success", data }) : happy(url)));
+      assertFallback(await getLiquidations(BTC_BINANCE), "CoinGlass has no Binance liquidation data for BTC");
+    }
+    fresh(() => Response.json({ code: "0" }));
+    assertFallback(await getLiquidations({ coin: "SOL", exchange: "all", range: "1m" }), "CoinGlass has no all-exchange liquidation data for SOL");
+    assert.equal(reasonNoData("hyperliquid", "ETH"), "CoinGlass has no liquidation data for ETH on the selected exchange");
+  });
+
+  await check("a failure is cached for 30 seconds", async () => {
+    fresh(() => new Response("down", { status: 503 }));
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_NO_ANSWER);
+    clock += 29_000;
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_NO_ANSWER);
+    assert.equal(calls.length, 1, "a down upstream is not hammered");
+    clock += 2_000;
+    handler = happy;
+    assert.equal((await getLiquidations(BTC_BINANCE)).source.kind, "coinglass");
+  });
+
+  await check("a 429 with Retry-After is cached that long, capped at five minutes", async () => {
+    fresh(() => new Response(JSON.stringify({ code: "429", msg: UPSTREAM_MSG }), { status: 429, headers: { "retry-after": "120" } }));
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_RATE_LIMIT);
+    clock += 119_000;
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_RATE_LIMIT);
+    assert.equal(calls.length, 1, "not asked again inside Retry-After");
+    clock += 2_000;
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(calls.length, 2, "asked again after it");
+
+    fresh(() => new Response("", { status: 429, headers: { "retry-after": "86400" } }));
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_RATE_LIMIT);
+    clock += 299_000;
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(calls.length, 1);
+    clock += 2_000;
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(calls.length, 2, "a day-long Retry-After is capped at five minutes");
+
+    // The code can also arrive inside an HTTP 200.
+    fresh(() => Response.json({ code: 429, msg: UPSTREAM_MSG }));
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_RATE_LIMIT);
+  });
+
+  await check("a rate limit is account-wide: no other selection is asked inside Retry-After", async () => {
+    fresh(() => new Response("", { status: 429, headers: { "retry-after": "120" } }));
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_RATE_LIMIT);
+    for (const coin of ["ETH", "SOL", "DOGE"]) {
+      for (const exchange of ["all", "binance", "kraken", "hyperliquid"] as const) {
+        assertFallback(await getLiquidations({ coin, exchange, range: "1w" }), REASON_RATE_LIMIT);
+      }
+    }
+    assert.equal(calls.length, 1, "one 429 stops every selection, not just the one that received it");
+    clock += 121_000;
+    handler = happy;
+    assert.equal((await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" })).source.kind, "coinglass");
+  });
+
+  await check("Sigma's own ceiling: at most 60 upstream requests a minute", async () => {
+    // A hundred coins CoinGlass does list, each a new selection whose
+    // heatmap fails in a way that is not a rate limit — so nothing but the
+    // ceiling can stop the calls.
+    const many = Array.from({ length: 100 }, (_, i) => `C${i}`);
+    fresh((url) => (url.pathname.endsWith("/supported-coins") ? ok(many) : new Response("down", { status: 503 })));
+    let last: LiquidationsReply | null = null;
+    for (const coin of many) last = await getLiquidations({ coin, exchange: "all", range: "24h" });
+    assert.equal(calls.length, 60, "the 61st request in a minute is not made");
+    assert.ok(last);
+    assertFallback(last, REASON_BUDGET);
+    clock += 61_000;
+    await getLiquidations({ coin: "C99", exchange: "all", range: "24h" });
+    assert.equal(calls.length, 61, "and asked again a minute later");
+  });
+
+  await check("a late extra is left out; the map is not held back for it", async () => {
+    fresh((url) => (url.pathname.includes("long-short") ? new Promise<Response>(() => {}) : happy(url)));
+    setLiquidationsDeadlineForCheck(0); // the extras get the 1 s minimum
+    const t = realNow();
+    const reply = await getLiquidations(BTC_BINANCE);
+    assert.ok(realNow() - t < 3_000, "answered inside the deadline");
+    assertClean(reply);
+    assert.equal(reply.source.kind, "coinglass");
+    assert.ok(reply.heat);
+    assert.equal(reply.extras?.accountRatio, null, "the late ratio is absent, not a stand-in");
+    assert.equal(reply.extras?.openInterestUsd, 11_029_862_954.91149, "the extra that was on time is kept");
+  });
+
+  await check("success is cached: 60 s for the map and ratio, 5 min for open interest", async () => {
+    fresh(happy);
+    await getLiquidations(BTC_BINANCE);
+    clock += 59_000;
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(calls.length, 4);
+    clock += 2_000;
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(calls.length, 6, "map and ratio asked again, the list and open interest still held");
+    clock += 5 * 60_000;
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(calls.filter((c) => c.path.includes("open-interest")).length, 2);
+  });
+
+  await check("concurrent calls share one fetch", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    fresh(async (url) => {
+      await gate;
+      return happy(url);
+    });
+    const all = Promise.all(Array.from({ length: 6 }, () => getLiquidations(BTC_BINANCE)));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls.length, 1, "six callers, one request in flight");
+    release();
+    const replies = await all;
+    assert.equal(calls.length, 4, "and one each for the heatmap, the ratio and open interest");
+    for (const r of replies) assert.equal(r.source.kind, "coinglass");
+    assert.equal(replies[0].heat, replies[5].heat, "the same mapped heat");
+  });
+
+  await check("the cache is bounded", async () => {
+    fresh(() => new Response("down", { status: 503 }));
+    for (let i = 0; i < 260; i += 1) await getLiquidations({ coin: `C${i}`, exchange: "all", range: "24h" });
+    const store = (globalThis as { __maxAiCoinglassCache?: Map<string, unknown> }).__maxAiCoinglassCache;
+    assert.ok(store && store.size <= 200, `cache holds ${store?.size} entries`);
+    assert.ok(![...(store?.keys() ?? [])].some((k) => k.includes(FAKE_KEY)), "the key is never part of a cache key");
+  });
+
+  await check("it never throws, whatever fetch does", async () => {
+    fresh(() => {
+      throw "not even an Error";
+    });
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_NO_ANSWER);
+    fresh(() => ok({ y_axis: [1, 2], price_candlesticks: [[1, "1", "1", "1", "1"]], liquidation_leverage_data: [[0, 0, Number.MAX_VALUE], [0, 0, Number.MAX_VALUE]] }));
+    const r = await getLiquidations(BTC_BINANCE);
+    assertClean(r);
+    assert.equal(r.heat, null, "a grid with nothing to quote is not drawn");
+  });
+
+  Date.now = realNow;
+  delete process.env.COINGLASS_API_KEY;
+  console.log(`\n${passed} checks passed`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -149,6 +149,7 @@
     "@metaplex-foundation/umi": "^1.5.1",
     "@metaplex-foundation/umi-bundle-defaults": "^1.5.1",
     "@metaplex-foundation/umi-web3js-adapters": "^1.5.1",
+    "@nktkas/hyperliquid": "0.32.2",
     "@prisma/client": "^5.22.0",
     "@privy-io/node": "^0.29.0",
     "@privy-io/react-auth": "^3.23.1",

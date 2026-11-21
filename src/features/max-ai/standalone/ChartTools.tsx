@@ -1,0 +1,291 @@
+"use client";
+// The chart-tools extender for the standalone chart: a small arrow button in
+// the chart's top-left corner that drops a short column of indicator toggles.
+//
+// It mirrors Sigma's existing control — `ChartToolsSelector` in
+// src/components/launchpad/LaunchCandleChart.tsx: sliders pictogram + down
+// arrow pinned top-left, a column menu under it with one swatch per tool in
+// the line's colour and an On / Off word, closed by Escape or by a press
+// anywhere outside it (so it never sits over the candles while the reader is
+// working the chart). That component
+// is NOT imported: its module pulls in the launch modal's data hooks and paints
+// with the themed `ink-*` scale, and this chart lives outside the themed app
+// shell. The look is re-created here in literal house hex instead.
+//
+// The menu's first row is the Candles | Line choice: how the price itself is
+// drawn is a property of the base chart like the tools are, so it is stored
+// with them and every chart on the page shows the same one.
+//
+// This file must never: read or name the analysis layer (the tools belong to
+// the base chart and work with it on or off, for anyone), draw anything on the
+// chart itself (MaxChart does that), touch storage during render, or offer a
+// tool the chart cannot draw from the candles it holds.
+import { useCallback, useEffect, useId, useRef, useSyncExternalStore } from "react";
+import { CandlestickChart, ChevronDown, LineChart, SlidersHorizontal } from "lucide-react";
+import { cn } from "../host";
+
+/** In the order the menu reads. Colours are the lines' own: the three EMAs use
+ *  the colours the pre-trade chart already draws them in. */
+export const CHART_TOOLS = [
+  { key: "rsi", label: "RSI (14)", color: "#c9d1c9" },
+  { key: "ema9", label: "EMA 9", color: "#eab308" },
+  { key: "ema21", label: "EMA 21", color: "#38bdf8" },
+  { key: "ema50", label: "EMA 50", color: "#c084fc" },
+  { key: "ema200", label: "EMA 200", color: "#fb923c" },
+  { key: "macd", label: "MACD (12, 26, 9)", color: "#f472b6" },
+  { key: "volume", label: "Volume", color: "#4ade80" },
+] as const;
+export type ChartToolKey = (typeof CHART_TOOLS)[number]["key"];
+
+/** Candles a tool needs before it has a single value to draw. A tool the
+ *  current series cannot fill is left out of the row rather than shown dead. */
+export const CHART_TOOL_MIN_BARS: Record<ChartToolKey, number> = {
+  rsi: 15,
+  ema9: 9,
+  ema21: 21,
+  ema50: 50,
+  ema200: 200,
+  macd: 26,
+  volume: 1,
+};
+
+/** How the price is drawn: one candle per interval, or a line through the
+ *  closes. */
+export const CHART_VIEWS = [
+  { key: "candles", label: "Candles", Icon: CandlestickChart },
+  { key: "line", label: "Line", Icon: LineChart },
+] as const;
+export type ChartView = (typeof CHART_VIEWS)[number]["key"];
+
+export interface ChartToolsState {
+  expanded: boolean;
+  tools: ChartToolKey[];
+  view: ChartView;
+}
+
+export const CHART_TOOLS_STORAGE_KEY = "sigma:perps:chart-tools:v1";
+/** What the chart showed before the extender existed: the volume band only. */
+export const DEFAULT_CHART_TOOLS: ChartToolsState = Object.freeze({
+  expanded: false,
+  tools: ["volume"] as ChartToolKey[],
+  view: "candles",
+});
+
+const KNOWN = new Set<string>(CHART_TOOLS.map((t) => t.key));
+
+/** Stored text → state. Anything that is not exactly the expected shape falls
+ *  back field by field; unknown and repeated keys are dropped and the rest are
+ *  returned in the row's order, so a hand-edited value cannot break the chart. */
+export function parseStoredChartTools(raw: string | null | undefined): ChartToolsState {
+  if (!raw) return DEFAULT_CHART_TOOLS;
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return DEFAULT_CHART_TOOLS;
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return DEFAULT_CHART_TOOLS;
+  const o = v as { expanded?: unknown; tools?: unknown; view?: unknown };
+  const expanded = typeof o.expanded === "boolean" ? o.expanded : DEFAULT_CHART_TOOLS.expanded;
+  // Entries written before the view existed simply lack it: candles, as then.
+  const view: ChartView = o.view === "line" ? "line" : DEFAULT_CHART_TOOLS.view;
+  if (!Array.isArray(o.tools)) return { expanded, tools: DEFAULT_CHART_TOOLS.tools, view };
+  const picked = new Set(o.tools.filter((k): k is string => typeof k === "string" && KNOWN.has(k)));
+  return { expanded, tools: CHART_TOOLS.map((t) => t.key).filter((k) => picked.has(k)), view };
+}
+
+// ── One small store, so every chart on the page shows the same choice ───────
+// useSyncExternalStore rather than state + effect: the server snapshot is the
+// default, storage is first read on the client after hydration, never in a
+// server render.
+let cached: ChartToolsState | null = null;
+const listeners = new Set<() => void>();
+
+function readState(): ChartToolsState {
+  if (cached) return cached;
+  try {
+    cached = parseStoredChartTools(window.localStorage.getItem(CHART_TOOLS_STORAGE_KEY));
+  } catch {
+    cached = DEFAULT_CHART_TOOLS; // storage blocked: the choice lasts for the visit
+  }
+  return cached;
+}
+function writeState(next: ChartToolsState) {
+  cached = next;
+  try {
+    window.localStorage.setItem(CHART_TOOLS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    /* storage blocked or full: keep the in-memory choice */
+  }
+  listeners.forEach((fn) => fn());
+}
+function subscribe(onChange: () => void) {
+  listeners.add(onChange);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== CHART_TOOLS_STORAGE_KEY) return;
+    cached = parseStoredChartTools(e.newValue);
+    onChange();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    listeners.delete(onChange);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+const defaultState = () => DEFAULT_CHART_TOOLS;
+
+/** The reader's stored chart tools. With `enabled` false nothing is read and
+ *  the default comes back, so a chart without the extender costs no storage. */
+export function useChartTools(enabled = true): ChartToolsState {
+  return useSyncExternalStore(subscribe, enabled ? readState : defaultState, defaultState);
+}
+
+const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+
+/** The extender. Lay it inside a `relative` chart box; it pins itself to the
+ *  top-left corner, clear of the price axis (right) and the attribution logo
+ *  (bottom-left). */
+export function ChartTools({
+  barCount,
+  className,
+}: {
+  /** Candles on the chart — decides which tools can be drawn at all. */
+  barCount: number;
+  className?: string;
+}) {
+  const { expanded, tools, view } = useChartTools();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const groupId = useId();
+
+  const setExpanded = useCallback((next: boolean) => writeState({ ...readState(), expanded: next }), []);
+  const toggle = useCallback((key: ChartToolKey) => {
+    const cur = readState();
+    const on = new Set(cur.tools);
+    if (on.has(key)) on.delete(key);
+    else on.add(key);
+    writeState({ ...cur, tools: CHART_TOOLS.map((t) => t.key).filter((k) => on.has(k)) });
+  }, []);
+
+  const setView = useCallback((next: ChartView) => {
+    const cur = readState();
+    if (cur.view !== next) writeState({ ...cur, view: next });
+  }, []);
+
+  // A press anywhere outside closes the menu, as on Sigma's other charts —
+  // including a press on the candles, so a drag of the chart is never fought
+  // by a menu lying over it.
+  useEffect(() => {
+    if (!expanded) return;
+    const onPointer = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setExpanded(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+  }, [expanded, setExpanded]);
+
+  const offered = CHART_TOOLS.filter((t) => barCount >= CHART_TOOL_MIN_BARS[t.key]);
+  const shown = offered.filter((t) => tools.includes(t.key)).length;
+
+  return (
+    <div
+      ref={rootRef}
+      className={cn("absolute left-2 top-2 z-10", className)}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !expanded) return;
+        e.stopPropagation();
+        setExpanded(false);
+        triggerRef.current?.focus();
+      }}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setExpanded(!expanded)}
+        aria-expanded={expanded}
+        // Only while the menu exists: an id that points at nothing is worse
+        // than no reference.
+        aria-controls={expanded ? groupId : undefined}
+        aria-label={`Chart tools, ${shown} shown`}
+        title="Chart tools"
+        className={cn(
+          "flex h-7 items-center gap-1 rounded-lg border border-[#232723] bg-[#151815]/90 px-2 text-[#c9d1c9] backdrop-blur-sm transition hover:border-white/20 hover:text-white",
+          expanded && "border-white/20 text-white",
+          FOCUS
+        )}
+      >
+        <SlidersHorizontal size={13} aria-hidden />
+        <ChevronDown
+          size={13}
+          aria-hidden
+          className={cn("transition-transform duration-150", expanded && "rotate-180")}
+        />
+      </button>
+      {expanded && (
+        <div
+          id={groupId}
+          role="group"
+          aria-label="Chart tools"
+          className="absolute left-0 top-full mt-1 flex w-max min-w-[168px] max-w-[calc(100vw-2rem)] animate-sigma-overlay-in flex-col gap-0.5 rounded-xl border border-[#232723] bg-[#0e100e]/95 p-1 shadow-xl shadow-black/60 backdrop-blur-sm"
+        >
+          {/* Two pressed-state buttons rather than one switch: both names stay
+              readable, and the pressed one is marked by fill, weight and
+              aria-pressed, not by colour alone. */}
+          <div
+            role="group"
+            aria-label="Price drawn as"
+            className="mb-0.5 flex gap-0.5 border-b border-[#232723] pb-1"
+          >
+            {CHART_VIEWS.map(({ key, label, Icon }) => {
+              const on = view === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => setView(key)}
+                  className={cn(
+                    "flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-bold transition",
+                    on ? "bg-[#1e221e] text-white" : "text-[#8b938b] hover:bg-[#151815] hover:text-white",
+                    FOCUS
+                  )}
+                >
+                  <Icon size={13} aria-hidden />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          {offered.map((t) => {
+            const on = tools.includes(t.key);
+            return (
+              <button
+                key={t.key}
+                type="button"
+                aria-pressed={on}
+                onClick={() => toggle(t.key)}
+                className={cn(
+                  "flex h-7 w-full items-center gap-2 rounded-lg px-2 text-[11px] font-bold tabular-nums transition",
+                  on ? "bg-[#1e221e] text-white" : "text-[#8b938b] hover:bg-[#151815] hover:text-white",
+                  FOCUS
+                )}
+              >
+                {/* Filled when shown, hollow when not — the shape and the word
+                    carry the state; the colour only says which line it is. */}
+                <span
+                  aria-hidden
+                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] border-[1.5px]"
+                  style={{ borderColor: t.color, backgroundColor: on ? t.color : "transparent" }}
+                />
+                <span className="flex-1 truncate text-left">{t.label}</span>
+                <span aria-hidden className={cn("shrink-0 text-[10px]", on ? "text-[#4ade80]" : "text-[#8b938b]")}>
+                  {on ? "On" : "Off"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

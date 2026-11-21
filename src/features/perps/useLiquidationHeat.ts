@@ -1,0 +1,519 @@
+"use client";
+// Feeds the liquidation heat-map card for one perp market: the selected range
+// (24H / 1W / 1M) and exchange (All / Binance / Kraken / Hyperliquid), what
+// the outside source (CoinGlass, through Sigma's own route) returns for that
+// selection, and — as the FALLBACK that is always kept ready — Sigma's own
+// estimate: that range's candles, the market's margin tiers and the pure
+// model run over them. Read-only: the public info endpoint on the configured
+// (testnet) host through hl/client, and GET /api/max-ai/liquidations.
+//
+// It must never sign, place an order or talk to CoinGlass directly (the key
+// is server-side only); never show one selection's picture under another
+// selection's label; never show the estimate without a `source` that says it
+// is the estimate (a fallback is never silent); never pass the testnet
+// estimate off as Binance, Kraken or all-exchange data; never hand CoinGlass's
+// map (real-market prices, sizes that are not dollars) to a caller that has
+// not said it can label it — that takes `outsideHeat: true`, and `estimate`
+// is always Sigma's own; and never fill a missing input with a guess
+// (missing = "unavailable").
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { Bar } from "@/features/max-ai/types";
+import {
+  LIQ_EXCHANGES,
+  LIQ_RANGES,
+  type LiqExchange,
+  type LiqExtras,
+  type LiqRange,
+  type LiqSource,
+  type LiquidationHeat,
+} from "@/features/max-ai/core/analysisTypes";
+import type { MarginTier } from "@/features/max-ai/core/liquidation";
+import { HEAT_CANDLES, buildLiquidationHeat } from "@/features/max-ai/core/liquidationHeat";
+import { fetchCandles, fetchMarginTiers, type PerpMarket } from "./hl/client";
+
+// ── The selected range and exchange ──────────────────────────────────────────
+// A tiny external store over localStorage per choice, so the card can be
+// server-rendered: the server (and hydration) always see the default, the
+// stored choice arrives right after, and every mounted card follows the same
+// control.
+function choiceStore<T extends string>(storageKey: string, fallback: T, isValid: (v: unknown) => v is T) {
+  const listeners = new Set<() => void>();
+  // Held in memory as well: storage can be blocked (private mode), and the
+  // control still has to work for the life of the page.
+  let memory: T | null = null;
+  return {
+    read(): T {
+      if (memory !== null) return memory;
+      try {
+        const stored = window.localStorage.getItem(storageKey);
+        if (isValid(stored)) return stored;
+      } catch {
+        // Blocked storage reads as "nothing remembered".
+      }
+      return fallback;
+    },
+    subscribe(onChange: () => void): () => void {
+      listeners.add(onChange);
+      // Another tab changing it: drop the in-memory copy so storage wins.
+      const onStorage = (e: StorageEvent) => {
+        if (e.key !== storageKey) return;
+        memory = null;
+        onChange();
+      };
+      window.addEventListener("storage", onStorage);
+      return () => {
+        listeners.delete(onChange);
+        window.removeEventListener("storage", onStorage);
+      };
+    },
+    write(v: T) {
+      memory = v;
+      try {
+        window.localStorage.setItem(storageKey, v);
+      } catch {
+        // Not remembered across reloads; the in-memory value still applies.
+      }
+      listeners.forEach((fn) => fn());
+    },
+    server: () => fallback,
+  };
+}
+const isRange = (v: unknown): v is LiqRange => LIQ_RANGES.some((r) => r.id === v);
+const isExchange = (v: unknown): v is LiqExchange => LIQ_EXCHANGES.some((e) => e.id === v);
+const rangeStore = choiceStore<LiqRange>("maxai:liq-heat-range", "24h", isRange);
+const exchangeStore = choiceStore<LiqExchange>("maxai:liq-exchange", "all", isExchange);
+
+// ── The outside source ───────────────────────────────────────────────────────
+const ESTIMATE_LABEL = "Sigma estimate · test-network data";
+/** Sigma's estimate with nothing to explain: no market yet. */
+const PLAIN_ESTIMATE: LiqSource = { kind: "estimate", network: "testnet", label: ESTIMATE_LABEL, fallbackReason: null };
+/** While the first answer for a selection is on its way. No picture is shown
+ *  under it, so it names no source it cannot yet vouch for. */
+const CHECKING: LiqSource = { kind: "estimate", network: "testnet", label: "Checking CoinGlass…", fallbackReason: null };
+const estimateBecause = (fallbackReason: string): LiqSource => ({
+  kind: "estimate",
+  network: "testnet",
+  label: ESTIMATE_LABEL,
+  fallbackReason,
+});
+/** The ROUTE failed (not CoinGlass behind it — the route reports that itself). */
+// Sigma's own route failed, so the reason names Sigma, not CoinGlass.
+const UNREACHABLE_REASON = "Sigma's liquidation service could not be reached";
+const UNREACHABLE = estimateBecause(UNREACHABLE_REASON);
+/** CoinGlass served, but the caller did not ask for its map (see
+ *  `outsideHeat`), so the estimate is shown — and said to be. */
+const NOT_SHOWN = estimateBecause("CoinGlass answered, but this surface is not set up to show its map");
+/** Must stay word-for-word what the server module sends for "no key". It is
+ *  the one reason that is true of every selection at once, so once seen it is
+ *  assumed for a selection still being asked about (the answer still
+ *  replaces it) and the card does not blink to "loading" on every toggle. */
+const NOT_CONNECTED = "CoinGlass is not connected (no API key set)";
+/** The route only takes plain coin symbols; testnet lists names it would
+ *  refuse ("kPEPE", "xyz:SP500"), and those are simply not asked about. */
+const PLAIN_COIN = /^[A-Z0-9]{1,12}$/;
+
+interface Remote {
+  source: LiqSource;
+  /** Non-null only when source.kind is "coinglass". */
+  heat: LiquidationHeat | null;
+  extras: LiqExtras | null;
+}
+const remoteKey = (coin: string, exchange: LiqExchange, range: LiqRange) => `${coin}|${exchange}|${range}`;
+/** CoinGlass's heatmap is cached a minute server-side; asking more often
+ *  would only return the same reply. */
+const REMOTE_REFRESH_MS = 60_000;
+/** The server answers inside 13 s start to finish (OVERALL_MS in
+ *  liquidations/coinglass.ts). This is longer than that on purpose: were it
+ *  shorter, a slow but working CoinGlass would be reported as unreachable. */
+const REMOTE_TIMEOUT_MS = 16_000;
+/** When the route itself could not be reached the card does not sit on that
+ *  for a full minute: it asks again shortly, a bounded number of times, and
+ *  then falls back to the ordinary refresh. */
+const REMOTE_RETRY_MS = 5_000;
+const REMOTE_RETRIES = 2;
+const REMOTE_CACHE_MAX = 60;
+const remoteCache = new Map<string, { reply: Remote; at: number }>();
+let notConnected: Remote | null = null;
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Reads the route's JSON. Anything that is not the agreed shape is null
+ *  ("could not be reached"): a half-read reply is never drawn. */
+function readReply(body: unknown, range: LiqRange): Remote | null {
+  if (!isObj(body) || !isObj(body.source)) return null;
+  const s = body.source;
+  if (typeof s.label !== "string" || s.label === "") return null;
+  if (s.kind === "estimate") {
+    if (typeof s.fallbackReason !== "string" || s.fallbackReason === "") return null;
+    return { source: estimateBecause(s.fallbackReason), heat: null, extras: null };
+  }
+  if (s.kind !== "coinglass" || s.network !== "mainnet") return null;
+  const h = body.heat;
+  if (!isObj(h) || h.estimated !== true || h.range !== range) return null;
+  const arrays = [h.clusters, h.times, h.prices, h.cells, h.closes, h.assumptions];
+  if (!arrays.every(Array.isArray)) return null;
+  if (![h.rowStep, h.maxUsd, h.markPx, h.longUsd, h.shortUsd].every(finite)) return null;
+  const times = h.times as unknown[];
+  if (times.length === 0 || (h.closes as unknown[]).length !== times.length || (h.prices as unknown[]).length === 0) return null;
+
+  let extras: LiqExtras | null = null;
+  if (isObj(body.extras)) {
+    const r = body.extras.accountRatio;
+    const oi = body.extras.openInterestUsd;
+    const oiWhat = body.extras.openInterestWhat;
+    const oiOk = finite(oi) && oi > 0 && typeof oiWhat === "string" && oiWhat !== "";
+    extras = {
+      accountRatio:
+        isObj(r) && finite(r.long) && finite(r.short) && typeof r.what === "string" && r.what !== ""
+          ? { long: r.long, short: r.short, what: r.what }
+          : null,
+      openInterestUsd: oiOk ? oi : null,
+      openInterestWhat: oiOk ? oiWhat : null,
+    };
+  }
+  return {
+    source: {
+      kind: "coinglass",
+      network: "mainnet",
+      label: s.label,
+      fallbackReason: null,
+      // Only ever an https link: the card puts it in an href.
+      ...(typeof s.url === "string" && s.url.startsWith("https://") ? { url: s.url } : {}),
+    },
+    heat: h as unknown as LiquidationHeat,
+    extras,
+  };
+}
+
+/** Never rejects. Resolves null only when `signal` was aborted (the selection
+ *  changed or the card unmounted) — that reply is nobody's any more. */
+async function askRoute(coin: string, exchange: LiqExchange, range: LiqRange, signal: AbortSignal): Promise<Remote | null> {
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  signal.addEventListener("abort", stop);
+  const timer = setTimeout(stop, REMOTE_TIMEOUT_MS);
+  try {
+    const qs = new URLSearchParams({ coin, exchange, range });
+    const res = await fetch(`/api/max-ai/liquidations?${qs.toString()}`, { signal: ctl.signal, cache: "no-store" });
+    if (!res.ok) return { source: UNREACHABLE, heat: null, extras: null };
+    return readReply(await res.json(), range) ?? { source: UNREACHABLE, heat: null, extras: null };
+  } catch {
+    return signal.aborted ? null : { source: UNREACHABLE, heat: null, extras: null };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+// ── Margin tiers ─────────────────────────────────────────────────────────────
+// Same policy as useLiquidationMap (venue configuration: one request per table
+// for the life of the page, a failure evicted so a retry asks again). Kept as
+// this hook's own cache because that file's is private to it.
+const tiersCache = new Map<number, Promise<MarginTier[]>>();
+function loadTiers(id: number): Promise<MarginTier[]> {
+  let p = tiersCache.get(id);
+  if (!p) {
+    p = fetchMarginTiers(id);
+    p.catch(() => tiersCache.delete(id));
+    tiersCache.set(id, p);
+  }
+  return p;
+}
+/** The info endpoint fails transiently; bounded so a table that truly does
+ *  not exist settles on "unavailable" instead of polling forever. */
+const TIER_RETRIES = 2;
+const TIER_RETRY_MS = 4000;
+
+// ── Candles ──────────────────────────────────────────────────────────────────
+/** Closed candles per coin + range, so toggling back to a range already seen
+ *  is instant. Only successful loads are stored. */
+const candleCache = new Map<string, { bars: Bar[]; at: number }>();
+const keyOf = (coin: string, range: LiqRange) => `${coin}:${range}`;
+/** The shortest candle here is 15 minutes; five minutes keeps the newest
+ *  closed one in without polling. */
+const REFRESH_MS = 5 * 60_000;
+/** A FIRST load that fails is asked for again on a short timer, like the
+ *  tiers: the info endpoint fails transiently, and without this one dropped
+ *  request left the range "unavailable" until the five-minute refresh.
+ *  Bounded, so a coin with no candles settles instead of polling. */
+const CANDLE_RETRIES = 2;
+const CANDLE_RETRY_MS = 4000;
+
+/** Mark and open interest tick several times a second and the grid does not
+ *  meaningfully change inside these drifts, so the model is only re-run once
+ *  a reading has moved this far from the one the current grid was built on. */
+const MARK_DRIFT = 0.0005; // 0.05%
+const OI_DRIFT = 0.001; // 0.1%
+const drifted = (now: number, then: number, by: number) => Math.abs(now - then) > Math.abs(then) * by;
+
+/** The readings the current grid is built on — values the venue actually
+ *  sent, never a rounded stand-in, because the card prints the mark. */
+interface Snapshot {
+  coin: string;
+  markPx: number;
+  /** Base units, one-sided. */
+  openInterest: number;
+}
+
+export function useLiquidationHeat(
+  market: PerpMarket | null,
+  opts?: {
+    /** Allow `heat` to be CoinGlass's map when CoinGlass serves the
+     *  selection. Pass true ONLY when everything that reads `heat` also reads
+     *  `source` and labels it (the heat-map card does); anything else — the
+     *  liquidation cue card, which prints dollar totals as Sigma's estimate —
+     *  must read `estimate` instead. Off by default, so a caller that knows
+     *  nothing of sources can never be handed real-market prices and
+     *  non-dollar sizes under a "Sigma estimate" label. The route is asked
+     *  either way: the selector and the fallback notice work without it. */
+    outsideHeat?: boolean;
+  }
+): {
+  heat: LiquidationHeat | null;
+  range: LiqRange;
+  onRange: (r: LiqRange) => void;
+  state: "loading" | "ready" | "unavailable";
+  exchange: LiqExchange;
+  onExchange: (e: LiqExchange) => void;
+  /** What `heat` actually is. Always set; carries the reason on a fallback. */
+  source: LiqSource;
+  /** The outside figures. Non-null only when CoinGlass is the source. */
+  extras: LiqExtras | null;
+  /** Sigma's own estimate from Hyperliquid testnet for this coin and range,
+   *  whatever `heat` is and whichever exchange is picked. Never CoinGlass
+   *  data: this is what a consumer that does not print `source` reads. */
+  estimate: { heat: LiquidationHeat | null; state: "loading" | "ready" | "unavailable" };
+} {
+  const outsideHeat = opts?.outsideHeat === true;
+  const range = useSyncExternalStore(rangeStore.subscribe, rangeStore.read, rangeStore.server);
+  const onRange = useCallback((r: LiqRange) => {
+    if (isRange(r)) rangeStore.write(r);
+  }, []);
+  const exchange = useSyncExternalStore(exchangeStore.subscribe, exchangeStore.read, exchangeStore.server);
+  const onExchange = useCallback((e: LiqExchange) => {
+    if (isExchange(e)) exchangeStore.write(e);
+  }, []);
+
+  const coin = market?.coin ?? null;
+  const key = coin === null ? null : keyOf(coin, range);
+
+  // `bars: null` = the first request for that coin + range failed.
+  const [fetched, setFetched] = useState<{ key: string; bars: Bar[] | null } | null>(null);
+  useEffect(() => {
+    if (coin === null) return;
+    const k = keyOf(coin, range);
+    const spec = HEAT_CANDLES[range];
+    const ctl = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const load = (retriesLeft = 0) =>
+      fetchCandles(coin, spec.interval, spec.count, ctl.signal)
+        .then((bars) => {
+          if (ctl.signal.aborted) return;
+          // Closed candles only: the one still forming would move the weights
+          // (and the newest column) on every trade.
+          const nowS = Date.now() / 1000;
+          const step = spec.seconds / spec.count;
+          const closed = bars.filter((b) => b.time + step <= nowS);
+          candleCache.set(k, { bars: closed, at: Date.now() });
+          setFetched({ key: k, bars: closed });
+        })
+        .catch(() => {
+          if (ctl.signal.aborted) return;
+          // A failed refresh keeps the last good set; only a range that has
+          // never loaded is "unavailable" — and only once its retries are
+          // spent (until then the range still reads as loading).
+          const kept = candleCache.get(k);
+          if (kept) setFetched({ key: k, bars: kept.bars });
+          else if (retriesLeft > 0) {
+            clearTimeout(retry);
+            retry = setTimeout(() => load(retriesLeft - 1), CANDLE_RETRY_MS);
+          } else setFetched({ key: k, bars: null });
+        });
+    // A range seen moments ago is not asked for again on every toggle.
+    const cached = candleCache.get(k);
+    if (!cached || Date.now() - cached.at >= REFRESH_MS) load(CANDLE_RETRIES);
+    const id = setInterval(() => load(), REFRESH_MS);
+    return () => {
+      ctl.abort();
+      clearInterval(id);
+      clearTimeout(retry);
+    };
+  }, [coin, range]);
+
+  // Strictly this coin + range: state from another range is never shown under
+  // this one. The cache is only ever filled by the effect above, so it is
+  // empty on the server and at hydration. undefined = loading; null = failed.
+  const bars: Bar[] | null | undefined =
+    key === null ? undefined : fetched !== null && fetched.key === key ? fetched.bars : candleCache.get(key)?.bars;
+
+  const tableId = market?.marginTableId ?? null;
+  // `tiers: null` = the request for that id failed, retries included.
+  const [loaded, setLoaded] = useState<{ id: number; tiers: MarginTier[] | null } | null>(null);
+  useEffect(() => {
+    if (tableId === null) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (retriesLeft: number) => {
+      loadTiers(tableId)
+        .then((tiers) => {
+          if (live) setLoaded({ id: tableId, tiers });
+        })
+        .catch(() => {
+          if (!live) return;
+          if (retriesLeft > 0) timer = setTimeout(() => attempt(retriesLeft - 1), TIER_RETRY_MS);
+          else setLoaded({ id: tableId, tiers: null });
+        });
+    };
+    attempt(TIER_RETRIES);
+    return () => {
+      live = false;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [tableId]);
+  // Keyed by id so a market switch never pairs one market's price with the
+  // previous market's tiers. undefined = still loading (or retrying).
+  const tiers = loaded !== null && loaded.id === tableId ? loaded.tiers : undefined;
+
+  // PerpMarket.openInterest is USD (contracts × mark); the model takes base units.
+  const liveMark = market?.markPx ?? 0;
+  const liveOi = market && liveMark > 0 ? market.openInterest / liveMark : 0;
+  const usable = market !== null && Number.isFinite(liveMark) && liveMark > 0 && Number.isFinite(liveOi);
+
+  // Hysteresis on the real readings (React's "adjust state while rendering"
+  // pattern — it converges because the replacement equals the live reading),
+  // so a tick does not rebuild a 48 × 36 grid and repaint the canvas.
+  const [held, setHeld] = useState<Snapshot | null>(null);
+  let snap = held;
+  if (!usable || coin === null) {
+    if (held !== null) {
+      snap = null;
+      setHeld(null);
+    }
+  } else if (
+    held === null ||
+    held.coin !== coin ||
+    drifted(liveMark, held.markPx, MARK_DRIFT) ||
+    drifted(liveOi, held.openInterest, OI_DRIFT)
+  ) {
+    snap = { coin, markPx: liveMark, openInterest: liveOi };
+    setHeld(snap);
+  }
+
+  const maxLeverage = market?.maxLeverage ?? 0;
+  const snapMark = snap?.markPx ?? 0;
+  const snapOi = snap?.openInterest ?? 0;
+
+  const heat = useMemo(
+    () =>
+      tiers && bars
+        ? buildLiquidationHeat({ bars, range, markPx: snapMark, openInterest: snapOi, maxLeverage, marginTiers: tiers })
+        : null,
+    [bars, range, snapMark, snapOi, maxLeverage, tiers]
+  );
+
+  // The estimate's own state — unchanged, and now the fallback path.
+  const localState: "loading" | "ready" | "unavailable" =
+    !market || tiers === undefined || bars === undefined
+      ? "loading"
+      : tiers === null || bars === null
+        ? "unavailable"
+        : heat
+          ? "ready"
+          : "unavailable";
+
+  // ── The outside source for this coin + exchange + range ────────────────────
+  const askable = coin !== null && PLAIN_COIN.test(coin);
+  const [answered, setAnswered] = useState<{ key: string; reply: Remote } | null>(null);
+  useEffect(() => {
+    if (coin === null || !PLAIN_COIN.test(coin)) return;
+    const k = remoteKey(coin, exchange, range);
+    const ctl = new AbortController();
+    // One request at a time: a slow answer is not joined by the next tick's.
+    let busy = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let retriesLeft = REMOTE_RETRIES;
+    const ask = () => {
+      if (busy) return;
+      busy = true;
+      void askRoute(coin, exchange, range, ctl.signal).then((reply) => {
+        busy = false;
+        // Aborted = the selection changed or the card is gone: the reply is
+        // for something no longer on screen and is dropped.
+        if (reply === null || ctl.signal.aborted) return;
+        setAnswered({ key: k, reply });
+        if (reply.source.fallbackReason === UNREACHABLE_REASON) {
+          // Our own failure to reach the route says nothing about CoinGlass.
+          // It is shown (with its reason) but not remembered, and asked
+          // again shortly rather than left standing until the next minute.
+          remoteCache.delete(k);
+          if (retriesLeft > 0) {
+            retriesLeft -= 1;
+            clearTimeout(retry);
+            retry = setTimeout(ask, REMOTE_RETRY_MS);
+          }
+          return;
+        }
+        retriesLeft = REMOTE_RETRIES;
+        notConnected = reply.source.fallbackReason === NOT_CONNECTED ? reply : null;
+        remoteCache.delete(k);
+        remoteCache.set(k, { reply, at: Date.now() });
+        if (remoteCache.size > REMOTE_CACHE_MAX) remoteCache.delete(remoteCache.keys().next().value as string);
+      });
+    };
+    // A selection answered moments ago is not asked about again on every toggle.
+    const kept = remoteCache.get(k);
+    if (!kept || Date.now() - kept.at >= REMOTE_REFRESH_MS) ask();
+    const id = setInterval(ask, REMOTE_REFRESH_MS);
+    return () => {
+      ctl.abort();
+      clearInterval(id);
+      clearTimeout(retry);
+      // A CoinGlass picture is not remembered once its selection is left: on
+      // return it could be minutes old and would pass for current. A fallback
+      // reason is kept — it holds no market data, and the re-ask corrects it.
+      if (remoteCache.get(k)?.reply.source.kind === "coinglass") remoteCache.delete(k);
+    };
+  }, [coin, exchange, range]);
+
+  // Strictly this selection's reply. Like the candle cache, `remoteCache` is
+  // only ever filled by the effect above, so it is empty on the server and at
+  // hydration.
+  const rk = coin === null ? null : remoteKey(coin, exchange, range);
+  const reply: Remote | undefined =
+    rk === null || !askable
+      ? undefined
+      : answered !== null && answered.key === rk
+        ? answered.reply
+        : (remoteCache.get(rk)?.reply ?? notConnected ?? undefined);
+
+  // `estimate` is the same on every path: Sigma's own, never CoinGlass's.
+  const base = { range, onRange, exchange, onExchange, estimate: { heat, state: localState } };
+  if (!market || coin === null) return { ...base, heat, state: localState, source: PLAIN_ESTIMATE, extras: null };
+  if (!askable) {
+    return {
+      ...base,
+      heat,
+      state: localState,
+      source: estimateBecause(`CoinGlass was not asked: ${coin} is not a plain coin symbol`),
+      extras: null,
+    };
+  }
+  // Nothing is known for this selection yet. A caller that will draw
+  // CoinGlass's map gets no picture, rather than the testnet estimate flashing
+  // up and then being swapped for real-market data; a caller that only ever
+  // draws the estimate keeps it, as it did before there was an outside source.
+  if (reply === undefined) {
+    return outsideHeat
+      ? { ...base, heat: null, state: "loading", source: CHECKING, extras: null }
+      : { ...base, heat, state: localState, source: PLAIN_ESTIMATE, extras: null };
+  }
+  if (reply.source.kind === "coinglass" && reply.heat !== null) {
+    if (outsideHeat) return { ...base, heat: reply.heat, state: "ready", source: reply.source, extras: reply.extras };
+    // Served, but this caller cannot label it: the estimate, and the reason.
+    return { ...base, heat, state: localState, source: NOT_SHOWN, extras: null };
+  }
+  // CoinGlass is not serving this selection: the one estimate there is —
+  // Hyperliquid testnet, whichever exchange was picked — with the reason.
+  return { ...base, heat, state: localState, source: reply.source, extras: null };
+}

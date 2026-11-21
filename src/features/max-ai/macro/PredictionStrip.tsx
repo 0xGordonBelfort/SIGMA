@@ -1,0 +1,225 @@
+"use client";
+// The sentiment strip of the catalysts area: the two or three most relevant
+// macro prediction markets, each with its odds, its 24-hour move and a small
+// chart of the odds over that day, and one toggle for the rest.
+// It describes what traders on those markets are paying. It must never read
+// as a forecast or an instruction, never draw a chart or a change the feed
+// did not carry, never page or scroll without end (the "more" list is a
+// fixed-height box holding whatever is left of the feed's twelve, nine or
+// ten rows), and never read the clock or
+// storage during render — every string here comes from the feed.
+import { useId, useState } from "react";
+import { ArrowDown, ArrowUp, ChevronDown, Minus } from "lucide-react";
+import { cn } from "../host";
+import { COLUMN_WELL as WELL } from "../../perps/columnTheme";
+import { COLOR, MICRO } from "../tokens";
+
+// The house ROW hover on the right column's warm charcoal (perps/columnTheme.ts,
+// COLUMN.tile): this strip sits in that column, not on the green-black.
+const ROW_HOVER = "transition-colors duration-150 hover:bg-[#1e221e]";
+import type { PredictionFeed, PredictionMarket } from "../core/analysisTypes";
+import type { MacroState } from "./useMacro";
+
+const TOP = 3;
+/** The feed is capped at twelve upstream; the same number bounds this
+ *  component so nothing it is handed can make the list longer. */
+const MAX_SHOWN = 12;
+const NOTE = "text-[11px] leading-snug text-[#8b938b]";
+const SPARK_W = 56;
+const SPARK_H = 22;
+/** The chart's vertical span is never less than this many points of odds,
+ *  so a market that barely moved draws flat instead of a magnified wobble. */
+const SPARK_MIN_SPAN = 0.04;
+
+/** "<1%", "88%", ">99%". Whole percents: the venue quotes in ticks, and a
+ *  decimal here would claim more than a last trade says. */
+const oddsText = (p: number) => {
+  const pct = p * 100;
+  return pct < 1 ? "<1%" : pct > 99 ? ">99%" : `${Math.round(pct)}%`;
+};
+
+function Sparkline({ history }: { history: number[] }) {
+  const lo = Math.min(...history);
+  const hi = Math.max(...history);
+  const span = Math.max(hi - lo, SPARK_MIN_SPAN);
+  const mid = (hi + lo) / 2;
+  const pad = 2;
+  const points = history
+    .map((p, i) => {
+      const x = pad + (i / (history.length - 1)) * (SPARK_W - pad * 2);
+      const y = pad + (1 - (p - (mid - span / 2)) / span) * (SPARK_H - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  return (
+    <svg
+      width={SPARK_W}
+      height={SPARK_H}
+      viewBox={`0 0 ${SPARK_W} ${SPARK_H}`}
+      role="img"
+      aria-label={`Odds over the last 24 hours: from ${oddsText(history[0])} to ${oddsText(history[history.length - 1])}`}
+      className="shrink-0"
+    >
+      {/* Green whatever the direction, as the founder asked; the arrow and
+          the signed number beside it carry the direction. */}
+      <polyline
+        points={points}
+        fill="none"
+        stroke={COLOR.up}
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function Change({ pts }: { pts: number | null }) {
+  if (pts === null) return <span className="shrink-0 text-[10px] text-[#646c64]">24h change not available</span>;
+  // Direction is read from the rounded figure, so "0.0" never carries an
+  // arrow. Told three ways (arrow, sign, a word for screen readers); colour
+  // only repeats it.
+  const shown = Math.round(pts * 10) / 10;
+  const dir = shown > 0 ? "up" : shown < 0 ? "down" : "flat";
+  const Arrow = dir === "up" ? ArrowUp : dir === "down" ? ArrowDown : Minus;
+  const color = dir === "up" ? COLOR.up : dir === "down" ? COLOR.rose : COLOR.muted;
+  return (
+    <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-bold tabular-nums" style={{ color }}>
+      <Arrow className="h-3 w-3 shrink-0" aria-hidden />
+      <span className="sr-only">{dir === "flat" ? "flat, " : `${dir} `}</span>
+      {shown > 0 ? "+" : shown < 0 ? "−" : ""}
+      {Math.abs(shown).toFixed(1)} pts
+      <span className="sr-only"> in 24 hours</span>
+    </span>
+  );
+}
+
+function Row({ m }: { m: PredictionMarket }) {
+  return (
+    <li>
+      <a
+        href={m.url}
+        target="_blank"
+        rel="noreferrer"
+        className={cn(
+          "flex items-center gap-2 px-2.5 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white",
+          ROW_HOVER
+        )}
+      >
+        <span className="min-w-0 flex-1">
+          <span className="line-clamp-2 break-words text-[12px] font-bold leading-snug text-white" title={m.question}>
+            {m.question}
+          </span>
+          <span className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+            <span className="min-w-0 max-w-full truncate text-[11px] text-[#c9d1c9]" title={m.outcome}>
+              {m.outcome}
+            </span>
+            {/* The word matters: a named outcome can itself be a percentage
+                ("3.7%"), and two bare percentages side by side do not say
+                which one is the odds. */}
+            <span className="flex shrink-0 items-baseline gap-1">
+              <span className="text-[10px] font-semibold text-[#8b938b]">odds</span>
+              <span className="text-[12px] font-extrabold tabular-nums text-white">{oddsText(m.probability)}</span>
+            </span>
+            <Change pts={m.changePts24h} />
+          </span>
+        </span>
+        {/* Two points make a line; fewer is no chart, never a flat one. */}
+        {m.history.length >= 2 && <Sparkline history={m.history} />}
+        <span className="sr-only">Opens the market on Polymarket in a new tab</span>
+      </a>
+    </li>
+  );
+}
+
+export function PredictionStrip({
+  predictions,
+  state,
+  className,
+}: {
+  /** The macro feed's prediction block. null or undefined: not connected. */
+  predictions: PredictionFeed | null | undefined;
+  state: MacroState;
+  className?: string;
+}) {
+  const [more, setMore] = useState(false);
+  const listId = useId();
+  const markets = predictions?.markets ?? [];
+  // Three up front; two when the third has no chart to show, so the strip
+  // never ends on a row that looks unfinished.
+  const third = markets[TOP - 1];
+  const topCount = third && third.history.length < 2 ? TOP - 1 : TOP;
+  const top = markets.slice(0, topCount);
+  // Everything else up to the cap: with two up front that is ten, so the
+  // twelfth market is not silently dropped.
+  const rest = markets.slice(topCount, MAX_SHOWN);
+
+  return (
+    <div className={cn("min-w-0", className)}>
+      <div className="flex items-baseline justify-between gap-2">
+        <h3 className={MICRO}>Prediction markets</h3>
+        <p className="shrink-0 text-[10px] font-semibold text-[#8b938b]">via Polymarket</p>
+      </div>
+
+      {!predictions ? (
+        <p className={cn(NOTE, "mt-1.5 animate-sigma-overlay-in")}>
+          {state === "loading"
+            ? "Loading prediction markets."
+            : "Prediction markets are not connected right now. No odds are shown."}
+        </p>
+      ) : markets.length === 0 ? (
+        <p className={cn(NOTE, "mt-1.5 animate-sigma-overlay-in")}>No macro prediction markets are active right now.</p>
+      ) : (
+        <div className="mt-1.5 animate-sigma-overlay-in">
+          <ul className={cn(WELL, "divide-y divide-[#232723] overflow-hidden bg-[#0e100e]")}>
+            {top.map((m) => (
+              <Row key={m.id} m={m} />
+            ))}
+          </ul>
+
+          {rest.length > 0 && (
+            <>
+              <button
+                type="button"
+                aria-expanded={more}
+                aria-controls={listId}
+                onClick={() => setMore((v) => !v)}
+                className="mt-1.5 flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1 text-left text-[11px] font-semibold text-[#c9d1c9] hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <span className="tabular-nums">More markets ({rest.length})</span>
+                <ChevronDown
+                  size={13}
+                  className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", more && "rotate-180")}
+                  aria-hidden
+                />
+              </button>
+              {more && (
+                // A fixed-height box that scrolls inside itself: the whole
+                // remainder is here, there is nothing further to load.
+                <ul
+                  id={listId}
+                  className={cn(
+                    WELL,
+                    "mt-1 max-h-[212px] animate-sigma-overlay-in divide-y divide-[#232723] overflow-y-auto overflow-x-hidden bg-[#0e100e]"
+                  )}
+                >
+                  {rest.map((m) => (
+                    <Row key={m.id} m={m} />
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      <p className="mt-1.5 text-[10px] leading-snug text-[#8b938b]">
+        Odds are what traders on that market are paying, not a forecast by Sigma.
+        {predictions && markets.length > 0 ? ` ${predictions.note}` : ""}
+      </p>
+      {state === "error" && predictions && (
+        <p className="mt-0.5 text-[10px] leading-snug text-[#8b938b]">The last refresh failed. Showing the previous read.</p>
+      )}
+    </div>
+  );
+}
