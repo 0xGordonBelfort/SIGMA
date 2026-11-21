@@ -4,8 +4,8 @@
 // selected range (24H / 1W / 1M). Always visible, top to bottom: the ticker
 // being analysed (when the caller names it), the header,
 // the source line (and its amber fallback notice), the headline (the long and
-// short liquidation figures large, their ratio in words small and grey
-// under them), a simplified map (one bar per cluster — price up the
+// short liquidation figures large, their ratio as one plain sentence, small
+// and grey, under them), a simplified map (one bar per cluster — price up the
 // side, time left to right, a translucent fill and a solid edge whose
 // strength follows notional) and a one-line reading
 // of the highlighted group. Folded behind ONE disclosure, "Clusters and
@@ -77,7 +77,7 @@ import {
   HEAT_MAX_CLUSTERS_PER_SIDE,
   clusterCoverage,
   describeLiquidationHeat,
-  ratioWords,
+  liquidationBiasSentence,
 } from "./liquidationHeat";
 
 const NO_FEED =
@@ -864,7 +864,9 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
   const nearAbove = above[0];
   const nearBelow = below[0];
   // The same words the headline prints, so the two cannot disagree.
-  const ratioSaid = ratioWords(heat) ?? "not available";
+  // The unit clause belongs to a ratio; with no sentence there is nothing for
+  // it to qualify, and "not available, by estimated…" is not a sentence.
+  const biasWords = liquidationBiasSentence(heat, formatSize);
   // CoinGlass's sizes are intensity, not notional, and its map does not say a
   // level was "reached" — the same care as the visible text, for a reader who
   // hears this instead of seeing it.
@@ -874,7 +876,7 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
         ? "brighter bars have more of CoinGlass's model intensity, dashed outlines are groups gone from the newest column"
         : "brighter bars hold more estimated notional, dashed outlines are groups price already reached"
     }, the solid line is the closing price and the dashed line is the mark at ${axisPrice(heat.markPx)}.`,
-    `Estimated liquidation ${outside ? "intensity" : "notional"}, long side against short side: ${ratioSaid}.`,
+    biasWords ? `${biasWords}, by estimated liquidation ${outside ? "intensity" : "notional"}.` : "Liquidation bias not available.",
     `Estimated long liquidations ${formatSize(heat.longUsd)}, estimated short liquidations ${formatSize(heat.shortUsd)}.`,
     nearBelow
       ? `Nearest standing estimated group below price: ${axisPrice(nearBelow.price)}, estimated ${formatSize(nearBelow.usd)}.`
@@ -1137,8 +1139,9 @@ function SideFigure({ figure, word, side }: { figure: string; word: string; side
 }
 
 /** The headline: the two liquidation figures for the heat in hand — longs
- *  first, shorts second, large — then their ratio in words, small and grey,
- *  on its own line under them, then a caption naming what they are and the
+ *  first, shorts second, large — then their ratio as one plain sentence
+ *  ("Liquidation bias is 2 to 1 toward longs"), small and grey, on its own
+ *  line under them, then a caption naming what they are and the
  *  range, then the same two numbers as a proportional bar: longs on the left
  *  in green, shorts on the right in red, each a translucent fill inside a
  *  solid edge like the bars on the map.
@@ -1147,9 +1150,10 @@ function SideFigure({ figure, word, side }: { figure: string; word: string; side
  *  on each render, a new range is a new heat, so 24H / 1W / 1M each print
  *  their own numbers and nothing can show a previous range's.
  *
- *  The ratio ALWAYS has its own line (never beside the figures): two large
- *  figures fill a 280px column, and a ratio that sat beside them at one width
- *  and under them at another would change the card's height. Every line here
+ *  The sentence ALWAYS has its own line (never beside the figures): two
+ *  large figures fill a 280px column, and a sentence that sat beside them at
+ *  one width and under them at another would change the card's height. The
+ *  line is there, at its set height, with no heat too. Every line here
  *  has a set height, so the block is the same size for every range, exchange
  *  and state; `heat` null keeps it.
  *
@@ -1158,10 +1162,12 @@ function SideFigure({ figure, word, side }: { figure: string; word: string; side
  *  estimated" inside the disclosure are what say the figures are a model, and
  *  neither may be removed. It must never print a currency sign on CoinGlass's
  *  sizes (the SizeFormat context decides), never a ratio worked out here (the
- *  words come from ratioWords), and never a figure when there is no heat. */
+ *  sentence comes from liquidationBiasSentence), and never a figure when there is no heat. */
 function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqRange }) {
   const formatSize = useContext(SizeFormat);
-  const words = heat ? ratioWords(heat) : null;
+  // The formatter goes in so the sentence never names a larger side under
+  // two figures that print the same (see liquidationBiasSentence).
+  const words = heat ? liquidationBiasSentence(heat, formatSize) : null;
   const total = heat ? heat.longUsd + heat.shortUsd : 0;
   // Each side that holds anything keeps a visible sliver of the bar.
   const longPct = heat && total > 0 ? (heat.longUsd <= 0 ? 0 : heat.shortUsd <= 0 ? 100 : Math.min(97, Math.max(3, (heat.longUsd / total) * 100))) : 50;
@@ -1170,7 +1176,7 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
   const what = outside ? "Model intensity, not dollars" : "Liquidation levels";
   // The bar is a picture of the same two numbers, so its name states both.
   const barName = heat
-    ? `${outside ? "Liquidation levels by CoinGlass's model intensity (not a dollar amount)" : "Liquidation levels"} over ${rangeLong(range)}: ${formatSize(heat.longUsd)} longs against ${formatSize(heat.shortUsd)} shorts${words ? `, ${words}` : ""}. A model, not positions.`
+    ? `${outside ? "Liquidation levels by CoinGlass's model intensity (not a dollar amount)" : "Liquidation levels"} over ${rangeLong(range)}: ${formatSize(heat.longUsd)} longs against ${formatSize(heat.shortUsd)} shorts${words ? `. ${words}` : ""}. A model, not positions.`
     : "Liquidation levels not available yet.";
   return (
     <div>
@@ -1191,13 +1197,14 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
           </>
         )}
       </p>
-      <p className="h-4 truncate text-[11px] leading-4 tabular-nums text-[#8b938b]">
-        {words !== null && (
-          <>
-            <span className="sr-only">Longs to shorts: </span>
-            {words}
-          </>
-        )}
+      {/* The longest sentence ("…is more than 50 to 1 toward shorts") is
+          272px wide at 11px and the line is 254px in a 280px column, where
+          truncating would cut the side's name — the one word that matters.
+          So the text eases to 10px as the line narrows (11px from 282px up; about 4px spare at 254px)
+          instead of the line growing: its height is set, with or without a
+          sentence, so the card is the same height in every state. */}
+      <p className="h-4 overflow-hidden whitespace-nowrap leading-4 tabular-nums text-[#8b938b] [container-type:inline-size]">
+        <span className="block truncate [font-size:clamp(10px,3.9cqw,11px)]">{words}</span>
       </p>
       <p className="h-[14px] truncate text-[10px] leading-[14px] text-[#8b938b]">
         {what} · {rangeShort(range)}

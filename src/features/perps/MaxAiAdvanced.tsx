@@ -122,7 +122,10 @@ const LEAN_BADGE: Record<Lean, { word: string; spoken: string; className: string
 /** The Max AI switch: its name, then the track. In a narrow column the side
  *  cell (76px at a 280px column) is narrower than the two side by side, so
  *  the name sits above the track there instead of spilling out of the cell. */
-const SWITCH_ROW = "group inline-flex h-7 max-w-full items-center gap-1 rounded-lg px-0.5";
+// `max-lg:`: under the tab grid's breakpoint the row is used by touch, so the
+// emblem, this switch and the section headers are at least 40px tall there.
+// Desktop sizes are untouched.
+const SWITCH_ROW = "group inline-flex h-7 max-w-full items-center gap-1 rounded-lg px-0.5 max-lg:min-h-10";
 const SWITCH_STACKED = "h-auto flex-col gap-0.5 py-0.5";
 
 /** The height the badge and its caption take, kept when there is no badge so
@@ -186,7 +189,7 @@ export function MaxAiTopRow({
       <div ref={rowRef} className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
         {/* LEFT: the risk emblem. Its panel is placed against this cell. */}
         <div className="flex min-w-0 items-center justify-center self-stretch">
-          {live && <RiskEmblem result={result} />}
+          {live && <RiskEmblem result={result} className="max-lg:h-10 max-lg:w-10" />}
         </div>
 
         {/* CENTRE: the wheel. */}
@@ -315,8 +318,11 @@ export function MaxAiTopRow({
         </p>
       )}
 
-      {/* Collapses or reopens the advanced section while Max AI stays on. */}
-      {live && (
+      {/* Collapses or reopens the advanced section while Max AI stays on.
+          Under the tab grid's breakpoint it is pressed by touch and is the
+          control that reveals (and scrolls to) the card further down, so it
+          is 40px tall there. */}
+      {live ? (
         <div className="mt-1 flex justify-center">
           <button
             type="button"
@@ -324,7 +330,7 @@ export function MaxAiTopRow({
             aria-controls={advancedOpen ? controlsId : undefined}
             onClick={onAdvancedToggle}
             className={cn(
-              "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white",
+              "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white max-lg:h-10",
               FOCUS_RING
             )}
           >
@@ -336,6 +342,13 @@ export function MaxAiTopRow({
             />
           </button>
         </div>
+      ) : (
+        // Max AI off, for a subscriber, in the single column: the chevron's
+        // row is kept as empty space, so switching Max AI off and on does not
+        // move the fields, Trade or the size chips below (the advanced area is
+        // not in the ticket there, so this row was the only thing that did).
+        // Not shown at desktop widths, where the row never had a slot.
+        subscribed && <div aria-hidden className="mt-1 hidden h-10 max-lg:block" />
       )}
     </div>
   );
@@ -377,7 +390,10 @@ function Section({
           aria-expanded={open}
           aria-controls={open ? bodyId : undefined}
           onClick={onToggle}
-          className={cn("block w-full min-w-0 rounded-md py-2 text-left", FOCUS_RING)}
+          className={cn(
+            "block w-full min-w-0 rounded-md py-2 text-left max-lg:flex max-lg:min-h-10 max-lg:flex-col max-lg:justify-center",
+            FOCUS_RING
+          )}
         >
           <span className="flex items-center justify-between gap-2">
             <span className={cn(MICRO, "min-w-0 truncate text-[#c9d1c9]")}>{title}</span>

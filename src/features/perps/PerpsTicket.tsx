@@ -35,6 +35,10 @@
 // inside itself (browser scroll anchoring is not relied on: Safari has none),
 // the high-risk notice has a FIXED-HEIGHT slot whose presence does not depend
 // on the size, and the "rounds to" line always holds three lines of space.
+// SINGLE COLUMN (under the tab grid's `lg`): the advanced section is not above
+// Trade at all — the tab hands over `advancedHost`, a card after the order
+// book, and the SAME single instance is portalled into it at natural height.
+// Nothing it does can move Trade there, so it needs no fixed height.
 // With `maxAiSubscribed` false it must render NO Max AI output at all (no
 // percentage, no badge, no emblem, no checks, no advanced section) while the
 // controls, Trade, the chips and the result line work exactly as for a
@@ -42,6 +46,7 @@
 // User-facing copy here never names the venue; it does say "test network".
 // Surfaces are the right column's warm charcoal (columnTheme.ts).
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { PILL_OFF } from "@/features/max-ai/tokens";
@@ -249,8 +254,16 @@ export function usePerpsAnalysis({
   const heat = useLiquidationHeat(market, { outsideHeat: true });
   const volume = useVolumeRead(market);
   const read = useMemo(
-    () => readMarket({ bars, liquidation: liquidation.map, detections: patternsChecked ? detections : null }),
-    [bars, liquidation.map, detections, patternsChecked]
+    () =>
+      readMarket({
+        bars,
+        liquidation: liquidation.map,
+        detections: patternsChecked ? detections : null,
+        // The macro feed's sentiment index, when the feed carries one. Null
+        // (feed not loaded, or no index in it) is "no data" to the read.
+        fearGreed: macro.feed?.fearGreed ?? null,
+      }),
+    [bars, liquidation.map, detections, patternsChecked, macro.feed]
   );
   return {
     draft,
@@ -282,6 +295,10 @@ const withoutVenueName = (text: string) =>
  *  reply (an OS double click may be ~500 ms apart). Longer than that, short
  *  enough that a deliberate second order is not held up. */
 const REARM_MS = 800;
+/** How long the single column's cards ignore the pointer after the "Advanced"
+ *  chevron scrolls it (see scrollToAdvanced): longer than the smooth scroll
+ *  (about half a second) and than the gap between the taps of a double tap. */
+const SETTLE_MS = 700;
 
 export function PerpsTicket({
   market,
@@ -291,6 +308,7 @@ export function PerpsTicket({
   analysis,
   maxAiSubscribed = true,
   advanced,
+  advancedHost,
   className,
 }: {
   testnet: Testnet;
@@ -307,6 +325,13 @@ export function PerpsTicket({
   /** What the Max AI switch opens, drawn under the top row. It is mounted
    *  only while open, and never for a non-subscriber or with Max AI off. */
   advanced?: ReactNode;
+  /** Where the advanced section is drawn. Left out (undefined): under the top
+   *  row, in its fixed-height box — the desktop layout. Given: the tab is a
+   *  single column and the section belongs in that element (a card after the
+   *  order book), at natural height; null means the element is not in the DOM
+   *  yet, and the section is then drawn nowhere rather than inline. Either
+   *  way exactly one instance is mounted. */
+  advancedHost?: HTMLElement | null;
   className?: string;
 }) {
   // Closed by default; the stored choice arrives after hydration (never read
@@ -319,6 +344,52 @@ export function PerpsTicket({
   const maxAiLive = maxAiSubscribed && maxAiOn;
   const advancedOpen = maxAiLive && advanced != null && advancedStored;
   const advancedId = useId();
+  const advancedTitleId = useId();
+  const advancedDetached = advancedHost !== undefined;
+  // In the single column the section opens a card further down the page, out
+  // of sight of the chevron that opened it. Opening it FROM THE CHEVRON brings
+  // that card to the top so the reader sees where it went. The request is a
+  // ref set in the click and served in an effect, once the card has content;
+  // nothing else (the Max AI switch, a stored choice, a resize) scrolls.
+  // ORDER SAFETY: that scroll moves the whole column under the finger that
+  // just pressed the chevron — Trade and the size chips pass under it on the
+  // way, and a control of the card comes to rest there — so a double tap could
+  // press something the reader never aimed at. For SETTLE_MS (the scroll and a
+  // double tap's second press both fit in it) the column's cards take no
+  // pointer input: the tab's column reads `data-settling` (PerpsTab.tsx). The
+  // host's parent IS that column. The keyboard is not affected.
+  const scrollToAdvanced = useRef(false);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!scrollToAdvanced.current) return;
+    if (!advancedOpen || !advancedHost) {
+      // Closed again before it could be served: drop the request.
+      if (!advancedOpen) scrollToAdvanced.current = false;
+      return;
+    }
+    scrollToAdvanced.current = false;
+    const column = advancedHost.parentElement;
+    if (column) {
+      column.dataset.settling = "";
+      if (settleTimer.current) clearTimeout(settleTimer.current);
+      settleTimer.current = setTimeout(() => {
+        settleTimer.current = null;
+        delete column.dataset.settling;
+      }, SETTLE_MS);
+    }
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    advancedHost.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
+  }, [advancedOpen, advancedHost]);
+  // The guard must not outlive the ticket (a market switch remounts it) or
+  // the single column (the host goes away at desktop width).
+  useEffect(
+    () => () => {
+      if (settleTimer.current) clearTimeout(settleTimer.current);
+      settleTimer.current = null;
+      if (advancedHost?.parentElement) delete advancedHost.parentElement.dataset.settling;
+    },
+    [advancedHost]
+  );
   const quickBuy = useQuickBuy().settings;
   const [sending, setSending] = useState(false);
   // One click, one order. State updates too late to stop a double click (both
@@ -447,7 +518,10 @@ export function PerpsTicket({
         subscribed={maxAiSubscribed}
         lean={analysis.analysis.read.lean}
         advancedOpen={advancedOpen}
-        onAdvancedToggle={() => setAdvancedOpen(!advancedStored)}
+        onAdvancedToggle={() => {
+          scrollToAdvanced.current = advancedDetached && !advancedStored;
+          setAdvancedOpen(!advancedStored);
+        }}
         // Turning Max AI on opens the advanced section. Turning it off needs
         // no write: the section is closed while Max AI is off.
         onEnabledChange={(on) => {
@@ -498,7 +572,7 @@ export function PerpsTicket({
           sections is laid out against the column's scroller instead, escapes
           this box's clip, and adds thousands of pixels of empty scroll under
           the last card. */}
-      {advancedOpen && (
+      {advancedOpen && !advancedDetached && (
         <div
           id={advancedId}
           role="region"
@@ -512,6 +586,27 @@ export function PerpsTicket({
           {advanced}
         </div>
       )}
+      {/* The same section in the single column: portalled into the tab's host
+          card (after the order book), with a title because it no longer sits
+          under the row that named it. Natural height — nothing but the Signals
+          and automation cards is below it. Still one instance: this branch
+          and the one above are never both taken. */}
+      {advancedOpen &&
+        advancedHost != null &&
+        createPortal(
+          <div
+            id={advancedId}
+            role="region"
+            aria-labelledby={advancedTitleId}
+            className="relative min-w-0 animate-sigma-overlay-in"
+          >
+            <h2 id={advancedTitleId} className={cn(SECTION_TITLE, "pb-3")}>
+              Max AI analysis
+            </h2>
+            {advanced}
+          </div>,
+          advancedHost
+        )}
 
       <div className="mt-3 grid grid-cols-2 gap-2">
         {(["buy", "sell"] as const).map((s) => (
@@ -664,7 +759,8 @@ export function PerpsTicket({
               }
               aria-pressed={picked}
               className={cn(
-                "flex h-7 min-w-0 flex-1 items-center justify-center gap-0.5 rounded-lg bg-green-500/[0.16] px-1 text-[12px] font-bold tabular-nums text-green-300 transition-colors duration-150 hover:bg-green-500/[0.24]",
+                // 40px tall under the tab's `lg`, where they are touch targets.
+                "flex h-7 min-w-0 flex-1 items-center justify-center gap-0.5 rounded-lg bg-green-500/[0.16] px-1 text-[12px] font-bold tabular-nums text-green-300 transition-colors duration-150 hover:bg-green-500/[0.24] max-lg:h-10",
                 FOCUS_RING,
                 // The picked chip is outlined as well as tinted.
                 picked && "bg-green-500/[0.28] shadow-[inset_0_0_0_1px_rgba(134,239,172,0.7)]",

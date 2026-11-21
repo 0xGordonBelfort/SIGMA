@@ -470,19 +470,21 @@ async function main() {
 
   const sum = Object.values(READ_WEIGHTS).reduce((s, w) => s + w, 0);
   check(
-    "weights: the six sum to 100 and liquidation is the largest",
+    "weights: the seven sum to 100 and liquidation is the largest",
     sum === 100 && Object.entries(READ_WEIGHTS).every(([k, w]) => k === "liquidation" || w < READ_WEIGHTS.liquidation) && READ_WEIGHTS.sentiment === 10,
     JSON.stringify(READ_WEIGHTS)
   );
   check(
-    "definition: lists the six weights and says what it is not",
-    ["35", "20", "15", "prediction markets 10", "design choice", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
+    "definition: lists the seven weights and says what it is not",
+    ["30", "20", "15", "prediction markets 10", "design choice", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
     READ_DEFINITION
   );
 
   const without = readMarket(base);
   const sentimentOf = (p: PredictionFeed | null | undefined) => readMarket({ ...base, predictions: p }).factors.find((f) => f.key === "sentiment");
-  check("omitted: without predictions the sixth signal has no data", without.factors.length === 6 && without.factors[5].key === "sentiment" && without.factors[5].lean === null && without.factors[5].weight === 10, `${without.factors[5].lean} — ${without.factors[5].detail}`);
+  // Seven signals since Fear and Greed joined; by weight, prediction markets
+  // are still the sixth row (index 5), ahead of RSI.
+  check("omitted: without predictions the sixth signal has no data", without.factors.length === 7 && without.factors[5].key === "sentiment" && without.factors[5].lean === null && without.factors[5].weight === 10, `${without.factors[5].lean} — ${without.factors[5].detail}`);
   check("omitted: null predictions are the same", sentimentOf(null)?.lean === null, `${sentimentOf(null)?.lean}`);
 
   const up = readMarket({ ...base, predictions: feedOf(pm({})) });
@@ -516,12 +518,12 @@ async function main() {
   );
   check("sentiment: weighted by 24-hour volume, the heavier market decides and is the one named", weighted.lean === "down" && weighted.detail.startsWith("Odds of Yes on “big” rose 2 points"), `${weighted.lean} — ${weighted.detail}`);
 
-  const five = (r: ReturnType<typeof readMarket>) => JSON.stringify(r.factors.filter((f) => f.key !== "sentiment"));
-  const others = { ...without.factors.slice(0, 5) };
+  const rest = (r: ReturnType<typeof readMarket>) => JSON.stringify(r.factors.filter((f) => f.key !== "sentiment"));
+  const others = without.factors.filter((f) => f.key !== "sentiment");
   check(
-    "unchanged: the other five signals are identical with and without predictions",
-    five(without) === five(up) && five(without) === five(readMarket({ ...base, predictions: null })) && Object.keys(others).length === 5,
-    without.factors.slice(0, 5).map((f) => `${f.key} ${f.lean} ${f.weight}`).join(", ")
+    "unchanged: the other six signals are identical with and without predictions",
+    rest(without) === rest(up) && rest(without) === rest(readMarket({ ...base, predictions: null })) && others.length === 6,
+    others.map((f) => `${f.key} ${f.lean} ${f.weight}`).join(", ")
   );
   check("coverage: the sixth signal adds its 10 only when it has data", up.coverage === without.coverage + 10, `${without.coverage} → ${up.coverage}`);
 

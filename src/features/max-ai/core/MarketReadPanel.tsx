@@ -1,5 +1,5 @@
 "use client";
-// The market read, drawn: one headline, a two-way bar, and the six signals
+// The market read, drawn: one headline, a two-way bar, and the seven signals
 // with their weights. Purely descriptive — it sits beside the seven checks
 // and never changes PASS / NO TRADE.
 import { ArrowDown, ArrowUp, Minus } from "lucide-react";

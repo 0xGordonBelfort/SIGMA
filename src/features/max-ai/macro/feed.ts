@@ -1,14 +1,17 @@
 // Server-only assembly of the macro feed: the Fed's calendar, the latest
 // policy-rate statement, ETF and tech share prices read on-chain from
 // Chainlink (chainlink.ts), prediction-market odds on macro questions
-// (polymarket.ts), and the (unconnected) geopolitical slot.
+// (polymarket.ts), the crypto Fear and Greed index (fearGreed.ts), and the
+// (unconnected) geopolitical slot.
 // Read-only public endpoints, cached in memory.
 // It must never throw out of getMacroFeed, never invent a value a source did
 // not return (a failed source is null plus a line in `errors`), never
 // hardcode a rate, and never reach any host but federalreserve.gov and,
-// through chainlink.ts and polymarket.ts, the public hosts those modules name.
+// through chainlink.ts, polymarket.ts and fearGreed.ts, the public hosts
+// those modules name.
 import "server-only";
 import type { MacroEvent, MacroFeed } from "../core/analysisTypes";
+import { readFearGreed } from "./fearGreed";
 import { NOT_CONNECTED_NOTE, buildNote, readChainlinkQuotes, type ChainlinkRead } from "./chainlink";
 import { STATIC_FOMC, mergeFomc, parseFedCalendar, parseTargetRange } from "./fomc";
 import { readPredictionMarkets } from "./polymarket";
@@ -34,6 +37,9 @@ const INDICES_WAIT_MS = 6_000;
 /** The same bound for the prediction-market odds. That reader caches itself
  *  (60 s, 30 s after a failure) and never rejects. */
 const PREDICTIONS_WAIT_MS = 6_000;
+/** The same bound for the Fear and Greed index. That reader caches itself
+ *  (10 minutes, 1 minute after a failure) and never rejects. */
+const FEAR_GREED_WAIT_MS = 6_000;
 /** Events older than this are dropped from the feed; the Fed file goes back years. */
 const RECENT_WINDOW_MS = 35 * 86_400_000;
 
@@ -155,13 +161,14 @@ function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
 export async function getMacroFeed(): Promise<MacroFeed> {
   const errors: string[] = [];
 
-  const [calendar, rate, indicesInTime, predictionsInTime] = await Promise.all([
+  const [calendar, rate, indicesInTime, predictionsInTime, fearGreedInTime] = await Promise.all([
     cached("fed-calendar", FED_TTL_MS, loadFedCalendar),
     cached("fed-rate", FED_TTL_MS, loadRate),
     // A new cache key: a hot reload must not hand this code a value the
     // previous "indices" loader stored in another shape.
     within(cached("chainlink-quotes", INDICES_TTL_MS, loadIndices, INDICES_FAIL_TTL_MS), INDICES_WAIT_MS),
     within(readPredictionMarkets(), PREDICTIONS_WAIT_MS),
+    within(readFearGreed(), FEAR_GREED_WAIT_MS),
   ]);
   // Slow is reported as what it is; no price is shown for it.
   const indices = indicesInTime ?? {
@@ -202,6 +209,17 @@ export async function getMacroFeed(): Promise<MacroFeed> {
     errors.push(...predictionsInTime.errors);
   }
 
+  // The Fear and Greed index: null when it could not be read or is stale,
+  // with the reason in `errors`; never a remembered or made-up number.
+  if (fearGreedInTime === null) {
+    errors.push(
+      `Fear and Greed was still being read after ${FEAR_GREED_WAIT_MS / 1000} seconds; the next refresh picks up the result.`
+    );
+  } else {
+    if (fearGreedInTime.reading === null) errors.push("Fear and Greed is not connected right now.");
+    errors.push(...fearGreedInTime.errors);
+  }
+
   const asOf = Date.now();
   const events = mergeFomc(calendar.value ?? [], STATIC_FOMC).filter((e) => e.at >= asOf - RECENT_WINDOW_MS);
 
@@ -216,5 +234,6 @@ export async function getMacroFeed(): Promise<MacroFeed> {
     geopolitical: { connected: false, note: GEO_NOTE, items: [] },
     errors,
     predictions: predictionsInTime?.feed ?? null,
+    fearGreed: fearGreedInTime?.reading ?? null,
   };
 }

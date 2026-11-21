@@ -1,31 +1,38 @@
-// The market read: six independent signals about the MARKET (not the
+// The market read: seven independent signals about the MARKET (not the
 // ticket), each leaning up, down or neither, combined by weight into one
 // description of current conditions. Liquidation levels carry the most
-// weight. It describes; it never proposes a trade, and it is not a forecast.
+// weight and the Fear and Greed index the second most. It describes; it
+// never proposes a trade, and it is not a forecast.
 //
-// The sixth signal is prediction-market sentiment: odds on macro questions,
-// counted only where a stated rule says which way a move in them leans. It
-// lives here and NOT in the confidence figure on purpose.
+// Two of the signals are outside readings rather than chart maths:
+// prediction-market sentiment (odds on macro questions, counted only where a
+// stated rule says which way a move in them leans) and the crypto Fear and
+// Greed index. They live here and NOT in the confidence figure on purpose.
+//
+// The user's stop loss is NOT a signal here and must not become one: it is
+// risk management, one of the seven checks, and says nothing about the
+// market.
 //
 // It is separate from the seven-check confidence figure, which grades the
 // user's own risk plan. Nothing here changes PASS / NO TRADE.
 import type { Bar, Detection } from "../types";
-import type { LiquidationMap, PredictionFeed, PredictionMarket } from "./analysisTypes";
+import type { FearGreed, LiquidationMap, PredictionFeed, PredictionMarket } from "./analysisTypes";
 import { ema, last, macd, rsi } from "./indicators";
 
 export type Lean = "up" | "down" | "neutral";
 
 export interface ReadFactor {
-  key: "liquidation" | "trend" | "macd" | "pattern" | "rsi" | "sentiment";
+  key: "liquidation" | "feargreed" | "trend" | "macd" | "pattern" | "sentiment" | "rsi";
   label: string;
-  /** Share of the read this signal carries. The six sum to 100. */
+  /** Share of the read this signal carries. The seven sum to 100. */
   weight: number;
   /** null = no data for this signal on this surface; it carries nothing. */
   lean: Lean | null;
   detail: string;
   /** True for anything modelled rather than measured. */
   estimated?: boolean;
-  /** Where an outside reading comes from, shown as a tag ("via Polymarket"). */
+  /** Where an outside reading comes from, shown as a tag ("via Polymarket",
+   *  "via Alternative.me"). */
   source?: string;
 }
 
@@ -39,8 +46,18 @@ export interface MarketRead {
   headline: string;
 }
 
-/** Liquidation levels are the heaviest single signal by design. */
-export const READ_WEIGHTS = { liquidation: 35, trend: 20, macd: 15, pattern: 10, rsi: 10, sentiment: 10 } as const;
+/** Liquidation levels are the heaviest single signal by design, and Fear
+ *  and Greed is heavy but strictly below them. Listed in the order the
+ *  signals are returned and drawn: by weight, descending. */
+export const READ_WEIGHTS = { liquidation: 30, feargreed: 20, trend: 15, macd: 10, pattern: 10, sentiment: 10, rsi: 5 } as const;
+/** Fear and Greed (0–100) above this leans up, as greed. */
+export const FEAR_GREED_UP = 55;
+/** Fear and Greed below this leans down, as fear. */
+export const FEAR_GREED_DOWN = 45;
+/** At or above this, and at or below FEAR_GREED_STRETCHED_LOW, the reading
+ *  is named as historically stretched. */
+export const FEAR_GREED_STRETCHED_HIGH = 75;
+export const FEAR_GREED_STRETCHED_LOW = 25;
 /** A 24-hour move in a prediction market's odds smaller than this many
  *  percentage points is treated as no move. */
 export const SENTIMENT_MIN_MOVE_PTS = 1;
@@ -50,7 +67,7 @@ export const RSI_HIGH = 70;
 export const RSI_LOW = 30;
 
 export const READ_DEFINITION =
-  "Six market signals combined with fixed weights: liquidation estimate 35, trend 20, MACD 15, chart pattern 10, RSI 10, prediction markets 10. The weights are a design choice, not a measured edge. A description of current conditions, not a forecast and not a trade call.";
+  "Seven market signals combined with fixed weights: liquidation estimate 30, Fear and Greed 20, trend 15, MACD 10, chart pattern 10, prediction markets 10, RSI 5. The weights are a design choice, not a measured edge. A description of current conditions, not a forecast and not a trade call.";
 
 const fix = (n: number, d = 1) => n.toFixed(d);
 
@@ -106,6 +123,27 @@ export function readSentiment(predictions: PredictionFeed | null | undefined): {
   return { lean, detail: `${move}${m.leanRule ? ` ${m.leanRule}` : ""}${net === 0 ? " Markets with a rule moved both ways and cancel out." : ""}` };
 }
 
+/** The Fear and Greed signal. The index is read as a sentiment gauge: above
+ *  FEAR_GREED_UP (55) leans up (greed), below FEAR_GREED_DOWN (45) leans
+ *  down (fear), 45–55 is neutral. At 75 or above and at 25 or below the
+ *  detail adds that the reading is historically stretched; that does NOT
+ *  flip the lean, the same treatment the RSI signal gets. `lean` is null
+ *  when the index is absent or not a number from 0 to 100 — no data, which
+ *  is not the same as neutral. */
+export function readFearGreedSignal(fearGreed: FearGreed | null | undefined): { lean: Lean | null; detail: string } {
+  if (fearGreed == null || !Number.isFinite(fearGreed.value) || fearGreed.value < 0 || fearGreed.value > 100) {
+    return { lean: null, detail: "Fear and Greed is not connected on this surface." };
+  }
+  // Rounded once, so the lean and the number in the sentence can never
+  // disagree (44.6 would otherwise lean down while the text says 45).
+  const v = Math.round(fearGreed.value);
+  const stretched = v >= FEAR_GREED_STRETCHED_HIGH || v <= FEAR_GREED_STRETCHED_LOW;
+  return {
+    lean: v > FEAR_GREED_UP ? "up" : v < FEAR_GREED_DOWN ? "down" : "neutral",
+    detail: `Fear and Greed is ${fix(v, 0)} (${fearGreed.label})${stretched ? ", historically stretched" : ""}.`,
+  };
+}
+
 export function readMarket(input: {
   bars: Bar[];
   liquidation: LiquidationMap | null;
@@ -113,6 +151,9 @@ export function readMarket(input: {
   /** Prediction-market odds. Omitted or null: that signal has no data and
    *  carries nothing; every other signal is unaffected. */
   predictions?: PredictionFeed | null;
+  /** The crypto Fear and Greed index. Omitted or null: that signal has no
+   *  data and carries nothing; every other signal is unaffected. */
+  fearGreed?: FearGreed | null;
 }): MarketRead {
   const closes = input.bars.map((b) => b.close);
   const e21 = last(ema(closes, 21));
@@ -127,6 +168,7 @@ export function readMarket(input: {
   // and carries no lean.
   const isForming = (d: Detection) => (d as { state?: string }).state === "forming";
   const sentiment = readSentiment(input.predictions);
+  const mood = readFearGreedSignal(input.fearGreed);
   const pattern = (input.detections ?? [])
     .filter((d) => d.outline.length > 0)
     .sort((a, b) => b.confidence - a.confidence)[0];
@@ -148,6 +190,17 @@ export function readMarket(input: {
             : `The larger estimated liquidation pool sits ${liq.heavier === "long" ? "below" : "above"} price${
                 liq.ratio != null ? `, about ${fix(liq.ratio)}× the other side` : ""
               }.`,
+    },
+    {
+      key: "feargreed",
+      label: "Fear and Greed",
+      weight: READ_WEIGHTS.feargreed,
+      // A published index, measured by its publisher, not a Sigma estimate:
+      // tagged with its source instead of "est.". The publisher's terms ask
+      // for the credit right beside the number.
+      source: "via Alternative.me",
+      lean: mood.lean,
+      detail: mood.detail,
     },
     {
       key: "trend",
@@ -193,6 +246,15 @@ export function readMarket(input: {
             : "No pattern meets the rules on this chart.",
     },
     {
+      key: "sentiment",
+      label: "Prediction markets",
+      weight: READ_WEIGHTS.sentiment,
+      // Traded odds, not a model: tagged with its source instead of "est.".
+      source: "via Polymarket",
+      lean: sentiment.lean,
+      detail: sentiment.detail,
+    },
+    {
       key: "rsi",
       label: "RSI (14)",
       weight: READ_WEIGHTS.rsi,
@@ -203,15 +265,6 @@ export function readMarket(input: {
         r == null
           ? "Needs 15 candles."
           : `RSI is ${fix(r, 0)}${r >= RSI_HIGH ? `, above ${RSI_HIGH} (historically stretched)` : r <= RSI_LOW ? `, below ${RSI_LOW} (historically stretched)` : ""}.`,
-    },
-    {
-      key: "sentiment",
-      label: "Prediction markets",
-      weight: READ_WEIGHTS.sentiment,
-      // Traded odds, not a model: tagged with its source instead of "est.".
-      source: "via Polymarket",
-      lean: sentiment.lean,
-      detail: sentiment.detail,
     },
   ];
 

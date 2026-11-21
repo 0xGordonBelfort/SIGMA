@@ -616,18 +616,50 @@ export function liquidationRatio(
     : { long: 1, short: value, text: `1 : ${shown}`, larger };
 }
 
-/** The same ratio in words, for the small grey line after the two headline
- *  figures: longs first, the smaller side as 1 — "7 to 1", "3.5 to 1",
- *  "1 to 1.4", "50+ to 1" — "even" inside RATIO_EVEN_BAND, "all longs" /
- *  "all shorts" when one side is empty, null when there is nothing to compare
- *  (the card then prints nothing). Built on liquidationRatio and never on the
- *  raw totals, so the wording cannot disagree with the figure every other
- *  part of the card reads. It must never round or cap on its own. */
-export function ratioWords(heat: Pick<LiquidationHeat, "longUsd" | "shortUsd">): string | null {
+/** The same ratio as ONE plain sentence, for the small grey line under the
+ *  two headline figures: "Liquidation bias is 7 to 1 toward longs",
+ *  "Liquidation bias is 1.4 to 1 toward shorts". The LARGER side is named and
+ *  the number always runs larger-to-smaller, so a reader never has to decode
+ *  "1 to 1.4". "…is even" inside RATIO_EVEN_BAND, "…is entirely toward longs"
+ *  / "…shorts" when the other side is empty, "…is more than 50 to 1 toward…"
+ *  past RATIO_DISPLAY_CAP, null when there is nothing to compare (the card
+ *  then prints nothing).
+ *
+ *  "toward", never "in favor of": a larger pool of long liquidations is
+ *  pressure ON longs, and "in favor of longs" would read as good news for
+ *  them. It says which side holds more, never what follows from it.
+ *
+ *  Built on liquidationRatio and never on the raw totals, so the sentence
+ *  cannot disagree with the figure every other part of the card reads. It
+ *  must never round or cap on its own.
+ *
+ *  `printed` is the formatter the caller prints the two totals with, when the
+ *  sentence sits beside them. The printed figures are coarser than the ratio
+ *  ($1.24B and $1.16B both print "$1.2B"), and a sentence naming a larger
+ *  side under two identical figures reads as a mistake. So when both totals
+ *  print the same, the sentence says what the reader can see: "even" — or
+ *  nothing when both print as zero, the same as two real zeros. This is the
+ *  caller's rounding, never one of this helper's own; without `printed` the
+ *  sentence is the ratio's alone. */
+export function liquidationBiasSentence(
+  heat: Pick<LiquidationHeat, "longUsd" | "shortUsd">,
+  printed?: (n: number) => string,
+): string | null {
   const r = liquidationRatio(heat);
   if (!r) return null;
-  if (r.larger === "even") return "even";
-  if (r.short === 0) return "all longs";
-  if (r.long === 0) return "all shorts";
-  return r.text.replace(" : ", " to ");
+  if (printed) {
+    const longShown = printed(heat.longUsd);
+    if (longShown === printed(heat.shortUsd)) return longShown === printed(0) ? null : "Liquidation bias is even";
+  }
+  if (r.larger === "even") return "Liquidation bias is even";
+  const side = r.larger === "long" ? "longs" : "shorts";
+  if (r.long === 0 || r.short === 0) return `Liquidation bias is entirely toward ${side}`;
+  const multiple = Math.max(r.long, r.short);
+  // A lean that rounds to "1 to 1" would name a side beside a figure saying
+  // there is none; the figure is the one a reader checks, so it reads even.
+  if (multiple <= 1) return "Liquidation bias is even";
+  // liquidationRatio marks its cap with "+" in the text; the number alone
+  // cannot tell "exactly 50" from "past 50".
+  const amount = r.text.includes("+") ? `more than ${multiple}` : String(multiple);
+  return `Liquidation bias is ${amount} to 1 toward ${side}`;
 }

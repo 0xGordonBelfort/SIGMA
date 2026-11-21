@@ -6,7 +6,7 @@
 // the UI.
 import type { Bar } from "../types";
 import type { HeatCluster, LiqRange } from "./analysisTypes";
-import { liquidationPrice } from "./liquidation";
+import { formatLiquidationUsd, liquidationPrice } from "./liquidation";
 import {
   HEAT_CANDLES,
   HEAT_CLUSTER_BAND_PCT,
@@ -17,7 +17,7 @@ import {
   describeLiquidationHeat,
   liquidationRatio,
   modelHeatLevels,
-  ratioWords,
+  liquidationBiasSentence,
   type HeatLevel,
   type LiquidationHeatInput,
 } from "./liquidationHeat";
@@ -571,37 +571,65 @@ const base = (bars: Bar[], markPx: number, range: LiqRange = "24h"): Liquidation
   for (const [name, got, ok] of cases) check(`liquidationRatio: ${name}`, ok(got), show(got));
 }
 
-// 12a. ratioWords: the headline's wording of the same ratio, longs first.
+// 12a. liquidationBiasSentence: the headline's one-sentence wording of the
+//      same ratio — the larger side named, the number larger-to-smaller.
 {
-  const w = (longUsd: number, shortUsd: number) => ratioWords({ longUsd, shortUsd });
+  const w = (longUsd: number, shortUsd: number) => liquidationBiasSentence({ longUsd, shortUsd });
   const cases: [string, string | null, string | null][] = [
-    ["700 vs 100", w(700e6, 100e6), "7 to 1"],
-    ["780 vs 220", w(780e6, 220e6), "3.5 to 1"],
-    ["100 vs 140", w(100, 140), "1 to 1.4"],
-    ["100 vs 103 (within 5%)", w(100, 103), "even"],
-    ["equal", w(5, 5), "even"],
-    ["short side zero", w(10, 0), "all longs"],
-    ["long side zero", w(0, 10), "all shorts"],
+    ["700 vs 100", w(700e6, 100e6), "Liquidation bias is 7 to 1 toward longs"],
+    ["780 vs 220", w(780e6, 220e6), "Liquidation bias is 3.5 to 1 toward longs"],
+    ["100 vs 140", w(100, 140), "Liquidation bias is 1.4 to 1 toward shorts"],
+    ["100 vs 103 (within 5%)", w(100, 103), "Liquidation bias is even"],
+    ["equal", w(5, 5), "Liquidation bias is even"],
+    ["short side zero", w(10, 0), "Liquidation bias is entirely toward longs"],
+    ["long side zero", w(0, 10), "Liquidation bias is entirely toward shorts"],
     ["both zero", w(0, 0), null],
     ["NaN", w(NaN, 10), null],
-    ["9000 vs 1 is capped", w(9000, 1), "50+ to 1"],
-    ["1 vs 320 is capped", w(1, 320), "1 to 50+"],
-    ["10.4 is a whole number", w(1040, 100), "10 to 1"],
-    ["7.04 is within 0.05 of a whole number", w(704, 100), "7 to 1"],
-    ["6.96 is within 0.05 of a whole number", w(696, 100), "7 to 1"],
+    ["9000 vs 1 is capped", w(9000, 1), "Liquidation bias is more than 50 to 1 toward longs"],
+    ["1 vs 320 is capped", w(1, 320), "Liquidation bias is more than 50 to 1 toward shorts"],
+    ["exactly 50 is not 'more than'", w(5000, 100), "Liquidation bias is 50 to 1 toward longs"],
+    ["10.4 is a whole number", w(1040, 100), "Liquidation bias is 10 to 1 toward longs"],
+    ["7.04 is within 0.05 of a whole number", w(704, 100), "Liquidation bias is 7 to 1 toward longs"],
+    ["6.96 is within 0.05 of a whole number", w(696, 100), "Liquidation bias is 7 to 1 toward longs"],
+    ["105 vs 100 (at the band edge)", w(105, 100), "Liquidation bias is 1.1 to 1 toward longs"],
   ];
-  for (const [name, got, want] of cases) check(`ratioWords: ${name}`, got === want, String(got));
-  // The words are the figure's own numbers: never a second rounding.
+  for (const [name, got, want] of cases) check(`liquidationBiasSentence: ${name}`, got === want, String(got));
+  // Given the card's formatter, the sentence never names a larger side under
+  // two figures that print the same, and never speaks under two printed zeros.
+  const p = (longUsd: number, shortUsd: number) => liquidationBiasSentence({ longUsd, shortUsd }, formatLiquidationUsd);
+  const intensity = (n: number) => formatLiquidationUsd(n).replace("$", "");
+  const printedCases: [string, string | null, string | null][] = [
+    ["$1.2B vs $1.2B prints even", p(1.24e9, 1.16e9), "Liquidation bias is even"],
+    ["$1.2M vs $1.2M prints even", p(1.16e6, 1.24e6), "Liquidation bias is even"],
+    ["$1.2K vs $1.2K prints even", p(1240, 1160), "Liquidation bias is even"],
+    ["same without a currency sign", liquidationBiasSentence({ longUsd: 1.24e9, shortUsd: 1.16e9 }, intensity), "Liquidation bias is even"],
+    ["$0 vs $0 from sub-dollar totals says nothing", p(0.4, 0.3), null],
+    ["$0 vs $0 with one side empty says nothing", p(0.004, 0), null],
+    ["$1.3B vs $1.2B still names the side", p(1.26e9, 1.16e9), "Liquidation bias is 1.1 to 1 toward longs"],
+    ["different figures are untouched", p(18.6e6, 13.7e6), "Liquidation bias is 1.4 to 1 toward longs"],
+    ["one side empty is untouched", p(1200, 0), "Liquidation bias is entirely toward longs"],
+    ["both zero is still null", p(0, 0), null],
+    ["NaN is still null", p(NaN, 10), null],
+  ];
+  for (const [name, got, want] of printedCases) check(`liquidationBiasSentence with the printed figures: ${name}`, got === want, String(got));
+  // The sentence is the figure's own numbers: never a second rounding, the
+  // named side is liquidationRatio's larger side, and the number is never
+  // below 1 (larger-to-smaller).
   const drift: string[] = [];
   for (let i = 1; i <= 400; i += 1) {
     const longUsd = 100 + i * 37.3;
     const shortUsd = 100 + ((i * 7919) % 6000);
     const r = liquidationRatio({ longUsd, shortUsd });
-    const words = ratioWords({ longUsd, shortUsd });
-    const want = !r ? null : r.larger === "even" ? "even" : r.text.replace(" : ", " to ");
-    if (words !== want || /estimat|est\./i.test(words ?? "")) drift.push(`${longUsd}/${shortUsd}: ${words}`);
+    const words = liquidationBiasSentence({ longUsd, shortUsd });
+    const want = !r
+      ? null
+      : r.larger === "even"
+        ? "Liquidation bias is even"
+        : `Liquidation bias is ${r.text.includes("+") ? "more than " : ""}${Math.max(r.long, r.short)} to 1 toward ${r.larger === "long" ? "longs" : "shorts"}`;
+    const n = Number(/is (?:more than )?([\d.]+) to 1/.exec(words ?? "")?.[1] ?? "1");
+    if (words !== want || n < 1 || /estimat|est\.|in favor|will|should/i.test(words ?? "")) drift.push(`${longUsd}/${shortUsd}: ${words}`);
   }
-  check("ratioWords: agrees with liquidationRatio over 400 pairs", drift.length === 0, drift.slice(0, 3).join("; ") || "400 pairs");
+  check("liquidationBiasSentence: agrees with liquidationRatio over 400 pairs", drift.length === 0, drift.slice(0, 3).join("; ") || "400 pairs");
 }
 
 // 12b. The sentence under the ratio never contradicts it: between the "even"

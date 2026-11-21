@@ -100,6 +100,25 @@ export interface MacroFeed {
   /** Prediction-market odds on macro questions. Optional: absent or null
    *  when that source is not connected. */
   predictions?: PredictionFeed | null;
+  /** The crypto Fear and Greed index. Optional: absent or null when that
+   *  source is not connected. */
+  fearGreed?: FearGreed | null;
+}
+
+/** The crypto Fear and Greed index as its publisher reports it: one number
+ *  from 0 (extreme fear) to 100 (extreme greed) with the publisher's own
+ *  label. A reading of sentiment, not a forecast. */
+export interface FearGreed {
+  /** 0..100. */
+  value: number;
+  /** The publisher's classification, e.g. "Extreme Fear", "Greed". */
+  label: string;
+  /** Yesterday's value, when published, for the day's change. */
+  previous: number | null;
+  /** When the publisher stamped the reading, epoch ms. */
+  asOf: number;
+  /** Who publishes it, for the credit line. */
+  source: string;
 }
 
 /** The live tick the host feeds the chart. */
