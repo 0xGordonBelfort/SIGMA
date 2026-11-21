@@ -30,11 +30,11 @@ export const MAX_ORDER_USD = 1000;
 export const MAX_LEVERAGE = 40;
 /** A market order is sent as an immediate-or-cancel limit this far through
  *  the mark, which is how Hyperliquid's own front end does it. This is the
- *  allowance for a caller that names none (and for every close); the ticket
- *  sends its own, see OrderInput.slippagePct. */
+ *  allowance for a caller that names none (the ticket, and every close). */
 const MARKET_SLIPPAGE = 0.02;
-/** What a caller may ask for instead, in percent. The ticket's slippage field
- *  clamps to the same range (useTestnet.ts); keep the two in step. */
+/** What a caller may ask for instead, in percent. The ticket no longer sends
+ *  one (its slippage field is gone), so today every order takes
+ *  MARKET_SLIPPAGE; the optional field is still accepted and still checked. */
 export const MIN_SLIPPAGE_PCT = 0.05;
 export const MAX_SLIPPAGE_PCT = 5;
 export const validSlippagePct = (v: unknown): v is number =>
@@ -142,14 +142,159 @@ export interface OrderInput {
    *  that allowance; the oracle band below still caps the price. Ignored for
    *  a limit order. */
   slippagePct?: number | null;
+  /** Take Profit / Stop Loss trigger prices. Each one present is sent WITH
+   *  the opening order, in the same action, as a reduce-only market trigger
+   *  on the opposite side for the same size (see buildOrders). */
+  takeProfit?: number | null;
+  stopLoss?: number | null;
+}
+
+/** What became of one attached Take Profit or Stop Loss. */
+export interface AttachedResult {
+  kind: "tp" | "sl";
+  ok: boolean;
+  triggerPx: string;
+  error?: string;
 }
 
 export interface OrderResult {
   status: "resting" | "filled";
   oid: number;
   price: string;
+  /** The size SENT. */
   size: string;
+  /** Set only when the venue filled LESS than `size` (a market order is
+   *  immediate-or-cancel, and the venue answers "filled" for a part fill):
+   *  what it did fill, or null when it did not say. */
+  partFilled?: string | null;
   avgPx?: string;
+  /** One entry per Take Profit / Stop Loss that was sent with the order, in
+   *  the order sent. Absent when none was. */
+  attached?: AttachedResult[];
+}
+
+/** A market trigger still carries a limit price: the worst price it may fill
+ *  at once it fires. The SDK's types and README say nothing about what it
+ *  should be; the venue's own front end and reference client price it 10%
+ *  through the trigger, against the closing side, so that is used here. */
+const TRIGGER_SLIPPAGE = 0.1;
+/** A Take Profit or Stop Loss further than this from the reference price is
+ *  a typing slip (a dropped or doubled digit), not a level. */
+const MAX_TPSL_DISTANCE = 0.9;
+const TPSL_NAME = { tp: "Take Profit", sl: "Stop Loss" } as const;
+
+type OrderParams = Parameters<ExchangeClient["order"]>[0];
+
+/** The orders of ONE action: the opening order and, when asked for, its Take
+ *  Profit and Stop Loss. Pure — it reads nothing and sends nothing — and it
+ *  throws before anything is signed when a level is not usable.
+ *  The children are fixed here and never taken from a caller: always
+ *  reduce-only (they can shrink a position and can never open or grow one),
+ *  always the opposite side, always exactly the parent's size string.
+ *  `refPx` is what the levels are measured against: the limit price of a
+ *  limit order, the current mid of a market order. */
+export function buildOrders(o: {
+  asset: number;
+  szDecimals: number;
+  isBuy: boolean;
+  type: "limit" | "market";
+  /** The parent's price and size, already formatted. */
+  p: string;
+  s: string;
+  reduceOnly: boolean;
+  refPx: number;
+  /** LIMIT orders only: the current mid. A limit priced through the market
+   *  fills at the market, not at its own price, so a Stop Loss that clears
+   *  the limit price can still sit on the wrong side of where the fill
+   *  happens and fire at once. With this given, the Stop Loss must clear
+   *  the current price as well. */
+  marketPx?: number | null;
+  takeProfit?: number | null;
+  stopLoss?: number | null;
+}): { orders: OrderParams["orders"]; grouping: "na" | "normalTpsl"; kinds: ("tp" | "sl")[] } {
+  const orders: OrderParams["orders"] = [
+    {
+      a: o.asset,
+      b: o.isBuy,
+      p: o.p,
+      s: o.s,
+      r: o.reduceOnly,
+      t: { limit: { tif: o.type === "limit" ? "Gtc" : "FrontendMarket" } },
+    },
+  ];
+  const kinds: ("tp" | "sl")[] = [];
+  for (const kind of ["tp", "sl"] as const) {
+    const raw = kind === "tp" ? o.takeProfit : o.stopLoss;
+    if (raw == null) continue;
+    const name = TPSL_NAME[kind];
+    // A reduce-only order is a way out; it has no position of its own to protect.
+    if (o.reduceOnly) throw new Error(`A reduce-only order takes no ${name}.`);
+    if (typeof raw !== "number" || !Number.isFinite(raw) || !(raw > 0)) {
+      throw new Error(`${name} must be a price above zero.`);
+    }
+    let triggerPx: string;
+    try {
+      triggerPx = formatPrice(raw, o.szDecimals);
+    } catch {
+      throw new Error(`${name} must be a price above zero.`);
+    }
+    // Compared AFTER rounding, so rounding can never carry a level across
+    // the reference price.
+    const level = Number(triggerPx);
+    // Profit is above the entry for a long and below it for a short; the
+    // stop is the other way round.
+    const above = (kind === "tp") === o.isBuy;
+    if (above ? !(level > o.refPx) : !(level < o.refPx)) {
+      throw new Error(
+        `${name} must be ${above ? "above" : "below"} the ${o.type === "limit" ? "limit" : "current"} price for a ${o.isBuy ? "long" : "short"}.`
+      );
+    }
+    if (kind === "sl" && o.type === "limit" && o.marketPx != null) {
+      if (!(o.marketPx > 0)) throw new Error("No price for this market.");
+      if (above ? !(level > o.marketPx) : !(level < o.marketPx)) {
+        throw new Error(
+          `${name} must be ${above ? "above" : "below"} the current price for a ${o.isBuy ? "long" : "short"}.`
+        );
+      }
+    }
+    if (Math.abs(level - o.refPx) / o.refPx > MAX_TPSL_DISTANCE) {
+      throw new Error(`${name} is too far from the ${o.type === "limit" ? "limit" : "current"} price.`);
+    }
+    // The child closes: it sells a long and buys back a short. Its limit is
+    // the trigger moved against that side.
+    const closeIsBuy = !o.isBuy;
+    orders.push({
+      a: o.asset,
+      b: closeIsBuy,
+      p: formatPrice(level * (closeIsBuy ? 1 + TRIGGER_SLIPPAGE : 1 - TRIGGER_SLIPPAGE), o.szDecimals),
+      s: o.s,
+      r: true,
+      t: { trigger: { isMarket: true, triggerPx, tpsl: kind } },
+    });
+    kinds.push(kind);
+  }
+  // "normalTpsl": the venue ties the children to this parent and keeps their
+  // size fixed. Without children the action is exactly what it always was.
+  return { orders, grouping: kinds.length ? "normalTpsl" : "na", kinds };
+}
+
+type OrderStatus =
+  | { resting: { oid: number } }
+  | { filled: { oid: number; avgPx: string; totalSz?: string } }
+  | { error: string }
+  | string
+  | undefined;
+const statusError = (st: OrderStatus) =>
+  typeof st === "object" && st !== null && "error" in st && typeof st.error === "string" ? st.error : null;
+
+/** The per-order statuses carried by an SDK error, or null when it has none.
+ *  The SDK throws as soon as ANY status is an error, so with a grouped action
+ *  this is the only place the answer for the other orders can be read. Only
+ *  the statuses are taken: the rest of the error can carry the request. */
+function statusesIn(e: unknown): OrderStatus[] | null {
+  const list = (e as { response?: { response?: { data?: { statuses?: unknown } } } } | null)?.response?.response
+    ?.data?.statuses;
+  return Array.isArray(list) ? (list as OrderStatus[]) : null;
 }
 
 export async function placeOrder(input: OrderInput): Promise<OrderResult> {
@@ -167,10 +312,18 @@ export async function placeOrder(input: OrderInput): Promise<OrderResult> {
   let px: number;
   // Size comes from the reference price, never from the slippage bound.
   let ref: number;
+  // A limit order's Stop Loss is also held to the current price (buildOrders
+  // says why), so that one case reads the mid; a plain limit reads nothing.
+  let limitMid: number | null = null;
   if (input.type === "limit") {
     if (!(input.price && input.price > 0)) throw new Error("A limit order needs a price.");
     px = input.price;
     ref = px;
+    if (input.stopLoss != null) {
+      const [, ctxs] = await rt.info.metaAndAssetCtxs();
+      limitMid = Number(ctxs[asset]?.midPx ?? ctxs[asset]?.markPx);
+      if (!(limitMid > 0)) throw new Error("No price for this market.");
+    }
   } else {
     const [, ctxs] = await rt.info.metaAndAssetCtxs();
     const mid = Number(ctxs[asset]?.midPx ?? ctxs[asset]?.markPx);
@@ -198,36 +351,99 @@ export async function placeOrder(input: OrderInput): Promise<OrderResult> {
   const s = formatSize(input.sizeUsd / ref, szDecimals);
   if (!(Number(s) > 0)) throw new Error("Size is below this market's minimum.");
 
-  const res = await exchange().order({
-    orders: [
-      {
-        a: asset,
-        b: isBuy,
-        p,
-        s,
-        r: input.reduceOnly === true,
-        t: { limit: { tif: input.type === "limit" ? "Gtc" : "FrontendMarket" } },
-      },
-    ],
-    grouping: "na",
-    // Sigma's builder code rides on every order once a builder is configured.
-    // `f` is tenths of a basis point; the address is already lowercase.
-    ...(BUILDER_ADDRESS
-      ? { builder: { b: BUILDER_ADDRESS as `0x${string}`, f: BUILDER_FEE_TENTHS_BP } }
-      : {}),
+  // Refuses a Take Profit or Stop Loss that cannot stand, here, before
+  // anything is signed. MAX_ORDER_USD above is the parent's cap alone: the
+  // children are reduce-only and exactly its size.
+  const { orders, grouping, kinds } = buildOrders({
+    asset,
+    szDecimals,
+    isBuy,
+    type: input.type,
+    p,
+    s,
+    reduceOnly: input.reduceOnly === true,
+    refPx: input.type === "limit" ? Number(p) : ref,
+    marketPx: limitMid,
+    takeProfit: input.takeProfit,
+    stopLoss: input.stopLoss,
   });
-  const st = res.response.data.statuses[0] as
-    | { resting: { oid: number } }
-    | { filled: { oid: number; avgPx: string } }
-    | { error: string }
-    | string;
-  if (typeof st === "object" && "resting" in st) {
-    return { status: "resting", oid: st.resting.oid, price: p, size: s };
+
+  // ONE action, so nothing is half-sent by this app: the parent and its
+  // children reach the venue together or not at all.
+  let statuses: OrderStatus[];
+  // Checked again: the reads above are network round trips, and a halt can
+  // arrive during them (setLeverage does the same).
+  if (rt.halted) throw new Error("Trading is halted by the kill switch.");
+  try {
+    const res = await exchange().order({
+      orders,
+      grouping,
+      // Sigma's builder code rides on every order once a builder is configured.
+      // `f` is tenths of a basis point; the address is already lowercase.
+      ...(BUILDER_ADDRESS
+        ? { builder: { b: BUILDER_ADDRESS as `0x${string}`, f: BUILDER_FEE_TENTHS_BP } }
+        : {}),
+    });
+    statuses = res.response.data.statuses as OrderStatus[];
+  } catch (e) {
+    // An order with no children fails exactly as it always did. With
+    // children the venue may have taken the parent and refused a child, and
+    // that must be reported as placed — so the statuses are read from the
+    // error instead of treating the whole action as refused.
+    const partial = kinds.length ? statusesIn(e) : null;
+    if (!partial) throw e;
+    statuses = partial;
   }
-  if (typeof st === "object" && "filled" in st) {
-    return { status: "filled", oid: st.filled.oid, price: p, size: s, avgPx: st.filled.avgPx };
+  const st = statuses[0];
+  const parentFilled = typeof st === "object" && st !== null && "filled" in st;
+  // A market order is immediate-or-cancel: it can match PART of the size and
+  // drop the rest, and the venue answers "filled" for that too (see
+  // closeAllPositions). The venue places the children only once the parent
+  // has filled in full, so a part fill leaves a position with NO Take Profit
+  // or Stop Loss — it must never be reported as a clean fill with both set.
+  const filledSz = parentFilled ? Number(st.filled.totalSz) : NaN;
+  const partFill = parentFilled && !(filledSz >= Number(s));
+  const attached: AttachedResult[] | undefined = kinds.length
+    ? kinds.map((kind, i) => {
+        const child = statuses[i + 1];
+        const triggerPx = (orders[i + 1].t as { trigger: { triggerPx: string } }).trigger.triggerPx;
+        // In place: "waitingForFill" beside a RESTING parent, and
+        // "waitingForTrigger" or a resting oid beside a filled one. Beside a
+        // filled parent "waitingForFill" means the venue has not armed the
+        // child, so it is not counted as set.
+        const error =
+          child === undefined
+            ? "No answer came back for it."
+            : (statusError(child) ??
+              (partFill
+                ? "the order filled only in part."
+                : parentFilled && child === "waitingForFill"
+                  ? "it is not confirmed as active."
+                  : null));
+        return error ? { kind, ok: false, triggerPx, error } : { kind, ok: true, triggerPx };
+      })
+    : undefined;
+  if (typeof st === "object" && st !== null && "resting" in st) {
+    return { status: "resting", oid: st.resting.oid, price: p, size: s, ...(attached ? { attached } : {}) };
   }
-  throw new Error(typeof st === "object" && "error" in st ? st.error : "Order was not accepted.");
+  if (parentFilled) {
+    return {
+      status: "filled",
+      oid: st.filled.oid,
+      price: p,
+      size: s,
+      avgPx: st.filled.avgPx,
+      ...(partFill ? { partFilled: Number.isFinite(filledSz) ? (st.filled.totalSz as string) : null } : {}),
+      ...(attached ? { attached } : {}),
+    };
+  }
+  // The parent was refused. A child's own refusal is often the real reason
+  // (the venue answers each order of the group), so it is named too.
+  const reasons = [
+    statusError(st) ?? "Order was not accepted.",
+    ...(attached ?? []).filter((c) => c.error && c.error !== statusError(st)).map((c) => `${TPSL_NAME[c.kind]}: ${c.error}`),
+  ];
+  throw new Error(reasons.join(" "));
 }
 
 export interface CloseResult {
@@ -238,6 +454,33 @@ export interface CloseResult {
   price?: string;
   avgPx?: string;
   error?: string;
+  /** Leftover Take Profit / Stop Loss triggers of this market removed after
+   *  the close (see cancelLeftoverTriggers); absent when there were none. */
+  triggersCancelled?: number;
+  /** Set when they could NOT be removed: they are still resting. */
+  triggerCancelError?: string;
+}
+
+/** After a market's position is closed: cancel that market's resting
+ *  reduce-only trigger orders. The Take Profit / Stop Loss sent with an order
+ *  are fixed-size triggers tied to that ORDER, and the venue does not remove
+ *  them when the position goes (it does that only for position-level TP/SL).
+ *  Reduce-only means one left behind cannot OPEN a position, but it can
+ *  CLOSE the next one opened the same way, at a stale price and size — and
+ *  every new order with levels would add another pair. Position-level ones
+ *  are left to the venue. A trigger still held by a resting parent is not in
+ *  this list (it is that order's child) and is not touched.
+ *  Not reached by a position closed with an opposite ORDER: for that the
+ *  account menu's Cancel list is the way, which is why it names triggers. */
+async function cancelLeftoverTriggers(coin: string, asset: number) {
+  const user = userAddress();
+  if (!user) return { cancelled: 0 };
+  const left = (await runtime().info.frontendOpenOrders({ user })).filter(
+    (o) => o.coin === coin && o.isTrigger === true && o.reduceOnly === true && o.isPositionTpsl !== true
+  );
+  if (!left.length) return { cancelled: 0 };
+  await exchange().cancel({ cancels: left.map((o) => ({ a: asset, o: o.oid })) });
+  return { cancelled: left.length };
 }
 
 /** Close every open position: one reduce-only immediate-or-cancel order per
@@ -306,7 +549,16 @@ export async function closeAllPositions(): Promise<CloseResult[]> {
       if (typeof st === "object" && "filled" in st) {
         const filled = Number(st.filled.totalSz);
         if (filled >= Number(s)) {
-          results.push({ coin, ok: true, status: "filled", size: s, price: p, avgPx: st.filled.avgPx });
+          // The position is gone, so its leftover triggers go too. A failure
+          // here does not make the close a failure; it is reported beside it.
+          let swept: { triggersCancelled?: number; triggerCancelError?: string } = {};
+          try {
+            const { cancelled } = await cancelLeftoverTriggers(coin, asset);
+            if (cancelled > 0) swept = { triggersCancelled: cancelled };
+          } catch (e) {
+            swept = { triggerCancelError: errorMessage(e) };
+          }
+          results.push({ coin, ok: true, status: "filled", size: s, price: p, avgPx: st.filled.avgPx, ...swept });
         } else {
           // Part of the position is still open (or the venue did not say how
           // much filled): never report that as closed.
@@ -383,10 +635,14 @@ export async function setLeverage(input: { coin: string; leverage: number }) {
   return { coin: input.coin, leverage: input.leverage };
 }
 
+/** Everything resting, for the kill switch. The front-end list — the same
+ *  one the account menu's Cancel list is drawn from — because it is the one
+ *  known to carry untriggered Take Profit / Stop Loss orders; the halt must
+ *  cancel exactly what that menu shows. */
 async function openOrders() {
   const user = userAddress();
   if (!user) return [];
-  return runtime().info.openOrders({ user });
+  return runtime().info.frontendOpenOrders({ user });
 }
 
 export async function cancelOrder(coin: string, oid: number) {
@@ -428,13 +684,32 @@ export async function killAll() {
   return { cancelled, cancelError, scheduled, scheduleError };
 }
 
+/** What kind of trigger an open order is, and its trigger price; null for a
+ *  plain order. Takes `unknown` because the SDK types a parent's children
+ *  that way. */
+function triggerOf(o: unknown): { kind: "tp" | "sl"; price: number } | null {
+  const t = o as { isTrigger?: unknown; orderType?: unknown; triggerPx?: unknown } | null;
+  if (!t || t.isTrigger !== true || typeof t.orderType !== "string") return null;
+  const price = Number(t.triggerPx);
+  if (!(price > 0)) return null;
+  return { kind: t.orderType.startsWith("Take Profit") ? "tp" : "sl", price };
+}
+
 export async function accountState() {
   const user = userAddress();
   if (!user) return null;
   const rt = runtime();
   const [state, orders, fills, agents, maxFee] = await Promise.all([
     rt.info.clearinghouseState({ user }),
-    rt.info.openOrders({ user }),
+    // The front-end list, not the plain one: it says which orders are
+    // triggers (a Take Profit or Stop Loss), at what price, and which
+    // children a resting parent carries. The venue removes a trigger when
+    // its position closes only for position-level TP/SL, and these are
+    // fixed-size ones tied to an order. Close All removes them itself
+    // (cancelLeftoverTriggers); after a close by an opposite ORDER the
+    // account menu's Cancel list is the way. One left behind is reduce-only,
+    // so it cannot open a position — but it can close the NEXT one.
+    rt.info.frontendOpenOrders({ user }),
     rt.info.userFills({ user }).catch(() => []),
     rt.info.extraAgents({ user }).catch(() => []),
     BUILDER_ADDRESS
@@ -472,6 +747,12 @@ export async function accountState() {
       price: Number(o.limitPx),
       size: Number(o.sz),
       at: o.timestamp,
+      trigger: triggerOf(o),
+      // A resting parent's Take Profit / Stop Loss, not yet orders of their
+      // own: they go when the parent is cancelled.
+      // The venue does not always send `children`, and the SDK passes the
+      // reply through unchecked.
+      attached: (Array.isArray(o.children) ? o.children : []).map(triggerOf).filter((t) => t != null),
     })),
     fills: fills.slice(0, 8).map((f) => ({
       coin: f.coin,

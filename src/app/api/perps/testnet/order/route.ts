@@ -35,6 +35,21 @@ export async function POST(req: Request) {
   if (slippagePct !== null && !validSlippagePct(slippagePct)) {
     return NextResponse.json({ ok: false, error: "The slippage is out of range." }, { status: 400 });
   }
+  // Optional Take Profit / Stop Loss trigger prices. Absent (or null) sends
+  // none; present, each must be a positive number. Which side of the entry
+  // they are on is placeOrder's check, against the price it reads itself.
+  const levels: { takeProfit: number | null; stopLoss: number | null } = { takeProfit: null, stopLoss: null };
+  for (const key of ["takeProfit", "stopLoss"] as const) {
+    const v = body[key] ?? null;
+    if (v === null) continue;
+    if (typeof v !== "number" || !Number.isFinite(v) || !(v > 0)) {
+      return NextResponse.json(
+        { ok: false, error: `The ${key === "takeProfit" ? "Take Profit" : "Stop Loss"} is not a price.` },
+        { status: 400 }
+      );
+    }
+    levels[key] = v;
+  }
   try {
     const order = await placeOrder({
       coin: body.coin,
@@ -44,6 +59,7 @@ export async function POST(req: Request) {
       sizeUsd: body.sizeUsd,
       reduceOnly: body.reduceOnly === true,
       slippagePct: type === "market" ? slippagePct : null,
+      ...levels,
     });
     return NextResponse.json({ ok: true, order });
   } catch (e) {

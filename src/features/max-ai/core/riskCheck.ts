@@ -210,7 +210,8 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
           ? `Not checked — needs ${TREND_SLOW} candles.`
           : withTrend
             ? `The ${TREND_FAST} EMA is ${up ? "above" : "below"} the ${TREND_SLOW} EMA.`
-            : `A ${long ? "buy" : "sell"} goes against the trend: the ${TREND_FAST} EMA is ${up ? "above" : "below"} the ${TREND_SLOW} EMA.`,
+            : // The ticket's sides are Long and Short on every surface.
+              `A ${long ? "long" : "short"} goes against the trend: the ${TREND_FAST} EMA is ${up ? "above" : "below"} the ${TREND_SLOW} EMA.`,
       },
       {
         key: "wrong",
@@ -219,14 +220,14 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
         detail: wrongSide
           ? "The stop marks where the idea fails."
           : stopSet
-            ? "The stop is on the wrong side of the entry."
+            ? "The Stop Loss is on the wrong side of the entry."
             : "No invalidation point set.",
       },
       {
         key: "stop",
-        label: "Stop loss",
+        label: "Stop Loss",
         pass: stopSet,
-        detail: stopSet ? "Stop loss set." : "No stop loss set.",
+        detail: stopSet ? "Stop Loss set." : "No Stop Loss set.",
       },
       {
         key: "ratio",
@@ -235,10 +236,10 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
         detail:
           ratio == null
             ? reward != null && reward <= 0 && risk != null
-              ? "The target is on the wrong side of the entry."
+              ? "The Take Profit is on the wrong side of the entry."
               : stopSet && !wrongSide
-                ? "Cannot be measured: the stop is on the wrong side of the entry."
-                : "Needs a stop and a target to measure."
+                ? "Cannot be measured: the Stop Loss is on the wrong side of the entry."
+                : "Needs a Stop Loss and a Take Profit to measure."
             : `Reward to risk is ${ratio.toFixed(1)}:1.`,
       },
       {
@@ -252,7 +253,7 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
               ? "Not checked — account balance unknown."
               : ctx.equity <= 0
                 ? "Not checked — the account balance is zero."
-                : "Not checked — needs a size and a stop to measure."
+                : "Not checked — needs a size and a Stop Loss to measure."
             : riskPct <= RISK_WARN_PCT
               ? `A stop-out costs ${pct(riskPct)} of your account.`
               : `High risk: a stop-out costs ${pct(riskPct)} of your account, above ${RISK_WARN_PCT}%.`,

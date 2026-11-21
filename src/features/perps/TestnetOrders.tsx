@@ -28,6 +28,8 @@ const FILLS_SHOWN = 3;
 const withoutVenueName = (text: string) =>
   text.replace(/\bHyperliquid\s+testnet\b/gi, "the test network").replace(/\bHyperliquid\b/gi, "the venue");
 
+const TRIGGER_LABEL = { tp: "TP", sl: "SL" } as const;
+
 /** What the last halt, resume or cancel did, and whether one is in flight.
  *  `attention` is true when that result is one a user should not miss: the
  *  action failed, or a halt could not cancel the resting orders. */
@@ -233,8 +235,18 @@ export function TestnetOrders({
                 >
                   {o.side}
                 </span>
+                {/* A Take Profit or Stop Loss is named, with the price it
+                    fires at: this list is where one left behind after its
+                    position closed is cancelled. A resting order names the
+                    ones it carries; they go with it when it is cancelled. */}
+                {o.trigger && (
+                  <span data-order-trigger={o.trigger.kind} className="shrink-0 font-extrabold text-[#c9d1c9]">
+                    {TRIGGER_LABEL[o.trigger.kind]}
+                  </span>
+                )}
                 <span className="min-w-0 flex-1 truncate font-semibold text-white">
-                  {o.size} {o.coin} at {fmtPrice(o.price)}
+                  {o.size} {o.coin} at {fmtPrice(o.trigger ? o.trigger.price : o.price)}
+                  {(o.attached ?? []).map((t) => ` · ${TRIGGER_LABEL[t.kind]} ${fmtPrice(t.price)}`).join("")}
                 </span>
                 <button
                   type="button"

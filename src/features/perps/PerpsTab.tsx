@@ -292,7 +292,9 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
     () =>
       (accountOrders ?? [])
         .filter((o) => o.coin === coin)
-        .map((o) => ({ id: o.oid, time: Math.floor(o.at / 1000), side: o.side, price: o.price, size: o.size })),
+        // A TP / SL trigger is drawn at the price that sets it off, not at its
+        // worst-fill limit, which sits far from where the order acts.
+        .map((o) => ({ id: o.oid, time: Math.floor(o.at / 1000), side: o.side, price: o.trigger?.price ?? o.price, size: o.size })),
     [accountOrders, coin]
   );
 
@@ -527,7 +529,7 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                   `order` although the automation card follows it in the DOM:
                   `gap` spaces the cards, where sibling margins would follow
                   DOM order. `shrink-0` keeps a card at its own height. */}
-              <div className="relative flex min-h-0 min-w-0 flex-col gap-1.5 overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 [&>*]:shrink-0">
+              <div className="relative flex min-h-0 min-w-0 flex-col gap-1.5 overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 [scrollbar-gutter:stable] [&>*]:shrink-0">
                 {market ? (
                   // Keyed by market: a switch remounts the ticket (its sending
                   // state and last result line) and the price / liquidation hooks

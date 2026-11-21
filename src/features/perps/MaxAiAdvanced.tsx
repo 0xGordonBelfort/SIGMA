@@ -2,9 +2,9 @@
 // The Max AI parts of the perps tab's right-hand column:
 //   • MaxAiTopRow — in the order ticket card, the row directly under the
 //     "Order ticket" heading and above Long / Short (founder, 2026-11-21):
-//     the round check button that RUNS the confluence score on the left, the
-//     CONFLUENCE wheel in the centre, and on the right the BULLISH / BEARISH
-//     badge above the Max AI switch. Under it, the wheel's caption.
+//     on the left the round check button that RUNS the confluence score
+//     with the BULLISH / BEARISH badge directly under it, the CONFLUENCE
+//     wheel in the centre, and on the right the Max AI switch.
 //   • MaxAiSections — the four closed, expandable sections of the Max AI
 //     area, in a fixed order (liquidation levels, confluences, prediction
 //     markets, scheduled catalysts). The area has no card of its own: it is
@@ -162,17 +162,17 @@ const LEAN_BADGE: Record<Lean, { word: string; spoken: string; className: string
   up: {
     word: "Bullish",
     spoken: "bullish",
-    className: "border-[#4ade80]/50 bg-[#4ade80]/[0.10] text-[#4ade80]",
+    className: "text-[#4ade80]",
   },
   down: {
     word: "Bearish",
     spoken: "bearish",
-    className: "border-[#fb7185]/50 bg-[#fb7185]/[0.10] text-[#fb7185]",
+    className: "text-[#fb7185]",
   },
   neutral: {
     word: "Neutral",
     spoken: "neutral",
-    className: "border-[#232723] bg-[#1e221e] text-[#8b938b]",
+    className: "text-[#8b938b]",
   },
 };
 
@@ -185,9 +185,15 @@ const LEAN_BADGE: Record<Lean, { word: string; spoken: string; className: string
 const SWITCH_ROW = "group inline-flex h-7 max-w-full items-center gap-1 rounded-lg px-0.5 max-lg:min-h-10";
 const SWITCH_STACKED = "h-auto flex-col gap-0.5 py-0.5";
 
-/** The height the badge and its caption take, kept when there is no badge so
- *  the switch under it does not move when an entry appears. */
-const BADGE_SLOT = "h-[36px]";
+/** The left block — the check button with the badge under it. The block is
+ *  exactly the button: it stays where the founder put it (flush left on the
+ *  card's text column, 3px under the cell's centre line) and the badge's
+ *  line HANGS under it, out of the flow and centred on it. A badge word is
+ *  wider than the button, so it overhangs a few px each side, inside the
+ *  card's padding; being out of the flow, it can move nothing when it
+ *  appears or changes word. */
+const CHECK_BLOCK = "relative flex shrink-0 translate-y-[3px]";
+const BADGE_LINE = "absolute left-1/2 top-full mt-0.5 flex h-[14px] -translate-x-1/2 items-center justify-center";
 
 /** The score's band decides the ring's colour: 60 and above green, 40 and
  *  below rose, between them the neutral soft grey. The number is always
@@ -664,9 +670,11 @@ export function MaxAiTopRow({
         {/* LEFT: the button that runs the score, in the spot and footprint
             the risk emblem had: on the card's text column (flush left, the
             same left edge as the headings below the row) and 3px under the
-            cell's centre line (founder, 2026-11-21). The cell is kept when
-            there is no button (not subscribed, Max AI off), so the wheel
-            stays on the card's centre line.
+            cell's centre line (founder, 2026-11-21). Directly under it and
+            centred on it, the market-read badge (founder, 2026-11-21).
+            The cell is kept when there is no button
+            (not subscribed, Max AI off), so the wheel stays on the card's
+            centre line.
             ROUND, OUTLINED AND SMALL on purpose: Place Order is a wide solid
             bar, and the two must never be mistaken for each other. Grey and
             disabled until the ticket has a size (and a limit ticket a
@@ -676,6 +684,7 @@ export function MaxAiTopRow({
             colour is not the only carrier. */}
         <div className="flex min-w-0 items-center justify-start self-stretch">
           {live && (
+            <div className={CHECK_BLOCK}>
             <button
               type="button"
               disabled={!runnable}
@@ -685,7 +694,7 @@ export function MaxAiTopRow({
               data-confluence-run={working ? "running" : scoring ? "done" : "idle"}
               onClick={runScore}
               className={cn(
-                "relative flex h-7 w-7 shrink-0 translate-y-[3px] items-center justify-center rounded-full border transition-colors duration-150 max-lg:h-10 max-lg:w-10",
+                "relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 max-lg:h-10 max-lg:w-10",
                 FOCUS_RING,
                 scoring
                   ? "border-[#4ade80]/50 bg-[#4ade80]/[0.12] text-[#4ade80]"
@@ -711,6 +720,29 @@ export function MaxAiTopRow({
               )}
               <Check size={16} strokeWidth={scoring ? 3 : 2} aria-hidden />
             </button>
+            {/* The badge: plain bold capitals in the lean's colour, no frame
+                and no fill.
+                Not while the INPUTS are still arriving: a lean worked out
+                from them would sit beside "working". Not during the FIRST
+                press's window either: the badge and the score land together.
+                It stays through every later computing window, though: the
+                market's own read does not depend on the levels being typed. */}
+            <div className={BADGE_LINE}>
+              {scoring && !inputsLoading && pressed !== "first" && (
+                <span
+                  role="img"
+                  aria-label={`Market read: ${badge.spoken}. A weighted read of market signals, not a forecast.`}
+                  data-market-read={lean}
+                  className={cn(
+                    "animate-sigma-overlay-in whitespace-nowrap text-[10px] font-bold uppercase leading-[14px] tracking-wide",
+                    badge.className
+                  )}
+                >
+                  {badge.word}
+                </span>
+              )}
+            </div>
+            </div>
           )}
         </div>
 
@@ -768,33 +800,8 @@ export function MaxAiTopRow({
           </span>
         )}
 
-        {/* RIGHT: the market-read badge above the Max AI switch. */}
-        <div className="flex min-w-0 flex-col items-center gap-1.5">
-          <div className={cn("flex flex-col items-center justify-end", BADGE_SLOT)}>
-            {/* Not while the INPUTS are still arriving: a lean worked out
-                from them would sit beside "working". Not during the FIRST
-                press's window either: the badge and the score land together.
-                It stays through every later computing window, though: the
-                market's own read does not depend on the levels being typed. */}
-            {scoring && !inputsLoading && pressed !== "first" && (
-              <span
-                role="img"
-                aria-label={`Market read: ${badge.spoken}. A weighted read of market signals, not a forecast.`}
-                data-market-read={lean}
-                className="flex animate-sigma-overlay-in flex-col items-center"
-              >
-                <span
-                  className={cn(
-                    "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-extrabold uppercase leading-none tracking-wider",
-                    badge.className
-                  )}
-                >
-                  {badge.word}
-                </span>
-                <span className="mt-0.5 text-[10px] font-semibold leading-[14px] text-[#8b938b]">Market read</span>
-              </span>
-            )}
-          </div>
+        {/* RIGHT: the Max AI switch, on the row's centre line. */}
+        <div className="flex min-w-0 flex-col items-center">
           {subscribed ? (
             <button
               type="button"

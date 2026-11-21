@@ -8,34 +8,40 @@
 //     never disagree — and they work with that area closed, because the
 //     hooks live here and not inside it.
 //   • TWO SEPARATE FIGURES: the wheel is the CONFLUENCE score — the market
-//     read measured against the ticket's side, from the entry (and the target
-//     when there is one on the ticket's side of it). The market-read badge is
-//     the market's OWN read and never takes the ticket's path. The risk
-//     checks (stop loss, 2:1, size risk, …) are behind the checks line in
-//     the Signals card only. The stop loss and the size reach the checks and
-//     never the read.
+//     read measured against the ticket's side, from the entry (and the Take
+//     Profit when there is one on the ticket's side of it). The market-read
+//     badge is the market's OWN read and never takes the ticket's path. The
+//     risk checks (stop loss, 2:1, size risk, …) are behind the checks line
+//     in the Signals card only. The Stop Loss and the size reach the checks
+//     and never the read.
 //   • The card reads, top to bottom: the "Order ticket" heading, DIRECTLY
-//     under it the top row (the check button that runs the score, the
-//     confluence wheel, the market-read badge above the Max AI switch), then
-//     Long / Short, Market / Limit (Market first and the default — founder,
-//     2026-11-21), the fields, the leverage slider, the "rounds to" line (the
-//     high-risk notice is a chip at its right), the Place Order row (Place Order + the quick-buy
-//     bolt), the size chips and the result line — and the card ENDS there
-//     (the advanced metrics live from the Signals card downward; the tab
-//     draws them, see TicketStack in PerpsTab.tsx). Nothing goes between the
-//     heading and the top row, or between the top row and Long / Short.
-//   • THE FIELDS FOLLOW THE ORDER TYPE. Market: Size and Slippage, one row.
-//     Limit: Limit price and Size, then Stop loss and Target. The stop and
-//     the target are a LIMIT ticket's: on Market they are kept in state (so
-//     toggling back restores them) but are not part of the draft — not
-//     graded by the checks, not on the score's path, not drawn. They are
-//     never sent as orders on either type: an order is a coin, a side, a
-//     type, a size, a limit price or a slippage, and nothing else.
+//     under it the top row (the check button that runs the score with the
+//     market-read badge under it, the confluence wheel, the Max AI switch),
+//     then Long / Short, Market / Limit (Market first and the default —
+//     founder, 2026-11-21), the fields, the leverage slider (the high-risk
+//     notice is a chip at the right of its label), the Place Order row
+//     (Place Order + the quick-buy bolt), the size chips and the result line
+//     — and the card ENDS there (the advanced metrics live from the Signals
+//     card downward; the tab draws them, see TicketStack in PerpsTab.tsx).
+//     Nothing goes between the heading and the top row, or between the top
+//     row and Long / Short, and there is NO line of text between the slider
+//     and Place Order (founder, 2026-11-21).
+//   • THE FIELDS FOLLOW THE ORDER TYPE. Market: Size and the "TP / SL" pill
+//     in one row; the pill opens a row with Take Profit and Stop Loss.
+//     Limit: Limit price and Size, then Take Profit and Stop Loss, always.
+//   • TAKE PROFIT AND STOP LOSS ARE REAL ORDERS. When they APPLY they are
+//     sent with the order, in the same request, and the server attaches them
+//     as reduce-only trigger orders. They apply on a Limit ticket always and
+//     on a Market ticket ONLY WHILE THE PILL IS OPEN (tpslApplies): closing
+//     the pill keeps what was typed and takes it out of everything at once —
+//     not sent, not graded by the checks, not on the score's path, not drawn.
+//     So a level is never in force while its field is off screen, and the
+//     pill is lit exactly when its levels are in force.
 //   • IT IS COMPACT ON PURPOSE (founder, 2026-11-21): Place Order must be on
 //     screen without scrolling the column with the order book above at its
 //     default height. That is why the wheel is 72px, the gaps are 8px and the
-//     high-risk notice is a chip inside the "rounds to" line's box and not a
-//     row of its own. Do not add a row above Place Order.
+//     high-risk notice is a chip on the slider's label row and not a row of
+//     its own. Do not add a row above Place Order.
 //   • PerpsTicket computes and rounds an order and sends it through ONE
 //     function, trade(). There is no review screen and no confirmation step
 //     (founder, 2026-11-20): one click on Place Order sends. Whether it CAN
@@ -64,15 +70,15 @@
 //     layout space) and of the Max AI switch, and it is the first thing in
 //     the card: nothing above the switch or Long / Short ever changes
 //     height, so pressing them cannot move them;
-//   – Market / Limit changes the rows BELOW itself only;
+//   – Market / Limit and the TP / SL pill change the rows BELOW themselves
+//     only, and only when the user presses them;
 //   – the leverage slider is one fixed height (its result text takes the
 //     max tick's place);
-//   – the "rounds to" line always holds two lines of space;
 //   – nothing in the card sits below the chips but the result line;
-//   – the high-risk notice is a chip INSIDE the "rounds to" line's fixed
-//     box (its full text opens as an overlay that pushes nothing), so it can
-//     follow the live check without changing any height: no row above Place
-//     Order comes and goes, on either order type.
+//   – the high-risk notice is a chip laid OVER the slider's label row (its
+//     full text opens as an overlay that pushes nothing), so it can follow
+//     the live check without changing any height: no row above Place Order
+//     comes and goes, on either order type.
 // With `maxAiSubscribed` false it must render NO Max AI output at all (no
 // percentage, no badge, no check button, no checks) while the controls, Place
 // Order, the chips and the result line work exactly as for a subscriber:
@@ -81,7 +87,7 @@
 // Surfaces are the house ones, the same as the rest of the tab
 // (columnTheme.ts).
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { TriangleAlert, Zap } from "lucide-react";
+import { Check, ChevronDown, TriangleAlert, Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { PILL_OFF } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
@@ -94,20 +100,10 @@ import {
   type CheckResult,
   type TradeDraft,
 } from "@/features/max-ai/core/riskCheck";
-import {
-  BUILDER_FEE_TENTHS_BP,
-  tenthsBpToPercent,
-} from "./config";
 import type { Book, PerpMarket } from "./hl/client";
 import { AccountMenu } from "./AccountMenu";
 import { LeverageSlider } from "./LeverageSlider";
-import {
-  DEFAULT_SLIPPAGE_PCT,
-  MAX_SLIPPAGE_PCT,
-  MIN_SLIPPAGE_PCT,
-  SLIPPAGE_STEP_PCT,
-  type Testnet,
-} from "./useTestnet";
+import type { Testnet } from "./useTestnet";
 import { pathForTicket, readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
 import { toMarketEvents } from "@/features/max-ai/macro/fomc";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
@@ -135,9 +131,20 @@ export interface TicketFields {
   type: "limit" | "market";
   price: string;
   size: string;
+  /** The Stop Loss and Take Profit prices, as typed. (The names predate the
+   *  labels and are what the checks and the levels box call them.) */
   stop: string;
   target: string;
+  /** MARKET only: the TP / SL pill is open. On a Limit ticket the two fields
+   *  are always shown and this is not read. See tpslApplies. */
+  tpsl?: boolean;
 }
+
+/** Whether the ticket's Take Profit and Stop Loss are IN FORCE: sent with the
+ *  order, graded by the checks, on the score's path and drawn. The one rule,
+ *  read by the draft and by the fields alike, so a level can never be in
+ *  force while its field is hidden. */
+export const tpslApplies = (t: Pick<TicketFields, "type" | "tpsl">) => t.type === "limit" || t.tpsl === true;
 
 export const EMPTY_TICKET: TicketFields = {
   side: "buy",
@@ -155,54 +162,22 @@ const num = (s: string) => {
   return s.trim() !== "" && Number.isFinite(n) && n > 0 ? n : null;
 };
 
-/** Remembers the slippage a user set, across markets and visits. */
-const SLIPPAGE_KEY = "sigma:perps:slippage:v1";
-
-/** Any number as a slippage the server will accept: inside the range, on the
- *  0.05 step. Anything that is not a number is the default. */
 const digitsAndPoint = (raw: string) => raw.replace(/[^0-9.]/g, "");
-
-function clampSlippage(n: number): number {
-  if (!Number.isFinite(n)) return DEFAULT_SLIPPAGE_PCT;
-  const stepped = Math.round(n / SLIPPAGE_STEP_PCT) * SLIPPAGE_STEP_PCT;
-  // Two decimals: the step is 0.05, and a float sum must not leak digits.
-  return Number(Math.min(MAX_SLIPPAGE_PCT, Math.max(MIN_SLIPPAGE_PCT, stepped)).toFixed(2));
-}
-
-/** What the slippage field accepts as text. A comma is a decimal point (many
- *  keyboards type one), and a change that would hold anything but digits and
- *  one point is REFUSED, not filtered: stripping characters used to turn
- *  "0,5" into "05" and "1e9" into "19" — ten times the allowance the user
- *  meant, live on the next order. */
-function slippageInput(raw: string, prev: string): string {
-  const text = raw.replace(/,/g, ".");
-  return /^\d*\.?\d*$/.test(text) ? text : prev;
-}
-
-/** The field's text as a number, or null while it is not a plain decimal:
- *  empty, a lone point, or a leading zero followed by digits ("05" is a
- *  half-typed "0.5", never five). */
-function readSlippage(text: string): number | null {
-  if (!/^(?:0|[1-9]\d*)?(?:\.\d*)?$/.test(text) || !/\d/.test(text)) return null;
-  return Number(text);
-}
 
 function Field({
   label,
   value,
   onChange,
-  onBlur,
-  sanitize = digitsAndPoint,
   placeholder,
+  invalid = false,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
-  onBlur?: () => void;
-  /** Turns what the input now holds into the text to keep (given the text it
-   *  held before). */
-  sanitize?: (raw: string, prev: string) => string;
   placeholder?: string;
+  /** The value cannot stand as typed (a level on the wrong side of the
+   *  entry). Drawn, and said to assistive technology; it blocks nothing. */
+  invalid?: boolean;
 }) {
   return (
     <label className="block min-w-0">
@@ -213,9 +188,9 @@ function Field({
         inputMode="decimal"
         value={value}
         placeholder={placeholder}
-        onChange={(e) => onChange(sanitize(e.target.value, value))}
-        onBlur={onBlur}
-        className={COLUMN_INPUT}
+        aria-invalid={invalid || undefined}
+        onChange={(e) => onChange(digitsAndPoint(e.target.value))}
+        className={cn(COLUMN_INPUT, invalid && "border-[#fb7185]/70 focus:border-[#fb7185]")}
       />
     </label>
   );
@@ -232,8 +207,10 @@ const levelText = (n: number) =>
  *  ticket uses. It changes neither the side, the type nor the size. Filling
  *  the fields SENDS NOTHING: there is no review step any more, and the only
  *  thing that sends an order is a click on the ticket's Place Order button,
- *  which sends whatever the fields hold at that moment. The price, the stop
- *  and the target are only used by a LIMIT ticket. */
+ *  which sends whatever the fields hold at that moment. A stop or a target
+ *  written here is a Stop Loss / Take Profit the user must be able to SEE, so
+ *  writing one also opens the Market ticket's TP / SL pill (tpslApplies):
+ *  a filled level is never left hidden. */
 export function withTicketLevels(
   ticket: TicketFields,
   levels: { price?: number | null; stop?: number | null; target?: number | null }
@@ -243,6 +220,7 @@ export function withTicketLevels(
     ...(levels.price != null ? { price: levelText(levels.price) } : {}),
     ...(levels.stop != null ? { stop: levelText(levels.stop) } : {}),
     ...(levels.target != null ? { target: levelText(levels.target) } : {}),
+    ...(levels.stop != null || levels.target != null ? { tpsl: true } : {}),
   };
 }
 
@@ -268,54 +246,6 @@ export interface PerpsAnalysis {
    *  ticket has a target on its own side of the entry, and is otherwise the
    *  very same object as `analysis.read`. */
   confluenceRead: MarketRead;
-}
-
-/** The checks that can only be answered with a stop loss (and a target). */
-const STOP_CHECKS = new Set(["stop", "wrong", "ratio"]);
-/** Biggest-reason order of the hard checks a Market ticket still runs (the
- *  order riskCheck.ts uses for them). */
-const MARKET_SEVERITY = ["trend", "liquidity", "news"];
-
-/** The check result as THIS ticket presents it. Two things riskCheck.ts
- *  cannot know about the ticket:
- *   • A MARKET ticket has no Stop loss or Target field, so the three checks
- *     that need them are NOT CHECKED there, never failed: a failure the user
- *     has no field to fix would make every default ticket read as mostly
- *     failed and tell them to set a stop the ticket does not offer. The
- *     counts, the biggest reason and the verdict are worked out again from
- *     the remaining items, the way runPreTradeCheck does it. (Size risk
- *     already reads "not checked" without a stop.)
- *   • The ticket's sides are Long and Short; the trend check words them as
- *     the venue does.
- *  It grades nothing itself. */
-function asTicketSpeaks(result: CheckResult, draft: TradeDraft): CheckResult {
-  const items = result.items.map((i) => {
-    if (draft.type === "market" && STOP_CHECKS.has(i.key))
-      return { ...i, pass: null, detail: "Not checked — a market ticket carries no stop loss or target." };
-    if (i.key === "trend") return { ...i, detail: i.detail.replace(/^A (buy|sell) goes/, (_, w) => `A ${w === "buy" ? "long" : "short"} goes`) };
-    return i;
-  });
-  if (draft.type !== "market") return { ...result, items };
-  const failed = items
-    .filter((i) => i.pass === false && !i.soft)
-    .sort((a, b) => MARKET_SEVERITY.indexOf(a.key) - MARKET_SEVERITY.indexOf(b.key));
-  const warnings = items.filter((i) => i.pass === false && i.soft);
-  const checked = items.filter((i) => i.pass != null).length;
-  return {
-    ...result,
-    items,
-    warnings,
-    checked,
-    verdict: failed.length ? "NO TRADE" : "PASS",
-    reason:
-      failed[0]?.detail ??
-      (warnings.length
-        ? "No check failed. One high-risk warning."
-        : checked === items.length
-          ? "All seven checks passed."
-          : `All ${checked} checks that could be run passed.`),
-    confidence: items.reduce((sum, i) => sum + (i.pass ? i.weight : 0), 0),
-  };
 }
 
 /** Owns the draft and all derived analysis for the ticket. Call it ONCE per
@@ -355,21 +285,22 @@ export function usePerpsAnalysis({
   /** True while the tab's candles for this market are still loading. */
   barsLoading?: boolean;
 }): PerpsAnalysis {
-  // The stop and the target belong to a LIMIT ticket. On Market their fields
-  // are not on screen, so the numbers left in state must not be graded by the
-  // checks, bend the score's path or be drawn on the analysis chart as if
-  // they were in force. (Neither is ever sent as an order, on either type.)
-  const limit = ticket.type === "limit";
+  // The Stop Loss and the Take Profit count only while they APPLY (always on
+  // Limit; on Market while the pill is open). With the pill closed the
+  // numbers left in state must not be graded by the checks, bend the score's
+  // path or be drawn on the analysis chart as if they were in force — and
+  // trade() sends exactly what this draft holds, so they are not sent either.
+  const applies = tpslApplies(ticket);
   const draft: TradeDraft = useMemo(
     () => ({
       side: ticket.side,
       type: ticket.type,
       price: num(ticket.price),
       size: num(ticket.size),
-      stop: limit ? num(ticket.stop) : null,
-      target: limit ? num(ticket.target) : null,
+      stop: applies ? num(ticket.stop) : null,
+      target: applies ? num(ticket.target) : null,
     }),
-    [ticket, limit]
+    [ticket, applies]
   );
   // Liquidity reads the live order book, on the side this order takes.
   const bookSnap = useMemo(() => {
@@ -391,7 +322,7 @@ export function usePerpsAnalysis({
     [macro.feed]
   );
   const check = useMemo(
-    () => asTicketSpeaks(runPreTradeCheck(draft, { bars, events, equity, book: bookSnap }), draft),
+    () => runPreTradeCheck(draft, { bars, events, equity, book: bookSnap }),
     [draft, bars, events, equity, bookSnap]
   );
   // The market side of the card: the tick-by-tick price (from the tab), the
@@ -470,19 +401,21 @@ export function usePerpsAnalysis({
   };
 }
 
-/** The high-risk notice as a CHIP at the right of the "rounds to" line, inside
- *  that line's fixed two-line box: it takes no height of its own, so it can
- *  come and go with the live check and nothing under it — Place Order, the
- *  chips — ever moves. (It was a 92px box, then a 36px line of its own; with
- *  the account lines above the order book either one pushed Place Order off
- *  a 900px-tall screen on a Limit ticket.) The whole notice opens ABOVE the
- *  row as an overlay — on hover, on keyboard focus and on a press (pinned),
- *  because a hover-only text cannot be reached on a phone or by keyboard. It
- *  is inside the ticket card (not a portal): it only ever covers the slider
- *  and the fields above the row, never Place Order or a chip, and a press on
- *  it is swallowed. It draws the warnings it is given and words nothing
- *  itself: the chip's word is the warning's own first words.
- *  The caller's row must be `relative`: the panel spans it. */
+/** The high-risk notice as a CHIP laid over the right end of the leverage
+ *  slider's label row: it takes no height of its own, so it can come and go
+ *  with the live check and nothing under it — Place Order, the chips — ever
+ *  moves. (It was a 92px box, then a 36px line of its own, then a chip in
+ *  the "rounds to" line, which is gone.) It is the label row's height, and
+ *  clear of the slider's own value pill, which starts under that row. The
+ *  whole notice opens ABOVE the slider as an overlay — on hover, on keyboard
+ *  focus and on a press (pinned), because a hover-only text cannot be reached
+ *  on a phone or by keyboard. It is inside the ticket card (not a portal): it
+ *  only ever covers the fields above the slider, never Place Order or a
+ *  chip, and a press on it is swallowed. It draws the warnings it is given
+ *  and words nothing itself: the chip's word is the warning's own first
+ *  words.
+ *  The caller's box must be `relative`: the chip and the panel are placed
+ *  against it. */
 function NoticeChip({ result }: { result: CheckResult }) {
   const panelId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -509,8 +442,8 @@ function NoticeChip({ result }: { result: CheckResult }) {
   const colon = first.detail.indexOf(":");
   const lead = colon > 0 && colon <= 14 ? first.detail.slice(0, colon) : null;
   return (
-    // `contents`: no box of its own, so the chip is the row's flex item and
-    // the panel is placed against the row — while the pointer handlers still
+    // `contents`: no box of its own, so the chip and the panel are both
+    // placed against the caller's box — while the pointer handlers still
     // cover both, so moving from the chip onto the panel keeps it open.
     <div
       ref={rootRef}
@@ -544,11 +477,16 @@ function NoticeChip({ result }: { result: CheckResult }) {
           setHover(false);
         }}
         className={cn(
-          "flex h-8 shrink-0 animate-sigma-overlay-in items-center gap-1 rounded-lg border border-[#eab308]/30 bg-[#eab308]/[0.08] px-2 text-[11px] font-semibold text-[#eab308]",
+          // The pseudo-element widens the press target upward and to the
+          // left only: never down, where the slider is. Further up under the
+          // tab's `lg`, where this is a touch target and a press is the only
+          // way to read the warning — but only as far as the lower edge of
+          // the field above, which must stay pressable.
+          "absolute -top-0.5 right-0 z-10 flex h-[18px] animate-sigma-overlay-in items-center gap-1 rounded-md border border-[#eab308]/30 bg-[#eab308]/[0.08] px-1.5 text-[10px] font-semibold leading-none text-[#eab308] before:absolute before:-left-2 before:-top-2 before:bottom-0 before:right-0 max-lg:before:-left-3 max-lg:before:-top-3",
           FOCUS_RING
         )}
       >
-        <TriangleAlert size={13} aria-hidden className="shrink-0" />
+        <TriangleAlert size={11} aria-hidden className="shrink-0" />
         {lead && <span className="whitespace-nowrap">{lead}</span>}
         {(count > 1 || !lead) && <span className="tabular-nums">{lead ? `+${count - 1}` : count}</span>}
       </button>
@@ -576,6 +514,44 @@ function NoticeChip({ result }: { result: CheckResult }) {
  *  The words are otherwise left exactly as they came back. */
 const withoutVenueName = (text: string) =>
   text.replace(/\bHyperliquid\s+testnet\b/gi, "the test network").replace(/\bHyperliquid\b/gi, "the venue");
+
+const TPSL_NAME = { tp: "Take Profit", sl: "Stop Loss" } as const;
+
+/** The result line for an order the venue took. Words only what came back:
+ *  the fill or the resting order, and — when a Take Profit or Stop Loss was
+ *  sent with it and is not confirmed as set — that the order is placed and
+ *  which of the two is NOT set, in the venue's own words. A market order the
+ *  venue filled only in part says how much filled: the position is smaller
+ *  than what was sent, and it carries no Take Profit or Stop Loss. */
+function placedResult(
+  o: {
+    status: string;
+    size: string;
+    price: string;
+    avgPx?: string;
+    partFilled?: string | null;
+    attached?: { kind: "tp" | "sl"; ok: boolean; error?: string }[];
+  },
+  coin: string
+): { ok: boolean; text: string } {
+  const part = o.partFilled !== undefined;
+  const placed = part
+    ? `Filled ${o.partFilled ?? "part"} of ${o.size} ${coin} at ${fmtPrice(Number(o.avgPx))} on testnet.`
+    : o.status === "filled"
+      ? `Filled ${o.size} ${coin} at ${fmtPrice(Number(o.avgPx))} on testnet.`
+      : `Resting on testnet: ${o.size} ${coin} at ${fmtPrice(Number(o.price))}.`;
+  const missed = (o.attached ?? []).filter((a) => !a.ok);
+  if (missed.length)
+    return {
+      // Drawn as a failure: a position without the stop the user asked for
+      // must not read like a clean success.
+      ok: false,
+      text: `${part ? placed : "Order placed."} ${missed
+        .map((a) => `${TPSL_NAME[a.kind]} not set: ${withoutVenueName(a.error ?? "no reason given")}`)
+        .join(" ")}`,
+    };
+  return { ok: true, text: placed };
+}
 
 /** How long Place Order stays locked AFTER the reply to a send has landed. With no
  *  review step, nothing else stands between a late second click and a second
@@ -633,48 +609,6 @@ export function PerpsTicket({
   const canSend = exec.enabled && !exec.halted;
   const set = (patch: Partial<TicketFields>) => onTicket({ ...ticket, ...patch });
   const { draft, check } = analysis;
-  // SLIPPAGE, for a market order: the text in the field, and the number sent.
-  // The first paint is the default on the server and the client alike; the
-  // remembered value arrives in an effect (storage is never read in render).
-  const [slippageText, setSlippageText] = useState(String(DEFAULT_SLIPPAGE_PCT));
-  // The last value the field was LEFT on (or the stored one, or the default).
-  const [settledSlippage, setSettledSlippage] = useState(DEFAULT_SLIPPAGE_PCT);
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(SLIPPAGE_KEY);
-      if (raw === null) return;
-      const n = Number(raw);
-      if (raw.trim() === "" || !Number.isFinite(n)) return;
-      const stored = clampSlippage(n);
-      setSettledSlippage(stored);
-      setSlippageText(String(stored));
-    } catch {
-      // Storage blocked: the default stands for this visit.
-    }
-  }, []);
-  // What goes out with a market order. The text in the field counts only
-  // while it is a plain decimal INSIDE the allowed range; anything else
-  // (half-typed, empty, out of range) sends the last settled value. A
-  // half-typed value is never clamped into an order: clamping is what once
-  // made a mistyped field send the 5% maximum before the field was left.
-  const typedSlippage = readSlippage(slippageText);
-  const slippagePct =
-    typedSlippage != null && typedSlippage >= MIN_SLIPPAGE_PCT && typedSlippage <= MAX_SLIPPAGE_PCT
-      ? clampSlippage(typedSlippage)
-      : settledSlippage;
-  // Leaving the field: a plain decimal is brought into the range and onto the
-  // step; anything that is not one puts the last settled value back.
-  const settleSlippage = () => {
-    const next = typedSlippage != null ? clampSlippage(typedSlippage) : settledSlippage;
-    setSettledSlippage(next);
-    setSlippageText(String(next));
-    try {
-      window.localStorage.setItem(SLIPPAGE_KEY, String(next));
-    } catch {
-      // Still applies for this visit.
-    }
-  };
-
   // What Hyperliquid would actually accept: 5 significant figures and at most
   // (6 − szDecimals) decimals on the price, szDecimals on the size.
   const entry = draft.type === "market" ? market.markPx : draft.price;
@@ -700,9 +634,37 @@ export function PerpsTicket({
   // keyboard user's focus is not thrown away) for that time.
   const chipsHeld = chipSends && (sending || cooling);
 
-  // The high-risk notice follows the live check. It can: it is a chip inside
-  // the "rounds to" line's fixed box, so it changes no height anywhere.
+  // The high-risk notice follows the live check. It can: it is a chip laid
+  // over the slider's label row, so it changes no height anywhere.
   const hasNotice = maxAiLive && check.warnings.length > 0;
+  // TAKE PROFIT / STOP LOSS. `draft` holds them only while they apply, and it
+  // is what trade() sends; the fields below show the same two numbers. A
+  // level on the wrong side of the entry is drawn as invalid and nothing
+  // more: the server is what refuses it, and Place Order is not gated.
+  const applies = tpslApplies(ticket);
+  const tpslPanelId = useId();
+  const tpInvalid = draft.target != null && entry != null && (buy ? draft.target <= entry : draft.target >= entry);
+  const slInvalid = draft.stop != null && entry != null && (buy ? draft.stop >= entry : draft.stop <= entry);
+  const tpslFields = (
+    <>
+      <Field
+        key="target"
+        label="Take Profit"
+        value={ticket.target}
+        onChange={(v) => set({ target: v })}
+        placeholder="Optional"
+        invalid={tpInvalid}
+      />
+      <Field
+        key="stop"
+        label="Stop Loss"
+        value={ticket.stop}
+        onChange={(v) => set({ stop: v })}
+        placeholder="Optional"
+        invalid={slInvalid}
+      />
+    </>
+  );
 
   // THE ONLY CALLER OF testnet.place. It is run from the Place Order button's
   // onClick and — only while instant buy is on — from a size chip's onClick,
@@ -734,22 +696,16 @@ export function PerpsTicket({
         type: ticket.type,
         price: ticket.type === "limit" ? px : null,
         sizeUsd,
-        // A market order carries the ticket's slippage (a chip's order too:
-        // it comes through here). JSON drops it for a limit order.
-        slippagePct: ticket.type === "market" ? slippagePct : undefined,
+        // The Take Profit and Stop Loss, only while they apply (the draft
+        // holds null otherwise, and JSON drops undefined). A chip's order
+        // carries them too: it comes through here.
+        takeProfit: draft.target ?? undefined,
+        stopLoss: draft.stop ?? undefined,
       });
-      const o = r.order as
-        | { status: string; size: string; price: string; avgPx?: string }
-        | undefined;
+      const o = r.order as Parameters<typeof placedResult>[0] | undefined;
       setResult(
         r.ok && o
-          ? {
-              ok: true,
-              text:
-                o.status === "filled"
-                  ? `Filled ${o.size} ${market.coin} at ${fmtPrice(Number(o.avgPx))} on testnet.`
-                  : `Resting on testnet: ${o.size} ${market.coin} at ${fmtPrice(Number(o.price))}.`,
-            }
+          ? placedResult(o, market.coin)
           : { ok: false, text: `Order not placed — ${withoutVenueName(r.error ?? "no reason given")}` }
       );
     } catch {
@@ -801,11 +757,11 @@ export function PerpsTicket({
         side={ticket.side}
         // What the score is computed FROM, as the user typed it: once the
         // score has been run, a change here is what starts the wheel's
-        // "computing" loader again. The stop and the size are not in it —
-        // they are not inputs to the score. A market ticket's entry is the
-        // mark and it has no target, so its (hidden) limit price and target
-        // are left out.
-        scoreKey={`${ticket.side}|${ticket.type}|${ticket.type === "limit" ? `${ticket.price}|${ticket.target}` : "|"}`}
+        // "computing" loader again. The Stop Loss and the size are not in it
+        // — they are not inputs to the score. A market ticket's entry is the
+        // mark, so its (hidden) limit price is left out, and so is a Take
+        // Profit that does not apply.
+        scoreKey={`${ticket.side}|${ticket.type}|${ticket.type === "limit" ? ticket.price : ""}|${applies ? ticket.target : ""}`}
         read={analysis.analysis.read}
         confluenceRead={analysis.confluenceRead}
         pending={analysis.readPending}
@@ -861,10 +817,11 @@ export function PerpsTicket({
       </div>
       {/* Plain inputs, deliberately NOT inside a form: pressing Enter in a
           field must never send an order.
-          MARKET: Size and Slippage, nothing else. LIMIT: Limit price and
-          Size, then Stop loss and Target. Every value lives in the ticket's
-          state, not in the inputs, so the size carries over and the price,
-          the stop and the target come back when Limit is chosen again. */}
+          MARKET: Size and the TP / SL pill; the pill opens the Take Profit
+          and Stop Loss row. LIMIT: Limit price and Size, then Take Profit
+          and Stop Loss. Every value lives in the ticket's state, not in the
+          inputs, so the size carries over and the price and the two levels
+          come back when Limit (or the pill) is chosen again. */}
       <div className="mt-2 grid grid-cols-2 gap-2">
         {/* KEYED BY WHAT THEY HOLD: without the keys React reuses the first
             input for Size on Market and for Limit price on Limit, and a caret
@@ -875,59 +832,64 @@ export function PerpsTicket({
         )}
         <Field key="size" label="Size (USD)" value={ticket.size} onChange={(v) => set({ size: v })} placeholder="0" />
         {ticket.type === "market" && (
-          // Brought into the range the server accepts, and remembered, when
-          // the field is left; until then only a clean in-range value is
-          // used (see slippagePct).
-          <Field
-            key="slippage"
-            label="Slippage (%)"
-            value={slippageText}
-            onChange={setSlippageText}
-            onBlur={settleSlippage}
-            sanitize={slippageInput}
-            placeholder={String(DEFAULT_SLIPPAGE_PCT)}
-          />
+          // The pill is the on/off of the two levels as well as the door to
+          // their fields: lit and open are one state (see tpslApplies), so
+          // an unlit pill always means no Take Profit or Stop Loss goes with
+          // the order. Closing it clears nothing. It sits on the inputs'
+          // line, and only the row under it changes when it is pressed.
+          <div key="tpsl" className="flex min-w-0 items-end">
+            <button
+              type="button"
+              data-tpsl-pill
+              aria-label="Take Profit and Stop Loss"
+              aria-expanded={applies}
+              aria-controls={tpslPanelId}
+              onClick={() => set({ tpsl: !applies })}
+              className={cn(
+                "flex h-9 w-full min-w-0 items-center justify-center gap-1 rounded-lg border px-2 text-[12px] font-bold transition-colors duration-150",
+                FOCUS_RING,
+                applies
+                  ? "border-[#4ade80]/50 bg-[#4ade80]/[0.12] text-[#4ade80]"
+                  : "border-[#232723] bg-[#1e221e] text-[#8b938b] hover:border-white/20 hover:text-white"
+              )}
+            >
+              {/* The tick says a level is set and in force; the chevron
+                  says which way the pill is, so colour is not the only
+                  carrier of either. */}
+              {(draft.target != null || draft.stop != null) && (
+                <Check size={13} strokeWidth={3} aria-hidden className="shrink-0" />
+              )}
+              <span className="truncate">TP / SL</span>
+              <ChevronDown
+                size={13}
+                aria-hidden
+                className={cn("shrink-0 transition-transform duration-150", applies && "rotate-180")}
+              />
+            </button>
+          </div>
         )}
-        {ticket.type === "limit" && (
-          <Field key="stop" label="Stop loss" value={ticket.stop} onChange={(v) => set({ stop: v })} placeholder="Optional" />
-        )}
-        {ticket.type === "limit" && (
-          <Field key="target" label="Target" value={ticket.target} onChange={(v) => set({ target: v })} placeholder="Optional" />
-        )}
+        {ticket.type === "limit" && tpslFields}
       </div>
-      {/* Leverage, directly above the "rounds to" line and Place Order on
-          both order types — on Limit that is between the stop-loss row and
-          Place Order (founder, 2026-11-21). It sets the account's leverage
-          for this market by itself, after the user lets go of it; trade()
-          neither reads nor waits for it. Its height is fixed in every state,
-          so Place Order below never moves. */}
-      <LeverageSlider className="mt-2" coin={market.coin} maxLeverage={market.maxLeverage} testnet={testnet} />
-      {/* With no review screen, this line is where the rounded order, the
-          slippage allowance and the fee are shown before the click. Two
-          lines, fixed, held even when it has nothing to say: the chips sit
-          under Place Order, and a line appearing or wrapping here on a chip
-          press would slide Place Order down under the pointer. The height is
-          exact, not a minimum, so a third wrapped line at a very narrow
-          column is clipped instead of pushing Place Order down. */}
-      <div className="relative mt-1 flex h-8 items-start gap-2">
-        <p className="h-8 min-w-0 flex-1 overflow-hidden text-[11px] leading-4 tabular-nums text-[#8b938b]">
-          {ready ? (
-            <>
-              Rounds to {contracts} {market.coin} at{" "}
-              {ticket.type === "market" ? `market, max slippage ${slippagePct}%` : fmtPrice(px)} · Sigma fee{" "}
-              {tenthsBpToPercent(BUILDER_FEE_TENTHS_BP)}
-            </>
-          ) : (
-            // Empty on purpose: the space is held so Place Order does not move,
-            // and no helper sentence is shown around the button (founder,
-            // 2026-11-21).
-            null
-          )}
-        </p>
-        {/* The high-risk notice, INSIDE this fixed box (see NoticeChip): its
-            full text opens over the card above and pushes nothing, so no row
-            is added above Place Order whatever the checks find. A
-            non-subscriber, and Max AI off, get none. */}
+      {ticket.type === "market" && (
+        // Always in the tree, so aria-controls has a target; it has no
+        // height while the pill is closed.
+        <div id={tpslPanelId} className={cn("grid grid-cols-2 gap-2", applies && "mt-2")}>
+          {applies && tpslFields}
+        </div>
+      )}
+      {/* Leverage, directly above Place Order on both order types (founder,
+          2026-11-21). It sets the account's leverage for this market by
+          itself, after the user lets go of it; trade() neither reads nor
+          waits for it. Its height is fixed in every state, so Place Order
+          below never moves.
+          NO LINE OF TEXT UNDER IT (founder, 2026-11-21): the "rounds to …
+          fee" line is gone and nothing replaces it.
+          The high-risk notice is laid over the right end of the slider's
+          label row (see NoticeChip): its full text opens over the card above
+          and pushes nothing, so no row is added above Place Order whatever
+          the checks find. A non-subscriber, and Max AI off, get none. */}
+      <div className="relative mt-2">
+        <LeverageSlider coin={market.coin} maxLeverage={market.maxLeverage} testnet={testnet} />
         {hasNotice && <NoticeChip result={check} />}
       </div>
 
@@ -937,7 +899,7 @@ export function PerpsTicket({
           checks or the score disables or delays Place Order.
           The wrapper around this row and the chips only groups the two
           things that can send; it has no handlers. */}
-      <div className="mt-1.5" data-senders>
+      <div className="mt-2" data-senders>
       <div className="flex items-center gap-2">
         <button
           type="button"

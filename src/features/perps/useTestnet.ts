@@ -11,14 +11,6 @@ export const MAX_LEVERAGE = 40;
  *  from the account (clamped to the market's own maximum). */
 export const DEFAULT_LEVERAGE = 10;
 
-/** The ticket's slippage field, in percent: where it starts, and the range it
- *  is clamped to. The server refuses anything outside the same range
- *  (server/testnet.ts MIN_SLIPPAGE_PCT / MAX_SLIPPAGE_PCT); keep them in step. */
-export const DEFAULT_SLIPPAGE_PCT = 0.5;
-export const MIN_SLIPPAGE_PCT = 0.05;
-export const MAX_SLIPPAGE_PCT = 5;
-export const SLIPPAGE_STEP_PCT = 0.05;
-
 export interface TestnetPosition {
   coin: string;
   /** Signed, in coin: negative is a short. */
@@ -44,6 +36,11 @@ export interface TestnetCloseResult {
   price?: string;
   avgPx?: string;
   error?: string;
+  /** Leftover Take Profit / Stop Loss triggers of this market the server
+   *  removed after the close; absent when there were none. */
+  triggersCancelled?: number;
+  /** Set when they could not be removed and are still resting. */
+  triggerCancelError?: string;
 }
 
 export interface TestnetAccount {
@@ -51,7 +48,18 @@ export interface TestnetAccount {
   accountValue: number;
   withdrawable: number;
   positions: TestnetPosition[];
-  orders: { coin: string; oid: number; side: "buy" | "sell"; price: number; size: number; at: number }[];
+  orders: {
+    coin: string;
+    oid: number;
+    side: "buy" | "sell";
+    price: number;
+    size: number;
+    at: number;
+    /** Set when the order is a Take Profit or Stop Loss trigger. */
+    trigger?: { kind: "tp" | "sl"; price: number } | null;
+    /** A resting order's own Take Profit / Stop Loss, held until it fills. */
+    attached?: { kind: "tp" | "sl"; price: number }[];
+  }[];
   fills: {
     coin: string;
     side: "buy" | "sell";
@@ -140,16 +148,17 @@ export function useTestnet() {
   return {
     state,
     refresh,
-    /** `confirmed: true` is only ever sent from the Confirm order button. */
+    /** `confirmed: true` is only ever sent from the ticket's trade(). */
     place: async (order: {
       coin: string;
       side: "buy" | "sell";
       type: "limit" | "market";
       price: number | null;
       sizeUsd: number;
-      /** Market orders: the most the price may be through the mid, in
-       *  percent. Left out, the server uses its own allowance. */
-      slippagePct?: number;
+      /** Trigger prices sent WITH the order, as reduce-only orders for the
+       *  same size. Left out, none is attached. */
+      takeProfit?: number;
+      stopLoss?: number;
     }) => {
       const r = await post("order", { ...order, confirmed: true });
       refresh();
