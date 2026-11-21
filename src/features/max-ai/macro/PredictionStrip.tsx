@@ -1,7 +1,9 @@
 "use client";
 // The sentiment strip of the catalysts area: the two or three most relevant
 // macro prediction markets, each with its odds, its 24-hour move and a small
-// chart of the odds over that day, and one toggle for the rest.
+// chart of the odds over that day, and one toggle for the rest. (`embedded`,
+// the perps tab's Signals card: every market in ONE list drawn directly on
+// the card — no well, no toggle.)
 // It describes what traders on those markets are paying. It must never read
 // as a forecast or an instruction, never draw a chart or a change the feed
 // did not carry, never page or scroll without end (the "more" list is a
@@ -94,7 +96,7 @@ function Change({ pts }: { pts: number | null }) {
   );
 }
 
-function Row({ m }: { m: PredictionMarket }) {
+function Row({ m, flat = false }: { m: PredictionMarket; flat?: boolean }) {
   return (
     <li>
       <a
@@ -102,8 +104,11 @@ function Row({ m }: { m: PredictionMarket }) {
         target="_blank"
         rel="noreferrer"
         className={cn(
-          "flex items-center gap-2 px-2.5 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white",
-          ROW_HOVER
+          "flex items-center gap-2 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white",
+          // Flat: the row is flush with the card's text column, and has no
+          // tile-coloured hover — that would be the second tone the card
+          // must not have.
+          flat ? "rounded-sm" : cn("px-2.5", ROW_HOVER)
         )}
       >
         <span className="min-w-0 flex-1">
@@ -141,11 +146,13 @@ export function PredictionStrip({
   /** The macro feed's prediction block. null or undefined: not connected. */
   predictions: PredictionFeed | null | undefined;
   state: MacroState;
-  /** True inside a dropdown that already carries the "Prediction markets"
-   *  label and is itself the one thing that opens: the strip prints no label
-   *  of its own (the attribution stays) and has no "More markets" toggle —
-   *  the rest of the list is in its fixed-height box directly under the top
-   *  rows. */
+  /** True in the perps tab's Signals card, where the strip is an open block
+   *  of the card and not a card in it (founder, 2026-11-21: "a single
+   *  charcoal background throughout — no two-tone bubbles"): the label, then
+   *  EVERY market of the feed in one list, in flow at its full height (the
+   *  column is the scroller; a second one nested in it traps the wheel),
+   *  directly on the card's colour — no well, no border, no "More markets"
+   *  toggle. Hairlines separate the rows. */
   embedded?: boolean;
   className?: string;
 }) {
@@ -163,8 +170,8 @@ export function PredictionStrip({
 
   return (
     <div className={cn("min-w-0", className)}>
-      <div className={cn("flex items-baseline gap-2", embedded ? "justify-end" : "justify-between")}>
-        {!embedded && <h3 className={MICRO}>Prediction markets</h3>}
+      <div className="flex items-baseline justify-between gap-2">
+        <h3 className={MICRO}>Prediction markets</h3>
         <p className="shrink-0 text-[10px] font-semibold text-[#8b938b]">via Polymarket</p>
       </div>
 
@@ -176,6 +183,12 @@ export function PredictionStrip({
         </p>
       ) : markets.length === 0 ? (
         <p className={cn(NOTE, "mt-1.5 animate-sigma-overlay-in")}>No macro prediction markets are active right now.</p>
+      ) : embedded ? (
+        <ul className="mt-0.5 animate-sigma-overlay-in divide-y divide-[#232723]">
+          {markets.slice(0, MAX_SHOWN).map((m) => (
+            <Row key={m.id} m={m} flat />
+          ))}
+        </ul>
       ) : (
         <div className="mt-1.5 animate-sigma-overlay-in">
           <ul className={cn(WELL, "divide-y divide-[#232723] overflow-hidden bg-[#0e100e]")}>
@@ -186,7 +199,6 @@ export function PredictionStrip({
 
           {rest.length > 0 && (
             <>
-              {!embedded && (
               <button
                 type="button"
                 aria-expanded={more}
@@ -201,19 +213,14 @@ export function PredictionStrip({
                   aria-hidden
                 />
               </button>
-              )}
-              {(more || embedded) && (
+              {more && (
                 // A fixed-height box that scrolls inside itself: the whole
                 // remainder is here, there is nothing further to load.
-                // Embedded, it is in flow at its full height: the caller's
-                // panel is already inside a scroller, and a second one
-                // nested in it traps the wheel.
                 <ul
                   id={listId}
                   className={cn(
                     WELL,
-                    embedded ? "mt-1.5 overflow-hidden" : "mt-1 max-h-[212px] overflow-y-auto overflow-x-hidden",
-                    "animate-sigma-overlay-in divide-y divide-[#232723] bg-[#0e100e]"
+                    "mt-1 max-h-[212px] animate-sigma-overlay-in divide-y divide-[#232723] overflow-y-auto overflow-x-hidden bg-[#0e100e]"
                   )}
                 >
                   {rest.map((m) => (
@@ -226,10 +233,17 @@ export function PredictionStrip({
         </div>
       )}
 
-      <p className="mt-1.5 text-[10px] leading-snug text-[#8b938b]">
-        Odds are what traders on that market are paying, not a forecast by Sigma.
-        {predictions && markets.length > 0 ? ` ${predictions.note}` : ""}
-      </p>
+      {/* `embedded`: no footnote. Out of its dropdown the strip is always on
+          screen, and the founder allows no explanatory text on that surface;
+          the "via Polymarket" attribution in the heading row stays. The
+          failed-refresh line below is a state, not an explanation, so it
+          stays everywhere. */}
+      {!embedded && (
+        <p className="mt-1.5 text-[10px] leading-snug text-[#8b938b]">
+          Odds are what traders on that market are paying, not a forecast by Sigma.
+          {predictions && markets.length > 0 ? ` ${predictions.note}` : ""}
+        </p>
+      )}
       {state === "error" && predictions && (
         <p className="mt-0.5 text-[10px] leading-snug text-[#8b938b]">The last refresh failed. Showing the previous read.</p>
       )}

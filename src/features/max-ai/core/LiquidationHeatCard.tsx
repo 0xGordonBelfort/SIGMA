@@ -47,6 +47,17 @@
 // never change height between ranges or states, never read window, storage
 // or the clock while rendering, and never word anything as an instruction:
 // detection, not advice.
+//
+// `levelsOnly` (the perps tab's Signals card; founder, 2026-11-21: "keep
+// signal levels only, cut everything below it" and "a single charcoal
+// background throughout — no two-tone bubbles") is the one exception to the
+// "never drop" rules above, and only on the surface that passes it: the
+// header with its "Estimated" tag and controls, the two figures with their
+// bar and the map stay; every sentence, the source line, the caption, the
+// time-edge row under the map and the whole disclosure are not rendered, and the map sits on the card's own
+// colour with no well around it. The CoinGlass attribution is NOT one of the
+// things cut: their terms require it wherever their data is drawn. Every
+// other consumer omits the prop and renders exactly as before.
 import {
   createContext,
   useContext,
@@ -517,7 +528,11 @@ function draw(
   /** Largest group of any kind: the scale for the swept outlines only. */
   largestAny: number,
   activeId: string | null,
-  width: number
+  width: number,
+  /** True when the map sits directly on the card (`levelsOnly`): the
+   *  underlays that keep the white lines readable must be the colour behind
+   *  them, or they would show as a darker halo. */
+  onCard: boolean
 ): Hit[] {
   const dpr = Math.max(1, window.devicePixelRatio || 1);
   const w = Math.max(1, Math.floor(width));
@@ -597,7 +612,7 @@ function draw(
   };
   ctx.lineJoin = "round";
   ctx.setLineDash([]);
-  ctx.strokeStyle = "rgba(28,27,25,0.85)"; // COLUMN.bg
+  ctx.strokeStyle = onCard ? "rgba(21,24,21,0.85)" /* COLUMN.card */ : "rgba(28,27,25,0.85)"; // COLUMN.bg
   ctx.lineWidth = 3;
   trace();
   ctx.strokeStyle = "#ffffff";
@@ -621,7 +636,7 @@ function draw(
   if (on) {
     const bw = on.x1 - on.x0;
     const bh = on.bottom - on.top;
-    ctx.strokeStyle = COLUMN.bg;
+    ctx.strokeStyle = onCard ? COLUMN.card : COLUMN.bg;
     ctx.lineWidth = 3;
     roundedRect(ctx, on.x0 - 1, on.top - 1, bw + 2, bh + 2);
     ctx.stroke();
@@ -728,7 +743,18 @@ const LIST_H = 2 * (16 + ROW_H * HEAT_MAX_CLUSTERS_PER_SIDE) + 8;
 // ── Map + list + readout ─────────────────────────────────────────────────────
 /** Only mounted with a heat that has clusters, so nothing here can paint an
  *  empty map. The map and the list share one highlighted cluster. */
-function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: boolean; toggle: ReactNode }) {
+function ClusterView({
+  heat,
+  open,
+  toggle,
+  levelsOnly,
+}: {
+  heat: LiquidationHeat;
+  open: boolean;
+  toggle: ReactNode;
+  /** See the file's header: no well, no visible reading line. */
+  levelsOnly: boolean;
+}) {
   const formatSize = useContext(SizeFormat);
   // CoinGlass's map says where a level stood, not why it went: "price reached
   // it" is this card's own model talking, so those words are not used for it.
@@ -798,8 +824,8 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || width <= 0) return;
-    hitsRef.current = draw(canvas, heat, boxes, largest, largestAny, activeId, width);
-  }, [heat, boxes, largest, largestAny, activeId, width, dprTick]);
+    hitsRef.current = draw(canvas, heat, boxes, largest, largestAny, activeId, width, levelsOnly);
+  }, [heat, boxes, largest, largestAny, activeId, width, dprTick, levelsOnly]);
 
   const standing = heat.clusters.filter((c) => c.standing);
   // Nearest to price first: the nearest group is the one read first.
@@ -939,12 +965,24 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
           ? `The groups shown hold ${share(coverage.short)} of the estimated short side. Nothing estimated on the long side.`
           : "Nothing is estimated standing on either side.";
 
-  const EDGE = "pointer-events-none absolute left-1 rounded-sm bg-[#0e100e]/80 px-0.5 text-[10px] leading-none tabular-nums";
+  // The edge prices' backing is the colour of whatever the map sits on (on
+  // the card it is the card's colour whole, so no third tone is mixed where
+  // it crosses a bar).
+  const EDGE = cn(
+    "pointer-events-none absolute left-1 rounded-sm px-0.5 text-[10px] leading-none tabular-nums",
+    levelsOnly ? "bg-[#151815]" : "bg-[#0e100e]/80"
+  );
   const listProps = { activeId, pinnedId, onPoint: point, onPin: togglePin };
   return (
     <>
       <div className="flex">
-        <div ref={boxRef} className={cn(WELL, "relative min-w-0 flex-1 overflow-hidden bg-[#0e100e]")} style={{ height: MAP_H + 2 }}>
+        {/* `levelsOnly`: no well. The box keeps the 2px the border took, so
+            the gutter's labels and leaders line up exactly as they do with it. */}
+        <div
+          ref={boxRef}
+          className={cn("relative min-w-0 flex-1 overflow-hidden", levelsOnly ? "bg-[#151815] py-px" : cn(WELL, "bg-[#0e100e]"))}
+          style={{ height: MAP_H + 2 }}
+        >
           <canvas
             ref={canvasRef}
             role="img"
@@ -1033,31 +1071,47 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
         </div>
       </div>
       {/* The time edge under the map; under the gutter, how many labels did
-          not fit (they are in the list inside the disclosure). */}
-      <div className="mt-1 flex h-3.5 items-center text-[10px] leading-none tabular-nums text-[#8b938b]">
-        <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 whitespace-nowrap">
-          <span className="shrink-0">{timeLabel(heat.times[0], heat.range === "24h")}</span>
-          <span className="flex min-w-0 items-center gap-1">
-            <span aria-hidden className="w-3 shrink-0 border-t border-dashed border-white/70" />
-            <span className="min-w-0 truncate">mark {axisPrice(heat.markPx)}</span>
+          not fit (they are in the list inside the disclosure). `levelsOnly`
+          prints nothing under the map ("cut everything below it"): the mark
+          price is already on the map's edge label and the range is the
+          pressed pill in the header. */}
+      {!levelsOnly && (
+        <div className="mt-1 flex h-3.5 items-center text-[10px] leading-none tabular-nums text-[#8b938b]">
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 whitespace-nowrap">
+            <span className="shrink-0">{timeLabel(heat.times[0], heat.range === "24h")}</span>
+            <span className="flex min-w-0 items-center gap-1">
+              <span aria-hidden className="w-3 shrink-0 border-t border-dashed border-white/70" />
+              <span className="min-w-0 truncate">mark {axisPrice(heat.markPx)}</span>
+            </span>
+            <span className="shrink-0">now</span>
+          </div>
+          <span className="shrink-0 truncate pl-2.5" style={{ width: GUTTER_W }}>
+            {dropped + standingOff > 0 ? `+${dropped + standingOff} more listed below` : "price · est. size"}
           </span>
-          <span className="shrink-0">now</span>
         </div>
-        <span className="shrink-0 truncate pl-2.5" style={{ width: GUTTER_W }}>
-          {dropped + standingOff > 0 ? `+${dropped + standingOff} more listed below` : "price · est. size"}
-        </span>
-      </div>
+      )}
       {/* ONE line, always: the highlighted group's price, size and state. It
           never wraps (a longer reading ends in an ellipsis and the title
           carries it whole), so reading a group never moves the card. The
           whole reading is what is announced. */}
-      <p aria-live="polite" title={readout} className="mt-1 h-[15px] text-[10px] leading-[15px] tabular-nums text-[#c9d1c9]">
-        <span className="sr-only">{readout}</span>
-        <span aria-hidden className="block truncate">
-          {briefSide && <span className={SIDE_TEXT[briefSide.side]}>{briefSide.words} </span>}
-          {brief}
-        </span>
-      </p>
+      {levelsOnly ? (
+        // Nothing is printed under the map here; the reading is still
+        // announced, because the arrow keys on the map have no other voice.
+        // (The gutter beside the map already prints each group's price and size.)
+        // Silent with no group in hand: the idle wording points at a list
+        // this surface does not have.
+        <p aria-live="polite" className="sr-only">
+          {active ? readout : ""}
+        </p>
+      ) : (
+        <p aria-live="polite" title={readout} className="mt-1 h-[15px] text-[10px] leading-[15px] tabular-nums text-[#c9d1c9]">
+          <span className="sr-only">{readout}</span>
+          <span aria-hidden className="block truncate">
+            {briefSide && <span className={SIDE_TEXT[briefSide.side]}>{briefSide.words} </span>}
+            {brief}
+          </span>
+        </p>
+      )}
 
       {toggle}
       {open && (
@@ -1084,21 +1138,39 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
 /** Same footprint as ClusterView in each disclosure state (map, time edge,
  *  one-line reading; then, open, the full reading, the list and two lines)
  *  for the states without a picture: words in a box, never empty axes. */
-function ViewPlaceholder({ loading, text, open, toggle }: { loading: boolean; text: string; open: boolean; toggle: ReactNode }) {
+function ViewPlaceholder({
+  loading,
+  text,
+  open,
+  toggle,
+  levelsOnly,
+}: {
+  loading: boolean;
+  text: string;
+  open: boolean;
+  toggle: ReactNode;
+  levelsOnly: boolean;
+}) {
   return (
     <>
       <div
         className={cn(
-          WELL,
           "flex items-center justify-center px-3 text-center text-[12px] leading-snug",
-          loading ? "animate-pulse bg-[#1e221e] text-[#8b938b]" : "bg-[#0e100e] text-[#c9d1c9]"
+          // `levelsOnly`: the words alone, on the card (the pulse is on them).
+          levelsOnly
+            ? loading
+              ? "animate-pulse text-[#8b938b]"
+              : "text-[#c9d1c9]"
+            : cn(WELL, loading ? "animate-pulse bg-[#1e221e] text-[#8b938b]" : "bg-[#0e100e] text-[#c9d1c9]")
         )}
         style={{ height: MAP_H + 2 }}
       >
         {text}
       </div>
-      <div aria-hidden className="mt-1 h-3.5" />
-      <div aria-hidden className="mt-1 h-[15px]" />
+      {/* The time edge's and the reading line's room: `levelsOnly` has
+          neither line, so the states keep one height there too. */}
+      {!levelsOnly && <div aria-hidden className="mt-1 h-3.5" />}
+      {!levelsOnly && <div aria-hidden className="mt-1 h-[15px]" />}
       {toggle}
       {open && (
         <>
@@ -1164,7 +1236,7 @@ function SideFigure({ figure, word, side }: { figure: string; word: string; side
  *  neither may be removed. It must never print a currency sign on CoinGlass's
  *  sizes (the SizeFormat context decides), never a ratio worked out here (the
  *  sentence comes from liquidationBiasSentence), and never a figure when there is no heat. */
-function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqRange }) {
+function RatioBlock({ heat, range, levelsOnly }: { heat: LiquidationHeat | null; range: LiqRange; levelsOnly: boolean }) {
   const formatSize = useContext(SizeFormat);
   // The formatter goes in so the sentence never names a larger side under
   // two figures that print the same (see liquidationBiasSentence).
@@ -1204,13 +1276,25 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
           So the text eases to 10px as the line narrows (11px from 282px up; about 4px spare at 254px)
           instead of the line growing: its height is set, with or without a
           sentence, so the card is the same height in every state. */}
-      <p className="h-4 overflow-hidden whitespace-nowrap leading-4 tabular-nums text-[#8b938b] [container-type:inline-size]">
-        <span className="block truncate [font-size:clamp(10px,3.9cqw,11px)]">{words}</span>
-      </p>
-      <p className="h-[14px] truncate text-[10px] leading-[14px] text-[#8b938b]">
-        {what} · {rangeShort(range)}
-      </p>
-      <div role="img" aria-label={barName} className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#0e100e]">
+      {/* `levelsOnly`: the figures and their bar, no sentence and no caption
+          (the bar's name still states both for a reader who hears it). */}
+      {!levelsOnly && (
+        <>
+          <p className="h-4 overflow-hidden whitespace-nowrap leading-4 tabular-nums text-[#8b938b] [container-type:inline-size]">
+            <span className="block truncate [font-size:clamp(10px,3.9cqw,11px)]">{words}</span>
+          </p>
+          <p className="h-[14px] truncate text-[10px] leading-[14px] text-[#8b938b]">
+            {what} · {rangeShort(range)}
+          </p>
+        </>
+      )}
+      <div
+        role="img"
+        aria-label={barName}
+        // The track only shows in the 2px between the two sides: on the card
+        // it is left clear rather than drawn in a second tone.
+        className={cn("mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full", !levelsOnly && "bg-[#0e100e]")}
+      >
         {heat && total > 0 ? (
           <>
             {longPct > 0 && <span className="h-full rounded-full border border-[#4ade80] bg-[#4ade80]/[0.24]" style={{ width: `${longPct}%` }} />}
@@ -1221,9 +1305,11 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
         )}
       </div>
       {/* Sized for the longest sentence at a 280px column. */}
-      <p className="mt-1.5 min-h-[32px] text-[12px] font-semibold leading-4 text-white">
-        {heat ? describeLiquidationHeat(heat) : ""}
-      </p>
+      {!levelsOnly && (
+        <p className="mt-1.5 min-h-[32px] text-[12px] font-semibold leading-4 text-white">
+          {heat ? describeLiquidationHeat(heat) : ""}
+        </p>
+      )}
     </div>
   );
 }
@@ -1234,8 +1320,32 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
  *  fallback notice, no connection wording) — `source.fallbackReason` is still
  *  carried by the hook and simply not printed. One line of a set height, so
  *  switching exchange or range does not move the card. */
-function SourceLine({ source }: { source: LiqSource }) {
+function SourceLine({ source, attributionOnly = false }: { source: LiqSource; attributionOnly?: boolean }) {
   const fromCoinglass = source.kind === "coinglass";
+  // `levelsOnly`: the line is kept for the required attribution alone. With
+  // any other source it holds nothing and keeps its height, so a selection
+  // CoinGlass does not serve leaves the card where it was.
+  if (attributionOnly)
+    return (
+      <div className="mt-2 min-h-4">
+        {fromCoinglass && (
+          <p className="text-[11px] leading-4">
+            {source.url ? (
+              <a
+                href={source.url}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded font-semibold text-white underline decoration-[#646c64] underline-offset-2 hover:decoration-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                {ATTRIBUTION}
+              </a>
+            ) : (
+              <span className="font-semibold text-white">{ATTRIBUTION}</span>
+            )}
+          </p>
+        )}
+      </div>
+    );
   // The label already starts with the attribution; the rest names the venue.
   const rest = source.label.startsWith(ATTRIBUTION) ? source.label.slice(ATTRIBUTION.length) : ` · ${source.label}`;
   return (
@@ -1336,6 +1446,7 @@ export function LiquidationHeatCard({
   source,
   extras,
   symbol,
+  levelsOnly = false,
   className,
 }: {
   heat: LiquidationHeat | null;
@@ -1352,11 +1463,19 @@ export function LiquidationHeatCard({
   /** The market being analysed, e.g. "BTC-PERP": printed as the card's first
    *  line. Absent = no line at all (and no space kept for one). */
   symbol?: string;
+  /** The header, the two figures with their bar and the map, on the card's
+   *  own colour — and nothing else: no sentence, no source line, no
+   *  disclosure. See the file's header. With CoinGlass as the source its
+   *  attribution, alone, is still printed. */
+  levelsOnly?: boolean;
   className?: string;
 }) {
   // The one disclosure. Closed on the server and on first paint; the
   // remembered choice is read after mount, never while rendering.
-  const [open, setOpen] = useState(false);
+  const [stored, setOpen] = useState(false);
+  // There is no disclosure to open in `levelsOnly`, whatever was remembered
+  // on another surface.
+  const open = stored && !levelsOnly;
   useEffect(() => {
     try {
       if (window.localStorage.getItem(DETAILS_KEY) === "1") setOpen(true);
@@ -1365,7 +1484,7 @@ export function LiquidationHeatCard({
     }
   }, []);
   const toggleOpen = () => {
-    const next = !open;
+    const next = !stored;
     setOpen(next);
     try {
       window.localStorage.setItem(DETAILS_KEY, next ? "1" : "0");
@@ -1414,7 +1533,7 @@ export function LiquidationHeatCard({
 
   // The one disclosure's button. It is handed to the map block, which places
   // it directly under the one-line reading and above the lists it opens.
-  const toggle = (
+  const toggle = levelsOnly ? null : (
     <div className="mt-2 border-t border-[#232723] pt-2">
       <button
         type="button"
@@ -1510,19 +1629,23 @@ export function LiquidationHeatCard({
         </div>
       </div>
 
-      {source && <SourceLine source={source} />}
+      {levelsOnly
+        ? // Only once CoinGlass has been the source on this card: with no key
+          // set it never is, and the line is not there at all.
+          source && (fromCoinglass || seenOutside) && <SourceLine source={source} attributionOnly />
+        : source && <SourceLine source={source} />}
 
       <div className="mt-2">
-        <RatioBlock heat={shown} range={range} />
+        <RatioBlock heat={shown} range={range} levelsOnly={levelsOnly} />
       </div>
 
       <div className="mt-2">
         {shown && drawn ? (
           // Keyed by range, source and exchange so the highlight and the fade
           // restart with the map.
-          <ClusterView key={`${shown.range}:${source?.kind ?? ""}:${exchange ?? ""}`} heat={shown} open={open} toggle={toggle} />
+          <ClusterView key={`${shown.range}:${source?.kind ?? ""}:${exchange ?? ""}`} heat={shown} open={open} toggle={toggle} levelsOnly={levelsOnly} />
         ) : (
-          <ViewPlaceholder loading={loading} text={boxText} open={open} toggle={toggle} />
+          <ViewPlaceholder loading={loading} text={boxText} open={open} toggle={toggle} levelsOnly={levelsOnly} />
         )}
       </div>
 

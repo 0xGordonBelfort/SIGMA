@@ -136,6 +136,7 @@ export function MacroPanel({
   feed,
   state,
   brief = false,
+  flat = false,
   className,
 }: {
   feed: MacroFeed | null;
@@ -145,10 +146,17 @@ export function MacroPanel({
    *  the header are not printed. The events, their dates and every source
    *  line stay. */
   brief?: boolean;
+  /** True where the panel is a block of a card and not a card in it (the
+   *  Signals card: one background throughout, no two-tone wells): the event
+   *  and price lists are drawn directly on that card, flush with its text
+   *  column, separated by hairlines only. */
+  flat?: boolean;
   className?: string;
 }) {
   const now = useSyncExternalStore(subscribeClock, clockNow, clockOnServer);
   const upcoming = feed && now !== null ? feed.events.filter((e) => e.at > now).slice(0, MAX_EVENTS) : [];
+  // One list surface for both lists: the column's well, or nothing at all.
+  const list = flat ? "divide-y divide-[#232723] [&>li]:px-0" : cn(WELL, "divide-y divide-[#232723] bg-[#0e100e]");
   const within24h = now !== null && upcoming.some((e) => e.impact === "major" && e.at - now <= DAY_MS);
 
   return (
@@ -188,7 +196,7 @@ export function MacroPanel({
           {now === null ? null : upcoming.length === 0 ? (
             <p className={NOTE}>No upcoming scheduled events in the feed.</p>
           ) : (
-            <ul className={cn(WELL, "divide-y divide-[#232723] bg-[#0e100e]")}>
+            <ul className={list}>
               {upcoming.map((e) => (
                 <EventRow key={e.id} e={e} now={now} />
               ))}
@@ -219,7 +227,7 @@ export function MacroPanel({
             {feed.indices && feed.indices.length > 0 && (
               <ul
                 aria-label="ETF and share prices with approximate 24-hour change"
-                className={cn(WELL, "mt-1.5 divide-y divide-[#232723] bg-[#0e100e]")}
+                className={cn(list, "mt-1.5")}
               >
                 {feed.indices.map((q) => (
                   <IndexRow key={q.symbol} q={q} />
