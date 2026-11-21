@@ -10,11 +10,12 @@
 // kill switch. Those controls used to be a card in the right-hand column; they
 // were MOVED to the menu, not removed, because without them a resting order
 // could not be cancelled from the app.
-// The right-hand column reads, top to bottom: order book, order ticket (risk
-// emblem, confluence wheel, market-read badge and Max AI switch; the advanced
-// section the switch opens — analysis box, then liquidation levels,
-// confluences, prediction markets, scheduled catalysts — then the controls,
-// Trade with the quick-buy bolt, size chips), Signals, automated orders. Its
+// The right-hand column reads, top to bottom: order book, order ticket (the
+// controls; the risk emblem, confluence wheel, market-read badge and Max AI
+// switch; Trade with the quick-buy bolt; size chips; then the Max AI area the
+// switch opens — the checks line, the market-analysis block, then liquidation
+// levels, confluences, prediction markets, scheduled catalysts), Signals,
+// automated orders. Its
 // surfaces are the SAME house two-tone ones as the first two columns (a warm
 // charcoal was tried and reverted; columnTheme.ts).
 // THE TIMEFRAME ROW ends with LIVE, after 1W: one-minute candles with the
@@ -125,13 +126,15 @@ function useSingleColumn(): boolean {
   return useSyncExternalStore(subscribeDesktop, isSingleColumn, singleColumnOnServer);
 }
 
-/** ORDER SAFETY in the single column. The advanced card flows at natural
- *  height at the end of the column's scroller, so a press inside it that makes
- *  it shorter (closing a long section, dismissing the levels box) can leave
- *  the scroller with less to scroll than it is scrolled: the browser clamps
- *  scrollTop and everything above slides DOWN — on a tall window far enough
- *  to put Trade or a size chip under the pointer that just pressed, where a
- *  second tap would send. So whatever was pressed inside `host` is held at the
+/** ORDER SAFETY, at every width. The Max AI area flows at natural height
+ *  below Trade and the chips (at the foot of the ticket card on desktop, in a
+ *  card of its own in the single column), so a press that makes it shorter
+ *  (closing a long section, dismissing the levels box, the "Advanced"
+ *  chevron) can leave the column's scroller with less to scroll than it is
+ *  scrolled: the browser clamps scrollTop and everything above slides DOWN —
+ *  on a tall window far enough to put Trade or a size chip under the pointer
+ *  that just pressed, where a second tap would send. So whatever was pressed
+ *  inside `host` is held at the
  *  same place on screen: its position is read before the press is handled and
  *  again after React has committed (before paint), and if it moved down the
  *  scroller is scrolled by that much, with the trailing spacer grown by
@@ -159,7 +162,10 @@ function useHoldPressedStill(host: HTMLElement | null) {
 
   useEffect(() => {
     if (!host) return;
-    const scroller = host.parentElement;
+    // The spacer is a child of the scroller at every width; the host is one
+    // only in the single column.
+    const spacer = spacerRef.current;
+    const scroller = spacer?.parentElement;
     // Capture phase on the host itself: this runs before React's own handler
     // for the same click (React listens at the root, in the bubble phase), so
     // the position read here is the one before anything changed. A keyboard
@@ -178,8 +184,9 @@ function useHoldPressedStill(host: HTMLElement | null) {
     return () => {
       host.removeEventListener("click", onPress, true);
       scroller?.removeEventListener("scroll", giveBack);
-      // The spacer leaves the DOM with the host (desktop width again).
+      // The host changed (the window crossed the breakpoint): start clean.
       pad.current = 0;
+      if (spacer) spacer.style.height = "";
       pressed.current = null;
     };
   }, [host, giveBack]);
@@ -517,17 +524,17 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
                   clip and makes the whole page scroll.
                   The column's background and cards are the house two-tone
                   surfaces, the same as the first two columns (COLUMN.bg). */}
-              {/* Under `lg` the column becomes a flex column so one child — the
-                  trailing spacer TicketStack keeps for useHoldPressedStill — can
-                  be placed last with `order` although the automation card follows
-                  it in the DOM: `gap` replaces the sibling margins, which follow
-                  DOM order. `shrink-0` keeps a card at its own height there.
+              {/* A flex column so one child — the trailing spacer TicketStack
+                  keeps for useHoldPressedStill — can be placed last with
+                  `order` although the automation card follows it in the DOM:
+                  `gap` spaces the cards, where sibling margins would follow
+                  DOM order. `shrink-0` keeps a card at its own height.
                   `data-settling` is set by the ticket for the moment its
-                  "Advanced" chevron scrolls this column: the cards take no pointer
-                  input while they are moving under a finger (the scroller itself
-                  still does, so a touch can still scroll).
-                  Nothing in the `max-lg:` set applies at desktop widths. */}
-              <div className="relative min-h-0 min-w-0 space-y-1.5 overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 max-lg:flex max-lg:flex-col max-lg:gap-1.5 max-lg:space-y-0 max-lg:[&>*]:shrink-0 max-lg:[&[data-settling]>*]:pointer-events-none">
+                  "Advanced" chevron scrolls this column in the single-column
+                  layout: the cards take no pointer input while they are moving
+                  under a finger (the scroller itself still does, so a touch
+                  can still scroll). */}
+              <div className="relative flex min-h-0 min-w-0 flex-col gap-1.5 overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 [&>*]:shrink-0 max-lg:[&[data-settling]>*]:pointer-events-none">
                 {market ? (
                   // Keyed by market: a switch remounts the ticket (its sending
                   // state and last result line) and the price / liquidation hooks
@@ -577,10 +584,11 @@ function LiveFeed({ coin, children }: { coin: Parameters<typeof useLivePrice>[0]
   return <>{children(live)}</>;
 }
 
-/** How a block is drawn INSIDE the ticket card's advanced section: a plain
- *  sub-section (a rule above, room above and below), never a card frame and
- *  no side padding of its own, so there is no card inside a card. */
-const ADVANCED_SUBSECTION = "min-w-0 border-t border-[#232723] py-3";
+/** How the market-analysis block is drawn INSIDE the Max AI area: a plain
+ *  sub-section, never a card frame and no side padding of its own, so there
+ *  is no card inside a card. NO rule above it: its heading sits directly
+ *  under the area's checks line, with nothing between the two. */
+const ADVANCED_SUBSECTION = "min-w-0 pb-3 pt-1";
 
 /** The order ticket card and the Signals card: the blocks that share one
  *  ticket. usePerpsAnalysis runs HERE, once and always — outside the advanced
@@ -588,8 +596,8 @@ const ADVANCED_SUBSECTION = "min-w-0 border-t border-[#232723] py-3";
  *  section closed, read the same analysis object as the sections inside it,
  *  and the liquidation / volume hooks are mounted once per market (the live
  *  price comes from the tab's single mount).
- *  ORDER IS FIXED: the ticket card (top row, advanced section, controls,
- *  Trade, size chips); the Signals card comes immediately after it;
+ *  ORDER IS FIXED: the ticket card (heading, top row with the wheel, controls,
+ *  Trade, size chips, the Max AI area); the Signals card comes immediately after it;
  *  nothing goes between them. The advanced section is built here and handed to
  *  the ticket, which mounts it only while open — and it is not even built for
  *  a non-subscriber.
@@ -658,14 +666,18 @@ function TicketStack({
   // SINGLE COLUMN: the advanced area is not drawn inside the ticket but in a
   // card of its own after the order book. It is still ONE instance, owned by
   // the ticket (its open state, its id, its Max AI gate): the ticket portals
-  // it into the host element below instead of mounting it under the top row.
+  // it into the host element below instead of mounting it at its own foot.
   // A second mounted copy would double the analysis chart and its hooks.
   // The host is held in state (a callback ref) so the ticket re-renders once
   // the element exists.
   const singleColumn = useSingleColumn();
   const [advancedHost, setAdvancedHost] = useState<HTMLElement | null>(null);
   const detached = singleColumn && maxAiSubscribed;
-  const spacerRef = useHoldPressedStill(detached ? advancedHost : null);
+  // DESKTOP: the area is at the foot of the ticket card, under Trade and the
+  // chips. The ticket hands over the frame around its chevron and the area,
+  // which is what is watched there.
+  const [advancedFrame, setAdvancedFrame] = useState<HTMLElement | null>(null);
+  const spacerRef = useHoldPressedStill(detached ? advancedHost : advancedFrame);
   const ticketCard = (
     <section key="ticket" className={cn(COLUMN_CARD, "min-w-0 p-3")}>
       <PerpsTicket
@@ -675,9 +687,11 @@ function TicketStack({
         testnet={testnet}
         analysis={analysis}
         maxAiSubscribed={maxAiSubscribed}
-        // undefined: under the top row (desktop). An element, or null while
-        // the host is not in the DOM yet: drawn there and never inline.
+        // undefined: at the foot of the ticket card (desktop). An element, or
+        // null while the host is not in the DOM yet: drawn there and never
+        // inline.
         advancedHost={detached ? advancedHost : undefined}
+        advancedFrameRef={setAdvancedFrame}
         advanced={
           maxAiSubscribed ? (
             <>
@@ -725,9 +739,10 @@ function TicketStack({
       <SignalsCard patternsChecked={patternsChecked} locked={!maxAiSubscribed} />
       {/* useHoldPressedStill's spacer: last in the column (the automation card
           follows it in the DOM, hence `order`), zero-height until a press in
-          the card above would otherwise let the scroller clamp. The negative
-          margin cancels the flex gap, so at rest it adds nothing. */}
-      {detached && <div ref={spacerRef} aria-hidden className="order-last -mt-1.5" />}
+          the Max AI area would otherwise let the scroller clamp. The negative
+          margin cancels the flex gap, so at rest it adds nothing. Only a
+          subscriber has a Max AI area to press. */}
+      {maxAiSubscribed && <div ref={spacerRef} aria-hidden className="order-last -mt-1.5" />}
     </>
   );
 }
@@ -824,10 +839,8 @@ function AnalysisLevelsSlot({
             Analysis, not advice
           </span>
         </div>
-        <p className="mt-2 text-[11.5px] leading-snug text-[#8b938b]">
-          Entry, stop and target levels can be worked out by fixed rules for the side on your
-          ticket. They are not a recommendation to trade.
-        </p>
+        {/* NO helper text under the heading (founder, 2026-11-21): the
+            heading, the tag and the two buttons are the whole block. */}
         <div className="mt-2.5 flex gap-2">
           <button
             type="button"

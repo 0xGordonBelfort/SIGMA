@@ -1,12 +1,16 @@
 "use client";
 // The Max AI parts of the order ticket card:
-//   • MaxAiTopRow — the row directly under "Order ticket": the risk emblem on
-//     the left, the CONFLUENCE wheel in the centre, and on the right the
-//     BULLISH / BEARISH badge above the Max AI switch. Under it, the wheel's
-//     caption and the "Advanced" chevron.
-//   • MaxAiAdvancedSections — what the advanced section holds: four closed,
-//     expandable sections in a fixed order (liquidation levels, confluences,
-//     prediction markets, scheduled catalysts).
+//   • MaxAiTopRow — the row directly under the "Order ticket" heading and
+//     above Buy / Sell (founder, 2026-11-21): the risk emblem on the left, the
+//     CONFLUENCE wheel in the centre, and on the right the BULLISH / BEARISH
+//     badge above the Max AI switch. Under it, the wheel's caption.
+//   • MaxAiAdvancedToggle — the "Advanced" chevron, under the size chips,
+//     that collapses or reopens the Max AI area.
+//   • MaxAiChecksLine — the area's first line: the risk checks' count, in
+//     the emblem's own words.
+//   • MaxAiAdvancedSections — the four closed, expandable sections the area
+//     holds, in a fixed order (liquidation levels, confluences, prediction
+//     markets, scheduled catalysts).
 // THE WHEEL SHOWS THE CONFLUENCE SCORE (founder, 2026-11-21): how much of the
 // weighted market-signal set agrees with the side on the ticket
 // (confluenceFor in marketRead.ts). It is NOT the risk checks' figure any
@@ -18,9 +22,15 @@
 //   • scored     – the ring with the score, inside a button that opens the
 //                  list of signals. Needs only an ENTRY (a side plus a market
 //                  order or a limit price); no size, stop or target.
-//   • working    – the dotted cube, while there is an entry and the score's
-//                  inputs are still arriving (never longer than
-//                  LOADER_MAX_MS, never shorter than LOADER_MIN_MS).
+//   • working    – the SAME ring, drawn as the grey track alone (no arc and
+//                  no colour left over from the last score), with the dotted
+//                  cube turning in its centre where the number goes. While
+//                  there is an entry and either the score's inputs are still
+//                  arriving (never longer than LOADER_MAX_MS, never shorter
+//                  than LOADER_MIN_MS) or the user is changing the levels the
+//                  score is computed from (until COMPUTE_SETTLE_MS after the
+//                  last change). The ring is not a way into the signals panel
+//                  for that time, and does not name a score.
 //   • no entry   – the full ring, grey, reading 0%: nothing to measure yet.
 //   • off        – Max AI is switched off: the grey ring and no number.
 //   • locked     – (not subscribed) the grey ring with a lock. No percentage
@@ -70,7 +80,7 @@ import { PredictionStrip } from "@/features/max-ai/macro/PredictionStrip";
 import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
 import type { PerpsAnalysis } from "./PerpsTicket";
-import { RiskEmblem } from "./RiskEmblem";
+import { RiskEmblem, checkCountLine } from "./RiskEmblem";
 import { FOCUS_RING } from "./SidebarSection";
 
 // The chart engine touches the DOM, so it loads on the client only.
@@ -226,6 +236,32 @@ function useLoaderGate(loading: boolean, wanted: boolean): boolean {
   return wanted && (held || active);
 }
 
+/** How long after the LAST change to the score's levels the loader keeps
+ *  turning: it spans the typing and settles half a second after it stops. */
+const COMPUTE_SETTLE_MS = 500;
+
+/** True from a change of `key` until COMPUTE_SETTLE_MS after the last one.
+ *  `key` is the levels the score is computed from, as typed. The first key
+ *  (mount, a market switch) is not a change.
+ *  The change is noticed DURING render (state adjusted from a prop), not in
+ *  an effect: an effect would let the new score paint for a frame before the
+ *  loader covered it. The timer is the only clock; it restarts on every
+ *  change and is cleared on unmount. */
+function useComputingWindow(key: string): boolean {
+  const [seen, setSeen] = useState(key);
+  const [computing, setComputing] = useState(false);
+  if (seen !== key) {
+    setSeen(key);
+    setComputing(true);
+  }
+  useEffect(() => {
+    if (!computing) return;
+    const t = setTimeout(() => setComputing(false), COMPUTE_SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [key, computing]);
+  return computing || seen !== key;
+}
+
 const leanWord = (l: Lean | null) =>
   l === "up" ? "Leans up" : l === "down" ? "Leans down" : l === "neutral" ? "Neutral" : "No data";
 
@@ -244,22 +280,35 @@ function LeanGlyph({ lean }: { lean: Lean | null }) {
 const TIP_WIDTH = 264;
 const TIP_GAP = 8;
 
+/** The cube's drawn size inside the ring, per wheel size. The ring's inner
+ *  circle is 74px across at the 88px wheel and 60px at the 72px one; the
+ *  cube's square must fit it corner to corner (its diagonal is 57px and 45px)
+ *  with room to spare, because a turning cube reaches its square's edges. */
+const CUBE_IN_WHEEL = { wide: 40, narrow: 32 } as const;
+
 /** The wheel as a button, and the panel it opens: what the score is, the
  *  seven signals with their weights and which way each leans against the
  *  ticket's side, and how many had data. Opens on hover, on keyboard focus
  *  and on a tap (pinned), and closes on Escape or a press outside — the same
  *  pattern as the risk emblem's panel. Drawn in a portal with fixed
  *  coordinates because the column clips sideways. A press on the panel is
- *  swallowed, so it can never become a press on what is behind it. */
+ *  swallowed, so it can never become a press on what is behind it.
+ *  `busy` (the score is being worked out): the button stays where it is — it
+ *  is the ring — but opens nothing, closes a panel that was open, and its
+ *  name says "working" instead of the score that is being replaced. It is
+ *  aria-disabled rather than disabled so that keyboard focus resting on it is
+ *  not thrown away every time a level is typed. */
 function ConfluenceTip({
   read,
   side,
   confluence,
+  busy = false,
   children,
 }: {
   read: MarketRead;
   side: "buy" | "sell";
   confluence: Confluence;
+  busy?: boolean;
   children: ReactNode;
 }) {
   const panelId = useId();
@@ -274,6 +323,13 @@ function ConfluenceTip({
     setOpen(false);
     setPinned(false);
   }, []);
+  // A panel open when the working window starts would go on showing the
+  // signals of the score being replaced. Closed during render (state adjusted
+  // from a prop) so it is never painted beside the loader.
+  if (busy && (open || pinned)) {
+    setOpen(false);
+    setPinned(false);
+  }
 
   // Centred on the wheel, below it when it fits there, else above, else on
   // whichever side has more room with its own scroll.
@@ -342,38 +398,43 @@ function ConfluenceTip({
         ref={buttonRef}
         type="button"
         aria-label={
-          score == null
-            ? "Confluence: no market signal has data yet. Show the signals."
-            : `Confluence ${score}% for this ${side}. Show the signals.`
+          busy
+            ? "Confluence: working out the score."
+            : score == null
+              ? "Confluence: no market signal has data yet. Show the signals."
+              : `Confluence ${score}% for this ${side}. Show the signals.`
         }
-        aria-expanded={open}
-        aria-describedby={open ? panelId : undefined}
-        data-confluence={score ?? "none"}
+        aria-disabled={busy || undefined}
+        aria-expanded={open && !busy}
+        aria-describedby={open && !busy ? panelId : undefined}
+        data-confluence={busy ? "working" : (score ?? "none")}
         // Mouse only: a touch also fires an enter, and opening there would
         // make the click that follows close it again.
         onPointerEnter={(e) => {
-          if (e.pointerType === "mouse") setOpen(true);
+          if (!busy && e.pointerType === "mouse") setOpen(true);
         }}
         onPointerLeave={(e) => {
           if (e.pointerType === "mouse" && !pinned) setOpen(false);
         }}
         // Keyboard focus only; a click is handled by onClick.
         onFocus={(e) => {
-          if (e.currentTarget.matches(":focus-visible")) setOpen(true);
+          if (!busy && e.currentTarget.matches(":focus-visible")) setOpen(true);
         }}
         onBlur={close}
         onClick={() => {
+          if (busy) return;
           if (pinned) close();
           else {
             setOpen(true);
             setPinned(true);
           }
         }}
-        className={cn("block rounded-full", FOCUS_RING)}
+        className={cn("block rounded-full", busy && "cursor-default", FOCUS_RING)}
       >
         {children}
       </button>
       {open &&
+        !busy &&
         createPortal(
           <div
             ref={panelRef}
@@ -458,11 +519,9 @@ export function MaxAiTopRow({
   read,
   confluenceRead,
   pending,
+  scoreKey,
   subscribed,
-  advancedOpen,
-  onAdvancedToggle,
   onEnabledChange,
-  controlsId,
   className,
 }: {
   /** The risk-check result. Read by the emblem ONLY; the wheel never sees it. */
@@ -482,17 +541,16 @@ export function MaxAiTopRow({
   /** True while an input of the read is still loading (candles, the
    *  liquidation estimate or the macro feed). */
   pending: boolean;
+  /** The levels the score is computed from, as the user typed them: the
+   *  side, the order type, the limit price and the target — never the stop or
+   *  the size. Only compared for change: each change shows the loader in the
+   *  wheel's centre until the typing has stopped. */
+  scoreKey: string;
   /** The subscription gate, decided by the tab and only passed through here. */
   subscribed: boolean;
-  /** Whether the advanced section is showing. */
-  advancedOpen: boolean;
-  /** The "Advanced" chevron: collapse or reopen while Max AI stays on. */
-  onAdvancedToggle: () => void;
   /** Told after the switch is pressed, with the new state, so the ticket can
-   *  open the advanced section when Max AI is turned on. */
+   *  open the Max AI area when Max AI is turned on. */
   onEnabledChange: (on: boolean) => void;
-  /** The id of the advanced section, for aria-controls while it is mounted. */
-  controlsId: string;
   className?: string;
 }) {
   const { enabled, setEnabled } = useMaxAi();
@@ -521,7 +579,14 @@ export function MaxAiTopRow({
   const scored = confluenceRead ?? read;
   const confluence = confluenceFor(scored, side);
   // Never for a non-subscriber, with Max AI off or without an entry.
-  const working = useLoaderGate(pending, live && hasEntry);
+  const loaderWanted = live && hasEntry;
+  const inputsLoading = useLoaderGate(pending, loaderWanted);
+  // The user is changing the score's levels. The window (500 ms) is longer
+  // than the loader's minimum display, so it needs no hold of its own.
+  const computing = useComputingWindow(scoreKey) && loaderWanted;
+  // One loader for both reasons: it is the same element across keystrokes,
+  // so the cube keeps turning instead of restarting.
+  const working = inputsLoading || computing;
 
   return (
     <div className={className}>
@@ -552,32 +617,51 @@ export function MaxAiTopRow({
               </span>
             </Wheel>
           </span>
-        ) : working ? (
-          // In the wheel's exact box, so nothing around it moves.
-          <CubeLoader box={size} size={narrow ? 36 : 44} />
         ) : (
-          <ConfluenceTip read={scored} side={side} confluence={confluence}>
-            {confluence.score == null ? (
-              // Settled, and no signal has data: a dash, never a made-up figure.
-              <Wheel size={size} stroke={stroke} pct={0}>
-                <span aria-hidden className={cn("font-extrabold tabular-nums text-[#8b938b]", figure)}>
-                  –
-                </span>
-              </Wheel>
-            ) : (
-              <Wheel size={size} stroke={stroke} pct={confluence.score} color={confluenceColor(confluence.score)}>
-                <span className={cn("font-extrabold tabular-nums text-white", figure)}>{confluence.score}%</span>
-              </Wheel>
+          // ONE tree for "working" and "scored": the ring never leaves, only
+          // what is in it changes. The wrapper is the wheel's exact box in
+          // both, so nothing around it moves.
+          <span className="relative block" style={{ width: size, height: size }} data-wheel-state={working ? "working" : "scored"}>
+            <ConfluenceTip read={scored} side={side} confluence={confluence} busy={working}>
+              {working ? (
+                // The grey track alone: the arc and colour of the score being
+                // replaced must not stand beside the loader.
+                <Wheel size={size} stroke={stroke} pct={null} />
+              ) : confluence.score == null ? (
+                // Settled, and no signal has data: a dash, never a made-up figure.
+                <Wheel size={size} stroke={stroke} pct={0}>
+                  <span aria-hidden className={cn("font-extrabold tabular-nums text-[#8b938b]", figure)}>
+                    –
+                  </span>
+                </Wheel>
+              ) : (
+                <Wheel size={size} stroke={stroke} pct={confluence.score} color={confluenceColor(confluence.score)}>
+                  <span className={cn("font-extrabold tabular-nums text-white", figure)}>{confluence.score}%</span>
+                </Wheel>
+              )}
+            </ConfluenceTip>
+            {/* The loader, where the number goes. A SIBLING of the button, not
+                a child: a button's content is presentational to a screen
+                reader, which would drop the loader's status role. It takes no
+                pointer input, so the ring under it keeps its own. It is the
+                same element for the whole working window (both reasons, every
+                keystroke), so the cube keeps turning instead of restarting. */}
+            {working && (
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <CubeLoader box={narrow ? CUBE_IN_WHEEL.narrow : CUBE_IN_WHEEL.wide} />
+              </span>
             )}
-          </ConfluenceTip>
+          </span>
         )}
 
         {/* RIGHT: the market-read badge above the Max AI switch. */}
         <div className="flex min-w-0 flex-col items-center gap-1.5">
           <div className={cn("flex flex-col items-center justify-end", BADGE_SLOT)}>
-            {/* Not while the cube is turning: a lean worked out from inputs
-                that are still arriving would sit beside "working". */}
-            {live && hasEntry && !working && (
+            {/* Not while the INPUTS are still arriving: a lean worked out
+                from them would sit beside "working". It stays through the
+                computing window, though: the market's own read does not
+                depend on the levels being typed. */}
+            {live && hasEntry && !inputsLoading && (
               <span
                 role="img"
                 aria-label={`Market read: ${badge.spoken}. A weighted read of market signals, not a forecast.`}
@@ -668,40 +752,74 @@ export function MaxAiTopRow({
           {enabled ? "Confluence" : "Max AI is off"}
         </p>
       )}
-
-      {/* Collapses or reopens the advanced section while Max AI stays on.
-          Under the tab grid's breakpoint it is pressed by touch and is the
-          control that reveals (and scrolls to) the card further down, so it
-          is 40px tall there. */}
-      {live ? (
-        <div className="mt-1 flex justify-center">
-          <button
-            type="button"
-            aria-expanded={advancedOpen}
-            aria-controls={advancedOpen ? controlsId : undefined}
-            onClick={onAdvancedToggle}
-            className={cn(
-              "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white max-lg:h-10",
-              FOCUS_RING
-            )}
-          >
-            Advanced
-            <ChevronDown
-              size={13}
-              aria-hidden
-              className={cn("shrink-0 transition-transform duration-150", advancedOpen && "rotate-180")}
-            />
-          </button>
-        </div>
-      ) : (
-        // Max AI off, for a subscriber, in the single column: the chevron's
-        // row is kept as empty space, so switching Max AI off and on does not
-        // move the fields, Trade or the size chips below (the advanced area is
-        // not in the ticket there, so this row was the only thing that did).
-        // Not shown at desktop widths, where the row never had a slot.
-        subscribed && <div aria-hidden className="mt-1 hidden h-10 max-lg:block" />
-      )}
     </div>
+  );
+}
+
+/** The "Advanced" chevron: collapses or reopens the Max AI area while Max AI
+ *  stays on. It sits under the size chips, directly above the area it opens,
+ *  so pressing it changes nothing above Trade. Under the tab grid's
+ *  breakpoint it is pressed by touch and is the control that reveals (and
+ *  scrolls to) the card further down, so it is 40px tall there. The caller
+ *  renders it only for a subscriber with Max AI on. */
+export function MaxAiAdvancedToggle({
+  open,
+  onToggle,
+  controlsId,
+  className,
+}: {
+  /** Whether the Max AI area is showing. */
+  open: boolean;
+  onToggle: () => void;
+  /** The id of the area, for aria-controls while it is mounted. */
+  controlsId: string;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex justify-center", className)}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? controlsId : undefined}
+        onClick={onToggle}
+        className={cn(
+          "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white max-lg:h-10",
+          FOCUS_RING
+        )}
+      >
+        Advanced
+        <ChevronDown
+          size={13}
+          aria-hidden
+          className={cn("shrink-0 transition-transform duration-150", open && "rotate-180")}
+        />
+      </button>
+    </div>
+  );
+}
+
+/** The first line of the Max AI area: what the risk checks found, as a count,
+ *  in exactly the words the emblem's panel uses (checkCountLine) so the two
+ *  can never differ. Plain text: not a banner, not a control. The count is
+ *  in the soft colour, the rest muted; the words carry the meaning. */
+export function MaxAiChecksLine({ result, className }: { result: CheckResult; className?: string }) {
+  const line = checkCountLine(result);
+  // "2 of 7" | " checks passed, 1 warning"
+  const cut = line.indexOf(" checks");
+  return (
+    <p
+      data-checks-line
+      className={cn("text-[11px] font-semibold leading-4 tabular-nums text-[#8b938b]", className)}
+    >
+      {cut > 0 ? (
+        <>
+          <span className="text-[#c9d1c9]">{line.slice(0, cut)}</span>
+          {line.slice(cut)}
+        </>
+      ) : (
+        line
+      )}
+    </p>
   );
 }
 

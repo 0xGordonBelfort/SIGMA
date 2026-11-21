@@ -1,10 +1,11 @@
 "use client";
-// The loader shown in the confluence wheel's place while the score's inputs
-// are still arriving: a cube drawn as dots (3×3 on every face), seen from
-// above one corner and turning about its vertical axis.
+// The loader shown in the CENTRE of the confluence wheel, where the number
+// goes, while the score is being worked out: a cube drawn as dots (3×3 on
+// every face), seen from above one corner and turning about its vertical axis.
 // It is a status mark and nothing else: it holds no data and must never show
-// a number. It takes exactly `box` × `box` pixels so the row it sits in does
-// not move when it swaps with the wheel.
+// a number. It takes exactly `box` × `box` pixels and draws nothing outside
+// them; the wheel centres it over the ring, which stays drawn around it, so
+// `box` must fit the ring's inner circle corner to corner.
 // No global CSS and no dependency: the dots are SVG circles moved by a
 // requestAnimationFrame loop that writes their attributes directly (React is
 // not re-rendered per frame). The loop stops when the component unmounts and
@@ -67,13 +68,13 @@ const n2 = (n: number) => n.toFixed(2);
 
 export function CubeLoader({
   box,
-  size = 44,
+  size = box,
   label = "Working out the confluence score",
   className,
 }: {
-  /** The square it occupies: the wheel's own size. */
+  /** The square it occupies. */
   box: number;
-  /** The cube's drawn size inside that square. */
+  /** The cube's drawn size inside that square. Left out: all of it. */
   size?: number;
   label?: string;
   className?: string;

@@ -7,23 +7,24 @@
 // is on its face (not in a tooltip), the use button is neutral (never the
 // green buy / rose sell colours), and its only effect is handing three numbers
 // to `onUse` — it never submits, sizes or confirms anything and holds no
-// order code. It never works out a side or a number itself; a null `levels`
+// order code. NO HELPER TEXT (founder, 2026-11-21): under the heading there
+// are only the levels with their rules, the ratio and the buttons; what the
+// box is stays behind the closed "What this box is" disclosure. Do not add an
+// explanatory paragraph back. It never works out a side or a number itself; a null `levels`
 // is shown as "no levels", never as a figure — and so are levels worked out
 // for a side other than the one selected, so numbers for one side can never
 // sit under, or be handed over as, the other.
 import { useId, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "../host";
-// Surfaces are the perps right column's warm charcoal (the only place this box
-// is mounted), never the house green-black.
+// Surfaces are the perps right column's (the only place this box is mounted).
+// The box has no frame of its own: it is a sub-section of the Max AI area,
+// and its heading must sit directly under the area's checks line. The
+// caller's className is its spacing.
 import { COLUMN_WELL as WELL } from "../../perps/columnTheme";
 import { MICRO } from "../tokens";
 import type { AnalysisLevels } from "./analysisTypes";
-import {
-  ANALYSIS_LEVELS_DEFINITION,
-  ANALYSIS_LEVELS_SWING_RULE,
-  LEVELS_MIN_BARS,
-} from "./analysisLevels";
+import { ANALYSIS_LEVELS_DEFINITION, ANALYSIS_LEVELS_SWING_RULE } from "./analysisLevels";
 
 const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
 const BUTTON = cn(
@@ -92,7 +93,7 @@ export function AnalysisLevelsBox({
   return (
     <section
       aria-labelledby={titleId}
-      className={cn(WELL, "min-w-0 animate-sigma-overlay-in bg-[#151815] p-3", className)}
+      className={cn("min-w-0 animate-sigma-overlay-in", className)}
     >
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <h3 id={titleId} className={MICRO}>
@@ -105,19 +106,11 @@ export function AnalysisLevelsBox({
 
       {shown === null ? (
         <>
-          <p className="mt-2 text-[12px] leading-snug text-[#c9d1c9]">
-            No levels right now. The rules need {LEVELS_MIN_BARS} closed candles and give nothing
-            when the stop they work out is too close, too far, or off this market&rsquo;s price steps.
-          </p>
+          <p className="mt-2 text-[12px] leading-snug text-[#c9d1c9]">No levels right now</p>
           <div className="mt-2.5 flex">{dismiss}</div>
         </>
       ) : (
         <>
-          <p className="mt-2 text-[12px] leading-snug text-[#c9d1c9]">
-            Levels worked out by fixed rules for the {side} you selected. They are not a
-            recommendation to trade.
-          </p>
-
           <dl className={cn(WELL, "mt-2.5 divide-y divide-[#232723] bg-[#0e100e]")}>
             <Row label="Entry" price={format(shown.entry)} basis={shown.basis.entry} />
             <Row label="Stop" price={format(shown.stop)} basis={shown.basis.stop} />
@@ -159,12 +152,6 @@ export function AnalysisLevelsBox({
           <span role="status" aria-live="polite" className="sr-only">
             {applied ? "Levels are on the ticket." : ""}
           </span>
-          <p className="mt-2 text-[11px] leading-snug text-[#8b938b]">
-            Using them fills the price, stop and target fields and sets the ticket to a limit order
-            at the entry. Nothing is sent, and every field can still be edited. The levels are built
-            to meet the stop and 2:1 checks, so those two pass by construction; the other checks
-            still apply.
-          </p>
         </>
       )}
 

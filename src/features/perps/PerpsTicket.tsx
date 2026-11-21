@@ -13,10 +13,14 @@
 //     the market's OWN read and never takes the ticket's path. The risk checks (stop loss, 2:1, size risk, …) are
 //     behind the emblem only. The stop loss and the size reach the checks and
 //     never the read.
-//   • The card reads, top to bottom: the top row (risk emblem, confluence
-//     wheel, market-read badge above the Max AI switch), the high-risk notice,
-//     the advanced section the switch opens, the ticket controls, the Trade
-//     row (Trade + the quick-buy bolt), the size chips and the result line.
+//   • The card reads, top to bottom (founder, 2026-11-21: the wheel comes
+//     first): the "Order ticket" heading, DIRECTLY under it the top row (risk
+//     emblem, confluence wheel, market-read badge above the Max AI switch),
+//     then the ticket controls (side, order type, fields, the "rounds to"
+//     line), the high-risk notice, the Trade row (Trade + the quick-buy
+//     bolt), the size chips, the result line, and only then the "Advanced"
+//     chevron and the Max AI area it opens. Nothing goes between the heading
+//     and the top row, or between the top row and Buy / Sell.
 //   • PerpsTicket computes and rounds an order and sends it through ONE
 //     function, trade(). There is no review screen and no confirmation step
 //     (founder, 2026-11-20): one click on Trade sends. Whether it CAN send
@@ -35,16 +39,29 @@
 // calls the same trade() with that size, behind every guard Trade has; such a
 // chip carries a bolt and says "Send … now", so it never looks like one that
 // only fills.
-// NOTHING ABOVE THE CHIPS may change height when a chip is pressed, or Trade
-// could slide under a pointer resting on a chip. Three things keep that true
-// and must stay: the advanced section is a FIXED-HEIGHT box that scrolls
-// inside itself (browser scroll anchoring is not relied on: Safari has none),
-// the high-risk notice has a FIXED-HEIGHT slot whose presence does not depend
-// on the size, and the "rounds to" line always holds three lines of space.
-// SINGLE COLUMN (under the tab grid's `lg`): the advanced section is not above
-// Trade at all — the tab hands over `advancedHost`, a card after the order
-// book, and the SAME single instance is portalled into it at natural height.
-// Nothing it does can move Trade there, so it needs no fixed height.
+// NO CONTROL MAY MOVE OUT FROM UNDER THE POINTER THAT IS ACTING ON IT, or a
+// second press lands on something the user never aimed at (and under the
+// chips and Trade, on something that sends). What keeps that true, and must
+// stay:
+//   – the top row is the same height in every state of the wheel (the loader
+//     is drawn INSIDE the ring) and of the Max AI switch, and it is the first
+//     thing in the card: nothing above the switch, Buy / Sell or Limit /
+//     Market ever changes height, so pressing them cannot move them;
+//   – the "rounds to" line always holds three lines of space;
+//   – the Max AI area is BELOW Trade and the chips;
+//   – the high-risk notice is the one thing above Trade that comes and goes.
+//     Its slot is a fixed height, and whether it is there is decided ONLY
+//     when the ticket is edited (never by a chip press, never by live data
+//     changing on its own), so Trade and the chips move only while the user
+//     is editing a field above them (see `noticeSlot` below). It is held
+//     empty only for a ticket on which a notice could arise without an edit.
+// The one way the area below can still move Trade ON SCREEN is the column's
+// scroller clamping when the area gets shorter; the tab holds the pressed
+// control still for that (`advancedFrameRef`, useHoldPressedStill in
+// PerpsTab.tsx).
+// SINGLE COLUMN (under the tab grid's `lg`): the Max AI area is not in the
+// ticket card at all — the tab hands over `advancedHost`, a card after the
+// order book, and the SAME single instance is portalled into it.
 // With `maxAiSubscribed` false it must render NO Max AI output at all (no
 // percentage, no badge, no emblem, no checks, no advanced section) while the
 // controls, Trade, the chips and the result line work exactly as for a
@@ -52,7 +69,7 @@
 // User-facing copy here never names the venue; it does say "test network".
 // Surfaces are the house ones, the same as the rest of the tab
 // (columnTheme.ts).
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
@@ -92,7 +109,12 @@ import {
   SECTION_TITLE,
   usePersistedOpen,
 } from "./SidebarSection";
-import { MAXAI_ADVANCED_OPEN_KEY, MaxAiTopRow } from "./MaxAiAdvanced";
+import {
+  MAXAI_ADVANCED_OPEN_KEY,
+  MaxAiAdvancedToggle,
+  MaxAiChecksLine,
+  MaxAiTopRow,
+} from "./MaxAiAdvanced";
 import { QUICK_BUY_MAX_USD, QuickBuyButton, useQuickBuy } from "./QuickBuy";
 
 export interface TicketFields {
@@ -195,6 +217,15 @@ export interface PerpsAnalysis {
    *  ticket has a target on its own side of the entry, and is otherwise the
    *  very same object as `analysis.read`. */
   confluenceRead: MarketRead;
+  /** Whether this same ticket would carry a high-risk notice at ANOTHER size
+   *  (in USD): the very check that produced `check`, re-run with only the
+   *  size replaced. The ticket asks it about the size chips, to know whether
+   *  pressing one could raise the notice. */
+  warnsAtSize: (sizeUsd: number) => boolean;
+  /** True while the account value is not known (no account in the last status
+   *  reply): the size-risk check then reads "not checked", and may turn into
+   *  a notice on its own the moment the value arrives. */
+  sizeRiskOpen: boolean;
 }
 
 /** Owns the draft and all derived analysis for the ticket. Call it ONCE per
@@ -268,6 +299,11 @@ export function usePerpsAnalysis({
     () => runPreTradeCheck(draft, { bars, events, equity, book: bookSnap }),
     [draft, bars, events, equity, bookSnap]
   );
+  const warnsAtSize = useCallback(
+    (sizeUsd: number) =>
+      runPreTradeCheck({ ...draft, size: sizeUsd }, { bars, events, equity, book: bookSnap }).warnings.length > 0,
+    [draft, bars, events, equity, bookSnap]
+  );
   // The market side of the card: the tick-by-tick price (from the tab), the
   // ESTIMATED liquidation map and the weighted read. None of it changes the
   // verdict.
@@ -325,6 +361,8 @@ export function usePerpsAnalysis({
   );
   return {
     confluenceRead,
+    warnsAtSize,
+    sizeRiskOpen: equity == null,
     readPending: barsLoading || liquidation.state === "loading" || macro.state === "loading",
     draft,
     check,
@@ -359,6 +397,13 @@ const REARM_MS = 800;
  *  chevron scrolls it (see scrollToAdvanced): longer than the smooth scroll
  *  (about half a second) and than the gap between the taps of a double tap. */
 const SETTLE_MS = 700;
+/** The notice slot is held for a size up to this much over the ticket's size
+ *  and the chips: room for the account value or the mark to drift before the
+ *  next edit without the notice needing a box that is not there. */
+const SLOT_HEADROOM = 1.25;
+/** A stop further than this share of the entry away is treated as half-typed
+ *  when deciding whether to hold the EMPTY slot (a shown notice is unaffected). */
+const STOP_PLAUSIBLE_SHARE = 0.8;
 
 export function PerpsTicket({
   market,
@@ -369,6 +414,7 @@ export function PerpsTicket({
   maxAiSubscribed = true,
   advanced,
   advancedHost,
+  advancedFrameRef,
   className,
 }: {
   testnet: Testnet;
@@ -382,16 +428,20 @@ export function PerpsTicket({
    *  through here. False: no Max AI output is rendered anywhere in the ticket.
    *  It never changes what Trade, the fields or the chips do. */
   maxAiSubscribed?: boolean;
-  /** What the Max AI switch opens, drawn under the top row. It is mounted
-   *  only while open, and never for a non-subscriber or with Max AI off. */
+  /** What the Max AI switch opens: the Max AI area, drawn under the chips at
+   *  its natural height. It is mounted only while open, and never for a
+   *  non-subscriber or with Max AI off. */
   advanced?: ReactNode;
-  /** Where the advanced section is drawn. Left out (undefined): under the top
-   *  row, in its fixed-height box — the desktop layout. Given: the tab is a
-   *  single column and the section belongs in that element (a card after the
-   *  order book), at natural height; null means the element is not in the DOM
-   *  yet, and the section is then drawn nowhere rather than inline. Either
-   *  way exactly one instance is mounted. */
+  /** Where the Max AI area is drawn. Left out (undefined): at the foot of
+   *  this card — the desktop layout. Given: the tab is a single column and
+   *  the area belongs in that element (a card after the order book); null
+   *  means the element is not in the DOM yet, and the area is then drawn
+   *  nowhere rather than inline. Either way exactly one instance is mounted. */
   advancedHost?: HTMLElement | null;
+  /** Handed the element that wraps the "Advanced" chevron and the inline Max
+   *  AI area, so the tab can hold a pressed control still when the area gets
+   *  shorter (see the header). */
+  advancedFrameRef?: (el: HTMLDivElement | null) => void;
   className?: string;
 }) {
   // Closed by default; the stored choice arrives after hydration (never read
@@ -470,7 +520,7 @@ export function PerpsTicket({
   const exec = testnet.state;
   const canSend = exec.enabled && !exec.halted;
   const set = (patch: Partial<TicketFields>) => onTicket({ ...ticket, ...patch });
-  const { draft, check } = analysis;
+  const { draft, check, warnsAtSize, sizeRiskOpen } = analysis;
 
   // What Hyperliquid would actually accept: 5 significant figures and at most
   // (6 − szDecimals) decimals on the price, szDecimals on the size.
@@ -496,6 +546,69 @@ export function PerpsTicket({
   // that is not the one sent. The chips are held (aria-disabled, so a
   // keyboard user's focus is not thrown away) for that time.
   const chipsHeld = chipSends && (sending || cooling);
+
+  // THE HIGH-RISK NOTICE'S SLOT (92px, between the "rounds to" line and
+  // Trade). It is the only thing above Trade and the chips whose presence
+  // changes, and Trade is one click with no review, so:
+  //  1. ITS PRESENCE IS DECIDED ONLY WHEN THE TICKET IS EDITED (a field, the
+  //     side, the order type, a ticket written from outside) or Max AI is
+  //     switched — all of them the user acting on something that is not Trade
+  //     or a chip. It is NOT re-decided when live data changes (the account
+  //     value comes and goes with the status poll, the mark and the book
+  //     move) and NOT by a chip press, so nothing ever slides Trade or the
+  //     chips under a pointer that is resting anywhere, on them or near them.
+  //     (It used to follow the live check on every render, and the Trade row
+  //     jumped 100px each time a status reply arrived without an account.)
+  //  2. AT THAT MOMENT IT IS KEPT WHEN A NOTICE COULD ARISE WITHOUT AN EDIT:
+  //     the notice is showing; or the ticket has a stop a notice can be
+  //     measured from and either the account value is unknown (the check is
+  //     unresolved) or the size or one of the chips, with some headroom for
+  //     drift, would raise it. The box is then already in place and the
+  //     notice appears inside it, moving nothing. Otherwise there is no box
+  //     and no gap. (HEAD held it whenever a stop was typed, because the Max
+  //     AI switch sat under it; the switch is above it now.)
+  // The cost: a notice that becomes due with no slot held (a drift larger
+  // than the headroom) is not drawn here until the next edit; the checks line
+  // and the emblem still count it.
+  // A stop this far from the entry is a number still being typed (the first
+  // digits of a price are a tenth of it or less), not a stop: holding the
+  // empty box for it would flash a gap in and out on every stop typed.
+  const stopMeasurable =
+    draft.stop != null &&
+    draft.stop > 0 &&
+    entry != null &&
+    entry > 0 &&
+    (buy ? draft.stop < entry : draft.stop > entry) &&
+    Math.abs(entry - draft.stop) / entry <= STOP_PLAUSIBLE_SHARE;
+  const hasNotice = maxAiLive && check.warnings.length > 0;
+  /** Sampled at an edit only (see rule 1); never called for a render's own
+   *  sake, so a live tick does not re-run the check per chip. */
+  const wantSlot = () =>
+    maxAiLive &&
+    (check.warnings.length > 0 ||
+      (stopMeasurable &&
+        (sizeRiskOpen ||
+          [...quickBuy.presets, draft.size ?? 0].some((s) => s > 0 && warnsAtSize(s * SLOT_HEADROOM)))));
+  const [slot, setSlot] = useState(false);
+  const [decided, setDecided] = useState<{ ticket: TicketFields | null; live: boolean }>({
+    ticket: null,
+    live: false,
+  });
+  // Set by a chip press, in the same batch as the size it writes: that one
+  // ticket change is not an edit and leaves the slot as it is.
+  const [chipPressed, setChipPressed] = useState(false);
+  // State adjusted during render: the ticket object (or the Max AI switch)
+  // changing IS the edit; live data never changes either.
+  if (decided.ticket !== ticket || decided.live !== maxAiLive) {
+    setDecided({ ticket, live: maxAiLive });
+    if (chipPressed) setChipPressed(false);
+    if (!chipPressed || decided.live !== maxAiLive) {
+      const want = wantSlot();
+      if (want !== slot) setSlot(want);
+    }
+  }
+  // No Max AI output without Max AI, whatever was held.
+  const noticeSlot = maxAiLive && slot;
 
   // THE ONLY CALLER OF testnet.place. It is run from the Trade button's
   // onClick and — only while instant buy is on — from a size chip's onClick,
@@ -571,105 +684,32 @@ export function PerpsTicket({
         </span>
       </div>
 
+      {/* The top row, directly under the heading and above Buy / Sell
+          (founder, 2026-11-21). Its height is the same in every state of the
+          wheel (the loader is drawn inside the ring) and of the switch, and
+          nothing above it changes, so neither the switch nor Buy / Sell under
+          it ever moves. */}
       <MaxAiTopRow
         className="mt-3"
         result={check}
         hasEntry={hasEntry}
         side={ticket.side}
+        // What the score is computed FROM, as the user typed it: a change
+        // here is what starts the wheel's "computing" loader. The stop and
+        // the size are not in it — they are not inputs to the score. A
+        // market ticket's entry is the mark, so its (hidden) limit price is
+        // left out.
+        scoreKey={`${ticket.side}|${ticket.type}|${ticket.type === "limit" ? ticket.price : ""}|${ticket.target}`}
         read={analysis.analysis.read}
         confluenceRead={analysis.confluenceRead}
         pending={analysis.readPending}
         subscribed={maxAiSubscribed}
-        advancedOpen={advancedOpen}
-        onAdvancedToggle={() => {
-          scrollToAdvanced.current = advancedDetached && !advancedStored;
-          setAdvancedOpen(!advancedStored);
-        }}
-        // Turning Max AI on opens the advanced section. Turning it off needs
-        // no write: the section is closed while Max AI is off.
+        // Turning Max AI on opens the Max AI area. Turning it off needs no
+        // write: the area is closed while Max AI is off.
         onEnabledChange={(on) => {
           if (on) setAdvancedOpen(true);
         }}
-        controlsId={advancedId}
       />
-      {/* The high-risk notice, directly under the top row. A FIXED-HEIGHT
-          slot, scrolled inside: the notice comes and goes with the SIZE (a
-          chip press can raise it), so left in the flow it would move Trade
-          under a pointer resting on a chip. The slot itself is there whenever
-          the ticket has a stop — every warning today needs one (size risk
-          measures a stop-out) and a chip cannot add or remove a stop, so a
-          chip press never adds or removes the slot. A future warning that
-          does not need a stop must be given a slot rule of its own before it
-          ships. Max AI output: not rendered for a non-subscriber or when off. */}
-      {maxAiLive && (draft.stop != null || check.warnings.length > 0) && (
-        <div
-          role={check.warnings.length > 0 ? "region" : undefined}
-          aria-label={check.warnings.length > 0 ? "High-risk notice" : undefined}
-          tabIndex={check.warnings.length > 0 ? 0 : undefined}
-          className={cn(
-            // `relative`: see the advanced box below.
-            "relative mt-2 h-[92px] min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg [scrollbar-width:thin]",
-            FOCUS_RING
-          )}
-        >
-          {check.warnings.length > 0 ? (
-            <SoftWarnings result={check} />
-          ) : (
-            <p className="flex h-full items-center rounded-lg border border-dashed border-[#232723] px-2.5 text-[11px] leading-snug text-[#8b938b]">
-              A high-risk notice is shown here when the size-risk check flags this ticket.
-            </p>
-          )}
-        </div>
-      )}
-      {/* The advanced section. Not mounted while closed; its sub-sections draw
-          their own top borders, and this wrapper closes the last one off from
-          the ticket controls.
-          A FIXED height, scrolled inside: the content is several screens long
-          and changes height with the ticket (a size chip can add a warning
-          block to it). Left in the flow it would push the controls and Trade
-          screens away from the wheel and move Trade whenever it grew. A fixed
-          `h`, not `max-h`: short content must not let the box shrink either.
-          It is focusable so the keyboard can scroll it.
-          `relative` makes this box the containing block of what is inside it.
-          Without it every absolutely positioned `sr-only` span in the
-          sections is laid out against the column's scroller instead, escapes
-          this box's clip, and adds thousands of pixels of empty scroll under
-          the last card. */}
-      {advancedOpen && !advancedDetached && (
-        <div
-          id={advancedId}
-          role="region"
-          aria-label="Max AI advanced analysis"
-          tabIndex={0}
-          className={cn(
-            "relative mt-3 h-[min(56vh,440px)] min-w-0 animate-sigma-overlay-in overflow-x-hidden overflow-y-auto overscroll-contain border-b border-[#232723] [scrollbar-width:thin]",
-            FOCUS_RING
-          )}
-        >
-          {advanced}
-        </div>
-      )}
-      {/* The same section in the single column: portalled into the tab's host
-          card (after the order book), with a title because it no longer sits
-          under the row that named it. Natural height — nothing but the Signals
-          and automation cards is below it. Still one instance: this branch
-          and the one above are never both taken. */}
-      {advancedOpen &&
-        advancedHost != null &&
-        createPortal(
-          <div
-            id={advancedId}
-            role="region"
-            aria-labelledby={advancedTitleId}
-            className="relative min-w-0 animate-sigma-overlay-in"
-          >
-            <h2 id={advancedTitleId} className={cn(SECTION_TITLE, "pb-3")}>
-              Max AI analysis
-            </h2>
-            {advanced}
-          </div>,
-          advancedHost
-        )}
 
       <div className="mt-3 grid grid-cols-2 gap-2">
         {(["buy", "sell"] as const).map((s) => (
@@ -745,11 +785,40 @@ export function PerpsTicket({
         )}
       </p>
 
+      {/* The high-risk notice, between the fields and Trade. A FIXED-HEIGHT
+          slot, scrolled inside, so one warning or several take the same
+          room. Whether it is there at all is `noticeSlot` (see there):
+          decided only when the ticket is edited, and held empty only while a
+          notice could arise without an edit. Held empty it shows nothing: no
+          sentence stands above Trade (founder, 2026-11-21). A non-subscriber,
+          and Max AI off, get no slot. */}
+      {noticeSlot &&
+        (hasNotice ? (
+          <div
+            role="region"
+            aria-label="High-risk notice"
+            tabIndex={0}
+            className={cn(
+              // `relative`: the containing block of what is inside it, so an
+              // absolutely placed `sr-only` span cannot escape this box's clip.
+              "relative mt-2 h-[92px] min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg [scrollbar-width:thin]",
+              FOCUS_RING
+            )}
+          >
+            <SoftWarnings result={check} />
+          </div>
+        ) : (
+          <div aria-hidden data-notice-slot="empty" className="mt-2 h-[92px]" />
+        ))}
+
       {/* Trade, and beside it the quick-buy bolt, the same height. The bolt
           only opens the quick-buy settings; it is a sibling of the button,
           never inside it, and it can never send. Nothing about the checks
-          disables or delays Trade. */}
-      <div className="mt-1 flex items-center gap-2">
+          disables or delays Trade.
+          The wrapper around this row and the chips only groups the two
+          things that can send; it has no handlers. */}
+      <div className="mt-3" data-senders>
+      <div className="flex items-center gap-2">
         <button
           type="button"
           disabled={!sendable}
@@ -808,6 +877,9 @@ export function PerpsTicket({
               aria-disabled={chipsHeld || undefined}
               onClick={(e) => {
                 if (chipsHeld) return;
+                // Not an edit, for the notice slot: nothing above the chip
+                // may change height under the pointer pressing it.
+                setChipPressed(true);
                 set({ size: text });
                 if (!chipSends) return;
                 // The tail of a double or triple click is dropped, as on
@@ -838,6 +910,7 @@ export function PerpsTicket({
           );
         })}
       </div>
+      </div>
       {result && (
         <p
           role="status"
@@ -850,6 +923,60 @@ export function PerpsTicket({
           chips: no "sends to", no "no confirmation" line, no helper text. The
           testnet badge at the top of the tab already says execution is on. Do
           not re-add one when editing this component. */}
+
+      {/* THE MAX AI AREA, below everything that sends. The chevron collapses
+          or reopens it while Max AI stays on; both sit in one frame the tab
+          watches (advancedFrameRef). */}
+      <div ref={advancedFrameRef} className="min-w-0">
+        {maxAiLive && (
+          <MaxAiAdvancedToggle
+            className="mt-2"
+            open={advancedOpen}
+            controlsId={advancedId}
+            onToggle={() => {
+              scrollToAdvanced.current = advancedDetached && !advancedStored;
+              setAdvancedOpen(!advancedStored);
+            }}
+          />
+        )}
+        {/* Not mounted while closed. Natural height: it is under Trade and
+            the chips, so nothing it does can push them. The checks line is
+            its first line, directly above whatever the area starts with.
+            `relative` makes this box the containing block of the `sr-only`
+            spans inside the sections. */}
+        {advancedOpen && !advancedDetached && (
+          <div
+            id={advancedId}
+            role="region"
+            aria-label="Max AI advanced analysis"
+            className="relative mt-1 min-w-0 animate-sigma-overlay-in"
+          >
+            <MaxAiChecksLine result={check} />
+            {advanced}
+          </div>
+        )}
+      </div>
+      {/* The same area in the single column: portalled into the tab's host
+          card (after the order book), with a title because it no longer sits
+          in the card whose chevron opened it. Still one instance: this branch
+          and the one above are never both taken. */}
+      {advancedOpen &&
+        advancedHost != null &&
+        createPortal(
+          <div
+            id={advancedId}
+            role="region"
+            aria-labelledby={advancedTitleId}
+            className="relative min-w-0 animate-sigma-overlay-in"
+          >
+            <h2 id={advancedTitleId} className={cn(SECTION_TITLE, "pb-2")}>
+              Max AI analysis
+            </h2>
+            <MaxAiChecksLine result={check} />
+            {advanced}
+          </div>,
+          advancedHost
+        )}
     </div>
   );
 }
