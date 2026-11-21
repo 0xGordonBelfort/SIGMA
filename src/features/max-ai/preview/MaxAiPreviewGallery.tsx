@@ -153,10 +153,10 @@ export function MaxAiPreviewGallery() {
             <Frame title="Signals rail — loading">{rail("loading")}</Frame>
             <Frame title="Signals rail — no signals">{rail("ready", [])}</Frame>
             <Frame title="Signals rail — error">{rail("error")}</Frame>
-            <Frame title="Pre-trade check — pass">
+            <Frame title="Pre-trade check — trade is good">
               <PreTradeCheck result={pass.pass} />
             </Frame>
-            <Frame title="Pre-trade check — no trade">
+            <Frame title="Pre-trade check — trade is not good">
               <PreTradeCheck result={pass.fail} />
             </Frame>
             <Frame title="Toggle — both sizes">

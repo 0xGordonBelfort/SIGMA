@@ -122,6 +122,11 @@ export const VERDICT_LABEL: Record<CheckResult["verdict"], string> = {
 };
 export const verdictLabel = (v: CheckResult["verdict"]) => VERDICT_LABEL[v];
 export const VERDICT_BASIS = "By the seven risk checks. Not a prediction.";
+/** The basis line for one result: it says "seven" only when all seven ran. */
+export const verdictBasis = (r: Pick<CheckResult, "checked" | "items">) =>
+  r.checked >= r.items.length
+    ? VERDICT_BASIS
+    : `By the ${r.checked} of ${r.items.length} risk checks that could be run. Not a prediction.`;
 
 export const CONFIDENCE_DEFINITION =
   "Share of the seven checks passed, weighted by how much each one protects the trade. Not a win probability.";
@@ -229,7 +234,9 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
           ratio == null
             ? reward != null && reward <= 0 && risk != null
               ? "The target is on the wrong side of the entry."
-              : "Needs a stop and a target to measure."
+              : stopSet && !wrongSide
+                ? "Cannot be measured: the stop is on the wrong side of the entry."
+                : "Needs a stop and a target to measure."
             : `Reward to risk is ${ratio.toFixed(1)}:1.`,
       },
       {

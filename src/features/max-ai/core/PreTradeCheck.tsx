@@ -11,7 +11,7 @@ import type { Bar, Detection } from "../types";
 import type { LiquidationMap } from "./analysisTypes";
 import { AnalysisSections, type AnalysisInput } from "./AnalysisSections";
 import type { CheckResult } from "./riskCheck";
-import { verdictLabel } from "./riskCheck";
+import { verdictBasis, verdictLabel } from "./riskCheck";
 import { BannerVariant, DialVariant, LedgerVariant, QuietVariant } from "./variants/PreTradeVariants";
 import { CheckIcon, SoftWarnings } from "./variants/parts";
 import { LiquidationHeatCard } from "./LiquidationHeatCard";
@@ -99,11 +99,21 @@ export function PreTradeCheck({
       <div data-maxai-card>
         <div className={className}>
           <Layout result={result} compact={compact} chart={chartNode} analysis={analysis} />
+          <p className="mt-2 text-[10px] font-semibold text-[#8b938b]">{verdictBasis(result)}</p>
         </div>
         {heat && (
           // The id is what the layout's liquidation cue card scrolls to.
           <div id="maxai-liq-heat" data-maxai-liq-heat className={className}>
-            <LiquidationHeatCard heat={heat.heat} range={heat.range} onRange={heat.onRange} state={heat.state} />
+            <LiquidationHeatCard
+              heat={heat.heat}
+              range={heat.range}
+              onRange={heat.onRange}
+              state={heat.state}
+              exchange={heat.exchange}
+              onExchange={heat.onExchange}
+              source={heat.source}
+              extras={heat.extras}
+            />
           </div>
         )}
       </div>
@@ -131,6 +141,10 @@ export function PreTradeCheck({
         {chartNode && <div className="mb-3 border-b border-[#232723] pb-3">{chartNode}</div>}
         <SoftWarnings result={result} className="mb-3" />
         <Body result={result} compact={compact} />
+        {/* The Dial prints the basis under its own badge; the others get it here. */}
+        {variant !== 2 && (
+          <p className="mt-2 text-[10px] font-semibold text-[#8b938b]">{verdictBasis(result)}</p>
+        )}
         {analysis && (
           <AnalysisSections analysis={analysis} hideLiquidation={stackHeat != null} className="mt-3" />
         )}
@@ -142,6 +156,10 @@ export function PreTradeCheck({
             range={stackHeat.range}
             onRange={stackHeat.onRange}
             state={stackHeat.state}
+            exchange={stackHeat.exchange}
+            onExchange={stackHeat.onExchange}
+            source={stackHeat.source}
+            extras={stackHeat.extras}
           />
         </div>
       )}

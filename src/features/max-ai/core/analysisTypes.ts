@@ -72,7 +72,7 @@ export interface MacroEvent {
 }
 
 export interface IndexQuote {
-  /** Venue symbol, e.g. "xyz:SP500". */
+  /** Feed symbol, e.g. "SPY". */
   symbol: string;
   /** Reader-facing name, e.g. "S&P 500". */
   label: string;
@@ -193,4 +193,57 @@ export interface VolumeRead {
   days: number;
   /** One descriptive sentence. */
   detail: string;
+}
+
+/** Which venue's liquidation data the card is asked to show. */
+export type LiqExchange = "all" | "binance" | "kraken" | "hyperliquid";
+export const LIQ_EXCHANGES: { id: LiqExchange; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "binance", label: "Binance" },
+  { id: "kraken", label: "Kraken" },
+  { id: "hyperliquid", label: "Hyperliquid" },
+];
+
+/** What the liquidation card is ACTUALLY showing, which can differ from what
+ *  was asked for. The card prints this, so a fallback is never silent. */
+export interface LiqSource {
+  /** "coinglass" = CoinGlass's liquidation heatmap (itself a model).
+   *  "estimate"  = Sigma's own model from Hyperliquid testnet data. */
+  kind: "coinglass" | "estimate";
+  /** Real-market prices, or the test network's (which are not real prices). */
+  network: "mainnet" | "testnet";
+  /** One line naming the source, e.g. "Data Source: CoinGlass · Binance BTCUSDT"
+   *  or "Sigma estimate · Hyperliquid testnet". */
+  label: string;
+  /** Set when CoinGlass was wanted and something else is shown: the plain
+   *  reason ("CoinGlass is not connected", "CoinGlass has no Kraken data for
+   *  this", "CoinGlass did not answer"). Null when nothing fell back. */
+  fallbackReason: string | null;
+  /** Where the attribution links, when the source asks for one. */
+  url?: string;
+}
+
+/** Figures beside the map that only an outside source can supply. */
+export interface LiqExtras {
+  /** A long/short ratio BY ACCOUNTS (or by positions, as `what` says) from
+   *  the source — a different thing from the estimated-liquidation ratio. */
+  accountRatio: { long: number; short: number; what: string } | null;
+  /** Open interest for the selected venue(s), USD. */
+  openInterestUsd: number | null;
+  /** What that open-interest figure covers, in words. */
+  openInterestWhat: string | null;
+}
+
+/** Price levels worked out by fixed rules for the side the USER already
+ *  chose on the ticket. They never propose a direction, they are never sent
+ *  anywhere, and the user accepts or ignores them. Analysis, not advice. */
+export interface AnalysisLevels {
+  side: "buy" | "sell";
+  entry: number;
+  stop: number;
+  target: number;
+  /** Reward-to-risk of these three levels. */
+  ratio: number;
+  /** How each level was worked out, one plain sentence each. */
+  basis: { entry: string; stop: string; target: string };
 }

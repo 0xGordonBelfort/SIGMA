@@ -8,7 +8,10 @@ import { ChevronDown } from "lucide-react";
 import { cn } from "../host";
 import { MICRO } from "../tokens";
 import type {
+  LiqExchange,
+  LiqExtras,
   LiqRange,
+  LiqSource,
   LiquidationHeat,
   LiquidationMap,
   MacroFeed,
@@ -37,14 +40,26 @@ export interface AnalysisInput {
     range: LiqRange;
     onRange: (r: LiqRange) => void;
     state: "loading" | "ready" | "unavailable";
+    /** The venue selector, what is actually shown, and the outside figures.
+     *  All optional: a surface without them shows Sigma's estimate only. */
+    exchange?: LiqExchange;
+    onExchange?: (e: LiqExchange) => void;
+    source?: LiqSource;
+    extras?: LiqExtras | null;
+    /** Always Sigma's own testnet estimate, whatever \`heat\` is showing.
+     *  Readers that print a dollar figure (the cue card) use this, because
+     *  an outside source's map is intensity on real-market prices. */
+    estimate?: { heat: LiquidationHeat | null; state: "loading" | "ready" | "unavailable" };
   };
   /** This market's volume against its own average. Omit when not available. */
   volume?: { read: VolumeRead | null; state: "loading" | "ready" | "unavailable" };
 }
 
 type SectionKey = "read" | "liquidation" | "macro";
-const OPEN_KEY = "maxai:analysis-open";
-const DEFAULT_OPEN: Record<SectionKey, boolean> = { read: true, liquidation: true, macro: false };
+// v2: the sections now start closed (compact sidebar), so earlier remembered
+// "open" states must not override the new default.
+const OPEN_KEY = "maxai:analysis-open:v2";
+const DEFAULT_OPEN: Record<SectionKey, boolean> = { read: false, liquidation: false, macro: false };
 
 function Section({
   title,

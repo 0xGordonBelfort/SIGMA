@@ -54,15 +54,23 @@ export function usePerpMarkets(pollMs = 5000) {
   return { markets, state, retry };
 }
 
+const EMPTY_BARS: Bar[] = [];
+
 export function useCandles(coin: string | null, interval: Interval) {
   const [bars, setBars] = useState<Bar[]>([]);
+  // Which market and timeframe `bars` belongs to. The effect below clears the
+  // array, but only AFTER the first render of a switch — without this tag
+  // that render would pair the new market with the previous one's candles.
+  const [tag, setTag] = useState<string | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const [nonce, setNonce] = useState(0);
+  const want = coin ? `${coin}:${interval}` : null;
   useEffect(() => {
     if (!coin) return;
     const ctl = new AbortController();
     setState("loading");
     setBars([]);
+    setTag(`${coin}:${interval}`);
     let off = () => {};
     fetchCandles(coin, interval, 240, ctl.signal)
       .then((snapshot) => {
@@ -88,7 +96,8 @@ export function useCandles(coin: string | null, interval: Interval) {
     };
   }, [coin, interval, nonce]);
   const retry = useCallback(() => setNonce((n) => n + 1), []);
-  return { bars, state, retry };
+  const current = tag === want;
+  return { bars: current ? bars : EMPTY_BARS, state: current ? state : ("loading" as LoadState), retry };
 }
 
 export function useBook(coin: string | null) {

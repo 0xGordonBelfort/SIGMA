@@ -774,8 +774,11 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
   // card follows THAT range, so the two never name different sides. Without
   // it, the card falls back to the fixed ten-day estimate.
   const heat = analysis?.heat;
-  const liquidation = heat
-    ? { map: heat.heat ? heatAsMap(heat.heat) : null, state: heat.state }
+  // Always Sigma's own estimate for the dollar figures: an outside source's
+  // map is intensity on real-market prices, not notional on this chart's.
+  const cueHeat = heat ? (heat.estimate ?? { heat: heat.heat, state: heat.state }) : null;
+  const liquidation = cueHeat
+    ? { map: cueHeat.heat ? heatAsMap(cueHeat.heat) : null, state: cueHeat.state }
     : analysis?.liquidation;
   const liqRange = heat ? LIQ_RANGES.find((r) => r.id === heat.range) : undefined;
   const map = usableMap(liquidation?.map);

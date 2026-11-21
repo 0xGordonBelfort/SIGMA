@@ -4,29 +4,50 @@
 // Max AI core (overlay, signals rail, pre-trade check) running on the real
 // candles. Nothing here touches a wallet or signs; the ticket's Confirm is
 // the only path to the testnet order route.
+// The right-hand column reads, top to bottom: order book, order ticket,
+// Signals, the pre-trade card(s), testnet account, automated orders. It must
+// never put a kill switch behind a toggle, and it must compute the pre-trade
+// analysis once (TicketStack) so the ticket and the card cannot disagree.
 import { VariantSwitcher } from "@/features/max-ai/core/variants/VariantSwitcher";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Detection, MaxAiStatus } from "@/features/max-ai/types";
-import { MaxAiProvider, useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
+import { MaxAiProvider } from "@/features/max-ai/core/MaxAiProvider";
 import { detectPatterns } from "@/features/max-ai/core/patterns";
 import { useMacro } from "@/features/max-ai/macro/useMacro";
 import { INTERVAL_MS } from "./hl/client";
 import { Disclaimer, MaxAiMark, MaxAiToggle } from "@/features/max-ai/core/MaxAiToggle";
-import { SignalsRail } from "@/features/max-ai/core/SignalsRail";
+import { PreTradeCheck } from "@/features/max-ai/core/PreTradeCheck";
+import type { MacroFeed } from "@/features/max-ai/core/analysisTypes";
+import type { MacroState } from "@/features/max-ai/macro/useMacro";
+import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import { INDICATORS, type IndicatorKey } from "@/features/max-ai/standalone/MaxChart";
 import { AutomationPanel } from "@/features/automation/AutomationPanel";
+import { useAutomation } from "@/features/automation/useAutomation";
+import { OctagonX } from "lucide-react";
 import { PERPS_MAINNET_REFUSED } from "./config";
-import { INTERVALS, type Interval } from "./hl/client";
+import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
 import { useBook, useCandles, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
 import { OrderBook } from "./OrderBook";
-import { EMPTY_TICKET, PerpsTicket, type TicketFields } from "./PerpsTicket";
+import {
+  EMPTY_TICKET,
+  PerpsTicket,
+  usePerpsAnalysis,
+  withTicketLevels,
+  type TicketFields,
+} from "./PerpsTicket";
+import { AnalysisLevelsBox } from "@/features/max-ai/core/AnalysisLevelsBox";
+import { computeAnalysisLevels, snapAnalysisLevels } from "@/features/max-ai/core/analysisLevels";
+import { MAX_AI_SUGGESTED_LEVELS } from "@/features/max-ai/flags";
+import { roundPrice } from "./hl/rounding";
+import { FOCUS_RING, SidebarSection } from "./SidebarSection";
+import { SignalsCard } from "./SignalsCard";
 import { TestnetOrders } from "./TestnetOrders";
-import { useTestnet } from "./useTestnet";
+import { useTestnet, type Testnet } from "./useTestnet";
 
 const COIN_KEY = "sigma:perps:coin";
 /** The detector needs this many closed candles before it can run. */
@@ -81,7 +102,16 @@ export function PerpsTab() {
   const lastIsForming =
     lastBar != null && Date.now() / 1000 < lastBar.time + INTERVAL_MS[interval] / 1000;
   const closedCount = bars.length - (lastIsForming ? 1 : 0);
-  const closedKey = `${coin}:${interval}:${closedCount}:${bars[closedCount - 1]?.time ?? 0}`;
+  // The last closed bar's own values are in the key: its final update can land
+  // just after it is first treated as closed, and must not be frozen out.
+  const lastClosed = bars[closedCount - 1];
+  const closedKey = `${coin}:${interval}:${closedCount}:${lastClosed?.time ?? 0}:${lastClosed?.close ?? 0}:${lastClosed?.high ?? 0}:${lastClosed?.low ?? 0}`;
+  // Closed candles, with an identity that changes only when a candle closes.
+  const closedBars = useMemo(
+    () => bars.slice(0, closedCount),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on closed candles, not on every tick
+    [closedKey]
+  );
   const detections: Detection[] = useMemo(
     () => detectPatterns(bars.slice(0, closedCount)),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on closed candles, not on every tick
@@ -115,7 +145,8 @@ export function PerpsTab() {
   }, [retryMarkets, retryCandles]);
 
   return (
-    <MaxAiProvider detections={detections} status={status} onRetry={retry}>
+    // Live testnet candles and the rule-based detector: nothing here is demo data.
+    <MaxAiProvider detections={detections} status={status} onRetry={retry} demo={false}>
       <VariantSwitcher />
       <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4 pt-1 text-white">
         {/* ── Market strip ─────────────────────────────────────────── */}
@@ -252,42 +283,43 @@ export function PerpsTab() {
             </div>
           </section>
 
-          <div className="min-h-0 space-y-3 overflow-y-auto">
-            <section className={cn(CARD, "p-3")}>
+          {/* ── Right-hand column ──────────────────────────────────── */}
+          {/* `relative` makes this scroller the containing block for any
+              absolutely placed child (an sr-only label, a tooltip). Without
+              it such a child is positioned against the page, escapes the
+              clip and makes the whole page scroll. */}
+          <div className="relative min-h-0 min-w-0 space-y-3 overflow-x-hidden overflow-y-auto">
+            <section className={cn(CARD, "min-w-0 p-3")}>
               <OrderBook book={book} coin={coin ?? ""} />
             </section>
-            <SignalsSection patternsChecked={patternsChecked} />
-            {market && (
-              <section className={cn(CARD, "p-3")}>
-                <PerpsTicket
-                  key={market.coin}
-                  market={market}
-                  bars={bars}
-                  detections={detections}
-                  patternsChecked={patternsChecked}
-                  macro={macro}
-                  book={book}
-                  ticket={ticket}
-                  onTicket={setTicket}
-                  testnet={testnet}
-                />
-              </section>
+            {market ? (
+              // Keyed by market: a switch remounts the ticket's review state
+              // and the price / liquidation hooks together, as it always did.
+              <TicketStack
+                key={market.coin}
+                market={market}
+                bars={bars}
+                interval={interval}
+                closedBars={closedBars}
+                detections={detections}
+                patternsChecked={patternsChecked}
+                macro={macro}
+                book={book}
+                ticket={ticket}
+                onTicket={setTicket}
+                testnet={testnet}
+              />
+            ) : (
+              <SignalsCard patternsChecked={patternsChecked} locked={SIGNALS_LOCKED} />
             )}
-            {testnet.state.flagged && (
-              <section className={cn(CARD, "p-3")}>
-                <TestnetOrders testnet={testnet} />
-              </section>
-            )}
+            {testnet.state.flagged && <TestnetOrders testnet={testnet} />}
             {market && (
-              <section className={cn(CARD, "p-3")}>
-                <AutomationPanel
-                  assetClass="perps"
-                  symbol={market.coin}
-                  price={market.markPx}
-                  prices={prices}
-                  detections={detections}
-                />
-              </section>
+              <AutomationSection
+                symbol={market.coin}
+                price={market.markPx}
+                prices={prices}
+                detections={detections}
+              />
             )}
           </div>
         </div>
@@ -296,32 +328,276 @@ export function PerpsTab() {
   );
 }
 
-// NO "Prefill ticket" ON LIVE MARKETS. Prefill writes a side, a price and a
-// target into the user's ticket from a detected pattern, which is a proposed
-// trade — the opposite of "Detection, not advice." It stays on the mock
-// gallery; whether it may exist on live data is the founder's call.
-function SignalsSection({ patternsChecked }: { patternsChecked: boolean }) {
-  const { enabled, detections } = useMaxAi();
-  if (!enabled) return null;
-  if (detections.length === 0)
-    return (
-      <section className={cn(CARD, "p-3")}>
-        <div className="flex items-center justify-between gap-2">
-          <span className={MICRO}>Signals</span>
-          <Disclaimer />
-        </div>
-        <p className="mt-2 text-[12px] font-semibold text-white">
-          {patternsChecked ? "No pattern on this chart right now." : "Not enough closed candles to check for patterns."}
-        </p>
-        <p className="mt-0.5 text-[11.5px] text-[#8b938b]">
-          The detector looks for head and shoulders, double tops and bottoms, and cup and handle
-          on closed candles. It reports one only when every rule is met.
-        </p>
+// THE SUBSCRIPTION GATE IS DECIDED HERE, AND ONLY HERE. Perps trading stays
+// free; Max AI signals will need the Sigma subscription. Until that exists
+// this is a constant: when the gate is built, replace it with the real
+// entitlement and nothing else in the column has to change. It locks the
+// Signals card only — never the ticket, the pre-trade check or a kill switch.
+const SIGNALS_LOCKED = false;
+
+/** Order ticket, Signals and the pre-trade card(s): the three blocks that
+ *  share one ticket. usePerpsAnalysis runs HERE, once, so the ticket's verdict
+ *  strip and the pre-trade card read the same result object, and the live
+ *  price / liquidation / volume hooks are mounted once per market.
+ *  The ticket fields stay in PerpsTab (`ticket` / `onTicket`): anything that
+ *  fills them — see withTicketLevels in PerpsTicket.tsx — goes through
+ *  `onTicket` and is graded by the same check. */
+function TicketStack({
+  market,
+  bars,
+  interval,
+  closedBars,
+  detections,
+  patternsChecked,
+  macro,
+  book,
+  ticket,
+  onTicket,
+  testnet,
+}: {
+  market: PerpMarket;
+  bars: Bar[];
+  /** The chart timeframe the candles are on; the analysis box names it. */
+  interval: Interval;
+  /** Closed candles only; the analysis levels are worked out on these. */
+  closedBars: Bar[];
+  detections: Detection[];
+  patternsChecked: boolean;
+  macro: { feed: MacroFeed | null; state: MacroState };
+  book: Book | null;
+  ticket: TicketFields;
+  onTicket: (t: TicketFields) => void;
+  testnet: Testnet;
+}) {
+  const analysis = usePerpsAnalysis({
+    market,
+    bars,
+    detections,
+    patternsChecked,
+    macro,
+    book,
+    ticket,
+    // Size risk reads the test wallet's account value.
+    equity: testnet.state.account?.accountValue ?? null,
+  });
+  return (
+    <>
+      <section className={cn(CARD, "min-w-0 p-3")}>
+        <PerpsTicket
+          market={market}
+          ticket={ticket}
+          onTicket={onTicket}
+          testnet={testnet}
+          analysis={analysis}
+        />
       </section>
+      <SignalsCard patternsChecked={patternsChecked} locked={SIGNALS_LOCKED} />
+      {MAX_AI_SUGGESTED_LEVELS && (
+        <AnalysisLevelsSlot
+          market={market}
+          interval={interval}
+          closedBars={closedBars}
+          ticket={ticket}
+          onTicket={onTicket}
+        />
+      )}
+      {/* PreTradeCheck draws two sibling cards (the check, then the
+          liquidation estimate) and gives both this className; the margin
+          that `first:` removes is the gap between them. */}
+      <PreTradeCheck
+        result={analysis.check}
+        chart={analysis.chart}
+        analysis={analysis.analysis}
+        className={cn(CARD, "mt-3 min-w-0 p-3 first:mt-0")}
+      />
+    </>
+  );
+}
+
+/** ANALYSIS LEVELS (behind MAX_AI_SUGGESTED_LEVELS, off until reviewed).
+ *  Entry, stop and target worked out by fixed rules for the side the user has
+ *  ALREADY chosen — it never picks a direction. "Use these levels" only fills
+ *  three ticket fields through the same setter the inputs use, which also
+ *  drops the ticket out of its review step, so nothing filled this way can be
+ *  confirmed unseen. Nothing here can send an order. */
+function AnalysisLevelsSlot({
+  market,
+  interval,
+  closedBars,
+  ticket,
+  onTicket,
+}: {
+  market: PerpMarket;
+  interval: Interval;
+  closedBars: Bar[];
+  ticket: TicketFields;
+  onTicket: (t: TicketFields) => void;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  // The box never offers levels for a side the user did not ask about: Buy is
+  // only the ticket's default. Levels appear after the user asks for them for
+  // the side now on the ticket, and a side flip asks again.
+  const [askedFor, setAskedFor] = useState<"buy" | "sell" | null>(null);
+  const side = ticket.side;
+  // Changes only when the live price moves a 0.1% step against the last close,
+  // so the levels are re-tested against it without rebuilding on every tick.
+  const lastClosedClose = closedBars[closedBars.length - 1]?.close ?? 0;
+  const liveStep =
+    lastClosedClose > 0 && market.markPx > 0
+      ? Math.round(((market.markPx - lastClosedClose) / lastClosedClose) * 1000)
+      : 0;
+  const levels = useMemo(() => {
+    // Worked out from the last COMPLETED candle, so the numbers hold still
+    // between candle closes instead of moving with every tick.
+    const lastClose = closedBars[closedBars.length - 1]?.close ?? null;
+    const raw = computeAnalysisLevels({ side, bars: closedBars, lastPrice: lastClose });
+    const snapped = raw && snapAnalysisLevels(raw, (p) => roundPrice(p, market.szDecimals));
+    if (!snapped) return null;
+    // Out of date once the live price has left the space between the stop and
+    // the target: filling them then would hand over a stop already crossed.
+    const live = lastClose != null ? lastClose * (1 + liveStep / 1000) : null;
+    const lo = Math.min(snapped.stop, snapped.target);
+    const hi = Math.max(snapped.stop, snapped.target);
+    if (live == null || !(live > lo && live < hi)) return null;
+    return {
+      ...snapped,
+      basis: { ...snapped.basis, entry: `The close of the last completed ${interval} candle.` },
+    };
+  }, [side, closedBars, market.szDecimals, interval, liveStep]);
+  const same = (text: string, level: number) => text.trim() !== "" && Number(text) === level;
+  const applied =
+    levels != null &&
+    ticket.type === "limit" &&
+    same(ticket.price, levels.entry) &&
+    same(ticket.stop, levels.stop) &&
+    same(ticket.target, levels.target);
+
+  if (dismissed)
+    return (
+      <button
+        type="button"
+        onClick={() => setDismissed(false)}
+        className={cn(
+          CARD,
+          "min-w-0 px-3 py-2 text-left text-[11.5px] font-semibold text-[#8b938b] transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        )}
+      >
+        Show market analysis · analysis, not advice
+      </button>
+    );
+  if (askedFor !== side)
+    return (
+      <div className={cn(CARD, "min-w-0 p-3")}>
+        <div className="flex items-center justify-between gap-2">
+          <span className={MICRO}>Market analysis</span>
+          <span className="rounded border border-[#2c322c] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+            Analysis, not advice
+          </span>
+        </div>
+        <p className="mt-2 text-[11.5px] leading-snug text-[#8b938b]">
+          Entry, stop and target levels can be worked out by fixed rules for the side on your
+          ticket. They are not a recommendation to trade.
+        </p>
+        <div className="mt-2.5 flex gap-2">
+          <button
+            type="button"
+            onClick={() => setAskedFor(side)}
+            className="h-8 rounded-lg border border-[#232723] bg-[#161916] px-3 text-[12px] font-bold text-[#c9d1c9] transition hover:border-white/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          >
+            Work out levels for this {side}
+          </button>
+          <button
+            type="button"
+            onClick={() => setDismissed(true)}
+            className="h-8 rounded-lg px-2 text-[12px] font-bold text-[#8b938b] transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          >
+            Dismiss
+          </button>
+        </div>
+      </div>
     );
   return (
-    <section className={cn(CARD, "p-3")}>
-      <SignalsRail />
-    </section>
+    <AnalysisLevelsBox
+      levels={levels}
+      side={side}
+      applied={applied}
+      // A LIMIT ticket at the entry, so the check grades exactly the three
+      // numbers shown (a market ticket is graded at the moving last price).
+      onUse={(l) =>
+        onTicket({
+          ...withTicketLevels(ticket, { price: l.entry, stop: l.stop, target: l.target }),
+          type: "limit",
+        })
+      }
+      onDismiss={() => setDismissed(true)}
+      // Every digit of the venue-rounded level: these are the numbers written
+      // to the ticket, and a shortened one would not add up to 2:1.
+      format={(p) => `$${p.toLocaleString("en-US", { maximumFractionDigits: 8 })}`}
+      className={cn(CARD, "min-w-0 p-3")}
+    />
+  );
+}
+
+/** Automated orders, closed behind a one-line header. The panel stays MOUNTED
+ *  while closed (hidden), because it evaluates the rules in its own effect and
+ *  unmounting it would silently stop them. Its stop control is drawn in the
+ *  header area while the card is closed, so "Stop all automation" is one press
+ *  whether or not the card is open. */
+function AutomationSection({
+  symbol,
+  price,
+  prices,
+  detections,
+}: {
+  symbol: string;
+  price: number | null;
+  prices: Record<string, number>;
+  detections: Detection[];
+}) {
+  const [open, setOpen] = useState(false);
+  // A second reader of the same shared automation store (it syncs through
+  // storage events), used only for the summary and the pinned stop button.
+  const auto = useAutomation();
+  const { optedIn, killed, rules } = auto.state;
+  const armed = rules.filter((r) => r.armed).length;
+  return (
+    <SidebarSection
+      title="Automated orders"
+      summary={
+        !optedIn
+          ? "Off · dry run"
+          : killed
+            ? "Stopped · dry run"
+            : `${armed} armed · dry run`
+      }
+      open={open}
+      onToggle={() => setOpen((v) => !v)}
+      keepMounted
+      pinned={
+        !open && optedIn && !killed ? (
+          <button
+            type="button"
+            onClick={auto.kill}
+            className={cn(
+              "mt-2.5 flex h-9 w-full items-center justify-center gap-2 rounded-xl bg-[#fb7185] text-[12.5px] font-extrabold uppercase tracking-wide text-[#450a12] transition hover:bg-[#fda4af]",
+              FOCUS_RING
+            )}
+          >
+            <OctagonX size={15} aria-hidden /> Stop all automation
+          </button>
+        ) : null
+      }
+    >
+      {/* The panel's own heading row repeats this card's header, so it is
+          hidden; everything under it is the panel, untouched. */}
+      <AutomationPanel
+        assetClass="perps"
+        symbol={symbol}
+        price={price}
+        prices={prices}
+        detections={detections}
+        className="[&>*:nth-child(2)]:mt-0 [&>div:first-child]:hidden"
+      />
+    </SidebarSection>
   );
 }

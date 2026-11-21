@@ -1,8 +1,8 @@
 "use client";
 // Client hook for the macro feed: reads /api/max-ai/macro on mount and every
-// 60 s. It must never call the Fed or Hyperliquid directly (neither sends
-// CORS headers, and the mainnet switch lives on the server) and never
-// replace a good feed with nothing because one refresh failed.
+// 60 s. It must never call the Fed or the on-chain price feeds directly (the
+// server route owns those reads) and never replace a good feed with nothing
+// because one refresh failed.
 import { useEffect, useState } from "react";
 import type { MacroFeed } from "../core/analysisTypes";
 

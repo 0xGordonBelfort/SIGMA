@@ -6,7 +6,7 @@ import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "../../host";
 import { MICRO } from "../../tokens";
 import type { CheckResult } from "../riskCheck";
-import { VERDICT_BASIS, verdictLabel } from "../riskCheck";
+import { verdictBasis, verdictLabel } from "../riskCheck";
 import {
   CardFooter,
   CheckIcon,
@@ -40,7 +40,10 @@ function Badge({ result }: { result: CheckResult }) {
 
 /** 2 · Dial — the wheel is the hero, centred. The seven checks sit under it
  *  as collapsed rows: one opens at a time, by tapping it or by stepping
- *  through them with the arrows. */
+ *  through them with the arrows.
+ *  LOCKED as the final layout: the 96px wheel, the element order and every
+ *  behaviour stay as they are. Only the vertical gaps were tightened so the
+ *  card fits the perps column; do not shrink the wheel to save more. */
 export function DialVariant({ result, compact, className }: VariantProps) {
   const size = compact ? 76 : 96;
   const items = result.items;
@@ -61,7 +64,7 @@ export function DialVariant({ result, compact, className }: VariantProps) {
   return (
     <div className={className}>
       <span className={MICRO}>Pre-trade check</span>
-      <div className="mt-2 flex flex-col items-center text-center">
+      <div className="mt-1.5 flex flex-col items-center text-center">
         <ConfidenceTip
           result={result}
           className="rounded-full"
@@ -74,20 +77,20 @@ export function DialVariant({ result, compact, className }: VariantProps) {
             textClassName={compact ? "text-[17px]" : "text-[22px]"}
           />
         </ConfidenceTip>
-        <p className="mt-1 text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">
+        <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
           Checks passed, weighted
         </p>
-        <div className="mt-2">
+        <div className="mt-1.5">
           <Badge result={result} />
         </div>
-        <p className="mt-1 text-[10px] font-semibold text-[#8b938b]">{VERDICT_BASIS}</p>
-        <p className={cn("mt-1.5 font-semibold text-white", compact ? "text-[11.5px]" : "text-[12.5px]")}>
+        <p className="mt-0.5 text-[10px] font-semibold text-[#8b938b]">{verdictBasis(result)}</p>
+        <p className={cn("mt-1 font-semibold text-white", compact ? "text-[11.5px]" : "text-[12.5px]")}>
           {result.reason}
         </p>
-        <RatioFigure result={result} className="mt-1.5" />
+        <RatioFigure result={result} className="mt-1" />
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-2">
+      <div className="mt-2 flex items-center justify-between gap-2">
         {/* Seven marks, one per check; the open one is ringed. */}
         <span className="flex items-center gap-1" aria-hidden>
           {items.map((i) => (
@@ -116,7 +119,7 @@ export function DialVariant({ result, compact, className }: VariantProps) {
         </span>
       </div>
 
-      <ul className="mt-2 space-y-1">
+      <ul className="mt-1.5 space-y-0.5">
         {items.map((i) => {
           const isOpen = i.key === open;
           return (
@@ -125,7 +128,7 @@ export function DialVariant({ result, compact, className }: VariantProps) {
                 type="button"
                 aria-expanded={isOpen}
                 onClick={() => setChosen(isOpen ? null : i.key)}
-                className="flex w-full items-center gap-2 px-2 py-1.5 text-left"
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
                 <CheckIcon pass={i.pass} soft={i.soft} size={14} />
                 <span className="min-w-0 flex-1 truncate text-[11.5px] font-bold text-white">{i.label}</span>
@@ -135,7 +138,7 @@ export function DialVariant({ result, compact, className }: VariantProps) {
                 />
               </button>
               {isOpen && (
-                <div className="animate-sigma-overlay-in px-2 pb-2 pl-[30px]">
+                <div className="animate-sigma-overlay-in px-2 pb-1.5 pl-[30px]">
                   <p className="text-[11.5px] text-[#c9d1c9]">{i.detail}</p>
                   <p className="mt-0.5 text-[10px] tabular-nums text-[#8b938b]">
                     {statusWord(i)} · {i.pass ? i.weight : 0} of {i.weight} points

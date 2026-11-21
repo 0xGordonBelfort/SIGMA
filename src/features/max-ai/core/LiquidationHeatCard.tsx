@@ -1,14 +1,32 @@
 "use client";
 // The liquidation card: WHERE the estimated liquidation clusters sit, at
 // which prices, and how the long side compares with the short side for the
-// selected range (24H / 1W / 1M). Top to bottom: the ratio of estimated
+// selected range (24H / 1W / 1M). Always visible, top to bottom: the header,
+// the source line (and its amber fallback notice), the ratio of estimated
 // liquidation notional, a simplified map (one bar per cluster — price up the
-// side, time left to right, brightness for notional), the list of clusters a
-// reader quotes from, the legend and how it is estimated. Presentation only:
-// it draws the heat it is handed and keeps no figure of its own.
+// side, time left to right, brightness for notional) and a one-line reading
+// of the highlighted group. Folded behind ONE disclosure, "Clusters and
+// method" (closed by default, remembered in localStorage): the full reading,
+// the lists of clusters a reader quotes from, coverage, the legend, the
+// notes, the outside source's figures and how it is estimated. The card has
+// two heights, one closed and one open, and each is the same for every
+// range, exchange and state. Presentation only: it draws the heat it is
+// handed and keeps no figure of its own.
+//
+// Given the optional `exchange` / `source` / `extras` props it also carries
+// the exchange selector, an always-visible SOURCE LINE saying what is
+// actually drawn (CoinGlass's heatmap at real-market prices, or Sigma's own
+// testnet estimate — with the reason in an amber notice when it fell back),
+// and the outside figures CoinGlass supplies. Without them it is exactly the
+// estimate-only card. With a source it must never: hide or collapse the
+// fallback notice, show CoinGlass data without the "Data Source: CoinGlass"
+// attribution, print a currency sign on CoinGlass's sizes (they are model
+// intensity, not dollars), show a missing outside figure as 0 or a dash, or
+// let the account ratio pass for the estimated-liquidation ratio.
 //
 // Hyperliquid publishes no liquidation feed and no long/short positions
-// ratio, so everything here is a MODEL. This file must never show a figure,
+// ratio, and CoinGlass's heatmap is itself a model, so everything here is a
+// MODEL. This file must never show a figure,
 // a cluster or the ratio without "estimated" / "est." in the same unit, never
 // present the ratio as a ratio of positions, traders or accounts, never call
 // anything observed liquidations, never draw empty axes as if they were data
@@ -17,12 +35,32 @@
 // never change height between ranges or states, never read window, storage
 // or the clock while rendering, and never word anything as an instruction:
 // detection, not advice.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { ChevronDown } from "lucide-react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import { ChevronDown, TriangleAlert } from "lucide-react";
 import { cn } from "../host";
-import { COLOR, MICRO, PILL_OFF, PILL_ON, PILL_TRACK, WELL } from "../tokens";
-import { LIQ_RANGES, type HeatCluster, type LiqRange, type LiquidationHeat } from "./analysisTypes";
-import { formatLiquidationUsd as formatUsd } from "./liquidation";
+import { COLOR, INPUT, MICRO, PILL_OFF, PILL_ON, PILL_TRACK, WELL } from "../tokens";
+import {
+  LIQ_EXCHANGES,
+  LIQ_RANGES,
+  type HeatCluster,
+  type LiqExchange,
+  type LiqExtras,
+  type LiqRange,
+  type LiqSource,
+  type LiquidationHeat,
+} from "./analysisTypes";
+import { formatLiquidationUsd as formatDollars } from "./liquidation";
 import {
   HEAT_MAX_CLUSTERS_PER_SIDE,
   clusterCoverage,
@@ -32,6 +70,21 @@ import {
 
 const NO_FEED =
   "Hyperliquid publishes no liquidation feed and no long/short positions ratio. These clusters and this ratio are modelled from open interest, where volume traded and the market's leverage tiers — not real positions.";
+const COINGLASS_MODEL =
+  "This map is CoinGlass's own model, at real-market prices. It is not observed liquidations and not real positions, and its sizes are model intensity, not dollar amounts.";
+
+// ── Sizes ────────────────────────────────────────────────────────────────────
+/** How a group's size is printed. Sigma's estimate is notional in dollars.
+ *  CoinGlass's is a model intensity that CoinGlass says is not a dollar
+ *  amount, so the same compact figure is printed WITHOUT the currency sign —
+ *  a "$" there would claim something the source disowns. A context rather
+ *  than a prop because the figure is printed five components deep. */
+const SizeFormat = createContext<(n: number) => string>(formatDollars);
+const formatIntensity = (n: number) => formatDollars(n).replace("$", "");
+const ATTRIBUTION = "Data Source: CoinGlass";
+/** Where the one disclosure's open state is remembered. Read in an effect,
+ *  never while rendering. */
+const DETAILS_KEY = "maxai:liq-details-open";
 
 // ── Fixed sizes ──────────────────────────────────────────────────────────────
 // Every block below has a set height, so the skeleton, the "no estimate" box
@@ -101,6 +154,9 @@ const legendRamp = (side: HeatCluster["side"]) =>
 // ── Words and numbers ────────────────────────────────────────────────────────
 /** Short price: no cents on four-digit prices. Fixed locale, so it reads the
  *  same wherever it is rendered. */
+/** Two decimals: enough for a pixel position, identical on server and client. */
+const r2 = (v: number) => Math.round(v * 100) / 100;
+
 function axisPrice(n: number): string {
   if (!Number.isFinite(n)) return "—";
   const a = Math.abs(n);
@@ -529,13 +585,14 @@ function ClusterRow({
   onPoint: (id: string | null) => void;
   onPin: (id: string) => void;
 }) {
+  const formatSize = useContext(SizeFormat);
   const sideWords = cluster.side === "long" ? "long liquidations" : "short liquidations";
   return (
     <li>
       <button
         type="button"
         aria-pressed={pinned}
-        aria-label={`${axisPrice(cluster.price)}, ${distance(cluster.distancePct)} from price, estimated ${formatUsd(cluster.usd)} of ${sideWords}. Highlights this group on the map.`}
+        aria-label={`${axisPrice(cluster.price)}, ${distance(cluster.distancePct)} from price, estimated ${formatSize(cluster.usd)} of ${sideWords}. Highlights this group on the map.`}
         onPointerEnter={() => onPoint(cluster.id)}
         onPointerLeave={() => onPoint(null)}
         onFocus={() => onPoint(cluster.id)}
@@ -556,7 +613,7 @@ function ClusterRow({
         </span>
         <span className="shrink-0 font-bold text-white">{axisPrice(cluster.price)}</span>
         <span className="shrink-0 text-[#8b938b]">{distance(cluster.distancePct)}</span>
-        <span className="min-w-0 flex-1 truncate text-right text-[#c9d1c9]">est. {formatUsd(cluster.usd)}</span>
+        <span className="min-w-0 flex-1 truncate text-right text-[#c9d1c9]">est. {formatSize(cluster.usd)}</span>
       </button>
     </li>
   );
@@ -608,7 +665,11 @@ const LIST_H = 2 * (16 + ROW_H * HEAT_MAX_CLUSTERS_PER_SIDE) + 8;
 // ── Map + list + readout ─────────────────────────────────────────────────────
 /** Only mounted with a heat that has clusters, so nothing here can paint an
  *  empty map. The map and the list share one highlighted cluster. */
-function ClusterView({ heat }: { heat: LiquidationHeat }) {
+function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: boolean; toggle: ReactNode }) {
+  const formatSize = useContext(SizeFormat);
+  // CoinGlass's map says where a level stood, not why it went: "price reached
+  // it" is this card's own model talking, so those words are not used for it.
+  const outside = formatSize === formatIntensity;
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hitsRef = useRef<Hit[]>([]);
@@ -742,26 +803,42 @@ function ClusterView({ heat }: { heat: LiquidationHeat }) {
   const nearAbove = above[0];
   const nearBelow = below[0];
   const ratioWords = ratio ? ratio.text.replace(" : ", " to ") : "not available";
+  // CoinGlass's sizes are intensity, not notional, and its map does not say a
+  // level was "reached" — the same care as the visible text, for a reader who
+  // hears this instead of seeing it.
   const label = [
-    `Estimated liquidation clusters for ${rangeLong(heat.range)}: price on the vertical axis with higher prices at the top, time left to right, one bar per estimated group, brighter bars hold more estimated notional, outlined bars are groups price already reached, the solid line is the closing price and the dashed line is the mark at ${axisPrice(heat.markPx)}.`,
-    `Estimated liquidation notional, long side against short side: ${ratioWords}.`,
-    `Estimated long liquidations ${formatUsd(heat.longUsd)}, estimated short liquidations ${formatUsd(heat.shortUsd)}.`,
+    `Estimated liquidation clusters for ${rangeLong(heat.range)}: price on the vertical axis with higher prices at the top, time left to right, one bar per estimated group, ${
+      outside
+        ? "brighter bars have more of CoinGlass's model intensity, outlined bars are groups gone from the newest column"
+        : "brighter bars hold more estimated notional, outlined bars are groups price already reached"
+    }, the solid line is the closing price and the dashed line is the mark at ${axisPrice(heat.markPx)}.`,
+    `Estimated liquidation ${outside ? "intensity" : "notional"}, long side against short side: ${ratioWords}.`,
+    `Estimated long liquidations ${formatSize(heat.longUsd)}, estimated short liquidations ${formatSize(heat.shortUsd)}.`,
     nearBelow
-      ? `Nearest standing estimated group below price: ${axisPrice(nearBelow.price)}, estimated ${formatUsd(nearBelow.usd)}.`
+      ? `Nearest standing estimated group below price: ${axisPrice(nearBelow.price)}, estimated ${formatSize(nearBelow.usd)}.`
       : "No standing estimated group below price inside the range shown.",
     nearAbove
-      ? `Nearest standing estimated group above price: ${axisPrice(nearAbove.price)}, estimated ${formatUsd(nearAbove.usd)}.`
+      ? `Nearest standing estimated group above price: ${axisPrice(nearAbove.price)}, estimated ${formatSize(nearAbove.usd)}.`
       : "No standing estimated group above price inside the range shown.",
     "A model, not positions. Arrow keys step through the groups in price order; Enter holds one.",
   ].join(" ");
 
+  // Two wordings of the same reading. `brief` is the one line that is always
+  // under the map (the quoted price, the size and whether it still stands);
+  // `readout` is the whole of it — the band, the dates, whether its bar had
+  // room — heard by assistive tech, carried by the line's title, and printed
+  // in full inside the disclosure.
   let readout = "No group selected. Pointing at a bar or a row reads one group; so do the arrow keys on the map.";
+  let brief = "Point at or tap a bar to read one group.";
   if (active) {
     const side = active.side === "long" ? "Est. long liquidations" : "Est. short liquidations";
     const from = timeLabel(heat.times[Math.min(heat.times.length - 1, Math.max(0, active.startCol))], clock);
     const until = timeLabel(heat.times[Math.min(heat.times.length - 1, Math.max(0, active.endCol))], clock);
-    readout = `${side} · ${axisPrice(active.low)} to ${axisPrice(active.high)} · est. ${formatUsd(active.usd)} · traded from ${from} · ${
-      active.standing ? "still standing" : `price reached it on ${until}`
+    brief = `${side} ${axisPrice(active.price)} · est. ${formatSize(active.usd)} · ${
+      active.standing ? "standing" : `${outside ? "gone" : "reached"} ${timeLabel(heat.times[Math.min(heat.times.length - 1, Math.max(0, active.endCol))], false)}`
+    }`;
+    readout = `${side} · ${axisPrice(active.low)} to ${axisPrice(active.high)} · est. ${formatSize(active.usd)} · ${outside ? "on the map" : "traded"} from ${from} · ${
+      active.standing ? "still standing" : outside ? `last there on ${until}` : `price reached it on ${until}`
     }${offIds.has(active.id) ? " · no room for its bar on the map" : ""}`;
   }
 
@@ -771,12 +848,18 @@ function ClusterView({ heat }: { heat: LiquidationHeat }) {
   ].filter((x): x is string => x !== null);
   const sweptLine =
     sweptParts.length > 0
-      ? `${sweptParts.join(" and ")} ${sweptLong + sweptShort === 1 ? "was" : "were"} reached by price inside this range. ${
+      ? `${sweptParts.join(" and ")} ${
+          outside
+            ? `${sweptLong + sweptShort === 1 ? "is" : "are"} gone from the newest column.`
+            : `${sweptLong + sweptShort === 1 ? "was" : "were"} reached by price inside this range.`
+        } ${
           sweptOff === 0
             ? "Outlined on the map, not listed."
             : `Not listed; ${sweptLong + sweptShort - sweptOff} of ${sweptLong + sweptShort} have room on the map as outlines.`
         }`
-      : "No group shown was reached by price inside this range.";
+      : outside
+        ? "Every group shown still stands in the newest column."
+        : "No group shown was reached by price inside this range.";
   // A side with nothing standing has no share to state: "0%" would read as
   // "the groups miss everything" when there is nothing there to miss.
   const coverageLine =
@@ -836,7 +919,7 @@ function ClusterView({ heat }: { heat: LiquidationHeat }) {
             {markShown && (
               <span
                 className={cn(EDGE, "font-semibold text-white")}
-                style={{ top: Math.min(MAP_H - 12, Math.max(2, markY - 13)) }}
+                style={{ top: r2(Math.min(MAP_H - 12, Math.max(2, markY - 13))) }}
               >
                 {axisPrice(heat.markPx)}
               </span>
@@ -853,9 +936,10 @@ function ClusterView({ heat }: { heat: LiquidationHeat }) {
               <line
                 key={box.cluster.id}
                 x1={0}
-                y1={(box.top + box.bottom) / 2 + 1}
+                // Rounded: server and browser floats differ in the last digits.
+                y1={r2((box.top + box.bottom) / 2 + 1)}
                 x2={LEADER_W}
-                y2={y + 1}
+                y2={r2(y + 1)}
                 stroke={box.cluster.id === activeId ? "#ffffff" : rgba(box.cluster.side, 0.7)}
                 strokeWidth={1}
               />
@@ -870,16 +954,16 @@ function ClusterView({ heat }: { heat: LiquidationHeat }) {
                 "absolute right-0 truncate text-[10px] tabular-nums",
                 box.cluster.id === activeId ? "text-white" : "text-[#8b938b]"
               )}
-              style={{ left: LEADER_W + 2, top: y + 1 - LABEL_H / 2, height: LABEL_H, lineHeight: `${LABEL_H}px` }}
+              style={{ left: LEADER_W + 2, top: r2(y + 1 - LABEL_H / 2), height: LABEL_H, lineHeight: `${LABEL_H}px` }}
             >
               <span className={box.cluster.id === activeId ? "font-semibold" : "text-[#c9d1c9]"}>{axisPrice(box.cluster.price)}</span>{" "}
-              est. {formatUsd(box.cluster.usd)}
+              est. {formatSize(box.cluster.usd)}
             </span>
           ))}
         </div>
       </div>
       {/* The time edge under the map; under the gutter, how many labels did
-          not fit (they are in the list). */}
+          not fit (they are in the list inside the disclosure). */}
       <div className="mt-1 flex h-3.5 items-center text-[10px] leading-none tabular-nums text-[#646c64]">
         <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 whitespace-nowrap">
           <span className="shrink-0">{timeLabel(heat.times[0], heat.range === "24h")}</span>
@@ -890,33 +974,46 @@ function ClusterView({ heat }: { heat: LiquidationHeat }) {
           <span className="shrink-0">now</span>
         </div>
         <span className="shrink-0 truncate pl-2.5" style={{ width: GUTTER_W }}>
-          {dropped + standingOff > 0 ? `+${dropped + standingOff} more in the list` : "price · est. size"}
+          {dropped + standingOff > 0 ? `+${dropped + standingOff} more listed below` : "price · est. size"}
         </span>
       </div>
-      {/* Always three lines tall (the longest reading at a 280px column), so
-          reading a group never moves the card. A reading longer than that
-          ends in an ellipsis instead of being cut without a sign; the title
-          carries it whole. */}
-      <p aria-live="polite" title={readout} className="mt-1.5 line-clamp-3 h-[45px] text-[10px] leading-[15px] tabular-nums text-[#c9d1c9]">
-        {readout}
+      {/* ONE line, always: the highlighted group's price, size and state. It
+          never wraps (a longer reading ends in an ellipsis and the title
+          carries it whole), so reading a group never moves the card. The
+          whole reading is what is announced. */}
+      <p aria-live="polite" title={readout} className="mt-1 h-[15px] text-[10px] leading-[15px] tabular-nums text-[#c9d1c9]">
+        <span className="sr-only">{readout}</span>
+        <span aria-hidden className="block truncate">
+          {brief}
+        </span>
       </p>
 
-      <div className="mt-2 space-y-2 border-t border-[#232723] pt-2" style={{ height: LIST_H + 9 }}>
-        <ClusterGroup title="Above price · est. short liquidations" rows={above} {...listProps} />
-        <ClusterGroup title="Below price · est. long liquidations" rows={below} {...listProps} />
-      </div>
-      <p className="mt-2 min-h-[30px] text-[10px] leading-[15px] tabular-nums text-[#8b938b]">
-        {coverageLine}
-      </p>
-      {/* Three lines: the longest wording of this sentence at a 280px column. */}
-      <p className="min-h-[45px] text-[10px] leading-[15px] text-[#8b938b]">{sweptLine}</p>
+      {toggle}
+      {open && (
+        <>
+          {/* The reading in full. Always three lines tall (the longest reading
+              at a 280px column); longer ends in an ellipsis, and the title
+              carries it whole. Not announced twice: the line above is. */}
+          <p title={readout} className="mt-2 line-clamp-3 h-[45px] text-[10px] leading-[15px] tabular-nums text-[#c9d1c9]">
+            {readout}
+          </p>
+          <div className="mt-2 space-y-2" style={{ height: LIST_H }}>
+            <ClusterGroup title="Above price · est. short liquidations" rows={above} {...listProps} />
+            <ClusterGroup title="Below price · est. long liquidations" rows={below} {...listProps} />
+          </div>
+          <p className="mt-2 min-h-[30px] text-[10px] leading-[15px] tabular-nums text-[#8b938b]">{coverageLine}</p>
+          {/* Three lines: the longest wording of this sentence at a 280px column. */}
+          <p className="min-h-[45px] text-[10px] leading-[15px] text-[#8b938b]">{sweptLine}</p>
+        </>
+      )}
     </>
   );
 }
 
-/** Same footprint as ClusterView (map, time edge, readout, list, two lines)
+/** Same footprint as ClusterView in each disclosure state (map, time edge,
+ *  one-line reading; then, open, the full reading, the list and two lines)
  *  for the states without a picture: words in a box, never empty axes. */
-function ViewPlaceholder({ loading, text }: { loading: boolean; text: string }) {
+function ViewPlaceholder({ loading, text, open, toggle }: { loading: boolean; text: string; open: boolean; toggle: ReactNode }) {
   return (
     <>
       <div
@@ -930,12 +1027,18 @@ function ViewPlaceholder({ loading, text }: { loading: boolean; text: string }) 
         {text}
       </div>
       <div aria-hidden className="mt-1 h-3.5" />
-      <div aria-hidden className="mt-1.5 h-[45px]" />
-      <div aria-hidden className="mt-2 border-t border-[#232723] pt-2" style={{ height: LIST_H + 9 }}>
-        {loading && <div className="h-full animate-pulse rounded-lg bg-[#1e221e]" />}
-      </div>
-      <div aria-hidden className="mt-2 min-h-[30px]" />
-      <div aria-hidden className="min-h-[45px]" />
+      <div aria-hidden className="mt-1 h-[15px]" />
+      {toggle}
+      {open && (
+        <>
+          <div aria-hidden className="mt-2 h-[45px]" />
+          <div aria-hidden className="mt-2" style={{ height: LIST_H }}>
+            {loading && <div className="h-full animate-pulse rounded-lg bg-[#1e221e]" />}
+          </div>
+          <div aria-hidden className="mt-2 min-h-[30px]" />
+          <div aria-hidden className="min-h-[45px]" />
+        </>
+      )}
     </>
   );
 }
@@ -945,14 +1048,17 @@ function ViewPlaceholder({ loading, text }: { loading: boolean; text: string }) 
  *  side, for the heat in hand. No state of its own — a new range is a new
  *  heat and therefore a new figure. `heat` null keeps the block's size. */
 function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqRange }) {
+  const formatSize = useContext(SizeFormat);
   const ratio = heat ? liquidationRatio(heat) : null;
   const total = heat ? heat.longUsd + heat.shortUsd : 0;
   // Each side that holds anything keeps a visible sliver of the bar.
   const longPct = heat && total > 0 ? (heat.longUsd <= 0 ? 0 : heat.shortUsd <= 0 ? 100 : Math.min(97, Math.max(3, (heat.longUsd / total) * 100))) : 50;
-  const full = `Estimated liquidation notional on the long side against the short side over ${rangeLong(range)}. A model, not positions.`;
+  // Intensity, not notional, when the sizes are CoinGlass's (see SizeFormat).
+  const outside = formatSize === formatIntensity;
+  const full = `Estimated liquidation ${outside ? "intensity (CoinGlass's model, not a dollar amount)" : "notional"} on the long side against the short side over ${rangeLong(range)}. A model, not positions.`;
   return (
     <div>
-      <div className="flex h-9 items-center gap-2.5">
+      <div className="flex h-8 items-center gap-2.5">
         <span
           role="img"
           title={full}
@@ -967,7 +1073,7 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
           {rangeShort(range)}
         </span>
       </div>
-      <div aria-hidden className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#0e100e]">
+      <div aria-hidden className="mt-1 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#0e100e]">
         {heat && total > 0 ? (
           <>
             {longPct > 0 && <span className="h-full rounded-full bg-[#fb7185]" style={{ width: `${longPct}%` }} />}
@@ -980,10 +1086,10 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
       <div className="mt-1 flex h-4 items-center justify-between gap-2 whitespace-nowrap text-[10px] leading-none tabular-nums text-[#c9d1c9]">
         <span className="flex min-w-0 items-center gap-1">
           <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-[1px] bg-[#fb7185]" />
-          <span className="truncate">Longs est. {heat ? formatUsd(heat.longUsd) : "—"}</span>
+          <span className="truncate">Longs est. {heat ? formatSize(heat.longUsd) : "—"}</span>
         </span>
         <span className="flex min-w-0 items-center gap-1">
-          <span className="truncate">Shorts est. {heat ? formatUsd(heat.shortUsd) : "—"}</span>
+          <span className="truncate">Shorts est. {heat ? formatSize(heat.shortUsd) : "—"}</span>
           <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-[1px] bg-[#4ade80]" />
         </span>
       </div>
@@ -995,21 +1101,183 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
   );
 }
 
+// ── Source line and outside figures ──────────────────────────────────────────
+/** What is actually drawn, always visible directly under the header. On a
+ *  fallback the reason is an amber notice in the page itself — never a
+ *  tooltip, never behind a disclosure — because a reader who picked Binance
+ *  and is looking at a testnet estimate has to be told so in plain sight.
+ *
+ *  The notice is kept tight — two lines at the 308px the column gives it —
+ *  and the block has a minimum height (one source line and a three-line
+ *  notice: the longest fallback wording at a 280px column) so that switching
+ *  exchange or range does not move the card when one selection is served and
+ *  the next is not. */
+function SourceLine({ source, picture }: { source: LiqSource; picture: "shown" | "loading" | "none" }) {
+  const fromCoinglass = source.kind === "coinglass";
+  // The notice must not say an estimate is on screen when none is: the
+  // fallback has its own inputs (candles, leverage tiers) and can be loading
+  // or missing too.
+  const tail =
+    picture === "shown"
+      ? "Showing Sigma's own estimate from Hyperliquid testnet instead."
+      : picture === "loading"
+        ? "Sigma's own estimate from Hyperliquid testnet is loading instead."
+        : "Sigma's own estimate from Hyperliquid testnet is not available either.";
+  // The label already starts with the attribution; the rest names the venue.
+  const rest = source.label.startsWith(ATTRIBUTION) ? source.label.slice(ATTRIBUTION.length) : ` · ${source.label}`;
+  return (
+    <div className="mt-2 min-h-[69px]">
+      <p className="text-[11px] leading-4 text-[#c9d1c9]">
+        {fromCoinglass ? (
+          <>
+            {source.url ? (
+              <a
+                href={source.url}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded font-semibold text-white underline decoration-[#646c64] underline-offset-2 hover:decoration-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                {ATTRIBUTION}
+              </a>
+            ) : (
+              <span className="font-semibold text-white">{ATTRIBUTION}</span>
+            )}
+            {rest}
+            <span className="text-[#8b938b]"> · real-market prices (mainnet), not the test network&apos;s</span>
+          </>
+        ) : (
+          source.label
+        )}
+      </p>
+      {source.fallbackReason && (
+        // Same amber notice as the house SoftWarnings (variants/parts.tsx).
+        // The icon sits in the text's own flow and the padding is slight, so
+        // the reason and what is shown instead fit two lines at 308px.
+        <div role="note" className="mt-1 rounded-md border border-[#eab308]/30 bg-[#eab308]/[0.08] px-1.5 py-1">
+          <p className="break-words text-[10px] font-semibold leading-[13px] text-[#eab308]">
+            <TriangleAlert aria-hidden size={11} className="mr-1 inline-block align-[-1.5px]" />
+            {source.fallbackReason}. {tail}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The outside source's own figures. Kept apart from the headline, and titled
+ *  differently, because they measure different things: the headline is the
+ *  ratio of ESTIMATED LIQUIDATIONS, this one counts ACCOUNTS. A figure the
+ *  source did not supply is said in words — never a 0, never a dash.
+ *
+ *  Both slots keep their height whether or not they hold a figure (sized for
+ *  the longest sentence the server writes at a 280px column), so switching
+ *  between an exchange with a ratio (Binance), one without (Kraken, All) and
+ *  a fallback does not move the card. `live` = CoinGlass is the source right
+ *  now; otherwise the slots only say when they are filled. */
+function SourceExtras({ extras, live }: { extras: LiqExtras | null; live: boolean }) {
+  const r = extras?.accountRatio ?? null;
+  const total = r ? r.long + r.short : 0;
+  // As shares of the two, so it reads the same whatever scale the pair is on.
+  const longShare = r && total > 0 && r.long >= 0 && r.short >= 0 ? (r.long / total) * 100 : null;
+  const oi =
+    extras && typeof extras.openInterestUsd === "number" && Number.isFinite(extras.openInterestUsd) && extras.openInterestUsd > 0
+      ? extras.openInterestUsd
+      : null;
+  const missing = live ? "Not available from CoinGlass for this selection." : "Shown when CoinGlass is the source.";
+  // Measured at a 280px column (254px of text): the longest sentence, a
+  // Binance pair with a long name, takes 111px with its title and figure.
+  const SLOT = "min-h-[111px]";
+  const TITLE = "text-[11px] font-semibold leading-4 text-[#8b938b]";
+  const FIGURE = "text-[13px] font-bold leading-5 tabular-nums text-white";
+  const WHAT = "text-[11px] leading-[15px] text-[#8b938b]";
+  return (
+    <div className="mt-2 space-y-2 border-t border-[#232723] pt-2">
+      <p className={MICRO}>Also from the source</p>
+      <div className={SLOT}>
+        <p className={TITLE}>Long / short by accounts</p>
+        {r && longShare !== null ? (
+          <>
+            <p className={FIGURE}>
+              {longShare.toFixed(1)}% long · {(100 - longShare).toFixed(1)}% short
+            </p>
+            <p className={WHAT}>{r.what}</p>
+          </>
+        ) : (
+          <p className={WHAT}>{missing}</p>
+        )}
+      </div>
+      <div className={SLOT}>
+        <p className={TITLE}>Open interest</p>
+        {oi !== null ? (
+          <>
+            <p className={FIGURE}>{formatDollars(oi)}</p>
+            {extras?.openInterestWhat && <p className={WHAT}>{extras.openInterestWhat}</p>}
+          </>
+        ) : (
+          <p className={WHAT}>{missing}</p>
+        )}
+      </div>
+      <p className="text-[11px] leading-[15px] text-[#c9d1c9]">
+        CoinGlass offers no open interest by price level; the map above is the by-price view.
+      </p>
+    </div>
+  );
+}
+
 export function LiquidationHeatCard({
   heat,
   range,
   onRange,
   state,
+  exchange,
+  onExchange,
+  source,
+  extras,
   className,
 }: {
   heat: LiquidationHeat | null;
   range: LiqRange;
   onRange: (r: LiqRange) => void;
   state: "loading" | "ready" | "unavailable";
+  /** The venue asked for, and its setter. Both are needed for the selector. */
+  exchange?: LiqExchange;
+  onExchange?: (e: LiqExchange) => void;
+  /** What `heat` actually is. Absent = Sigma's estimate, as before. */
+  source?: LiqSource;
+  /** The outside source's own figures; null or absent = none shown. */
+  extras?: LiqExtras | null;
   className?: string;
 }) {
+  // The one disclosure. Closed on the server and on first paint; the
+  // remembered choice is read after mount, never while rendering.
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(DETAILS_KEY) === "1") setOpen(true);
+    } catch {
+      // Storage blocked or unreadable: it stays closed.
+    }
+  }, []);
+  const toggleOpen = () => {
+    const next = !open;
+    setOpen(next);
+    try {
+      window.localStorage.setItem(DETAILS_KEY, next ? "1" : "0");
+    } catch {
+      // The choice still applies for this visit.
+    }
+  };
+  const selectId = useId();
+  const detailsId = useId();
   const words = rangeLong(range);
+  const fromCoinglass = source?.kind === "coinglass";
+  // Once CoinGlass has been the source on this card, its figures' block stays
+  // (saying what is missing) so that a later selection CoinGlass does not
+  // serve leaves the card the same height. A card that has only ever shown
+  // the estimate — every card while no key is set — never grows the block.
+  // (React's "adjust state while rendering" pattern: it settles in one pass.)
+  const [seenOutside, setSeenOutside] = useState(false);
+  if (fromCoinglass && !seenOutside) setSeenOutside(true);
   // A picture is only drawn when it is ready AND it is this range's heat — a
   // caller that is still holding the previous range's data gets "loading", so
   // one range's ratio is never shown under another range's label.
@@ -1027,121 +1295,194 @@ export function LiquidationHeatCard({
       ? "Building the estimate…"
       : "No liquidation estimate for this range.";
   const note = shown
-    ? `Estimated from volume traded in ${words}. The ratio and the two figures count every level still standing, at any distance from price. The liquidation cue card above follows this range. The market read keeps a fixed ten-day estimate so that it does not change with the toggle.`
+    ? fromCoinglass
+      ? // Kept no longer than the estimate's note below, which is what the
+        // reserved height was measured for.
+        `From CoinGlass's heatmap for ${words}, at real-market prices. Sizes are model intensity, not dollars, so they carry no currency sign. The ratio counts every level in the newest column. Other figures on this ticket are Hyperliquid testnet's and will not match.`
+      : `Estimated from volume traded in ${words}. The ratio and the two figures count every level still standing, at any distance from price. The market read keeps a fixed ten-day estimate so that it does not change with the toggle.`
     : loading
-      ? `Reading the volume traded in ${words}.`
+      ? fromCoinglass
+        ? `Reading CoinGlass's heatmap for ${words}.`
+        : `Reading the volume traded in ${words}.`
       : `Candles, open interest or the leverage tiers could not be read for ${words}, so nothing is drawn.`;
 
+  // The one disclosure's button. It is handed to the map block, which places
+  // it directly under the one-line reading and above the lists it opens.
+  const toggle = (
+    <div className="mt-2 border-t border-[#232723] pt-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? detailsId : undefined}
+        onClick={toggleOpen}
+        className="flex h-5 w-full items-center justify-between gap-2 rounded text-left text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+      >
+        Clusters and method
+        <ChevronDown aria-hidden className={cn("h-3.5 w-3.5 shrink-0 transition-transform duration-150", open && "rotate-180")} />
+      </button>
+    </div>
+  );
+
   return (
+    <SizeFormat.Provider value={fromCoinglass ? formatIntensity : formatDollars}>
     <div className={className}>
-      {/* The toggle drops to its own line when the column is narrow — in every
-          state alike, so the height still does not depend on the range. */}
+      {/* The controls drop to their own line when the column is narrow — in
+          every state alike, so the height still does not depend on the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <span className={MICRO}>Liquidation levels</span>
           <span
-            title="Modelled from open interest, traded volume and leverage tiers. Not real positions."
-            className="rounded border border-[#2c322c] px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-[#8b938b]"
+            title={
+              fromCoinglass
+                ? "CoinGlass's own model of where liquidations would sit. Not observed liquidations."
+                : "Modelled from open interest, traded volume and leverage tiers. Not real positions."
+            }
+            className="rounded border border-[#2c322c] px-1.5 py-px text-[10px] font-bold uppercase leading-[14px] tracking-wide text-[#8b938b]"
           >
             Estimated
           </span>
         </div>
-        <div role="group" aria-label="Liquidation estimate range" className={PILL_TRACK}>
-          {LIQ_RANGES.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              aria-pressed={r.id === range}
-              // Starts with the visible text, so "click 24H" by voice finds it.
-              aria-label={`${r.label}, estimate over ${r.long}`}
-              onClick={() => onRange(r.id)}
-              className={cn(
-                "rounded-lg px-2 py-0.5 text-[11px] font-bold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
-                r.id === range ? PILL_ON : PILL_OFF
-              )}
-            >
-              {r.label}
-            </button>
-          ))}
+        <div className="flex min-w-0 items-center gap-1.5">
+          {exchange !== undefined && onExchange && (
+            <>
+              <label htmlFor={selectId} className="sr-only">
+                Exchange for liquidation levels
+              </label>
+              {/* Native on purpose: it opens the platform's own picker, so it
+                  is keyboard- and touch-safe in a 280px column and never
+                  overflows it. The card does not resize when it changes. */}
+              <select
+                id={selectId}
+                value={exchange}
+                onChange={(e) => {
+                  const next = LIQ_EXCHANGES.find((x) => x.id === e.target.value);
+                  if (next) onExchange(next.id);
+                }}
+                className={cn(
+                  INPUT,
+                  "h-7 w-auto min-w-0 cursor-pointer px-1.5 text-[11px] font-bold [color-scheme:dark] focus-visible:ring-2 focus-visible:ring-white"
+                )}
+              >
+                {LIQ_EXCHANGES.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.label}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+          <div role="group" aria-label="Liquidation estimate range" className={PILL_TRACK}>
+            {LIQ_RANGES.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                aria-pressed={r.id === range}
+                // Starts with the visible text, so "click 24H" by voice finds it.
+                aria-label={`${r.label}, estimate over ${r.long}`}
+                onClick={() => onRange(r.id)}
+                className={cn(
+                  "rounded-lg px-2 py-0.5 text-[11px] font-bold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                  r.id === range ? PILL_ON : PILL_OFF
+                )}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      <div className="mt-2.5">
+      {source && <SourceLine source={source} picture={shown ? "shown" : loading ? "loading" : "none"} />}
+
+      <div className="mt-2">
         <RatioBlock heat={shown} range={range} />
       </div>
 
       <div className="mt-2">
         {shown && drawn ? (
-          // Keyed by range so the highlight and the fade restart with the map.
-          <ClusterView key={shown.range} heat={shown} />
+          // Keyed by range, source and exchange so the highlight and the fade
+          // restart with the map.
+          <ClusterView key={`${shown.range}:${source?.kind ?? ""}:${exchange ?? ""}`} heat={shown} open={open} toggle={toggle} />
         ) : (
-          <ViewPlaceholder loading={loading} text={boxText} />
+          <ViewPlaceholder loading={loading} text={boxText} open={open} toggle={toggle} />
         )}
       </div>
 
-      {/* Legend: brightness in words as well as colour, and the outline. */}
-      <div className="mt-1.5 flex h-3.5 items-center gap-1.5 text-[10px] leading-none text-[#8b938b]">
-        <span>dim</span>
-        <span aria-hidden className="flex h-1.5 min-w-0 flex-1 gap-0.5">
-          <span
-            className="h-full min-w-0 flex-1 rounded-full bg-[#0e100e]"
-            style={drawn ? { backgroundImage: legendRamp("long") } : undefined}
-          />
-          <span
-            className="h-full min-w-0 flex-1 rounded-full bg-[#0e100e]"
-            style={drawn ? { backgroundImage: legendRamp("short") } : undefined}
-          />
-        </span>
-        <span>bright</span>
-      </div>
-      <p className="mt-0.5 min-h-[28px] text-[10px] leading-[14px] text-[#646c64]">
-        Brightness = est. liquidation notional in the group. Outlined = price already reached it.
-      </p>
-
-      {/* Min-height sized for the longest wording at a 280px column, so a
-          short sentence and a long one take the same room. */}
-      <p className="mt-1.5 min-h-[90px] text-[10px] leading-[15px] text-[#8b938b]">{note}</p>
-
-      <div className="mt-1.5 border-t border-[#232723] pt-2">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className="flex w-full items-center justify-between gap-2 rounded text-left text-[11px] font-semibold text-[#8b938b] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-        >
-          How this is estimated
-          <ChevronDown aria-hidden className={cn("h-3.5 w-3.5 shrink-0 transition-transform duration-150", open && "rotate-180")} />
-        </button>
-        {open && (
-          <div className="animate-sigma-overlay-in mt-2 space-y-1.5 text-[11px] leading-snug text-[#8b938b]">
-            <p className="text-[#c9d1c9]">{NO_FEED}</p>
-            {shown && (
-              <ul className="list-disc space-y-1 pl-4">
-                {shown.assumptions.map((a) => (
-                  <li key={a}>{a}</li>
-                ))}
-                <li>
-                  The ratio is the estimated liquidation notional still standing on the long side against the short
-                  side for the selected range, with the smaller side as 1. It is not a count of positions, traders or
-                  accounts: open longs and shorts are always equal in size.
-                </li>
-                <li>
-                  On the map the solid line is the closing price and the dashed line is the mark the estimate was
-                  built on. Each bar is one group, from when its volume traded to now, or to when price reached it.
-                </li>
-                <li>
-                  Brightness follows the square root of a group&apos;s estimated notional against the largest
-                  standing group shown, so small groups stay visible. Bars are kept readable rather than exact: each
-                  is at least {THIN_BAR} pixels thick ({MIN_BAR} where there is room) with {BAR_GAP} clear pixels
-                  between neighbours, so on a wide price range a bar can cover more than its band and sit up to{" "}
-                  {MAX_OFF} pixels from its price, never across the mark line. A group with no room for that is left
-                  off the map and stays in the list. The printed price is the one to read.
-                </li>
-              </ul>
-            )}
+      {open && (
+        <div id={detailsId}>
+          {/* Legend: brightness in words as well as colour, and the outline. */}
+          <div className="mt-1.5 flex h-3.5 items-center gap-1.5 text-[10px] leading-none text-[#8b938b]">
+            <span>dim</span>
+            <span aria-hidden className="flex h-1.5 min-w-0 flex-1 gap-0.5">
+              <span
+                className="h-full min-w-0 flex-1 rounded-full bg-[#0e100e]"
+                style={drawn ? { backgroundImage: legendRamp("long") } : undefined}
+              />
+              <span
+                className="h-full min-w-0 flex-1 rounded-full bg-[#0e100e]"
+                style={drawn ? { backgroundImage: legendRamp("short") } : undefined}
+              />
+            </span>
+            <span>bright</span>
           </div>
-        )}
-      </div>
+          <p className="mt-0.5 min-h-[28px] text-[10px] leading-[14px] text-[#646c64]">
+            {fromCoinglass
+              ? "Brightness = CoinGlass's model intensity in the group. Outlined = gone from the newest column."
+              : "Brightness = est. liquidation notional in the group. Outlined = price already reached it."}
+          </p>
+
+          {/* Min-height sized for the longest wording at a 280px column, so a
+              short sentence and a long one take the same room. */}
+          <p className="mt-1.5 min-h-[90px] text-[10px] leading-[15px] text-[#8b938b]">{note}</p>
+
+          {(fromCoinglass || seenOutside) && <SourceExtras extras={fromCoinglass ? (extras ?? null) : null} live={fromCoinglass} />}
+
+          {/* Not a second disclosure: a heading and the list. The list's
+              length follows the heat (and there is none while loading), so it
+              sits in a box of one set height that scrolls — the open card is
+              then the same height for every range, exchange and state. */}
+          <div className="mt-2 border-t border-[#232723] pt-2">
+            <p id={`${detailsId}-how`} className={MICRO}>
+              How this is estimated
+            </p>
+            <div
+              role="region"
+              aria-labelledby={`${detailsId}-how`}
+              tabIndex={0}
+              className="mt-1.5 h-[176px] space-y-1.5 overflow-y-auto overscroll-contain rounded pr-1 text-[11px] leading-snug text-[#8b938b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              <p className="text-[#c9d1c9]">{fromCoinglass ? COINGLASS_MODEL : NO_FEED}</p>
+              {shown && (
+                <ul className="list-disc space-y-1 pl-4">
+                  {shown.assumptions.map((a) => (
+                    <li key={a}>{a}</li>
+                  ))}
+                  <li>
+                    The ratio is the estimated liquidation {fromCoinglass ? "intensity" : "notional"} still standing on
+                    the long side against the short side for the selected range, with the smaller side as 1. It is not
+                    a count of positions, traders or accounts: open longs and shorts are always equal in size.
+                  </li>
+                  <li>
+                    On the map the solid line is the closing price and the dashed line is the mark the{" "}
+                    {fromCoinglass ? "map is read against" : "estimate was built on"}. Each bar is one group, from when
+                    it {fromCoinglass ? "first appears" : "traded"} to now, or to when{" "}
+                    {fromCoinglass ? "it was last there" : "price reached it"}.
+                  </li>
+                  <li>
+                    Brightness follows the square root of a group&apos;s estimated {fromCoinglass ? "size" : "notional"}{" "}
+                    against the largest standing group shown, so small groups stay visible. Bars are kept readable
+                    rather than exact: each is at least {THIN_BAR} pixels thick ({MIN_BAR} where there is room) with{" "}
+                    {BAR_GAP} clear pixels between neighbours, so on a wide price range a bar can cover more than its
+                    band and sit up to {MAX_OFF} pixels from its price, never across the mark line. A group with no
+                    room for that is left off the map and stays in the list. The printed price is the one to read.
+                  </li>
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+    </SizeFormat.Provider>
   );
 }

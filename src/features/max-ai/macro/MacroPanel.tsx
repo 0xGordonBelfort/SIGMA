@@ -1,11 +1,12 @@
 "use client";
 // The "Scheduled catalysts" panel: upcoming Fed events with a live countdown,
-// the latest rate statement, index moves and the geopolitical slot.
+// the latest rate statement, ETF and tech share prices read on-chain (via
+// Chainlink) and the geopolitical slot.
 // Detection, not advice — every line here describes; it must never instruct,
 // never show a number the feed did not carry, and never hide that a source
 // is not connected.
 import { useSyncExternalStore } from "react";
-import { CalendarClock } from "lucide-react";
+import { ArrowDown, ArrowUp, CalendarClock, Minus } from "lucide-react";
 import { cn } from "../host";
 import { CARD, COLOR, MICRO, WELL } from "../tokens";
 import type { IndexQuote, MacroEvent, MacroFeed } from "../core/analysisTypes";
@@ -50,9 +51,12 @@ const DAY: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", year: 
 // date can read a day late (UTC+6 and east), naming a day with no statement.
 const STATEMENT_DAY: Intl.DateTimeFormatOptions = { ...DAY, timeZone: "America/New_York" };
 
-const pct = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toFixed(2)}%`;
-const px = (n: number) =>
-  n.toLocaleString(undefined, { minimumFractionDigits: n < 1000 ? 2 : 0, maximumFractionDigits: n < 1000 ? 2 : 0 });
+// One decimal: the feeds only write on 0.5% moves, so a second decimal on
+// the change would claim a precision the source does not have.
+const pct = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toFixed(1)}%`;
+// A fixed locale so the server and the browser print the same string.
+const usd = (n: number) =>
+  `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function EventRow({ e, now }: { e: MacroEvent; now: number }) {
   const left = e.at - now;
@@ -93,13 +97,31 @@ function EventRow({ e, now }: { e: MacroEvent; now: number }) {
 }
 
 function IndexRow({ q }: { q: IndexQuote }) {
-  const color = q.changePct > 0 ? COLOR.up : q.changePct < 0 ? COLOR.rose : COLOR.muted;
+  // Direction is read from the rounded figure, so "0.0%" never carries an
+  // arrow. It is told three ways (arrow, sign, a word for screen readers);
+  // colour only repeats it.
+  const shown = Math.round(q.changePct * 10) / 10;
+  const dir = shown > 0 ? "up" : shown < 0 ? "down" : "flat";
+  const color = dir === "up" ? COLOR.up : dir === "down" ? COLOR.rose : COLOR.muted;
+  const Arrow = dir === "up" ? ArrowUp : dir === "down" ? ArrowDown : Minus;
+  // Labels are "TICKER · what it is": the ticker leads and the rest sits
+  // under it, so a 280px column never has to truncate a price.
+  const [ticker, ...rest] = q.label.split(" · ");
+  const what = rest.join(" · ");
   return (
-    <li className="flex items-baseline gap-2 px-2.5 py-1.5" title={q.symbol}>
-      <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-[#c9d1c9]">{q.label}</span>
-      <span className="text-[11px] tabular-nums text-white">{px(q.price)}</span>
-      <span className="w-14 text-right text-[11px] font-bold tabular-nums" style={{ color }}>
-        {pct(q.changePct)}
+    <li className="flex items-center gap-2 px-2.5 py-1.5">
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[12px] font-bold text-white">{ticker}</span>
+        {what && <span className="block truncate text-[10px] text-[#8b938b]">{what}</span>}
+      </span>
+      <span className="shrink-0 text-[12px] tabular-nums text-white">{usd(q.price)}</span>
+      <span
+        className="flex w-[58px] shrink-0 items-center justify-end gap-0.5 text-[11px] font-bold tabular-nums"
+        style={{ color }}
+      >
+        <Arrow className="h-3 w-3 shrink-0" aria-hidden />
+        <span className="sr-only">{dir === "flat" ? "flat, " : `${dir} `}</span>
+        {pct(shown)}
       </span>
     </li>
   );
@@ -129,6 +151,10 @@ export function MacroPanel({
       <p className={cn(NOTE, "mt-1.5")}>
         The &ldquo;buy the rumor, sell the news&rdquo; pattern: markets often move ahead of a
         scheduled event and can reverse once it lands. Past behaviour does not predict this one.
+      </p>
+      <p className={cn(NOTE, "mt-1.5")}>
+        Scheduled events come from the Federal Reserve&rsquo;s calendar. Sigma reads no news or
+        event feed from an oracle; the prices below are read on-chain.
       </p>
 
       {!feed ? (
@@ -173,15 +199,21 @@ export function MacroPanel({
           </div>
 
           <div>
-            <p className={MICRO}>Indices and tech</p>
+            <div className="flex items-baseline justify-between gap-2">
+              <p className={MICRO}>ETF and tech share prices</p>
+              <p className="shrink-0 text-[10px] font-semibold text-[#8b938b]">via Chainlink</p>
+            </div>
             {feed.indices && feed.indices.length > 0 && (
-              <ul className={cn(WELL, "mt-1.5 divide-y divide-[#232723] bg-[#0e100e]")}>
+              <ul
+                aria-label="ETF and share prices with approximate 24-hour change"
+                className={cn(WELL, "mt-1.5 divide-y divide-[#232723] bg-[#0e100e]")}
+              >
                 {feed.indices.map((q) => (
                   <IndexRow key={q.symbol} q={q} />
                 ))}
               </ul>
             )}
-            <p className={cn(feed.indices ? "text-[10px] leading-snug text-[#646c64]" : NOTE, "mt-1")}>
+            <p className={cn(feed.indices ? "text-[10px] leading-snug text-[#8b938b]" : NOTE, "mt-1.5")}>
               {feed.indicesNote}
             </p>
           </div>
@@ -205,7 +237,7 @@ export function MacroPanel({
           </div>
 
           {(feed.errors.length > 0 || state === "error") && (
-            <div className="space-y-0.5 text-[10px] leading-snug text-[#646c64]">
+            <div className="space-y-0.5 text-[11px] leading-snug text-[#8b938b]">
               {state === "error" && <p>The last refresh failed. Showing the previous read.</p>}
               {feed.errors.map((err) => (
                 <p key={err}>{err}</p>

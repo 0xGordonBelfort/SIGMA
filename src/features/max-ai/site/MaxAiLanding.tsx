@@ -24,7 +24,7 @@ const FEATURES = [
   {
     icon: ShieldCheck,
     title: "A strict pre-trade check",
-    body: "Seven questions asked of your own ticket. PASS or NO TRADE, with the single biggest reason.",
+    body: "Seven questions asked of your own ticket. Trade is good or Trade is not good, by the seven risk checks, with the single biggest reason.",
   },
   {
     icon: Bot,
