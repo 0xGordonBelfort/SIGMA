@@ -1,5 +1,5 @@
 "use client";
-// The market read, drawn: one headline, a two-way bar, and the five signals
+// The market read, drawn: one headline, a two-way bar, and the six signals
 // with their weights. Purely descriptive — it sits beside the seven checks
 // and never changes PASS / NO TRADE.
 import { ArrowDown, ArrowUp, Minus } from "lucide-react";
@@ -41,7 +41,7 @@ export function MarketReadPanel({
     <div className={className}>
       <div className="flex items-center justify-between gap-2">
         <span className={MICRO}>{hideLabel ? `${read.coverage}% of signals have data` : "Market read"}</span>
-        <span className="rounded border border-[#2c322c] px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">
+        <span className="shrink-0 rounded border border-[#2c322c] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
           Not a forecast
         </span>
       </div>
@@ -55,7 +55,7 @@ export function MarketReadPanel({
           style={{ left: `${pos}%`, background: leanColor(read.lean) }}
         />
       </div>
-      <div className="mt-1 flex justify-between text-[9px] font-bold uppercase tracking-wide text-[#646c64]">
+      <div className="mt-1 flex justify-between text-[10px] font-bold uppercase tracking-wide text-[#646c64]">
         <span>Down</span>
         <span>Mixed</span>
         <span>Up</span>
@@ -70,15 +70,18 @@ export function MarketReadPanel({
               <span className="flex items-baseline justify-between gap-2">
                 <span className="truncate text-[11.5px] font-bold text-white">
                   {f.label}
-                  {f.estimated && <span className="ml-1 text-[9px] font-bold uppercase text-[#8b938b]">est.</span>}
+                  {f.estimated && <span className="ml-1 text-[10px] font-bold uppercase text-[#8b938b]">est.</span>}
                 </span>
                 <span className="shrink-0 text-[10px] tabular-nums text-[#8b938b]">
                   {leanWord(f.lean)} · {f.weight}%
                 </span>
               </span>
-              <span className={cn("block text-[11px]", f.lean == null ? "text-[#646c64]" : "text-[#8b938b]")}>
+              <span className={cn("block break-words text-[11px]", f.lean == null ? "text-[#646c64]" : "text-[#8b938b]")}>
                 {f.detail}
               </span>
+              {/* On its own line: beside the label it would be the first
+                  thing a 280px column truncates. */}
+              {f.source && <span className="block text-[10px] font-semibold text-[#8b938b]">{f.source}</span>}
             </span>
           </li>
         ))}

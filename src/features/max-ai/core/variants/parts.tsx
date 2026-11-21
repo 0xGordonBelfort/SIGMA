@@ -3,7 +3,7 @@
 // rules: the confidence figure is never shown without its definition one
 // hover, focus or tap away; green appears only on PASS; reward-to-risk is its
 // own figure and turns red under 2:1.
-import { useId, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, Minus, TriangleAlert, X } from "lucide-react";
 import { cn } from "../../host";
 import { COLOR } from "../../tokens";
@@ -29,19 +29,85 @@ export function ConfidenceTip({
   className?: string;
   tipClassName?: string;
 }) {
+  // `open` is what is drawn. `pinned` says a click or tap asked for it, so it
+  // stays when the mouse leaves; hover and keyboard focus open it unpinned.
+  // Hover, focus and click used to all flip one flag, so a tap (which fires
+  // enter, focus AND click) could open the tip and close it in the same press.
   const [open, setOpen] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement>(null);
   const tipId = useId();
+  const close = useCallback(() => {
+    setOpen(false);
+    setPinned(false);
+  }, []);
+  // Escape and a press anywhere outside close it. A press inside the tip does
+  // not: the reader is reading it (and may select its text).
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node | null;
+      if (t && wrapRef.current?.contains(t)) return;
+      close();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [open, close]);
   return (
-    <span className="relative inline-flex">
+    <span
+      ref={wrapRef}
+      className="relative inline-flex"
+      // Focus leaving the WHOLE wrapper closes it (Tab away). Focus moving
+      // from the button to the tip — a press on the tip's text — does not:
+      // the tip can take focus (tabIndex -1) so that move is visible here as
+      // relatedTarget, instead of cancelling the press and with it text
+      // selection.
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next && wrapRef.current?.contains(next)) return;
+        close();
+      }}
+    >
       <button
         type="button"
         aria-describedby={tipId}
         aria-label={`Confidence ${result.confidence}%. ${CONFIDENCE_DEFINITION}`}
-        onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
-        onClick={() => setOpen((o) => !o)}
+        // Mouse only: a touch also fires an enter, and opening there would
+        // make the click that follows close it again.
+        onPointerEnter={(e) => {
+          if (e.pointerType === "mouse") setOpen(true);
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse" && !pinned) setOpen(false);
+        }}
+        // Keyboard focus only. A click focuses the button too, and is handled
+        // by onClick; opening here as well would turn that click into a close.
+        // An engine without the :focus-visible selector throws on it; opening
+        // is the safe fallback there (a pinned click still closes on a second
+        // press, Escape or an outside press).
+        onFocus={(e) => {
+          let keyboard = true;
+          try {
+            keyboard = e.currentTarget.matches(":focus-visible");
+          } catch {
+            /* selector not supported */
+          }
+          if (keyboard) setOpen(true);
+        }}
+        onClick={() => {
+          if (pinned) close();
+          else {
+            setOpen(true);
+            setPinned(true);
+          }
+        }}
         className={cn(
           "relative shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
           className
@@ -53,7 +119,10 @@ export function ConfidenceTip({
         id={tipId}
         role="tooltip"
         hidden={!open}
+        // Focusable by a press only (never a Tab stop): see the wrapper's blur.
+        tabIndex={-1}
         className={cn(
+          "outline-none",
           // `hidden` the class, not only the attribute: a display utility would
           // otherwise override the attribute and leave the tip showing.
           open ? "block" : "hidden",

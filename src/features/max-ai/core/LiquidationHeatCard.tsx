@@ -2,8 +2,9 @@
 // The liquidation card: WHERE the estimated liquidation clusters sit, at
 // which prices, and how the long side compares with the short side for the
 // selected range (24H / 1W / 1M). Always visible, top to bottom: the header,
-// the source line (and its amber fallback notice), the ratio of estimated
-// liquidation notional, a simplified map (one bar per cluster — price up the
+// the source line (and its amber fallback notice), the headline (the long and
+// short liquidation figures large, their ratio in words small and grey
+// under them), a simplified map (one bar per cluster — price up the
 // side, time left to right, brightness for notional) and a one-line reading
 // of the highlighted group. Folded behind ONE disclosure, "Clusters and
 // method" (closed by default, remembered in localStorage): the full reading,
@@ -26,8 +27,11 @@
 //
 // Hyperliquid publishes no liquidation feed and no long/short positions
 // ratio, and CoinGlass's heatmap is itself a model, so everything here is a
-// MODEL. This file must never show a figure,
-// a cluster or the ratio without "estimated" / "est." in the same unit, never
+// MODEL. This file must never show a cluster or a cluster's size without
+// "estimated" / "est." in the same unit, never drop the "Estimated" tag from
+// the header or "How this is estimated" from the disclosure (by the founder's
+// instruction the headline figures and ratio do not repeat the word — those
+// two are then what says they are a model), never
 // present the ratio as a ratio of positions, traders or accounts, never call
 // anything observed liquidations, never draw empty axes as if they were data
 // (loading / unavailable / nothing-in-frame are said in words), never tell
@@ -65,7 +69,7 @@ import {
   HEAT_MAX_CLUSTERS_PER_SIDE,
   clusterCoverage,
   describeLiquidationHeat,
-  liquidationRatio,
+  ratioWords,
 } from "./liquidationHeat";
 
 const NO_FEED =
@@ -749,7 +753,6 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
   const standingOff = off.filter((c) => c.standing).length;
   const sweptOff = off.length - standingOff;
   const coverage = clusterCoverage(heat);
-  const ratio = liquidationRatio(heat);
 
   const { low, high } = frameOf(heat);
   const markY = ((high - heat.markPx) / (high - low)) * MAP_H;
@@ -802,7 +805,8 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
 
   const nearAbove = above[0];
   const nearBelow = below[0];
-  const ratioWords = ratio ? ratio.text.replace(" : ", " to ") : "not available";
+  // The same words the headline prints, so the two cannot disagree.
+  const ratioSaid = ratioWords(heat) ?? "not available";
   // CoinGlass's sizes are intensity, not notional, and its map does not say a
   // level was "reached" — the same care as the visible text, for a reader who
   // hears this instead of seeing it.
@@ -812,7 +816,7 @@ function ClusterView({ heat, open, toggle }: { heat: LiquidationHeat; open: bool
         ? "brighter bars have more of CoinGlass's model intensity, outlined bars are groups gone from the newest column"
         : "brighter bars hold more estimated notional, outlined bars are groups price already reached"
     }, the solid line is the closing price and the dashed line is the mark at ${axisPrice(heat.markPx)}.`,
-    `Estimated liquidation ${outside ? "intensity" : "notional"}, long side against short side: ${ratioWords}.`,
+    `Estimated liquidation ${outside ? "intensity" : "notional"}, long side against short side: ${ratioSaid}.`,
     `Estimated long liquidations ${formatSize(heat.longUsd)}, estimated short liquidations ${formatSize(heat.shortUsd)}.`,
     nearBelow
       ? `Nearest standing estimated group below price: ${axisPrice(nearBelow.price)}, estimated ${formatSize(nearBelow.usd)}.`
@@ -1043,37 +1047,100 @@ function ViewPlaceholder({ loading, text, open, toggle }: { loading: boolean; te
   );
 }
 
-// ── The ratio ────────────────────────────────────────────────────────────────
-/** The headline: estimated liquidation notional, long side against short
- *  side, for the heat in hand. No state of its own — a new range is a new
- *  heat and therefore a new figure. `heat` null keeps the block's size. */
+// ── The headline ─────────────────────────────────────────────────────────────
+/** The size of the two large figures, as one factor of the headline's own
+ *  width (no breakpoint): 21px from a 311px line, 20.7px in the 308px the
+ *  column gives, 15.7px at a 280px column (254px line). It falls faster than
+ *  the line narrows on purpose: the small words and gaps beside the figures
+ *  do not shrink, so a size merely proportional to the width either reads
+ *  small in the real column or leaves the widest pair ("$999.9M longs vs
+ *  $999.9M shorts") under 2px short of being cut at 280px. This keeps about
+ *  6px spare there. The line is nowrap + overflow-hidden (its height is
+ *  fixed), so this must never be raised without re-measuring that pair at
+ *  280px: an overrun cuts the word "shorts" silently. */
+const FIGURE_SIZE = "[font-size:clamp(15px,9.26cqw_-_7.8px,21px)]";
+
+/** One side of the headline: the figure large and white, then the side's
+ *  name small. The side colour is only the small square beside the WORD — the
+ *  word names the side, the figure stays white so it is legible. */
+function SideFigure({ figure, word, dot }: { figure: string; word: string; dot: string }) {
+  return (
+    <>
+      <span className={cn("font-bold leading-none tabular-nums text-white", FIGURE_SIZE)}>{figure}</span>
+      {/* The square is placed, not flowed, so the word keeps the figure's baseline. */}
+      <span className="relative pl-2 text-[11px] leading-none text-[#c9d1c9]">
+        <span aria-hidden className="absolute left-0 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-[1px]" style={{ backgroundColor: dot }} />
+        {word}
+      </span>
+    </>
+  );
+}
+
+/** The headline: the two liquidation figures for the heat in hand — longs
+ *  first, shorts second, large — then their ratio in words, small and grey,
+ *  on its own line under them, then a caption naming what they are and the
+ *  range, then the same two numbers as a proportional bar.
+ *
+ *  No state of its own and nothing memoised: every figure is read off `heat`
+ *  on each render, a new range is a new heat, so 24H / 1W / 1M each print
+ *  their own numbers and nothing can show a previous range's.
+ *
+ *  The ratio ALWAYS has its own line (never beside the figures): two large
+ *  figures fill a 280px column, and a ratio that sat beside them at one width
+ *  and under them at another would change the card's height. Every line here
+ *  has a set height, so the block is the same size for every range, exchange
+ *  and state; `heat` null keeps it.
+ *
+ *  By the founder's instruction this block does not print "estimated" or
+ *  "est." — the "Estimated" tag in the card's header and "How this is
+ *  estimated" inside the disclosure are what say the figures are a model, and
+ *  neither may be removed. It must never print a currency sign on CoinGlass's
+ *  sizes (the SizeFormat context decides), never a ratio worked out here (the
+ *  words come from ratioWords), and never a figure when there is no heat. */
 function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqRange }) {
   const formatSize = useContext(SizeFormat);
-  const ratio = heat ? liquidationRatio(heat) : null;
+  const words = heat ? ratioWords(heat) : null;
   const total = heat ? heat.longUsd + heat.shortUsd : 0;
   // Each side that holds anything keeps a visible sliver of the bar.
   const longPct = heat && total > 0 ? (heat.longUsd <= 0 ? 0 : heat.shortUsd <= 0 ? 100 : Math.min(97, Math.max(3, (heat.longUsd / total) * 100))) : 50;
   // Intensity, not notional, when the sizes are CoinGlass's (see SizeFormat).
   const outside = formatSize === formatIntensity;
-  const full = `Estimated liquidation ${outside ? "intensity (CoinGlass's model, not a dollar amount)" : "notional"} on the long side against the short side over ${rangeLong(range)}. A model, not positions.`;
+  const what = outside ? "Model intensity, not dollars" : "Liquidation levels";
+  // The bar is a picture of the same two numbers, so its name states both.
+  const barName = heat
+    ? `${outside ? "Liquidation levels by CoinGlass's model intensity (not a dollar amount)" : "Liquidation levels"} over ${rangeLong(range)}: ${formatSize(heat.longUsd)} longs against ${formatSize(heat.shortUsd)} shorts${words ? `, ${words}` : ""}. A model, not positions.`
+    : "Liquidation levels not available yet.";
   return (
     <div>
-      <div className="flex h-8 items-center gap-2.5">
-        <span
-          role="img"
-          title={full}
-          aria-label={heat ? `${ratio ? ratio.text.replace(" : ", " to ") : "Not available"}. ${full}` : "Estimated liquidation ratio not available yet."}
-          className="shrink-0 whitespace-nowrap text-[22px] font-bold leading-none tabular-nums text-white"
-        >
-          {heat ? (ratio ? ratio.text : "not available") : "—"}
-        </span>
-        <span className="min-w-0 text-[10px] leading-[13px] text-[#8b938b]">
-          Est. liquidations · longs : shorts
-          <br />
-          {rangeShort(range)}
-        </span>
-      </div>
-      <div aria-hidden className="mt-1 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#0e100e]">
+      {/* The figures scale with this line's own width: see FIGURE_SIZE. */}
+      <p className="flex h-7 items-baseline gap-x-1 overflow-hidden whitespace-nowrap pt-[3px] [container-type:inline-size]">
+        {heat ? (
+          <>
+            <SideFigure figure={formatSize(heat.longUsd)} word="longs" dot={COLOR.rose} />
+            <span className="text-[11px] leading-none text-[#8b938b]">vs</span>
+            <SideFigure figure={formatSize(heat.shortUsd)} word="shorts" dot={COLOR.up} />
+          </>
+        ) : (
+          <>
+            <span className="sr-only">Liquidation figures not available yet.</span>
+            <span aria-hidden className={cn("font-bold leading-none text-[#646c64]", FIGURE_SIZE)}>
+              —
+            </span>
+          </>
+        )}
+      </p>
+      <p className="h-4 truncate text-[11px] leading-4 tabular-nums text-[#8b938b]">
+        {words !== null && (
+          <>
+            <span className="sr-only">Longs to shorts: </span>
+            {words}
+          </>
+        )}
+      </p>
+      <p className="h-[14px] truncate text-[10px] leading-[14px] text-[#8b938b]">
+        {what} · {rangeShort(range)}
+      </p>
+      <div role="img" aria-label={barName} className="mt-1.5 flex h-2 gap-0.5 overflow-hidden rounded-full bg-[#0e100e]">
         {heat && total > 0 ? (
           <>
             {longPct > 0 && <span className="h-full rounded-full bg-[#fb7185]" style={{ width: `${longPct}%` }} />}
@@ -1082,16 +1149,6 @@ function RatioBlock({ heat, range }: { heat: LiquidationHeat | null; range: LiqR
         ) : (
           <span className="h-full w-full rounded-full bg-[#1e221e]" />
         )}
-      </div>
-      <div className="mt-1 flex h-4 items-center justify-between gap-2 whitespace-nowrap text-[10px] leading-none tabular-nums text-[#c9d1c9]">
-        <span className="flex min-w-0 items-center gap-1">
-          <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-[1px] bg-[#fb7185]" />
-          <span className="truncate">Longs est. {heat ? formatSize(heat.longUsd) : "—"}</span>
-        </span>
-        <span className="flex min-w-0 items-center gap-1">
-          <span className="truncate">Shorts est. {heat ? formatSize(heat.shortUsd) : "—"}</span>
-          <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-[1px] bg-[#4ade80]" />
-        </span>
       </div>
       {/* Sized for the longest sentence at a 280px column. */}
       <p className="mt-1.5 min-h-[32px] text-[12px] font-semibold leading-4 text-white">

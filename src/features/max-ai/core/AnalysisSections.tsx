@@ -1,7 +1,8 @@
 "use client";
 // The market-analysis half of the pre-trade card: the weighted market read,
 // the estimated liquidation levels and the scheduled catalysts, each in a
-// section that opens and closes. Everything here DESCRIBES the market. None
+// section that opens and closes, with the prediction-market strip always
+// visible above the catalysts. Everything here DESCRIBES the market. None
 // of it changes PASS / NO TRADE and none of it is a trade call.
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
@@ -22,6 +23,7 @@ import { LiquidationPanel } from "./LiquidationPanel";
 import { MarketReadPanel } from "./MarketReadPanel";
 import type { MarketRead } from "./marketRead";
 import { MacroPanel } from "../macro/MacroPanel";
+import { PredictionStrip } from "../macro/PredictionStrip";
 import type { MacroState } from "../macro/useMacro";
 
 export interface AnalysisInput {
@@ -152,6 +154,14 @@ export function AnalysisSections({
       >
         <LiquidationPanel map={liquidation.map} positioning={liquidation.positioning} state={liquidation.state} />
       </Section>
+      )}
+      {macro && (
+        // Not a collapsing section: the strip is the part of the catalysts
+        // area that is read at a glance. The scheduled events keep their own
+        // dropdown directly under it.
+        <div className="border-t border-[#232723] py-2.5">
+          <PredictionStrip predictions={macro.feed?.predictions} state={macro.state} />
+        </div>
       )}
       {macro && (
         <Section

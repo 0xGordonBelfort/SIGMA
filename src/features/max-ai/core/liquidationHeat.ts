@@ -615,3 +615,19 @@ export function liquidationRatio(
     ? { long: value, short: 1, text: `${shown} : 1`, larger }
     : { long: 1, short: value, text: `1 : ${shown}`, larger };
 }
+
+/** The same ratio in words, for the small grey line after the two headline
+ *  figures: longs first, the smaller side as 1 — "7 to 1", "3.5 to 1",
+ *  "1 to 1.4", "50+ to 1" — "even" inside RATIO_EVEN_BAND, "all longs" /
+ *  "all shorts" when one side is empty, null when there is nothing to compare
+ *  (the card then prints nothing). Built on liquidationRatio and never on the
+ *  raw totals, so the wording cannot disagree with the figure every other
+ *  part of the card reads. It must never round or cap on its own. */
+export function ratioWords(heat: Pick<LiquidationHeat, "longUsd" | "shortUsd">): string | null {
+  const r = liquidationRatio(heat);
+  if (!r) return null;
+  if (r.larger === "even") return "even";
+  if (r.short === 0) return "all longs";
+  if (r.long === 0) return "all shorts";
+  return r.text.replace(" : ", " to ");
+}

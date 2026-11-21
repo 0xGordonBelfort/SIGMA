@@ -17,6 +17,7 @@ import {
   describeLiquidationHeat,
   liquidationRatio,
   modelHeatLevels,
+  ratioWords,
   type HeatLevel,
   type LiquidationHeatInput,
 } from "./liquidationHeat";
@@ -568,6 +569,39 @@ const base = (bars: Bar[], markPx: number, range: LiqRange = "24h"): Liquidation
     ["negative", r(-1, 10), (x) => x === null],
   ];
   for (const [name, got, ok] of cases) check(`liquidationRatio: ${name}`, ok(got), show(got));
+}
+
+// 12a. ratioWords: the headline's wording of the same ratio, longs first.
+{
+  const w = (longUsd: number, shortUsd: number) => ratioWords({ longUsd, shortUsd });
+  const cases: [string, string | null, string | null][] = [
+    ["700 vs 100", w(700e6, 100e6), "7 to 1"],
+    ["780 vs 220", w(780e6, 220e6), "3.5 to 1"],
+    ["100 vs 140", w(100, 140), "1 to 1.4"],
+    ["100 vs 103 (within 5%)", w(100, 103), "even"],
+    ["equal", w(5, 5), "even"],
+    ["short side zero", w(10, 0), "all longs"],
+    ["long side zero", w(0, 10), "all shorts"],
+    ["both zero", w(0, 0), null],
+    ["NaN", w(NaN, 10), null],
+    ["9000 vs 1 is capped", w(9000, 1), "50+ to 1"],
+    ["1 vs 320 is capped", w(1, 320), "1 to 50+"],
+    ["10.4 is a whole number", w(1040, 100), "10 to 1"],
+    ["7.04 is within 0.05 of a whole number", w(704, 100), "7 to 1"],
+    ["6.96 is within 0.05 of a whole number", w(696, 100), "7 to 1"],
+  ];
+  for (const [name, got, want] of cases) check(`ratioWords: ${name}`, got === want, String(got));
+  // The words are the figure's own numbers: never a second rounding.
+  const drift: string[] = [];
+  for (let i = 1; i <= 400; i += 1) {
+    const longUsd = 100 + i * 37.3;
+    const shortUsd = 100 + ((i * 7919) % 6000);
+    const r = liquidationRatio({ longUsd, shortUsd });
+    const words = ratioWords({ longUsd, shortUsd });
+    const want = !r ? null : r.larger === "even" ? "even" : r.text.replace(" : ", " to ");
+    if (words !== want || /estimat|est\./i.test(words ?? "")) drift.push(`${longUsd}/${shortUsd}: ${words}`);
+  }
+  check("ratioWords: agrees with liquidationRatio over 400 pairs", drift.length === 0, drift.slice(0, 3).join("; ") || "400 pairs");
 }
 
 // 12b. The sentence under the ratio never contradicts it: between the "even"

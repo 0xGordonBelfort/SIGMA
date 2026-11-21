@@ -1,15 +1,17 @@
 // Server-only assembly of the macro feed: the Fed's calendar, the latest
 // policy-rate statement, ETF and tech share prices read on-chain from
-// Chainlink (chainlink.ts), and the (unconnected) geopolitical slot.
+// Chainlink (chainlink.ts), prediction-market odds on macro questions
+// (polymarket.ts), and the (unconnected) geopolitical slot.
 // Read-only public endpoints, cached in memory.
 // It must never throw out of getMacroFeed, never invent a value a source did
 // not return (a failed source is null plus a line in `errors`), never
 // hardcode a rate, and never reach any host but federalreserve.gov and,
-// through chainlink.ts, that module's public RPC.
+// through chainlink.ts and polymarket.ts, the public hosts those modules name.
 import "server-only";
 import type { MacroEvent, MacroFeed } from "../core/analysisTypes";
 import { NOT_CONNECTED_NOTE, buildNote, readChainlinkQuotes, type ChainlinkRead } from "./chainlink";
 import { STATIC_FOMC, mergeFomc, parseFedCalendar, parseTargetRange } from "./fomc";
+import { readPredictionMarkets } from "./polymarket";
 
 // The statement parsers are pure and live in fomc.ts; re-exported so this
 // module's surface is unchanged.
@@ -29,6 +31,9 @@ const INDICES_FAIL_TTL_MS = 30_000;
  *  prices. A healthy read takes about a second; a hanging RPC can hold one
  *  for many, and the whole response used to hang with it. */
 const INDICES_WAIT_MS = 6_000;
+/** The same bound for the prediction-market odds. That reader caches itself
+ *  (60 s, 30 s after a failure) and never rejects. */
+const PREDICTIONS_WAIT_MS = 6_000;
 /** Events older than this are dropped from the feed; the Fed file goes back years. */
 const RECENT_WINDOW_MS = 35 * 86_400_000;
 
@@ -150,12 +155,13 @@ function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
 export async function getMacroFeed(): Promise<MacroFeed> {
   const errors: string[] = [];
 
-  const [calendar, rate, indicesInTime] = await Promise.all([
+  const [calendar, rate, indicesInTime, predictionsInTime] = await Promise.all([
     cached("fed-calendar", FED_TTL_MS, loadFedCalendar),
     cached("fed-rate", FED_TTL_MS, loadRate),
     // A new cache key: a hot reload must not hand this code a value the
     // previous "indices" loader stored in another shape.
     within(cached("chainlink-quotes", INDICES_TTL_MS, loadIndices, INDICES_FAIL_TTL_MS), INDICES_WAIT_MS),
+    within(readPredictionMarkets(), PREDICTIONS_WAIT_MS),
   ]);
   // Slow is reported as what it is; no price is shown for it.
   const indices = indicesInTime ?? {
@@ -185,6 +191,17 @@ export async function getMacroFeed(): Promise<MacroFeed> {
   // Feeds left out of an otherwise good read, each with its reason.
   else if (read) errors.push(...read.errors);
 
+  // Prediction-market odds: null when they could not be read, with the
+  // reason in `errors`; never a stale or made-up list.
+  if (predictionsInTime === null) {
+    errors.push(
+      `Prediction-market odds were still being read after ${PREDICTIONS_WAIT_MS / 1000} seconds; the next refresh picks up the result.`
+    );
+  } else {
+    if (predictionsInTime.feed === null) errors.push("Prediction-market odds are not connected right now.");
+    errors.push(...predictionsInTime.errors);
+  }
+
   const asOf = Date.now();
   const events = mergeFomc(calendar.value ?? [], STATIC_FOMC).filter((e) => e.at >= asOf - RECENT_WINDOW_MS);
 
@@ -198,5 +215,6 @@ export async function getMacroFeed(): Promise<MacroFeed> {
     rate: rate.value,
     geopolitical: { connected: false, note: GEO_NOTE, items: [] },
     errors,
+    predictions: predictionsInTime?.feed ?? null,
   };
 }

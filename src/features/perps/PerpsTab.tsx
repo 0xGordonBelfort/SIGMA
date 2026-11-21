@@ -4,11 +4,15 @@
 // Max AI core (overlay, signals rail, pre-trade check) running on the real
 // candles. Nothing here touches a wallet or signs; the ticket's Trade button
 // is the only path to the testnet order route (one click, no review step).
-// The right-hand column reads, top to bottom: order book, order ticket (Trade
-// button, risk emblem, confidence wheel), Signals, the pre-trade card(s),
-// testnet account, automated orders. It must never put a kill switch behind a
-// toggle, and it must compute the pre-trade analysis once (TicketStack) so
-// the ticket and the card cannot disagree. User-facing copy never names the
+// The right-hand column reads, top to bottom: order book, order ticket
+// (confidence wheel and Max AI bubble, the advanced section the bubble opens —
+// analysis box, pre-trade check, liquidation estimate — then the controls,
+// Trade with its risk emblem, size chips), Signals, testnet account, automated
+// orders. It must never put a kill switch behind a toggle, and it must compute
+// the pre-trade analysis once (TicketStack) so the wheel, the emblem and the
+// advanced section cannot disagree. `maxAiSubscribed` is the single place the
+// Max AI subscription gate is decided; nothing below reads billing itself,
+// and the gate never touches Trade. User-facing copy never names the
 // venue; it keeps "testnet" / "test network" so nobody takes this for real.
 import { VariantSwitcher } from "@/features/max-ai/core/variants/VariantSwitcher";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -54,8 +58,21 @@ import { useTestnet, type Testnet } from "./useTestnet";
 const COIN_KEY = "sigma:perps:coin";
 /** The detector needs this many closed candles before it can run. */
 const PATTERN_MIN_BARS = 60;
+/** What a non-subscriber's Max AI provider is given. One stable array, so the
+ *  provider's memo does not see a new list on every render. */
+const NO_DETECTIONS: Detection[] = [];
 
-export function PerpsTab() {
+// THE SUBSCRIPTION GATE IS DECIDED HERE, AND ONLY HERE: `maxAiSubscribed`.
+// Perps trading stays free; Max AI (the confidence percentage, the risk
+// emblem, the advanced section, Signals) needs the Sigma subscription. No
+// subscription or billing code is wired yet, so the prop defaults to true:
+// when the entitlement exists, the caller passes it in and nothing else in the
+// column has to change. False must never lock the ticket controls, Trade, the
+// size chips or a kill switch — and must leave no Max AI output in the DOM.
+// That covers the whole tab, not only the right-hand column: a non-subscriber's
+// provider is given NO detections (so the chart overlay has nothing to draw)
+// and the header's Max AI switch is not rendered.
+export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean } = {}) {
   const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
   const [coin, setCoin] = useState<string | null>(null);
   const [interval, setInterval_] = useState<Interval>("1h");
@@ -148,7 +165,14 @@ export function PerpsTab() {
 
   return (
     // Live testnet candles and the rule-based detector: nothing here is demo data.
-    <MaxAiProvider detections={detections} status={status} onRetry={retry} demo={false}>
+    // A non-subscriber's provider gets an empty list: the chart overlay and
+    // anything else reading useMaxAi() then has no pattern to put in the DOM.
+    <MaxAiProvider
+      detections={maxAiSubscribed ? detections : NO_DETECTIONS}
+      status={status}
+      onRetry={retry}
+      demo={false}
+    >
       <VariantSwitcher />
       <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4 pt-1 text-white">
         {/* ── Market strip ─────────────────────────────────────────── */}
@@ -184,7 +208,7 @@ export function PerpsTab() {
               ] as [string, string][]
             ).map(([k, v]) => (
               <div key={k}>
-                <dt className={cn(MICRO, "text-[9px]")}>{k}</dt>
+                <dt className={MICRO}>{k}</dt>
                 <dd className="text-[12px] font-bold tabular-nums">{v}</dd>
               </div>
             ))}
@@ -196,14 +220,18 @@ export function PerpsTab() {
                   ? "Mainnet was requested and refused. This build only talks to the test network."
                   : "Test network. Prices here are not real market prices."
               }
-              className="rounded border border-[#eab308]/40 bg-[#eab308]/10 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide text-[#eab308]"
+              className="rounded border border-[#eab308]/40 bg-[#eab308]/10 px-1.5 py-px text-[10px] font-extrabold uppercase tracking-wide text-[#eab308]"
             >
               {testnet.state.enabled ? "Testnet · execution on" : "Testnet · read only"}
             </span>
-            <div className="flex items-center gap-2 rounded-xl border border-[#232723] bg-[#151815] py-1 pl-2.5 pr-1.5">
-              <MaxAiMark className="text-[11px]" />
-              <MaxAiToggle size="sm" />
-            </div>
+            {/* The overlay switch is Max AI's: not rendered for a
+                non-subscriber, who has no overlay to switch. */}
+            {maxAiSubscribed && (
+              <div className="flex items-center gap-2 rounded-xl border border-[#232723] bg-[#151815] py-1 pl-2.5 pr-1.5">
+                <MaxAiMark className="text-[11px]" />
+                <MaxAiToggle size="sm" />
+              </div>
+            )}
           </div>
         </div>
 
@@ -311,9 +339,10 @@ export function PerpsTab() {
                 ticket={ticket}
                 onTicket={setTicket}
                 testnet={testnet}
+                maxAiSubscribed={maxAiSubscribed}
               />
             ) : (
-              <SignalsCard patternsChecked={patternsChecked} locked={SIGNALS_LOCKED} />
+              <SignalsCard patternsChecked={patternsChecked} locked={!maxAiSubscribed} />
             )}
             {testnet.state.flagged && <TestnetOrders testnet={testnet} />}
             {market && (
@@ -331,21 +360,30 @@ export function PerpsTab() {
   );
 }
 
-// THE SUBSCRIPTION GATE IS DECIDED HERE, AND ONLY HERE. Perps trading stays
-// free; Max AI signals will need the Sigma subscription. Until that exists
-// this is a constant: when the gate is built, replace it with the real
-// entitlement and nothing else in the column has to change. It locks the
-// Signals card only — never the ticket, the pre-trade check or a kill switch.
-const SIGNALS_LOCKED = false;
+/** How a block is drawn INSIDE the ticket card's advanced section: a plain
+ *  sub-section (a rule above, room above and below), never a card frame and
+ *  no side padding of its own, so there is no card inside a card. */
+const ADVANCED_SUBSECTION = cn(
+  "min-w-0 border-t border-[#232723] py-3",
+  // A GUARD, not the fix: the Scheduled catalysts panel (MacroPanel, reached
+  // through AnalysisSections) draws its own full card frame, capped at 300px,
+  // unless its caller passes a flattening className — and AnalysisSections
+  // passes none. Until it does, any card-framed <section> nested in here is
+  // drawn flat and full width. Remove this once AnalysisSections flattens it.
+  "[&_section.rounded-2xl]:max-w-none [&_section.rounded-2xl]:rounded-none [&_section.rounded-2xl]:border-0 [&_section.rounded-2xl]:bg-transparent [&_section.rounded-2xl]:p-0"
+);
 
-/** Order ticket, Signals and the pre-trade card(s): the three blocks that
- *  share one ticket. usePerpsAnalysis runs HERE, once, so the ticket's risk
- *  emblem and confidence wheel and the pre-trade card read the same result
- *  object, and the live price / liquidation / volume hooks are mounted once
- *  per market.
- *  ORDER IS FIXED: the ticket card ends with Trade and, directly under it,
- *  the confidence wheel; the Signals card comes immediately after the ticket
- *  card (the spot where Max Signals will live); nothing goes between them.
+/** The order ticket card and the Signals card: the blocks that share one
+ *  ticket. usePerpsAnalysis runs HERE, once and always — outside the advanced
+ *  section — so the ticket's confidence wheel and risk emblem work with that
+ *  section closed, read the same result object as the pre-trade check inside
+ *  it, and the live price / liquidation / volume hooks are mounted once per
+ *  market.
+ *  ORDER IS FIXED: the ticket card (wheel and Max AI bubble, advanced section,
+ *  controls, Trade, size chips); the Signals card comes immediately after it;
+ *  nothing goes between them. The advanced section is built here and handed to
+ *  the ticket, which mounts it only while open — and it is not even built for
+ *  a non-subscriber.
  *  The ticket fields stay in PerpsTab (`ticket` / `onTicket`): anything that
  *  fills them — see withTicketLevels in PerpsTicket.tsx — goes through
  *  `onTicket` and is graded by the same check. */
@@ -361,7 +399,10 @@ function TicketStack({
   ticket,
   onTicket,
   testnet,
+  maxAiSubscribed,
 }: {
+  /** From PerpsTab's prop of the same name; only passed on from here. */
+  maxAiSubscribed: boolean;
   market: PerpMarket;
   bars: Bar[];
   /** The chart timeframe the candles are on; the analysis box names it. */
@@ -387,6 +428,12 @@ function TicketStack({
     // Size risk reads the test wallet's account value.
     equity: testnet.state.account?.accountValue ?? null,
   });
+  // The analysis box's own choices (dismissed; which side levels were asked
+  // for) are held HERE, not in the box: the box lives in the advanced section,
+  // which is unmounted while closed, and would otherwise forget them on every
+  // collapse. Same lifetime as before — this component is keyed by market.
+  const [levelsDismissed, setLevelsDismissed] = useState(false);
+  const [levelsAskedFor, setLevelsAskedFor] = useState<"buy" | "sell" | null>(null);
   return (
     <>
       <section className={cn(CARD, "min-w-0 p-3")}>
@@ -396,27 +443,38 @@ function TicketStack({
           onTicket={onTicket}
           testnet={testnet}
           analysis={analysis}
+          maxAiSubscribed={maxAiSubscribed}
+          advanced={
+            maxAiSubscribed ? (
+              <>
+                {MAX_AI_SUGGESTED_LEVELS && (
+                  <AnalysisLevelsSlot
+                    market={market}
+                    interval={interval}
+                    closedBars={closedBars}
+                    ticket={ticket}
+                    onTicket={onTicket}
+                    dismissed={levelsDismissed}
+                    onDismissed={setLevelsDismissed}
+                    askedFor={levelsAskedFor}
+                    onAskedFor={setLevelsAskedFor}
+                    className={ADVANCED_SUBSECTION}
+                  />
+                )}
+                {/* PreTradeCheck draws two sibling blocks (the check, then the
+                    liquidation estimate) and gives both this className. */}
+                <PreTradeCheck
+                  result={analysis.check}
+                  chart={analysis.chart}
+                  analysis={analysis.analysis}
+                  className={ADVANCED_SUBSECTION}
+                />
+              </>
+            ) : undefined
+          }
         />
       </section>
-      <SignalsCard patternsChecked={patternsChecked} locked={SIGNALS_LOCKED} />
-      {MAX_AI_SUGGESTED_LEVELS && (
-        <AnalysisLevelsSlot
-          market={market}
-          interval={interval}
-          closedBars={closedBars}
-          ticket={ticket}
-          onTicket={onTicket}
-        />
-      )}
-      {/* PreTradeCheck draws two sibling cards (the check, then the
-          liquidation estimate) and gives both this className; the margin
-          that `first:` removes is the gap between them. */}
-      <PreTradeCheck
-        result={analysis.check}
-        chart={analysis.chart}
-        analysis={analysis.analysis}
-        className={cn(CARD, "mt-3 min-w-0 p-3 first:mt-0")}
-      />
+      <SignalsCard patternsChecked={patternsChecked} locked={!maxAiSubscribed} />
     </>
   );
 }
@@ -434,18 +492,29 @@ function AnalysisLevelsSlot({
   closedBars,
   ticket,
   onTicket,
+  dismissed,
+  onDismissed: setDismissed,
+  askedFor,
+  onAskedFor: setAskedFor,
+  className,
 }: {
   market: PerpMarket;
   interval: Interval;
   closedBars: Bar[];
   ticket: TicketFields;
   onTicket: (t: TicketFields) => void;
+  /** Held by TicketStack so they survive the advanced section closing. */
+  dismissed: boolean;
+  onDismissed: (v: boolean) => void;
+  /** The box never offers levels for a side the user did not ask about: Buy
+   *  is only the ticket's default. Levels appear after the user asks for them
+   *  for the side now on the ticket, and a side flip asks again. */
+  askedFor: "buy" | "sell" | null;
+  onAskedFor: (side: "buy" | "sell" | null) => void;
+  /** The frame of whichever of its three states is showing. It lives inside
+   *  the ticket card, so the caller passes a sub-section, not a card. */
+  className: string;
 }) {
-  const [dismissed, setDismissed] = useState(false);
-  // The box never offers levels for a side the user did not ask about: Buy is
-  // only the ticket's default. Levels appear after the user asks for them for
-  // the side now on the ticket, and a side flip asks again.
-  const [askedFor, setAskedFor] = useState<"buy" | "sell" | null>(null);
   const side = ticket.side;
   // Changes only when the live price moves a 0.1% step against the last close,
   // so the levels are re-tested against it without rebuilding on every tick.
@@ -486,8 +555,8 @@ function AnalysisLevelsSlot({
         type="button"
         onClick={() => setDismissed(false)}
         className={cn(
-          CARD,
-          "min-w-0 px-3 py-2 text-left text-[11.5px] font-semibold text-[#8b938b] transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className,
+          "block w-full text-left text-[11.5px] font-semibold text-[#8b938b] transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
         )}
       >
         Show market analysis · analysis, not advice
@@ -495,7 +564,7 @@ function AnalysisLevelsSlot({
     );
   if (askedFor !== side)
     return (
-      <div className={cn(CARD, "min-w-0 p-3")}>
+      <div className={className}>
         <div className="flex items-center justify-between gap-2">
           <span className={MICRO}>Market analysis</span>
           <span className="rounded border border-[#2c322c] px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
@@ -541,7 +610,7 @@ function AnalysisLevelsSlot({
       // Every digit of the venue-rounded level: these are the numbers written
       // to the ticket, and a shortened one would not add up to 2:1.
       format={(p) => `$${p.toLocaleString("en-US", { maximumFractionDigits: 8 })}`}
-      className={cn(CARD, "min-w-0 p-3")}
+      className={className}
     />
   );
 }

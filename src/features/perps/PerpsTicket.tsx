@@ -2,9 +2,14 @@
 // Perps order ticket, and the ONE place the pre-trade analysis is computed.
 //   • usePerpsAnalysis() turns the ticket fields into the draft, runs the
 //     seven-check result once and mounts the live-price / liquidation / volume
-//     hooks once. The ticket's risk emblem and confidence wheel and the
-//     pre-trade card further down the column all read that same object, so
-//     they can never disagree.
+//     hooks once. The ticket's confidence wheel and risk emblem and the
+//     advanced section the ticket opens all read that same object, so they
+//     can never disagree — and they work with the advanced section closed,
+//     because the hooks live here and not inside it.
+//   • The card reads, top to bottom: the headline row (confidence wheel, with
+//     the Max AI bubble to its right), the advanced section the bubble opens,
+//     the ticket controls, the Trade row (Trade + risk emblem), the quick size
+//     chips, the result line and the line saying what Trade does.
 //   • PerpsTicket computes and rounds an order and sends it with ONE button.
 //     There is no review screen and no confirmation step (founder, 2026-11-20):
 //     one click on Trade sends. Whether it CAN send depends on the second flag:
@@ -17,14 +22,24 @@
 // twice for one click, and never let the verdict block or delay Trade: the
 // check is a risk read on the user's own ticket, not a gate. The verdict is
 // worded only inside the emblem's panel — never as a banner in the ticket.
+// A size chip only fills the size field and must never reach the trade
+// handler; NOTHING ABOVE THE CHIPS may change height when a chip is pressed,
+// or Trade could slide under a pointer resting on a chip. Two things keep
+// that true and must stay: the advanced section is a FIXED-HEIGHT box that
+// scrolls inside itself (its content — warnings, check rows — does change
+// with the ticket, and browser scroll anchoring is not relied on: Safari has
+// none), and the "rounds to" line always holds three lines of space.
+// With `maxAiSubscribed` false it must render NO Max AI output at all (no
+// percentage, no emblem, no checks, no advanced section) while the controls,
+// Trade, the chips and the result line work exactly as for a subscriber:
+// perps trading stays free.
 // User-facing copy here never names the venue; it does say "test network".
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/features/max-ai/host";
 import { INPUT, PILL_OFF, PILL_ON, PILL_TRACK } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Bar, Detection } from "@/features/max-ai/types";
 import type { PreTradeChartInput } from "@/features/max-ai/core/PreTradeCheck";
-import { ConfidenceTip, Ring } from "@/features/max-ai/core/variants/parts";
 import type { AnalysisInput } from "@/features/max-ai/core/AnalysisSections";
 import {
   DEPTH_WINDOW_PCT,
@@ -48,8 +63,9 @@ import { useLiquidationMap } from "./useLiquidationMap";
 import { useVolumeRead } from "./useVolumeRead";
 import { useLivePrice } from "./useLivePrice";
 import { roundPrice, roundSize } from "./hl/rounding";
-import { FOCUS_RING, SECTION_TITLE } from "./SidebarSection";
+import { FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
 import { RiskEmblem } from "./RiskEmblem";
+import { MAXAI_ADVANCED_OPEN_KEY, MaxAiHeadline } from "./MaxAiAdvanced";
 
 export interface TicketFields {
   side: "buy" | "sell";
@@ -259,6 +275,8 @@ export function PerpsTicket({
   onTicket,
   testnet,
   analysis,
+  maxAiSubscribed = true,
+  advanced,
   className,
 }: {
   testnet: Testnet;
@@ -268,8 +286,21 @@ export function PerpsTicket({
   /** From usePerpsAnalysis, called once by the column. The ticket reads the
    *  draft and the check result from it and computes neither itself. */
   analysis: PerpsAnalysis;
+  /** The subscription gate, decided by the tab (PerpsTab) and only passed
+   *  through here. False: no Max AI output is rendered anywhere in the ticket.
+   *  It never changes what Trade, the fields or the chips do. */
+  maxAiSubscribed?: boolean;
+  /** What the Max AI bubble opens, drawn directly under the headline row. It
+   *  is mounted only while open, and never for a non-subscriber. */
+  advanced?: ReactNode;
   className?: string;
 }) {
+  // Closed by default; the stored choice arrives after hydration (never read
+  // during render). A non-subscriber's section cannot be open, whatever is
+  // stored.
+  const [advancedStored, setAdvancedOpen] = usePersistedOpen(MAXAI_ADVANCED_OPEN_KEY, false);
+  const advancedOpen = maxAiSubscribed && advanced != null && advancedStored;
+  const advancedId = useId();
   const [sending, setSending] = useState(false);
   // One click, one order. State updates too late to stop a double click (both
   // clicks can run before the re-render that disables the button), so the
@@ -300,7 +331,10 @@ export function PerpsTicket({
   const ready = draft.size != null && px != null && contracts != null && contracts > 0;
   const buy = ticket.side === "buy";
   const blocked = PERPS_TRADING_REGION === "blocked";
-  const poorRatio = check.ratio != null && check.ratio < 2;
+  // A position to grade: a sendable ticket, OR an entry with both a stop and
+  // a target (levels filled in before a size is typed). Anything less gets
+  // the empty ring: a percentage for an empty ticket would grade nothing.
+  const graded = ready || (entry != null && draft.stop != null && draft.target != null);
   const sendable = ready && canSend && !sending && !cooling;
 
   // THE ONLY CALLER OF testnet.place, and only ever run from the Trade
@@ -362,7 +396,40 @@ export function PerpsTicket({
         </span>
       </div>
 
-      <div className="mt-2.5 grid grid-cols-2 gap-2">
+      <MaxAiHeadline
+        className="mt-3"
+        result={check}
+        graded={graded}
+        subscribed={maxAiSubscribed}
+        open={advancedOpen}
+        onToggle={() => setAdvancedOpen(!advancedStored)}
+        controlsId={advancedId}
+      />
+      {/* The advanced section. Not mounted while closed; its sub-sections draw
+          their own top borders, and this wrapper closes the last one off from
+          the ticket controls.
+          A FIXED height, scrolled inside: the content is several screens long
+          and changes height with the ticket (a size chip can add a warning
+          block to it). Left in the flow it would push the controls and Trade
+          screens away from the wheel and move Trade whenever it grew. A fixed
+          `h`, not `max-h`: short content must not let the box shrink either.
+          It is focusable so the keyboard can scroll it. */}
+      {advancedOpen && (
+        <div
+          id={advancedId}
+          role="region"
+          aria-label="Max AI advanced analysis"
+          tabIndex={0}
+          className={cn(
+            "mt-3 h-[min(56vh,440px)] min-w-0 animate-sigma-overlay-in overflow-x-hidden overflow-y-auto overscroll-contain border-b border-[#232723] [scrollbar-width:thin]",
+            FOCUS_RING
+          )}
+        >
+          {advanced}
+        </div>
+      )}
+
+      <div className="mt-3 grid grid-cols-2 gap-2">
         {(["buy", "sell"] as const).map((s) => (
           <button
             key={s}
@@ -414,36 +481,31 @@ export function PerpsTicket({
         <Field label="Stop loss" value={ticket.stop} onChange={(v) => set({ stop: v })} placeholder="Optional" />
         <Field label="Target" value={ticket.target} onChange={(v) => set({ target: v })} placeholder="Optional" />
       </div>
-      <div className="mt-2 flex gap-1.5">
-        {SIZE_PRESETS.map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => set({ size: String(p) })}
-            aria-label={`Set size to $${p}`}
-            className={cn(
-              "h-8 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[12px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24]",
-              FOCUS_RING
-            )}
-          >
-            ${p}
-          </button>
-        ))}
-      </div>
       {/* With no review screen, this line is where the rounded order and the
-          fee are shown before the click. */}
-      {ready && (
-        <p className="mt-2 text-[11px] tabular-nums text-[#8b938b]">
-          Rounds to {contracts} {market.coin} at{" "}
-          {ticket.type === "market" ? `the market price, now about ${fmtPrice(px)}` : fmtPrice(px)} · Sigma
-          fee {tenthsBpToPercent(BUILDER_FEE_TENTHS_BP)}
-        </p>
-      )}
+          fee are shown before the click. Three lines of space are held even
+          when it has nothing to say: the chips sit under Trade, and a line
+          appearing or wrapping here on a chip press would slide Trade down
+          under the pointer. Three, not two: at a 280px column the market
+          wording already fills two lines for BTC, and a longer coin name or
+          size would wrap to a third. The market wording is kept short for
+          the same reason. */}
+      <p className="mt-2 min-h-[48px] text-[11px] leading-4 tabular-nums text-[#8b938b]">
+        {ready ? (
+          <>
+            Rounds to {contracts} {market.coin} at{" "}
+            {ticket.type === "market" ? `market, now about ${fmtPrice(px)}` : fmtPrice(px)} · Sigma fee{" "}
+            {tenthsBpToPercent(BUILDER_FEE_TENTHS_BP)}
+          </>
+        ) : (
+          "The rounded order and the Sigma fee appear here once the ticket has a size."
+        )}
+      </p>
 
       {/* Trade, and beside it the risk emblem: the only door to the verdict in
           the ticket. The emblem is a sibling of the button, never inside it,
-          and nothing about the check disables or delays the button. */}
-      <div className="mt-2.5 flex items-center gap-2">
+          and nothing about the check disables or delays the button. A
+          non-subscriber gets no emblem: its panel is Max AI's check output. */}
+      <div className="mt-1 flex items-center gap-2">
         <button
           type="button"
           disabled={!sendable}
@@ -480,41 +542,32 @@ export function PerpsTicket({
                 ? "Trading is halted"
                 : "Trading not enabled yet"}
         </button>
-        <RiskEmblem result={check} />
+        {maxAiSubscribed && <RiskEmblem result={check} />}
       </div>
 
-      {/* The confidence wheel, directly under Trade. Its definition opens on
-          hover and on keyboard focus (ConfidenceTip, shared with the pre-trade
-          card). A click or tap toggles it, which after a hover or focus has
-          already opened it means it can end closed — that lives in
-          ConfidenceTip, not here. No verdict words here. */}
-      <div className="mt-2.5 flex min-w-0 items-center gap-3">
-        <ConfidenceTip result={check} className="rounded-full" tipClassName="left-0">
-          <Ring result={check} size={64} stroke={6} textClassName="text-[15px]" />
-        </ConfidenceTip>
-        <div className="min-w-0 flex-1">
-          <p className="text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
-            Checks passed, weighted
-          </p>
-          {/* The ticket's own reward-to-risk line rather than the shared
-              RatioFigure: that one labels itself at 9px, under the 10px floor
-              for anything a user has to read. Same figure, same rules (red
-              under 2:1). */}
-          <p className="mt-1 flex flex-wrap items-baseline gap-x-1.5">
-            <span className="text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
-              Reward to risk
-            </span>
-            <span
-              className={cn(
-                "text-[13px] font-extrabold tabular-nums",
-                check.ratio == null ? "text-[#8b938b]" : poorRatio ? "text-[#fb7185]" : "text-white"
-              )}
-            >
-              {check.ratio == null ? "—" : `${check.ratio.toFixed(1)}:1`}
-            </span>
-            {poorRatio && <span className="text-[10px] font-bold text-[#fb7185]">under 2:1</span>}
-          </p>
-        </div>
+      {/* Quick sizes, under Trade. A chip ONLY fills the size field — its
+          handler is the same setter the input uses and nothing here can reach
+          trade(). They are kept 12px clear of Trade and drawn quieter than it,
+          so the two are distinct targets. */}
+      <div className="mt-3 flex gap-1.5" role="group" aria-label="Quick sizes">
+        {SIZE_PRESETS.map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => set({ size: String(p) })}
+            aria-label={`Set size to $${p}`}
+            aria-pressed={ticket.size === String(p)}
+            className={cn(
+              "h-7 min-w-0 flex-1 rounded-lg border text-[12px] font-bold tabular-nums transition-colors duration-150",
+              FOCUS_RING,
+              ticket.size === String(p)
+                ? "border-white/25 bg-[#1e221e] text-white"
+                : "border-[#232723] bg-[#161916] text-[#c9d1c9] hover:border-white/20 hover:text-white"
+            )}
+          >
+            ${p}
+          </button>
+        ))}
       </div>
 
       {result && (
