@@ -93,12 +93,6 @@ const AnalysisChart = dynamic(() => import("@/features/max-ai/core/AnalysisChart
  *  (on = open) and the ticket imports from this file. */
 export const SIGNALS_OPEN_KEY = "sigma:perps:signals-open";
 
-/** The ticket's import name for the key its Max AI switch writes. The Max AI
- *  area is inside the Signals card now, so "open the area" means "open that
- *  card": the same stored key, and no key of the area's own. Kept under this
- *  name only because PerpsTicket.tsx imports it. */
-export const MAXAI_ADVANCED_OPEN_KEY = SIGNALS_OPEN_KEY;
-
 /** Remembers which of the Max AI area's four sections are open. The stored
  *  name predates the merge into the Signals card and is kept so nobody's
  *  saved choice is lost. */

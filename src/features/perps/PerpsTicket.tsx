@@ -16,8 +16,8 @@
 //   • The card reads, top to bottom (founder, 2026-11-21: the wheel comes
 //     first): the "Order ticket" heading, DIRECTLY under it the top row (risk
 //     emblem, confluence wheel, market-read badge above the Max AI switch),
-//     then the ticket controls (side, order type, fields, the "rounds to"
-//     line), the high-risk notice, the Trade row (Trade + the quick-buy
+//     then the ticket controls (side, order type, fields, the leverage
+//     slider, the "rounds to" line), the high-risk notice, the Trade row (Trade + the quick-buy
 //     bolt), the size chips and the result line — and the card ENDS there
 //     (founder, 2026-11-21: the advanced metrics live from the Signals card
 //     downward; the tab draws them, see TicketStack in PerpsTab.tsx). Nothing
@@ -49,6 +49,8 @@
 //     is drawn INSIDE the ring) and of the Max AI switch, and it is the first
 //     thing in the card: nothing above the switch, Buy / Sell or Limit /
 //     Market ever changes height, so pressing them cannot move them;
+//   – the leverage slider is one fixed height (its result text takes the
+//     max tick's place);
 //   – the "rounds to" line always holds three lines of space;
 //   – nothing in the card sits below the chips but the result line;
 //   – the high-risk notice is the one thing above Trade that comes and goes.
@@ -84,6 +86,7 @@ import {
 } from "./config";
 import type { Book, PerpMarket } from "./hl/client";
 import { AccountMenu } from "./AccountMenu";
+import { LeverageSlider } from "./LeverageSlider";
 import type { Testnet } from "./useTestnet";
 import { pathForTicket, readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
 import { toMarketEvents } from "@/features/max-ai/macro/fomc";
@@ -104,7 +107,7 @@ import {
   SECTION_TITLE,
   usePersistedOpen,
 } from "./SidebarSection";
-import { MAXAI_ADVANCED_OPEN_KEY, MaxAiTopRow } from "./MaxAiAdvanced";
+import { MaxAiTopRow, SIGNALS_OPEN_KEY } from "./MaxAiAdvanced";
 import { QUICK_BUY_MAX_USD, QuickBuyButton, useQuickBuy } from "./QuickBuy";
 
 export interface TicketFields {
@@ -416,7 +419,7 @@ export function PerpsTicket({
   // The Max AI area's open/closed choice. The area itself is drawn by the tab
   // (under the Signals card), which reads the same stored key; the ticket only
   // WRITES it, so that turning Max AI on opens the area.
-  const [, setAdvancedOpen] = usePersistedOpen(MAXAI_ADVANCED_OPEN_KEY, false);
+  const [, setAdvancedOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
   const { enabled: maxAiOn } = useMaxAi();
   // Max AI output exists only for a subscriber with the switch on.
   const maxAiLive = maxAiSubscribed && maxAiOn;
@@ -580,7 +583,7 @@ export function PerpsTicket({
       // "not placed" here would be a guess.
       setResult({
         ok: false,
-        text: "No reply from Sigma, so it is not known whether the order was placed. The testnet balance menu at the top lists open orders and fills.",
+        text: "No reply from Sigma, so it is not known whether the order was placed. The menu in this card's title row lists open orders and fills.",
       });
     } finally {
       // The reply is in, so the label and the result line say so now — but
@@ -689,6 +692,11 @@ export function PerpsTicket({
         <Field label="Stop loss" value={ticket.stop} onChange={(v) => set({ stop: v })} placeholder="Optional" />
         <Field label="Target" value={ticket.target} onChange={(v) => set({ target: v })} placeholder="Optional" />
       </div>
+      {/* Leverage, between the stop-loss row and Trade (founder, 2026-11-21).
+          It sets the account's leverage for this market by itself, after the
+          user lets go of it; trade() neither reads nor waits for it. Its
+          height is fixed in every state, so Trade below never moves. */}
+      <LeverageSlider className="mt-2" coin={market.coin} maxLeverage={market.maxLeverage} testnet={testnet} />
       {/* With no review screen, this line is where the rounded order and the
           fee are shown before the click. Three lines of space are held even
           when it has nothing to say: the chips sit under Trade, and a line
@@ -777,7 +785,8 @@ export function PerpsTicket({
           )}
         >
           {/* One word, in every state (founder, 2026-11-21). Why it is greyed
-              out is carried by the testnet badge up top, never by a caption. */}
+              out is carried by the menu in this card's title row, never by a
+              caption. */}
           Trade
         </button>
         <QuickBuyButton />
@@ -850,8 +859,8 @@ export function PerpsTicket({
       )}
       {/* NO CAPTION HERE. Nothing is written under the Trade button or the
           chips: no "sends to", no "no confirmation" line, no helper text. The
-          testnet badge at the top of the tab already says execution is on. Do
-          not re-add one when editing this component. */}
+          menu in this card's title row already says whether execution is on.
+          Do not re-add one when editing this component. */}
     </div>
   );
 }

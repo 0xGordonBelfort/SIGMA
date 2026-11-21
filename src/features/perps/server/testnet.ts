@@ -1,5 +1,6 @@
 // Sigma Perps — TESTNET execution, server side. This is the only file that
-// can place or cancel an order, and it can only do so on Hyperliquid testnet.
+// can place or cancel an order or set leverage, and it can only do so on
+// Hyperliquid testnet.
 //
 // What it holds: the AGENT key (HL_TESTNET_AGENT_PRIVATE_KEY). An agent can
 // place and cancel orders and cannot withdraw. The test wallet's main key is
@@ -23,6 +24,10 @@ import {
 /** Hard ceiling on one testnet order, whatever the client sends. Per-user
  *  caps are a production item; this is the floor under them. */
 export const MAX_ORDER_USD = 1000;
+/** The most leverage the app will ever set, whatever a market allows. The
+ *  slider's ceiling (useTestnet.ts MAX_LEVERAGE) is the same number; keep the
+ *  two in step. */
+export const MAX_LEVERAGE = 40;
 /** A market order is sent as an immediate-or-cancel limit this far through
  *  the mark, which is how Hyperliquid's own front end does it. */
 const MARKET_SLIPPAGE = 0.02;
@@ -39,6 +44,25 @@ export function executionBlockedReason(): string | null {
   if (!process.env.HL_TESTNET_AGENT_PRIVATE_KEY) return "No agent key is configured.";
   if (!userAddress()) return "No test wallet address is configured.";
   return null;
+}
+
+/** Only this app's own page may call a write route. Several of them take a
+ *  constant or guessable body, so without this any other page open in the
+ *  same browser could send one blind as a "simple" cross-site POST. Requiring
+ *  a JSON content type forces a preflight (which no route answers), and a
+ *  browser's Origin, when it sends one, must be this host. Used by all five
+ *  write routes (order, cancel, close, kill, leverage). */
+export function fromThisApp(req: Request) {
+  const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/json") return false;
+  if (req.headers.get("sec-fetch-site") === "cross-site") return false;
+  const origin = req.headers.get("origin");
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === req.headers.get("host");
+  } catch {
+    return false;
+  }
 }
 
 export const userAddress = () =>
@@ -293,6 +317,51 @@ export async function closeAllPositions(): Promise<CloseResult[]> {
     }
   }
   return results;
+}
+
+/** The leverage the test account has set for one market, as the venue holds
+ *  it — it exists per market whether or not a position is open, which is why
+ *  the position row alone cannot answer for a flat account. Public data read
+ *  by address; no key is used. */
+export async function accountLeverage(coin: string) {
+  const user = userAddress();
+  if (!user) throw new Error("No test wallet address is configured.");
+  const data = await runtime().info.activeAssetData({ user, coin });
+  return { type: data.leverage.type, value: data.leverage.value };
+}
+
+/** Set the test account's leverage for one market. CROSS margin only: this
+ *  moves the multiple and never the margin mode. The venue's action carries
+ *  the mode in the same field as the multiple, so sending it for a market the
+ *  account holds on isolated margin would switch that market to cross as a
+ *  side effect — the mode is read first and anything but cross is refused
+ *  here, before anything is signed.
+ *  Signed by the same agent client, and so the same nonce sequence, as an order.
+ *  STOPPED BY THE KILL SWITCH, unlike a close: more leverage is more risk, and
+ *  a halted account changes nothing but its way out. The halt is checked a
+ *  second time right before the send: the reads above it are network round
+ *  trips, and a halt can arrive during them.
+ *  The ceiling is checked against meta read NOW, not the minute-old copy the
+ *  order path keeps: the venue lowers a market's maximum from time to time and
+ *  a stale ceiling would send a value it refuses. A refusal from the venue
+ *  (for one, an open position that the new margin would not cover) is thrown
+ *  with the venue's own words. */
+export async function setLeverage(input: { coin: string; leverage: number }) {
+  const rt = runtime();
+  if (rt.halted) throw new Error("Trading is halted by the kill switch.");
+  const meta = await rt.info.meta();
+  rt.meta = { at: Date.now(), universe: meta.universe };
+  const asset = meta.universe.findIndex((u) => u.name === input.coin);
+  if (asset < 0) throw new Error("Unknown market.");
+  const max = Math.min(meta.universe[asset].maxLeverage, MAX_LEVERAGE);
+  if (!Number.isInteger(input.leverage) || input.leverage < 1 || input.leverage > max) {
+    throw new Error(`Leverage must be a whole number from 1 to ${max}.`);
+  }
+  const current = await accountLeverage(input.coin);
+  if (current.type !== "cross") throw new Error("This market is on isolated margin.");
+  if (rt.halted) throw new Error("Trading is halted by the kill switch.");
+  await exchange().updateLeverage({ asset, isCross: true, leverage: input.leverage });
+  return { coin: input.coin, leverage: input.leverage };
 }
 
 async function openOrders() {

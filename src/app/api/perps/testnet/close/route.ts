@@ -9,28 +9,11 @@ import {
   closeAllPositions,
   errorMessage,
   executionBlockedReason,
+  fromThisApp,
 } from "@/features/perps/server/testnet";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-
-/** Only this app's own page may fire a close. The body is the constant
- *  `{"confirmed":true}`, so without this any other page open in the same
- *  browser could send it blind as a "simple" cross-site POST. Requiring a
- *  JSON content type forces a preflight (which this route does not answer),
- *  and a browser's Origin, when it sends one, must be this host. */
-function fromThisApp(req: Request) {
-  const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-  if (type !== "application/json") return false;
-  if (req.headers.get("sec-fetch-site") === "cross-site") return false;
-  const origin = req.headers.get("origin");
-  if (!origin) return true;
-  try {
-    return new URL(origin).host === req.headers.get("host");
-  } catch {
-    return false;
-  }
-}
 
 export async function POST(req: Request) {
   const blocked = executionBlockedReason();

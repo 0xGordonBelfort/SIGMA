@@ -1,7 +1,7 @@
 "use client";
 // The open position(s), on one line directly under the chart: position, size,
-// position value, entry, mark, PNL, liquidation price, margin, funding, and
-// Close All at the right end. It renders NOTHING — no frame, no reserved
+// entry, mark, PNL, liquidation price, then position value, margin, funding,
+// and Close All at the right end. It renders NOTHING — no frame, no reserved
 // space — while the test wallet is flat or its state could not be read.
 // One line per open position (normally one). The line never wraps: where it
 // is wider than the card it scrolls sideways INSIDE the card, and Close All
@@ -49,6 +49,12 @@ const signedPct = (fraction: number | null | undefined) =>
   known(fraction)
     ? `${fraction > 0 ? "+" : fraction < 0 ? "−" : ""}${Math.abs(fraction * 100).toFixed(2)}%`
     : null;
+/** Entry, mark and liquidation prices. From $10,000 up the cents are dropped:
+ *  they are under a thousandth of a percent of the price there, and three
+ *  such prices side by side are what left Liq. only 8px clear of Close All at
+ *  the 541px middle column. */
+const price = (n: number | null | undefined) =>
+  known(n) && Math.abs(n) >= 10_000 ? `$${Math.round(n).toLocaleString("en-US")}` : fmtPrice(n);
 const tone = (n: number | null | undefined) =>
   !known(n) || n === 0 ? "text-white" : n > 0 ? "text-[#4ade80]" : "text-[#fb7185]";
 
@@ -108,9 +114,8 @@ function PositionLine({ p, liveMark }: { p: TestnetPosition; liveMark: number | 
         </span>
       </Cell>
       <Cell label="Size">{abs.toLocaleString("en-US", { maximumFractionDigits: 8 })}</Cell>
-      <Cell label="Value">{usd(value)}</Cell>
-      <Cell label="Entry">{fmtPrice(p.entryPx)}</Cell>
-      <Cell label="Mark">{fmtPrice(mark)}</Cell>
+      <Cell label="Entry">{price(p.entryPx)}</Cell>
+      <Cell label="Mark">{price(mark)}</Cell>
       <Cell
         label="PNL"
         note={
@@ -120,7 +125,10 @@ function PositionLine({ p, liveMark }: { p: TestnetPosition; liveMark: number | 
       >
         {signedUsd(pnl)}
       </Cell>
-      <Cell label="Liq.">{fmtPrice(p.liquidationPx)}</Cell>
+      <Cell label="Liq.">{price(p.liquidationPx)}</Cell>
+      {/* What a trader reads first ends here; the three after it are the
+          ones that scroll at the 541px middle column. */}
+      <Cell label="Value">{usd(value)}</Cell>
       <Cell
         label="Margin"
         note={leverage ? <span className="tabular-nums text-[#c9d1c9]"> {leverage}</span> : undefined}
@@ -240,7 +248,7 @@ export function PositionStrip({
           and scrolls here, never in the page. */}
       <div className="overflow-x-auto overscroll-x-contain [scrollbar-width:thin]">
         <div className="flex w-max min-w-full items-stretch">
-          <div className="grid flex-1 grid-cols-[repeat(9,max-content)] items-center gap-x-2 gap-y-1.5 whitespace-nowrap py-2 pl-3 pr-2">
+          <div className="grid flex-1 grid-cols-[repeat(9,max-content)] items-center gap-x-1.5 gap-y-1.5 whitespace-nowrap py-2 pl-3 pr-2">
             {positions.map((p) => (
               <PositionLine key={p.coin} p={p} liveMark={p.coin === coin ? liveMark : null} />
             ))}

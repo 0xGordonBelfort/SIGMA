@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import {
   errorMessage,
   executionBlockedReason,
+  fromThisApp,
   placeOrder,
 } from "@/features/perps/server/testnet";
 
@@ -14,6 +15,9 @@ export const runtime = "nodejs";
 export async function POST(req: Request) {
   const blocked = executionBlockedReason();
   if (blocked) return NextResponse.json({ ok: false, error: blocked }, { status: 403 });
+  if (!fromThisApp(req)) {
+    return NextResponse.json({ ok: false, error: "The request did not come from Sigma." }, { status: 403 });
+  }
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body || body.confirmed !== true) {

@@ -115,7 +115,6 @@ export function TestnetOrders({
       ? "Not available"
       : "Loading…"
     : [
-        usd(a.accountValue),
         a.positions.length > 0 ? count(a.positions.length, "position") : "",
         a.orders.length > 0 ? count(a.orders.length, "order") : "",
       ]
@@ -136,7 +135,7 @@ export function TestnetOrders({
             <div className={cn(COLUMN_WELL, "mt-2.5 border-[#fb7185]/40 p-2.5")}>
               <p className="text-[12.5px] font-semibold text-[#fb7185]">Trading is halted.</p>
               <p className="mt-0.5 text-[11.5px] text-[#8b938b]">
-                No order can be sent. To retire the agent as well, run the setup script&apos;s
+                New orders are off. To retire the agent as well, run the setup script&apos;s
                 revoke-agent command.
               </p>
               <button
@@ -180,10 +179,9 @@ export function TestnetOrders({
         </p>
       ) : (
         <>
-          <dl className="grid grid-cols-3 gap-2">
+          <dl className="grid grid-cols-2 gap-2">
             {(
               [
-                ["Value", usd(a.accountValue)],
                 ["Agent", a.agentApproved ? "Approved" : "Not approved"],
                 ["Builder fee", a.builderFeeApproved > 0 ? "Approved" : "Not approved"],
               ] as [string, string][]
@@ -194,7 +192,11 @@ export function TestnetOrders({
               </div>
             ))}
           </dl>
-          <p className="mt-1.5 text-[11px] tabular-nums text-[#8b938b]">Test wallet {short(a.user)}</p>
+          {/* The balance, once: it used to be in the header and in a cell of
+              its own as well. */}
+          <p className="mt-1.5 text-[11px] tabular-nums text-[#8b938b]">
+            Value {usd(a.accountValue)} · Test wallet {short(a.user)}
+          </p>
           {a.accountValue === 0 && (
             <p className="mt-1.5 text-[11.5px] text-[#8b938b]">
               This wallet has no testnet USDC yet, so its orders will be refused.

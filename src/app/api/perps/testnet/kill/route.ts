@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import {
   errorMessage,
   executionBlockedReason,
+  fromThisApp,
   killAll,
   setHalted,
 } from "@/features/perps/server/testnet";
@@ -13,6 +14,11 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
+  // Before anything else: neither the halt nor, above all, the resume may be
+  // fired by another site's page.
+  if (!fromThisApp(req)) {
+    return NextResponse.json({ ok: false, error: "The request did not come from Sigma." }, { status: 403 });
+  }
   const body = (await req.json().catch(() => null)) as { resume?: unknown } | null;
   if (body?.resume === true) {
     setHalted(false);
