@@ -1835,3 +1835,67 @@ body {
      well stays two-tone. Same specificity war, one level later. */
   background-color: transparent !important;
 }
+
+/* Privy modals (login and every signing screen): Sigma's charcoal and green.
+   PrivySdkHost.tsx sets `appearance.theme` to the card surface (#151815) and
+   `accentColor` to Place Order's green (#4ade80); from those Privy builds its
+   palette as CSS variables on :root, but everything other than the
+   background and the accent comes from its own navy/violet dark set. These
+   override that set with the house tokens (#151815 card, #1e221e tile,
+   #232723 border, #c9d1c9 / #8b938b / #646c64 text, #052e16 on green,
+   #fb7185 errors, a white focus ring). `:root:root` outranks Privy's own
+   `:root` rule wherever its style tag lands; only Privy reads --privy-*. */
+:root:root {
+  --privy-color-background: #151815;
+  --privy-color-background-2: #1e221e;
+  --privy-color-background-3: #232723;
+  --privy-color-background-hover: #1e221e;
+  --privy-color-background-clicked: #232723;
+  --privy-color-background-disabled: #151815;
+  --privy-color-background-interactive: #4ade80;
+  --privy-color-background-interactive-hover: #86efac;
+  --privy-color-background-interactive-clicked: #22c55e;
+  --privy-color-background-interactive-disabled: #232723;
+  --privy-color-foreground: #ffffff;
+  --privy-color-foreground-1: #ffffff;
+  --privy-color-foreground-2: #c9d1c9;
+  --privy-color-foreground-3: #8b938b;
+  --privy-color-foreground-4: #232723;
+  --privy-color-foreground-hover: #ffffff;
+  --privy-color-foreground-clicked: #ffffff;
+  --privy-color-foreground-disabled: #646c64;
+  --privy-color-foreground-interactive: #4ade80;
+  --privy-color-foreground-interactive-hover: #86efac;
+  --privy-color-foreground-accent: #052e16;
+  --privy-color-text-muted: #8b938b;
+  --privy-color-accent: #4ade80;
+  --privy-color-accent-light: #86efac;
+  --privy-color-accent-hover: #86efac;
+  --privy-color-accent-dark: #22c55e;
+  --privy-color-accent-darkest: #14532d;
+  --privy-color-border-default: #232723;
+  --privy-color-border-hover: rgba(255, 255, 255, 0.2);
+  --privy-color-border-focus: #ffffff;
+  --privy-color-border-interactive: #4ade80;
+  --privy-color-border-interactive-hover: #86efac;
+  --privy-color-error: #fb7185;
+  --privy-color-error-dark: #fb7185;
+  --privy-color-border-error: #fb7185;
+  --privy-color-icon-error: #fb7185;
+  --privy-color-icon-success: #4ade80;
+  --privy-color-info-bg: #1e221e;
+  --privy-color-info-bg-hover: #232723;
+  --privy-color-icon-default: #ffffff;
+  --privy-color-icon-default-hover: #ffffff;
+  --privy-color-icon-default-clicked: #ffffff;
+  --privy-color-icon-muted: #8b938b;
+  --privy-color-icon-muted-hover: #c9d1c9;
+  --privy-color-icon-subtle: #646c64;
+  --privy-color-icon-subtle-hover: #8b938b;
+  --privy-color-icon-interactive: #4ade80;
+  --privy-color-icon-interactive-hover: #86efac;
+  --privy-color-icon-interactive-clicked: #22c55e;
+  --privy-color-icon-inverse: #052e16;
+  --privy-link-navigation-color: #4ade80;
+  --privy-link-navigation-decoration: none;
+}

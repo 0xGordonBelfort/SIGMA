@@ -11,7 +11,7 @@
 //     server never sees the key and relays nothing;
 //   - the execution itself is the shared core (hl/exec.ts): the same cap,
 //     oracle band, rounding, TP/SL grouping and builder field the server uses;
-//   - "Enable trading" asks the tester's wallet for the two approvals
+//   - "Activate Trading" asks the tester's wallet for the two approvals
 //     (builder fee, then this browser's agent) through the narrow bridge
 //     (hl/approvals.ts) — Privy's confirmation modal shows for each;
 //   - the halt is this tester's, in this browser, in every tab;
@@ -172,8 +172,8 @@ const REASON: Record<TesterStatus, string | null> = {
   "needs-sign-in": "Not signed in.",
   checking: "Checking…",
   "needs-funding": "No test USDC yet.",
-  "needs-enable": "Trading not enabled.",
-  enabling: "Enabling…",
+  "needs-enable": "Trading not activated.",
+  enabling: "Activating…",
   enabled: null,
   expired: "Trading expired.",
   error: null,
@@ -509,7 +509,7 @@ export function useTesterPerps(active: boolean): PerpsSource {
     // The fence, before anything is signed or sent (an answer ≤ 30 s old).
     await ensureEligible(false);
     const rec = await getAgent(m);
-    if (!rec) throw new Error("Trading not enabled.");
+    if (!rec) throw new Error("Trading not activated.");
     const agents = await info().extraAgents({ user: m as `0x${string}` });
     const listed = agents.map((a) => ({ address: a.address.toLowerCase(), name: a.name, validUntil: a.validUntil }));
     const now = Date.now();
@@ -720,7 +720,7 @@ export function useTesterPerps(active: boolean): PerpsSource {
    *  confirmation in the tester's wallet. The key is stored only after the
    *  venue accepts the approval. */
   const enable = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
-    if (enableLock.current) return { ok: false, error: "Already enabling." };
+    if (enableLock.current) return { ok: false, error: "Already activating." };
     enableStep("start", { chain: PERPS_SIGNATURE_CHAIN_ID });
     const blockedNow = perTesterBlockedReason();
     if (blockedNow) return { ok: false, error: blockedNow };
