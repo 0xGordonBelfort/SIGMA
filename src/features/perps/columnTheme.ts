@@ -19,3 +19,8 @@ export const COLUMN = {
 export const COLUMN_CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
 /** A well inside a column card: identical to the house WELL. */
 export const COLUMN_WELL = "rounded-lg border border-[#232723]";
+
+/** Place Order's green, fill and text (PerpsTicket): one recipe, so anything
+ *  that must be "the same green as Place Order" (Close All, armed) is it
+ *  exactly rather than an approximation. */
+export const PLACE_ORDER_GREEN = "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]";

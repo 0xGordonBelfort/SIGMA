@@ -14,10 +14,12 @@
 // (open orders with their Cancel, fills, the kill switch and Resume), which
 // was MOVED, not removed — its trigger is an icon button in the order
 // ticket's title row (AccountMenu.tsx), and it shows a halt on itself.
-// THE MIDDLE COLUMN is the chart card and, directly under it, the position
-// strip (PositionStrip.tsx): one line per open position with Close All,
-// rendered only while a position is open, so a flat wallet's chart keeps the
-// whole column.
+// THE MIDDLE COLUMN is the chart card, which keeps the column's full height,
+// and — only while a position is open — the Positions section under it
+// (PositionCards.tsx), built like the Signals card (founder, 2026-11-22): a
+// header on the shared baseline ("Positions", the count, Close All, the
+// chevron), closed by default, whose cards open DOWNWARD past the baseline
+// and are reached by the middle column's own scroll (useMiddleColumn).
 // THE RIGHT-HAND COLUMN IS BOTTOM-ANCHORED from the grid's breakpoint up
 // (founder, 2026-11-21): it is exactly as tall as the other two columns, and
 // with the Signals card closed it has nothing to scroll. The order book is
@@ -81,13 +83,16 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { ChevronDown } from "lucide-react";
 import { createPortal } from "react-dom";
 import {
   getPerpsSidebar,
@@ -112,7 +117,7 @@ import type { ChartLiquidations } from "@/features/max-ai/standalone/Liquidation
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
 import { useBook, useCandles, useContextStale, useMainnetMarketContext, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
-import { OrderBook } from "./OrderBook";
+import { ExpandBookButton, OrderBook } from "./OrderBook";
 import {
   EMPTY_TICKET,
   PerpsTicket,
@@ -124,10 +129,10 @@ import { AnalysisLevelsBox } from "@/features/max-ai/core/AnalysisLevelsBox";
 import { computeAnalysisLevels, snapAnalysisLevels } from "@/features/max-ai/core/analysisLevels";
 import { MAX_AI_SUGGESTED_LEVELS } from "@/features/max-ai/flags";
 import { roundPrice } from "./hl/rounding";
-import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE } from "./SidebarSection";
+import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
 import { SignalsCard } from "./SignalsCard";
 import { AccountMenu } from "./AccountMenu";
-import { PositionStrip, known, positionPnl, signedUsd, tone, usd } from "./PositionStrip";
+import { POSITIONS_OPEN_KEY, PositionCards, known, positionPnl, signedUsd, tone, usd } from "./PositionCards";
 import { COLUMN_CARD } from "./columnTheme";
 import { MAXAI_SUBSCRIPTION_NOTE_ID, MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
@@ -176,7 +181,8 @@ const SETTLE_MS = 700;
 const SETTLE_MOVE_PX = 6;
 
 /** ORDER SAFETY, wherever the column scrolls: under the grid's breakpoint
- *  (the column is the pane's scroller, as it always was) and from it up
+ *  (where the pane — the grid — scrolls, the column in its flow, after the
+ *  chart and the Positions section) and from it up
  *  while the Signals card is open (its body is below the column's baseline).
  *  Either way the Signals body sits
  *  further down the column than Place Order and the chips, so a press that
@@ -235,10 +241,16 @@ function useHoldPressedStill() {
   useEffect(() => {
     const spacer = spacerRef.current;
     // The spacer is the last child of the column's stack; the stack's parent
-    // is the scroller.
+    // is the column. From `lg` the column is the scroller; under it the
+    // column is in the pane's flow and the PANE (the grid, `data-perps-pane`)
+    // scrolls — the spacer is then the last thing the pane holds, since the
+    // column is the grid's last box.
     const scroller = spacer?.closest<HTMLElement>("[data-perps-column]");
+    const pane = spacer?.closest<HTMLElement>("[data-perps-pane]");
     const stack = spacer?.closest<HTMLElement>("[data-perps-stack]");
-    if (!spacer || !scroller || !stack) return;
+    if (!spacer || !scroller || !pane || !stack) return;
+    /** What scrolls right now: the column from `lg`, the pane under it. */
+    const scrollerNow = () => (isSingleColumn() ? pane : scroller);
     let pad = 0;
     let frame = 0;
     let timer = 0;
@@ -283,7 +295,8 @@ function useHoldPressedStill() {
     /** Give back as much of the spacer as can go without moving anything. */
     const giveBack = () => {
       if (pad <= 0) return;
-      const room = Math.floor(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop);
+      const sc = scrollerNow();
+      const room = Math.floor(sc.scrollHeight - sc.clientHeight - sc.scrollTop);
       if (room <= 0) return;
       pad = Math.max(0, pad - room);
       spacer.style.height = `${pad}px`;
@@ -294,6 +307,11 @@ function useHoldPressedStill() {
     // A keyboard press on a button arrives as a click too; `change` is for
     // the controls that do not click.
     const onPress = (e: Event) => {
+      // Listened for on the pane, so that under `lg` a press in the middle
+      // column (the Positions header, a card's editor) is held too: it is
+      // in the same scroller there. From `lg` only the column's own presses
+      // are this hook's; the middle column has its own (useMiddleColumn).
+      if (!isSingleColumn() && !(e.target instanceof Node && scroller.contains(e.target))) return;
       if (e.target instanceof Element && e.target.closest("[data-ticket-card]")) {
         // Scroll position only: see THE RESTING POSITION above.
         if (isSingleColumn()) return;
@@ -316,7 +334,9 @@ function useHoldPressedStill() {
         return;
       }
       if (e.type !== "click") return;
-      const before = scroller.scrollTop;
+      // Read once, at the press: the press cannot change the breakpoint.
+      const sc = scrollerNow();
+      const before = sc.scrollTop;
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
       // The exception: see above. Decided here, in the press, from what is
@@ -355,7 +375,7 @@ function useHoldPressedStill() {
           return;
         }
         // Reading scrollTop lays the column out, so a clamp has happened by now.
-        const lost = before - scroller.scrollTop;
+        const lost = before - sc.scrollTop;
         if (lost <= 0.5) {
           giveBack();
           return;
@@ -370,12 +390,12 @@ function useHoldPressedStill() {
         // spacer one whole column taller than it is, where the floor cannot
         // be reached, and the spacer is then set to exactly what scrolling
         // back to `before` needs. Nothing paints in between.
-        const view = scroller.clientHeight;
+        const view = sc.clientHeight;
         spacer.style.height = `${pad + view}px`;
-        const content = scroller.scrollHeight - view - pad;
+        const content = sc.scrollHeight - view - pad;
         pad = Math.max(pad, Math.ceil(before + view - content));
         spacer.style.height = `${pad}px`;
-        scroller.scrollTop = before;
+        sc.scrollTop = before;
       };
       // Whichever comes first. The frame is the one that is always ahead of
       // the paint; but a frame can be a long time coming (half a second was
@@ -392,14 +412,16 @@ function useHoldPressedStill() {
     const observer = new ResizeObserver(followOver);
     observer.observe(stack);
     observer.observe(scroller);
-    scroller.addEventListener("click", onPress, true);
-    scroller.addEventListener("change", onPress, true);
+    pane.addEventListener("click", onPress, true);
+    pane.addEventListener("change", onPress, true);
     scroller.addEventListener("scroll", giveBack, { passive: true });
+    pane.addEventListener("scroll", giveBack, { passive: true });
     return () => {
       observer.disconnect();
-      scroller.removeEventListener("click", onPress, true);
-      scroller.removeEventListener("change", onPress, true);
+      pane.removeEventListener("click", onPress, true);
+      pane.removeEventListener("change", onPress, true);
       scroller.removeEventListener("scroll", giveBack);
+      pane.removeEventListener("scroll", giveBack);
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
       cancelAnimationFrame(holdFrame);
@@ -410,6 +432,269 @@ function useHoldPressedStill() {
   }, []);
 
   return spacerRef;
+}
+
+/** THE MIDDLE COLUMN'S SCROLLER (`data-perps-middle`), from `lg` up, where it
+ *  scrolls to the open Positions cards under its baseline. Returns its ref.
+ *  Three jobs:
+ *  1. `--perps-middle-bar`: the width of the scroller's reserved scrollbar
+ *     gutter, measured (0 with overlay scrollbars, the house 6px where the
+ *     browser takes globals.css's styling). The stack inside is the
+ *     scroller's width − 12px + that, which is the grid track's width: the
+ *     bar sits in the 12px the scroller borrows from the gap, never over or
+ *     beside the chart. Measured before the first paint and again whenever
+ *     the scroller is resized.
+ *  2. The same press rule as the right-hand column (useHoldPressedStill):
+ *     a press may never cost the column scroll position. A press that makes
+ *     the cards shorter (closing a TP / SL editor, Cancel, a Save that closes
+ *     it) with the column scrolled to its end would let the browser clamp
+ *     scrollTop and slide the header and cards DOWN under the pointer — onto
+ *     Close All or another card's controls. So scrollTop is read before the
+ *     press is handled and again before the next paint (an animation frame
+ *     or a zero timer, whichever is first), and what was lost is put back
+ *     with the trailing spacer (`data-positions-spacer`, the last thing the
+ *     column scrolls) grown by exactly what is missing; the spacer is given
+ *     back as the reader scrolls up. THE ONE EXCEPTION: a press on the
+ *     Positions header that closes the section puts the column back at its
+ *     top, clean, with no spacer (founder: closing resets the scroll). Above
+ *     the header there is only the chart, which sends nothing.
+ *  3. The wheel while the cards are open (see `onWheel`): the column's, so
+ *     the reader scrolls down to the cards from over the chart too.
+ *  The spacer is read from the DOM at each use (it is unmounted with the
+ *  section while the wallet is flat), and its height IS the state: nothing
+ *  here can go stale across a remount. Under `lg` the column does not
+ *  scroll and none of this runs. */
+function useMiddleColumn() {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const scroller = ref.current;
+    if (!scroller) return;
+    const measure = () => {
+      const bar = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+      scroller.style.setProperty("--perps-middle-bar", `${bar}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+
+    let frame = 0;
+    let timer = 0;
+    const scrolls = () => !isSingleColumn() && getComputedStyle(scroller).overflowY !== "visible";
+    const spacerOf = () => scroller.querySelector<HTMLElement>("[data-positions-spacer]");
+    const padOf = (spacer: HTMLElement) => parseFloat(spacer.style.height) || 0;
+    const setPad = (spacer: HTMLElement, px: number) => {
+      spacer.style.height = px > 0 ? `${px}px` : "";
+    };
+    /** Give back as much of the spacer as can go without moving anything. */
+    const giveBack = () => {
+      const spacer = spacerOf();
+      if (!spacer) return;
+      const pad = padOf(spacer);
+      if (pad <= 0) return;
+      const room = Math.floor(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop);
+      if (room <= 0) return;
+      setPad(spacer, Math.max(0, pad - room));
+    };
+    // Capture phase: this runs before React's own handler for the same press.
+    const onPress = (e: Event) => {
+      if (!scrolls()) return;
+      if (e.type === "click" && e.target instanceof Element && e.target.closest("[data-close-all]")) {
+        // Close All changes nothing in the column until the reply; the
+        // cards then go away with the positions, which is not a press.
+        return;
+      }
+      const before = scroller.scrollTop;
+      const closing =
+        e.type === "click" &&
+        e.target instanceof Element &&
+        e.target.closest("[data-positions-toggle]") !== null &&
+        scroller.querySelector("[data-positions-body]") !== null;
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      const settle = () => {
+        // ONCE, by whichever of the two below comes first.
+        cancelAnimationFrame(frame);
+        window.clearTimeout(timer);
+        const spacer = spacerOf();
+        if (closing && scroller.querySelector("[data-positions-body]") === null) {
+          if (spacer) setPad(spacer, 0);
+          scroller.scrollTop = 0;
+          return;
+        }
+        if (!spacer) return;
+        // Reading scrollTop lays the column out, so a clamp has happened by now.
+        const lost = before - scroller.scrollTop;
+        if (lost <= 0.5) {
+          giveBack();
+          return;
+        }
+        // As useHoldPressedStill: measure the content with the spacer one
+        // whole column taller than it is (scrollHeight never reads below
+        // clientHeight), then set it to exactly what `before` needs.
+        const pad = padOf(spacer);
+        const view = scroller.clientHeight;
+        spacer.style.height = `${pad + view}px`;
+        const content = scroller.scrollHeight - view - pad;
+        setPad(spacer, Math.max(pad, Math.ceil(before + view - content)));
+        scroller.scrollTop = before;
+      };
+      frame = requestAnimationFrame(settle);
+      timer = window.setTimeout(settle, 0);
+    };
+    // THE WHEEL, while the cards are open: a plain vertical wheel anywhere
+    // in the column is the column's, not the chart's (whose own listeners,
+    // below this one, would zoom and cancel the scroll). Stopped here in the
+    // capture phase, it never reaches them and the browser scrolls the
+    // column. Ctrl / ⌘ + wheel (a trackpad pinch) and a sideways wheel still
+    // go to the chart; with the section closed, or flat, nothing is taken.
+    const onWheel = (e: WheelEvent) => {
+      if (!scrolls() || e.ctrlKey || e.metaKey) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      if (scroller.querySelector("[data-positions-body]") === null) return;
+      e.stopPropagation();
+    };
+    scroller.addEventListener("click", onPress, true);
+    scroller.addEventListener("change", onPress, true);
+    scroller.addEventListener("scroll", giveBack, { passive: true });
+    scroller.addEventListener("wheel", onWheel, { capture: true, passive: true });
+    return () => {
+      observer.disconnect();
+      scroller.removeEventListener("click", onPress, true);
+      scroller.removeEventListener("change", onPress, true);
+      scroller.removeEventListener("scroll", giveBack);
+      scroller.removeEventListener("wheel", onWheel, true);
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      const spacer = spacerOf();
+      if (spacer) setPad(spacer, 0);
+    };
+  }, []);
+  return ref;
+}
+
+/** "SHOW POSITIONS" (founder, 2026-11-22): an optional shortcut to the
+ *  Positions cards under the middle column's baseline; the column's own
+ *  scroll (and the wheel over the chart while the cards are open) is
+ *  unchanged. A round button, from `lg` only (under it the cards are in the
+ *  pane's flow), drawn while the Positions header exists.
+ *  WHERE: centred on the seam between the chart card and the Positions
+ *  header, in the frame around the scroller, so it never scrolls and never
+ *  moves. Its bottom is 36px over the column's baseline: the header is 44px
+ *  tall and the gap above it 12px, so the seam's middle is 50px up and a
+ *  28px button spans 36–64px — clear of the header's text line (which starts
+ *  32px up) and of the timeframe row (whose bottom is 68px up: the chart
+ *  card's 12px padding above the gap), and nowhere near the price axis at the
+ *  chart's right edge.
+ *  PRESS: opens the section if it is closed and smoothly scrolls the column
+ *  until the cards' bottom meets the column's (never past the Positions
+ *  header's top). Nothing else: it is not a trading control, and opening the
+ *  section moves nothing above the baseline (the body has no height there).
+ *  WHEN THE CARDS ARE IN VIEW (the first card's bottom at or above the
+ *  column's — whole inside it, or scrolled off the top of a long list — or
+ *  the column unable to go further down) it is not drawn: it hides rather
+ *  than flipping to an up arrow, and is never a press that does nothing; the reader
+ *  scrolls back with the wheel, or closes the section from its header. */
+/** How far down a "Show positions" press scrolls the column: until the
+ *  cards' bottom meets the column's, never past the Positions header's top,
+ *  and never past the column's own end. 0 when there is nothing to bring in
+ *  (no open body, or the column is already as far down as that goes). */
+function revealBy(scroller: HTMLElement): number {
+  const body = scroller.querySelector<HTMLElement>("[data-positions-body]");
+  if (!body) return 0;
+  const header = scroller.querySelector<HTMLElement>("[data-positions]");
+  const s = scroller.getBoundingClientRect();
+  const b = body.getBoundingClientRect();
+  const cap = header ? header.getBoundingClientRect().top - s.top : b.top - s.top;
+  const room = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  return Math.max(0, Math.min(b.bottom - s.bottom, cap, room));
+}
+
+function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElement | null> }) {
+  const [open, setOpen] = usePersistedOpen(POSITIONS_OPEN_KEY, false);
+  const [inView, setInView] = useState(false);
+  const revealOnOpen = useRef(false);
+
+  const reveal = useCallback(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const by = revealBy(scroller);
+    if (by < 1) return;
+    const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    scroller.scrollTo({ top: scroller.scrollTop + by, behavior: smooth ? "smooth" : "auto" });
+  }, [scrollerRef]);
+
+  // Whether there is nothing left for a press to bring in: on scroll, on a
+  // resize, and when the cards come or go (the section opening or closing).
+  // The cards count as in view once the first card's bottom is at or above
+  // the column's — whole inside it, OR scrolled off its top past the others
+  // (a long list read to its end) — and also whenever reveal() would not
+  // move the column (no cards left under the baseline, or the cap on the
+  // header reached). A press is never a no-op: the button is drawn only
+  // while the cards are below the fold and the column can still go down.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    let frame = 0;
+    const read = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const card = scroller.querySelector("[data-position-list] > *");
+        if (!card) {
+          setInView(false);
+          return;
+        }
+        const c = card.getBoundingClientRect();
+        const s = scroller.getBoundingClientRect();
+        setInView(c.bottom <= s.bottom + 1 || revealBy(scroller) < 1);
+      });
+    };
+    read();
+    scroller.addEventListener("scroll", read, { passive: true });
+    const resize = new ResizeObserver(read);
+    resize.observe(scroller);
+    const mutations = new MutationObserver(read);
+    mutations.observe(scroller, { childList: true, subtree: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      scroller.removeEventListener("scroll", read);
+      resize.disconnect();
+      mutations.disconnect();
+    };
+  }, [scrollerRef]);
+
+  // A press that opened the section scrolls once the cards are laid out.
+  useEffect(() => {
+    if (!open || !revealOnOpen.current) return;
+    revealOnOpen.current = false;
+    const frame = requestAnimationFrame(reveal);
+    return () => cancelAnimationFrame(frame);
+  }, [open, reveal]);
+
+  if (open && inView) return null;
+  return (
+    <button
+      type="button"
+      aria-label="Show positions"
+      data-positions-shortcut
+      onClick={() => {
+        if (open) {
+          reveal();
+          return;
+        }
+        revealOnOpen.current = true;
+        setOpen(true);
+      }}
+      // The wheel over it is the column's, as it is over the chart.
+      onWheel={(e) => scrollerRef.current?.scrollBy({ top: e.deltaY })}
+      className={cn(
+        "absolute bottom-[36px] left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
+        COLUMN_BUTTON,
+        FOCUS_RING
+      )}
+    >
+      <ChevronDown size={15} aria-hidden />
+    </button>
+  );
 }
 
 // THE SUBSCRIPTION GATE IS DECIDED HERE, AND ONLY HERE: `maxAiSubscribed`.
@@ -489,9 +774,12 @@ export function PerpsTab({
   // The tester's own account when signed in; the shared dev wallet only in a
   // development build with nobody signed in (useActivePerps).
   const testnet = useActivePerps();
-  // The position strip under the chart is on screen exactly when this is
-  // true (PositionStrip.tsx); the chart's floor below `lg` depends on it.
-  const hasOpenPosition = (testnet.state.account?.positions.length ?? 0) > 0;
+  // The middle column's scroller (it scrolls from `lg` only, to the open
+  // Positions cards under its baseline).
+  const middleRef = useMiddleColumn();
+  // PositionCards draws its header exactly while this is true; the chart's
+  // floor from `lg` gives way by that header row (see the middle column).
+  const hasPositionsHeader = (testnet.state.account?.positions.length ?? 0) > 0;
   // The order book is stretched by the column only where there are columns.
   const singleColumn = useSingleColumn();
 
@@ -617,7 +905,9 @@ export function PerpsTab({
     // on a short window a Limit ticket leaves less than that. When the book cannot show one whole row a side it says
     // so (`data-book-depth="0"`) and the card is hidden, frame and all,
     // rather than left as a strip cut by the column's edge; still laid out,
-    // so it is measured and returns when there is room.
+    // so it is measured and returns when there is room. While it is hidden
+    // its "Expand order book" door is the one in the ticket's title row
+    // (TicketStack's `bookDoor`), so the modal opens on a short window too.
     <div key="book" className="min-w-0 lg:min-h-0 lg:flex-[1_1_0px] lg:overflow-hidden">
       <section
         className={cn(
@@ -774,9 +1064,15 @@ export function PerpsTab({
             right-hand track is the 328px its cards always were; the column
             has no padding of its own from `lg`, so its cards' edges are the
             page's right edge and the row's top and bottom. */}
+        {/* Under `lg` the grid itself is the pane's ONE scroller: its rows
+            are each box's natural height (the chart's floor, the Positions
+            header and, open, its cards, then the right-hand column whole),
+            so nothing is squeezed by anything above it; the right-hand
+            column does not scroll on its own there. */}
         <div
+          data-perps-pane
           className={cn(
-            "grid min-h-0 flex-1 grid-cols-1 gap-3",
+            "grid min-h-0 flex-1 grid-cols-1 gap-3 max-lg:relative max-lg:overflow-y-auto max-lg:overflow-x-hidden max-lg:[overflow-anchor:none] max-lg:[scrollbar-gutter:stable]",
             inRail
               ? "lg:grid-cols-[minmax(0,1fr)_328px]"
               : "lg:grid-cols-[230px_minmax(0,1fr)_328px]"
@@ -787,29 +1083,61 @@ export function PerpsTab({
           {/* The chart and the right-hand column stay direct children of the
               grid. */}
               <>
-              {/* The middle column: the chart takes all the height the strip
-                  under it does not use, and the strip is not there at all
-                  while the wallet is flat.
-                  The chart's flex BASIS is its 360px floor (not its content),
-                  and this wrapper has no min-height of its own: its smallest
-                  height is then exactly chart floor + strip, which is what
-                  the single-column grid gives its row. With `min-h-0` here
-                  that row was sized as if the strip were not there and the
-                  strip was drawn under the order ticket. */}
-              <div className="flex min-w-0 flex-col gap-3">
-              {/* Below `lg` the columns are stacked in a fixed pane, so any
-                  height added here comes straight out of the order ticket's
-                  scroll window. While a position is open the chart therefore
-                  gives up one strip line and the gap (about 50 + 12, plus a scrollbar
-                  where the browser draws one): the middle
-                  column keeps its 360px and the ticket keeps its height. */}
+              {/* THE MIDDLE COLUMN works like the right-hand one (founder,
+                  2026-11-22: "the chart keeps its full height and the
+                  position bubbles sit below it ... users scroll down to see
+                  them"). The chart card takes the column's whole height,
+                  floor 360px, at every width and whether or not a position
+                  is open. While one is, the Positions HEADER (PositionCards)
+                  is the column's last box, its bottom edge on the shared
+                  baseline: the chart gives up exactly that header and the
+                  gap above it, nothing more. Its cards hang BELOW the
+                  baseline, taking no height in the column, and from `lg` the
+                  column scrolls down to them on its own (`data-perps-middle`,
+                  overflow-y) — the page and the other two columns do not
+                  move, and neither does anything above the header. That
+                  natural scroll is the whole "parallax": the chart and the
+                  header slide up as one sheet as the cards come in; no
+                  scroll-linked effect is drawn.
+                  The scroller is 12px wider than its track, into the gap
+                  before the right-hand column, with its gutter reserved
+                  (`scrollbar-gutter: stable`), and the stack inside it keeps
+                  the track's width (`--perps-middle-bar` is the gutter's
+                  measured width, useMiddleColumn): the bar is drawn in the
+                  gap, so the chart is exactly as wide as it always was and
+                  nothing narrows when the cards open. `overflow-anchor:
+                  none`, as on the right: content changing height while the
+                  column is scrolled must not scroll it.
+                  SHORT WINDOWS: while the header is there the chart's floor
+                  from `lg` is 304px (360 − the header's 44 − the 12px gap),
+                  so the chart is the flat chart less exactly the header row
+                  at every height, and the header stays on the baseline down
+                  to a 360px column — the same line the flat chart scrolls
+                  at.
+                  THE WHEEL: while the cards are open, a plain vertical wheel
+                  anywhere in the column scrolls the column (useMiddleColumn
+                  keeps it from the chart, whose wheel would zoom); zoom is
+                  Ctrl / ⌘ + wheel (a trackpad pinch) and a sideways wheel
+                  pans, as always. Closed, or flat, the chart has the wheel.
+                  Under `lg` none of that applies: the column is in the
+                  pane's scrolling flow (the grid scrolls), chart, then the
+                  Positions header and (open) its cards, at natural height,
+                  then the right-hand column. */}
+              {/* The frame: the grid's box for the middle column, holding
+                  the scroller and, beside it (so it does not scroll with the
+                  chart), the "Show positions" shortcut. */}
+              <div data-perps-middle-frame className="relative flex min-w-0 flex-col lg:min-h-0">
+              <div
+                ref={middleRef}
+                data-perps-middle
+                className="relative flex min-w-0 flex-col lg:-mr-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overflow-x-hidden lg:[overflow-anchor:none] lg:[scrollbar-gutter:stable] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
+              >
+              <div className="flex min-w-0 flex-col gap-3 lg:w-[calc(100%-12px+var(--perps-middle-bar,0px))] lg:flex-[1_0_auto]">
               <section
                 className={cn(
                   CARD,
-                  "flex min-w-0 flex-col gap-2 p-3",
-                  hasOpenPosition
-                    ? "min-h-[287px] flex-[1_0_287px] lg:min-h-[360px] lg:flex-[1_0_360px]"
-                    : "min-h-[360px] flex-[1_0_360px]"
+                  "flex min-h-[360px] min-w-0 flex-[1_0_360px] flex-col gap-2 p-3",
+                  hasPositionsHeader && "lg:min-h-[304px] lg:basis-[304px]"
                 )}
               >
                 <div className="relative min-h-0 flex-1 select-none">
@@ -848,14 +1176,12 @@ export function PerpsTab({
                   <Disclaimer className="ml-auto" />
                 </div>
               </section>
-              {/* The selected market's line follows the live mark this
+              {/* The selected market's card follows the live mark this
                   <LiveFeed> already holds; no second subscription. */}
-              <PositionStrip
-                testnet={testnet}
-                coin={coin}
-                liveMark={live.price.mark}
-                className="shrink-0"
-              />
+              <PositionCards testnet={testnet} coin={coin} liveMark={live.price.mark} />
+              </div>
+              </div>
+              {hasPositionsHeader && <PositionsShortcut scrollerRef={middleRef} />}
               </div>
 
               {/* ── Right-hand column ──────────────────────────────────── */}
@@ -866,8 +1192,8 @@ export function PerpsTab({
                   The column's background and cards are the house two-tone
                   surfaces, the same as the first two columns (COLUMN.bg). */}
               {/* The scroller, and inside it the ONE stack of cards. Under
-                  `lg` every card keeps its own height and the column scrolls
-                  from its top, as it always did. From `lg` the column is as
+                  `lg` every card keeps its own height and the column is too:
+                  it is in the pane's flow and the pane scrolls. From `lg` the column is as
                   tall as its grid row and the stack is BOTTOM-ANCHORED in
                   it: the book card flexes, the ticket keeps its height, the
                   Signals header is last and its bottom edge is the column's.
@@ -901,7 +1227,7 @@ export function PerpsTab({
                   does with the column at its top. */}
               <div
                 data-perps-column
-                className="relative flex min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto rounded-2xl bg-[#0e100e] p-1.5 [scrollbar-gutter:stable] lg:-mr-3 lg:rounded-none lg:p-0 lg:[overflow-anchor:none] lg:[scrollbar-gutter:auto] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
+                className="relative flex min-w-0 flex-col rounded-2xl bg-[#0e100e] p-1.5 lg:-mr-3 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:rounded-none lg:p-0 lg:[overflow-anchor:none] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
               >
               {/* From `lg` the stack is the column's height exactly (it
                   grows to it, and its own content is less: the book's basis
@@ -1050,8 +1376,8 @@ function StripCell({
  *  non-subscriber gets them too. Every figure is the venue's own from the
  *  account state the tab already polls; the one thing worked out here is the
  *  PNL, which follows the tab's single live mark (handed in — nothing here
- *  may open a subscription) through the same formula the position strip
- *  uses. Unknown is "—", never a made-up number. Read-only: nothing here is a
+ *  may open a subscription) through the same formula the position cards
+ *  use. Unknown is "—", never a made-up number. Read-only: nothing here is a
  *  control, and nothing here may ever send. */
 function AccountCells({
   account,
@@ -1224,6 +1550,18 @@ function TicketStack({
   const [levelsAskedFor, setLevelsAskedFor] = useState<"buy" | "sell" | null>(null);
   const singleColumn = useSingleColumn();
   const spacerRef = useHoldPressedStill();
+  // The book's "Expand order book" door while the book card is hidden (from
+  // `lg`, a short window: `data-book-depth="0"`, see `orderBookCard`): in the
+  // ticket's title row, so the modal can still be opened where it is most
+  // use. Shown by CSS from the stack's state, so it appears and goes with the
+  // card in the same frame; the card's own button is the door otherwise.
+  const bookDoor = (
+    <ExpandBookButton
+      book={book}
+      coin={market.coin}
+      className="hidden lg:[[data-perps-stack]:has([data-book-depth='0'])_&]:flex"
+    />
+  );
   const ticketCard = (
     // `data-ticket-card`: useHoldPressedStill leaves presses in here alone.
     // From `lg` the card is bottom-anchored, so anything that makes it
@@ -1260,6 +1598,7 @@ function TicketStack({
         testnet={testnet}
         analysis={analysis}
         maxAiSubscribed={maxAiSubscribed}
+        titleAction={bookDoor}
       />
     </section>
   );

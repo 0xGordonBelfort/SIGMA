@@ -194,10 +194,18 @@ type SigmaPrivyConfig = {
 const PRIVY_CONFIG = {
   // Auth surface — email-only matches our existing Supabase flow.
   loginMethods: ["email"],
-  // Visual chrome: dark to match the Sigma aesthetic.
+  // Visual chrome: Sigma's charcoal and green (founder, 2026-11-22: "Style the
+  // Privy popups green and charcoal to match Sigma"). `theme` as a hex is the
+  // modal's background — the house card surface, #151815 — and Privy derives
+  // a dark scheme from it; `accentColor` is Place Order's green (#4ade80,
+  // columnTheme.ts PLACE_ORDER_GREEN), used for its primary buttons, links
+  // and active borders. The rest of its palette (elevated surfaces, borders,
+  // muted text, text on the green, focus) is Privy's own navy/violet set;
+  // globals.css ("Privy modals") overrides those CSS variables with the house
+  // tokens. Applies to every Privy popup: login and the signing screens.
   appearance: {
-    theme: "dark",
-    accentColor: "#FFFFFF",
+    theme: "#151815",
+    accentColor: "#4ade80",
     logo: process.env.NEXT_PUBLIC_PRIVY_LOGO_URL ?? undefined,
     // NON-EMPTY on purpose: an empty list leaves Privy with zero connectors,
     // its external-connector ready gate never opens, and the Solana

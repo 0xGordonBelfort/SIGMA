@@ -128,6 +128,7 @@ import {
 } from "./PerpsComingSoonScribble";
 import dynamic from "next/dynamic";
 import { SIGMA_PERPS } from "@/features/perps/config";
+import { PerpsFitPane } from "@/features/perps/PerpsFitPane";
 const PerpsTab = dynamic(
   () => import("@/features/perps/PerpsTab").then((m) => m.PerpsTab),
   { ssr: false }
@@ -1843,7 +1844,10 @@ export function LaunchpadPageLayout({
         // Perps (round 16) — perpetual futures. Universal chrome (header +
         // alternating carousel) over a clean placeholder in the DEX tab's
         // empty-state idiom. Content direction TBD by the user.
-        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        // From `lg` the pane is exactly the window under the shell's chrome
+        // (PerpsFitPane measures the top bar, <main>'s padding and the fixed
+        // status bar), so the page never scrolls on Perps.
+        <PerpsFitPane>
           {header}
           {/* No trending carousel on live Perps (founder, 2026-11-22): the
               tab is market list, chart, order book and ticket, nothing else.
@@ -1873,7 +1877,7 @@ export function LaunchpadPageLayout({
               </div>
             </div>
           )}
-        </div>
+        </PerpsFitPane>
       ) : (
         // Fixed-height flex column so the Terminal header + Top
         // Communities carousel stay pinned while ONLY the Q-card grid

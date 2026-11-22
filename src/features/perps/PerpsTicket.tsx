@@ -87,7 +87,7 @@
 // User-facing copy here never names the venue; it does say "test network".
 // Surfaces are the house ones, the same as the rest of the tab
 // (columnTheme.ts).
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, TriangleAlert, Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { PILL_OFF } from "@/features/max-ai/tokens";
@@ -124,6 +124,7 @@ import {
   SECTION_TITLE,
 } from "./SidebarSection";
 import { MaxAiTopRow } from "./MaxAiAdvanced";
+import { PLACE_ORDER_GREEN } from "./columnTheme";
 import { QUICK_BUY_MAX_USD, QuickBuyButton, useQuickBuy } from "./QuickBuy";
 
 export interface TicketFields {
@@ -566,6 +567,7 @@ export function PerpsTicket({
   testnet,
   analysis,
   maxAiSubscribed = true,
+  titleAction,
   className,
 }: {
   testnet: Testnet;
@@ -579,6 +581,10 @@ export function PerpsTicket({
    *  through here. False: no Max AI output is rendered anywhere in the ticket.
    *  It never changes what Place Order, the fields or the chips do. */
   maxAiSubscribed?: boolean;
+  /** Drawn in the title row before the account menu: the column's
+   *  "Expand order book" door while the book card is hidden (PerpsTab). Not
+   *  an order control; `-my-1` sized, so the row keeps its height. */
+  titleAction?: ReactNode;
   className?: string;
 }) {
   const { enabled: maxAiOn } = useMaxAi();
@@ -603,8 +609,9 @@ export function PerpsTicket({
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   // A signed-in tester's own account (testnet.tester) may not be ready to
   // trade yet. Then the Place Order slot holds the ONE control that moves it
-  // on — "Sign in", "Enable trading" or "Re-enable trading" — and otherwise
-  // Place Order stays, disabled. Nothing else changes, and no caption is added.
+  // on — "Sign in" or "Activate Trading" (also after an expiry; founder,
+  // 2026-11-22) — and otherwise Place Order stays, disabled. Once the
+  // approvals are signed the slot is Place Order again. Nothing else changes, and no caption is added.
   const tester = testnet.tester;
   const gate =
     tester == null
@@ -612,11 +619,11 @@ export function PerpsTicket({
       : tester.status === "needs-sign-in"
         ? ({ label: "Sign in", run: "sign-in" } as const)
         : tester.status === "needs-enable"
-          ? ({ label: "Enable trading", run: "enable" } as const)
+          ? ({ label: "Activate Trading", run: "enable" } as const)
           : tester.status === "expired"
-            ? ({ label: "Re-enable trading", run: "enable" } as const)
+            ? ({ label: "Activate Trading", run: "enable" } as const)
             : tester.status === "enabling"
-              ? ({ label: "Enabling…", run: null } as const)
+              ? ({ label: "Activating…", run: null } as const)
               : null;
   // Its own lock: one press asks the wallet once.
   const gateLock = useRef(false);
@@ -631,8 +638,8 @@ export function PerpsTicket({
       const r = await tester.enable();
       setResult(
         r.ok
-          ? { ok: true, text: "Trading enabled." }
-          : { ok: false, text: `Not enabled — ${withoutVenueName(r.error ?? "no reason given")}` }
+          ? { ok: true, text: "Trading activated." }
+          : { ok: false, text: `Not activated — ${withoutVenueName(r.error ?? "no reason given")}` }
       );
     } finally {
       gateLock.current = false;
@@ -643,7 +650,7 @@ export function PerpsTicket({
   // from the tester's source (the region fence: "Trading isn't available in
   // your region.") — the one line allowed there besides results.
   // When the fence starts refusing (or its line changes), an earlier result
-  // such as "Trading enabled." must not mask it: drop that result so the
+  // such as "Trading activated." must not mask it: drop that result so the
   // region line shows. Adjusted during render, keyed on the notice text.
   const notice = tester?.notice ?? null;
   const [seenNotice, setSeenNotice] = useState<string | null>(notice);
@@ -786,6 +793,7 @@ export function PerpsTicket({
             menu and can do nothing else; it renders nothing when execution is
             not flagged. The negative margin keeps this row the height it had,
             so nothing below it in the card moves. */}
+        {titleAction}
         <AccountMenu testnet={testnet} className="-my-1" />
       </div>
 
@@ -957,7 +965,7 @@ export function PerpsTicket({
               gate.run == null
                 ? "bg-[#232723] text-[#8b938b]"
                 : buy
-                  ? "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
+                  ? PLACE_ORDER_GREEN
                   : "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
             )}
           >
@@ -988,7 +996,7 @@ export function PerpsTicket({
             !sendable
               ? "bg-[#232723] text-[#8b938b]"
               : buy
-                ? "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
+                ? PLACE_ORDER_GREEN
                 : "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
           )}
         >

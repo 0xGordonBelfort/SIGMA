@@ -62,6 +62,10 @@ export interface TestnetAccount {
     at: number;
     /** Set when the order is a Take Profit or Stop Loss trigger. */
     trigger?: { kind: "tp" | "sl"; price: number } | null;
+    /** Only ever shrinks a position. */
+    reduceOnly?: boolean;
+    /** A position-level Take Profit / Stop Loss. */
+    positionTpsl?: boolean;
     /** A resting order's own Take Profit / Stop Loss, held until it fills. */
     attached?: { kind: "tp" | "sl"; price: number }[];
   }[];
@@ -131,6 +135,17 @@ export interface PlaceInput {
   stopLoss?: number;
 }
 
+/** A position's Take Profit and Stop Loss as the card's editor saves them. */
+export interface TpslLevels {
+  takeProfit: number | null;
+  stopLoss: number | null;
+}
+
+/** The ids of the trigger orders a position card showed: a Save replaces
+ *  only those (and the venue's position-level ones), never one the user has
+ *  not seen (hl/exec.ts PositionTpslInput.replace). */
+export type ShownTriggers = readonly number[];
+
 /** Where a signed-in tester's own trading stands. */
 export type TesterStatus =
   | "needs-sign-in"
@@ -164,6 +179,10 @@ export interface PerpsSource {
   refresh: () => void;
   place: (order: PlaceInput) => Promise<PerpsReply>;
   closeAll: () => Promise<PerpsReply>;
+  /** Set or clear one open position's Take Profit and Stop Loss (null =
+   *  none). Only the market and the two prices are sent: the position's
+   *  size and side are read at send time (hl/exec.ts setPositionTpsl). */
+  setTpsl: (coin: string, levels: TpslLevels, replace: ShownTriggers) => Promise<PerpsReply>;
   setLeverage: (coin: string, leverage: number) => Promise<{ ok: boolean; error?: string; unknown?: boolean }>;
   readLeverage: (coin: string) => Promise<number | null>;
   cancel: (coin: string, oid: number) => Promise<PerpsReply>;
@@ -220,10 +239,17 @@ export function useTestnet(active: boolean = true): PerpsSource {
     },
     /** Close every open position. Carries NO size, side or market: the
      *  server reads the positions itself and sends reduce-only orders for
-     *  them. `confirmed: true` is only ever sent from the position strip's
+     *  them. `confirmed: true` is only ever sent from the positions block's
      *  second ("Confirm close") press. */
     closeAll: async () => {
       const r = await post("close", { confirmed: true });
+      refresh();
+      return r;
+    },
+    /** A position's Take Profit / Stop Loss. `confirmed: true` is only ever
+     *  sent from a position card's Save. */
+    setTpsl: async (coin: string, levels: TpslLevels, replace: ShownTriggers) => {
+      const r = await post("tpsl", { coin, ...levels, replace: [...replace], confirmed: true });
       refresh();
       return r;
     },

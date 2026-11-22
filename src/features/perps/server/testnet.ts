@@ -35,7 +35,14 @@ export {
   errorMessage,
   buildOrders,
 } from "../hl/exec";
-export type { OrderInput, AttachedResult, OrderResult, CloseResult } from "../hl/exec";
+export type {
+  OrderInput,
+  AttachedResult,
+  OrderResult,
+  CloseResult,
+  PositionTpslInput,
+  PositionTpslResult,
+} from "../hl/exec";
 
 /** Why execution is unavailable, or null when every switch is on. */
 export function executionBlockedReason(): string | null {
@@ -58,8 +65,8 @@ export function executionBlockedReason(): string | null {
  *  constant or guessable body, so without this any other page open in the
  *  same browser could send one blind as a "simple" cross-site POST. Requiring
  *  a JSON content type forces a preflight (which no route answers), and a
- *  browser's Origin, when it sends one, must be this host. Used by all five
- *  write routes (order, cancel, close, kill, leverage). */
+ *  browser's Origin, when it sends one, must be this host. Used by all six
+ *  write routes (order, cancel, close, kill, leverage, tpsl). */
 export function fromThisApp(req: Request) {
   const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
   if (type !== "application/json") return false;
@@ -133,6 +140,7 @@ function ctx(): exec.ExecContext {
 // The same names and signatures the routes have always imported.
 export const placeOrder = (input: exec.OrderInput) => exec.placeOrder(ctx(), input);
 export const closeAllPositions = () => exec.closeAllPositions(ctx());
+export const setPositionTpsl = (input: exec.PositionTpslInput) => exec.setPositionTpsl(ctx(), input);
 export const accountLeverage = (coin: string) => exec.accountLeverage(ctx(), coin);
 export const setLeverage = (input: { coin: string; leverage: number }) => exec.setLeverage(ctx(), input);
 export const cancelOrder = (coin: string, oid: number) => exec.cancelOrder(ctx(), coin, oid);
