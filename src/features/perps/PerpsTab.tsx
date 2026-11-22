@@ -88,6 +88,13 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
+import {
+  getPerpsSidebar,
+  getPerpsSidebarServer,
+  registerPerpsShell,
+  subscribePerpsSidebar,
+} from "@/components/nav/perpsSidebar";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
@@ -103,7 +110,7 @@ import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
-import { useBook, useCandles, useContextStale, usePerpMarkets } from "./hooks";
+import { useBook, useCandles, useContextStale, useMainnetMarketContext, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
 import { OrderBook } from "./OrderBook";
 import {
@@ -125,7 +132,8 @@ import { COLUMN_CARD } from "./columnTheme";
 import { MAXAI_SUBSCRIPTION_NOTE_ID, MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
 import { useLivePrice, type LivePriceFeed } from "./useLivePrice";
-import { useTestnet, type Testnet, type TestnetAccount } from "./useTestnet";
+import { type Testnet, type TestnetAccount } from "./useTestnet";
+import { useActivePerps } from "./useActivePerps";
 
 const COIN_KEY = "sigma:perps:coin";
 /** The timeframe row: the venue's candle intervals, then LIVE. LIVE is not a
@@ -422,9 +430,35 @@ const NO_LIQUIDATIONS: ChartLiquidations = { clusters: null, estimated: true };
  *  real one on the day the tab is pointed at the other. */
 const CHART_NETWORK: "mainnet" | "testnet" = "testnet";
 
-export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean } = {}) {
+export function PerpsTab({
+  maxAiSubscribed = true,
+  marketListInShell = false,
+}: {
+  maxAiSubscribed?: boolean;
+  /** Mounted in the app shell (the Terminal's Perps tab): the market list is
+   *  shown in the left rail instead of a column here (perpsSidebar.ts), and
+   *  the chart and the right-hand column take the width. False (the preview,
+   *  which has no shell): the column, as before. */
+  marketListInShell?: boolean;
+} = {}) {
+  // The rail's slot for the market list, while the rail shows it. One
+  // MarketList either way: portalled there, or in the column here.
+  const railSlot = useSyncExternalStore(
+    subscribePerpsSidebar,
+    () => getPerpsSidebar().target,
+    () => getPerpsSidebarServer().target
+  );
+  // Only hand the list over when a rail is actually mounted to take it; a
+  // Terminal mounted without the shell keeps the column.
+  const railMounted = useSyncExternalStore(
+    subscribePerpsSidebar,
+    () => getPerpsSidebar().railMounted,
+    () => getPerpsSidebarServer().railMounted
+  );
+  const inRail = marketListInShell && railMounted;
+  useEffect(() => (inRail ? registerPerpsShell() : undefined), [inRail]);
   const { markets, state: marketsState, retry: retryMarkets, fetchedAt: marketsAt, failed: marketsFailed } = usePerpMarkets();
-  // The strip's four market figures are the venue's own, from the polled
+  // The strip's mark and 24h change are from the test network's polled
   // market context. When that has stopped answering they are still the last
   // ones read, so they are muted and tagged rather than left looking live.
   const contextStale = useContextStale(marketsAt, marketsFailed);
@@ -452,7 +486,9 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
           : { ...NO_LIQUIDATIONS, range: liquidations.range, onRange: liquidations.onRange },
     [liquidations, coin]
   );
-  const testnet = useTestnet();
+  // The tester's own account when signed in; the shared dev wallet only in a
+  // development build with nobody signed in (useActivePerps).
+  const testnet = useActivePerps();
   // The position strip under the chart is on screen exactly when this is
   // true (PositionStrip.tsx); the chart's floor below `lg` depends on it.
   const hasOpenPosition = (testnet.state.account?.positions.length ?? 0) > 0;
@@ -490,6 +526,9 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   }, []);
 
   const market = markets.find((m) => m.coin === coin) ?? null;
+  // The strip's four market cells are MAINNET's figures (read-only public
+  // info), matched by coin name. Everything else here is the test network.
+  const { ctx: mainnetCtx, stale: mainnetStale } = useMainnetMarketContext(coin);
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval);
   const book = useBook(coin);
   // The live price is NOT read in this body: it ticks up to ten times a
@@ -596,9 +635,9 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   const stripLead = (
     <div className="flex shrink-0 items-baseline gap-2.5">
       <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>
-      {/* The mark and the 24h change are from the same polled reply as the
-          four cells: when that reply is a kept one they are muted with them,
-          so the strip's largest figure does not go on reading as live. */}
+      {/* The mark and the 24h change are from the test network's polled
+          reply: when that reply is a kept one they are muted, so the strip's
+          largest figure does not go on reading as live. */}
       <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", contextStale && "text-[#8b938b]")}>
         {fmtPrice(market?.markPx)}
       </span>
@@ -616,21 +655,28 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
       </span>
       {/* Under the grid's breakpoint the market figures are one line that
           can scroll sideways, where a tag at its end could sit off screen.
-          There it closes this line instead, which never scrolls. */}
-      {contextStale && <StaleTag className="ml-auto text-[10px] lg:hidden" />}
+          There it closes this line instead, which never scrolls. From the
+          breakpoint up it is here only for the test-network read (the mark
+          and change on this line); mainnet's own tag is in the cells. */}
+      {(contextStale || mainnetStale) && (
+        <StaleTag className={cn("ml-auto text-[10px] lg:ml-0", !contextStale && "lg:hidden")} />
+      )}
     </div>
   );
-  // Each of the four is the venue's own figure for this market (oracle
-  // price, 24h notional, open interest as contracts × mark, hourly funding).
-  // One the venue left out of its reply is "—", never the 0 the models use.
-  const has = (field: PerpMarket["absent"][number]) => market !== null && !market.absent.includes(field);
-  const staleValue = contextStale ? "text-[#8b938b]" : undefined;
-  // From the breakpoint up only: under it the tag is on the lead line.
-  const staleTag = contextStale ? <StaleTag className="ml-1.5 max-lg:hidden" /> : null;
+  // Each of the four is mainnet's figure for this coin (oracle price, 24h
+  // notional, open interest as contracts × mark, hourly funding). A coin
+  // mainnet does not list, a read that never answered, or a field left out
+  // of the reply is "—" — never a test-network figure in its place.
+  const has = (field: PerpMarket["absent"][number]) => mainnetCtx !== null && !mainnetCtx.absent.includes(field);
+  const staleValue = mainnetStale ? "text-[#8b938b]" : undefined;
+  // From the breakpoint up only: under it the tag is on the lead line. It
+  // marks the four mainnet figures, so only the mainnet read going stale
+  // shows it; the test-network read has its own tag on the lead line.
+  const staleTag = mainnetStale ? <StaleTag className="ml-1.5 max-lg:hidden" /> : null;
   const marketCells = (
     <>
       <StripCell label="Oracle" valueClassName={staleValue}>
-        {has("oracle") ? fmtPrice(market?.oraclePx) : "—"}
+        {has("oracle") ? fmtPrice(mainnetCtx?.oraclePx) : "—"}
       </StripCell>
       {/* The tag closes the market figures. It sits in the last of them that
           is on screen: Funding, or 24h volume once Funding has given way. */}
@@ -639,22 +685,28 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
         valueClassName={staleValue}
         tag={staleTag && <span className={TAG_WHEN_FUNDING_DROPPED}>{staleTag}</span>}
       >
-        {has("volume") ? formatCompactUsd(market?.volume24h) : "—"}
+        {has("volume") ? formatCompactUsd(mainnetCtx?.volume24h) : "—"}
       </StripCell>
       {/* The two that give way, whole, so the other five always have a track
           wide enough for their figures: Open interest first, then Funding.
           By the room the cells actually have (STRIP_CELLS), and only from
           the grid's breakpoint up — under it nothing is dropped. */}
       <StripCell label="Open interest" className={DROP_FIRST} valueClassName={staleValue}>
-        {has("openInterest") ? formatCompactUsd(market?.openInterest) : "—"}
+        {has("openInterest") ? formatCompactUsd(mainnetCtx?.openInterest) : "—"}
       </StripCell>
       <StripCell label="Funding / h" className={DROP_SECOND} valueClassName={staleValue} tag={staleTag}>
-        {market && has("funding") ? `${market.funding >= 0 ? "+" : ""}${(market.funding * 100).toFixed(4)}%` : "—"}
+        {mainnetCtx && has("funding") ? `${mainnetCtx.funding >= 0 ? "+" : ""}${(mainnetCtx.funding * 100).toFixed(4)}%` : "—"}
       </StripCell>
     </>
   );
   const marketListCard = (
-    <section className={cn(CARD, "hidden min-h-0 p-2.5 lg:flex lg:flex-col")}>
+    <section
+      className={
+        inRail
+          ? "flex min-h-0 flex-1 flex-col"
+          : cn(CARD, "hidden min-h-0 p-2.5 lg:flex lg:flex-col")
+      }
+    >
       {marketsState === "error" ? (
         <div className="p-2">
           <p className="text-[12px] font-semibold">Couldn&apos;t reach the test network.</p>
@@ -688,6 +740,7 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
       onRetry={retry}
       demo={false}
     >
+      {inRail && railSlot && createPortal(marketListCard, railSlot)}
       {/* The top strip's PNL cell, the chart and the right-hand column are
           the readers of the live price, so the one <LiveFeed> wraps the tab's
           body and only what is written inline below re-renders when it
@@ -721,8 +774,15 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
             right-hand track is the 328px its cards always were; the column
             has no padding of its own from `lg`, so its cards' edges are the
             page's right edge and the row's top and bottom. */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[230px_minmax(0,1fr)_328px]">
-          {marketListCard}
+        <div
+          className={cn(
+            "grid min-h-0 flex-1 grid-cols-1 gap-3",
+            inRail
+              ? "lg:grid-cols-[minmax(0,1fr)_328px]"
+              : "lg:grid-cols-[230px_minmax(0,1fr)_328px]"
+          )}
+        >
+          {!inRail && marketListCard}
 
           {/* The chart and the right-hand column stay direct children of the
               grid. */}

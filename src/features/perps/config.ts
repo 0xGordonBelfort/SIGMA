@@ -3,6 +3,7 @@
 // Everything here is a build-time env check, same convention as
 // src/lib/demoMode.ts. With NEXT_PUBLIC_SIGMA_PERPS unset the Perps tab keeps
 // its "coming soon" placeholder and none of this module is rendered.
+import { parseRegionGate, type PerpsRegionGate } from "./eligibility";
 
 export const SIGMA_PERPS = process.env.NEXT_PUBLIC_SIGMA_PERPS === "1";
 
@@ -23,19 +24,71 @@ export const HL_ENDPOINTS = {
   ws: "wss://api.hyperliquid-testnet.xyz/ws",
 } as const;
 
-/** Region switch. DEFAULT BLOCKED: trading stays off for everyone until the
- *  region list is decided. Viewing markets is not gated. "open" turns the
- *  switch on for all regions; the per-country list is a production item. */
-export const PERPS_TRADING_REGION: "blocked" | "open" =
-  process.env.NEXT_PUBLIC_SIGMA_PERPS_REGION_GATE === "open" ? "open" : "blocked";
+/** Mainnet's PUBLIC info endpoint, for READ-ONLY market figures (the strip's
+ *  oracle, 24h volume, open interest and funding). Nothing that signs, sends
+ *  or could place an order may use this: execution stays on HL_ENDPOINTS,
+ *  and the mainnet refusal above is unchanged. */
+export const HL_MAINNET_INFO_URL = "https://api.hyperliquid.xyz/info";
+
+/** Region switch. DEFAULT BLOCKED (any unknown value too). Viewing markets is
+ *  never gated.
+ *   "geo"  — the runtime fence plus the Beta Whitelist, decided per request by
+ *            GET /api/perps/eligibility (eligibility.ts holds the list);
+ *   "open" — no fence in DEVELOPMENT only; a production build treats it as
+ *            "geo", so the fence is never silently skipped there. */
+export const PERPS_TRADING_REGION: PerpsRegionGate = parseRegionGate(
+  process.env.NEXT_PUBLIC_SIGMA_PERPS_REGION_GATE
+);
 
 /** SECOND FLAG, off by default: lets the order ticket send orders to
- *  Hyperliquid TESTNET through the server-held agent key. Needs SIGMA_PERPS,
- *  the region gate set to "open", and a development build as well — see
- *  server/testnet.ts `executionBlockedReason`. Automation stays dry-run
- *  whatever this is set to. */
+ *  Hyperliquid TESTNET. Needs SIGMA_PERPS and the region gate not "blocked".
+ *  Two paths sit behind it:
+ *   - each signed-in tester trades their OWN account, signed in their own
+ *     browser by an agent key that never leaves it (useTesterPerps.ts,
+ *     perTesterBlockedReason below) — production builds included;
+ *   - the shared server-held test wallet (server/testnet.ts), which also
+ *     needs a development build (`executionBlockedReason`) and is used only
+ *     when no tester is signed in.
+ *  Automation stays dry-run whatever this is set to. */
 export const PERPS_TESTNET_EXECUTION =
   process.env.NEXT_PUBLIC_SIGMA_PERPS_TESTNET_EXECUTION === "1";
+
+/** Why a tester's own trading is unavailable, or null when every build-time
+ *  switch is on. The same switches as the shared path minus its
+ *  development-build refusal: the tester path signs in the tester's browser,
+ *  on the test network only (hl/testnetClients.ts asserts it on every client).
+ *  With the gate on "geo" (or "open"), null here is not a yes: useTesterPerps
+ *  also asks /api/perps/eligibility (the fence and the Beta Whitelist) before
+ *  Enable and before every send. */
+export function perTesterBlockedReason(): string | null {
+  if (!SIGMA_PERPS) return "Perps is switched off.";
+  if (PERPS_NETWORK !== "testnet") return "Only the test network is allowed.";
+  if (!PERPS_TESTNET_EXECUTION) return "Testnet execution is switched off.";
+  if (PERPS_TRADING_REGION === "blocked") return "Trading is blocked by the region gate.";
+  return null;
+}
+
+// ── Per-tester signing ───────────────────────────────────────────────────────
+/** The two chain ids the tester's approvals may be signed under. */
+export const PERPS_SIGNATURE_CHAINS = {
+  /** Base — already one of Privy's configured chains. The current choice. */
+  base: "0x2105",
+  /** Arbitrum Sepolia — the one scripts/perps-testnet-setup.mjs has used. */
+  arbitrumSepolia: "0x66eee",
+} as const;
+/** The chain id the tester's embedded wallet signs approveAgent and
+ *  approveBuilderFee under (the EIP-712 domain chainId and the action's
+ *  signatureChainId). ONE constant; the signing bridge (hl/approvals.ts)
+ *  refuses any other. Whether the venue's test network accepts 0x2105 has not
+ *  been tried live yet. IF PRIVY REFUSES TO SIGN UNDER BASE, switch this one
+ *  line to PERPS_SIGNATURE_CHAINS.arbitrumSepolia — nothing else changes. */
+export const PERPS_SIGNATURE_CHAIN_ID = PERPS_SIGNATURE_CHAINS.base;
+/** How long a tester's agent stays approved. The venue allows up to 180 days. */
+export const PERPS_AGENT_TTL_DAYS = 30;
+/** Fixed agent slot names. The venue allows three named agents per account,
+ *  so a fourth device (or a cleared browser) takes over the oldest or expired
+ *  slot instead of failing. A slot's ADDRESS is new every time. */
+export const PERPS_AGENT_SLOTS = ["sigma-1", "sigma-2", "sigma-3"] as const;
 
 // ── Builder code ─────────────────────────────────────────────────────────────
 // Hyperliquid caps builder fees at 0.1% on perps (docs: Trading → Builder

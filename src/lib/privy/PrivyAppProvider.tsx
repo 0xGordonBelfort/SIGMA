@@ -70,6 +70,10 @@ import {
 } from "react";
 import type { Transaction } from "@solana/web3.js";
 import type { PrivyChainType } from "@/lib/wallets/chains";
+import type {
+  SignedTestnetApproval,
+  TestnetApprovalRequest,
+} from "@/features/perps/hl/approvals";
 
 const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
 
@@ -222,6 +226,16 @@ export type PrivySnapshot = {
    *  impossible on this path and verification moves AFTER the fact, in the
    *  watcher, exactly as it does for sponsored Solana. */
   sendEvmEoaTransaction: (args: EvmEoaSendArgs) => Promise<`0x${string}`>;
+  /** The ONLY typed-data signing the app is given, and it is not generic:
+   *  the embedded EOA (never a connected or smart wallet) signs a perps
+   *  TEST-network approveAgent or approveBuilderFee that
+   *  features/perps/hl/approvals.ts builds and asserts field by field. Any
+   *  other typed data is refused before the wallet sees it. Privy's
+   *  confirmation modal stays on. Do not add a generic signTypedData here. */
+  signHyperliquidTestnetApproval: (args: {
+    address: string;
+    request: TestnetApprovalRequest;
+  }) => Promise<SignedTestnetApproval>;
   /** False when no smart wallet is provisioned; the EVM path checks this. */
   smartWalletReady: boolean;
 };
@@ -248,6 +262,7 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   signAndSendSolanaTransaction: SDK_NOT_MOUNTED,
   sendEvmSmartWalletTransaction: SDK_NOT_MOUNTED,
   sendEvmEoaTransaction: SDK_NOT_MOUNTED,
+  signHyperliquidTestnetApproval: SDK_NOT_MOUNTED,
   smartWalletReady: false,
 };
 

@@ -112,6 +112,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   CandlestickChart,
+  ArrowLeft,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
@@ -130,6 +131,14 @@ import {
 import { cn } from "@/lib/utils";
 import { MAX_AI_CHART_VIEW } from "@/features/max-ai/flags";
 import { useTerminalMode } from "./TerminalModeContext";
+import {
+  getPerpsSidebar,
+  getPerpsSidebarServer,
+  registerPerpsRail,
+  setPerpsRailView,
+  setPerpsSidebarTarget,
+  subscribePerpsSidebar,
+} from "./perpsSidebar";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
 
 interface LeftSidebarProps {
@@ -356,8 +365,36 @@ export function LeftSidebar({
   );
   // The user's choice wins; with none, the viewport decides exactly as before
   // (<=1440 collapsed, above it the full rail).
-  const navCollapsed = navChoice ?? !navWide;
-  const toggleNavPinned = () => setNavChoice(!navCollapsed);
+  // PERPS MODE (perpsSidebar.ts): while the Terminal's Perps tab is on
+  // screen the rail runs its own three views and the persisted choice above is
+  // neither read nor written, so leaving Perps puts the rail back as it was.
+  const perps = useSyncExternalStore(
+    subscribePerpsSidebar,
+    getPerpsSidebar,
+    getPerpsSidebarServer
+  );
+  // Tells a shell-mounted Perps tab there is a rail to take its market list.
+  useEffect(() => registerPerpsRail(), []);
+  const perpsMarkets = perps.active && perps.view === "markets";
+  const navCollapsed = perps.active
+    ? perps.view === "collapsed"
+    : (navChoice ?? !navWide);
+  // On Perps the one button is a two-way toggle: Navigation (market list →
+  // Sigma nav), collapse (Sigma nav → icons), and expand goes back to the
+  // market list.
+  const toggleNavPinned = () => {
+    if (!perps.active) setNavChoice(!navCollapsed);
+    else
+      setPerpsRailView(
+        perps.view === "markets" ? "nav" : perps.view === "nav" ? "collapsed" : "markets"
+      );
+  };
+  // The collapsed footer's "+" expands to CREATE, so on Perps it opens the
+  // Sigma nav rather than the market list.
+  const expandToCreate = () => {
+    if (perps.active) setPerpsRailView("nav");
+    else setNavChoice(false);
+  };
   // SCRUNCH ORDER (founder correction 2026-10-23): "left nav collapses to
   // icon-only first, then the docking station collapses, leaving only the
   // center column." By width alone that holds — the rail goes icon-only at
@@ -557,15 +594,38 @@ export function LeftSidebar({
           it was laptop-only). Same button, same behaviour, same persistence:
           the only change is that it renders above 1440 too, where the rail
           could previously never be collapsed by hand. */}
+      {/* On Perps with the market list showing, the same button reads
+          "Navigation" with a left arrow and flips the rail to the Sigma nav. */}
       <button
         type="button"
         onClick={toggleNavPinned}
-        aria-label={navCollapsed ? "Expand navigation" : "Collapse navigation"}
-        title={navCollapsed ? "Expand navigation" : "Collapse navigation"}
-        className="absolute right-1.5 top-1.5 z-20 inline-flex h-7 w-7 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
+        aria-label={perpsMarkets ? "Navigation" : navCollapsed ? "Expand navigation" : "Collapse navigation"}
+        title={perpsMarkets ? "Navigation" : navCollapsed ? "Expand navigation" : "Collapse navigation"}
+        className={cn(
+          "absolute right-1.5 top-1.5 z-20 inline-flex h-7 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95",
+          perpsMarkets ? "gap-1.5 px-2 text-[12px] font-semibold" : "w-7"
+        )}
       >
-        {navCollapsed ? <ChevronsRight size={14} /> : <ChevronsLeft size={14} />}
+        {perpsMarkets ? (
+          <>
+            <ArrowLeft size={14} />
+            <span>Navigation</span>
+          </>
+        ) : navCollapsed ? (
+          <ChevronsRight size={14} />
+        ) : (
+          <ChevronsLeft size={14} />
+        )}
       </button>
+      {perpsMarkets ? (
+        // The Perps tab portals its market list in here (one instance; the
+        // tab owns its state). It fills the rail: no header, no footer.
+        <div
+          ref={setPerpsSidebarTarget}
+          className="flex min-h-0 flex-1 flex-col px-2 pb-3 pt-10"
+        />
+      ) : (
+      <>
       {/* ── FIXED HEADER — identity tile ──────────────────────────── */}
       <div
         className={cn(
@@ -876,6 +936,8 @@ export function LeftSidebar({
           })}
         </div>
       </nav>
+      </>
+      )}
 
       {/* Max AI modal — portals to <body> so it sits above this
           sidebar and any other surface. */}
@@ -911,6 +973,7 @@ export function LeftSidebar({
           The full-page reload on `onSwitched` is what every Sigma
           surface does after a linked-account switch — server
           components re-fetch with the new session cookies. */}
+      {!perpsMarkets && (
       <div className="shrink-0 px-3 pt-3 pb-4 border-t border-ink-700/60">
         {navCollapsed ? (
           // Collapsed footer: one green "+" that EXPANDS the rail (creating
@@ -921,7 +984,7 @@ export function LeftSidebar({
           <div className="flex flex-col items-center">
             <button
               type="button"
-              onClick={toggleNavPinned}
+              onClick={expandToCreate}
               aria-label="Expand navigation to create"
               title="Create — expands navigation"
               className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-green-400 text-black transition hover:bg-green-300 active:scale-95"
@@ -1016,6 +1079,7 @@ export function LeftSidebar({
         </>
         )}
       </div>
+      )}
     </aside>
   );
 }

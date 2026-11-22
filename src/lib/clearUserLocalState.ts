@@ -34,6 +34,8 @@
 // mid-demo sign-out or account switch; each note records who typed it
 // instead. Do not widen PREFIX to "sigma" without carving them out.
 
+import { clearAgents } from "@/features/perps/client/agentStore";
+
 const PREFIX = "sigma:";
 
 function sweep(store: Storage): number {
@@ -67,5 +69,9 @@ export function clearUserLocalState(): number {
   } catch {
     /* ditto */
   }
+  // Perps agent keys live in IndexedDB, not storage: a key left behind would
+  // let the next person here trade the last tester's test account. Async and
+  // best effort (the perps hook also clears its tester's key on sign-out).
+  void clearAgents().catch(() => {});
   return removed;
 }

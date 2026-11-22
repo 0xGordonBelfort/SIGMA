@@ -1,7 +1,7 @@
 // Hyperliquid public market data (the `info` endpoint). READ-ONLY: no wallet,
 // no key, no signature. Nothing in this file can place or cancel an order.
 import type { Bar } from "@/features/max-ai/types";
-import { HL_ENDPOINTS } from "../config";
+import { HL_ENDPOINTS, HL_MAINNET_INFO_URL } from "../config";
 
 export const INTERVALS = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"] as const;
 export type Interval = (typeof INTERVALS)[number];
@@ -136,6 +136,64 @@ export async function fetchMarkets(signal?: AbortSignal): Promise<PerpMarket[]> 
     });
   });
   return out.sort((a, b) => b.volume24h - a.volume24h);
+}
+
+// ── Mainnet market context, READ-ONLY ───────────────────────────────────────
+// The strip's four market figures (oracle, 24h volume, open interest,
+// funding) are mainnet's, read from its PUBLIC info endpoint: one unsigned
+// POST of {"type":"metaAndAssetCtxs"}, no key, no wallet, no user data. This
+// is the only request that goes to mainnet; nothing here can sign, send or
+// place anything, and execution stays on the test network.
+
+/** One mainnet market's four strip figures, keyed by coin NAME (the asset
+ *  indexes differ between networks). Same units as PerpMarket. */
+export interface MainnetMarketContext {
+  oraclePx: number;
+  /** 24h notional volume, USD. */
+  volume24h: number;
+  /** Open interest in USD (contracts × mainnet mark). */
+  openInterest: number;
+  /** Hourly funding rate as a fraction. */
+  funding: number;
+  /** Fields mainnet did not send as a number; the strip prints "—" for them. */
+  absent: PerpMarket["absent"];
+}
+
+export async function fetchMainnetMarketContext(
+  signal?: AbortSignal
+): Promise<ReadonlyMap<string, MainnetMarketContext>> {
+  const res = await fetch(HL_MAINNET_INFO_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ type: "metaAndAssetCtxs" }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`HL_MAINNET_INFO_${res.status}`);
+  const [meta, ctxs] = (await res.json()) as [RawMeta, RawCtx[]];
+  if (!Array.isArray(meta?.universe) || !Array.isArray(ctxs)) throw new Error("HL_MAINNET_INFO_SHAPE");
+  const out = new Map<string, MainnetMarketContext>();
+  meta.universe.forEach((u, i) => {
+    const c = ctxs[i];
+    if (!c || u.isDelisted) return;
+    const absent: PerpMarket["absent"][number][] = [];
+    const oracle = numOrNull(c.oraclePx);
+    const volume = numOrNull(c.dayNtlVlm);
+    const oi = numOrNull(c.openInterest);
+    const mark = numOrNull(c.markPx);
+    const funding = numOrNull(c.funding);
+    if (oracle === null || oracle <= 0) absent.push("oracle");
+    if (volume === null) absent.push("volume");
+    if (oi === null || mark === null || mark <= 0) absent.push("openInterest");
+    if (funding === null) absent.push("funding");
+    out.set(u.name, {
+      oraclePx: oracle ?? 0,
+      volume24h: volume ?? 0,
+      openInterest: oi !== null && mark !== null ? oi * mark : 0,
+      funding: funding ?? 0,
+      absent,
+    });
+  });
+  return out;
 }
 
 const parseTiers = (t: RawMarginTable | null | undefined) =>

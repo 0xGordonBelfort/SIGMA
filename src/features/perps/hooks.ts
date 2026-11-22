@@ -7,8 +7,10 @@ import {
   candleToBar,
   fetchBook,
   fetchCandles,
+  fetchMainnetMarketContext,
   fetchMarkets,
   parseBook,
+  type MainnetMarketContext,
   type Book,
   type Interval,
   type PerpMarket,
@@ -114,6 +116,73 @@ export function useContextStale(fetchedAt: number | null, failed: boolean, maxAg
 export function useMarketContextStale(maxAgeMs = 30_000): boolean {
   const read = useSyncExternalStore(subscribeContextRead, readContextRead, contextReadOnServer);
   return useContextStale(read.fetchedAt, read.failed, maxAgeMs);
+}
+
+// ── Mainnet market context (read-only) ──────────────────────────────────────
+// One module-level poller, however many components read it: started by the
+// first subscriber, stopped by the last, on the same cadence as the test
+// network's context. A failed refresh keeps the last good figures and is
+// flagged, exactly like the test network's read.
+interface MainnetContextRead {
+  byCoin: ReadonlyMap<string, MainnetMarketContext> | null;
+  fetchedAt: number | null;
+  failed: boolean;
+}
+const MAINNET_POLL_MS = 5000;
+const NO_MAINNET_READ: MainnetContextRead = { byCoin: null, fetchedAt: null, failed: false };
+let mainnetRead: MainnetContextRead = NO_MAINNET_READ;
+const mainnetListeners = new Set<() => void>();
+let mainnetStop: (() => void) | null = null;
+function publishMainnetRead(next: MainnetContextRead) {
+  mainnetRead = next;
+  mainnetListeners.forEach((fn) => fn());
+}
+function startMainnetPoll() {
+  const ctl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const load = async () => {
+    try {
+      const byCoin = await fetchMainnetMarketContext(ctl.signal);
+      if (ctl.signal.aborted) return;
+      publishMainnetRead({ byCoin, fetchedAt: Date.now(), failed: false });
+    } catch {
+      if (ctl.signal.aborted) return;
+      publishMainnetRead({ ...mainnetRead, failed: true });
+    }
+    if (!ctl.signal.aborted) timer = setTimeout(load, MAINNET_POLL_MS);
+  };
+  load();
+  return () => {
+    ctl.abort();
+    clearTimeout(timer);
+  };
+}
+const subscribeMainnetRead = (onChange: () => void) => {
+  mainnetListeners.add(onChange);
+  if (mainnetListeners.size === 1 && !mainnetStop) mainnetStop = startMainnetPoll();
+  return () => {
+    mainnetListeners.delete(onChange);
+    if (mainnetListeners.size === 0 && mainnetStop) {
+      mainnetStop();
+      mainnetStop = null;
+      // Nothing is polling: a reader mounted later starts from no read
+      // rather than finding old figures and calling them current.
+      mainnetRead = NO_MAINNET_READ;
+    }
+  };
+};
+const readMainnetRead = () => mainnetRead;
+const mainnetReadOnServer = () => NO_MAINNET_READ;
+
+/** Mainnet's oracle, 24h volume, open interest and funding for `coin`,
+ *  matched by coin name, from the public info endpoint (read-only). `ctx` is
+ *  null when mainnet has no such market or has never answered — the strip
+ *  then prints "—", never a test-network figure. `stale` as useContextStale. */
+export function useMainnetMarketContext(coin: string | null) {
+  const read = useSyncExternalStore(subscribeMainnetRead, readMainnetRead, mainnetReadOnServer);
+  const stale = useContextStale(read.fetchedAt, read.failed);
+  const ctx = coin && read.byCoin ? (read.byCoin.get(coin) ?? null) : null;
+  return { ctx, stale, fetchedAt: read.fetchedAt };
 }
 
 const EMPTY_BARS: Bar[] = [];

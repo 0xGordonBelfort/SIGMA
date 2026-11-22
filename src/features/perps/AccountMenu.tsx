@@ -156,7 +156,7 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
   // opens, and the two states its glyphs stand for.
   const name = [
     "Orders and trading controls",
-    state.halted ? "Trading is halted" : "",
+    state.halted ? (testnet.tester ? "Trading is halted here" : "Trading is halted") : "",
     unseen ? "The last halt, resume or cancel did not fully go through" : "",
   ]
     .filter(Boolean)

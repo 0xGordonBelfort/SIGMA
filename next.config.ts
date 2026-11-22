@@ -120,6 +120,11 @@ const connectSrc = [
   "https://base.drpc.org",
   "https://bsc-rpc.publicnode.com",
   "https://rpc.hyperliquid.xyz",
+  // Perps: the test network (info + its websocket) and mainnet's public
+  // info endpoint, read-only, for the strip's market figures.
+  "https://api.hyperliquid-testnet.xyz",
+  "wss://api.hyperliquid-testnet.xyz/ws",
+  "https://api.hyperliquid.xyz",
   // Privy auth + embedded wallets, and the WalletConnect relay Privy uses.
   "https://auth.privy.io",
   "https://*.privy.io",

@@ -72,6 +72,13 @@ import { base, bsc, mainnet, hyperEvm } from "viem/chains";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { SOLANA_NETWORK, SOLANA_RPC_URL, SOLANA_WS_URL } from "@/lib/solanaConfig";
 import { createClient } from "@/lib/supabase/client";
+import {
+  assertTestnetApprovalTypedData,
+  buildTestnetApproval,
+  checkedSignature,
+  type SignedTestnetApproval,
+  type TestnetApprovalRequest,
+} from "@/features/perps/hl/approvals";
 import type {
   EvmEoaSendArgs,
   EvmSmartWalletSendArgs,
@@ -116,6 +123,14 @@ type PrivySdk = {
       },
       opts?: { sponsor?: boolean; address?: string }
     ) => Promise<{ hash: `0x${string}` }>;
+  };
+  /** EIP-712 signing by the embedded wallet. Reached ONLY through the narrow
+   *  perps test-network approval bridge below; never exported generically. */
+  useSignTypedData?: () => {
+    signTypedData: (
+      input: unknown,
+      opts?: { address?: string; uiOptions?: { showWalletUIs?: boolean } }
+    ) => Promise<{ signature: string }>;
   };
 };
 
@@ -483,6 +498,16 @@ function SnapshotPublisher({
       },
     }));
   const { sendTransaction: sendEvmTx } = useSendTx();
+  // Typed-data signing, held for the perps approval bridge ONLY (see
+  // stableSignHyperliquidTestnetApproval). Stubbed like the send above.
+  const useSignTyped =
+    sdk.useSignTypedData ??
+    (() => ({
+      signTypedData: async () => {
+        throw new Error("EVM_SIGN_TYPED_UNAVAILABLE — SDK has no useSignTypedData");
+      },
+    }));
+  const { signTypedData: evmSignTyped } = useSignTyped();
 
   const signRef = useRef({
     solSign,
@@ -491,6 +516,8 @@ function SnapshotPublisher({
     getClientForChain,
     solanaWallets,
     sendEvmTx,
+    evmSignTyped,
+    wallets,
   });
   signRef.current = {
     solSign,
@@ -499,6 +526,8 @@ function SnapshotPublisher({
     getClientForChain,
     solanaWallets,
     sendEvmTx,
+    evmSignTyped,
+    wallets,
   };
 
   /** Resolve the caller's named wallet, or refuse. Never fall back to [0]:
@@ -583,6 +612,44 @@ function SnapshotPublisher({
     []
   );
 
+  // PERPS TEST-NETWORK APPROVALS — the only EIP-712 signing in the app, and
+  // deliberately not generic. The caller names a request kind; the typed data
+  // is BUILT here (features/perps/hl/approvals.ts), asserted again field by
+  // field (domain, chain id, primary type, "Testnet", builder, fee ceiling,
+  // agent slot and expiry), signed by the EMBEDDED EOA only, and the
+  // signature must recover to that EOA. Privy's confirmation modal stays ON.
+  const stableSignHyperliquidTestnetApproval = useCallback(
+    async ({
+      address,
+      request,
+    }: {
+      address: string;
+      request: TestnetApprovalRequest;
+    }): Promise<SignedTestnetApproval> => {
+      const master = address.toLowerCase();
+      const embedded = (signRef.current.wallets ?? []).find(
+        (w) =>
+          w.address.toLowerCase() === master &&
+          (w.walletClientType === "privy" || w.walletClientType === "privy-v2")
+      );
+      if (!embedded) {
+        throw new Error("EVM_EMBEDDED_WALLET_NOT_FOUND — only the embedded wallet can approve");
+      }
+      const { action, typedData } = buildTestnetApproval(request);
+      assertTestnetApprovalTypedData(typedData, action);
+      const { signature } = await signRef.current.evmSignTyped(typedData, {
+        address: embedded.address,
+        uiOptions: { showWalletUIs: true },
+      });
+      return {
+        action,
+        signature: await checkedSignature(typedData, signature, master),
+        nonce: action.nonce,
+      };
+    },
+    []
+  );
+
   const stableSendEvmSmartWalletTransaction = useCallback(
     async ({
       evmChainId,
@@ -657,6 +724,7 @@ function SnapshotPublisher({
       signAndSendSolanaTransaction: stableSignAndSendSolanaTransaction,
       sendEvmSmartWalletTransaction: stableSendEvmSmartWalletTransaction,
       sendEvmEoaTransaction: stableSendEvmEoaTransaction,
+      signHyperliquidTestnetApproval: stableSignHyperliquidTestnetApproval,
       smartWalletReady: !!smartWalletClient,
     });
   });
