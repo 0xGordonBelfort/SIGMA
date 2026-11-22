@@ -802,13 +802,16 @@ export function PerpsTab({
                   scroll window. While a position is open the chart therefore
                   gives up one strip line and the gap (about 50 + 12, plus a scrollbar
                   where the browser draws one): the middle
-                  column keeps its 360px and the ticket keeps its height. */}
+                  column keeps its 360px and the ticket keeps its height.
+                  From `lg` up the chart's floor drops to 280px while a
+                  position is open, so two position lines with room between
+                  them fit without pushing the page past the window. */}
               <section
                 className={cn(
                   CARD,
                   "flex min-w-0 flex-col gap-2 p-3",
                   hasOpenPosition
-                    ? "min-h-[287px] flex-[1_0_287px] lg:min-h-[360px] lg:flex-[1_0_360px]"
+                    ? "min-h-[287px] flex-[1_0_287px] lg:min-h-[280px] lg:flex-[1_0_280px]"
                     : "min-h-[360px] flex-[1_0_360px]"
                 )}
               >

@@ -20,7 +20,7 @@
 // cool-down after the reply, burst clicks and key auto-repeat dropped. It
 // sends no size, side or market — the server reads the positions itself and
 // closes them reduce-only (server/testnet.ts closeAllPositions).
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
@@ -83,7 +83,7 @@ function Cell({
         {label}
         {note}
       </dt>
-      <dd className={cn("text-[11px] font-bold tabular-nums text-white", className)}>{children}</dd>
+      <dd className={cn("mt-0.5 text-[11px] font-bold leading-4 tabular-nums text-white", className)}>{children}</dd>
     </div>
   );
 }
@@ -120,7 +120,6 @@ function PositionLine({ p, liveMark }: { p: TestnetPosition; liveMark: number | 
           {long ? "Long" : "Short"}
         </span>
       </Cell>
-      <Cell label="Size">{abs.toLocaleString("en-US", { maximumFractionDigits: 8 })}</Cell>
       <Cell label="Entry">{price(p.entryPx)}</Cell>
       <Cell label="Mark">{price(mark)}</Cell>
       <Cell
@@ -136,6 +135,9 @@ function PositionLine({ p, liveMark }: { p: TestnetPosition; liveMark: number | 
       {/* What a trader reads first ends here; the three after it are the
           ones that scroll at the 541px middle column. */}
       <Cell label="Value">{usd(value)}</Cell>
+      {/* Size after Value: at the narrow middle column the line shows
+          Position, Entry, Mark, PNL, Liq. and Value before it scrolls. */}
+      <Cell label="Size">{abs.toLocaleString("en-US", { maximumFractionDigits: 8 })}</Cell>
       <Cell
         label="Margin"
         note={leverage ? <span className="tabular-nums text-[#c9d1c9]"> {leverage}</span> : undefined}
@@ -255,14 +257,21 @@ export function PositionStrip({
           and scrolls here, never in the page. */}
       <div className="overflow-x-auto overscroll-x-contain [scrollbar-width:thin]">
         <div className="flex w-max min-w-full items-stretch">
-          <div className="grid flex-1 grid-cols-[repeat(9,max-content)] items-center gap-x-1.5 gap-y-1.5 whitespace-nowrap py-2 pl-3 pr-2">
-            {positions.map((p) => (
-              <PositionLine key={p.coin} p={p} liveMark={p.coin === coin ? liveMark : null} />
+          {/* Room to read (founder, 2026-11-22): wider column gaps so Entry,
+              Mark, PNL, Liq. and Value never touch, more padding round the
+              line, and between two positions a hairline with space either
+              side of it. */}
+          <div className="grid flex-1 grid-cols-[repeat(9,max-content)] items-center gap-x-4 gap-y-2.5 whitespace-nowrap py-3 pl-4 pr-3">
+            {positions.map((p, i) => (
+              <Fragment key={p.coin}>
+                {i > 0 && <div aria-hidden className="col-span-full h-px bg-[#232723]" />}
+                <PositionLine p={p} liveMark={p.coin === coin ? liveMark : null} />
+              </Fragment>
             ))}
           </div>
           {/* Pinned to the card's right edge with the card's colour behind
               it, so figures scroll under it and not through it. */}
-          <div className="sticky right-0 flex shrink-0 items-center gap-2 border-l border-[#232723] bg-[#151815] px-1.5">
+          <div className="sticky right-0 flex shrink-0 items-center gap-2 border-l border-[#232723] bg-[#151815] px-3">
             {/* From `sm` up the result sits here, over the figures' right
                 end. On a phone that would leave no figures on screen, so
                 there it is the line under the strip instead (below). */}
