@@ -270,21 +270,25 @@ model User {
   xAccountLink        XAccountLink?
 
   // ── Tester programme back-relations ──
-  testerWhitelistEntry TesterWhitelist[]      @relation("TesterWhitelistUser")
-  testerWhitelistAdded TesterWhitelist[]      @relation("TesterWhitelistAddedBy")
-  testerFundingsSent   TesterFunding[]        @relation("TesterFundingSentBy")
-  testerReports        TesterReport[]         @relation("TesterReportReporter")
+  testerWhitelistEntry       TesterWhitelist[]       @relation("TesterWhitelistUser")
+  testerWhitelistAdded       TesterWhitelist[]       @relation("TesterWhitelistAddedBy")
+  testerFundingsSent         TesterFunding[]         @relation("TesterFundingSentBy")
+  testerReports              TesterReport[]          @relation("TesterReportReporter")
+  // Perps beta whitelist (prisma/sql/2026-11-22-perps-builder-whitelist.sql,
+  // NOT applied yet): the entry for this account, and the entries it added.
+  perpsBuilderWhitelist      PerpsBuilderWhitelist?  @relation("PerpsBuilderWhitelisted")
+  perpsBuilderWhitelistAdded PerpsBuilderWhitelist[] @relation("PerpsBuilderWhitelistAdder")
   // Launches whose Whitelist-Only Bonding Curve this user is allowed to
   // buy on. Resolved from the creator's @handle list at creation time.
-  whitelistedLaunches  LaunchWhitelistEntry[] @relation("WhitelistedLaunches")
+  whitelistedLaunches        LaunchWhitelistEntry[]  @relation("WhitelistedLaunches")
   // Token-gated communities this user has joined.
-  communityMemberships CommunityMembership[]
+  communityMemberships       CommunityMembership[]
   // Frats (creator-owned team spaces) this user founded / belongs to,
   // plus their server-persisted room-chat messages. Vision 2026-08-27.
-  fratsFounded         Frat[]                 @relation("FratsFounded")
-  fratMemberships      FratMember[]           @relation("FratMemberships")
-  roomMessages         RoomMessage[]          @relation("RoomMessages")
-  roomBans             RoomBan[]              @relation("RoomBans")
+  fratsFounded               Frat[]                  @relation("FratsFounded")
+  fratMemberships            FratMember[]            @relation("FratMemberships")
+  roomMessages               RoomMessage[]           @relation("RoomMessages")
+  roomBans                   RoomBan[]               @relation("RoomBans")
 
   // 📣 Callouts — calls this user made + the Diamond-Point rewards
   // they earned (base + multiplier bonuses). See Callout +
@@ -4475,6 +4479,30 @@ model TesterWhitelist {
 
   @@index([active])
   @@index([userId])
+}
+
+/// Perps beta whitelist (founder 2026-11-22). A Sigma account (by platform
+/// @handle) allowed to trade on the test network past the region fence.
+/// SQL: prisma/sql/2026-11-22-perps-builder-whitelist.sql — NOT APPLIED until
+/// the founder says so; every reader in src/lib/perps/builderWhitelist.ts
+/// treats a missing table as "nobody is whitelisted" (fail closed).
+/// The gate is keyed on userId; evmAddress is a display/audit snapshot of the
+/// Privy embedded EOA. Removal is a soft revoke (active = false), never DELETE.
+model PerpsBuilderWhitelist {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  user       User     @relation("PerpsBuilderWhitelisted", fields: [userId], references: [id], onDelete: Cascade)
+  /// The @handle as resolved when added (display only; the user may rename).
+  username   String
+  /// Lowercase embedded EVM address, or null while the user has no wallet yet.
+  evmAddress String?
+  active     Boolean  @default(true)
+  addedById  String?
+  addedBy    User?    @relation("PerpsBuilderWhitelistAdder", fields: [addedById], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@index([evmAddress])
 }
 
 /// One record per test-SOL disbursement. Written ONLY after a signature is

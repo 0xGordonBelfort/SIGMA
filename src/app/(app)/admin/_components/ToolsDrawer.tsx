@@ -24,6 +24,7 @@ import {
   ChevronDown,
   Pickaxe,
   Search,
+  ShieldCheck,
   Sparkles,
   Tag,
   TicketPercent,
@@ -40,6 +41,7 @@ import { OrgDiscountCodeManager } from "../OrgDiscountCodeManager";
 import { MerchManager } from "../MerchManager";
 import { UserManager } from "../UserManager";
 import { GrindAddressesPanel } from "../GrindAddressesPanel";
+import { BetaWhitelistManager } from "../BetaWhitelistManager";
 
 export interface ToolsDrawerProps {
   open: boolean;
@@ -95,6 +97,12 @@ const SECTIONS: ToolSection[] = [
     label: "Merch Catalog",
     icon: <Sparkles size={13} />,
     render: () => <MerchManager />,
+  },
+  {
+    id: "beta-whitelist",
+    label: "Beta Whitelist",
+    icon: <ShieldCheck size={13} />,
+    render: () => <BetaWhitelistManager />,
   },
 ];
 

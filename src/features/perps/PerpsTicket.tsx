@@ -639,6 +639,19 @@ export function PerpsTicket({
     }
   };
   const exec = testnet.state;
+  // The result line: the last action's result, or with none a settled refusal
+  // from the tester's source (the region fence: "Trading isn't available in
+  // your region.") — the one line allowed there besides results.
+  // When the fence starts refusing (or its line changes), an earlier result
+  // such as "Trading enabled." must not mask it: drop that result so the
+  // region line shows. Adjusted during render, keyed on the notice text.
+  const notice = tester?.notice ?? null;
+  const [seenNotice, setSeenNotice] = useState<string | null>(notice);
+  if (seenNotice !== notice) {
+    setSeenNotice(notice);
+    if (notice) setResult(null);
+  }
+  const line = result ?? (notice ? { ok: false, text: notice } : null);
   const canSend = exec.enabled && !exec.halted;
   const set = (patch: Partial<TicketFields>) => onTicket({ ...ticket, ...patch });
   const { draft, check } = analysis;
@@ -1044,16 +1057,19 @@ export function PerpsTicket({
         })}
       </div>
       </div>
-      {result && (
+      {/* The last action's result; with none, a settled refusal from the
+          tester's source (the region fence: "Trading isn't available in your
+          region."), the one line allowed here besides results. */}
+      {line && (
         <p
           role="status"
           // The tab draws this line cut to one line from its grid's
           // breakpoint up; the title carries the whole sentence there for a
           // reader who cannot hover it open.
-          title={result.text}
-          className={cn("mt-2 text-[12px] font-semibold", result.ok ? "text-white" : "text-[#fb7185]")}
+          title={line.text}
+          className={cn("mt-2 text-[12px] font-semibold", line.ok ? "text-white" : "text-[#fb7185]")}
         >
-          {result.text}
+          {line.text}
         </p>
       )}
       {/* NO CAPTION HERE. Nothing is written under the Place Order button or the

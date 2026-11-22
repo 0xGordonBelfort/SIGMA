@@ -14,7 +14,11 @@
 //   - "Enable trading" asks the tester's wallet for the two approvals
 //     (builder fee, then this browser's agent) through the narrow bridge
 //     (hl/approvals.ts) — Privy's confirmation modal shows for each;
-//   - the halt is this tester's, in this browser, in every tab.
+//   - the halt is this tester's, in this browser, in every tab;
+//   - the region fence and the Beta Whitelist (GET /api/perps/eligibility)
+//     are asked before Enable (always fresh) and before every send (an
+//     answer at most 30 s old). A refusal leaves Place Order disabled with
+//     the one result line "Trading isn't available in your region.".
 // Nothing here reads storage, the clock or the window during render: all of
 // that happens in effects and handlers, and render reads state only.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -26,9 +30,11 @@ import {
   BUILDER_ADDRESS,
   BUILDER_FEE_TENTHS_BP,
   PERPS_AGENT_TTL_DAYS,
+  PERPS_SIGNATURE_CHAIN_ID,
   PERPS_TESTNET_EXECUTION,
   perTesterBlockedReason,
 } from "./config";
+import type { Eligibility, EligibilityReason } from "./eligibility";
 import * as exec from "./hl/exec";
 import { agentExchange, postTestnetApproval, testnetInfo } from "./hl/testnetClients";
 import {
@@ -98,6 +104,68 @@ const NO_READS: Reads = {
 const AGENT_READ_FAILURES = 2;
 const UNREACHABLE = "Couldn't reach the test network. Try again.";
 
+// ── Eligibility (the region fence + the Beta Whitelist) ─────────────────────
+/** The longest a send trusts an earlier answer. Enable always asks afresh. */
+const ELIGIBILITY_TTL_MS = 30_000;
+const REGION_LINE = "Trading isn't available in your region.";
+const ELIGIBILITY_FAILED = "Couldn't check eligibility. Try again.";
+/** What this hook knows of the server's answer, for the session it asked
+ *  about ("failed" = the request itself failed: fail closed, never cached). */
+type EligibilityState = { key: string; allowed: boolean; reason: EligibilityReason | "failed" };
+
+function eligibilityError(e: EligibilityState): string {
+  if (e.reason === "signed-out") return "Not signed in.";
+  if (e.reason === "failed") return ELIGIBILITY_FAILED;
+  return REGION_LINE;
+}
+
+// ── The wallet, as Enable meets it ──────────────────────────────────────────
+/** How long Enable waits for the embedded wallet (or the wallet SDK) to come
+ *  up after sign-in before saying so, and how long the ticket shows
+ *  "Checking…" rather than "No wallet on this account yet." */
+const WALLET_WAIT_MS = 6_000;
+const WALLET_LOADING = "Your wallet is still loading. Try again in a moment.";
+const WALLET_CANCELLED = "Cancelled in your wallet.";
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** A refusal Enable reports exactly as worded: no prefix, no state change. */
+class EnableRefusal extends Error {}
+
+/** The SDK chunk not mounted yet, or Privy's wallet list lagging the linked
+ *  accounts: both clear by themselves within a few seconds of sign-in. */
+function walletNotReady(e: unknown): boolean {
+  const m = e instanceof Error ? e.message : String(e);
+  return /PRIVY_SDK_NOT_MOUNTED|EVM_EMBEDDED_WALLET_NOT_FOUND/.test(m);
+}
+
+/** Privy reports a closed or declined modal as EIP-1193 code 4001 ("The user
+ *  rejected the request."), sometimes wrapped one level down. */
+function userRejected(e: unknown): boolean {
+  for (let x: unknown = e, i = 0; x && i < 3; i++) {
+    const o = x as { code?: unknown; eipCode?: unknown; message?: unknown; cause?: unknown; error?: unknown };
+    if (o.code === 4001 || o.eipCode === 4001) return true;
+    if (typeof o.message === "string" && /user rejected|rejected the request|user (closed|exited|cancel)/i.test(o.message)) {
+      return true;
+    }
+    x = o.cause ?? o.error;
+  }
+  return false;
+}
+
+/** The wallet threw on the typed-data request (not a cancel): one short line
+ *  with the first sentence of what it said, internal codes dropped. */
+function walletFailed(e: unknown): string {
+  const m = (e instanceof Error ? e.message : String(e)).replace(/^[A-Z0-9_]+ — /, "").split(/[.\n]/)[0].trim();
+  return m ? `Your wallet couldn't sign: ${m.slice(0, 120)}.` : "Your wallet couldn't sign.";
+}
+
+/** Dev-only trail of each Enable step for a live test. Never a key, a
+ *  signature or a typed-data payload. */
+const enableStep =
+  process.env.NODE_ENV === "development"
+    ? (step: string, detail?: Record<string, unknown>) => console.debug(`[perps:enable] ${step}`, detail ?? "")
+    : () => {};
+
 const REASON: Record<TesterStatus, string | null> = {
   "needs-sign-in": "Not signed in.",
   checking: "Checking…",
@@ -122,6 +190,10 @@ export function useTesterPerps(active: boolean): PerpsSource {
   const embedded = useMemo(() => findEmbeddedWallet(snap.linkedWallets, "ethereum"), [snap.linkedWallets]);
   const master = snap.authenticated && embedded ? embedded.address.toLowerCase() : null;
   const blocked = perTesterBlockedReason();
+  const [eligibility, setEligibility] = useState<EligibilityState | null>(null);
+  /** Signed in with no embedded wallet yet: true for WALLET_WAIT_MS, while
+   *  Privy provisions it ("Checking…" rather than an error). */
+  const [walletWait, setWalletWait] = useState(true);
 
   // undefined = not read from this browser yet.
   const [record, setRecord] = useState<AgentRecord | null | undefined>(undefined);
@@ -139,6 +211,70 @@ export function useTesterPerps(active: boolean): PerpsSource {
   const clients = useRef(new Map<string, ExchangeClient>());
   const signRef = useRef(snap.signHyperliquidTestnetApproval);
   signRef.current = snap.signHyperliquidTestnetApproval;
+
+  // ── eligibility ───────────────────────────────────────────────────────────
+  // The server decides from the session, the whitelist and the request's
+  // geo headers; the answer is cached for ELIGIBILITY_TTL_MS per tester.
+  const eligCache = useRef<{ key: string; at: number; value: EligibilityState } | null>(null);
+  const checkEligibility = useCallback(async (force: boolean): Promise<EligibilityState> => {
+    const key = masterRef.current ?? "";
+    const c = eligCache.current;
+    if (!force && c && c.key === key && Date.now() - c.at < ELIGIBILITY_TTL_MS) return c.value;
+    let value: EligibilityState;
+    try {
+      const res = await fetch("/api/perps/eligibility", { cache: "no-store", credentials: "same-origin" });
+      if (!res.ok) throw new Error(String(res.status));
+      const body = (await res.json()) as Partial<Eligibility>;
+      value = {
+        key,
+        allowed: body.allowed === true,
+        reason: typeof body.reason === "string" ? body.reason : "failed",
+      };
+      eligCache.current = { key, at: Date.now(), value };
+    } catch {
+      value = { key, allowed: false, reason: "failed" };
+      eligCache.current = null;
+    }
+    // A slow answer for a tester who has since signed out or switched is dropped.
+    if (masterRef.current === (key || null)) setEligibility(value);
+    return value;
+  }, []);
+
+  /** Throws the refusal line unless the server says this tester may trade. */
+  const ensureEligible = useCallback(
+    async (force: boolean) => {
+      const e = await checkEligibility(force);
+      if (!e.allowed) throw new EnableRefusal(eligibilityError(e));
+    },
+    [checkEligibility]
+  );
+
+  // Asked when the tester (or their wallet) appears, then every TTL while the
+  // tab is open, so a whitelist add or revoke shows without a reload. The poll
+  // forces a fetch: the cache stamp is taken after the request returns, so a
+  // non-forced tick at the same period would land on a fresh cache and skip.
+  useEffect(() => {
+    if (!active || !master || blocked) {
+      setEligibility(null);
+      eligCache.current = null;
+      return;
+    }
+    void checkEligibility(true);
+    const t = setInterval(() => void checkEligibility(true), ELIGIBILITY_TTL_MS);
+    return () => clearInterval(t);
+  }, [active, master, blocked, checkEligibility]);
+
+  // Right after sign-in Privy may not have provisioned the embedded wallet
+  // yet: wait a few seconds before calling it missing.
+  const signedInNoWallet = snap.ready && snap.authenticated && !embedded;
+  useEffect(() => {
+    if (!signedInNoWallet) {
+      setWalletWait(true);
+      return;
+    }
+    const t = setTimeout(() => setWalletWait(false), WALLET_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [signedInNoWallet]);
 
   // Sign-out (or a switch to another account) forgets the last tester's agent
   // key in this browser, whether or not this tab is trading: the next person
@@ -301,10 +437,16 @@ export function useTesterPerps(active: boolean): PerpsSource {
   let status: TesterStatus;
   // Until the wallet SDK has settled, "signed out" is not known yet: a
   // signed-in tester must not see "Sign in" flash first.
+  const elig = eligibility && eligibility.key === master ? eligibility : null;
   if (!snap.ready) status = "checking";
   else if (!snap.authenticated) status = "needs-sign-in";
+  else if (!master && walletWait) status = "checking";
   else if (!master || blocked) status = "error";
   else if (enabling) status = "enabling";
+  else if (!elig) status = "checking";
+  // Privy is signed in but the app session is not: the same "Sign in".
+  else if (elig.reason === "signed-out") status = "needs-sign-in";
+  else if (!elig.allowed) status = "error";
   else if (!reads.loaded || reads.user !== master) status = "checking";
   else if (!reads.account) status = "error";
   else if (!funded) status = "needs-funding";
@@ -321,15 +463,29 @@ export function useTesterPerps(active: boolean): PerpsSource {
       : !snap.authenticated
       ? REASON["needs-sign-in"]
       : !master
-        ? "No wallet on this account yet."
-        : status === "error"
-          ? (reads.error ?? UNREACHABLE)
-          : REASON[status]);
+        ? walletWait
+          ? REASON.checking
+          : "No wallet on this account yet."
+        : elig && !elig.allowed && !enabling
+          ? eligibilityError(elig)
+          : status === "error"
+            ? (reads.error ?? UNREACHABLE)
+            : REASON[status]);
+  /** The fence's one result line, for the ticket. */
+  const notice =
+    !blocked && !enabling && elig && !elig.allowed && elig.reason !== "signed-out" && elig.reason !== "failed"
+      ? REGION_LINE
+      : null;
 
   const state: TestnetState = {
     flagged: PERPS_TESTNET_EXECUTION,
     // Signed out (or blocked) is a settled answer, not a pending one.
-    loaded: (snap.ready && !snap.authenticated) || !!blocked || (snap.authenticated && !master) || reads.loaded,
+    loaded:
+      (snap.ready && !snap.authenticated) ||
+      !!blocked ||
+      (snap.authenticated && !master && !walletWait) ||
+      (!!elig && !elig.allowed) ||
+      reads.loaded,
     enabled: status === "enabled",
     reason: status === "enabled" ? null : reason,
     halted,
@@ -348,6 +504,8 @@ export function useTesterPerps(active: boolean): PerpsSource {
     const m = masterRef.current;
     if (!m) throw new Error("Not signed in.");
     if (perTesterBlockedReason()) throw new Error(perTesterBlockedReason() as string);
+    // The fence, before anything is signed or sent (an answer ≤ 30 s old).
+    await ensureEligible(false);
     const rec = await getAgent(m);
     if (!rec) throw new Error("Trading not enabled.");
     const agents = await info().extraAgents({ user: m as `0x${string}` });
@@ -380,7 +538,7 @@ export function useTesterPerps(active: boolean): PerpsSource {
       universe: u.universe,
       storeUniverse: u.storeUniverse,
     };
-  }, []);
+  }, [ensureEligible]);
 
   /** Runs one send; an answer from the venue (or our own refusal) is a reply,
    *  a network failure is rethrown so the caller says "not known". */
@@ -539,13 +697,24 @@ export function useTesterPerps(active: boolean): PerpsSource {
    *  venue accepts the approval. */
   const enable = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
     if (enableLock.current) return { ok: false, error: "Already enabling." };
-    const m = masterRef.current;
-    if (!m) return { ok: false, error: "Not signed in." };
+    enableStep("start", { chain: PERPS_SIGNATURE_CHAIN_ID });
     const blockedNow = perTesterBlockedReason();
     if (blockedNow) return { ok: false, error: blockedNow };
     enableLock.current = true;
     setEnabling(true);
     try {
+      // The embedded wallet can lag sign-in by a few seconds: wait for it.
+      const until = Date.now() + WALLET_WAIT_MS;
+      while (!masterRef.current && Date.now() < until) await sleep(250);
+      const m = masterRef.current;
+      if (!m) {
+        enableStep("no wallet after wait");
+        return { ok: false, error: WALLET_LOADING };
+      }
+      // Always a fresh answer: the fence and the whitelist, before any
+      // signature.
+      await ensureEligible(true);
+      enableStep("eligible");
       // Before any wallet signature: the key must be keepable here, or the
       // approval would make an agent nobody can use (and take a slot).
       try {
@@ -553,6 +722,7 @@ export function useTesterPerps(active: boolean): PerpsSource {
       } catch {
         return { ok: false, error: "This browser can't keep the trading key." };
       }
+      enableStep("storage ok");
       const user = m as `0x${string}`;
       const i = info();
       const [maxFee, venueAgents, rec] = await Promise.all([
@@ -560,9 +730,52 @@ export function useTesterPerps(active: boolean): PerpsSource {
         i.extraAgents({ user }),
         getAgent(m),
       ]);
+      enableStep("venue read", { builderApproved: !BUILDER_ADDRESS || Number(maxFee) >= BUILDER_FEE_TENTHS_BP, agents: venueAgents.length, localRecord: !!rec });
+
+      /** One wallet confirmation. A wallet that is not up yet is waited for
+       *  (until WALLET_WAIT_MS); a cancel, or the wallet throwing, becomes a
+       *  short line, and nothing is stored. */
+      type SignArgs = Parameters<typeof signRef.current>[0];
+      const sign = async (args: SignArgs, label: string) => {
+        const deadline = Date.now() + WALLET_WAIT_MS;
+        for (;;) {
+          enableStep(`${label}: asking the wallet`);
+          try {
+            const signed = await signRef.current(args);
+            enableStep(`${label}: signed`);
+            return signed;
+          } catch (e) {
+            if (walletNotReady(e) && Date.now() < deadline) {
+              enableStep(`${label}: wallet not ready, waiting`);
+              await sleep(500);
+              continue;
+            }
+            if (walletNotReady(e)) throw new EnableRefusal(WALLET_LOADING);
+            if (userRejected(e)) {
+              enableStep(`${label}: cancelled`);
+              throw new EnableRefusal(WALLET_CANCELLED);
+            }
+            enableStep(`${label}: wallet error`);
+            throw new EnableRefusal(walletFailed(e));
+          }
+        }
+      };
+      /** Posts a signed approval. The venue's refusal is shown as it worded
+       *  it; no answer at all is "couldn't reach". */
+      const post = async (signed: Awaited<ReturnType<typeof sign>>, label: string) => {
+        enableStep(`${label}: posting`);
+        try {
+          await postTestnetApproval(signed);
+        } catch (e) {
+          enableStep(`${label}: refused`);
+          if (e instanceof TransportError) throw new EnableRefusal(UNREACHABLE);
+          throw new EnableRefusal(exec.errorMessage(e));
+        }
+        enableStep(`${label}: accepted`);
+      };
+
       if (BUILDER_ADDRESS && Number(maxFee) < BUILDER_FEE_TENTHS_BP) {
-        const signed = await signRef.current({ address: m, request: { kind: "approveBuilderFee" } });
-        await postTestnetApproval(signed);
+        await post(await sign({ address: m, request: { kind: "approveBuilderFee" } }, "builder fee"), "builder fee");
       }
       const agents = venueAgents.map((a) => ({
         address: a.address.toLowerCase(),
@@ -576,26 +789,29 @@ export function useTesterPerps(active: boolean): PerpsSource {
         const agentKey = generatePrivateKey();
         const agentAddress = privateKeyToAccount(agentKey).address.toLowerCase() as `0x${string}`;
         const validUntil = now + PERPS_AGENT_TTL_DAYS * DAY;
-        const signed = await signRef.current({
-          address: m,
-          request: { kind: "approveAgent", agentAddress, slot, validUntil },
-        });
-        await postTestnetApproval(signed);
+        const signed = await sign(
+          { address: m, request: { kind: "approveAgent", agentAddress, slot, validUntil } },
+          "agent"
+        );
+        await post(signed, "agent");
         // After the venue accepted it: any agent list read that started
         // before this moment is older than the agent, so cannot show it.
         const next: AgentRecord = { master: m, agentKey, agentAddress, slot, validUntil, approvedAt: Date.now() };
         await putAgent(next);
         setRecord(next);
+        enableStep("stored");
       }
       return { ok: true };
     } catch (e) {
+      if (e instanceof EnableRefusal) return { ok: false, error: e.message };
+      enableStep("failed");
       return { ok: false, error: exec.errorMessage(e) };
     } finally {
       enableLock.current = false;
       setEnabling(false);
       refresh();
     }
-  }, [refresh]);
+  }, [refresh, ensureEligible]);
 
   const signIn = useCallback(() => {
     window.location.assign("/login");
@@ -611,6 +827,6 @@ export function useTesterPerps(active: boolean): PerpsSource {
     cancel,
     kill,
     resume,
-    tester: { status, address: master, enable, signIn },
+    tester: { status, address: master, enable, signIn, notice },
   };
 }

@@ -152,6 +152,10 @@ export interface TesterControls {
   enable: () => Promise<{ ok: boolean; error?: string }>;
   /** Opens the app's sign-in. */
   signIn: () => void;
+  /** A settled refusal the ticket shows on its result line when it has
+   *  nothing newer to say (the region fence: "Trading isn't available in
+   *  your region."). Null otherwise. */
+  notice?: string | null;
 }
 
 /** What the Perps UI reads, from whichever source is active. */

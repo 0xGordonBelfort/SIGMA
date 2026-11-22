@@ -42,7 +42,10 @@ export function executionBlockedReason(): string | null {
   if (!SIGMA_PERPS) return "Perps is switched off.";
   if (PERPS_NETWORK !== "testnet") return "Only the test network is allowed.";
   if (!PERPS_TESTNET_EXECUTION) return "Testnet execution is switched off.";
-  if (PERPS_TRADING_REGION !== "open") return "Trading is blocked by the region gate.";
+  // "geo" and "open" both pass here: this path runs in development only (the
+  // next line), where the fence has no geo headers to read and lets requests
+  // through (eligibility.ts, rule 6). "blocked" refuses as before.
+  if (PERPS_TRADING_REGION === "blocked") return "Trading is blocked by the region gate.";
   // One shared test wallet behind an unauthenticated route: a developer's
   // machine only. A deployment needs per-user agents first.
   if (process.env.NODE_ENV === "production") return "Testnet execution runs in development only.";

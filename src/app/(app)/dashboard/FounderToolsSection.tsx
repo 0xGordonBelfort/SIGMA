@@ -28,6 +28,9 @@
 //                         uploaded through POST /api/upload/org-badge.
 //   Accounts              GET /api/admin/users/search · PATCH/DELETE
 //                         /api/admin/users/[id] (freeze, unfreeze, delete).
+//   Beta Whitelist        PerpsBuilderWhitelist · GET/POST
+//                         /api/admin/perps-whitelist · PATCH /[id]; read by
+//                         GET /api/perps/eligibility (the Perps region fence).
 //
 // ⚠️ "PHOTO CHANGES" IS SURFACED AS BADGE ARTWORK, AND THAT MAY NOT BE THE WHOLE
 // ASK. Three different things in this codebase could answer to it: the Δ/org
@@ -54,6 +57,7 @@ import { HandleBlacklistManager } from "../admin/HandleBlacklistManager";
 import { OrgWhitelistManager } from "../admin/OrgWhitelistManager";
 import { PlatformDeltaManager } from "../admin/PlatformDeltaManager";
 import { UserManager } from "../admin/UserManager";
+import { BetaWhitelistManager } from "../admin/BetaWhitelistManager";
 
 export function FounderToolsSection() {
   return (
@@ -93,6 +97,13 @@ export function FounderToolsSection() {
           subtitle="Find an account and freeze it, unfreeze it, or delete it. Freezing is the reversible one — it blocks the session without destroying the record."
         >
           <UserManager />
+        </CollapsibleCard>
+
+        {/* Perps Beta Whitelist: GET/POST /api/admin/perps-whitelist ·
+            PATCH /api/admin/perps-whitelist/[id] (soft revoke / re-add). The
+            same manager the /admin Tools drawer mounts. */}
+        <CollapsibleCard title="Beta Whitelist">
+          <BetaWhitelistManager />
         </CollapsibleCard>
       </div>
 

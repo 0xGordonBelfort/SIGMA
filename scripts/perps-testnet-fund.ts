@@ -3,13 +3,15 @@
 // Sigma's test wallet. Founder-run. TEST NETWORK ONLY.
 //
 //   DRY RUN (the default; sends nothing, writes nothing):
-//     npx tsx --env-file=.env.local scripts/perps-testnet-fund.ts --amount 25 --to 0xabc… [--to 0xdef…]
-//     npx tsx --env-file=.env.local scripts/perps-testnet-fund.ts --amount 25 --list testers.txt
+//     npx tsx --env-file=.env.local scripts/perps-testnet-fund.ts --to 0xabc… [--to 0xdef…]
+//     npx tsx --env-file=.env.local scripts/perps-testnet-fund.ts --list testers.txt
+//   (each tester ends up with $25 unless --amount says otherwise)
 //   SEND (after the founder has read the dry-run table):
 //     … same arguments … --send        (asks you to type the batch total)
 //
 // Options:
-//   --amount <usd>            what each tester should END UP with (required)
+//   --amount <usd>            what each tester should END UP with (default 25,
+//                             founder 2026-11-22; still subject to the caps)
 //   --to <address>            a destination (repeatable)
 //   --list <file>             destinations, one per line (# comments allowed)
 //   --no-activation           do not add the venue's one-time 1 USDC account
@@ -93,7 +95,10 @@ function usdArg(name: string, fallback?: number): number {
 }
 const send = flag("--send");
 if (send && flag("--dry-run")) die("pick --send or --dry-run, not both.");
-const amount = usdArg("--amount");
+/** $25 per tester (founder 2026-11-22). The founder still approves every
+ *  batch: --send asks for the typed batch total. */
+const DEFAULT_AMOUNT_USD = 25;
+const amount = usdArg("--amount", DEFAULT_AMOUNT_USD);
 const maxPer = Math.min(usdArg("--max-per-address", 100), HARD_MAX_PER_ADDRESS);
 const maxTotal = Math.min(usdArg("--max-total", 1000), HARD_MAX_TOTAL);
 if (!Number.isFinite(maxPer) || !Number.isFinite(maxTotal) || !(maxPer > 0) || !(maxTotal > 0)) die("caps are not valid numbers.");
