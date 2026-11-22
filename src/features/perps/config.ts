@@ -23,6 +23,12 @@ export const HL_ENDPOINTS = {
   ws: "wss://api.hyperliquid-testnet.xyz/ws",
 } as const;
 
+/** Mainnet's PUBLIC info endpoint, for READ-ONLY market figures (the strip's
+ *  oracle, 24h volume, open interest and funding). Nothing that signs, sends
+ *  or could place an order may use this: execution stays on HL_ENDPOINTS,
+ *  and the mainnet refusal above is unchanged. */
+export const HL_MAINNET_INFO_URL = "https://api.hyperliquid.xyz/info";
+
 /** Region switch. DEFAULT BLOCKED: trading stays off for everyone until the
  *  region list is decided. Viewing markets is not gated. "open" turns the
  *  switch on for all regions; the per-country list is a production item. */

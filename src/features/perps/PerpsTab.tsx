@@ -103,7 +103,7 @@ import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
-import { useBook, useCandles, useContextStale, usePerpMarkets } from "./hooks";
+import { useBook, useCandles, useContextStale, useMainnetMarketContext, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
 import { OrderBook } from "./OrderBook";
 import {
@@ -424,7 +424,7 @@ const CHART_NETWORK: "mainnet" | "testnet" = "testnet";
 
 export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean } = {}) {
   const { markets, state: marketsState, retry: retryMarkets, fetchedAt: marketsAt, failed: marketsFailed } = usePerpMarkets();
-  // The strip's four market figures are the venue's own, from the polled
+  // The strip's mark and 24h change are from the test network's polled
   // market context. When that has stopped answering they are still the last
   // ones read, so they are muted and tagged rather than left looking live.
   const contextStale = useContextStale(marketsAt, marketsFailed);
@@ -490,6 +490,9 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   }, []);
 
   const market = markets.find((m) => m.coin === coin) ?? null;
+  // The strip's four market cells are MAINNET's figures (read-only public
+  // info), matched by coin name. Everything else here is the test network.
+  const { ctx: mainnetCtx, stale: mainnetStale } = useMainnetMarketContext(coin);
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval);
   const book = useBook(coin);
   // The live price is NOT read in this body: it ticks up to ten times a
@@ -596,9 +599,9 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
   const stripLead = (
     <div className="flex shrink-0 items-baseline gap-2.5">
       <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>
-      {/* The mark and the 24h change are from the same polled reply as the
-          four cells: when that reply is a kept one they are muted with them,
-          so the strip's largest figure does not go on reading as live. */}
+      {/* The mark and the 24h change are from the test network's polled
+          reply: when that reply is a kept one they are muted, so the strip's
+          largest figure does not go on reading as live. */}
       <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", contextStale && "text-[#8b938b]")}>
         {fmtPrice(market?.markPx)}
       </span>
@@ -616,21 +619,28 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
       </span>
       {/* Under the grid's breakpoint the market figures are one line that
           can scroll sideways, where a tag at its end could sit off screen.
-          There it closes this line instead, which never scrolls. */}
-      {contextStale && <StaleTag className="ml-auto text-[10px] lg:hidden" />}
+          There it closes this line instead, which never scrolls. From the
+          breakpoint up it is here only for the test-network read (the mark
+          and change on this line); mainnet's own tag is in the cells. */}
+      {(contextStale || mainnetStale) && (
+        <StaleTag className={cn("ml-auto text-[10px] lg:ml-0", !contextStale && "lg:hidden")} />
+      )}
     </div>
   );
-  // Each of the four is the venue's own figure for this market (oracle
-  // price, 24h notional, open interest as contracts × mark, hourly funding).
-  // One the venue left out of its reply is "—", never the 0 the models use.
-  const has = (field: PerpMarket["absent"][number]) => market !== null && !market.absent.includes(field);
-  const staleValue = contextStale ? "text-[#8b938b]" : undefined;
-  // From the breakpoint up only: under it the tag is on the lead line.
-  const staleTag = contextStale ? <StaleTag className="ml-1.5 max-lg:hidden" /> : null;
+  // Each of the four is mainnet's figure for this coin (oracle price, 24h
+  // notional, open interest as contracts × mark, hourly funding). A coin
+  // mainnet does not list, a read that never answered, or a field left out
+  // of the reply is "—" — never a test-network figure in its place.
+  const has = (field: PerpMarket["absent"][number]) => mainnetCtx !== null && !mainnetCtx.absent.includes(field);
+  const staleValue = mainnetStale ? "text-[#8b938b]" : undefined;
+  // From the breakpoint up only: under it the tag is on the lead line. It
+  // marks the four mainnet figures, so only the mainnet read going stale
+  // shows it; the test-network read has its own tag on the lead line.
+  const staleTag = mainnetStale ? <StaleTag className="ml-1.5 max-lg:hidden" /> : null;
   const marketCells = (
     <>
       <StripCell label="Oracle" valueClassName={staleValue}>
-        {has("oracle") ? fmtPrice(market?.oraclePx) : "—"}
+        {has("oracle") ? fmtPrice(mainnetCtx?.oraclePx) : "—"}
       </StripCell>
       {/* The tag closes the market figures. It sits in the last of them that
           is on screen: Funding, or 24h volume once Funding has given way. */}
@@ -639,17 +649,17 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
         valueClassName={staleValue}
         tag={staleTag && <span className={TAG_WHEN_FUNDING_DROPPED}>{staleTag}</span>}
       >
-        {has("volume") ? formatCompactUsd(market?.volume24h) : "—"}
+        {has("volume") ? formatCompactUsd(mainnetCtx?.volume24h) : "—"}
       </StripCell>
       {/* The two that give way, whole, so the other five always have a track
           wide enough for their figures: Open interest first, then Funding.
           By the room the cells actually have (STRIP_CELLS), and only from
           the grid's breakpoint up — under it nothing is dropped. */}
       <StripCell label="Open interest" className={DROP_FIRST} valueClassName={staleValue}>
-        {has("openInterest") ? formatCompactUsd(market?.openInterest) : "—"}
+        {has("openInterest") ? formatCompactUsd(mainnetCtx?.openInterest) : "—"}
       </StripCell>
       <StripCell label="Funding / h" className={DROP_SECOND} valueClassName={staleValue} tag={staleTag}>
-        {market && has("funding") ? `${market.funding >= 0 ? "+" : ""}${(market.funding * 100).toFixed(4)}%` : "—"}
+        {mainnetCtx && has("funding") ? `${mainnetCtx.funding >= 0 ? "+" : ""}${(mainnetCtx.funding * 100).toFixed(4)}%` : "—"}
       </StripCell>
     </>
   );
