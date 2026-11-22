@@ -88,6 +88,13 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
+import {
+  getPerpsSidebar,
+  getPerpsSidebarServer,
+  registerPerpsShell,
+  subscribePerpsSidebar,
+} from "@/components/nav/perpsSidebar";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
@@ -423,7 +430,33 @@ const NO_LIQUIDATIONS: ChartLiquidations = { clusters: null, estimated: true };
  *  real one on the day the tab is pointed at the other. */
 const CHART_NETWORK: "mainnet" | "testnet" = "testnet";
 
-export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean } = {}) {
+export function PerpsTab({
+  maxAiSubscribed = true,
+  marketListInShell = false,
+}: {
+  maxAiSubscribed?: boolean;
+  /** Mounted in the app shell (the Terminal's Perps tab): the market list is
+   *  shown in the left rail instead of a column here (perpsSidebar.ts), and
+   *  the chart and the right-hand column take the width. False (the preview,
+   *  which has no shell): the column, as before. */
+  marketListInShell?: boolean;
+} = {}) {
+  // The rail's slot for the market list, while the rail shows it. One
+  // MarketList either way: portalled there, or in the column here.
+  const railSlot = useSyncExternalStore(
+    subscribePerpsSidebar,
+    () => getPerpsSidebar().target,
+    () => getPerpsSidebarServer().target
+  );
+  // Only hand the list over when a rail is actually mounted to take it; a
+  // Terminal mounted without the shell keeps the column.
+  const railMounted = useSyncExternalStore(
+    subscribePerpsSidebar,
+    () => getPerpsSidebar().railMounted,
+    () => getPerpsSidebarServer().railMounted
+  );
+  const inRail = marketListInShell && railMounted;
+  useEffect(() => (inRail ? registerPerpsShell() : undefined), [inRail]);
   const { markets, state: marketsState, retry: retryMarkets, fetchedAt: marketsAt, failed: marketsFailed } = usePerpMarkets();
   // The strip's mark and 24h change are from the test network's polled
   // market context. When that has stopped answering they are still the last
@@ -667,7 +700,13 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
     </>
   );
   const marketListCard = (
-    <section className={cn(CARD, "hidden min-h-0 p-2.5 lg:flex lg:flex-col")}>
+    <section
+      className={
+        inRail
+          ? "flex min-h-0 flex-1 flex-col"
+          : cn(CARD, "hidden min-h-0 p-2.5 lg:flex lg:flex-col")
+      }
+    >
       {marketsState === "error" ? (
         <div className="p-2">
           <p className="text-[12px] font-semibold">Couldn&apos;t reach the test network.</p>
@@ -701,6 +740,7 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
       onRetry={retry}
       demo={false}
     >
+      {inRail && railSlot && createPortal(marketListCard, railSlot)}
       {/* The top strip's PNL cell, the chart and the right-hand column are
           the readers of the live price, so the one <LiveFeed> wraps the tab's
           body and only what is written inline below re-renders when it
@@ -734,8 +774,15 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
             right-hand track is the 328px its cards always were; the column
             has no padding of its own from `lg`, so its cards' edges are the
             page's right edge and the row's top and bottom. */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[230px_minmax(0,1fr)_328px]">
-          {marketListCard}
+        <div
+          className={cn(
+            "grid min-h-0 flex-1 grid-cols-1 gap-3",
+            inRail
+              ? "lg:grid-cols-[minmax(0,1fr)_328px]"
+              : "lg:grid-cols-[230px_minmax(0,1fr)_328px]"
+          )}
+        >
+          {!inRail && marketListCard}
 
           {/* The chart and the right-hand column stay direct children of the
               grid. */}

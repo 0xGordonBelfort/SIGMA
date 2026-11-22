@@ -1855,7 +1855,7 @@ export function LaunchpadPageLayout({
           {SIGMA_PERPS ? (
             // Flagged (NEXT_PUBLIC_SIGMA_PERPS): live read-only Hyperliquid
             // TESTNET markets. Flag off → the placeholder below, unchanged.
-            <PerpsTab />
+            <PerpsTab marketListInShell />
           ) : (
             <div className="min-h-0 flex-1 flex items-center justify-center p-10 text-center">
               <div className="max-w-sm">
