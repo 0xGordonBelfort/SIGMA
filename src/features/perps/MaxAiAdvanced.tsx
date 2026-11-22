@@ -311,7 +311,10 @@ const TIP_GAP = 8;
 
 /** The wheel: 72px across with a 6px ring at every column width (it was 88px
  *  in a wide column until the ticket was compacted, 2026-11-21, so that Place
- *  Order is on screen without scrolling). */
+ *  Order is on screen without scrolling). It keeps this size on a short
+ *  window too, where the rest of the ticket is compacted (PerpsTicket.tsx):
+ *  the inner circle (60px) is what holds the score at its type size, and
+ *  "100%" is 60px wide. */
 const WHEEL_PX = 72;
 const WHEEL_STROKE = 6;
 /** The cube's drawn size inside the ring. The ring's inner circle is 60px
@@ -807,7 +810,7 @@ export function MaxAiTopRow({
           {MAXAI_SUBSCRIPTION_NOTE}
         </p>
       ) : (
-        <p className="mt-0.5 text-center text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+        <p className="mt-0.5 text-center text-[10px] font-bold uppercase tracking-wide text-[#8b938b] lg:[@media(max-height:860px)]:mt-0 lg:[@media(max-height:860px)]:leading-3">
           {enabled ? "Confluence" : "Max AI is off"}
         </p>
       )}

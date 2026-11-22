@@ -181,7 +181,7 @@ export function OrderBook({
   return (
     <div className={cn(fill && "flex flex-col", className)}>
       <div className="flex shrink-0 items-center gap-2">
-        <h2 className={cn(SECTION_TITLE, "shrink-0")}>Order book</h2>
+        <h2 className={cn(SECTION_TITLE, "shrink-0 lg:[@media(max-height:860px)]:leading-4")}>Order book</h2>
         <span className={cn(MICRO, "min-w-0 truncate")}>Price · Size{coin ? ` (${coin})` : ""}</span>
         <ExpandBookButton book={book} coin={coin} className="ml-auto" />
       </div>
@@ -193,7 +193,7 @@ export function OrderBook({
         ref={bodyRef}
         data-book-body
         data-book-depth={depth}
-        className={cn("mt-2", fill && "flex flex-[1_1_0px] flex-col justify-center overflow-hidden")}
+        className={cn("mt-2", fill && "flex flex-[1_1_0px] flex-col justify-center overflow-hidden lg:[@media(max-height:860px)]:mt-1")}
       >
         {depth === 0 ? null : !book ? (
           // The loaded book's own structure, row for row, so nothing changes

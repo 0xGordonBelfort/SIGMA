@@ -912,7 +912,7 @@ export function PerpsTab({
       <section
         className={cn(
           COLUMN_CARD,
-          "min-w-0 p-3 lg:flex lg:h-full lg:flex-col lg:has-[[data-book-depth='0']]:invisible"
+          "min-w-0 p-3 lg:flex lg:h-full lg:flex-col lg:has-[[data-book-depth='0']]:invisible lg:[@media(max-height:860px)]:py-2"
         )}
       >
         <OrderBook book={book} coin={coin ?? ""} fill={!singleColumn} className="lg:min-h-0 lg:flex-1" />
@@ -1234,8 +1234,9 @@ export function PerpsTab({
                   is zero and the Signals body has no height here), so the
                   cards flex against that height and `justify-end` holds
                   them on its bottom edge. Only when the ticket and the
-                  Signals header alone are taller than the column (a window
-                  under about 670px high) is the stack its content's height
+                  Signals header alone are taller than the column (with the
+                  ticket's short-window rhythm, PerpsTicket.tsx: a window
+                  under about 715px high on Limit, 667px on Market) is the stack its content's height
                   instead: the column then scrolls to all of it, nothing is
                   cut off out of reach, and it rests scrolled to the stack's
                   bottom (useHoldPressedStill), so the Signals header is
@@ -1587,7 +1588,7 @@ function TicketStack({
       data-ticket-card
       className={cn(
         COLUMN_CARD,
-        "min-w-0 p-3 lg:relative lg:shrink-0 lg:pb-[38px] lg:[[data-settling]_&]:pointer-events-none",
+        "min-w-0 p-3 lg:relative lg:shrink-0 lg:pb-[38px] lg:[@media(max-height:860px)]:pt-2 lg:[@media(max-height:860px)]:pb-[28px] lg:[[data-settling]_&]:pointer-events-none",
         RESULT_LINE_IN_SLOT
       )}
     >

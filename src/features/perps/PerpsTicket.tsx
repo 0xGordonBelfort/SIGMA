@@ -43,6 +43,19 @@
 //     default height. That is why the wheel is 72px, the gaps are 8px and the
 //     high-risk notice is a chip on the slider's label row and not a row of
 //     its own. Do not add a row above Place Order.
+//   • SHORT WINDOWS (founder, 2026-11-22: at 1280×720 nothing in the column
+//     may be cut off on load). From the tab's `lg` and at a window height of
+//     860px or less (`lg:[@media(max-height:860px)]:`, written out on each
+//     class because Tailwind needs whole class names) the same card takes a
+//     tighter vertical rhythm: 4px gaps for 8px, inputs and the TP / SL pill
+//     32px for 36px, Place Order and the bolt 36px for 40px, the type switch
+//     and the size chips 24px for 28px, the title on a 16px line, and the
+//     field and slider labels and the slider's ticks on a 12px line. The
+//     wheel stays 72px: its 60px inner circle is what holds a "100%" score.
+//     No type size changes and no input goes under 32px. With it the ticket (Market or Limit), the
+//     Signals header and the shell fit 1280×720 with the column at rest at
+//     scrollTop 0; the card (PerpsTab's ticketCard) and the order book card
+//     take the same rhythm for their padding.
 //   • PerpsTicket computes and rounds an order and sends it through ONE
 //     function, trade(). There is no review screen and no confirmation step
 //     (founder, 2026-11-20): one click on Place Order sends. Whether it CAN
@@ -182,7 +195,7 @@ function Field({
 }) {
   return (
     <label className="block min-w-0">
-      <span className="mb-0.5 block truncate text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
+      <span className="mb-0.5 block truncate text-[10px] font-bold uppercase tracking-wide text-[#8b938b] lg:[@media(max-height:860px)]:mb-0 lg:[@media(max-height:860px)]:leading-3">
         {label}
       </span>
       <input
@@ -191,7 +204,7 @@ function Field({
         placeholder={placeholder}
         aria-invalid={invalid || undefined}
         onChange={(e) => onChange(digitsAndPoint(e.target.value))}
-        className={cn(COLUMN_INPUT, invalid && "border-[#fb7185]/70 focus:border-[#fb7185]")}
+        className={cn(COLUMN_INPUT, "lg:[@media(max-height:860px)]:h-8", invalid && "border-[#fb7185]/70 focus:border-[#fb7185]")}
       />
     </label>
   );
@@ -482,8 +495,10 @@ function NoticeChip({ result }: { result: CheckResult }) {
           // left only: never down, where the slider is. Further up under the
           // tab's `lg`, where this is a touch target and a press is the only
           // way to read the warning — but only as far as the lower edge of
-          // the field above, which must stay pressable.
-          "absolute -top-0.5 right-0 z-10 flex h-[18px] animate-sigma-overlay-in items-center gap-1 rounded-md border border-[#eab308]/30 bg-[#eab308]/[0.08] px-1.5 text-[10px] font-semibold leading-none text-[#eab308] before:absolute before:-left-2 before:-top-2 before:bottom-0 before:right-0 max-lg:before:-left-3 max-lg:before:-top-3",
+          // the field above, which must stay pressable. On a short window
+          // (the compact rhythm, 4px gap above) the chip sits 3px up and the
+          // reach upward is 1px, so it stops at that gap's top edge.
+          "absolute -top-0.5 right-0 z-10 flex h-[18px] lg:[@media(max-height:860px)]:-top-[3px] lg:[@media(max-height:860px)]:h-4 animate-sigma-overlay-in items-center gap-1 rounded-md border border-[#eab308]/30 bg-[#eab308]/[0.08] px-1.5 text-[10px] font-semibold leading-none text-[#eab308] before:absolute before:-left-2 before:-top-2 before:bottom-0 before:right-0 max-lg:before:-left-3 max-lg:before:-top-3 lg:[@media(max-height:860px)]:before:-top-px",
           FOCUS_RING
         )}
       >
@@ -784,7 +799,7 @@ export function PerpsTicket({
   return (
     <div className={className}>
       <div className="flex items-center justify-between gap-2">
-        <h2 className={SECTION_TITLE}>Order ticket</h2>
+        <h2 className={cn(SECTION_TITLE, "lg:[@media(max-height:860px)]:leading-4")}>Order ticket</h2>
         <span className="ml-auto truncate text-[11px] font-semibold tabular-nums text-[#8b938b]">
           Up to {market.maxLeverage}× · {market.coin}-PERP
         </span>
@@ -803,7 +818,7 @@ export function PerpsTicket({
           and nothing above it changes, so Long / Short under it never moves.
           The Max AI switch is not in it: it is in the Signals card's header. */}
       <MaxAiTopRow
-        className="mt-2"
+        className="mt-2 lg:[@media(max-height:860px)]:mt-1"
         hasEntry={hasEntry}
         // A usable size is what lets the check button run the score, and
         // clearing it forgets the score. It is not an input of the score.
@@ -824,7 +839,7 @@ export function PerpsTicket({
 
       {/* The side. The stored values stay "buy" / "sell" (the venue's words,
           and what the server takes); the ticket calls them Long and Short. */}
-      <div className="mt-2 grid grid-cols-2 gap-2">
+      <div className="mt-2 grid grid-cols-2 gap-2 lg:[@media(max-height:860px)]:mt-1">
         {(["buy", "sell"] as const).map((s) => (
           <button
             key={s}
@@ -847,7 +862,7 @@ export function PerpsTicket({
         ))}
       </div>
       {/* Market first: it is the default. */}
-      <div className={cn(COLUMN_PILL_TRACK, "mt-2 flex w-full")}>
+      <div className={cn(COLUMN_PILL_TRACK, "mt-2 flex w-full lg:[@media(max-height:860px)]:p-0.5 lg:[@media(max-height:860px)]:mt-1")}>
         {(["market", "limit"] as const).map((t) => (
           <button
             key={t}
@@ -855,7 +870,7 @@ export function PerpsTicket({
             aria-pressed={ticket.type === t}
             onClick={() => set({ type: t })}
             className={cn(
-              "h-7 flex-1 rounded-lg text-[12px] font-bold capitalize transition-colors duration-150",
+              "h-7 flex-1 rounded-lg text-[12px] font-bold capitalize lg:[@media(max-height:860px)]:h-6 transition-colors duration-150",
               FOCUS_RING,
               ticket.type === t ? COLUMN_PILL_ON : PILL_OFF
             )}
@@ -871,7 +886,7 @@ export function PerpsTicket({
           and Stop Loss. Every value lives in the ticket's state, not in the
           inputs, so the size carries over and the price and the two levels
           come back when Limit (or the pill) is chosen again. */}
-      <div className="mt-2 grid grid-cols-2 gap-2">
+      <div className="mt-2 grid grid-cols-2 gap-2 lg:[@media(max-height:860px)]:mt-1 lg:[@media(max-height:860px)]:gap-y-1">
         {/* KEYED BY WHAT THEY HOLD: without the keys React reuses the first
             input for Size on Market and for Limit price on Limit, and a caret
             left in it when the type is changed from outside (the analysis
@@ -895,7 +910,7 @@ export function PerpsTicket({
               aria-controls={tpslPanelId}
               onClick={() => set({ tpsl: !applies })}
               className={cn(
-                "flex h-9 w-full min-w-0 items-center justify-center gap-1 rounded-lg border px-2 text-[12px] font-bold transition-colors duration-150",
+                "flex h-9 w-full min-w-0 items-center justify-center gap-1 rounded-lg border px-2 lg:[@media(max-height:860px)]:h-8 text-[12px] font-bold transition-colors duration-150",
                 FOCUS_RING,
                 applies
                   ? "border-[#4ade80]/50 bg-[#4ade80]/[0.12] text-[#4ade80]"
@@ -922,7 +937,7 @@ export function PerpsTicket({
       {ticket.type === "market" && (
         // Always in the tree, so aria-controls has a target; it has no
         // height while the pill is closed.
-        <div id={tpslPanelId} className={cn("grid grid-cols-2 gap-2", applies && "mt-2")}>
+        <div id={tpslPanelId} className={cn("grid grid-cols-2 gap-2", applies && "mt-2 lg:[@media(max-height:860px)]:mt-1")}>
           {applies && tpslFields}
         </div>
       )}
@@ -937,7 +952,7 @@ export function PerpsTicket({
           label row (see NoticeChip): its full text opens over the card above
           and pushes nothing, so no row is added above Place Order whatever
           the checks find. A non-subscriber, and Max AI off, get none. */}
-      <div className="relative mt-2">
+      <div className="relative mt-2 lg:[@media(max-height:860px)]:mt-1">
         <LeverageSlider coin={market.coin} maxLeverage={market.maxLeverage} testnet={testnet} />
         {hasNotice && <NoticeChip result={check} />}
       </div>
@@ -948,7 +963,7 @@ export function PerpsTicket({
           checks or the score disables or delays Place Order.
           The wrapper around this row and the chips only groups the two
           things that can send; it has no handlers. */}
-      <div className="mt-2" data-senders>
+      <div className="mt-2 lg:[@media(max-height:860px)]:mt-1" data-senders>
       <div className="flex items-center gap-2">
         {gate ? (
           // The same button, in the same place, at the same size.
@@ -960,7 +975,7 @@ export function PerpsTicket({
               void pressGate();
             }}
             className={cn(
-              "h-10 min-w-0 flex-1 rounded-xl px-2 text-[14px] font-bold transition",
+              "h-10 min-w-0 flex-1 rounded-xl px-2 text-[14px] font-bold transition lg:[@media(max-height:860px)]:h-9",
               FOCUS_RING,
               gate.run == null
                 ? "bg-[#232723] text-[#8b938b]"
@@ -991,7 +1006,7 @@ export function PerpsTicket({
             canSend && !sending ? `Place Order: ${buy ? "long" : "short"} ${market.coin}` : undefined
           }
           className={cn(
-            "h-10 min-w-0 flex-1 rounded-xl px-2 text-[14px] font-bold transition",
+            "h-10 min-w-0 flex-1 rounded-xl px-2 text-[14px] font-bold transition lg:[@media(max-height:860px)]:h-9",
             FOCUS_RING,
             !sendable
               ? "bg-[#232723] text-[#8b938b]"
@@ -1007,7 +1022,7 @@ export function PerpsTicket({
         </button>
         )}
         {/* The bolt is drawn at Place Order's height. */}
-        <QuickBuyButton className="h-10 w-10" />
+        <QuickBuyButton className="h-10 w-10 lg:[@media(max-height:860px)]:h-9 lg:[@media(max-height:860px)]:w-9" />
       </div>
 
       {/* Quick sizes, under Place Order, from the quick-buy presets. Kept 8px
@@ -1022,7 +1037,7 @@ export function PerpsTicket({
           held key sends once, and nothing is sent unless the ticket would be
           sendable with that size. The chip then carries a bolt and its name
           says it sends, so it never looks like one that only fills. */}
-      <div className="mt-2 flex gap-1.5" role="group" aria-label={chipSends ? "Quick sizes. Instant buy is on." : "Quick sizes"}>
+      <div className="mt-2 flex gap-1.5 lg:[@media(max-height:860px)]:mt-1" role="group" aria-label={chipSends ? "Quick sizes. Instant buy is on." : "Quick sizes"}>
         {quickBuy.presets.map((p, i) => {
           const text = String(p);
           const picked = ticket.size === text;
@@ -1051,7 +1066,7 @@ export function PerpsTicket({
               aria-pressed={picked}
               className={cn(
                 // 40px tall under the tab's `lg`, where they are touch targets.
-                "flex h-7 min-w-0 flex-1 items-center justify-center gap-0.5 rounded-lg bg-green-500/[0.16] px-1 text-[12px] font-bold tabular-nums text-green-300 transition-colors duration-150 hover:bg-green-500/[0.24] max-lg:h-10",
+                "flex h-7 min-w-0 flex-1 items-center justify-center gap-0.5 rounded-lg bg-green-500/[0.16] px-1 text-[12px] font-bold tabular-nums text-green-300 transition-colors duration-150 hover:bg-green-500/[0.24] max-lg:h-10 lg:[@media(max-height:860px)]:h-6",
                 FOCUS_RING,
                 // The picked chip is outlined as well as tinted.
                 picked && "bg-green-500/[0.28] shadow-[inset_0_0_0_1px_rgba(134,239,172,0.7)]",
@@ -1075,7 +1090,7 @@ export function PerpsTicket({
           // breakpoint up; the title carries the whole sentence there for a
           // reader who cannot hover it open.
           title={line.text}
-          className={cn("mt-2 text-[12px] font-semibold", line.ok ? "text-white" : "text-[#fb7185]")}
+          className={cn("mt-2 text-[12px] font-semibold lg:[@media(max-height:860px)]:mt-1", line.ok ? "text-white" : "text-[#fb7185]")}
         >
           {line.text}
         </p>

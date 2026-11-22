@@ -296,13 +296,13 @@ export function LeverageSlider({
     <div data-leverage-slider className={cn("min-w-0", className)}>
       <label
         htmlFor={id}
-        className="block truncate text-[10px] font-bold uppercase tracking-wide text-[#8b938b]"
+        className="block truncate text-[10px] font-bold uppercase tracking-wide text-[#8b938b] lg:[@media(max-height:860px)]:leading-3"
       >
         Leverage
       </label>
       {/* Pill row (16px), a 2px gap, thumb row (16px). The input covers both,
           so the whole 34px is the target. */}
-      <div className="relative mt-1 h-[34px]">
+      <div className="relative mt-1 h-[34px] lg:[@media(max-height:860px)]:mt-0.5">
         <input
           ref={inputRef}
           id={id}
@@ -373,7 +373,7 @@ export function LeverageSlider({
           {unsure ? "—" : `${value}×`}
         </span>
       </div>
-      <div className="mt-0.5 flex h-4 items-center justify-between gap-2 text-[10px] font-semibold leading-4 tabular-nums text-[#8b938b]">
+      <div className="mt-0.5 flex h-4 items-center justify-between gap-2 text-[10px] font-semibold leading-4 tabular-nums text-[#8b938b] lg:[@media(max-height:860px)]:h-3 lg:[@media(max-height:860px)]:leading-3">
         {/* A refusal gets the whole row (the min tick steps aside) so as much
             of the reason as fits is on screen, not only in the title. */}
         {!failure && <span className="shrink-0">1×</span>}
