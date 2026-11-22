@@ -1845,13 +1845,17 @@ export function LaunchpadPageLayout({
         // empty-state idiom. Content direction TBD by the user.
         <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
-          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
-              flow the DEX screener uses) — was the classic ?token= view. */}
-          <TerminalRailAlternator
-            onOpen={openTokenV2}
-            category={topRailCategory}
-            presaleEntries={presaleEntries}
-          />
+          {/* No trending carousel on live Perps (founder, 2026-11-22): the
+              tab is market list, chart, order book and ticket, nothing else.
+              The placeholder (flag off) keeps it. Rail-card clicks land on
+              TradeView V2 (the ?v2= flow the DEX screener uses). */}
+          {!SIGMA_PERPS && (
+            <TerminalRailAlternator
+              onOpen={openTokenV2}
+              category={topRailCategory}
+              presaleEntries={presaleEntries}
+            />
+          )}
           {SIGMA_PERPS ? (
             // Flagged (NEXT_PUBLIC_SIGMA_PERPS): live read-only Hyperliquid
             // TESTNET markets. Flag off → the placeholder below, unchanged.
@@ -2214,6 +2218,26 @@ function TerminalHeader({
                   active={false}
                   onClick={onOpenSwap}
                 />
+                {/* Perps: third, right after Swap (founder, 2026-11-22).
+                    Perps (round 16) — perpetual futures. Placeholder surface
+                    for now; content direction TBD by the user.
+                    2026-10-09: carries the hand-annotation treatment — one
+                    yellow line struck THROUGH the button (drawn inside the
+                    pill's own box, see PerpsStrikeLine) with the words +
+                    arced arrow in PerpsComingSoonNote beside the tray. The
+                    tab stays LIVE: it still switches to the Perps surface,
+                    which repeats "coming soon" in prose. */}
+                <span className="relative inline-flex">
+                  <TabButton
+                    label="Perps"
+                    icon={<Gauge size={13} />}
+                    active={activeTab === "perps"}
+                    onClick={() => onTabChange("perps")}
+                  />
+                  {/* `active` mirrors TabButton's selected lift/scale so the
+                      stroke rides with the pill instead of detaching. */}
+                  {!SIGMA_PERPS && <PerpsStrikeLine active={activeTab === "perps"} />}
+                </span>
                 <TabButton
                   // 2026-10-09 rename: this tab reads "Terminal" (was
                   // "Quick Trade", which was itself a round-25 rename of
@@ -2265,25 +2289,6 @@ function TerminalHeader({
                   active={activeTab === "thesis"}
                   onClick={() => onTabChange("thesis")}
                 />
-                {/* Perps (round 16) — perpetual futures. Placeholder surface
-                    for now; content direction TBD by the user.
-                    2026-10-09: carries the hand-annotation treatment — one
-                    yellow line struck THROUGH the button (drawn inside the
-                    pill's own box, see PerpsStrikeLine) with the words +
-                    arced arrow in PerpsComingSoonNote beside the tray. The
-                    tab stays LIVE: it still switches to the Perps surface,
-                    which repeats "coming soon" in prose. */}
-                <span className="relative inline-flex">
-                  <TabButton
-                    label="Perps"
-                    icon={<Gauge size={13} />}
-                    active={activeTab === "perps"}
-                    onClick={() => onTabChange("perps")}
-                  />
-                  {/* `active` mirrors TabButton's selected lift/scale so the
-                      stroke rides with the pill instead of detaching. */}
-                  {!SIGMA_PERPS && <PerpsStrikeLine active={activeTab === "perps"} />}
-                </span>
               </>
             )}
           </div>
