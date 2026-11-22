@@ -87,7 +87,7 @@
 // User-facing copy here never names the venue; it does say "test network".
 // Surfaces are the house ones, the same as the rest of the tab
 // (columnTheme.ts).
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, TriangleAlert, Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { PILL_OFF } from "@/features/max-ai/tokens";
@@ -567,6 +567,7 @@ export function PerpsTicket({
   testnet,
   analysis,
   maxAiSubscribed = true,
+  titleAction,
   className,
 }: {
   testnet: Testnet;
@@ -580,6 +581,10 @@ export function PerpsTicket({
    *  through here. False: no Max AI output is rendered anywhere in the ticket.
    *  It never changes what Place Order, the fields or the chips do. */
   maxAiSubscribed?: boolean;
+  /** Drawn in the title row before the account menu: the column's
+   *  "Expand order book" door while the book card is hidden (PerpsTab). Not
+   *  an order control; `-my-1` sized, so the row keeps its height. */
+  titleAction?: ReactNode;
   className?: string;
 }) {
   const { enabled: maxAiOn } = useMaxAi();
@@ -788,6 +793,7 @@ export function PerpsTicket({
             menu and can do nothing else; it renders nothing when execution is
             not flagged. The negative margin keeps this row the height it had,
             so nothing below it in the card moves. */}
+        {titleAction}
         <AccountMenu testnet={testnet} className="-my-1" />
       </div>
 

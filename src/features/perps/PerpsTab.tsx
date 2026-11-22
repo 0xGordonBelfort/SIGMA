@@ -90,7 +90,9 @@ import {
   useSyncExternalStore,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { ChevronDown } from "lucide-react";
 import { createPortal } from "react-dom";
 import {
   getPerpsSidebar,
@@ -115,7 +117,7 @@ import type { ChartLiquidations } from "@/features/max-ai/standalone/Liquidation
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
 import { useBook, useCandles, useContextStale, useMainnetMarketContext, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
-import { OrderBook } from "./OrderBook";
+import { ExpandBookButton, OrderBook } from "./OrderBook";
 import {
   EMPTY_TICKET,
   PerpsTicket,
@@ -127,10 +129,10 @@ import { AnalysisLevelsBox } from "@/features/max-ai/core/AnalysisLevelsBox";
 import { computeAnalysisLevels, snapAnalysisLevels } from "@/features/max-ai/core/analysisLevels";
 import { MAX_AI_SUGGESTED_LEVELS } from "@/features/max-ai/flags";
 import { roundPrice } from "./hl/rounding";
-import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE } from "./SidebarSection";
+import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
 import { SignalsCard } from "./SignalsCard";
 import { AccountMenu } from "./AccountMenu";
-import { PositionCards, known, positionPnl, signedUsd, tone, usd } from "./PositionCards";
+import { POSITIONS_OPEN_KEY, PositionCards, known, positionPnl, signedUsd, tone, usd } from "./PositionCards";
 import { COLUMN_CARD } from "./columnTheme";
 import { MAXAI_SUBSCRIPTION_NOTE_ID, MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
@@ -570,6 +572,131 @@ function useMiddleColumn() {
   return ref;
 }
 
+/** "SHOW POSITIONS" (founder, 2026-11-22): an optional shortcut to the
+ *  Positions cards under the middle column's baseline; the column's own
+ *  scroll (and the wheel over the chart while the cards are open) is
+ *  unchanged. A round button, from `lg` only (under it the cards are in the
+ *  pane's flow), drawn while the Positions header exists.
+ *  WHERE: centred on the seam between the chart card and the Positions
+ *  header, in the frame around the scroller, so it never scrolls and never
+ *  moves. Its bottom is 36px over the column's baseline: the header is 44px
+ *  tall and the gap above it 12px, so the seam's middle is 50px up and a
+ *  28px button spans 36–64px — clear of the header's text line (which starts
+ *  32px up) and of the timeframe row (whose bottom is 68px up: the chart
+ *  card's 12px padding above the gap), and nowhere near the price axis at the
+ *  chart's right edge.
+ *  PRESS: opens the section if it is closed and smoothly scrolls the column
+ *  until the cards' bottom meets the column's (never past the Positions
+ *  header's top). Nothing else: it is not a trading control, and opening the
+ *  section moves nothing above the baseline (the body has no height there).
+ *  WHEN THE CARDS ARE IN VIEW (the first card's bottom at or above the
+ *  column's — whole inside it, or scrolled off the top of a long list — or
+ *  the column unable to go further down) it is not drawn: it hides rather
+ *  than flipping to an up arrow, and is never a press that does nothing; the reader
+ *  scrolls back with the wheel, or closes the section from its header. */
+/** How far down a "Show positions" press scrolls the column: until the
+ *  cards' bottom meets the column's, never past the Positions header's top,
+ *  and never past the column's own end. 0 when there is nothing to bring in
+ *  (no open body, or the column is already as far down as that goes). */
+function revealBy(scroller: HTMLElement): number {
+  const body = scroller.querySelector<HTMLElement>("[data-positions-body]");
+  if (!body) return 0;
+  const header = scroller.querySelector<HTMLElement>("[data-positions]");
+  const s = scroller.getBoundingClientRect();
+  const b = body.getBoundingClientRect();
+  const cap = header ? header.getBoundingClientRect().top - s.top : b.top - s.top;
+  const room = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  return Math.max(0, Math.min(b.bottom - s.bottom, cap, room));
+}
+
+function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElement | null> }) {
+  const [open, setOpen] = usePersistedOpen(POSITIONS_OPEN_KEY, false);
+  const [inView, setInView] = useState(false);
+  const revealOnOpen = useRef(false);
+
+  const reveal = useCallback(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const by = revealBy(scroller);
+    if (by < 1) return;
+    const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    scroller.scrollTo({ top: scroller.scrollTop + by, behavior: smooth ? "smooth" : "auto" });
+  }, [scrollerRef]);
+
+  // Whether there is nothing left for a press to bring in: on scroll, on a
+  // resize, and when the cards come or go (the section opening or closing).
+  // The cards count as in view once the first card's bottom is at or above
+  // the column's — whole inside it, OR scrolled off its top past the others
+  // (a long list read to its end) — and also whenever reveal() would not
+  // move the column (no cards left under the baseline, or the cap on the
+  // header reached). A press is never a no-op: the button is drawn only
+  // while the cards are below the fold and the column can still go down.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    let frame = 0;
+    const read = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const card = scroller.querySelector("[data-position-list] > *");
+        if (!card) {
+          setInView(false);
+          return;
+        }
+        const c = card.getBoundingClientRect();
+        const s = scroller.getBoundingClientRect();
+        setInView(c.bottom <= s.bottom + 1 || revealBy(scroller) < 1);
+      });
+    };
+    read();
+    scroller.addEventListener("scroll", read, { passive: true });
+    const resize = new ResizeObserver(read);
+    resize.observe(scroller);
+    const mutations = new MutationObserver(read);
+    mutations.observe(scroller, { childList: true, subtree: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      scroller.removeEventListener("scroll", read);
+      resize.disconnect();
+      mutations.disconnect();
+    };
+  }, [scrollerRef]);
+
+  // A press that opened the section scrolls once the cards are laid out.
+  useEffect(() => {
+    if (!open || !revealOnOpen.current) return;
+    revealOnOpen.current = false;
+    const frame = requestAnimationFrame(reveal);
+    return () => cancelAnimationFrame(frame);
+  }, [open, reveal]);
+
+  if (open && inView) return null;
+  return (
+    <button
+      type="button"
+      aria-label="Show positions"
+      data-positions-shortcut
+      onClick={() => {
+        if (open) {
+          reveal();
+          return;
+        }
+        revealOnOpen.current = true;
+        setOpen(true);
+      }}
+      // The wheel over it is the column's, as it is over the chart.
+      onWheel={(e) => scrollerRef.current?.scrollBy({ top: e.deltaY })}
+      className={cn(
+        "absolute bottom-[36px] left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
+        COLUMN_BUTTON,
+        FOCUS_RING
+      )}
+    >
+      <ChevronDown size={15} aria-hidden />
+    </button>
+  );
+}
+
 // THE SUBSCRIPTION GATE IS DECIDED HERE, AND ONLY HERE: `maxAiSubscribed`.
 // Perps trading stays free; Max AI (the confluence percentage, its check
 // button, the Signals card's body) needs the Sigma subscription. No
@@ -778,7 +905,9 @@ export function PerpsTab({
     // on a short window a Limit ticket leaves less than that. When the book cannot show one whole row a side it says
     // so (`data-book-depth="0"`) and the card is hidden, frame and all,
     // rather than left as a strip cut by the column's edge; still laid out,
-    // so it is measured and returns when there is room.
+    // so it is measured and returns when there is room. While it is hidden
+    // its "Expand order book" door is the one in the ticket's title row
+    // (TicketStack's `bookDoor`), so the modal opens on a short window too.
     <div key="book" className="min-w-0 lg:min-h-0 lg:flex-[1_1_0px] lg:overflow-hidden">
       <section
         className={cn(
@@ -994,10 +1123,14 @@ export function PerpsTab({
                   pane's scrolling flow (the grid scrolls), chart, then the
                   Positions header and (open) its cards, at natural height,
                   then the right-hand column. */}
+              {/* The frame: the grid's box for the middle column, holding
+                  the scroller and, beside it (so it does not scroll with the
+                  chart), the "Show positions" shortcut. */}
+              <div data-perps-middle-frame className="relative flex min-w-0 flex-col lg:min-h-0">
               <div
                 ref={middleRef}
                 data-perps-middle
-                className="relative flex min-w-0 flex-col lg:-mr-3 lg:min-h-0 lg:overflow-y-auto lg:overflow-x-hidden lg:[overflow-anchor:none] lg:[scrollbar-gutter:stable] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
+                className="relative flex min-w-0 flex-col lg:-mr-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overflow-x-hidden lg:[overflow-anchor:none] lg:[scrollbar-gutter:stable] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
               >
               <div className="flex min-w-0 flex-col gap-3 lg:w-[calc(100%-12px+var(--perps-middle-bar,0px))] lg:flex-[1_0_auto]">
               <section
@@ -1047,6 +1180,8 @@ export function PerpsTab({
                   <LiveFeed> already holds; no second subscription. */}
               <PositionCards testnet={testnet} coin={coin} liveMark={live.price.mark} />
               </div>
+              </div>
+              {hasPositionsHeader && <PositionsShortcut scrollerRef={middleRef} />}
               </div>
 
               {/* ── Right-hand column ──────────────────────────────────── */}
@@ -1415,6 +1550,18 @@ function TicketStack({
   const [levelsAskedFor, setLevelsAskedFor] = useState<"buy" | "sell" | null>(null);
   const singleColumn = useSingleColumn();
   const spacerRef = useHoldPressedStill();
+  // The book's "Expand order book" door while the book card is hidden (from
+  // `lg`, a short window: `data-book-depth="0"`, see `orderBookCard`): in the
+  // ticket's title row, so the modal can still be opened where it is most
+  // use. Shown by CSS from the stack's state, so it appears and goes with the
+  // card in the same frame; the card's own button is the door otherwise.
+  const bookDoor = (
+    <ExpandBookButton
+      book={book}
+      coin={market.coin}
+      className="hidden lg:[[data-perps-stack]:has([data-book-depth='0'])_&]:flex"
+    />
+  );
   const ticketCard = (
     // `data-ticket-card`: useHoldPressedStill leaves presses in here alone.
     // From `lg` the card is bottom-anchored, so anything that makes it
@@ -1451,6 +1598,7 @@ function TicketStack({
         testnet={testnet}
         analysis={analysis}
         maxAiSubscribed={maxAiSubscribed}
+        titleAction={bookDoor}
       />
     </section>
   );

@@ -474,7 +474,7 @@ function PositionCard({
 }
 
 /** Remembers whether the reader left the Positions section open. */
-const POSITIONS_OPEN_KEY = "sigma:perps:positions-open:v1";
+export const POSITIONS_OPEN_KEY = "sigma:perps:positions-open:v1";
 /** The header box while the body hangs under it (SignalsCard's HEADER_JOINED):
  *  square bottom corners and a transparent bottom line, so the two read as one
  *  card and the header keeps its height when the section opens. */
