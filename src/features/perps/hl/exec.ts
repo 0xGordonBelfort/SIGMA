@@ -20,7 +20,7 @@
 //
 // Never log a key, an account object, or a raw SDK error (they can carry
 // request bodies). Callers get `message` strings only.
-import type { ExchangeClient, InfoClient } from "@nktkas/hyperliquid";
+import { ApiRequestError, type ExchangeClient, type InfoClient } from "@nktkas/hyperliquid";
 import { formatPrice, formatSize } from "@nktkas/hyperliquid/utils";
 import { BUILDER_ADDRESS, BUILDER_FEE_TENTHS_BP } from "../config";
 import { assertTestnetClient } from "./testnetClients";
@@ -174,6 +174,64 @@ const TPSL_NAME = { tp: "Take Profit", sl: "Stop Loss" } as const;
 
 type OrderParams = Parameters<ExchangeClient["order"]>[0];
 
+/** ONE Take Profit or Stop Loss, as the order that carries it out: checked
+ *  against `refPx` and built as a reduce-only market trigger on the CLOSING
+ *  side for size `s`. Shared by an order's attached levels (buildOrders) and
+ *  a position's own (buildPositionTpsl), so the two can never be priced or
+ *  checked differently. Pure; throws before anything is signed.
+ *  `also` runs between the side check and the distance check (buildOrders'
+ *  extra Stop Loss check for a limit order lives there, in its old place). */
+function tpslChild(o: {
+  kind: "tp" | "sl";
+  raw: unknown;
+  asset: number;
+  szDecimals: number;
+  /** The position (or the order that opens it) is a long. */
+  long: boolean;
+  refPx: number;
+  /** What `refPx` is called in a refusal: "limit", "current", "mark". */
+  refName: string;
+  s: string;
+  also?: (level: number, above: boolean) => void;
+}): OrderParams["orders"][number] {
+  const name = TPSL_NAME[o.kind];
+  if (typeof o.raw !== "number" || !Number.isFinite(o.raw) || !(o.raw > 0)) {
+    throw new Error(`${name} must be a price above zero.`);
+  }
+  let triggerPx: string;
+  try {
+    triggerPx = formatPrice(o.raw, o.szDecimals);
+  } catch {
+    throw new Error(`${name} must be a price above zero.`);
+  }
+  // Compared AFTER rounding, so rounding can never carry a level across
+  // the reference price.
+  const level = Number(triggerPx);
+  // Profit is above the entry for a long and below it for a short; the
+  // stop is the other way round.
+  const above = (o.kind === "tp") === o.long;
+  if (above ? !(level > o.refPx) : !(level < o.refPx)) {
+    throw new Error(
+      `${name} must be ${above ? "above" : "below"} the ${o.refName} price for a ${o.long ? "long" : "short"}.`
+    );
+  }
+  o.also?.(level, above);
+  if (Math.abs(level - o.refPx) / o.refPx > MAX_TPSL_DISTANCE) {
+    throw new Error(`${name} is too far from the ${o.refName} price.`);
+  }
+  // The child closes: it sells a long and buys back a short. Its limit is
+  // the trigger moved against that side.
+  const closeIsBuy = !o.long;
+  return {
+    a: o.asset,
+    b: closeIsBuy,
+    p: formatPrice(level * (closeIsBuy ? 1 + TRIGGER_SLIPPAGE : 1 - TRIGGER_SLIPPAGE), o.szDecimals),
+    s: o.s,
+    r: true,
+    t: { trigger: { isMarket: true, triggerPx, tpsl: o.kind } },
+  };
+}
+
 /** The orders of ONE action: the opening order and, when asked for, its Take
  *  Profit and Stop Loss. Pure — it reads nothing and sends nothing — and it
  *  throws before anything is signed when a level is not usable.
@@ -218,48 +276,28 @@ export function buildOrders(o: {
     const name = TPSL_NAME[kind];
     // A reduce-only order is a way out; it has no position of its own to protect.
     if (o.reduceOnly) throw new Error(`A reduce-only order takes no ${name}.`);
-    if (typeof raw !== "number" || !Number.isFinite(raw) || !(raw > 0)) {
-      throw new Error(`${name} must be a price above zero.`);
-    }
-    let triggerPx: string;
-    try {
-      triggerPx = formatPrice(raw, o.szDecimals);
-    } catch {
-      throw new Error(`${name} must be a price above zero.`);
-    }
-    // Compared AFTER rounding, so rounding can never carry a level across
-    // the reference price.
-    const level = Number(triggerPx);
-    // Profit is above the entry for a long and below it for a short; the
-    // stop is the other way round.
-    const above = (kind === "tp") === o.isBuy;
-    if (above ? !(level > o.refPx) : !(level < o.refPx)) {
-      throw new Error(
-        `${name} must be ${above ? "above" : "below"} the ${o.type === "limit" ? "limit" : "current"} price for a ${o.isBuy ? "long" : "short"}.`
-      );
-    }
-    if (kind === "sl" && o.type === "limit" && o.marketPx != null) {
-      if (!(o.marketPx > 0)) throw new Error("No price for this market.");
-      if (above ? !(level > o.marketPx) : !(level < o.marketPx)) {
-        throw new Error(
-          `${name} must be ${above ? "above" : "below"} the current price for a ${o.isBuy ? "long" : "short"}.`
-        );
-      }
-    }
-    if (Math.abs(level - o.refPx) / o.refPx > MAX_TPSL_DISTANCE) {
-      throw new Error(`${name} is too far from the ${o.type === "limit" ? "limit" : "current"} price.`);
-    }
-    // The child closes: it sells a long and buys back a short. Its limit is
-    // the trigger moved against that side.
-    const closeIsBuy = !o.isBuy;
-    orders.push({
-      a: o.asset,
-      b: closeIsBuy,
-      p: formatPrice(level * (closeIsBuy ? 1 + TRIGGER_SLIPPAGE : 1 - TRIGGER_SLIPPAGE), o.szDecimals),
-      s: o.s,
-      r: true,
-      t: { trigger: { isMarket: true, triggerPx, tpsl: kind } },
-    });
+    orders.push(
+      tpslChild({
+        kind,
+        raw,
+        asset: o.asset,
+        szDecimals: o.szDecimals,
+        long: o.isBuy,
+        refPx: o.refPx,
+        refName: o.type === "limit" ? "limit" : "current",
+        s: o.s,
+        also: (level, above) => {
+          if (kind === "sl" && o.type === "limit" && o.marketPx != null) {
+            if (!(o.marketPx > 0)) throw new Error("No price for this market.");
+            if (above ? !(level > o.marketPx) : !(level < o.marketPx)) {
+              throw new Error(
+                `${name} must be ${above ? "above" : "below"} the current price for a ${o.isBuy ? "long" : "short"}.`
+              );
+            }
+          }
+        },
+      })
+    );
     kinds.push(kind);
   }
   // "normalTpsl": the venue ties the children to this parent and keeps their
@@ -554,6 +592,244 @@ export async function closeAllPositions(ctx: ExecContext): Promise<CloseResult[]
   return results;
 }
 
+/** A position's own Take Profit / Stop Loss, as the new levels to set. Each
+ *  one present replaces that position's current one(s) of its kind; null or
+ *  left out means NONE (the existing ones of that kind are removed and
+ *  nothing new is placed). */
+export interface PositionTpslInput {
+  coin: string;
+  takeProfit?: number | null;
+  stopLoss?: number | null;
+  /** The trigger order ids the caller was SHOWN for this position (the
+   *  card's TP / SL cell). When given, only those — and the venue's
+   *  position-level ones — are replaced: a trigger that appeared after the
+   *  caller last looked is left alone. Checked against the open orders read
+   *  at send time; an id that is not one of the position's triggers there
+   *  changes nothing. Left out: every trigger of the kind is replaced. */
+  replace?: readonly number[];
+}
+
+export interface PositionTpslResult {
+  coin: string;
+  /** The position's earlier Take Profit / Stop Loss triggers removed. */
+  cancelled: number;
+  /** One entry per level placed, in the order sent (tp, then sl). A refused
+   *  one leaves the earlier level(s) of its kind in place and says so. */
+  set: AttachedResult[];
+  /** Set when some earlier triggers could not be removed after the new
+   *  levels were placed: the new levels stand, and those old ones still rest
+   *  beside them (reduce-only, so they cannot open anything). */
+  cancelError?: string;
+}
+
+/** The orders that put a Take Profit and/or Stop Loss on an OPEN POSITION.
+ *  Pure — reads and sends nothing — and it throws before anything is signed
+ *  when a level cannot stand. Every field of the orders is fixed here: the
+ *  size is the position's own size string (sign dropped, never a float in
+ *  between, never a caller's number), the side is the closing one, and each
+ *  is reduce-only, so it can never open or grow a position. The levels are
+ *  checked against the MARK, the price the venue triggers on, with the same
+ *  rules and the same 10% worst-price convention as an order's attached
+ *  levels (tpslChild). Grouped "positionTpsl": the venue's position-level
+ *  TP/SL, which follows the position's size and is removed with it. */
+export function buildPositionTpsl(o: {
+  asset: number;
+  szDecimals: number;
+  /** The venue's signed position size string (negative is a short). */
+  szi: string;
+  markPx: number;
+  takeProfit?: number | null;
+  stopLoss?: number | null;
+}): { orders: OrderParams["orders"]; grouping: "positionTpsl"; kinds: ("tp" | "sl")[] } {
+  const signed = Number(o.szi);
+  if (!Number.isFinite(signed) || signed === 0) throw new Error("No open position in this market.");
+  if (!(Number.isFinite(o.markPx) && o.markPx > 0)) throw new Error("No price for this market.");
+  const s = formatSize(o.szi.trim().replace(/^-/, ""), o.szDecimals);
+  if (!(Number(s) > 0)) throw new Error("No open position in this market.");
+  const long = signed > 0;
+  const orders: OrderParams["orders"] = [];
+  const kinds: ("tp" | "sl")[] = [];
+  for (const kind of ["tp", "sl"] as const) {
+    const raw = kind === "tp" ? o.takeProfit : o.stopLoss;
+    if (raw == null) continue;
+    orders.push(
+      tpslChild({ kind, raw, asset: o.asset, szDecimals: o.szDecimals, long, refPx: o.markPx, refName: "mark", s })
+    );
+    kinds.push(kind);
+  }
+  return { orders, grouping: "positionTpsl", kinds };
+}
+
+/** Which of an account's open orders are a position's Take Profit / Stop
+ *  Loss: triggers on that market, reduce-only, on the side that CLOSES it
+ *  (a sell for a long). Position-level ones and fixed-size ones left by an
+ *  order's attached levels alike — both are what the position card shows and
+ *  what a new setting replaces. A trigger still held by a resting parent is
+ *  that order's child, not in this list, and is not touched. Pure. */
+export function positionTriggers<
+  T extends { coin: string; side: string; isTrigger?: boolean; reduceOnly?: boolean },
+>(orders: readonly T[], coin: string, long: boolean): T[] {
+  const closeSide = long ? "A" : "B";
+  return orders.filter(
+    (x) => x.coin === coin && x.isTrigger === true && x.reduceOnly === true && x.side === closeSide
+  );
+}
+
+/** Which of a position's existing triggers (positionTriggers) a new setting
+ *  of `kind` replaces: those of that kind the caller was shown (`replace`),
+ *  plus the venue's position-level ones, which a new position-level level
+ *  supersedes whoever placed them. No `replace`: all of that kind. Pure. */
+export function triggersToReplace<T extends { oid: number; orderType?: string; isPositionTpsl?: boolean }>(
+  triggers: readonly T[],
+  kind: "tp" | "sl",
+  replace?: readonly number[]
+): T[] {
+  return triggers.filter(
+    (x) =>
+      (typeof x.orderType === "string" && x.orderType.startsWith("Take Profit") ? "tp" : "sl") === kind &&
+      (replace === undefined || x.isPositionTpsl === true || replace.includes(x.oid))
+  );
+}
+
+/** Per-order answers to a cancel: true where the order is gone (cancelled
+ *  now, or already filled or cancelled — either way it no longer rests),
+ *  else the venue's reason. */
+function cancelOutcomes(statuses: unknown[] | null, n: number): (true | string)[] {
+  return Array.from({ length: n }, (_, i) => {
+    const st = statuses?.[i];
+    if (st === "success") return true;
+    const err = statusError(st as OrderStatus);
+    if (err && /already canceled|never placed/i.test(err)) return true;
+    return err ?? "No answer came back for it.";
+  });
+}
+
+/** Set (or clear) an open position's Take Profit and Stop Loss.
+ *  Nothing here comes from the caller but the market, the two prices and
+ *  which existing triggers it was shown: the position, its size and side,
+ *  the mark and the existing triggers are read from the venue NOW. The new
+ *  levels are checked in full before anything is sent.
+ *  PLACE FIRST, THEN REMOVE. The new levels go out in ONE action; only then
+ *  are the earlier triggers removed — and only those of a kind whose new
+ *  level was ACCEPTED (or that the caller cleared). A refused level leaves
+ *  the earlier one of its kind resting, so the position is never left
+ *  without a stop it had. For the moment between the two actions both rest;
+ *  both are reduce-only on the closing side, so the second can never open
+ *  anything. A removal that fails is reported, not thrown: the new levels
+ *  already stand.
+ *  STOPPED BY THE KILL SWITCH, checked on entry and again right before each
+ *  send (the reads are network round trips). */
+export async function setPositionTpsl(ctx: ExecContext, input: PositionTpslInput): Promise<PositionTpslResult> {
+  if (ctx.isHalted()) throw new Error("Trading is halted by the kill switch.");
+  const user = ctx.user();
+  if (!user) throw new Error("No test wallet address is configured.");
+  if (typeof input.coin !== "string" || !input.coin) throw new Error("Unknown market.");
+  const replace =
+    input.replace === undefined
+      ? undefined
+      : Array.isArray(input.replace) && input.replace.every((n) => Number.isSafeInteger(n))
+        ? input.replace
+        : null;
+  if (replace === null) throw new Error("The orders to replace are not order ids.");
+  const [uni, state, [, ctxs], open] = await Promise.all([
+    ctx.universe(),
+    ctx.info.clearinghouseState({ user }),
+    ctx.info.metaAndAssetCtxs(),
+    ctx.info.frontendOpenOrders({ user }),
+  ]);
+  const asset = uni.findIndex((u) => u.name === input.coin);
+  if (asset < 0) throw new Error("Unknown market.");
+  const pos = state.assetPositions.map((p) => p.position).find((p) => p.coin === input.coin && Number(p.szi) !== 0);
+  if (!pos) throw new Error("No open position in this market.");
+  const markPx = Number(ctxs[asset]?.markPx ?? ctxs[asset]?.midPx);
+  const { orders, grouping, kinds } = buildPositionTpsl({
+    asset,
+    szDecimals: uni[asset].szDecimals,
+    szi: pos.szi,
+    markPx,
+    takeProfit: input.takeProfit ?? null,
+    stopLoss: input.stopLoss ?? null,
+  });
+  const triggers = positionTriggers(open, input.coin, Number(pos.szi) > 0);
+  const earlier = {
+    tp: triggersToReplace(triggers, "tp", replace),
+    sl: triggersToReplace(triggers, "sl", replace),
+  };
+  if (!earlier.tp.length && !earlier.sl.length && !orders.length) return { coin: input.coin, cancelled: 0, set: [] };
+
+  // 1. Place the new levels.
+  let set: AttachedResult[] = [];
+  if (orders.length) {
+    let statuses: OrderStatus[];
+    if (ctx.isHalted()) throw new Error("Trading is halted by the kill switch.");
+    try {
+      const res = await signer(ctx).order({ orders, grouping, ...builderField() });
+      statuses = res.response.data.statuses as OrderStatus[];
+    } catch (e) {
+      // No answer at all (a dropped connection or a timeout) is thrown as it
+      // came, so the caller says "not known" rather than "not set".
+      const partial = statusesIn(e);
+      if (!partial) {
+        if (!(e instanceof ApiRequestError)) throw e;
+        // A definite refusal of the whole action: nothing was placed and
+        // nothing has been removed.
+        throw new Error(`${errorMessage(e)} The earlier TP/SL is unchanged.`);
+      }
+      statuses = partial;
+    }
+    set = kinds.map((kind, i) => {
+      const triggerPx = (orders[i].t as { trigger: { triggerPx: string } }).trigger.triggerPx;
+      const st = statuses[i];
+      const error = st === undefined ? "No answer came back for it." : statusError(st);
+      if (!error) return { kind, ok: true, triggerPx };
+      const kept = earlier[kind].length ? " The earlier one is still in place." : "";
+      return { kind, ok: false, triggerPx, error: `${error}${kept}` };
+    });
+  }
+
+  // 2. Remove the earlier ones: of a kind cleared, or of a kind whose new
+  // level was accepted. A refused level's predecessor stays.
+  const remove = (["tp", "sl"] as const).flatMap((kind) => {
+    const placed = set.find((x) => x.kind === kind);
+    return !placed || placed.ok ? earlier[kind] : [];
+  });
+  if (!remove.length) return { coin: input.coin, cancelled: 0, set };
+  if (ctx.isHalted()) {
+    if (!set.length) throw new Error("Trading is halted by the kill switch.");
+    return { coin: input.coin, cancelled: 0, set, cancelError: "Trading was halted; the earlier TP/SL was not removed." };
+  }
+  let outcomes: (true | string)[];
+  try {
+    const res = await signer(ctx).cancel({ cancels: remove.map((x) => ({ a: asset, o: x.oid })) });
+    outcomes = cancelOutcomes(res.response.data.statuses, remove.length);
+  } catch (e) {
+    const partial = statusesIn(e);
+    if (partial) {
+      outcomes = cancelOutcomes(partial, remove.length);
+    } else if (!set.length) {
+      // Nothing was placed: this is the whole action, so it fails (or is
+      // "not known") exactly as a cancel would.
+      throw e;
+    } else {
+      const why = e instanceof ApiRequestError ? errorMessage(e) : "No reply came back.";
+      return {
+        coin: input.coin,
+        cancelled: 0,
+        set,
+        cancelError: `The earlier TP/SL may still be in place: ${why}`,
+      };
+    }
+  }
+  const cancelled = outcomes.filter((x) => x === true).length;
+  const left = remove.map((x, i) => ({ x, why: outcomes[i] })).filter((r) => r.why !== true);
+  if (!left.length) return { coin: input.coin, cancelled, set };
+  const names = [...new Set(left.map((r) => (r.x.orderType?.startsWith("Take Profit") ? "Take Profit" : "Stop Loss")))];
+  const reasons = [...new Set(left.map((r) => r.why as string))].join(" ");
+  const cancelError = `The earlier ${names.join(" and ")} could not be removed: ${reasons}`;
+  if (!set.length) throw new Error(cancelled ? `${cancelError} Some were removed.` : cancelError);
+  return { coin: input.coin, cancelled, set, cancelError };
+}
+
 /** The leverage the account has set for one market, as the venue holds it —
  *  it exists per market whether or not a position is open, which is why the
  *  position row alone cannot answer for a flat account. Public data read by
@@ -715,7 +991,7 @@ export function mapAccount(
         size: Number(p.szi),
         entryPx: Number(p.entryPx),
         unrealizedPnl: Number(p.unrealizedPnl),
-        // The rest of the venue's position row, for the position strip.
+        // The rest of the venue's position row, for the position cards.
         positionValue: Number(p.positionValue),
         /** Unrealised PNL over the margin in use, as a fraction. */
         returnOnEquity: Number(p.returnOnEquity),
@@ -735,6 +1011,10 @@ export function mapAccount(
       size: Number(o.sz),
       at: o.timestamp,
       trigger: triggerOf(o),
+      /** Only ever shrinks a position (every Take Profit / Stop Loss is). */
+      reduceOnly: o.reduceOnly === true,
+      /** A position-level Take Profit / Stop Loss (follows the position's size). */
+      positionTpsl: o.isPositionTpsl === true,
       // A resting parent's Take Profit / Stop Loss, not yet orders of their
       // own: they go when the parent is cancelled.
       // The venue does not always send `children`, and the SDK passes the

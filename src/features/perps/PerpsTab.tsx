@@ -14,8 +14,9 @@
 // (open orders with their Cancel, fills, the kill switch and Resume), which
 // was MOVED, not removed — its trigger is an icon button in the order
 // ticket's title row (AccountMenu.tsx), and it shows a halt on itself.
-// THE MIDDLE COLUMN is the chart card and, directly under it, the position
-// strip (PositionStrip.tsx): one line per open position with Close All,
+// THE MIDDLE COLUMN is the chart card and, directly under it, the positions
+// block (PositionCards.tsx): a "Positions" header with Close All at its top
+// right and one two-row card per open position (with its TP / SL editor),
 // rendered only while a position is open, so a flat wallet's chart keeps the
 // whole column.
 // THE RIGHT-HAND COLUMN IS BOTTOM-ANCHORED from the grid's breakpoint up
@@ -127,7 +128,7 @@ import { roundPrice } from "./hl/rounding";
 import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE } from "./SidebarSection";
 import { SignalsCard } from "./SignalsCard";
 import { AccountMenu } from "./AccountMenu";
-import { PositionStrip, known, positionPnl, signedUsd, tone, usd } from "./PositionStrip";
+import { PositionCards, known, positionPnl, signedUsd, tone, usd } from "./PositionCards";
 import { COLUMN_CARD } from "./columnTheme";
 import { MAXAI_SUBSCRIPTION_NOTE_ID, MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
@@ -489,8 +490,8 @@ export function PerpsTab({
   // The tester's own account when signed in; the shared dev wallet only in a
   // development build with nobody signed in (useActivePerps).
   const testnet = useActivePerps();
-  // The position strip under the chart is on screen exactly when this is
-  // true (PositionStrip.tsx); the chart's floor below `lg` depends on it.
+  // The positions block under the chart is on screen exactly when this is
+  // true (PositionCards.tsx); the chart's floor depends on it.
   const hasOpenPosition = (testnet.state.account?.positions.length ?? 0) > 0;
   // The order book is stretched by the column only where there are columns.
   const singleColumn = useSingleColumn();
@@ -787,25 +788,26 @@ export function PerpsTab({
           {/* The chart and the right-hand column stay direct children of the
               grid. */}
               <>
-              {/* The middle column: the chart takes all the height the strip
-                  under it does not use, and the strip is not there at all
-                  while the wallet is flat.
-                  The chart's flex BASIS is its 360px floor (not its content),
-                  and this wrapper has no min-height of its own: its smallest
-                  height is then exactly chart floor + strip, which is what
+              {/* The middle column: the chart takes all the height the
+                  positions block under it does not use, and the block is not
+                  there at all while the wallet is flat.
+                  The chart's flex BASIS is its floor (not its content), and
+                  this wrapper has no min-height of its own: its smallest
+                  height is then exactly chart floor + block, which is what
                   the single-column grid gives its row. With `min-h-0` here
-                  that row was sized as if the strip were not there and the
-                  strip was drawn under the order ticket. */}
+                  that row was sized as if the block were not there and the
+                  block was drawn under the order ticket. */}
               <div className="flex min-w-0 flex-col gap-3">
-              {/* Below `lg` the columns are stacked in a fixed pane, so any
-                  height added here comes straight out of the order ticket's
-                  scroll window. While a position is open the chart therefore
-                  gives up one strip line and the gap (about 50 + 12, plus a scrollbar
-                  where the browser draws one): the middle
-                  column keeps its 360px and the ticket keeps its height.
+              {/* Below `lg` the columns are stacked in a scrolling pane: while
+                  a position is open the chart's floor is 287px and the
+                  positions block follows it (its cards scroll inside it past
+                  324px, PositionCards CARDS_MAX).
                   From `lg` up the chart's floor drops to 280px while a
-                  position is open, so two position lines with room between
-                  them fit without pushing the page past the window. */}
+                  position is open. Measured 2026-11-22 with two positions:
+                  the block is 347px at 1167×929 (chart 409px) and 306px at
+                  1440×900 (chart 421px), its bottom on the other columns'
+                  bottom line; three or more scroll inside the block, which
+                  then stops at about 390px (chart ≥ 366px at 1167×929). */}
               <section
                 className={cn(
                   CARD,
@@ -851,9 +853,9 @@ export function PerpsTab({
                   <Disclaimer className="ml-auto" />
                 </div>
               </section>
-              {/* The selected market's line follows the live mark this
+              {/* The selected market's card follows the live mark this
                   <LiveFeed> already holds; no second subscription. */}
-              <PositionStrip
+              <PositionCards
                 testnet={testnet}
                 coin={coin}
                 liveMark={live.price.mark}
@@ -1053,8 +1055,8 @@ function StripCell({
  *  non-subscriber gets them too. Every figure is the venue's own from the
  *  account state the tab already polls; the one thing worked out here is the
  *  PNL, which follows the tab's single live mark (handed in — nothing here
- *  may open a subscription) through the same formula the position strip
- *  uses. Unknown is "—", never a made-up number. Read-only: nothing here is a
+ *  may open a subscription) through the same formula the position cards
+ *  use. Unknown is "—", never a made-up number. Read-only: nothing here is a
  *  control, and nothing here may ever send. */
 function AccountCells({
   account,

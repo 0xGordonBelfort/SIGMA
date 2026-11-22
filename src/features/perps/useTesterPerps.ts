@@ -2,7 +2,7 @@
 // Sigma Perps — a signed-in tester trading their OWN test-network account.
 //
 // Same contract as the shared path (PerpsSource in useTestnet.ts), so the
-// ticket, the position strip, the leverage slider and the account menu read
+// ticket, the position cards, the leverage slider and the account menu read
 // it unchanged. What differs:
 //   - every read is keyed on the tester's own address (their Privy embedded
 //     EVM wallet), straight from the browser to the test network;
@@ -53,6 +53,8 @@ import type {
   PerpsReply,
   PerpsSource,
   PlaceInput,
+  ShownTriggers,
+  TpslLevels,
   TestnetAccount,
   TestnetState,
   TesterStatus,
@@ -607,6 +609,28 @@ export function useTesterPerps(active: boolean): PerpsSource {
     };
   }, [sendCtx, refresh]);
 
+  /** A position's Take Profit / Stop Loss, through the shared core: the
+   *  position, its size and side are read from the venue at send time. */
+  const setTpsl = useCallback(
+    async (coin: string, levels: TpslLevels, replace: ShownTriggers): Promise<PerpsReply> => {
+      const checked: TpslLevels = { takeProfit: null, stopLoss: null };
+      for (const k of ["takeProfit", "stopLoss"] as const) {
+        const v = levels[k] ?? null;
+        if (v === null) continue;
+        if (typeof v !== "number" || !Number.isFinite(v) || !(v > 0)) {
+          return { ok: false, error: `The ${k === "takeProfit" ? "Take Profit" : "Stop Loss"} is not a price.` };
+        }
+        checked[k] = v;
+      }
+      if (typeof coin !== "string" || !coin) return { ok: false, error: "Unknown market." };
+      if (!Array.isArray(replace) || !replace.every((n) => Number.isSafeInteger(n))) {
+        return { ok: false, error: "The orders to replace are not order ids." };
+      }
+      return reply(async (ctx) => ({ tpsl: await exec.setPositionTpsl(ctx, { coin, ...checked, replace: [...replace] }) }));
+    },
+    [reply]
+  );
+
   const setLeverage = useCallback(
     async (coin: string, leverage: number): Promise<{ ok: boolean; error?: string; unknown?: boolean }> => {
       try {
@@ -822,6 +846,7 @@ export function useTesterPerps(active: boolean): PerpsSource {
     refresh,
     place,
     closeAll,
+    setTpsl,
     setLeverage,
     readLeverage,
     cancel,
