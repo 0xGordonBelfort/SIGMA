@@ -1,12 +1,17 @@
 "use client";
-// Client side of TESTNET execution. Talks only to this app's own
-// /api/perps/testnet routes; no key and no signature ever reaches the browser.
+// Client side of TESTNET execution on the SHARED test wallet. Talks only to
+// this app's own /api/perps/testnet routes; no key and no signature ever
+// reaches the browser. DEV ONLY: those routes refuse production builds, and a
+// signed-in tester never comes here — useActivePerps picks this hook only in a
+// development build with nobody signed in. Each tester's own account is
+// useTesterPerps.ts. Both hand the UI the same contract, PerpsSource.
 import { useCallback, useEffect, useState } from "react";
 import { PERPS_TESTNET_EXECUTION } from "./config";
+import { MAX_LEVERAGE } from "./hl/exec";
 
-/** The slider's ceiling, whatever a market allows. The server refuses more
- *  than the same number (server/testnet.ts MAX_LEVERAGE); keep the two in step. */
-export const MAX_LEVERAGE = 40;
+/** The slider's ceiling, whatever a market allows: the execution core's own
+ *  MAX_LEVERAGE (hl/exec.ts), which both send paths enforce. */
+export { MAX_LEVERAGE };
 /** Where the slider starts for a market with nothing stored and nothing known
  *  from the account (clamped to the market's own maximum). */
 export const DEFAULT_LEVERAGE = 10;
@@ -111,13 +116,67 @@ async function post(path: string, body: unknown) {
   };
 }
 
-export function useTestnet() {
+/** Any send's reply, as the UI reads it. */
+export type PerpsReply = { ok: boolean; error?: string; [k: string]: unknown };
+
+export interface PlaceInput {
+  coin: string;
+  side: "buy" | "sell";
+  type: "limit" | "market";
+  price: number | null;
+  sizeUsd: number;
+  /** Trigger prices sent WITH the order, as reduce-only orders for the
+   *  same size. Left out, none is attached. */
+  takeProfit?: number;
+  stopLoss?: number;
+}
+
+/** Where a signed-in tester's own trading stands. */
+export type TesterStatus =
+  | "needs-sign-in"
+  | "checking"
+  | "needs-funding"
+  | "needs-enable"
+  | "enabling"
+  | "enabled"
+  | "expired"
+  | "error";
+
+export interface TesterControls {
+  status: TesterStatus;
+  /** The tester's own address (their embedded wallet), lowercase; null
+   *  until known. */
+  address: string | null;
+  /** Approve this browser to trade the tester's account (one or two wallet
+   *  confirmations). Never throws. */
+  enable: () => Promise<{ ok: boolean; error?: string }>;
+  /** Opens the app's sign-in. */
+  signIn: () => void;
+}
+
+/** What the Perps UI reads, from whichever source is active. */
+export interface PerpsSource {
+  state: TestnetState;
+  refresh: () => void;
+  place: (order: PlaceInput) => Promise<PerpsReply>;
+  closeAll: () => Promise<PerpsReply>;
+  setLeverage: (coin: string, leverage: number) => Promise<{ ok: boolean; error?: string; unknown?: boolean }>;
+  readLeverage: (coin: string) => Promise<number | null>;
+  cancel: (coin: string, oid: number) => Promise<PerpsReply>;
+  kill: () => Promise<PerpsReply>;
+  resume: () => Promise<PerpsReply>;
+  /** Null on the shared test wallet; set on a tester's own account. */
+  tester: TesterControls | null;
+}
+
+/** `active: false` (another source is in use) polls nothing at all. */
+export function useTestnet(active: boolean = true): PerpsSource {
   const [state, setState] = useState<TestnetState>(OFF);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
   useEffect(() => {
-    if (!PERPS_TESTNET_EXECUTION) return;
+    if (!PERPS_TESTNET_EXECUTION || !active) return;
     let alive = true;
     const load = async () => {
       try {
@@ -143,23 +202,14 @@ export function useTestnet() {
       alive = false;
       clearInterval(id);
     };
-  }, [tick]);
+  }, [tick, active]);
 
   return {
     state,
     refresh,
+    tester: null,
     /** `confirmed: true` is only ever sent from the ticket's trade(). */
-    place: async (order: {
-      coin: string;
-      side: "buy" | "sell";
-      type: "limit" | "market";
-      price: number | null;
-      sizeUsd: number;
-      /** Trigger prices sent WITH the order, as reduce-only orders for the
-       *  same size. Left out, none is attached. */
-      takeProfit?: number;
-      stopLoss?: number;
-    }) => {
+    place: async (order: PlaceInput) => {
       const r = await post("order", { ...order, confirmed: true });
       refresh();
       return r;
@@ -236,4 +286,5 @@ export function useTestnet() {
   };
 }
 
-export type Testnet = ReturnType<typeof useTestnet>;
+/** The name every Perps component already uses for the active source. */
+export type Testnet = PerpsSource;

@@ -98,6 +98,10 @@ export function TestnetOrders({
       .filter(Boolean)
       .join(" ");
 
+  // A tester's own account: their address, to copy (it is what they send to
+  // be funded). Null on the shared test wallet.
+  const testerAddress = testnet.tester?.address ?? null;
+
   if (!state.enabled)
     return (
       <div className={cn("min-w-0", className)}>
@@ -105,6 +109,7 @@ export function TestnetOrders({
         <p className="mt-1.5 text-[12px] text-[#8b938b]">
           {state.reason ? withoutVenueName(state.reason) : "Testnet execution is not available."}
         </p>
+        {testerAddress && <TesterWallet address={testerAddress} />}
       </div>
     );
 
@@ -135,11 +140,17 @@ export function TestnetOrders({
       {/* First in the menu, never behind a further toggle. */}
           {state.halted ? (
             <div className={cn(COLUMN_WELL, "mt-2.5 border-[#fb7185]/40 p-2.5")}>
-              <p className="text-[12.5px] font-semibold text-[#fb7185]">Trading is halted.</p>
-              <p className="mt-0.5 text-[11.5px] text-[#8b938b]">
-                New orders are off. To retire the agent as well, run the setup script&apos;s
-                revoke-agent command.
+              <p className="text-[12.5px] font-semibold text-[#fb7185]">
+                {testnet.tester ? "Trading is halted here." : "Trading is halted."}
               </p>
+              {/* The setup script is the shared test wallet's; a tester's
+                  halt is this browser's own, and nothing is added for it. */}
+              {!testnet.tester && (
+                <p className="mt-0.5 text-[11.5px] text-[#8b938b]">
+                  New orders are off. To retire the agent as well, run the setup script&apos;s
+                  revoke-agent command.
+                </p>
+              )}
               <button
                 type="button"
                 disabled={busy}
@@ -163,7 +174,9 @@ export function TestnetOrders({
                 FOCUS_RING
               )}
             >
-              <OctagonX size={15} aria-hidden /> Cancel all and halt
+              {/* A tester's halt stops THIS browser (every tab); the cancel
+                  covers their whole account. */}
+              <OctagonX size={15} aria-hidden /> {testnet.tester ? "Cancel all and halt here" : "Cancel all and halt"}
             </button>
           )}
           {/* What the last halt, resume or cancel did, and any venue error,
@@ -196,9 +209,16 @@ export function TestnetOrders({
           </dl>
           {/* The balance, once: it used to be in the header and in a cell of
               its own as well. */}
-          <p className="mt-1.5 text-[11px] tabular-nums text-[#8b938b]">
-            Value {usd(a.accountValue)} · Test wallet {short(a.user)}
-          </p>
+          {testerAddress ? (
+            <>
+              <p className="mt-1.5 text-[11px] tabular-nums text-[#8b938b]">Value {usd(a.accountValue)}</p>
+              <TesterWallet address={testerAddress} />
+            </>
+          ) : (
+            <p className="mt-1.5 text-[11px] tabular-nums text-[#8b938b]">
+              Value {usd(a.accountValue)} · Test wallet {short(a.user)}
+            </p>
+          )}
           {a.accountValue === 0 && (
             <p className="mt-1.5 text-[11.5px] text-[#8b938b]">
               This wallet has no testnet USDC yet, so its orders will be refused.
@@ -305,6 +325,31 @@ export function TestnetOrders({
           )}
         </>
       )}
+      </div>
+    </div>
+  );
+}
+
+/** "Your test wallet": the tester's own address in full, with Copy. */
+function TesterWallet({ address }: { address: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mt-2 min-w-0">
+      <p className={MICRO}>Your test wallet</p>
+      <div className="mt-0.5 flex items-start gap-2">
+        <span className="min-w-0 flex-1 break-all font-mono text-[11.5px] text-white">{address}</span>
+        <button
+          type="button"
+          onClick={() => {
+            void navigator.clipboard
+              ?.writeText(address)
+              .then(() => setCopied(true))
+              .catch(() => setCopied(false));
+          }}
+          className={cn("shrink-0 rounded text-[11px] font-bold text-[#8b938b] hover:text-white", FOCUS_RING)}
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
       </div>
     </div>
   );

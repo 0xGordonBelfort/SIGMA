@@ -125,7 +125,8 @@ import { COLUMN_CARD } from "./columnTheme";
 import { MAXAI_SUBSCRIPTION_NOTE_ID, MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
 import { useLivePrice, type LivePriceFeed } from "./useLivePrice";
-import { useTestnet, type Testnet, type TestnetAccount } from "./useTestnet";
+import { type Testnet, type TestnetAccount } from "./useTestnet";
+import { useActivePerps } from "./useActivePerps";
 
 const COIN_KEY = "sigma:perps:coin";
 /** The timeframe row: the venue's candle intervals, then LIVE. LIVE is not a
@@ -452,7 +453,9 @@ export function PerpsTab({ maxAiSubscribed = true }: { maxAiSubscribed?: boolean
           : { ...NO_LIQUIDATIONS, range: liquidations.range, onRange: liquidations.onRange },
     [liquidations, coin]
   );
-  const testnet = useTestnet();
+  // The tester's own account when signed in; the shared dev wallet only in a
+  // development build with nobody signed in (useActivePerps).
+  const testnet = useActivePerps();
   // The position strip under the chart is on screen exactly when this is
   // true (PositionStrip.tsx); the chart's floor below `lg` depends on it.
   const hasOpenPosition = (testnet.state.account?.positions.length ?? 0) > 0;

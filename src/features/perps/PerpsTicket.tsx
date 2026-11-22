@@ -601,6 +601,43 @@ export function PerpsTicket({
     []
   );
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  // A signed-in tester's own account (testnet.tester) may not be ready to
+  // trade yet. Then the Place Order slot holds the ONE control that moves it
+  // on — "Sign in", "Enable trading" or "Re-enable trading" — and otherwise
+  // Place Order stays, disabled. Nothing else changes, and no caption is added.
+  const tester = testnet.tester;
+  const gate =
+    tester == null
+      ? null
+      : tester.status === "needs-sign-in"
+        ? ({ label: "Sign in", run: "sign-in" } as const)
+        : tester.status === "needs-enable"
+          ? ({ label: "Enable trading", run: "enable" } as const)
+          : tester.status === "expired"
+            ? ({ label: "Re-enable trading", run: "enable" } as const)
+            : tester.status === "enabling"
+              ? ({ label: "Enabling…", run: null } as const)
+              : null;
+  // Its own lock: one press asks the wallet once.
+  const gateLock = useRef(false);
+  const pressGate = async () => {
+    if (!tester || !gate || gate.run == null || gateLock.current) return;
+    if (gate.run === "sign-in") {
+      tester.signIn();
+      return;
+    }
+    gateLock.current = true;
+    try {
+      const r = await tester.enable();
+      setResult(
+        r.ok
+          ? { ok: true, text: "Trading enabled." }
+          : { ok: false, text: `Not enabled — ${withoutVenueName(r.error ?? "no reason given")}` }
+      );
+    } finally {
+      gateLock.current = false;
+    }
+  };
   const exec = testnet.state;
   const canSend = exec.enabled && !exec.halted;
   const set = (patch: Partial<TicketFields>) => onTicket({ ...ticket, ...patch });
@@ -892,6 +929,28 @@ export function PerpsTicket({
           things that can send; it has no handlers. */}
       <div className="mt-2" data-senders>
       <div className="flex items-center gap-2">
+        {gate ? (
+          // The same button, in the same place, at the same size.
+          <button
+            type="button"
+            disabled={gate.run == null}
+            onClick={(e) => {
+              if (e.detail > 1) return;
+              void pressGate();
+            }}
+            className={cn(
+              "h-10 min-w-0 flex-1 rounded-xl px-2 text-[14px] font-bold transition",
+              FOCUS_RING,
+              gate.run == null
+                ? "bg-[#232723] text-[#8b938b]"
+                : buy
+                  ? "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
+                  : "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
+            )}
+          >
+            {gate.label}
+          </button>
+        ) : (
         <button
           type="button"
           disabled={!sendable}
@@ -925,6 +984,7 @@ export function PerpsTicket({
               never by a caption. */}
           Place Order
         </button>
+        )}
         {/* The bolt is drawn at Place Order's height. */}
         <QuickBuyButton className="h-10 w-10" />
       </div>

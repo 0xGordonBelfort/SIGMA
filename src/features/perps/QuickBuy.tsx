@@ -24,15 +24,14 @@ import { X, Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { MICRO, PILL_OFF } from "@/features/max-ai/tokens";
 import { COLUMN_CARD } from "./columnTheme";
+import { MAX_ORDER_USD } from "./hl/exec";
 import { COLUMN_PILL_ON, COLUMN_PILL_TRACK, FOCUS_RING, keepTabInside } from "./SidebarSection";
 
 export const QUICK_BUY_KEY = "sigma:perps:quickbuy:v1";
 
-/** The most one order may be, in USD. The source of truth is the server's
- *  MAX_ORDER_USD in src/features/perps/server/testnet.ts (1000), which refuses
- *  anything larger; no client-visible constant exports it, so it is repeated
- *  here and must be changed together with that one. */
-export const QUICK_BUY_MAX_USD = 1000;
+/** The most one order may be, in USD: the execution core's MAX_ORDER_USD
+ *  (hl/exec.ts), the same constant both send paths enforce. */
+export const QUICK_BUY_MAX_USD = MAX_ORDER_USD;
 
 export type QuickBuyOrderType = "limit" | "market";
 
