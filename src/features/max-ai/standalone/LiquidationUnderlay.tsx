@@ -49,6 +49,18 @@ export interface ChartLiquidations {
   /** Whose clusters these are when they are not Sigma's: the name and the
    *  attribution link the popover shows. Absent for the estimate. */
   source?: { name: string; url?: string } | null;
+  /** What the outside source RECORDED as liquidated over `range`, in US
+   *  dollars — past liquidations, not where the bands sit. Shown in the
+   *  Liquidations dropdown only; absent or null when it did not answer. */
+  recorded?: RecordedLiquidationsRow | null;
+}
+
+/** The dropdown's "Liquidated" row: both sides for one range, and whose. */
+export interface RecordedLiquidationsRow {
+  longUsd: number;
+  shortUsd: number;
+  range: LiqRange;
+  source: { name: string; url?: string };
 }
 
 const LONG = "#4ade80";

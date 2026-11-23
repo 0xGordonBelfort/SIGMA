@@ -1475,8 +1475,24 @@ function SourceLine({ source, attributionOnly = false }: { source: LiqSource; at
  *  between an exchange with a ratio (Binance), one without (Kraken, All) and
  *  a fallback does not move the card. `live` = CoinGlass is the source right
  *  now; otherwise the slots only say when they are filled. */
-function SourceExtras({ extras, live }: { extras: LiqExtras | null; live: boolean }) {
+function SourceExtras({
+  extras,
+  live,
+  recorded,
+  range,
+}: {
+  extras: LiqExtras | null;
+  live: boolean;
+  /** What the source recorded as LIQUIDATED in this range: past positions,
+   *  printed under its own title, never with the levels above. */
+  recorded: LiqTotals | null;
+  range: LiqRange;
+}) {
   const r = extras?.accountRatio ?? null;
+  const done =
+    recorded !== null && recorded.basis === "recorded" && recorded.window === range && recorded.longUsd !== null && recorded.shortUsd !== null
+      ? { long: recorded.longUsd, short: recorded.shortUsd, what: recorded.what ?? null }
+      : null;
   const total = r ? r.long + r.short : 0;
   // As shares of the two, so it reads the same whatever scale the pair is on.
   const longShare = r && total > 0 && r.long >= 0 && r.short >= 0 ? (r.long / total) * 100 : null;
@@ -1494,6 +1510,20 @@ function SourceExtras({ extras, live }: { extras: LiqExtras | null; live: boolea
   return (
     <div className="mt-2 space-y-2 border-t border-[#232723] pt-2">
       <p className={MICRO}>Also from the source</p>
+      <div className={SLOT}>
+        <p className={TITLE}>Liquidated in {rangeLong(range)}</p>
+        {done !== null ? (
+          <>
+            <p className={FIGURE}>
+              <span className={SIDE_TEXT.long}>Longs</span> {formatDollars(done.long)} ·{" "}
+              <span className={SIDE_TEXT.short}>Shorts</span> {formatDollars(done.short)}
+            </p>
+            {done.what && <p className={WHAT}>{done.what}</p>}
+          </>
+        ) : (
+          <p className={WHAT}>{missing}</p>
+        )}
+      </div>
       <div className={SLOT}>
         <p className={TITLE}>Long / short by accounts</p>
         {r && longShare !== null ? (
@@ -1535,12 +1565,17 @@ export function LiquidationHeatCard({
   source,
   extras,
   totals,
+  recorded = null,
   heatmap,
   perExchange,
   symbol,
   levelsOnly = false,
   className,
 }: {
+  /** What the outside source RECORDED as liquidated in this range
+   *  (useLiquidationHeat's `recorded`): printed only in the source's own
+   *  figures, under "Liquidated in …", never as the levels. */
+  recorded?: LiqTotals | null;
   /** Where the two figures came from and when (useLiquidationHeat). Absent:
    *  no status line, and the figures are the heat's own. */
   totals?: LiqTotals;
@@ -1601,8 +1636,13 @@ export function LiquidationHeatCard({
   // serve leaves the card the same height. A card that has only ever shown
   // the estimate — every card while no key is set — never grows the block.
   // (React's "adjust state while rendering" pattern: it settles in one pass.)
+  // The source's own figures can also arrive without its map (a plan that
+  // does not include the map): then they are live too.
+  const outsideFigures =
+    recorded !== null ||
+    (extras != null && (extras.accountRatio !== null || (typeof extras.openInterestUsd === "number" && extras.openInterestUsd > 0)));
   const [seenOutside, setSeenOutside] = useState(false);
-  if (fromCoinglass && !seenOutside) setSeenOutside(true);
+  if ((fromCoinglass || outsideFigures) && !seenOutside) setSeenOutside(true);
   // A picture is only drawn when it is ready AND it is this range's heat — a
   // caller that is still holding the previous range's data gets "loading", so
   // one range's ratio is never shown under another range's label.
@@ -1805,7 +1845,14 @@ export function LiquidationHeatCard({
               short sentence and a long one take the same room. */}
           <p className="mt-1.5 min-h-[90px] text-[10px] leading-[15px] text-[#8b938b]">{note}</p>
 
-          {(fromCoinglass || seenOutside) && <SourceExtras extras={fromCoinglass ? (extras ?? null) : null} live={fromCoinglass} />}
+          {(fromCoinglass || seenOutside) && (
+            <SourceExtras
+              extras={fromCoinglass || outsideFigures ? (extras ?? null) : null}
+              live={fromCoinglass || outsideFigures}
+              recorded={recorded}
+              range={range}
+            />
+          )}
 
           {/* Not a second disclosure: a heading and the list. The list's
               length follows the heat (and there is none while loading), so it

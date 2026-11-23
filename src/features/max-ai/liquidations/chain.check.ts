@@ -345,6 +345,66 @@ async function main() {
     assert.equal(kept.totals.asOf, T0 - 1_000);
   });
 
+  await test("recorded totals keep their basis and sentence through the chain; standing ones carry none", async () => {
+    const what = "BTC futures positions recorded as liquidated on Binance, in CoinGlass's last 24 hours, in US dollars.";
+    const rec = await resolveLiquidations(Q, [scripted("cg", [ok(totalsAt(T0 - 1_000, { basis: "recorded", what }))])], { now });
+    assert.equal(rec.totals.basis, "recorded");
+    assert.equal(rec.totals.what, what);
+    assert.equal(rec.totals.estimated, false);
+    resetChainCacheForCheck();
+    const standing = await resolveLiquidations(Q, [scripted("free", [ok(totalsAt(T0 - 1_000))])], { now });
+    assert.equal(standing.totals.basis, undefined);
+    assert.equal(standing.totals.what, undefined);
+  });
+
+  await test("figures beside the map reach the reply when the source serves no map", async () => {
+    const extras = {
+      accountRatio: { long: 67, short: 33, what: "Accounts net long against accounts net short." },
+      openInterestUsd: 11_000_000_000,
+      openInterestWhat: "BTC futures open interest on Binance.",
+    };
+    let extrasCalls = 0;
+    const src = scripted("cg", [none("no totals")], {
+      perExchange: true,
+      fetchHeatmap: async () => ({ kind: "none", reason: "CoinGlass's current plan does not include the liquidation heatmap" }),
+      fetchExtras: async () => {
+        extrasCalls += 1;
+        return { kind: "ok", value: extras };
+      },
+    });
+    const r = await resolveLiquidations(Q, [src], { now });
+    assert.equal(r.heat, null);
+    assert.equal(r.source.kind, "estimate");
+    assert.deepEqual(r.extras, extras);
+    // Cached like every other read: one upstream call per selection per 30 s.
+    await resolveLiquidations(Q, [src], { now });
+    assert.equal(extrasCalls, 1);
+    // Malformed figures are refused, not passed on.
+    resetChainCacheForCheck();
+    const bad = scripted("cg", [none("no totals")], {
+      fetchExtras: async () => ({ kind: "ok", value: { accountRatio: null, openInterestUsd: Number.NaN, openInterestWhat: "x" } }),
+    });
+    assert.equal((await resolveLiquidations(Q, [bad], { now })).extras, null);
+    // A map that is served brings its own extras; fetchExtras is not asked.
+    resetChainCacheForCheck();
+    extrasCalls = 0;
+    const heat = { estimated: true, range: "24h", clusters: [] } as unknown as LiquidationHeat;
+    const withMap = scripted("cg", [none("no totals")], {
+      fetchHeatmap: async () => ({
+        kind: "ok",
+        value: { heat, extras: null, source: { kind: "coinglass", network: "mainnet", label: "CG", fallbackReason: null }, asOf: T0 - 1_000, asOfFrom: "fetch" },
+      }),
+      fetchExtras: async () => {
+        extrasCalls += 1;
+        return { kind: "ok", value: extras };
+      },
+    });
+    const m = await resolveLiquidations(Q, [withMap], { now });
+    assert.equal(m.heat, heat);
+    assert.equal(m.extras, null);
+    assert.equal(extrasCalls, 0);
+  });
+
   console.log(`\n${passed} chain checks passed`);
 }
 

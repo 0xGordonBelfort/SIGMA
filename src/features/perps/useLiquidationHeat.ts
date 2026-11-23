@@ -210,8 +210,34 @@ function readTotals(v: unknown, range: LiqRange): LiqTotals | null {
     venues: finite(v.venues) && Number.isInteger(v.venues) && v.venues > 0 ? v.venues : null,
     window: range,
     perExchange: v.perExchange === true,
+    // Recorded (already liquidated) only when the route says so, and only in
+    // dollars; anything else is read as standing levels, as before.
+    ...(!f.estimated && v.basis === "recorded" && v.unit !== "intensity" ? { basis: "recorded" as const } : {}),
+    ...(typeof v.what === "string" && v.what !== "" ? { what: v.what.slice(0, MAX_WHAT_CHARS) } : {}),
   };
 }
+
+/** The route's sentences are a line or two; this only bounds one that is not ours. */
+const MAX_WHAT_CHARS = 400;
+
+/** The figures beside the map, or null when the reply carries none. */
+function readExtras(v: unknown): LiqExtras | null {
+  if (!isObj(v)) return null;
+  const r = v.accountRatio;
+  const oi = v.openInterestUsd;
+  const oiWhat = v.openInterestWhat;
+  const oiOk = finite(oi) && oi > 0 && typeof oiWhat === "string" && oiWhat !== "";
+  const accountRatio =
+    isObj(r) && finite(r.long) && finite(r.short) && typeof r.what === "string" && r.what !== ""
+      ? { long: r.long, short: r.short, what: r.what }
+      : null;
+  return {
+    accountRatio,
+    openInterestUsd: oiOk ? oi : null,
+    openInterestWhat: oiOk ? oiWhat : null,
+  };
+}
+const hasFigure = (x: LiqExtras | null): x is LiqExtras => x !== null && (x.accountRatio !== null || x.openInterestUsd !== null);
 
 /** Reads the route's JSON. Anything that is not the agreed shape is null
  *  ("could not be reached"): a half-read reply is never drawn. */
@@ -225,10 +251,12 @@ function readReply(body: unknown, range: LiqRange): Remote | null {
   if (s.kind === "estimate") {
     if (typeof s.fallbackReason !== "string" || s.fallbackReason === "") return null;
     // With no outside map, a heat-map block that claims one is not ours.
+    // The source's own figures can still be here (a plan without the map).
+    const extras = readExtras(body.extras);
     return {
       source: estimateBecause(s.fallbackReason),
       heat: null,
-      extras: null,
+      extras: hasFigure(extras) ? extras : null,
       totals,
       heatmap: heatmap !== null && heatmap.estimated ? heatmap : null,
       perExchange,
@@ -246,21 +274,7 @@ function readReply(body: unknown, range: LiqRange): Remote | null {
   const times = h.times as unknown[];
   if (times.length === 0 || (h.closes as unknown[]).length !== times.length || (h.prices as unknown[]).length === 0) return null;
 
-  let extras: LiqExtras | null = null;
-  if (isObj(body.extras)) {
-    const r = body.extras.accountRatio;
-    const oi = body.extras.openInterestUsd;
-    const oiWhat = body.extras.openInterestWhat;
-    const oiOk = finite(oi) && oi > 0 && typeof oiWhat === "string" && oiWhat !== "";
-    extras = {
-      accountRatio:
-        isObj(r) && finite(r.long) && finite(r.short) && typeof r.what === "string" && r.what !== ""
-          ? { long: r.long, short: r.short, what: r.what }
-          : null,
-      openInterestUsd: oiOk ? oi : null,
-      openInterestWhat: oiOk ? oiWhat : null,
-    };
-  }
+  const extras = readExtras(body.extras);
   return {
     source: {
       kind: "coinglass",
@@ -370,8 +384,15 @@ export function useLiquidationHeat(
   onExchange: (e: LiqExchange) => void;
   /** What `heat` actually is. Always set; carries the reason on a fallback. */
   source: LiqSource;
-  /** The outside figures. Non-null only when CoinGlass is the source. */
+  /** The outside source's own figures (account ratio, open interest), each
+   *  with the sentence that labels it. Non-null only when CoinGlass served
+   *  them — beside its map, or on their own on a plan without the map. */
   extras: LiqExtras | null;
+  /** What CoinGlass RECORDED as liquidated in the selected range, in US
+   *  dollars, for this exchange and range — past liquidations, never levels
+   *  where liquidations would sit. Null when it did not answer for this
+   *  selection. Never part of `totals`, which stay the map's standing levels. */
+  recorded: LiqTotals | null;
   /** Sigma's own estimate from Hyperliquid testnet for this coin and range,
    *  whatever `heat` is and whichever exchange is picked. Never CoinGlass
    *  data: this is what a consumer that does not print `source` reads. */
@@ -608,6 +629,12 @@ export function useLiquidationHeat(
   // Known only once the route has answered; until then the stored choice is
   // shown as it is.
   const perExchange = reply?.perExchange === true;
+  // Recorded liquidations stand apart from everything else here: they are
+  // what happened in the window, not where liquidations would sit, so they
+  // never become `totals` (the levels the card's headline and the map share).
+  const routeTotals = reply?.totals ?? null;
+  const recorded =
+    routeTotals !== null && !routeTotals.estimated && routeTotals.basis === "recorded" && routeTotals.window === range ? routeTotals : null;
   const base = {
     range,
     onRange,
@@ -615,6 +642,7 @@ export function useLiquidationHeat(
     onExchange,
     estimate: { heat, state: localState },
     perExchange,
+    recorded,
   };
 
   // Sigma's model, described: its own figures and the time its candles were
@@ -643,13 +671,30 @@ export function useLiquidationHeat(
     heatmap: modelFreshness(heatError, heat !== null),
   });
   const unreachable = reply?.source.fallbackReason === UNREACHABLE_REASON ? UNREACHABLE_REASON : undefined;
-  const totalsWhy = reply?.totals?.error ?? unreachable;
+  // A recorded total is not a reason the levels fell back: no error is
+  // carried from it onto the model's own line.
+  const totalsWhy = (recorded === null ? reply?.totals?.error : undefined) ?? unreachable;
   const heatWhy = reply?.heatmap?.error ?? unreachable;
-  // An outside total in US dollars stands on its own beside any map. One in
-  // a source's own intensity only means something beside that source's map,
-  // so it is used only where that map is what `heat` is.
-  const outsideTotals = reply?.totals && !reply.totals.estimated ? reply.totals : null;
+  // An outside STANDING total in US dollars stands on its own beside any map.
+  // One in a source's own intensity only means something beside that
+  // source's map, so it is used only where that map is what `heat` is.
+  const outsideTotals = routeTotals !== null && !routeTotals.estimated && routeTotals.basis !== "recorded" ? routeTotals : null;
   const usdTotals = outsideTotals !== null && outsideTotals.unit === "usd" ? outsideTotals : null;
+  /** CoinGlass's map's own standing totals (its intensity), under the map's
+   *  freshness: what the totals line says when the map is CoinGlass's and the
+   *  route's totals are recorded ones. */
+  const mapTotals = (r: Remote): LiqTotals | null =>
+    r.heat !== null && r.heatmap !== null && !r.heatmap.estimated
+      ? {
+          ...r.heatmap,
+          longUsd: r.heat.longUsd,
+          shortUsd: r.heat.shortUsd,
+          unit: "intensity",
+          venues: null,
+          window: range,
+          perExchange: r.perExchange,
+        }
+      : null;
 
   if (!market || coin === null) return { ...base, heat, state: localState, source: PLAIN_ESTIMATE, extras: null, ...asEstimate() };
   if (!askable) {
@@ -687,7 +732,7 @@ export function useLiquidationHeat(
         state: "ready",
         source: reply.source,
         extras: reply.extras,
-        totals: outsideTotals ?? modelTotals(totalsWhy, heat),
+        totals: outsideTotals ?? mapTotals(reply) ?? modelTotals(totalsWhy, heat),
         // readReply refuses an outside map without its freshness block, so
         // the fallback here is unreachable; it exists for the type only.
         heatmap: reply.heatmap ?? modelFreshness(heatWhy, false),
@@ -704,14 +749,16 @@ export function useLiquidationHeat(
       heatmap: modelFreshness(heatWhy, heat !== null),
     };
   }
-  // CoinGlass is not serving this selection: the one estimate there is —
-  // Hyperliquid testnet, whichever exchange was picked — with the reason.
+  // CoinGlass is not serving its map for this selection: the one estimate
+  // there is — the test network's, whichever exchange was picked — with the
+  // reason. Its own figures beside the map still come through when it served
+  // them; each carries the sentence that labels it.
   return {
     ...base,
     heat,
     state: localState,
     source: reply.source,
-    extras: null,
+    extras: reply.extras,
     totals: usdTotals ?? modelTotals(totalsWhy, heat),
     heatmap: modelFreshness(heatWhy, heat !== null),
   };

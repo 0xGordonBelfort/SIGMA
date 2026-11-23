@@ -322,6 +322,13 @@ export interface LiqTotals extends LiqFreshness {
   /** False = the active source cannot split by exchange, so the exchange
    *  control would show one number under every label and should be disabled. */
   perExchange: boolean;
+  /** "recorded" = positions that WERE liquidated inside `window` (CoinGlass's
+   *  recorded liquidations), not levels where liquidations would sit; such
+   *  totals are printed only under "liquidated" wording and never in place of
+   *  the map's standing totals. Absent = standing levels, as before. */
+  basis?: "standing" | "recorded";
+  /** One plain sentence saying what the figures count, when the source sent one. */
+  what?: string;
 }
 
 /** Price levels worked out by fixed rules for the side the USER already

@@ -192,6 +192,7 @@ export function ChartStage({
               estimated={liquidations.estimated}
               range={liquidations.range}
               onRange={liquidations.onRange}
+              recorded={liquidations.recorded}
             />
           </div>
         ) : (

@@ -109,7 +109,7 @@ import { detectPatterns } from "@/features/max-ai/core/patterns";
 import { useMacro } from "@/features/max-ai/macro/useMacro";
 import { INTERVAL_MS } from "./hl/client";
 import { Disclaimer } from "@/features/max-ai/core/MaxAiToggle";
-import type { MacroFeed } from "@/features/max-ai/core/analysisTypes";
+import type { LiqTotals, MacroFeed } from "@/features/max-ai/core/analysisTypes";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
@@ -1570,6 +1570,21 @@ function TicketStack({
   // read. There is no second range to drift from it.
   const liqRange = heatRead?.range;
   const liqOnRange = heatRead?.onRange;
+  // What CoinGlass RECORDED as liquidated over the same range (US dollars,
+  // past positions): the dropdown's "Liquidated" row. Only a current answer
+  // for this very range; the bands above stay whatever they are.
+  const rec = (heatRead as { recorded?: LiqTotals | null } | undefined)?.recorded ?? null;
+  const recLong = rec !== null && !rec.stale && rec.window === liqRange ? rec.longUsd : null;
+  const recShort = rec !== null && !rec.stale && rec.window === liqRange ? rec.shortUsd : null;
+  const recUrl = rec?.url;
+  const recSource = rec?.source.label;
+  const liqRecorded = useMemo(
+    () =>
+      recLong !== null && recShort !== null && liqRange !== undefined && recSource !== undefined
+        ? { longUsd: recLong, shortUsd: recShort, range: liqRange, source: { name: recSource, url: recUrl } }
+        : null,
+    [recLong, recShort, liqRange, recSource, recUrl]
+  );
   const coinOfRead = market.coin;
   useEffect(() => {
     onLiquidations({
@@ -1580,8 +1595,9 @@ function TicketStack({
       onRange: liqOnRange,
       unit: liqUnit,
       source: liqSource,
+      recorded: liqRecorded,
     });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource]);
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise
