@@ -29,7 +29,7 @@
 //
 // This file must never: hold a range or an exchange of its own, read the liquidation data,
 // draw on the chart, or touch storage during render.
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { LIQ_EXCHANGES, type LiqExchange, type LiqRange } from "../core/analysisTypes";
 import { cn } from "../host";
@@ -50,6 +50,11 @@ const SHORT = "#fb7185";
 
 /** The page's ranges under the names a chart uses. The ids are the Signals
  *  card's own; only the first one's name differs (its 24H is a chart's 1D). */
+/** The Liquidations menu's widest, and the air it keeps from the chart's
+ *  edges when the chart is narrower than that. */
+const PANEL_MAX_W = 300;
+const PANEL_INSET = 8;
+
 export const LIQUIDATION_TIMEFRAMES: { id: LiqRange; label: string }[] = [
   { id: "24h", label: "1D" },
   { id: "1w", label: "1W" },
@@ -105,6 +110,33 @@ export function LiquidationTools({
 }) {
   const on = useChartTools().tools.includes("liquidations");
   const [expanded, setExpanded] = useState(false);
+  // Where the open menu sits: inside the chart, whatever its width. It drops
+  // from this chip, at most PANEL_MAX_W wide, and on a narrow chart it is
+  // made narrower and slid left so its right edge stays PANEL_INSET inside
+  // the chart (it would otherwise run over the order book and be cut).
+  // Measured before paint on open and whenever the window resizes.
+  const [panelBox, setPanelBox] = useState<{ left: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!expanded) {
+      setPanelBox(null);
+      return;
+    }
+    const place = () => {
+      const root = rootRef.current;
+      // The chip sits in ChartStage's corner row, which sits in the stage.
+      const stage = root?.parentElement?.parentElement;
+      if (!root || !stage) return;
+      const chip = root.getBoundingClientRect();
+      const box = stage.getBoundingClientRect();
+      const width = Math.max(0, Math.min(PANEL_MAX_W, box.width - 2 * PANEL_INSET));
+      // Slide left only as far as needed, never past the chart's left edge.
+      const left = Math.max(box.left + PANEL_INSET - chip.left, Math.min(0, box.right - PANEL_INSET - width - chip.left));
+      setPanelBox((b) => (b && b.left === left && b.width === width ? b : { left, width }));
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [expanded]);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const groupId = useId();
@@ -190,7 +222,16 @@ export function LiquidationTools({
         </button>
       </div>
       {expanded && (
-        <div id={groupId} role="group" aria-label="Liquidations" className={CHART_TOOLS_PANEL_CLASS}>
+        // Never wider than 300px nor than the window allows: on a narrow
+        // chart the menu must not run over the order book. What does not fit
+        // on a line wraps (the recorded row below) instead of widening it.
+        <div
+          id={groupId}
+          role="group"
+          aria-label="Liquidations"
+          className={cn(CHART_TOOLS_PANEL_CLASS, "max-w-[min(300px,calc(100vw-2rem))]")}
+          style={panelBox ? { left: panelBox.left, maxWidth: panelBox.width } : undefined}
+        >
           {/* The exchange: the current venue and a small arrow; each press
               steps to the next (Shift+press or ArrowLeft steps back), wrapping
               to All. No list: just cycling (founder, 2026-11-23). It sets
@@ -257,7 +298,10 @@ export function LiquidationTools({
             <div className="mt-0.5 border-t border-[#232723] pt-1">
               <p
                 data-liquidation-recorded
-                className={cn(chartToolsRowClass(false), "cursor-default whitespace-nowrap hover:bg-transparent hover:text-[#8b938b]")}
+                className={cn(
+                  chartToolsRowClass(false),
+                  "h-auto min-h-7 cursor-default flex-wrap gap-x-2 gap-y-0.5 py-1 leading-4 hover:bg-transparent hover:text-[#8b938b]"
+                )}
               >
                 <span>{doneLabel}</span>
                 <span aria-hidden>·</span>
