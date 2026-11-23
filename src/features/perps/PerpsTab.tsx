@@ -1167,6 +1167,10 @@ export function PerpsTab({
                     liquidations={chartLiquidations}
                     cornerExtra={<ChartPnlChip account={testnet.state.account} coin={coin} liveMark={live.price.mark} />}
                     cornerExtraWidth={CHART_PNL_CHIP_W}
+                    // The chart starts under the corner row (8px in, 28px
+                    // tall, 4px of air), so the row never covers the top
+                    // price label (founder, 2026-11-23). The card is unchanged.
+                    chartTop={40}
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
@@ -1385,6 +1389,11 @@ function StripCell({
   );
 }
 
+/** The chip's figure is green (founder, 2026-11-23) — at zero too. A loss
+ *  keeps the loss colour: green on a minus would read as a gain. The sign is
+ *  written out either way. Unknown is grey. */
+const chipTone = (pnl: number | null) => (!known(pnl) ? "text-[#8b938b]" : pnl < 0 ? "text-[#fb7185]" : "text-[#4ade80]");
+
 /** The width the P&L chip is assumed to take on the chart's corner row, with
  *  the 4px gap before it, until ChartStage has measured the row (it then
  *  keeps clear exactly what is drawn). */
@@ -1419,7 +1428,7 @@ function ChartPnlChip({
       {/* On a narrow chart the label gives way first; the amount is money
           and is never cut. */}
       <span className={cn(MICRO, "min-w-0 truncate")}>{label}</span>
-      <span className={cn("shrink-0 text-[14px] font-extrabold leading-none tabular-nums", known(pnl) ? tone(pnl) : "text-[#8b938b]")}>
+      <span className={cn("shrink-0 text-[14px] font-extrabold leading-none tabular-nums", chipTone(pnl))}>
         {signedUsd(pnl)}
       </span>
     </div>

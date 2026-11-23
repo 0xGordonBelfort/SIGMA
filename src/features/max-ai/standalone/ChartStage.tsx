@@ -70,8 +70,15 @@ export function ChartStage({
   liquidations,
   cornerExtra,
   cornerExtraWidth = 0,
+  chartTop = 0,
   children,
 }: {
+  /** With `tools`: how far down the stage the chart (plot and both axes)
+   *  starts, so the corner row sits ABOVE it instead of over its top price
+   *  label (Perps, founder 2026-11-23). The stage's own box is unchanged; the
+   *  chart takes what is left. Once the row is cleared, nothing on the plot
+   *  has to keep out of its corner. 0 = the chart fills the stage. */
+  chartTop?: number;
   /** Read-only chrome at the end of the corner row. Only read with `tools`. */
   cornerExtra?: ReactNode;
   /** The width `cornerExtra` adds to the kept-clear corner, gap included,
@@ -183,11 +190,16 @@ export function ChartStage({
     // The row holds more than the tools trigger: Liquidations, the caller's
     // extra, or both. Its kept-clear corner grows with what it holds.
     const extra = cornerExtra ? cornerExtraWidth : 0;
-    const cornerW =
-      rowW != null ? rowW + 8 + 4 : (liquidations ? TOOLS_CORNER_WIDE_W : TOOLS_CORNER[0].w) + extra;
-    const corner: Rect[] = [{ x: 0, y: 0, w: cornerW, h: 40 }];
-    return (
-      <>
+    // The row is 8px in and 28px tall: a chart starting at or below 36px is
+    // clear of it, and keeps no corner free.
+    const cleared = chartTop >= 36;
+    const cornerW = cleared
+      ? 0
+      : rowW != null
+        ? rowW + 8 + 4
+        : (liquidations ? TOOLS_CORNER_WIDE_W : TOOLS_CORNER[0].w) + extra;
+    const corner: Rect[] = cleared ? [] : [{ x: 0, y: 0, w: cornerW, h: 40 }];
+    const chart = (
         <MaxChart
           bars={bars}
           tools={drawn}
@@ -219,6 +231,16 @@ export function ChartStage({
             </>
           }
         />
+    );
+    return (
+      <>
+        {chartTop > 0 ? (
+          <div className="absolute inset-x-0 bottom-0" style={{ top: chartTop }}>
+            {chart}
+          </div>
+        ) : (
+          chart
+        )}
         {/* One row in the corner: the tools extender, then Liquidations to its
             right. The row is only as large as the two triggers; each menu
             drops from its own trigger. ChartTools pins itself when it stands
