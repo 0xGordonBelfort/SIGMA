@@ -133,7 +133,8 @@ import { roundPrice } from "./hl/rounding";
 import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
 import { SignalsCard } from "./SignalsCard";
 import { AccountMenu } from "./AccountMenu";
-import { POSITIONS_OPEN_KEY, PositionCards, known, positionPnl, signedUsd, tone, usd } from "./PositionCards";
+import { POSITIONS_OPEN_KEY, PositionCards, known, signedUsd, tone, usd } from "./PositionCards";
+import { change24hText, headerPnl } from "./headerPnl";
 import { COLUMN_CARD } from "./columnTheme";
 import { MAXAI_SUBSCRIPTION_NOTE_ID, MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
@@ -745,7 +746,7 @@ export function PerpsTab({
   useEffect(() => (inRail ? registerPerpsShell() : undefined), [inRail]);
   // The test network's market list: the rail, the chart's market and the
   // ticket's size rules. The strip's figures are NOT read from it (mainnet's,
-  // see stripLead), so its staleness has no tag on the strip.
+  // see stripPrice), so its staleness has no tag on the strip.
   const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
   const [coin, setCoin] = useState<string | null>(null);
   // The selected timeframe is not stored (it never was): a reload starts on
@@ -923,38 +924,43 @@ export function PerpsTab({
   // The strip's market figures and the market list are built HERE, outside
   // <LiveFeed>, so each element keeps its identity across price ticks and
   // React skips it: nothing in them reads the tick.
-  const stripLead = (
-    <div className="flex shrink-0 items-baseline gap-2.5">
-      <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>
-      {/* The mark and the 24h change are MAINNET's (founder, 2026-11-22),
-          read-only, from the same metaAndAssetCtxs reply as the four cells:
-          no extra request. A coin mainnet does not list or a missing field
-          is "—", never a test-network figure. The chart, the order book and
-          every price the ticket sends stay on the test network. When the
-          mainnet read is a kept one they are muted, so the strip's largest
-          figure does not go on reading as live. */}
-      <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", mainnetStale && "text-[#8b938b]")}>
-        {fmtPrice(mainnetCtx?.markPx)}
-      </span>
-      <span
-        className={cn(
-          "text-[12px] font-bold tabular-nums",
-          !mainnetCtx?.change24h || mainnetStale
-            ? "text-[#8b938b]"
-            : mainnetCtx.change24h > 0
-              ? "text-[#4ade80]"
-              : "text-[#f87171]"
-        )}
-      >
-        {formatPct(mainnetCtx?.change24h)}
-      </span>
-      {/* Under the grid's breakpoint the market figures are one line that
-          can scroll sideways, where a tag at its end could sit off screen.
-          There it closes this line instead, which never scrolls. From the
-          breakpoint up mainnet's tag is in the cells. */}
-      {mainnetStale && <StaleTag className="ml-auto text-[10px] lg:ml-0 lg:hidden" />}
-    </div>
+  // The lead line is coin · price · P&L · 24h change (founder, 2026-11-23).
+  // The price and the 24h change do not read the tick, so they are built here
+  // and keep their identity; the line itself is put together inside
+  // <LiveFeed>, because the P&L between them follows the live mark.
+  const stripName = <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>;
+  // The mark and the 24h change are MAINNET's (founder, 2026-11-22),
+  // read-only, from the same metaAndAssetCtxs reply as the four cells: no
+  // extra request. A coin mainnet does not list or a missing field is "—",
+  // never a test-network figure. The chart, the order book and every price
+  // the ticket sends stay on the test network. When the mainnet read is a
+  // kept one they are muted, so the strip's largest figure does not go on
+  // reading as live.
+  const stripPrice = (
+    <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", mainnetStale && "text-[#8b938b]")}>
+      {fmtPrice(mainnetCtx?.markPx)}
+    </span>
   );
+  // Dollar move on the left, percent on the right (founder, 2026-11-23).
+  const stripChange = (
+    <span
+      className={cn(
+        "whitespace-nowrap text-[12px] font-bold tabular-nums",
+        !mainnetCtx?.change24h || mainnetStale
+          ? "text-[#8b938b]"
+          : mainnetCtx.change24h > 0
+            ? "text-[#4ade80]"
+            : "text-[#f87171]"
+      )}
+    >
+      {change24hText(mainnetCtx?.change24hUsd, mainnetCtx?.change24h, fmtPrice)}
+    </span>
+  );
+  // Under the grid's breakpoint the market figures are one line that can
+  // scroll sideways, where a tag at its end could sit off screen. There it
+  // closes the lead line instead, which never scrolls. From the breakpoint up
+  // mainnet's tag is in the cells.
+  const stripLeadTag = mainnetStale ? <StaleTag className="ml-auto text-[10px] lg:ml-0 lg:hidden" /> : null;
   // Each of the four is mainnet's figure for this coin (oracle price, 24h
   // notional, open interest as contracts × mark, hourly funding). A coin
   // mainnet does not list, a read that never answered, or a field left out
@@ -1033,7 +1039,7 @@ export function PerpsTab({
       demo={false}
     >
       {inRail && railSlot && createPortal(marketListCard, railSlot)}
-      {/* The top strip's PNL cell, the chart and the right-hand column are
+      {/* The top strip's P&L, the chart and the right-hand column are
           the readers of the live price, so the one <LiveFeed> wraps the tab's
           body and only what is written inline below re-renders when it
           ticks: the strip's market figures and the market list are elements
@@ -1049,12 +1055,18 @@ export function PerpsTab({
             figures read — a position opening, or a PNL tick, must not add or
             take a line and slide a control under a pointer. */}
         <div className="flex min-w-0 flex-col gap-y-2 lg:flex-row lg:items-center lg:gap-x-6">
-          {stripLead}
+          <div className="flex shrink-0 items-baseline gap-2.5">
+            {stripName}
+            {stripPrice}
+            <HeaderPnlFigure account={testnet.state.account} coin={coin} liveMark={live.price.mark} />
+            {stripChange}
+            {stripLeadTag}
+          </div>
           <div className={STRIP_ROOM}>
             <div className={STRIP_CELLS}>
               <dl className={MARKET_CELLS}>{marketCells}</dl>
               <dl className={ACCOUNT_CELLS}>
-                <AccountCells account={testnet.state.account} coin={coin} liveMark={live.price.mark} />
+                <AccountCells account={testnet.state.account} coin={coin} />
               </dl>
             </div>
           </div>
@@ -1319,25 +1331,25 @@ const STRIP_ROOM = "min-w-0 lg:flex-1 lg:[container-type:inline-size]";
  *  Below `lg`: the two lists stacked, as two of the strip's three lines. */
 const STRIP_CELLS =
   "flex min-w-0 flex-col gap-y-1 lg:grid lg:grid-flow-col lg:auto-cols-[minmax(0,1fr)] lg:gap-x-4";
-/** A track has to hold its cell's figure and the gap: Available and PNL are
- *  money and are never cut, and a six-figure balance or a five-figure PNL is
- *  about 90px. So seven tracks need 7 × 106 of room and six need 6 × 106;
- *  with less, Open interest goes, then Funding. The position is the one cell
+/** A track has to hold its cell's figure and the gap: Available is money
+ *  and is never cut, and a six-figure balance is about 90px. So six tracks
+ *  need 6 × 106 of room and five need 5 × 106; with less, Open interest goes,
+ *  then Funding. (The P&L is on the lead line, not a track.) The position is the one cell
  *  that shortens instead, with an ellipsis. */
-const DROP_FIRST = "lg:[@container(max-width:741px)]:hidden";
-const DROP_SECOND = "lg:[@container(max-width:635px)]:hidden";
+const DROP_FIRST = "lg:[@container(max-width:635px)]:hidden";
+const DROP_SECOND = "lg:[@container(max-width:529px)]:hidden";
 /** The strip's market figures. Below `lg`: one line that scrolls sideways
  *  inside itself when it is too long; the scrollbar is not drawn, so it
  *  cannot add height. The gap is a step tight so the four fit a 390px screen
  *  unscrolled. */
 const MARKET_CELLS =
   "flex min-w-0 gap-x-4 gap-y-2 max-lg:overflow-x-auto max-lg:[scrollbar-width:none] max-lg:[&::-webkit-scrollbar]:hidden lg:contents";
-/** The account's three: always one line, at every width. */
+/** The account's two: always one line, at every width. */
 const ACCOUNT_CELLS = "flex min-w-0 gap-x-5 lg:contents";
 
 /** Shown only where the Funding cell is not: the same room rule as
  *  DROP_SECOND, the other way round. Under `lg` Funding is always there. */
-const TAG_WHEN_FUNDING_DROPPED = "hidden lg:[@container(max-width:635px)]:inline";
+const TAG_WHEN_FUNDING_DROPPED = "hidden lg:[@container(max-width:529px)]:inline";
 // (The tag inside carries `max-lg:hidden` itself; this wrapper only decides
 // which of the two cells shows it from the breakpoint up.)
 
@@ -1373,29 +1385,51 @@ function StripCell({
   );
 }
 
-/** The account's three cells at the end of the top strip: what the test
- *  wallet can still put into a trade, its position in the market on screen
- *  and that position's PNL. Account facts, not Max AI output, so a
- *  non-subscriber gets them too. Every figure is the venue's own from the
- *  account state the tab already polls; the one thing worked out here is the
- *  PNL, which follows the tab's single live mark (handed in — nothing here
- *  may open a subscription) through the same formula the position cards
- *  use. Unknown is "—", never a made-up number. Read-only: nothing here is a
- *  control, and nothing here may ever send. */
-function AccountCells({
+/** The header's P&L, on the lead line between the price and the 24h change
+ *  (founder, 2026-11-23): the position on screen when there is one, else the
+ *  wallet's total over every open position (headerPnl.ts). A step heavier
+ *  than the 24h change. It follows the tab's single live mark (handed in —
+ *  nothing here may open a subscription). signedUsd writes the + or − out,
+ *  so colour is never the only thing telling a gain from a loss; unknown is
+ *  "—". The slot has a floor width so a ticking figure does not resize the
+ *  room the market cells are laid out in. Read-only: never a control. */
+function HeaderPnlFigure({
   account,
   coin,
   liveMark,
 }: {
-  /** The test wallet's state; null while it is not known or cannot be read. */
   account: TestnetAccount | null;
-  /** The market on screen: the one `liveMark` belongs to. */
   coin: string | null;
-  /** That market's live mark; null until the feed has spoken. */
   liveMark: number | null;
 }) {
+  const { scope, pnl } = headerPnl(account, coin, liveMark);
+  return (
+    <span className="inline-flex min-w-[112px] items-baseline gap-1.5 whitespace-nowrap">
+      <span className={MICRO}>{scope === "position" ? "PNL" : "Total PNL"}</span>
+      <span className={cn("text-[13px] font-extrabold tabular-nums", known(pnl) ? tone(pnl) : "text-[#8b938b]")}>
+        {signedUsd(pnl)}
+      </span>
+    </span>
+  );
+}
+
+/** The account's two cells at the end of the top strip: what the test
+ *  wallet can still put into a trade and its position in the market on
+ *  screen. Account facts, not Max AI output, so a non-subscriber gets them
+ *  too. Every figure is the venue's own from the account state the tab
+ *  already polls. Unknown is "—", never a made-up number. Read-only: nothing
+ *  here is a control, and nothing here may ever send. (The P&L is on the
+ *  lead line: HeaderPnlFigure.) */
+function AccountCells({
+  account,
+  coin,
+}: {
+  /** The test wallet's state; null while it is not known or cannot be read. */
+  account: TestnetAccount | null;
+  /** The market on screen. */
+  coin: string | null;
+}) {
   const position = account && coin ? (account.positions.find((p) => p.coin === coin && p.size !== 0) ?? null) : null;
-  const pnl = position ? positionPnl(position, liveMark) : null;
   return (
     <>
       <StripCell label="Available">{usd(account?.withdrawable)}</StripCell>
@@ -1415,11 +1449,6 @@ function AccountCells({
             </span>
           </>
         )}
-      </StripCell>
-      {/* signedUsd writes the + or − out, so the colour is never the only
-          thing telling a gain from a loss. Flat: "—". */}
-      <StripCell label="PNL" valueClassName={known(pnl) ? tone(pnl) : undefined}>
-        {signedUsd(pnl)}
       </StripCell>
     </>
   );
