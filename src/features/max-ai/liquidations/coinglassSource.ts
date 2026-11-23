@@ -24,7 +24,8 @@ import type { LiquidationSource, SourceHeatmap, SourceQuery, SourceResult, Sourc
 
 /** The client's reasons that mean "the attempt failed" (so a kept value may
  *  stand in, marked stale). Any other reason — no data for this selection, no
- *  key — means CoinGlass has nothing for it, and nothing is stale. */
+ *  key, a plan that does not include the heatmap (REASON_NOT_IN_PLAN) — means
+ *  CoinGlass has nothing for it, and nothing is stale. */
 const FAILURES = new Set([REASON_REFUSED, REASON_REJECTED, REASON_BUDGET, REASON_RATE_LIMIT, REASON_NO_ANSWER, REASON_UNREADABLE]);
 
 function miss(reply: LiquidationsReply): SourceResult<never> {

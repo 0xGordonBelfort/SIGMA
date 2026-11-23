@@ -14,10 +14,18 @@ import { liquidationRatio } from "../core/liquidationHeat";
 import {
   CG_MAX_COLS,
   CG_MAX_ROWS,
+  COINGLASS_CALLS_PER_MINUTE,
+  COINGLASS_CACHE_TAG,
+  PLAN_TTL_MS,
+  MAX_CALLS_PER_MINUTE,
+  UPSTREAM_CALLS_PER_ROUTE_CALL,
+  setSharedCacheForCheck,
+  type SharedCache,
   ESTIMATE_LABEL,
   REASON_BAD_REQUEST,
   REASON_NOT_CONNECTED,
   REASON_NO_ANSWER,
+  REASON_NOT_IN_PLAN,
   REASON_BUDGET,
   REASON_RATE_LIMIT,
   REASON_REFUSED,
@@ -534,17 +542,57 @@ async function main() {
     for (const status of [401, 403]) {
       fresh(() => new Response(JSON.stringify({ code: String(status), msg: UPSTREAM_MSG }), { status }));
       assertFallback(await getLiquidations(BTC_BINANCE), REASON_REFUSED);
+      // The same refusal on the all-exchange (coin) heatmap after its list served.
+      fresh((url) => (url.pathname.includes("/liquidation/") ? new Response(JSON.stringify({ code: String(status), msg: UPSTREAM_MSG }), { status }) : happy(url)));
+      assertFallback(await getLiquidations({ coin: "BTC", exchange: "all", range: "1m" }), REASON_NOT_IN_PLAN);
     }
-    // The heatmap itself refused (the plan), the lists served.
+    assert.ok(!REASON_NOT_IN_PLAN.includes("key") && !REASON_NOT_IN_PLAN.includes("$"));
+    // The heatmap itself refused (the plan: CoinGlass's docs put every
+    // heatmap endpoint on Professional and up), the lists served: the plain
+    // "not in the plan" reason, never the upstream message.
     fresh((url) => (url.pathname.includes("/liquidation/") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url)));
-    assertFallback(await getLiquidations(BTC_BINANCE), REASON_REFUSED);
+    assertFallback(await getLiquidations(BTC_BINANCE), REASON_NOT_IN_PLAN);
     assert.equal(calls.length, 2, "a refused heatmap spends no calls on its extras");
     // A refusal holds for the ENDPOINT, whatever the coin — and only for it.
-    assertFallback(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_REFUSED);
+    assertFallback(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
     assert.equal(calls.length, 2, "the refused endpoint is not asked again for another coin");
+    // The plan is remembered for the hour, not the 30 s of a failure.
     clock += 31_000;
     handler = happy;
+    assertFallback(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
+    assert.equal(calls.length, 2, "a plan without the heatmap is not re-probed every 30 s");
+    clock += PLAN_TTL_MS;
     assert.equal((await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" })).source.kind, "coinglass");
+  });
+
+  await check("a heatmap refusal is the plan only when the key was accepted in the same call", async () => {
+    const all401: Handler = () => Response.json({ code: "401", msg: UPSTREAM_MSG });
+    // (b) The Binance pair list is in the day-long cache; the key has since
+    // been revoked: the map AND the re-asked list are refused.
+    fresh(happy);
+    assert.equal((await getLiquidations(BTC_BINANCE)).source.kind, "coinglass");
+    clock += 61_000;
+    handler = all401;
+    calls.length = 0;
+    assertFallback(await getLiquidations({ coin: "BTC", exchange: "binance", range: "1w" }), REASON_REFUSED);
+    assert.deepEqual(
+      calls.map((c) => c.path),
+      ["/api/futures/liquidation/heatmap/model2", "/api/futures/supported-exchange-pairs"],
+      "the cached list is asked once more, directly, to tell key from plan"
+    );
+    // The same cached list, the key still good: the list answers, so it is the plan.
+    fresh(happy);
+    await getLiquidations(BTC_BINANCE);
+    clock += 61_000;
+    handler = (url) => (url.pathname.includes("/liquidation/") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url));
+    assertFallback(await getLiquidations({ coin: "BTC", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
+    // (a) All exchanges, the coin list unreadable (so it proved nothing), the map refused.
+    for (const coins of [() => new Response("<html>", { status: 200 }), () => ok([])]) {
+      fresh((url) =>
+        url.pathname.endsWith("/supported-coins") ? coins() : url.pathname.includes("/liquidation/") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url)
+      );
+      assertFallback(await getLiquidations({ coin: "BTC", exchange: "all", range: "24h" }), REASON_REFUSED);
+    }
   });
 
   await check("code 400 means a bad key OR bad parameters, so it claims neither", async () => {
@@ -645,7 +693,11 @@ async function main() {
     assert.equal((await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" })).source.kind, "coinglass");
   });
 
-  await check("Sigma's own ceiling: at most 60 upstream requests a minute", async () => {
+  await check(`Sigma's own ceiling: the plan's ${COINGLASS_CALLS_PER_MINUTE} a minute less one route call's worth`, async () => {
+    assert.equal(COINGLASS_CALLS_PER_MINUTE, 30, "the Hobbyist plan's documented limit, one constant");
+    assert.equal(UPSTREAM_CALLS_PER_ROUTE_CALL, 4, "list + heatmap + ratio + open interest");
+    assert.equal(MAX_CALLS_PER_MINUTE, COINGLASS_CALLS_PER_MINUTE - UPSTREAM_CALLS_PER_ROUTE_CALL);
+    assert.ok(MAX_CALLS_PER_MINUTE + UPSTREAM_CALLS_PER_ROUTE_CALL <= COINGLASS_CALLS_PER_MINUTE);
     // A hundred coins CoinGlass does list, each a new selection whose
     // heatmap fails in a way that is not a rate limit — so nothing but the
     // ceiling can stop the calls.
@@ -653,12 +705,12 @@ async function main() {
     fresh((url) => (url.pathname.endsWith("/supported-coins") ? ok(many) : new Response("down", { status: 503 })));
     let last: LiquidationsReply | null = null;
     for (const coin of many) last = await getLiquidations({ coin, exchange: "all", range: "24h" });
-    assert.equal(calls.length, 60, "the 61st request in a minute is not made");
+    assert.equal(calls.length, MAX_CALLS_PER_MINUTE, "the request past the ceiling in a minute is not made");
     assert.ok(last);
     assertFallback(last, REASON_BUDGET);
     clock += 61_000;
     await getLiquidations({ coin: "C99", exchange: "all", range: "24h" });
-    assert.equal(calls.length, 61, "and asked again a minute later");
+    assert.equal(calls.length, MAX_CALLS_PER_MINUTE + 1, "and asked again a minute later");
   });
 
   await check("a late extra is left out; the map is not held back for it", async () => {
@@ -711,6 +763,137 @@ async function main() {
     const store = (globalThis as { __maxAiCoinglassCache?: Map<string, unknown> }).__maxAiCoinglassCache;
     assert.ok(store && store.size <= 200, `cache holds ${store?.size} entries`);
     assert.ok(![...(store?.keys() ?? [])].some((k) => k.includes(FAKE_KEY)), "the key is never part of a cache key");
+  });
+
+  await check("every per-selection read goes through the shared Data Cache: one request for every instance, reduced shape only", async () => {
+    // A stand-in for Next's Data Cache with its semantics: one entry per key
+    // parts, fresh for `revalidate` seconds, and a thrown load is not stored.
+    const shared = new Map<string, { at: number; value: unknown }>();
+    const keysSeen: string[][] = [];
+    const fake: SharedCache = (load, keyParts, opts) => async () => {
+      keysSeen.push(keyParts);
+      assert.deepEqual(opts.tags, [COINGLASS_CACHE_TAG]);
+      const k = JSON.stringify(keyParts);
+      const hit = shared.get(k);
+      if (hit && clock - hit.at < opts.revalidate * 1000) return structuredClone(hit.value) as Awaited<ReturnType<typeof load>>;
+      const value = await load();
+      shared.set(k, { at: clock, value: structuredClone(value) });
+      return value;
+    };
+    setSharedCacheForCheck(fake);
+    try {
+      const heatCalls = () => calls.filter((c) => c.path.includes("/liquidation/")).length;
+      fresh(happy);
+      const a = await getLiquidations(BTC_BINANCE);
+      assert.equal(a.source.kind, "coinglass");
+      assert.equal(heatCalls(), 1);
+      // Another instance: its own per-instance cache and ceiling are empty,
+      // the Data Cache is not.
+      fresh(happy);
+      clock += 5_000;
+      const b = await getLiquidations(BTC_BINANCE);
+      assert.equal(b.source.kind, "coinglass");
+      assert.equal(heatCalls(), 0, "a second instance asks CoinGlass for no heatmap");
+      assert.equal(calls.length, 0, "nor for the ratio or the open interest");
+      assert.deepEqual(b.extras, a.extras, "the extras come from the shared entries");
+      assert.equal(b.fetchedAt, a.fetchedAt, "the time is when the map was READ, by whichever instance");
+      assert.deepEqual(b.heat, a.heat);
+      // What is stored and how it is keyed.
+      assert.deepEqual(keysSeen[0], [COINGLASS_CACHE_TAG, "heat", "model2", "BTC", "binance", "24h"]);
+      assert.ok(keysSeen.some((k) => JSON.stringify(k) === JSON.stringify([COINGLASS_CACHE_TAG, "ratio", "BTC", "binance", "24h"])));
+      assert.ok(keysSeen.some((k) => JSON.stringify(k) === JSON.stringify([COINGLASS_CACHE_TAG, "oi", "BTC"])));
+      const stored = JSON.stringify([...shared.values()]);
+      for (const raw of ["y_axis", "liquidation_leverage_data", "price_candlesticks", "update_time", "\"code\"", "\"msg\""]) {
+        assert.ok(!stored.includes(raw), `the raw payload's ${raw} is never stored`);
+      }
+      assert.ok(!stored.includes(FAKE_KEY) && !JSON.stringify(keysSeen).includes(FAKE_KEY), "the key is in no shared value or key");
+      // Refreshed after the minute.
+      fresh(happy);
+      clock += 61_000;
+      await getLiquidations(BTC_BINANCE);
+      assert.equal(heatCalls(), 1, "asked again once the entry is a minute old");
+      // A failure is never stored: the next instance asks for itself.
+      const ETH = { coin: "ETH", exchange: "binance" as const, range: "1w" as const };
+      fresh(() => Response.json({ code: "401", msg: UPSTREAM_MSG }));
+      assertFallback(await getLiquidations(ETH), REASON_REFUSED);
+      assert.ok(![...shared.keys()].some((k) => k.includes("ETH")), "a refused key is not in the shared cache");
+      // ...except a heatmap the plan does not include: stored for the hour, so
+      // no other instance probes it again inside it.
+      const refuse: Handler = (url) => (url.pathname.includes("/liquidation/") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url));
+      fresh(refuse);
+      assertFallback(await getLiquidations(ETH), REASON_NOT_IN_PLAN);
+      assert.ok([...shared.keys()].some((k) => k.includes("ETH") && k.includes("heat")), "the plan is in the shared cache");
+      const planSeenAt = clock;
+      fresh(happy);
+      clock += 30_000;
+      assertFallback(await getLiquidations(ETH), REASON_NOT_IN_PLAN);
+      assert.equal(calls.length, 0, "another instance spends no request on a heatmap the plan does not include");
+      // ...nor on another coin on the same endpoint (the plan is per endpoint).
+      assertFallback(await getLiquidations({ coin: "BTC", exchange: "binance", range: "1m" }), REASON_NOT_IN_PLAN);
+      assert.equal(heatCalls(), 0);
+      // Past the hour it is asked again.
+      fresh(happy);
+      clock = planSeenAt + PLAN_TTL_MS + 1_000;
+      assert.equal((await getLiquidations(ETH)).source.kind, "coinglass");
+      assert.equal(heatCalls(), 1);
+      // A shared entry too old to show (Next serves stale while it refreshes)
+      // is not drawn: it is asked directly.
+      const k = JSON.stringify([COINGLASS_CACHE_TAG, "heat", "model2", "BTC", "binance", "24h"]);
+      const old = shared.get(k)!;
+      shared.set(k, { at: clock, value: { ...(old.value as object), at: clock - 16 * 60_000 } });
+      fresh(happy);
+      const c = await getLiquidations(BTC_BINANCE);
+      assert.equal(heatCalls(), 1);
+      assert.equal(c.fetchedAt, clock);
+    } finally {
+      setSharedCacheForCheck(null);
+    }
+  });
+
+  await check("a shared entry too old to show, refreshed by Next in the background, is that refresh — never 'unreadable'", async () => {
+    // Next 15's unstable_cache on a STALE entry: hands the old value back at
+    // once and starts the load in the background, synchronously up to its
+    // first await (workUnitAsyncStorage.run).
+    const shared = new Map<string, unknown>();
+    const background: Promise<unknown>[] = [];
+    const nextLike: SharedCache = (load, keyParts) => async () => {
+      const k = JSON.stringify(keyParts);
+      if (shared.has(k)) {
+        const stale = structuredClone(shared.get(k)) as Awaited<ReturnType<typeof load>>;
+        background.push(
+          load().then(
+            (v) => shared.set(k, structuredClone(v)),
+            () => undefined
+          )
+        );
+        return stale;
+      }
+      const value = await load();
+      shared.set(k, structuredClone(value));
+      return value;
+    };
+    setSharedCacheForCheck(nextLike);
+    try {
+      const heatCalls = () => calls.filter((c) => c.path.includes("/liquidation/")).length;
+      const ETH_KRAKEN = { coin: "ETH", exchange: "kraken" as const, range: "1w" as const };
+      fresh(happy);
+      const first = await getLiquidations(ETH_KRAKEN);
+      assert.equal(first.source.kind, "coinglass");
+      // Twenty minutes on, nobody has viewed it; a new instance opens it.
+      clock += 20 * 60_000;
+      fresh(happy);
+      const r = await getLiquidations(ETH_KRAKEN);
+      await Promise.all(background);
+      assert.equal(r.source.kind, "coinglass", "the background refresh's map, not a failure");
+      assert.equal(r.fetchedAt, clock, "and it is the fresh one");
+      assert.equal(heatCalls(), 1, "one heatmap request: the background refresh, not a second direct one");
+    } finally {
+      setSharedCacheForCheck(null);
+    }
+    // Outside Next there is no Data Cache: every other check here runs on
+    // that path, asked directly.
+    fresh(happy);
+    assert.equal((await getLiquidations(BTC_BINANCE)).source.kind, "coinglass");
   });
 
   await check("it never throws, whatever fetch does", async () => {

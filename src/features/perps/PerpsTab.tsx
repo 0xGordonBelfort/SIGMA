@@ -114,6 +114,7 @@ import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
+import { chooseChartClusters, holdChartMark } from "@/features/max-ai/standalone/liquidationChart";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
 import { useBook, useCandles, useContextStale, useMainnetMarketContext, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
@@ -1516,18 +1517,54 @@ function TicketStack({
   // range. Null while the read is loading or unavailable; a stale read keeps
   // its last clusters, as the Signals card does.
   //
-  // WHICH clusters: the ones on THIS chart's prices. The read's `heat` becomes
-  // an outside source's map the moment that source answers, and that map is
-  // on real-market prices with its sides decided against the real-market
-  // mark; laid on this chart's axis the bands would sit at prices that are
-  // not the chart's, and a long band could land above the price. The bands
-  // carry no label to say so, so they take an outside map only when its
-  // network is the chart's own; otherwise Sigma's own model for this market
-  // (`estimate`, the same on every path of the read) under "(est.)".
+  // WHICH clusters: CoinGlass's when it answers, Sigma's estimate otherwise.
+  // The read's `heat` becomes CoinGlass's map the moment it answers, and that
+  // map is on real-market prices with its sides decided against the
+  // real-market mark (`heat.markPx`, the newest close in CoinGlass's own
+  // reply). Laid on this chart's axis as they are, the bands would sit at
+  // prices that are not the chart's and a long band could land above price.
+  // So each cluster is placed at the SAME PERCENT DISTANCE from the chart's
+  // mark (rescaleClustersToChart, which also holds every standing band to its
+  // side of the mark). The chart's mark is the one Sigma's estimate is sided
+  // against, or the market's own before the estimate has one. When CoinGlass
+  // has nothing (no key, a plan without the heatmap, a range it does not
+  // serve, a failure) the bands are Sigma's own model for this market
+  // (`estimate`, the same on every path of the read) under "(est.)". The
+  // sizes then change unit: CoinGlass's are model intensity, printed with no
+  // "$", and the popover names CoinGlass with its attribution link.
   const heatRead = analysis.analysis.heat;
-  const liqOutside = heatRead?.source?.kind === "coinglass" && heatRead.source.network === CHART_NETWORK;
-  const liqClusters = (liqOutside ? heatRead?.heat?.clusters : heatRead?.estimate?.heat?.clusters) ?? null;
+  const outsideHeat = heatRead?.source?.kind === "coinglass" ? (heatRead.heat ?? null) : null;
+  const outsideNetwork = heatRead?.source?.network;
+  const outsideUrl = heatRead?.source?.kind === "coinglass" ? heatRead.source.url : undefined;
+  // The market's mark is HELD (holdChartMark: it follows only past the
+  // estimate's own drift) — it changes on every poll, and every change would
+  // re-place every band.
+  const [heldMark, setHeldMark] = useState(market.markPx);
+  const fallbackMark = holdChartMark(heldMark, market.markPx);
+  if (fallbackMark !== heldMark) setHeldMark(fallbackMark);
+  const chartMark = heatRead?.estimate?.heat?.markPx ?? fallbackMark;
+  const estimateClusters = heatRead?.estimate?.heat?.clusters ?? null;
+  const chosen = useMemo(
+    () =>
+      chooseChartClusters({
+        outside:
+          outsideHeat !== null && outsideNetwork !== undefined
+            ? { clusters: outsideHeat.clusters, markPx: outsideHeat.markPx, network: outsideNetwork }
+            : null,
+        chartNetwork: CHART_NETWORK,
+        chartMark,
+        estimate: estimateClusters,
+      }),
+    [outsideHeat, outsideNetwork, chartMark, estimateClusters]
+  );
+  const liqOutside = chosen.outside;
+  const liqClusters = chosen.clusters;
   const liqEstimated = !liqOutside;
+  const liqUnit = chosen.unit;
+  const liqSource = useMemo(
+    () => (liqOutside ? { name: "CoinGlass", url: outsideUrl } : null),
+    [liqOutside, outsideUrl]
+  );
   // The range goes up with them, and its setter: the chart's Liquidations
   // dropdown sets the SAME range the Signals card's pills set, on this one
   // read. There is no second range to drift from it.
@@ -1541,8 +1578,10 @@ function TicketStack({
       estimated: liqEstimated,
       range: liqRange,
       onRange: liqOnRange,
+      unit: liqUnit,
+      source: liqSource,
     });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange]);
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise

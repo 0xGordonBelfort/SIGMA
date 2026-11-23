@@ -31,6 +31,7 @@
 // payload in hand, that is the first thing to look at: an event-shaped payload
 // needs each level carried forward until a later candle's high/low crosses it.
 import "server-only";
+import { unstable_cache } from "next/cache";
 import {
   LIQ_EXCHANGES,
   LIQ_RANGES,
@@ -100,6 +101,13 @@ export const REASON_REFUSED = "CoinGlass refused the request (plan or key)";
  *  parameters. It cannot be told apart without the message, which is never
  *  read, so the wording claims neither. */
 export const REASON_REJECTED = "CoinGlass refused the request";
+/** The HEATMAP endpoint itself refused (401/403) after the same key was
+ *  served CoinGlass's lists: the key works, so it is the plan. CoinGlass's
+ *  docs put every liquidation heatmap endpoint on Professional and above, so
+ *  this is the expected answer on Hobbyist, Startup and Standard. It is a
+ *  plain "nothing for this" (the source adapter answers "none", nothing is
+ *  marked stale) and the chart quietly keeps Sigma's estimate. */
+export const REASON_NOT_IN_PLAN = "CoinGlass's current plan does not include the liquidation heatmap";
 /** Sigma's own ceiling (MAX_CALLS_PER_MINUTE), not CoinGlass's. Worded apart
  *  so it is never mistaken for the upstream limit. */
 export const REASON_BUDGET = "Sigma has reached its own limit on CoinGlass requests for this minute";
@@ -148,13 +156,31 @@ const LOOKUP_TIMEOUT_MS = 4_000;
  *  unreachable. */
 const OVERALL_MS = 13_000;
 const EXTRAS_MIN_MS = 1_000;
+/** The CoinGlass plan's request limit per minute, counted per ACCOUNT (§1).
+ *  The ONE number to change when the plan changes. The key is on Hobbyist
+ *  (founder, 2026-11-22), and CoinGlass's pages list Hobbyist at 30 a minute
+ *  (Startup 80, Standard 300, Professional 1,200), so 30 here: the founder's
+ *  "eighty" is Startup's figure, and a ceiling above the plan's would let the
+ *  upstream 429 arrive first. Raise it with the plan. */
+export const COINGLASS_CALLS_PER_MINUTE = 30;
+/** The most upstream requests one getLiquidations call can make on a cold
+ *  cache: pair or coin list + heatmap + ratio + open interest. */
+export const UPSTREAM_CALLS_PER_ROUTE_CALL = 4;
 /** Sigma's own ceiling on upstream requests per minute, per server instance.
  *  The route is public wherever the perps surface is on, so without this an
- *  anonymous caller cycling selections could spend the paid key's quota
- *  (counted per account, §1). 60 is a twentieth of the Professional plan's
- *  1,200 and far above what real tickets need: answers are cached, so a
- *  selection costs about two requests a minute however many people watch it. */
-const MAX_CALLS_PER_MINUTE = 60;
+ *  anonymous caller cycling selections could spend the key's quota. It is the
+ *  plan's limit less one route call's worth, so this instance always leaves
+ *  room for one more selection elsewhere (another instance, or the shared
+ *  cache's background refresh). It is PER INSTANCE and cannot hold a global
+ *  limit on its own; what keeps several instances from multiplying the calls
+ *  is the shared Data Cache (viaShared): the heatmap, the ratio and the open
+ *  interest each have ONE entry per selection for every instance, and a
+ *  heatmap the plan does not include is remembered there for PLAN_TTL_MS.
+ *  What stays per instance: the pair and coin lists (one request per
+ *  exchange per instance per day) and an upstream 429, which each instance
+ *  learns from its own first refused request. A true account-wide counter
+ *  would need a shared store (KV) that this module does not have. */
+export const MAX_CALLS_PER_MINUTE = COINGLASS_CALLS_PER_MINUTE - UPSTREAM_CALLS_PER_ROUTE_CALL;
 
 /** ONE heatmap model, used for every exchange and range: Model 2.
  *  Why one: CoinGlass computes its three models separately and says their
@@ -178,7 +204,8 @@ const PATH_OI_LIST = "/api/futures/open-interest/exchange-list";
 
 /** The card's toggle → the HEATMAP endpoints' `range` (§3 table). The
  *  liquidation MAP endpoints spell a day "1d" and reject "24h"; they are not
- *  used here. */
+ *  used here. Model 2's documented values are 12h, 24h, 3d, 7d, 30d, 90d,
+ *  180d and 1y (re-checked against the live docs 2026-11-22). */
 const HEAT_RANGE: Record<LiqRange, string> = { "24h": "24h", "1w": "7d", "1m": "30d" };
 const RANGE_WORDS: Record<LiqRange, string> = {
   "24h": "the last 24 hours",
@@ -212,6 +239,11 @@ const OI_TTL_MS = 5 * 60_000;
 const PAIRS_TTL_MS = 24 * 3_600_000;
 /** A failure is remembered this long, so a down upstream is not hammered. */
 const FAIL_TTL_MS = 30_000;
+/** A heatmap endpoint the PLAN does not include is remembered this long, per
+ *  endpoint, here and (as a sentinel) in the shared Data Cache: a plan does
+ *  not change minute to minute, and on a plan without the heatmap every probe
+ *  is a request spent for nothing. An upgrade shows up within this. */
+export const PLAN_TTL_MS = 60 * 60_000;
 /** Retry-After is honoured up to this and no further: a bad header must not
  *  switch the source off for hours. */
 const RETRY_AFTER_CAP_MS = 5 * 60_000;
@@ -224,7 +256,8 @@ const MAX_ENTRIES = 200;
 export const CG_MAX_COLS = 48;
 export const CG_MAX_ROWS = 72;
 
-type FailKind = "refused" | "rejected" | "rate" | "budget" | "down" | "unreadable" | "empty";
+/** "plan" = the heatmap endpoint refused a key that CoinGlass's lists accept. */
+type FailKind = "refused" | "plan" | "rejected" | "rate" | "budget" | "down" | "unreadable" | "empty";
 type Outcome<T> = { ok: true; value: T } | { ok: false; fail: FailKind; retryMs?: number };
 const failed = (fail: FailKind, retryMs?: number): Outcome<never> => ({ ok: false, fail, retryMs });
 
@@ -254,11 +287,15 @@ function retryAfterMs(header: string | null): number | undefined {
 interface Gate {
   rateUntil: number;
   refusedUntil: Map<string, number>;
+  /** Per heatmap endpoint: until when the plan is known not to include it. */
+  planUntil: Map<string, number>;
   /** Start times of upstream requests in the last minute. */
   calls: number[];
 }
 const gg = globalThis as typeof globalThis & { __maxAiCoinglassGate?: Gate };
-const gate: Gate = (gg.__maxAiCoinglassGate ??= { rateUntil: 0, refusedUntil: new Map(), calls: [] });
+const gate: Gate = (gg.__maxAiCoinglassGate ??= { rateUntil: 0, refusedUntil: new Map(), planUntil: new Map(), calls: [] });
+// A gate made before planUntil existed (a dev hot-reload keeps globalThis).
+gate.planUntil ??= new Map();
 
 /** One GET. Returns the envelope's `data` or a failure kind — never the
  *  message, never the body. Auth and plan failures arrive as HTTP 200 with a
@@ -273,6 +310,8 @@ async function request(
 ): Promise<Outcome<unknown>> {
   const now = Date.now();
   if (gate.rateUntil > now) return failed("rate", gate.rateUntil - now);
+  const planUntil = gate.planUntil.get(path) ?? 0;
+  if (planUntil > now) return failed("plan", planUntil - now);
   if ((gate.refusedUntil.get(path) ?? 0) > now) return failed("refused");
   while (gate.calls.length > 0 && now - gate.calls[0] >= 60_000) gate.calls.shift();
   if (gate.calls.length >= MAX_CALLS_PER_MINUTE) return failed("budget");
@@ -342,6 +381,7 @@ export function resetLiquidationsCacheForCheck(): void {
   store.clear();
   gate.rateUntil = 0;
   gate.refusedUntil.clear();
+  gate.planUntil.clear();
   gate.calls.length = 0;
   overallMs = OVERALL_MS;
 }
@@ -367,9 +407,11 @@ async function cached<T>(key: string, ttl: number, load: () => Promise<Outcome<T
       entry.at = Date.now();
       entry.ttl = outcome.ok
         ? ttl
-        : outcome.fail === "rate" && outcome.retryMs !== undefined
-          ? Math.min(RETRY_AFTER_CAP_MS, Math.max(1_000, outcome.retryMs))
-          : FAIL_TTL_MS;
+        : outcome.fail === "plan"
+          ? Math.min(PLAN_TTL_MS, Math.max(1_000, outcome.retryMs ?? PLAN_TTL_MS))
+          : outcome.fail === "rate" && outcome.retryMs !== undefined
+            ? Math.min(RETRY_AFTER_CAP_MS, Math.max(1_000, outcome.retryMs))
+            : FAIL_TTL_MS;
       entry.inflight = null;
       return outcome;
     });
@@ -429,10 +471,14 @@ export function pickPairs(data: unknown, cgExchange: string): Map<string, string
   return new Map([...best].map(([coin, v]) => [coin, v.id]));
 }
 
-function pairsFor(cgExchange: string, key: string): Promise<Outcome<Map<string, string>>> {
+/** `onAccepted` runs when THIS call's request was answered with code "0" and
+ *  data — CoinGlass accepted the key just now. It does not run for a list
+ *  served from the cache. */
+function pairsFor(cgExchange: string, key: string, onAccepted?: () => void): Promise<Outcome<Map<string, string>>> {
   return cached(`pairs|${cgExchange}`, PAIRS_TTL_MS, async () => {
     const res = await request(PATH_PAIRS, { exchange: cgExchange }, key, LOOKUP_TIMEOUT_MS);
     if (!res.ok) return res;
+    onAccepted?.();
     const pairs = pickPairs(res.value, cgExchange);
     return pairs ? { ok: true, value: pairs } : failed("unreadable");
   });
@@ -446,10 +492,11 @@ export function parseSupportedCoins(data: unknown): Set<string> | null {
   return new Set((data as string[]).map((c) => c.toUpperCase()));
 }
 
-function coinsFor(key: string): Promise<Outcome<Set<string>>> {
+function coinsFor(key: string, onAccepted?: () => void): Promise<Outcome<Set<string>>> {
   return cached("coins", PAIRS_TTL_MS, async () => {
     const res = await request(PATH_COINS, {}, key, LOOKUP_TIMEOUT_MS);
     if (!res.ok) return res;
+    onAccepted?.();
     const coins = parseSupportedCoins(res.value);
     return coins ? { ok: true, value: coins } : failed("unreadable");
   });
@@ -691,48 +738,225 @@ export function mapHeatmap(
   };
 }
 
-function loadHeat(q: LiquidationsQuery, key: string): Promise<Outcome<{ heat: LiquidationHeat; what: string; at: number }>> {
-  return cached(`heat|${q.coin}|${q.exchange}|${q.range}`, HEAT_TTL_MS, async () => {
-    // Every branch first confirms the coin against a list CoinGlass publishes
-    // (cached for a day), so a symbol CoinGlass does not list costs no
-    // heatmap request — it is "no data", decided here. That is also what
-    // stops made-up symbols on the public route from spending the quota.
-    let target: HeatTarget;
-    let params: Record<string, string>;
-    if (q.exchange === "all") {
-      const coins = await coinsFor(key);
-      if (coins.ok) {
-        if (!coins.value.has(q.coin)) return failed("empty");
-      } else if (coins.fail !== "unreadable" && coins.fail !== "empty") {
-        // The list's shape is the one thing here read without documentation:
-        // if it cannot be read the heatmap is still asked (the per-minute
-        // ceiling still applies). Any other failure is the answer.
-        return coins;
-      }
-      // The coin-level endpoint: CoinGlass's own all-exchange aggregate.
-      target = { path: PATH_HEAT_COIN, what: `All exchanges ${q.coin}`, exchange: q.exchange };
-      params = { symbol: q.coin, range: HEAT_RANGE[q.range] };
-    } else {
-      const pairs = await pairsFor(CG_EXCHANGE[q.exchange], key);
-      if (!pairs.ok) return pairs;
-      const found = pairs.value.get(q.coin);
-      if (found === undefined) return failed("empty");
-      // Binance's pair is NAMED — the USDT-margined perp, the documented
-      // default (`exchange=Binance&symbol=BTCUSDT`) — and the list only
-      // confirms it exists: whatever the list holds, the coin-margined
-      // BTCUSD_PERP or a USDC pair is never asked for in its place.
-      // Kraken's names appear nowhere in the docs and Hyperliquid's only by
-      // example ("BTC-USD"), so those two are read from the list.
-      if (q.exchange === "binance" && found !== `${q.coin}USDT`) return failed("empty");
-      target = { path: PATH_HEAT_PAIR, what: `${CG_EXCHANGE[q.exchange]} ${found}`, exchange: q.exchange };
-      params = { exchange: CG_EXCHANGE[q.exchange], symbol: found, range: HEAT_RANGE[q.range] };
+interface HeatValue {
+  heat: LiquidationHeat;
+  what: string;
+  at: number;
+}
+
+/** One heatmap read straight from CoinGlass (lists, then the map), reduced. */
+async function fetchHeat(q: LiquidationsQuery, key: string): Promise<Outcome<HeatValue>> {
+  // Every branch first confirms the coin against a list CoinGlass publishes
+  // (cached for a day), so a symbol CoinGlass does not list costs no
+  // heatmap request — it is "no data", decided here. That is also what
+  // stops made-up symbols on the public route from spending the quota.
+  let target: HeatTarget;
+  let params: Record<string, string>;
+  // Whether CoinGlass accepted this key IN THIS CALL (a list fetched now, not
+  // one served from the day-long cache).
+  const proof = { accepted: false };
+  const accepted = () => {
+    proof.accepted = true;
+  };
+  let list: { path: string; params: Record<string, string> };
+  if (q.exchange === "all") {
+    list = { path: PATH_COINS, params: {} };
+    const coins = await coinsFor(key, accepted);
+    if (coins.ok) {
+      if (!coins.value.has(q.coin)) return failed("empty");
+    } else if (coins.fail !== "unreadable" && coins.fail !== "empty") {
+      // The list's shape is the one thing here read without documentation:
+      // if it cannot be read the heatmap is still asked (the per-minute
+      // ceiling still applies). Any other failure is the answer.
+      return coins;
     }
-    const res = await request(target.path, params, key);
-    if (!res.ok) return res;
-    const mapped = mapHeatmap(res.value, { range: q.range, target });
-    if (mapped.kind !== "ok") return failed(mapped.kind);
-    return { ok: true, value: { heat: mapped.heat, what: target.what, at: Date.now() } };
-  });
+    // The coin-level endpoint: CoinGlass's own all-exchange aggregate.
+    target = { path: PATH_HEAT_COIN, what: `All exchanges ${q.coin}`, exchange: q.exchange };
+    params = { symbol: q.coin, range: HEAT_RANGE[q.range] };
+  } else {
+    list = { path: PATH_PAIRS, params: { exchange: CG_EXCHANGE[q.exchange] } };
+    const pairs = await pairsFor(CG_EXCHANGE[q.exchange], key, accepted);
+    if (!pairs.ok) return pairs;
+    const found = pairs.value.get(q.coin);
+    if (found === undefined) return failed("empty");
+    // Binance's pair is NAMED — the USDT-margined perp, the documented
+    // default (`exchange=Binance&symbol=BTCUSDT`) — and the list only
+    // confirms it exists: whatever the list holds, the coin-margined
+    // BTCUSD_PERP or a USDC pair is never asked for in its place.
+    // Kraken's names appear nowhere in the docs and Hyperliquid's only by
+    // example ("BTC-USD"), so those two are read from the list.
+    if (q.exchange === "binance" && found !== `${q.coin}USDT`) return failed("empty");
+    target = { path: PATH_HEAT_PAIR, what: `${CG_EXCHANGE[q.exchange]} ${found}`, exchange: q.exchange };
+    params = { exchange: CG_EXCHANGE[q.exchange], symbol: found, range: HEAT_RANGE[q.range] };
+  }
+  const res = await request(target.path, params, key);
+  if (!res.ok) {
+    if (res.fail !== "refused") return res;
+    // A refusal of the map itself is the PLAN only when CoinGlass accepted
+    // this key in this same call. A list from the cache proves nothing about
+    // the key now (it may have been revoked since), so the list is asked once
+    // more, directly; if that is not plainly accepted, it is the key (or
+    // cannot be told) and stays "refused" — a failure, marked as one.
+    if (!proof.accepted) {
+      const again = await request(list.path, list.params, key, LOOKUP_TIMEOUT_MS);
+      if (!again.ok) return failed("refused");
+    }
+    gate.planUntil.set(target.path, Date.now() + PLAN_TTL_MS);
+    return failed("plan", PLAN_TTL_MS);
+  }
+  const mapped = mapHeatmap(res.value, { range: q.range, target });
+  if (mapped.kind !== "ok") return failed(mapped.kind);
+  return { ok: true, value: { heat: mapped.heat, what: target.what, at: Date.now() } };
+}
+
+// ── The shared Data Cache ────────────────────────────────────────────────────
+// Vercel runs many server instances, and every one has its own `store` and
+// `gate` above, so a per-instance cache cannot keep a popular selection to one
+// request a minute account-wide. Every per-selection read — the heatmap, the
+// account ratio and the open interest — therefore also goes through Next's
+// Data Cache (unstable_cache), which every instance shares: one entry per
+// read, coin, exchange and range, refreshed after that read's TTL.
+//
+// What is stored is the REDUCED value Sigma built — never the raw CoinGlass
+// payload (their terms forbid relaying it), and never the key: the key parts
+// are fixed words and the validated query, the cached function takes no
+// arguments (Next puts arguments in the key; the function's SOURCE, not its
+// captured values, is in the key too). A failure is THROWN, so it is never
+// stored — except one: a heatmap the plan does not include is stored as a
+// sentinel for PLAN_TTL_MS, so no instance probes it again inside the hour
+// (an instance that has never seen it may still make one probe when Next
+// refreshes the entry in the background). The raw fetch inside is not stored
+// either: Next treats a fetch inside unstable_cache as no-store, and request()
+// sets no-store anyway.
+export const COINGLASS_CACHE_TAG = "max-ai:coinglass";
+/** A shared entry older than this is not shown. Next serves a stale entry at
+ *  once and refreshes it in the background; past this age the reply waits
+ *  for that refresh (it is THIS call's load) instead of showing the old one. */
+const SHARED_MAX_AGE_MS = 15 * 60_000;
+
+export type SharedCache = <T>(
+  load: () => Promise<T>,
+  keyParts: string[],
+  opts: { revalidate: number; tags: string[] }
+) => () => Promise<T>;
+const nextSharedCache: SharedCache = (load, keyParts, opts) => unstable_cache(load, keyParts, opts);
+let sharedCache: SharedCache = nextSharedCache;
+/** For the self-check only: stands in for Next's Data Cache (null restores it). */
+export function setSharedCacheForCheck(c: SharedCache | null): void {
+  sharedCache = c ?? nextSharedCache;
+}
+
+/** A failure carried out of the shared cache so that it is not stored. Its
+ *  message is fixed: Next logs a failed background refresh with the error,
+ *  so it must say nothing about the key or the reply. */
+class NotServed extends Error {
+  constructor(readonly outcome: Outcome<never>) {
+    super("CoinGlass read not served");
+    this.name = "NotServed";
+  }
+}
+
+/** What one shared entry holds: when it was read, and the reduced value — or,
+ *  for a heatmap only, `plan: true` and no value. */
+interface SharedEntry {
+  at: number;
+  value: unknown;
+  plan: boolean;
+}
+
+async function viaShared<T>(o: {
+  /** After COINGLASS_CACHE_TAG: the read's name and the validated query. */
+  parts: string[];
+  ttlMs: number;
+  direct: () => Promise<Outcome<T>>;
+  /** To a JSON-safe value (the Data Cache stores JSON), and back; `decode`
+   *  answers null for anything that is not that shape. */
+  encode: (v: T) => unknown;
+  decode: (v: unknown) => T | null;
+  /** Set for a heatmap: its endpoint, under which a "plan" refusal is kept. */
+  planPath?: string;
+}): Promise<Outcome<T>> {
+  // The load's own promise, whether Next runs it in the foreground (a miss)
+  // or in the background (a stale entry, refreshed while the old one is
+  // returned) — in both cases it is THIS call's read.
+  const ran: { p: Promise<SharedEntry> | null } = { p: null };
+  const load = (): Promise<SharedEntry> => {
+    const p = (async (): Promise<SharedEntry> => {
+      const out = await o.direct();
+      if (out.ok) return { at: Date.now(), value: o.encode(out.value), plan: false };
+      // Stamped when the plan was SEEN (a gate-held "plan" carries what is
+      // left of the hour), so re-storing it never stretches the hour.
+      if (out.fail === "plan" && o.planPath) {
+        return { at: Date.now() + Math.min(PLAN_TTL_MS, out.retryMs ?? PLAN_TTL_MS) - PLAN_TTL_MS, value: null, plan: true };
+      }
+      throw new NotServed(out);
+    })();
+    ran.p = p;
+    return p;
+  };
+  const read = (e: unknown): Outcome<T> | null => {
+    if (!isRecord(e) || typeof e.at !== "number" || !Number.isFinite(e.at)) return null;
+    const age = Date.now() - e.at;
+    if (e.plan === true) {
+      if (!o.planPath || age >= PLAN_TTL_MS) return null;
+      const until = e.at + PLAN_TTL_MS;
+      gate.planUntil.set(o.planPath, Math.max(gate.planUntil.get(o.planPath) ?? 0, until));
+      return failed("plan", until - Date.now());
+    }
+    if (age > SHARED_MAX_AGE_MS) return null;
+    const value = o.decode(e.value);
+    return value === null ? null : { ok: true, value };
+  };
+  try {
+    const entry = await sharedCache(load, [COINGLASS_CACHE_TAG, ...o.parts], {
+      revalidate: o.ttlMs / 1000,
+      tags: [COINGLASS_CACHE_TAG],
+    })();
+    const got = read(entry);
+    if (got) return got;
+    // Too old to show, or not this shape. If our load has started, Next is
+    // already refreshing it (in the background when it handed back a stale
+    // entry): that refresh IS the read, so it is awaited, never asked again.
+    if (ran.p) {
+      try {
+        return read(await ran.p) ?? failed("unreadable");
+      } catch (err) {
+        return err instanceof NotServed ? err.outcome : failed("down");
+      }
+    }
+  } catch (err) {
+    if (err instanceof NotServed) return err.outcome;
+    // The load started and something else went wrong: no second request.
+    if (ran.p) return failed("down");
+    // Otherwise there is no Data Cache here (outside Next, e.g. a self-check):
+    // asked directly, behind the per-instance cache and ceiling as before.
+  }
+  return o.direct();
+}
+
+const isHeatValue = (v: unknown): v is HeatValue =>
+  isRecord(v) &&
+  isRecord(v.heat) &&
+  Array.isArray(v.heat.clusters) &&
+  typeof v.what === "string" &&
+  typeof v.at === "number" &&
+  Number.isFinite(v.at);
+
+function loadHeat(q: LiquidationsQuery): Promise<Outcome<HeatValue>> {
+  return cached(`heat|${q.coin}|${q.exchange}|${q.range}`, HEAT_TTL_MS, () =>
+    viaShared({
+      parts: ["heat", HEAT_MODEL, q.coin, q.exchange, q.range],
+      ttlMs: HEAT_TTL_MS,
+      // The key is read here, inside the load, and held only on its stack.
+      direct: async () => {
+        const key = process.env.COINGLASS_API_KEY?.trim();
+        return key ? fetchHeat(q, key) : failed("down");
+      },
+      encode: (v) => v,
+      decode: (v) => (isHeatValue(v) ? v : null),
+      planPath: q.exchange === "all" ? PATH_HEAT_COIN : PATH_HEAT_PAIR,
+    })
+  );
 }
 
 // ── Long/short ratio ─────────────────────────────────────────────────────────
@@ -769,7 +993,7 @@ function loadRatio(q: LiquidationsQuery, key: string): Promise<Outcome<NonNullab
   if (q.exchange !== "binance" && q.exchange !== "hyperliquid") return null;
   const venue = q.exchange;
   const window = RATIO_WINDOW[venue][q.range];
-  return cached(`ratio|${q.coin}|${venue}|${q.range}`, RATIO_TTL_MS, async () => {
+  const direct = async (): Promise<Outcome<NonNullable<LiqExtras["accountRatio"]>>> => {
     const pair = `${q.coin}USDT`;
     const res =
       venue === "binance"
@@ -783,7 +1007,19 @@ function loadRatio(q: LiquidationsQuery, key: string): Promise<Outcome<NonNullab
     const where = venue === "binance" ? `Binance ${pair}` : `${SELECTED} (${q.coin})`;
     const what = `Accounts net long against accounts net short on ${where}: a count of accounts, not the size of their positions. Averaged over ${RANGE_WORDS[q.range]} (${parsed.rows} ${window.each} ${parsed.rows === 1 ? "reading" : "readings"}).`;
     return { ok: true, value: { long: parsed.long, short: parsed.short, what } };
-  });
+  };
+  return cached(`ratio|${q.coin}|${venue}|${q.range}`, RATIO_TTL_MS, () =>
+    viaShared({
+      parts: ["ratio", q.coin, venue, q.range],
+      ttlMs: RATIO_TTL_MS,
+      direct,
+      encode: (v) => v,
+      decode: (v) =>
+        isRecord(v) && typeof v.long === "number" && typeof v.short === "number" && typeof v.what === "string"
+          ? { long: v.long, short: v.short, what: v.what }
+          : null,
+    })
+  );
 }
 
 // ── Open interest ────────────────────────────────────────────────────────────
@@ -808,17 +1044,32 @@ export function parseOpenInterest(data: unknown): Map<string, number> | null {
 
 function loadOpenInterest(coin: string, key: string): Promise<Outcome<Map<string, number>>> {
   // Keyed by coin only: one call carries every exchange's row.
-  return cached(`oi|${coin}`, OI_TTL_MS, async () => {
+  const direct = async (): Promise<Outcome<Map<string, number>>> => {
     const res = await request(PATH_OI_LIST, { symbol: coin }, key);
     if (!res.ok) return res;
     const rows = parseOpenInterest(res.value);
     return rows ? { ok: true, value: rows } : failed("unreadable");
-  });
+  };
+  return cached(`oi|${coin}`, OI_TTL_MS, () =>
+    viaShared({
+      parts: ["oi", coin],
+      ttlMs: OI_TTL_MS,
+      direct,
+      // A Map is not JSON: stored as a plain object of the same rows.
+      encode: (m) => Object.fromEntries(m),
+      decode: (v) => {
+        if (!isRecord(v)) return null;
+        const rows = Object.entries(v).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]) && e[1] > 0);
+        return rows.length > 0 ? new Map(rows) : null;
+      },
+    })
+  );
 }
 
 // ── The one entry point ──────────────────────────────────────────────────────
 const REASON: Record<Exclude<FailKind, "empty">, string> = {
   refused: REASON_REFUSED,
+  plan: REASON_NOT_IN_PLAN,
   rejected: REASON_REJECTED,
   rate: REASON_RATE_LIMIT,
   budget: REASON_BUDGET,
@@ -852,7 +1103,7 @@ export async function getLiquidations(q: LiquidationsQuery): Promise<Liquidation
 
     // The heatmap first and alone: it needs the highest plan, and when it is
     // refused there is no point spending two more calls on its extras.
-    const heat = await loadHeat(query, key);
+    const heat = await loadHeat(query);
     if (!heat.ok) return fallback(heat.fail === "empty" ? reasonNoData(query.exchange, query.coin) : REASON[heat.fail]);
 
     // A failed extra is just absent: the map stands on its own. So is a LATE

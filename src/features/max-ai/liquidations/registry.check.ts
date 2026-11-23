@@ -12,6 +12,7 @@ import { ESTIMATE_SOURCE_LABEL, resetChainCacheForCheck, resolveLiquidations } f
 import {
   ESTIMATE_LABEL,
   REASON_NOT_CONNECTED,
+  REASON_NOT_IN_PLAN,
   REASON_RATE_LIMIT,
   REASON_REFUSED,
   reasonNoData,
@@ -115,6 +116,10 @@ async function main() {
     assert.deepEqual(await coinglassSource(async () => fellBack(noData)).fetchTotals(Q, signal), { kind: "none", reason: noData });
     assert.deepEqual(await coinglassSource(async () => fellBack(REASON_NOT_CONNECTED)).fetchTotals(Q, signal), { kind: "none", reason: REASON_NOT_CONNECTED });
     assert.deepEqual(await coinglassSource(async () => fellBack(REASON_REFUSED)).fetchTotals(Q, signal), { kind: "failed", error: REASON_REFUSED });
+    // A plan without the heatmap is "nothing for this", not a failure: the
+    // estimate is shown quietly and no kept value is marked stale.
+    assert.deepEqual(await coinglassSource(async () => fellBack(REASON_NOT_IN_PLAN)).fetchTotals(Q, signal), { kind: "none", reason: REASON_NOT_IN_PLAN });
+    assert.deepEqual(await coinglassSource(async () => fellBack(REASON_NOT_IN_PLAN)).fetchHeatmap?.(Q, signal), { kind: "none", reason: REASON_NOT_IN_PLAN });
     assert.deepEqual(await coinglassSource(async () => fellBack(REASON_RATE_LIMIT)).fetchHeatmap?.(Q, signal), { kind: "failed", error: REASON_RATE_LIMIT });
     // A map with no read time cannot be given a "last updated", so it is not served.
     const untimed = { ...served(0), fetchedAt: undefined };
@@ -159,6 +164,26 @@ async function main() {
     assert.equal(r.totals.error, reason);
     assert.equal(r.heatmap.error, reason);
     assert.equal(r.perExchange, true);
+  });
+
+  await test("through the chain: a plan without the heatmap (or a range it does not serve) — the estimate, quietly, never a kept map", async () => {
+    const t0 = 1_795_000_000_000;
+    let clock = t0;
+    let planCovers = true;
+    const src = coinglassSource(async () => (planCovers ? served(t0 - 1_000) : fellBack(REASON_NOT_IN_PLAN)));
+    const first = await resolveLiquidations(Q, [src], { now: () => clock });
+    assert.equal(first.heat, HEAT);
+    planCovers = false;
+    clock = t0 + 31_000;
+    const r = await resolveLiquidations({ ...Q, range: "1m" }, [src], { now: () => clock });
+    assert.equal(r.heat, null, "the chart's bands fall back to Sigma's estimate");
+    assert.deepEqual(r.source, { kind: "estimate", network: "testnet", label: ESTIMATE_LABEL, fallbackReason: REASON_NOT_IN_PLAN });
+    assert.equal(r.heatmap.stale, false, "nothing is marked stale");
+    assert.equal(r.totals.estimated, true);
+    // The selection that WAS served: the kept map is not shown either.
+    const same = await resolveLiquidations(Q, [src], { now: () => clock });
+    assert.equal(same.heat, null);
+    assert.equal(same.source.fallbackReason, REASON_NOT_IN_PLAN);
   });
 
   console.log(`\n${passed} registry checks passed`);

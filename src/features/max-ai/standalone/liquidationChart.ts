@@ -1,0 +1,151 @@
+// Pure helpers for the chart's Liquidations layer, apart from the component so
+// the self-check (liquidationChart.check.ts) can run them without React:
+//  - placing an outside source's clusters onto the chart's own price axis;
+//  - writing a cluster's size in its own unit ("$" only for US dollars).
+//
+// Nothing here invents a figure or converts one unit into another: an
+// intensity stays an intensity, printed without a currency sign.
+import type { HeatCluster } from "../core/analysisTypes";
+
+/** What a cluster's `usd`-named figures really are. "usd" = US dollars (Sigma's
+ *  estimate); "intensity" = an outside model's output that is not a dollar
+ *  amount (CoinGlass's heatmap) and is never printed with "$". */
+export type LiqSizeUnit = "usd" | "intensity";
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** Places clusters read on one market's prices (CoinGlass: the real market)
+ *  onto another market's price axis (the chart: the test network) at the SAME
+ *  PERCENT DISTANCE FROM THE MARK: chartPrice = price × (chartMark / realMark).
+ *
+ *  `realMark` must be the mark the clusters were sided against (CoinGlass's
+ *  map: the newest close in its own reply, `heat.markPx`), and `chartMark`
+ *  the mark the chart's bands are sided against (Sigma's estimate's mark, or
+ *  the market's). Neither is ever guessed: a missing or non-positive mark
+ *  returns null and the caller keeps the estimate.
+ *
+ *  SIDES are kept. A standing long cluster is below the mark and a standing
+ *  short above it; the ratio keeps that, and the edges are then held to the
+ *  chart mark so floating-point dust can never put a long band above price
+ *  (or a short one below). A standing cluster wholly on the wrong side after
+ *  that is dropped, never drawn. Sizes are not touched.
+ *
+ *  The rescaled edges only PLACE the band; they are not a price anyone
+ *  quoted. Each placed cluster keeps the source's own edges as `quoteLow` /
+ *  `quoteHigh`, and those are what the popover and the label print. */
+export function rescaleClustersToChart<T extends HeatCluster>(
+  clusters: readonly T[] | null | undefined,
+  realMark: number,
+  chartMark: number
+): (T & QuotedEdges)[] | null {
+  if (!clusters || !finite(realMark) || !finite(chartMark) || realMark <= 0 || chartMark <= 0) return null;
+  const k = chartMark / realMark;
+  if (!finite(k) || k <= 0) return null;
+  const out: (T & QuotedEdges)[] = [];
+  for (const c of clusters) {
+    if (c == null || !finite(c.price) || !finite(c.low) || !finite(c.high)) continue;
+    let low = c.low * k;
+    let high = c.high * k;
+    let price = c.price * k;
+    if (c.standing) {
+      if (c.side === "long") {
+        if (low >= chartMark) continue;
+        high = Math.min(high, chartMark);
+      } else {
+        if (high <= chartMark) continue;
+        low = Math.max(low, chartMark);
+      }
+      price = Math.min(high, Math.max(low, price));
+    }
+    out.push({
+      ...c,
+      price,
+      low,
+      high,
+      distancePct: ((price - chartMark) / chartMark) * 100,
+      // The source's own edges, as it sent them (not clamped, not scaled).
+      quoteLow: c.low,
+      quoteHigh: c.high,
+    });
+  }
+  return out;
+}
+
+/** The edges a band's price is QUOTED at, when they are not the edges it is
+ *  drawn at: an outside map placed on the chart's axis keeps its own. */
+export interface QuotedEdges {
+  quoteLow?: number;
+  quoteHigh?: number;
+}
+
+/** How far the chart's mark may move before the mark that outside clusters
+ *  are placed against follows it — the estimate's own MARK_DRIFT
+ *  (useLiquidationHeat), so the bands move with the mark no more often than
+ *  the estimate's do, and are not rebuilt on every poll of the market. */
+export const CHART_MARK_DRIFT = 0.0005;
+
+/** The mark to place against: `held` until `live` has drifted more than
+ *  CHART_MARK_DRIFT from it (or `held` is not a price yet). A `live` that is
+ *  not a price keeps `held`. */
+export function holdChartMark(held: number, live: number): number {
+  if (!finite(live) || live <= 0) return held;
+  if (!finite(held) || held <= 0) return live;
+  return Math.abs(live - held) > held * CHART_MARK_DRIFT ? live : held;
+}
+
+/** Which clusters the chart draws, and whose they are. An outside map is
+ *  used when it has something standing once placed on the chart's axis (as
+ *  is when its network IS the chart's; rescaled by the marks otherwise);
+ *  anything else — no outside map, marks missing, nothing standing — is
+ *  Sigma's estimate, which `outside: false` marks "(est.)". */
+export function chooseChartClusters(input: {
+  outside: { clusters: readonly HeatCluster[]; markPx: number; network: "mainnet" | "testnet" } | null;
+  chartNetwork: "mainnet" | "testnet";
+  chartMark: number;
+  estimate: readonly HeatCluster[] | null | undefined;
+}): { clusters: readonly HeatCluster[] | null; outside: boolean; unit: LiqSizeUnit } {
+  const { outside, chartNetwork, chartMark, estimate } = input;
+  if (outside !== null) {
+    const placed =
+      outside.network === chartNetwork ? outside.clusters : rescaleClustersToChart(outside.clusters, outside.markPx, chartMark);
+    if (placed && placed.some((c) => c.standing)) return { clusters: placed, outside: true, unit: "intensity" };
+  }
+  return { clusters: estimate ?? null, outside: false, unit: "usd" };
+}
+
+/** "$774K", "$1.2M", "$3.4B": whole thousands, one decimal from a million up.
+ *  A figure that rounds up to the next unit is written in that unit ("$1.0M",
+ *  never "$1000K"; "$1K", never "$1000"). */
+export function compactUsd(usd: number): string {
+  if (!Number.isFinite(usd) || usd < 0) return "—";
+  if (usd >= 999_950_000) return `$${(usd / 1e9).toFixed(1)}B`;
+  if (usd >= 999_500) return `$${(usd / 1e6).toFixed(1)}M`;
+  if (usd >= 999.5) return `$${Math.round(usd / 1e3)}K`;
+  return `$${Math.round(usd)}`;
+}
+
+/** The full figure to the dollar, with thousands separators; "—" for a side
+ *  the data does not report. */
+export function exactUsd(usd: number | null): string {
+  return usd === null ? "—" : `$${Math.round(usd).toLocaleString("en-US")}`;
+}
+
+/** compactUsd in the figure's own unit: the same digits, and no "$" for an
+ *  intensity (the Signals card's own rule: formatIntensity there). */
+export const compactSize = (v: number, unit: LiqSizeUnit): string =>
+  unit === "usd" ? compactUsd(v) : compactUsd(v).replace("$", "");
+
+/** exactUsd in the figure's own unit. */
+export const exactSize = (v: number | null, unit: LiqSizeUnit): string =>
+  unit === "usd" ? exactUsd(v) : exactUsd(v).replace("$", "");
+
+/** "est. $774K longs" for Sigma's estimate; "774K longs" for an outside
+ *  model's intensity. "est." only ever marks the estimate. */
+export function liquidationLabelText(
+  size: number,
+  dominant: "long" | "short",
+  estimated: boolean,
+  unit: LiqSizeUnit = "usd"
+): string {
+  return `${estimated ? "est. " : ""}${compactSize(size, unit)} ${dominant === "long" ? "longs" : "shorts"}`;
+}
