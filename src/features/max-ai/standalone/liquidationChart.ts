@@ -97,7 +97,7 @@ export function holdChartMark(held: number, live: number): number {
  *  used when it has something standing once placed on the chart's axis (as
  *  is when its network IS the chart's; rescaled by the marks otherwise);
  *  anything else — no outside map, marks missing, nothing standing — is
- *  Sigma's estimate, which `outside: false` marks "(est.)". */
+ *  Sigma's own model (`outside: false`). */
 export function chooseChartClusters(input: {
   outside: { clusters: readonly HeatCluster[]; markPx: number; network: "mainnet" | "testnet" } | null;
   chartNetwork: "mainnet" | "testnet";
@@ -139,13 +139,38 @@ export const compactSize = (v: number, unit: LiqSizeUnit): string =>
 export const exactSize = (v: number | null, unit: LiqSizeUnit): string =>
   unit === "usd" ? exactUsd(v) : exactUsd(v).replace("$", "");
 
-/** "est. $774K longs" for Sigma's estimate; "774K longs" for an outside
- *  model's intensity. "est." only ever marks the estimate. */
-export function liquidationLabelText(
-  size: number,
-  dominant: "long" | "short",
-  estimated: boolean,
-  unit: LiqSizeUnit = "usd"
-): string {
-  return `${estimated ? "est. " : ""}${compactSize(size, unit)} ${dominant === "long" ? "longs" : "shorts"}`;
+/** "$774K longs" for a figure in US dollars; "774K longs" for an outside
+ *  model's intensity. No "est." on the heatmap (founder, 2026-11-23). */
+export function liquidationLabelText(size: number, dominant: "long" | "short", unit: LiqSizeUnit = "usd"): string {
+  return `${compactSize(size, unit)} ${dominant === "long" ? "longs" : "shorts"}`;
 }
+
+// ── The heatmap's colour (founder, 2026-11-23) ─────────────────────────────
+// Blue to yellow-green, never green and red: those are the candles' colours
+// and the bands must not be read as candles. BRIGHTER = MORE LEVERAGE: the
+// ramp runs from a deep navy for the smallest standing cluster through blue
+// and sky blue to a yellow-green for the largest, each step lighter than the one
+// before, so brightness alone ranks the levels.
+export const HEAT_STOPS: readonly (readonly [number, number, number])[] = [
+  [30, 42, 120], // deep navy
+  [37, 99, 235], // blue
+  [80, 170, 230], // sky blue (not teal: teal-to-yellow passes through a
+  // mint that reads as the candles' green)
+  [206, 222, 90], // yellow-green
+];
+
+/** The ramp's colour at `t` (0 = least leverage, 1 = most), as "rgb(r, g, b)".
+ *  Out-of-range and non-finite `t` are held to the ends. */
+export function heatColor(t: number): string {
+  const x = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 0;
+  const seg = HEAT_STOPS.length - 1;
+  const i = Math.min(seg - 1, Math.floor(x * seg));
+  const f = x * seg - i;
+  const a = HEAT_STOPS[i];
+  const b = HEAT_STOPS[i + 1];
+  const c = (k: number) => Math.round(a[k] + (b[k] - a[k]) * f);
+  return `rgb(${c(0)}, ${c(1)}, ${c(2)})`;
+}
+
+/** The ramp as a CSS gradient, left = least, right = most. */
+export const HEAT_GRADIENT = `linear-gradient(90deg, ${HEAT_STOPS.map((s) => `rgb(${s.join(", ")})`).join(", ")})`;

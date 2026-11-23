@@ -1,9 +1,10 @@
 "use client";
-// The Liquidations chart layer: the liquidation clusters as faint horizontal
-// bands UNDER the candles, each across its cluster's price range and the whole
-// width of the plot — green where longs would be liquidated, rose where shorts
-// would — and, OVER the candles, one small label per band that says how much
-// is there. Colour alone only says direction; a trader needs the size.
+// The Liquidations chart layer — the liquidation heatmap: the clusters as
+// faint horizontal bands UNDER the candles, each across its cluster's price
+// range and the whole width of the plot, coloured on one blue-to-yellow-green
+// ramp by size (founder, 2026-11-23: brighter zones hold more leverage; never
+// green and red, which are the candles'), and, OVER the candles, one small
+// label per band that says how much is there and which side.
 //
 // Two layers, one component, one measuring pass:
 //  - The BANDS are a DOM layer that MaxChart lays BEFORE the chart's canvases
@@ -31,14 +32,14 @@ import { createPortal } from "react-dom";
 import type { ChartAdapter } from "../types";
 import type { HeatCluster, LiqExchange, LiqRange } from "../core/analysisTypes";
 import { liquidationTimeframeLabel } from "./LiquidationTools";
-import { exactSize, liquidationLabelText, type LiqSizeUnit } from "./liquidationChart";
+import { exactSize, heatColor, liquidationLabelText, type LiqSizeUnit } from "./liquidationChart";
 
 export { compactUsd, exactUsd } from "./liquidationChart";
 
 /** What the chart is given to draw: the shared liquidation read's clusters
  *  (null while it is loading or unavailable), whether they are Sigma's own
- *  model (which is what every "est." says), and the page's ONE liquidation
- *  range with its setter — the Signals card's own, never a copy. */
+ *  model, and the page's ONE liquidation range with its setter — the Signals
+ *  card's own, never a copy. */
 export interface ChartLiquidations {
   clusters: readonly HeatCluster[] | null;
   estimated: boolean;
@@ -66,19 +67,20 @@ export interface RecordedLiquidationsRow {
   source: { name: string; url?: string };
 }
 
-const LONG = "#4ade80";
-const SHORT = "#fb7185";
-/** Faintest and strongest band. Low enough that a candle over the strongest
- *  band still reads as its own colour. */
-const MIN_OPACITY = 0.05;
-const MAX_OPACITY = 0.18;
+/** Faintest and strongest band. A low-opacity overlay under the candles: a
+ *  candle over the strongest band still reads as its own colour. The ramp's
+ *  dark end needs a little more than the old green to be seen at all. */
+const MIN_OPACITY = 0.14;
+const MAX_OPACITY = 0.34;
+/** The labels' text: neutral, so a label is never read as a candle colour. */
+const LABEL_TEXT = "#c9d1c9";
 /** A cluster narrower than this on screen is still drawn this thick, centred
  *  on it, or a zoomed-out chart would lose it between two pixel rows. */
 const MIN_BAND_PX = 3;
 /** This many of the largest clusters get a hairline on each edge, so the
  *  levels that matter most are found before any figure is read. */
 const EDGED = 3;
-const EDGE_OPACITY = 0.35;
+const EDGE_OPACITY = 0.6;
 
 /** One label's height, and the air kept between two. */
 const LABEL_H = 14;
@@ -115,6 +117,9 @@ export interface LiquidationBand {
   /** MIN_OPACITY for the smallest standing cluster to MAX_OPACITY for the
    *  largest, linear in `usd`. */
   opacity: number;
+  /** Where the band sits on the heat ramp: 0 for the smallest standing
+   *  cluster, 1 for the largest (and for one alone), linear in `usd`. */
+  heat: number;
   /** The dominant side's size — the figure the label prints: notional in USD
    *  for Sigma's estimate, model intensity for an outside map (the chart's
    *  `unit` says which). The opacity and the rank read the same figure, so
@@ -124,7 +129,7 @@ export interface LiquidationBand {
    *  does not report that side (never a guessed 0). */
   longUsd: number | null;
   shortUsd: number | null;
-  /** The side the label names and the band is coloured for: the larger of the
+  /** The side the label names (the band is coloured by size, not side): the larger of the
    *  two when both are known, the cluster's own otherwise. */
   dominant: "long" | "short";
   /** One of the EDGED largest. */
@@ -161,7 +166,7 @@ export function liquidationBands(clusters: readonly HeatCluster[] | null | undef
     const shortUsd = pair ? amount(sided.shortUsd) : c.side === "short" ? c.usd : null;
     const dominant: "long" | "short" =
       longUsd !== null && shortUsd !== null && longUsd !== shortUsd ? (longUsd > shortUsd ? "long" : "short") : c.side;
-    // ONE figure for the label, the colour, the opacity and the rank. Were
+    // ONE figure for the label, the heat, the opacity and the rank. Were
     // the band sized by the cluster's own side while the label printed the
     // larger opposite side, a faint green band would carry a rose figure.
     const usd = (dominant === "long" ? longUsd : shortUsd) ?? c.usd;
@@ -178,6 +183,7 @@ export function liquidationBands(clusters: readonly HeatCluster[] | null | undef
     max = Math.max(max, z.usd);
   }
   const span = max - min;
+  const heatOf = (usd: number) => (span > 0 ? (usd - min) / span : 1);
   const edged = new Set([...sized].sort((a, b) => b.usd - a.usd).slice(0, EDGED));
   return sized.map((z, i) => ({
     // The index keeps two rows with one id (possible in outside data) apart.
@@ -191,7 +197,8 @@ export function liquidationBands(clusters: readonly HeatCluster[] | null | undef
     quoteLow: z.quoteLow,
     quoteHigh: z.quoteHigh,
     // One cluster, or all the same size: none is "smaller", so none is faint.
-    opacity: span > 0 ? MIN_OPACITY + ((z.usd - min) / span) * (MAX_OPACITY - MIN_OPACITY) : MAX_OPACITY,
+    opacity: MIN_OPACITY + heatOf(z.usd) * (MAX_OPACITY - MIN_OPACITY),
+    heat: heatOf(z.usd),
     usd: z.usd,
     longUsd: z.longUsd,
     shortUsd: z.shortUsd,
@@ -215,10 +222,10 @@ export const liquidationPriceRange = (b: Pick<LiquidationBand, "low" | "high">) 
 export const liquidationQuotedRange = (b: Pick<LiquidationBand, "quoteLow" | "quoteHigh">) =>
   liquidationPriceRange({ low: b.quoteLow, high: b.quoteHigh });
 
-/** "est. $774K longs" — the dominant side's figure, "est." while the model;
- *  no "$" when the figure is an intensity. */
-export function liquidationLabel(b: LiquidationBand, estimated: boolean, unit: LiqSizeUnit = "usd"): string {
-  return liquidationLabelText(b.usd, b.dominant, estimated, unit);
+/** "$774K longs" — the dominant side's figure; no "$" when the figure is an
+ *  intensity. */
+export function liquidationLabel(b: LiquidationBand, unit: LiqSizeUnit = "usd"): string {
+  return liquidationLabelText(b.usd, b.dominant, unit);
 }
 
 /** The two forms of a band's button. They are set on the element, not through
@@ -239,7 +246,7 @@ function asStrip(el: HTMLElement, h: number) {
   el.style.padding = "0";
   el.style.borderRadius = "0 2px 2px 0";
   // The band's own colour at full strength: the strip is the band's handle.
-  el.style.backgroundColor = el.dataset.liquidationLabel === "long" ? LONG : SHORT;
+  el.style.backgroundColor = el.dataset.heatColor ?? "";
   const text = el.firstElementChild as HTMLElement | null;
   if (text) text.style.display = "none";
 }
@@ -249,7 +256,6 @@ const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:rin
 export function LiquidationUnderlay({
   adapter,
   clusters,
-  estimated = true,
   range,
   unit = "usd",
   source = null,
@@ -257,7 +263,8 @@ export function LiquidationUnderlay({
 }: {
   adapter: ChartAdapter | null;
   clusters: readonly HeatCluster[] | null;
-  /** The clusters are Sigma's own model: every label and the popover say so. */
+  /** The clusters are Sigma's own model. Not shown (no "est." on the
+   *  heatmap); kept so the caller's read is passed through unchanged. */
   estimated?: boolean;
   /** The timeframe the clusters were read over, for the popover. */
   range?: LiqRange;
@@ -536,8 +543,8 @@ export function LiquidationUnderlay({
     };
     // `pane`: the labels exist only once the pane is known, and they are
     // looked up when this effect starts.
-    // `estimated`, `unit`: they change every label's text, and so its width.
-  }, [adapter, bands, cornerWidth, pane, estimated, unit]);
+    // `unit`: it changes every label's text, and so its width.
+  }, [adapter, bands, cornerWidth, pane, unit]);
 
   // The popover is placed in the commit that mounts it, beside its label, so
   // it is never seen at the plot's corner first. No frame is started for it.
@@ -573,7 +580,7 @@ export function LiquidationUnderlay({
   return (
     <div ref={setBox} aria-hidden data-liquidation-underlay className="pointer-events-none absolute inset-0">
       {bands.map((b) => {
-        const color = b.dominant === "long" ? LONG : SHORT;
+        const color = heatColor(b.heat);
         return (
           <div
             key={b.id}
@@ -608,13 +615,14 @@ export function LiquidationUnderlay({
               className="pointer-events-none absolute left-0 top-0 z-[4] overflow-hidden"
             >
               {labels.map((b) => {
-                const text = liquidationLabel(b, estimated, unit);
+                const text = liquidationLabel(b, unit);
                 return (
                   <button
                     key={b.id}
                     type="button"
                     data-liquidation-label={b.dominant}
                     data-id={b.id}
+                    data-heat-color={heatColor(b.heat)}
                     aria-expanded={open === b.id}
                     aria-label={`${text}, ${liquidationQuotedRange(b)}`}
                     onClick={() => setOpen(open === b.id ? null : b.id)}
@@ -622,7 +630,7 @@ export function LiquidationUnderlay({
                     style={{
                       height: LABEL_H,
                       lineHeight: `${LABEL_H}px`,
-                      color: b.dominant === "long" ? LONG : SHORT,
+                      color: LABEL_TEXT,
                       // The card's colour, not quite solid: readable on a
                       // candle, and the candle is still there behind it.
                       backgroundColor: PILL_BG,
@@ -648,19 +656,15 @@ export function LiquidationUnderlay({
                   style={{ visibility: "hidden" }}
                 >
                   <p className="flex items-center gap-1.5 font-bold text-white">
+                    <span aria-hidden className="inline-block h-2.5 w-2.5 rounded-[2px]" style={{ backgroundColor: heatColor(shown.heat) }} />
                     Liquidations
-                    {estimated && (
-                      <span className="rounded border border-[#232723] px-1 text-[10px] font-bold leading-[14px] text-[#8b938b]">
-                        est.
-                      </span>
-                    )}
                   </p>
                   <dl className="mt-0.5 grid grid-cols-[auto_auto] gap-x-3 tabular-nums">
                     <dt className="text-[#8b938b]">Price</dt>
                     <dd className="text-right font-bold text-white">{liquidationQuotedRange(shown)}</dd>
-                    <dt style={{ color: LONG }}>Longs</dt>
+                    <dt className="text-[#8b938b]">Longs</dt>
                     <dd className="text-right font-bold text-white">{exactSize(shown.longUsd, unit)}</dd>
-                    <dt style={{ color: SHORT }}>Shorts</dt>
+                    <dt className="text-[#8b938b]">Shorts</dt>
                     <dd className="text-right font-bold text-white">{exactSize(shown.shortUsd, unit)}</dd>
                     {timeframe && (
                       <>

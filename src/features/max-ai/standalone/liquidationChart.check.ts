@@ -16,6 +16,9 @@ import {
   CHART_MARK_DRIFT,
   liquidationLabelText,
   rescaleClustersToChart,
+  heatColor,
+  HEAT_STOPS,
+  HEAT_GRADIENT,
 } from "./liquidationChart";
 import { liquidationBands, liquidationQuotedRange } from "./LiquidationUnderlay";
 
@@ -167,12 +170,12 @@ check("choice: falls back to the estimate — no outside map, no mark, nothing s
   assert.equal(none.clusters, null);
 });
 
-check("labels: '$' and 'est.' for the estimate only; intensity has no currency sign", () => {
-  assert.equal(liquidationLabelText(774_000, "long", true), "est. $774K longs");
-  assert.equal(liquidationLabelText(774_000, "long", true, "usd"), "est. $774K longs");
-  assert.equal(liquidationLabelText(774_000, "long", false, "intensity"), "774K longs");
-  assert.equal(liquidationLabelText(1_234_567, "short", false, "intensity"), "1.2M shorts");
-  assert.equal(liquidationLabelText(12.4, "short", false, "intensity"), "12 shorts");
+check("labels: '$' for dollars only, never 'est.'; intensity has no currency sign", () => {
+  assert.equal(liquidationLabelText(774_000, "long"), "$774K longs");
+  assert.equal(liquidationLabelText(774_000, "long", "usd"), "$774K longs");
+  assert.equal(liquidationLabelText(774_000, "long", "intensity"), "774K longs");
+  assert.equal(liquidationLabelText(1_234_567, "short", "intensity"), "1.2M shorts");
+  assert.equal(liquidationLabelText(12.4, "short", "intensity"), "12 shorts");
   assert.equal(compactSize(999_500, "intensity"), "1.0M");
   assert.equal(compactSize(-1, "intensity"), "—");
   assert.equal(exactSize(1_234_567.4, "intensity"), "1,234,567");
@@ -217,6 +220,35 @@ check("the fallback chart mark is held until it drifts past the estimate's own t
   assert.equal(holdChartMark(Number.NaN, 60_000), 60_000);
   assert.equal(holdChartMark(60_000, 0), 60_000, "a live mark that is not a price keeps the held one");
   assert.equal(holdChartMark(60_000, Number.NaN), 60_000);
+});
+
+check("heat ramp: blue to yellow-green, brighter for more leverage, never the candles' green or red", () => {
+  assert.equal(heatColor(0), "rgb(30, 42, 120)");
+  assert.equal(heatColor(1), "rgb(206, 222, 90)");
+  assert.equal(heatColor(-3), heatColor(0));
+  assert.equal(heatColor(7), heatColor(1));
+  assert.equal(heatColor(Number.NaN), heatColor(0));
+  const lum = (c: string) => {
+    const [r, g, b] = c.match(/\d+/g)!.map(Number);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  for (let i = 0; i < 100; i += 1) assert.ok(lum(heatColor((i + 1) / 100)) >= lum(heatColor(i / 100)), `brighter at ${i + 1}%`);
+  for (let i = 0; i <= 100; i += 1) {
+    const [r, g, b] = heatColor(i / 100).match(/\d+/g)!.map(Number);
+    assert.ok(!(r > 200 && g < 140 && b < 160), "never the candles' red");
+    assert.ok(!(g > 180 && r < 120 && b < 150), "never the candles' green");
+  }
+  assert.ok(HEAT_GRADIENT.startsWith("linear-gradient(90deg, rgb(30, 42, 120)"));
+  assert.equal(HEAT_STOPS.length, 4);
+});
+
+check("bands: heat 0..1 by size, the largest brightest; one cluster is full heat", () => {
+  const mk = (usd: number, low: number): HeatCluster =>
+    ({ side: "long", low, high: low + 10, usd, standing: true }) as unknown as HeatCluster;
+  const bands = liquidationBands([mk(100, 1_000), mk(300, 2_000), mk(200, 3_000)]);
+  assert.deepEqual(bands.map((b) => b.heat), [0, 1, 0.5]);
+  assert.ok(bands[1].opacity > bands[2].opacity && bands[2].opacity > bands[0].opacity);
+  assert.equal(liquidationBands([mk(5, 1_000)])[0].heat, 1);
 });
 
 console.log(`\n${passed} chart liquidation checks passed`);

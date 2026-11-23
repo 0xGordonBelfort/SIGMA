@@ -27,7 +27,7 @@ import { ChevronDown } from "lucide-react";
 import { LIQ_EXCHANGES, type LiqExchange, type LiqRange } from "../core/analysisTypes";
 import { cn } from "../host";
 import type { RecordedLiquidationsRow } from "./LiquidationUnderlay";
-import { compactUsd } from "./liquidationChart";
+import { HEAT_GRADIENT, compactUsd } from "./liquidationChart";
 import {
   CHART_TOOLS_FOCUS,
   CHART_TOOLS_PANEL_CLASS,
@@ -77,7 +77,6 @@ export function recordedVenueLabel(e: LiqExchange): string | null {
 
 /** Lay it beside <ChartTools> in the corner's row. */
 export function LiquidationTools({
-  estimated,
   range,
   onRange,
   recorded = null,
@@ -86,7 +85,8 @@ export function LiquidationTools({
   /** What the outside source recorded as liquidated, for the row under the
    *  timeframe. Drawn only when it is for the timeframe selected. */
   recorded?: RecordedLiquidationsRow | null;
-  /** The clusters are Sigma's own model: the switch then carries "est.". */
+  /** The clusters are Sigma's own model. Not shown: no "est." on the
+   *  heatmap (founder, 2026-11-23). */
   estimated: boolean;
   /** The page's one liquidation range and its setter. Without them the
    *  timeframe pills are not offered (there is nothing for them to set). */
@@ -112,7 +112,6 @@ export function LiquidationTools({
     return () => document.removeEventListener("pointerdown", onPointer);
   }, [expanded]);
 
-  const name = estimated ? "Liquidations (est.)" : "Liquidations";
   const done = recorded !== null && range !== undefined && recorded.range === range ? recorded : null;
   const doneLabel = done ? `Liquidated ${liquidationTimeframeLabel(done.range)}` : "";
   const doneVenue = done ? recordedVenueLabel(done.exchange) : null;
@@ -152,23 +151,24 @@ export function LiquidationTools({
             type="button"
             role="switch"
             aria-checked={on}
-            aria-label={`Show on chart, ${name}`}
+            aria-label="Show on chart, Liquidations"
             onClick={() => setChartTool("liquidations", !on)}
             className={chartToolsRowClass(on)}
           >
             <Mark lit={on} />
             <span className="flex-1 truncate text-left">Show on chart</span>
             {/* The trigger already says what this is; the row says what the
-                switch does. The tag is the popover's own. */}
-            {estimated && (
-              <span className="shrink-0 rounded border border-[#232723] px-1 text-[10px] font-bold leading-[14px] text-[#8b938b]">
-                est.
-              </span>
-            )}
+                switch does. */}
             <span aria-hidden className={cn("shrink-0 text-[10px]", on ? "text-[#4ade80]" : "text-[#8b938b]")}>
               {on ? "On" : "Off"}
             </span>
           </button>
+          {/* The heatmap's key: the bands' ramp, least to most leverage. */}
+          <div data-liquidation-key className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold text-[#8b938b]">
+            <span>Low</span>
+            <span aria-hidden className="h-1.5 flex-1 rounded-full" style={{ backgroundImage: HEAT_GRADIENT }} />
+            <span>High leverage</span>
+          </div>
           {range !== undefined && onRange && (
             <div role="group" aria-label="Timeframe" className="mt-0.5 flex gap-0.5 border-t border-[#232723] pt-1">
               {LIQUIDATION_TIMEFRAMES.map((t) => (
