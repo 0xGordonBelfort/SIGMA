@@ -993,7 +993,7 @@ async function main() {
     assert.equal(sumRecordedHistory({ data: [] }, 1, HOUR4, now).kind, "unreadable");
   });
 
-  await check("recorded: All 24h is CoinGlass's own All row, in dollars, one request; past liquidations in the wording", async () => {
+  await check("recorded: All 24h is CoinGlass's own All row, in dollars, one list request; past liquidations in the wording", async () => {
     fresh(happy);
     const r = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "24h" });
     assert.equal(r.kind, "ok");
@@ -1006,14 +1006,14 @@ async function main() {
     assert.equal(r.value.venues, 10);
     assert.match(r.value.what, /recorded as liquidated across the 10 exchanges/);
     assert.match(r.value.what, /not levels where liquidations would sit/);
-    assert.deepEqual(calls, [{ path: "/api/futures/liquidation/exchange-list", params: { symbol: "BTC", range: "1d" }, key: FAKE_KEY }]);
+    assert.deepEqual(calls, [{ path: "/api/futures/supported-coins", params: {}, key: FAKE_KEY }, { path: "/api/futures/liquidation/exchange-list", params: { symbol: "BTC", range: "1d" }, key: FAKE_KEY }], "the coin list (once a day), then the day's list");
     // The same list serves every exchange's day: no second request.
     const b = await getRecordedLiquidations({ coin: "BTC", exchange: "binance", range: "24h" });
     assert.ok(b.kind === "ok" && b.value.longUsd === 12_208_601 && b.value.venues === null);
     const h = await getRecordedLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "24h" });
     assert.ok(h.kind === "ok" && h.value.shortUsd === 31_282_937);
     assert.ok(h.kind === "ok" && !h.value.what.includes("Hyperliquid") && h.value.what.includes("the selected exchange"), "the venue is never named in a sentence");
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
   });
 
   await check("recorded: a week on one exchange is its 42 complete four-hour periods, stamped by CoinGlass", async () => {
@@ -1027,16 +1027,70 @@ async function main() {
     assert.equal(r.value.asOfFrom, "source");
     assert.equal(r.value.asOf, Math.floor(clock / HOUR4) * HOUR4);
     assert.equal(r.value.venues, null);
+    // One exchange's week never reads the day's list: its own history, directly.
+    assert.deepEqual(
+      calls.map((c) => c.path),
+      ["/api/futures/supported-coins", "/api/futures/liquidation/aggregated-history"]
+    );
     assert.deepEqual(calls[1].params, { exchange_list: "Binance", symbol: "BTC", interval: "4h", limit: "43" });
-    // A month across every exchange: the names come from the day's list ("All" returns nothing live).
+    // A month across every exchange: the standing roster (the day's ten
+    // venues), never "All" (it returns nothing live).
     const m = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1m" });
     assert.ok(m.kind === "ok" && m.value.longUsd === 180_000_000 && m.value.venues === 10);
+    assert.ok(m.kind === "ok" && m.value.what.includes("summed over 10 exchanges CoinGlass tracks"));
     const asked = calls.find((c) => c.path.endsWith("aggregated-history") && c.params.limit === "181");
     assert.equal(asked?.params.exchange_list, LIVE_LIST.slice(1).map(([n]) => n).join(","));
     assert.ok(!asked?.params.exchange_list.split(",").includes("All"));
   });
 
-  await check("recorded: Kraken has no row live, so it is 'no data' and its history is never asked", async () => {
+  await check("recorded: a quiet day does not shrink the week — the week's exchanges never come from the day's list", async () => {
+    // A day in which Binance and OKX recorded nothing (CoinGlass then leaves
+    // their rows out), plus a venue the roster does not know.
+    const quiet = () =>
+      ok([
+        ...liqListFixture().filter((r) => r.exchange !== "Binance" && r.exchange !== "OKX"),
+        { exchange: "NewVenue", liquidation_usd: 3, longLiquidation_usd: 1, shortLiquidation_usd: 2 },
+      ]);
+    fresh((url) => (url.pathname.endsWith("/liquidation/exchange-list") ? quiet() : happy(url)));
+    // The day: Binance has no row today, so its day is "no data"...
+    assert.equal((await getRecordedLiquidations({ coin: "BTC", exchange: "binance", range: "24h" })).kind, "none");
+    // ...but its week is its history, which exists.
+    const w = await getRecordedLiquidations({ coin: "BTC", exchange: "binance", range: "1w" });
+    assert.ok(w.kind === "ok" && w.value.longUsd === 42_000_000);
+    // Every exchange's week still asks Binance and OKX, and the new venue too.
+    const a = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1w" });
+    assert.ok(a.kind === "ok" && a.value.venues === 11);
+    const asked = calls.find((c) => c.path.endsWith("aggregated-history") && c.params.exchange_list.includes(","))!;
+    const names = asked.params.exchange_list.split(",");
+    for (const n of ["Binance", "OKX", "NewVenue"]) assert.ok(names.includes(n), `${n} is asked`);
+    // The day's list down: the week across every exchange still answers on the roster.
+    fresh((url) => (url.pathname.endsWith("/liquidation/exchange-list") ? Response.json({ code: "500", msg: UPSTREAM_MSG }) : happy(url)));
+    const r = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1m" });
+    assert.ok(r.kind === "ok" && r.value.venues === 10);
+  });
+
+  await check("recorded: a coin CoinGlass does not list spends no recorded request, whatever the range", async () => {
+    fresh(happy);
+    for (let i = 0; i < 6; i += 1) {
+      for (const range of ["24h", "1w", "1m"] as const) {
+        for (const exchange of ["all", "binance"] as const) {
+          const r = await getRecordedLiquidations({ coin: `ZZ${String(i).padStart(4, "0")}`, exchange, range });
+          assert.equal(r.kind, "none");
+        }
+      }
+    }
+    assert.equal(calls.filter((c) => c.path.endsWith("/liquidation/exchange-list")).length, 0, "no exchange-list request");
+    assert.equal(calls.filter((c) => c.path.endsWith("aggregated-history")).length, 0, "no history request");
+    assert.deepEqual(calls.map((c) => c.path), ["/api/futures/supported-coins"], "only the day-cached coin list, once");
+    // A coin list that cannot be read is not the answer: the read goes on.
+    fresh((url) => (url.pathname.endsWith("/supported-coins") ? ok({ not: "an array" }) : happy(url)));
+    assert.equal((await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "24h" })).kind, "ok");
+    // A refused coin list is the answer (it holds for every endpoint).
+    fresh((url) => (url.pathname.endsWith("/supported-coins") ? Response.json({ code: "401", msg: UPSTREAM_MSG }) : happy(url)));
+    assert.deepEqual(await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "24h" }), { kind: "failed", reason: REASON_REFUSED });
+  });
+
+  await check("recorded: Kraken has no row and an empty history live, so every range is 'no data'", async () => {
     fresh(happy);
     for (const range of ["24h", "1w", "1m"] as const) {
       assert.deepEqual(await getRecordedLiquidations({ coin: "BTC", exchange: "kraken", range }), {
@@ -1044,7 +1098,11 @@ async function main() {
         reason: "CoinGlass has no Kraken liquidation data for BTC",
       });
     }
-    assert.equal(calls.filter((c) => c.path.endsWith("aggregated-history")).length, 0);
+    // The day from the list; the week and the month from Kraken's own (empty) history.
+    assert.deepEqual(
+      calls.filter((c) => c.path.endsWith("aggregated-history")).map((c) => c.params.exchange_list),
+      ["Kraken", "Kraken"]
+    );
   });
 
   await check("recorded: failures and gaps — 500 (as range=7d answers), refusal, short history, no key", async () => {
@@ -1104,7 +1162,7 @@ async function main() {
     try {
       fresh(happy);
       await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1w" });
-      assert.equal(calls.length, 2);
+      assert.equal(calls.length, 3, "the coin list, the day's list and the history");
       fresh(happy); // another instance
       const r = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1w" });
       assert.equal(r.kind, "ok");

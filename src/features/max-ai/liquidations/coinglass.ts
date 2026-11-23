@@ -1206,13 +1206,27 @@ const isListValue = (v: unknown): v is LiqListValue =>
   v.rows.length > 0 &&
   v.rows.every((r) => isRecord(r) && typeof r.name === "string" && typeof r.long === "number" && typeof r.short === "number");
 
+/** The same guard fetchHeat runs: a coin CoinGlass does not list (its own
+ *  coin list, cached a day) is "no data" decided here, before any recorded
+ *  read is asked, so made-up symbols on the public route spend no quota.
+ *  Null = go on (listed, or the list could not be read: the per-minute
+ *  ceiling still applies); otherwise the failure to answer with. */
+async function recordedCoinGuard(coin: string, key: string): Promise<Outcome<never> | null> {
+  const coins = await coinsFor(key);
+  if (coins.ok) return coins.value.has(coin) ? null : failed("empty");
+  if (coins.fail === "unreadable" || coins.fail === "empty") return null;
+  return failed(coins.fail, coins.retryMs);
+}
+
 /** CoinGlass's rolling day of recorded liquidations for one coin, every
- *  exchange in one reply: it serves the day for every selection, and names
- *  the exchanges the week and the month add up for "all". */
+ *  exchange in one reply. It answers the DAY only (for every selection); the
+ *  week and the month never take their exchanges from it (see fetchRecorded). */
 function loadLiquidationList(coin: string): Promise<Outcome<LiqListValue>> {
   const direct = async (): Promise<Outcome<LiqListValue>> => {
     const key = process.env.COINGLASS_API_KEY?.trim();
     if (!key) return failed("down");
+    const guard = await recordedCoinGuard(coin, key);
+    if (guard) return guard;
     const res = await request(PATH_LIQ_EXCHANGES, { symbol: coin, range: "1d" }, key);
     if (!res.ok) return res;
     const rows = parseLiquidationExchangeList(res.value);
@@ -1243,6 +1257,8 @@ function loadRecordedHistory(q: LiquidationsQuery & { range: "1w" | "1m" }, name
   const direct = async (): Promise<Outcome<HistoryValue>> => {
     const key = process.env.COINGLASS_API_KEY?.trim();
     if (!key) return failed("down");
+    const guard = await recordedCoinGuard(q.coin, key);
+    if (guard) return guard;
     // One more row than the window, for the period still in progress.
     const res = await request(
       PATH_LIQ_HISTORY,
@@ -1272,30 +1288,42 @@ const RECORDED_WINDOW_WORDS: Record<LiqRange, string> = {
   "1m": "in the last 30 days of complete four-hour periods",
 };
 
+/** The exchanges a week or a month adds up for "all". CoinGlass's day list
+ *  leaves out a venue with nothing in the last day, so it cannot say which
+ *  venues had liquidations across a week or a month: the week and the month
+ *  ask this standing roster (every venue CoinGlass listed for BTC live,
+ *  2026-11-23) together with whatever the day's list names besides. A name
+ *  with no history adds nothing to aggregated-history's sum (checked live
+ *  with Kraken). Kraken is left out: CoinGlass records none there. */
+const RECORDED_ROSTER = ["Binance", "Hyperliquid", "Bybit", "OKX", "Bitget", "Gate", "Aster", "HTX", "Lighter", "Bitfinex"] as const;
+
 async function fetchRecorded(q: LiquidationsQuery): Promise<Outcome<RecordedLiquidations>> {
-  const list = await loadLiquidationList(q.coin);
-  if (!list.ok) return list;
   const isAll = (r: LiqListRow) => r.name.toLowerCase() === "all";
-  const allRow = list.value.rows.find(isAll) ?? null;
-  const venues = list.value.rows.filter((r) => !isAll(r));
-  let one: LiqListRow | null = null;
-  if (q.exchange !== "all") {
-    const wanted = CG_EXCHANGE[q.exchange].toLowerCase();
-    one = venues.find((r) => r.name.toLowerCase() === wanted) ?? null;
-    // No row = CoinGlass records nothing there for this coin (Kraken, live).
-    if (one === null) return failed("empty");
-  }
-  const say = (venueCount: number) => {
-    const where =
-      q.exchange === "all"
+  const where = (venueCount: number) =>
+    q.exchange !== "all"
+      ? `on ${q.exchange === "hyperliquid" ? SELECTED : CG_EXCHANGE[q.exchange]}`
+      : q.range === "24h"
         ? `across ${venueCount === 1 ? "the one exchange" : `the ${venueCount} exchanges`} CoinGlass lists liquidations for ${q.coin} on`
-        : `on ${q.exchange === "hyperliquid" ? SELECTED : CG_EXCHANGE[q.exchange]}`;
-    return `${q.coin} futures positions recorded as liquidated ${where}, ${RECORDED_WINDOW_WORDS[q.range]}, in US dollars. Positions already closed out — not levels where liquidations would sit.`;
-  };
+        : `summed over ${venueCount === 1 ? "the one exchange" : `${venueCount} exchanges`} CoinGlass tracks`;
+  const say = (venueCount: number) =>
+    `${q.coin} futures positions recorded as liquidated ${where(venueCount)}, ${RECORDED_WINDOW_WORDS[q.range]}, in US dollars. Positions already closed out — not levels where liquidations would sit.`;
+
   if (q.range === "24h") {
-    const row = q.exchange === "all" ? allRow : one;
-    // A list without its own "All" row cannot answer for every exchange.
-    if (row === null) return failed("unreadable");
+    // Only the day depends on the day's list and its rows.
+    const list = await loadLiquidationList(q.coin);
+    if (!list.ok) return list;
+    const venues = list.value.rows.filter((r) => !isAll(r));
+    let row: LiqListRow | null;
+    if (q.exchange === "all") {
+      // A list without its own "All" row cannot answer for every exchange.
+      row = list.value.rows.find(isAll) ?? null;
+      if (row === null) return failed("unreadable");
+    } else {
+      const wanted = CG_EXCHANGE[q.exchange].toLowerCase();
+      row = venues.find((r) => r.name.toLowerCase() === wanted) ?? null;
+      // No row = CoinGlass records nothing there for this coin today (Kraken, live).
+      if (row === null) return failed("empty");
+    }
     return {
       ok: true,
       value: {
@@ -1309,8 +1337,28 @@ async function fetchRecorded(q: LiquidationsQuery): Promise<Outcome<RecordedLiqu
       },
     };
   }
-  const names = q.exchange === "all" ? venues.map((r) => r.name) : [(one as LiqListRow).name];
-  if (names.length === 0) return failed("empty");
+
+  let names: string[];
+  if (q.exchange !== "all") {
+    // One exchange: its own history, asked directly. An empty history is "no data".
+    names = [CG_EXCHANGE[q.exchange]];
+  } else {
+    // Every exchange: the roster, plus any venue the day's list names that
+    // the roster does not. A list that cannot be had leaves the roster alone,
+    // unless the failure holds for every endpoint (then it is the answer).
+    const list = await loadLiquidationList(q.coin);
+    if (!list.ok && list.fail !== "down" && list.fail !== "unreadable" && list.fail !== "empty") return list;
+    names = [...RECORDED_ROSTER];
+    const seen = new Set(names.map((n) => n.toLowerCase()));
+    if (list.ok) {
+      for (const r of list.value.rows) {
+        const k = r.name.toLowerCase();
+        if (isAll(r) || seen.has(k)) continue;
+        seen.add(k);
+        names.push(r.name);
+      }
+    }
+  }
   const h = await loadRecordedHistory({ ...q, range: q.range }, names);
   if (!h.ok) return h;
   return {

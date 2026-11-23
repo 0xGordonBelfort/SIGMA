@@ -24,7 +24,7 @@
 // draw on the chart, or touch storage during render.
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import type { LiqRange } from "../core/analysisTypes";
+import { LIQ_EXCHANGES, type LiqExchange, type LiqRange } from "../core/analysisTypes";
 import { cn } from "../host";
 import type { RecordedLiquidationsRow } from "./LiquidationUnderlay";
 import { compactUsd } from "./liquidationChart";
@@ -64,6 +64,15 @@ function Mark({ lit }: { lit: boolean }) {
       }}
     />
   );
+}
+
+/** The venue on the "Liquidated" row: none for every exchange, "Selected"
+ *  for Sigma's own venue (it is never named outside the exchange picker),
+ *  otherwise the picker's own label. */
+export function recordedVenueLabel(e: LiqExchange): string | null {
+  if (e === "all") return null;
+  if (e === "hyperliquid") return "Selected";
+  return LIQ_EXCHANGES.find((x) => x.id === e)?.label ?? null;
 }
 
 /** Lay it beside <ChartTools> in the corner's row. */
@@ -106,6 +115,7 @@ export function LiquidationTools({
   const name = estimated ? "Liquidations (est.)" : "Liquidations";
   const done = recorded !== null && range !== undefined && recorded.range === range ? recorded : null;
   const doneLabel = done ? `Liquidated ${liquidationTimeframeLabel(done.range)}` : "";
+  const doneVenue = done ? recordedVenueLabel(done.exchange) : null;
 
   return (
     <div
@@ -182,6 +192,12 @@ export function LiquidationTools({
               >
                 <span>{doneLabel}</span>
                 <span aria-hidden>·</span>
+                {doneVenue !== null && (
+                  <>
+                    <span>{doneVenue}</span>
+                    <span aria-hidden>·</span>
+                  </>
+                )}
                 <span style={{ color: LONG }}>Longs</span>
                 <span className="text-white">{compactUsd(done.longUsd)}</span>
                 <span aria-hidden>·</span>

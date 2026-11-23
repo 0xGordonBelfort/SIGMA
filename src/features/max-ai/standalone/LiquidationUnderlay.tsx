@@ -29,7 +29,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChartAdapter } from "../types";
-import type { HeatCluster, LiqRange } from "../core/analysisTypes";
+import type { HeatCluster, LiqExchange, LiqRange } from "../core/analysisTypes";
 import { liquidationTimeframeLabel } from "./LiquidationTools";
 import { exactSize, liquidationLabelText, type LiqSizeUnit } from "./liquidationChart";
 
@@ -60,6 +60,9 @@ export interface RecordedLiquidationsRow {
   longUsd: number;
   shortUsd: number;
   range: LiqRange;
+  /** The exchange the figure is for (the Signals card's pick): anything but
+   *  "all" is named on the row, so one venue never reads as the market. */
+  exchange: LiqExchange;
   source: { name: string; url?: string };
 }
 

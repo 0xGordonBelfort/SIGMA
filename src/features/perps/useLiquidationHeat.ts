@@ -164,6 +164,12 @@ const REMOTE_RETRIES = 2;
 const REMOTE_CACHE_MAX = 60;
 const remoteCache = new Map<string, { reply: Remote; at: number }>();
 let notConnected: Remote | null = null;
+/** Whether a reply carries market figures that age: CoinGlass's map, or —
+ *  on a plan without the map — the recorded totals, the ratio or the open
+ *  interest that ride along with the estimate. Such a reply is never shown
+ *  from memory as current once it may be old. */
+const holdsMarketData = (r: Remote): boolean =>
+  r.source.kind === "coinglass" || r.extras !== null || (r.totals !== null && !r.totals.estimated);
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -607,10 +613,13 @@ export function useLiquidationHeat(
       ctl.abort();
       clearInterval(id);
       clearTimeout(retry);
-      // A CoinGlass picture is not remembered once its selection is left: on
-      // return it could be minutes old and would pass for current. A fallback
-      // reason is kept — it holds no market data, and the re-ask corrects it.
-      if (remoteCache.get(k)?.reply.source.kind === "coinglass") remoteCache.delete(k);
+      // Market figures are not remembered once their selection is left: on
+      // return they could be minutes old and would pass for current. That is
+      // CoinGlass's map, and equally the recorded totals, ratio and open
+      // interest an estimate reply carries. A bare fallback reason is kept —
+      // it holds no market data, and the re-ask corrects it.
+      const left = remoteCache.get(k);
+      if (left && holdsMarketData(left.reply)) remoteCache.delete(k);
     };
   }, [coin, exchange, range]);
 
@@ -618,12 +627,16 @@ export function useLiquidationHeat(
   // only ever filled by the effect above, so it is empty on the server and at
   // hydration.
   const rk = coin === null ? null : remoteKey(coin, exchange, range);
+  // A remembered reply with market figures older than one refresh is not
+  // shown while the new ask is out (another card may have left it behind).
+  const keptEntry = rk === null ? undefined : remoteCache.get(rk);
+  const kept = keptEntry && (!holdsMarketData(keptEntry.reply) || Date.now() - keptEntry.at < REMOTE_REFRESH_MS) ? keptEntry.reply : undefined;
   const reply: Remote | undefined =
     rk === null || !askable
       ? undefined
       : answered !== null && answered.key === rk
         ? answered.reply
-        : (remoteCache.get(rk)?.reply ?? notConnected ?? undefined);
+        : (kept ?? notConnected ?? undefined);
 
   // `estimate` is the same on every path: Sigma's own, never CoinGlass's.
   // Known only once the route has answered; until then the stored choice is
@@ -633,8 +646,12 @@ export function useLiquidationHeat(
   // what happened in the window, not where liquidations would sit, so they
   // never become `totals` (the levels the card's headline and the map share).
   const routeTotals = reply?.totals ?? null;
+  // A stale kept copy (the chain's last good figure after an upstream
+  // failure) is not handed on: every consumer then reads the same rule.
   const recorded =
-    routeTotals !== null && !routeTotals.estimated && routeTotals.basis === "recorded" && routeTotals.window === range ? routeTotals : null;
+    routeTotals !== null && !routeTotals.estimated && !routeTotals.stale && routeTotals.basis === "recorded" && routeTotals.window === range
+      ? routeTotals
+      : null;
   const base = {
     range,
     onRange,
@@ -671,10 +688,13 @@ export function useLiquidationHeat(
     heatmap: modelFreshness(heatError, heat !== null),
   });
   const unreachable = reply?.source.fallbackReason === UNREACHABLE_REASON ? UNREACHABLE_REASON : undefined;
-  // A recorded total is not a reason the levels fell back: no error is
-  // carried from it onto the model's own line.
-  const totalsWhy = (recorded === null ? reply?.totals?.error : undefined) ?? unreachable;
   const heatWhy = reply?.heatmap?.error ?? unreachable;
+  // The model's totals are the estimate's levels: they are shown for the
+  // same reason the estimate's map is. The route's totals are recorded
+  // liquidations (the only totals a source serves), so their lookup's
+  // reasons ("no data", a rate limit) say nothing about the levels and stay
+  // with the recorded figure, never on the model's line.
+  const totalsWhy = heatWhy;
   // An outside STANDING total in US dollars stands on its own beside any map.
   // One in a source's own intensity only means something beside that
   // source's map, so it is used only where that map is what `heat` is.

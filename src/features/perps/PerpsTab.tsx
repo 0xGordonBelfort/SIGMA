@@ -109,7 +109,7 @@ import { detectPatterns } from "@/features/max-ai/core/patterns";
 import { useMacro } from "@/features/max-ai/macro/useMacro";
 import { INTERVAL_MS } from "./hl/client";
 import { Disclaimer } from "@/features/max-ai/core/MaxAiToggle";
-import type { LiqTotals, MacroFeed } from "@/features/max-ai/core/analysisTypes";
+import type { LiqExchange, LiqTotals, MacroFeed } from "@/features/max-ai/core/analysisTypes";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
@@ -1574,16 +1574,17 @@ function TicketStack({
   // past positions): the dropdown's "Liquidated" row. Only a current answer
   // for this very range; the bands above stay whatever they are.
   const rec = (heatRead as { recorded?: LiqTotals | null } | undefined)?.recorded ?? null;
+  const recExchange = (heatRead as { exchange?: LiqExchange } | undefined)?.exchange;
   const recLong = rec !== null && !rec.stale && rec.window === liqRange ? rec.longUsd : null;
   const recShort = rec !== null && !rec.stale && rec.window === liqRange ? rec.shortUsd : null;
   const recUrl = rec?.url;
   const recSource = rec?.source.label;
   const liqRecorded = useMemo(
     () =>
-      recLong !== null && recShort !== null && liqRange !== undefined && recSource !== undefined
-        ? { longUsd: recLong, shortUsd: recShort, range: liqRange, source: { name: recSource, url: recUrl } }
+      recLong !== null && recShort !== null && liqRange !== undefined && recSource !== undefined && recExchange !== undefined
+        ? { longUsd: recLong, shortUsd: recShort, range: liqRange, exchange: recExchange, source: { name: recSource, url: recUrl } }
         : null,
-    [recLong, recShort, liqRange, recSource, recUrl]
+    [recLong, recShort, liqRange, recExchange, recSource, recUrl]
   );
   const coinOfRead = market.coin;
   useEffect(() => {

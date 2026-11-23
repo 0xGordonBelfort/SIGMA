@@ -1490,7 +1490,12 @@ function SourceExtras({
 }) {
   const r = extras?.accountRatio ?? null;
   const done =
-    recorded !== null && recorded.basis === "recorded" && recorded.window === range && recorded.longUsd !== null && recorded.shortUsd !== null
+    recorded !== null &&
+    !recorded.stale &&
+    recorded.basis === "recorded" &&
+    recorded.window === range &&
+    recorded.longUsd !== null &&
+    recorded.shortUsd !== null
       ? { long: recorded.longUsd, short: recorded.shortUsd, what: recorded.what ?? null }
       : null;
   const total = r ? r.long + r.short : 0;
