@@ -230,7 +230,11 @@ export function LiquidationTools({
           role="group"
           aria-label="Liquidations"
           className={cn(CHART_TOOLS_PANEL_CLASS, "max-w-[min(300px,calc(100vw-2rem))]")}
-          style={panelBox ? { left: panelBox.left, maxWidth: panelBox.width } : undefined}
+          // A FIXED width (the most it may be, narrower only on a narrow
+          // chart): sized to its content, the menu changed width with every
+          // exchange (the "Liquidated" line's figures and venue), and every
+          // row with it.
+          style={panelBox ? { left: panelBox.left, width: panelBox.width, maxWidth: panelBox.width } : { width: PANEL_MAX_W }}
         >
           {/* The exchange: the current venue and a small arrow; each press
               steps to the next (Shift+press or ArrowLeft steps back), wrapping
@@ -253,11 +257,18 @@ export function LiquidationTools({
                   e.preventDefault();
                   step(e.key === "ArrowLeft" ? -1 : 1);
                 }}
-                className={cn(chartToolsPillClass(false), "flex items-center gap-0.5", fixed && "cursor-not-allowed text-[#646c64] hover:text-[#646c64]")}
+                // A FIXED box (founder, 2026-11-23): never flex-1 (which made
+                // it stretch and re-centre with the menu's width), and its
+                // names left-aligned in it, so cycling moves nothing.
+                className={cn(
+                  chartToolsPillClass(false),
+                  "h-6 flex-none justify-between gap-0.5 px-2",
+                  fixed && "cursor-not-allowed text-[#646c64] hover:text-[#646c64]"
+                )}
               >
                 {/* Every name laid in one cell, only the current one seen, so
-                    the control is as wide as the longest name and does not
-                    move as it cycles. */}
+                    the box is as wide as the longest name (Hyperliquid) at
+                    all times. */}
                 <span className="grid text-[11px] font-bold">
                   {LIQ_EXCHANGES.map((x) => (
                     <span
