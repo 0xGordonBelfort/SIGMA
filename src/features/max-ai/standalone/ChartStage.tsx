@@ -304,6 +304,7 @@ export function ChartStage({
                 unit={liquidations?.unit}
                 source={liquidations?.source}
                 cornerWidth={cornerW}
+                grid={liquidations?.grid ?? null}
               />
             ) : null
           }

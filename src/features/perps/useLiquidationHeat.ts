@@ -315,6 +315,12 @@ async function askRoute(coin: string, exchange: LiqExchange, range: LiqRange, si
   const timer = setTimeout(stop, REMOTE_TIMEOUT_MS);
   try {
     const qs = new URLSearchParams({ coin, exchange, range });
+    // Development only (dead in a production build): the page's
+    // ?liqPreview=heatmap is passed on, and the route answers the heat map
+    // from its documented-shape fixture (heatmapPreview.ts).
+    if (process.env.NODE_ENV !== "production" && new URLSearchParams(window.location.search).get("liqPreview") === "heatmap") {
+      qs.set("liqPreview", "heatmap");
+    }
     const res = await fetch(`/api/max-ai/liquidations?${qs.toString()}`, { signal: ctl.signal, cache: "no-store" });
     if (!res.ok) return bare(UNREACHABLE);
     return readReply(await res.json(), range) ?? bare(UNREACHABLE);

@@ -1905,7 +1905,7 @@ function TicketStack({
       chooseChartClusters({
         outside:
           outsideHeat !== null && outsideNetwork !== undefined
-            ? { clusters: outsideHeat.clusters, markPx: outsideHeat.markPx, network: outsideNetwork }
+            ? { clusters: outsideHeat.clusters, markPx: outsideHeat.markPx, network: outsideNetwork, grid: outsideHeat }
             : null,
         chartNetwork: CHART_NETWORK,
         chartMark,
@@ -1917,6 +1917,9 @@ function TicketStack({
   const liqClusters = chosen.clusters;
   const liqEstimated = !liqOutside;
   const liqUnit = chosen.unit;
+  // The outside map's time × price grid, placed on the chart's price axis
+  // like its clusters; null for Sigma's estimate (bands, as before).
+  const liqGrid = chosen.grid;
   const liqSource = useMemo(
     () => (liqOutside ? { name: "CoinGlass", url: outsideUrl } : null),
     [liqOutside, outsideUrl]
@@ -1960,8 +1963,9 @@ function TicketStack({
       exchange: recExchange,
       onExchange: liqOnExchange,
       perExchange: liqPerExchange,
+      grid: liqGrid,
     });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange]);
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange, liqGrid]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise

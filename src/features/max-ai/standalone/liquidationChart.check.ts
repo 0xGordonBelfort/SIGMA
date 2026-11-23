@@ -21,11 +21,18 @@ import {
   HEAT_STOPS,
   HEAT_GRADIENT,
   hoveredLiquidationBand,
+  heatGridFits,
+  heatGridRects,
+  MIN_GRID_PX,
+  placeHeatGrid,
+  CELL_MAX_OPACITY,
+  CELL_MIN_OPACITY,
   type LiqHoverBox,
   type LiqHoverRow,
 } from "./liquidationChart";
 import { parseStoredLabelsPinned, LIQ_LABELS_PINNED_STORAGE_KEY } from "./liquidationLabelPin";
 import { liquidationBands, liquidationQuotedRange } from "./LiquidationUnderlay";
+import { timeSpanFromBars } from "../adapters/timeSpan";
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -336,6 +343,184 @@ check("pinned flag: only the stored \"1\" is pinned; the default is hover-only",
   assert.equal(LIQ_LABELS_PINNED_STORAGE_KEY, "sigma:chart:liq-labels-pinned:v1");
   assert.equal(parseStoredLabelsPinned("1"), true);
   for (const raw of [null, undefined, "", "0", "true", "{}", " 1"]) assert.equal(parseStoredLabelsPinned(raw), false, String(raw));
+});
+
+
+// ── The outside map across time ──────────────────────────────────────────
+/** Bars every 3600 s from T, centres 10 px apart starting at x = 5 (so bar i
+ *  covers x ∈ [10i, 10i + 10)). */
+const T = 1_800_000_000;
+const barTimes = Array.from({ length: 10 }, (_, i) => T + i * 3_600);
+const centre = (t: number) => {
+  const i = barTimes.indexOf(t);
+  return i < 0 ? null : 5 + i * 10;
+};
+
+check("time span: instants between bar times are interpolated; nothing outside the chart's own time", () => {
+  const span = timeSpanFromBars(barTimes, centre)!;
+  assert.ok(span);
+  assert.equal(span.from, T);
+  assert.equal(span.to, T + 10 * 3_600, "the last bar ends one bar after it opens");
+  assert.equal(span.toX(T), 0, "a bar's open is its left edge");
+  assert.equal(span.toX(T + 1_800), 5, "half a bar in is its centre");
+  assert.equal(span.toX(T + 3 * 3_600 + 900), 32.5);
+  assert.equal(span.toX(T + 10 * 3_600), 100, "the end of the last bar");
+  assert.equal(span.toX(T - 1), null, "before the first bar: no time invented");
+  assert.equal(span.toX(T + 10 * 3_600 + 1), null, "after the last bar's end: none");
+  assert.equal(timeSpanFromBars([T], centre), null, "one bar has no spacing");
+  assert.equal(timeSpanFromBars([], centre), null);
+  // A bar the chart cannot place gives no x, never a guess.
+  const holes = timeSpanFromBars(barTimes, (t) => (t === barTimes[4] ? null : centre(t)))!;
+  assert.equal(holes.toX(T + 4 * 3_600 + 10), null);
+});
+
+/** A 3-column × 2-row grid on real-market prices around 80,000, columns of
+ *  two hours from T + 2 h, the newest ending at T + 8 h. */
+const gridSrc = () => ({
+  times: [T + 2 * 3_600, T + 4 * 3_600, T + 6 * 3_600],
+  timeEnd: T + 8 * 3_600,
+  prices: [79_000, 81_000],
+  rowStep: 2_000,
+  // row 0: 0, 5, 10 ; row 1: 20, 0, 0
+  cells: [0, 5, 10, 20, 0, 0],
+  maxUsd: 20,
+});
+
+check("grid: placed on the chart's axis by the marks, refused when it is not a grid", () => {
+  const g = placeHeatGrid(gridSrc(), 80_000, 40_000, false)!;
+  assert.ok(g);
+  assert.deepEqual(g.prices, [39_500, 40_500], "the same percent from the mark, on the chart's prices");
+  assert.equal(g.rowStep, 1_000);
+  assert.equal(g.max, 20);
+  assert.deepEqual(g.times, gridSrc().times, "times are real time on both networks: untouched");
+  const same = placeHeatGrid(gridSrc(), 80_000, NaN, true)!;
+  assert.deepEqual(same.prices, [79_000, 81_000], "same network: as sent");
+  const bad: Record<string, unknown>[] = [
+    { timeEnd: undefined },
+    { timeEnd: T + 6 * 3_600 },
+    { times: [T + 4 * 3_600, T + 2 * 3_600, T + 6 * 3_600] },
+    { cells: [1, 2, 3] },
+    { cells: [0, 5, 10, 20, -1, 0] },
+    { maxUsd: 0 },
+    { rowStep: 0 },
+    { prices: [79_000, NaN] },
+  ];
+  for (const over of bad) assert.equal(placeHeatGrid({ ...gridSrc(), ...over }, 80_000, 40_000, false), null, JSON.stringify(over));
+  assert.equal(placeHeatGrid(gridSrc(), 0, 40_000, false), null, "no mark, no placement");
+  assert.equal(placeHeatGrid(null, 80_000, 40_000, false), null);
+});
+
+check("grid: chooseChartClusters carries it with CoinGlass's clusters only; the estimate keeps bands", () => {
+  const estimate = [cluster({ side: "long", price: 39_000, low: 38_900, high: 39_100, usd: 5e6 })];
+  const outside = { clusters: realClusters(), markPx: REAL_MARK, network: "mainnet" as const, grid: { ...gridSrc() } };
+  const r = chooseChartClusters({ outside, chartNetwork: "testnet", chartMark: 40_000, estimate });
+  assert.equal(r.outside, true);
+  assert.ok(r.grid, "the outside map's grid");
+  const noGrid = chooseChartClusters({ outside: { ...outside, grid: undefined }, chartNetwork: "testnet", chartMark: 40_000, estimate });
+  assert.equal(noGrid.outside, true);
+  assert.equal(noGrid.grid, null, "an outside map without a grid is drawn as bands");
+  const est = chooseChartClusters({ outside: null, chartNetwork: "testnet", chartMark: 40_000, estimate });
+  assert.equal(est.grid, null, "Sigma's estimate: bands, exactly as before");
+});
+
+check("grid cells: each cell spans its column's time × its row's price, on the ramp, clipped to the chart", () => {
+  const g = placeHeatGrid(gridSrc(), 80_000, 80_000, true)!;
+  const span = timeSpanFromBars(barTimes, centre)!;
+  // y: 1 px per 10 price units, 82,000 at y = 0.
+  const priceToY = (p: number) => (82_000 - p) / 10;
+  const rects = heatGridRects(g, span, priceToY, 100, 400);
+  assert.equal(rects.length, 3, "zero cells are not painted");
+  const at = (x: number, y: number) => rects.find((r) => r.x === x && r.y === y);
+  // Row 0 (78,000–80,000) is y 200–400; row 1 (80,000–82,000) y 0–200.
+  const a = at(40, 200)!; // row 0, col 1: T+4h..T+6h → x 40..60
+  assert.ok(a && a.w === 20 && a.h === 200 && Math.abs(a.heat - 0.25) < 1e-9);
+  const b = at(60, 200)!; // row 0, col 2: the newest, to T+8h → x 60..80
+  assert.ok(b && b.w === 20 && Math.abs(b.heat - 0.5) < 1e-9);
+  const c = at(20, 0)!; // row 1, col 0
+  assert.ok(c && c.heat === 1 && c.opacity === CELL_MAX_OPACITY);
+  assert.ok(rects.every((r) => r.opacity >= CELL_MIN_OPACITY && r.opacity <= CELL_MAX_OPACITY));
+  // Brighter = more: the larger cell is further along the ramp.
+  assert.ok(b.heat > a.heat && b.opacity > a.opacity);
+  // Panned: the plot shows x 50..150 of the same chart (shifted by −50).
+  const panned = timeSpanFromBars(barTimes, (t) => (centre(t) ?? NaN) - 50)!;
+  const p = heatGridRects(g, panned, priceToY, 100, 400);
+  assert.ok(p.every((r) => r.x >= 0 && r.x + r.w <= 100));
+  assert.equal(p.find((r) => r.y === 0)?.x, undefined, "a column wholly left of the plot is not drawn");
+  assert.ok(p.some((r) => r.x === 0 && r.w === 10), "a column cut by the plot's edge is clipped to it");
+  // A grid older than the chart's first bar: only the part the chart has time for.
+  const late = timeSpanFromBars(barTimes.slice(3), centre)!; // starts at T + 3h
+  const l = heatGridRects(g, late, priceToY, 100, 400);
+  const first = l.find((r) => r.y === 0);
+  assert.ok(first && first.x === 30 && first.w === 10, "column 0 drawn from T + 3h, not from a time the chart lacks");
+  // Off the visible prices: not drawn.
+  assert.equal(heatGridRects(g, span, (pr) => (82_000 - pr) / 10 + 1_000, 100, 400).length, 0);
+});
+
+check("time span on a quiet market: the interval is the smallest bar gap; after the last bar, the chart's whitespace up to now", () => {
+  // Hourly bars, but the last trade came 3 h after the one before it.
+  const quiet = [...barTimes.slice(0, 9), T + 11 * 3_600];
+  const qc = (t: number) => {
+    const i = quiet.indexOf(t);
+    return i < 0 ? null : 5 + i * 10;
+  };
+  const s = timeSpanFromBars(quiet, qc)!;
+  assert.equal(s.to, T + 12 * 3_600, "the last bar lasts one interval (1 h), not the last gap (3 h)");
+  assert.equal(s.toX(T + 11 * 3_600), 90, "the last bar's open is its left edge");
+  assert.equal(s.toX(T + 11 * 3_600 + 1_800), 95, "half an interval in is its centre, not a sliver of a 3 h bar");
+  assert.equal(s.toX(T + 12 * 3_600), 100);
+  // The last trade was 40 min ago on a 5-minute chart; the map runs to now.
+  const five = Array.from({ length: 10 }, (_, i) => T + i * 300);
+  const fc = (t: number) => {
+    const i = five.indexOf(t);
+    return i < 0 ? null : 5 + i * 10;
+  };
+  const now = T + 9 * 300 + 40 * 60;
+  const f = timeSpanFromBars(five, fc, now)!;
+  assert.equal(f.to, now, "the span runs to now, not to the last bar's end");
+  assert.equal(f.toX(now), 90 + 8 * 10, "now lands 8 intervals past the last bar's open, on the whitespace");
+  assert.equal(f.toX(now + 1), null, "after now: nothing");
+  assert.equal(timeSpanFromBars(five, fc, T)!.to, T + 10 * 300, "an earlier `until` never shortens the span");
+  // The newest grid column, ending now, is painted on the whitespace.
+  const g = placeHeatGrid(
+    { times: [now - 20 * 60, now - 10 * 60], timeEnd: now, prices: [80_000], rowStep: 1_000, cells: [4, 8], maxUsd: 8 },
+    80_000,
+    80_000,
+    true
+  )!;
+  const rects = heatGridRects(g, f, (p) => (82_000 - p) / 10, 400, 400);
+  const newest = rects.find((r) => r.heat === 1);
+  assert.ok(newest && newest.x === 150 && newest.w === 20, "the standing column is drawn where the chart puts its time");
+  assert.equal(heatGridFits(g, f), true);
+  assert.equal(timeSpanFromBars([T, T + 300, T + 300], fc), null, "times that do not ascend are not a time axis");
+});
+
+check("grid fit: cells only while the grid spans a real width of the chart's timeframe; else the bands", () => {
+  const g = placeHeatGrid(gridSrc(), 80_000, 80_000, true)!;
+  const span = timeSpanFromBars(barTimes, centre)!;
+  // T+2h..T+8h on hourly bars 10 px wide: 60 px.
+  assert.equal(heatGridFits(g, span), true);
+  assert.equal(heatGridFits(g, span, 61), false);
+  // A 1D chart: the same 6 h grid inside the last daily bar, 10 px wide → 2.5 px.
+  const days = Array.from({ length: 10 }, (_, i) => T - 9 * 86_400 + i * 86_400);
+  const dc = (t: number) => {
+    const i = days.indexOf(t);
+    return i < 0 ? null : 5 + i * 10;
+  };
+  const daily = timeSpanFromBars(days, dc, T + 8 * 3_600)!;
+  assert.ok(MIN_GRID_PX > 10);
+  assert.equal(heatGridFits(g, daily), false, "a day's map in one daily bar: the bands stay");
+  // A weekly chart: every range but 1M fits inside one bar.
+  const weeks = Array.from({ length: 10 }, (_, i) => T - 9 * 604_800 + i * 604_800);
+  const wc = (t: number) => {
+    const i = weeks.indexOf(t);
+    return i < 0 ? null : 5 + i * 10;
+  };
+  assert.equal(heatGridFits(g, timeSpanFromBars(weeks, wc, T + 8 * 3_600)!), false);
+  // The newest column the chart cannot place (it ends after the span): bands.
+  assert.equal(heatGridFits({ ...g, timeEnd: T + 11 * 3_600 }, span), false);
+  // Panned so the grid is off the plot: still the grid (measured on the axis).
+  const panned = timeSpanFromBars(barTimes, (t) => (centre(t) ?? NaN) - 500)!;
+  assert.equal(heatGridFits(g, panned), true);
 });
 
 console.log(`\n${passed} chart liquidation checks passed`);

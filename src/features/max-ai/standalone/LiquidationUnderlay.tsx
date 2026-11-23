@@ -6,6 +6,15 @@
 // green and red, which are the candles'), and, OVER the candles, one small
 // label per band that says how much is there and which side.
 //
+// THE OUTSIDE MAP ACROSS TIME (founder, 2026-11-23): when the clusters are an
+// outside heatmap's and it carries its grid (`grid`), the layer under the
+// candles is that grid instead — one cell per column × row, each spanning its
+// column's time and its row's price band, on the same ramp (brighter = more),
+// painted on one canvas in the same measuring pass and following pan and zoom
+// the same way. Columns the chart has no time for are not drawn. The bands are
+// still laid out (invisible) so the hover rows, labels, strips and popover
+// work exactly as before. Sigma's estimate has no grid and keeps the bands.
+//
 // Two layers, one component, one measuring pass:
 //  - The BANDS are a DOM layer that MaxChart lays BEFORE the chart's canvases
 //    in the price pane, inside a box MaxChart keeps at the plot's size. The
@@ -42,7 +51,10 @@ import { liquidationTimeframeLabel } from "./LiquidationTools";
 import {
   exactSize,
   heatColor,
+  heatGridFits,
+  heatGridRects,
   hoveredLiquidationBand,
+  type ChartHeatGrid,
   liquidationLabelText,
   type LiqHoverBox,
   type LiqHoverRow,
@@ -79,6 +91,10 @@ export interface ChartLiquidations {
    *  exchange: the cycler is disabled and reads All. Absent = not known yet
    *  (an answer is still out): the cycler stays usable and shows `exchange`. */
   perExchange?: boolean;
+  /** An outside map's time × price grid, already on the chart's price axis
+   *  (chooseChartClusters). Set: the layer is drawn as cells across time
+   *  instead of full-width bands. Absent/null (Sigma's estimate): bands. */
+  grid?: ChartHeatGrid | null;
 }
 
 /** The dropdown's "Liquidated" row: both sides for one range, and whose. */
@@ -285,6 +301,7 @@ export function LiquidationUnderlay({
   unit = "usd",
   source = null,
   cornerWidth = 0,
+  grid = null,
 }: {
   adapter: ChartAdapter | null;
   clusters: readonly HeatCluster[] | null;
@@ -300,8 +317,16 @@ export function LiquidationUnderlay({
   /** Width of the controls in the plot's top-left corner (the two dropdown
    *  triggers). A label in their rows starts to their right. */
   cornerWidth?: number;
+  /** An outside map's grid on the chart's price axis: drawn as cells across
+   *  time in place of the bands' fills. */
+  grid?: ChartHeatGrid | null;
 }) {
   const bands = useMemo(() => liquidationBands(clusters), [clusters]);
+  // Cells only where the chart can place instants between its bars, and
+  // (decided per measuring pass, heatGridFits) only while the grid covers a
+  // real width on the chart's timeframe; otherwise the bands are painted.
+  const gridMode = grid !== null && typeof adapter?.timeSpan === "function";
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // Labels are real buttons in reading order: highest price first, so Tab
   // walks them top to bottom as they lie on the chart.
   const labels = useMemo(() => [...bands].sort((a, b) => b.high - a.high || b.low - a.low), [bands]);
@@ -349,6 +374,51 @@ export function LiquidationUnderlay({
     const box = boxRef.current;
     const layer = labelLayerRef.current;
     if (!adapter || !box || bands.length === 0) return;
+    const canvas = gridMode ? canvasRef.current : null;
+    // The ramp's colour per heat, quantised: thousands of cells, few colours.
+    const colours = new Map<number, string>();
+    const colourOf = (h: number) => {
+      const q = Math.round(h * 64);
+      let c = colours.get(q);
+      if (c === undefined) {
+        c = heatColor(q / 64);
+        colours.set(q, c);
+      }
+      return c;
+    };
+    // The bands' fills and edges: shown unless this pass paints the cells.
+    const fills = Array.from(box.querySelectorAll<HTMLElement>("[data-liquidation-fill]"));
+    let fillsShown: boolean | null = null;
+    const showFills = (on: boolean) => {
+      if (fillsShown === on) return;
+      fillsShown = on;
+      for (const el of fills) el.style.display = on ? "" : "none";
+    };
+    /** Paints the cells and answers whether it did; false leaves the canvas
+     *  clear and the bands painted. */
+    const paintGrid = (width: number, height: number): boolean => {
+      if (!canvas || !grid) return false;
+      const dpr = window.devicePixelRatio || 1;
+      const cw = Math.max(1, Math.round(width * dpr));
+      const ch = Math.max(1, Math.round(height * dpr));
+      if (canvas.width !== cw) canvas.width = cw;
+      if (canvas.height !== ch) canvas.height = ch;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return false;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const span = adapter.timeSpan?.() ?? null;
+      if (!span || !heatGridFits(grid, span)) return false;
+      for (const r of heatGridRects(grid, span, (p) => adapter.priceToY(p), width, height)) {
+        ctx.globalAlpha = r.opacity;
+        ctx.fillStyle = colourOf(r.heat);
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+      }
+      ctx.globalAlpha = 1;
+      return true;
+    };
     const labelEls = new Map<string, HTMLElement>();
     layer?.querySelectorAll<HTMLElement>("[data-liquidation-label]").forEach((el) => {
       if (el.dataset.id) labelEls.set(el.dataset.id, el);
@@ -439,6 +509,7 @@ export function LiquidationUnderlay({
         inView.push({ band: bands[i], top: seenTop, bottom: seenBottom, centre: (seenTop + seenBottom) / 2 });
       }
       rows = inView.map((v) => ({ id: v.band.id, top: v.top, bottom: v.bottom, size: v.band.usd }));
+      showFills(!paintGrid(width, height));
 
       // ── Labels, in the same pass ──────────────────────────────────────────
       // Largest first: the larger cluster keeps its place on its band's centre
@@ -642,7 +713,8 @@ export function LiquidationUnderlay({
     // `pane`: the labels exist only once the pane is known, and they are
     // looked up when this effect starts.
     // `unit`: it changes every label's text, and so its width.
-  }, [adapter, bands, cornerWidth, pane, unit]);
+    // `grid` / `gridMode`: the cells are painted in this pass.
+  }, [adapter, bands, cornerWidth, pane, unit, grid, gridMode]);
 
   // The popover is placed in the commit that mounts it, beside its label, so
   // it is never seen at the plot's corner first. No frame is started for it.
@@ -697,19 +769,31 @@ export function LiquidationUnderlay({
             // Hidden until the first measure, so a band never flashes at the top.
             style={{ display: "none" }}
           >
-            <div className="absolute inset-0" style={{ backgroundColor: color, opacity: b.opacity }} />
+            {/* With the grid drawn the band is laid out but its fill is hidden
+                (the measuring pass decides, per frame): the cells are the
+                picture, the band's rows still drive the hover. Hidden until
+                the first measure when a grid may be drawn, so the bands never
+                flash under the cells. */}
+            <div
+              data-liquidation-fill
+              className="absolute inset-0"
+              style={{ backgroundColor: color, opacity: b.opacity, display: gridMode ? "none" : undefined }}
+            />
             {/* The edges are their own element: inside the fill they would be
                 dimmed by its opacity, and the largest levels are the ones that
                 must read at a glance. */}
             {b.edged && (
               <div
+                data-liquidation-fill
                 className="absolute inset-0 border-y"
-                style={{ borderColor: color, opacity: EDGE_OPACITY }}
+                style={{ borderColor: color, opacity: EDGE_OPACITY, display: gridMode ? "none" : undefined }}
               />
             )}
           </div>
         );
       })}
+      {/* After the bands: the measuring pass finds band i at children[i]. */}
+      {gridMode && <canvas ref={canvasRef} data-liquidation-grid className="absolute left-0 top-0" />}
       {pane &&
         createPortal(
           <>

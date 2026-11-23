@@ -21,6 +21,12 @@ import {
   COINGLASS_CACHE_TAG,
   PLAN_TTL_MS,
   MAX_CALLS_PER_MINUTE,
+  COINGLASS_LIMIT_HEADER,
+  COINGLASS_LIMIT_MAX,
+  COINGLASS_LIMIT_MIN,
+  maxCallsPerMinute,
+  parsePlanLimit,
+  planCallsPerMinute,
   UPSTREAM_CALLS_PER_ROUTE_CALL,
   setSharedCacheForCheck,
   type SharedCache,
@@ -49,6 +55,7 @@ import {
   setLiquidationsDeadlineForCheck,
   type LiquidationsReply,
 } from "./coinglass";
+import { FIXTURE_LAST_CLOSE, FIXTURE_T0, documentedHeatmapFixture } from "./coinglassFixture";
 
 /** A placeholder, not a credential: it only has to be non-empty and findable
  *  if it ever leaked into a reply. */
@@ -57,25 +64,12 @@ const FAKE_KEY = "check-placeholder-not-a-real-key";
 const UPSTREAM_MSG = "Upgrade plan: key ending 9f3a lacks permission";
 
 // ── Fixtures, from the documented shapes ─────────────────────────────────────
-/** Heatmap (research §3): y_axis numbers; candles [open time SECONDS, o, h, l,
- *  c, volume] with 1–5 as strings; points [x index, y index, intensity];
- *  update_time in MILLISECONDS. 96 five-minute candles, 41 levels 100 apart. */
-const T0 = 1_792_400_000;
-const LAST_CLOSE = 80_012.5;
-function heatmapFixture() {
-  const y_axis = Array.from({ length: 41 }, (_, j) => 78_000 + j * 100);
-  const price_candlesticks = Array.from({ length: 96 }, (_, i) => {
-    const close = i === 95 ? LAST_CLOSE : 80_000 + (i % 7) * 3;
-    return [T0 + i * 300, "80000.0", "80050.0", "79950.0", String(close), "15226815.9394"];
-  });
-  const liquidation_leverage_data: [number, number, number][] = [];
-  for (let i = 0; i < 96; i += 1) {
-    liquidation_leverage_data.push([i, 10, 3_000_000]); // 79,000: below price all the way
-    liquidation_leverage_data.push([i, 30, 1_000_000]); // 81,000: above price all the way
-    if (i <= 40) liquidation_leverage_data.push([i, 25, 2_000_000]); // 80,500: gone after candle 40
-  }
-  return { y_axis, liquidation_leverage_data, price_candlesticks, update_time: (T0 + 96 * 300) * 1000 };
-}
+/** Heatmap (research §3): the shared documented-shape fixture
+ *  (coinglassFixture.ts) with its defaults — 96 five-minute candles, 41
+ *  levels 100 apart. The dev-only preview rebuilds the same one. */
+const T0 = FIXTURE_T0;
+const LAST_CLOSE = FIXTURE_LAST_CLOSE;
+const heatmapFixture = () => documentedHeatmapFixture();
 /** Ratio history (§4): rows oldest first, percent fields already in %. */
 const ratioFixture = () => [
   { time: 1_792_400_000_000, global_account_long_percent: 62.62, global_account_short_percent: 37.38, global_account_long_short_ratio: 1.68 },
@@ -262,6 +256,7 @@ async function main() {
     // 95 earlier candles over 47 columns: column 1 starts at candle 3.
     assert.equal(h.times[1], T0 + 900, "a column starts at its first candle");
     assert.equal(h.times[47], T0 + 95 * 300, "the newest column is the newest candle alone");
+    assert.equal(h.timeEnd, T0 + 96 * 300, "the newest column ends one candle after it opens (the last two open times' spacing)");
     assert.ok(h.times.every((t, i) => i === 0 || t > h.times[i - 1]), "ascending");
     assert.equal(h.markPx, LAST_CLOSE, "mark is the newest candle's close, parsed from its string");
     assert.equal(h.closes[47], LAST_CLOSE);
@@ -325,6 +320,7 @@ async function main() {
     assert.equal(m.heat.prices.length, CG_MAX_ROWS);
     assert.equal(m.heat.cells.length, CG_MAX_COLS * CG_MAX_ROWS);
     assert.equal(m.heat.times[0], T0);
+    assert.equal(m.heat.timeEnd, T0 + 500 * 60, "the end is in seconds too");
     assert.equal(m.heat.longUsd, 5, "the newest column is exactly the newest candle");
   });
 
@@ -663,13 +659,56 @@ async function main() {
     // A refusal holds for the ENDPOINT, whatever the coin — and only for it.
     assertNoMap(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
     assert.equal(heatCalls(), 1, "the refused endpoint is not asked again for another coin");
-    // The plan is remembered for the hour, not the 30 s of a failure.
+    // The plan is remembered for the re-probe window, not the 30 s of a failure.
+    assert.equal(PLAN_TTL_MS, 5 * 60_000, "an upgrade shows within five minutes, not an hour");
     clock += 31_000;
     handler = happy;
     assertNoMap(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
     assert.equal(heatCalls(), 1, "a plan without the heatmap is not re-probed every 30 s");
     clock += PLAN_TTL_MS;
     assert.equal((await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" })).source.kind, "coinglass");
+  });
+
+  await check("an upgrade: refused on Hobbyist, the map flows on the first probe after the window, with no restart", async () => {
+    const refuse: Handler = (url) => (url.pathname.includes("/liquidation/") && !url.pathname.includes("exchange-list") && !url.pathname.includes("history") ? Response.json({ code: "401", msg: UPSTREAM_MSG }) : happy(url));
+    const heatCalls = () => calls.filter((c) => c.path.includes("heatmap/")).length;
+    fresh(refuse);
+    // Several selections on both endpoints, all refused.
+    for (const q of [BTC_BINANCE, { coin: "BTC", exchange: "okx" as const, range: "1w" as const }, { coin: "BTC", exchange: "all" as const, range: "24h" as const }]) {
+      assertNoMap(await getLiquidations(q), REASON_NOT_IN_PLAN);
+    }
+    assert.equal(heatCalls(), 2, "one probe per endpoint (pair and all-exchange), however many selections");
+    // Twelve minutes on Hobbyist: at most one probe per endpoint per window.
+    for (let m = 0; m < 12; m += 1) {
+      clock += 60_000;
+      await getLiquidations(BTC_BINANCE);
+      await getLiquidations({ coin: "BTC", exchange: "all", range: "24h" });
+    }
+    assert.ok(heatCalls() <= 2 + 2 * Math.ceil((12 * 60_000) / PLAN_TTL_MS), `cheap: ${heatCalls()} heatmap probes in 12 minutes`);
+    // The key is upgraded. Within one window the map is served...
+    handler = happy;
+    clock += PLAN_TTL_MS;
+    const served = await getLiquidations(BTC_BINANCE);
+    assert.equal(served.source.kind, "coinglass", "served within the window, no code change");
+  });
+
+  await check("a served map clears held refusals on this instance at once (a probe on one selection frees every other)", async () => {
+    const refuse: Handler = (url) => (url.pathname.includes("heatmap/") ? Response.json({ code: "401", msg: UPSTREAM_MSG }) : happy(url));
+    fresh(refuse);
+    assertNoMap(await getLiquidations(BTC_BINANCE), REASON_NOT_IN_PLAN);
+    assertNoMap(await getLiquidations({ coin: "BTC", exchange: "bybit", range: "24h" }), REASON_NOT_IN_PLAN);
+    // The upgrade lands. OKX 1m is refused from the gate's hold just before the
+    // window ends, so its own per-instance refusal would be cached a little
+    // past it; BTC's probe is then served, and OKX 1m does not wait out its own.
+    handler = happy;
+    clock += PLAN_TTL_MS - 1;
+    // The gate still holds: nothing asked yet.
+    assertNoMap(await getLiquidations({ coin: "BTC", exchange: "okx", range: "1m" }), REASON_NOT_IN_PLAN);
+    clock += 2;
+    assert.equal((await getLiquidations(BTC_BINANCE)).source.kind, "coinglass");
+    const before = calls.filter((c) => c.path.includes("heatmap/")).length;
+    assert.equal((await getLiquidations({ coin: "BTC", exchange: "okx", range: "1m" })).source.kind, "coinglass", "OKX's cached refusal (stored inside the window) was dropped");
+    assert.equal(calls.filter((c) => c.path.includes("heatmap/")).length, before + 1);
   });
 
   await check("a heatmap refusal is the plan only when the key was accepted in the same call", async () => {
@@ -800,8 +839,70 @@ async function main() {
     assert.equal((await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" })).source.kind, "coinglass");
   });
 
+  await check("the ceiling follows the key's own api-key-max-limit header, bounded, with 30 until one is seen", async () => {
+    assert.equal(COINGLASS_LIMIT_HEADER, "api-key-max-limit");
+    assert.equal(parsePlanLimit("30"), 30);
+    assert.equal(parsePlanLimit(" 1200 "), 1_200);
+    assert.equal(parsePlanLimit("80"), 80);
+    assert.equal(parsePlanLimit("5"), COINGLASS_LIMIT_MIN, "held up to the floor");
+    assert.equal(parsePlanLimit("999999"), COINGLASS_LIMIT_MAX, "held down to the largest plan");
+    for (const bad of [null, "", "abc", "-30", "0", "30.5", "1e3", "30, 30"]) assert.equal(parsePlanLimit(bad), null, `"${bad}" says nothing`);
+    const withLimit =
+      (limit: string | null, inner: Handler = happy): Handler =>
+      async (url) => {
+        const r = await inner(url);
+        const headers = new Headers(r.headers);
+        if (limit !== null) headers.set(COINGLASS_LIMIT_HEADER, limit);
+        return new Response(r.body, { status: r.status, headers });
+      };
+    // Before any reply: the fallback.
+    fresh(happy);
+    assert.equal(planCallsPerMinute(), COINGLASS_CALLS_PER_MINUTE);
+    assert.equal(maxCallsPerMinute(), MAX_CALLS_PER_MINUTE);
+    // Hobbyist says 30: unchanged.
+    fresh(withLimit("30"));
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(planCallsPerMinute(), 30);
+    // Upgraded to Professional: the next reply says 1200, and the ceiling rises
+    // with it — no constant changed, nothing restarted.
+    handler = withLimit("1200");
+    clock += 61_000;
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(planCallsPerMinute(), 1_200);
+    assert.equal(maxCallsPerMinute(), 1_200 - UPSTREAM_CALLS_PER_ROUTE_CALL);
+    // The higher ceiling is the one enforced: far more than 24 requests in a minute.
+    const many = Array.from({ length: 100 }, (_, i) => `C${i}`);
+    handler = withLimit("1200", (url) => (url.pathname.endsWith("/supported-coins") ? ok(many) : new Response("down", { status: 503 })));
+    clock += 61_000;
+    calls.length = 0;
+    for (const coin of many) await getLiquidations({ coin, exchange: "all", range: "24h" });
+    assert.ok(calls.length > MAX_CALLS_PER_MINUTE, `the Professional ceiling lets ${calls.length} through`);
+    // A reply without the header (or with junk) keeps the last figure in force.
+    handler = withLimit(null);
+    clock += 61_000;
+    await getLiquidations({ coin: "ETH", exchange: "binance", range: "1m" });
+    assert.equal(planCallsPerMinute(), 1_200);
+    handler = withLimit("garbage");
+    clock += 61_000;
+    await getLiquidations({ coin: "ETH", exchange: "binance", range: "24h" });
+    assert.equal(planCallsPerMinute(), 1_200);
+    // A downgrade lowers it on the next reply; a 429 states it too.
+    handler = withLimit("30", () => new Response("", { status: 429, headers: { "retry-after": "1" } }));
+    clock += 61_000;
+    await getLiquidations({ coin: "BTC", exchange: "binance", range: "1w" });
+    assert.equal(planCallsPerMinute(), 30);
+    // An absurd figure is bounded.
+    fresh(withLimit("100000"));
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(planCallsPerMinute(), COINGLASS_LIMIT_MAX);
+    fresh(withLimit("1"));
+    await getLiquidations(BTC_BINANCE);
+    assert.equal(planCallsPerMinute(), COINGLASS_LIMIT_MIN);
+    assert.ok(maxCallsPerMinute() > 0, "never a ceiling of nothing");
+  });
+
   await check(`Sigma's own ceiling: the plan's ${COINGLASS_CALLS_PER_MINUTE} a minute less one route call's worth`, async () => {
-    assert.equal(COINGLASS_CALLS_PER_MINUTE, 30, "the Hobbyist plan's documented limit, one constant");
+    assert.equal(COINGLASS_CALLS_PER_MINUTE, 30, "the fallback until CoinGlass states the key's limit: Hobbyist's documented 30");
     assert.equal(UPSTREAM_CALLS_PER_ROUTE_CALL, 6, "list + heatmap + ratio + open interest + the recorded list and history");
     assert.equal(MAX_CALLS_PER_MINUTE, COINGLASS_CALLS_PER_MINUTE - UPSTREAM_CALLS_PER_ROUTE_CALL);
     assert.ok(MAX_CALLS_PER_MINUTE + UPSTREAM_CALLS_PER_ROUTE_CALL <= COINGLASS_CALLS_PER_MINUTE);
@@ -924,8 +1025,8 @@ async function main() {
       fresh(() => Response.json({ code: "401", msg: UPSTREAM_MSG }));
       assertFallback(await getLiquidations(ETH), REASON_REFUSED);
       assert.ok(![...shared.keys()].some((k) => k.includes("ETH")), "a refused key is not in the shared cache");
-      // ...except a heatmap the plan does not include: stored for the hour, so
-      // no other instance probes it again inside it.
+      // ...except a heatmap the plan does not include: stored for the re-probe
+      // window, so no other instance probes it again inside it.
       const refuse: Handler = (url) => (url.pathname.includes("/liquidation/") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url));
       fresh(refuse);
       assertNoMap(await getLiquidations(ETH), REASON_NOT_IN_PLAN);
@@ -938,7 +1039,7 @@ async function main() {
       // ...nor on another coin on the same endpoint (the plan is per endpoint).
       assertNoMap(await getLiquidations({ coin: "BTC", exchange: "binance", range: "1m" }), REASON_NOT_IN_PLAN);
       assert.equal(heatCalls(), 0);
-      // Past the hour it is asked again.
+      // Past the window it is asked again.
       fresh(happy);
       clock = planSeenAt + PLAN_TTL_MS + 1_000;
       assert.equal((await getLiquidations(ETH)).source.kind, "coinglass");
@@ -1246,6 +1347,23 @@ async function main() {
     const r = await getLiquidations(BTC_BINANCE);
     assertClean(r);
     assert.equal(r.heat, null, "a grid with nothing to quote is not drawn");
+  });
+
+  await check("dev preview: the same fixture, rebuilt around a coin's mark and now, maps and lands on the price; off in production", async () => {
+    const { previewHeatmap, HEATMAP_PREVIEW_ENABLED, PREVIEW_SOURCE_LABEL } = await import("./heatmapPreview");
+    assert.equal(HEATMAP_PREVIEW_ENABLED, process.env.NODE_ENV !== "production", "a build-time NODE_ENV test, nothing else");
+    assert.match(PREVIEW_SOURCE_LABEL, /PREVIEW/, "it names itself a preview");
+    const now = 1_800_000_123_456;
+    const m = previewHeatmap({ coin: "ETH", exchange: "all", range: "24h" }, 3_000, now);
+    assert.equal(m.kind, "ok");
+    if (m.kind !== "ok") return;
+    assert.ok(Math.abs(m.heat.markPx - 3_000) < 1e-6, "the newest close is the coin's mark");
+    const slot = Math.floor(now / 1000 / 300) * 300;
+    assert.equal(m.heat.times[m.heat.times.length - 1], slot, "the newest column is the current five-minute candle");
+    assert.equal(m.heat.timeEnd, slot + 300);
+    assert.equal(m.heat.cells.length, m.heat.times.length * m.heat.prices.length);
+    // The default fixture is the check's, byte for byte.
+    assert.deepEqual(documentedHeatmapFixture({ t0: FIXTURE_T0, scale: 1 }), heatmapFixture());
   });
 
   Date.now = realNow;
