@@ -20,6 +20,13 @@
 //    A band whose label has no room (a larger neighbour took the row) keeps
 //    the same button, drawn as a short strip at the plot's left edge on the
 //    band's own row: every band in view can be opened, with pointer or keys.
+//  - HOVER-ONLY unless pinned (founder, 2026-11-23): every label and strip is
+//    placed as before, but while the labels are not pinned (the pin chip on
+//    the corner row, liquidationLabelPin.ts) only the band under the pointer
+//    shows its label (or strip), plus the band whose popover is open. The
+//    pointer is read from the pane's own passive pointermove, at most once a
+//    frame, and applied to the label elements directly: no React state per
+//    mouse move. Pinned is the old behaviour exactly.
 //
 // This file must never: invent a band or a figure (it draws the clusters it is
 // handed; a side the data does not report is "—", never 0), draw a cluster
@@ -32,7 +39,16 @@ import { createPortal } from "react-dom";
 import type { ChartAdapter } from "../types";
 import type { HeatCluster, LiqExchange, LiqRange } from "../core/analysisTypes";
 import { liquidationTimeframeLabel } from "./LiquidationTools";
-import { exactSize, heatColor, liquidationLabelText, type LiqSizeUnit } from "./liquidationChart";
+import {
+  exactSize,
+  heatColor,
+  hoveredLiquidationBand,
+  liquidationLabelText,
+  type LiqHoverBox,
+  type LiqHoverRow,
+  type LiqSizeUnit,
+} from "./liquidationChart";
+import { useLiquidationLabelsPinned } from "./liquidationLabelPin";
 
 export { compactUsd, exactUsd } from "./liquidationChart";
 
@@ -316,6 +332,18 @@ export function LiquidationUnderlay({
   const shown = open === null ? null : (bands.find((b) => b.id === open) ?? null);
   const openRef = useRef<string | null>(null);
   const placeRef = useRef<(() => void) | null>(null);
+  // Pinned: every placed label shows. Read by the measuring pass through a
+  // ref, so a pin press re-applies visibility without re-measuring anything.
+  const pinned = useLiquidationLabelsPinned();
+  const pinnedRef = useRef(pinned);
+  const applyRef = useRef<(() => void) | null>(null);
+  // The pointer (client pixels; null off the pane or for a touch) and the band
+  // it is over. Refs, not effect locals: the measuring effect re-runs on new
+  // clusters or a corner row that changed width, and a re-run must start from
+  // where the pointer really is, or the label under a still pointer would be
+  // hidden and a click meant for it would land on the chart.
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  const hoveredRef = useRef<string | null>(null);
 
   useEffect(() => {
     const box = boxRef.current;
@@ -338,6 +366,37 @@ export function LiquidationUnderlay({
     let raf = 0;
     let dirty = true;
     let probe = "";
+    // What the last measure placed, kept for the hover pass: each band's rows
+    // on screen and each placed label's or strip's box.
+    let rows: LiqHoverRow[] = [];
+    let boxes: LiqHoverBox[] = [];
+    let placed = new Set<string>();
+    const findHovered = (): string | null => {
+      const pointer = pointerRef.current;
+      if (!pointer) return null;
+      const r = (layer ?? box).getBoundingClientRect();
+      return hoveredLiquidationBand({
+        rows,
+        boxes,
+        x: pointer.x - r.left,
+        y: pointer.y - r.top,
+        width: box.clientWidth,
+        height: box.clientHeight,
+        current: hoveredRef.current,
+      });
+    };
+    // Which labels are drawn: all placed ones when pinned; otherwise the
+    // hovered band's and the open popover's. A hidden button is out of the
+    // tab order (visibility), and keeps its place and width.
+    const apply = () => {
+      const all = pinnedRef.current;
+      const openId = openRef.current;
+      labelEls.forEach((el, id) => {
+        const on = placed.has(id) && (all || id === hoveredRef.current || id === openId);
+        el.style.visibility = on ? "visible" : "hidden";
+      });
+    };
+    applyRef.current = apply;
     const place = () => {
       const width = box.clientWidth;
       const height = box.clientHeight;
@@ -379,6 +438,7 @@ export function LiquidationUnderlay({
         const seenBottom = Math.min(height, top + h);
         inView.push({ band: bands[i], top: seenTop, bottom: seenBottom, centre: (seenTop + seenBottom) / 2 });
       }
+      rows = inView.map((v) => ({ id: v.band.id, top: v.top, bottom: v.bottom, size: v.band.usd }));
 
       // ── Labels, in the same pass ──────────────────────────────────────────
       // Largest first: the larger cluster keeps its place on its band's centre
@@ -439,20 +499,24 @@ export function LiquidationUnderlay({
       }
       for (const st of strips) anchors.set(st.id, { x: 0, y: st.top, h: st.bottom - st.top, strip: true });
 
+      const nextBoxes: LiqHoverBox[] = [];
       labelEls.forEach((el, id) => {
         const at = anchors.get(id);
-        if (!at) {
-          // Not `display: none` (the width is measured from the laid-out box),
-          // and a hidden button is out of the tab order either way.
-          el.style.visibility = "hidden";
-          return;
-        }
+        // Not `display: none` (the width is measured from the laid-out box),
+        // and a hidden button is out of the tab order either way: apply()
+        // below decides which placed ones are seen.
+        if (!at) return;
         if (at.strip) asStrip(el, at.h);
         else asLabel(el);
-        el.style.visibility = "visible";
         el.style.left = `${at.x}px`;
         el.style.top = `${at.y}px`;
+        nextBoxes.push({ id, x: at.x, y: at.y, w: at.strip ? STRIP_W : (widths.get(id) ?? 0), h: at.h });
       });
+      boxes = nextBoxes;
+      placed = new Set(anchors.keys());
+      // The scale moved under a pointer that did not: what it is over now.
+      hoveredRef.current = findHovered();
+      apply();
 
       // ── The popover follows its label or strip, and closes when the band
       //    has left the plot ─────────────────────────────────────────────────
@@ -536,16 +600,41 @@ export function LiquidationUnderlay({
       until = performance.now() + TAIL_MS;
       wake();
     };
+    // Hover: the pointer is noted on every move, and read at most once a frame.
+    // A touch has no hover (a drag must stay a drag): pinned is the way to
+    // see every label there.
+    let hoverRaf = 0;
+    const hoverFrame = () => {
+      hoverRaf = 0;
+      const next = findHovered();
+      if (next === hoveredRef.current) return;
+      hoveredRef.current = next;
+      apply();
+    };
+    const move = (e: PointerEvent) => {
+      pointerRef.current = e.pointerType === "touch" ? null : { x: e.clientX, y: e.clientY };
+      if (hoverRaf === 0) hoverRaf = requestAnimationFrame(hoverFrame);
+    };
+    const leave = () => {
+      pointerRef.current = null;
+      if (hoverRaf === 0) hoverRaf = requestAnimationFrame(hoverFrame);
+    };
     paneEl?.addEventListener("pointerdown", down, { passive: true });
     paneEl?.addEventListener("wheel", wheel, { passive: true });
+    paneEl?.addEventListener("pointermove", move, { passive: true });
+    paneEl?.addEventListener("pointerleave", leave, { passive: true });
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
     wake();
     return () => {
       placeRef.current = null;
+      applyRef.current = null;
       off();
       paneEl?.removeEventListener("pointerdown", down);
       paneEl?.removeEventListener("wheel", wheel);
+      paneEl?.removeEventListener("pointermove", move);
+      paneEl?.removeEventListener("pointerleave", leave);
+      cancelAnimationFrame(hoverRaf);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
       cancelAnimationFrame(raf);
@@ -557,10 +646,19 @@ export function LiquidationUnderlay({
 
   // The popover is placed in the commit that mounts it, beside its label, so
   // it is never seen at the plot's corner first. No frame is started for it.
+  // A popover that closes while its band is not hovered (and not pinned)
+  // takes its label with it, in the same commit.
   useLayoutEffect(() => {
     openRef.current = open;
     if (open !== null) placeRef.current?.();
+    else applyRef.current?.();
   }, [open]);
+
+  // A pin press shows or hides the labels at once; nothing is re-measured.
+  useLayoutEffect(() => {
+    pinnedRef.current = pinned;
+    applyRef.current?.();
+  }, [pinned]);
 
   // Open: Escape and a press anywhere else close it. A press on the open
   // label is left to its own click (the second click closes), and a press in

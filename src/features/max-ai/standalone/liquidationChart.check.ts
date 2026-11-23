@@ -20,7 +20,11 @@ import {
   heatColor,
   HEAT_STOPS,
   HEAT_GRADIENT,
+  hoveredLiquidationBand,
+  type LiqHoverBox,
+  type LiqHoverRow,
 } from "./liquidationChart";
+import { parseStoredLabelsPinned, LIQ_LABELS_PINNED_STORAGE_KEY } from "./liquidationLabelPin";
 import { liquidationBands, liquidationQuotedRange } from "./LiquidationUnderlay";
 
 let passed = 0;
@@ -266,6 +270,72 @@ check("exchange cycler: every exchange once, in the picker's order, wrapping bot
   for (const id of ids) assert.equal(cycleExchange(cycleExchange(id, 1), -1), id, `back undoes forward from ${id}`);
   assert.equal(cycleExchange("all", -1), "hyperliquid");
   assert.equal(cycleExchange("bogus" as LiqExchange, 1), "binance", "an unknown choice starts from All");
+});
+
+// ── Hover-only labels ──────────────────────────────────────────────────────
+const plot = { width: 600, height: 400 };
+const hoverRows: LiqHoverRow[] = [
+  { id: "a", top: 100, bottom: 120, size: 50 },
+  { id: "b", top: 110, bottom: 160, size: 80 }, // overlaps a, larger
+  { id: "c", top: 200, bottom: 203, size: 10 }, // thin
+  { id: "d", top: 300, bottom: 340, size: 80 }, // same size as e, wider
+  { id: "e", top: 320, bottom: 330, size: 80 },
+];
+const hoverBoxes: LiqHoverBox[] = [
+  { id: "a", x: 8, y: 99, w: 70, h: 14 }, // nudged a px above its band
+  { id: "c", x: 0, y: 197, w: 6, h: 8 }, // a strip taller than its band
+];
+const hov = (x: number, y: number, current: string | null = null) =>
+  hoveredLiquidationBand({ rows: hoverRows, boxes: hoverBoxes, x, y, current, ...plot });
+
+check("hover: a band's rows show that band; the gap between bands shows none", () => {
+  assert.equal(hov(300, 105), "a");
+  assert.equal(hov(300, 150), "b");
+  assert.equal(hov(300, 180), null, "gap");
+  assert.equal(hov(300, 201), "c");
+  assert.equal(hov(300, 250), null, "gap");
+});
+
+check("hover: overlapping bands show the larger, then the tighter on a tie", () => {
+  assert.equal(hov(300, 115), "b", "a and b overlap: b is larger");
+  assert.equal(hov(300, 325), "e", "d and e the same size: e is tighter");
+  assert.equal(hov(300, 305), "d");
+});
+
+check("hover: edges are top-inclusive, bottom-exclusive; off the plot is none", () => {
+  assert.equal(hov(300, 100), "a");
+  assert.equal(hov(300, 99.9), null);
+  assert.equal(hov(300, 160), null, "b's bottom row is not b");
+  assert.equal(hov(300, 159.5), "b");
+  assert.equal(hov(-1, 105), null, "left of the plot");
+  assert.equal(hov(600, 105), null, "on the price scale");
+  assert.equal(hov(300, 400), null, "under the plot");
+  assert.equal(hov(Number.NaN, 105), null);
+  assert.equal(
+    hoveredLiquidationBand({ rows: [], boxes: [], x: 10, y: 10, ...plot }),
+    null,
+    "no bands: none"
+  );
+});
+
+check("hover: the shown label's own box keeps it, even over another band's rows", () => {
+  // y 112 is a's row and b's (b wins on rows), but the pointer is on a's
+  // label while a is the one shown: a stays, so it can be pressed.
+  assert.equal(hov(20, 112), "b", "not yet shown: rows decide");
+  assert.equal(hov(20, 112, "a"), "a", "shown: its box keeps it");
+  assert.equal(hov(200, 112, "a"), "b", "outside its box: rows decide again");
+});
+
+check("hover: a label or strip box outside every band's rows still reaches its band", () => {
+  assert.equal(hov(20, 99.5), "a", "a's nudged label, above a's rows");
+  assert.equal(hov(3, 198), "c", "c's strip, above c's 3px rows");
+  assert.equal(hov(20, 198), null, "beside the strip, in no band");
+});
+
+check("pinned flag: only the stored \"1\" is pinned; the default is hover-only", () => {
+  assert.equal(LIQ_LABELS_PINNED_STORAGE_KEY, "sigma:chart:liq-labels-pinned:v1");
+  assert.equal(parseStoredLabelsPinned("1"), true);
+  for (const raw of [null, undefined, "", "0", "true", "{}", " 1"]) assert.equal(parseStoredLabelsPinned(raw), false, String(raw));
 });
 
 console.log(`\n${passed} chart liquidation checks passed`);

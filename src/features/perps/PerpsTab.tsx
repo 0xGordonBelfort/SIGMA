@@ -113,6 +113,7 @@ import type { LiqExchange, LiqTotals, MacroFeed } from "@/features/max-ai/core/a
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
+import { useChartRowRoom } from "@/features/max-ai/standalone/chartRowRoom";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
 import { chooseChartClusters, holdChartMark } from "@/features/max-ai/standalone/liquidationChart";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
@@ -1448,9 +1449,12 @@ function ChartPnlChip({
   const chipRef = useRef<HTMLDivElement | null>(null);
   const labelRef = useRef<HTMLSpanElement | null>(null);
   const [labelOn, setLabelOn] = useState(true);
-  const [seenLabel, setSeenLabel] = useState(label);
-  if (label !== seenLabel) {
-    setSeenLabel(label);
+  // The row's own chrome after the chips (the liquidation-label pin) coming
+  // or going changes the room as a resize would.
+  const room = useChartRowRoom();
+  const [seenLabel, setSeenLabel] = useState({ label, room });
+  if (label !== seenLabel.label || room !== seenLabel.room) {
+    setSeenLabel({ label, room });
     setLabelOn(true);
   }
   useEffect(() => {

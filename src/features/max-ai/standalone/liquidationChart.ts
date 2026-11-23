@@ -175,6 +175,70 @@ export function heatColor(t: number): string {
 /** The ramp as a CSS gradient, left = least, right = most. */
 export const HEAT_GRADIENT = `linear-gradient(90deg, ${HEAT_STOPS.map((s) => `rgb(${s.join(", ")})`).join(", ")})`;
 
+// ── Hover-only labels (founder, 2026-11-23) ────────────────────────────────
+/** A band's on-screen rows (plot pixels, `bottom` exclusive) and its size, as
+ *  the measuring pass found them. */
+export interface LiqHoverRow {
+  id: string;
+  top: number;
+  bottom: number;
+  size: number;
+}
+/** A placed label's (or strip's) box, in the same plot pixels. */
+export interface LiqHoverBox {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const inBox = (b: LiqHoverBox, x: number, y: number) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+
+/** Which band's label a pointer at (x, y) on the plot shows while the labels
+ *  are not pinned; null for none.
+ *   1. Off the plot (or no position): none.
+ *   2. Inside the box of the label already shown (`current`): that one, so a
+ *      label nudged a few pixels off its band can still be reached and pressed.
+ *   3. Inside a band's rows: that band; where bands overlap, the larger one
+ *      (then the tighter one, then the first given).
+ *   4. Inside any label's or strip's box: that band (the larger if several).
+ *  The gap between two bands shows nothing. */
+export function hoveredLiquidationBand(input: {
+  rows: readonly LiqHoverRow[];
+  boxes: readonly LiqHoverBox[];
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  current?: string | null;
+}): string | null {
+  const { rows, boxes, x, y, width, height, current = null } = input;
+  if (!finite(x) || !finite(y) || x < 0 || y < 0 || x >= width || y >= height) return null;
+  if (current !== null) {
+    const box = boxes.find((b) => b.id === current);
+    if (box && inBox(box, x, y)) return current;
+  }
+  let best: LiqHoverRow | null = null;
+  for (const r of rows) {
+    if (!(y >= r.top && y < r.bottom)) continue;
+    if (
+      best === null ||
+      r.size > best.size ||
+      (r.size === best.size && r.bottom - r.top < best.bottom - best.top)
+    )
+      best = r;
+  }
+  if (best) return best.id;
+  const sizeOf = new Map(rows.map((r) => [r.id, r.size]));
+  let hit: LiqHoverBox | null = null;
+  for (const b of boxes) {
+    if (!inBox(b, x, y)) continue;
+    if (hit === null || (sizeOf.get(b.id) ?? 0) > (sizeOf.get(hit.id) ?? 0)) hit = b;
+  }
+  return hit ? hit.id : null;
+}
+
 /** The chart chip's exchange cycler: the exchange `step` places from
  *  `current` in the picker's own order (LIQ_EXCHANGES), wrapping both ways —
  *  +1 after the last is All again, -1 before All is the last. An unknown

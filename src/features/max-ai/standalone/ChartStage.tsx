@@ -25,15 +25,24 @@
 // with a position open the TP / SL and close chips; the caller owns their
 // pointer events and any popover they drop). `cornerExtraWidth` is how much wider it makes the corner that
 // fill dots and liquidation labels keep out of.
+//
+// While the Liquidations layer is on, the row ENDS with the pin chip (founder,
+// 2026-11-23): the labels are hover-only by default and the pin shows them all
+// (liquidationLabelPin.ts). It belongs to this component, which knows when the
+// layer is on, so every caller gets it; it never shrinks, and when it comes or
+// goes the caller's chips are told to fit again (chartRowRoom.ts).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
-import { AlertTriangle, CandlestickChart } from "lucide-react";
+import { AlertTriangle, CandlestickChart, Pin } from "lucide-react";
 import { COPY } from "../copy";
 import type { Bar, ChartAdapter } from "../types";
+import { cn } from "../host";
 import { useMaxAi } from "../core/MaxAiProvider";
 import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
-import { CHART_TOOL_MIN_BARS, ChartTools, useChartTools } from "./ChartTools";
+import { CHART_TOOL_MIN_BARS, CHART_TOOLS_FOCUS, ChartTools, useChartTools } from "./ChartTools";
+import { ChartRowRoomContext } from "./chartRowRoom";
+import { setLiquidationLabelsPinned, useLiquidationLabelsPinned } from "./liquidationLabelPin";
 import { FillDots, type ChartFill, type ChartOrder, type Rect } from "./FillDots";
 import { LiquidationTools } from "./LiquidationTools";
 import { LiquidationUnderlay, type ChartLiquidations } from "./LiquidationUnderlay";
@@ -50,6 +59,37 @@ const TOOLS_CORNER_WIDE_W = 288;
 /** The right-hand price scale's room (its labels run to about 60px) plus the
  *  row's own 8px inset: the corner row never reaches into it. */
 const ROW_RIGHT_ROOM = 72;
+
+/** The pin chip's square and the gap before it, until the row is measured. */
+const PIN_CHIP_W = 4 + 28;
+/** The corner row's chip (Perps' CHIP in ChartPositionChips), for the pin. */
+const PIN_CHIP =
+  "flex h-7 w-7 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border bg-[#151815]/90 backdrop-blur-sm transition";
+
+/** Pins the liquidation labels (all shown) or unpins them (hover only). */
+function LiquidationPinChip() {
+  const pinned = useLiquidationLabelsPinned();
+  const label = pinned ? "Unpin liquidation labels" : "Pin liquidation labels";
+  return (
+    <button
+      type="button"
+      aria-pressed={pinned}
+      aria-label={label}
+      title={label}
+      onClick={() => setLiquidationLabelsPinned(!pinned)}
+      data-liquidation-pin
+      className={cn(
+        PIN_CHIP,
+        CHART_TOOLS_FOCUS,
+        pinned
+          ? "border-[#4ade80]/60 text-[#4ade80] hover:border-[#4ade80]"
+          : "border-[#232723] text-[#8b938b] hover:border-[#3a403a] hover:text-[#c9d1c9]"
+      )}
+    >
+      <Pin className="h-3 w-3" aria-hidden strokeWidth={2.5} fill={pinned ? "currentColor" : "none"} />
+    </button>
+  );
+}
 
 /** One array for "no fills", so the dots layer is not handed a new list on
  *  every render when only orders were passed. */
@@ -124,17 +164,57 @@ export function ChartStage({
   // a narrow chart keeps only what it covers). Null until measured: the
   // fixed widths stand in.
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const slotRef = useRef<HTMLDivElement | null>(null);
   const [rowW, setRowW] = useState<number | null>(null);
+  // The caller's extra does not fit its slot even after its own step-down
+  // (Perps: the P&L amount alone is wider than what the triggers and the pin
+  // leave). It is then not drawn at all, rather than run on under the pin
+  // and over the price scale. `visibility`, not `display`: it keeps laying
+  // out, so the next measure says when it fits again.
+  const [slotOver, setSlotOver] = useState(false);
   const hasRow = tools && (!!liquidations || !!cornerExtra);
   useEffect(() => {
     const el = rowRef.current;
     if (!hasRow || !el || typeof ResizeObserver === "undefined") {
       setRowW(null);
+      setSlotOver(false);
       return;
     }
-    const ro = new ResizeObserver(() => setRowW(Math.ceil(el.getBoundingClientRect().width)));
-    ro.observe(el);
-    return () => ro.disconnect();
+    const measure = () => {
+      const slot = slotRef.current;
+      const over = !!slot && slot.scrollWidth > slot.clientWidth + 0.5;
+      setSlotOver(over);
+      // The kept-clear corner is what is drawn: the row's box, or further
+      // where a chip that never shrinks (the triggers, the pin) is pushed
+      // past the row's cap on a very narrow chart. Each item's own box is
+      // read; the slot's contents only overflow it while they are hidden.
+      const r = el.getBoundingClientRect();
+      let right = r.width;
+      for (const c of Array.from(el.children)) right = Math.max(right, c.getBoundingClientRect().right - r.left);
+      setRowW(Math.ceil(right));
+    };
+    const ro = new ResizeObserver(measure);
+    // The row, each item in it, and each of the caller's chips: a chip that
+    // steps down (or hides) changes no box but its own.
+    const watch = () => {
+      ro.disconnect();
+      ro.observe(el);
+      for (const c of Array.from(el.children)) ro.observe(c);
+      const slot = slotRef.current;
+      if (slot) for (const c of Array.from(slot.children)) ro.observe(c);
+    };
+    watch();
+    // Items come and go (the pin with the layer, a position's chips): the
+    // new ones are watched, and the row measured again.
+    const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+      watch();
+      measure();
+    });
+    mo?.observe(el, { childList: true, subtree: true });
+    return () => {
+      mo?.disconnect();
+      ro.disconnect();
+    };
   }, [hasRow, state]);
   const dots = (avoid?: Rect[]) =>
     (fills && fills.length > 0) || (orders && orders.length > 0) ? (
@@ -188,10 +268,13 @@ export function ChartStage({
     // Liquidations is not the chart's to draw from candles: it is taken out
     // of the list MaxChart switches its series on.
     const drawn = toolState.tools.filter((k) => k !== "liquidations" && bars.length >= CHART_TOOL_MIN_BARS[k]);
-    const clusters = toolState.tools.includes("liquidations") ? (liquidations?.clusters ?? null) : null;
+    const layerOn = toolState.tools.includes("liquidations");
+    const clusters = layerOn ? (liquidations?.clusters ?? null) : null;
+    // The pin is drawn only while the layer is on (and there is a layer).
+    const pinShown = !!liquidations && layerOn;
     // The row holds more than the tools trigger: Liquidations, the caller's
     // extra, or both. Its kept-clear corner grows with what it holds.
-    const extra = cornerExtra ? cornerExtraWidth : 0;
+    const extra = (cornerExtra ? cornerExtraWidth : 0) + (pinShown ? PIN_CHIP_W : 0);
     // The row is 8px in and 28px tall: a chart starting at or below 36px is
     // clear of it, and keeps no corner free.
     const cleared = chartTop >= 36;
@@ -270,7 +353,21 @@ export function ChartStage({
                 className="shrink-0"
               />
             )}
-            {cornerExtra && <div className="flex min-w-0 shrink">{cornerExtra}</div>}
+            {cornerExtra && (
+              <ChartRowRoomContext.Provider value={pinShown ? "pin" : ""}>
+                <div
+                  ref={slotRef}
+                  data-chart-corner-slot
+                  className="flex min-w-0 shrink"
+                  style={slotOver ? { visibility: "hidden" } : undefined}
+                >
+                  {cornerExtra}
+                </div>
+              </ChartRowRoomContext.Provider>
+            )}
+            {/* Last in the row and never shrinking: on a narrow chart the
+                caller's extra gives way, never the pin. */}
+            {pinShown && <LiquidationPinChip />}
           </div>
         ) : (
           <ChartTools barCount={bars.length} />

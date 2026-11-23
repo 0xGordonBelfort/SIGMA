@@ -17,6 +17,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { Pencil, X } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
+import { useChartRowRoom } from "@/features/max-ai/standalone/chartRowRoom";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { FOCUS_RING } from "./SidebarSection";
 import { PLACE_ORDER_GREEN } from "./columnTheme";
@@ -64,11 +65,13 @@ function Chips({ p, testnet, liveMark }: { p: TestnetPosition; testnet: Testnet;
   const groupRef = useRef<HTMLDivElement | null>(null);
   const [fit, setFit] = useState<ChipsFit>(0);
   const text = tpslChipText(currentTpsl(testnet.state.account?.orders ?? [], p));
-  // Start again from "everything" whenever the room can have grown: the chart
-  // stage resized, or the TP / SL figures changed.
-  const [seenText, setSeenText] = useState(text);
-  if (text !== seenText) {
-    setSeenText(text);
+  // Start again from "everything" whenever the room can have changed: the
+  // chart stage resized, the TP / SL figures changed, or the row's own chrome
+  // after this group came or went (the liquidation-label pin).
+  const room = useChartRowRoom();
+  const [seen, setSeen] = useState({ text, room });
+  if (text !== seen.text || room !== seen.room) {
+    setSeen({ text, room });
     setFit(0);
   }
   useEffect(() => {
