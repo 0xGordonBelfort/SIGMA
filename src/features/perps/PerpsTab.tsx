@@ -104,7 +104,7 @@ import { cn, formatCompactUsd } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Detection, MaxAiStatus } from "@/features/max-ai/types";
-import { MaxAiProvider } from "@/features/max-ai/core/MaxAiProvider";
+import { MaxAiProvider, useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { detectPatterns } from "@/features/max-ai/core/patterns";
 import { useMacro } from "@/features/max-ai/macro/useMacro";
 import { INTERVAL_MS } from "./hl/client";
@@ -132,7 +132,7 @@ import { computeAnalysisLevels, snapAnalysisLevels } from "@/features/max-ai/cor
 import { MAX_AI_SUGGESTED_LEVELS } from "@/features/max-ai/flags";
 import { roundPrice } from "./hl/rounding";
 import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
-import { SignalsCard } from "./SignalsCard";
+import { SIGNALS_OPEN_KEY, SignalsCard } from "./SignalsCard";
 import { AccountMenu } from "./AccountMenu";
 import { POSITIONS_OPEN_KEY, PositionCards, known, signedUsd, usd } from "./PositionCards";
 import { CHART_POSITION_CHIPS_W, ChartPositionChips } from "./ChartPositionChips";
@@ -701,6 +701,154 @@ function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElem
   );
 }
 
+/** How far down a Signals shortcut press scrolls the right column: until the
+ *  Signals body's bottom meets the column's, never past the Signals header's
+ *  top, and never past the column's own end. 0 when there is nothing to
+ *  bring in (no open body, or the column is already as far down as that goes). */
+function signalsRevealBy(scroller: HTMLElement): number {
+  const body = scroller.querySelector<HTMLElement>("[data-signals-body]");
+  if (!body) return 0;
+  const header = scroller.querySelector<HTMLElement>("[data-signals-header]")?.closest("section") ?? null;
+  const s = scroller.getBoundingClientRect();
+  const b = body.getBoundingClientRect();
+  const cap = header ? header.getBoundingClientRect().top - s.top : b.top - s.top;
+  const room = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  return Math.max(0, Math.min(b.bottom - s.bottom, cap, room));
+}
+
+/** THE SIGNALS SHORTCUT (founder, 2026-11-23): the right column's twin of
+ *  "Show positions" — the same round, faint 28px ChevronDown — on the seam
+ *  just above the Max AI Signals header, in the frame around the column so it
+ *  never scrolls. Drawn only while the Max AI switch is on (and the reader is
+ *  subscribed: the caller), from `lg` only, and only while there is Signals
+ *  content below the column's fold: once the body is in view, or the column
+ *  cannot go further down, it hides rather than being a press that does
+ *  nothing. PRESS: opens the card if it is closed, then smoothly scrolls the
+ *  column until the body's bottom meets the column's (never past the header's
+ *  top). Not a trading control. Its height above the baseline is measured
+ *  from the header itself, so a taller or shorter header keeps it centred on
+ *  the seam. */
+/** How long a Signals shortcut press that opened the card keeps following
+ *  the body as it lays out. */
+const FOLLOW_MS = 1500;
+
+function SignalsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElement | null> }) {
+  const { enabled } = useMaxAi();
+  const [open, setOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
+  const [inView, setInView] = useState(false);
+  /** px from the frame's bottom to the button's bottom; null = the header is
+   *  not on screen in the column, so there is no seam to sit on. */
+  const [bottom, setBottom] = useState<number | null>(null);
+  const revealOnOpen = useRef(false);
+
+  const reveal = useCallback(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const by = signalsRevealBy(scroller);
+    if (by < 1) return;
+    const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    scroller.scrollTo({ top: scroller.scrollTop + by, behavior: smooth ? "smooth" : "auto" });
+  }, [scrollerRef]);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    const frameEl = scroller?.parentElement;
+    if (!scroller || !frameEl) return;
+    let frame = 0;
+    const read = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const s = scroller.getBoundingClientRect();
+        const header = scroller.querySelector<HTMLElement>("[data-signals-header]")?.closest("section") ?? null;
+        if (header) {
+          const h = header.getBoundingClientRect();
+          // The seam: 3px over the header (half the stack's 6px gap); the
+          // 28px button is centred on it.
+          const seam = h.top - 3;
+          const f = frameEl.getBoundingClientRect();
+          setBottom(seam >= s.top + 14 && seam <= s.bottom ? Math.round(f.bottom - seam - 14) : null);
+        } else setBottom(null);
+        const body = scroller.querySelector<HTMLElement>("[data-signals-body]");
+        setInView(body ? body.getBoundingClientRect().bottom <= s.bottom + 1 || signalsRevealBy(scroller) < 1 : false);
+      });
+    };
+    read();
+    scroller.addEventListener("scroll", read, { passive: true });
+    const resize = new ResizeObserver(read);
+    resize.observe(scroller);
+    const mutations = new MutationObserver(read);
+    mutations.observe(scroller, { childList: true, subtree: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      scroller.removeEventListener("scroll", read);
+      resize.disconnect();
+      mutations.disconnect();
+    };
+  }, [scrollerRef]);
+
+  // A press that opened the card scrolls once the body is laid out — and,
+  // because the body's charts and rows arrive over the next moments, keeps
+  // following it as it grows for FOLLOW_MS, unless the reader scrolls (a
+  // wheel, a touch or a key) in the meantime: then the column is theirs.
+  useEffect(() => {
+    if (!open || !revealOnOpen.current) return;
+    revealOnOpen.current = false;
+    const scroller = scrollerRef.current;
+    let frame = requestAnimationFrame(reveal);
+    if (!scroller) return () => cancelAnimationFrame(frame);
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+    };
+    const grow = new ResizeObserver(() => {
+      if (stopped) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(reveal);
+    });
+    const body = scroller.querySelector("[data-signals-body]");
+    if (body) grow.observe(body);
+    scroller.addEventListener("wheel", stop, { passive: true });
+    scroller.addEventListener("touchstart", stop, { passive: true });
+    scroller.addEventListener("keydown", stop);
+    const timer = window.setTimeout(stop, FOLLOW_MS);
+    return () => {
+      cancelAnimationFrame(frame);
+      grow.disconnect();
+      scroller.removeEventListener("wheel", stop);
+      scroller.removeEventListener("touchstart", stop);
+      scroller.removeEventListener("keydown", stop);
+      window.clearTimeout(timer);
+    };
+  }, [open, reveal, scrollerRef]);
+
+  if (!enabled || bottom === null || (open && inView)) return null;
+  return (
+    <button
+      type="button"
+      aria-label="Show Max AI Signals"
+      data-signals-shortcut
+      onClick={() => {
+        if (open) {
+          reveal();
+          return;
+        }
+        revealOnOpen.current = true;
+        setOpen(true);
+      }}
+      // The wheel over it is the column's.
+      onWheel={(e) => scrollerRef.current?.scrollBy({ top: e.deltaY })}
+      style={{ bottom }}
+      className={cn(
+        "absolute left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
+        COLUMN_BUTTON,
+        FOCUS_RING
+      )}
+    >
+      <ChevronDown size={15} aria-hidden />
+    </button>
+  );
+}
+
 // THE SUBSCRIPTION GATE IS DECIDED HERE, AND ONLY HERE: `maxAiSubscribed`.
 // Perps trading stays free; Max AI (the confluence percentage, its check
 // button, the Signals card's body) needs the Sigma subscription. No
@@ -788,6 +936,7 @@ export function PerpsTab({
   // The middle column's scroller (it scrolls from `lg` only, to the open
   // Positions cards under its baseline).
   const middleRef = useMiddleColumn();
+  const rightRef = useRef<HTMLDivElement | null>(null);
   // PositionCards draws its header exactly while this is true; the chart's
   // floor from `lg` gives way by that header row (see the middle column).
   const hasPositionsHeader = (testnet.state.account?.positions.length ?? 0) > 0;
@@ -1266,9 +1415,13 @@ export function PerpsTab({
                   the chips sliding down under the pointer. Unanchored, the
                   scroll position stays and the growth goes upward, as it
                   does with the column at its top. */}
+              {/* The frame around the scroller, as the middle column's: it
+                  holds the Signals shortcut, which must not scroll. */}
+              <div data-perps-column-frame className="relative flex min-w-0 flex-col lg:min-h-0">
               <div
+                ref={rightRef}
                 data-perps-column
-                className="relative flex min-w-0 flex-col rounded-2xl bg-[#0e100e] p-1.5 lg:-mr-3 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:rounded-none lg:p-0 lg:[overflow-anchor:none] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
+                className="relative flex min-w-0 flex-col rounded-2xl bg-[#0e100e] p-1.5 lg:-mr-3 lg:min-h-0 lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto lg:rounded-none lg:p-0 lg:[overflow-anchor:none] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
               >
               {/* From `lg` the stack is the column's height exactly (it
                   grows to it, and its own content is less: the book's basis
@@ -1324,6 +1477,8 @@ export function PerpsTab({
                   </>
                 )}
               </div>
+              </div>
+              {maxAiSubscribed && <SignalsShortcut scrollerRef={rightRef} />}
               </div>
               </>
         </div>
