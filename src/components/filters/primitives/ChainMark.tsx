@@ -25,7 +25,8 @@ const VENDOR_CHAIN_ICON: Partial<Record<DexChain, string>> = {
   hyperevm: "https://dd.dexscreener.com/ds-data/chains/hyperevm.png",
 };
 
-function Plate({ chain, size, className }: { chain: DexChain; size: number; className?: string }) {
+/** One chain's square plate. Exported for the funding sheet's chain row. */
+export function ChainPlate({ chain, size, className }: { chain: DexChain; size: number; className?: string }) {
   const src = DEX_CHAIN_META[chain].src || VENDOR_CHAIN_ICON[chain] || null;
   return (
     <span
@@ -49,7 +50,7 @@ function Plate({ chain, size, className }: { chain: DexChain; size: number; clas
 }
 
 export function ChainMark({ scope, size = 16, className }: { scope: ChainScope; size?: number; className?: string }) {
-  if (scope !== "all") return <Plate chain={scope} size={size} className={className} />;
+  if (scope !== "all") return <ChainPlate chain={scope} size={size} className={className} />;
   // Stacked: three plates overlapping left to right, like an avatar stack,
   // each separated from the next by a plate-coloured halo.
   const s = Math.round(size * 0.8);
@@ -63,7 +64,7 @@ export function ChainMark({ scope, size = 16, className }: { scope: ChainScope; 
     >
       {chains.map((c, i) => (
         <span key={c} className="absolute top-0" style={{ left: step * i, zIndex: chains.length - i }}>
-          <Plate chain={c} size={s} className="ring-[1.5px] ring-[#151815]" />
+          <ChainPlate chain={c} size={s} className="ring-[1.5px] ring-[#151815]" />
         </span>
       ))}
     </span>

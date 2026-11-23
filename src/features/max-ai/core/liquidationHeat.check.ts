@@ -220,8 +220,10 @@ const base = (bars: Bar[], markPx: number, range: LiqRange = "24h"): Liquidation
   const banned = /\b(buy|sell|enter|exit|should|consider|will|wait|expect)\b/i;
   check(
     "the read and every assumption are worded as detection, and say it is a model",
-    line === "Larger estimated liquidation pool is below price" &&
+    line === "Larger liquidation pool is below price" &&
       !!heat &&
+      // founder 2026-11-23 — no "Estimated"/"est." on liquidation views.
+      !/estimat|\best\./i.test([line, ...heat.assumptions].join(" ")) &&
       !banned.test([line, ...heat.assumptions].join(" ")) &&
       heat.assumptions.some((a) => a.includes("This is a model, not real positions.")),
     line
@@ -680,11 +682,11 @@ const base = (bars: Bar[], markPx: number, range: LiqRange = "24h"): Liquidation
     });
   };
   const rows: [number, number, string][] = [
-    [1150, 1000, "Estimated pool below price is slightly larger, inside the model's margin"],
-    [1000, 1150, "Estimated pool above price is slightly larger, inside the model's margin"],
-    [1030, 1000, "Estimated liquidation pools are roughly balanced"],
-    [1300, 1000, "Larger estimated liquidation pool is below price"],
-    [1000, 1300, "Larger estimated liquidation pool is above price"],
+    [1150, 1000, "Pool below price is slightly larger, inside the model's margin"],
+    [1000, 1150, "Pool above price is slightly larger, inside the model's margin"],
+    [1030, 1000, "Liquidation pools are roughly balanced"],
+    [1300, 1000, "Larger liquidation pool is below price"],
+    [1000, 1300, "Larger liquidation pool is above price"],
   ];
   const wrong = rows.filter(([l, s, want]) => say(l, s) !== want);
   const clash = rows.filter(([l, s]) => {

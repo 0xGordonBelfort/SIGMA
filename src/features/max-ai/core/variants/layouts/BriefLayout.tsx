@@ -292,7 +292,7 @@ export function BriefLayout({ result, compact, chart, analysis }: CardLayoutProp
           compact={compact}
           label={`Liquidation levels: ${
             map
-              ? `${liqWord ?? "none in range"}, estimated`
+              ? `${liqWord ?? "none in range"}`
               : liquidation?.state === "loading"
                 ? "loading"
                 : "no data"
@@ -307,7 +307,7 @@ export function BriefLayout({ result, compact, chart, analysis }: CardLayoutProp
               ) : (
                 <NoData compact={compact} word="None in range" />
               )}
-              <span className={cn(TILE_NOTE, "mt-auto")}>Estimated</span>
+              <span className={cn(TILE_NOTE, "mt-auto")}>Liquidations</span>
             </>
           ) : (
             <NoData compact={compact} word={liquidation?.state === "loading" ? "Loading" : "No data"} />
@@ -397,8 +397,8 @@ export function BriefLayout({ result, compact, chart, analysis }: CardLayoutProp
               map == null
                 ? liquidation.state === "loading"
                   ? "Loading…"
-                  : "No estimate"
-                : `Est. · ${liqWord ? liqWord.toLowerCase() : "none in range"}`
+                  : "No data"
+                : `${liqWord ?? "None in range"}`
             }
             open={open === "liquidation"}
             onToggle={() => toggle("liquidation")}

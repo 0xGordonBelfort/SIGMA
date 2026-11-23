@@ -33,8 +33,9 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { openFundingSheet } from "@/components/wallet/fundingSheet";
+import { AppleGlyph } from "@/components/ui/AppleGlyph";
 
 const QUICK_AMOUNTS = [5, 10, 20, 50, 100] as const;
 const MAX_USD = 5000;
@@ -181,9 +182,6 @@ export function SuperChatModal({
   const creatorReceives = amount * (CREATOR_PCT / 100);
   const platformFee = amount * ((100 - CREATOR_PCT) / 100);
 
-  // Real embedded-wallet handle — powers the top-up (Apple Pay / on-ramp)
-  // affordance below. Null-safe outside the app providers (previews).
-  const wallet = useSigmaWallet();
   const balanceUsd = token.balance * token.priceUsd;
   const insufficient = amount > balanceUsd;
   // USD-first (founder 2026-08-23): balances and the CTA speak dollars
@@ -404,10 +402,10 @@ export function SuperChatModal({
                 </div>
                 <button
                   type="button"
-                  onClick={() => void wallet.fundWallet()}
+                  onClick={() => openFundingSheet({ chain: "solana" })}
                   className="shrink-0 h-8 px-3 rounded-full bg-white text-black text-[12px] font-bold inline-flex items-center gap-1 hover:bg-ink-100 transition"
                 >
-                  <AppleGlyph />
+                  <AppleGlyph size={13} className="shrink-0" />
                   Pay
                 </button>
               </div>
@@ -586,18 +584,3 @@ function TokenGlyph({ token, size = 30 }: { token: PayToken; size?: number }) {
   );
 }
 
-/* A tiny Apple mark for the Apple Pay top-up pill (lucide has no Apple logo). */
-function AppleGlyph() {
-  return (
-    <svg
-      width="11"
-      height="13"
-      viewBox="0 0 14 17"
-      fill="currentColor"
-      aria-hidden
-      className="shrink-0"
-    >
-      <path d="M11.6 9c0-1.9 1.5-2.8 1.6-2.9-0.9-1.3-2.3-1.5-2.8-1.5-1.2-0.1-2.3 0.7-2.9 0.7-0.6 0-1.5-0.7-2.5-0.7-1.3 0-2.5 0.7-3.1 1.9-1.3 2.3-0.3 5.7 0.9 7.5 0.6 0.9 1.4 1.9 2.3 1.9 0.9 0 1.3-0.6 2.4-0.6 1.1 0 1.4 0.6 2.4 0.6 1 0 1.6-0.9 2.2-1.8 0.7-1 1-2 1-2.1-0.1 0-1.9-0.7-1.9-2.9zM9.8 3.3c0.5-0.6 0.9-1.5 0.7-2.3-0.8 0-1.7 0.5-2.2 1.1-0.5 0.5-0.9 1.4-0.8 2.2 0.9 0.1 1.7-0.4 2.3-1z" />
-    </svg>
-  );
-}

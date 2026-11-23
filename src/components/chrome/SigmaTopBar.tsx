@@ -27,8 +27,8 @@ import {
   useWalletMe,
 } from "@/components/wallet/WalletIdentityHeader";
 import { formatCount } from "@/lib/streams/format";
-import { tryFundWallet, useSigmaWallet } from "@/lib/privy/usePrivyWallet";
-import { FundWalletModal } from "@/components/wallet/FundWalletModal";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   useLedgerBalance,
@@ -296,7 +296,6 @@ function WalletDropdown() {
   const [copied, setCopied] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   // Fallback when Privy's on-ramp refuses: the send-crypto address sheet.
-  const [fundOpen, setFundOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   // REAL balances — the kit used to hardcode $3,687 / 24.50 SOL / a fake
   // address for every user. Null-safe outside the app providers (previews):
@@ -417,9 +416,7 @@ function WalletDropdown() {
                 type="button"
                 onClick={() => {
                   setOpen(false);
-                  void tryFundWallet(wallet).then((ok) => {
-                    if (!ok) setFundOpen(true);
-                  });
+                  openFundingSheet();
                 }}
                 className={TILE}
               >
@@ -457,14 +454,6 @@ function WalletDropdown() {
           </div>
       </TopBarMenuPortal>
       {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
-      {fundOpen && (
-        <FundWalletModal
-          address={wallet.address}
-          canApplePay={false}
-          onApplePay={() => {}}
-          onClose={() => setFundOpen(false)}
-        />
-      )}
     </div>
   );
 }

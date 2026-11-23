@@ -532,20 +532,20 @@ export function buildLiquidationHeat(input: LiquidationHeatInput): LiquidationHe
   const resolvedLine = m.mix.map((x) => `${fmtLev(x.leverage)} ${fmtShare(x.weight)}`).join(", ");
   const assumptions = [
     `Built from ${m.barsUsed} closed ${span.interval} candles covering ${RANGE_WORDS[input.range]}. Volume traded before that is not counted.`,
-    `Entry prices are estimated from each candle's typical price weighted by its volume. Inside the range older volume counts the same as newer volume: the range is the only cut-off.`,
+    `Entry prices are modelled from each candle's typical price weighted by its volume. Inside the range older volume counts the same as newer volume: the range is the only cut-off.`,
     `Each side starts at the full open interest (${formatLiquidationUsd(oi)}). Open longs and shorts are always equal in size; the two totals differ only by how much of each side price has already reached.`,
     `Assumed leverage mix, not published by the test network: ${mixLine} of open interest. For this market that is ${resolvedLine}.`,
     `Liquidation prices use the test network's published liquidation formula for an isolated position, with maintenance margin at half the initial margin of the ${fmtLev(m.tier0Max)} tier.`,
-    `A level is drawn from the candle that implies it and removed once a later candle's price reached it: an estimated ${fmtShare(reached.long / oi)} of modelled longs and ${fmtShare(reached.short / oi)} of modelled shorts were reached inside the range and are not in the two totals.`,
+    `A level is drawn from the candle that implies it and removed once a later candle's price reached it: ${fmtShare(reached.long / oi)} of modelled longs and ${fmtShare(reached.short / oi)} of modelled shorts were reached inside the range and are not in the two totals.`,
     ...(m.noLevelUsd.long > 0 || m.noLevelUsd.short > 0
       ? [
-          `Positions modelled without a liquidation price are left out: an estimated ${fmtShare(m.noLevelUsd.long / oi)} of modelled longs and ${fmtShare(m.noLevelUsd.short / oi)} of modelled shorts.`,
+          `Positions modelled without a liquidation price are left out: ${fmtShare(m.noLevelUsd.long / oi)} of modelled longs and ${fmtShare(m.noLevelUsd.short / oi)} of modelled shorts.`,
         ]
       : []),
-    `The picture covers prices from ${fmtPad(1 - m.gridLow / m.low)} below the range's lowest low to ${fmtPad(m.gridHigh / m.high - 1)} above its highest high: at least ${Math.round(HEAT_GRID_PAD * 100)}% each way, and wide enough to hold the nearest modelled level (${fmtLev(m.mix[0].leverage)}) on each side. Levels further out are counted in the two totals but not drawn: an estimated ${fmtShare(total > 0 ? offGrid / total : 0)} of the modelled notional.`,
+    `The picture covers prices from ${fmtPad(1 - m.gridLow / m.low)} below the range's lowest low to ${fmtPad(m.gridHigh / m.high - 1)} above its highest high: at least ${Math.round(HEAT_GRID_PAD * 100)}% each way, and wide enough to hold the nearest modelled level (${fmtLev(m.mix[0].leverage)}) on each side. Levels further out are counted in the two totals but not drawn: ${fmtShare(total > 0 ? offGrid / total : 0)} of the modelled notional.`,
     `Neighbouring levels are grouped into clusters: notional is summed in price bands ${HEAT_CLUSTER_BAND_PCT}% wide on a fixed price ladder that does not move with the mark, and touching bands holding at least ${Math.round(HEAT_CLUSTER_FLOOR * 100)}% of that side's largest band form one group, quoted at its notional-weighted price. Only the ${HEAT_MAX_CLUSTERS_PER_SIDE} largest groups per side inside the picture are drawn and listed; the two totals and the ratio still count every level. A group price has partly reached shows only the notional still standing.`,
-    `Cross-margin accounts are liquidated on whole-account equity, not per position, so the estimate overstates levels close to price.`,
-    `The test network this estimate is built on publishes no liquidation feed and no long/short ratio. This is a model, not real positions.`,
+    `Cross-margin accounts are liquidated on whole-account equity, not per position, so the model overstates levels close to price.`,
+    `The test network this model is built on publishes no liquidation feed and no long/short ratio. This is a model, not real positions.`,
   ];
 
   return {
@@ -579,13 +579,13 @@ export function buildLiquidationHeat(input: LiquidationHeatInput): LiquidationHe
  *  not say "roughly balanced" beside it: it names the side and says the gap
  *  is inside the model's margin. */
 export function describeLiquidationHeat(heat: LiquidationHeat): string {
-  if (heat.longUsd <= 0 && heat.shortUsd <= 0) return "No estimated liquidations standing in this range";
-  if (heat.heavier === "long") return "Larger estimated liquidation pool is below price";
-  if (heat.heavier === "short") return "Larger estimated liquidation pool is above price";
+  if (heat.longUsd <= 0 && heat.shortUsd <= 0) return "No liquidation levels standing in this range";
+  if (heat.heavier === "long") return "Larger liquidation pool is below price";
+  if (heat.heavier === "short") return "Larger liquidation pool is above price";
   const lean = liquidationRatio(heat)?.larger;
-  if (lean === "long") return "Estimated pool below price is slightly larger, inside the model's margin";
-  if (lean === "short") return "Estimated pool above price is slightly larger, inside the model's margin";
-  return "Estimated liquidation pools are roughly balanced";
+  if (lean === "long") return "Pool below price is slightly larger, inside the model's margin";
+  if (lean === "short") return "Pool above price is slightly larger, inside the model's margin";
+  return "Liquidation pools are roughly balanced";
 }
 
 /** Share (0..1) of each side's standing notional that the shown STANDING

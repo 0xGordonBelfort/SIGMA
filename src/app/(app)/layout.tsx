@@ -1,5 +1,6 @@
 import { AppShell } from "@/components/nav/AppShell";
 import { PaperHandsDisclosureAckHost } from "@/components/wallet/PaperHandsDisclosureAck";
+import { FundingSheetHost } from "@/components/wallet/FundingSheetHost";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { DemoModeProvider } from "@/components/beta/DemoModeContext";
 import { getDemoMode } from "@/lib/demoModeServer";
@@ -348,6 +349,9 @@ export default async function AppLayout({
           (requestPaperHandsAck): the founder's P7 sentence, confirmed once
           per claimed token on this device before the first sell is signed. */}
       <PaperHandsDisclosureAckHost />
+      {/* The ONE funding sheet: every Deposit / Fund / Buy-crypto control
+          opens it through openFundingSheet() (components/wallet/fundingSheet). */}
+      <FundingSheetHost />
     </AppShell>
     </TerminalModeProvider>
     </DemoModeProvider>

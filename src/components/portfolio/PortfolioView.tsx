@@ -24,10 +24,10 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
-import { tryFundWallet, useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
-import { FundWalletModal } from "@/components/wallet/FundWalletModal";
+import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import {
   useLedgerBalance,
   microUsdToDisplay,
@@ -111,7 +111,6 @@ export function PortfolioView({
   const [tab, setTab] = useState<PortfolioTab>("overview");
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   // Fallback when Privy's on-ramp refuses: the send-crypto address sheet.
-  const [fundOpen, setFundOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const wallet = useSigmaWallet();
   const { price: livePrice } = useSolUsd();
@@ -733,9 +732,7 @@ export function PortfolioView({
                 icon={<ArrowDownLeft size={15} />}
                 label="Deposit"
                 onClick={() =>
-                  void tryFundWallet(wallet).then((ok) => {
-                    if (!ok) setFundOpen(true);
-                  })
+                  openFundingSheet()
                 }
                 disabled={!wallet.address}
                 title={wallet.address ? undefined : "Wallet not connected yet"}
@@ -929,14 +926,6 @@ export function PortfolioView({
           signs a real transfer. Scoped to the holdings branch it would
           unmount mid-flow if the user touched the mode switch. */}
       {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
-      {fundOpen && (
-        <FundWalletModal
-          address={wallet.address}
-          canApplePay={false}
-          onApplePay={() => {}}
-          onClose={() => setFundOpen(false)}
-        />
-      )}
       </div>
     </div>
   );

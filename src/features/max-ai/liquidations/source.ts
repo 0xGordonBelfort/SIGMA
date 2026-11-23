@@ -95,7 +95,7 @@ export interface LiquidationSource {
 /** Sigma's own model. It is built in the browser from the venue's candles,
  *  open interest and margin tiers, so the server names it and the hook fills
  *  in the figures and the time. */
-export const SIGMA_ESTIMATE = { id: "sigma-estimate", label: "Sigma estimate" } as const;
+export const SIGMA_ESTIMATE = { id: "sigma-estimate", label: "Sigma model" } as const;
 
 /** What GET /api/max-ai/liquidations sends. `heat` / `extras` / `source` are
  *  the map payload the card already draws; `totals` and `heatmap` say, each

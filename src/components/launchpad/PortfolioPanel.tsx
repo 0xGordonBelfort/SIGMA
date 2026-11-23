@@ -9,8 +9,8 @@
 // A 2×2 grid of quick actions sits full-width beneath the header.
 //
 // SAFETY: fund movement here is real but never touches key material.
-//   • Deposit / Buy crypto — hand off to Privy's funding flow
-//     (`wallet.fundWallet()`); Privy owns the payment UX end-to-end.
+//   • Deposit / Buy crypto — open the app's one funding sheet
+//     (openFundingSheet); its Apple Pay / Card buttons hand off to Privy.
 //   • Withdraw — opens <WithdrawModal />, a real user-signed on-chain
 //     transfer (SOL or USDC) that signs through the SAME window-scoped
 //     SigmaWalletBridge signer the trade paths use. This component
@@ -63,6 +63,7 @@ import {
   type WalletMe,
 } from "@/components/wallet/WalletIdentityHeader";
 import { PanelReferralsTab } from "@/components/wallet/PanelReferralsTab";
+import { openFundingSheet } from "@/components/wallet/fundingSheet";
 
 /** Which in-panel view is showing. "wallet" is the classic panel;
  *  "referrals" is the compact in-panel tab (currently unreachable — see
@@ -394,7 +395,7 @@ export function PortfolioPanel({
           icon={<ArrowDownLeft size={16} />}
           title="Deposit"
           sub="Crypto transfer"
-          onClick={() => void wallet.fundWallet()}
+          onClick={() => openFundingSheet()}
           disabled={!wallet.ready}
         />
         {/* Withdraw — REAL on-chain send (SOL or USDC) via the same
@@ -430,7 +431,7 @@ export function PortfolioPanel({
           icon={<CreditCard size={16} />}
           title="Buy crypto"
           sub="Card / bank"
-          onClick={() => void wallet.fundWallet()}
+          onClick={() => openFundingSheet()}
           disabled={!wallet.ready}
         />
         <PortfolioAction

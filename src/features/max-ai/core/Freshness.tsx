@@ -6,9 +6,11 @@
 // It must never print a time it was not handed (no clock is read here: the
 // string is worked out from `asOf` alone, in UTC, so the server and the
 // browser print the same thing and nothing changes between renders of the
-// same data), never say more than these words — a time, "Stale",
-// "Estimated", "No data", a source's name — and never be the only thing
-// that marks a kept figure: the caller also mutes the figure itself.
+// same data), never say more than these words — a time, "Stale", "No data",
+// a source's name — and never be the only thing that marks a kept figure:
+// the caller also mutes the figure itself. `estimated` is still read (a
+// model's figures with no time never say "No data") but no word is printed
+// for it: founder 2026-11-23 — no "Estimated"/"est." on liquidation views.
 import { cn } from "../host";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -66,7 +68,7 @@ export function Freshness({
   const time = freshnessTime(asOf, withDate);
   // What a screen reader is told, and only when it CHANGES: the state, not
   // the clock, so a minute ticking over announces nothing.
-  const state = loading ? "" : stale ? "Stale" : time === null && !estimated ? "No data" : estimated ? "Estimated" : "";
+  const state = loading ? "" : stale ? "Stale" : time === null && !estimated ? "No data" : "";
   const said = state !== "" && name ? `${name}: ${state.toLowerCase()}` : state;
   return (
     <span className={cn("inline-flex min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap text-[10px] font-semibold tabular-nums", className)}>
@@ -77,7 +79,6 @@ export function Freshness({
       )}
       {loading ? null : (
         <>
-          {estimated && <span className={cn(FRESHNESS_TAG, "shrink-0")}>Estimated</span>}
           {/* Where a caller lets the line shrink (`className="shrink"`), the
               source's name is what gives way; the state and the time never do. */}
           {source && <span className="min-w-0 truncate text-[#8b938b]">{source}</span>}

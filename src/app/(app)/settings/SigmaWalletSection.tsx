@@ -30,8 +30,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { tryFundWallet, useSigmaWallet } from "@/lib/privy/usePrivyWallet";
-import { FundWalletModal } from "@/components/wallet/FundWalletModal";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { ChangeWalletModal } from "@/components/wallet/ChangeWalletModal";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
@@ -139,7 +139,6 @@ export function SigmaWalletSection({
   // plain "View Wallet Address" modal so users get a premium,
   // explicitly-Sigma funding flow with both Apple Pay/Card (when
   // Privy is wired) and a direct send-to-address fallback.
-  const [fundOpen, setFundOpen] = useState(false);
   const [changeOpen, setChangeOpen] = useState(false);
 
   // ── Address resolution ─────────────────────────────────────
@@ -221,7 +220,7 @@ export function SigmaWalletSection({
       {/* Action row — Fund Wallet (primary, white fill) + View Wallet
           Address (secondary, outlined). Both buttons are ALWAYS
           clickable and open distinct modals:
-            • Fund Wallet → opens the branded FundWalletModal with
+            • Fund Wallet → opens the global funding sheet (openFundingSheet) with
               Apple Pay/Card (via Privy on-ramp when available) and
               a direct send-to-address option. This is the primary,
               "premium" funding surface — feels like Sigma's own
@@ -236,7 +235,7 @@ export function SigmaWalletSection({
           themselves handle every address state internally. */}
       <div className="grid grid-cols-2 gap-3 pt-1">
         <Button
-          onClick={() => setFundOpen(true)}
+          onClick={() => openFundingSheet()}
           className="w-full inline-flex items-center justify-center gap-2"
         >
           <ArrowDownToLine size={14} />
@@ -283,18 +282,6 @@ export function SigmaWalletSection({
         />
       )}
 
-      {fundOpen && (
-        <FundWalletModal
-          address={realAddress}
-          canApplePay={wallet.ready && !!wallet.address}
-          onApplePay={async () => {
-            // Toasts on refusal (the card on-ramp is off in Privy today);
-            // this sheet IS the fallback, so it stays open on the address.
-            await tryFundWallet(wallet);
-          }}
-          onClose={() => setFundOpen(false)}
-        />
-      )}
     </section>
   );
 }

@@ -266,9 +266,6 @@ function SignalRow({ factor, compact }: { factor: ReadFactor; compact: boolean }
             {factor.label}
           </span>
           {/* Its own piece, so a long label can never push the tag out of view. */}
-          {factor.estimated && (
-            <span className="shrink-0 text-[9px] font-bold uppercase text-[#8b938b]">est.</span>
-          )}
           <span className="ml-auto shrink-0 pl-1 text-[10px] font-bold" style={{ color: leanColor(factor.lean) }}>
             {leanWord(factor.lean)}
           </span>
@@ -341,8 +338,8 @@ export function StoryLayout({ result, compact, chart, analysis }: CardLayoutProp
     map != null
       ? describeLiquidation(map).headline
       : liquidation?.state === "loading"
-        ? "Building the liquidation estimate…"
-        : "Liquidation estimate not available for this market.";
+        ? "Building the liquidation map…"
+        : "Liquidation map not available for this market.";
 
   // Step 4: the next Fed decision in the feed, with the panel's own countdown.
   // Before the browser clock exists (the server render), the feed's own
@@ -438,7 +435,7 @@ export function StoryLayout({ result, compact, chart, analysis }: CardLayoutProp
         <Step
           key="liquidation"
           n={n}
-          title="Liquidation levels (estimated)"
+          title="Liquidation levels"
           tone={liquidationTone}
           conclusion={liquidationLine}
           open={open.liquidation}

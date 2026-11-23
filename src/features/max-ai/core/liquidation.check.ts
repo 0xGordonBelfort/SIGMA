@@ -127,7 +127,7 @@ const base = (bars: Bar[], markPx: number): LiquidationInput => ({
   const banned = /\b(buy|sell|should|will|wait|expect)\b/i;
   check(
     "the read is worded as detection (no instruction, no 'will')",
-    !!d && d.headline === "Larger estimated liquidation pool is below price" && !banned.test(d.headline + d.detail),
+    !!d && d.headline === "Larger liquidation pool is below price" && !banned.test(d.headline + d.detail) && !/estimat|\best\./i.test(d.headline + d.detail),
     d ? `${d.headline} | ${d.detail}` : "null"
   );
 }

@@ -248,7 +248,6 @@ function LiquidationDial({ map, size, stroke }: { map: LiquidationMap | null; si
       centre={
         <>
           <Icon size={Math.round(size * 0.25)} strokeWidth={3} aria-hidden />
-          {map != null && <span className="mt-0.5 text-[10px] font-bold text-[#8b938b]">est.</span>}
         </>
       }
       arcs={(r, c) => {
@@ -666,7 +665,7 @@ function SignalsList({
               onToggle={() => setOpen(isOpen ? null : f.key)}
               icon={<FactorIcon factor={f} />}
               label={f.label}
-              tag={f.estimated ? "est." : undefined}
+              tag={undefined}
               meta={`weight ${f.weight}`}
             >
               <p
@@ -683,7 +682,6 @@ function SignalsList({
               <p className="mt-0.5 text-[10px] tabular-nums text-[#8b938b]">
                 Signal {n + 1} of {read.factors.length} · {leanWord(f.lean)} · {f.lean == null ? 0 : f.weight} of{" "}
                 {f.weight} weight
-                {f.estimated ? " · estimated, not measured" : ""}
               </p>
             </Row>
           );
@@ -794,7 +792,7 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
       : map == null
         ? liquidation?.state === "loading"
           ? "Loading…"
-          : "No estimate"
+          : "No data"
         : mapEmpty
           ? "None"
           : map.heavier === "long"
@@ -894,8 +892,8 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
           label="Liquidation levels"
           ariaLabel={
             map == null
-              ? `Liquidation levels, estimated: ${liqWord.replace("…", "").toLowerCase()}.`
-              : `Liquidation levels, estimated: ${describeLiquidation(map).headline}. Est. ${formatLiquidationUsd(map.longUsd)} of long liquidations below price, est. ${formatLiquidationUsd(map.shortUsd)} of short liquidations above. A model, not real positions. Shows the estimated heat map where the page has one.`
+              ? `Liquidation levels: ${liqWord.replace("…", "").toLowerCase()}.`
+              : `Liquidation levels: ${describeLiquidation(map).headline}. ${formatLiquidationUsd(map.longUsd)} of long liquidations below price, ${formatLiquidationUsd(map.shortUsd)} of short liquidations above. Shows the liquidation heat map where the page has one.`
           }
           onActivate={() => {
             // The heat-map card is placed by the page, outside this layout.
@@ -905,7 +903,7 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
           graphicSize={size}
           graphic={<LiquidationDial map={map} size={size} stroke={stroke} />}
           word={<WordChip color={liqColor}>{liqWord}</WordChip>}
-          caption={liqRange ? `Estimated · ${liqRange.label}` : "Estimated"}
+          caption={liqRange ? `Liquidations · ${liqRange.label}` : "Liquidations"}
         />
 
         <CueCard

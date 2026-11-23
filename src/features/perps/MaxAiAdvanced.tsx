@@ -509,7 +509,6 @@ function ConfluenceTip({
                     <span className="flex items-baseline justify-between gap-2">
                       <span className="min-w-0 text-[11.5px] font-bold text-white">
                         {f.label}
-                        {f.estimated && <span className="ml-1 text-[10px] font-bold uppercase text-[#8b938b]">est.</span>}
                       </span>
                       <span className="shrink-0 text-[10.5px] font-semibold tabular-nums text-[#8b938b]">
                         Weight {f.weight}%
@@ -1111,8 +1110,8 @@ export function MaxAiSections({
 
       {/* ALWAYS ON SCREEN, LEVELS ONLY (founder, 2026-11-21: "strip the
           explanatory text … keep signal levels only, cut everything below
-          it"): the card prints its "Liquidation levels" label with the
-          "Estimated" tag, its exchange and range controls, the two figures
+          it"): the card prints its "Liquidation levels" label (no
+          "Estimated" tag: founder 2026-11-23), its exchange and range controls, the two figures
           with their bar and the map at full size — no bias sentence, no
           source line, no caption and no "Clusters and method" disclosure,
           and no well around the map. `levelsOnly` is this surface's alone:
@@ -1137,7 +1136,7 @@ export function MaxAiSections({
             className="min-w-0"
           />
         ) : (
-          <p className="text-[12px] text-[#8b938b]">The liquidation estimate is not available here.</p>
+          <p className="text-[12px] text-[#8b938b]">The liquidation map is not available here.</p>
         )}
       </AreaSection>
 

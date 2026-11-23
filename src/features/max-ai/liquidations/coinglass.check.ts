@@ -298,7 +298,7 @@ async function main() {
     assert.equal(m.kind, "ok");
     if (m.kind !== "ok") return;
     const all = m.heat.assumptions.join("\n");
-    assert.match(all, /CoinGlass's liquidation heatmap, not Sigma's estimate/);
+    assert.match(all, /CoinGlass's liquidation heatmap, not Sigma's model/);
     assert.match(all, /model-estimated distribution of liquidations/);
     assert.match(all, /Binance BTCUSDT, heatmap Model 2 \(\/api\/futures\/liquidation\/heatmap\/model2\), range 7d \(the last week\)/);
     assert.match(all, /real-market \(mainnet\) prices.*not the test network's/);
