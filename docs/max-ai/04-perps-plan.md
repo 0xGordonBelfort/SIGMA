@@ -152,6 +152,61 @@ repo and CI are on Node 20, and 0.32.2 is the newest that supports it (it asks f
 this machine has 20.18 and ran it with an engine warning only). The worktree now has its own
 `node_modules` instead of the link to the main checkout's.
 
+## 2b. Funding model (founder, 2026-11-22)
+
+**Beta (now, test network).** Testers are funded by Sigma's faucet and auto-airdrop of test
+dollars. On top of that they can top up themselves:
+
+- **The venue's faucet** `https://app.hyperliquid-testnet.xyz/drip` (`config.ts`
+  `PERPS_TESTNET_FAUCET_URL`, null off the test network). It credits mock dollars straight to
+  the perps account. Per the venue's docs it only serves addresses that have **deposited on
+  mainnet with the same address**, so a fresh Sigma embedded wallet is refused there (and the
+  embedded wallet cannot be connected on that site). Admin tab only, with that caveat. The
+  amount per claim is unclear (docs say 1,000 on one page, 100 on another); no official
+  rate limit is published.
+- **Circle's faucet** `https://faucet.circle.com/` (`CIRCLE_TESTNET_FAUCET_URL`), network
+  *Arbitrum Sepolia*: 20 test dollars per request, one request per 2 hours per address, any
+  address. Sent to the tester's Sigma EVM address, the sheet's Deposit (CCTP,
+  `hl/deposit.ts`) moves it in. The tester also needs Arbitrum Sepolia gas unless
+  `NEXT_PUBLIC_SIGMA_PERPS_DEPOSIT_SPONSORED=1`; the $5-credited floor applies.
+
+Where testers see it: the Perps funding sheet's Deposit side shows a plain **Get test funds**
+link to Circle's faucet (test network only; the address and "Send test dollars on Arbitrum
+Sepolia" sit right above it, then Deposit moves them in, new tab, `rel="noopener noreferrer"`). The
+admin **Beta Whitelist** tab shows both faucet URLs with Copy and one line each on who can
+use them, for the pinned tester message.
+
+**Mainnet (built, unreachable until `PERPS_NETWORK` flips).** Testers bring their own funds:
+
+1. **Crypto in.** The Deposit side's *From a wallet* source shows the tester's own embedded
+   EVM address with Copy and the source network (`CCTP_ROUTES[PERPS_NETWORK].chainName`:
+   Arbitrum on mainnet, Arbitrum Sepolia on test). They send dollars (USDC) there from any
+   external wallet or exchange, then press Deposit.
+2. **Apple Pay / card.** The *Apple Pay / Card* source opens Privy's EVM `fundWallet` for
+   USDC on Arbitrum One (42161) into the same embedded wallet, card first (Apple Pay shows on
+   Safari). Bridge: `PrivySdkHost` `fundPerpsWallet`, request built by `hl/onramp.ts`
+   `buildOnrampRequest`, which refuses the test network, any chain but 42161, and any
+   destination that is not the user's own embedded wallet (resolved inside the bridge; the
+   caller's address is only cross-checked). What arrives waits in the wallet; Deposit moves
+   it in with its safety checks unchanged. On the test network the option is shown disabled:
+   Privy offers no card or Apple Pay method for any testnet chain, Arbitrum Sepolia included.
+   `arbitrum` joins Privy's `supportedChains` only when `PERPS_NETWORK === "mainnet"`.
+   Checks: `hl/onramp.check.ts` (24 cases).
+
+**Founder steps before mainnet funding works (Privy dashboard, not code):**
+
+- Enable wallet funding for the app (without it the SDK throws "Wallet funding is not
+  enabled"; the sheet shows "Card payments aren't switched on yet.").
+- Turn on the card methods: MoonPay and/or Coinbase Onramp (Coinbase needs its own
+  enablement), and allow USDC on Arbitrum One. Apple Pay rides on the card provider; check it
+  is not switched off there.
+- Leave "external wallet / receive" on, so the funding screen can also show the address.
+- Then the code steps already listed for mainnet: lift `PERPS_NETWORK`, re-check the
+  `CCTP_ROUTES.mainnet` row, and let `cctpRoute()` return it.
+
+Privy's docs mark `useFundWallet` as legacy in favour of their newer on-ramp modal; it is the
+one in the installed SDK (3.25.0) and works, but the newer one is worth a look before launch.
+
 ## 3. Where agent keys live — tradeoffs for the production decision
 
 | Option | How it works | For | Against |

@@ -7,6 +7,11 @@
 // account menu's Deposit · Withdraw row and from the ticket's "Deposit" slot.
 // The money moves through the narrow wallet bridges (hl/withdraw.ts,
 // hl/deposit.ts), each with the wallet's confirmation modal on.
+// Deposit has two sources: "From a wallet" (send dollars to the tester's own
+// address on the deposit's source chain, then Deposit) and "Apple Pay / Card"
+// (hl/onramp.ts: the card on-ramp into that same wallet - mainnet only, so it
+// sits disabled while config.ts pins the test network). On the test network
+// the deposit side also links the venue's faucet ("Get test funds").
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
@@ -14,11 +19,14 @@ import { cn } from "@/features/max-ai/host";
 import { MICRO, PILL_OFF } from "@/features/max-ai/tokens";
 import { COLUMN_CARD, PLACE_ORDER_GREEN } from "./columnTheme";
 import { COLUMN_INPUT, COLUMN_PILL_ON, COLUMN_PILL_TRACK, FOCUS_RING, SECTION_TITLE, keepTabInside } from "./SidebarSection";
-import { CCTP_ROUTES, depositBlocker, depositMaxFee, usdToUnits } from "./hl/deposit";
+import { CIRCLE_TESTNET_FAUCET_URL, PERPS_NETWORK } from "./config";
+import { CCTP_ROUTES, MIN_DEPOSIT_USD, depositBlocker, depositMaxFee, usdToUnits } from "./hl/deposit";
+import { onrampAvailable } from "./hl/onramp";
 import { WITHDRAW_FEE_USD, canonicalUsd } from "./hl/withdraw";
 import type { DepositQuote, Testnet } from "./useTestnet";
 
 export type FundsMode = "deposit" | "withdraw";
+type DepositSource = "wallet" | "card";
 
 const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const usdUnits = (u: bigint) => usd(Number(u) / 1e6);
@@ -45,11 +53,14 @@ export function FundsSheet({
   const [quote, setQuote] = useState<DepositQuote | null>(null);
   const [quoteFailed, setQuoteFailed] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [source, setSource] = useState<DepositSource>("wallet");
+  const cardOpen = onrampAvailable();
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const amountId = useId();
   const pressBeganOnScrim = useRef(false);
-  const route = CCTP_ROUTES.testnet;
+  const route = CCTP_ROUTES[PERPS_NETWORK];
+  const byCard = mode === "deposit" && source === "card" && cardOpen;
 
   useEffect(() => {
     panelRef.current?.focus();
@@ -98,6 +109,10 @@ export function FundsSheet({
     setAmount("");
     setResult(null);
   };
+  const switchSource = (src: DepositSource) => {
+    setSource(src);
+    setResult(null);
+  };
 
   // ── figures ──────────────────────────────────────────────────────────────
   let fee: string | null = null;
@@ -111,6 +126,10 @@ export function FundsSheet({
     if (amount && c === null) blocker = "Enter a dollar amount.";
     else if (n !== null && n <= WITHDRAW_FEE_USD) blocker = `Enter more than the ${usd(WITHDRAW_FEE_USD)} fee.`;
     else if (n !== null && withdrawable !== null && n > withdrawable) blocker = `You can withdraw up to ${usd(withdrawable)}.`;
+  } else if (byCard) {
+    const units = amount ? usdToUnits(amount) : null;
+    if (amount && units === null) blocker = "Enter a dollar amount.";
+    else if (units !== null && units < BigInt(MIN_DEPOSIT_USD) * 1_000_000n) blocker = `The smallest amount is $${MIN_DEPOSIT_USD}.`;
   } else {
     const units = amount ? usdToUnits(amount) : null;
     // The fee shown is the maxFee this amount signs (forwarding + protocol);
@@ -135,15 +154,24 @@ export function FundsSheet({
     !busy &&
     !blocker &&
     amount !== "" &&
-    (mode === "withdraw" ? canonicalUsd(amount) !== null : quote !== null && usdToUnits(amount) !== null);
+    (mode === "withdraw"
+      ? canonicalUsd(amount) !== null
+      : byCard
+        ? usdToUnits(amount) !== null
+        : quote !== null && usdToUnits(amount) !== null);
 
   const submit = async () => {
     if (!funds || !ready) return;
     let r: { ok: boolean; error?: string };
+    const viaCard = byCard;
     if (mode === "withdraw") {
       setBusy(true);
       setResult(null);
       r = await funds.withdraw(canonicalUsd(amount) as string);
+    } else if (viaCard) {
+      setBusy(true);
+      setResult(null);
+      r = await funds.buyWithCard(amount.trim());
     } else {
       const units = usdToUnits(amount);
       if (units === null || !quote) return;
@@ -159,7 +187,12 @@ export function FundsSheet({
     }
     setBusy(false);
     if (mode === "deposit") void loadQuote();
-    if (r.ok) {
+    if (r.ok && viaCard) {
+      // The dollars land in the wallet; Deposit moves them in from there.
+      setSource("wallet");
+      setAmount("");
+      setResult({ ok: true, text: "Purchase sent to your wallet. Deposit it once it lands." });
+    } else if (r.ok) {
       setAmount("");
       setResult({
         ok: true,
@@ -170,8 +203,9 @@ export function FundsSheet({
     }
   };
 
-  const rows: [string, string][] =
-    mode === "withdraw"
+  const rows: [string, string][] = byCard
+    ? []
+    : mode === "withdraw"
       ? [
           ["Available", withdrawable !== null ? usd(withdrawable) : "—"],
           ["Fee", fee ?? "—"],
@@ -245,6 +279,32 @@ export function FundsSheet({
             ))}
           </div>
 
+          {mode === "deposit" && (
+            <div className={cn(COLUMN_PILL_TRACK, "mt-2 flex w-full")}>
+              {(["wallet", "card"] as const).map((src) => {
+                const shut = src === "card" && !cardOpen;
+                const on = src === "card" ? byCard : !byCard;
+                return (
+                  <button
+                    key={src}
+                    type="button"
+                    aria-pressed={on}
+                    disabled={busy || shut}
+                    onClick={() => switchSource(src)}
+                    className={cn(
+                      "h-7 flex-1 rounded-lg text-[11.5px] font-bold transition-colors duration-150",
+                      FOCUS_RING,
+                      on ? COLUMN_PILL_ON : PILL_OFF,
+                      shut && "cursor-not-allowed opacity-50"
+                    )}
+                  >
+                    {src === "wallet" ? "From a wallet" : "Apple Pay / Card"}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <label htmlFor={amountId} className={cn(MICRO, "mt-3 block")}>
             Amount
           </label>
@@ -276,9 +336,11 @@ export function FundsSheet({
 
           {blocker && <p className="mt-2 text-[11.5px] text-[#fb7185]">{blocker}</p>}
 
-          {mode === "deposit" && address && (
+          {mode === "deposit" && !byCard && address && (
             <div className="mt-2.5 min-w-0">
-              <p className={MICRO}>Your wallet</p>
+              <p className={MICRO}>
+                {PERPS_NETWORK === "testnet" ? "Send test dollars" : "Send dollars"} on {route.chainName} to your wallet
+              </p>
               <div className="mt-0.5 flex items-start gap-2">
                 <span className="min-w-0 flex-1 break-all font-mono text-[11.5px] text-white">{address}</span>
                 <button
@@ -297,6 +359,17 @@ export function FundsSheet({
             </div>
           )}
 
+          {mode === "deposit" && PERPS_NETWORK === "testnet" && (
+            <a
+              href={CIRCLE_TESTNET_FAUCET_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={cn("mt-2 inline-block rounded text-[11px] font-bold text-[#8b938b] hover:text-white", FOCUS_RING)}
+            >
+              Get test funds
+            </a>
+          )}
+
           <button
             type="button"
             disabled={!ready}
@@ -310,7 +383,17 @@ export function FundsSheet({
               ready ? PLACE_ORDER_GREEN : "bg-[#232723] text-[#8b938b]"
             )}
           >
-            {busy ? (mode === "withdraw" ? "Withdrawing…" : "Depositing…") : mode === "withdraw" ? "Withdraw" : "Deposit"}
+            {busy
+              ? mode === "withdraw"
+                ? "Withdrawing…"
+                : byCard
+                  ? "Opening…"
+                  : "Depositing…"
+              : mode === "withdraw"
+                ? "Withdraw"
+                : byCard
+                  ? "Continue"
+                  : "Deposit"}
           </button>
           {result && (
             <p role="status" className={cn("mt-1.5 text-[11.5px]", result.ok ? "text-[#c9d1c9]" : "text-[#fb7185]")}>

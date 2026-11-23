@@ -37,7 +37,8 @@ import {
 import type { Eligibility, EligibilityReason } from "./eligibility";
 import * as exec from "./hl/exec";
 import { agentExchange, postTestnetApproval, postTestnetWithdraw, testnetInfo } from "./hl/testnetClients";
-import { DEPOSIT_SPONSORED, fetchForwardFee, fundsRefusalText, readDepositReadiness } from "./hl/deposit";
+import { DEPOSIT_SPONSORED, FUNDS_SAFETY_REFUSAL, fetchForwardFee, fundsRefusalText, readDepositReadiness } from "./hl/deposit";
+import { ONRAMP_NOT_ENABLED, onrampChainId } from "./hl/onramp";
 import {
   getAgent,
   getHalted,
@@ -217,6 +218,8 @@ export function useTesterPerps(active: boolean): PerpsSource {
   withdrawRef.current = snap.signHyperliquidTestnetWithdraw;
   const depositRef = useRef(snap.depositPerpsTestnet);
   depositRef.current = snap.depositPerpsTestnet;
+  const onrampRef = useRef(snap.fundPerpsWallet);
+  onrampRef.current = snap.fundPerpsWallet;
   const fundsLock = useRef(false);
 
   // ── eligibility ───────────────────────────────────────────────────────────
@@ -896,6 +899,36 @@ export function useTesterPerps(active: boolean): PerpsSource {
     [moveFunds, ensureEligible]
   );
 
+  /** Card / Apple Pay into the tester's own wallet on the deposit's source
+   *  chain (hl/onramp.ts; mainnet only, so refused while the network is pinned
+   *  to the test one). Fenced like Deposit. What arrives waits in the wallet
+   *  for Deposit. */
+  const buyWithCard = useCallback(
+    (amount: string) =>
+      moveFunds(async (m) => {
+        const chainId = onrampChainId();
+        if (chainId === null) throw new EnableRefusal("Card payments aren't available here.");
+        await ensureEligible(true);
+        let r: { status: "completed" | "cancelled" };
+        try {
+          r = await onrampRef.current({ expected: m, chainId, amount });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          if (ONRAMP_NOT_ENABLED.test(msg)) throw new EnableRefusal("Card payments aren't switched on yet.");
+          const refused = /^Refused to fund: (.*)$/.exec(msg);
+          if (refused) {
+            const d = refused[1].trim();
+            throw new EnableRefusal(
+              /pinned|not an address/i.test(d) ? FUNDS_SAFETY_REFUSAL : d.charAt(0).toUpperCase() + d.slice(1)
+            );
+          }
+          throw e;
+        }
+        if (r.status !== "completed") throw new EnableRefusal("Cancelled.");
+      }),
+    [moveFunds, ensureEligible]
+  );
+
   const readDeposit = useCallback(async () => {
     const m = masterRef.current;
     if (!m) throw new Error("Not signed in.");
@@ -903,7 +936,10 @@ export function useTesterPerps(active: boolean): PerpsSource {
     return { ...r, fee, sponsored: DEPOSIT_SPONSORED };
   }, []);
 
-  const funds = useMemo<TesterFunds>(() => ({ withdraw, deposit, readDeposit }), [withdraw, deposit, readDeposit]);
+  const funds = useMemo<TesterFunds>(
+    () => ({ withdraw, deposit, readDeposit, buyWithCard }),
+    [withdraw, deposit, readDeposit, buyWithCard]
+  );
 
   const signIn = useCallback(() => {
     window.location.assign("/login");

@@ -195,6 +195,9 @@ export interface TesterFunds {
   deposit: (amount: string, shownMaxFeeUnits: bigint) => Promise<{ ok: boolean; error?: string }>;
   /** Throws when the source chain cannot be read. */
   readDeposit: () => Promise<DepositQuote>;
+  /** Card / Apple Pay for `amount` dollars into the tester's own wallet on
+   *  the deposit's source chain (mainnet only; hl/onramp.ts). Never throws. */
+  buyWithCard: (amount: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 /** What the Perps UI reads, from whichever source is active. */

@@ -248,6 +248,14 @@ export type PrivySnapshot = {
    *  `shownMaxFeeUnits` (the fee the sheet displayed). Returns the
    *  transaction hash once its receipt succeeds. Modal on. */
   depositPerpsTestnet: (args: { address: string; amount: string; shownMaxFeeUnits: bigint }) => Promise<`0x${string}`>;
+  /** Card / Apple Pay into the user's OWN embedded EVM wallet on the perps
+   *  deposit's source chain (features/perps/hl/onramp.ts). The destination is
+   *  resolved inside the bridge, never taken from the caller: `expected` is
+   *  only cross-checked against it. Refused on the test network and for any
+   *  chain but the pinned one. Not a generic fundWallet. */
+  fundPerpsWallet: (args: { expected: string; chainId: number; amount: string }) => Promise<{
+    status: "completed" | "cancelled";
+  }>;
   /** False when no smart wallet is provisioned; the EVM path checks this. */
   smartWalletReady: boolean;
 };
@@ -277,6 +285,7 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   signHyperliquidTestnetApproval: SDK_NOT_MOUNTED,
   signHyperliquidTestnetWithdraw: SDK_NOT_MOUNTED,
   depositPerpsTestnet: SDK_NOT_MOUNTED,
+  fundPerpsWallet: SDK_NOT_MOUNTED,
   smartWalletReady: false,
 };
 

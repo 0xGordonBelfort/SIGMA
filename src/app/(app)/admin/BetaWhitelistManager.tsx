@@ -12,6 +12,10 @@
 // Remove (soft revoke) or Re-add. A missing table says so instead of an
 // empty list. Dates are formatted from the server's ISO string, never
 // against the clock during render.
+//
+// Above the list: the test-network faucet links, each with Copy, for the
+// founder to paste into the pinned tester message (testers also see the
+// venue's link as "Get test funds" in the Perps deposit sheet).
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
@@ -19,6 +23,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/lib/utils";
+import { CIRCLE_TESTNET_FAUCET_URL, PERPS_TESTNET_FAUCET_URL } from "@/features/perps/config";
 
 interface Preview {
   userId: string;
@@ -40,6 +45,40 @@ interface Entry {
 }
 
 const API = "/api/admin/perps-whitelist";
+
+/** The faucet rows: the venue's drip (perps dollars straight to the account,
+ *  only for addresses with a mainnet deposit) and Circle's (Arbitrum Sepolia
+ *  dollars for any address, moved in with Deposit). */
+const FAUCETS: { url: string; note: string }[] = PERPS_TESTNET_FAUCET_URL
+  ? [
+      { url: PERPS_TESTNET_FAUCET_URL, note: "Only for addresses that have deposited on mainnet." },
+      { url: CIRCLE_TESTNET_FAUCET_URL, note: "Any address: pick Arbitrum Sepolia, then Deposit." },
+    ]
+  : [];
+
+function FaucetRow({ url, note }: { url: string; note: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-center gap-3">
+      <div className="min-w-0 flex-1">
+        <code className="block truncate font-mono text-[11px] text-white">{url}</code>
+        <div className="truncate text-[11px] text-ink-400">{note}</div>
+      </div>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          void navigator.clipboard
+            ?.writeText(url)
+            .then(() => setCopied(true))
+            .catch(() => setCopied(false));
+        }}
+      >
+        {copied ? "Copied" : "Copy"}
+      </Button>
+    </div>
+  );
+}
 
 async function failure(res: Response): Promise<string> {
   const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
@@ -149,6 +188,13 @@ export function BetaWhitelistManager() {
 
   return (
     <div className="space-y-3">
+      {FAUCETS.length > 0 && (
+        <Card className="space-y-2 p-3">
+          {FAUCETS.map((f) => (
+            <FaucetRow key={f.url} url={f.url} note={f.note} />
+          ))}
+        </Card>
+      )}
       <Card className="p-4">
         <div className="grid gap-2 sm:grid-cols-[1fr_auto] items-start">
           <div className="relative">
