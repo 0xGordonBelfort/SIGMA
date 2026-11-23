@@ -598,6 +598,61 @@ function useMiddleColumn() {
  *  the column unable to go further down) it is not drawn: it hides rather
  *  than flipping to an up arrow, and is never a press that does nothing; the reader
  *  scrolls back with the wheel, or closes the section from its header. */
+/** THE CHAINED ARROW (founder, 2026-11-23: "every section that has content
+ *  below the fold gets its own arrow"). Once a column's shortcut has brought
+ *  its section in (the first arrow, on the seam, has done its job) and that
+ *  section still runs past the column's bottom edge, the same round, faint
+ *  28px ChevronDown sits at the column's bottom edge instead; each press
+ *  scrolls about a screen further (CONTINUE_PAGE of the column), never past
+ *  the section's end or the column's. It hides once the section's end is in
+ *  view. */
+const CONTINUE_PAGE = 0.8;
+/** How much of `last` is still under the scroller's bottom edge that the
+ *  column can scroll to (0 = nothing left to bring in). */
+function stillBelow(scroller: HTMLElement, last: Element | null): number {
+  if (!last) return 0;
+  const room = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  return Math.max(0, Math.min(last.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom, room));
+}
+function continueDown(scroller: HTMLElement, last: Element | null) {
+  const by = Math.min(scroller.clientHeight * CONTINUE_PAGE, stillBelow(scroller, last));
+  if (by < 1) return;
+  const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  scroller.scrollTo({ top: scroller.scrollTop + by, behavior: smooth ? "smooth" : "auto" });
+}
+/** The chained arrow itself: the shortcut's look, at the column's bottom. */
+function ContinueArrow({
+  label,
+  onPress,
+  scrollerRef,
+}: {
+  label: string;
+  onPress: () => void;
+  scrollerRef: RefObject<HTMLDivElement | null>;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      data-continue-arrow
+      onClick={onPress}
+      onWheel={(e) => scrollerRef.current?.scrollBy({ top: e.deltaY })}
+      className={cn(
+        "absolute bottom-3 left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
+        COLUMN_BUTTON,
+        FOCUS_RING
+      )}
+    >
+      <ChevronDown size={15} aria-hidden />
+    </button>
+  );
+}
+const lastPositionCard = (scroller: HTMLElement) => {
+  const cards = scroller.querySelectorAll("[data-position-list] > *");
+  return cards.length ? cards[cards.length - 1] : null;
+};
+const signalsBody = (scroller: HTMLElement) => scroller.querySelector("[data-signals-body]");
+
 /** How far down a "Show positions" press scrolls the column: until the
  *  cards' bottom meets the column's, never past the Positions header's top,
  *  and never past the column's own end. 0 when there is nothing to bring in
@@ -616,6 +671,8 @@ function revealBy(scroller: HTMLElement): number {
 function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElement | null> }) {
   const [open, setOpen] = usePersistedOpen(POSITIONS_OPEN_KEY, false);
   const [inView, setInView] = useState(false);
+  /** Cards still under the column's bottom edge (the chained arrow). */
+  const [more, setMore] = useState(false);
   const revealOnOpen = useRef(false);
 
   const reveal = useCallback(() => {
@@ -643,6 +700,7 @@ function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElem
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const card = scroller.querySelector("[data-position-list] > *");
+        setMore(stillBelow(scroller, lastPositionCard(scroller)) > 1);
         if (!card) {
           setInView(false);
           return;
@@ -674,7 +732,18 @@ function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElem
     return () => cancelAnimationFrame(frame);
   }, [open, reveal]);
 
-  if (open && inView) return null;
+  if (open && inView) {
+    return more ? (
+      <ContinueArrow
+        label="More positions"
+        scrollerRef={scrollerRef}
+        onPress={() => {
+          const scroller = scrollerRef.current;
+          if (scroller) continueDown(scroller, lastPositionCard(scroller));
+        }}
+      />
+    ) : null;
+  }
   return (
     <button
       type="button"
@@ -736,6 +805,8 @@ function SignalsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElemen
   const { enabled } = useMaxAi();
   const [open, setOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
   const [inView, setInView] = useState(false);
+  /** Signals content still under the column's bottom edge (the chained arrow). */
+  const [more, setMore] = useState(false);
   /** px from the frame's bottom to the button's bottom; null = the header is
    *  not on screen in the column, so there is no seam to sit on. */
   const [bottom, setBottom] = useState<number | null>(null);
@@ -770,6 +841,7 @@ function SignalsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElemen
         } else setBottom(null);
         const body = scroller.querySelector<HTMLElement>("[data-signals-body]");
         setInView(body ? body.getBoundingClientRect().bottom <= s.bottom + 1 || signalsRevealBy(scroller) < 1 : false);
+        setMore(stillBelow(scroller, body) > 1);
       });
     };
     read();
@@ -821,7 +893,20 @@ function SignalsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElemen
     };
   }, [open, reveal, scrollerRef]);
 
-  if (!enabled || bottom === null || (open && inView)) return null;
+  if (!enabled) return null;
+  if (open && inView) {
+    return more ? (
+      <ContinueArrow
+        label="More Max AI Signals"
+        scrollerRef={scrollerRef}
+        onPress={() => {
+          const scroller = scrollerRef.current;
+          if (scroller) continueDown(scroller, signalsBody(scroller));
+        }}
+      />
+    ) : null;
+  }
+  if (bottom === null) return null;
   return (
     <button
       type="button"
