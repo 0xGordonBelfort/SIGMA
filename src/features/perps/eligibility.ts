@@ -15,9 +15,11 @@ export function parseRegionGate(v: string | undefined): PerpsRegionGate {
 }
 
 // ── THE FENCE ────────────────────────────────────────────────────────────────
-// THE FOUNDER'S DECISION (2026-11-22), NOT LEGAL ADVICE. US and Ontario come
-// from the venue's own Terms (§1.6, "Restricted Persons"); the rest is a
-// sanctions-practice proposal the founder adopted. Change it here and only here.
+// THE FOUNDER'S DECISION (2026-11-22), NOT LEGAL ADVICE: the fence follows
+// Hyperliquid's Terms as-is, with no list change. §1.6 ("Restricted Persons")
+// names US and Ontario outright; the rest is §1.6(b), the sanctions clause, as
+// read here (comprehensively sanctioned countries and the occupied Ukrainian
+// regions). Change it here and only here.
 //
 // Matching uses Vercel's request headers:
 //   x-vercel-ip-country         ISO 3166-1 alpha-2 ("US", "CA", "UA")

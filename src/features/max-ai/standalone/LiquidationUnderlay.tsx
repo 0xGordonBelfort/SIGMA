@@ -29,8 +29,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChartAdapter } from "../types";
-import type { HeatCluster, LiqRange } from "../core/analysisTypes";
+import type { HeatCluster, LiqExchange, LiqRange } from "../core/analysisTypes";
 import { liquidationTimeframeLabel } from "./LiquidationTools";
+import { exactSize, liquidationLabelText, type LiqSizeUnit } from "./liquidationChart";
+
+export { compactUsd, exactUsd } from "./liquidationChart";
 
 /** What the chart is given to draw: the shared liquidation read's clusters
  *  (null while it is loading or unavailable), whether they are Sigma's own
@@ -41,6 +44,26 @@ export interface ChartLiquidations {
   estimated: boolean;
   range?: LiqRange;
   onRange?: (r: LiqRange) => void;
+  /** What the clusters' sizes are. Absent = US dollars (Sigma's estimate). */
+  unit?: LiqSizeUnit;
+  /** Whose clusters these are when they are not Sigma's: the name and the
+   *  attribution link the popover shows. Absent for the estimate. */
+  source?: { name: string; url?: string } | null;
+  /** What the outside source RECORDED as liquidated over `range`, in US
+   *  dollars — past liquidations, not where the bands sit. Shown in the
+   *  Liquidations dropdown only; absent or null when it did not answer. */
+  recorded?: RecordedLiquidationsRow | null;
+}
+
+/** The dropdown's "Liquidated" row: both sides for one range, and whose. */
+export interface RecordedLiquidationsRow {
+  longUsd: number;
+  shortUsd: number;
+  range: LiqRange;
+  /** The exchange the figure is for (the Signals card's pick): anything but
+   *  "all" is named on the row, so one venue never reads as the market. */
+  exchange: LiqExchange;
+  source: { name: string; url?: string };
 }
 
 const LONG = "#4ade80";
@@ -80,16 +103,25 @@ const MARK_CORNER = { w: 50, h: 34 };
 export interface LiquidationBand {
   id: string;
   side: "long" | "short";
+  /** Where the band is DRAWN, on the chart's own price axis. */
   low: number;
   high: number;
+  /** The price the band is QUOTED at: the source's own edges. The same as
+   *  low/high for Sigma's estimate; an outside map placed on the chart's axis
+   *  (rescaleClustersToChart) keeps the edges it sent, so a figure printed
+   *  beside the source's name is always one the source gave. */
+  quoteLow: number;
+  quoteHigh: number;
   /** MIN_OPACITY for the smallest standing cluster to MAX_OPACITY for the
    *  largest, linear in `usd`. */
   opacity: number;
-  /** The dominant side's notional, USD — the figure the label prints. The
-   *  opacity and the rank read the same figure, so band and label agree. */
+  /** The dominant side's size — the figure the label prints: notional in USD
+   *  for Sigma's estimate, model intensity for an outside map (the chart's
+   *  `unit` says which). The opacity and the rank read the same figure, so
+   *  band and label agree. */
   usd: number;
-  /** Each side's notional at this level, USD; null when the data does not
-   *  report that side (never a guessed 0). */
+  /** Each side's size at this level, in the same unit; null when the data
+   *  does not report that side (never a guessed 0). */
   longUsd: number | null;
   shortUsd: number | null;
   /** The side the label names and the band is coloured for: the larger of the
@@ -123,7 +155,7 @@ export function liquidationBands(clusters: readonly HeatCluster[] | null | undef
     // The model's clusters carry both sides, counted (SidedHeatCluster). A
     // cluster without the pair is one side only: its own figure is `usd` and
     // the other is unknown, which is not the same as nothing.
-    const sided = c as HeatCluster & { longUsd?: unknown; shortUsd?: unknown };
+    const sided = c as HeatCluster & { longUsd?: unknown; shortUsd?: unknown; quoteLow?: unknown; quoteHigh?: unknown };
     const pair = amount(sided.longUsd) !== null && amount(sided.shortUsd) !== null;
     const longUsd = pair ? amount(sided.longUsd) : c.side === "long" ? c.usd : null;
     const shortUsd = pair ? amount(sided.shortUsd) : c.side === "short" ? c.usd : null;
@@ -133,7 +165,11 @@ export function liquidationBands(clusters: readonly HeatCluster[] | null | undef
     // the band sized by the cluster's own side while the label printed the
     // larger opposite side, a faint green band would carry a rose figure.
     const usd = (dominant === "long" ? longUsd : shortUsd) ?? c.usd;
-    return { c, longUsd, shortUsd, dominant, usd };
+    // The quoted edges travel as a pair or not at all.
+    const quoted = finite(sided.quoteLow) && finite(sided.quoteHigh) && sided.quoteLow > 0 && sided.quoteHigh >= sided.quoteLow;
+    const quoteLow = quoted ? (sided.quoteLow as number) : c.low;
+    const quoteHigh = quoted ? (sided.quoteHigh as number) : c.high;
+    return { c, longUsd, shortUsd, dominant, usd, quoteLow, quoteHigh };
   });
   let min = Infinity;
   let max = -Infinity;
@@ -145,10 +181,15 @@ export function liquidationBands(clusters: readonly HeatCluster[] | null | undef
   const edged = new Set([...sized].sort((a, b) => b.usd - a.usd).slice(0, EDGED));
   return sized.map((z, i) => ({
     // The index keeps two rows with one id (possible in outside data) apart.
-    id: `${z.c.side}:${i}:${z.c.low}:${z.c.high}`,
+    // Built from the QUOTED edges, which are the source's own: an outside map
+    // re-placed when the chart's mark moves keeps its ids, so an open popover
+    // is not closed by a mark that moved and nothing else.
+    id: `${z.c.side}:${i}:${z.quoteLow}:${z.quoteHigh}`,
     side: z.c.side,
     low: z.c.low,
     high: z.c.high,
+    quoteLow: z.quoteLow,
+    quoteHigh: z.quoteHigh,
     // One cluster, or all the same size: none is "smaller", so none is faint.
     opacity: span > 0 ? MIN_OPACITY + ((z.usd - min) / span) * (MAX_OPACITY - MIN_OPACITY) : MAX_OPACITY,
     usd: z.usd,
@@ -157,23 +198,6 @@ export function liquidationBands(clusters: readonly HeatCluster[] | null | undef
     dominant: z.dominant,
     edged: edged.has(z),
   }));
-}
-
-/** "$774K", "$1.2M", "$3.4B": whole thousands, one decimal from a million up.
- *  A figure that rounds up to the next unit is written in that unit ("$1.0M",
- *  never "$1000K"; "$1K", never "$1000"). */
-export function compactUsd(usd: number): string {
-  if (!Number.isFinite(usd) || usd < 0) return "—";
-  if (usd >= 999_950_000) return `$${(usd / 1e9).toFixed(1)}B`;
-  if (usd >= 999_500) return `$${(usd / 1e6).toFixed(1)}M`;
-  if (usd >= 999.5) return `$${Math.round(usd / 1e3)}K`;
-  return `$${Math.round(usd)}`;
-}
-
-/** The full figure to the dollar, with thousands separators; "—" for a side
- *  the data does not report. */
-export function exactUsd(usd: number | null): string {
-  return usd === null ? "—" : `$${Math.round(usd).toLocaleString("en-US")}`;
 }
 
 /** A cluster edge as a price: whole dollars from 1,000 up (the edges are band
@@ -186,9 +210,15 @@ function edgePrice(p: number): string {
 export const liquidationPriceRange = (b: Pick<LiquidationBand, "low" | "high">) =>
   `${edgePrice(b.low)} – ${edgePrice(b.high)}`;
 
-/** "est. $774K longs" — the dominant side's figure, "est." while the model. */
-export function liquidationLabel(b: LiquidationBand, estimated: boolean): string {
-  return `${estimated ? "est. " : ""}${compactUsd(b.usd)} ${b.dominant === "long" ? "longs" : "shorts"}`;
+/** The band's price as QUOTED (its source's own edges), never the edges it
+ *  is drawn at on another market's axis. */
+export const liquidationQuotedRange = (b: Pick<LiquidationBand, "quoteLow" | "quoteHigh">) =>
+  liquidationPriceRange({ low: b.quoteLow, high: b.quoteHigh });
+
+/** "est. $774K longs" — the dominant side's figure, "est." while the model;
+ *  no "$" when the figure is an intensity. */
+export function liquidationLabel(b: LiquidationBand, estimated: boolean, unit: LiqSizeUnit = "usd"): string {
+  return liquidationLabelText(b.usd, b.dominant, estimated, unit);
 }
 
 /** The two forms of a band's button. They are set on the element, not through
@@ -221,6 +251,8 @@ export function LiquidationUnderlay({
   clusters,
   estimated = true,
   range,
+  unit = "usd",
+  source = null,
   cornerWidth = 0,
 }: {
   adapter: ChartAdapter | null;
@@ -229,6 +261,10 @@ export function LiquidationUnderlay({
   estimated?: boolean;
   /** The timeframe the clusters were read over, for the popover. */
   range?: LiqRange;
+  /** The sizes' unit: "$" is printed for US dollars only. */
+  unit?: LiqSizeUnit;
+  /** An outside source's name and attribution link, for the popover. */
+  source?: { name: string; url?: string } | null;
   /** Width of the controls in the plot's top-left corner (the two dropdown
    *  triggers). A label in their rows starts to their right. */
   cornerWidth?: number;
@@ -500,8 +536,8 @@ export function LiquidationUnderlay({
     };
     // `pane`: the labels exist only once the pane is known, and they are
     // looked up when this effect starts.
-    // `estimated`: it changes every label's text, and so its width.
-  }, [adapter, bands, cornerWidth, pane, estimated]);
+    // `estimated`, `unit`: they change every label's text, and so its width.
+  }, [adapter, bands, cornerWidth, pane, estimated, unit]);
 
   // The popover is placed in the commit that mounts it, beside its label, so
   // it is never seen at the plot's corner first. No frame is started for it.
@@ -572,7 +608,7 @@ export function LiquidationUnderlay({
               className="pointer-events-none absolute left-0 top-0 z-[4] overflow-hidden"
             >
               {labels.map((b) => {
-                const text = liquidationLabel(b, estimated);
+                const text = liquidationLabel(b, estimated, unit);
                 return (
                   <button
                     key={b.id}
@@ -580,7 +616,7 @@ export function LiquidationUnderlay({
                     data-liquidation-label={b.dominant}
                     data-id={b.id}
                     aria-expanded={open === b.id}
-                    aria-label={`${text}, ${liquidationPriceRange(b)}`}
+                    aria-label={`${text}, ${liquidationQuotedRange(b)}`}
                     onClick={() => setOpen(open === b.id ? null : b.id)}
                     className={`pointer-events-auto absolute flex cursor-pointer items-center whitespace-nowrap rounded px-1 text-[10px] font-bold tabular-nums ${FOCUS}`}
                     style={{
@@ -621,15 +657,36 @@ export function LiquidationUnderlay({
                   </p>
                   <dl className="mt-0.5 grid grid-cols-[auto_auto] gap-x-3 tabular-nums">
                     <dt className="text-[#8b938b]">Price</dt>
-                    <dd className="text-right font-bold text-white">{liquidationPriceRange(shown)}</dd>
+                    <dd className="text-right font-bold text-white">{liquidationQuotedRange(shown)}</dd>
                     <dt style={{ color: LONG }}>Longs</dt>
-                    <dd className="text-right font-bold text-white">{exactUsd(shown.longUsd)}</dd>
+                    <dd className="text-right font-bold text-white">{exactSize(shown.longUsd, unit)}</dd>
                     <dt style={{ color: SHORT }}>Shorts</dt>
-                    <dd className="text-right font-bold text-white">{exactUsd(shown.shortUsd)}</dd>
+                    <dd className="text-right font-bold text-white">{exactSize(shown.shortUsd, unit)}</dd>
                     {timeframe && (
                       <>
                         <dt className="text-[#8b938b]">Timeframe</dt>
                         <dd className="text-right text-white">{timeframe}</dd>
+                      </>
+                    )}
+                    {/* Whose bands these are, when they are not Sigma's: the
+                        attribution the source's terms ask for. */}
+                    {source && (
+                      <>
+                        <dt className="text-[#8b938b]">Source</dt>
+                        <dd className="text-right text-white">
+                          {source.url ? (
+                            <a
+                              href={source.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={`underline decoration-[#8b938b] underline-offset-2 hover:text-[#4ade80] ${FOCUS}`}
+                            >
+                              {source.name}
+                            </a>
+                          ) : (
+                            source.name
+                          )}
+                        </dd>
                       </>
                     )}
                   </dl>

@@ -68,7 +68,7 @@ import { paymasterContext } from "@/lib/gas/policy";
 // hyperEvm keeps the name aligned with our own "hyperevm" slug, which
 // exists precisely because Relay calls a DIFFERENT chain (1337)
 // "hyperliquid". Verified: viem/chains.hyperEvm.id === 999.
-import { base, bsc, mainnet, hyperEvm } from "viem/chains";
+import { arbitrum, arbitrumSepolia, base, bsc, mainnet, hyperEvm } from "viem/chains";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { SOLANA_NETWORK, SOLANA_RPC_URL, SOLANA_WS_URL } from "@/lib/solanaConfig";
 import { createClient } from "@/lib/supabase/client";
@@ -79,6 +79,27 @@ import {
   type SignedTestnetApproval,
   type TestnetApprovalRequest,
 } from "@/features/perps/hl/approvals";
+import {
+  assertTestnetWithdrawTypedData,
+  buildTestnetWithdraw,
+  readTestnetWithdrawable,
+  type SignedTestnetWithdraw,
+} from "@/features/perps/hl/withdraw";
+import {
+  DEPOSIT_SPONSORED,
+  assertDepositCall,
+  assertReceiveAuth,
+  buildDepositCall,
+  buildReceiveAuth,
+  depositMaxFee,
+  fetchForwardFee,
+  unitsToUsd,
+  usdToUnits,
+  verifyRouteOnChain,
+  waitForDepositReceipt,
+} from "@/features/perps/hl/deposit";
+import { buildOnrampRequest } from "@/features/perps/hl/onramp";
+import { PERPS_NETWORK } from "@/features/perps/config";
 import type {
   EvmEoaSendArgs,
   EvmSmartWalletSendArgs,
@@ -109,7 +130,14 @@ type PrivySdk = {
     } | null;
   };
   useWallets?: () => { wallets: PrivyWalletEntry[] };
-  useFundWallet?: () => { fundWallet: (addr?: string) => Promise<void> };
+  /** The ROOT (EVM) on-ramp. Reached ONLY through the perps on-ramp bridge
+   *  (stableFundPerpsWallet), never generically: see the bsc/robinhood
+   *  silent-mainnet-fallback caveat at supportedChains. */
+  useFundWallet?: () => {
+    fundWallet: (args: { address: string; options?: Record<string, unknown> }) => Promise<
+      { status?: string; address?: string } | void
+    >;
+  };
   useConnectWallet?: () => { connectWallet: () => Promise<void> };
   useImportWallet?: () => { importWallet: () => Promise<void> };
   /** EVM send from the embedded EOA. Loose on purpose — see the note above. */
@@ -121,7 +149,7 @@ type PrivySdk = {
         value?: string | number | bigint;
         chainId?: number;
       },
-      opts?: { sponsor?: boolean; address?: string }
+      opts?: { sponsor?: boolean; address?: string; uiOptions?: { showWalletUIs?: boolean } }
     ) => Promise<{ hash: `0x${string}` }>;
   };
   /** EIP-712 signing by the embedded wallet. Reached ONLY through the narrow
@@ -167,6 +195,9 @@ const PRIVY_SOLANA_FUND_CHAIN =
     : SOLANA_NETWORK === "testnet"
       ? "solana:testnet"
       : "solana:devnet";
+// The viem chain objects the perps on-ramp may hand Privy, by id. Only the
+// mainnet deposit's source chain; features/perps/hl/onramp.ts pins which one.
+const ONRAMP_CHAINS: Record<number, typeof arbitrum> = { [arbitrum.id]: arbitrum };
 
 /**
  * The provisioning contract, enforced instead of merely described.
@@ -275,7 +306,25 @@ const PRIVY_CONFIG = {
   // The on-ramp caveat above applies here too: do NOT call fundWallet for
   // robinhood until Privy confirms on-ramp support for 4663, or it may take the
   // same silent mainnet fallback documented for bsc.
-  supportedChains: [base, bsc, mainnet, hyperEvm, robinhoodChain],
+  //
+  // arbitrumSepolia (421614): the perps TEST-network deposit (Circle CCTP into
+  // the tester's own account, features/perps/hl/deposit.ts) signs and sends
+  // there. Test network only; gas is the tester's own unless the runtime flag
+  // NEXT_PUBLIC_SIGMA_PERPS_DEPOSIT_SPONSORED asks Privy to sponsor it.
+  //
+  // arbitrum (42161): the perps MAINNET deposit's source chain and the card /
+  // Apple Pay on-ramp's chain (features/perps/hl/onramp.ts). Declared only
+  // when config.ts PERPS_NETWORK is "mainnet" — pinned to "testnet" today, so
+  // it is absent from this list until that pin is lifted.
+  supportedChains: [
+    base,
+    bsc,
+    mainnet,
+    hyperEvm,
+    robinhoodChain,
+    arbitrumSepolia,
+    ...(PERPS_NETWORK === "mainnet" ? [arbitrum] : []),
+  ],
   defaultChain: base,
 
   // ── SOLANA RPC — REQUIRED BEFORE ANYTHING CAN BE SIGNED ──
@@ -394,6 +443,15 @@ function SnapshotPublisher({
   const { fundWallet: solanaFundWallet } = useSolanaFundWalletHook();
   const { importWallet } = useImportWalletHook();
   const { connectWallet } = useConnectWalletHook();
+  // The ROOT (EVM) on-ramp, held for the perps on-ramp bridge ONLY.
+  const useEvmFundWalletHook =
+    sdk.useFundWallet ??
+    (() => ({
+      fundWallet: async () => {
+        throw new Error("EVM_FUND_UNAVAILABLE — SDK has no useFundWallet");
+      },
+    }));
+  const { fundWallet: evmFundWallet } = useEvmFundWalletHook();
 
   // ── WHERE THE WALLETS ACTUALLY ARE ──
   //
@@ -459,8 +517,8 @@ function SnapshotPublisher({
   // across renders, so route them through stable wrappers — otherwise
   // every render would look like "new data" below and republishing
   // would re-render us in a loop.
-  const actionsRef = useRef({ solanaFundWallet, importWallet, connectWallet });
-  actionsRef.current = { solanaFundWallet, importWallet, connectWallet };
+  const actionsRef = useRef({ solanaFundWallet, evmFundWallet, importWallet, connectWallet });
+  actionsRef.current = { solanaFundWallet, evmFundWallet, importWallet, connectWallet };
   const solanaAddrRef = useRef<string | null>(null);
   solanaAddrRef.current = solanaWallets?.[0]?.address ?? null;
   // Solana on-ramp ONLY. This used to call the root (EVM) useFundWallet with a
@@ -658,6 +716,137 @@ function SnapshotPublisher({
     []
   );
 
+  /** The embedded EOA (never a connected or smart wallet) for `address`. */
+  const embeddedEvm = (address: string, what: string) => {
+    const master = address.toLowerCase();
+    const embedded = (signRef.current.wallets ?? []).find(
+      (w) =>
+        w.address.toLowerCase() === master &&
+        (w.walletClientType === "privy" || w.walletClientType === "privy-v2")
+    );
+    if (!embedded) {
+      throw new Error(`EVM_EMBEDDED_WALLET_NOT_FOUND — only the embedded wallet can ${what}`);
+    }
+    return { master, embedded };
+  };
+
+  // PERPS TEST-NETWORK WITHDRAW — a sibling of the approval bridge, never an
+  // overload of it: each refuses the other's primary type. The caller names
+  // only an amount. The destination is the signing embedded wallet itself;
+  // `withdrawable` is re-read from the test network right here, just before
+  // the wallet is asked; the typed data is built and asserted
+  // (features/perps/hl/withdraw.ts), signed with Privy's confirmation modal
+  // ON (money movement), and the signature must recover to that wallet.
+  const stableSignHyperliquidTestnetWithdraw = useCallback(
+    async ({ address, amount }: { address: string; amount: string }): Promise<SignedTestnetWithdraw> => {
+      const { master, embedded } = embeddedEvm(address, "withdraw");
+      const withdrawable = await readTestnetWithdrawable(master);
+      const { action, typedData } = buildTestnetWithdraw({ amount }, master, withdrawable);
+      assertTestnetWithdrawTypedData(typedData, { signer: master, withdrawable, action });
+      const { signature } = await signRef.current.evmSignTyped(typedData, {
+        address: embedded.address,
+        uiOptions: { showWalletUIs: true },
+      });
+      return {
+        action,
+        signature: await checkedSignature(typedData, signature, master),
+        nonce: action.time,
+      };
+    },
+    []
+  );
+
+  // PERPS TEST-NETWORK DEPOSIT (Circle CCTP, Arbitrum Sepolia → the tester's
+  // own PERPS account). Two confirmations, modal ON for both: the
+  // ReceiveWithAuthorization, then the extension call. The route is checked on
+  // chain first, every byte of the call is decoded and compared with the
+  // pinned forwarder / domain / hook data before the send
+  // (features/perps/hl/deposit.ts). Sponsorship is the runtime flag only.
+  // `shownMaxFeeUnits` is the fee the sheet displayed for this amount: the fee
+  // is re-read here and the deposit is refused when it has gone up, so the
+  // signed maxFee never exceeds what the tester saw. The hash is returned
+  // only after its receipt succeeds on the source chain.
+  const stableDepositPerpsTestnet = useCallback(
+    async ({
+      address,
+      amount,
+      shownMaxFeeUnits,
+    }: {
+      address: string;
+      amount: string;
+      shownMaxFeeUnits: bigint;
+    }): Promise<`0x${string}`> => {
+      const { master, embedded } = embeddedEvm(address, "deposit");
+      const units = usdToUnits(amount);
+      if (units === null) throw new Error("Refused to deposit: the amount is not a plain dollar figure.");
+      if (typeof shownMaxFeeUnits !== "bigint" || shownMaxFeeUnits < 0n) {
+        throw new Error("Refused to deposit: the fee shown is not known.");
+      }
+      await verifyRouteOnChain();
+      const fee = depositMaxFee(units, await fetchForwardFee());
+      if (fee > shownMaxFeeUnits) {
+        throw new Error(`Refused to deposit: the fee went up to $${unitsToUsd(fee)}. Check the new figures and deposit again.`);
+      }
+      const auth = buildReceiveAuth(master, units);
+      assertReceiveAuth(auth, master, units);
+      const { signature } = await signRef.current.evmSignTyped(auth, {
+        address: embedded.address,
+        uiOptions: { showWalletUIs: true },
+      });
+      const sig = await checkedSignature(auth, signature, master);
+      const call = buildDepositCall(auth.message, sig, fee);
+      assertDepositCall(call, master, units);
+      const { hash } = await signRef.current.sendEvmTx(
+        { to: call.to, data: call.data, value: "0x0", chainId: call.chainId },
+        { address: embedded.address, sponsor: DEPOSIT_SPONSORED, uiOptions: { showWalletUIs: true } }
+      );
+      await waitForDepositReceipt(hash);
+      return hash;
+    },
+    []
+  );
+
+  // PERPS ON-RAMP (card / Apple Pay) — a sibling of the Solana fundWallet
+  // above, never an overload of it. Opens Privy's EVM funding screen for
+  // dollars (USDC) on the perps deposit's source chain, into the user's OWN
+  // embedded EVM wallet. The destination is resolved from the wallet list in
+  // buildOnrampRequest (features/perps/hl/onramp.ts), never taken from the
+  // caller; it refuses the test network (Privy offers no card methods there),
+  // any chain but the pinned one (no silent mainnet fallback) and a foreign
+  // address. The funds then wait in the wallet for the Deposit to move them.
+  const stableFundPerpsWallet = useCallback(
+    async ({
+      expected,
+      chainId,
+      amount,
+    }: {
+      expected: string;
+      chainId: number;
+      amount: string;
+    }): Promise<{ status: "completed" | "cancelled" }> => {
+      const req = buildOnrampRequest({
+        wallets: signRef.current.wallets ?? [],
+        expected,
+        chainId,
+        amount,
+      });
+      const chain = ONRAMP_CHAINS[req.chainId];
+      if (!chain || chain.id !== req.chainId) throw new Error("Refused to fund: that chain is not the pinned one.");
+      const { embedded } = embeddedEvm(req.address, "be funded");
+      const result = await actionsRef.current.evmFundWallet({
+        address: embedded.address,
+        options: {
+          chain,
+          asset: req.asset,
+          amount: req.amount,
+          defaultFundingMethod: "card",
+        },
+      });
+      return { status: result && result.status === "completed" ? "completed" : "cancelled" };
+    },
+    []
+  );
+
   const stableSendEvmSmartWalletTransaction = useCallback(
     async ({
       evmChainId,
@@ -733,6 +922,9 @@ function SnapshotPublisher({
       sendEvmSmartWalletTransaction: stableSendEvmSmartWalletTransaction,
       sendEvmEoaTransaction: stableSendEvmEoaTransaction,
       signHyperliquidTestnetApproval: stableSignHyperliquidTestnetApproval,
+      signHyperliquidTestnetWithdraw: stableSignHyperliquidTestnetWithdraw,
+      depositPerpsTestnet: stableDepositPerpsTestnet,
+      fundPerpsWallet: stableFundPerpsWallet,
       smartWalletReady: !!smartWalletClient,
     });
   });

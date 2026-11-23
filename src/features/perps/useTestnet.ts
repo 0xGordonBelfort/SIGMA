@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { PERPS_TESTNET_EXECUTION } from "./config";
 import { MAX_LEVERAGE } from "./hl/exec";
+import type { ForwardFeeQuote } from "./hl/deposit";
 
 /** The slider's ceiling, whatever a market allows: the execution core's own
  *  MAX_LEVERAGE (hl/exec.ts), which both send paths enforce. */
@@ -171,6 +172,32 @@ export interface TesterControls {
    *  nothing newer to say (the region fence: "Trading isn't available in
    *  your region."). Null otherwise. */
   notice?: string | null;
+  /** Deposit and withdraw on the tester's own TEST-network account. */
+  funds?: TesterFunds;
+}
+
+/** What the deposit sheet reads before it lets a deposit go: the wallet's
+ *  dollars and test gas on the source chain, and the forwarding fee. */
+export interface DepositQuote {
+  gasWei: bigint;
+  usdcUnits: bigint;
+  /** Circle's fee row; the fee for an amount is depositMaxFee(units, fee). */
+  fee: ForwardFeeQuote;
+  sponsored: boolean;
+}
+
+export interface TesterFunds {
+  /** Withdraw `amount` dollars to the tester's own wallet. Never throws. */
+  withdraw: (amount: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Deposit `amount` dollars into the tester's own perps account, refused
+   *  when the live fee is above `shownMaxFeeUnits` (the fee displayed).
+   *  Never throws. */
+  deposit: (amount: string, shownMaxFeeUnits: bigint) => Promise<{ ok: boolean; error?: string }>;
+  /** Throws when the source chain cannot be read. */
+  readDeposit: () => Promise<DepositQuote>;
+  /** Card / Apple Pay for `amount` dollars into the tester's own wallet on
+   *  the deposit's source chain (mainnet only; hl/onramp.ts). Never throws. */
+  buyWithCard: (amount: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 /** What the Perps UI reads, from whichever source is active. */

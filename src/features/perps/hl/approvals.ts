@@ -63,8 +63,8 @@ export interface SignedTestnetApproval {
   nonce: number;
 }
 
-const ZERO = "0x0000000000000000000000000000000000000000";
-const DOMAIN_TYPES = [
+export const ZERO = "0x0000000000000000000000000000000000000000";
+export const DOMAIN_TYPES = [
   { name: "name", type: "string" },
   { name: "version", type: "string" },
   { name: "chainId", type: "uint256" },
@@ -91,7 +91,7 @@ type PrimaryType = keyof typeof PRIMARY;
 const DAY = 86_400_000;
 /** The venue's own ceiling on an agent's valid_until. */
 const MAX_AGENT_DAYS = 180;
-const SIG_CHAIN = Number.parseInt(PERPS_SIGNATURE_CHAIN_ID, 16);
+export const SIG_CHAIN = Number.parseInt(PERPS_SIGNATURE_CHAIN_ID, 16);
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 
 const refuse = (why: string): never => {
@@ -173,7 +173,7 @@ function typedDataFor(action: ApprovalAction): TestnetApprovalTypedData {
   };
 }
 
-const sameFields = (got: unknown, want: readonly { name: string; type: string }[]) =>
+export const sameFields = (got: unknown, want: readonly { name: string; type: string }[]) =>
   Array.isArray(got) &&
   got.length === want.length &&
   got.every(
@@ -185,7 +185,7 @@ const sameFields = (got: unknown, want: readonly { name: string; type: string }[
       (f as { type?: unknown }).type === want[i].type
   );
 
-const exactKeys = (o: object, keys: string[]) => {
+export const exactKeys = (o: object, keys: string[]) => {
   const got = Object.keys(o).sort();
   const want = [...keys].sort();
   return got.length === want.length && got.every((k, i) => k === want[i]);
@@ -273,7 +273,7 @@ export function assertTestnetApprovalTypedData(
 /** Splits a 65-byte signature and checks it recovers to `signer` — so only a
  *  plain key (the embedded EOA, never a smart wallet) can pass. */
 export async function checkedSignature(
-  typedData: TestnetApprovalTypedData,
+  typedData: Pick<TestnetApprovalTypedData, "domain" | "types"> & { primaryType: string; message: object },
   signature: string,
   signer: string
 ): Promise<SignedTestnetApproval["signature"]> {
@@ -282,7 +282,7 @@ export async function checkedSignature(
     domain: typedData.domain,
     types: typedData.types,
     primaryType: typedData.primaryType,
-    message: typedData.message,
+    message: typedData.message as Record<string, unknown>,
     signature: signature as `0x${string}`,
   });
   if (recovered.toLowerCase() !== signer.toLowerCase()) refuse("the signature is not from this wallet.");

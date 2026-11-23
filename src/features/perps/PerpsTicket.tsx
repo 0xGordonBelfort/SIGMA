@@ -100,7 +100,7 @@
 // User-facing copy here never names the venue; it does say "test network".
 // Surfaces are the house ones, the same as the rest of the tab
 // (columnTheme.ts).
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, TriangleAlert, Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { PILL_OFF } from "@/features/max-ai/tokens";
@@ -116,6 +116,7 @@ import {
 } from "@/features/max-ai/core/riskCheck";
 import type { Book, PerpMarket } from "./hl/client";
 import { AccountMenu } from "./AccountMenu";
+import { FundsSheet } from "./FundsSheet";
 import { LeverageSlider } from "./LeverageSlider";
 import type { Testnet } from "./useTestnet";
 import { pathForTicket, readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
@@ -138,7 +139,7 @@ import {
 } from "./SidebarSection";
 import { MaxAiTopRow } from "./MaxAiAdvanced";
 import { PLACE_ORDER_GREEN } from "./columnTheme";
-import { QUICK_BUY_MAX_USD, QuickBuyButton, useQuickBuy } from "./QuickBuy";
+import { QuickBuyButton, useQuickBuy } from "./QuickBuy";
 
 export interface TicketFields {
   side: "buy" | "sell";
@@ -624,7 +625,8 @@ export function PerpsTicket({
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   // A signed-in tester's own account (testnet.tester) may not be ready to
   // trade yet. Then the Place Order slot holds the ONE control that moves it
-  // on — "Sign in" or "Activate Trading" (also after an expiry; founder,
+  // on — "Sign in", "Deposit" (no funds in the account yet; it opens the
+  // Deposit sheet) or "Activate Trading" (also after an expiry; founder,
   // 2026-11-22) — and otherwise Place Order stays, disabled. Once the
   // approvals are signed the slot is Place Order again. Nothing else changes, and no caption is added.
   const tester = testnet.tester;
@@ -633,7 +635,9 @@ export function PerpsTicket({
       ? null
       : tester.status === "needs-sign-in"
         ? ({ label: "Sign in", run: "sign-in" } as const)
-        : tester.status === "needs-enable"
+        : tester.status === "needs-funding" && tester.funds
+          ? ({ label: "Deposit", run: "deposit" } as const)
+          : tester.status === "needs-enable"
           ? ({ label: "Activate Trading", run: "enable" } as const)
           : tester.status === "expired"
             ? ({ label: "Activate Trading", run: "enable" } as const)
@@ -642,10 +646,17 @@ export function PerpsTicket({
               : null;
   // Its own lock: one press asks the wallet once.
   const gateLock = useRef(false);
+  // "Deposit" opens the Deposit sheet; the wallet is asked from there.
+  const [depositOpen, setDepositOpen] = useState(false);
+  const closeDeposit = useCallback(() => setDepositOpen(false), []);
   const pressGate = async () => {
     if (!tester || !gate || gate.run == null || gateLock.current) return;
     if (gate.run === "sign-in") {
       tester.signIn();
+      return;
+    }
+    if (gate.run === "deposit") {
+      setDepositOpen(true);
       return;
     }
     gateLock.current = true;
@@ -739,7 +750,7 @@ export function PerpsTicket({
   // which passes the chip's size as `sizeOverride` because the ticket's own
   // size field has not re-rendered yet. It re-checks every guard itself rather
   // than trusting a button's disabled attribute, and an override must also be
-  // a positive size within the per-order cap and round to a real order on
+  // a finite size above zero (no maximum) and round to a real order on
   // this ticket (so a limit ticket with no valid price sends nothing).
   const trade = async (sizeOverride?: number) => {
     if (sendLock.current) return;
@@ -749,7 +760,7 @@ export function PerpsTicket({
       if (!ready || draft.size == null) return;
       sizeUsd = draft.size;
     } else {
-      if (!Number.isFinite(sizeOverride) || sizeOverride <= 0 || sizeOverride > QUICK_BUY_MAX_USD) return;
+      if (!Number.isFinite(sizeOverride) || sizeOverride <= 0) return;
       if (px == null || entry == null) return;
       const rounded = roundSize(sizeOverride / entry, market.szDecimals);
       if (!(rounded > 0)) return;
@@ -963,6 +974,7 @@ export function PerpsTicket({
           checks or the score disables or delays Place Order.
           The wrapper around this row and the chips only groups the two
           things that can send; it has no handlers. */}
+      {depositOpen && <FundsSheet testnet={testnet} mode="deposit" onClose={closeDeposit} />}
       <div className="mt-2 lg:[@media(max-height:860px)]:mt-1" data-senders>
       <div className="flex items-center gap-2">
         {gate ? (

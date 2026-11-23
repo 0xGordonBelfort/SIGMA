@@ -166,6 +166,8 @@ export function ChartStage({
                 clusters={clusters}
                 estimated={liquidations?.estimated ?? true}
                 range={liquidations?.range}
+                unit={liquidations?.unit}
+                source={liquidations?.source}
                 cornerWidth={TOOLS_CORNER_WIDE_W}
               />
             ) : null
@@ -190,6 +192,7 @@ export function ChartStage({
               estimated={liquidations.estimated}
               range={liquidations.range}
               onRange={liquidations.onRange}
+              recorded={liquidations.recorded}
             />
           </div>
         ) : (

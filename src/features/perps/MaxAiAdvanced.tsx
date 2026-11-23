@@ -1076,7 +1076,7 @@ export function MaxAiSections({
   // when. The shared AnalysisInput type does not list those three yet, so
   // they are read through this wider view; each is optional here, and the
   // card draws no status line for one that is absent.
-  const liq: (typeof heat & { totals?: LiqTotals; heatmap?: LiqFreshness; perExchange?: boolean }) | undefined = heat;
+  const liq: (typeof heat & { totals?: LiqTotals; recorded?: LiqTotals | null; heatmap?: LiqFreshness; perExchange?: boolean }) | undefined = heat;
 
   return (
     <div className={cn("min-w-0", className)}>
@@ -1129,6 +1129,7 @@ export function MaxAiSections({
             source={heat.source}
             extras={heat.extras}
             totals={liq?.totals}
+            recorded={liq?.recorded ?? null}
             heatmap={liq?.heatmap}
             perExchange={liq?.perExchange}
             symbol={symbol}

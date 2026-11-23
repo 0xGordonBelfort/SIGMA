@@ -109,13 +109,14 @@ import { detectPatterns } from "@/features/max-ai/core/patterns";
 import { useMacro } from "@/features/max-ai/macro/useMacro";
 import { INTERVAL_MS } from "./hl/client";
 import { Disclaimer } from "@/features/max-ai/core/MaxAiToggle";
-import type { MacroFeed } from "@/features/max-ai/core/analysisTypes";
+import type { LiqExchange, LiqTotals, MacroFeed } from "@/features/max-ai/core/analysisTypes";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
+import { chooseChartClusters, holdChartMark } from "@/features/max-ai/standalone/liquidationChart";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
-import { useBook, useCandles, useContextStale, useMainnetMarketContext, usePerpMarkets } from "./hooks";
+import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
 import { ExpandBookButton, OrderBook } from "./OrderBook";
 import {
@@ -742,11 +743,10 @@ export function PerpsTab({
   );
   const inRail = marketListInShell && railMounted;
   useEffect(() => (inRail ? registerPerpsShell() : undefined), [inRail]);
-  const { markets, state: marketsState, retry: retryMarkets, fetchedAt: marketsAt, failed: marketsFailed } = usePerpMarkets();
-  // The strip's mark and 24h change are from the test network's polled
-  // market context. When that has stopped answering they are still the last
-  // ones read, so they are muted and tagged rather than left looking live.
-  const contextStale = useContextStale(marketsAt, marketsFailed);
+  // The test network's market list: the rail, the chart's market and the
+  // ticket's size rules. The strip's figures are NOT read from it (mainnet's,
+  // see stripLead), so its staleness has no tag on the strip.
+  const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
   const [coin, setCoin] = useState<string | null>(null);
   // The selected timeframe is not stored (it never was): a reload starts on
   // 1h, LIVE included.
@@ -814,8 +814,9 @@ export function PerpsTab({
   }, []);
 
   const market = markets.find((m) => m.coin === coin) ?? null;
-  // The strip's four market cells are MAINNET's figures (read-only public
-  // info), matched by coin name. Everything else here is the test network.
+  // The whole strip (the big price, the 24h change and the four market cells)
+  // is MAINNET's figures (read-only public info), matched by coin name.
+  // Everything else here, execution pricing included, is the test network.
   const { ctx: mainnetCtx, stale: mainnetStale } = useMainnetMarketContext(coin);
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval);
   const book = useBook(coin);
@@ -925,32 +926,33 @@ export function PerpsTab({
   const stripLead = (
     <div className="flex shrink-0 items-baseline gap-2.5">
       <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>
-      {/* The mark and the 24h change are from the test network's polled
-          reply: when that reply is a kept one they are muted, so the strip's
-          largest figure does not go on reading as live. */}
-      <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", contextStale && "text-[#8b938b]")}>
-        {fmtPrice(market?.markPx)}
+      {/* The mark and the 24h change are MAINNET's (founder, 2026-11-22),
+          read-only, from the same metaAndAssetCtxs reply as the four cells:
+          no extra request. A coin mainnet does not list or a missing field
+          is "—", never a test-network figure. The chart, the order book and
+          every price the ticket sends stay on the test network. When the
+          mainnet read is a kept one they are muted, so the strip's largest
+          figure does not go on reading as live. */}
+      <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", mainnetStale && "text-[#8b938b]")}>
+        {fmtPrice(mainnetCtx?.markPx)}
       </span>
       <span
         className={cn(
           "text-[12px] font-bold tabular-nums",
-          !market?.change24h || contextStale
+          !mainnetCtx?.change24h || mainnetStale
             ? "text-[#8b938b]"
-            : market.change24h > 0
+            : mainnetCtx.change24h > 0
               ? "text-[#4ade80]"
               : "text-[#f87171]"
         )}
       >
-        {formatPct(market?.change24h)}
+        {formatPct(mainnetCtx?.change24h)}
       </span>
       {/* Under the grid's breakpoint the market figures are one line that
           can scroll sideways, where a tag at its end could sit off screen.
           There it closes this line instead, which never scrolls. From the
-          breakpoint up it is here only for the test-network read (the mark
-          and change on this line); mainnet's own tag is in the cells. */}
-      {(contextStale || mainnetStale) && (
-        <StaleTag className={cn("ml-auto text-[10px] lg:ml-0", !contextStale && "lg:hidden")} />
-      )}
+          breakpoint up mainnet's tag is in the cells. */}
+      {mainnetStale && <StaleTag className="ml-auto text-[10px] lg:ml-0 lg:hidden" />}
     </div>
   );
   // Each of the four is mainnet's figure for this coin (oracle price, 24h
@@ -1516,23 +1518,75 @@ function TicketStack({
   // range. Null while the read is loading or unavailable; a stale read keeps
   // its last clusters, as the Signals card does.
   //
-  // WHICH clusters: the ones on THIS chart's prices. The read's `heat` becomes
-  // an outside source's map the moment that source answers, and that map is
-  // on real-market prices with its sides decided against the real-market
-  // mark; laid on this chart's axis the bands would sit at prices that are
-  // not the chart's, and a long band could land above the price. The bands
-  // carry no label to say so, so they take an outside map only when its
-  // network is the chart's own; otherwise Sigma's own model for this market
-  // (`estimate`, the same on every path of the read) under "(est.)".
+  // WHICH clusters: CoinGlass's when it answers, Sigma's estimate otherwise.
+  // The read's `heat` becomes CoinGlass's map the moment it answers, and that
+  // map is on real-market prices with its sides decided against the
+  // real-market mark (`heat.markPx`, the newest close in CoinGlass's own
+  // reply). Laid on this chart's axis as they are, the bands would sit at
+  // prices that are not the chart's and a long band could land above price.
+  // So each cluster is placed at the SAME PERCENT DISTANCE from the chart's
+  // mark (rescaleClustersToChart, which also holds every standing band to its
+  // side of the mark). The chart's mark is the one Sigma's estimate is sided
+  // against, or the market's own before the estimate has one. When CoinGlass
+  // has nothing (no key, a plan without the heatmap, a range it does not
+  // serve, a failure) the bands are Sigma's own model for this market
+  // (`estimate`, the same on every path of the read) under "(est.)". The
+  // sizes then change unit: CoinGlass's are model intensity, printed with no
+  // "$", and the popover names CoinGlass with its attribution link.
   const heatRead = analysis.analysis.heat;
-  const liqOutside = heatRead?.source?.kind === "coinglass" && heatRead.source.network === CHART_NETWORK;
-  const liqClusters = (liqOutside ? heatRead?.heat?.clusters : heatRead?.estimate?.heat?.clusters) ?? null;
+  const outsideHeat = heatRead?.source?.kind === "coinglass" ? (heatRead.heat ?? null) : null;
+  const outsideNetwork = heatRead?.source?.network;
+  const outsideUrl = heatRead?.source?.kind === "coinglass" ? heatRead.source.url : undefined;
+  // The market's mark is HELD (holdChartMark: it follows only past the
+  // estimate's own drift) — it changes on every poll, and every change would
+  // re-place every band.
+  const [heldMark, setHeldMark] = useState(market.markPx);
+  const fallbackMark = holdChartMark(heldMark, market.markPx);
+  if (fallbackMark !== heldMark) setHeldMark(fallbackMark);
+  const chartMark = heatRead?.estimate?.heat?.markPx ?? fallbackMark;
+  const estimateClusters = heatRead?.estimate?.heat?.clusters ?? null;
+  const chosen = useMemo(
+    () =>
+      chooseChartClusters({
+        outside:
+          outsideHeat !== null && outsideNetwork !== undefined
+            ? { clusters: outsideHeat.clusters, markPx: outsideHeat.markPx, network: outsideNetwork }
+            : null,
+        chartNetwork: CHART_NETWORK,
+        chartMark,
+        estimate: estimateClusters,
+      }),
+    [outsideHeat, outsideNetwork, chartMark, estimateClusters]
+  );
+  const liqOutside = chosen.outside;
+  const liqClusters = chosen.clusters;
   const liqEstimated = !liqOutside;
+  const liqUnit = chosen.unit;
+  const liqSource = useMemo(
+    () => (liqOutside ? { name: "CoinGlass", url: outsideUrl } : null),
+    [liqOutside, outsideUrl]
+  );
   // The range goes up with them, and its setter: the chart's Liquidations
   // dropdown sets the SAME range the Signals card's pills set, on this one
   // read. There is no second range to drift from it.
   const liqRange = heatRead?.range;
   const liqOnRange = heatRead?.onRange;
+  // What CoinGlass RECORDED as liquidated over the same range (US dollars,
+  // past positions): the dropdown's "Liquidated" row. Only a current answer
+  // for this very range; the bands above stay whatever they are.
+  const rec = (heatRead as { recorded?: LiqTotals | null } | undefined)?.recorded ?? null;
+  const recExchange = (heatRead as { exchange?: LiqExchange } | undefined)?.exchange;
+  const recLong = rec !== null && !rec.stale && rec.window === liqRange ? rec.longUsd : null;
+  const recShort = rec !== null && !rec.stale && rec.window === liqRange ? rec.shortUsd : null;
+  const recUrl = rec?.url;
+  const recSource = rec?.source.label;
+  const liqRecorded = useMemo(
+    () =>
+      recLong !== null && recShort !== null && liqRange !== undefined && recSource !== undefined && recExchange !== undefined
+        ? { longUsd: recLong, shortUsd: recShort, range: liqRange, exchange: recExchange, source: { name: recSource, url: recUrl } }
+        : null,
+    [recLong, recShort, liqRange, recExchange, recSource, recUrl]
+  );
   const coinOfRead = market.coin;
   useEffect(() => {
     onLiquidations({
@@ -1541,8 +1595,11 @@ function TicketStack({
       estimated: liqEstimated,
       range: liqRange,
       onRange: liqOnRange,
+      unit: liqUnit,
+      source: liqSource,
+      recorded: liqRecorded,
     });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange]);
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise

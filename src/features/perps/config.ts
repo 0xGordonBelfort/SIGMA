@@ -24,6 +24,20 @@ export const HL_ENDPOINTS = {
   ws: "wss://api.hyperliquid-testnet.xyz/ws",
 } as const;
 
+/** The venue's TEST-network faucet: mock dollars credited straight to the
+ *  perps account. Testnets only — shown in the admin Beta Whitelist tab only
+ *  (testers cannot use it: see below). Per the venue's docs it
+ *  serves only addresses that have deposited on MAINNET with the same
+ *  address, so a fresh Sigma wallet is refused there. Null off the test
+ *  network. */
+export const PERPS_TESTNET_FAUCET_URL: string | null =
+  PERPS_NETWORK === "testnet" ? "https://app.hyperliquid-testnet.xyz/drip" : null;
+
+/** Circle's faucet: test dollars on Arbitrum Sepolia for any address, which
+ *  the perps Deposit (hl/deposit.ts) then moves in. The testers' "Get test
+ *  funds" link in the funding sheet (test network only) and the admin tab. */
+export const CIRCLE_TESTNET_FAUCET_URL = "https://faucet.circle.com/";
+
 /** Mainnet's PUBLIC info endpoint, for READ-ONLY market figures (the strip's
  *  oracle, 24h volume, open interest and funding). Nothing that signs, sends
  *  or could place an order may use this: execution stays on HL_ENDPOINTS,
@@ -79,8 +93,10 @@ export const PERPS_SIGNATURE_CHAINS = {
 /** The chain id the tester's embedded wallet signs approveAgent and
  *  approveBuilderFee under (the EIP-712 domain chainId and the action's
  *  signatureChainId). ONE constant; the signing bridge (hl/approvals.ts)
- *  refuses any other. Whether the venue's test network accepts 0x2105 has not
- *  been tried live yet. IF PRIVY REFUSES TO SIGN UNDER BASE, switch this one
+ *  refuses any other. The test network ACCEPTS 0x2105: a withdraw3 signed
+ *  under it was taken live on 2026-11-22 (scripts/perps-withdraw-e2e.ts, the
+ *  throwaway account; ledger hash 0x642ce68e…). The withdraw signs under the
+ *  same constant. IF PRIVY REFUSES TO SIGN UNDER BASE, switch this one
  *  line to PERPS_SIGNATURE_CHAINS.arbitrumSepolia — nothing else changes. */
 export const PERPS_SIGNATURE_CHAIN_ID = PERPS_SIGNATURE_CHAINS.base;
 /** How long a tester's agent stays approved. The venue allows up to 180 days. */
