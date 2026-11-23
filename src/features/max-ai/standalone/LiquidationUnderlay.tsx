@@ -47,6 +47,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import type { ChartAdapter } from "../types";
 import type { HeatCluster, LiqExchange, LiqRange } from "../core/analysisTypes";
+import type { LiqDataMode } from "../liquidations/sampleMode";
 import { liquidationTimeframeLabel } from "./LiquidationTools";
 import {
   exactSize,
@@ -95,6 +96,11 @@ export interface ChartLiquidations {
    *  (chooseChartClusters). Set: the layer is drawn as cells across time
    *  instead of full-width bands. Absent/null (Sigma's estimate): bands. */
   grid?: ChartHeatGrid | null;
+  /** The page's one Real / Sample choice for the heatmap and its setter, for
+   *  the dropdown's Data row. "sample" also puts a "Sample" tag on the chip.
+   *  Without a setter the row is not drawn. */
+  dataMode?: LiqDataMode;
+  onDataMode?: (m: LiqDataMode) => void;
 }
 
 /** The dropdown's "Liquidated" row: both sides for one range, and whose. */

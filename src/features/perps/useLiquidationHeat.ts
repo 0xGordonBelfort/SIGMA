@@ -37,6 +37,15 @@ import {
 } from "@/features/max-ai/core/analysisTypes";
 import type { MarginTier } from "@/features/max-ai/core/liquidation";
 import { HEAT_CANDLES, buildLiquidationHeat } from "@/features/max-ai/core/liquidationHeat";
+import {
+  DEFAULT_LIQ_DATA_MODE,
+  SAMPLE_QUERY_PARAM,
+  SAMPLE_QUERY_VALUE,
+  isLiqDataMode,
+  liqRemoteKey,
+  pageAsksForSample,
+  type LiqDataMode,
+} from "@/features/max-ai/liquidations/sampleMode";
 import { fetchCandles, fetchMarginTiers, type PerpMarket } from "./hl/client";
 import { useMarketContextStale } from "./hooks";
 
@@ -91,6 +100,13 @@ const isRange = (v: unknown): v is LiqRange => LIQ_RANGES.some((r) => r.id === v
 const isExchange = (v: unknown): v is LiqExchange => LIQ_EXCHANGES.some((e) => e.id === v);
 const rangeStore = choiceStore<LiqRange>("maxai:liq-heat-range", "24h", isRange);
 const exchangeStore = choiceStore<LiqExchange>("maxai:liq-exchange", "all", isExchange);
+/** The heatmap's data: "real" (the default, for everyone) or "sample" (the
+ *  documented-shape fixture around the current price — heatmapSample.ts).
+ *  Shared page state like the range and the exchange: the chart's Data
+ *  switch sets it, every reader follows. */
+const dataModeStore = choiceStore<LiqDataMode>("maxai:liq-data", DEFAULT_LIQ_DATA_MODE, isLiqDataMode);
+/** The page shortcut (?liqPreview=heatmap) is applied once per page load. */
+let pageShortcutApplied = false;
 
 // ── The outside source ───────────────────────────────────────────────────────
 const ESTIMATE_LABEL = "Sigma estimate · test-network data";
@@ -148,7 +164,9 @@ const SIGMA_ESTIMATE = { id: "sigma-estimate", label: "Sigma estimate" } as cons
  *  map says so (the same words the route's `source.label` uses). Without it
  *  "$3.1M longs" reads as an estimate of the real market. */
 const MODEL_SOURCE = { id: SIGMA_ESTIMATE.id, label: ESTIMATE_LABEL } as const;
-const remoteKey = (coin: string, exchange: LiqExchange, range: LiqRange) => `${coin}|${exchange}|${range}`;
+/** The data mode is part of the key (liqRemoteKey): a sample answer is never
+ *  shown to a Real selection, nor a real one under Sample. */
+const remoteKey = (coin: string, exchange: LiqExchange, range: LiqRange, mode: LiqDataMode) => liqRemoteKey(coin, exchange, range, mode);
 /** CoinGlass's heatmap is cached a minute server-side; asking more often
  *  would only return the same reply. */
 const REMOTE_REFRESH_MS = 60_000;
@@ -163,6 +181,7 @@ const REMOTE_RETRY_MS = 5_000;
 const REMOTE_RETRIES = 2;
 const REMOTE_CACHE_MAX = 60;
 const remoteCache = new Map<string, { reply: Remote; at: number }>();
+/** Only ever a REAL reply (never one asked for under Sample). */
 let notConnected: Remote | null = null;
 /** Whether the connected sources can split by exchange, as the route last
  *  said. It is a property of the sources (the route's `perExchange` is "any
@@ -255,7 +274,7 @@ const hasFigure = (x: LiqExtras | null): x is LiqExtras => x !== null && (x.acco
 
 /** Reads the route's JSON. Anything that is not the agreed shape is null
  *  ("could not be reached"): a half-read reply is never drawn. */
-function readReply(body: unknown, range: LiqRange): Remote | null {
+function readReply(body: unknown, range: LiqRange, askedSample = false): Remote | null {
   if (!isObj(body) || !isObj(body.source)) return null;
   const s = body.source;
   if (typeof s.label !== "string" || s.label === "") return null;
@@ -289,14 +308,20 @@ function readReply(body: unknown, range: LiqRange): Remote | null {
   if (times.length === 0 || (h.closes as unknown[]).length !== times.length || (h.prices as unknown[]).length === 0) return null;
 
   const extras = readExtras(body.extras);
+  // A sample map is never drawn for a request that did not ask for one: a
+  // reply that is not ours is refused, as any other malformed reply is.
+  const isSample = s.sample === true;
+  if (isSample && !askedSample) return null;
   return {
     source: {
       kind: "coinglass",
       network: "mainnet",
       label: s.label,
       fallbackReason: null,
-      // Only ever an https link: the card puts it in an href.
-      ...(typeof s.url === "string" && s.url.startsWith("https://") ? { url: s.url } : {}),
+      ...(isSample ? { sample: true as const } : {}),
+      // Only ever an https link: the card puts it in an href. A sample has
+      // none: it is not CoinGlass's.
+      ...(!isSample && typeof s.url === "string" && s.url.startsWith("https://") ? { url: s.url } : {}),
     },
     heat: h as unknown as LiquidationHeat,
     extras,
@@ -308,22 +333,19 @@ function readReply(body: unknown, range: LiqRange): Remote | null {
 
 /** Never rejects. Resolves null only when `signal` was aborted (the selection
  *  changed or the card unmounted) — that reply is nobody's any more. */
-async function askRoute(coin: string, exchange: LiqExchange, range: LiqRange, signal: AbortSignal): Promise<Remote | null> {
+async function askRoute(coin: string, exchange: LiqExchange, range: LiqRange, mode: LiqDataMode, signal: AbortSignal): Promise<Remote | null> {
   const ctl = new AbortController();
   const stop = () => ctl.abort();
   signal.addEventListener("abort", stop);
   const timer = setTimeout(stop, REMOTE_TIMEOUT_MS);
   try {
     const qs = new URLSearchParams({ coin, exchange, range });
-    // Development only (dead in a production build): the page's
-    // ?liqPreview=heatmap is passed on, and the route answers the heat map
-    // from its documented-shape fixture (heatmapPreview.ts).
-    if (process.env.NODE_ENV !== "production" && new URLSearchParams(window.location.search).get("liqPreview") === "heatmap") {
-      qs.set("liqPreview", "heatmap");
-    }
+    // Sample: the route answers the heat map from its sample (heatmapSample.ts);
+    // the recorded totals and the extras stay real.
+    if (mode === "sample") qs.set(SAMPLE_QUERY_PARAM, SAMPLE_QUERY_VALUE);
     const res = await fetch(`/api/max-ai/liquidations?${qs.toString()}`, { signal: ctl.signal, cache: "no-store" });
     if (!res.ok) return bare(UNREACHABLE);
-    return readReply(await res.json(), range) ?? bare(UNREACHABLE);
+    return readReply(await res.json(), range, mode === "sample") ?? bare(UNREACHABLE);
   } catch {
     return signal.aborted ? null : bare(UNREACHABLE);
   } finally {
@@ -430,6 +452,11 @@ export function useLiquidationHeat(
    *  yet (no answer so far): the control stays usable and shows the stored
    *  choice. Only `=== false` disables. */
   perExchange: boolean | undefined;
+  /** The heatmap's data: "real" or "sample" (the Liquidations menu's Data
+   *  switch), and its setter. Under "sample" an outside map in `heat` is the
+   *  sample, and `source.sample` says so; `recorded` and `extras` stay real. */
+  dataMode: LiqDataMode;
+  onDataMode: (m: LiqDataMode) => void;
 } {
   const outsideHeat = opts?.outsideHeat === true;
   const range = useSyncExternalStore(rangeStore.subscribe, rangeStore.read, rangeStore.server);
@@ -439,6 +466,17 @@ export function useLiquidationHeat(
   const exchange = useSyncExternalStore(exchangeStore.subscribe, exchangeStore.read, exchangeStore.server);
   const onExchange = useCallback((e: LiqExchange) => {
     if (isExchange(e)) exchangeStore.write(e);
+  }, []);
+  const dataMode = useSyncExternalStore(dataModeStore.subscribe, dataModeStore.read, dataModeStore.server);
+  const onDataMode = useCallback((m: LiqDataMode) => {
+    if (isLiqDataMode(m)) dataModeStore.write(m);
+  }, []);
+  // ?liqPreview=heatmap on the page turns Sample on, once per page load (after
+  // hydration, so the server and the first render agree on the default).
+  useEffect(() => {
+    if (pageShortcutApplied) return;
+    pageShortcutApplied = true;
+    if (pageAsksForSample(window.location.search)) dataModeStore.write("sample");
   }, []);
 
   const coin = market?.coin ?? null;
@@ -587,7 +625,7 @@ export function useLiquidationHeat(
   const [answered, setAnswered] = useState<{ key: string; reply: Remote } | null>(null);
   useEffect(() => {
     if (coin === null || !PLAIN_COIN.test(coin)) return;
-    const k = remoteKey(coin, exchange, range);
+    const k = remoteKey(coin, exchange, range, dataMode);
     const ctl = new AbortController();
     // One request at a time: a slow answer is not joined by the next tick's.
     let busy = false;
@@ -596,7 +634,7 @@ export function useLiquidationHeat(
     const ask = () => {
       if (busy) return;
       busy = true;
-      void askRoute(coin, exchange, range, ctl.signal).then((reply) => {
+      void askRoute(coin, exchange, range, dataMode, ctl.signal).then((reply) => {
         busy = false;
         // Aborted = the selection changed or the card is gone: the reply is
         // for something no longer on screen and is dropped.
@@ -616,7 +654,9 @@ export function useLiquidationHeat(
         }
         retriesLeft = REMOTE_RETRIES;
         knownPerExchange = reply.perExchange;
-        notConnected = reply.source.fallbackReason === NOT_CONNECTED ? reply : null;
+        // Only a real reply stands in for other selections: a Sample one never
+        // reaches a Real selection, even as "not connected".
+        if (dataMode === "real") notConnected = reply.source.fallbackReason === NOT_CONNECTED ? reply : null;
         remoteCache.delete(k);
         remoteCache.set(k, { reply, at: Date.now() });
         if (remoteCache.size > REMOTE_CACHE_MAX) remoteCache.delete(remoteCache.keys().next().value as string);
@@ -638,12 +678,12 @@ export function useLiquidationHeat(
       const left = remoteCache.get(k);
       if (left && holdsMarketData(left.reply)) remoteCache.delete(k);
     };
-  }, [coin, exchange, range]);
+  }, [coin, exchange, range, dataMode]);
 
   // Strictly this selection's reply. Like the candle cache, `remoteCache` is
   // only ever filled by the effect above, so it is empty on the server and at
   // hydration.
-  const rk = coin === null ? null : remoteKey(coin, exchange, range);
+  const rk = coin === null ? null : remoteKey(coin, exchange, range, dataMode);
   // A remembered reply with market figures older than one refresh is not
   // shown while the new ask is out (another card may have left it behind).
   const keptEntry = rk === null ? undefined : remoteCache.get(rk);
@@ -653,7 +693,7 @@ export function useLiquidationHeat(
       ? undefined
       : answered !== null && answered.key === rk
         ? answered.reply
-        : (kept ?? notConnected ?? undefined);
+        : (kept ?? (dataMode === "real" ? notConnected : null) ?? undefined);
 
   // `estimate` is the same on every path: Sigma's own, never CoinGlass's.
   // Whether the sources split by exchange: this selection's answer when it
@@ -682,6 +722,8 @@ export function useLiquidationHeat(
     estimate: { heat, state: localState },
     perExchange,
     recorded,
+    dataMode,
+    onDataMode,
   };
 
   // Sigma's model, described: its own figures and the time its candles were

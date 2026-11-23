@@ -22,7 +22,9 @@ import {
   type RecordedReply,
 } from "./coinglass";
 import { coinglassSource } from "./coinglassSource";
-import { getLiquidationsResponse, liquidationSources } from "./registry";
+import { MIDS_FAIL_MS, MIDS_FRESH_MS, heatmapSampleSource, mainnetMid, resetSampleMidsForCheck } from "./heatmapSample";
+import { getLiquidationsResponse, liquidationSources, sourcesForRequest } from "./registry";
+import { SAMPLE_SOURCE_ID, SAMPLE_SOURCE_LABEL, SAMPLE_SOURCE_NAME } from "./sampleMode";
 import type { SourceQuery } from "./source";
 
 globalThis.fetch = (() => {
@@ -249,6 +251,129 @@ async function main() {
       now: () => t0,
     });
     assert.equal(o.totals.estimated, true);
+  });
+
+  // ── The SAMPLE heatmap (the Data switch) ───────────────────────────────────
+  const sampleAt = (mark: number | null) => heatmapSampleSource(async () => mark);
+  const hobbyistExtras = {
+    accountRatio: { long: 67, short: 33, what: "Accounts net long against accounts net short on Binance BTCUSDT." },
+    openInterestUsd: 11_029_862_954,
+    openInterestWhat: "BTC futures open interest on Binance.",
+  };
+
+  await test("registry ordering: the sample is first only when asked for, never in a real request", () => {
+    const cg = coinglassSource(async () => served(Date.now()), async () => recordedOk(Date.now()));
+    const sample = sampleAt(80_000);
+    assert.deepEqual(sourcesForRequest([cg], undefined, sample).map((s) => s.id), ["coinglass"]);
+    assert.deepEqual(sourcesForRequest([cg], { sample: false }, sample).map((s) => s.id), ["coinglass"]);
+    assert.deepEqual(sourcesForRequest([cg], { sample: true }, sample).map((s) => s.id), [SAMPLE_SOURCE_ID, "coinglass"]);
+    assert.deepEqual(sourcesForRequest([], { sample: true }, sample).map((s) => s.id), [SAMPLE_SOURCE_ID]);
+    assert.deepEqual(sourcesForRequest([], {}, sample), []);
+    // The default sample source is the real module's, flagged as a sample.
+    const [def] = sourcesForRequest([], { sample: true });
+    assert.equal(def.id, SAMPLE_SOURCE_ID);
+    assert.equal(def.sample, true);
+    assert.equal(def.label, SAMPLE_SOURCE_NAME);
+    assert.equal(def.url, undefined, "no CoinGlass attribution link");
+  });
+
+  await test("sample through the chain: the map is the sample, named as one; the recorded totals and the extras stay CoinGlass's", async () => {
+    const t0 = Date.now();
+    const cg = coinglassSource(async () => ({ ...fellBack(REASON_NOT_IN_PLAN), extras: hobbyistExtras }), async () => recordedOk(t0 - 1_000));
+    const r = await resolveLiquidations(Q, [sampleAt(80_000), cg], { now: () => t0 });
+    assert.ok(r.heat !== null, "the sample map is drawn");
+    assert.equal(r.source.kind, "coinglass", "drawn as an outside map");
+    assert.equal(r.source.sample, true);
+    assert.equal(r.source.label, SAMPLE_SOURCE_LABEL);
+    assert.equal(r.source.url, undefined);
+    assert.doesNotMatch(r.source.label, /CoinGlass/);
+    assert.deepEqual(r.heatmap.source, { id: SAMPLE_SOURCE_ID, label: SAMPLE_SOURCE_NAME });
+    assert.equal(r.heatmap.url, undefined);
+    assert.equal(r.totals.source.id, "coinglass", "the Liquidated row is the real figure");
+    assert.equal(r.totals.basis, "recorded");
+    assert.equal(r.totals.longUsd, 12_208_601);
+    assert.deepEqual(r.extras, hobbyistExtras, "the extras are the real source's, never the sample's");
+    assert.equal(r.perExchange, true, "the sample does not change whether the real sources split");
+  });
+
+  await test("sample with no key: the map is the sample, the totals name the estimate with the not-connected reason", async () => {
+    const r = await resolveLiquidations(Q, [sampleAt(80_000)], { noSourceReason: REASON_NOT_CONNECTED });
+    assert.equal(r.source.sample, true);
+    assert.equal(r.totals.estimated, true);
+    assert.equal(r.totals.error, REASON_NOT_CONNECTED);
+    assert.equal(r.perExchange, false);
+  });
+
+  await test("caches: a sample answer is never served to a real request for the same selection", async () => {
+    const t0 = Date.now();
+    const cg = coinglassSource(async () => fellBack(REASON_NOT_IN_PLAN), async () => recordedOk(t0 - 1_000));
+    const sampled = await resolveLiquidations(Q, [sampleAt(80_000), cg], { now: () => t0 });
+    assert.equal(sampled.source.sample, true);
+    // Same selection, same moment (inside the chain's fresh window), real list.
+    const real = await resolveLiquidations(Q, sourcesForRequest([cg], { sample: false }), { now: () => t0 + 1 });
+    assert.equal(real.heat, null, "the real request gets no map, not the cached sample");
+    assert.equal(real.source.sample, undefined);
+    assert.equal(real.source.kind, "estimate");
+    assert.equal(real.source.fallbackReason, REASON_NOT_IN_PLAN);
+    // And back: the real answer does not stand in for the sample either.
+    const again = await resolveLiquidations(Q, [sampleAt(80_000), cg], { now: () => t0 + 2 });
+    assert.equal(again.source.sample, true);
+  });
+
+  await test("caches: with CoinGlass serving its own map, Real and Sample each get their own map", async () => {
+    const t0 = Date.now();
+    const cg = coinglassSource(async () => served(t0 - 1_000), async () => recordedOk(t0 - 1_000));
+    const real1 = await resolveLiquidations(Q, [cg], { now: () => t0 });
+    assert.equal(real1.heat, HEAT);
+    const sampled = await resolveLiquidations(Q, [sampleAt(80_000), cg], { now: () => t0 + 1 });
+    assert.notEqual(sampled.heat, HEAT);
+    assert.equal(sampled.source.sample, true);
+    assert.equal(sampled.totals.source.id, "coinglass");
+    const real2 = await resolveLiquidations(Q, [cg], { now: () => t0 + 2 });
+    assert.equal(real2.heat, HEAT);
+    assert.equal(real2.source.sample, undefined);
+    assert.equal(real2.source.url, "https://www.coinglass.com");
+  });
+
+  await test("sample with no mainnet price: no map from it, the chain moves on to the real map", async () => {
+    const t0 = Date.now();
+    const cg = coinglassSource(async () => served(t0 - 1_000), async () => recordedOk(t0 - 1_000));
+    const r = await resolveLiquidations(Q, [sampleAt(null), cg], { now: () => t0 });
+    assert.equal(r.heat, HEAT);
+    assert.equal(r.source.sample, undefined, "a real map is never labelled a sample");
+  });
+
+  await test("sample price: one allMids read serves every coin for a while, concurrent callers share it, failures back off", async () => {
+    resetSampleMidsForCheck();
+    let reads = 0;
+    let clock = 1_000_000;
+    let fail = false;
+    const read = async () => {
+      reads += 1;
+      return fail ? null : { BTC: "80000.5", ETH: "3000", JUNK: "-1" };
+    };
+    const now = () => clock;
+    const [a, b] = await Promise.all([mainnetMid("BTC", now, read), mainnetMid("ETH", now, read)]);
+    assert.equal(a, 80_000.5);
+    assert.equal(b, 3_000);
+    assert.equal(reads, 1, "two coins at once: one read");
+    assert.equal(await mainnetMid("JUNK", now, read), null);
+    assert.equal(await mainnetMid("NOPE", now, read), null);
+    clock += MIDS_FRESH_MS - 1;
+    await mainnetMid("BTC", now, read);
+    assert.equal(reads, 1, "still fresh");
+    clock += 2;
+    fail = true;
+    assert.equal(await mainnetMid("BTC", now, read), null);
+    assert.equal(reads, 2);
+    clock += MIDS_FAIL_MS - 1;
+    await mainnetMid("BTC", now, read);
+    assert.equal(reads, 2, "a failure is not retried at once");
+    clock += 2;
+    fail = false;
+    assert.equal(await mainnetMid("BTC", now, read), 80_000.5);
+    assert.equal(reads, 3);
+    resetSampleMidsForCheck();
   });
 
   console.log(`\n${passed} registry checks passed`);

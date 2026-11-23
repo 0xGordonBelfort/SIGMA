@@ -66,7 +66,7 @@ const UPSTREAM_MSG = "Upgrade plan: key ending 9f3a lacks permission";
 // ── Fixtures, from the documented shapes ─────────────────────────────────────
 /** Heatmap (research §3): the shared documented-shape fixture
  *  (coinglassFixture.ts) with its defaults — 96 five-minute candles, 41
- *  levels 100 apart. The dev-only preview rebuilds the same one. */
+ *  levels 100 apart. The sample heatmap rebuilds the same one. */
 const T0 = FIXTURE_T0;
 const LAST_CLOSE = FIXTURE_LAST_CLOSE;
 const heatmapFixture = () => documentedHeatmapFixture();
@@ -1349,12 +1349,13 @@ async function main() {
     assert.equal(r.heat, null, "a grid with nothing to quote is not drawn");
   });
 
-  await check("dev preview: the same fixture, rebuilt around a coin's mark and now, maps and lands on the price; off in production", async () => {
-    const { previewHeatmap, HEATMAP_PREVIEW_ENABLED, PREVIEW_SOURCE_LABEL } = await import("./heatmapPreview");
-    assert.equal(HEATMAP_PREVIEW_ENABLED, process.env.NODE_ENV !== "production", "a build-time NODE_ENV test, nothing else");
-    assert.match(PREVIEW_SOURCE_LABEL, /PREVIEW/, "it names itself a preview");
+  await check("sample heatmap: the same fixture, rebuilt around a coin's mark and now, maps and lands on the price, and never names CoinGlass", async () => {
+    const { sampleHeatmap, SAMPLE_ASSUMPTIONS } = await import("./heatmapSample");
+    const { SAMPLE_SOURCE_LABEL } = await import("./sampleMode");
+    assert.match(SAMPLE_SOURCE_LABEL, /^Sample/, "it names itself a sample");
+    assert.doesNotMatch(SAMPLE_SOURCE_LABEL, /CoinGlass/, "never CoinGlass");
     const now = 1_800_000_123_456;
-    const m = previewHeatmap({ coin: "ETH", exchange: "all", range: "24h" }, 3_000, now);
+    const m = sampleHeatmap({ coin: "ETH", exchange: "all", range: "24h" }, 3_000, now);
     assert.equal(m.kind, "ok");
     if (m.kind !== "ok") return;
     assert.ok(Math.abs(m.heat.markPx - 3_000) < 1e-6, "the newest close is the coin's mark");
@@ -1362,6 +1363,8 @@ async function main() {
     assert.equal(m.heat.times[m.heat.times.length - 1], slot, "the newest column is the current five-minute candle");
     assert.equal(m.heat.timeEnd, slot + 300);
     assert.equal(m.heat.cells.length, m.heat.times.length * m.heat.prices.length);
+    assert.deepEqual(m.heat.assumptions, SAMPLE_ASSUMPTIONS, "the mapper's CoinGlass notes are replaced");
+    assert.ok(m.heat.assumptions.every((a) => !/^This is CoinGlass/.test(a)));
     // The default fixture is the check's, byte for byte.
     assert.deepEqual(documentedHeatmapFixture({ t0: FIXTURE_T0, scale: 1 }), heatmapFixture());
   });

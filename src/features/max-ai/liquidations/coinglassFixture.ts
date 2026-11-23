@@ -2,10 +2,11 @@
 // response shape (research §3) — no Hobbyist key can be served a real one.
 // Two users, and only two:
 //  - coinglass.check.ts, with the defaults (fixed time, prices near 80,000);
-//  - the dev-only heatmap preview (heatmapPreview.ts), rebuilt around the
-//    current time and a coin's current price so it lands on the chart.
-// It is not CoinGlass data and must never reach a production reply: the
-// preview that uses it is dead in production builds (see heatmapPreview.ts).
+//  - the SAMPLE heatmap (heatmapSample.ts), rebuilt around the current time
+//    and a coin's current price so it lands on the chart.
+// It is not CoinGlass data and not market data. It reaches a reply only when
+// the request asks for the sample (the Liquidations menu's Data switch), and
+// is then named "Sample" wherever it is shown, never CoinGlass.
 //
 // Shape: y_axis numbers; candles [open time SECONDS, o, h, l, c, volume] with
 // 1–5 as strings; points [x index, y index, intensity]; update_time in

@@ -110,6 +110,7 @@ import { useMacro } from "@/features/max-ai/macro/useMacro";
 import { INTERVAL_MS } from "./hl/client";
 import { Disclaimer } from "@/features/max-ai/core/MaxAiToggle";
 import type { LiqExchange, LiqTotals, MacroFeed } from "@/features/max-ai/core/analysisTypes";
+import { SAMPLE_POPOVER_SOURCE, type LiqDataMode } from "@/features/max-ai/liquidations/sampleMode";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
@@ -1892,6 +1893,9 @@ function TicketStack({
   const outsideHeat = heatRead?.source?.kind === "coinglass" ? (heatRead.heat ?? null) : null;
   const outsideNetwork = heatRead?.source?.network;
   const outsideUrl = heatRead?.source?.kind === "coinglass" ? heatRead.source.url : undefined;
+  // The SAMPLE heatmap (the dropdown's Data switch on Sample) is drawn like an
+  // outside map but is never named CoinGlass: the popover says "Sample data".
+  const outsideSample = heatRead?.source?.kind === "coinglass" && heatRead.source.sample === true;
   // The market's mark is HELD (holdChartMark: it follows only past the
   // estimate's own drift) — it changes on every poll, and every change would
   // re-place every band.
@@ -1921,9 +1925,14 @@ function TicketStack({
   // like its clusters; null for Sigma's estimate (bands, as before).
   const liqGrid = chosen.grid;
   const liqSource = useMemo(
-    () => (liqOutside ? { name: "CoinGlass", url: outsideUrl } : null),
-    [liqOutside, outsideUrl]
+    () => (liqOutside ? (outsideSample ? { name: SAMPLE_POPOVER_SOURCE } : { name: "CoinGlass", url: outsideUrl }) : null),
+    [liqOutside, outsideSample, outsideUrl]
   );
+  // The page's one Real / Sample choice and its setter, for the dropdown's
+  // Data row and the chip's "Sample" tag. It is the CHOICE, so the tag shows
+  // while Sample is on even before (or without) a sample answer.
+  const liqDataMode = (heatRead as { dataMode?: LiqDataMode } | undefined)?.dataMode;
+  const liqOnDataMode = (heatRead as { onDataMode?: (m: LiqDataMode) => void } | undefined)?.onDataMode;
   // The range goes up with them, and its setter: the chart's Liquidations
   // dropdown sets the SAME range the Signals card's pills set, on this one
   // read. There is no second range to drift from it.
@@ -1964,8 +1973,10 @@ function TicketStack({
       onExchange: liqOnExchange,
       perExchange: liqPerExchange,
       grid: liqGrid,
+      dataMode: liqDataMode,
+      onDataMode: liqOnDataMode,
     });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange, liqGrid]);
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange, liqGrid, liqDataMode, liqOnDataMode]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise

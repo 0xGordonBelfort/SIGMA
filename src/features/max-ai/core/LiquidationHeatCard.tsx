@@ -112,6 +112,8 @@ import {
 
 const NO_FEED =
   "The test network this estimate is built on publishes no liquidation feed and no long/short positions ratio. These clusters and this ratio are modelled from open interest, where volume traded and the market's leverage tiers — not real positions.";
+const SAMPLE_MODEL =
+  "This is a SAMPLE heatmap: a fixed fixture in CoinGlass's documented shape, placed around the current price to show what the upgraded map looks like. It is not market data, not CoinGlass's, and its sizes are model intensity, not dollar amounts.";
 const COINGLASS_MODEL =
   "This map is CoinGlass's own model, at real-market prices. It is not observed liquidations and not real positions, and its sizes are model intensity, not dollar amounts.";
 
@@ -124,6 +126,10 @@ const COINGLASS_MODEL =
 const SizeFormat = createContext<(n: number) => string>(formatDollars);
 const formatIntensity = (n: number) => formatDollars(n).replace("$", "");
 const ATTRIBUTION = "Data Source: CoinGlass";
+/** Whose model intensity an outside map's sizes are, for the sentences read
+ *  aloud: CoinGlass's, or — for the SAMPLE heatmap (LiqSource.sample) — the
+ *  sample's. The sample is never named as CoinGlass's. */
+const MapOwner = createContext("CoinGlass's");
 
 // ── Surfaces ─────────────────────────────────────────────────────────────────
 // This card sits in the perps tab's right column, whose surfaces are one warm
@@ -774,6 +780,7 @@ function ClusterView({
   levelsOnly: boolean;
 }) {
   const formatSize = useContext(SizeFormat);
+  const owner = useContext(MapOwner);
   // CoinGlass's map says where a level stood, not why it went: "price reached
   // it" is this card's own model talking, so those words are not used for it.
   const outside = formatSize === formatIntensity;
@@ -918,7 +925,7 @@ function ClusterView({
   const label = [
     `Estimated liquidation clusters for ${rangeLong(heat.range)}: price on the vertical axis with higher prices at the top, time left to right, one bar per estimated group, long-side groups in green and short-side groups in red, ${
       outside
-        ? "brighter bars have more of CoinGlass's model intensity, dashed outlines are groups gone from the newest column"
+        ? `brighter bars have more of ${owner} model intensity, dashed outlines are groups gone from the newest column`
         : "brighter bars hold more estimated notional, dashed outlines are groups price already reached"
     }, the solid line is the closing price and the dashed line is the mark at ${axisPrice(heat.markPx)}.`,
     biasWords ? `${biasWords}, by estimated liquidation ${outside ? "intensity" : "notional"}.` : "Liquidation bias not available.",
@@ -1272,6 +1279,7 @@ function RatioBlock({
   loading: boolean;
 }) {
   const heatFormat = useContext(SizeFormat);
+  const owner = useContext(MapOwner);
   // An outside total says its own unit; the heat's figures follow the map's.
   const formatSize = totals ? (totals.unit === "usd" ? formatDollars : formatIntensity) : heatFormat;
   // The two numbers every part of this block prints. With an outside total
@@ -1292,7 +1300,7 @@ function RatioBlock({
   const what = outside ? "Model intensity, not dollars" : "Liquidation levels";
   // The bar is a picture of the same two numbers, so its name states both.
   const barName = sides
-    ? `${outside ? "Liquidation levels by CoinGlass's model intensity (not a dollar amount)" : "Liquidation levels"} over ${rangeLong(range)}: ${formatSize(sides.longUsd)} longs against ${formatSize(sides.shortUsd)} shorts${words ? `. ${words}` : ""}.${totals && totals.unit === "usd" ? "" : " A model, not positions."}`
+    ? `${outside ? `Liquidation levels by ${owner} model intensity (not a dollar amount)` : "Liquidation levels"} over ${rangeLong(range)}: ${formatSize(sides.longUsd)} longs against ${formatSize(sides.shortUsd)} shorts${words ? `. ${words}` : ""}.${totals && totals.unit === "usd" ? "" : " A model, not positions."}`
     : "Liquidation levels not available yet.";
   return (
     <div>
@@ -1410,7 +1418,18 @@ function StatusLine({
  *  carried by the hook and simply not printed. One line of a set height, so
  *  switching exchange or range does not move the card. */
 function SourceLine({ source, attributionOnly = false }: { source: LiqSource; attributionOnly?: boolean }) {
-  const fromCoinglass = source.kind === "coinglass";
+  // The SAMPLE heatmap is never given CoinGlass's attribution: its own label
+  // ("Sample heatmap · … not market data") is printed instead, in yellow.
+  const isSample = source.sample === true;
+  const fromCoinglass = source.kind === "coinglass" && !isSample;
+  if (isSample)
+    return (
+      <div className="mt-2 min-h-4">
+        <p data-liquidation-sample-source className="text-[11px] font-semibold leading-4 text-[#eab308]">
+          {source.label}
+        </p>
+      </div>
+    );
   // `levelsOnly`: the line is kept for the required attribution alone. With
   // any other source it holds nothing and keeps its height, so a selection
   // CoinGlass does not serve leaves the card where it was.
@@ -1635,7 +1654,11 @@ export function LiquidationHeatCard({
   const selectId = useId();
   const detailsId = useId();
   const words = rangeLong(range);
-  const fromCoinglass = source?.kind === "coinglass";
+  // An outside map (drawn as one, sizes in model intensity): CoinGlass's, or
+  // the SAMPLE heatmap, which is never worded as CoinGlass's.
+  const outsideMap = source?.kind === "coinglass";
+  const isSample = outsideMap && source?.sample === true;
+  const fromCoinglass = outsideMap && !isSample;
   // Once CoinGlass has been the source on this card, its figures' block stays
   // (saying what is missing) so that a later selection CoinGlass does not
   // serve leaves the card the same height. A card that has only ever shown
@@ -1679,13 +1702,17 @@ export function LiquidationHeatCard({
       ? "Building the estimate…"
       : "No liquidation estimate for this range.";
   const note = shown
-    ? fromCoinglass
+    ? isSample
+      ? `A SAMPLE heatmap: a fixed documented-shape fixture placed around the current price. Not market data and not CoinGlass's. Sizes are model intensity, not dollars. Switch the chart's Liquidations Data to Real for the live picture.`
+      : fromCoinglass
       ? // Kept no longer than the estimate's note below, which is what the
         // reserved height was measured for.
         `From CoinGlass's heatmap for ${words}, at real-market prices. Sizes are model intensity, not dollars, so they carry no currency sign. The ratio counts every level in the newest column. Other figures on this ticket are test-network figures and will not match.`
       : `Estimated from volume traded in ${words}. The ratio and the two figures count every level still standing, at any distance from price. The market read keeps a fixed ten-day estimate so that it does not change with the toggle.`
     : loading
-      ? fromCoinglass
+      ? isSample
+        ? "Building the sample heatmap."
+        : fromCoinglass
         ? `Reading CoinGlass's heatmap for ${words}.`
         : `Reading the volume traded in ${words}.`
       : `Candles, open interest or the leverage tiers could not be read for ${words}, so nothing is drawn.`;
@@ -1708,7 +1735,8 @@ export function LiquidationHeatCard({
   );
 
   return (
-    <SizeFormat.Provider value={fromCoinglass ? formatIntensity : formatDollars}>
+    <MapOwner.Provider value={isSample ? "the sample's" : "CoinGlass's"}>
+    <SizeFormat.Provider value={outsideMap ? formatIntensity : formatDollars}>
     <div className={className}>
       {/* The ticker being analysed, first. One line of a set height whatever
           the state, so a card with a ticker is taller by exactly this line in
@@ -1730,7 +1758,9 @@ export function LiquidationHeatCard({
           {!realTotals && (
             <span
               title={
-                fromCoinglass
+                isSample
+                  ? "A sample heatmap, not market data."
+                  : fromCoinglass
                   ? "CoinGlass's own model of where liquidations would sit. Not observed liquidations."
                   : "Modelled from open interest, traded volume and leverage tiers. Not real positions."
               }
@@ -1798,7 +1828,7 @@ export function LiquidationHeatCard({
       {levelsOnly
         ? // Only once CoinGlass has been the source on this card: with no key
           // set it never is, and the line is not there at all.
-          source && (fromCoinglass || seenOutside) && <SourceLine source={source} attributionOnly />
+          source && (fromCoinglass || isSample || seenOutside) && <SourceLine source={source} attributionOnly />
         : source && <SourceLine source={source} />}
 
       <div className="mt-2">
@@ -1841,7 +1871,9 @@ export function LiquidationHeatCard({
             <span>bright</span>
           </div>
           <p className="mt-0.5 min-h-[28px] text-[10px] leading-[14px] text-[#8b938b]">
-            {fromCoinglass
+            {isSample
+              ? "Brightness = the sample's model intensity in the group. Not market data."
+              : fromCoinglass
               ? "Brightness = CoinGlass's model intensity in the group. Dashed = gone from the newest column."
               : "Brightness = est. liquidation notional in the group. Dashed = price already reached it."}
           </p>
@@ -1873,25 +1905,25 @@ export function LiquidationHeatCard({
               tabIndex={0}
               className="mt-1.5 h-[176px] space-y-1.5 overflow-y-auto overscroll-contain rounded pr-1 text-[11px] leading-snug text-[#8b938b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
-              <p className="text-[#c9d1c9]">{fromCoinglass ? COINGLASS_MODEL : NO_FEED}</p>
+              <p className="text-[#c9d1c9]">{isSample ? SAMPLE_MODEL : fromCoinglass ? COINGLASS_MODEL : NO_FEED}</p>
               {shown && (
                 <ul className="list-disc space-y-1 pl-4">
                   {shown.assumptions.map((a) => (
                     <li key={a}>{a}</li>
                   ))}
                   <li>
-                    The ratio is the estimated liquidation {fromCoinglass ? "intensity" : "notional"} still standing on
+                    The ratio is the estimated liquidation {outsideMap ? "intensity" : "notional"} still standing on
                     the long side against the short side for the selected range, with the smaller side as 1. It is not
                     a count of positions, traders or accounts: open longs and shorts are always equal in size.
                   </li>
                   <li>
                     On the map the solid line is the closing price and the dashed line is the mark the{" "}
-                    {fromCoinglass ? "map is read against" : "estimate was built on"}. Each bar is one group, from when
-                    it {fromCoinglass ? "first appears" : "traded"} to now, or to when{" "}
-                    {fromCoinglass ? "it was last there" : "price reached it"}.
+                    {outsideMap ? "map is read against" : "estimate was built on"}. Each bar is one group, from when
+                    it {outsideMap ? "first appears" : "traded"} to now, or to when{" "}
+                    {outsideMap ? "it was last there" : "price reached it"}.
                   </li>
                   <li>
-                    Brightness follows the square root of a group&apos;s estimated {fromCoinglass ? "size" : "notional"}{" "}
+                    Brightness follows the square root of a group&apos;s estimated {outsideMap ? "size" : "notional"}{" "}
                     against the largest standing group shown, so small groups stay visible. Long-side bars are green and
                     short-side bars red, lightly filled inside a solid edge. Bars are kept readable
                     rather than exact: each is at least {THIN_BAR} pixels thick ({MIN_BAR} where there is room) with{" "}
@@ -1907,5 +1939,6 @@ export function LiquidationHeatCard({
       )}
     </div>
     </SizeFormat.Provider>
+    </MapOwner.Provider>
   );
 }

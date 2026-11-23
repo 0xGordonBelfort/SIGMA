@@ -351,6 +351,8 @@ export function ChartStage({
                 exchange={liquidations.exchange}
                 onExchange={liquidations.onExchange}
                 perExchange={liquidations.perExchange}
+                dataMode={liquidations.dataMode}
+                onDataMode={liquidations.onDataMode}
                 className="shrink-0"
               />
             )}
