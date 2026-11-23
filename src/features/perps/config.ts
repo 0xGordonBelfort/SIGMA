@@ -79,8 +79,10 @@ export const PERPS_SIGNATURE_CHAINS = {
 /** The chain id the tester's embedded wallet signs approveAgent and
  *  approveBuilderFee under (the EIP-712 domain chainId and the action's
  *  signatureChainId). ONE constant; the signing bridge (hl/approvals.ts)
- *  refuses any other. Whether the venue's test network accepts 0x2105 has not
- *  been tried live yet. IF PRIVY REFUSES TO SIGN UNDER BASE, switch this one
+ *  refuses any other. The test network ACCEPTS 0x2105: a withdraw3 signed
+ *  under it was taken live on 2026-11-22 (scripts/perps-withdraw-e2e.ts, the
+ *  throwaway account; ledger hash 0x642ce68e…). The withdraw signs under the
+ *  same constant. IF PRIVY REFUSES TO SIGN UNDER BASE, switch this one
  *  line to PERPS_SIGNATURE_CHAINS.arbitrumSepolia — nothing else changes. */
 export const PERPS_SIGNATURE_CHAIN_ID = PERPS_SIGNATURE_CHAINS.base;
 /** How long a tester's agent stays approved. The venue allows up to 180 days. */

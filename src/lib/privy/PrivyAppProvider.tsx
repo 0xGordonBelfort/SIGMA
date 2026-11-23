@@ -74,6 +74,7 @@ import type {
   SignedTestnetApproval,
   TestnetApprovalRequest,
 } from "@/features/perps/hl/approvals";
+import type { SignedTestnetWithdraw } from "@/features/perps/hl/withdraw";
 
 const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
 
@@ -236,6 +237,17 @@ export type PrivySnapshot = {
     address: string;
     request: TestnetApprovalRequest;
   }) => Promise<SignedTestnetApproval>;
+  /** A perps TEST-network withdraw, and nothing else: the caller names only
+   *  an amount; the destination is the signing embedded wallet itself and
+   *  `withdrawable` is re-read before signing (features/perps/hl/withdraw.ts).
+   *  A sibling of the approval bridge, not an overload. Modal on. */
+  signHyperliquidTestnetWithdraw: (args: { address: string; amount: string }) => Promise<SignedTestnetWithdraw>;
+  /** A perps TEST-network deposit over Circle CCTP from the embedded wallet
+   *  on Arbitrum Sepolia into its own perps account
+   *  (features/perps/hl/deposit.ts). Refused when the live fee is above
+   *  `shownMaxFeeUnits` (the fee the sheet displayed). Returns the
+   *  transaction hash once its receipt succeeds. Modal on. */
+  depositPerpsTestnet: (args: { address: string; amount: string; shownMaxFeeUnits: bigint }) => Promise<`0x${string}`>;
   /** False when no smart wallet is provisioned; the EVM path checks this. */
   smartWalletReady: boolean;
 };
@@ -263,6 +275,8 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   sendEvmSmartWalletTransaction: SDK_NOT_MOUNTED,
   sendEvmEoaTransaction: SDK_NOT_MOUNTED,
   signHyperliquidTestnetApproval: SDK_NOT_MOUNTED,
+  signHyperliquidTestnetWithdraw: SDK_NOT_MOUNTED,
+  depositPerpsTestnet: SDK_NOT_MOUNTED,
   smartWalletReady: false,
 };
 

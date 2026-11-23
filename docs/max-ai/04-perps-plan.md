@@ -113,7 +113,10 @@ through the mid. Prices and sizes are formatted by the SDK's `formatPrice` / `fo
 | `HL_TESTNET_AGENT_PRIVATE_KEY`, `HL_TESTNET_USER_ADDRESS` | set |
 
 Further refusals in the route: the request must carry `confirmed: true` (sent only by the
-Confirm order button); one order is at most $1,000; nothing is sent while halted.
+Confirm order button); an order's size must be finite and above $0; nothing is sent while
+halted. There is no per-order maximum (founder, 2026-11-22; the former $1,000 cap,
+`MAX_ORDER_USD`, is removed): the venue's own margin, minimum and open-interest limits bound
+an order.
 
 **Kill switch.** "Cancel all and halt" halts order placement in the server process, cancels
 every resting order, and requests `scheduleCancel`. Hyperliquid only allows `scheduleCancel`
@@ -131,8 +134,8 @@ Stop and target are used by the pre-trade check only; TP/SL orders are a product
 **Proven:** both signature paths recover to the right address. The script's `approve` came
 back "Must deposit before performing actions. User: 0xb404…c84a" (the test wallet), and an
 order from the ticket came back "User or API Wallet 0x53a0…2bd8 does not exist" (the agent).
-The refusals for an unconfirmed order, an order over $1,000 and an order while halted all
-fire; halt and resume work.
+The refusals for an unconfirmed order, an order over $1,000 (the cap was removed on
+2026-11-22) and an order while halted all fired; halt and resume work.
 
 **Not proven — blocked on funding:** a resting order, a fill, a cancel of a real order, the
 builder fee appearing on a fill, `scheduleCancel`. To unblock:
@@ -171,7 +174,8 @@ Requested 2026-11-18. Built as a venue-agnostic rules layer in `src/features/aut
 - **Rules are the user's.** Side, limit price, size, and a trigger: a price level, or a
   detected chart pattern at 70% or more. One shot — a rule disarms when it fires.
 - **Size caps.** Per order (default $100), rolling 24h (default $500), rule count (10). The
-  inputs cannot exceed hard ceilings ($1,000 / $5,000 / 25). A rule over the per-order cap
+  inputs cannot exceed hard ceilings ($1,000 / $5,000 / 25; automation's own `CAP_CEILING`,
+  separate from the ticket, which has no per-order maximum). A rule over the per-order cap
   cannot be created; one that would break the daily cap is logged as blocked.
 - **Kill switch.** One red button, always first in the panel: stops evaluation and disarms
   every rule. Resuming does not re-arm anything. With a venue wired it will also cancel

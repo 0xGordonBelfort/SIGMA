@@ -9,8 +9,8 @@
 //   - every send is signed in this browser by an AGENT key this browser made
 //     (client/agentStore.ts) and posted straight to the test network. Sigma's
 //     server never sees the key and relays nothing;
-//   - the execution itself is the shared core (hl/exec.ts): the same cap,
-//     oracle band, rounding, TP/SL grouping and builder field the server uses;
+//   - the execution itself is the shared core (hl/exec.ts): the same size
+//     check, oracle band, rounding, TP/SL grouping and builder field the server uses;
 //   - "Activate Trading" asks the tester's wallet for the two approvals
 //     (builder fee, then this browser's agent) through the narrow bridge
 //     (hl/approvals.ts) — Privy's confirmation modal shows for each;
@@ -36,7 +36,8 @@ import {
 } from "./config";
 import type { Eligibility, EligibilityReason } from "./eligibility";
 import * as exec from "./hl/exec";
-import { agentExchange, postTestnetApproval, testnetInfo } from "./hl/testnetClients";
+import { agentExchange, postTestnetApproval, postTestnetWithdraw, testnetInfo } from "./hl/testnetClients";
+import { DEPOSIT_SPONSORED, fetchForwardFee, fundsRefusalText, readDepositReadiness } from "./hl/deposit";
 import {
   getAgent,
   getHalted,
@@ -54,6 +55,7 @@ import type {
   PerpsSource,
   PlaceInput,
   ShownTriggers,
+  TesterFunds,
   TpslLevels,
   TestnetAccount,
   TestnetState,
@@ -62,7 +64,7 @@ import type {
 
 /** Positions, orders and the balance. */
 const FAST_MS = 5_000;
-/** Fills, agents, the builder approval and the spot balance. */
+/** Fills, agents and the builder approval. */
 const SLOW_MS = 30_000;
 const DAY = 86_400_000;
 
@@ -81,7 +83,6 @@ interface Reads {
   account: TestnetAccount | null;
   agents: VenueAgent[] | null;
   maxFee: number;
-  spotUsdc: number;
   error: string | null;
   /** When the venue's agent list read STARTED (ms): an agent approved after
    *  this cannot be in it. */
@@ -95,7 +96,6 @@ const NO_READS: Reads = {
   account: null,
   agents: null,
   maxFee: 0,
-  spotUsdc: 0,
   error: null,
   at: 0,
   agentsFailed: 0,
@@ -171,7 +171,7 @@ const enableStep =
 const REASON: Record<TesterStatus, string | null> = {
   "needs-sign-in": "Not signed in.",
   checking: "Checking…",
-  "needs-funding": "No test USDC yet.",
+  "needs-funding": "No test funds yet.",
   "needs-enable": "Trading not activated.",
   enabling: "Activating…",
   enabled: null,
@@ -213,6 +213,11 @@ export function useTesterPerps(active: boolean): PerpsSource {
   const clients = useRef(new Map<string, ExchangeClient>());
   const signRef = useRef(snap.signHyperliquidTestnetApproval);
   signRef.current = snap.signHyperliquidTestnetApproval;
+  const withdrawRef = useRef(snap.signHyperliquidTestnetWithdraw);
+  withdrawRef.current = snap.signHyperliquidTestnetWithdraw;
+  const depositRef = useRef(snap.depositPerpsTestnet);
+  depositRef.current = snap.depositPerpsTestnet;
+  const fundsLock = useRef(false);
 
   // ── eligibility ───────────────────────────────────────────────────────────
   // The server decides from the session, the whitelist and the request's
@@ -337,7 +342,6 @@ export function useTesterPerps(active: boolean): PerpsSource {
       fills: Awaited<ReturnType<ReturnType<typeof info>["userFills"]>>;
       agents: VenueAgent[] | null;
       maxFee: number;
-      spotUsdc: number;
       at: number;
       agentsFailed: number;
     } | null = null;
@@ -347,21 +351,18 @@ export function useTesterPerps(active: boolean): PerpsSource {
       // Stamped BEFORE the requests go out: a list that comes back after an
       // approval still counts as older than it.
       const at = Date.now();
-      const [fills, agents, maxFee, spot] = await Promise.all([
+      const [fills, agents, maxFee] = await Promise.all([
         i.userFills({ user }).catch(() => []),
         i.extraAgents({ user }).catch(() => null),
         BUILDER_ADDRESS
           ? i.maxBuilderFee({ user, builder: BUILDER_ADDRESS as `0x${string}` }).catch(() => 0)
           : Promise.resolve(0),
-        i.spotClearinghouseState({ user }).catch(() => null),
       ]);
-      const usdc = spot?.balances.find((b) => b.coin === "USDC");
       agentsFailed = agents ? 0 : agentsFailed + 1;
       slow = {
         fills,
         agents: agents ? agents.map((a) => ({ address: a.address.toLowerCase(), name: a.name, validUntil: a.validUntil })) : null,
         maxFee: Number(maxFee),
-        spotUsdc: usdc ? Number(usdc.total) : 0,
         at,
         agentsFailed,
       };
@@ -380,7 +381,6 @@ export function useTesterPerps(active: boolean): PerpsSource {
         account,
         agents: slow.agents,
         maxFee: slow.maxFee,
-        spotUsdc: slow.spotUsdc,
         error: slow.agentsFailed >= AGENT_READ_FAILURES ? UNREACHABLE : null,
         at: slow.at,
         agentsFailed: slow.agentsFailed,
@@ -432,9 +432,12 @@ export function useTesterPerps(active: boolean): PerpsSource {
   }, [record, reads, master]);
 
   // ── status ────────────────────────────────────────────────────────────────
+  // PERPS margin only (2026-11-22). Every way in credits perps: Sigma's
+  // in-venue funding (usdSend; the throwaway's 15.0 landed in perps, spot
+  // empty) and the CCTP deposit (dex 0). Spot dollars cannot margin an
+  // order, so counting them showed "funded" to a tester who could not trade.
   const funded =
-    reads.account != null &&
-    (reads.account.accountValue > 0 || reads.account.positions.length > 0 || reads.spotUsdc > 0);
+    reads.account != null && (reads.account.accountValue > 0 || reads.account.positions.length > 0);
   const builderOk = !BUILDER_ADDRESS || reads.maxFee >= BUILDER_FEE_TENTHS_BP;
   let status: TesterStatus;
   // Until the wallet SDK has settled, "signed out" is not known yet: a
@@ -837,6 +840,71 @@ export function useTesterPerps(active: boolean): PerpsSource {
     }
   }, [refresh, ensureEligible]);
 
+  // ── deposit and withdraw ──────────────────────────────────────────────────
+  /** One money movement at a time; a cancel, a refusal from our own checks,
+   *  or the wallet throwing each become one short line. */
+  const moveFunds = useCallback(
+    async (run: (m: string) => Promise<void>): Promise<{ ok: boolean; error?: string }> => {
+      const m = masterRef.current;
+      if (!m) return { ok: false, error: "Not signed in." };
+      if (fundsLock.current) return { ok: false, error: "Already in progress." };
+      fundsLock.current = true;
+      try {
+        await run(m);
+        return { ok: true };
+      } catch (e) {
+        if (e instanceof EnableRefusal) return { ok: false, error: e.message };
+        if (walletNotReady(e)) return { ok: false, error: WALLET_LOADING };
+        if (userRejected(e)) return { ok: false, error: WALLET_CANCELLED };
+        const msg = e instanceof Error ? e.message : String(e);
+        const refused = /^Refused(?: to (?:sign|deposit))?: (.*)$/.exec(msg);
+        if (refused) return { ok: false, error: fundsRefusalText(refused[1]) };
+        return { ok: false, error: walletFailed(e) };
+      } finally {
+        fundsLock.current = false;
+        refresh();
+      }
+    },
+    [refresh]
+  );
+
+  /** Withdraw to the tester's own wallet. Not fenced: a tester can always
+   *  take their own test dollars out. The bridge re-reads `withdrawable`. */
+  const withdraw = useCallback(
+    (amount: string) =>
+      moveFunds(async (m) => {
+        const signed = await withdrawRef.current({ address: m, amount });
+        try {
+          await postTestnetWithdraw(signed);
+        } catch (e) {
+          if (e instanceof TransportError) {
+            throw new EnableRefusal("No reply from the test network, so it is not known whether that went through.");
+          }
+          throw new EnableRefusal(exec.errorMessage(e));
+        }
+      }),
+    [moveFunds]
+  );
+
+  /** Deposit into the tester's own perps account (fenced like Enable). */
+  const deposit = useCallback(
+    (amount: string, shownMaxFeeUnits: bigint) =>
+      moveFunds(async (m) => {
+        await ensureEligible(true);
+        await depositRef.current({ address: m, amount, shownMaxFeeUnits });
+      }),
+    [moveFunds, ensureEligible]
+  );
+
+  const readDeposit = useCallback(async () => {
+    const m = masterRef.current;
+    if (!m) throw new Error("Not signed in.");
+    const [r, fee] = await Promise.all([readDepositReadiness(m), fetchForwardFee()]);
+    return { ...r, fee, sponsored: DEPOSIT_SPONSORED };
+  }, []);
+
+  const funds = useMemo<TesterFunds>(() => ({ withdraw, deposit, readDeposit }), [withdraw, deposit, readDeposit]);
+
   const signIn = useCallback(() => {
     window.location.assign("/login");
   }, []);
@@ -852,6 +920,6 @@ export function useTesterPerps(active: boolean): PerpsSource {
     cancel,
     kill,
     resume,
-    tester: { status, address: master, enable, signIn, notice },
+    tester: { status, address: master, enable, signIn, notice, funds },
   };
 }

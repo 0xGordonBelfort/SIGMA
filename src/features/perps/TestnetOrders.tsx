@@ -18,6 +18,7 @@ import { fmtPrice } from "@/features/max-ai/format";
 import { COLUMN_WELL } from "./columnTheme";
 import type { Testnet } from "./useTestnet";
 import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE } from "./SidebarSection";
+import type { FundsMode } from "./FundsSheet";
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const usd = (n: number) => `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
@@ -44,9 +45,13 @@ export function TestnetOrders({
   testnet,
   feedback,
   onFeedback,
+  onFunds,
   className,
 }: {
   testnet: Testnet;
+  /** Opens the Deposit / Withdraw sheet (held by the account menu, which
+   *  outlives this component). Left out, the row is not shown. */
+  onFunds?: (mode: FundsMode) => void;
   /** The result note and busy flag, held by whoever mounts this. The account
    *  menu unmounts this component every time it closes; kept in here, the
    *  outcome of a halt still in flight would be lost and the buttons would
@@ -101,6 +106,22 @@ export function TestnetOrders({
   // A tester's own account: their address, to copy (it is what they send to
   // be funded). Null on the shared test wallet.
   const testerAddress = testnet.tester?.address ?? null;
+  const canFund = Boolean(onFunds && testnet.tester?.funds && testerAddress);
+  const fundsRow = (modes: FundsMode[]) =>
+    canFund && (
+      <div className="mt-2 flex gap-2">
+        {modes.map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => onFunds?.(m)}
+            className={cn("h-8 flex-1 rounded-lg px-3 text-[12px] font-bold", COLUMN_BUTTON, FOCUS_RING)}
+          >
+            {m === "deposit" ? "Deposit" : "Withdraw"}
+          </button>
+        ))}
+      </div>
+    );
 
   if (!state.enabled)
     return (
@@ -109,6 +130,7 @@ export function TestnetOrders({
         <p className="mt-1.5 text-[12px] text-[#8b938b]">
           {state.reason ? withoutVenueName(state.reason) : "Testnet execution is not available."}
         </p>
+        {fundsRow(["deposit"])}
         {testerAddress && <TesterWallet address={testerAddress} />}
       </div>
     );
@@ -212,6 +234,7 @@ export function TestnetOrders({
           {testerAddress ? (
             <>
               <p className="mt-1.5 text-[11px] tabular-nums text-[#8b938b]">Value {usd(a.accountValue)}</p>
+              {fundsRow(["deposit", "withdraw"])}
               <TesterWallet address={testerAddress} />
             </>
           ) : (
@@ -221,7 +244,7 @@ export function TestnetOrders({
           )}
           {a.accountValue === 0 && (
             <p className="mt-1.5 text-[11.5px] text-[#8b938b]">
-              This wallet has no testnet USDC yet, so its orders will be refused.
+              This wallet has no test funds yet, so its orders will be refused.
             </p>
           )}
 

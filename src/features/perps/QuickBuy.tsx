@@ -24,19 +24,14 @@ import { X, Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { MICRO, PILL_OFF } from "@/features/max-ai/tokens";
 import { COLUMN_CARD } from "./columnTheme";
-import { MAX_ORDER_USD } from "./hl/exec";
 import { COLUMN_PILL_ON, COLUMN_PILL_TRACK, FOCUS_RING, keepTabInside } from "./SidebarSection";
 
 export const QUICK_BUY_KEY = "sigma:perps:quickbuy:v1";
 
-/** The most one order may be, in USD: the execution core's MAX_ORDER_USD
- *  (hl/exec.ts), the same constant both send paths enforce. */
-export const QUICK_BUY_MAX_USD = MAX_ORDER_USD;
-
 export type QuickBuyOrderType = "limit" | "market";
 
 export interface QuickBuySettings {
-  /** Four chip sizes in USD, each above zero and at most QUICK_BUY_MAX_USD. */
+  /** Four chip sizes in USD, each finite and above zero; no maximum. */
   presets: [number, number, number, number];
   /** The type a fresh ticket starts with after a market switch. */
   orderType: QuickBuyOrderType;
@@ -58,7 +53,7 @@ export const QUICK_BUY_DEFAULTS: QuickBuySettings = {
 };
 
 const validPreset = (v: unknown): v is number =>
-  typeof v === "number" && Number.isFinite(v) && v > 0 && v <= QUICK_BUY_MAX_USD;
+  typeof v === "number" && Number.isFinite(v) && v > 0;
 
 /** Whatever was stored, as settings that are safe to use. */
 function validate(raw: unknown): QuickBuySettings {
@@ -266,9 +261,8 @@ function Switch({
 
 /** One preset amount. Uncontrolled, like the header panel's custom amount, so
  *  half-typed text never fights the store; it is committed on blur and on
- *  Enter. A value that is not a number above zero is put back; one above the
- *  cap is brought down to it, so the field never shows a size the venue side
- *  would refuse. */
+ *  Enter. A value that is not a number above zero is put back. There is no
+ *  maximum (founder, 2026-11-22). */
 function PresetField({
   index,
   value,
@@ -288,7 +282,7 @@ function PresetField({
         $
       </span>
       <input
-        // Re-seeded whenever the stored value changes (Reset, a clamp).
+        // Re-seeded whenever the stored value changes (Reset, a commit).
         key={value}
         inputMode="decimal"
         defaultValue={String(value)}
@@ -304,9 +298,8 @@ function PresetField({
             e.currentTarget.value = String(value);
             return;
           }
-          const clamped = Math.min(QUICK_BUY_MAX_USD, n);
-          e.currentTarget.value = String(clamped);
-          if (clamped !== value) onCommit(clamped);
+          e.currentTarget.value = String(n);
+          if (n !== value) onCommit(n);
         }}
         className="h-10 w-full min-w-0 rounded-lg border border-[#232723] bg-[#1e221e] pl-5 pr-1.5 text-right text-[13px] font-extrabold tabular-nums text-white focus:border-green-400/50 focus:outline-none"
       />
@@ -429,9 +422,6 @@ function QuickBuyModal({ onClose }: { onClose: () => void }) {
             <div className="flex items-baseline justify-between gap-2">
               <span id={presetsLabelId} className={MICRO}>
                 Preset sizes · USD
-              </span>
-              <span className="text-[10px] font-semibold tabular-nums text-[#8b938b]">
-                Up to ${QUICK_BUY_MAX_USD.toLocaleString("en-US")}
               </span>
             </div>
             <div className="mt-1.5 grid grid-cols-4 gap-1.5">

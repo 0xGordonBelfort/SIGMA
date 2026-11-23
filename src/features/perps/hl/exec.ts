@@ -4,8 +4,10 @@
 //   - server/testnet.ts — the shared test wallet (env agent key, dev only);
 //   - useTesterPerps.ts — each tester's own account, signed in their browser
 //     by an agent key that never leaves that browser.
-// Every cap and guard below (MAX_ORDER_USD, the oracle band, rounding, TP/SL
+// Every guard below (the size check, the oracle band, rounding, TP/SL
 // grouping, the builder field, the halt) is therefore the same for both.
+// There is no per-order maximum (founder, 2026-11-22): the venue's own
+// margin, minimum and open-interest limits are what bound an order.
 //
 // Moved out of server/testnet.ts WITHOUT a behaviour change: the bodies are
 // the same, with `runtime()` / `exchange()` / `userAddress()` replaced by the
@@ -25,9 +27,6 @@ import { formatPrice, formatSize } from "@nktkas/hyperliquid/utils";
 import { BUILDER_ADDRESS, BUILDER_FEE_TENTHS_BP } from "../config";
 import { assertTestnetClient } from "./testnetClients";
 
-/** Hard ceiling on one testnet order, whatever the client sends. Per-user
- *  caps are a production item; this is the floor under them. */
-export const MAX_ORDER_USD = 1000;
 /** The most leverage the app will ever set, whatever a market allows. The
  *  slider's ceiling (useTestnet.ts MAX_LEVERAGE) re-exports this number. */
 export const MAX_LEVERAGE = 40;
@@ -326,8 +325,10 @@ function statusesIn(e: unknown): OrderStatus[] | null {
 
 export async function placeOrder(ctx: ExecContext, input: OrderInput): Promise<OrderResult> {
   if (ctx.isHalted()) throw new Error("Trading is halted by the kill switch.");
-  if (!(input.sizeUsd > 0) || input.sizeUsd > MAX_ORDER_USD) {
-    throw new Error(`Order size must be between $0 and $${MAX_ORDER_USD}.`);
+  // No maximum (founder, 2026-11-22). Finite AND above zero: Infinity > 0 is
+  // true, and the tester path calls this in the browser with no JSON hop.
+  if (!Number.isFinite(input.sizeUsd) || !(input.sizeUsd > 0)) {
+    throw new Error("Order size must be above $0.");
   }
   const uni = await ctx.universe();
   const asset = uni.findIndex((u) => u.name === input.coin);
@@ -369,8 +370,8 @@ export async function placeOrder(ctx: ExecContext, input: OrderInput): Promise<O
   if (!(Number(s) > 0)) throw new Error("Size is below this market's minimum.");
 
   // Refuses a Take Profit or Stop Loss that cannot stand, here, before
-  // anything is signed. MAX_ORDER_USD above is the parent's cap alone: the
-  // children are reduce-only and exactly its size.
+  // anything is signed. The children are reduce-only and exactly the
+  // parent's size, so the parent's size check covers them.
   const { orders, grouping, kinds } = buildOrders({
     asset,
     szDecimals,
@@ -497,11 +498,9 @@ async function cancelLeftoverTriggers(ctx: ExecContext, coin: string, asset: num
  *  NOT STOPPED BY THE KILL SWITCH, on purpose: the halt exists to stop NEW
  *  risk, and a close can only take risk off — a halted user must still be
  *  able to get flat.
- *  NOT HELD TO MAX_ORDER_USD either, and that is why nothing here comes from
- *  the caller: the positions are read from the venue at this moment, the size
- *  is the position's own, and `r: true` means the venue will not let the
- *  order open or grow anything. The cap on ordinary orders (placeOrder) is
- *  untouched.
+ *  Nothing here comes from the caller: the positions are read from the venue
+ *  at this moment, the size is the position's own, and `r: true` means the
+ *  venue will not let the order open or grow anything.
  *  Priced as placeOrder prices a market order (marketLimitPx with
  *  MARKET_SLIPPAGE). The tif is plain "Ioc", so a close that cannot match is
  *  reported as failed instead of being left resting at the band's edge. Ioc

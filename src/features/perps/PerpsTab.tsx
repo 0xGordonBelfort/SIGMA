@@ -116,7 +116,7 @@ import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
 import { chooseChartClusters, holdChartMark } from "@/features/max-ai/standalone/liquidationChart";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
-import { useBook, useCandles, useContextStale, useMainnetMarketContext, usePerpMarkets } from "./hooks";
+import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets } from "./hooks";
 import { MarketList } from "./MarketList";
 import { ExpandBookButton, OrderBook } from "./OrderBook";
 import {
@@ -743,11 +743,10 @@ export function PerpsTab({
   );
   const inRail = marketListInShell && railMounted;
   useEffect(() => (inRail ? registerPerpsShell() : undefined), [inRail]);
-  const { markets, state: marketsState, retry: retryMarkets, fetchedAt: marketsAt, failed: marketsFailed } = usePerpMarkets();
-  // The strip's mark and 24h change are from the test network's polled
-  // market context. When that has stopped answering they are still the last
-  // ones read, so they are muted and tagged rather than left looking live.
-  const contextStale = useContextStale(marketsAt, marketsFailed);
+  // The test network's market list: the rail, the chart's market and the
+  // ticket's size rules. The strip's figures are NOT read from it (mainnet's,
+  // see stripLead), so its staleness has no tag on the strip.
+  const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
   const [coin, setCoin] = useState<string | null>(null);
   // The selected timeframe is not stored (it never was): a reload starts on
   // 1h, LIVE included.
@@ -815,8 +814,9 @@ export function PerpsTab({
   }, []);
 
   const market = markets.find((m) => m.coin === coin) ?? null;
-  // The strip's four market cells are MAINNET's figures (read-only public
-  // info), matched by coin name. Everything else here is the test network.
+  // The whole strip (the big price, the 24h change and the four market cells)
+  // is MAINNET's figures (read-only public info), matched by coin name.
+  // Everything else here, execution pricing included, is the test network.
   const { ctx: mainnetCtx, stale: mainnetStale } = useMainnetMarketContext(coin);
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval);
   const book = useBook(coin);
@@ -926,32 +926,33 @@ export function PerpsTab({
   const stripLead = (
     <div className="flex shrink-0 items-baseline gap-2.5">
       <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>
-      {/* The mark and the 24h change are from the test network's polled
-          reply: when that reply is a kept one they are muted, so the strip's
-          largest figure does not go on reading as live. */}
-      <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", contextStale && "text-[#8b938b]")}>
-        {fmtPrice(market?.markPx)}
+      {/* The mark and the 24h change are MAINNET's (founder, 2026-11-22),
+          read-only, from the same metaAndAssetCtxs reply as the four cells:
+          no extra request. A coin mainnet does not list or a missing field
+          is "—", never a test-network figure. The chart, the order book and
+          every price the ticket sends stay on the test network. When the
+          mainnet read is a kept one they are muted, so the strip's largest
+          figure does not go on reading as live. */}
+      <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", mainnetStale && "text-[#8b938b]")}>
+        {fmtPrice(mainnetCtx?.markPx)}
       </span>
       <span
         className={cn(
           "text-[12px] font-bold tabular-nums",
-          !market?.change24h || contextStale
+          !mainnetCtx?.change24h || mainnetStale
             ? "text-[#8b938b]"
-            : market.change24h > 0
+            : mainnetCtx.change24h > 0
               ? "text-[#4ade80]"
               : "text-[#f87171]"
         )}
       >
-        {formatPct(market?.change24h)}
+        {formatPct(mainnetCtx?.change24h)}
       </span>
       {/* Under the grid's breakpoint the market figures are one line that
           can scroll sideways, where a tag at its end could sit off screen.
           There it closes this line instead, which never scrolls. From the
-          breakpoint up it is here only for the test-network read (the mark
-          and change on this line); mainnet's own tag is in the cells. */}
-      {(contextStale || mainnetStale) && (
-        <StaleTag className={cn("ml-auto text-[10px] lg:ml-0", !contextStale && "lg:hidden")} />
-      )}
+          breakpoint up mainnet's tag is in the cells. */}
+      {mainnetStale && <StaleTag className="ml-auto text-[10px] lg:ml-0 lg:hidden" />}
     </div>
   );
   // Each of the four is mainnet's figure for this coin (oracle price, 24h

@@ -27,7 +27,6 @@ import * as exec from "../hl/exec";
 import { agentExchange, testnetInfo } from "../hl/testnetClients";
 
 export {
-  MAX_ORDER_USD,
   MAX_LEVERAGE,
   MIN_SLIPPAGE_PCT,
   MAX_SLIPPAGE_PCT,

@@ -68,7 +68,7 @@ import { paymasterContext } from "@/lib/gas/policy";
 // hyperEvm keeps the name aligned with our own "hyperevm" slug, which
 // exists precisely because Relay calls a DIFFERENT chain (1337)
 // "hyperliquid". Verified: viem/chains.hyperEvm.id === 999.
-import { base, bsc, mainnet, hyperEvm } from "viem/chains";
+import { arbitrumSepolia, base, bsc, mainnet, hyperEvm } from "viem/chains";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { SOLANA_NETWORK, SOLANA_RPC_URL, SOLANA_WS_URL } from "@/lib/solanaConfig";
 import { createClient } from "@/lib/supabase/client";
@@ -79,6 +79,25 @@ import {
   type SignedTestnetApproval,
   type TestnetApprovalRequest,
 } from "@/features/perps/hl/approvals";
+import {
+  assertTestnetWithdrawTypedData,
+  buildTestnetWithdraw,
+  readTestnetWithdrawable,
+  type SignedTestnetWithdraw,
+} from "@/features/perps/hl/withdraw";
+import {
+  DEPOSIT_SPONSORED,
+  assertDepositCall,
+  assertReceiveAuth,
+  buildDepositCall,
+  buildReceiveAuth,
+  depositMaxFee,
+  fetchForwardFee,
+  unitsToUsd,
+  usdToUnits,
+  verifyRouteOnChain,
+  waitForDepositReceipt,
+} from "@/features/perps/hl/deposit";
 import type {
   EvmEoaSendArgs,
   EvmSmartWalletSendArgs,
@@ -121,7 +140,7 @@ type PrivySdk = {
         value?: string | number | bigint;
         chainId?: number;
       },
-      opts?: { sponsor?: boolean; address?: string }
+      opts?: { sponsor?: boolean; address?: string; uiOptions?: { showWalletUIs?: boolean } }
     ) => Promise<{ hash: `0x${string}` }>;
   };
   /** EIP-712 signing by the embedded wallet. Reached ONLY through the narrow
@@ -275,7 +294,12 @@ const PRIVY_CONFIG = {
   // The on-ramp caveat above applies here too: do NOT call fundWallet for
   // robinhood until Privy confirms on-ramp support for 4663, or it may take the
   // same silent mainnet fallback documented for bsc.
-  supportedChains: [base, bsc, mainnet, hyperEvm, robinhoodChain],
+  //
+  // arbitrumSepolia (421614): the perps TEST-network deposit (Circle CCTP into
+  // the tester's own account, features/perps/hl/deposit.ts) signs and sends
+  // there. Test network only; gas is the tester's own unless the runtime flag
+  // NEXT_PUBLIC_SIGMA_PERPS_DEPOSIT_SPONSORED asks Privy to sponsor it.
+  supportedChains: [base, bsc, mainnet, hyperEvm, robinhoodChain, arbitrumSepolia],
   defaultChain: base,
 
   // ── SOLANA RPC — REQUIRED BEFORE ANYTHING CAN BE SIGNED ──
@@ -658,6 +682,96 @@ function SnapshotPublisher({
     []
   );
 
+  /** The embedded EOA (never a connected or smart wallet) for `address`. */
+  const embeddedEvm = (address: string, what: string) => {
+    const master = address.toLowerCase();
+    const embedded = (signRef.current.wallets ?? []).find(
+      (w) =>
+        w.address.toLowerCase() === master &&
+        (w.walletClientType === "privy" || w.walletClientType === "privy-v2")
+    );
+    if (!embedded) {
+      throw new Error(`EVM_EMBEDDED_WALLET_NOT_FOUND — only the embedded wallet can ${what}`);
+    }
+    return { master, embedded };
+  };
+
+  // PERPS TEST-NETWORK WITHDRAW — a sibling of the approval bridge, never an
+  // overload of it: each refuses the other's primary type. The caller names
+  // only an amount. The destination is the signing embedded wallet itself;
+  // `withdrawable` is re-read from the test network right here, just before
+  // the wallet is asked; the typed data is built and asserted
+  // (features/perps/hl/withdraw.ts), signed with Privy's confirmation modal
+  // ON (money movement), and the signature must recover to that wallet.
+  const stableSignHyperliquidTestnetWithdraw = useCallback(
+    async ({ address, amount }: { address: string; amount: string }): Promise<SignedTestnetWithdraw> => {
+      const { master, embedded } = embeddedEvm(address, "withdraw");
+      const withdrawable = await readTestnetWithdrawable(master);
+      const { action, typedData } = buildTestnetWithdraw({ amount }, master, withdrawable);
+      assertTestnetWithdrawTypedData(typedData, { signer: master, withdrawable, action });
+      const { signature } = await signRef.current.evmSignTyped(typedData, {
+        address: embedded.address,
+        uiOptions: { showWalletUIs: true },
+      });
+      return {
+        action,
+        signature: await checkedSignature(typedData, signature, master),
+        nonce: action.time,
+      };
+    },
+    []
+  );
+
+  // PERPS TEST-NETWORK DEPOSIT (Circle CCTP, Arbitrum Sepolia → the tester's
+  // own PERPS account). Two confirmations, modal ON for both: the
+  // ReceiveWithAuthorization, then the extension call. The route is checked on
+  // chain first, every byte of the call is decoded and compared with the
+  // pinned forwarder / domain / hook data before the send
+  // (features/perps/hl/deposit.ts). Sponsorship is the runtime flag only.
+  // `shownMaxFeeUnits` is the fee the sheet displayed for this amount: the fee
+  // is re-read here and the deposit is refused when it has gone up, so the
+  // signed maxFee never exceeds what the tester saw. The hash is returned
+  // only after its receipt succeeds on the source chain.
+  const stableDepositPerpsTestnet = useCallback(
+    async ({
+      address,
+      amount,
+      shownMaxFeeUnits,
+    }: {
+      address: string;
+      amount: string;
+      shownMaxFeeUnits: bigint;
+    }): Promise<`0x${string}`> => {
+      const { master, embedded } = embeddedEvm(address, "deposit");
+      const units = usdToUnits(amount);
+      if (units === null) throw new Error("Refused to deposit: the amount is not a plain dollar figure.");
+      if (typeof shownMaxFeeUnits !== "bigint" || shownMaxFeeUnits < 0n) {
+        throw new Error("Refused to deposit: the fee shown is not known.");
+      }
+      await verifyRouteOnChain();
+      const fee = depositMaxFee(units, await fetchForwardFee());
+      if (fee > shownMaxFeeUnits) {
+        throw new Error(`Refused to deposit: the fee went up to $${unitsToUsd(fee)}. Check the new figures and deposit again.`);
+      }
+      const auth = buildReceiveAuth(master, units);
+      assertReceiveAuth(auth, master, units);
+      const { signature } = await signRef.current.evmSignTyped(auth, {
+        address: embedded.address,
+        uiOptions: { showWalletUIs: true },
+      });
+      const sig = await checkedSignature(auth, signature, master);
+      const call = buildDepositCall(auth.message, sig, fee);
+      assertDepositCall(call, master, units);
+      const { hash } = await signRef.current.sendEvmTx(
+        { to: call.to, data: call.data, value: "0x0", chainId: call.chainId },
+        { address: embedded.address, sponsor: DEPOSIT_SPONSORED, uiOptions: { showWalletUIs: true } }
+      );
+      await waitForDepositReceipt(hash);
+      return hash;
+    },
+    []
+  );
+
   const stableSendEvmSmartWalletTransaction = useCallback(
     async ({
       evmChainId,
@@ -733,6 +847,8 @@ function SnapshotPublisher({
       sendEvmSmartWalletTransaction: stableSendEvmSmartWalletTransaction,
       sendEvmEoaTransaction: stableSendEvmEoaTransaction,
       signHyperliquidTestnetApproval: stableSignHyperliquidTestnetApproval,
+      signHyperliquidTestnetWithdraw: stableSignHyperliquidTestnetWithdraw,
+      depositPerpsTestnet: stableDepositPerpsTestnet,
       smartWalletReady: !!smartWalletClient,
     });
   });

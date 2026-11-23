@@ -139,8 +139,9 @@ export async function fetchMarkets(signal?: AbortSignal): Promise<PerpMarket[]> 
 }
 
 // ── Mainnet market context, READ-ONLY ───────────────────────────────────────
-// The strip's four market figures (oracle, 24h volume, open interest,
-// funding) are mainnet's, read from its PUBLIC info endpoint: one unsigned
+// The whole header strip is mainnet's: the big price and 24h change (mark and
+// prevDayPx) and the four market figures (oracle, 24h volume, open interest,
+// funding), all read from its PUBLIC info endpoint: one unsigned
 // POST of {"type":"metaAndAssetCtxs"}, no key, no wallet, no user data. This
 // is the only request that goes to mainnet; nothing here can sign, send or
 // place anything, and execution stays on the test network.
@@ -155,6 +156,12 @@ export interface MainnetMarketContext {
   openInterest: number;
   /** Hourly funding rate as a fraction. */
   funding: number;
+  /** Mainnet's mark, for the strip's big price (founder, 2026-11-22). Null
+   *  when mainnet did not send a positive number: the strip prints "—". */
+  markPx: number | null;
+  /** 24h change in percent, from mainnet's mark and prevDayPx in this same
+   *  reply. Null when either is missing or not positive. */
+  change24h: number | null;
   /** Fields mainnet did not send as a number; the strip prints "—" for them. */
   absent: PerpMarket["absent"];
 }
@@ -181,15 +188,19 @@ export async function fetchMainnetMarketContext(
     const oi = numOrNull(c.openInterest);
     const mark = numOrNull(c.markPx);
     const funding = numOrNull(c.funding);
+    const prevDay = numOrNull(c.prevDayPx);
     if (oracle === null || oracle <= 0) absent.push("oracle");
     if (volume === null) absent.push("volume");
     if (oi === null || mark === null || mark <= 0) absent.push("openInterest");
     if (funding === null) absent.push("funding");
+    const markOk = mark !== null && mark > 0 ? mark : null;
     out.set(u.name, {
       oraclePx: oracle ?? 0,
       volume24h: volume ?? 0,
       openInterest: oi !== null && mark !== null ? oi * mark : 0,
       funding: funding ?? 0,
+      markPx: markOk,
+      change24h: markOk !== null && prevDay !== null && prevDay > 0 ? ((markOk - prevDay) / prevDay) * 100 : null,
       absent,
     });
   });

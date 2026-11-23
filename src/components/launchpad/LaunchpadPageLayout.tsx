@@ -31,6 +31,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 import { launchTradeChain, solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
@@ -133,6 +134,30 @@ const PerpsTab = dynamic(
   () => import("@/features/perps/PerpsTab").then((m) => m.PerpsTab),
   { ssr: false }
 );
+// PHONES AND TABLETS ARE BLOCKED from live Perps until the founder approves
+// their design (2026-11-22): under `lg`, and on any coarse-pointer device
+// (an iPad in landscape is 1024px+ wide, so width alone would let it in),
+// the tab shows one static line and PerpsTab is NOT MOUNTED, so no order
+// path exists there. Two layers:
+//   – CSS first (PERPS_BLOCK_QUERY's twin in the classes at the mount), so
+//     nothing flashes before hydration;
+//   – this store, which keeps PerpsTab unmounted. The server snapshot says
+//     "blocked": PerpsTab is ssr:false anyway, so desktop loses nothing, and
+//     a phone never mounts it even for the hydrating render.
+// A dev-only door, ?perpsMobile=1, opens it again when NODE_ENV is
+// "development" (so the phone layout can still be worked on); a production
+// build ignores the parameter.
+const PERPS_BLOCK_QUERY = "(max-width: 1023.98px), (pointer: coarse)";
+const subscribePerpsBlock = (onChange: () => void) => {
+  const mq = window.matchMedia(PERPS_BLOCK_QUERY);
+  mq.addEventListener("change", onChange);
+  return () => mq.removeEventListener("change", onChange);
+};
+const perpsBlockedNow = () => window.matchMedia(PERPS_BLOCK_QUERY).matches;
+const perpsBlockedOnServer = () => true;
+function usePerpsDeviceBlocked(): boolean {
+  return useSyncExternalStore(subscribePerpsBlock, perpsBlockedNow, perpsBlockedOnServer);
+}
 // The TerminalEntry → Tv2TokenData mapper used to be DEFINED here (see the
 // note in ./entryToTv2Token for why it moved). It is re-exported below so
 // every existing `import { entryToTv2Token } from ".../LaunchpadPageLayout"`
@@ -273,6 +298,11 @@ export function LaunchpadPageLayout({
   // updates so dev review mounts of this layout stay on their own route.
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  // Perps on phones/tablets: blocked (see usePerpsDeviceBlocked). The door
+  // exists only in a development build.
+  const perpsDeviceBlocked = usePerpsDeviceBlocked();
+  const perpsMobileDoor =
+    process.env.NODE_ENV === "development" && searchParams.get("perpsMobile") === "1";
   // The viewer's demo switch (pinned for the page). It decides whether a
   // fixture mint resolves on a deep link / watchlist, whether a real launch's
   // board entry carries seeded metrics (terminalEntryFromLaunch), and the
@@ -1863,7 +1893,23 @@ export function LaunchpadPageLayout({
           {SIGMA_PERPS ? (
             // Flagged (NEXT_PUBLIC_SIGMA_PERPS): live read-only Hyperliquid
             // TESTNET markets. Flag off → the placeholder below, unchanged.
-            <PerpsTab marketListInShell />
+            perpsMobileDoor ? (
+              <PerpsTab marketListInShell />
+            ) : (
+              <>
+                {/* Phones and tablets: one static line, no PerpsTab. The
+                    classes show it before hydration; plain strings, no
+                    twMerge, so neither display utility is dropped. */}
+                <div className="hidden min-h-0 flex-1 items-center justify-center p-10 text-center max-lg:flex [@media(pointer:coarse)]:flex">
+                  <div className="text-sm font-semibold text-ink-200">Perps is on desktop only for now.</div>
+                </div>
+                {!perpsDeviceBlocked && (
+                  <div className="contents max-lg:hidden [@media(pointer:coarse)]:hidden">
+                    <PerpsTab marketListInShell />
+                  </div>
+                )}
+              </>
+            )
           ) : (
             <div className="min-h-0 flex-1 flex items-center justify-center p-10 text-center">
               <div className="max-w-sm">

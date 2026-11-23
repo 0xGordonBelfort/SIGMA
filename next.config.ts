@@ -76,12 +76,24 @@ function envOrigins(...values: (string | undefined)[]): string[] {
 }
 
 const isDev = process.env.NODE_ENV === "development";
+// Vercel's preview toolbar (vercel.live) is injected on Preview deployments
+// only, so its origin is allowed there and nowhere else.
+const isPreview = process.env.VERCEL_ENV === "preview";
+const vercelLive = isPreview ? ["https://vercel.live"] : [];
+
+// Where violations go: src/app/api/csp-report/route.ts (logs only, no DB).
+// `report-uri` is the legacy form every browser still sends; `report-to`
+// names the Reporting-Endpoints entry set in securityHeaders below.
+const CSP_REPORT_PATH = "/api/csp-report";
+const cspReporting = [`report-uri ${CSP_REPORT_PATH}`, "report-to csp"];
 
 // Every third-party origin the BROWSER talks to, collected by grepping src/
 // (server-only callers such as api.anthropic.com / api.x.com are left out).
-// Shipped as Report-Only: it enforces nothing yet, it only reports, so a
-// missed origin costs a console line, not a broken page. Tighten from the
-// reports, then switch the header name to enforce.
+// connect-src and the other fetch directives are still Report-Only: they
+// only report, so a missed origin costs a console line, not a broken page.
+// Tighten from the reports, then move them into enforcement. object-src,
+// base-uri and frame-ancestors are already ENFORCED, in
+// enforcedContentSecurityPolicy below.
 const connectSrc = [
   "'self'",
   ...envOrigins(
@@ -100,8 +112,14 @@ const connectSrc = [
   ),
   // Our own bucket: presigned PUT uploads go straight from the browser.
   ...mediaImageHosts.map((h) => `https://${h}`),
-  "https://*.supabase.co",
-  "wss://*.supabase.co",
+  // NO `*.supabase.co` wildcard (CSP audit 2026-11-22): it admitted ANY
+  // Supabase project, an attacker's free one included. The exact
+  // NEXT_PUBLIC_SUPABASE_URL origin (https + wss twins) comes from envOrigins
+  // above and was confirmed in the served policy.
+  // `*.livekit.cloud` STAYS for now: NEXT_PUBLIC_LIVEKIT_URL is in envOrigins
+  // too, but its origin was not in the served policy when this was audited,
+  // so dropping the wildcard could cut live rooms off once enforced. Drop it
+  // when that env is confirmed on every environment.
   "https://*.livekit.cloud",
   "wss://*.livekit.cloud",
   // Solana public RPC fallbacks (solanaConfig) + Helius.
@@ -125,6 +143,12 @@ const connectSrc = [
   "https://api.hyperliquid-testnet.xyz",
   "wss://api.hyperliquid-testnet.xyz/ws",
   "https://api.hyperliquid.xyz",
+  // Perps deposits on the test network: the Arbitrum Sepolia public RPC and
+  // Circle's sandbox API (iris), used only for the forwarding-fee quote
+  // (hl/deposit.ts fetchForwardFee). Nothing polls attestations: the
+  // forwarder on the destination chain relays the message. Test hosts only.
+  "https://sepolia-rollup.arbitrum.io",
+  "https://iris-api-sandbox.circle.com",
   // Privy auth + embedded wallets, and the WalletConnect relay Privy uses.
   "https://auth.privy.io",
   "https://*.privy.io",
@@ -144,6 +168,7 @@ const connectSrc = [
   "https://stats-api.dln.trade",
   "https://hermes.pyth.network",
   "https://api-mainnet.magiceden.dev",
+  ...vercelLive,
   // next dev: HMR socket + a local validator / realtime server.
   ...(isDev ? ["ws:", "http://localhost:*", "http://127.0.0.1:*"] : []),
 ];
@@ -153,7 +178,7 @@ const contentSecurityPolicy = [
   // Next's bootstrap is inline (no nonce wiring yet) → 'unsafe-inline'.
   // 'unsafe-eval' ONLY in dev: React Refresh / webpack eval source maps need
   // it, a production bundle does not. Cloudflare Turnstile is Privy's captcha.
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://challenges.cloudflare.com`,
+  ["script-src 'self' 'unsafe-inline'", ...(isDev ? ["'unsafe-eval'"] : []), "https://challenges.cloudflare.com", ...vercelLive].join(" "),
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   // <img> is everywhere with user- and market-supplied URLs (token logos,
@@ -166,13 +191,34 @@ const contentSecurityPolicy = [
   // Privy's auth iframe, WalletConnect verify, Turnstile, the Moralis chart
   // embed in the stream trade view (TradeViewLayout), and our own /feed
   // screen-share iframe ('self').
-  "frame-src 'self' https://auth.privy.io https://verify.walletconnect.com https://verify.walletconnect.org https://challenges.cloudflare.com https://moralis.com",
+  [
+    "frame-src 'self' https://auth.privy.io https://verify.walletconnect.com https://verify.walletconnect.org https://challenges.cloudflare.com https://moralis.com",
+    ...vercelLive,
+  ].join(" "),
   "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  // Also governs the redirect after a form posts: the Stripe checkout form
+  // posts to our route, which answers 303 to checkout.stripe.com.
+  "form-action 'self' https://checkout.stripe.com",
   "object-src 'none'",
   "base-uri 'self'",
-  // NOTE: frame-ancestors is IGNORED in a Report-Only policy; X-Frame-Options
-  // below is what actually stops framing today.
   "frame-ancestors 'self'",
+  // NOT staged: upgrade-insecure-requests. Browsers ignore it in a
+  // Report-Only policy and print a console warning on every page; it moves
+  // to the enforcing header in phase 2 (docs/max-ai/06-csp-audit-2026-11-22.md).
+  ...cspReporting,
+].join("; ");
+
+// ENFORCED today, in its own header: only the directives that need no
+// observation. Browsers apply every CSP header they get and the strictest
+// wins, so this cannot loosen the Report-Only policy above, and the
+// Report-Only one cannot weaken this. frame-ancestors 'self' says what
+// X-Frame-Options SAMEORIGIN already enforces (the live room frames /feed).
+const enforcedContentSecurityPolicy = [
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'self'",
+  ...cspReporting,
 ].join("; ");
 
 const securityHeaders = [
@@ -190,7 +236,9 @@ const securityHeaders = [
     key: "Permissions-Policy",
     value: "camera=(self), microphone=(self), display-capture=(self), geolocation=()",
   },
+  { key: "Content-Security-Policy", value: enforcedContentSecurityPolicy },
   { key: "Content-Security-Policy-Report-Only", value: contentSecurityPolicy },
+  { key: "Reporting-Endpoints", value: `csp="${CSP_REPORT_PATH}"` },
 ];
 
 const nextConfig: NextConfig = {
@@ -211,6 +259,9 @@ const nextConfig: NextConfig = {
     ? { turbopack: { root: process.env.NEXT_TURBOPACK_ROOT } }
     : {}),
   reactStrictMode: true,
+  // No `X-Powered-By: Next.js` (CSP audit 2026-11-22): it names the stack
+  // to anyone scanning for a framework CVE and serves nothing.
+  poweredByHeader: false,
   // eslint.config.mjs is new (audit #32) and the measured baseline is not yet
   // clean; `next build` lints whenever a config exists, so without this every
   // Vercel build would fail. CI runs `npm run lint` non-blocking instead.

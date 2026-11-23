@@ -24,6 +24,7 @@ import { AlertTriangle, MoreHorizontal } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { COLUMN_CARD } from "./columnTheme";
 import { FOCUS_RING, keepTabInside } from "./SidebarSection";
+import { FundsSheet, type FundsMode } from "./FundsSheet";
 import { NO_TESTNET_FEEDBACK, TestnetOrders, type TestnetFeedback } from "./TestnetOrders";
 import type { Testnet } from "./useTestnet";
 
@@ -50,6 +51,11 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
   // must still be reported when the menu is opened again (and its buttons
   // must still be disabled while the request is out).
   const [feedback, setFeedback] = useState<TestnetFeedback>(NO_TESTNET_FEEDBACK);
+  // The Deposit / Withdraw sheet, held here: the menu closes when it opens
+  // (a press inside the sheet is outside the menu), and the sheet must not
+  // go with it.
+  const [funds, setFunds] = useState<FundsMode | null>(null);
+  const closeFunds = useCallback(() => setFunds(null), []);
   // A result that needs attention (the action failed, or a halt could not
   // cancel resting orders) is marked on the trigger itself until the
   // menu, where the note is, has been opened.
@@ -221,10 +227,19 @@ export function AccountMenu({ testnet, className }: { testnet: Testnet; classNam
               "fixed z-50 max-w-[calc(100vw-16px)] animate-sigma-overlay-in overflow-y-auto overscroll-contain p-3 text-left text-white shadow-[0_18px_40px_-12px_rgba(0,0,0,0.8)] outline-none [scrollbar-width:thin]"
             )}
           >
-            <TestnetOrders testnet={testnet} feedback={feedback} onFeedback={onFeedback} />
+            <TestnetOrders
+              testnet={testnet}
+              feedback={feedback}
+              onFeedback={onFeedback}
+              onFunds={(m) => {
+                close(false);
+                setFunds(m);
+              }}
+            />
           </div>,
           document.body
         )}
+      {funds && <FundsSheet testnet={testnet} mode={funds} onClose={closeFunds} />}
     </>
   );
 }

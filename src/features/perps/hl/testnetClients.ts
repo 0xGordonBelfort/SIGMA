@@ -14,6 +14,7 @@
 import { ExchangeClient, HttpTransport, InfoClient } from "@nktkas/hyperliquid";
 import { privateKeyToAccount } from "viem/accounts";
 import { HL_ENDPOINTS, PERPS_NETWORK } from "../config";
+import { assertSignedByDestination, type SignedTestnetWithdraw } from "./withdraw";
 
 /** The test network's API root. Pinned here AND equal to HL_ENDPOINTS.http;
  *  the assertion below checks both. */
@@ -84,5 +85,23 @@ export async function postTestnetApproval(signed: {
   });
   if (res?.status !== "ok") {
     throw new Error(typeof res?.response === "string" ? res.response.slice(0, 300) : "The approval was not accepted.");
+  }
+}
+
+/** Posts a withdraw the tester's wallet signed (hl/withdraw.ts) to the test
+ *  network's exchange endpoint, exactly as signed, through testnetTransport()
+ *  only. Refused unless it is a "Testnet" withdraw3 whose nonce is its signed
+ *  time and whose signature recovers to its own destination. Throws with the
+ *  venue's words when it is not accepted. */
+export async function postTestnetWithdraw(signed: SignedTestnetWithdraw): Promise<void> {
+  if (signed?.action?.hyperliquidChain !== "Testnet") refuse("the withdraw is not for the test network.");
+  await assertSignedByDestination(signed);
+  const res = await testnetTransport().request<{ status?: unknown; response?: unknown }>("exchange", {
+    action: signed.action,
+    signature: signed.signature,
+    nonce: signed.nonce,
+  });
+  if (res?.status !== "ok") {
+    throw new Error(typeof res?.response === "string" ? res.response.slice(0, 300) : "The withdraw was not accepted.");
   }
 }
