@@ -100,7 +100,7 @@ import {
   registerPerpsShell,
   subscribePerpsSidebar,
 } from "@/components/nav/perpsSidebar";
-import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
+import { cn, formatCompactUsd } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Detection, MaxAiStatus } from "@/features/max-ai/types";
@@ -133,7 +133,8 @@ import { roundPrice } from "./hl/rounding";
 import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
 import { SignalsCard } from "./SignalsCard";
 import { AccountMenu } from "./AccountMenu";
-import { POSITIONS_OPEN_KEY, PositionCards, known, signedUsd, tone, usd } from "./PositionCards";
+import { POSITIONS_OPEN_KEY, PositionCards, known, signedUsd, usd } from "./PositionCards";
+import { CHART_POSITION_CHIPS_W, ChartPositionChips } from "./ChartPositionChips";
 import { change24hText, headerPnl } from "./headerPnl";
 import { COLUMN_CARD } from "./columnTheme";
 import { MAXAI_SUBSCRIPTION_NOTE_ID, MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
@@ -1165,8 +1166,21 @@ export function PerpsTab({
                     fillUnit={coin ?? undefined}
                     orders={chartOrders}
                     liquidations={chartLiquidations}
-                    cornerExtra={<ChartPnlChip account={testnet.state.account} coin={coin} liveMark={live.price.mark} />}
-                    cornerExtraWidth={CHART_PNL_CHIP_W}
+                    // The P&L, then (only with a position open on this
+                    // market) the TP / SL and close chips (founder,
+                    // 2026-11-23; ChartPositionChips).
+                    cornerExtra={
+                      <>
+                        <ChartPnlChip account={testnet.state.account} coin={coin} liveMark={live.price.mark} />
+                        <ChartPositionChips testnet={testnet} coin={coin} liveMark={live.price.mark} />
+                      </>
+                    }
+                    cornerExtraWidth={
+                      CHART_PNL_CHIP_W +
+                      (coin && testnet.state.account?.positions.some((p) => p.coin === coin && p.size !== 0)
+                        ? CHART_POSITION_CHIPS_W
+                        : 0)
+                    }
                     // The chart starts under the corner row (8px in, 28px
                     // tall, 4px of air), so the row never covers the top
                     // price label (founder, 2026-11-23). The card is unchanged.
@@ -1396,7 +1410,8 @@ const chipTone = (pnl: number | null) => (!known(pnl) ? "text-[#8b938b]" : pnl <
 
 /** The width the P&L chip is assumed to take on the chart's corner row, with
  *  the 4px gap before it, until ChartStage has measured the row (it then
- *  keeps clear exactly what is drawn). */
+ *  keeps clear exactly what is drawn). With a position open on the market
+ *  the two position chips add CHART_POSITION_CHIPS_W. */
 const CHART_PNL_CHIP_W = 204;
 
 /** The P&L on the chart's corner row, right of Liquidations (founder,
@@ -1418,16 +1433,53 @@ function ChartPnlChip({
 }) {
   const { scope, pnl } = headerPnl(account, coin, liveMark);
   const label = scope === "position" ? "PNL" : "Total PNL";
+  // The label is shown WHOLE or not at all (a cut "P…" reads as broken): on
+  // a narrow row it is dropped, before paint, the moment it would be cut; it
+  // comes back whenever the room can have grown (the chart stage resized) or
+  // the label changed. The amount is money and is never cut.
+  const chipRef = useRef<HTMLDivElement | null>(null);
+  const labelRef = useRef<HTMLSpanElement | null>(null);
+  const [labelOn, setLabelOn] = useState(true);
+  const [seenLabel, setSeenLabel] = useState(label);
+  if (label !== seenLabel) {
+    setSeenLabel(label);
+    setLabelOn(true);
+  }
+  useEffect(() => {
+    const stage = chipRef.current?.parentElement?.parentElement?.parentElement;
+    if (!stage || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setLabelOn(true));
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, []);
+  // After every render (the amount ticks): drop the label if it is cut. It
+  // only ever sets false while true, so it cannot loop.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately after every render
+  useLayoutEffect(() => {
+    const el = labelRef.current;
+    if (labelOn && el && el.scrollWidth > el.clientWidth + 0.5) setLabelOn(false);
+  });
   return (
     <div
+      ref={chipRef}
       // Not a live region: it ticks with the price, and a screen reader
       // would be read every tick. Its text is there to read on demand.
       data-chart-pnl={scope}
-      className="pointer-events-none flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#232723] bg-[#151815]/90 px-2 backdrop-blur-sm"
+      title={`${label} ${signedUsd(pnl)}`}
+      // A grid whose label column is minmax(0, max-content): the chip's
+      // smallest size is its amount (plus padding), so on a narrow row the
+      // label is what gives way. It shrinks far ahead of the position chips
+      // beside it (shrink-[1000]).
+      className={cn(
+        "pointer-events-none grid h-7 shrink-[1000] items-center whitespace-nowrap rounded-lg border border-[#232723] bg-[#151815]/90 px-2 backdrop-blur-sm",
+        labelOn ? "grid-cols-[minmax(0,max-content)_auto] gap-1.5" : "grid-cols-[auto]"
+      )}
     >
-      {/* On a narrow chart the label gives way first; the amount is money
-          and is never cut. */}
-      <span className={cn(MICRO, "min-w-0 truncate")}>{label}</span>
+      {labelOn && (
+        <span ref={labelRef} className={cn(MICRO, "min-w-0 overflow-hidden")}>
+          {label}
+        </span>
+      )}
       <span className={cn("shrink-0 text-[14px] font-extrabold leading-none tabular-nums", chipTone(pnl))}>
         {signedUsd(pnl)}
       </span>

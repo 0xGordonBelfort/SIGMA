@@ -493,8 +493,36 @@ async function cancelLeftoverTriggers(ctx: ExecContext, coin: string, asset: num
   return { cancelled: left.length };
 }
 
-/** Close every open position: one reduce-only immediate-or-cancel order per
- *  position, on the opposite side, for the position's whole size.
+/** A market name as a close request may carry it: letters and digits, with
+ *  at most one "dex:" prefix (a builder-deployed market). Anything else is
+ *  refused before the venue is asked. */
+const CLOSE_COIN_RE = /^(?:[A-Za-z0-9]{1,16}:)?[A-Za-z0-9]{1,20}$/;
+
+/** The close route's optional `coin`: absent means every position (Close
+ *  All); a string must be a market name; anything else is refused. */
+export function parseCloseCoin(v: unknown): { ok: true; coin: string | null } | { ok: false; error: string } {
+  if (v === undefined) return { ok: true, coin: null };
+  if (typeof v === "string" && CLOSE_COIN_RE.test(v)) return { ok: true, coin: v };
+  return { ok: false, error: "Unknown market." };
+}
+
+/** WHICH positions a close sends for: every non-zero row, or with `coin`
+ *  only that market's. `missing` is true when a coin was asked for and has
+ *  no open position (the caller reports it; it is never an empty success).
+ *  Pure: the rows are the venue's, read at send time. */
+export function positionsToClose<T extends { coin: string; szi: string }>(
+  rows: readonly T[],
+  coin?: string | null
+): { close: T[]; missing: boolean } {
+  const open = rows.filter((p) => Number(p.szi) !== 0 && (coin == null || p.coin === coin));
+  return { close: open, missing: coin != null && open.length === 0 };
+}
+
+/** Close every open position — or, with `opts.coin`, that market's only:
+ *  one reduce-only immediate-or-cancel order per position, on the opposite
+ *  side, for the position's whole size. A single-market close goes through
+ *  exactly the same pricing, partial-fill and trigger-sweep steps; a market
+ *  with no open position comes back as one failed result.
  *  NOT STOPPED BY THE KILL SWITCH, on purpose: the halt exists to stop NEW
  *  risk, and a close can only take risk off — a halted user must still be
  *  able to get flat.
@@ -509,15 +537,20 @@ async function cancelLeftoverTriggers(ctx: ExecContext, coin: string, asset: num
  *  close is reported as not done.
  *  One request per position: the SDK throws on any refused order, and a
  *  refusal on one market must not hide what happened on another. */
-export async function closeAllPositions(ctx: ExecContext): Promise<CloseResult[]> {
+export async function closeAllPositions(ctx: ExecContext, opts?: { coin?: string | null }): Promise<CloseResult[]> {
   const user = ctx.user();
   if (!user) throw new Error("No test wallet address is configured.");
+  const only = opts?.coin ?? null;
   const [uni, state, [, ctxs]] = await Promise.all([
     ctx.universe(),
     ctx.info.clearinghouseState({ user }),
     ctx.info.metaAndAssetCtxs(),
   ]);
-  const open = state.assetPositions.map((p) => p.position).filter((p) => Number(p.szi) !== 0);
+  const { close: open, missing } = positionsToClose(
+    state.assetPositions.map((p) => p.position),
+    only
+  );
+  if (only != null && missing) return [{ coin: only, ok: false, error: "No open position on this market." }];
   const results: CloseResult[] = [];
   for (const pos of open) {
     const coin = pos.coin;

@@ -597,10 +597,16 @@ export function useTesterPerps(active: boolean): PerpsSource {
     [reply]
   );
 
-  const closeAll = useCallback(async (): Promise<PerpsReply> => {
+  /** Every position (Close All) or, with `coin`, that market's only: the
+   *  same core either way, positions read from the venue at send time. */
+  const closeWith = useCallback(async (coin: string | null): Promise<PerpsReply> => {
+    if (coin !== null) {
+      const parsed = exec.parseCloseCoin(coin);
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+    }
     let results: exec.CloseResult[];
     try {
-      results = await exec.closeAllPositions(await sendCtx());
+      results = await exec.closeAllPositions(await sendCtx(), { coin });
     } catch (e) {
       if (e instanceof TransportError) throw e;
       return { ok: false, error: exec.errorMessage(e) };
@@ -614,6 +620,8 @@ export function useTesterPerps(active: boolean): PerpsSource {
       ...(failed.length > 0 ? { error: failed.map((r) => `${r.coin}: ${r.error ?? "not accepted"}`).join(" · ") } : {}),
     };
   }, [sendCtx, refresh]);
+  const closeAll = useCallback(() => closeWith(null), [closeWith]);
+  const close = useCallback((coin: string) => closeWith(coin), [closeWith]);
 
   /** A position's Take Profit / Stop Loss, through the shared core: the
    *  position, its size and side are read from the venue at send time. */
@@ -950,6 +958,7 @@ export function useTesterPerps(active: boolean): PerpsSource {
     refresh,
     place,
     closeAll,
+    close,
     setTpsl,
     setLeverage,
     readLeverage,

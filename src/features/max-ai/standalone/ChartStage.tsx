@@ -20,9 +20,10 @@
 // their size labels over them (LiquidationUnderlay). The layer is mounted only
 // then: off, or with no clusters, it costs nothing.
 //
-// `cornerExtra` (with `tools`) is read-only chrome the caller puts at the end
-// of that corner row, right of Liquidations (Perps: the P&L, founder
-// 2026-11-23). `cornerExtraWidth` is how much wider it makes the corner that
+// `cornerExtra` (with `tools`) is chrome the caller puts at the end of that
+// corner row, right of Liquidations (Perps: the P&L, founder 2026-11-23, and
+// with a position open the TP / SL and close chips; the caller owns their
+// pointer events and any popover they drop). `cornerExtraWidth` is how much wider it makes the corner that
 // fill dots and liquidation labels keep out of.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
@@ -79,7 +80,7 @@ export function ChartStage({
    *  chart takes what is left. Once the row is cleared, nothing on the plot
    *  has to keep out of its corner. 0 = the chart fills the stage. */
   chartTop?: number;
-  /** Read-only chrome at the end of the corner row. Only read with `tools`. */
+  /** Chrome at the end of the corner row. Only read with `tools`. */
   cornerExtra?: ReactNode;
   /** The width `cornerExtra` adds to the kept-clear corner, gap included,
    *  until the row has been measured (then its drawn width is used). */
@@ -247,8 +248,9 @@ export function ChartStage({
             alone, so in the row it is told to stand in the flow. */}
         {liquidations || cornerExtra ? (
           // Capped short of the price scale: on a narrow chart the caller's
-          // extra gives way (it is the row's only shrinking item), never the
-          // two triggers and never past the axis.
+          // extra gives way (it is the row's only shrinking item; inside it
+          // the caller decides what shrinks), never the two triggers and
+          // never past the axis.
           <div
             ref={rowRef}
             className="absolute left-2 top-2 z-10 flex items-start gap-1"
