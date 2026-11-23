@@ -5,7 +5,7 @@
 //
 // Nothing here invents a figure or converts one unit into another: an
 // intensity stays an intensity, printed without a currency sign.
-import type { HeatCluster } from "../core/analysisTypes";
+import { LIQ_EXCHANGES, type HeatCluster, type LiqExchange } from "../core/analysisTypes";
 
 /** What a cluster's `usd`-named figures really are. "usd" = US dollars (Sigma's
  *  estimate); "intensity" = an outside model's output that is not a dollar
@@ -174,3 +174,13 @@ export function heatColor(t: number): string {
 
 /** The ramp as a CSS gradient, left = least, right = most. */
 export const HEAT_GRADIENT = `linear-gradient(90deg, ${HEAT_STOPS.map((s) => `rgb(${s.join(", ")})`).join(", ")})`;
+
+/** The chart chip's exchange cycler: the exchange `step` places from
+ *  `current` in the picker's own order (LIQ_EXCHANGES), wrapping both ways —
+ *  +1 after the last is All again, -1 before All is the last. An unknown
+ *  current starts from All. */
+export function cycleExchange(current: LiqExchange, step: 1 | -1): LiqExchange {
+  const n = LIQ_EXCHANGES.length;
+  const at = Math.max(0, LIQ_EXCHANGES.findIndex((e) => e.id === current));
+  return LIQ_EXCHANGES[(at + step + n) % n].id;
+}

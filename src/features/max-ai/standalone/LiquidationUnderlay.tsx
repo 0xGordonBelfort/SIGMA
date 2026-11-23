@@ -54,6 +54,15 @@ export interface ChartLiquidations {
    *  dollars — past liquidations, not where the bands sit. Shown in the
    *  Liquidations dropdown only; absent or null when it did not answer. */
   recorded?: RecordedLiquidationsRow | null;
+  /** The page's ONE exchange choice (the Signals card's selector, the same
+   *  stored value) and its setter, for the chip's cycler. Without a setter
+   *  the cycler is not drawn. */
+  exchange?: LiqExchange;
+  onExchange?: (e: LiqExchange) => void;
+  /** False = the route answered that no connected source can split by
+   *  exchange: the cycler is disabled and reads All. Absent = not known yet
+   *  (an answer is still out): the cycler stays usable and shows `exchange`. */
+  perExchange?: boolean;
 }
 
 /** The dropdown's "Liquidated" row: both sides for one range, and whose. */

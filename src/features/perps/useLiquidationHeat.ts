@@ -1,7 +1,7 @@
 "use client";
 // Feeds the liquidation heat-map card for one perp market: the selected range
-// (24H / 1W / 1M) and exchange (All / Binance / Kraken / Hyperliquid), what
-// the outside source (CoinGlass, through Sigma's own route) returns for that
+// (24H / 1W / 1M) and exchange (All / Binance / OKX / Bybit / Kraken /
+// Hyperliquid), what the outside source (CoinGlass, through Sigma's own route) returns for that
 // selection, and — as the FALLBACK that is always kept ready — Sigma's own
 // estimate: that range's candles, the market's margin tiers and the pure
 // model run over them. Read-only: the public info endpoint on the configured
@@ -164,6 +164,14 @@ const REMOTE_RETRIES = 2;
 const REMOTE_CACHE_MAX = 60;
 const remoteCache = new Map<string, { reply: Remote; at: number }>();
 let notConnected: Remote | null = null;
+/** Whether the connected sources can split by exchange, as the route last
+ *  said. It is a property of the sources (the route's `perExchange` is "any
+ *  connected source splits"), not of the coin, exchange or range picked, so
+ *  it carries across selections: a new pick is not "cannot split" just
+ *  because its own answer is still out. Undefined until the route has
+ *  answered once; never taken from our own failure to reach the route. Only
+ *  filled by the effect, so it is undefined on the server and at hydration. */
+let knownPerExchange: boolean | undefined;
 /** Whether a reply carries market figures that age: CoinGlass's map, or —
  *  on a plan without the map — the recorded totals, the ratio or the open
  *  interest that ride along with the estimate. Such a reply is never shown
@@ -410,10 +418,12 @@ export function useLiquidationHeat(
   totals: LiqTotals;
   /** The same account for the map in `heat`. */
   heatmap: LiqFreshness;
-  /** False = no connected source can split by exchange: `exchange` reads
-   *  "all" and the control should be disabled rather than show one figure
-   *  under every label. */
-  perExchange: boolean;
+  /** False = the route answered that no connected source can split by
+   *  exchange: `exchange` reads "all" and the control should be disabled
+   *  rather than show one figure under every label. Undefined = not known
+   *  yet (no answer so far): the control stays usable and shows the stored
+   *  choice. Only `=== false` disables. */
+  perExchange: boolean | undefined;
 } {
   const outsideHeat = opts?.outsideHeat === true;
   const range = useSyncExternalStore(rangeStore.subscribe, rangeStore.read, rangeStore.server);
@@ -599,6 +609,7 @@ export function useLiquidationHeat(
           return;
         }
         retriesLeft = REMOTE_RETRIES;
+        knownPerExchange = reply.perExchange;
         notConnected = reply.source.fallbackReason === NOT_CONNECTED ? reply : null;
         remoteCache.delete(k);
         remoteCache.set(k, { reply, at: Date.now() });
@@ -639,9 +650,14 @@ export function useLiquidationHeat(
         : (kept ?? notConnected ?? undefined);
 
   // `estimate` is the same on every path: Sigma's own, never CoinGlass's.
-  // Known only once the route has answered; until then the stored choice is
-  // shown as it is.
-  const perExchange = reply?.perExchange === true;
+  // Whether the sources split by exchange: this selection's answer when it
+  // has one (our own failure to reach the route is not an answer), else what
+  // the route last said for any selection, else unknown. Unknown is NOT
+  // false: while a new pick's answer is out the stored choice is shown as it
+  // is and the controls stay usable, so cycling never snaps back to "All".
+  const answeredSplit =
+    reply !== undefined && reply.source.fallbackReason !== UNREACHABLE_REASON ? reply.perExchange === true : undefined;
+  const perExchange: boolean | undefined = answeredSplit ?? knownPerExchange;
   // Recorded liquidations stand apart from everything else here: they are
   // what happened in the window, not where liquidations would sit, so they
   // never become `totals` (the levels the card's headline and the map share).
@@ -655,7 +671,7 @@ export function useLiquidationHeat(
   const base = {
     range,
     onRange,
-    exchange: reply !== undefined && !perExchange ? ("all" as const) : exchange,
+    exchange: perExchange === false ? ("all" as const) : exchange,
     onExchange,
     estimate: { heat, state: localState },
     perExchange,

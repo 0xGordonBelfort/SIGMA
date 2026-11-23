@@ -4,12 +4,13 @@
 // Every figure is made up for the check; nothing here touches the network and
 // none of its numbers reach the UI.
 import assert from "node:assert/strict";
-import type { HeatCluster } from "../core/analysisTypes";
+import { LIQ_EXCHANGES, type HeatCluster, type LiqExchange } from "../core/analysisTypes";
 import { clusterHeatLevels, type HeatLevel } from "../core/liquidationHeat";
 import {
   chooseChartClusters,
   compactSize,
   compactUsd,
+  cycleExchange,
   exactSize,
   exactUsd,
   holdChartMark,
@@ -249,6 +250,22 @@ check("bands: heat 0..1 by size, the largest brightest; one cluster is full heat
   assert.deepEqual(bands.map((b) => b.heat), [0, 1, 0.5]);
   assert.ok(bands[1].opacity > bands[2].opacity && bands[2].opacity > bands[0].opacity);
   assert.equal(liquidationBands([mk(5, 1_000)])[0].heat, 1);
+});
+
+check("exchange cycler: every exchange once, in the picker's order, wrapping both ways", () => {
+  const ids = LIQ_EXCHANGES.map((e) => e.id);
+  assert.deepEqual(ids, ["all", "binance", "okx", "bybit", "kraken", "hyperliquid"]);
+  let at: LiqExchange = "all";
+  const seen: LiqExchange[] = [];
+  for (let i = 0; i < ids.length; i += 1) {
+    seen.push(at);
+    at = cycleExchange(at, 1);
+  }
+  assert.deepEqual(seen, ids, "forward from All visits each once");
+  assert.equal(at, "all", "and wraps back to All");
+  for (const id of ids) assert.equal(cycleExchange(cycleExchange(id, 1), -1), id, `back undoes forward from ${id}`);
+  assert.equal(cycleExchange("all", -1), "hyperliquid");
+  assert.equal(cycleExchange("bogus" as LiqExchange, 1), "binance", "an unknown choice starts from All");
 });
 
 console.log(`\n${passed} chart liquidation checks passed`);

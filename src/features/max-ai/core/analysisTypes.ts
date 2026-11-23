@@ -243,10 +243,13 @@ export interface VolumeRead {
 }
 
 /** Which venue's liquidation data the card is asked to show. */
-export type LiqExchange = "all" | "binance" | "kraken" | "hyperliquid";
+export type LiqExchange = "all" | "binance" | "okx" | "bybit" | "kraken" | "hyperliquid";
+/** In picker order (the chart's cycler steps through it as listed). */
 export const LIQ_EXCHANGES: { id: LiqExchange; label: string }[] = [
   { id: "all", label: "All" },
   { id: "binance", label: "Binance" },
+  { id: "okx", label: "OKX" },
+  { id: "bybit", label: "Bybit" },
   { id: "kraken", label: "Kraken" },
   { id: "hyperliquid", label: "Hyperliquid" },
 ];

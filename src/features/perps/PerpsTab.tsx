@@ -770,7 +770,15 @@ export function PerpsTab({
         ? NO_LIQUIDATIONS
         : liquidations.coin === coin
           ? liquidations
-          : { ...NO_LIQUIDATIONS, range: liquidations.range, onRange: liquidations.onRange },
+          : {
+              ...NO_LIQUIDATIONS,
+              range: liquidations.range,
+              onRange: liquidations.onRange,
+              // The exchange is the page's too, not a market's.
+              exchange: liquidations.exchange,
+              onExchange: liquidations.onExchange,
+              perExchange: liquidations.perExchange,
+            },
     [liquidations, coin]
   );
   // The tester's own account when signed in; the shared dev wallet only in a
@@ -1679,6 +1687,10 @@ function TicketStack({
   // for this very range; the bands above stay whatever they are.
   const rec = (heatRead as { recorded?: LiqTotals | null } | undefined)?.recorded ?? null;
   const recExchange = (heatRead as { exchange?: LiqExchange } | undefined)?.exchange;
+  // The page's ONE exchange choice, for the chart chip's cycler: the same
+  // stored value and setter the Signals card's selector uses, never a copy.
+  const liqOnExchange = heatRead?.onExchange;
+  const liqPerExchange = (heatRead as { perExchange?: boolean } | undefined)?.perExchange;
   const recLong = rec !== null && !rec.stale && rec.window === liqRange ? rec.longUsd : null;
   const recShort = rec !== null && !rec.stale && rec.window === liqRange ? rec.shortUsd : null;
   const recUrl = rec?.url;
@@ -1701,8 +1713,11 @@ function TicketStack({
       unit: liqUnit,
       source: liqSource,
       recorded: liqRecorded,
+      exchange: recExchange,
+      onExchange: liqOnExchange,
+      perExchange: liqPerExchange,
     });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded]);
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise

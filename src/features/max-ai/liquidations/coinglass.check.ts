@@ -12,6 +12,7 @@
 // one used is the literal placeholder below), and its numbers must never
 // reach the UI.
 import assert from "node:assert/strict";
+import { LIQ_EXCHANGES } from "../core/analysisTypes";
 import { liquidationRatio } from "../core/liquidationHeat";
 import {
   CG_MAX_COLS,
@@ -84,6 +85,7 @@ const ratioFixture = () => [
 const oiFixture = () => [
   { exchange: "All", symbol: "BTC", open_interest_usd: 52_887_496_162.2686, open_interest_quantity: 661_000 },
   { exchange: "Binance", symbol: "BTC", open_interest_usd: 11_029_862_954.91149, open_interest_quantity: 137_800 },
+  { exchange: "Bybit", symbol: "BTC", open_interest_usd: 4_850_000_000 },
   { exchange: "OKX", symbol: "BTC", open_interest_usd: 4_000_000_000 },
   { exchange: "Hyperliquid", symbol: "BTC", open_interest_usd: "3100000000.5" },
 ];
@@ -101,6 +103,21 @@ const pairsFixture = () => ({
     { instrument_id: "XYZUSDC", base_asset: "XYZ", quote_asset: "USDC", settlement_currency: "USDC" },
     // Not an instrument name: upstream text must not reach a label.
     { instrument_id: "<b>SOL USDT</b>", base_asset: "SOL", quote_asset: "USDT", settlement_currency: "USDT" },
+  ],
+  // OKX and Bybit as listed live for BTC (2026-11-23), trimmed: the USDT
+  // perp beside a coin-margined perp, a dated contract and a USDC perp.
+  OKX: [
+    { instrument_id: "BTC-USD-SWAP", base_asset: "BTC", quote_asset: "USD", settlement_currency: "BTC" },
+    { instrument_id: "BTC-USDT-SWAP", base_asset: "BTC", quote_asset: "USDT", settlement_currency: "USDT" },
+    { instrument_id: "BTC-USD_UM-261225", base_asset: "BTC", quote_asset: "USD", settlement_currency: "USD", expiry_time: 1_798_000_000_000 },
+  ],
+  Bybit: [
+    { instrument_id: "BTCPERP", base_asset: "BTC", quote_asset: "USDC", settlement_currency: "USDC" },
+    { instrument_id: "BTCUSDT", base_asset: "BTC", quote_asset: "USDT", settlement_currency: "USDT" },
+    { instrument_id: "BTCUSDT-25DEC26", base_asset: "BTC", quote_asset: "USDT", settlement_currency: "USDT", expiry_time: 1_798_000_000_000 },
+    { instrument_id: "BTCUSD", base_asset: "BTC", quote_asset: "USD", settlement_currency: "BTC" },
+    // Listed on Bybit only as a USDC perp: never asked for in the USDT one's place.
+    { instrument_id: "XYZPERP", base_asset: "XYZ", quote_asset: "USDC", settlement_currency: "USDC" },
   ],
   Hyperliquid: [{ instrument_id: "BTC-USD", base_asset: "BTC", quote_asset: "USD", settlement_currency: "USDC" }],
   Kraken: [{ instrument_id: "SHAPE_ONLY_ETH", base_asset: "ETH", quote_asset: "USD", settlement_currency: "USD" }],
@@ -402,7 +419,10 @@ async function main() {
     assert.equal(m.get("binance"), 11_029_862_954.91149);
     assert.equal(m.get("hyperliquid"), 3_100_000_000.5);
     assert.equal(m.has("kraken"), false, "an exchange CoinGlass did not return is absent, not 0");
-    assert.equal(m.has("okx"), false);
+    assert.equal(m.get("okx"), 4_000_000_000);
+    assert.equal(m.get("bybit"), 4_850_000_000);
+    // A venue the card cannot select is ignored.
+    assert.equal(parseOpenInterest([...oiFixture(), { exchange: "Bitget", open_interest_usd: 1_000_000_000 }])?.has("bitget"), false);
     assert.equal(parseOpenInterest([{ exchange: "All", open_interest_usd: 0 }]), null);
     assert.equal(parseOpenInterest("x"), null);
   });
@@ -437,7 +457,7 @@ async function main() {
     for (const coin of ["", "btc", "BTC-USD", "BTC/USDT", "ABCDEFGHIJKLM", "BTC&x=1", "../x", null, 5]) {
       assert.equal(parseLiquidationsQuery({ ...good, coin }).ok, false, `coin ${String(coin)}`);
     }
-    for (const exchange of ["", "okx", "Binance", "ALL", null]) assert.equal(parseLiquidationsQuery({ ...good, exchange }).ok, false);
+    for (const exchange of ["", "OKX", "Bybit", "Binance", "ALL", "bitget", null]) assert.equal(parseLiquidationsQuery({ ...good, exchange }).ok, false);
     for (const range of ["", "7d", "24H", "1d", null]) assert.equal(parseLiquidationsQuery({ ...good, range }).ok, false);
     // Called directly with junk, it still does not throw and asks nothing.
     fresh(happy);
@@ -450,7 +470,7 @@ async function main() {
   await check("with no key no request is attempted", async () => {
     for (const key of [null, "", "   "]) {
       fresh(happy, key);
-      for (const exchange of ["all", "binance", "kraken", "hyperliquid"] as const) {
+      for (const exchange of LIQ_EXCHANGES.map((e) => e.id)) {
         for (const range of ["24h", "1w", "1m"] as const) {
           assertFallback(await getLiquidations({ coin: "BTC", exchange, range }), REASON_NOT_CONNECTED);
         }
@@ -550,6 +570,44 @@ async function main() {
     await getLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "1m" });
     assert.equal(calls.filter((c) => c.path.endsWith("/supported-exchange-pairs")).length, 2, "and again after 24 hours");
   });
+
+  await check("every exchange id is valid, and only those", () => {
+    assert.deepEqual(LIQ_EXCHANGES.map((e) => e.id), ["all", "binance", "okx", "bybit", "kraken", "hyperliquid"], "the picker's order (the chart cycles through it)");
+    assert.deepEqual(LIQ_EXCHANGES.map((e) => e.label), ["All", "Binance", "OKX", "Bybit", "Kraken", "Hyperliquid"]);
+    for (const { id } of LIQ_EXCHANGES) assert.equal(parseLiquidationsQuery({ coin: "BTC", exchange: id, range: "24h" }).ok, true, id);
+  });
+
+  for (const [exchange, cg, pair] of [["okx", "OKX", "BTC-USDT-SWAP"], ["bybit", "Bybit", "BTCUSDT"]] as const) {
+    await check(`${cg}: its USDT perp named, the five-exchange ratio, its open-interest row`, async () => {
+      fresh(happy);
+      const reply = await getLiquidations({ coin: "BTC", exchange, range: "24h" });
+      assertClean(reply);
+      assert.equal(reply.source.label, `Data Source: CoinGlass · ${cg} ${pair}`);
+      assert.deepEqual(calls[0], { path: "/api/futures/supported-exchange-pairs", params: { exchange: cg }, key: FAKE_KEY });
+      assert.deepEqual(calls.find((c) => c.path === "/api/futures/liquidation/heatmap/model2")?.params, { exchange: cg, symbol: pair, range: "24h" });
+      assert.deepEqual(
+        calls.find((c) => c.path === "/api/futures/global-long-short-account-ratio/history")?.params,
+        { exchange: cg, symbol: pair, interval: "4h", limit: "6" }
+      );
+      assert.match(reply.extras?.accountRatio?.what ?? "", new RegExp(`^Accounts net long against accounts net short on ${cg} ${pair}: `));
+      assert.equal(reply.extras?.openInterestUsd, cg === "OKX" ? 4_000_000_000 : 4_850_000_000);
+      assert.match(reply.extras?.openInterestWhat ?? "", new RegExp(`on ${cg}, every BTC contract`));
+      assert.equal(calls.length, 4);
+      // A coin listed there only as a non-USDT pair: no data, by name.
+      fresh(happy);
+      assertFallback(await getLiquidations({ coin: "XYZ", exchange, range: "24h" }), `CoinGlass has no ${cg} liquidation data for XYZ`);
+      assert.equal(reasonNoData(exchange, "ETH"), `CoinGlass has no ${cg} liquidation data for ETH`);
+      // Recorded: its own row of the day's list, its own history for a week.
+      fresh(happy);
+      const day = await getRecordedLiquidations({ coin: "BTC", exchange, range: "24h" });
+      const live = LIVE_LIST.find(([n]) => n === cg);
+      assert.ok(day.kind === "ok" && live && day.value.longUsd === live[1] && day.value.shortUsd === live[2] && day.value.venues === null);
+      assert.ok(day.kind === "ok" && day.value.what.includes(`on ${cg}`));
+      const week = await getRecordedLiquidations({ coin: "BTC", exchange, range: "1w" });
+      assert.equal(week.kind, "ok");
+      assert.equal(calls.find((c) => c.path.endsWith("aggregated-history"))?.params.exchange_list, cg);
+    });
+  }
 
   await check("Kraken: no ratio is asked for; an unresolved pair is 'no data'", async () => {
     fresh(happy);
@@ -732,7 +790,7 @@ async function main() {
     fresh(() => new Response("", { status: 429, headers: { "retry-after": "120" } }));
     assertFallback(await getLiquidations(BTC_BINANCE), REASON_RATE_LIMIT);
     for (const coin of ["ETH", "SOL", "DOGE"]) {
-      for (const exchange of ["all", "binance", "kraken", "hyperliquid"] as const) {
+      for (const exchange of LIQ_EXCHANGES.map((e) => e.id)) {
         assertFallback(await getLiquidations({ coin, exchange, range: "1w" }), REASON_RATE_LIMIT);
       }
     }

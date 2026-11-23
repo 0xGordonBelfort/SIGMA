@@ -136,6 +136,8 @@ const SELECTED = "the selected exchange";
 const EXCHANGE_WORDS: Record<Exclude<LiqExchange, "hyperliquid">, string> = {
   all: "all-exchange",
   binance: "Binance",
+  okx: "OKX",
+  bybit: "Bybit",
   kraken: "Kraken",
 };
 export const reasonNoData = (exchange: LiqExchange, coin: string) =>
@@ -245,6 +247,15 @@ const RATIO_BINANCE: RatioWindow = {
 };
 const RATIO_HYPERLIQUID: RatioWindow | null = null;
 
+/** The three venues whose USDT-margined perpetual is NAMED rather than read
+ *  from the pairs list: the plain linear perp, the one the ratio endpoint is
+ *  asked for. Seen live 2026-11-23 for BTC: OKX lists BTC-USDT-SWAP (and the
+ *  coin-margined BTC-USD-SWAP), Bybit BTCUSDT (and BTCPERP in USDC, BTCUSD
+ *  coin-margined); the ratio answered for both names at 4h. */
+type NamedPerpVenue = "binance" | "okx" | "bybit";
+const isNamedPerpVenue = (e: LiqExchange): e is NamedPerpVenue => e === "binance" || e === "okx" || e === "bybit";
+const usdtPerp = (venue: NamedPerpVenue, coin: string) => (venue === "okx" ? `${coin}-USDT-SWAP` : `${coin}USDT`);
+
 /** Recorded liquidations for a week and a month: CoinGlass's four-hour
  *  history, COMPLETE periods only, exactly the range long (42 × 4 h = 7 days,
  *  180 × 4 h = 30 days; 181 rows were served live). The day comes from
@@ -255,6 +266,8 @@ const HISTORY_PERIODS: Record<Exclude<LiqRange, "24h">, number> = { "1w": 42, "1
 /** CoinGlass's own exchange names (§6). */
 const CG_EXCHANGE: Record<Exclude<LiqExchange, "all">, string> = {
   binance: "Binance",
+  okx: "OKX",
+  bybit: "Bybit",
   kraken: "Kraken",
   hyperliquid: "Hyperliquid",
 };
@@ -806,13 +819,14 @@ async function fetchHeat(q: LiquidationsQuery, key: string): Promise<Outcome<Hea
     if (!pairs.ok) return pairs;
     const found = pairs.value.get(q.coin);
     if (found === undefined) return failed("empty");
-    // Binance's pair is NAMED — the USDT-margined perp, the documented
-    // default (`exchange=Binance&symbol=BTCUSDT`) — and the list only
-    // confirms it exists: whatever the list holds, the coin-margined
-    // BTCUSD_PERP or a USDC pair is never asked for in its place.
+    // Binance's, OKX's and Bybit's pair is NAMED — the USDT-margined perp
+    // (Binance's is the documented default, `exchange=Binance&symbol=BTCUSDT`;
+    // OKX's BTC-USDT-SWAP and Bybit's BTCUSDT were seen live) — and the list
+    // only confirms it exists: whatever the list holds, a coin-margined or
+    // USDC pair is never asked for in its place.
     // Kraken's names appear nowhere in the docs and Hyperliquid's only by
     // example ("BTC-USD"), so those two are read from the list.
-    if (q.exchange === "binance" && found !== `${q.coin}USDT`) return failed("empty");
+    if (isNamedPerpVenue(q.exchange) && found !== usdtPerp(q.exchange, q.coin)) return failed("empty");
     target = { path: PATH_HEAT_PAIR, what: `${CG_EXCHANGE[q.exchange]} ${found}`, exchange: q.exchange };
     params = { exchange: CG_EXCHANGE[q.exchange], symbol: found, range: HEAT_RANGE[q.range] };
   }
@@ -1017,24 +1031,26 @@ function loadRatio(q: LiquidationsQuery, key: string): Promise<Outcome<NonNullab
   // Bybit, Gate and HTX (§4). All: CoinGlass publishes no all-exchange
   // account ratio (only taker VOLUME, a different thing), and averaging
   // exchanges here would invent one. Both are null, not a substitute.
-  if (q.exchange !== "binance" && q.exchange !== "hyperliquid") return null;
+  if (q.exchange === "all" || q.exchange === "kraken") return null;
   const venue = q.exchange;
-  const windows = venue === "binance" ? RATIO_BINANCE : RATIO_HYPERLIQUID;
+  // Binance, OKX and Bybit share the five-exchange endpoint and its windows.
+  const windows = venue === "hyperliquid" ? RATIO_HYPERLIQUID : RATIO_BINANCE;
   // Not on the current plan: no request, no figure.
   if (windows === null) return null;
   const window = windows[q.range];
   const direct = async (): Promise<Outcome<NonNullable<LiqExtras["accountRatio"]>>> => {
-    const pair = `${q.coin}USDT`;
+    const span = { interval: window.interval, limit: String(window.limit) };
+    const pair = venue === "hyperliquid" ? null : usdtPerp(venue, q.coin);
     const res =
-      venue === "binance"
-        ? await request(PATH_RATIO_GLOBAL, { exchange: "Binance", symbol: pair, interval: window.interval, limit: String(window.limit) }, key)
-        : await request(PATH_RATIO_HYPERLIQUID, { symbol: q.coin, interval: window.interval, limit: String(window.limit) }, key);
+      venue === "hyperliquid"
+        ? await request(PATH_RATIO_HYPERLIQUID, { symbol: q.coin, ...span }, key)
+        : await request(PATH_RATIO_GLOBAL, { exchange: CG_EXCHANGE[venue], symbol: usdtPerp(venue, q.coin), ...span }, key);
     if (!res.ok) return res;
     const parsed = parseAccountRatio(res.value);
     if (!parsed) return failed("unreadable");
     // Says exactly what is measured: ACCOUNTS, by count. Never "positions" —
     // that is a different CoinGlass endpoint and a different number.
-    const where = venue === "binance" ? `Binance ${pair}` : `${SELECTED} (${q.coin})`;
+    const where = venue === "hyperliquid" ? `${SELECTED} (${q.coin})` : `${CG_EXCHANGE[venue]} ${pair}`;
     const what = `Accounts net long against accounts net short on ${where}: a count of accounts, not the size of their positions. Averaged over ${RANGE_WORDS[q.range]} (${parsed.rows} ${window.each} ${parsed.rows === 1 ? "reading" : "readings"}).`;
     return { ok: true, value: { long: parsed.long, short: parsed.short, what } };
   };

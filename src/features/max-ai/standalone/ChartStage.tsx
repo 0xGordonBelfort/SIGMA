@@ -41,10 +41,11 @@ import { LiquidationUnderlay, type ChartLiquidations } from "./LiquidationUnderl
 /** The chart-tools button's corner (it sits 8px in, 28px tall), which a fill
  *  dot must not slide under. */
 const TOOLS_CORNER: Rect[] = [{ x: 0, y: 0, w: 62, h: 40 }];
-/** The same corner with the Liquidations trigger beside the tools one (8px in,
- *  48px, a 4px gap, then the mark, the word and the arrow). Dots and the
- *  liquidation labels both keep out of it. */
-const TOOLS_CORNER_WIDE_W = 184;
+/** The same corner with the Liquidations chip beside the tools one (8px in,
+ *  48px, a 4px gap, then the chip: checkbox, "Liquidations" and its arrow, the
+ *  exchange cycler sized to its longest name — about 213px — plus air). Dots
+ *  and the liquidation labels both keep out of it until the row is measured. */
+const TOOLS_CORNER_WIDE_W = 288;
 
 /** The right-hand price scale's room (its labels run to about 60px) plus the
  *  row's own 8px inset: the corner row never reaches into it. */
@@ -263,6 +264,9 @@ export function ChartStage({
                 range={liquidations.range}
                 onRange={liquidations.onRange}
                 recorded={liquidations.recorded}
+                exchange={liquidations.exchange}
+                onExchange={liquidations.onExchange}
+                perExchange={liquidations.perExchange}
                 className="shrink-0"
               />
             )}

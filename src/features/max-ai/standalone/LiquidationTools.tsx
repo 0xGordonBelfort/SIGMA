@@ -1,7 +1,12 @@
 "use client";
-// The Liquidations dropdown: the second control in the chart's top-left corner,
-// immediately right of the chart-tools extender. It holds the switch that lays
-// the liquidation clusters on the chart and the timeframe they are read over.
+// The Liquidations chip: the second control in the chart's top-left corner,
+// immediately right of the chart-tools extender. One compact chip, left to
+// right (founder, 2026-11-23): a checkbox that lays the liquidation clusters on
+// the chart; "Liquidations" with its arrow, which opens the panel (the
+// leverage key and the timeframe they are read over); and the exchange
+// cycler — the current exchange's name and a small arrow, each press the next
+// exchange in the picker's order, wrapping back to All. No dropdown for the
+// exchange: it cycles.
 //
 // It is the same control as ChartTools — trigger, panel, row and pill classes
 // are imported from it, not re-typed — because the founder's design is locked:
@@ -10,7 +15,9 @@
 // The on/off flag is ChartTools' stored "liquidations" tool (same key, same
 // default of off), so a reader who had the layer on before this dropdown
 // existed still has it on. The timeframe is NOT held here: it is the page's one
-// liquidation range, the Signals card's own, handed in with its setter. 1D here
+// liquidation range, the Signals card's own, handed in with its setter. Nor is
+// the exchange: it is the page's one exchange choice (the Signals card's
+// selector, the same stored value), handed in with its setter. 1D here
 // is that card's 24H. Whether the menu is open is not stored: unlike the tools
 // column it is opened to change one thing and left.
 //
@@ -20,14 +27,14 @@
 // the bands sit. Only when the source answered for that very timeframe; with
 // no answer there is no row and nothing in its place.
 //
-// This file must never: hold a range of its own, read the liquidation data,
+// This file must never: hold a range or an exchange of its own, read the liquidation data,
 // draw on the chart, or touch storage during render.
 import { useEffect, useId, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { LIQ_EXCHANGES, type LiqExchange, type LiqRange } from "../core/analysisTypes";
 import { cn } from "../host";
 import type { RecordedLiquidationsRow } from "./LiquidationUnderlay";
-import { HEAT_GRADIENT, compactUsd } from "./liquidationChart";
+import { HEAT_GRADIENT, compactUsd, cycleExchange } from "./liquidationChart";
 import {
   CHART_TOOLS_FOCUS,
   CHART_TOOLS_PANEL_CLASS,
@@ -51,21 +58,6 @@ export const LIQUIDATION_TIMEFRAMES: { id: LiqRange; label: string }[] = [
 export const liquidationTimeframeLabel = (range: LiqRange) =>
   LIQUIDATION_TIMEFRAMES.find((t) => t.id === range)?.label ?? "";
 
-/** Two sides, two colours: a green half and a rose half. Filled when the layer
- *  is on, hollow when it is off — the shape carries the state, not the hue. */
-function Mark({ lit }: { lit: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] border-[1.5px]"
-      style={{
-        borderColor: `${LONG} ${SHORT} ${SHORT} ${LONG}`,
-        background: lit ? `linear-gradient(90deg, ${LONG} 50%, ${SHORT} 50%)` : "transparent",
-      }}
-    />
-  );
-}
-
 /** The venue on the "Liquidated" row: none for every exchange, "Selected"
  *  for Sigma's own venue (it is never named outside the exchange picker),
  *  otherwise the picker's own label. */
@@ -76,10 +68,19 @@ export function recordedVenueLabel(e: LiqExchange): string | null {
 }
 
 /** Lay it beside <ChartTools> in the corner's row. */
+/** The chip's three parts sit inside one chip; each is its own button. */
+const PART = cn("flex h-full items-center rounded-lg transition hover:text-white", CHART_TOOLS_FOCUS);
+function Divider() {
+  return <span aria-hidden className="h-3.5 w-px shrink-0 bg-[#232723]" />;
+}
+
 export function LiquidationTools({
   range,
   onRange,
   recorded = null,
+  exchange,
+  onExchange,
+  perExchange,
   className,
 }: {
   /** What the outside source recorded as liquidated, for the row under the
@@ -92,6 +93,14 @@ export function LiquidationTools({
    *  timeframe pills are not offered (there is nothing for them to set). */
   range?: LiqRange;
   onRange?: (r: LiqRange) => void;
+  /** The page's one exchange choice and its setter, for the cycler. Without
+   *  a setter the cycler is not drawn. */
+  exchange?: LiqExchange;
+  onExchange?: (e: LiqExchange) => void;
+  /** False = the route answered that no connected source can split by
+   *  exchange: the cycler is disabled and reads All. Absent = not known yet
+   *  (an answer is still out): the cycler stays usable and shows `exchange`. */
+  perExchange?: boolean;
   className?: string;
 }) {
   const on = useChartTools().tools.includes("liquidations");
@@ -116,6 +125,18 @@ export function LiquidationTools({
   const doneLabel = done ? `Liquidated ${liquidationTimeframeLabel(done.range)}` : "";
   const doneVenue = done ? recordedVenueLabel(done.exchange) : null;
 
+  const cycles = exchange !== undefined && onExchange !== undefined;
+  // Only an answered "cannot split" fixes it: while a pick's answer is out
+  // (perExchange undefined) the cycler stays enabled, keeps focus and reads
+  // the stored choice, as the Signals select does.
+  const fixed = perExchange === false;
+  const shownExchange: LiqExchange = fixed ? "all" : (exchange ?? "all");
+  const shownLabel = LIQ_EXCHANGES.find((x) => x.id === shownExchange)?.label ?? "All";
+  const step = (by: 1 | -1) => {
+    if (!onExchange || fixed) return;
+    onExchange(cycleExchange(shownExchange, by));
+  };
+
   return (
     <div
       ref={rootRef}
@@ -127,42 +148,82 @@ export function LiquidationTools({
         triggerRef.current?.focus();
       }}
     >
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => setExpanded(!expanded)}
-        aria-expanded={expanded}
-        aria-controls={expanded ? groupId : undefined}
-        aria-label={`Liquidations, ${on ? "on" : "off"}`}
-        title="Liquidations"
+      {/* One chip: the trigger's own look, border kept transparent (no
+          visible border, founder 2026-11-21), so it stays the row's h-7 and
+          nothing beside it shifts. The three parts are buttons inside it. */}
+      <div
         data-liquidation-trigger={on ? "on" : "off"}
-        // No visible border on this trigger (founder, 2026-11-21). The border is
-        // made transparent rather than removed so the button keeps the tools
-        // trigger's exact size and nothing beside it shifts.
-        className={cn(chartToolsTriggerClass(expanded), "border-transparent hover:border-transparent")}
+        className={cn(chartToolsTriggerClass(expanded), "gap-0 border-transparent px-0 hover:border-transparent")}
       >
-        <Mark lit={on} />
-        <span className="text-[11px] font-bold">Liquidations</span>
-        <ChevronDown size={13} aria-hidden className={cn("transition-transform duration-150", expanded && "rotate-180")} />
-      </button>
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={on}
+          aria-label="Show liquidations on chart"
+          onClick={() => setChartTool("liquidations", !on)}
+          className={cn(PART, "pl-2 pr-1.5")}
+        >
+          <span
+            aria-hidden
+            className={cn(
+              "flex h-3 w-3 shrink-0 items-center justify-center rounded-[3px] border-[1.5px]",
+              on ? "border-[#4ade80] bg-[#4ade80] text-[#0e100e]" : "border-[#646c64] bg-transparent"
+            )}
+          >
+            {on && <Check size={9} strokeWidth={4} />}
+          </span>
+        </button>
+        <Divider />
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          aria-expanded={expanded}
+          aria-controls={expanded ? groupId : undefined}
+          aria-label="Liquidations"
+          title="Liquidations"
+          className={cn(PART, "gap-1 px-1.5")}
+        >
+          <span className="text-[11px] font-bold">Liquidations</span>
+          <ChevronDown size={13} aria-hidden className={cn("transition-transform duration-150", expanded && "rotate-180")} />
+        </button>
+        {cycles && (
+          <>
+            <Divider />
+            <button
+              type="button"
+              data-liquidation-exchange={shownExchange}
+              disabled={fixed}
+              aria-label={fixed ? "Exchange: All." : `Exchange: ${shownLabel}. Press for the next exchange.`}
+              onClick={(e) => step(e.shiftKey ? -1 : 1)}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                step(e.key === "ArrowLeft" ? -1 : 1);
+              }}
+              className={cn(PART, "gap-0.5 pl-1.5 pr-2", fixed && "cursor-not-allowed text-[#646c64] hover:text-[#646c64]")}
+            >
+              {/* Every name laid in one cell, only the current one seen, so
+                  the chip is as wide as the longest name and never moves
+                  the chips beside it as it cycles. */}
+              <span className="grid text-[11px] font-bold">
+                {LIQ_EXCHANGES.map((x) => (
+                  <span
+                    key={x.id}
+                    aria-hidden
+                    className={cn("col-start-1 row-start-1 text-left", x.id !== shownExchange && "invisible")}
+                  >
+                    {x.label}
+                  </span>
+                ))}
+              </span>
+              <ChevronRight size={12} aria-hidden />
+            </button>
+          </>
+        )}
+      </div>
       {expanded && (
         <div id={groupId} role="group" aria-label="Liquidations" className={CHART_TOOLS_PANEL_CLASS}>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={on}
-            aria-label="Show on chart, Liquidations"
-            onClick={() => setChartTool("liquidations", !on)}
-            className={chartToolsRowClass(on)}
-          >
-            <Mark lit={on} />
-            <span className="flex-1 truncate text-left">Show on chart</span>
-            {/* The trigger already says what this is; the row says what the
-                switch does. */}
-            <span aria-hidden className={cn("shrink-0 text-[10px]", on ? "text-[#4ade80]" : "text-[#8b938b]")}>
-              {on ? "On" : "Off"}
-            </span>
-          </button>
           {/* The heatmap's key: the bands' ramp, least to most leverage. */}
           <div data-liquidation-key className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold text-[#8b938b]">
             <span>Low</span>
