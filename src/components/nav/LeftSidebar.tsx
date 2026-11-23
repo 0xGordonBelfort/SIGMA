@@ -111,6 +111,7 @@ import {
   Gem,
   ChevronsLeft,
   ChevronsRight,
+  ChevronLeft,
   CandlestickChart,
   ArrowLeft,
 } from "lucide-react";
@@ -376,6 +377,10 @@ export function LeftSidebar({
   // Tells a shell-mounted Perps tab there is a rail to take its market list.
   useEffect(() => registerPerpsRail(), []);
   const perpsMarkets = perps.active && perps.view === "markets";
+  // On Perps with the Sigma nav showing (founder 2026-11-23: "the left nav
+  // toggle is a trap"): a round back arrow at the top left returns to the
+  // market list in one press, instead of collapse-then-expand.
+  const perpsNav = perps.active && perps.view === "nav";
   const navCollapsed = perps.active
     ? perps.view === "collapsed"
     : (navChoice ?? !navWide);
@@ -617,6 +622,19 @@ export function LeftSidebar({
           <ChevronsLeft size={14} />
         )}
       </button>
+      {perpsNav && (
+        <button
+          type="button"
+          onClick={() => setPerpsRailView("markets")}
+          aria-label="Back to Perps markets"
+          title="Back to Perps markets"
+          // The down-arrows' look (PerpsTab's shortcuts): round, faint, 28px,
+          // the column button's charcoal, pointing back.
+          className="absolute left-1.5 top-1.5 z-20 flex h-7 w-7 items-center justify-center rounded-full border border-[#232723] bg-[#1e221e] text-[#c9d1c9] shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] transition hover:border-white/20 hover:text-white active:scale-95"
+        >
+          <ChevronLeft size={15} aria-hidden />
+        </button>
+      )}
       {perpsMarkets ? (
         // The Perps tab portals its market list in here (one instance; the
         // tab owns its state). It fills the rail: no header, no footer.
@@ -630,7 +648,9 @@ export function LeftSidebar({
       <div
         className={cn(
           "shrink-0 border-b border-ink-700/60",
-          navCollapsed ? "px-2 pt-10 pb-3" : "px-4 pt-4 pb-3"
+          // Room for the top row of buttons: collapsed, or the Perps nav
+          // view with its back arrow at the top left.
+          navCollapsed ? "px-2 pt-10 pb-3" : perpsNav ? "px-4 pt-10 pb-3" : "px-4 pt-4 pb-3"
         )}
       >
         <Link
