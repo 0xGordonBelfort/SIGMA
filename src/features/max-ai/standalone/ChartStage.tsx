@@ -19,7 +19,12 @@
 // one and, while the reader has it on, lays the clusters UNDER the candles with
 // their size labels over them (LiquidationUnderlay). The layer is mounted only
 // then: off, or with no clusters, it costs nothing.
-import { useState } from "react";
+//
+// `cornerExtra` (with `tools`) is read-only chrome the caller puts at the end
+// of that corner row, right of Liquidations (Perps: the P&L, founder
+// 2026-11-23). `cornerExtraWidth` is how much wider it makes the corner that
+// fill dots and liquidation labels keep out of.
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle, CandlestickChart } from "lucide-react";
 import { COPY } from "../copy";
@@ -39,7 +44,10 @@ const TOOLS_CORNER: Rect[] = [{ x: 0, y: 0, w: 62, h: 40 }];
  *  48px, a 4px gap, then the mark, the word and the arrow). Dots and the
  *  liquidation labels both keep out of it. */
 const TOOLS_CORNER_WIDE_W = 184;
-const TOOLS_CORNER_WIDE: Rect[] = [{ x: 0, y: 0, w: TOOLS_CORNER_WIDE_W, h: 40 }];
+
+/** The right-hand price scale's room (its labels run to about 60px) plus the
+ *  row's own 8px inset: the corner row never reaches into it. */
+const ROW_RIGHT_ROOM = 72;
 
 /** One array for "no fills", so the dots layer is not handed a new list on
  *  every render when only orders were passed. */
@@ -60,8 +68,15 @@ export function ChartStage({
   orders,
   fillUnit,
   liquidations,
+  cornerExtra,
+  cornerExtraWidth = 0,
   children,
 }: {
+  /** Read-only chrome at the end of the corner row. Only read with `tools`. */
+  cornerExtra?: ReactNode;
+  /** The width `cornerExtra` adds to the kept-clear corner, gap included,
+   *  until the row has been measured (then its drawn width is used). */
+  cornerExtraWidth?: number;
   /** The page's liquidation read for THIS market. Only read with `tools`. */
   liquidations?: ChartLiquidations;
   /** The LIVE timeframe is selected (the bars are then one-minute candles):
@@ -95,6 +110,23 @@ export function ChartStage({
   const { enabled, selected } = useMaxAi();
   const zonePrices = enabled && selected ? selected.zones.flatMap((z) => [z.low, z.high]) : [];
   const toolState = useChartTools(tools);
+  // The corner row's DRAWN width, so the kept-clear corner is what is on
+  // screen (a short P&L keeps less clear than a long one, and a row capped by
+  // a narrow chart keeps only what it covers). Null until measured: the
+  // fixed widths stand in.
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const [rowW, setRowW] = useState<number | null>(null);
+  const hasRow = tools && (!!liquidations || !!cornerExtra);
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!hasRow || !el || typeof ResizeObserver === "undefined") {
+      setRowW(null);
+      return;
+    }
+    const ro = new ResizeObserver(() => setRowW(Math.ceil(el.getBoundingClientRect().width)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasRow, state]);
   const dots = (avoid?: Rect[]) =>
     (fills && fills.length > 0) || (orders && orders.length > 0) ? (
       <FillDots adapter={adapter} bars={bars} fills={fills ?? NO_FILLS} orders={orders} unit={fillUnit} avoid={avoid} />
@@ -148,6 +180,12 @@ export function ChartStage({
     // of the list MaxChart switches its series on.
     const drawn = toolState.tools.filter((k) => k !== "liquidations" && bars.length >= CHART_TOOL_MIN_BARS[k]);
     const clusters = toolState.tools.includes("liquidations") ? (liquidations?.clusters ?? null) : null;
+    // The row holds more than the tools trigger: Liquidations, the caller's
+    // extra, or both. Its kept-clear corner grows with what it holds.
+    const extra = cornerExtra ? cornerExtraWidth : 0;
+    const cornerW =
+      rowW != null ? rowW + 8 + 4 : (liquidations ? TOOLS_CORNER_WIDE_W : TOOLS_CORNER[0].w) + extra;
+    const corner: Rect[] = [{ x: 0, y: 0, w: cornerW, h: 40 }];
     return (
       <>
         <MaxChart
@@ -168,7 +206,7 @@ export function ChartStage({
                 range={liquidations?.range}
                 unit={liquidations?.unit}
                 source={liquidations?.source}
-                cornerWidth={TOOLS_CORNER_WIDE_W}
+                cornerWidth={cornerW}
               />
             ) : null
           }
@@ -177,7 +215,7 @@ export function ChartStage({
           overlay={
             <>
               <OverlayLayer adapter={adapter} compact={compact} />
-              {dots(liquidations ? TOOLS_CORNER_WIDE : TOOLS_CORNER)}
+              {dots(corner)}
             </>
           }
         />
@@ -185,15 +223,26 @@ export function ChartStage({
             right. The row is only as large as the two triggers; each menu
             drops from its own trigger. ChartTools pins itself when it stands
             alone, so in the row it is told to stand in the flow. */}
-        {liquidations ? (
-          <div className="absolute left-2 top-2 z-10 flex items-start gap-1">
-            <ChartTools barCount={bars.length} className="relative left-0 top-0 z-auto" />
-            <LiquidationTools
-              estimated={liquidations.estimated}
-              range={liquidations.range}
-              onRange={liquidations.onRange}
-              recorded={liquidations.recorded}
-            />
+        {liquidations || cornerExtra ? (
+          // Capped short of the price scale: on a narrow chart the caller's
+          // extra gives way (it is the row's only shrinking item), never the
+          // two triggers and never past the axis.
+          <div
+            ref={rowRef}
+            className="absolute left-2 top-2 z-10 flex items-start gap-1"
+            style={{ maxWidth: `calc(100% - ${ROW_RIGHT_ROOM}px)` }}
+          >
+            <ChartTools barCount={bars.length} className="relative left-0 top-0 z-auto shrink-0" />
+            {liquidations && (
+              <LiquidationTools
+                estimated={liquidations.estimated}
+                range={liquidations.range}
+                onRange={liquidations.onRange}
+                recorded={liquidations.recorded}
+                className="shrink-0"
+              />
+            )}
+            {cornerExtra && <div className="flex min-w-0 shrink">{cornerExtra}</div>}
           </div>
         ) : (
           <ChartTools barCount={bars.length} />

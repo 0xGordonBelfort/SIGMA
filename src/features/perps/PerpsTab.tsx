@@ -58,7 +58,7 @@
 // chart in its live mode. Everything keyed on the candle interval (pattern
 // detection, the analysis levels) treats LIVE as 1m.
 // The live price is mounted ONCE per market, in <LiveFeed> (useLivePrice),
-// and handed to the main chart, to the top strip's PNL cell and down to the
+// and handed to the main chart, to the chart's P&L chip and down to the
 // ticket's analysis: a
 // second mount would open a second set of subscriptions. It is a component
 // and not a hook in the tab body so a tick does not re-render the whole tab.
@@ -924,10 +924,9 @@ export function PerpsTab({
   // The strip's market figures and the market list are built HERE, outside
   // <LiveFeed>, so each element keeps its identity across price ticks and
   // React skips it: nothing in them reads the tick.
-  // The lead line is coin · price · P&L · 24h change (founder, 2026-11-23).
-  // The price and the 24h change do not read the tick, so they are built here
-  // and keep their identity; the line itself is put together inside
-  // <LiveFeed>, because the P&L between them follows the live mark.
+  // The lead line is coin · price · 24h change. Neither figure reads the
+  // tick, so they are built here and keep their identity. (The P&L is on the
+  // chart's corner row, right of Liquidations: founder, 2026-11-23.)
   const stripName = <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>;
   // The mark and the 24h change are MAINNET's (founder, 2026-11-22),
   // read-only, from the same metaAndAssetCtxs reply as the four cells: no
@@ -1052,13 +1051,12 @@ export function PerpsTab({
             every width and for every value: the lead, the market figures,
             the account's three. The strip's height sets where the chart, the
             ticket and Place Order sit, so it may never depend on what the
-            figures read — a position opening, or a PNL tick, must not add or
+            figures read — a position opening, or a figure ticking, must not add or
             take a line and slide a control under a pointer. */}
         <div className="flex min-w-0 flex-col gap-y-2 lg:flex-row lg:items-center lg:gap-x-6">
           <div className="flex shrink-0 items-baseline gap-2.5">
             {stripName}
             {stripPrice}
-            <HeaderPnlFigure account={testnet.state.account} coin={coin} liveMark={live.price.mark} />
             {stripChange}
             {stripLeadTag}
           </div>
@@ -1167,6 +1165,8 @@ export function PerpsTab({
                     fillUnit={coin ?? undefined}
                     orders={chartOrders}
                     liquidations={chartLiquidations}
+                    cornerExtra={<ChartPnlChip account={testnet.state.account} coin={coin} liveMark={live.price.mark} />}
+                    cornerExtraWidth={CHART_PNL_CHIP_W}
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
@@ -1334,7 +1334,7 @@ const STRIP_CELLS =
 /** A track has to hold its cell's figure and the gap: Available is money
  *  and is never cut, and a six-figure balance is about 90px. So six tracks
  *  need 6 × 106 of room and five need 5 × 106; with less, Open interest goes,
- *  then Funding. (The P&L is on the lead line, not a track.) The position is the one cell
+ *  then Funding. (The P&L is on the chart, not a track.) The position is the one cell
  *  that shortens instead, with an ellipsis. */
 const DROP_FIRST = "lg:[@container(max-width:635px)]:hidden";
 const DROP_SECOND = "lg:[@container(max-width:529px)]:hidden";
@@ -1385,15 +1385,20 @@ function StripCell({
   );
 }
 
-/** The header's P&L, on the lead line between the price and the 24h change
- *  (founder, 2026-11-23): the position on screen when there is one, else the
- *  wallet's total over every open position (headerPnl.ts). A step heavier
- *  than the 24h change. It follows the tab's single live mark (handed in —
- *  nothing here may open a subscription). signedUsd writes the + or − out,
- *  so colour is never the only thing telling a gain from a loss; unknown is
- *  "—". The slot has a floor width so a ticking figure does not resize the
- *  room the market cells are laid out in. Read-only: never a control. */
-function HeaderPnlFigure({
+/** The width the P&L chip is assumed to take on the chart's corner row, with
+ *  the 4px gap before it, until ChartStage has measured the row (it then
+ *  keeps clear exactly what is drawn). */
+const CHART_PNL_CHIP_W = 204;
+
+/** The P&L on the chart's corner row, right of Liquidations (founder,
+ *  2026-11-23): the position on screen when there is one ("PNL"), else the
+ *  wallet's total over every open position ("Total PNL"; headerPnl.ts). The
+ *  row's own chip shape (the triggers' height, border and backdrop) with the
+ *  strip's heaviest figure in it. It follows the tab's single live mark
+ *  (handed in — nothing here may open a subscription). signedUsd writes the
+ *  + or − out, so colour is never the only thing telling a gain from a loss;
+ *  unknown is "—". Read-only: not a control, nothing here may ever send. */
+function ChartPnlChip({
   account,
   coin,
   liveMark,
@@ -1403,13 +1408,21 @@ function HeaderPnlFigure({
   liveMark: number | null;
 }) {
   const { scope, pnl } = headerPnl(account, coin, liveMark);
+  const label = scope === "position" ? "PNL" : "Total PNL";
   return (
-    <span className="inline-flex min-w-[112px] items-baseline gap-1.5 whitespace-nowrap">
-      <span className={MICRO}>{scope === "position" ? "PNL" : "Total PNL"}</span>
-      <span className={cn("text-[13px] font-extrabold tabular-nums", known(pnl) ? tone(pnl) : "text-[#8b938b]")}>
+    <div
+      // Not a live region: it ticks with the price, and a screen reader
+      // would be read every tick. Its text is there to read on demand.
+      data-chart-pnl={scope}
+      className="pointer-events-none flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#232723] bg-[#151815]/90 px-2 backdrop-blur-sm"
+    >
+      {/* On a narrow chart the label gives way first; the amount is money
+          and is never cut. */}
+      <span className={cn(MICRO, "min-w-0 truncate")}>{label}</span>
+      <span className={cn("shrink-0 text-[14px] font-extrabold leading-none tabular-nums", known(pnl) ? tone(pnl) : "text-[#8b938b]")}>
         {signedUsd(pnl)}
       </span>
-    </span>
+    </div>
   );
 }
 
@@ -1419,7 +1432,7 @@ function HeaderPnlFigure({
  *  too. Every figure is the venue's own from the account state the tab
  *  already polls. Unknown is "—", never a made-up number. Read-only: nothing
  *  here is a control, and nothing here may ever send. (The P&L is on the
- *  lead line: HeaderPnlFigure.) */
+ *  chart: ChartPnlChip.) */
 function AccountCells({
   account,
   coin,
