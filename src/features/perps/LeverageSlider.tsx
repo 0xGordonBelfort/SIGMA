@@ -49,6 +49,21 @@ const FAILURE_MS = 4000;
  *  the pointer maps to the same place the drawing shows. */
 const THUMB_PX = 16;
 
+/** TIERED WEIGHT (founder, 2026-11-23). Below 10× the slider is neutral
+ *  charcoal; from 10× the value turns green and steps up in size, and above
+ *  10× it stays green and keeps growing until 40×. The value is the slider's
+ *  most prominent element at every tier (12px against the 10px label and
+ *  ticks). Only the NUMBER grows: the pill is one fixed box sized for the
+ *  largest, so the slider's height and the pill's footprint never change. */
+export const LEVERAGE_GREEN_AT = 10;
+export const LEVERAGE_FULL_AT = 40;
+export function leverageTier(value: number): { green: boolean; fontPx: number } {
+  if (!Number.isFinite(value) || value < LEVERAGE_GREEN_AT) return { green: false, fontPx: 12 };
+  const t = Math.min(1, (value - LEVERAGE_GREEN_AT) / (LEVERAGE_FULL_AT - LEVERAGE_GREEN_AT));
+  // 13px at 10×, rising to 15px at 40×, in half-pixel steps.
+  return { green: true, fontPx: Math.round((13 + 2 * t) * 2) / 2 };
+}
+
 /** What is on the wire for one coin, shared by every mount of the slider:
  *  `out` counts sends that have not returned, `epoch` moves whenever what the
  *  account holds may have changed or the user has chosen something newer. */
@@ -291,6 +306,9 @@ export function LeverageSlider({
   // neither the account's nor the user's choice: it is drawn as not known.
   const unsure = flagged && (!loaded || enabled) && !sure;
   const centre = `calc(${THUMB_PX / 2}px + ${pct} * (100% - ${THUMB_PX}px))`;
+  // While the number is not known it is drawn as before: grey, "—".
+  const tier = leverageTier(value);
+  const green = !unsure && tier.green;
 
   return (
     <div data-leverage-slider className={cn("min-w-0", className)}>
@@ -348,7 +366,7 @@ export function LeverageSlider({
           aria-hidden
           className={cn(
             "pointer-events-none absolute bottom-[6px] left-0 h-1 rounded-full",
-            unsure ? "bg-[#8b938b]" : "bg-[#4ade80]"
+            unsure ? "bg-[#8b938b]" : green ? "bg-[#4ade80]" : "bg-[#4a524a]"
           )}
           style={{ width: centre }}
         />
@@ -357,18 +375,24 @@ export function LeverageSlider({
           data-leverage-thumb
           className={cn(
             "pointer-events-none absolute bottom-0 h-4 w-4 -translate-x-1/2 rounded-full peer-focus-visible:ring-2 peer-focus-visible:ring-white",
-            unsure ? "bg-[#8b938b]" : "bg-[#4ade80]"
+            unsure ? "bg-[#8b938b]" : green ? "bg-[#4ade80]" : "bg-[#c9d1c9]"
           )}
           style={{ left: centre }}
         />
-        {/* The selected multiple, riding above the thumb. One fixed width,
-            held inside the track's ends, so it never pokes out of the card.
+        {/* The selected multiple, riding above the thumb: the slider's most
+            prominent element, weighted by tier (leverageTier). One fixed box
+            (sized for "40×" at its largest), held inside the track's ends, so
+            it never pokes out of the card and never changes the row's height.
             Hidden from assistive technology: the input's value text says it. */}
         <span
           aria-hidden
           data-leverage-label
-          className="pointer-events-none absolute top-0 flex h-4 w-8 -translate-x-1/2 items-center justify-center rounded-md border border-[#232723] bg-[#1e221e] text-[10px] font-bold leading-none tabular-nums text-[#c9d1c9]"
-          style={{ left: `clamp(16px, ${centre}, calc(100% - 16px))` }}
+          data-leverage-tier={unsure ? "unknown" : green ? "green" : "neutral"}
+          className={cn(
+            "pointer-events-none absolute top-0 flex h-4 w-10 -translate-x-1/2 items-center justify-center rounded-md border font-extrabold leading-none tabular-nums transition-[font-size,color] duration-150",
+            green ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-[#4ade80]" : "border-[#232723] bg-[#1e221e] text-[#c9d1c9]"
+          )}
+          style={{ left: `clamp(20px, ${centre}, calc(100% - 20px))`, fontSize: `${unsure ? 12 : tier.fontPx}px` }}
         >
           {unsure ? "—" : `${value}×`}
         </span>

@@ -206,6 +206,10 @@ export interface PerpsSource {
   refresh: () => void;
   place: (order: PlaceInput) => Promise<PerpsReply>;
   closeAll: () => Promise<PerpsReply>;
+  /** Close ONE market's open position, through the same core as closeAll
+   *  (reduce-only, size and side read at send time). A market with no open
+   *  position comes back as a failure, never an empty success. */
+  close: (coin: string) => Promise<PerpsReply>;
   /** Set or clear one open position's Take Profit and Stop Loss (null =
    *  none). Only the market and the two prices are sent: the position's
    *  size and side are read at send time (hl/exec.ts setPositionTpsl). */
@@ -270,6 +274,14 @@ export function useTestnet(active: boolean = true): PerpsSource {
      *  second ("Confirm close") press. */
     closeAll: async () => {
       const r = await post("close", { confirmed: true });
+      refresh();
+      return r;
+    },
+    /** Close one market's position: the market name is the only thing sent
+     *  besides `confirmed: true`, which is only ever sent from the chart's
+     *  close chip's second ("Confirm close") press. */
+    close: async (coin: string) => {
+      const r = await post("close", { confirmed: true, coin });
       refresh();
       return r;
     },

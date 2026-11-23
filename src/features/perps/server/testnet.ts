@@ -32,6 +32,7 @@ export {
   MAX_SLIPPAGE_PCT,
   validSlippagePct,
   errorMessage,
+  parseCloseCoin,
   buildOrders,
 } from "../hl/exec";
 export type {
@@ -138,7 +139,8 @@ function ctx(): exec.ExecContext {
 
 // The same names and signatures the routes have always imported.
 export const placeOrder = (input: exec.OrderInput) => exec.placeOrder(ctx(), input);
-export const closeAllPositions = () => exec.closeAllPositions(ctx());
+/** Every open position, or with `coin` that market's only. */
+export const closeAllPositions = (opts?: { coin?: string | null }) => exec.closeAllPositions(ctx(), opts);
 export const setPositionTpsl = (input: exec.PositionTpslInput) => exec.setPositionTpsl(ctx(), input);
 export const accountLeverage = (coin: string) => exec.accountLeverage(ctx(), coin);
 export const setLeverage = (input: { coin: string; leverage: number }) => exec.setLeverage(ctx(), input);

@@ -58,7 +58,7 @@
 // chart in its live mode. Everything keyed on the candle interval (pattern
 // detection, the analysis levels) treats LIVE as 1m.
 // The live price is mounted ONCE per market, in <LiveFeed> (useLivePrice),
-// and handed to the main chart, to the top strip's PNL cell and down to the
+// and handed to the main chart, to the chart's P&L chip and down to the
 // ticket's analysis: a
 // second mount would open a second set of subscriptions. It is a component
 // and not a hook in the tab body so a tick does not re-render the whole tab.
@@ -100,11 +100,11 @@ import {
   registerPerpsShell,
   subscribePerpsSidebar,
 } from "@/components/nav/perpsSidebar";
-import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
+import { cn, formatCompactUsd } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Detection, MaxAiStatus } from "@/features/max-ai/types";
-import { MaxAiProvider } from "@/features/max-ai/core/MaxAiProvider";
+import { MaxAiProvider, useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { detectPatterns } from "@/features/max-ai/core/patterns";
 import { useMacro } from "@/features/max-ai/macro/useMacro";
 import { INTERVAL_MS } from "./hl/client";
@@ -113,6 +113,7 @@ import type { LiqExchange, LiqTotals, MacroFeed } from "@/features/max-ai/core/a
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
+import { useChartRowRoom } from "@/features/max-ai/standalone/chartRowRoom";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
 import { chooseChartClusters, holdChartMark } from "@/features/max-ai/standalone/liquidationChart";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
@@ -131,9 +132,11 @@ import { computeAnalysisLevels, snapAnalysisLevels } from "@/features/max-ai/cor
 import { MAX_AI_SUGGESTED_LEVELS } from "@/features/max-ai/flags";
 import { roundPrice } from "./hl/rounding";
 import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
-import { SignalsCard } from "./SignalsCard";
+import { SIGNALS_OPEN_KEY, SignalsCard } from "./SignalsCard";
 import { AccountMenu } from "./AccountMenu";
-import { POSITIONS_OPEN_KEY, PositionCards, known, positionPnl, signedUsd, tone, usd } from "./PositionCards";
+import { POSITIONS_OPEN_KEY, PositionCards, known, signedUsd, usd } from "./PositionCards";
+import { CHART_POSITION_CHIPS_W, ChartPositionChips } from "./ChartPositionChips";
+import { change24hText, headerPnl } from "./headerPnl";
 import { COLUMN_CARD } from "./columnTheme";
 import { MAXAI_SUBSCRIPTION_NOTE_ID, MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
@@ -595,6 +598,61 @@ function useMiddleColumn() {
  *  the column unable to go further down) it is not drawn: it hides rather
  *  than flipping to an up arrow, and is never a press that does nothing; the reader
  *  scrolls back with the wheel, or closes the section from its header. */
+/** THE CHAINED ARROW (founder, 2026-11-23: "every section that has content
+ *  below the fold gets its own arrow"). Once a column's shortcut has brought
+ *  its section in (the first arrow, on the seam, has done its job) and that
+ *  section still runs past the column's bottom edge, the same round, faint
+ *  28px ChevronDown sits at the column's bottom edge instead; each press
+ *  scrolls about a screen further (CONTINUE_PAGE of the column), never past
+ *  the section's end or the column's. It hides once the section's end is in
+ *  view. */
+const CONTINUE_PAGE = 0.8;
+/** How much of `last` is still under the scroller's bottom edge that the
+ *  column can scroll to (0 = nothing left to bring in). */
+function stillBelow(scroller: HTMLElement, last: Element | null): number {
+  if (!last) return 0;
+  const room = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  return Math.max(0, Math.min(last.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom, room));
+}
+function continueDown(scroller: HTMLElement, last: Element | null) {
+  const by = Math.min(scroller.clientHeight * CONTINUE_PAGE, stillBelow(scroller, last));
+  if (by < 1) return;
+  const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  scroller.scrollTo({ top: scroller.scrollTop + by, behavior: smooth ? "smooth" : "auto" });
+}
+/** The chained arrow itself: the shortcut's look, at the column's bottom. */
+function ContinueArrow({
+  label,
+  onPress,
+  scrollerRef,
+}: {
+  label: string;
+  onPress: () => void;
+  scrollerRef: RefObject<HTMLDivElement | null>;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      data-continue-arrow
+      onClick={onPress}
+      onWheel={(e) => scrollerRef.current?.scrollBy({ top: e.deltaY })}
+      className={cn(
+        "absolute bottom-3 left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
+        COLUMN_BUTTON,
+        FOCUS_RING
+      )}
+    >
+      <ChevronDown size={15} aria-hidden />
+    </button>
+  );
+}
+const lastPositionCard = (scroller: HTMLElement) => {
+  const cards = scroller.querySelectorAll("[data-position-list] > *");
+  return cards.length ? cards[cards.length - 1] : null;
+};
+const signalsBody = (scroller: HTMLElement) => scroller.querySelector("[data-signals-body]");
+
 /** How far down a "Show positions" press scrolls the column: until the
  *  cards' bottom meets the column's, never past the Positions header's top,
  *  and never past the column's own end. 0 when there is nothing to bring in
@@ -613,6 +671,8 @@ function revealBy(scroller: HTMLElement): number {
 function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElement | null> }) {
   const [open, setOpen] = usePersistedOpen(POSITIONS_OPEN_KEY, false);
   const [inView, setInView] = useState(false);
+  /** Cards still under the column's bottom edge (the chained arrow). */
+  const [more, setMore] = useState(false);
   const revealOnOpen = useRef(false);
 
   const reveal = useCallback(() => {
@@ -640,6 +700,7 @@ function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElem
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const card = scroller.querySelector("[data-position-list] > *");
+        setMore(stillBelow(scroller, lastPositionCard(scroller)) > 1);
         if (!card) {
           setInView(false);
           return;
@@ -671,7 +732,18 @@ function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElem
     return () => cancelAnimationFrame(frame);
   }, [open, reveal]);
 
-  if (open && inView) return null;
+  if (open && inView) {
+    return more ? (
+      <ContinueArrow
+        label="More positions"
+        scrollerRef={scrollerRef}
+        onPress={() => {
+          const scroller = scrollerRef.current;
+          if (scroller) continueDown(scroller, lastPositionCard(scroller));
+        }}
+      />
+    ) : null;
+  }
   return (
     <button
       type="button"
@@ -689,6 +761,170 @@ function PositionsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElem
       onWheel={(e) => scrollerRef.current?.scrollBy({ top: e.deltaY })}
       className={cn(
         "absolute bottom-[36px] left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
+        COLUMN_BUTTON,
+        FOCUS_RING
+      )}
+    >
+      <ChevronDown size={15} aria-hidden />
+    </button>
+  );
+}
+
+/** How far down a Signals shortcut press scrolls the right column: until the
+ *  Signals body's bottom meets the column's, never past the Signals header's
+ *  top, and never past the column's own end. 0 when there is nothing to
+ *  bring in (no open body, or the column is already as far down as that goes). */
+function signalsRevealBy(scroller: HTMLElement): number {
+  const body = scroller.querySelector<HTMLElement>("[data-signals-body]");
+  if (!body) return 0;
+  const header = scroller.querySelector<HTMLElement>("[data-signals-header]")?.closest("section") ?? null;
+  const s = scroller.getBoundingClientRect();
+  const b = body.getBoundingClientRect();
+  const cap = header ? header.getBoundingClientRect().top - s.top : b.top - s.top;
+  const room = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  return Math.max(0, Math.min(b.bottom - s.bottom, cap, room));
+}
+
+/** THE SIGNALS SHORTCUT (founder, 2026-11-23): the right column's twin of
+ *  "Show positions" — the same round, faint 28px ChevronDown — on the seam
+ *  just above the Max AI Signals header, in the frame around the column so it
+ *  never scrolls. Drawn only while the Max AI switch is on (and the reader is
+ *  subscribed: the caller), from `lg` only, and only while there is Signals
+ *  content below the column's fold: once the body is in view, or the column
+ *  cannot go further down, it hides rather than being a press that does
+ *  nothing. PRESS: opens the card if it is closed, then smoothly scrolls the
+ *  column until the body's bottom meets the column's (never past the header's
+ *  top). Not a trading control. Its height above the baseline is measured
+ *  from the header itself, so a taller or shorter header keeps it centred on
+ *  the seam. */
+/** How long a Signals shortcut press that opened the card keeps following
+ *  the body as it lays out. */
+const FOLLOW_MS = 1500;
+
+function SignalsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElement | null> }) {
+  const { enabled } = useMaxAi();
+  const [open, setOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
+  const [inView, setInView] = useState(false);
+  /** Signals content still under the column's bottom edge (the chained arrow). */
+  const [more, setMore] = useState(false);
+  /** px from the frame's bottom to the button's bottom; null = the header is
+   *  not on screen in the column, so there is no seam to sit on. */
+  const [bottom, setBottom] = useState<number | null>(null);
+  const revealOnOpen = useRef(false);
+
+  const reveal = useCallback(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const by = signalsRevealBy(scroller);
+    if (by < 1) return;
+    const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    scroller.scrollTo({ top: scroller.scrollTop + by, behavior: smooth ? "smooth" : "auto" });
+  }, [scrollerRef]);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    const frameEl = scroller?.parentElement;
+    if (!scroller || !frameEl) return;
+    let frame = 0;
+    const read = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const s = scroller.getBoundingClientRect();
+        const header = scroller.querySelector<HTMLElement>("[data-signals-header]")?.closest("section") ?? null;
+        if (header) {
+          const h = header.getBoundingClientRect();
+          // The seam: 3px over the header (half the stack's 6px gap); the
+          // 28px button is centred on it.
+          const seam = h.top - 3;
+          const f = frameEl.getBoundingClientRect();
+          setBottom(seam >= s.top + 14 && seam <= s.bottom ? Math.round(f.bottom - seam - 14) : null);
+        } else setBottom(null);
+        const body = scroller.querySelector<HTMLElement>("[data-signals-body]");
+        setInView(body ? body.getBoundingClientRect().bottom <= s.bottom + 1 || signalsRevealBy(scroller) < 1 : false);
+        setMore(stillBelow(scroller, body) > 1);
+      });
+    };
+    read();
+    scroller.addEventListener("scroll", read, { passive: true });
+    const resize = new ResizeObserver(read);
+    resize.observe(scroller);
+    const mutations = new MutationObserver(read);
+    mutations.observe(scroller, { childList: true, subtree: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      scroller.removeEventListener("scroll", read);
+      resize.disconnect();
+      mutations.disconnect();
+    };
+  }, [scrollerRef]);
+
+  // A press that opened the card scrolls once the body is laid out — and,
+  // because the body's charts and rows arrive over the next moments, keeps
+  // following it as it grows for FOLLOW_MS, unless the reader scrolls (a
+  // wheel, a touch or a key) in the meantime: then the column is theirs.
+  useEffect(() => {
+    if (!open || !revealOnOpen.current) return;
+    revealOnOpen.current = false;
+    const scroller = scrollerRef.current;
+    let frame = requestAnimationFrame(reveal);
+    if (!scroller) return () => cancelAnimationFrame(frame);
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+    };
+    const grow = new ResizeObserver(() => {
+      if (stopped) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(reveal);
+    });
+    const body = scroller.querySelector("[data-signals-body]");
+    if (body) grow.observe(body);
+    scroller.addEventListener("wheel", stop, { passive: true });
+    scroller.addEventListener("touchstart", stop, { passive: true });
+    scroller.addEventListener("keydown", stop);
+    const timer = window.setTimeout(stop, FOLLOW_MS);
+    return () => {
+      cancelAnimationFrame(frame);
+      grow.disconnect();
+      scroller.removeEventListener("wheel", stop);
+      scroller.removeEventListener("touchstart", stop);
+      scroller.removeEventListener("keydown", stop);
+      window.clearTimeout(timer);
+    };
+  }, [open, reveal, scrollerRef]);
+
+  if (!enabled) return null;
+  if (open && inView) {
+    return more ? (
+      <ContinueArrow
+        label="More Max AI Signals"
+        scrollerRef={scrollerRef}
+        onPress={() => {
+          const scroller = scrollerRef.current;
+          if (scroller) continueDown(scroller, signalsBody(scroller));
+        }}
+      />
+    ) : null;
+  }
+  if (bottom === null) return null;
+  return (
+    <button
+      type="button"
+      aria-label="Show Max AI Signals"
+      data-signals-shortcut
+      onClick={() => {
+        if (open) {
+          reveal();
+          return;
+        }
+        revealOnOpen.current = true;
+        setOpen(true);
+      }}
+      // The wheel over it is the column's.
+      onWheel={(e) => scrollerRef.current?.scrollBy({ top: e.deltaY })}
+      style={{ bottom }}
+      className={cn(
+        "absolute left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
         COLUMN_BUTTON,
         FOCUS_RING
       )}
@@ -745,7 +981,7 @@ export function PerpsTab({
   useEffect(() => (inRail ? registerPerpsShell() : undefined), [inRail]);
   // The test network's market list: the rail, the chart's market and the
   // ticket's size rules. The strip's figures are NOT read from it (mainnet's,
-  // see stripLead), so its staleness has no tag on the strip.
+  // see stripPrice), so its staleness has no tag on the strip.
   const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
   const [coin, setCoin] = useState<string | null>(null);
   // The selected timeframe is not stored (it never was): a reload starts on
@@ -768,7 +1004,15 @@ export function PerpsTab({
         ? NO_LIQUIDATIONS
         : liquidations.coin === coin
           ? liquidations
-          : { ...NO_LIQUIDATIONS, range: liquidations.range, onRange: liquidations.onRange },
+          : {
+              ...NO_LIQUIDATIONS,
+              range: liquidations.range,
+              onRange: liquidations.onRange,
+              // The exchange is the page's too, not a market's.
+              exchange: liquidations.exchange,
+              onExchange: liquidations.onExchange,
+              perExchange: liquidations.perExchange,
+            },
     [liquidations, coin]
   );
   // The tester's own account when signed in; the shared dev wallet only in a
@@ -777,6 +1021,7 @@ export function PerpsTab({
   // The middle column's scroller (it scrolls from `lg` only, to the open
   // Positions cards under its baseline).
   const middleRef = useMiddleColumn();
+  const rightRef = useRef<HTMLDivElement | null>(null);
   // PositionCards draws its header exactly while this is true; the chart's
   // floor from `lg` gives way by that header row (see the middle column).
   const hasPositionsHeader = (testnet.state.account?.positions.length ?? 0) > 0;
@@ -923,38 +1168,42 @@ export function PerpsTab({
   // The strip's market figures and the market list are built HERE, outside
   // <LiveFeed>, so each element keeps its identity across price ticks and
   // React skips it: nothing in them reads the tick.
-  const stripLead = (
-    <div className="flex shrink-0 items-baseline gap-2.5">
-      <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>
-      {/* The mark and the 24h change are MAINNET's (founder, 2026-11-22),
-          read-only, from the same metaAndAssetCtxs reply as the four cells:
-          no extra request. A coin mainnet does not list or a missing field
-          is "—", never a test-network figure. The chart, the order book and
-          every price the ticket sends stay on the test network. When the
-          mainnet read is a kept one they are muted, so the strip's largest
-          figure does not go on reading as live. */}
-      <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", mainnetStale && "text-[#8b938b]")}>
-        {fmtPrice(mainnetCtx?.markPx)}
-      </span>
-      <span
-        className={cn(
-          "text-[12px] font-bold tabular-nums",
-          !mainnetCtx?.change24h || mainnetStale
-            ? "text-[#8b938b]"
-            : mainnetCtx.change24h > 0
-              ? "text-[#4ade80]"
-              : "text-[#f87171]"
-        )}
-      >
-        {formatPct(mainnetCtx?.change24h)}
-      </span>
-      {/* Under the grid's breakpoint the market figures are one line that
-          can scroll sideways, where a tag at its end could sit off screen.
-          There it closes this line instead, which never scrolls. From the
-          breakpoint up mainnet's tag is in the cells. */}
-      {mainnetStale && <StaleTag className="ml-auto text-[10px] lg:ml-0 lg:hidden" />}
-    </div>
+  // The lead line is coin · price · 24h change. Neither figure reads the
+  // tick, so they are built here and keep their identity. (The P&L is on the
+  // chart's corner row, right of Liquidations: founder, 2026-11-23.)
+  const stripName = <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>;
+  // The mark and the 24h change are MAINNET's (founder, 2026-11-22),
+  // read-only, from the same metaAndAssetCtxs reply as the four cells: no
+  // extra request. A coin mainnet does not list or a missing field is "—",
+  // never a test-network figure. The chart, the order book and every price
+  // the ticket sends stay on the test network. When the mainnet read is a
+  // kept one they are muted, so the strip's largest figure does not go on
+  // reading as live.
+  const stripPrice = (
+    <span className={cn("text-[22px] font-bold leading-none tracking-tight tabular-nums", mainnetStale && "text-[#8b938b]")}>
+      {fmtPrice(mainnetCtx?.markPx)}
+    </span>
   );
+  // Dollar move on the left, percent on the right (founder, 2026-11-23).
+  const stripChange = (
+    <span
+      className={cn(
+        "whitespace-nowrap text-[12px] font-bold tabular-nums",
+        !mainnetCtx?.change24h || mainnetStale
+          ? "text-[#8b938b]"
+          : mainnetCtx.change24h > 0
+            ? "text-[#4ade80]"
+            : "text-[#f87171]"
+      )}
+    >
+      {change24hText(mainnetCtx?.change24hUsd, mainnetCtx?.change24h, fmtPrice)}
+    </span>
+  );
+  // Under the grid's breakpoint the market figures are one line that can
+  // scroll sideways, where a tag at its end could sit off screen. There it
+  // closes the lead line instead, which never scrolls. From the breakpoint up
+  // mainnet's tag is in the cells.
+  const stripLeadTag = mainnetStale ? <StaleTag className="ml-auto text-[10px] lg:ml-0 lg:hidden" /> : null;
   // Each of the four is mainnet's figure for this coin (oracle price, 24h
   // notional, open interest as contracts × mark, hourly funding). A coin
   // mainnet does not list, a read that never answered, or a field left out
@@ -1033,7 +1282,7 @@ export function PerpsTab({
       demo={false}
     >
       {inRail && railSlot && createPortal(marketListCard, railSlot)}
-      {/* The top strip's PNL cell, the chart and the right-hand column are
+      {/* The top strip's P&L, the chart and the right-hand column are
           the readers of the live price, so the one <LiveFeed> wraps the tab's
           body and only what is written inline below re-renders when it
           ticks: the strip's market figures and the market list are elements
@@ -1046,15 +1295,20 @@ export function PerpsTab({
             every width and for every value: the lead, the market figures,
             the account's three. The strip's height sets where the chart, the
             ticket and Place Order sit, so it may never depend on what the
-            figures read — a position opening, or a PNL tick, must not add or
+            figures read — a position opening, or a figure ticking, must not add or
             take a line and slide a control under a pointer. */}
         <div className="flex min-w-0 flex-col gap-y-2 lg:flex-row lg:items-center lg:gap-x-6">
-          {stripLead}
+          <div className="flex shrink-0 items-baseline gap-2.5">
+            {stripName}
+            {stripPrice}
+            {stripChange}
+            {stripLeadTag}
+          </div>
           <div className={STRIP_ROOM}>
             <div className={STRIP_CELLS}>
               <dl className={MARKET_CELLS}>{marketCells}</dl>
               <dl className={ACCOUNT_CELLS}>
-                <AccountCells account={testnet.state.account} coin={coin} liveMark={live.price.mark} />
+                <AccountCells account={testnet.state.account} coin={coin} />
               </dl>
             </div>
           </div>
@@ -1155,6 +1409,25 @@ export function PerpsTab({
                     fillUnit={coin ?? undefined}
                     orders={chartOrders}
                     liquidations={chartLiquidations}
+                    // The P&L, then (only with a position open on this
+                    // market) the TP / SL and close chips (founder,
+                    // 2026-11-23; ChartPositionChips).
+                    cornerExtra={
+                      <>
+                        <ChartPnlChip account={testnet.state.account} coin={coin} liveMark={live.price.mark} />
+                        <ChartPositionChips testnet={testnet} coin={coin} liveMark={live.price.mark} />
+                      </>
+                    }
+                    cornerExtraWidth={
+                      CHART_PNL_CHIP_W +
+                      (coin && testnet.state.account?.positions.some((p) => p.coin === coin && p.size !== 0)
+                        ? CHART_POSITION_CHIPS_W
+                        : 0)
+                    }
+                    // The chart starts under the corner row (8px in, 28px
+                    // tall, 4px of air), so the row never covers the top
+                    // price label (founder, 2026-11-23). The card is unchanged.
+                    chartTop={40}
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
@@ -1227,9 +1500,13 @@ export function PerpsTab({
                   the chips sliding down under the pointer. Unanchored, the
                   scroll position stays and the growth goes upward, as it
                   does with the column at its top. */}
+              {/* The frame around the scroller, as the middle column's: it
+                  holds the Signals shortcut, which must not scroll. */}
+              <div data-perps-column-frame className="relative flex min-w-0 flex-col lg:min-h-0">
               <div
+                ref={rightRef}
                 data-perps-column
-                className="relative flex min-w-0 flex-col rounded-2xl bg-[#0e100e] p-1.5 lg:-mr-3 lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:rounded-none lg:p-0 lg:[overflow-anchor:none] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
+                className="relative flex min-w-0 flex-col rounded-2xl bg-[#0e100e] p-1.5 lg:-mr-3 lg:min-h-0 lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto lg:rounded-none lg:p-0 lg:[overflow-anchor:none] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
               >
               {/* From `lg` the stack is the column's height exactly (it
                   grows to it, and its own content is less: the book's basis
@@ -1286,6 +1563,8 @@ export function PerpsTab({
                 )}
               </div>
               </div>
+              {maxAiSubscribed && <SignalsShortcut scrollerRef={rightRef} />}
+              </div>
               </>
         </div>
       </div>
@@ -1319,25 +1598,25 @@ const STRIP_ROOM = "min-w-0 lg:flex-1 lg:[container-type:inline-size]";
  *  Below `lg`: the two lists stacked, as two of the strip's three lines. */
 const STRIP_CELLS =
   "flex min-w-0 flex-col gap-y-1 lg:grid lg:grid-flow-col lg:auto-cols-[minmax(0,1fr)] lg:gap-x-4";
-/** A track has to hold its cell's figure and the gap: Available and PNL are
- *  money and are never cut, and a six-figure balance or a five-figure PNL is
- *  about 90px. So seven tracks need 7 × 106 of room and six need 6 × 106;
- *  with less, Open interest goes, then Funding. The position is the one cell
+/** A track has to hold its cell's figure and the gap: Available is money
+ *  and is never cut, and a six-figure balance is about 90px. So six tracks
+ *  need 6 × 106 of room and five need 5 × 106; with less, Open interest goes,
+ *  then Funding. (The P&L is on the chart, not a track.) The position is the one cell
  *  that shortens instead, with an ellipsis. */
-const DROP_FIRST = "lg:[@container(max-width:741px)]:hidden";
-const DROP_SECOND = "lg:[@container(max-width:635px)]:hidden";
+const DROP_FIRST = "lg:[@container(max-width:635px)]:hidden";
+const DROP_SECOND = "lg:[@container(max-width:529px)]:hidden";
 /** The strip's market figures. Below `lg`: one line that scrolls sideways
  *  inside itself when it is too long; the scrollbar is not drawn, so it
  *  cannot add height. The gap is a step tight so the four fit a 390px screen
  *  unscrolled. */
 const MARKET_CELLS =
   "flex min-w-0 gap-x-4 gap-y-2 max-lg:overflow-x-auto max-lg:[scrollbar-width:none] max-lg:[&::-webkit-scrollbar]:hidden lg:contents";
-/** The account's three: always one line, at every width. */
+/** The account's two: always one line, at every width. */
 const ACCOUNT_CELLS = "flex min-w-0 gap-x-5 lg:contents";
 
 /** Shown only where the Funding cell is not: the same room rule as
  *  DROP_SECOND, the other way round. Under `lg` Funding is always there. */
-const TAG_WHEN_FUNDING_DROPPED = "hidden lg:[@container(max-width:635px)]:inline";
+const TAG_WHEN_FUNDING_DROPPED = "hidden lg:[@container(max-width:529px)]:inline";
 // (The tag inside carries `max-lg:hidden` itself; this wrapper only decides
 // which of the two cells shows it from the breakpoint up.)
 
@@ -1373,29 +1652,110 @@ function StripCell({
   );
 }
 
-/** The account's three cells at the end of the top strip: what the test
- *  wallet can still put into a trade, its position in the market on screen
- *  and that position's PNL. Account facts, not Max AI output, so a
- *  non-subscriber gets them too. Every figure is the venue's own from the
- *  account state the tab already polls; the one thing worked out here is the
- *  PNL, which follows the tab's single live mark (handed in — nothing here
- *  may open a subscription) through the same formula the position cards
- *  use. Unknown is "—", never a made-up number. Read-only: nothing here is a
- *  control, and nothing here may ever send. */
-function AccountCells({
+/** The chip's figure is green (founder, 2026-11-23) — at zero too. A loss
+ *  keeps the loss colour: green on a minus would read as a gain. The sign is
+ *  written out either way. Unknown is grey. */
+const chipTone = (pnl: number | null) => (!known(pnl) ? "text-[#8b938b]" : pnl < 0 ? "text-[#fb7185]" : "text-[#4ade80]");
+
+/** The width the P&L chip is assumed to take on the chart's corner row, with
+ *  the 4px gap before it, until ChartStage has measured the row (it then
+ *  keeps clear exactly what is drawn). With a position open on the market
+ *  the two position chips add CHART_POSITION_CHIPS_W. */
+const CHART_PNL_CHIP_W = 204;
+
+/** The P&L on the chart's corner row, right of Liquidations (founder,
+ *  2026-11-23): the position on screen when there is one ("PNL"), else the
+ *  wallet's total over every open position ("Total PNL"; headerPnl.ts). The
+ *  row's own chip shape (the triggers' height, border and backdrop) with the
+ *  strip's heaviest figure in it. It follows the tab's single live mark
+ *  (handed in — nothing here may open a subscription). signedUsd writes the
+ *  + or − out, so colour is never the only thing telling a gain from a loss;
+ *  unknown is "—". Read-only: not a control, nothing here may ever send. */
+function ChartPnlChip({
   account,
   coin,
   liveMark,
 }: {
-  /** The test wallet's state; null while it is not known or cannot be read. */
   account: TestnetAccount | null;
-  /** The market on screen: the one `liveMark` belongs to. */
   coin: string | null;
-  /** That market's live mark; null until the feed has spoken. */
   liveMark: number | null;
 }) {
+  const { scope, pnl } = headerPnl(account, coin, liveMark);
+  const label = scope === "position" ? "PNL" : "Total PNL";
+  // The label is shown WHOLE or not at all (a cut "P…" reads as broken): on
+  // a narrow row it is dropped, before paint, the moment it would be cut; it
+  // comes back whenever the room can have grown (the chart stage resized) or
+  // the label changed. The amount is money and is never cut.
+  const chipRef = useRef<HTMLDivElement | null>(null);
+  const labelRef = useRef<HTMLSpanElement | null>(null);
+  const [labelOn, setLabelOn] = useState(true);
+  // The row's own chrome after the chips (the liquidation-label pin) coming
+  // or going changes the room as a resize would.
+  const room = useChartRowRoom();
+  const [seenLabel, setSeenLabel] = useState({ label, room });
+  if (label !== seenLabel.label || room !== seenLabel.room) {
+    setSeenLabel({ label, room });
+    setLabelOn(true);
+  }
+  useEffect(() => {
+    const stage = chipRef.current?.parentElement?.parentElement?.parentElement;
+    if (!stage || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setLabelOn(true));
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, []);
+  // After every render (the amount ticks): drop the label if it is cut. It
+  // only ever sets false while true, so it cannot loop.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately after every render
+  useLayoutEffect(() => {
+    const el = labelRef.current;
+    if (labelOn && el && el.scrollWidth > el.clientWidth + 0.5) setLabelOn(false);
+  });
+  return (
+    <div
+      ref={chipRef}
+      // Not a live region: it ticks with the price, and a screen reader
+      // would be read every tick. Its text is there to read on demand.
+      data-chart-pnl={scope}
+      title={`${label} ${signedUsd(pnl)}`}
+      // A grid whose label column is minmax(0, max-content): the chip's
+      // smallest size is its amount (plus padding), so on a narrow row the
+      // label is what gives way. It shrinks far ahead of the position chips
+      // beside it (shrink-[1000]).
+      className={cn(
+        "pointer-events-none grid h-7 shrink-[1000] items-center whitespace-nowrap rounded-lg border border-[#232723] bg-[#151815]/90 px-2 backdrop-blur-sm",
+        labelOn ? "grid-cols-[minmax(0,max-content)_auto] gap-1.5" : "grid-cols-[auto]"
+      )}
+    >
+      {labelOn && (
+        <span ref={labelRef} className={cn(MICRO, "min-w-0 overflow-hidden")}>
+          {label}
+        </span>
+      )}
+      <span className={cn("shrink-0 text-[14px] font-extrabold leading-none tabular-nums", chipTone(pnl))}>
+        {signedUsd(pnl)}
+      </span>
+    </div>
+  );
+}
+
+/** The account's two cells at the end of the top strip: what the test
+ *  wallet can still put into a trade and its position in the market on
+ *  screen. Account facts, not Max AI output, so a non-subscriber gets them
+ *  too. Every figure is the venue's own from the account state the tab
+ *  already polls. Unknown is "—", never a made-up number. Read-only: nothing
+ *  here is a control, and nothing here may ever send. (The P&L is on the
+ *  chart: ChartPnlChip.) */
+function AccountCells({
+  account,
+  coin,
+}: {
+  /** The test wallet's state; null while it is not known or cannot be read. */
+  account: TestnetAccount | null;
+  /** The market on screen. */
+  coin: string | null;
+}) {
   const position = account && coin ? (account.positions.find((p) => p.coin === coin && p.size !== 0) ?? null) : null;
-  const pnl = position ? positionPnl(position, liveMark) : null;
   return (
     <>
       <StripCell label="Available">{usd(account?.withdrawable)}</StripCell>
@@ -1415,11 +1775,6 @@ function AccountCells({
             </span>
           </>
         )}
-      </StripCell>
-      {/* signedUsd writes the + or − out, so the colour is never the only
-          thing telling a gain from a loss. Flat: "—". */}
-      <StripCell label="PNL" valueClassName={known(pnl) ? tone(pnl) : undefined}>
-        {signedUsd(pnl)}
       </StripCell>
     </>
   );
@@ -1550,7 +1905,7 @@ function TicketStack({
       chooseChartClusters({
         outside:
           outsideHeat !== null && outsideNetwork !== undefined
-            ? { clusters: outsideHeat.clusters, markPx: outsideHeat.markPx, network: outsideNetwork }
+            ? { clusters: outsideHeat.clusters, markPx: outsideHeat.markPx, network: outsideNetwork, grid: outsideHeat }
             : null,
         chartNetwork: CHART_NETWORK,
         chartMark,
@@ -1562,6 +1917,9 @@ function TicketStack({
   const liqClusters = chosen.clusters;
   const liqEstimated = !liqOutside;
   const liqUnit = chosen.unit;
+  // The outside map's time × price grid, placed on the chart's price axis
+  // like its clusters; null for Sigma's estimate (bands, as before).
+  const liqGrid = chosen.grid;
   const liqSource = useMemo(
     () => (liqOutside ? { name: "CoinGlass", url: outsideUrl } : null),
     [liqOutside, outsideUrl]
@@ -1576,6 +1934,10 @@ function TicketStack({
   // for this very range; the bands above stay whatever they are.
   const rec = (heatRead as { recorded?: LiqTotals | null } | undefined)?.recorded ?? null;
   const recExchange = (heatRead as { exchange?: LiqExchange } | undefined)?.exchange;
+  // The page's ONE exchange choice, for the chart chip's cycler: the same
+  // stored value and setter the Signals card's selector uses, never a copy.
+  const liqOnExchange = heatRead?.onExchange;
+  const liqPerExchange = (heatRead as { perExchange?: boolean } | undefined)?.perExchange;
   const recLong = rec !== null && !rec.stale && rec.window === liqRange ? rec.longUsd : null;
   const recShort = rec !== null && !rec.stale && rec.window === liqRange ? rec.shortUsd : null;
   const recUrl = rec?.url;
@@ -1598,8 +1960,12 @@ function TicketStack({
       unit: liqUnit,
       source: liqSource,
       recorded: liqRecorded,
+      exchange: recExchange,
+      onExchange: liqOnExchange,
+      perExchange: liqPerExchange,
+      grid: liqGrid,
     });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded]);
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange, liqGrid]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise

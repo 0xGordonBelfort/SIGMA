@@ -33,32 +33,25 @@
 //     replaced); the position's size and side are read at send time and the
 //     levels are placed reduce-only for the whole position
 //     (hl/exec.ts setPositionTpsl).
-//   ONE LOCK for the whole section: while Close All or any card's Save is out
-//   (or cooling), every other send here is dropped, so a Save can never race
-//   a Close All into placing levels for a position that just went flat.
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+//   ONE LOCK for every position control: while Close All, any card's Save or
+//   one of the chart's position chips (ChartPositionChips) is out (or
+//   cooling), every other send is dropped, so a Save can never race a close
+//   into placing levels for a position that just went flat (sendGuard.ts).
+//   The TP / SL editor itself is shared with the chart's chip (TpslEditor).
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Pencil } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
-import { COLUMN_BUTTON, COLUMN_INPUT, FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
-import { COLUMN_WELL, PLACE_ORDER_GREEN } from "./columnTheme";
-import type { Testnet, TestnetAccount, TestnetPosition, TpslLevels } from "./useTestnet";
+import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
+import { COLUMN_CARD, PLACE_ORDER_GREEN } from "./columnTheme";
+import { useSendGuard, type SendGuard } from "./sendGuard";
+import { TpslForm, TpslResultLine, useTpslEditor, withoutVenueName } from "./TpslEditor";
+import type { Testnet, TestnetAccount, TestnetPosition } from "./useTestnet";
 
-/** How long an armed Close All waits for its second press. */
-const ARMED_MS = 4000;
-/** The lock outlives the reply by this long, as Trade's does (PerpsTicket
- *  REARM_MS): the tail of a late double press must not send a second time. */
-const REARM_MS = 800;
-/** How long "TP/SL set." stays on a card. A refusal stays until the next try. */
-const DONE_MS = 4000;
-/** A level further than this from the mark is a typing slip (the core's own
- *  MAX_TPSL_DISTANCE, hl/exec.ts, which refuses it again at send time). */
-const MAX_TPSL_DISTANCE = 0.9;
-
-/** Server and venue messages can name the venue; user-facing copy must not. */
-const withoutVenueName = (text: string) =>
-  text.replace(/\bHyperliquid\s+testnet\b/gi, "the test network").replace(/\bHyperliquid\b/gi, "the venue");
+/** How long an armed Close All (or the chart's close chip) waits for its
+ *  second press. */
+export const ARMED_MS = 4000;
 
 export const known = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n);
 const money = (n: number) =>
@@ -89,9 +82,25 @@ export const positionPnl = (p: TestnetPosition, liveMark: number | null): number
 /** A trigger price as the TP / SL cell writes it: the price, no "$". */
 const bare = (n: number) => price(n).replace(/^\$/, "");
 
-/** A level as the text a field holds: plain decimals, never an exponent. */
-const levelText = (n: number | null) => (known(n) && n > 0 ? n.toFixed(8).replace(/\.?0+$/, "") : "");
-const digitsAndPoint = (raw: string) => raw.replace(/[^0-9.]/g, "");
+/** A position's mark: the tab's live mark when it is for this market, else
+ *  the one the venue valued the position at (value / size). Shared by the
+ *  card and the chart's TP / SL chip, so both check levels against one mark. */
+export function positionMark(p: TestnetPosition, liveMark: number | null): number | null {
+  const abs = Math.abs(p.size);
+  if (known(liveMark) && liveMark > 0) return liveMark;
+  return known(p.positionValue) && abs > 0 ? p.positionValue / abs : null;
+}
+
+/** The TP / SL text a card cell and the chart's chip both show, e.g.
+ *  "TP 73.50 · SL 68.20"; "" when there is neither. */
+export function tpslText(levels: ReturnType<typeof currentTpsl>): string {
+  return [
+    levels.tp != null ? `TP ${bare(levels.tp)}${levels.moreTp ? ` +${levels.moreTp}` : ""}` : null,
+    levels.sl != null ? `SL ${bare(levels.sl)}${levels.moreSl ? ` +${levels.moreSl}` : ""}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 type Order = TestnetAccount["orders"][number];
 
@@ -117,62 +126,18 @@ export function currentTpsl(
   return { tp: tp.price, sl: sl.price, moreTp: tp.more, moreSl: sl.more, ids: mine.map((o) => o.oid) };
 }
 
-/** What is wrong with one typed level, or null when it can stand (or is
- *  empty: an empty field means none). Same rules as the core: a number above
- *  zero, Take Profit above / Stop Loss below the mark for a long (reversed
- *  for a short), and not absurdly far. */
-function levelProblem(kind: "tp" | "sl", text: string, long: boolean, mark: number | null): string | null {
-  if (text.trim() === "") return null;
-  const name = kind === "tp" ? "Take Profit" : "Stop Loss";
-  const n = Number(text);
-  if (!Number.isFinite(n) || !(n > 0)) return `${name} must be a price above zero.`;
-  if (!known(mark) || !(mark > 0)) return "No mark price yet.";
-  const above = (kind === "tp") === long;
-  if (above ? !(n > mark) : !(n < mark)) {
-    return `${name} must be ${above ? "above" : "below"} the mark for a ${long ? "long" : "short"}.`;
-  }
-  if (Math.abs(n - mark) / mark > MAX_TPSL_DISTANCE) return `${name} is too far from the mark.`;
-  return null;
-}
-
-/** The guard shared by EVERY send on this block — Close All and each card's
- *  Save hold the same lock: a ref set synchronously (state lands too late to
- *  stop a queued second press), held for REARM_MS after the reply. `owner`
- *  says which control the send in flight belongs to. */
-function useSendGuard() {
-  const lock = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [owner, setOwner] = useState<string | null>(null);
-  const [cooling, setCooling] = useState(false);
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    []
-  );
-  /** Runs `fn` unless a send is out or cooling; false when it was dropped. */
-  const run = async (who: string, fn: () => Promise<void>): Promise<boolean> => {
-    if (lock.current) return false;
-    lock.current = true;
-    setOwner(who);
-    try {
-      await fn();
-    } finally {
-      setOwner(null);
-      setCooling(true);
-      timer.current = setTimeout(() => {
-        timer.current = null;
-        lock.current = false;
-        setCooling(false);
-      }, REARM_MS);
-    }
-    return true;
-  };
-  return { run, owner, busy: owner !== null || cooling, locked: () => lock.current };
-}
-type SendGuard = ReturnType<typeof useSendGuard>;
-/** The Close All button's name in the shared guard (cards use their coin, and no market name has a space). */
+/** The Close All button's name in the shared guard (cards use their coin,
+ *  the chart's chips a "chip-" name, and no market name has a space). */
 const CLOSE_ALL = "close all";
+
+/** The chart's TP / SL chip's figure: the two levels under its "TP/SL"
+ *  label, e.g. "73.50 · 68.20" (a missing one is "—"), with the same "+N"
+ *  for extra resting triggers as the card; "—" when there is neither. */
+export function tpslChipText(levels: ReturnType<typeof currentTpsl>): string {
+  if (levels.tp == null && levels.sl == null) return "—";
+  const one = (n: number | null, more: number) => (n == null ? "—" : `${bare(n)}${more ? ` +${more}` : ""}`);
+  return `${one(levels.tp, levels.moreTp)} · ${one(levels.sl, levels.moreSl)}`;
+}
 
 /** One label-over-value cell. As wide as its own label and figure (never
  *  narrower, so nothing is cut), growing to share the row; a row whose cells
@@ -199,14 +164,14 @@ function PositionCard({
   testnet: Testnet;
   guard: SendGuard;
 }) {
-  const { state, setTpsl } = testnet;
+  const { state } = testnet;
   const abs = Math.abs(p.size);
   const long = p.size > 0;
   // The selected market follows the tab's live mark. Any other market has no
   // live price in the tab, so its mark is the one the venue valued the
   // position at: value / size.
   const live = known(liveMark) && liveMark > 0 ? liveMark : null;
-  const mark = live ?? (known(p.positionValue) && abs > 0 ? p.positionValue / abs : null);
+  const mark = positionMark(p, live);
   const value = live != null ? abs * live : p.positionValue;
   const pnl = positionPnl(p, live);
   // The venue's "return on equity" is PNL over the margin the position was
@@ -221,26 +186,11 @@ function PositionCard({
   const leverage = p.leverage.value > 0 ? `${p.leverage.value}×${mode ? ` ${mode}` : ""}` : mode;
 
   const levels = currentTpsl(state.account?.orders ?? [], p);
-  const levelsText = [
-    levels.tp != null ? `TP ${bare(levels.tp)}${levels.moreTp ? ` +${levels.moreTp}` : ""}` : null,
-    levels.sl != null ? `SL ${bare(levels.sl)}${levels.moreSl ? ` +${levels.moreSl}` : ""}` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const levelsText = tpslText(levels);
 
-  // ── TP / SL editor ────────────────────────────────────────────────────
-  const [editing, setEditing] = useState(false);
-  const [tpText, setTpText] = useState("");
-  const [slText, setSlText] = useState("");
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
-  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (doneTimer.current) clearTimeout(doneTimer.current);
-    },
-    []
-  );
-  const sending = guard.owner === p.coin;
+  // ── TP / SL editor (shared with the chart's chip: TpslEditor) ─────────
+  const editor = useTpslEditor({ p, mark, levels, testnet, guard, owner: p.coin });
+  const { editing, canEdit } = editor;
   // From `lg` the cards are reached by the middle column's own scroll
   // (PerpsTab, `data-perps-middle`), so an editor opened on a lower card is
   // brought into view rather than left under the column's bottom edge. Only
@@ -255,86 +205,14 @@ function PositionCard({
     const below = form.getBoundingClientRect().bottom - column.getBoundingClientRect().bottom;
     if (below > 0) column.scrollTop += below;
   }, [editing]);
-  // Setting a stop is new orders, so a halt or a not-enabled account (the
-  // tester's eligibility included) stops it, as it stops Trade.
-  const canEdit = state.enabled && !state.halted;
-
-  const tpProblem = levelProblem("tp", tpText, long, mark);
-  const slProblem = levelProblem("sl", slText, long, mark);
-  const problem = tpProblem ?? slProblem;
-
-  const open = () => {
-    setTpText(levelText(levels.tp));
-    setSlText(levelText(levels.sl));
-    setResult(null);
-    setEditing(true);
-  };
-
-  const save = async () => {
-    if (guard.locked() || !canEdit || problem) return;
-    const want: TpslLevels = {
-      takeProfit: tpText.trim() === "" ? null : Number(tpText),
-      stopLoss: slText.trim() === "" ? null : Number(slText),
-    };
-    // What the card showed when Save was pressed: only these are replaced.
-    const shown = levels.ids;
-    if (doneTimer.current) clearTimeout(doneTimer.current);
-    await guard.run(p.coin, async () => {
-      try {
-        const r = await setTpsl(p.coin, want, shown);
-        const out = r.tpsl as
-          | { cancelled?: number; set?: { kind: "tp" | "sl"; ok: boolean; error?: string }[]; cancelError?: string }
-          | undefined;
-        const placed = out?.set ?? [];
-        const failed = placed.filter((x) => !x.ok);
-        if (r.ok && failed.length === 0 && out?.cancelError) {
-          // The new levels stand; an earlier one could not be removed.
-          setResult({ ok: false, text: `Set. ${withoutVenueName(out.cancelError)}` });
-          setEditing(false);
-        } else if (r.ok && failed.length === 0) {
-          setResult({
-            ok: true,
-            text: placed.length ? "TP/SL set." : (out?.cancelled ?? 0) > 0 ? "TP/SL removed." : "Nothing to change.",
-          });
-          setEditing(false);
-          doneTimer.current = setTimeout(() => {
-            doneTimer.current = null;
-            setResult(null);
-          }, DONE_MS);
-        } else {
-          const why = r.ok
-            ? [
-                ...failed.map((x) => `${x.kind === "tp" ? "Take Profit" : "Stop Loss"}: ${x.error ?? "not accepted"}`),
-                ...(out?.cancelError ? [out.cancelError] : []),
-              ].join(" ")
-            : (r.error ?? "no reason given");
-          setResult({ ok: false, text: `Not set: ${withoutVenueName(why)}` });
-        }
-      } catch {
-        // No answer either way, so "not set" would be a guess.
-        setResult({ ok: false, text: "No reply from Sigma" });
-      }
-    });
-  };
-
-  const onSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    void save();
-  };
-  // A held Enter auto-repeats; only the first press submits.
-  const noRepeat = (e: KeyboardEvent) => {
-    if (e.repeat && e.key === "Enter") e.preventDefault();
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      setEditing(false);
-    }
-  };
 
   return (
     <article
       data-position-card={p.coin}
       aria-label={`${p.coin} ${long ? "long" : "short"}`}
-      className={cn(COLUMN_WELL, "min-w-0 p-3")}
+      // The house bubble (the chart header's and the right column's card
+      // frame: rounded-2xl, 1px border, card fill).
+      className={cn(COLUMN_CARD, "min-w-0 p-3")}
     >
       <dl className="flex flex-wrap gap-x-3 gap-y-2">
         <Cell label="Market">
@@ -378,7 +256,7 @@ function PositionCard({
               aria-label={`Edit ${p.coin} take profit and stop loss`}
               aria-expanded={editing}
               disabled={!canEdit}
-              onClick={() => (editing ? setEditing(false) : open())}
+              onClick={() => (editing ? editor.setEditing(false) : editor.open())}
               data-tpsl-edit
               className={cn(
                 "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md",
@@ -392,83 +270,8 @@ function PositionCard({
         </Cell>
       </dl>
 
-      {editing && (
-        <form ref={formRef} onSubmit={onSubmit} data-tpsl-editor className="mt-3 flex flex-wrap items-end gap-2">
-          <label className="block min-w-0 flex-[1_1_110px]">
-            <span className="mb-0.5 block text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
-              Take Profit
-            </span>
-            <input
-              inputMode="decimal"
-              value={tpText}
-              placeholder="—"
-              aria-invalid={!!tpProblem || undefined}
-              onChange={(e) => setTpText(digitsAndPoint(e.target.value))}
-              onKeyDown={noRepeat}
-              data-tpsl-tp
-              className={cn(COLUMN_INPUT, "h-8", tpProblem && "border-[#fb7185]/70 focus:border-[#fb7185]")}
-            />
-          </label>
-          <label className="block min-w-0 flex-[1_1_110px]">
-            <span className="mb-0.5 block text-[10px] font-bold uppercase tracking-wide text-[#8b938b]">
-              Stop Loss
-            </span>
-            <input
-              inputMode="decimal"
-              value={slText}
-              placeholder="—"
-              aria-invalid={!!slProblem || undefined}
-              onChange={(e) => setSlText(digitsAndPoint(e.target.value))}
-              onKeyDown={noRepeat}
-              data-tpsl-sl
-              className={cn(COLUMN_INPUT, "h-8", slProblem && "border-[#fb7185]/70 focus:border-[#fb7185]")}
-            />
-          </label>
-          <div className="flex shrink-0 gap-2">
-            <button
-              type="submit"
-              disabled={!canEdit || guard.busy || !!problem}
-              // Only single, separate presses count: `detail` > 1 is the tail
-              // of a double click (a keyboard press reports 0).
-              onClick={(e) => {
-                if (e.detail > 1) e.preventDefault();
-              }}
-              data-tpsl-save
-              className={cn(
-                "h-8 w-[64px] rounded-lg border text-[11px] font-bold transition",
-                FOCUS_RING,
-                !canEdit || guard.busy || problem
-                  ? "border-[#232723] bg-[#1e221e] text-[#8b938b]"
-                  : "border-[#4ade80]/60 bg-[#4ade80]/10 text-[#4ade80] hover:border-[#4ade80]"
-              )}
-            >
-              {sending ? "Saving…" : "Save"}
-            </button>
-            <button
-              type="button"
-              disabled={sending}
-              onClick={() => setEditing(false)}
-              className={cn("h-8 w-[64px] rounded-lg text-[11px] font-bold", FOCUS_RING, COLUMN_BUTTON)}
-            >
-              Cancel
-            </button>
-          </div>
-          {problem && (
-            <p role="alert" className="w-full text-[11px] font-semibold text-[#fb7185]">
-              {problem}
-            </p>
-          )}
-        </form>
-      )}
-      {result && (
-        <p
-          role={result.ok ? "status" : "alert"}
-          data-tpsl-result
-          className={cn("mt-2 text-[11px] font-semibold", result.ok ? "text-[#4ade80]" : "text-[#fb7185]")}
-        >
-          {result.text}
-        </p>
-      )}
+      {editing && <TpslForm editor={editor} formRef={formRef} onCancel={() => editor.setEditing(false)} className="mt-3" />}
+      <TpslResultLine result={editor.result} className="mt-2" />
     </article>
   );
 }

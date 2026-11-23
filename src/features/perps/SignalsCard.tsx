@@ -73,7 +73,7 @@ const RAIL_FLAT =
   "[&_button[aria-expanded]:hover]:bg-transparent [&_.animate-pulse]:bg-transparent";
 
 /** Remembers whether the reader left the Signals card open. */
-const SIGNALS_OPEN_KEY = "sigma:perps:signals-open";
+export const SIGNALS_OPEN_KEY = "sigma:perps:signals-open";
 
 export function SignalsCard({
   patternsChecked,

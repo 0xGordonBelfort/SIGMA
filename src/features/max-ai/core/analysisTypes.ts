@@ -204,6 +204,11 @@ export interface LiquidationHeat {
   range: LiqRange;
   /** Column start times, unix SECONDS, ascending. */
   times: number[];
+  /** Where the newest column ENDS, unix seconds (column c ends where c + 1
+   *  starts). Set by an outside map whose candles give their spacing
+   *  (CoinGlass's: the newest open time plus one candle); absent otherwise,
+   *  and then the grid is not drawn across time. */
+  timeEnd?: number;
   /** Row centre prices, ascending (row 0 is the lowest price). */
   prices: number[];
   /** Height of one row in price units. */
@@ -243,10 +248,13 @@ export interface VolumeRead {
 }
 
 /** Which venue's liquidation data the card is asked to show. */
-export type LiqExchange = "all" | "binance" | "kraken" | "hyperliquid";
+export type LiqExchange = "all" | "binance" | "okx" | "bybit" | "kraken" | "hyperliquid";
+/** In picker order (the chart's cycler steps through it as listed). */
 export const LIQ_EXCHANGES: { id: LiqExchange; label: string }[] = [
   { id: "all", label: "All" },
   { id: "binance", label: "Binance" },
+  { id: "okx", label: "OKX" },
+  { id: "bybit", label: "Bybit" },
   { id: "kraken", label: "Kraken" },
   { id: "hyperliquid", label: "Hyperliquid" },
 ];

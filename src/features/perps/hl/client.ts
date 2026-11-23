@@ -162,6 +162,9 @@ export interface MainnetMarketContext {
   /** 24h change in percent, from mainnet's mark and prevDayPx in this same
    *  reply. Null when either is missing or not positive. */
   change24h: number | null;
+  /** The same 24h move in dollars (mark − prevDayPx), shown left of the
+   *  percent. Null exactly when change24h is. */
+  change24hUsd: number | null;
   /** Fields mainnet did not send as a number; the strip prints "—" for them. */
   absent: PerpMarket["absent"];
 }
@@ -201,6 +204,7 @@ export async function fetchMainnetMarketContext(
       funding: funding ?? 0,
       markPx: markOk,
       change24h: markOk !== null && prevDay !== null && prevDay > 0 ? ((markOk - prevDay) / prevDay) * 100 : null,
+      change24hUsd: markOk !== null && prevDay !== null && prevDay > 0 ? markOk - prevDay : null,
       absent,
     });
   });

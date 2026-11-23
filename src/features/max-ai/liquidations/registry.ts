@@ -9,6 +9,7 @@ import "server-only";
 import { resolveLiquidations } from "./chain";
 import { REASON_NOT_CONNECTED } from "./coinglass";
 import { coinglassSource } from "./coinglassSource";
+import { HEATMAP_PREVIEW_ENABLED, heatmapPreviewSource } from "./heatmapPreview";
 import type { LiquidationSource, LiquidationsResponse, SourceQuery } from "./source";
 
 type Env = Record<string, string | undefined>;
@@ -40,9 +41,17 @@ export function liquidationSources(env: Env = process.env): LiquidationSource[] 
   return sources;
 }
 
-/** What the route sends. Never throws. */
-export function getLiquidationsResponse(q: SourceQuery): Promise<LiquidationsResponse> {
+const PREVIEW = HEATMAP_PREVIEW_ENABLED ? heatmapPreviewSource() : null;
+
+/** What the route sends. Never throws. `opts.preview` (development only —
+ *  ignored in a production build): the heat map is the documented-shape
+ *  fixture (heatmapPreview.ts), everything else as configured. */
+export function getLiquidationsResponse(q: SourceQuery, opts?: { preview?: boolean }): Promise<LiquidationsResponse> {
   // Read per call, so a key added to the environment takes effect without a
   // code change.
-  return resolveLiquidations(q, liquidationSources(), { noSourceReason: REASON_NOT_CONNECTED });
+  const sources = liquidationSources();
+  if (HEATMAP_PREVIEW_ENABLED && opts?.preview === true && PREVIEW !== null) {
+    return resolveLiquidations(q, [PREVIEW, ...sources], { noSourceReason: REASON_NOT_CONNECTED });
+  }
+  return resolveLiquidations(q, sources, { noSourceReason: REASON_NOT_CONNECTED });
 }

@@ -65,6 +65,7 @@ import {
 } from "../core/chartLayers";
 import { ema, last as lastDefined, macd, rsi } from "../core/indicators";
 import { CHART_TOOLS, type ChartToolKey, type ChartView } from "./ChartTools";
+import { chartTickMarkFormatter, chartTimeFormatter } from "./chartTime";
 
 /** The legacy toggle set (EMA 9 / EMA 21 under the chart). Kept as it was for
  *  the callers that still pass `indicators`; the full set is CHART_TOOLS. */
@@ -130,6 +131,8 @@ const paneOptions = (el: HTMLElement) => ({
     borderVisible: false,
     timeVisible: true,
     secondsVisible: false,
+    // "9 AM", "12 PM", "23 Nov": the labels' text only (chartTime.ts).
+    tickMarkFormatter: chartTickMarkFormatter,
     // A change of plot width (the axis being widened to match the price
     // pane's) rescales the bars instead of moving the range's left edge.
     lockVisibleTimeRangeOnResize: true,
@@ -422,10 +425,12 @@ export default function MaxChart({
         vertLines: { color: "rgba(255,255,255,0.028)" },
         horzLines: { color: "rgba(255,255,255,0.04)" },
       },
-      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
+      // "9 AM", "12 PM", "23 Nov" on the axis and the crosshair alike, in the
+      // reader's own time zone: the labels' text only (chartTime.ts).
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, tickMarkFormatter: chartTickMarkFormatter },
       rightPriceScale: { borderVisible: false },
       crosshair: { mode: CrosshairMode.Normal },
-      localization: { priceFormatter: (v: number) => fmtPrice(v).slice(1) },
+      localization: { priceFormatter: (v: number) => fmtPrice(v).slice(1), timeFormatter: chartTimeFormatter },
     });
     const registry = charts.current;
     const subs = adapterSubs.current;
@@ -901,7 +906,7 @@ export default function MaxChart({
         scaleMargins: { top: 0.1, bottom: 0.1 },
         minimumWidth: paneAxisWidth(),
       },
-      localization: { priceFormatter: (v: number) => v.toFixed(0) },
+      localization: { priceFormatter: (v: number) => v.toFixed(0), timeFormatter: chartTimeFormatter },
     });
     const s = chart.addLineSeries({
       ...LINE_QUIET,
@@ -955,7 +960,7 @@ export default function MaxChart({
         scaleMargins: { top: 0.14, bottom: 0.08 },
         minimumWidth: paneAxisWidth(),
       },
-      localization: { priceFormatter: fmtMacd },
+      localization: { priceFormatter: fmtMacd, timeFormatter: chartTimeFormatter },
     });
     const priceFormat = { type: "custom" as const, formatter: fmtMacd, minMove: 0.00000001 };
     const hist = chart.addHistogramSeries({ priceFormat, priceLineVisible: false, lastValueVisible: false });

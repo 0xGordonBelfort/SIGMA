@@ -60,7 +60,7 @@
 // it gave one; they are never mixed with another range's. The lines must
 // never print the hook's `error` text (it is connection wording), and the
 // exchange selector is disabled, not hidden, when the sources in use cannot
-// split by exchange (`perExchange` false) — one figure under four labels
+// split by exchange (`perExchange` false) — one figure under six labels
 // would read as four readings.
 //
 // `levelsOnly` (the perps tab's Signals card; founder, 2026-11-21: "keep

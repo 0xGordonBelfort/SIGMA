@@ -118,7 +118,7 @@ export const REASON_REJECTED = "CoinGlass refused the request";
  *  plain "nothing for this" (the source adapter answers "none", nothing is
  *  marked stale) and the chart quietly keeps Sigma's estimate. */
 export const REASON_NOT_IN_PLAN = "CoinGlass's current plan does not include the liquidation heatmap";
-/** Sigma's own ceiling (MAX_CALLS_PER_MINUTE), not CoinGlass's. Worded apart
+/** Sigma's own ceiling (maxCallsPerMinute), not CoinGlass's. Worded apart
  *  so it is never mistaken for the upstream limit. */
 export const REASON_BUDGET = "Sigma has reached its own limit on CoinGlass requests for this minute";
 export const REASON_RATE_LIMIT = "CoinGlass rate limit reached";
@@ -136,6 +136,8 @@ const SELECTED = "the selected exchange";
 const EXCHANGE_WORDS: Record<Exclude<LiqExchange, "hyperliquid">, string> = {
   all: "all-exchange",
   binance: "Binance",
+  okx: "OKX",
+  bybit: "Bybit",
   kraken: "Kraken",
 };
 export const reasonNoData = (exchange: LiqExchange, coin: string) =>
@@ -166,13 +168,37 @@ const LOOKUP_TIMEOUT_MS = 4_000;
  *  unreachable. */
 const OVERALL_MS = 13_000;
 const EXTRAS_MIN_MS = 1_000;
-/** The CoinGlass plan's request limit per minute, counted per ACCOUNT (§1).
- *  The ONE number to change when the plan changes. The key is on Hobbyist
- *  (founder, 2026-11-22), and CoinGlass's pages list Hobbyist at 30 a minute
- *  (Startup 80, Standard 300, Professional 1,200), so 30 here: the founder's
- *  "eighty" is Startup's figure, and a ceiling above the plan's would let the
- *  upstream 429 arrive first. Raise it with the plan. */
+/** The CoinGlass plan's request limit per minute, counted per ACCOUNT (§1),
+ *  as ASSUMED until CoinGlass has said otherwise. It is no longer the number
+ *  to change when the plan changes: every CoinGlass reply carries the key's
+ *  own limit in the `api-key-max-limit` header (Hobbyist sent 30, seen live
+ *  2026-11-23), and the live ceiling follows that header (planCallsPerMinute)
+ *  — an upgrade to Professional (1,200 a minute on CoinGlass's pages) raises
+ *  it on the first reply, a downgrade lowers it, with no code change or
+ *  redeploy. This is the fallback before any header has been seen (a fresh
+ *  instance's first requests) and whenever the header is missing or not a
+ *  number: Hobbyist's 30, the lowest plan the key has been on, so a fresh
+ *  instance never runs ahead of the plan. */
 export const COINGLASS_CALLS_PER_MINUTE = 30;
+/** The reply header that carries the key's per-minute limit. */
+export const COINGLASS_LIMIT_HEADER = "api-key-max-limit";
+/** A header value is held inside these before it is used: below 10 a broken
+ *  header could starve the card (the ceiling is the limit less one route
+ *  call's worth), above 1,200 (CoinGlass's largest listed plan) it could let
+ *  a typo spend past any real plan. */
+export const COINGLASS_LIMIT_MIN = 10;
+export const COINGLASS_LIMIT_MAX = 1_200;
+/** The header's value as a per-minute limit, or null when it says nothing
+ *  usable (absent, empty, not a whole positive number). A usable value is
+ *  held to COINGLASS_LIMIT_MIN..COINGLASS_LIMIT_MAX. */
+export function parsePlanLimit(header: string | null): number | null {
+  if (header === null) return null;
+  const t = header.trim();
+  if (!/^\d{1,7}$/.test(t)) return null;
+  const n = Number(t);
+  if (!(n > 0)) return null;
+  return Math.min(COINGLASS_LIMIT_MAX, Math.max(COINGLASS_LIMIT_MIN, n));
+}
 /** The most upstream requests one route call can make on a cold cache: pair
  *  or coin list (asked at most once: either fetched, or re-asked to tell a
  *  plan refusal from a key refusal) + heatmap + ratio + open interest + the
@@ -180,7 +206,11 @@ export const COINGLASS_CALLS_PER_MINUTE = 30;
  *  month). On Hobbyist the heatmap's refusal is held for PLAN_TTL_MS, so a
  *  steady call spends at most four. */
 export const UPSTREAM_CALLS_PER_ROUTE_CALL = 6;
-/** Sigma's own ceiling on upstream requests per minute, per server instance.
+/** Sigma's own ceiling BEFORE CoinGlass has stated the key's limit (the
+ *  fallback plan less one route call's worth). The live ceiling is
+ *  maxCallsPerMinute(), the same rule applied to the header's figure.
+ *
+ *  Sigma's own ceiling on upstream requests per minute, per server instance.
  *  The route is public wherever the perps surface is on, so without this an
  *  anonymous caller cycling selections could spend the key's quota. It is the
  *  plan's limit less one route call's worth, so this instance always leaves
@@ -245,6 +275,15 @@ const RATIO_BINANCE: RatioWindow = {
 };
 const RATIO_HYPERLIQUID: RatioWindow | null = null;
 
+/** The three venues whose USDT-margined perpetual is NAMED rather than read
+ *  from the pairs list: the plain linear perp, the one the ratio endpoint is
+ *  asked for. Seen live 2026-11-23 for BTC: OKX lists BTC-USDT-SWAP (and the
+ *  coin-margined BTC-USD-SWAP), Bybit BTCUSDT (and BTCPERP in USDC, BTCUSD
+ *  coin-margined); the ratio answered for both names at 4h. */
+type NamedPerpVenue = "binance" | "okx" | "bybit";
+const isNamedPerpVenue = (e: LiqExchange): e is NamedPerpVenue => e === "binance" || e === "okx" || e === "bybit";
+const usdtPerp = (venue: NamedPerpVenue, coin: string) => (venue === "okx" ? `${coin}-USDT-SWAP` : `${coin}USDT`);
+
 /** Recorded liquidations for a week and a month: CoinGlass's four-hour
  *  history, COMPLETE periods only, exactly the range long (42 × 4 h = 7 days,
  *  180 × 4 h = 30 days; 181 rows were served live). The day comes from
@@ -255,6 +294,8 @@ const HISTORY_PERIODS: Record<Exclude<LiqRange, "24h">, number> = { "1w": 42, "1
 /** CoinGlass's own exchange names (§6). */
 const CG_EXCHANGE: Record<Exclude<LiqExchange, "all">, string> = {
   binance: "Binance",
+  okx: "OKX",
+  bybit: "Bybit",
   kraken: "Kraken",
   hyperliquid: "Hyperliquid",
 };
@@ -267,10 +308,16 @@ const PAIRS_TTL_MS = 24 * 3_600_000;
 /** A failure is remembered this long, so a down upstream is not hammered. */
 const FAIL_TTL_MS = 30_000;
 /** A heatmap endpoint the PLAN does not include is remembered this long, per
- *  endpoint, here and (as a sentinel) in the shared Data Cache: a plan does
- *  not change minute to minute, and on a plan without the heatmap every probe
- *  is a request spent for nothing. An upgrade shows up within this. */
-export const PLAN_TTL_MS = 60 * 60_000;
+ *  endpoint, here and (as a sentinel) in the shared Data Cache, and then
+ *  probed again. Five minutes (it was an hour): the plan is about to be
+ *  upgraded (founder, 2026-11-23) and the map must start flowing within a few
+ *  minutes of that, with no redeploy. The cost on a plan without the map is
+ *  one refused request per heatmap endpoint (there are two: per pair and
+ *  all-exchange) per five minutes per instance — at most 0.4 a minute of
+ *  Hobbyist's 30, usually less, as the shared sentinel tells other instances
+ *  (and the list that tells plan from key is a day-long cache hit). A served
+ *  heatmap clears the hold for its endpoint at once (forgetPlan). */
+export const PLAN_TTL_MS = 5 * 60_000;
 /** Retry-After is honoured up to this and no further: a bad header must not
  *  switch the source off for hours. */
 const RETRY_AFTER_CAP_MS = 5 * 60_000;
@@ -316,13 +363,40 @@ interface Gate {
   refusedUntil: Map<string, number>;
   /** Per heatmap endpoint: until when the plan is known not to include it. */
   planUntil: Map<string, number>;
+  /** Per heatmap endpoint: when this instance last saw it SERVED. A plan
+   *  refusal seen before that (a shared sentinel another instance stored) is
+   *  out of date and is not believed. */
+  planClearedAt: Map<string, number>;
+  /** The key's per-minute limit as CoinGlass last stated it (the
+   *  api-key-max-limit header), already bounded; null until one is seen. */
+  planLimit: number | null;
   /** Start times of upstream requests in the last minute. */
   calls: number[];
 }
 const gg = globalThis as typeof globalThis & { __maxAiCoinglassGate?: Gate };
-const gate: Gate = (gg.__maxAiCoinglassGate ??= { rateUntil: 0, refusedUntil: new Map(), planUntil: new Map(), calls: [] });
-// A gate made before planUntil existed (a dev hot-reload keeps globalThis).
+const gate: Gate = (gg.__maxAiCoinglassGate ??= {
+  rateUntil: 0,
+  refusedUntil: new Map(),
+  planUntil: new Map(),
+  planClearedAt: new Map(),
+  planLimit: null,
+  calls: [],
+});
+// A gate made before these existed (a dev hot-reload keeps globalThis).
 gate.planUntil ??= new Map();
+gate.planClearedAt ??= new Map();
+gate.planLimit ??= null;
+
+/** The key's per-minute limit in force: CoinGlass's own figure once a reply
+ *  has stated it, COINGLASS_CALLS_PER_MINUTE before that. Per process. */
+export function planCallsPerMinute(): number {
+  return gate.planLimit ?? COINGLASS_CALLS_PER_MINUTE;
+}
+/** Sigma's live ceiling: the limit in force less one route call's worth (see
+ *  MAX_CALLS_PER_MINUTE for why). */
+export function maxCallsPerMinute(): number {
+  return planCallsPerMinute() - UPSTREAM_CALLS_PER_ROUTE_CALL;
+}
 
 /** One GET. Returns the envelope's `data` or a failure kind — never the
  *  message, never the body. Auth and plan failures arrive as HTTP 200 with a
@@ -341,7 +415,7 @@ async function request(
   if (planUntil > now) return failed("plan", planUntil - now);
   if ((gate.refusedUntil.get(path) ?? 0) > now) return failed("refused");
   while (gate.calls.length > 0 && now - gate.calls[0] >= 60_000) gate.calls.shift();
-  if (gate.calls.length >= MAX_CALLS_PER_MINUTE) return failed("budget");
+  if (gate.calls.length >= maxCallsPerMinute()) return failed("budget");
   gate.calls.push(now);
 
   const limited = (retry: number | undefined): Outcome<never> => {
@@ -368,6 +442,10 @@ async function request(
   } catch {
     return failed("down");
   }
+  // The key's own limit, on whatever the reply says otherwise (a 429 states
+  // it too). A reply without a usable figure leaves the last one in force.
+  const limit = parsePlanLimit(res.headers.get(COINGLASS_LIMIT_HEADER));
+  if (limit !== null) gate.planLimit = limit;
   const retry = retryAfterMs(res.headers.get("retry-after"));
   if (res.status === 429) return limited(retry);
   if (res.status === 401 || res.status === 403) return refused();
@@ -386,6 +464,10 @@ async function request(
   if (code === "401" || code === "403") return refused();
   if (code === "400") return failed("rejected");
   if (code !== "0") return failed("down");
+  // A heatmap endpoint that ANSWERS is in the plan, whatever was held: an
+  // upgrade takes effect on the first map served (an empty one included —
+  // CoinGlass accepted the request).
+  if (path === PATH_HEAT_PAIR || path === PATH_HEAT_COIN) forgetPlan(path);
   if (isEmpty(body.data)) return failed("empty");
   return { ok: true, value: body.data };
 }
@@ -403,12 +485,32 @@ interface Entry {
 const g = globalThis as typeof globalThis & { __maxAiCoinglassCache?: Map<string, Entry> };
 const store: Map<string, Entry> = (g.__maxAiCoinglassCache ??= new Map());
 
+/** The heatmap endpoint a cached heat entry was asked of. */
+const heatPathOfKey = (k: string): string | null =>
+  k.startsWith("heat|") ? (k.split("|")[2] === "all" ? PATH_HEAT_COIN : PATH_HEAT_PAIR) : null;
+
+/** The plan includes `path` after all: the hold on it is dropped, and so is
+ *  every per-instance heat entry that holds a plan refusal for it, so every
+ *  selection on that endpoint asks again on its next call rather than when
+ *  its own hold runs out. Shared sentinels stored before now are not believed
+ *  on this instance (planClearedAt); other instances see the map within
+ *  PLAN_TTL_MS. */
+function forgetPlan(path: string): void {
+  gate.planUntil.delete(path);
+  gate.planClearedAt.set(path, Date.now());
+  for (const [k, e] of store) {
+    if (e.inflight === null && e.outcome && !e.outcome.ok && e.outcome.fail === "plan" && heatPathOfKey(k) === path) store.delete(k);
+  }
+}
+
 /** For the self-check only. */
 export function resetLiquidationsCacheForCheck(): void {
   store.clear();
   gate.rateUntil = 0;
   gate.refusedUntil.clear();
   gate.planUntil.clear();
+  gate.planClearedAt.clear();
+  gate.planLimit = null;
   gate.calls.length = 0;
   overallMs = OVERALL_MS;
 }
@@ -675,6 +777,11 @@ export function mapHeatmap(
   }
 
   const times = Array.from({ length: cols }, (_, c) => openTimes[firstX(c)]);
+  // Where the newest column ENDS: its candle's open plus one candle (the
+  // spacing of the last two documented open times). Every other column ends
+  // where the next begins. One candle alone gives no spacing, so no end.
+  const candleSec = nx >= 2 ? openTimes[nx - 1] - openTimes[nx - 2] : 0;
+  const timeEnd = candleSec > 0 ? openTimes[nx - 1] + candleSec : undefined;
   const closes = Array.from({ length: cols }, (_, c) => candleCloses[lastX(c)]);
   // The newest candle's close FROM THE PAYLOAD: a real-market price. Never
   // the testnet mark, which is a different market's number.
@@ -749,6 +856,7 @@ export function mapHeatmap(
       clusters,
       range: ctx.range,
       times,
+      ...(timeEnd !== undefined ? { timeEnd } : {}),
       prices,
       rowStep,
       // Two decimals: the grid is a picture, and full floats double the reply.
@@ -806,13 +914,14 @@ async function fetchHeat(q: LiquidationsQuery, key: string): Promise<Outcome<Hea
     if (!pairs.ok) return pairs;
     const found = pairs.value.get(q.coin);
     if (found === undefined) return failed("empty");
-    // Binance's pair is NAMED — the USDT-margined perp, the documented
-    // default (`exchange=Binance&symbol=BTCUSDT`) — and the list only
-    // confirms it exists: whatever the list holds, the coin-margined
-    // BTCUSD_PERP or a USDC pair is never asked for in its place.
+    // Binance's, OKX's and Bybit's pair is NAMED — the USDT-margined perp
+    // (Binance's is the documented default, `exchange=Binance&symbol=BTCUSDT`;
+    // OKX's BTC-USDT-SWAP and Bybit's BTCUSDT were seen live) — and the list
+    // only confirms it exists: whatever the list holds, a coin-margined or
+    // USDC pair is never asked for in its place.
     // Kraken's names appear nowhere in the docs and Hyperliquid's only by
     // example ("BTC-USD"), so those two are read from the list.
-    if (q.exchange === "binance" && found !== `${q.coin}USDT`) return failed("empty");
+    if (isNamedPerpVenue(q.exchange) && found !== usdtPerp(q.exchange, q.coin)) return failed("empty");
     target = { path: PATH_HEAT_PAIR, what: `${CG_EXCHANGE[q.exchange]} ${found}`, exchange: q.exchange };
     params = { exchange: CG_EXCHANGE[q.exchange], symbol: found, range: HEAT_RANGE[q.range] };
   }
@@ -850,7 +959,7 @@ async function fetchHeat(q: LiquidationsQuery, key: string): Promise<Outcome<Hea
 // arguments (Next puts arguments in the key; the function's SOURCE, not its
 // captured values, is in the key too). A failure is THROWN, so it is never
 // stored — except one: a heatmap the plan does not include is stored as a
-// sentinel for PLAN_TTL_MS, so no instance probes it again inside the hour
+// sentinel for PLAN_TTL_MS, so no instance probes it again inside that window
 // (an instance that has never seen it may still make one probe when Next
 // refreshes the entry in the background). The raw fetch inside is not stored
 // either: Next treats a fetch inside unstable_cache as no-store, and request()
@@ -912,7 +1021,7 @@ async function viaShared<T>(o: {
       const out = await o.direct();
       if (out.ok) return { at: Date.now(), value: o.encode(out.value), plan: false };
       // Stamped when the plan was SEEN (a gate-held "plan" carries what is
-      // left of the hour), so re-storing it never stretches the hour.
+      // left of the window), so re-storing it never stretches the window.
       if (out.fail === "plan" && o.planPath) {
         return { at: Date.now() + Math.min(PLAN_TTL_MS, out.retryMs ?? PLAN_TTL_MS) - PLAN_TTL_MS, value: null, plan: true };
       }
@@ -926,6 +1035,8 @@ async function viaShared<T>(o: {
     const age = Date.now() - e.at;
     if (e.plan === true) {
       if (!o.planPath || age >= PLAN_TTL_MS) return null;
+      // Seen before this instance saw the endpoint served: out of date.
+      if (e.at < (gate.planClearedAt.get(o.planPath) ?? 0)) return null;
       const until = e.at + PLAN_TTL_MS;
       gate.planUntil.set(o.planPath, Math.max(gate.planUntil.get(o.planPath) ?? 0, until));
       return failed("plan", until - Date.now());
@@ -1017,24 +1128,26 @@ function loadRatio(q: LiquidationsQuery, key: string): Promise<Outcome<NonNullab
   // Bybit, Gate and HTX (§4). All: CoinGlass publishes no all-exchange
   // account ratio (only taker VOLUME, a different thing), and averaging
   // exchanges here would invent one. Both are null, not a substitute.
-  if (q.exchange !== "binance" && q.exchange !== "hyperliquid") return null;
+  if (q.exchange === "all" || q.exchange === "kraken") return null;
   const venue = q.exchange;
-  const windows = venue === "binance" ? RATIO_BINANCE : RATIO_HYPERLIQUID;
+  // Binance, OKX and Bybit share the five-exchange endpoint and its windows.
+  const windows = venue === "hyperliquid" ? RATIO_HYPERLIQUID : RATIO_BINANCE;
   // Not on the current plan: no request, no figure.
   if (windows === null) return null;
   const window = windows[q.range];
   const direct = async (): Promise<Outcome<NonNullable<LiqExtras["accountRatio"]>>> => {
-    const pair = `${q.coin}USDT`;
+    const span = { interval: window.interval, limit: String(window.limit) };
+    const pair = venue === "hyperliquid" ? null : usdtPerp(venue, q.coin);
     const res =
-      venue === "binance"
-        ? await request(PATH_RATIO_GLOBAL, { exchange: "Binance", symbol: pair, interval: window.interval, limit: String(window.limit) }, key)
-        : await request(PATH_RATIO_HYPERLIQUID, { symbol: q.coin, interval: window.interval, limit: String(window.limit) }, key);
+      venue === "hyperliquid"
+        ? await request(PATH_RATIO_HYPERLIQUID, { symbol: q.coin, ...span }, key)
+        : await request(PATH_RATIO_GLOBAL, { exchange: CG_EXCHANGE[venue], symbol: usdtPerp(venue, q.coin), ...span }, key);
     if (!res.ok) return res;
     const parsed = parseAccountRatio(res.value);
     if (!parsed) return failed("unreadable");
     // Says exactly what is measured: ACCOUNTS, by count. Never "positions" —
     // that is a different CoinGlass endpoint and a different number.
-    const where = venue === "binance" ? `Binance ${pair}` : `${SELECTED} (${q.coin})`;
+    const where = venue === "hyperliquid" ? `${SELECTED} (${q.coin})` : `${CG_EXCHANGE[venue]} ${pair}`;
     const what = `Accounts net long against accounts net short on ${where}: a count of accounts, not the size of their positions. Averaged over ${RANGE_WORDS[q.range]} (${parsed.rows} ${window.each} ${parsed.rows === 1 ? "reading" : "readings"}).`;
     return { ok: true, value: { long: parsed.long, short: parsed.short, what } };
   };

@@ -69,6 +69,22 @@ export interface ChartAdapter {
   subscribe(onChange: () => void): () => void;
   /** Width of the plot area in px (excludes the price axis). Optional. */
   plotWidth?(): number | null;
+  /** For drawing across TIME at instants that are not bar times (an outside
+   *  heatmap's columns, on candles of another length): a mapper built from
+   *  the chart's own bars, good until the next change notification. `from` /
+   *  `to` is the span the chart has time for — the first bar's open to the
+   *  last bar's end or now, whichever is later (past the last bar, the
+   *  chart's own whitespace at one bar spacing per interval) — and `toX`
+   *  answers null outside it (never an invented time). Null with fewer than
+   *  two bars. Optional. */
+  timeSpan?(): TimeSpan | null;
+}
+
+/** See ChartAdapter.timeSpan. Times are unix seconds; x is overlay pixels. */
+export interface TimeSpan {
+  from: number;
+  to: number;
+  toX(time: number): number | null;
 }
 
 export type MaxAiStatus = "loading" | "ready" | "empty" | "error";

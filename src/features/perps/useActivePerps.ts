@@ -7,6 +7,7 @@
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { useTestnet, type PerpsSource } from "./useTestnet";
 import { useTesterPerps } from "./useTesterPerps";
+import { useDevMockCoin, withMockSource } from "./devMockPosition";
 
 const DEV = process.env.NODE_ENV === "development";
 
@@ -15,5 +16,8 @@ export function useActivePerps(): PerpsSource {
   const shared = DEV && !authenticated;
   const sharedSource = useTestnet(shared);
   const testerSource = useTesterPerps(!shared);
-  return shared ? sharedSource : testerSource;
+  // DEV-ONLY ?perpsMock=position door (devMockPosition.ts): null, and so a
+  // no-op, in a production build.
+  const mockCoin = useDevMockCoin();
+  return withMockSource(shared ? sharedSource : testerSource, mockCoin);
 }
