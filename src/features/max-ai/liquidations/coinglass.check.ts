@@ -3,8 +3,10 @@
 // (the condition is what lets `import "server-only"` load outside Next — the
 // same switch package.json's verify:robinhood-nft uses).
 //
-// Every fixture is written from CoinGlass's DOCUMENTED response shapes; none
-// is a recorded reply, because no key existed. It must never touch the
+// The heatmap fixtures are written from CoinGlass's DOCUMENTED response
+// shapes (no Hobbyist key can be served one). The recorded-liquidation, ratio
+// and refusal fixtures follow replies SEEN LIVE on the Hobbyist key
+// (2026-11-23 UTC), figures rounded, never the replies themselves. It must never touch the
 // network (global fetch is replaced before anything is called, and a request
 // to any unexpected host or path fails the run), never read a real key (the
 // one used is the literal placeholder below), and its numbers must never
@@ -32,7 +34,10 @@ import {
   REASON_REJECTED,
   REASON_UNREADABLE,
   getLiquidations,
+  getRecordedLiquidations,
   mapHeatmap,
+  parseLiquidationExchangeList,
+  sumRecordedHistory,
   parseAccountRatio,
   parseLiquidationsQuery,
   parseOpenInterest,
@@ -105,6 +110,38 @@ const pairsFixture = () => ({
  *  plain array of symbols. */
 const coinsFixture = () => ["BTC", "ETH", "SOL"];
 
+/** liquidation/exchange-list?symbol=BTC&range=1d as seen live: "All" first
+ *  (the sum of the rest), amounts as numbers, NO Kraken row. */
+const LIVE_LIST: [string, number, number][] = [
+  ["All", 33_281_085, 99_217_002],
+  ["Binance", 12_208_601, 31_598_649],
+  ["Hyperliquid", 7_653_793, 31_282_937],
+  ["Bybit", 4_531_917, 13_639_848],
+  ["OKX", 3_865_835, 8_904_418],
+  ["Bitget", 1_699_671, 5_868_139],
+  ["Gate", 1_615_845, 4_900_900],
+  ["Aster", 383_102, 1_748_434],
+  ["HTX", 1_057_054, 577_710],
+  ["Lighter", 265_266, 664_209],
+  ["Bitfinex", 0, 31_759],
+];
+const liqListFixture = () =>
+  LIVE_LIST.map(([exchange, l, sh]) => ({ exchange, liquidation_usd: l + sh, longLiquidation_usd: l, shortLiquidation_usd: sh }));
+const HOUR4 = 4 * 3_600_000;
+/** aggregated-history as seen live: { time (ms), aggregated_long_liquidation_usd,
+ *  aggregated_short_liquidation_usd } numbers, oldest first, `limit` rows, the
+ *  newest one the four-hour period still in progress. Every complete period
+ *  here is 1M longs / 2M shorts; the one in progress is 500M, so a sum that
+ *  took it in would show. */
+function historyFixture(limit: number, now: number) {
+  const current = Math.floor(now / HOUR4) * HOUR4;
+  return Array.from({ length: limit }, (_, i) => {
+    const time = current - (limit - 1 - i) * HOUR4;
+    const open = i === limit - 1;
+    return { time, aggregated_long_liquidation_usd: open ? 5e8 : 1_000_000, aggregated_short_liquidation_usd: open ? 5e8 : 2_000_000 };
+  });
+}
+
 // ── A fetch that is not the network ──────────────────────────────────────────
 type Handler = (url: URL) => Response | Promise<Response>;
 const calls: { path: string; params: Record<string, string>; key: string | null }[] = [];
@@ -126,6 +163,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 /** The documented happy path for every endpoint this module calls. */
 const happy: Handler = (url) => {
+  if (url.pathname.endsWith("/liquidation/exchange-list")) return ok(liqListFixture());
+  if (url.pathname.endsWith("/liquidation/aggregated-history")) {
+    // Kraken: CoinGlass records none (an empty history, seen live).
+    if ((url.searchParams.get("exchange_list") ?? "").split(",").every((n) => n === "Kraken")) return ok([]);
+    return ok(historyFixture(Number(url.searchParams.get("limit")), Date.now()));
+  }
   if (url.pathname.includes("/liquidation/")) return ok(heatmapFixture());
   if (url.pathname.includes("long-short-account-ratio")) return ok(ratioFixture());
   if (url.pathname.endsWith("/open-interest/exchange-list")) return ok(oiFixture());
@@ -164,8 +207,13 @@ function assertClean(reply: LiquidationsReply) {
   assert.ok(!text.includes(UPSTREAM_MSG) && !text.includes("9f3a"), "the upstream message is in a reply");
 }
 function assertFallback(reply: LiquidationsReply, reason: string) {
-  assert.equal(reply.heat, null);
   assert.equal(reply.extras, null);
+  assertNoMap(reply, reason);
+}
+/** No map, the estimate named with its reason; the extras may still ride
+ *  along (a plan without the heatmap). */
+function assertNoMap(reply: LiquidationsReply, reason: string) {
+  assert.equal(reply.heat, null);
   assert.deepEqual(reply.source, { kind: "estimate", network: "testnet", label: ESTIMATE_LABEL, fallbackReason: reason });
   assertClean(reply);
 }
@@ -427,7 +475,7 @@ async function main() {
     assert.ok(reply.extras?.accountRatio);
     assert.ok(Math.abs(reply.extras.accountRatio.long - 62.955) < 1e-9);
     assert.match(reply.extras.accountRatio.what, /^Accounts net long against accounts net short on Binance BTCUSDT: a count of accounts/);
-    assert.match(reply.extras.accountRatio.what, /Averaged over the last 24 hours \(2 one-hour readings\)/);
+    assert.match(reply.extras.accountRatio.what, /Averaged over the last 24 hours \(2 four-hour readings\)/);
     assert.equal(reply.extras.openInterestUsd, 11_029_862_954.91149);
     assert.match(reply.extras.openInterestWhat ?? "", /on Binance/);
     const heat = calls.find((c) => c.path === "/api/futures/liquidation/heatmap/model2");
@@ -436,7 +484,7 @@ async function main() {
     assert.deepEqual(calls[0], { path: "/api/futures/supported-exchange-pairs", params: { exchange: "Binance" }, key: FAKE_KEY }, "the list confirms the coin before the heatmap is asked");
     assert.deepEqual(
       calls.find((c) => c.path === "/api/futures/global-long-short-account-ratio/history")?.params,
-      { exchange: "Binance", symbol: "BTCUSDT", interval: "1h", limit: "24" }
+      { exchange: "Binance", symbol: "BTCUSDT", interval: "4h", limit: "6" }
     );
     assert.equal(calls.length, 4);
   });
@@ -457,7 +505,7 @@ async function main() {
   });
 
   await check("the range toggle maps to CoinGlass's range params", async () => {
-    for (const [range, cg, interval, limit] of [["24h", "24h", "1h", "24"], ["1w", "7d", "4h", "42"], ["1m", "30d", "1d", "30"]] as const) {
+    for (const [range, cg, interval, limit] of [["24h", "24h", "4h", "6"], ["1w", "7d", "4h", "42"], ["1m", "30d", "1d", "30"]] as const) {
       fresh(happy);
       const reply = await getLiquidations({ coin: "ETH", exchange: "binance", range });
       assert.equal(reply.heat?.range, range);
@@ -482,15 +530,15 @@ async function main() {
     assert.match(reply.extras?.openInterestWhat ?? "", /its own market-wide total/);
   });
 
-  await check("Hyperliquid: pair resolved from CoinGlass, its own ratio endpoint", async () => {
+  await check("Hyperliquid: pair resolved from CoinGlass; its own ratio endpoint is not on Hobbyist, so not asked", async () => {
     fresh(happy);
     const reply = await getLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "1w" });
     assertClean(reply);
     assert.equal(reply.source.label, "Data Source: CoinGlass · Hyperliquid BTC-USD");
     assert.deepEqual(calls[0], { path: "/api/futures/supported-exchange-pairs", params: { exchange: "Hyperliquid" }, key: FAKE_KEY });
     assert.deepEqual(calls[1].params, { exchange: "Hyperliquid", symbol: "BTC-USD", range: "7d" });
-    assert.deepEqual(calls.find((c) => c.path === "/api/hyperliquid/global-long-short-account-ratio/history")?.params, { symbol: "BTC", interval: "1h", limit: "168" });
-    assert.match(reply.extras?.accountRatio?.what ?? "", /on the selected exchange \(BTC\): a count of accounts/);
+    assert.equal(calls.some((c) => c.path.includes("long-short")), false, "refused live at every interval: no request spent on it");
+    assert.equal(reply.extras?.accountRatio, null, "no figure, not a stand-in");
     assert.match(reply.extras?.openInterestWhat ?? "", /open interest on the selected exchange, every BTC contract/);
     assert.match(reply.heat?.assumptions.join("\n") ?? "", /does not document which exchanges its heatmap covers/);
     // The pairs list is remembered for a day: a second range asks for it once.
@@ -544,23 +592,24 @@ async function main() {
       assertFallback(await getLiquidations(BTC_BINANCE), REASON_REFUSED);
       // The same refusal on the all-exchange (coin) heatmap after its list served.
       fresh((url) => (url.pathname.includes("/liquidation/") ? new Response(JSON.stringify({ code: String(status), msg: UPSTREAM_MSG }), { status }) : happy(url)));
-      assertFallback(await getLiquidations({ coin: "BTC", exchange: "all", range: "1m" }), REASON_NOT_IN_PLAN);
+      assertNoMap(await getLiquidations({ coin: "BTC", exchange: "all", range: "1m" }), REASON_NOT_IN_PLAN);
     }
     assert.ok(!REASON_NOT_IN_PLAN.includes("key") && !REASON_NOT_IN_PLAN.includes("$"));
     // The heatmap itself refused (the plan: CoinGlass's docs put every
     // heatmap endpoint on Professional and up), the lists served: the plain
     // "not in the plan" reason, never the upstream message.
     fresh((url) => (url.pathname.includes("/liquidation/") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url)));
-    assertFallback(await getLiquidations(BTC_BINANCE), REASON_NOT_IN_PLAN);
-    assert.equal(calls.length, 2, "a refused heatmap spends no calls on its extras");
+    assertNoMap(await getLiquidations(BTC_BINANCE), REASON_NOT_IN_PLAN);
+    const heatCalls = () => calls.filter((c) => c.path.includes("/heatmap/")).length;
+    assert.equal(heatCalls(), 1);
     // A refusal holds for the ENDPOINT, whatever the coin — and only for it.
-    assertFallback(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
-    assert.equal(calls.length, 2, "the refused endpoint is not asked again for another coin");
+    assertNoMap(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
+    assert.equal(heatCalls(), 1, "the refused endpoint is not asked again for another coin");
     // The plan is remembered for the hour, not the 30 s of a failure.
     clock += 31_000;
     handler = happy;
-    assertFallback(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
-    assert.equal(calls.length, 2, "a plan without the heatmap is not re-probed every 30 s");
+    assertNoMap(await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
+    assert.equal(heatCalls(), 1, "a plan without the heatmap is not re-probed every 30 s");
     clock += PLAN_TTL_MS;
     assert.equal((await getLiquidations({ coin: "ETH", exchange: "binance", range: "1w" })).source.kind, "coinglass");
   });
@@ -585,7 +634,7 @@ async function main() {
     await getLiquidations(BTC_BINANCE);
     clock += 61_000;
     handler = (url) => (url.pathname.includes("/liquidation/") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url));
-    assertFallback(await getLiquidations({ coin: "BTC", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
+    assertNoMap(await getLiquidations({ coin: "BTC", exchange: "binance", range: "1w" }), REASON_NOT_IN_PLAN);
     // (a) All exchanges, the coin list unreadable (so it proved nothing), the map refused.
     for (const coins of [() => new Response("<html>", { status: 200 }), () => ok([])]) {
       fresh((url) =>
@@ -695,7 +744,7 @@ async function main() {
 
   await check(`Sigma's own ceiling: the plan's ${COINGLASS_CALLS_PER_MINUTE} a minute less one route call's worth`, async () => {
     assert.equal(COINGLASS_CALLS_PER_MINUTE, 30, "the Hobbyist plan's documented limit, one constant");
-    assert.equal(UPSTREAM_CALLS_PER_ROUTE_CALL, 4, "list + heatmap + ratio + open interest");
+    assert.equal(UPSTREAM_CALLS_PER_ROUTE_CALL, 6, "list + heatmap + ratio + open interest + the recorded list and history");
     assert.equal(MAX_CALLS_PER_MINUTE, COINGLASS_CALLS_PER_MINUTE - UPSTREAM_CALLS_PER_ROUTE_CALL);
     assert.ok(MAX_CALLS_PER_MINUTE + UPSTREAM_CALLS_PER_ROUTE_CALL <= COINGLASS_CALLS_PER_MINUTE);
     // A hundred coins CoinGlass does list, each a new selection whose
@@ -821,15 +870,15 @@ async function main() {
       // no other instance probes it again inside it.
       const refuse: Handler = (url) => (url.pathname.includes("/liquidation/") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : happy(url));
       fresh(refuse);
-      assertFallback(await getLiquidations(ETH), REASON_NOT_IN_PLAN);
+      assertNoMap(await getLiquidations(ETH), REASON_NOT_IN_PLAN);
       assert.ok([...shared.keys()].some((k) => k.includes("ETH") && k.includes("heat")), "the plan is in the shared cache");
       const planSeenAt = clock;
       fresh(happy);
       clock += 30_000;
-      assertFallback(await getLiquidations(ETH), REASON_NOT_IN_PLAN);
-      assert.equal(calls.length, 0, "another instance spends no request on a heatmap the plan does not include");
+      assertNoMap(await getLiquidations(ETH), REASON_NOT_IN_PLAN);
+      assert.equal(calls.length, 0, "another instance spends no request on a heatmap the plan does not include (its extras are shared too)");
       // ...nor on another coin on the same endpoint (the plan is per endpoint).
-      assertFallback(await getLiquidations({ coin: "BTC", exchange: "binance", range: "1m" }), REASON_NOT_IN_PLAN);
+      assertNoMap(await getLiquidations({ coin: "BTC", exchange: "binance", range: "1m" }), REASON_NOT_IN_PLAN);
       assert.equal(heatCalls(), 0);
       // Past the hour it is asked again.
       fresh(happy);
@@ -894,6 +943,240 @@ async function main() {
     // that path, asked directly.
     fresh(happy);
     assert.equal((await getLiquidations(BTC_BINANCE)).source.kind, "coinglass");
+  });
+
+  // ── Recorded liquidations (the Hobbyist plan's own figures) ─────────────────
+  await check("recorded: the day's list as seen live — All is the sum of the rows, strings read, junk left out", () => {
+    const rows = parseLiquidationExchangeList(liqListFixture());
+    assert.ok(rows);
+    assert.equal(rows.length, 11);
+    const all = rows.find((r) => r.name === "All");
+    const rest = rows.filter((r) => r.name !== "All");
+    assert.equal(all?.long, 33_281_085);
+    assert.equal(all?.short, 99_217_002);
+    // The live check that "All" means all the listed venues (to a few dollars of rounding).
+    assert.ok(Math.abs(rest.reduce((a, r) => a + r.long, 0) - 33_281_085) <= 2);
+    assert.ok(Math.abs(rest.reduce((a, r) => a + r.short, 0) - 99_217_002) <= 2);
+    assert.equal(rows.some((r) => r.name === "Kraken"), false, "no Kraken row live, so none here");
+    const mixed = parseLiquidationExchangeList([
+      { exchange: "Binance", longLiquidation_usd: "12208601.5", shortLiquidation_usd: "31598649" },
+      { exchange: "<b>x</b>", longLiquidation_usd: 1, shortLiquidation_usd: 1 },
+      { exchange: "OKX", longLiquidation_usd: -1, shortLiquidation_usd: 1 },
+      { exchange: "Binance", longLiquidation_usd: 9, shortLiquidation_usd: 9 },
+    ]);
+    assert.deepEqual(mixed, [{ name: "Binance", long: 12_208_601.5, short: 31_598_649 }]);
+    assert.equal(parseLiquidationExchangeList([]), null);
+    assert.equal(parseLiquidationExchangeList({ All: 1 }), null);
+  });
+
+  await check("recorded: a history sums COMPLETE periods only, exactly the window, numbers or strings", () => {
+    const now = clock + 76 * 60_000; // 76 minutes into a period, as live
+    const live = historyFixture(43, now);
+    const r = sumRecordedHistory(live, 42, HOUR4, now);
+    assert.equal(r.kind, "ok");
+    if (r.kind !== "ok") return;
+    assert.equal(r.long, 42_000_000, "the period in progress (500M) is not in it");
+    assert.equal(r.short, 84_000_000);
+    assert.equal(r.end, Math.floor(now / HOUR4) * HOUR4, "the window ends where the newest complete period ends");
+    // The per-pair history's names, its amounts as strings, its times in seconds.
+    const pair = live.map((x) => ({
+      time: x.time / 1000,
+      long_liquidation_usd: String(x.aggregated_long_liquidation_usd),
+      short_liquidation_usd: String(x.aggregated_short_liquidation_usd),
+    }));
+    assert.deepEqual(sumRecordedHistory(pair, 42, HOUR4, now), r);
+    // Not enough history for the range: never a smaller window passed off as it.
+    assert.equal(sumRecordedHistory(historyFixture(30, now), 42, HOUR4, now).kind, "short");
+    // A hole in the periods, a bad amount, not an array.
+    assert.equal(sumRecordedHistory(live.filter((_, i) => i !== 10), 41, HOUR4, now).kind, "unreadable");
+    assert.equal(sumRecordedHistory([{ ...live[0], aggregated_long_liquidation_usd: "x" }], 1, HOUR4, now).kind, "unreadable");
+    assert.equal(sumRecordedHistory({ data: [] }, 1, HOUR4, now).kind, "unreadable");
+  });
+
+  await check("recorded: All 24h is CoinGlass's own All row, in dollars, one list request; past liquidations in the wording", async () => {
+    fresh(happy);
+    const r = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "24h" });
+    assert.equal(r.kind, "ok");
+    if (r.kind !== "ok") return;
+    assert.equal(r.value.longUsd, 33_281_085);
+    assert.equal(r.value.shortUsd, 99_217_002);
+    assert.equal(r.value.window, "24h");
+    assert.equal(r.value.asOfFrom, "fetch", "the day's list carries no time of its own");
+    assert.equal(r.value.asOf, clock);
+    assert.equal(r.value.venues, 10);
+    assert.match(r.value.what, /recorded as liquidated across the 10 exchanges/);
+    assert.match(r.value.what, /not levels where liquidations would sit/);
+    assert.deepEqual(calls, [{ path: "/api/futures/supported-coins", params: {}, key: FAKE_KEY }, { path: "/api/futures/liquidation/exchange-list", params: { symbol: "BTC", range: "1d" }, key: FAKE_KEY }], "the coin list (once a day), then the day's list");
+    // The same list serves every exchange's day: no second request.
+    const b = await getRecordedLiquidations({ coin: "BTC", exchange: "binance", range: "24h" });
+    assert.ok(b.kind === "ok" && b.value.longUsd === 12_208_601 && b.value.venues === null);
+    const h = await getRecordedLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "24h" });
+    assert.ok(h.kind === "ok" && h.value.shortUsd === 31_282_937);
+    assert.ok(h.kind === "ok" && !h.value.what.includes("Hyperliquid") && h.value.what.includes("the selected exchange"), "the venue is never named in a sentence");
+    assert.equal(calls.length, 2);
+  });
+
+  await check("recorded: a week on one exchange is its 42 complete four-hour periods, stamped by CoinGlass", async () => {
+    fresh(happy);
+    const r = await getRecordedLiquidations({ coin: "BTC", exchange: "binance", range: "1w" });
+    assert.equal(r.kind, "ok");
+    if (r.kind !== "ok") return;
+    assert.equal(r.value.longUsd, 42_000_000);
+    assert.equal(r.value.shortUsd, 84_000_000);
+    assert.equal(r.value.window, "1w");
+    assert.equal(r.value.asOfFrom, "source");
+    assert.equal(r.value.asOf, Math.floor(clock / HOUR4) * HOUR4);
+    assert.equal(r.value.venues, null);
+    // One exchange's week never reads the day's list: its own history, directly.
+    assert.deepEqual(
+      calls.map((c) => c.path),
+      ["/api/futures/supported-coins", "/api/futures/liquidation/aggregated-history"]
+    );
+    assert.deepEqual(calls[1].params, { exchange_list: "Binance", symbol: "BTC", interval: "4h", limit: "43" });
+    // A month across every exchange: the standing roster (the day's ten
+    // venues), never "All" (it returns nothing live).
+    const m = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1m" });
+    assert.ok(m.kind === "ok" && m.value.longUsd === 180_000_000 && m.value.venues === 10);
+    assert.ok(m.kind === "ok" && m.value.what.includes("summed over 10 exchanges CoinGlass tracks"));
+    const asked = calls.find((c) => c.path.endsWith("aggregated-history") && c.params.limit === "181");
+    assert.equal(asked?.params.exchange_list, LIVE_LIST.slice(1).map(([n]) => n).join(","));
+    assert.ok(!asked?.params.exchange_list.split(",").includes("All"));
+  });
+
+  await check("recorded: a quiet day does not shrink the week — the week's exchanges never come from the day's list", async () => {
+    // A day in which Binance and OKX recorded nothing (CoinGlass then leaves
+    // their rows out), plus a venue the roster does not know.
+    const quiet = () =>
+      ok([
+        ...liqListFixture().filter((r) => r.exchange !== "Binance" && r.exchange !== "OKX"),
+        { exchange: "NewVenue", liquidation_usd: 3, longLiquidation_usd: 1, shortLiquidation_usd: 2 },
+      ]);
+    fresh((url) => (url.pathname.endsWith("/liquidation/exchange-list") ? quiet() : happy(url)));
+    // The day: Binance has no row today, so its day is "no data"...
+    assert.equal((await getRecordedLiquidations({ coin: "BTC", exchange: "binance", range: "24h" })).kind, "none");
+    // ...but its week is its history, which exists.
+    const w = await getRecordedLiquidations({ coin: "BTC", exchange: "binance", range: "1w" });
+    assert.ok(w.kind === "ok" && w.value.longUsd === 42_000_000);
+    // Every exchange's week still asks Binance and OKX, and the new venue too.
+    const a = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1w" });
+    assert.ok(a.kind === "ok" && a.value.venues === 11);
+    const asked = calls.find((c) => c.path.endsWith("aggregated-history") && c.params.exchange_list.includes(","))!;
+    const names = asked.params.exchange_list.split(",");
+    for (const n of ["Binance", "OKX", "NewVenue"]) assert.ok(names.includes(n), `${n} is asked`);
+    // The day's list down: the week across every exchange still answers on the roster.
+    fresh((url) => (url.pathname.endsWith("/liquidation/exchange-list") ? Response.json({ code: "500", msg: UPSTREAM_MSG }) : happy(url)));
+    const r = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1m" });
+    assert.ok(r.kind === "ok" && r.value.venues === 10);
+  });
+
+  await check("recorded: a coin CoinGlass does not list spends no recorded request, whatever the range", async () => {
+    fresh(happy);
+    for (let i = 0; i < 6; i += 1) {
+      for (const range of ["24h", "1w", "1m"] as const) {
+        for (const exchange of ["all", "binance"] as const) {
+          const r = await getRecordedLiquidations({ coin: `ZZ${String(i).padStart(4, "0")}`, exchange, range });
+          assert.equal(r.kind, "none");
+        }
+      }
+    }
+    assert.equal(calls.filter((c) => c.path.endsWith("/liquidation/exchange-list")).length, 0, "no exchange-list request");
+    assert.equal(calls.filter((c) => c.path.endsWith("aggregated-history")).length, 0, "no history request");
+    assert.deepEqual(calls.map((c) => c.path), ["/api/futures/supported-coins"], "only the day-cached coin list, once");
+    // A coin list that cannot be read is not the answer: the read goes on.
+    fresh((url) => (url.pathname.endsWith("/supported-coins") ? ok({ not: "an array" }) : happy(url)));
+    assert.equal((await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "24h" })).kind, "ok");
+    // A refused coin list is the answer (it holds for every endpoint).
+    fresh((url) => (url.pathname.endsWith("/supported-coins") ? Response.json({ code: "401", msg: UPSTREAM_MSG }) : happy(url)));
+    assert.deepEqual(await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "24h" }), { kind: "failed", reason: REASON_REFUSED });
+  });
+
+  await check("recorded: Kraken has no row and an empty history live, so every range is 'no data'", async () => {
+    fresh(happy);
+    for (const range of ["24h", "1w", "1m"] as const) {
+      assert.deepEqual(await getRecordedLiquidations({ coin: "BTC", exchange: "kraken", range }), {
+        kind: "none",
+        reason: "CoinGlass has no Kraken liquidation data for BTC",
+      });
+    }
+    // The day from the list; the week and the month from Kraken's own (empty) history.
+    assert.deepEqual(
+      calls.filter((c) => c.path.endsWith("aggregated-history")).map((c) => c.params.exchange_list),
+      ["Kraken", "Kraken"]
+    );
+  });
+
+  await check("recorded: failures and gaps — 500 (as range=7d answers), refusal, short history, no key", async () => {
+    fresh((url) => (url.pathname.endsWith("/liquidation/exchange-list") ? Response.json({ code: "500", msg: UPSTREAM_MSG }) : happy(url)));
+    assert.deepEqual(await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "24h" }), { kind: "failed", reason: REASON_NO_ANSWER });
+    fresh((url) => (url.pathname.endsWith("aggregated-history") ? Response.json({ code: "401", msg: UPSTREAM_MSG }) : happy(url)));
+    assert.deepEqual(await getRecordedLiquidations({ coin: "BTC", exchange: "binance", range: "1m" }), { kind: "failed", reason: REASON_REFUSED });
+    fresh((url) => (url.pathname.endsWith("aggregated-history") ? ok(historyFixture(20, Date.now())) : happy(url)));
+    assert.equal((await getRecordedLiquidations({ coin: "BTC", exchange: "binance", range: "1m" })).kind, "none", "twenty periods are not a month");
+    fresh(happy, null);
+    assert.deepEqual(await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "24h" }), { kind: "none", reason: REASON_NOT_CONNECTED });
+    assert.equal(calls.length, 0);
+    fresh(happy);
+    assert.deepEqual(await getRecordedLiquidations({ coin: "btc", exchange: "all", range: "24h" }), { kind: "failed", reason: REASON_BAD_REQUEST });
+    assert.equal(calls.length, 0);
+  });
+
+  await check("Hobbyist as live: the heatmap refused (401 Upgrade plan) — totals, ratio and open interest still answer", async () => {
+    const hobbyist: Handler = (url) => {
+      if (url.pathname.includes("heatmap")) return Response.json({ code: "401", msg: UPSTREAM_MSG });
+      if (url.pathname.startsWith("/api/hyperliquid/")) return Response.json({ code: "401", msg: UPSTREAM_MSG });
+      if (url.pathname.includes("long-short") && url.searchParams.get("interval") === "1h") {
+        return Response.json({ code: "403", msg: UPSTREAM_MSG });
+      }
+      return happy(url);
+    };
+    fresh(hobbyist);
+    const reply = await getLiquidations(BTC_BINANCE);
+    assertNoMap(reply, REASON_NOT_IN_PLAN);
+    assert.ok(reply.extras?.accountRatio, "the ratio at 4h is served");
+    assert.equal(reply.extras.openInterestUsd, 11_029_862_954.91149);
+    const rec = await getRecordedLiquidations(BTC_BINANCE);
+    assert.ok(rec.kind === "ok" && rec.value.longUsd === 12_208_601, "the recorded totals do not wait on the map");
+    // The ratio refused for its interval (403, as 1h is live): absent, and nothing else is lost.
+    fresh((url) => (url.pathname.includes("long-short") ? Response.json({ code: "403", msg: UPSTREAM_MSG }) : hobbyist(url)));
+    const r2 = await getLiquidations(BTC_BINANCE);
+    assertNoMap(r2, REASON_NOT_IN_PLAN);
+    assert.equal(r2.extras?.accountRatio, null);
+    assert.equal(r2.extras?.openInterestUsd, 11_029_862_954.91149);
+    // Hyperliquid: no ratio request at all on this plan.
+    fresh(hobbyist);
+    await getLiquidations({ coin: "BTC", exchange: "hyperliquid", range: "1m" });
+    assert.equal(calls.some((c) => c.path.startsWith("/api/hyperliquid/")), false);
+  });
+
+  await check("recorded figures go through the shared Data Cache as reduced values only", async () => {
+    const shared = new Map<string, { at: number; value: unknown }>();
+    const fake: SharedCache = (load, keyParts, opts) => async () => {
+      const k = JSON.stringify(keyParts);
+      const hit = shared.get(k);
+      if (hit && clock - hit.at < opts.revalidate * 1000) return structuredClone(hit.value) as Awaited<ReturnType<typeof load>>;
+      const value = await load();
+      shared.set(k, { at: clock, value: structuredClone(value) });
+      return value;
+    };
+    setSharedCacheForCheck(fake);
+    try {
+      fresh(happy);
+      await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1w" });
+      assert.equal(calls.length, 3, "the coin list, the day's list and the history");
+      fresh(happy); // another instance
+      const r = await getRecordedLiquidations({ coin: "BTC", exchange: "all", range: "1w" });
+      assert.equal(r.kind, "ok");
+      assert.equal(calls.length, 0, "no request from the second instance");
+      assert.ok(shared.has(JSON.stringify([COINGLASS_CACHE_TAG, "liqlist", "BTC"])));
+      assert.ok(shared.has(JSON.stringify([COINGLASS_CACHE_TAG, "rec", "4h", "BTC", "all", "1w"])));
+      const stored = JSON.stringify([...shared.values()]);
+      for (const raw of ["longLiquidation_usd", "aggregated_long_liquidation_usd", '"code"', '"msg"']) {
+        assert.ok(!stored.includes(raw), `${raw} is never stored`);
+      }
+      assert.ok(!stored.includes(FAKE_KEY));
+    } finally {
+      setSharedCacheForCheck(null);
+    }
   });
 
   await check("it never throws, whatever fetch does", async () => {

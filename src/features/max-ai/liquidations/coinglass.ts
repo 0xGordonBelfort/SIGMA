@@ -14,11 +14,21 @@
 // is not a read-only GET on CoinGlass. Nothing here can place, change or
 // cancel an order.
 //
-// NOT EXERCISED LIVE: no key existed when this was written, so every request
-// and mapping below follows the documented shapes only (research file
-// research-coinglass.md, corrected by verify-coinglass.md; section numbers in
-// the comments refer to the research file). coinglass.check.ts proves the
-// mapping on fixtures written from those shapes.
+// SEEN LIVE on the Hobbyist key (2026-11-23 UTC; the reply header
+// api-key-max-limit said 30): the RECORDED liquidations (exchange-list with
+// range=1d, aggregated-history at 4h up to 181 rows), the account ratio at 4h
+// and 1d on the five-exchange endpoint, open interest and the coin list. The
+// recorded figures are numbers in US dollars; the per-pair history sends them
+// as strings, so every amount goes through num(). "All" in exchange-list is
+// the sum of the other rows (checked: 132.5M = the ten venues' rows), and
+// Kraken has no row and an empty history — CoinGlass records no Kraken
+// liquidations. REFUSED on Hobbyist: every liquidation heatmap (401 "Upgrade
+// plan", Professional and above), the ratio at 1h (403) and Hyperliquid's own
+// ratio endpoint at any interval (401); exchange-list range=7d answers code
+// 500. The HEATMAP mapping below is still written from the documented shapes
+// only (research file research-coinglass.md, corrected by verify-coinglass.md;
+// section numbers in the comments refer to the research file).
+// coinglass.check.ts proves the mappings on fixtures of both kinds.
 //
 // THE ONE ASSUMPTION THE DOCS DO NOT SETTLE: how dense
 // `liquidation_leverage_data` is. The docs give only "[x index, y index,
@@ -163,9 +173,13 @@ const EXTRAS_MIN_MS = 1_000;
  *  "eighty" is Startup's figure, and a ceiling above the plan's would let the
  *  upstream 429 arrive first. Raise it with the plan. */
 export const COINGLASS_CALLS_PER_MINUTE = 30;
-/** The most upstream requests one getLiquidations call can make on a cold
- *  cache: pair or coin list + heatmap + ratio + open interest. */
-export const UPSTREAM_CALLS_PER_ROUTE_CALL = 4;
+/** The most upstream requests one route call can make on a cold cache: pair
+ *  or coin list (asked at most once: either fetched, or re-asked to tell a
+ *  plan refusal from a key refusal) + heatmap + ratio + open interest + the
+ *  recorded liquidations (the exchange list, and one history for a week or a
+ *  month). On Hobbyist the heatmap's refusal is held for PLAN_TTL_MS, so a
+ *  steady call spends at most four. */
+export const UPSTREAM_CALLS_PER_ROUTE_CALL = 6;
 /** Sigma's own ceiling on upstream requests per minute, per server instance.
  *  The route is public wherever the perps surface is on, so without this an
  *  anonymous caller cycling selections could spend the key's quota. It is the
@@ -201,6 +215,11 @@ const PATH_COINS = "/api/futures/supported-coins";
 const PATH_RATIO_GLOBAL = "/api/futures/global-long-short-account-ratio/history";
 const PATH_RATIO_HYPERLIQUID = "/api/hyperliquid/global-long-short-account-ratio/history";
 const PATH_OI_LIST = "/api/futures/open-interest/exchange-list";
+/** Recorded liquidations: per-exchange totals over CoinGlass's own last day
+ *  (range=1d; 7d answers code 500 on Hobbyist), and a coin's history summed
+ *  over the exchanges named in `exchange_list` ("All" there returns nothing). */
+const PATH_LIQ_EXCHANGES = "/api/futures/liquidation/exchange-list";
+const PATH_LIQ_HISTORY = "/api/futures/liquidation/aggregated-history";
 
 /** The card's toggle → the HEATMAP endpoints' `range` (§3 table). The
  *  liquidation MAP endpoints spell a day "1d" and reject "24h"; they are not
@@ -213,19 +232,26 @@ const RANGE_WORDS: Record<LiqRange, string> = {
   "1m": "the last month",
 };
 /** The ratio endpoints have no `range`: the window is interval × limit
- *  (§4, §8(b)). The Hyperliquid endpoint only takes 5m / 1h / 1d. */
-const RATIO_WINDOW: Record<"binance" | "hyperliquid", Record<LiqRange, { interval: string; limit: number; each: string }>> = {
-  binance: {
-    "24h": { interval: "1h", limit: 24, each: "one-hour" },
-    "1w": { interval: "4h", limit: 42, each: "four-hour" },
-    "1m": { interval: "1d", limit: 30, each: "daily" },
-  },
-  hyperliquid: {
-    "24h": { interval: "1h", limit: 24, each: "one-hour" },
-    "1w": { interval: "1h", limit: 168, each: "one-hour" },
-    "1m": { interval: "1d", limit: 30, each: "daily" },
-  },
+ *  (§4, §8(b)). Only intervals the Hobbyist plan serves: 4h and 1d (1h is
+ *  refused with 403). Hyperliquid's own ratio endpoint is refused on Hobbyist
+ *  at every interval (401), so it is not asked at all: RATIO_HYPERLIQUID is
+ *  null until the plan includes it (its documented intervals are 5m / 1h /
+ *  1d, so it would be { 1h, 1h, 1d } windows then). */
+type RatioWindow = Record<LiqRange, { interval: string; limit: number; each: string }>;
+const RATIO_BINANCE: RatioWindow = {
+  "24h": { interval: "4h", limit: 6, each: "four-hour" },
+  "1w": { interval: "4h", limit: 42, each: "four-hour" },
+  "1m": { interval: "1d", limit: 30, each: "daily" },
 };
+const RATIO_HYPERLIQUID: RatioWindow | null = null;
+
+/** Recorded liquidations for a week and a month: CoinGlass's four-hour
+ *  history, COMPLETE periods only, exactly the range long (42 × 4 h = 7 days,
+ *  180 × 4 h = 30 days; 181 rows were served live). The day comes from
+ *  exchange-list's own range=1d instead (see fetchRecorded). */
+const HISTORY_INTERVAL = "4h";
+const HISTORY_INTERVAL_MS = 4 * 3_600_000;
+const HISTORY_PERIODS: Record<Exclude<LiqRange, "24h">, number> = { "1w": 42, "1m": 180 };
 /** CoinGlass's own exchange names (§6). */
 const CG_EXCHANGE: Record<Exclude<LiqExchange, "all">, string> = {
   binance: "Binance",
@@ -236,6 +262,7 @@ const CG_EXCHANGE: Record<Exclude<LiqExchange, "all">, string> = {
 const HEAT_TTL_MS = 60_000;
 const RATIO_TTL_MS = 60_000;
 const OI_TTL_MS = 5 * 60_000;
+const RECORDED_TTL_MS = 60_000;
 const PAIRS_TTL_MS = 24 * 3_600_000;
 /** A failure is remembered this long, so a down upstream is not hammered. */
 const FAIL_TTL_MS = 30_000;
@@ -992,7 +1019,10 @@ function loadRatio(q: LiquidationsQuery, key: string): Promise<Outcome<NonNullab
   // exchanges here would invent one. Both are null, not a substitute.
   if (q.exchange !== "binance" && q.exchange !== "hyperliquid") return null;
   const venue = q.exchange;
-  const window = RATIO_WINDOW[venue][q.range];
+  const windows = venue === "binance" ? RATIO_BINANCE : RATIO_HYPERLIQUID;
+  // Not on the current plan: no request, no figure.
+  if (windows === null) return null;
+  const window = windows[q.range];
   const direct = async (): Promise<Outcome<NonNullable<LiqExtras["accountRatio"]>>> => {
     const pair = `${q.coin}USDT`;
     const res =
@@ -1066,6 +1096,285 @@ function loadOpenInterest(coin: string, key: string): Promise<Outcome<Map<string
   );
 }
 
+// ── Recorded liquidations ────────────────────────────────────────────────────
+/** What already HAPPENED: futures positions CoinGlass recorded as liquidated
+ *  inside a window, in US dollars. These are past liquidations, not levels
+ *  where liquidations would sit, so every line that prints them says
+ *  "liquidated" and names the window; they never stand in for the map's
+ *  standing totals. Served on Hobbyist (the heatmap is not). */
+export interface RecordedLiquidations {
+  longUsd: number;
+  shortUsd: number;
+  /** Exactly the range asked for: never a shorter window, never scaled. */
+  window: LiqRange;
+  /** Epoch ms. The week and the month: the end of the newest COMPLETE
+   *  four-hour period CoinGlass stamped ("source"). The day: when Sigma read
+   *  CoinGlass's rolling day, which carries no time of its own ("fetch"). */
+  asOf: number;
+  asOfFrom: "source" | "fetch";
+  /** For "all": how many exchanges the figure adds up. Null for one. */
+  venues: number | null;
+  /** One plain sentence: what was counted, where, over which window. */
+  what: string;
+}
+export type RecordedReply =
+  | { kind: "ok"; value: RecordedLiquidations }
+  | { kind: "none"; reason: string }
+  | { kind: "failed"; reason: string };
+
+interface LiqListRow {
+  name: string;
+  long: number;
+  short: number;
+}
+/** A venue name as it may appear in a URL value and a sentence. */
+const VENUE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,29}$/;
+
+/** liquidation/exchange-list (range=1d), seen live: rows of { exchange,
+ *  liquidation_usd, longLiquidation_usd, shortLiquidation_usd }, the first
+ *  "All" (the sum of the others, checked live). Amounts may be numbers or
+ *  strings. A row that is not a plain venue name with two finite,
+ *  non-negative amounts is left out; nothing usable is null. */
+export function parseLiquidationExchangeList(data: unknown): LiqListRow[] | null {
+  if (!Array.isArray(data)) return null;
+  const out: LiqListRow[] = [];
+  const seen = new Set<string>();
+  for (const row of data) {
+    if (!isRecord(row) || typeof row.exchange !== "string" || !VENUE_NAME.test(row.exchange)) continue;
+    const long = num(row.longLiquidation_usd);
+    const short = num(row.shortLiquidation_usd);
+    if (!Number.isFinite(long) || !Number.isFinite(short) || long < 0 || short < 0) continue;
+    const k = row.exchange.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ name: row.exchange, long, short });
+  }
+  return out.length === 0 ? null : out;
+}
+
+/** Sums the newest `periods` COMPLETE periods of a liquidation history.
+ *  aggregated-history rows are { time (ms), aggregated_long_liquidation_usd,
+ *  aggregated_short_liquidation_usd } (numbers, seen live); the per-pair
+ *  history names them long_liquidation_usd / short_liquidation_usd and sends
+ *  strings — both are read. The period still in progress is dropped, so the
+ *  window is exactly periods × interval long, ending at the newest complete
+ *  period's end. Fewer complete periods than that (CoinGlass's history does
+ *  not reach back the whole range) is "short", never a smaller window passed
+ *  off as the range; periods that are not back to back are "unreadable". */
+export function sumRecordedHistory(
+  data: unknown,
+  periods: number,
+  intervalMs: number,
+  now: number
+): { kind: "ok"; long: number; short: number; end: number } | { kind: "short" } | { kind: "unreadable" } {
+  const unreadable = { kind: "unreadable" } as const;
+  if (!Array.isArray(data) || periods < 1) return unreadable;
+  const rows: { t: number; long: number; short: number }[] = [];
+  for (const row of data) {
+    if (!isRecord(row)) return unreadable;
+    let t = num(row.time);
+    const long = num(row.aggregated_long_liquidation_usd ?? row.long_liquidation_usd);
+    const short = num(row.aggregated_short_liquidation_usd ?? row.short_liquidation_usd);
+    if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(long) || !Number.isFinite(short) || long < 0 || short < 0) return unreadable;
+    // Milliseconds live; a seconds stamp is a thousand times smaller.
+    if (t < 1e11) t *= 1000;
+    rows.push({ t, long, short });
+  }
+  rows.sort((a, b) => a.t - b.t);
+  const complete = rows.filter((r) => r.t + intervalMs <= now);
+  if (complete.length < periods) return { kind: "short" };
+  const take = complete.slice(-periods);
+  for (let i = 1; i < take.length; i += 1) if (take[i].t - take[i - 1].t !== intervalMs) return unreadable;
+  let long = 0;
+  let short = 0;
+  for (const r of take) {
+    long += r.long;
+    short += r.short;
+  }
+  return { kind: "ok", long, short, end: take[take.length - 1].t + intervalMs };
+}
+
+interface LiqListValue {
+  at: number;
+  rows: LiqListRow[];
+}
+const isListValue = (v: unknown): v is LiqListValue =>
+  isRecord(v) &&
+  typeof v.at === "number" &&
+  Number.isFinite(v.at) &&
+  Array.isArray(v.rows) &&
+  v.rows.length > 0 &&
+  v.rows.every((r) => isRecord(r) && typeof r.name === "string" && typeof r.long === "number" && typeof r.short === "number");
+
+/** The same guard fetchHeat runs: a coin CoinGlass does not list (its own
+ *  coin list, cached a day) is "no data" decided here, before any recorded
+ *  read is asked, so made-up symbols on the public route spend no quota.
+ *  Null = go on (listed, or the list could not be read: the per-minute
+ *  ceiling still applies); otherwise the failure to answer with. */
+async function recordedCoinGuard(coin: string, key: string): Promise<Outcome<never> | null> {
+  const coins = await coinsFor(key);
+  if (coins.ok) return coins.value.has(coin) ? null : failed("empty");
+  if (coins.fail === "unreadable" || coins.fail === "empty") return null;
+  return failed(coins.fail, coins.retryMs);
+}
+
+/** CoinGlass's rolling day of recorded liquidations for one coin, every
+ *  exchange in one reply. It answers the DAY only (for every selection); the
+ *  week and the month never take their exchanges from it (see fetchRecorded). */
+function loadLiquidationList(coin: string): Promise<Outcome<LiqListValue>> {
+  const direct = async (): Promise<Outcome<LiqListValue>> => {
+    const key = process.env.COINGLASS_API_KEY?.trim();
+    if (!key) return failed("down");
+    const guard = await recordedCoinGuard(coin, key);
+    if (guard) return guard;
+    const res = await request(PATH_LIQ_EXCHANGES, { symbol: coin, range: "1d" }, key);
+    if (!res.ok) return res;
+    const rows = parseLiquidationExchangeList(res.value);
+    return rows ? { ok: true, value: { at: Date.now(), rows } } : failed("unreadable");
+  };
+  return cached(`liqlist|${coin}`, RECORDED_TTL_MS, () =>
+    viaShared({
+      parts: ["liqlist", coin],
+      ttlMs: RECORDED_TTL_MS,
+      direct,
+      encode: (v) => v,
+      decode: (v) => (isListValue(v) ? v : null),
+    })
+  );
+}
+
+interface HistoryValue {
+  long: number;
+  short: number;
+  end: number;
+  venues: number;
+}
+const isHistoryValue = (v: unknown): v is HistoryValue =>
+  isRecord(v) && [v.long, v.short, v.end, v.venues].every((x) => typeof x === "number" && Number.isFinite(x));
+
+function loadRecordedHistory(q: LiquidationsQuery & { range: "1w" | "1m" }, names: string[]): Promise<Outcome<HistoryValue>> {
+  const periods = HISTORY_PERIODS[q.range];
+  const direct = async (): Promise<Outcome<HistoryValue>> => {
+    const key = process.env.COINGLASS_API_KEY?.trim();
+    if (!key) return failed("down");
+    const guard = await recordedCoinGuard(q.coin, key);
+    if (guard) return guard;
+    // One more row than the window, for the period still in progress.
+    const res = await request(
+      PATH_LIQ_HISTORY,
+      { exchange_list: names.join(","), symbol: q.coin, interval: HISTORY_INTERVAL, limit: String(periods + 1) },
+      key
+    );
+    if (!res.ok) return res;
+    const sum = sumRecordedHistory(res.value, periods, HISTORY_INTERVAL_MS, Date.now());
+    if (sum.kind === "short") return failed("empty");
+    if (sum.kind === "unreadable") return failed("unreadable");
+    return { ok: true, value: { long: sum.long, short: sum.short, end: sum.end, venues: names.length } };
+  };
+  return cached(`rec|${q.coin}|${q.exchange}|${q.range}`, RECORDED_TTL_MS, () =>
+    viaShared({
+      parts: ["rec", HISTORY_INTERVAL, q.coin, q.exchange, q.range],
+      ttlMs: RECORDED_TTL_MS,
+      direct,
+      encode: (v) => v,
+      decode: (v) => (isHistoryValue(v) ? v : null),
+    })
+  );
+}
+
+const RECORDED_WINDOW_WORDS: Record<LiqRange, string> = {
+  "24h": "in CoinGlass's last 24 hours",
+  "1w": "in the last 7 days of complete four-hour periods",
+  "1m": "in the last 30 days of complete four-hour periods",
+};
+
+/** The exchanges a week or a month adds up for "all". CoinGlass's day list
+ *  leaves out a venue with nothing in the last day, so it cannot say which
+ *  venues had liquidations across a week or a month: the week and the month
+ *  ask this standing roster (every venue CoinGlass listed for BTC live,
+ *  2026-11-23) together with whatever the day's list names besides. A name
+ *  with no history adds nothing to aggregated-history's sum (checked live
+ *  with Kraken). Kraken is left out: CoinGlass records none there. */
+const RECORDED_ROSTER = ["Binance", "Hyperliquid", "Bybit", "OKX", "Bitget", "Gate", "Aster", "HTX", "Lighter", "Bitfinex"] as const;
+
+async function fetchRecorded(q: LiquidationsQuery): Promise<Outcome<RecordedLiquidations>> {
+  const isAll = (r: LiqListRow) => r.name.toLowerCase() === "all";
+  const where = (venueCount: number) =>
+    q.exchange !== "all"
+      ? `on ${q.exchange === "hyperliquid" ? SELECTED : CG_EXCHANGE[q.exchange]}`
+      : q.range === "24h"
+        ? `across ${venueCount === 1 ? "the one exchange" : `the ${venueCount} exchanges`} CoinGlass lists liquidations for ${q.coin} on`
+        : `summed over ${venueCount === 1 ? "the one exchange" : `${venueCount} exchanges`} CoinGlass tracks`;
+  const say = (venueCount: number) =>
+    `${q.coin} futures positions recorded as liquidated ${where(venueCount)}, ${RECORDED_WINDOW_WORDS[q.range]}, in US dollars. Positions already closed out — not levels where liquidations would sit.`;
+
+  if (q.range === "24h") {
+    // Only the day depends on the day's list and its rows.
+    const list = await loadLiquidationList(q.coin);
+    if (!list.ok) return list;
+    const venues = list.value.rows.filter((r) => !isAll(r));
+    let row: LiqListRow | null;
+    if (q.exchange === "all") {
+      // A list without its own "All" row cannot answer for every exchange.
+      row = list.value.rows.find(isAll) ?? null;
+      if (row === null) return failed("unreadable");
+    } else {
+      const wanted = CG_EXCHANGE[q.exchange].toLowerCase();
+      row = venues.find((r) => r.name.toLowerCase() === wanted) ?? null;
+      // No row = CoinGlass records nothing there for this coin today (Kraken, live).
+      if (row === null) return failed("empty");
+    }
+    return {
+      ok: true,
+      value: {
+        longUsd: row.long,
+        shortUsd: row.short,
+        window: "24h",
+        asOf: list.value.at,
+        asOfFrom: "fetch",
+        venues: q.exchange === "all" ? venues.length : null,
+        what: say(venues.length),
+      },
+    };
+  }
+
+  let names: string[];
+  if (q.exchange !== "all") {
+    // One exchange: its own history, asked directly. An empty history is "no data".
+    names = [CG_EXCHANGE[q.exchange]];
+  } else {
+    // Every exchange: the roster, plus any venue the day's list names that
+    // the roster does not. A list that cannot be had leaves the roster alone,
+    // unless the failure holds for every endpoint (then it is the answer).
+    const list = await loadLiquidationList(q.coin);
+    if (!list.ok && list.fail !== "down" && list.fail !== "unreadable" && list.fail !== "empty") return list;
+    names = [...RECORDED_ROSTER];
+    const seen = new Set(names.map((n) => n.toLowerCase()));
+    if (list.ok) {
+      for (const r of list.value.rows) {
+        const k = r.name.toLowerCase();
+        if (isAll(r) || seen.has(k)) continue;
+        seen.add(k);
+        names.push(r.name);
+      }
+    }
+  }
+  const h = await loadRecordedHistory({ ...q, range: q.range }, names);
+  if (!h.ok) return h;
+  return {
+    ok: true,
+    value: {
+      longUsd: h.value.long,
+      shortUsd: h.value.short,
+      window: q.range,
+      asOf: h.value.end,
+      asOfFrom: "source",
+      venues: q.exchange === "all" ? h.value.venues : null,
+      what: say(h.value.venues),
+    },
+  };
+}
+
 // ── The one entry point ──────────────────────────────────────────────────────
 const REASON: Record<Exclude<FailKind, "empty">, string> = {
   refused: REASON_REFUSED,
@@ -1087,10 +1396,52 @@ function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
+async function loadExtras(query: LiquidationsQuery, key: string, started: number): Promise<LiqExtras> {
+  const left = Math.max(EXTRAS_MIN_MS, overallMs - (Date.now() - started));
+  const ratioWork = loadRatio(query, key);
+  const [ratio, oi] = await Promise.all([
+    ratioWork === null ? null : within(ratioWork, left),
+    within(loadOpenInterest(query.coin, key), left),
+  ]);
+  const oiUsd = oi !== null && oi.ok ? (oi.value.get(query.exchange === "all" ? "all" : CG_EXCHANGE[query.exchange].toLowerCase()) ?? null) : null;
+  return {
+    accountRatio: ratio !== null && ratio.ok ? ratio.value : null,
+    openInterestUsd: oiUsd,
+    openInterestWhat:
+      oiUsd === null
+        ? null
+        : query.exchange === "all"
+          ? `${query.coin} futures open interest across every exchange CoinGlass tracks (its own market-wide total), in US dollars. Current; it does not follow the range.`
+          : `${query.coin} futures open interest on ${query.exchange === "hyperliquid" ? SELECTED : CG_EXCHANGE[query.exchange]}, every ${query.coin} contract CoinGlass tracks there, in US dollars. Current; it does not follow the range.`,
+  };
+}
+
+/** The recorded liquidations for one coin, exchange and range: what CoinGlass
+ *  recorded as liquidated in that window, in US dollars. Independent of the
+ *  heatmap — served on plans that do not include it. "none" = CoinGlass has
+ *  nothing for this selection (no key, no such exchange or coin, a history
+ *  shorter than the range); "failed" = the attempt failed. Never throws. */
+export async function getRecordedLiquidations(q: LiquidationsQuery): Promise<RecordedReply> {
+  try {
+    const parsed = parseLiquidationsQuery(q ?? { coin: null, exchange: null, range: null });
+    if (!parsed.ok) return { kind: "failed", reason: REASON_BAD_REQUEST };
+    const query = parsed.query;
+    // Only a set / not-set test here; the loads read the key themselves.
+    if (!process.env.COINGLASS_API_KEY?.trim()) return { kind: "none", reason: REASON_NOT_CONNECTED };
+    const out = await fetchRecorded(query);
+    if (out.ok) return { kind: "ok", value: out.value };
+    if (out.fail === "empty") return { kind: "none", reason: reasonNoData(query.exchange, query.coin) };
+    return { kind: "failed", reason: REASON[out.fail] };
+  } catch {
+    return { kind: "failed", reason: REASON_NO_ANSWER };
+  }
+}
+
 /** The liquidation heatmap for one coin, exchange and range from CoinGlass,
  *  with the outside figures beside it — or, on ANY failure, no heat and the
  *  plain reason, so the caller shows Sigma's own estimate under a visible
- *  label. Never throws. With no key it makes no request at all. */
+ *  label (the extras still ride along when CoinGlass served them). Never
+ *  throws. With no key it makes no request at all. */
 export async function getLiquidations(q: LiquidationsQuery): Promise<LiquidationsReply> {
   try {
     const parsed = parseLiquidationsQuery(q ?? { coin: null, exchange: null, range: null });
@@ -1101,30 +1452,23 @@ export async function getLiquidations(q: LiquidationsQuery): Promise<Liquidation
     if (!key) return fallback(REASON_NOT_CONNECTED);
     const started = Date.now();
 
-    // The heatmap first and alone: it needs the highest plan, and when it is
-    // refused there is no point spending two more calls on its extras.
+    // The heatmap first: it needs the highest plan (Professional). Its
+    // extras are asked whatever it answers — the ratio and the open interest
+    // are on lower plans, and on Hobbyist they are the outside figures there
+    // are. A refused map still costs them nothing extra: each is cached.
     const heat = await loadHeat(query);
-    if (!heat.ok) return fallback(heat.fail === "empty" ? reasonNoData(query.exchange, query.coin) : REASON[heat.fail]);
 
     // A failed extra is just absent: the map stands on its own. So is a LATE
     // one — each gets what is left of the overall deadline and no more.
-    const left = Math.max(EXTRAS_MIN_MS, overallMs - (Date.now() - started));
-    const ratioWork = loadRatio(query, key);
-    const [ratio, oi] = await Promise.all([
-      ratioWork === null ? null : within(ratioWork, left),
-      within(loadOpenInterest(query.coin, key), left),
-    ]);
-    const oiUsd = oi !== null && oi.ok ? (oi.value.get(query.exchange === "all" ? "all" : CG_EXCHANGE[query.exchange].toLowerCase()) ?? null) : null;
-    const extras: LiqExtras = {
-      accountRatio: ratio !== null && ratio.ok ? ratio.value : null,
-      openInterestUsd: oiUsd,
-      openInterestWhat:
-        oiUsd === null
-          ? null
-          : query.exchange === "all"
-            ? `${query.coin} futures open interest across every exchange CoinGlass tracks (its own market-wide total), in US dollars. Current; it does not follow the range.`
-            : `${query.coin} futures open interest on ${query.exchange === "hyperliquid" ? SELECTED : CG_EXCHANGE[query.exchange]}, every ${query.coin} contract CoinGlass tracks there, in US dollars. Current; it does not follow the range.`,
-    };
+    // Only when the map was served or refused for itself (the plan, or a
+    // reply Sigma could not read): a refused key, a rate limit, Sigma's own
+    // ceiling or a down upstream hold for every endpoint alike, and a
+    // selection CoinGlass does not list ("empty") has nothing beside it.
+    const extras = heat.ok || heat.fail === "plan" || heat.fail === "unreadable" ? await loadExtras(query, key, started) : null;
+    if (!heat.ok) {
+      const reply = fallback(heat.fail === "empty" ? reasonNoData(query.exchange, query.coin) : REASON[heat.fail]);
+      return extras !== null && (extras.accountRatio !== null || extras.openInterestUsd !== null) ? { ...reply, extras } : reply;
+    }
     return {
       heat: heat.value.heat,
       extras,

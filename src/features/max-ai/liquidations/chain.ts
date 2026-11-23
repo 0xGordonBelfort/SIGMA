@@ -11,7 +11,7 @@
 // is skipped); present a kept value as current (it is marked stale, with the
 // time it was read); pass on a source's raw payload or message; or throw.
 // It reads no configuration and names no source — registry.ts does that.
-import type { LiqFreshness, LiqSource, LiqTotals } from "../core/analysisTypes";
+import type { LiqExtras, LiqFreshness, LiqSource, LiqTotals } from "../core/analysisTypes";
 import {
   SIGMA_ESTIMATE,
   type LiquidationSource,
@@ -88,6 +88,18 @@ export function validateTotals(v: SourceTotals, now: number, maxSourceAgeMs = CH
     (v.venues === null || (Number.isInteger(v.venues) && v.venues > 0 && v.venues < 1000)) &&
     validTime(v.asOf, now, v.asOfFrom, maxSourceAgeMs)
   );
+}
+
+/** Figures beside a map: at least one, each in its documented form. */
+export function validExtras(v: LiqExtras): boolean {
+  const ratio = v.accountRatio;
+  const ratioOk =
+    ratio === null ||
+    (finite(ratio.long) && finite(ratio.short) && ratio.long >= 0 && ratio.short >= 0 && typeof ratio.what === "string" && ratio.what !== "");
+  const oiOk =
+    v.openInterestUsd === null ||
+    (finite(v.openInterestUsd) && v.openInterestUsd > 0 && v.openInterestUsd < ABSURD && typeof v.openInterestWhat === "string");
+  return ratioOk && oiOk && (ratio !== null || v.openInterestUsd !== null);
 }
 
 function withTimeout<T>(
@@ -224,6 +236,8 @@ export async function resolveLiquidations(
       venues: got.value.venues,
       window: got.value.window,
       perExchange: source.perExchange,
+      ...(got.value.basis === "recorded" ? { basis: "recorded" as const } : {}),
+      ...(typeof got.value.what === "string" && got.value.what !== "" ? { what: got.value.what } : {}),
     };
     break;
   }
@@ -260,6 +274,31 @@ export async function resolveLiquidations(
     break;
   }
 
+  // ── Figures beside the map ─────────────────────────────────────────────────
+  // With a map they are that map's. Without one (a plan that does not include
+  // it) the first source that serves them on their own; a kept copy is not
+  // shown — they carry no time of their own to mark it stale by.
+  let extras: LiqExtras | null = map?.extras ?? null;
+  if (map === null) {
+    for (const source of sources) {
+      if (!source.fetchExtras) continue;
+      const fetchExtras = source.fetchExtras.bind(source);
+      const sq = scoped(source, q);
+      const got = await ask<LiqExtras>(
+        keyOf(source, "extras", sq),
+        source.label,
+        source.timeoutMs ?? CHAIN_DEFAULT_TIMEOUT_MS,
+        now,
+        (signal) => fetchExtras(sq, signal),
+        validExtras
+      );
+      if (got.kind === "ok" && !got.stale) {
+        extras = got.value;
+        break;
+      }
+    }
+  }
+
   const none = sources.length === 0 ? opts.noSourceReason : undefined;
   totalsError ??= none;
   heatError ??= none;
@@ -287,7 +326,7 @@ export async function resolveLiquidations(
     totals ?? { ...estimate(totalsError), longUsd: null, shortUsd: null, unit: "usd", venues: null, window: q.range, perExchange: false };
   return {
     heat: map?.heat ?? null,
-    extras: map?.extras ?? null,
+    extras,
     source: legacy,
     totals: outTotals,
     heatmap: heatmap ?? estimate(heatError),

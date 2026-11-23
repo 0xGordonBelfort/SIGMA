@@ -37,6 +37,13 @@ export interface SourceTotals {
   /** The window the figure really covers. A source that cannot serve the
    *  asked range answers "none" — a 24 h figure is never scaled to a week. */
   window: LiqRange;
+  /** "standing" (absent = standing): liquidation levels that would be hit —
+   *  what the map's two totals are. "recorded": positions that WERE
+   *  liquidated inside `window`. The two are never shown in each other's
+   *  place. */
+  basis?: "standing" | "recorded";
+  /** One plain sentence saying what the figure counts, when the source has one. */
+  what?: string;
 }
 
 /** A by-price map from an outside source, already in Sigma's shape. */
@@ -80,6 +87,9 @@ export interface LiquidationSource {
   fetchTotals(q: SourceQuery, signal: AbortSignal): Promise<SourceResult<SourceTotals>>;
   /** Only for a source that also has a by-price map. */
   fetchHeatmap?(q: SourceQuery, signal: AbortSignal): Promise<SourceResult<SourceHeatmap>>;
+  /** The source's figures beside the map (account ratio, open interest), for
+   *  when it serves them but not its map — a plan without the heatmap. */
+  fetchExtras?(q: SourceQuery, signal: AbortSignal): Promise<SourceResult<LiqExtras>>;
 }
 
 /** Sigma's own model. It is built in the browser from the venue's candles,

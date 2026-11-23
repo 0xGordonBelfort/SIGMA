@@ -14,13 +14,22 @@
 // is that card's 24H. Whether the menu is open is not stored: unlike the tools
 // column it is opened to change one thing and left.
 //
+// Under the timeframe it can carry one more row: what the outside source
+// RECORDED as liquidated over that timeframe ("Liquidated 1D · Longs $33.3M ·
+// Shorts $99.2M · CoinGlass") — past liquidations, said as such, never where
+// the bands sit. Only when the source answered for that very timeframe; with
+// no answer there is no row and nothing in its place.
+//
 // This file must never: hold a range of its own, read the liquidation data,
 // draw on the chart, or touch storage during render.
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import type { LiqRange } from "../core/analysisTypes";
+import { LIQ_EXCHANGES, type LiqExchange, type LiqRange } from "../core/analysisTypes";
 import { cn } from "../host";
+import type { RecordedLiquidationsRow } from "./LiquidationUnderlay";
+import { compactUsd } from "./liquidationChart";
 import {
+  CHART_TOOLS_FOCUS,
   CHART_TOOLS_PANEL_CLASS,
   chartToolsPillClass,
   chartToolsRowClass,
@@ -57,13 +66,26 @@ function Mark({ lit }: { lit: boolean }) {
   );
 }
 
+/** The venue on the "Liquidated" row: none for every exchange, "Selected"
+ *  for Sigma's own venue (it is never named outside the exchange picker),
+ *  otherwise the picker's own label. */
+export function recordedVenueLabel(e: LiqExchange): string | null {
+  if (e === "all") return null;
+  if (e === "hyperliquid") return "Selected";
+  return LIQ_EXCHANGES.find((x) => x.id === e)?.label ?? null;
+}
+
 /** Lay it beside <ChartTools> in the corner's row. */
 export function LiquidationTools({
   estimated,
   range,
   onRange,
+  recorded = null,
   className,
 }: {
+  /** What the outside source recorded as liquidated, for the row under the
+   *  timeframe. Drawn only when it is for the timeframe selected. */
+  recorded?: RecordedLiquidationsRow | null;
   /** The clusters are Sigma's own model: the switch then carries "est.". */
   estimated: boolean;
   /** The page's one liquidation range and its setter. Without them the
@@ -91,6 +113,9 @@ export function LiquidationTools({
   }, [expanded]);
 
   const name = estimated ? "Liquidations (est.)" : "Liquidations";
+  const done = recorded !== null && range !== undefined && recorded.range === range ? recorded : null;
+  const doneLabel = done ? `Liquidated ${liquidationTimeframeLabel(done.range)}` : "";
+  const doneVenue = done ? recordedVenueLabel(done.exchange) : null;
 
   return (
     <div
@@ -157,6 +182,41 @@ export function LiquidationTools({
                   {t.label}
                 </button>
               ))}
+            </div>
+          )}
+          {done && (
+            <div className="mt-0.5 border-t border-[#232723] pt-1">
+              <p
+                data-liquidation-recorded
+                className={cn(chartToolsRowClass(false), "cursor-default whitespace-nowrap hover:bg-transparent hover:text-[#8b938b]")}
+              >
+                <span>{doneLabel}</span>
+                <span aria-hidden>·</span>
+                {doneVenue !== null && (
+                  <>
+                    <span>{doneVenue}</span>
+                    <span aria-hidden>·</span>
+                  </>
+                )}
+                <span style={{ color: LONG }}>Longs</span>
+                <span className="text-white">{compactUsd(done.longUsd)}</span>
+                <span aria-hidden>·</span>
+                <span style={{ color: SHORT }}>Shorts</span>
+                <span className="text-white">{compactUsd(done.shortUsd)}</span>
+                <span aria-hidden>·</span>
+                {done.source.url ? (
+                  <a
+                    href={done.source.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`text-white underline decoration-[#8b938b] underline-offset-2 hover:text-[#4ade80] ${CHART_TOOLS_FOCUS}`}
+                  >
+                    {done.source.name}
+                  </a>
+                ) : (
+                  <span className="text-white">{done.source.name}</span>
+                )}
+              </p>
             </div>
           )}
         </div>
