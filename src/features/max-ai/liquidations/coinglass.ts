@@ -102,7 +102,7 @@ export function parseLiquidationsQuery(raw: {
 }
 
 // ── The fallback reasons (the card prints these) ─────────────────────────────
-export const ESTIMATE_LABEL = "Sigma estimate · test-network data";
+export const ESTIMATE_LABEL = "Sigma model · test-network data";
 export const REASON_NOT_CONNECTED = "CoinGlass is not connected (no API key set)";
 /** Deliberately says nothing more: the upstream message can describe the key
  *  or the plan, and neither belongs on a user's screen. */
@@ -835,14 +835,14 @@ export function mapHeatmap(
   const { target } = ctx;
   const assumptions = [
     // The one line quoted from CoinGlass's own docs (§3).
-    `This is CoinGlass's liquidation heatmap, not Sigma's estimate and not observed liquidations. CoinGlass's description: "A liquidation heatmap plots the model-estimated distribution of liquidations on a time–price plane."`,
+    `This is CoinGlass's liquidation heatmap, not Sigma's model and not observed liquidations. CoinGlass's description: "A liquidation heatmap plots the model-estimated distribution of liquidations on a time–price plane."`,
     `Asked of CoinGlass: ${target.what}, heatmap ${HEAT_MODEL === "model2" ? "Model 2" : HEAT_MODEL} (${target.path}), range ${HEAT_RANGE[ctx.range]} (${RANGE_WORDS[ctx.range]}). One model is used throughout because CoinGlass says its three models cannot be compared with each other.`,
     `Prices are real-market (mainnet) prices from CoinGlass's candles, not the test network's. The mark shown is the close of the newest candle in CoinGlass's reply, so it will not match the price on the testnet ticket.`,
     `Sizes are CoinGlass's model intensity. CoinGlass says they are not liquidation amounts or dollar amounts, so they are printed without a currency sign and only compare one level with another.`,
     `The two totals are the intensity standing in the newest column below the mark (long side) and above it (short side). They compare the sides; they are not an expected total.`,
     `CoinGlass's grid of ${nx} candles by ${ny} price levels is reduced to ${cols} columns by ${rows} rows: the newest column is the newest candle alone, every other column shows the largest value each price level had during its period, and price levels that fall in one row are added together.`,
     `Sigma reads CoinGlass's reply as a standing map (a level is listed on every candle it is on the map) and refuses a reply that does not behave that way. This reading has not yet been checked against a live CoinGlass reply.`,
-    `Neighbouring levels are grouped the same way as Sigma's estimate: price bands ${HEAT_CLUSTER_BAND_PCT}% wide, touching bands form one group, and at most the ${HEAT_MAX_CLUSTERS_PER_SIDE} largest groups per side are drawn and listed. A level that is gone from the newest column is drawn as an outline.`,
+    `Neighbouring levels are grouped the same way as Sigma's model: price bands ${HEAT_CLUSTER_BAND_PCT}% wide, touching bands form one group, and at most the ${HEAT_MAX_CLUSTERS_PER_SIDE} largest groups per side are drawn and listed. A level that is gone from the newest column is drawn as an outline.`,
     ...(target.exchange === "kraken" || target.exchange === "hyperliquid"
       ? [`CoinGlass does not document which exchanges its heatmap covers; this is what it returned for ${target.what}.`]
       : []),

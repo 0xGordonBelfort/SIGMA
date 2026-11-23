@@ -289,17 +289,17 @@ export function buildLiquidationMap(input: LiquidationInput): LiquidationMap | n
   ).join(", ");
   const resolvedLine = p.mix.map((m) => `${fmtLev(m.leverage)} ${fmtShare(m.weight)}`).join(", ");
   const assumptions = [
-    `Entry prices are estimated from ${p.barsUsed} candles: each candle's typical price weighted by its volume, with a ${p.halfLifeHours}-hour half-life so older volume counts less.`,
+    `Entry prices are modelled from ${p.barsUsed} candles: each candle's typical price weighted by its volume, with a ${p.halfLifeHours}-hour half-life so older volume counts less.`,
     `Each side is scaled to the full open interest (${usd(oi)}). Open longs and shorts are always equal in size, so the map cannot show more longs than shorts.`,
     `Assumed leverage mix, not published by the test network: ${mixLine} of open interest. For this market that is ${resolvedLine}.`,
     `Liquidation prices use the test network's published liquidation formula for an isolated position, with maintenance margin at half the initial margin of the ${fmtLev(p.tier0Max)} tier.`,
-    `Levels the price has already crossed are left out: an estimated ${fmtShare(crossed.long / oi)} of modelled longs and ${fmtShare(crossed.short / oi)} of modelled shorts.`,
+    `Levels the price has already crossed are left out: ${fmtShare(crossed.long / oi)} of modelled longs and ${fmtShare(crossed.short / oi)} of modelled shorts.`,
     ...(noLevel.long > 0 || noLevel.short > 0
       ? [
-          `Positions modelled without leverage have no liquidation price and are left out: an estimated ${fmtShare(noLevel.long / oi)} of modelled longs and ${fmtShare(noLevel.short / oi)} of modelled shorts.`,
+          `Positions modelled without leverage have no liquidation price and are left out: ${fmtShare(noLevel.long / oi)} of modelled longs and ${fmtShare(noLevel.short / oi)} of modelled shorts.`,
         ]
       : []),
-    `Cross-margin accounts are liquidated on whole-account equity, not per position, so the estimate overstates levels close to price.`,
+    `Cross-margin accounts are liquidated on whole-account equity, not per position, so the model overstates levels close to price.`,
     `Any difference between the two pools comes only from where volume traded relative to the current price.`,
   ];
 
@@ -392,24 +392,24 @@ export function describeLiquidation(map: LiquidationMap): { headline: string; de
   const short = usd(map.shortUsd);
   if (map.longUsd <= 0 && map.shortUsd <= 0) {
     return {
-      headline: `No estimated liquidations within ${w} of price`,
+      headline: `No liquidation levels within ${w} of price`,
       detail: `The model places no long or short liquidation levels within ${w} of the current price.`,
     };
   }
   if (map.heavier === "long") {
     return {
-      headline: "Larger estimated liquidation pool is below price",
-      detail: `An estimated ${long} of long liquidations sits within ${w} below price against an estimated ${short} of short liquidations above. Price has often been drawn toward the larger pool.`,
+      headline: "Larger liquidation pool is below price",
+      detail: `${long} of long liquidations sits within ${w} below price against ${short} of short liquidations above. Price has often been drawn toward the larger pool.`,
     };
   }
   if (map.heavier === "short") {
     return {
-      headline: "Larger estimated liquidation pool is above price",
-      detail: `An estimated ${short} of short liquidations sits within ${w} above price against an estimated ${long} of long liquidations below. Price has often been drawn toward the larger pool.`,
+      headline: "Larger liquidation pool is above price",
+      detail: `${short} of short liquidations sits within ${w} above price against ${long} of long liquidations below. Price has often been drawn toward the larger pool.`,
     };
   }
   return {
-    headline: "Estimated liquidation pools are roughly balanced",
-    detail: `An estimated ${long} of long liquidations sits within ${w} below price and an estimated ${short} of short liquidations within ${w} above. Neither pool is clearly larger.`,
+    headline: "Liquidation pools are roughly balanced",
+    detail: `${long} of long liquidations sits within ${w} below price and ${short} of short liquidations within ${w} above. Neither pool is clearly larger.`,
   };
 }

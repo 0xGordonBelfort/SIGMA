@@ -80,7 +80,7 @@ export const RSI_HIGH = 70;
 export const RSI_LOW = 30;
 
 export const READ_DEFINITION =
-  "Seven market signals combined with fixed weights: liquidation estimate 30, Fear and Greed 20, trend 15, MACD 10, chart pattern 10, prediction markets 10, RSI 5. Fear and Greed is read as a contrarian signal: fear leans up and greed leans down. The weights are a design choice, not a measured edge. A description of current conditions, not a forecast and not a trade call.";
+  "Seven market signals combined with fixed weights: liquidation levels 30, Fear and Greed 20, trend 15, MACD 10, chart pattern 10, prediction markets 10, RSI 5. Fear and Greed is read as a contrarian signal: fear leans up and greed leans down. The weights are a design choice, not a measured edge. A description of current conditions, not a forecast and not a trade call.";
 
 const fix = (n: number, d = 1) => n.toFixed(d);
 
@@ -206,13 +206,13 @@ export function readLiquidationPath(
   const away: Lean = up ? "down" : "up";
   const lean: Lean =
     onPathUsd > behindUsd * HEAVIER_RATIO ? toward : behindUsd > onPathUsd * HEAVIER_RATIO ? away : "neutral";
-  // An empty span is "none estimated", never "$0": this is a model's
+  // An empty span is "none", never "$0": this is a model's
   // estimate, and a printed zero would read as a measured one.
   const detail =
     onPathUsd === 0
-      ? `No estimated liquidation levels sit between the entry and the target, against an estimated ${formatLiquidationUsd(behindUsd)} the same distance the other way.`
-      : `An estimated ${formatLiquidationUsd(onPathUsd)} of liquidation levels sits between the entry and the target, against ${
-          behindUsd === 0 ? "none estimated" : formatLiquidationUsd(behindUsd)
+      ? `No liquidation levels sit between the entry and the target, against ${formatLiquidationUsd(behindUsd)} the same distance the other way.`
+      : `${formatLiquidationUsd(onPathUsd)} of liquidation levels sits between the entry and the target, against ${
+          behindUsd === 0 ? "none" : formatLiquidationUsd(behindUsd)
         } the same distance the other way.`;
   return { lean, onPathUsd, behindUsd, detail };
 }
@@ -283,7 +283,7 @@ export function readMarket(input: {
       lean: liq == null ? null : onPath ? onPath.lean : liq.heavier === "long" ? "down" : liq.heavier === "short" ? "up" : "neutral",
       detail:
         liq == null
-          ? "No estimate for this market."
+          ? "No liquidation levels for this market."
           : onPath
             ? onPath.detail
           : // The same plain sentence the liquidation card prints, so the

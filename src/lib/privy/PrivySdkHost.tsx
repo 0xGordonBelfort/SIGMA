@@ -524,7 +524,7 @@ function SnapshotPublisher({
   // Solana on-ramp ONLY. This used to call the root (EVM) useFundWallet with a
   // bare string, which threw "Wallet funding is not enabled" uncaught on every
   // Deposit/Fund click (e2e F2/F4). Errors are now RETHROWN on purpose: the
-  // call sites catch them, toast, and fall back to FundWalletModal's
+  // call sites catch them, toast, and fall back to the funding sheet's
   // send-crypto address. A non-Solana address is refused rather than sent to
   // the EVM on-ramp (see the bsc/robinhood mainnet-fallback caveat above).
   const stableFundWallet = useCallback(async (addr?: string) => {

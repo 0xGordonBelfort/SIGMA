@@ -334,9 +334,6 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
                     label={
                       <>
                         {f.label}
-                        {f.estimated && (
-                          <span className="ml-1 text-[9px] font-bold uppercase text-[#8b938b]">est.</span>
-                        )}
                         <span className="sr-only">: {leanWord(f.lean)}</span>
                       </>
                     }
@@ -350,7 +347,6 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
                     {f.source && <p className="text-[10px] font-semibold text-[#8b938b]">{f.source}</p>}
                     <p className="mt-0.5 text-[10px] tabular-nums text-[#8b938b]">
                       <span style={{ color: leanColor(f.lean) }}>{leanWord(f.lean)}</span> · weight {f.weight}%
-                      {f.estimated ? " · estimated" : ""}
                     </p>
                   </Row>
                 );
@@ -365,20 +361,20 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
       {liquidation && (
         <section className={cn(gap, RULE, "min-w-0 pt-1.5")}>
           <div className="flex items-center justify-between gap-2">
-            <h3 className={MICRO}>Liquidation · estimated</h3>
-            <DetailsButton open={liqOpen} onToggle={() => setLiqOpen((v) => !v)} controls={liqId} what="Liquidation estimate" />
+            <h3 className={MICRO}>Liquidation</h3>
+            <DetailsButton open={liqOpen} onToggle={() => setLiqOpen((v) => !v)} controls={liqId} what="Liquidation levels" />
           </div>
           {liqOpen ? null : map ? (
             <>
               <dl className="mt-1 text-[10.5px] tabular-nums">
                 <div className="flex items-baseline justify-between gap-2 px-1 py-0.5">
-                  <dt className="min-w-0 truncate text-[#8b938b]">Est. long liq. below</dt>
+                  <dt className="min-w-0 truncate text-[#8b938b]">Long liq. below</dt>
                   <dd className="shrink-0 font-bold" style={{ color: COLOR.rose }}>
                     {formatLiquidationUsd(map.longUsd)}
                   </dd>
                 </div>
                 <div className={cn(RULE, "flex items-baseline justify-between gap-2 px-1 py-0.5")}>
-                  <dt className="min-w-0 truncate text-[#8b938b]">Est. short liq. above</dt>
+                  <dt className="min-w-0 truncate text-[#8b938b]">Short liq. above</dt>
                   <dd className="shrink-0 font-bold" style={{ color: COLOR.up }}>
                     {formatLiquidationUsd(map.shortUsd)}
                   </dd>
@@ -386,7 +382,7 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
               </dl>
               <div
                 role="img"
-                aria-label={`Estimated long liquidations below price ${formatLiquidationUsd(map.longUsd)}, estimated short liquidations above price ${formatLiquidationUsd(map.shortUsd)}`}
+                aria-label={`Long liquidations below price ${formatLiquidationUsd(map.longUsd)}, short liquidations above price ${formatLiquidationUsd(map.shortUsd)}`}
                 className="mt-1 flex h-1 gap-px overflow-hidden rounded-full bg-[#1e221e]"
               >
                 {total > 0 && (
@@ -398,7 +394,7 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
               </div>
               <p className="mt-1 flex justify-between gap-2 text-[9px] font-bold uppercase tracking-wide text-[#646c64]">
                 <span>Below</span>
-                <span className="min-w-0 truncate">Est., within {map.windowPct}% of price</span>
+                <span className="min-w-0 truncate">Within {map.windowPct}% of price</span>
                 <span>Above</span>
               </p>
               {!compact && (
@@ -408,8 +404,8 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
           ) : (
             <p className="mt-1 px-1 text-[10.5px] text-[#8b938b]">
               {liquidation.state === "loading"
-                ? "Building the liquidation estimate…"
-                : "Liquidation estimate not available for this market."}
+                ? "Building the liquidation map…"
+                : "Liquidation map not available for this market."}
             </p>
           )}
           <div id={liqId} hidden={!liqOpen}>
@@ -474,7 +470,7 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
 
       {analysis === undefined && (
         <p className={cn(gap, RULE, "pt-1.5 text-[10.5px] text-[#646c64]")}>
-          Market signals, liquidation estimate and catalysts are not connected on this surface.
+          Market signals, liquidation levels and catalysts are not connected on this surface.
         </p>
       )}
 

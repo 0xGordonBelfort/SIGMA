@@ -144,10 +144,10 @@ export function AnalysisSections({
           liq == null
             ? liquidation.state === "loading"
               ? "Loading…"
-              : "No estimate"
+              : "No data"
             : liq.heavier === "balanced"
-              ? "Estimated: balanced"
-              : `Estimated: heavier ${liq.heavier === "long" ? "below" : "above"} price`
+              ? "Balanced"
+              : `Heavier ${liq.heavier === "long" ? "below" : "above"} price`
         }
         open={open.liquidation}
         onToggle={() => toggle("liquidation")}

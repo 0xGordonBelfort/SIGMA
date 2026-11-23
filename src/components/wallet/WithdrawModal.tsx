@@ -74,6 +74,7 @@ import {
 import { useLedgerCustody } from "@/lib/ledger/useLedgerCustody";
 import {
   CHAINS,
+  MONEY_CHAINS,
   isValidAddressFor,
   type SigmaChain,
 } from "@/lib/wallets/chains";
@@ -134,8 +135,13 @@ export function WithdrawModal({
   onClose,
   recipient: initialRecipient,
   recipientLabel,
+  initialChain,
 }: {
   onClose: () => void;
+  /** The chain the withdrawal starts on (the funding sheet's chain row hands
+   *  it over). Solana, or absent, starts on SOL as before; any other chain
+   *  starts on the stablecoin on that chain, since SOL only leaves Solana. */
+  initialChain?: SigmaChain;
   /** Pre-addressed send (the profile's Send button, founder 2026-10-06):
    *  the recipient field starts filled with this wallet. Everything else is
    *  unchanged — the address still runs through the same live validation, so
@@ -158,7 +164,9 @@ export function WithdrawModal({
     []
   );
 
-  const [token, setToken] = useState<WithdrawToken>("SOL");
+  const [token, setToken] = useState<WithdrawToken>(
+    initialChain && initialChain !== "solana" && MONEY_CHAINS.includes(initialChain) ? "USDC" : "SOL"
+  );
   // ── WHICH CHAIN THE USDC LEAVES ON ──
   // The balance is one unified figure, but a withdrawal spends the stablecoin
   // on ONE chain and rebalancing is not automatic. So the exit has to name a
@@ -166,7 +174,9 @@ export function WithdrawModal({
   // blind and be refused. SOL is Solana by definition and ignores this.
   //
   // Only fetched while the USDC tab is selected: it is four RPC round-trips.
-  const [chain, setChain] = useState<SigmaChain>("solana");
+  // A chain the picker does not offer (money off there) is never a start.
+  const startChain = initialChain && MONEY_CHAINS.includes(initialChain) ? initialChain : "solana";
+  const [chain, setChain] = useState<SigmaChain>(startChain);
   const custody = useLedgerCustody(token === "USDC");
   const chainRow = custody.chains?.find((c) => c.chain === chain) ?? null;
   /** The asset genuinely differs per chain — USDG on Robinhood, Binance-Peg on
@@ -688,7 +698,7 @@ export function WithdrawModal({
         aria-label="Withdraw"
         className="w-full max-w-[440px] rounded-3xl border border-ink-700 bg-ink-800 shadow-[0_24px_70px_-20px_rgba(16,185,129,0.35),0_0_0_1px_rgba(16,185,129,0.08)] overflow-hidden"
       >
-        {/* ── Quiet brand band (matches FundWalletModal) ────────── */}
+        {/* ── Quiet brand band ────────── */}
         <div className="relative bg-gradient-to-b from-emerald-500/10 via-emerald-500/5 to-transparent px-7 pt-7 pb-5">
           <button
             type="button"

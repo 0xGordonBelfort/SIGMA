@@ -77,8 +77,8 @@ function releaseBackfillOnce(address: string) {
 /**
  * A fundWallet that cannot open anything: the SDK chunk is not loaded (or
  * failed), or Privy is not ready, so the snapshot's fundWallet is a no-op
- * stub. tryFundWallet checks membership so Deposit falls back to
- * FundWalletModal instead of "succeeding" silently.
+ * stub. tryFundWallet checks membership so Deposit falls back to the
+ * funding sheet's address instead of "succeeding" silently.
  */
 const INERT_FUND_WALLET = async () => {};
 
@@ -387,7 +387,7 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
  * when the on-ramp refused ("Wallet funding is not enabled", or no address)
  * the rejection was uncaught and the click did nothing visible (e2e F2/F4).
  * Returns true when the on-ramp opened; false after toasting, so the caller
- * can fall back to FundWalletModal's send-crypto address.
+ * can fall back to the funding sheet's address (features/perps/FundsSheet).
  */
 export async function tryFundWallet(wallet: SigmaWallet): Promise<boolean> {
   if (!wallet.address) return false;

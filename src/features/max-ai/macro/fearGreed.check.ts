@@ -171,7 +171,7 @@ async function main() {
   );
   check(
     "definition: lists the seven weights and says what it is not",
-    ["Seven", "liquidation estimate 30", "Fear and Greed 20", "trend 15", "MACD 10", "chart pattern 10", "prediction markets 10", "RSI 5", "design choice", "contrarian", "fear leans up", "greed leans down", "current conditions", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
+    ["Seven", "liquidation levels 30", "Fear and Greed 20", "trend 15", "MACD 10", "chart pattern 10", "prediction markets 10", "RSI 5", "design choice", "contrarian", "fear leans up", "greed leans down", "current conditions", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
     READ_DEFINITION
   );
 

@@ -97,7 +97,7 @@ async function main() {
       assert.equal(r.totals.shortUsd, null);
       assert.equal(r.totals.asOf, null);
       assert.equal(r.totals.stale, false);
-      assert.equal(r.totals.source.label, "Sigma estimate");
+      assert.equal(r.totals.source.label, "Sigma model");
       assert.equal(r.heatmap.estimated, true);
       assert.equal(r.heatmap.source.id, "sigma-estimate");
       assert.equal(r.perExchange, false);

@@ -93,7 +93,7 @@ const rangeStore = choiceStore<LiqRange>("maxai:liq-heat-range", "24h", isRange)
 const exchangeStore = choiceStore<LiqExchange>("maxai:liq-exchange", "all", isExchange);
 
 // ── The outside source ───────────────────────────────────────────────────────
-const ESTIMATE_LABEL = "Sigma estimate · test-network data";
+const ESTIMATE_LABEL = "Sigma model · test-network data";
 /** Sigma's estimate with nothing to explain: no market yet. */
 const PLAIN_ESTIMATE: LiqSource = { kind: "estimate", network: "testnet", label: ESTIMATE_LABEL, fallbackReason: null };
 /** While the first answer for a selection is on its way. No picture is shown
@@ -140,7 +140,7 @@ interface Remote {
 const bare = (source: LiqSource): Remote => ({ source, heat: null, extras: null, totals: null, heatmap: null, perExchange: false });
 /** Sigma's own model: the id and label the route uses for it too
  *  (SIGMA_ESTIMATE in liquidations/source.ts). */
-const SIGMA_ESTIMATE = { id: "sigma-estimate", label: "Sigma estimate" } as const;
+const SIGMA_ESTIMATE = { id: "sigma-estimate", label: "Sigma model" } as const;
 /** The model as THIS hook builds it. The route can only name the estimate;
  *  the hook knows what it is built on — the test network's candles, open
  *  interest and margin tiers, whose open interest is a tiny fraction of the

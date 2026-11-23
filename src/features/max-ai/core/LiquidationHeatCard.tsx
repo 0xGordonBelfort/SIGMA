@@ -30,11 +30,9 @@
 //
 // Hyperliquid publishes no liquidation feed and no long/short positions
 // ratio, and CoinGlass's heatmap is itself a model, so everything here is a
-// MODEL. This file must never show a cluster or a cluster's size without
-// "estimated" / "est." in the same unit, never drop the "Estimated" tag from
-// the header or "How this is estimated" from the disclosure (by the founder's
-// instruction the headline figures and ratio do not repeat the word — those
-// two are then what says they are a model), never
+// MODEL. Founder 2026-11-23 — no "Estimated"/"est." on liquidation views:
+// no "Estimated" tag, no "est." before a size; the disclosure is headed
+// "How this is calculated" and its notes still say it is a model. Never
 // present the ratio as a ratio of positions, traders or accounts, never call
 // anything observed liquidations, never draw empty axes as if they were data
 // (loading / unavailable / nothing-in-frame are said in words), never tell
@@ -67,7 +65,7 @@
 // signal levels only, cut everything below it" and "a single charcoal
 // background throughout — no two-tone bubbles") is the one exception to the
 // "never drop" rules above, and only on the surface that passes it: the
-// header with its "Estimated" tag and controls, the two figures with their
+// header with its controls, the two figures with their
 // bar and the map stay; every sentence, the source line, the caption, the
 // time-edge row under the map and the whole disclosure are not rendered, and the map sits on the card's own
 // colour with no well around it. The CoinGlass attribution is NOT one of the
@@ -111,7 +109,7 @@ import {
 } from "./liquidationHeat";
 
 const NO_FEED =
-  "The test network this estimate is built on publishes no liquidation feed and no long/short positions ratio. These clusters and this ratio are modelled from open interest, where volume traded and the market's leverage tiers — not real positions.";
+  "The test network this model is built on publishes no liquidation feed and no long/short positions ratio. These clusters and this ratio are modelled from open interest, where volume traded and the market's leverage tiers — not real positions.";
 const COINGLASS_MODEL =
   "This map is CoinGlass's own model, at real-market prices. It is not observed liquidations and not real positions, and its sizes are model intensity, not dollar amounts.";
 
@@ -669,7 +667,7 @@ function draw(
 // ── One row of the list ──────────────────────────────────────────────────────
 /** No swatch: the side is the heading over the list (a word, in the side's
  *  colour) and the row's own price, printed in that colour too. The size is
- *  the printed "est." figure; how bright a group is stays on the map. */
+ *  the printed figure; how bright a group is stays on the map. */
 function ClusterRow({
   cluster,
   active,
@@ -690,7 +688,7 @@ function ClusterRow({
       <button
         type="button"
         aria-pressed={pinned}
-        aria-label={`${axisPrice(cluster.price)}, ${distance(cluster.distancePct)} from price, estimated ${formatSize(cluster.usd)} of ${sideWords}. Highlights this group on the map.`}
+        aria-label={`${axisPrice(cluster.price)}, ${distance(cluster.distancePct)} from price, ${formatSize(cluster.usd)} of ${sideWords}. Highlights this group on the map.`}
         onPointerEnter={() => onPoint(cluster.id)}
         onPointerLeave={() => onPoint(null)}
         onFocus={() => onPoint(cluster.id)}
@@ -706,7 +704,7 @@ function ClusterRow({
       >
         <span className={cn("shrink-0 font-bold", SIDE_TEXT[cluster.side])}>{axisPrice(cluster.price)}</span>
         <span className="shrink-0 text-[#8b938b]">{distance(cluster.distancePct)}</span>
-        <span className="min-w-0 flex-1 truncate text-right text-[#c9d1c9]">est. {formatSize(cluster.usd)}</span>
+        <span className="min-w-0 flex-1 truncate text-right text-[#c9d1c9]">{formatSize(cluster.usd)}</span>
       </button>
     </li>
   );
@@ -730,14 +728,14 @@ function ClusterGroup({
       {/* Where it stands in grey, the side's own words in the side's colour. */}
       <p className="h-4 truncate text-[10px] font-semibold leading-4 text-[#8b938b]">
         {side === "short" ? "Above price" : "Below price"} ·{" "}
-        <span className={SIDE_TEXT[side]}>est. {side} liquidations</span>
+        <span className={SIDE_TEXT[side]}>{side} liquidations</span>
       </p>
       {/* Room for the most groups a side can have, so the list is the same
           height whichever range is selected. */}
       <ul style={{ height: ROW_H * HEAT_MAX_CLUSTERS_PER_SIDE }}>
         {rows.length === 0 ? (
           <li className="flex items-center px-1 text-[11px] text-[#8b938b]" style={{ height: ROW_H }}>
-            No estimated group standing inside the price range shown
+            No group standing inside the price range shown
           </li>
         ) : (
           rows.map((c) => (
@@ -916,19 +914,19 @@ function ClusterView({
   // level was "reached" — the same care as the visible text, for a reader who
   // hears this instead of seeing it.
   const label = [
-    `Estimated liquidation clusters for ${rangeLong(heat.range)}: price on the vertical axis with higher prices at the top, time left to right, one bar per estimated group, long-side groups in green and short-side groups in red, ${
+    `Liquidation clusters for ${rangeLong(heat.range)}: price on the vertical axis with higher prices at the top, time left to right, one bar per group, long-side groups in green and short-side groups in red, ${
       outside
         ? "brighter bars have more of CoinGlass's model intensity, dashed outlines are groups gone from the newest column"
-        : "brighter bars hold more estimated notional, dashed outlines are groups price already reached"
+        : "brighter bars hold more notional, dashed outlines are groups price already reached"
     }, the solid line is the closing price and the dashed line is the mark at ${axisPrice(heat.markPx)}.`,
-    biasWords ? `${biasWords}, by estimated liquidation ${outside ? "intensity" : "notional"}.` : "Liquidation bias not available.",
-    `Estimated long liquidations ${formatSize(heat.longUsd)}, estimated short liquidations ${formatSize(heat.shortUsd)}.`,
+    biasWords ? `${biasWords}, by liquidation ${outside ? "intensity" : "notional"}.` : "Liquidation bias not available.",
+    `Long liquidations ${formatSize(heat.longUsd)}, short liquidations ${formatSize(heat.shortUsd)}.`,
     nearBelow
-      ? `Nearest standing estimated group below price: ${axisPrice(nearBelow.price)}, estimated ${formatSize(nearBelow.usd)}.`
-      : "No standing estimated group below price inside the range shown.",
+      ? `Nearest standing group below price: ${axisPrice(nearBelow.price)}, ${formatSize(nearBelow.usd)}.`
+      : "No standing group below price inside the range shown.",
     nearAbove
-      ? `Nearest standing estimated group above price: ${axisPrice(nearAbove.price)}, estimated ${formatSize(nearAbove.usd)}.`
-      : "No standing estimated group above price inside the range shown.",
+      ? `Nearest standing group above price: ${axisPrice(nearAbove.price)}, ${formatSize(nearAbove.usd)}.`
+      : "No standing group above price inside the range shown.",
     "A model, not positions. Arrow keys step through the groups in price order; Enter holds one.",
   ].join(" ");
 
@@ -942,21 +940,21 @@ function ClusterView({
   // The side's words at the head of the brief line, printed in its colour.
   let briefSide: { side: HeatCluster["side"]; words: string } | null = null;
   if (active) {
-    const side = active.side === "long" ? "Est. long liquidations" : "Est. short liquidations";
+    const side = active.side === "long" ? "Long liquidations" : "Short liquidations";
     const from = timeLabel(heat.times[Math.min(heat.times.length - 1, Math.max(0, active.startCol))], clock);
     const until = timeLabel(heat.times[Math.min(heat.times.length - 1, Math.max(0, active.endCol))], clock);
     briefSide = { side: active.side, words: side };
-    brief = `${axisPrice(active.price)} · est. ${formatSize(active.usd)} · ${
+    brief = `${axisPrice(active.price)} · ${formatSize(active.usd)} · ${
       active.standing ? "standing" : `${outside ? "gone" : "reached"} ${timeLabel(heat.times[Math.min(heat.times.length - 1, Math.max(0, active.endCol))], false)}`
     }`;
-    readout = `${side} · ${axisPrice(active.low)} to ${axisPrice(active.high)} · est. ${formatSize(active.usd)} · ${outside ? "on the map" : "traded"} from ${from} · ${
+    readout = `${side} · ${axisPrice(active.low)} to ${axisPrice(active.high)} · ${formatSize(active.usd)} · ${outside ? "on the map" : "traded"} from ${from} · ${
       active.standing ? "still standing" : outside ? `last there on ${until}` : `price reached it on ${until}`
     }${offIds.has(active.id) ? " · no room for its bar on the map" : ""}`;
   }
 
   const sweptParts = [
-    sweptLong > 0 ? `${sweptLong} est. long ${sweptLong === 1 ? "group" : "groups"}` : null,
-    sweptShort > 0 ? `${sweptShort} est. short ${sweptShort === 1 ? "group" : "groups"}` : null,
+    sweptLong > 0 ? `${sweptLong} long ${sweptLong === 1 ? "group" : "groups"}` : null,
+    sweptShort > 0 ? `${sweptShort} short ${sweptShort === 1 ? "group" : "groups"}` : null,
   ].filter((x): x is string => x !== null);
   const sweptLine =
     sweptParts.length > 0
@@ -976,12 +974,12 @@ function ClusterView({
   // "the groups miss everything" when there is nothing there to miss.
   const coverageLine =
     heat.longUsd > 0 && heat.shortUsd > 0
-      ? `The groups shown hold ${share(coverage.long)} of the estimated long side and ${share(coverage.short)} of the short side.`
+      ? `The groups shown hold ${share(coverage.long)} of the long side and ${share(coverage.short)} of the short side.`
       : heat.longUsd > 0
-        ? `The groups shown hold ${share(coverage.long)} of the estimated long side. Nothing estimated on the short side.`
+        ? `The groups shown hold ${share(coverage.long)} of the long side. Nothing on the short side.`
         : heat.shortUsd > 0
-          ? `The groups shown hold ${share(coverage.short)} of the estimated short side. Nothing estimated on the long side.`
-          : "Nothing is estimated standing on either side.";
+          ? `The groups shown hold ${share(coverage.short)} of the short side. Nothing on the long side.`
+          : "Nothing is standing on either side.";
 
   // The edge prices' backing is the colour of whatever the map sits on (on
   // the card it is the card's colour whole, so no third tone is mixed where
@@ -1083,7 +1081,7 @@ function ClusterView({
               {/* The price in its side's colour (green below the mark, red
                   above it); white while it is the highlighted group. */}
               <span className={box.cluster.id === activeId ? "font-semibold" : SIDE_TEXT[box.cluster.side]}>{axisPrice(box.cluster.price)}</span>{" "}
-              est. {formatSize(box.cluster.usd)}
+              {formatSize(box.cluster.usd)}
             </span>
           ))}
         </div>
@@ -1104,7 +1102,7 @@ function ClusterView({
             <span className="shrink-0">now</span>
           </div>
           <span className="shrink-0 truncate pl-2.5" style={{ width: GUTTER_W }}>
-            {dropped + standingOff > 0 ? `+${dropped + standingOff} more listed below` : "price · est. size"}
+            {dropped + standingOff > 0 ? `+${dropped + standingOff} more listed below` : "price · size"}
           </span>
         </div>
       )}
@@ -1249,9 +1247,8 @@ function SideFigure({ figure, word, side }: { figure: string; word: string; side
  *  and state; `heat` null keeps it.
  *
  *  By the founder's instruction this block does not print "estimated" or
- *  "est." — the "Estimated" tag in the card's header and "How this is
- *  estimated" inside the disclosure are what say the figures are a model, and
- *  neither may be removed. It must never print a currency sign on CoinGlass's
+ *  "est." (founder 2026-11-23 — no "Estimated"/"est." on liquidation views;
+ *  the disclosure's notes say the figures are a model). It must never print a currency sign on CoinGlass's
  *  sizes (the SizeFormat context decides), never a ratio worked out here (the
  *  sentence comes from liquidationBiasSentence), and never a figure when there is no heat. */
 function RatioBlock({
@@ -1379,8 +1376,9 @@ function StatusLine({
   loading: boolean;
   /** Which of the card's two lines this is, for the announcement only. */
   name: string;
-  /** Carry the "Estimated" tag on this line: the map's, when the header's
-   *  tag has been dropped because the totals above are a real source's. */
+  /** Mark this line's figures as the model's (Freshness then never says
+   *  "No data" for them). No word is printed for it: founder 2026-11-23 —
+   *  no "Estimated"/"est." on liquidation views. */
   tagged?: boolean;
 }) {
   return (
@@ -1393,11 +1391,9 @@ function StatusLine({
           {venues != null && venues > 0 && ` · ${venues} ${venues === 1 ? "venue" : "venues"}`}
         </span>
       )}
-      {/* No second "Estimated" tag here while the card's header carries the
-          one tag: Sigma's own figures are named as such at the left of this
-          line, and an outside source's line names that source instead, which
-          is what says its figure is not the model's. `tagged` is the one
-          case the header's tag is gone. */}
+      {/* Sigma's own figures are named as such at the left of this line, and
+          an outside source's line names that source instead, which is what
+          says its figure is not the model's. */}
       <Freshness asOf={fresh.asOf} stale={fresh.stale} loading={loading} estimated={tagged} name={name} />
     </p>
   );
@@ -1665,25 +1661,23 @@ export function LiquidationHeatCard({
     totals && !totals.estimated && totals.window === range && totals.longUsd !== null && totals.shortUsd !== null
       ? { longUsd: totals.longUsd, shortUsd: totals.shortUsd, unit: totals.unit }
       : null;
-  // Real dollar totals from an outside source are not an estimate, so the
-  // header's "Estimated" tag — which reads as covering the whole card — is
-  // not drawn over them; it moves to the map's own line, because every map
-  // there is (Sigma's or CoinGlass's) is a model. Totals in a source's
-  // intensity are that source's model too and keep the header tag.
+  // Real dollar totals from an outside source are not a model's; the map's
+  // own line is then marked as the model's (it prints no word for it:
+  // founder 2026-11-23 — no "Estimated"/"est." on liquidation views).
   const realTotals = outsideTotals !== null && outsideTotals.unit === "usd" && heatmap !== undefined;
   const fixedExchange = perExchange === false;
 
   const boxText = shown
-    ? "Every estimated level sits outside the price range shown."
+    ? "Every level sits outside the price range shown."
     : loading
-      ? "Building the estimate…"
-      : "No liquidation estimate for this range.";
+      ? "Building the liquidation map…"
+      : "No liquidation map for this range.";
   const note = shown
     ? fromCoinglass
       ? // Kept no longer than the estimate's note below, which is what the
         // reserved height was measured for.
         `From CoinGlass's heatmap for ${words}, at real-market prices. Sizes are model intensity, not dollars, so they carry no currency sign. The ratio counts every level in the newest column. Other figures on this ticket are test-network figures and will not match.`
-      : `Estimated from volume traded in ${words}. The ratio and the two figures count every level still standing, at any distance from price. The market read keeps a fixed ten-day estimate so that it does not change with the toggle.`
+      : `Modelled from volume traded in ${words}. The ratio and the two figures count every level still standing, at any distance from price. The market read keeps a fixed ten-day model so that it does not change with the toggle.`
     : loading
       ? fromCoinglass
         ? `Reading CoinGlass's heatmap for ${words}.`
@@ -1727,18 +1721,8 @@ export function LiquidationHeatCard({
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <span className={MICRO}>Liquidation levels</span>
-          {!realTotals && (
-            <span
-              title={
-                fromCoinglass
-                  ? "CoinGlass's own model of where liquidations would sit. Not observed liquidations."
-                  : "Modelled from open interest, traded volume and leverage tiers. Not real positions."
-              }
-              className="rounded border border-[#232723] px-1.5 py-px text-[10px] font-bold uppercase leading-[14px] tracking-wide text-[#8b938b]"
-            >
-              Estimated
-            </span>
-          )}
+          {/* No "Estimated" tag: founder 2026-11-23 — no "Estimated"/"est."
+              on liquidation views. */}
         </div>
         <div className="flex min-w-0 items-center gap-1.5">
           {exchange !== undefined && onExchange && (
@@ -1774,14 +1758,14 @@ export function LiquidationHeatCard({
               </select>
             </>
           )}
-          <div role="group" aria-label="Liquidation estimate range" className={PILL_TRACK}>
+          <div role="group" aria-label="Liquidation map range" className={PILL_TRACK}>
             {LIQ_RANGES.map((r) => (
               <button
                 key={r.id}
                 type="button"
                 aria-pressed={r.id === range}
                 // Starts with the visible text, so "click 24H" by voice finds it.
-                aria-label={`${r.label}, estimate over ${r.long}`}
+                aria-label={`${r.label}, over ${r.long}`}
                 onClick={() => onRange(r.id)}
                 className={cn(
                   "rounded-lg px-2 py-0.5 text-[11px] font-bold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
@@ -1843,7 +1827,7 @@ export function LiquidationHeatCard({
           <p className="mt-0.5 min-h-[28px] text-[10px] leading-[14px] text-[#8b938b]">
             {fromCoinglass
               ? "Brightness = CoinGlass's model intensity in the group. Dashed = gone from the newest column."
-              : "Brightness = est. liquidation notional in the group. Dashed = price already reached it."}
+              : "Brightness = liquidation notional in the group. Dashed = price already reached it."}
           </p>
 
           {/* Min-height sized for the longest wording at a 280px column, so a
@@ -1865,7 +1849,7 @@ export function LiquidationHeatCard({
               then the same height for every range, exchange and state. */}
           <div className="mt-2 border-t border-[#232723] pt-2">
             <p id={`${detailsId}-how`} className={MICRO}>
-              How this is estimated
+              How this is calculated
             </p>
             <div
               role="region"
@@ -1880,18 +1864,18 @@ export function LiquidationHeatCard({
                     <li key={a}>{a}</li>
                   ))}
                   <li>
-                    The ratio is the estimated liquidation {fromCoinglass ? "intensity" : "notional"} still standing on
+                    The ratio is the liquidation {fromCoinglass ? "intensity" : "notional"} still standing on
                     the long side against the short side for the selected range, with the smaller side as 1. It is not
                     a count of positions, traders or accounts: open longs and shorts are always equal in size.
                   </li>
                   <li>
                     On the map the solid line is the closing price and the dashed line is the mark the{" "}
-                    {fromCoinglass ? "map is read against" : "estimate was built on"}. Each bar is one group, from when
+                    {fromCoinglass ? "map is read against" : "model was built on"}. Each bar is one group, from when
                     it {fromCoinglass ? "first appears" : "traded"} to now, or to when{" "}
                     {fromCoinglass ? "it was last there" : "price reached it"}.
                   </li>
                   <li>
-                    Brightness follows the square root of a group&apos;s estimated {fromCoinglass ? "size" : "notional"}{" "}
+                    Brightness follows the square root of a group&apos;s {fromCoinglass ? "size" : "notional"}{" "}
                     against the largest standing group shown, so small groups stay visible. Long-side bars are green and
                     short-side bars red, lightly filled inside a solid edge. Bars are kept readable
                     rather than exact: each is at least {THIN_BAR} pixels thick ({MIN_BAR} where there is room) with{" "}

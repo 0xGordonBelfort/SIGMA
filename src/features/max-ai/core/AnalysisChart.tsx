@@ -532,7 +532,9 @@ export default function AnalysisChart({
         // Sized generously (the real text is narrower) so the estimate errs
         // toward keeping clear. The label names a price level, so it only
         // ever slides sideways — onto its own bar if need be — never to
-        // another height.
+        // another height. The measured string still carries the old " est."
+        // suffix on purpose: copy-only change (founder 2026-11-23 — no
+        // "Estimated"/"est." on liquidation views), the layout is unchanged.
         const w = labelWidth(`${formatLiquidationUsd(b.usd)} est.`, OVERLAY_TEXT);
         const natural = { id: b.key, x: width - b.width - 4 - w, y: b.top + b.height / 2 - 5, w, h: 10 };
         const box = slideClear(natural, width, fixed);
@@ -1193,8 +1195,8 @@ export default function AnalysisChart({
     { key: "patterns", label: "Patterns", name: "Detected chart patterns", colors: [COLOR.up, COLOR.rose] },
     {
       key: "liquidations",
-      label: "Liquidations (est.)",
-      name: "Estimated liquidation levels",
+      label: "Liquidations",
+      name: "Liquidation levels",
       // One neutral square: it only says shown or hidden. Which colour is
       // which side is said in words in the notes under the chart, never by
       // a pair of unlabelled squares.
@@ -1348,7 +1350,7 @@ export default function AnalysisChart({
                     textShadow: `0 0 2px ${COLUMN.card}, 0 0 2px ${COLUMN.card}, 0 0 3px ${COLUMN.card}`,
                   }}
                 >
-                  {formatLiquidationUsd(b.usd)} est.
+                  {formatLiquidationUsd(b.usd)}
                 </span>
               )}
             </div>
@@ -1458,19 +1460,19 @@ export default function AnalysisChart({
             // Clusters outside the visible prices are said to be out of view.
             <>
               {overlay.liq.length > 0 ? (
-                <span className="text-[#c9d1c9]">Liquidation levels are estimated</span>
+                <span className="text-[#c9d1c9]">Liquidation levels</span>
               ) : (
-                <span>No estimated liquidation levels in this price range</span>
+                <span>No liquidation levels in this price range</span>
               )}
               <span>
                 <span className="text-[#4ade80]">Green bars = long side</span>,{" "}
-                <span className="text-[#fb7185]">red = short side</span> (est.)
+                <span className="text-[#fb7185]">red = short side</span>
               </span>
             </>
           ) : (liquidationState ?? "unavailable") === "loading" ? (
-            <span>Liquidation estimate loading…</span>
+            <span>Liquidation levels loading…</span>
           ) : (
-            <span>No liquidation estimate for this market</span>
+            <span>No liquidation levels for this market</span>
           ))}
       </p>
     </div>

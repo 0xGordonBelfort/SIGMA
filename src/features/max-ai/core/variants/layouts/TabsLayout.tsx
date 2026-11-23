@@ -275,23 +275,23 @@ export function TabsLayout({ result, compact, chart, analysis }: CardLayoutProps
       const { map, state } = analysis.liquidation;
       if (!map) {
         return (
-          <span className={cn(HINT, "text-[#646c64]")}>{state === "loading" ? "loading" : "no est."}</span>
+          <span className={cn(HINT, "text-[#646c64]")}>{state === "loading" ? "loading" : "no data"}</span>
         );
       }
       if (map.heavier !== "long" && map.heavier !== "short") {
         return (
           <span className={cn(HINT, "text-[#c9d1c9]")}>
-            est. even<span className="sr-only">: estimated pools balanced</span>
+            even<span className="sr-only">: liquidation pools balanced</span>
           </span>
         );
       }
       const Icon = map.heavier === "long" ? ArrowDown : ArrowUp;
       return (
         <span className={cn(HINT, "inline-flex items-center gap-0.5 text-[#c9d1c9]")}>
-          est.
+          liq
           <Icon size={11} strokeWidth={3} aria-hidden />
           <span className="sr-only">
-            {map.heavier === "long" ? "larger estimated pool below price" : "larger estimated pool above price"}
+            {map.heavier === "long" ? "larger liquidation pool below price" : "larger liquidation pool above price"}
           </span>
         </span>
       );

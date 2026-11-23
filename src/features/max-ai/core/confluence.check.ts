@@ -187,7 +187,7 @@ const show = (c: ReturnType<typeof confluenceFor>) => `score ${c.score}, with ${
   const up = liqOf(ahead, { entry: 100, target: 105 });
   check(
     "path: target above with the big cluster on the path leans up",
-    up.lean === "up" && up.detail === "An estimated $4.0M of liquidation levels sits between the entry and the target, against $500K the same distance the other way.",
+    up.lean === "up" && up.detail === "$4.0M of liquidation levels sits between the entry and the target, against $500K the same distance the other way.",
     `${up.lean} — ${up.detail}`
   );
 
@@ -199,7 +199,7 @@ const show = (c: ReturnType<typeof confluenceFor>) => `score ${c.score}, with ${
   const down = liqOf(behind, { entry: 100, target: 105 });
   check("path: target above with the big cluster behind the entry leans down", down.lean === "down" && down.detail.includes("$500K") && down.detail.includes("$4.0M"), `${down.lean} — ${down.detail}`);
   const sellPath = liqOf(behind, { entry: 100, target: 95 });
-  check("path: target BELOW with the big cluster on the path leans down (toward the target)", sellPath.lean === "down" && sellPath.detail.startsWith("An estimated $4.0M"), `${sellPath.lean} — ${sellPath.detail}`);
+  check("path: target BELOW with the big cluster on the path leans down (toward the target)", sellPath.lean === "down" && sellPath.detail.startsWith("$4.0M"), `${sellPath.lean} — ${sellPath.detail}`);
 
   const even = map([
     { price: 98, side: "long", usd: 1_000_000 },
@@ -215,14 +215,14 @@ const show = (c: ReturnType<typeof confluenceFor>) => `score ${c.score}, with ${
   const lone = map([{ price: 103, side: "short", usd: 400 }], "short");
   const loneUp = liqOf(lone, { entry: 100, target: 105 });
   check(
-    "path: nothing behind the entry reads 'none estimated', not $0",
-    loneUp.detail === "An estimated $400 of liquidation levels sits between the entry and the target, against none estimated the same distance the other way." && !loneUp.detail.includes("$0"),
+    "path: nothing behind the entry reads 'none', not $0",
+    loneUp.detail === "$400 of liquidation levels sits between the entry and the target, against none the same distance the other way." && !loneUp.detail.includes("$0") && !/estimat|\best\./i.test(loneUp.detail),
     `${loneUp.lean} — ${loneUp.detail}`
   );
   const loneDown = liqOf(lone, { entry: 100, target: 95 });
   check(
     "path: nothing on the path says so in words, not $0",
-    loneDown.detail === "No estimated liquidation levels sit between the entry and the target, against an estimated $400 the same distance the other way." && loneDown.lean === "up",
+    loneDown.detail === "No liquidation levels sit between the entry and the target, against $400 the same distance the other way." && loneDown.lean === "up",
     `${loneDown.lean} — ${loneDown.detail}`
   );
 

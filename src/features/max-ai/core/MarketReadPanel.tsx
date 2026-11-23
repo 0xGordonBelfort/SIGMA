@@ -77,7 +77,6 @@ export function MarketReadPanel({
               <span className="flex items-baseline justify-between gap-2">
                 <span className="truncate text-[11.5px] font-bold text-white">
                   {f.label}
-                  {f.estimated && <span className="ml-1 text-[10px] font-bold uppercase text-[#8b938b]">est.</span>}
                 </span>
                 <span className="shrink-0 text-[10px] tabular-nums text-[#8b938b]">
                   {leanWord(f.lean)} · {f.weight}%

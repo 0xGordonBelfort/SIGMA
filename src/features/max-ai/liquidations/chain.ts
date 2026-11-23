@@ -45,7 +45,7 @@ const FUTURE_SLACK_MS = 5 * 60_000;
  *  to show beside a live price". */
 export const CHAIN_MAX_SOURCE_AGE_MS = CHAIN_STALE_WINDOW_MS;
 
-export const ESTIMATE_SOURCE_LABEL = "Sigma estimate · test-network data";
+export const ESTIMATE_SOURCE_LABEL = "Sigma model · test-network data";
 
 interface Entry {
   /** When the last attempt settled. */

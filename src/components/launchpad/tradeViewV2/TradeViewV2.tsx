@@ -51,6 +51,7 @@ import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
 import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
@@ -3301,7 +3302,7 @@ export function TradePanel({
       return;
     }
     if (side === "buy" && !hasSol) {
-      void wallet.fundWallet();
+      openFundingSheet();
       return;
     }
     if (!trade.ready) {

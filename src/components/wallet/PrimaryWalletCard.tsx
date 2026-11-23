@@ -31,8 +31,8 @@ import {
   ExternalLink,
   Wallet,
 } from "lucide-react";
-import { tryFundWallet, useSigmaWallet } from "@/lib/privy/usePrivyWallet";
-import { FundWalletModal } from "@/components/wallet/FundWalletModal";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { Button } from "@/components/ui/Button";
 import {
@@ -80,7 +80,6 @@ export function PrimaryWalletCard({
   const address = addressOverride ?? wallet.address;
   const [copied, setCopied] = useState(false);
   // Fallback when Privy's on-ramp refuses: the send-crypto address sheet.
-  const [fundOpen, setFundOpen] = useState(false);
 
   async function copyAddress() {
     if (!address) return;
@@ -208,9 +207,7 @@ export function PrimaryWalletCard({
           <Button
             variant="primary"
             onClick={() =>
-              void tryFundWallet(wallet).then((ok) => {
-                if (!ok) setFundOpen(true);
-              })
+              openFundingSheet()
             }
             className="w-full inline-flex items-center justify-center gap-1.5"
           >
@@ -228,14 +225,6 @@ export function PrimaryWalletCard({
         </div>
       )}
     </section>
-    {fundOpen && (
-      <FundWalletModal
-        address={address}
-        canApplePay={false}
-        onApplePay={() => {}}
-        onClose={() => setFundOpen(false)}
-      />
-    )}
     </>
   );
 }
