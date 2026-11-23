@@ -276,12 +276,6 @@ export interface LiqSource {
   fallbackReason: string | null;
   /** Where the attribution links, when the source asks for one. */
   url?: string;
-  /** True = the map is Sigma's SAMPLE heatmap (a documented-shape fixture
-   *  around the current price, chosen with the Liquidations menu's Data
-   *  switch), not market data. `kind` stays "coinglass" so it is drawn like
-   *  an outside map; every reader that names the source must say "Sample"
-   *  instead of CoinGlass when this is set. */
-  sample?: true;
 }
 
 /** Figures beside the map that only an outside source can supply. */

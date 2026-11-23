@@ -207,8 +207,6 @@ export async function resolveLiquidations(
   // ── Totals ─────────────────────────────────────────────────────────────────
   let totals: LiqTotals | null = null;
   for (const source of sources) {
-    // A sample is a picture only: the totals are always the real sources'.
-    if (source.sample === true) continue;
     const sq = scoped(source, q);
     const got = await ask<SourceTotals>(
       keyOf(source, "totals", sq),
@@ -247,7 +245,6 @@ export async function resolveLiquidations(
   // ── Heat map ───────────────────────────────────────────────────────────────
   let heatmap: LiqFreshness | null = null;
   let map: SourceHeatmap | null = null;
-  let mapIsSample = false;
   for (const source of sources) {
     if (!source.fetchHeatmap) continue;
     const fetchHeatmap = source.fetchHeatmap.bind(source);
@@ -265,7 +262,6 @@ export async function resolveLiquidations(
       continue;
     }
     map = got.value;
-    mapIsSample = source.sample === true;
     heatmap = {
       source: { id: source.id, label: source.label },
       estimated: false,
@@ -281,13 +277,11 @@ export async function resolveLiquidations(
   // ── Figures beside the map ─────────────────────────────────────────────────
   // With a map they are that map's. Without one (a plan that does not include
   // it) the first source that serves them on their own; a kept copy is not
-  // shown — they carry no time of their own to mark it stale by. A SAMPLE map
-  // has no figures of its own: they come from the real sources, as if there
-  // were no map, and never from the sample.
-  let extras: LiqExtras | null = mapIsSample ? null : (map?.extras ?? null);
-  if (map === null || mapIsSample) {
+  // shown — they carry no time of their own to mark it stale by.
+  let extras: LiqExtras | null = map?.extras ?? null;
+  if (map === null) {
     for (const source of sources) {
-      if (!source.fetchExtras || source.sample === true) continue;
+      if (!source.fetchExtras) continue;
       const fetchExtras = source.fetchExtras.bind(source);
       const sq = scoped(source, q);
       const got = await ask<LiqExtras>(
@@ -305,8 +299,7 @@ export async function resolveLiquidations(
     }
   }
 
-  // A sample alone is not a connected source.
-  const none = sources.every((s) => s.sample === true) ? opts.noSourceReason : undefined;
+  const none = sources.length === 0 ? opts.noSourceReason : undefined;
   totalsError ??= none;
   heatError ??= none;
 
@@ -340,6 +333,6 @@ export async function resolveLiquidations(
     // What the configured sources CAN do, not how this selection turned out:
     // if one exchange has no data and the control were disabled for it, the
     // reader could not select their way back out.
-    perExchange: sources.some((s) => s.perExchange && s.sample !== true),
+    perExchange: sources.some((s) => s.perExchange),
   };
 }

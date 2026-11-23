@@ -1,4 +1,4 @@
-// GET /api/max-ai/liquidations?coin=BTC&exchange=binance&range=24h[&sample=1] — the
+// GET /api/max-ai/liquidations?coin=BTC&exchange=binance&range=24h — the
 // liquidation card's outside sources, as JSON in Sigma's own reduced shape
 // (LiquidationsResponse): the map payload plus, separately for the long/short
 // totals and for the heat map, whose figure it is, when it was read and
@@ -12,8 +12,8 @@
 import { NextResponse } from "next/server";
 import { MAX_AI_CHART_VIEW, MAX_AI_EMBED } from "@/features/max-ai/flags";
 import { parseLiquidationsQuery } from "@/features/max-ai/liquidations/coinglass";
+import { HEATMAP_PREVIEW_ENABLED, HEATMAP_PREVIEW_VALUE } from "@/features/max-ai/liquidations/heatmapPreview";
 import { getLiquidationsResponse } from "@/features/max-ai/liquidations/registry";
-import { routeAsksForSample } from "@/features/max-ai/liquidations/sampleMode";
 import { SIGMA_PERPS } from "@/features/perps/config";
 
 export const dynamic = "force-dynamic";
@@ -40,9 +40,8 @@ export async function GET(request: Request) {
   // The chain does not throw; a source that fails or has nothing arrives as
   // Sigma's estimate named with the plain reason and no number. It caches
   // upstream itself, so the response is not cached again.
-  // `sample=1` (the Liquidations menu's Data switch on Sample): the heat map
-  // is the sample (heatmapSample.ts, no CoinGlass call); totals and extras
-  // stay the real sources'. Open to every visitor; no other value counts.
-  const sample = routeAsksForSample(params);
-  return NextResponse.json(await getLiquidationsResponse(parsed.query, { sample }), { headers: NO_STORE });
+  // Development only: `liqPreview=heatmap` answers the heat map from the
+  // documented-shape fixture (heatmapPreview.ts). Never in a production build.
+  const preview = HEATMAP_PREVIEW_ENABLED && params.get("liqPreview") === HEATMAP_PREVIEW_VALUE;
+  return NextResponse.json(await getLiquidationsResponse(parsed.query, { preview }), { headers: NO_STORE });
 }

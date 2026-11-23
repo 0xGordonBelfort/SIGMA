@@ -27,21 +27,12 @@
 // the bands sit. Only when the source answered for that very timeframe; with
 // no answer there is no row and nothing in its place.
 //
-// The Data row (founder, 2026-11-23): Real / Sample for the heatmap, for every
-// visitor. Real is the default and draws exactly what the source chain gives;
-// Sample draws the documented-shape sample around the current price. The
-// choice is the page's one data mode (useLiquidationHeat's store), handed in
-// with its setter. While Sample is on the chip says so with a small yellow
-// "Sample" tag beside "Liquidations": sample data must never read as real.
-// The "Liquidated" row stays the real source's figures either way.
-//
-// This file must never: hold a range, an exchange or a data mode of its own,
-// read the liquidation data, draw on the chart, or touch storage during render.
+// This file must never: hold a range or an exchange of its own, read the liquidation data,
+// draw on the chart, or touch storage during render.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { LIQ_EXCHANGES, type LiqExchange, type LiqRange } from "../core/analysisTypes";
 import { cn } from "../host";
-import type { LiqDataMode } from "../liquidations/sampleMode";
 import type { RecordedLiquidationsRow } from "./LiquidationUnderlay";
 import { HEAT_GRADIENT, compactUsd, cycleExchange } from "./liquidationChart";
 import {
@@ -56,13 +47,6 @@ import {
 
 const LONG = "#4ade80";
 const SHORT = "#fb7185";
-/** The app's "not current / not real" yellow (the strip's Stale tag). */
-const SAMPLE_TAG = "#eab308";
-
-export const LIQUIDATION_DATA_MODES: { id: LiqDataMode; label: string }[] = [
-  { id: "real", label: "Real" },
-  { id: "sample", label: "Sample" },
-];
 
 /** The page's ranges under the names a chart uses. The ids are the Signals
  *  card's own; only the first one's name differs (its 24H is a chart's 1D). */
@@ -102,8 +86,6 @@ export function LiquidationTools({
   exchange,
   onExchange,
   perExchange,
-  dataMode,
-  onDataMode,
   className,
 }: {
   /** What the outside source recorded as liquidated, for the row under the
@@ -124,10 +106,6 @@ export function LiquidationTools({
    *  exchange: the cycler is disabled and reads All. Absent = not known yet
    *  (an answer is still out): the cycler stays usable and shows `exchange`. */
   perExchange?: boolean;
-  /** The page's one Real / Sample choice and its setter, for the Data row.
-   *  Without a setter the row is not drawn; "sample" tags the chip. */
-  dataMode?: LiqDataMode;
-  onDataMode?: (m: LiqDataMode) => void;
   className?: string;
 }) {
   const on = useChartTools().tools.includes("liquidations");
@@ -186,7 +164,6 @@ export function LiquidationTools({
   const fixed = perExchange === false;
   const shownExchange: LiqExchange = fixed ? "all" : (exchange ?? "all");
   const shownLabel = LIQ_EXCHANGES.find((x) => x.id === shownExchange)?.label ?? "All";
-  const sample = dataMode === "sample";
   const step = (by: 1 | -1) => {
     if (!onExchange || fixed) return;
     onExchange(cycleExchange(shownExchange, by));
@@ -236,17 +213,11 @@ export function LiquidationTools({
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
           aria-controls={expanded ? groupId : undefined}
-          aria-label={sample ? "Liquidations (sample data)" : "Liquidations"}
-          title={sample ? "Liquidations · the heatmap is sample data, not market data" : "Liquidations"}
+          aria-label="Liquidations"
+          title="Liquidations"
           className={cn(PART, "gap-1 px-1.5")}
         >
           <span className="text-[11px] font-bold">Liquidations</span>
-          {/* Sample data never reads as real: a compact tag while it is on. */}
-          {sample && (
-            <span data-liquidation-sample-tag aria-hidden className="text-[9px] font-bold leading-none" style={{ color: SAMPLE_TAG }}>
-              Sample
-            </span>
-          )}
           <ChevronDown size={13} aria-hidden className={cn("transition-transform duration-150", expanded && "rotate-180")} />
         </button>
       </div>
@@ -311,34 +282,6 @@ export function LiquidationTools({
                 </span>
                 <ChevronRight size={12} aria-hidden />
               </button>
-            </div>
-          )}
-          {/* The data: Real (the source chain, the default) or Sample (the
-              documented-shape sample around the current price). Laid out
-              like the Exchange row; the page's one data mode. */}
-          {onDataMode && (
-            <div
-              data-liquidation-data-row
-              className="flex items-center justify-between gap-3 px-2 py-1 text-[10px] font-semibold text-[#8b938b]"
-            >
-              <span>Data</span>
-              <div role="group" aria-label="Heatmap data" className="flex gap-0.5">
-                {LIQUIDATION_DATA_MODES.map((m) => {
-                  const active = (dataMode ?? "real") === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      data-liquidation-data={m.id}
-                      aria-pressed={active}
-                      onClick={() => onDataMode(m.id)}
-                      className={cn(chartToolsPillClass(active), "h-6 flex-none px-2", active && m.id === "sample" && "text-[#eab308]")}
-                    >
-                      {m.label}
-                    </button>
-                  );
-                })}
-              </div>
             </div>
           )}
           {/* The heatmap's key: the bands' ramp, least to most leverage. */}

@@ -84,10 +84,6 @@ export interface LiquidationSource {
    *  this and the reply is treated as a failed attempt, never shown as
    *  current. */
   maxSourceAgeMs?: number;
-  /** True = this source's heat map is a SAMPLE, not market data. The chain
-   *  then still takes the figures beside the map (the extras) from the real
-   *  sources after it, never from the sample. */
-  sample?: boolean;
   fetchTotals(q: SourceQuery, signal: AbortSignal): Promise<SourceResult<SourceTotals>>;
   /** Only for a source that also has a by-price map. */
   fetchHeatmap?(q: SourceQuery, signal: AbortSignal): Promise<SourceResult<SourceHeatmap>>;
