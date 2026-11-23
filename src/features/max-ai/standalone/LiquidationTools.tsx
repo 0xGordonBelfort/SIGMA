@@ -150,7 +150,8 @@ export function LiquidationTools({
     >
       {/* One chip: the trigger's own look, border kept transparent (no
           visible border, founder 2026-11-21), so it stays the row's h-7 and
-          nothing beside it shifts. The three parts are buttons inside it. */}
+          nothing beside it shifts. The two parts (the checkbox and the
+          menu trigger) are buttons inside it. */}
       <div
         data-liquidation-trigger={on ? "on" : "off"}
         className={cn(chartToolsTriggerClass(expanded), "gap-0 border-transparent px-0 hover:border-transparent")}
@@ -187,43 +188,50 @@ export function LiquidationTools({
           <span className="text-[11px] font-bold">Liquidations</span>
           <ChevronDown size={13} aria-hidden className={cn("transition-transform duration-150", expanded && "rotate-180")} />
         </button>
-        {cycles && (
-          <>
-            <Divider />
-            <button
-              type="button"
-              data-liquidation-exchange={shownExchange}
-              disabled={fixed}
-              aria-label={fixed ? "Exchange: All." : `Exchange: ${shownLabel}. Press for the next exchange.`}
-              onClick={(e) => step(e.shiftKey ? -1 : 1)}
-              onKeyDown={(e) => {
-                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-                e.preventDefault();
-                step(e.key === "ArrowLeft" ? -1 : 1);
-              }}
-              className={cn(PART, "gap-0.5 pl-1.5 pr-2", fixed && "cursor-not-allowed text-[#646c64] hover:text-[#646c64]")}
-            >
-              {/* Every name laid in one cell, only the current one seen, so
-                  the chip is as wide as the longest name and never moves
-                  the chips beside it as it cycles. */}
-              <span className="grid text-[11px] font-bold">
-                {LIQ_EXCHANGES.map((x) => (
-                  <span
-                    key={x.id}
-                    aria-hidden
-                    className={cn("col-start-1 row-start-1 text-left", x.id !== shownExchange && "invisible")}
-                  >
-                    {x.label}
-                  </span>
-                ))}
-              </span>
-              <ChevronRight size={12} aria-hidden />
-            </button>
-          </>
-        )}
       </div>
       {expanded && (
         <div id={groupId} role="group" aria-label="Liquidations" className={CHART_TOOLS_PANEL_CLASS}>
+          {/* The exchange: the current venue and a small arrow; each press
+              steps to the next (Shift+press or ArrowLeft steps back), wrapping
+              to All. No list: just cycling (founder, 2026-11-23). It sets
+              the page's one exchange choice, the Signals card's too. */}
+          {cycles && (
+            <div
+              data-liquidation-exchange-row
+              className="flex items-center justify-between gap-3 px-2 py-1 text-[10px] font-semibold text-[#8b938b]"
+            >
+              <span>Exchange</span>
+              <button
+                type="button"
+                data-liquidation-exchange={shownExchange}
+                disabled={fixed}
+                aria-label={fixed ? "Exchange: All." : `Exchange: ${shownLabel}. Press for the next exchange.`}
+                onClick={(e) => step(e.shiftKey ? -1 : 1)}
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                  e.preventDefault();
+                  step(e.key === "ArrowLeft" ? -1 : 1);
+                }}
+                className={cn(chartToolsPillClass(false), "flex items-center gap-0.5", fixed && "cursor-not-allowed text-[#646c64] hover:text-[#646c64]")}
+              >
+                {/* Every name laid in one cell, only the current one seen, so
+                    the control is as wide as the longest name and does not
+                    move as it cycles. */}
+                <span className="grid text-[11px] font-bold">
+                  {LIQ_EXCHANGES.map((x) => (
+                    <span
+                      key={x.id}
+                      aria-hidden
+                      className={cn("col-start-1 row-start-1 text-left", x.id !== shownExchange && "invisible")}
+                    >
+                      {x.label}
+                    </span>
+                  ))}
+                </span>
+                <ChevronRight size={12} aria-hidden />
+              </button>
+            </div>
+          )}
           {/* The heatmap's key: the bands' ramp, least to most leverage. */}
           <div data-liquidation-key className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold text-[#8b938b]">
             <span>Low</span>
