@@ -41,6 +41,7 @@ import {
   withDemoPresales,
 } from "@/lib/launchpad/demoLaunches";
 import { getDemoMode } from "@/lib/demoModeServer";
+import { loadCreatorsHub } from "@/lib/communities/creatorsHub";
 
 export const metadata = {
   title: "Launchpad · Sigma",
@@ -78,6 +79,16 @@ export default async function LaunchpadPage({
 
   // The viewer's demo switch, once per request (fixtures follow it).
   const demo = await getDemoMode();
+
+  // The Creators tab IS the communities hub (founder 2026-11-23) — the
+  // directory /communities used to load. Only a ?tab=creator request reads
+  // it: every Terminal tab switch is a router.replace onto this force-dynamic
+  // page, so a click on Creators re-runs this with tab=creator and brings the
+  // directory with it, while the other tabs never pay for it. Started here
+  // and awaited at the end so it overlaps the reads below; it answers
+  // { ok: false } rather than throwing.
+  const creatorsHubRead =
+    initialTab === "creator" ? loadCreatorsHub(demo) : null;
 
   let fairLaunches: ReturnType<typeof liveFairLaunches> = [];
   let presales: ReturnType<typeof activePresales> = [];
@@ -208,6 +219,8 @@ export default async function LaunchpadPage({
     /* ignore — falls back to placeholder profile in the card */
   }
 
+  const creatorsHub = creatorsHubRead ? await creatorsHubRead : null;
+
   return (
     <LaunchpadPageLayout
       fairLaunches={fairLaunches}
@@ -215,6 +228,7 @@ export default async function LaunchpadPage({
       thesisMarkets={thesisMarkets}
       initialTab={initialTab}
       viewer={viewer}
+      creatorsHub={creatorsHub}
     />
   );
 }

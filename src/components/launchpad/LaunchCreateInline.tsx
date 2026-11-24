@@ -245,7 +245,8 @@ export interface LaunchCreateSubmitPayload {
    *  Whitelist) or the slices (Founder-curated) — or null when off. */
   marketing: MarketingInput | null;
   /** The coin's community chat (the founder's "backend chat"), default on.
-   *  Off, the communities page opens the coin's trading view instead. */
+   *  Off, the coin's card in the communities hub (the DEX's Creators tab)
+   *  opens the coin's trading view instead. */
   chatEnabled: boolean;
   /** False only for "No gate"; true for "Any holder" and "Minimum hold". */
   gated: boolean;
@@ -3688,7 +3689,7 @@ export function LaunchCreateInline({
                 icon={<MessageSquare size={18} />}
                 tone="green"
                 title="Community chat"
-                subtitle="On by default. With it off, the communities page opens your coin's trading view instead of a chat room."
+                subtitle="On by default. With it off, the Creators tab opens your coin's trading view instead of a chat room."
                 on={chatEnabled}
                 onToggle={() => setChatEnabled((v) => !v)}
                 accent={A}

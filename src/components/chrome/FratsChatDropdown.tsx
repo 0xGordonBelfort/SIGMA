@@ -163,7 +163,11 @@ export function FratsChatDropdown() {
                 role="menuitem"
                 onClick={() => {
                   setOpen(false);
-                  router.push("/communities");
+                  // The Frats board: a section of the DEX's Creators
+                  // tab since the Communities page folded into it
+                  // (founder 2026-11-23). Was a bare /communities, which
+                  // opened the Communities section, not Frats.
+                  router.push("/launchpad?tab=creator&section=frats");
                 }}
                 className="mt-2 inline-flex h-8 items-center rounded-lg bg-green-500/10 px-3 text-[12px] font-bold text-green-300 ring-1 ring-inset ring-green-400/30 transition hover:bg-green-500/20"
               >

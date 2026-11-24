@@ -11,9 +11,11 @@
 // are the founder's explicit go-ahead, and only for these changes.
 //
 // ── WHAT THIS GATE PINS ──
-//   §A  item 5: the desktop rail's row order ends … Communities, Dashboard,
-//       and the MAXX AI button is gated on the Dashboard row (/portfolio);
-//       the mobile drawer mirrors both
+//   §A  item 5: the desktop rail's row order ends … Direct Messages,
+//       Dashboard, and the MAXX AI button is gated on the Dashboard row
+//       (/portfolio); the mobile drawer mirrors both. Since 2026-11-23 there
+//       is NO Communities row on either (founder: the hub folded into the
+//       DEX's Creators tab, and /communities redirects there)
 //   §B  item 13: the desktop rail composes the footer as ONE row through
 //       AccountSwitcherFooter's "row" variant — rank tile, Create (compact),
 //       Callouts, Settings, Verification (Organizations), Clips, Σ — every
@@ -74,14 +76,15 @@ function rowOrder(src: string, arrayStart: string): string[] {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-section("§A  Item 5 — Dashboard between Communities and MAXX AI");
+section("§A  Item 5 — Dashboard directly above MAXX AI; no Communities row (2026-11-23)");
 {
   const order = rowOrder(rail, "const items: NavItem[] = [");
-  check("desktop rail: … /messages, /communities, /portfolio (Dashboard) is the LAST row", order.slice(-3).join(" ") === "/messages /communities /portfolio", order.join(" "));
+  check("desktop rail: … /diamonds, /messages, /portfolio (Dashboard) is the LAST row", order.slice(-3).join(" ") === "/diamonds /messages /portfolio", order.join(" "));
+  check("desktop rail: no Communities row (the hub lives in the DEX's Creators tab)", !order.includes("/communities"), order.join(" "));
   check("desktop rail: the MAXX AI button is gated on the Dashboard row", /\{item\.href === "\/portfolio" && \(\s*<button\s*type="button"\s*onClick=\{openMax\}/.test(rail) && !/item\.href === "\/communities" && \(/.test(rail));
   const mobile = rowOrder(drawer, "const items: NavItem[] = [");
-  const ci = mobile.indexOf("/communities");
-  check("mobile drawer mirrors: Communities, then Dashboard, then Organizations / Settings", ci > 0 && mobile[ci + 1] === "/portfolio" && mobile[ci + 2] === "/orgs", mobile.join(" "));
+  const ci = mobile.indexOf("/clips");
+  check("mobile drawer mirrors: Clips, then Dashboard, then Organizations / Settings — no Communities row", ci > 0 && mobile[ci + 1] === "/portfolio" && mobile[ci + 2] === "/orgs" && !mobile.includes("/communities"), mobile.join(" "));
   check("mobile drawer: the MAXX AI button is gated on the Dashboard row", /\{item\.href === "\/portfolio" && \(/.test(drawer) && !/item\.href === "\/communities" && \(/.test(drawer));
 }
 

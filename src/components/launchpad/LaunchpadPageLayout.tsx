@@ -12,9 +12,12 @@
 //     navigates (?token=<mint>) to the full-page Padre-style
 //     TokenTradingView, which replaces the board while the left nav stays
 //     put; clicking its Fast Buy button does a quick buy instead.
-//   • Sigma Creator → the LOCKED cue-card grid (CreatorTokenCueCard,
-//     components/cuecards) of live fair launches, with the shared right
-//     rail. Click behavior unchanged (opens TokenTradingView).
+//   • Creators → the COMMUNITIES HUB (founder 2026-11-23): the full
+//     CommunitiesView that /communities used to render — every launch
+//     auto-creates a community, so the two surfaces were one. The tab keeps
+//     the label "Creators" and the key `creator`; /communities now 307s
+//     here. Creator tokens stay reachable from the feed's Trenches grid and
+//     the dock's Creator Tokens module.
 //   • Sigma Pre-Sale → the LOCKED pre-sale cue-card grid
 //     (PreSaleCueCard), with the shared right rail.
 //
@@ -33,12 +36,9 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
 import { launchTradeChain, solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
-  AlarmClock,
-  Bot,
   Check,
   ChevronDown,
   Coins,
@@ -47,14 +47,9 @@ import {
   Layers,
   LayoutGrid,
   List,
-  EllipsisVertical,
   Loader2,
-  Radio,
   Repeat,
   SlidersHorizontal,
-  Sparkles,
-  Star,
-  Target,
   TrendingUp,
   Users,
 } from "lucide-react";
@@ -190,6 +185,8 @@ import { applySlippage } from "@/lib/solana/marketDecode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
 import { flashItemToast } from "./standardItemActions";
+import { CommunitiesSkeleton } from "@/components/communities/CommunitiesSkeleton";
+import type { CreatorsHub } from "@/lib/communities/creatorsHub";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -212,6 +209,29 @@ const PredictionMarketsPageLayout = lazy(() =>
     (m) => ({ default: m.PredictionMarketsPageLayout })
   )
 );
+
+// The Creators tab's content — the EXACT CommunitiesView that /communities
+// rendered before the consolidation (founder 2026-11-23), mounted in its
+// Terminal-embed mode (`inTerminal`). Same recipe as the Thesis tab's
+// PredictionMarketsPageLayout above: lazy, so the other tabs don't pay for
+// the hub's Frats / Pre-launch / engagement graph. The loader is shared so
+// a click on the tab can start the chunk alongside its server round trip.
+const loadCommunitiesView = () =>
+  import("@/components/communities/CommunitiesView");
+const CommunitiesView = lazy(() =>
+  loadCommunitiesView().then((m) => ({ default: m.CommunitiesView }))
+);
+
+// ── BACK PUTS THE HUB WHERE IT WAS (the /communities rule) ─────────────
+// /communities scrolled the WINDOW, so Back from a community room landed
+// the viewer where they had left the list — the browser restores window
+// scroll, and the hub mirrors its section / q / gate / sort into the URL so
+// it is the same list. Here the hub scrolls inside the tab's own pane,
+// which no browser restores, so the offset is kept per URL in this module
+// (it outlives the page's unmount on a client-side visit to the room) and
+// put back when the pane mounts on that same URL. Leaving the tab by the
+// tab bar forgets it: a fresh visit starts at the top, as on every tab.
+const hubScrollMemory = new Map<string, number>();
 
 export type LaunchpadTab =
   | "trending"
@@ -277,10 +297,16 @@ interface LaunchpadPageLayoutProps {
   forceDexScreener?: boolean;
   /** REVIEW-ONLY (round 19): simulate a live feed on the cue-card grids —
    *  every ~8–15s a synthesized mock item slides into slot 1 of the
-   *  ACTIVE tab's grid (Creators / Pre-Sales / Predictions) while the
-   *  last item drops, exercising the pump.fun conveyor FLIP end-to-end.
+   *  ACTIVE tab's grid (Pre-Sales / Thesis Markets) while the last item
+   *  drops, exercising the pump.fun conveyor FLIP end-to-end.
    *  Omitted (every real caller) → no simulation. */
   simulateLiveInserts?: boolean;
+  /** The Creators tab's communities hub (lib/communities/creatorsHub). The
+   *  real page loads it only for a ?tab=creator request — every tab switch
+   *  is a server round trip already — so it is null on the other tabs and
+   *  the tab paints its skeleton until the switch's payload lands. The
+   *  review mounts pass a fixture. */
+  creatorsHub?: CreatorsHub | null;
 }
 
 export function LaunchpadPageLayout({
@@ -292,6 +318,7 @@ export function LaunchpadPageLayout({
   boardColumnsOverride,
   forceDexScreener = false,
   simulateLiveInserts = false,
+  creatorsHub = null,
 }: LaunchpadPageLayoutProps) {
   const router = useRouter();
   // Own route path (/launchpad in production) — used for tab/token URL
@@ -313,7 +340,12 @@ export function LaunchpadPageLayout({
   const [activeTab, setActiveTab] = useState<LaunchpadTab>(
     initialTab === "trending" ? "dex" : initialTab
   );
-  const [searchQuery, setSearchQuery] = useState("");
+  // On Creators the query rides the URL (the hub mirrors it as ?q=), so a
+  // load or Back onto a filtered list starts filtered — the top bar shows
+  // it, and the scroll restore below measures the right list.
+  const [searchQuery, setSearchQuery] = useState(() =>
+    initialTab === "creator" ? searchParams.get("q") ?? "" : ""
+  );
   // ── ?tab= URL→STATE RESYNC ──
   // activeTab is seeded ONCE from the server's initialTab, so a
   // CLIENT-side push to this same route with a new ?tab= (the
@@ -348,31 +380,25 @@ export function LaunchpadPageLayout({
   // Terminal keeps registering its OWN dropdown (predictions picks switch
   // the in-page tab instead of navigating), but reads/writes shared state.
   const [topRailCategory, setTopRailCategory] = useTrendingCategory();
-  // Creators-tab filter bar (round 18) — "all" = the unfiltered grid
-  // (first-load default; Watchlist is NOT the default).
-  const [creatorsFilter, setCreatorsFilter] = useState<CreatorsFilter>("all");
 
   // ── Round 19: PREVIEW-ONLY simulated live feed ─────────────────────
-  // While the active tab is Creators / Pre-Sales / Predictions, a
-  // synthesized mock item is prepended every 8–15s (rotating over the
-  // real rows as templates); the merged lists below cap at the original
-  // length so every insert drops the last item (exit path exercised).
-  // Inserts flow through the normal search + filter pipeline, so an
-  // active Creators filter applies to them like any other row.
-  const [simFair, setSimFair] = useState<FakeSigmaLaunch[]>([]);
+  // While the active tab is Pre-Sales / Thesis Markets, a synthesized mock
+  // item is prepended every 8–15s (rotating over the real rows as
+  // templates); the merged lists below cap at the original length so every
+  // insert drops the last item (exit path exercised). Creators has no cue
+  // grid since it became the communities hub (2026-11-23), so fair launches
+  // are no longer simulated.
   const [simPresale, setSimPresale] = useState<FakeSigmaLaunch[]>([]);
   const [simMarkets, setSimMarkets] = useState<LivePredictionCardData[]>([]);
   const simCounter = useRef(0);
   useEffect(() => {
     if (!simulateLiveInserts) return;
     const kind =
-      activeTab === "creator"
-        ? "fair"
-        : activeTab === "presale"
-          ? "presale"
-          : activeTab === "thesis"
-            ? "markets"
-            : null;
+      activeTab === "presale"
+        ? "presale"
+        : activeTab === "thesis"
+          ? "markets"
+          : null;
     if (!kind) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -380,14 +406,7 @@ export function LaunchpadPageLayout({
       timer = setTimeout(() => {
         if (cancelled) return;
         const n = simCounter.current++;
-        if (kind === "fair" && fairLaunches.length > 0) {
-          setSimFair((p) =>
-            [
-              synthesizeSimLaunch(fairLaunches[n % fairLaunches.length], n),
-              ...p,
-            ].slice(0, 8)
-          );
-        } else if (kind === "presale" && presales.length > 0) {
+        if (kind === "presale" && presales.length > 0) {
           setSimPresale((p) =>
             [synthesizeSimLaunch(presales[n % presales.length], n), ...p].slice(
               0,
@@ -412,15 +431,8 @@ export function LaunchpadPageLayout({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [simulateLiveInserts, activeTab, fairLaunches, presales, thesisMarkets]);
+  }, [simulateLiveInserts, activeTab, presales, thesisMarkets]);
 
-  const liveFair = useMemo(
-    () =>
-      simFair.length
-        ? [...simFair, ...fairLaunches].slice(0, fairLaunches.length)
-        : fairLaunches,
-    [simFair, fairLaunches]
-  );
   const livePresales = useMemo(
     () =>
       simPresale.length
@@ -443,8 +455,8 @@ export function LaunchpadPageLayout({
   // launch pool (real Prisma-backed creators + presales aren't in the
   // fixture/screener universes, so their stars wouldn't list otherwise).
   const watchlistLaunchPool = useMemo(
-    () => [...liveFair, ...livePresales],
-    [liveFair, livePresales]
+    () => [...fairLaunches, ...livePresales],
+    [fairLaunches, livePresales]
   );
   const [createOpen, setCreateOpen] = useState(false);
   // The chain a ?create= deep link asked for (`&chain=robinhood` from
@@ -698,6 +710,9 @@ export function LaunchpadPageLayout({
     (next: LaunchpadTab) => {
       setLiquidityOpen(false);
       if (next === activeTab) return;
+      // A tab-bar exit from Creators is a fresh start next time (Back and
+      // Forward still find their offsets: they never pass through here).
+      if (activeTab === "creator") hubScrollMemory.clear();
       setActiveTab(next);
       setSearchQuery("");
       // Current pathname (== /launchpad on the real page) rather than a
@@ -984,7 +999,7 @@ export function LaunchpadPageLayout({
   // round-19 sim inserts) — the SAME pool the cue grid renders. Against
   // the raw props, clicking a sim-inserted card resolved to null and the
   // dock semi-view never populated.
-  const railSource = isPresaleTab ? livePresales : liveFair;
+  const railSource = isPresaleTab ? livePresales : fairLaunches;
   const railKey = isPresaleTab ? "presale" : "creator";
   const selectedMint = isPresaleTab
     ? selectedByTab.presale
@@ -1017,6 +1032,7 @@ export function LaunchpadPageLayout({
     setPageDock,
     setDockOverride,
     setDockExtended: setDockExtendedUx,
+    setPageDockExtended,
     setHiddenDockModules,
   } = useDockUx();
   // The dock column only mounts at >=1200px (DOCK_MIN_WIDTH_PX) — below that a cue-card click
@@ -1030,6 +1046,11 @@ export function LaunchpadPageLayout({
   const [predictionsV2Market, setPredictionsV2Market] =
     useState<LivePredictionCardData | null>(null);
   const predictionsV2Open = predictionsV2Market != null;
+  // Creators stays a dock tab after becoming the communities hub: /launchpad
+  // is not a dock ROUTE (dock/constants.ts), so this registration is the
+  // only thing that gives the hub the column its Top Communities panel,
+  // no-chat tickets and + Create (Frat) flow open into — /communities had it
+  // from its path.
   const isCueDockTab =
     activeTab === "creator" || activeTab === "presale" || isThesisTab;
   // Full-frame takeovers (?v2= / ?token= / liquidity / create) drop the
@@ -1047,6 +1068,10 @@ export function LaunchpadPageLayout({
   // Creators hides Creator Tokens ("tokens"), Pre-Sales hides
   // Pre-Sales ("presales"). Render-time suppression only (the saved
   // stack is untouched); any other tab restores the module.
+  // Creators keeps hiding "tokens" after becoming the communities hub
+  // (2026-11-23): its cards are those same tokens in the same cue-card
+  // grammar, under a tab still called Creators. Unchanged on purpose —
+  // whether the module should now show there is the founder's call.
   useEffect(() => {
     setHiddenDockModules(
       isThesisTab
@@ -1107,13 +1132,22 @@ export function LaunchpadPageLayout({
     setDexSemiEntry(entry);
   }, []);
 
-  // The token/presale semi-view rides the Q-tab selection (empty until
-  // the first card click; selecting another card swaps the content).
+  // The presale semi-view rides the Pre-Sales selection (empty until the
+  // first card click; selecting another card swaps the content).
+  //
+  // ⚠️ THE CREATORS TAB IS NOT THIS EFFECT'S. Since it became the
+  // communities hub (2026-11-23) it has no cue grid, and the hub ARBITRATES
+  // THE DOCK OVERRIDE ITSELF — its Top Communities panel, no-chat tickets and
+  // + Create flow (CommunitiesView's single dock effect). So on that tab
+  // this effect writes nothing: it re-runs whenever openTokenV2 changes
+  // identity (every tab switch) or the demo switch flips, and React runs a
+  // parent's effects after its children's, so its `null` would land last
+  // and silently wipe whatever the hub had docked.
+  const hubOwnsDock = activeTab === "creator";
   const semiLaunch =
-    (activeTab === "creator" || activeTab === "presale") && !fullTakeover
-      ? selectedLaunch
-      : null;
+    activeTab === "presale" && !fullTakeover ? selectedLaunch : null;
   useEffect(() => {
+    if (hubOwnsDock) return;
     if (!semiLaunch) {
       setDockOverride(null);
       return;
@@ -1139,14 +1173,65 @@ export function LaunchpadPageLayout({
       </div>
     );
     return () => setDockOverride(null);
-  }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride, railKey, demo]);
+  }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride, railKey, demo, hubOwnsDock]);
 
-  /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
-  // liveFair/livePresales = the props plus any round-19 sim inserts
-  // (identical to the props whenever the sim seam is off).
-  const qCards = isPresaleTab ? livePresales : liveFair;
+  /* ── Creators = the communities hub (founder 2026-11-23) ────────── */
+  // The server sends the directory only with a ?tab=creator payload, so the
+  // LAST one received is kept here: a return to the tab paints the hub at
+  // once while the switch's own round trip brings the fresh copy, instead
+  // of the skeleton every time.
+  const [hub, setHub] = useState<CreatorsHub | null>(creatorsHub);
+  useEffect(() => {
+    if (creatorsHub) setHub(creatorsHub);
+  }, [creatorsHub]);
+  // Start the hub's chunk the moment the tab is chosen, in parallel with the
+  // switch's round trip, instead of only once the directory has landed.
+  useEffect(() => {
+    if (activeTab === "creator") void loadCommunitiesView();
+  }, [activeTab]);
+  // THE HUB'S DOCK DEFAULT IS CLOSED (founder 2026-08-18, the /communities
+  // rule: the engagement + Top Communities rail sits in-page while the dock
+  // is shut, and moves into the dock when it is opened). Asserted HERE, the
+  // instant the tab is chosen, rather than by the hub on mount: the hub
+  // mounts only once the directory arrives, so the skeleton would lay out
+  // beside an open 544px dock and the page would jump when it shut. A PAGE
+  // opinion (DockUxContext): the orb outranks it, and leaving the tab hands
+  // the dock back to the session value. Layout effect: settled before paint.
+  useLayoutEffect(() => {
+    if (activeTab !== "creator") return;
+    setPageDockExtended(false);
+    return () => setPageDockExtended(null);
+  }, [activeTab, setPageDockExtended]);
+  // The hub pane's scroll memory (see hubScrollMemory). A CALLBACK ref, so
+  // it runs every time the pane is (re)created — a Back onto the page, the
+  // in-page V2 or Swap closing — without tracking which of those it was.
+  // The first frame may still hold the skeleton or a suspended hub, so it
+  // waits (a second at most) for the list to be tall enough to land on.
+  const restoreHubScroll = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const top = hubScrollMemory.get(window.location.search);
+    if (!top) return;
+    let frames = 0;
+    const land = () => {
+      if (!el.isConnected) return;
+      if (el.scrollHeight - el.clientHeight >= top || ++frames > 60) {
+        el.scrollTop = top;
+        return;
+      }
+      requestAnimationFrame(land);
+    };
+    land();
+  }, []);
+
+  /* ── Q-card grid (Pre-Sale) ─────────────────────────────────────── */
+  // livePresales = the props plus any round-19 sim inserts (identical to
+  // the props whenever the sim seam is off). Creators no longer renders
+  // this grid — nor its round-18 filter bar (Watchlist / New Pairs / Top
+  // Gainers / Big Red / Golden Hour / Agent Tokens / Live) — since the tab
+  // became the communities hub (2026-11-23).
+  const qCards = isPresaleTab ? livePresales : fairLaunches;
   const q = searchQuery.trim().toLowerCase();
-  const searchedQ = q
+  const visibleQ = q
     ? qCards.filter(
         (l) =>
           l.ticker.toLowerCase().includes(q) ||
@@ -1154,66 +1239,8 @@ export function LaunchpadPageLayout({
           l.mint.toLowerCase().includes(q)
       )
     : qCards;
-
-  // ── Creators filter bar (round 18) — the second centered nav under
-  // the carousel on the CREATORS tab only. Contract features come from
-  // the SAME terminalEntryFromLaunch the board uses — REAL flags off the
-  // launch row, nothing hashed (bigRed / gold / goldenHour / tokenizedAgent),
-  // so a token reads identically here and on the board. Watchlist reads
-  // the REAL useLocalFavorites store.
-  const creatorFeatures = useMemo(() => {
-    const m = new Map<
-      string,
-      { bigRed: boolean; gold: boolean; goldenHour: boolean; tokenizedAgent: boolean }
-    >();
-    for (const l of liveFair) {
-      const f = terminalEntryFromLaunch(l, demo).features;
-      m.set(l.mint, {
-        bigRed: f.bigRed,
-        gold: Boolean(f.gold),
-        goldenHour: f.goldenHour,
-        tokenizedAgent: f.tokenizedAgent,
-      });
-    }
-    return m;
-  }, [liveFair, demo]);
+  // The REAL ⭐ store — the top bar's watchlist below reads it.
   const creatorFavorites = useLocalFavorites();
-  const visibleQ = useMemo(() => {
-    if (isPresaleTab || creatorsFilter === "all") return searchedQ;
-    const feat = (mint: string) => creatorFeatures.get(mint);
-    switch (creatorsFilter) {
-      case "watchlist":
-        return searchedQ.filter((l) => creatorFavorites.has(l.mint));
-      case "newpairs":
-        // Newest launches first (pump.fun "New Pairs" order).
-        return [...searchedQ].sort(
-          (a, b) =>
-            new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
-        );
-      case "gainers":
-        return searchedQ
-          .filter((l) => (l.change24h ?? 0) > 0)
-          .sort((a, b) => (b.change24h ?? 0) - (a.change24h ?? 0));
-      case "bigred":
-        return searchedQ.filter((l) => feat(l.mint)?.bigRed);
-      case "golden":
-        // Gold absorbed the legacy Golden Hour card (spec §1.2): a new launch
-        // sets `gold`; a pre-pass row may carry only `goldenHour`. Both are Gold.
-        return searchedQ.filter((l) => feat(l.mint)?.gold || feat(l.mint)?.goldenHour);
-      case "agent":
-        return searchedQ.filter((l) => feat(l.mint)?.tokenizedAgent);
-      case "live":
-        return searchedQ.filter((l) => Boolean(l.isLive));
-      default:
-        return searchedQ;
-    }
-  }, [
-    searchedQ,
-    isPresaleTab,
-    creatorsFilter,
-    creatorFeatures,
-    creatorFavorites,
-  ]);
 
   /* ── Round 24: PLATFORM TOP BAR ─────────────────────────────────
      The shell (AppShell / PreviewShell) owns the ONE SigmaTopBar; the
@@ -1316,9 +1343,9 @@ export function LaunchpadPageLayout({
   const globalSpaceRooms = useMemo(
     () => [
       ...realRooms,
-      ...buildGlobalDemoSpaces([...liveFair, ...livePresales], demo),
+      ...buildGlobalDemoSpaces([...fairLaunches, ...livePresales], demo),
     ],
-    [realRooms, liveFair, livePresales, demo]
+    [realRooms, fairLaunches, livePresales, demo]
   );
   const marketSpaces = useMemo(
     () =>
@@ -1924,6 +1951,61 @@ export function LaunchpadPageLayout({
             </div>
           )}
         </PerpsFitPane>
+      ) : activeTab === "creator" ? (
+        // CREATORS = THE COMMUNITIES HUB (founder 2026-11-23): every token
+        // launch auto-creates a community, so Creators and Communities were
+        // one surface twice. The tab keeps its label and `creator` key and
+        // renders the FULL CommunitiesView /communities used to — listings,
+        // discovery, Frats, Pre-launch, the engagement and Top Communities
+        // rails — in its Terminal-embed mode: the Terminal's own carousel
+        // below stands in for the hub's identical one, the hub's sub-tab
+        // rides ?section= so it never writes over this page's ?tab=, the
+        // top bar's search drives the hub's search, and ⤢ Expand opens the
+        // in-page V2 on this tab. Same frame as Thesis above: the header and
+        // carousel stay pinned while only the hub scrolls.
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+          {header}
+          <TerminalRailAlternator
+            onOpen={openTokenV2}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
+          <div
+            ref={restoreHubScroll}
+            onScroll={(e) =>
+              hubScrollMemory.set(
+                window.location.search,
+                e.currentTarget.scrollTop
+              )
+            }
+            className="min-h-0 flex-1 -mx-4 px-4 overflow-y-auto"
+          >
+            {hub?.ok ? (
+              <Suspense fallback={<CommunitiesSkeleton />}>
+                <CommunitiesView
+                  inTerminal
+                  communities={hub.communities}
+                  grindProjects={hub.grindProjects}
+                  search={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  onOpenTokenV2={openV2ByMint}
+                  // The cached hub paints before this click's router.replace
+                  // lands; its URL mirror waits for the router to say so.
+                  urlReady={urlTabParam === "creator"}
+                />
+              </Suspense>
+            ) : hub ? (
+              // The directory read failed. /communities fell to the app's
+              // error page there; here the rest of the Terminal keeps
+              // working and only this tab says so.
+              <div className="py-16 text-center text-sm text-ink-400">
+                Communities couldn&apos;t load. Refresh to try again.
+              </div>
+            ) : (
+              <CommunitiesSkeleton />
+            )}
+          </div>
+        </div>
       ) : (
         // Fixed-height flex column so the Terminal header + Top
         // Communities carousel stay pinned while ONLY the Q-card grid
@@ -1931,7 +2013,7 @@ export function LaunchpadPageLayout({
         <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
           {/* Round 12: the UNIVERSAL alternating carousel replaces the old
-              standalone Dex Boost rail on Creators / Pre-Sales — the same
+              standalone Dex Boost rail on Pre-Sales — the same
               Trending⇄Boost cycle as every other tab. */}
           {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
               flow the DEX screener uses) — was the classic ?token= view. */}
@@ -1940,27 +2022,14 @@ export function LaunchpadPageLayout({
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
-          {/* Round 18 — Creators-only second nav: centered filter bar
-              directly BELOW the carousel, ABOVE the cue cards, in the
-              DEX screener's sub-tab strip idiom. */}
-          {!isPresaleTab && (
-            <CreatorsFilterBar
-              value={creatorsFilter}
-              onChange={setCreatorsFilter}
-            />
-          )}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {visibleQ.length === 0 ? (
               <div className="py-16 text-center text-sm text-ink-400">
                 {searchQuery
                   ? `No ${isPresaleTab ? "presales" : "launches"} match "${searchQuery}".`
-                  : !isPresaleTab && creatorsFilter !== "all"
-                    ? creatorsFilter === "watchlist"
-                      ? "Nothing starred yet — tap the ☆ on a token to add it."
-                      : "Nothing matches this filter right now."
-                    : isPresaleTab
-                      ? "No active presales. Be the first to start one."
-                      : "No launches yet. Be the first to launch one."}
+                  : isPresaleTab
+                    ? "No active presales. Be the first to start one."
+                    : "No launches yet. Be the first to launch one."}
               </div>
             ) : (
               // The LOCKED cue-card grid (V15 grammar) — replaces the old
@@ -2427,201 +2496,6 @@ function synthesizeSimMarket(
     topTraders: [],
     recentActivity: [],
   };
-}
-
-/* ── Creators filter bar (round 18) ──────────────────────────────
- * The Creators tab's SECOND centered nav — directly below the carousel,
- * above the cue-card grid. Visual recipe = the DEX screener's sub-tab
- * strip (rounded-xl ink plate + the green active pill buttons), adapted
- * rather than re-invented. "All" is the default (= the unfiltered
- * grid); "More" is a placeholder dropdown (no extra filters exist yet). */
-
-type CreatorsFilter =
-  | "all"
-  | "watchlist"
-  | "newpairs"
-  | "gainers"
-  | "bigred"
-  | "golden"
-  | "agent"
-  | "live"
-  | "more";
-
-const CREATORS_FILTERS: {
-  key: Exclude<CreatorsFilter, "more" | "all">;
-  label: string;
-  icon: React.ReactNode;
-}[] = [
-  { key: "watchlist", label: "Watchlist", icon: <Star size={13} /> },
-  { key: "newpairs", label: "New Pairs", icon: <Sparkles size={13} /> },
-  { key: "gainers", label: "Top Gainers", icon: <TrendingUp size={13} /> },
-  { key: "bigred", label: "Big Red", icon: <Target size={13} /> },
-  { key: "golden", label: "Golden Hour", icon: <AlarmClock size={13} /> },
-  { key: "agent", label: "Agent Tokens", icon: <Bot size={13} /> },
-  { key: "live", label: "Live", icon: <Radio size={13} /> },
-];
-
-/** Screener-strip button — the exact DexScreener sub-tab recipe
- *  (green active pill, uppercase 11px, raise on hover). */
-function CreatorsFilterButton({
-  label,
-  icon,
-  active,
-  onClick,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={active}
-      onClick={onClick}
-      className={cn(
-        "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 transition-all duration-200 ease-out active:scale-[0.96]",
-        active
-          ? "bg-green-500 text-black -translate-y-[3px] scale-[1.04]"
-          : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10"
-      )}
-    >
-      {icon}
-      {label}
-    </button>
-  );
-}
-
-function CreatorsFilterBar({
-  value,
-  onChange,
-}: {
-  value: CreatorsFilter;
-  onChange: (f: CreatorsFilter) => void;
-}) {
-  // "More" — placeholder dropdown (flagged non-functional: no further
-  // filters exist yet; it never changes the grid).
-  const [moreOpen, setMoreOpen] = useState(false);
-  // Portal anchoring for that dropdown — see the panel's own comment below.
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  const moreRef = useRef<HTMLDivElement | null>(null);
-  const [morePos, setMorePos] = useState<{ top: number; right: number } | null>(
-    null
-  );
-  useEffect(() => {
-    if (!moreOpen) return;
-    const place = () => {
-      const r = moreRef.current?.getBoundingClientRect();
-      // clientWidth, NOT innerWidth: a `right` offset on a fixed box resolves
-      // against the initial containing block, which excludes a classic
-      // scrollbar. innerWidth includes it, and the panel lands that many px
-      // (6 here) left of the trigger it is supposed to be flush with.
-      if (r)
-        setMorePos({
-          top: r.bottom + 8,
-          right: document.documentElement.clientWidth - r.right,
-        });
-    };
-    place();
-    // Viewport-anchored, so close (don't chase) whenever the anchor moves —
-    // including a horizontal scroll of the strip the trigger lives in.
-    const close = () => setMoreOpen(false);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMoreOpen(false);
-    };
-    window.addEventListener("scroll", close, { capture: true, passive: true });
-    window.addEventListener("resize", close);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("scroll", close, { capture: true });
-      window.removeEventListener("resize", close);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [moreOpen]);
-  return (
-    // Same overflow guard as the Terminal tab tray above — this chip row is
-    // ~809px against the same ~569px column, so it spilled ~120px past BOTH
-    // sides and (at z-30, over a z-index:auto dock <aside>) painted over the
-    // left sidebar and the Docking Station's cards. The scroller shrink-wraps:
-    // centered and untouched wherever the column can hold all nine chips,
-    // clipped + horizontally scrollable where it can't.
-    <div className="relative z-30 mt-1 mb-2 flex shrink-0 justify-center">
-      <div className="flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]">
-        <div
-          role="tablist"
-          aria-label="Creator token filters"
-          // shrink-0 (same as the Terminal tab tray): as a flex item of the
-          // scroller this tray defaults to shrink:1 + min-width:auto, so it
-          // squeezed to MIN-CONTENT rather than scrolling — which broke
-          // "New Pairs" / "Top Gainers" / "Golden Hour" / "Agent Tokens" onto
-          // two lines inside their h-8 pills. Natural width + scroll instead.
-          className="inline-flex shrink-0 gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
-          data-testid="creators-filter-bar"
-        >
-          <CreatorsFilterButton
-            label="All"
-            icon={<LayoutGrid size={13} />}
-            active={value === "all"}
-            onClick={() => onChange("all")}
-          />
-          {CREATORS_FILTERS.map((f) => (
-            <CreatorsFilterButton
-              key={f.key}
-              label={f.label}
-              icon={f.icon}
-              active={value === f.key}
-              onClick={() => onChange(f.key)}
-            />
-          ))}
-          <div className="relative" ref={moreRef}>
-            <CreatorsFilterButton
-              label="More"
-              // Round 22: vertical dots (was horizontal).
-              icon={<EllipsisVertical size={13} />}
-              active={moreOpen}
-              onClick={() => setMoreOpen((o) => !o)}
-            />
-          </div>
-        </div>
-      </div>
-      {/* The panel PORTALS to <body> (fixed, z-[210] — ItemActionsMenu's
-          recipe) instead of sitting absolute inside the row. It has to: the
-          overflow guard above makes the strip a scroll container, and
-          overflow-x:auto forces overflow-y to auto, so an in-flow popover
-          hanging 8px BELOW a 42px-tall strip would be clipped to nothing.
-          z-[210] clears the shell bar (z-50) and this row (z-30); the z-[209]
-          click-away sheet sits directly under it. */}
-      {mounted &&
-        moreOpen &&
-        morePos &&
-        createPortal(
-          <>
-            <button
-              type="button"
-              aria-hidden
-              tabIndex={-1}
-              onClick={() => setMoreOpen(false)}
-              className="fixed inset-0 z-[209] cursor-default"
-            />
-            <div
-              className="fixed z-[210] w-[210px] rounded-xl border border-ink-600 bg-ink-800 p-3 shadow-2xl"
-              style={{ top: morePos.top, right: morePos.right }}
-            >
-              <div className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
-                More filters
-              </div>
-              <p className="mt-1.5 text-[11.5px] leading-snug text-ink-400">
-                Additional filters land here as the screener grows —
-                nothing extra yet.
-              </p>
-            </div>
-          </>,
-          document.body
-        )}
-    </div>
-  );
 }
 
 /* ── Top-rail category dropdown ──────────────────────────────────

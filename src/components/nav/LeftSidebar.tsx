@@ -91,7 +91,6 @@ import { useCalloutLeaderboardLauncher } from "@/components/callouts/CalloutLead
 import {
   Home,
   User,
-  Users,
   Bookmark,
   Mic,
   PenSquare,
@@ -470,24 +469,29 @@ export function LeftSidebar({
 
   // Nav order intentionally curated for scalability — identity
   // surfaces (For You / Notifications / Profile) at the top, then the
-  // social surface (Live), then the crypto/wallet block
-  // (Sigma DEX → Portfolio), then communication (Direct
-  // Messages), then content & community (Marketplace / Communities /
-  // Clips), with MAXX AI pinned at the BOTTOM of the scrolling list.
+  // social surface (Live), then the crypto block (DEX → Marketplace),
+  // then communication (Direct Messages), then Dashboard, with MAXX AI
+  // pinned at the BOTTOM of the scrolling list.
   // Settings was pulled OUT of this list entirely — it now lives as a
   // small green gear in the bottom-right of the footer (see
   // SettingsGearMenu).
+  //
+  // ⚠️ NO COMMUNITIES ROW (founder 2026-11-23). Every token launch
+  // auto-creates a community, so Communities and the DEX's Creators tab
+  // were one surface twice: the whole Communities hub now renders INSIDE
+  // DEX → Creators (/launchpad?tab=creator), and /communities 307s there.
+  // The mobile drawer dropped the row with this one.
   //
   // ⚠️ MAXX AI IS NOT A ROW IN THIS ARRAY. It opens a surface (dock or
   // modal) rather than navigating, so it cannot use the Link-based render
   // path this array feeds — it is a <button> rendered conditionally inside
   // the loop below. Founder 2026-10-09 moved it from under /streams to the
-  // very bottom of the nav: BELOW Communities, ABOVE the footer's Create
-  // button. Because it is JSX and not data, "moving" it meant relocating
-  // the render gate (`item.href === "/streams"` → `"/communities"`, and
-  // since 2026-10-23 → `"/portfolio"`), not reordering anything here.
-  // /portfolio (Dashboard) is the LAST entry below, which is what puts the
-  // button at the foot of the list, under Dashboard, under Communities.
+  // very bottom of the nav, ABOVE the footer's Create button. Because it
+  // is JSX and not data, "moving" it meant relocating the render gate
+  // (`item.href === "/streams"` → `"/communities"`, and since 2026-10-23 →
+  // `"/portfolio"`), not reordering anything here. /portfolio (Dashboard) is
+  // the LAST entry below, which is what puts the button at the foot of the
+  // list, under Dashboard.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
     {
@@ -505,7 +509,7 @@ export function LeftSidebar({
     //   • /launchpad hosts both Fair Launch and Sigma Presale.
     //     DEX trading now lives INSIDE the Sigma Terminal.
     //   • /portfolio (Dashboard) used to sit directly below it; since
-    //     2026-10-23 it is the last row, between Communities and MAXX AI.
+    //     2026-10-23 it is the last row, directly above MAXX AI.
     // "Sigma DEX" (was "Trenches", founder 2026-10-09) — the unified
     // token creation + discovery destination. Label and href both come
     // from the SIGMA_DEX_NAV constant above so the mobile drawer cannot
@@ -535,9 +539,10 @@ export function LeftSidebar({
       icon: MessageCircle,
       showUnreadMessages: true,
     },
-    { href: "/communities", label: "Communities", icon: Users },
     // ⚠️ LAST ROW (founder 2026-10-23, beta item 5: "Left nav order:
-    // dashboards between communities and Max AI"). The MAXX AI button is
+    // dashboards between communities and Max AI"; the Communities row above
+    // it was removed 2026-11-23 — see the note on this array). The MAXX AI
+    // button is
     // rendered conditionally after THIS entry in the loop below, which is
     // what pins it to the bottom of the nav. Adding a row after /portfolio
     // would silently push MAXX AI up out of the position the founder asked
@@ -824,8 +829,10 @@ export function LeftSidebar({
                     Dashboard row) — the last entry in `items` — so it
                     renders below Dashboard and above the footer's Create
                     button. Founder 2026-10-23 (beta item 5): Dashboard sits
-                    between Communities and MAXX AI; before that the gate was
-                    "/communities" (2026-10-09) and "/streams" before that.
+                    directly above MAXX AI (the Communities row that preceded
+                    Dashboard was removed 2026-11-23); before that the gate
+                    was "/communities" (2026-10-09) and "/streams" before
+                    that.
                     Moving it is a gate change, because this is JSX and not a
                     row in the array.
 

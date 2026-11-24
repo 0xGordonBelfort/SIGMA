@@ -1,10 +1,16 @@
-// Instant fallback for /communities while the server loads the directory, so
-// the sidebar click commits immediately instead of freezing the prior page
-// (same rationale as diamonds/streams loading.tsx). Chrome mirrors the shipped
-// CommunitiesView (segmented Communities | Frats tabs + Create CTA, the
-// PageRailAlternator strip, ALL COMMUNITIES head + gate/search/sort controls,
-// the fixed-ceiling card grid + right-rail Top Communities panel) to avoid
-// layout shift. Pure presentational JSX.
+// Placeholder for the DEX's Creators tab while its communities hub loads
+// (founder 2026-11-23 — Creators IS the communities hub now). Moved here from
+// the retired /communities route's loading.tsx when that route became a
+// redirect: the tab paints this the instant it is clicked, because the
+// directory arrives with the tab switch's own server round trip.
+//
+// Chrome mirrors CommunitiesView in its Terminal-embed mode, top to bottom:
+// the Communities | Frats | Pre-launch pills + Create CTA, the ALL COMMUNITIES
+// head + gate/search/sort controls, the card grid + right-rail Top Communities
+// panel. NO carousel block: in the Terminal the tab's own Trending ⇄ Dex Boost
+// rail sits above this and stays mounted. Pure presentational JSX.
+
+import { TOP_ROW_MARGIN } from "./topRow";
 
 function CardSkeleton() {
   // Mirrors CommunityGridCard's vertical rhythm: 1:1 art, title row, ticker
@@ -32,31 +38,24 @@ function CardSkeleton() {
   );
 }
 
-export default function CommunitiesLoading() {
+export function CommunitiesSkeleton() {
   return (
-    <div className="animate-pulse">
-      {/* Page tabs (Communities | Frats) + Create CTA */}
-      <div className="mt-6 flex flex-wrap items-center gap-3">
+    <div className="animate-pulse" aria-busy="true" aria-label="Loading communities">
+      {/* Page tabs (Communities | Frats | Pre-launch) + Create CTA */}
+      <div
+        className={`${TOP_ROW_MARGIN.inTerminal} flex flex-wrap items-center gap-3`}
+      >
         <div className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1">
           <div className="h-9 w-32 rounded-xl bg-ink-700" />
           <div className="h-9 w-24 rounded-xl bg-ink-800" />
+          <div className="h-9 w-28 rounded-xl bg-ink-800" />
         </div>
         <span className="flex-1" />
         <div className="h-10 w-28 shrink-0 rounded-xl bg-ink-800" />
       </div>
 
-      {/* Trending ⇄ Dex Boost carousel (PageRailAlternator: own header +
-          the 196px rail slot). */}
-      <div className="mt-5">
-        <div className="mb-1.5 flex items-center gap-2 px-1">
-          <div className="h-5 w-5 rounded-md bg-ink-800" />
-          <div className="h-3 w-32 rounded-full bg-ink-800" />
-        </div>
-        <div className="h-[196px] rounded-xl bg-ink-800/50" />
-      </div>
-
-      {/* Below the full-bleed carousel everything breathes with side
-          cushion (the shipped page's px wrapper). */}
+      {/* Everything below the tabs breathes with side cushion (the shipped
+          page's px wrapper). */}
       <div className="px-1 sm:px-6 min-[1440px]:px-10">
         {/* ALL COMMUNITIES head */}
         <div className="mb-3.5 mt-5 flex items-center gap-2.5">
