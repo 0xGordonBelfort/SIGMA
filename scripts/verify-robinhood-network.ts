@@ -162,14 +162,18 @@ console.log("\n── 4. One table, two networks: the record route stamps evmCha
   // 2026-10-17.md §3.5a) reads MarketingCampaign, which the scan above does
   // not walk — so it is pinned by name: its campaign read is Solana-only (the
   // registration refuses every other chain), it reads no launch or community
-  // of its own, and the /communities page hands it the directory discovery
-  // already filtered — so every card it lists came through the scan above.
+  // of its own, and the hub loader hands it the directory discovery already
+  // filtered — so every card it lists came through the scan above. That
+  // loader was the /communities page until 2026-11-23, when the hub folded
+  // into the DEX's Creators tab and the page became a redirect; the same two
+  // lines moved verbatim to src/lib/communities/creatorsHub.ts, which
+  // /launchpad?tab=creator calls.
   // The cards its campaigns need beyond the directory's 200 newest come from
   // discovery too (getCommunityCardsByMint, 2026-10-17), the second
   // community.findMany site the floor above counts — still through the scan.
   {
     const pl = strip(readFileSync(path.join(ROOT, "src/lib/grind/preLaunch.ts"), "utf8"));
-    const page = strip(readFileSync(path.join(ROOT, "src/app/(app)/communities/page.tsx"), "utf8"));
+    const page = strip(readFileSync(path.join(ROOT, "src/lib/communities/creatorsHub.ts"), "utf8"));
     check(
       /marketingCampaign\.findMany\(\{\s*where:\s*\{\s*chain:\s*"solana",/.test(pl) &&
         !/\b(tokenLaunch|community|communityMembership)\.find(Many|First|Unique)\(/.test(pl),
@@ -177,7 +181,7 @@ console.log("\n── 4. One table, two networks: the record route stamps evmCha
     );
     check(
       /getPreLaunchProjects\(communities\)/.test(page) && /const communities = await getCommunities\(demo\)/.test(page),
-      "  └ and /communities builds its cards from discovery's network-filtered directory (getPreLaunchProjects(communities))"
+      "  └ and the communities hub (the DEX's Creators tab) builds its cards from discovery's network-filtered directory (getPreLaunchProjects(communities))"
     );
     check(
       /import \{[^}]*\bgetCommunityCardsByMint\b[^}]*\} from "@\/lib\/communities\/discovery"/.test(pl) &&

@@ -4,10 +4,9 @@
 // the Sigma logo in the mobile top bar is tapped and mirrors the
 // desktop LeftSidebar's nav:
 //
-//   For You · Notifications · Profile · Live · Sigma DEX ·
-//   Portfolio · Marketplace (/diamonds) · Bag Work · Predictions ·
-//   Clips · Communities · MAXX AI · Organizations · Settings ·
-//   <AccountSwitcherFooter>
+//   For You · Notifications · Profile · Live · DEX ·
+//   Marketplace (/diamonds) · Thesis Markets · Clips · Dashboard ·
+//   MAXX AI · Organizations · Settings · <AccountSwitcherFooter>
 //
 // ⚠️ THIS LIST IS A HAND-MIRROR OF LeftSidebar's, NOT A SHARED ONE.
 // Every label/order change is two edits, and a change that lands in only
@@ -52,7 +51,6 @@ const maxChunk = maxSurface.warm;
 import {
   Home,
   User,
-  Users,
   Bookmark,
   Mic,
   PenSquare,
@@ -153,7 +151,7 @@ export function MobileNavDrawer({
   const unread = useUnreadNotifications();
   const asideRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  // MAXX AI modal — opened from the dedicated nav row below Communities.
+  // MAXX AI modal — opened from the dedicated nav row below Dashboard.
   // Closing the drawer is fine; the modal portals to <body> and
   // stays mounted independently.
   const [maxOpen, setMaxOpen] = useState(false);
@@ -281,13 +279,13 @@ export function MobileNavDrawer({
 
   // Nav order mirrors the desktop LeftSidebar: identity
   // (For You / Notifications / Profile) → social (Live)
-  // → crypto/earning block (Sigma DEX → Portfolio → Marketplace →
-  // Bag Work, same order + destinations as desktop) → content &
-  // community (Predictions / Clips / Communities) → MAXX AI →
-  // Organizations / Settings. Deliberate
-  // divergences: desktop's Clips row opens the TikTok-style reel modal
-  // (ClipsReelModal — `hidden lg:flex`, desktop-only), so on mobile
-  // Clips stays a route to the /clips page until a mobile reel exists;
+  // → crypto block (DEX → Marketplace, same order + destinations as
+  // desktop) → content (Thesis Markets / Clips) → Dashboard → MAXX AI →
+  // Organizations / Settings. No Communities row (founder 2026-11-23): the
+  // hub lives inside DEX → Creators now, and the desktop rail dropped it
+  // too. Deliberate divergences: desktop's Clips row opens the TikTok-style
+  // reel modal (ClipsReelModal — `hidden lg:flex`, desktop-only), so on
+  // mobile Clips stays a route to the /clips page until a mobile reel exists;
   // and Predictions / Organizations / Settings keep top-level rows here
   // because desktop reaches them via footer tiles / the Terminal, which
   // the drawer doesn't have.
@@ -295,18 +293,19 @@ export function MobileNavDrawer({
   // ⚠️ MAXX AI IS NOT A ROW IN THIS ARRAY — it opens a modal rather than
   // navigating, so it is a <button> rendered conditionally inside the loop
   // below. Founder 2026-10-09 moved it from under /streams to the BOTTOM of
-  // the nav: "below Communities, above Create".
+  // the nav: "below Communities, above Create" (Dashboard has sat between
+  // since 2026-10-23, and the Communities row is gone since 2026-11-23).
   //
   // WHAT "ABOVE CREATE" MEANS HERE. The drawer has no Create button — that
-  // lives in the desktop rail's footer. The rows that FOLLOW Communities in
+  // lives in the desktop rail's footer. The rows that FOLLOW Dashboard in
   // this list, Organizations and Settings, are the drawer's stand-ins for the
   // desktop footer's tile cluster (see the divergence note above), so on this
   // surface the footer-equivalent band begins at /orgs. The faithful mirror
-  // of "below Communities, above the footer" is therefore AFTER /communities
-  // and BEFORE /orgs — gated on "/communities" in the loop, the same gate the
-  // desktop rail uses. Appending MAXX AI after Settings would have put it
-  // below mobile's footer stand-ins, which is not the position it holds on
-  // desktop.
+  // of "at the foot of the nav, above the footer" is therefore AFTER
+  // /portfolio and BEFORE /orgs — gated on "/portfolio" in the loop, the same
+  // gate the desktop rail uses. Appending MAXX AI after Settings would have
+  // put it below mobile's footer stand-ins, which is not the position it
+  // holds on desktop.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
     {
@@ -351,11 +350,11 @@ export function MobileNavDrawer({
       label: "Thesis Markets",
       icon: TrendingUp,
     },
-    // Content + community.
+    // Content.
     { href: "/clips", label: "Clips", icon: Film },
-    { href: "/communities", label: "Communities", icon: Users },
-    // Dashboard sits between Communities and MAXX AI (founder 2026-10-23,
-    // beta item 5), mirroring the desktop rail.
+    // Dashboard sits directly above MAXX AI (founder 2026-10-23, beta item
+    // 5), mirroring the desktop rail. The Communities row that preceded it
+    // was removed 2026-11-23: the hub lives in Sigma DEX → Creators.
     // ⚠️ The MAXX AI button renders conditionally after THIS entry in the
     // loop below, which is what places it between Dashboard and the
     // Organizations/Settings footer stand-ins. Inserting a row directly
@@ -581,13 +580,14 @@ export function MobileNavDrawer({
                   </Link>
                   )}
                   {/* ── MAXX AI ──────────────────────────────────────
-                      Opens the chat modal in place. Gated on
-                      /communities (was /streams) so this drawer mirrors
-                      the desktop rail's new bottom-of-nav position —
-                      below Communities, above the Organizations/Settings
-                      footer stand-ins. See the array comment above for
-                      why that is the faithful mobile reading of "above
-                      Create" on a surface with no Create button. */}
+                      Opens the chat modal in place. Gated on /portfolio
+                      (was /communities, and /streams before that) so this
+                      drawer mirrors the desktop rail's bottom-of-nav
+                      position — below Dashboard, above the
+                      Organizations/Settings footer stand-ins. See the array
+                      comment above for why that is the faithful mobile
+                      reading of "above Create" on a surface with no Create
+                      button. */}
                   {item.href === "/portfolio" && (
                     <button
                       type="button"

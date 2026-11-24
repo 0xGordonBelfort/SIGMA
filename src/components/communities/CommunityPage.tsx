@@ -1204,8 +1204,10 @@ export function CommunityPage({
       {/* lg:pr-12 clears the fixed Max orb (top-[60px] right-3) that
           floats over this band on desktop. */}
       <header className="mx-3 mt-2 flex h-[60px] shrink-0 items-center gap-3 rounded-2xl border border-ink-700/70 bg-ink-900/85 px-3 backdrop-blur-md lg:pr-12">
+        {/* Back to the directory — the DEX's Creators tab since the
+            Communities page folded into it (founder 2026-11-23). */}
         <Link
-          href="/communities"
+          href="/launchpad?tab=creator"
           aria-label="All communities"
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-300 transition hover:bg-white/10 hover:text-white"
         >

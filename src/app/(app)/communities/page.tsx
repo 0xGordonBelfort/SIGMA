@@ -1,34 +1,53 @@
-import { getCommunities } from "@/lib/communities/discovery";
-import { getPreLaunchProjects } from "@/lib/grind/preLaunch";
-import { CommunitiesView } from "@/components/communities/CommunitiesView";
-import { getDemoMode } from "@/lib/demoModeServer";
-
-export const dynamic = "force-dynamic";
-
-// Communities discovery (/communities) — the directory users reach from the
-// left-nav "Communities" item. Thin server shell: loads every community and
-// hands them to the client CommunitiesView (search / filter / sort / cards
-// linking to /c/[mint]).
+// /communities — RETIRED AS A PAGE (founder 2026-11-23): every token launch
+// auto-creates a community, so the standalone Communities page and the DEX's
+// Creators tab were the same surface twice. The full hub (listings, discovery,
+// Frats, Pre-launch) now renders inside the Creators tab, and the left nav's
+// Communities row is gone.
 //
-// THE PRE-LAUNCH TAB IS REAL (2026-10-17, docs/pre-launch-marketing-
-// 2026-10-17.md §3.5a): the campaigns the composer's pre-launch marketing
-// step registers, read by src/lib/grind/preLaunch.ts. REAL ROWS ALWAYS WIN,
-// the rule discovery's directory keeps: one real campaign means the tab shows
-// real campaigns only, and only an empty read hands the tab nothing — where
-// CommunitiesView stands the demo fixture in for a viewer whose demo switch
-// is on (switch off: the honest empty state). Fixture rows and real rows
-// never share the grid. The reader answers [] rather than throwing, so the
-// tab can never take this page down.
-export default async function CommunitiesPage() {
-  const demo = await getDemoMode();
-  const communities = await getCommunities(demo);
-  // Each project renders as ITS card from this same directory — the
-  // identical community card, not a lookalike (founder 2026-10-15).
-  const preLaunch = await getPreLaunchProjects(communities);
-  return (
-    <CommunitiesView
-      communities={communities}
-      grindProjects={preLaunch.length > 0 ? preLaunch : undefined}
-    />
-  );
+// The hub's data is loaded by the launchpad page through
+// src/lib/communities/creatorsHub.ts — the loader this page used to run.
+//
+// ⚠️ A REDIRECT, NOT A 404, AND NOT A 308 — the /bag-work recipe. Room back
+// arrows, the Frats board links and shared links all point here; a 404 would
+// break every one of them. `redirect` sends a 307: `permanentRedirect`'s 308
+// is cached by browsers indefinitely and could not be walked back if this
+// move is ever reversed.
+//
+// THE QUERY RIDES ALONG. The hub's own page tab was ?tab= here, but on the DEX
+// ?tab= names the DEX's tab, so it travels as ?section= (frats / prelaunch;
+// the legacy ?tab=syndicates still means frats). Every other param — the
+// grid's q / gate / sort, the X-connect return's x / x_reason — goes through
+// unchanged for the hub to read.
+//
+// loading.tsx was DELETED alongside this (its skeleton moved to
+// src/components/communities/CommunitiesSkeleton.tsx, which the tab paints
+// while the directory loads): a redirect-only page does no async work, so
+// Next would have flashed the full grid skeleton and then bounced.
+//
+// The legacy /communities/[mint] route (→ /c/[mint]) is a separate segment
+// and is untouched by this.
+import { redirect } from "next/navigation";
+
+export default async function CommunitiesPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = await searchParams;
+  const next = new URLSearchParams({ tab: "creator" });
+  const legacyTab = typeof sp.tab === "string" ? sp.tab : "";
+  const section =
+    legacyTab === "frats" || legacyTab === "syndicates"
+      ? "frats"
+      : legacyTab === "prelaunch"
+        ? "prelaunch"
+        : null;
+  if (section) next.set("section", section);
+  for (const [key, value] of Object.entries(sp)) {
+    // `tab` was translated above; `section` would collide with it.
+    if (key === "tab" || key === "section") continue;
+    const v = Array.isArray(value) ? value[0] : value;
+    if (typeof v === "string" && v !== "") next.set(key, v);
+  }
+  redirect(`/launchpad?${next.toString()}`);
 }

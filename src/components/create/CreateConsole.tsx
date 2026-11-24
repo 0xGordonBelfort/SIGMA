@@ -3661,8 +3661,8 @@ function MarketingBoltOn({
               </span>{" "}
               in their posts — the hashtag you choose above is what we search
               on. The feed is pulled every 24 hours and distilled into the
-              leaderboard on the communities page, and that leaderboard is what
-              each wallet&rsquo;s share of the allocation is drawn from.
+              leaderboard on the DEX&rsquo;s Creators tab, and that leaderboard is
+              what each wallet&rsquo;s share of the allocation is drawn from.
             </p>
           </div>
 

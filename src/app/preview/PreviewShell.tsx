@@ -730,8 +730,11 @@ export function PreviewShell({
   const go = useCallback(
     (nextView: PreviewView, nextForce: GoLiveForce) => {
       // Start from the live URL, not the useSearchParams snapshot — views
-      // mirror their own state into the URL via history.replaceState (e.g.
-      // CommunitiesView's ?tab=), which the router hook never observes.
+      // mirror their own state into the URL via history.replaceState, and a
+      // call that passes Next's own history state (DashboardView's does) is
+      // never observed by the router hook. (CommunitiesView passes null since
+      // 2026-11-23, so its ?tab= does reach the router; the live URL is right
+      // either way.)
       const sp = new URLSearchParams(window.location.search);
       sp.set("view", nextView);
       if (nextForce) {

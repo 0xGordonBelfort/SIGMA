@@ -54,6 +54,16 @@ import {
   ShellTopBar,
   TopBarProvider,
 } from "@/components/chrome/TopBarContext";
+import { PREVIEW_COMMUNITIES } from "@/app/preview/communitiesFixture";
+import type { CreatorsHub } from "@/lib/communities/creatorsHub";
+
+// The Creators tab is the communities hub (founder 2026-11-23). This review
+// route feeds it the /preview fixture directory, the same way it feeds the
+// board fixture columns — module-level, so the hub prop keeps one identity.
+const PREVIEW_CREATORS_HUB: CreatorsHub = {
+  ok: true,
+  communities: PREVIEW_COMMUNITIES,
+};
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -217,6 +227,7 @@ export function TrenchesPreviewClient({
                 // Round 19: exercise the conveyor FLIP — a mock item
                 // slides into the active cue grid every ~8–15s.
                 simulateLiveInserts
+                creatorsHub={PREVIEW_CREATORS_HUB}
               />
             </Suspense>
           </PreviewShell>

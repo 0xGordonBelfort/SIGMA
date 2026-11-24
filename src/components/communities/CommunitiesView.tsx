@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Coins, Hash, Heart, Lock, Plus, Search, Swords, Users } from "lucide-react";
@@ -10,6 +17,7 @@ import { formatCount } from "@/lib/streams/format";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { CARD_GRID_CLASS, CARD_GRID_HOST_CLASS } from "./cardGrid";
+import { TOP_ROW_MARGIN } from "./topRow";
 import { RAIL_LIST_CLASS, RAIL_ROW_CLASS } from "./railChrome";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
@@ -53,7 +61,13 @@ import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { CommunityMenu } from "./CommunityMenu";
 import type { HeartTapRects } from "./CommunityReactions";
 
-// Communities discovery (/communities) — the current unified-hub layout:
+// Communities discovery — the DEX's CREATORS TAB since 2026-11-23 (founder:
+// every launch auto-creates a community, so Creators and Communities were one
+// surface twice). /launchpad?tab=creator mounts this view with `inTerminal`;
+// /communities redirects there and no longer has a left-nav row. The dev
+// /preview shell still mounts it as the standalone page it was.
+//
+// The current unified-hub layout:
 // segmented Communities | Frats page tabs + the always-visible Create CTA
 // (chrome comes from the shell-level SigmaTopBar, not a page top bar), the
 // platform-standard PageRailAlternator Trending ⇄ Dex Boost carousel above
@@ -72,6 +86,12 @@ import type { HeartTapRects } from "./CommunityReactions";
 // which case the click opens the token's semi-expanded trading view: in the
 // Docking Station where one exists, in its modal seat everywhere else. Only
 // creator avatars/@handles route to /profile.
+
+/** Layout effects never run during SSR, and React warns when one is mounted
+ *  there — the standard isomorphic guard (DiamondsView's, for the same
+ *  reason: the dock's default must land before the first painted frame). */
+const useIsoLayoutEffect =
+  typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
@@ -147,9 +167,11 @@ function parsePageTab(v: string | null): PageTab {
 
    STATUS, 2026-10-17 — CONVERGED (docs/pre-launch-marketing-2026-10-17.md
    §3.5a). The tab lists the REAL campaigns the composer's pre-launch
-   marketing step registers: the communities page passes them as
-   `grindProjects` (lib/grind/preLaunch.ts — hashtag campaigns, Open or
-   Whitelist, window open). X OAuth exists (the XConnectModal round trip) and
+   marketing step registers: the host passes them as `grindProjects`
+   (lib/grind/preLaunch.ts — hashtag campaigns, Open or Whitelist, window
+   open), read through lib/communities/creatorsHub.ts since 2026-11-23
+   (the DEX's Creators tab; the /communities page that used to pass them is
+   a redirect now). X OAuth exists (the XConnectModal round trip) and
    the peek and the board carry its control. Until credits land the real
    boards are honestly empty; the threshold meter is the chain's count. Do
    not wire demo data into a real row to make it look populated: a
@@ -178,6 +200,11 @@ export function CommunitiesView({
   railColumns,
   syndicates,
   grindProjects,
+  inTerminal = false,
+  search,
+  onSearchChange,
+  onOpenTokenV2,
+  urlReady = true,
 }: {
   communities: CommunityCardVM[];
   /** Optional host-supplied board columns for the trending carousel below.
@@ -198,6 +225,42 @@ export function CommunitiesView({
    *  fixture row (`sample`) wears the preview chip. The dev-only /preview
    *  route passes the fixture directly. */
   grindProjects?: GrindProjectVM[];
+  /** TERMINAL-EMBED MODE — set only when the DEX's Creators tab mounts this
+   *  hub (founder 2026-11-23: every launch auto-creates a community, so the
+   *  Creators tab now renders this whole view and /communities redirects
+   *  there). The Thesis tab's `wide` embed is the precedent. It changes
+   *  exactly what the host page already owns, and nothing else:
+   *    • NO PageRailAlternator — the Terminal mounts the identical
+   *      Trending ⇄ Dex Boost rail right above this, so a second would stack
+   *      the same carousel twice;
+   *    • the page tab rides `?section=` instead of `?tab=` — the Terminal's
+   *      own tab lives in ?tab=, and this view's writer deleting it (the
+   *      default tab) or overwriting it (?tab=frats) sent every reload,
+   *      share and Back to the DEX tab;
+   *    • the first row's top margin, which sits under the Terminal's
+   *      carousel rather than the shell bar;
+   *    • the dock's closed-by-default, which the host asserts the moment
+   *      its tab is chosen (this view mounts later, once data lands).
+   *  Absent (the dev /preview mount), the view is exactly the standalone
+   *  page it was. */
+  inTerminal?: boolean;
+  /** Host-owned search text (the Terminal's top-bar search). Given, the
+   *  grid's search box and the top bar edit ONE query; absent, the box keeps
+   *  its own state. */
+  search?: string;
+  onSearchChange?: (value: string) => void;
+  /** Host route to a token's full in-page V2 (⤢ Expand, or a card whose
+   *  token cannot be resolved). The Terminal passes its own opener so the
+   *  view stays on the Creators tab; absent, it navigates to the DEX tab's
+   *  ?v2= as before. */
+  onOpenTokenV2?: (mint: string) => void;
+  /** False while the host's own navigation onto this view is still in
+   *  flight. The DEX paints its cached hub the instant Creators is clicked,
+   *  before the router has moved to ?tab=creator; a URL write in that window
+   *  would be overwritten when the navigation lands, and the section picked
+   *  meanwhile would snap back. The mirror below holds its writes until this
+   *  turns true, then writes the current state once. Default true. */
+  urlReady?: boolean;
 }) {
   // ── Search / filter / sort, MIRRORED IN THE URL ──────────────────────
   // These three were plain useState with nothing behind them, so leaving
@@ -207,32 +270,58 @@ export function CommunitiesView({
   // mid-page inside a DIFFERENT, longer list than the one they left.
   //
   // Reading the initial value from the query string (and writing it back)
-  // makes Back restore the same list the offset was measured against. The
+  // makes Back restore the same list the offset was measured against. (In
+  // the DEX's Creators tab the list scrolls in the tab's own pane, not the
+  // window; the host keeps and restores that pane's offset itself.) The
   // writes go through history.replaceState rather than router.replace on
-  // purpose: /communities is `force-dynamic`, so a router navigation per
+  // purpose: the host page is `force-dynamic`, so a router navigation per
   // keystroke would re-run getCommunities() on the server every letter.
-  // Next syncs the native call into useSearchParams, and reading from
-  // useSearchParams (not window.location) keeps SSR and the first client
-  // render agreeing on a deep-linked ?gate=…&q=… load.
+  // Next syncs the native call into useSearchParams (client-side, no server
+  // request) — PROVIDED the call does not hand Next its own history state:
+  // see the ⚠️ on the mirror below. Reading from useSearchParams (not
+  // window.location) keeps SSR and the first client render agreeing on a
+  // deep-linked ?gate=…&q=… load.
   const searchParams = useSearchParams();
   // The viewer's demo switch (pinned per page): the fixture cohorts below
   // stand in only when it is on.
   const demo = useDemoMode();
+  // Which query key carries the page tab — see the `inTerminal` prop: the
+  // DEX owns ?tab= for its own tabs, so embedded the hub's tab is ?section=.
+  const pageTabKey = inTerminal ? "section" : "tab";
   const [tab, setTab] = useState<PageTab>(() =>
-    parsePageTab(searchParams.get("tab"))
+    parsePageTab(searchParams.get(pageTabKey))
   );
   // URL → state resync for the page tab. Unlike q/gate/sort (whose only
-  // writer is this component), ?tab= has an OUTSIDE writer: the left-nav
-  // "Communities" item router.pushes a clean /communities onto this same
-  // mounted route, and without this the page would stay stuck on the
-  // Syndicates tab under a URL that says otherwise. Also what makes
-  // Back/Forward restore the tab. No loop with the mirror effect below:
+  // writer is this component), the tab key has OUTSIDE writers: a router
+  // navigation onto the mounted route (the top bar's "Browse the Frats
+  // board" link) would otherwise leave the page stuck on the old tab under a
+  // URL that says otherwise. Also what makes Back/Forward restore the tab.
+  // KEYED ON THE KEY'S VALUE, not on the searchParams object — the host's
+  // pattern for its own ?tab= — so a navigation that changes only OTHER
+  // params (the DEX landing its own ?tab=creator switch) can never reset a
+  // section the viewer just picked. No loop with the mirror effect below:
   // once the mirror writes, url and state already agree.
+  const urlPageTab = searchParams.get(pageTabKey);
   useEffect(() => {
-    const urlTab: PageTab = parsePageTab(searchParams.get("tab"));
+    const urlTab: PageTab = parsePageTab(urlPageTab);
     setTab((cur) => (cur === urlTab ? cur : urlTab));
-  }, [searchParams]);
-  const [q, setQ] = useState(() => searchParams.get("q") ?? "");
+  }, [urlPageTab]);
+  // The search text: the host's when it owns one (the DEX's top-bar search
+  // edits this same query), else local. A host query starts empty — the
+  // Terminal clears its search on every tab switch — so a ?q= the URL
+  // carries (a Back onto a filtered list) is handed to the host once.
+  const [localQ, setLocalQ] = useState(() => searchParams.get("q") ?? "");
+  const q = search ?? localQ;
+  const setQ = onSearchChange ?? setLocalQ;
+  const seededHostQuery = useRef(false);
+  useEffect(() => {
+    if (seededHostQuery.current || !onSearchChange) return;
+    seededHostQuery.current = true;
+    const urlQ = searchParams.get("q") ?? "";
+    if (urlQ && !search) onSearchChange(urlQ);
+    // Mount-only seed; later edits flow through `search` itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [gate, setGate] = useState<GateFilter>(() =>
     GATE_FILTERS.some((f) => f.key === searchParams.get("gate"))
       ? (searchParams.get("gate") as GateFilter)
@@ -244,26 +333,42 @@ export function CommunitiesView({
       : "trending"
   );
 
-  // Defaults stay OUT of the URL, so a plain /communities visit keeps a
-  // clean address and any param the host owns (/preview's ?view=) rides
+  // Defaults stay OUT of the URL, so a plain visit keeps a clean address
+  // and any param the host owns (the DEX's ?tab=, /preview's ?view=) rides
   // through untouched — this rewrites the existing query, it never
   // replaces it.
+  //
+  // ⚠️ replaceState(NULL, …), NOT replaceState(window.history.state, …).
+  // Next's own history entries carry an `__NA` marker, and its patched
+  // replaceState treats any call that passes one as its OWN write: it
+  // updates the address bar and skips the router. That is what this used
+  // to do, so useSearchParams never saw a section / q / gate / sort picked
+  // here — a remount without navigation (the DEX's Swap view and back)
+  // then restored stale state from the router, and an outside link to the
+  // URL the router still held (the Frats board) changed nothing. With
+  // `null`, Next copies its internal tree into the entry itself (Back and
+  // Forward keep working) and syncs the router on the client.
+  //
+  // Held while `urlReady` is false (the host's navigation onto this view
+  // is still in flight); `urlReady` is a dependency, so the current state
+  // is written the moment it lands.
   useEffect(() => {
+    if (!urlReady) return;
     const next = new URLSearchParams(window.location.search);
     const set = (key: string, value: string, isDefault: boolean) => {
       if (isDefault) next.delete(key);
       else next.set(key, value);
     };
-    set("tab", tab, tab === "communities");
+    set(pageTabKey, tab, tab === "communities");
     set("q", q.trim(), q.trim() === "");
     set("gate", gate, gate === "all");
     set("sort", sort, sort === "trending");
     const qs = next.toString();
     const url = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     if (url !== `${window.location.pathname}${window.location.search}`) {
-      window.history.replaceState(window.history.state, "", url);
+      window.history.replaceState(null, "", url);
     }
-  }, [tab, q, gate, sort]);
+  }, [tab, q, gate, sort, pageTabKey, urlReady]);
 
   // Lifted reaction state — one tap updates the community's trending tile,
   // grid card AND Top Earners row in lockstep. This IS the store that was
@@ -327,17 +432,50 @@ export function CommunitiesView({
   // tabs must not re-close it), and while OPEN the Top Communities panel
   // moves INTO the dock (the PredictionMarketsPageLayout dockOverride
   // pattern) — the in-page right rail hides so the grid takes the width.
-  const { setDockExtended, setDockOverride, dockExtended, providerPresent } =
-    useDockUx();
+  //
+  // ⚠️ A PAGE OPINION, NOT THE SESSION FLAG (2026-11-23). This was
+  // setDockExtended(false), which writes the module-scope session value
+  // DockUxContext forbids pages to touch. Once this view became the DEX's
+  // Creators tab — entered and left on every tab click — that would have
+  // shut the dock for the rest of the session on every other Terminal tab
+  // and every dock page. setPageDockExtended(false) is DiamondsView's
+  // page-scoped channel: the cleanup hands the dock back to the session
+  // value when the view unmounts, and the viewer working the orb (or any
+  // open-in-dock path below, which call setDockExtended(true)) outranks it.
+  // A layout effect so the dock's closed state lands before the first
+  // painted frame, as on /diamonds.
+  //
+  // Embedded (inTerminal) the HOST asserts the same default the instant its
+  // Creators tab is chosen — earlier than this view can, since it mounts
+  // only once the directory lands — so this one stands down there: a second
+  // assertion on mount would re-close a dock the viewer opened meanwhile.
+  const {
+    setDockExtended,
+    setPageDockExtended,
+    setDockOverride,
+    dockExtended,
+    providerPresent,
+  } = useDockUx();
   const wideDesktop = useWideDesktop();
-  useEffect(() => {
-    setDockExtended(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  useIsoLayoutEffect(() => {
+    if (inTerminal) return;
+    setPageDockExtended(false);
+    return () => setPageDockExtended(null);
+  }, [inTerminal, setPageDockExtended]);
   // providerPresent: the no-provider preview fallback reads extended=true
   // with no dock column — never switch to the dock-open layout there.
   const railInDock = wideDesktop && dockExtended && providerPresent;
   const router = useRouter();
+  // A token's full in-page V2 (⤢ Expand, or a card whose token cannot be
+  // resolved): the host's opener when embedded — the DEX keeps the viewer
+  // on its Creators tab — else the DEX tab's ?v2= as before. Read through a
+  // ref because the dock effect below captures its node once per run.
+  const openTokenV2 = (mint: string) => {
+    if (onOpenTokenV2) onOpenTokenV2(mint);
+    else router.push(`/launchpad?tab=dex&v2=${mint}`, { scroll: false });
+  };
+  const openTokenV2Ref = useRef(openTokenV2);
+  openTokenV2Ref.current = openTokenV2;
   // ONE ticket slot for every card-opened trading view, so the single dock
   // effect below can arbitrate it against the + Create flow and the Top
   // Communities panel. `seat` is decided when the ticket opens and never
@@ -431,7 +569,7 @@ export function CommunitiesView({
       }
       if (seq !== ticketSeq.current) return; // a newer click superseded this one
       if (!launch) {
-        router.push(`/launchpad?tab=dex&v2=${c.mint}`, { scroll: false });
+        openTokenV2Ref.current(c.mint);
         return;
       }
       // Bucket from lifecycle phase — the board's grouping, as CommunityPage
@@ -614,10 +752,14 @@ export function CommunitiesView({
     const filtered = communities.filter((c) => {
       if (gate === "gated" && !c.gated) return false;
       if (gate === "open" && c.gated) return false;
+      // Name, ticker — and the mint, so a pasted contract address finds its
+      // community (the DEX top bar's search drives this box on the Creators
+      // tab, and the old Creators grid matched the mint too).
       if (
         norm &&
         !c.name.toLowerCase().includes(norm) &&
-        !c.ticker.toLowerCase().includes(norm)
+        !c.ticker.toLowerCase().includes(norm) &&
+        !c.mint.toLowerCase().includes(norm)
       )
         return false;
       return true;
@@ -683,11 +825,7 @@ export function CommunitiesView({
           key={ticketMint}
           token={dockTicket.token}
           chatOffPanel={boardSeat(dockTicket.preLaunch)}
-          onExpand={() =>
-            router.push(`/launchpad?tab=dex&v2=${ticketMint}`, {
-              scroll: false,
-            })
-          }
+          onExpand={() => openTokenV2Ref.current(ticketMint)}
           onClose={closeTicket}
         />
       );
@@ -746,7 +884,12 @@ export function CommunitiesView({
                active — founder-directed prominence for the competitive
                surface. The Create Syndicate button stays visible on BOTH
                tabs ("a prominent button on the Communities page"). ────── */}
-        <div className="mt-6 flex flex-wrap items-center gap-3">
+        <div
+          className={cn(
+            inTerminal ? TOP_ROW_MARGIN.inTerminal : TOP_ROW_MARGIN.page,
+            "flex flex-wrap items-center gap-3"
+          )}
+        >
           <div
             role="tablist"
             aria-label="Communities sections"
@@ -821,10 +964,17 @@ export function CommunitiesView({
                community via mint (terminalLinks.community) — and with no
                live board feed it renders the alternator's honest empty
                strip until real board data exists (or
-               NEXT_PUBLIC_DEMO_MODE=1 for design iteration). ──────────── */}
-        <div className="mt-5">
-          <PageRailAlternator columns={railColumns} />
-        </div>
+               NEXT_PUBLIC_DEMO_MODE=1 for design iteration).
+
+               In the DEX's Creators tab (inTerminal) the Terminal mounts
+               the SAME alternator right above this view — PageRailAlternator
+               IS TerminalRailAlternator — so the hub's own is not mounted
+               there, rather than stacking one carousel twice. ──────────── */}
+        {!inTerminal && (
+          <div className="mt-5">
+            <PageRailAlternator columns={railColumns} />
+          </div>
+        )}
 
         {tab === "frats" ? (
           /* ── Frats — the unified board (locked Syndicates-era design)
@@ -1115,7 +1265,7 @@ export function CommunitiesView({
             onExpand={() => {
               const m = dockTicket.mint;
               closeTicket();
-              router.push(`/launchpad?tab=dex&v2=${m}`, { scroll: false });
+              openTokenV2(m);
             }}
           />
         </TakeoverModalShell>

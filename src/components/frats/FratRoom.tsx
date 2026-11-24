@@ -59,7 +59,10 @@ import {
 import type { SerializedFrat } from "@/lib/frats/serialize";
 import { ensureRoomTokenPin, type ChatAuthorVM } from "@/lib/chat/store";
 
-const BACK_HREF = "/communities?tab=frats";
+// The Frats board is a section of the DEX's Creators tab since the
+// Communities page folded into it (founder 2026-11-23); the tab's own sub-tab
+// rides ?section= because the DEX owns ?tab=.
+const BACK_HREF = "/launchpad?tab=creator&section=frats";
 
 /** While Manage Members is open on a server frat, its roster is re-read this
  *  often — the room's own Kick / Ban (or someone leaving) changes it under the
