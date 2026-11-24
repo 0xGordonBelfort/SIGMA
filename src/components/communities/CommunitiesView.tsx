@@ -25,7 +25,10 @@ import { useRouter } from "next/navigation";
 import { DockTokenSemiView, type SemiChatOffPanel } from "@/components/dock/DockSemiExpanded";
 import { TakeoverModalShell } from "@/components/dock/useDockOrModal";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
-import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import {
+  terminalEntryFromLaunch,
+  type TerminalEntry,
+} from "@/components/launchpad/terminalData";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { Tv2TokenData } from "@/components/launchpad/tradeViewV2/tokenContext";
@@ -204,6 +207,7 @@ export function CommunitiesView({
   search,
   onSearchChange,
   onOpenTokenV2,
+  onOpenRailEntry,
   urlReady = true,
 }: {
   communities: CommunityCardVM[];
@@ -230,19 +234,21 @@ export function CommunitiesView({
    *  Creators tab now renders this whole view and /communities redirects
    *  there). The Thesis tab's `wide` embed is the precedent. It changes
    *  exactly what the host page already owns, and nothing else:
-   *    • NO PageRailAlternator — the Terminal mounts the identical
-   *      Trending ⇄ Dex Boost rail right above this, so a second would stack
-   *      the same carousel twice;
    *    • the page tab rides `?section=` instead of `?tab=` — the Terminal's
    *      own tab lives in ?tab=, and this view's writer deleting it (the
    *      default tab) or overwriting it (?tab=frats) sent every reload,
    *      share and Back to the DEX tab;
-   *    • the first row's top margin, which sits under the Terminal's
-   *      carousel rather than the shell bar;
+   *    • the first row's top margin, which sits under the Terminal's tab
+   *      row rather than the shell bar;
    *    • the dock's closed-by-default, which the host asserts the moment
    *      its tab is chosen (this view mounts later, once data lands).
-   *  Absent (the dev /preview mount), the view is exactly the standalone
-   *  page it was. */
+   *  EVERY SECTION STILL RENDERS, its own Trending ⇄ Dex Boost carousel
+   *  included (founder 2026-11-24: "No hidden modules, no suppressed
+   *  sections. Whatever Communities displayed before, it all renders
+   *  visibly in that tab."). The Creators tab mounts no carousel of its own
+   *  for this one to duplicate, and it lets the page scroll as /communities
+   *  did. Absent (the dev /preview mount), the view is exactly the
+   *  standalone page it was. */
   inTerminal?: boolean;
   /** Host-owned search text (the Terminal's top-bar search). Given, the
    *  grid's search box and the top bar edit ONE query; absent, the box keeps
@@ -254,6 +260,11 @@ export function CommunitiesView({
    *  view stays on the Creators tab; absent, it navigates to the DEX tab's
    *  ?v2= as before. */
   onOpenTokenV2?: (mint: string) => void;
+  /** Host route for a click on the carousel's cards. The Terminal passes
+   *  the same in-page opener its other tabs' carousels use, so the token's
+   *  V2 opens on the Creators tab; absent, the carousel's own default lands
+   *  on the DEX tab's ?v2=. */
+  onOpenRailEntry?: (entry: TerminalEntry) => void;
   /** False while the host's own navigation onto this view is still in
    *  flight. The DEX paints its cached hub the instant Creators is clicked,
    *  before the router has moved to ?tab=creator; a URL write in that window
@@ -270,9 +281,10 @@ export function CommunitiesView({
   // mid-page inside a DIFFERENT, longer list than the one they left.
   //
   // Reading the initial value from the query string (and writing it back)
-  // makes Back restore the same list the offset was measured against. (In
-  // the DEX's Creators tab the list scrolls in the tab's own pane, not the
-  // window; the host keeps and restores that pane's offset itself.) The
+  // makes Back restore the same list the offset was measured against. (The
+  // DEX's Creators tab scrolls the window too, so Back works the same way
+  // there; the host also puts the hub back where it was when a token view
+  // or Swap closes over it.) The
   // writes go through history.replaceState rather than router.replace on
   // purpose: the host page is `force-dynamic`, so a router navigation per
   // keystroke would re-run getCommunities() on the server every letter.
@@ -854,10 +866,14 @@ export function CommunitiesView({
     // the left nav to the Docking Station edge — the old centered 1440px
     // cap left dead gutters on wide screens.
     <div className="relative">
-      {/* Subtle green grid backdrop fading out down the page (v9). */}
+      {/* Subtle green grid backdrop fading out down the page (v9). Never
+          the page's scroll anchor ([overflow-anchor:none]): spanning the
+          whole hub, it was the node Chrome picked, and it does not move when
+          the hub's own content does, so a change above the cards (the
+          carousel filling in) shifted them instead of being absorbed. */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0"
+        className="pointer-events-none absolute inset-0 [overflow-anchor:none]"
         style={{
           backgroundImage:
             "linear-gradient(rgba(74,222,128,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(74,222,128,.035) 1px,transparent 1px)",
@@ -966,15 +982,15 @@ export function CommunitiesView({
                strip until real board data exists (or
                NEXT_PUBLIC_DEMO_MODE=1 for design iteration).
 
-               In the DEX's Creators tab (inTerminal) the Terminal mounts
-               the SAME alternator right above this view — PageRailAlternator
-               IS TerminalRailAlternator — so the hub's own is not mounted
-               there, rather than stacking one carousel twice. ──────────── */}
-        {!inTerminal && (
-          <div className="mt-5">
-            <PageRailAlternator columns={railColumns} />
-          </div>
-        )}
+               It renders in the DEX's Creators tab too, in this same slot
+               (founder 2026-11-24: no suppressed sections — PR 103 had
+               swapped it for the Terminal's own carousel above the tab
+               row, which also dropped this rail's demo-switch fixtures).
+               There a card click opens the token's V2 on that tab
+               (onOpenRailEntry) rather than on the DEX tab. ──────────── */}
+        <div className="mt-5">
+          <PageRailAlternator columns={railColumns} onOpen={onOpenRailEntry} />
+        </div>
 
         {tab === "frats" ? (
           /* ── Frats — the unified board (locked Syndicates-era design)
@@ -1094,7 +1110,9 @@ export function CommunitiesView({
             })}
           </div>
           {/* Communities grid filter — relocated here from the old page
-              header (the top bar's search is the app-wide global search). */}
+              header. On a page of its own the top bar's search is the
+              app-wide global search; in the DEX's Creators tab the top bar
+              edits this same query (the `search` prop). */}
           <div className="relative min-w-0 max-sm:basis-full flex-1 sm:max-w-[250px]">
             <Search
               size={15}

@@ -5,10 +5,11 @@
 // directory arrives with the tab switch's own server round trip.
 //
 // Chrome mirrors CommunitiesView in its Terminal-embed mode, top to bottom:
-// the Communities | Frats | Pre-launch pills + Create CTA, the ALL COMMUNITIES
-// head + gate/search/sort controls, the card grid + right-rail Top Communities
-// panel. NO carousel block: in the Terminal the tab's own Trending ⇄ Dex Boost
-// rail sits above this and stays mounted. Pure presentational JSX.
+// the Communities | Frats | Pre-launch pills + Create CTA, the hub's own
+// Trending ⇄ Dex Boost carousel (it renders on the Creators tab too since
+// 2026-11-24 — no suppressed sections), the ALL COMMUNITIES head +
+// gate/search/sort controls, the card grid + right-rail Top Communities
+// panel. Pure presentational JSX.
 
 import { TOP_ROW_MARGIN } from "./topRow";
 
@@ -54,8 +55,18 @@ export function CommunitiesSkeleton() {
         <div className="h-10 w-28 shrink-0 rounded-xl bg-ink-800" />
       </div>
 
-      {/* Everything below the tabs breathes with side cushion (the shipped
-          page's px wrapper). */}
+      {/* Trending ⇄ Dex Boost carousel — the same mt-5 slot, and the rail's
+          own 168px: its title row, then the 132px cards. */}
+      <div className="mt-5 h-[168px] pt-1.5">
+        <div className="mb-1.5 flex h-5 items-center gap-2 px-1">
+          <div className="h-4 w-4 rounded-md bg-ink-800" />
+          <div className="h-3 w-28 rounded-full bg-ink-800" />
+        </div>
+        <div className="h-[132px] rounded-xl bg-ink-800/50" />
+      </div>
+
+      {/* Everything below the carousel breathes with side cushion (the
+          shipped page's px wrapper). */}
       <div className="px-1 sm:px-6 min-[1440px]:px-10">
         {/* ALL COMMUNITIES head */}
         <div className="mb-3.5 mt-5 flex items-center gap-2.5">

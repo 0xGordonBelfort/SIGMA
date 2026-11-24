@@ -16,7 +16,9 @@
 //     ranks empty.
 //   • onOpen — rail-card clicks land on the Terminal's TradeView V2
 //     (?v2=<mint>), the identical destination rail clicks use inside the
-//     Terminal since round 17.
+//     Terminal since round 17. A host already inside the Terminal (the
+//     DEX's Creators tab, which mounts the communities hub) passes its own
+//     in-page opener instead.
 
 import { useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
@@ -36,6 +38,7 @@ export function PageRailAlternator({
   category,
   columns: columnsOverride,
   presaleEntries: presaleEntriesOverride,
+  onOpen: onOpenOverride,
 }: {
   /** Optional host-page override of the trending selection. Round 32
    *  (item 7): when ABSENT the carousel reads the app-wide trending-
@@ -52,6 +55,11 @@ export function PageRailAlternator({
   columns?: TerminalColumns;
   /** Same escape hatch for the pre-sale side of the alternator. */
   presaleEntries?: TerminalEntry[];
+  /** Optional host route for a rail-card click. Absent, the click lands on
+   *  the DEX tab's TradeView V2 (below). The DEX's own Creators tab passes
+   *  its in-page opener, so a click there opens the token's V2 without
+   *  leaving the tab. */
+  onOpen?: (entry: TerminalEntry) => void;
 } = {}) {
   const router = useRouter();
   const [globalCategory] = useTrendingCategory();
@@ -85,7 +93,7 @@ export function PageRailAlternator({
   );
   const columns = columnsOverride ?? internalColumns;
 
-  const onOpen = useCallback(
+  const toDexV2 = useCallback(
     (entry: TerminalEntry) => {
       router.push(`/launchpad?tab=dex&v2=${entry.launch.mint}`, {
         scroll: false,
@@ -93,6 +101,7 @@ export function PageRailAlternator({
     },
     [router]
   );
+  const onOpen = onOpenOverride ?? toDexV2;
 
   return (
     <TerminalRailAlternator
