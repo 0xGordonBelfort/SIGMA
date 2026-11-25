@@ -2,6 +2,7 @@
 // no key, no signature. Nothing in this file can place or cancel an order.
 import type { Bar } from "@/features/max-ai/types";
 import { HL_ENDPOINTS, HL_MAINNET_INFO_URL } from "../config";
+import { readsFromMainnet } from "./readNetwork";
 
 export const INTERVALS = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"] as const;
 export type Interval = (typeof INTERVALS)[number];
@@ -55,8 +56,8 @@ export interface Book {
   asks: BookLevel[];
 }
 
-async function info<T>(body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(`${HL_ENDPOINTS.http}/info`, {
+async function info<T>(body: Record<string, unknown>, signal?: AbortSignal, url = `${HL_ENDPOINTS.http}/info`): Promise<T> {
+  const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -92,6 +93,11 @@ interface RawCtx {
   /** [impactBid, impactAsk]. */
   impactPxs?: string[] | null;
 }
+
+/** Where `coin`'s read-only data (candles, book) is read: mainnet's public
+ *  endpoint for a market the test network does not list (readNetwork.ts),
+ *  the test network otherwise. */
+const readUrlFor = (coin: string) => (readsFromMainnet(coin) ? HL_MAINNET_INFO_URL : `${HL_ENDPOINTS.http}/info`);
 
 /** A venue string as a number, or null when it is absent or not a number. */
 const numOrNull = (v: string | null | undefined): number | null => {
@@ -170,12 +176,15 @@ export interface MainnetMarketContext {
 }
 
 export async function fetchMainnetMarketContext(
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** A builder venue ("xyz"), whose markets come back named "xyz:NVDA";
+   *  "" (the default) for the main venue. */
+  dex = ""
 ): Promise<ReadonlyMap<string, MainnetMarketContext>> {
   const res = await fetch(HL_MAINNET_INFO_URL, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ type: "metaAndAssetCtxs" }),
+    body: JSON.stringify(dex ? { type: "metaAndAssetCtxs", dex } : { type: "metaAndAssetCtxs" }),
     signal,
   });
   if (!res.ok) throw new Error(`HL_MAINNET_INFO_${res.status}`);
@@ -224,16 +233,40 @@ const parseTiers = (t: RawMarginTable | null | undefined) =>
  *  tiers — the caller shows "unavailable", it never assumes a tier. */
 export async function fetchMarginTiers(
   marginTableId: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  where: { url?: string; dex?: string } = {}
 ): Promise<{ lowerBound: number; maxLeverage: number }[]> {
-  const meta = await info<RawMeta>({ type: "meta" }, signal);
+  const url = where.url ?? `${HL_ENDPOINTS.http}/info`;
+  // A builder venue keeps its own table list: its `meta` is asked by name.
+  const meta = await info<RawMeta>(where.dex ? { type: "meta", dex: where.dex } : { type: "meta" }, signal, url);
   const listed = meta.marginTables?.find(([id]) => id === marginTableId)?.[1];
   let tiers = parseTiers(listed);
   if (tiers.length === 0) {
-    tiers = parseTiers(await info<RawMarginTable | null>({ type: "marginTable", id: marginTableId }, signal));
+    tiers = parseTiers(await info<RawMarginTable | null>({ type: "marginTable", id: marginTableId }, signal, url));
   }
   if (tiers.length === 0) throw new Error("HL_MARGIN_TIERS_MISSING");
   return tiers;
+}
+
+/** The builder venue in a coin's name ("xyz" in "xyz:NVDA"), or "" for the
+ *  main venue. */
+export const dexOf = (coin: string): string => {
+  const i = coin.indexOf(":");
+  return i < 0 ? "" : coin.slice(0, i);
+};
+
+/** One key per margin table AS READ: the same id on two networks, or on two
+ *  venues, is two different tables. Caches of tiers are keyed by this. */
+export const marginTiersKey = (m: { coin: string; marginTableId: number }): string =>
+  `${readsFromMainnet(m.coin) ? "mainnet" : "testnet"}|${dexOf(m.coin)}|${m.marginTableId}`;
+
+/** fetchMarginTiers for a key from marginTiersKey. */
+export function fetchMarginTiersByKey(key: string, signal?: AbortSignal) {
+  const [net, dex, id] = key.split("|");
+  return fetchMarginTiers(Number(id), signal, {
+    url: net === "mainnet" ? HL_MAINNET_INFO_URL : undefined,
+    dex: dex || undefined,
+  });
 }
 
 export interface RawCandle {
@@ -266,7 +299,8 @@ export async function fetchCandles(
   const startTime = endTime - count * INTERVAL_MS[interval];
   const raw = await info<RawCandle[]>(
     { type: "candleSnapshot", req: { coin, interval, startTime, endTime } },
-    signal
+    signal,
+    readUrlFor(coin)
   );
   return raw.map(candleToBar).filter((b) => Number.isFinite(b.close));
 }
@@ -283,5 +317,5 @@ export const parseBook = (raw: RawBook): Book => ({
 });
 
 export async function fetchBook(coin: string, signal?: AbortSignal): Promise<Book> {
-  return parseBook(await info<RawBook>({ type: "l2Book", coin }, signal));
+  return parseBook(await info<RawBook>({ type: "l2Book", coin }, signal, readUrlFor(coin)));
 }

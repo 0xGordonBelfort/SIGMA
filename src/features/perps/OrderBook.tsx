@@ -44,6 +44,7 @@ import { COLUMN_CARD } from "./columnTheme";
 import { FOCUS_RING, SECTION_TITLE, keepTabInside } from "./SidebarSection";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Book, BookLevel } from "./hl/client";
+import { tickerOf } from "./marketNames";
 
 /** Rows a side where the card is not stretched. */
 const DEPTH = 5;
@@ -182,7 +183,7 @@ export function OrderBook({
     <div className={cn(fill && "flex flex-col", className)}>
       <div className="flex shrink-0 items-center gap-2">
         <h2 className={cn(SECTION_TITLE, "shrink-0 lg:[@media(max-height:860px)]:leading-4")}>Order book</h2>
-        <span className={cn(MICRO, "min-w-0 truncate")}>Price · Size{coin ? ` (${coin})` : ""}</span>
+        <span className={cn(MICRO, "min-w-0 truncate")}>Price · Size{coin ? ` (${tickerOf(coin)})` : ""}</span>
         <ExpandBookButton book={book} coin={coin} className="ml-auto" />
       </div>
       {/* Stretched: a zero basis and no floor, clipped, so its height is
@@ -381,7 +382,7 @@ function BookModal({ book, coin, onClose }: { book: Book | null; coin: string; o
           <h2 id={titleId} className={cn(SECTION_TITLE, "shrink-0")}>
             Order book
           </h2>
-          <span className={cn(MICRO, "min-w-0 truncate")}>{coin}</span>
+          <span className={cn(MICRO, "min-w-0 truncate")}>{tickerOf(coin)}</span>
           <button
             type="button"
             aria-label="Close order book"
@@ -396,7 +397,7 @@ function BookModal({ book, coin, onClose }: { book: Book | null; coin: string; o
         </div>
         <div className={cn(MICRO, "grid shrink-0 grid-cols-3 px-5 pb-1 pt-2")}>
           <span>Price</span>
-          <span className="text-right">Size{coin ? ` (${coin})` : ""}</span>
+          <span className="text-right">Size{coin ? ` (${tickerOf(coin)})` : ""}</span>
           <span className="text-right">Total</span>
         </div>
         <div ref={bodyRef} data-book-modal-body className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">

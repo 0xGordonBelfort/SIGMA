@@ -11,17 +11,17 @@ import {
   readPositioning,
   type MarginTier,
 } from "@/features/max-ai/core/liquidation";
-import { fetchCandles, fetchMarginTiers, type PerpMarket } from "./hl/client";
+import { fetchCandles, fetchMarginTiersByKey, marginTiersKey, type PerpMarket } from "./hl/client";
 
 // Tiers are venue configuration, not market data: one request per table id
 // for the life of the page, shared by every mounted card. A failed request is
 // evicted so a retry (or the next mount) asks again instead of caching the
 // failure.
-const tiersCache = new Map<number, Promise<MarginTier[]>>();
-function loadTiers(id: number): Promise<MarginTier[]> {
+const tiersCache = new Map<string, Promise<MarginTier[]>>();
+function loadTiers(id: string): Promise<MarginTier[]> {
   let p = tiersCache.get(id);
   if (!p) {
-    p = fetchMarginTiers(id);
+    p = fetchMarginTiersByKey(id);
     p.catch(() => tiersCache.delete(id));
     tiersCache.set(id, p);
   }
@@ -99,9 +99,10 @@ export function useLiquidationMap(market: PerpMarket | null): {
   // undefined = still loading; null = failed.
   const bars = candles !== null && candles.coin === coin ? candles.bars : undefined;
 
-  const tableId = market?.marginTableId ?? null;
+  // Keyed by network and venue as well as id (marginTiersKey).
+  const tableId = market ? marginTiersKey(market) : null;
   // `tiers: null` = the request for that id failed, retries included.
-  const [loaded, setLoaded] = useState<{ id: number; tiers: MarginTier[] | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ id: string; tiers: MarginTier[] | null } | null>(null);
 
   useEffect(() => {
     if (tableId === null) return;

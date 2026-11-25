@@ -69,6 +69,13 @@ import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
 import {
+  getPerpsSidebar,
+  getPerpsSidebarServer,
+  setPerpsQuery,
+  submitPerpsQuery,
+  subscribePerpsSidebar,
+} from "@/components/nav/perpsSidebar";
+import {
   buildGlobalDemoSpaces,
   buildLiveSpaces,
 } from "@/components/launchpad/liveSpaces";
@@ -1372,18 +1379,33 @@ export function LaunchpadPageLayout({
     [topRailCategory, handleTabChange]
   );
   const hideShellBar = Boolean(createOpen || v2Mint || tokenMint);
+  // Live Perps on screen: the top bar searches the perps markets (every
+  // venue's coins, stocks and other markets), not the Terminal's tokens. The
+  // text is the market list's own (perpsSidebar.ts), so the two fields are
+  // one search, and Enter opens the best match.
+  const perpsQuery = useSyncExternalStore(
+    subscribePerpsSidebar,
+    () => getPerpsSidebar().query,
+    () => getPerpsSidebarServer().query
+  );
+  // Not while the Pools view covers the tab: that view keeps its own search.
+  const perpsSearch =
+    SIGMA_PERPS && activeTab === "perps" && !liquidityOpen && (perpsMobileDoor || !perpsDeviceBlocked);
   const topBarSlots = useMemo<TopBarSlots>(
     () =>
       hideShellBar
         ? { hidden: true }
         : {
-            search: liquidityOpen ? poolQuery : searchQuery,
-            onSearchChange: liquidityOpen ? setPoolQuery : setSearchQuery,
+            search: perpsSearch ? perpsQuery : liquidityOpen ? poolQuery : searchQuery,
+            onSearchChange: perpsSearch ? setPerpsQuery : liquidityOpen ? setPoolQuery : setSearchQuery,
             // The Pools view rebinds the field to the pool filter, so its
             // copy says so (e2e 39); elsewhere the bar's global default.
-            searchPlaceholder: liquidityOpen
-              ? "Search pools by token..."
-              : undefined,
+            searchPlaceholder: perpsSearch
+              ? "Search coins, stocks and markets..."
+              : liquidityOpen
+                ? "Search pools by token..."
+                : undefined,
+            ...(perpsSearch ? { onSearchSubmit: () => submitPerpsQuery() } : {}),
             searchInputRef: topBarSearchRef,
             watchlist: topBarWatchlist,
             trendingSlot: trendingSlotNode,
@@ -1404,6 +1426,8 @@ export function LaunchpadPageLayout({
           },
     [
       hideShellBar,
+      perpsSearch,
+      perpsQuery,
       liquidityOpen,
       poolQuery,
       searchQuery,

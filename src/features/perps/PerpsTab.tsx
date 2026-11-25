@@ -117,8 +117,9 @@ import { useChartRowRoom } from "@/features/max-ai/standalone/chartRowRoom";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
 import { chooseChartClusters, holdChartMark } from "@/features/max-ai/standalone/liquidationChart";
 import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
-import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets } from "./hooks";
-import { MarketList } from "./MarketList";
+import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets, usePerpUniverse } from "./hooks";
+import { MarketList, type ListMarket } from "./MarketList";
+import { tickerOf } from "./marketNames";
 import { ExpandBookButton, OrderBook } from "./OrderBook";
 import {
   EMPTY_TICKET,
@@ -983,6 +984,28 @@ export function PerpsTab({
   // ticket's size rules. The strip's figures are NOT read from it (mainnet's,
   // see stripPrice), so its staleness has no tag on the strip.
   const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
+  // The market LIST is mainnet's whole universe: every venue, the stocks,
+  // indexes, commodities and currencies included (founder, 2026-11-24). A
+  // market the test network also lists trades there, as before; any other is
+  // charted from mainnet's public feed (hl/readNetwork.ts) and its ticket's
+  // Place Order is closed (PerpsTicket's `tradable`). While the universe has
+  // not arrived, or cannot be read, the list is the test network's own.
+  const { markets: universe, state: universeState, hasCaps } = usePerpUniverse();
+  const listMarkets = useMemo<ListMarket[]>(
+    () =>
+      universe.length > 0
+        ? universe
+        : markets.map((m) => ({
+            coin: m.coin,
+            dex: "",
+            name: null,
+            markPx: m.markPx,
+            change24h: m.change24h,
+            volume24h: m.volume24h,
+            marketCap: null,
+          })),
+    [universe, markets]
+  );
   const [coin, setCoin] = useState<string | null>(null);
   // The selected timeframe is not stored (it never was): a reload starts on
   // 1h, LIVE included.
@@ -1028,9 +1051,11 @@ export function PerpsTab({
   // The order book is stretched by the column only where there are columns.
   const singleColumn = useSingleColumn();
 
-  // Default to the remembered market, else BTC, else the most traded.
+  // Default to the remembered market, else BTC, else the most traded. Waits
+  // for the test network's list (it decides where a market is read from) and
+  // for the universe's first answer (a remembered stock lives only there).
   useEffect(() => {
-    if (coin || markets.length === 0) return;
+    if (coin || markets.length === 0 || universeState === "loading") return;
     let saved: string | null = null;
     try {
       saved = window.localStorage.getItem(COIN_KEY);
@@ -1038,12 +1063,14 @@ export function PerpsTab({
       /* storage blocked */
     }
     const pick =
-      markets.find((m) => m.coin === saved) ?? markets.find((m) => m.coin === "BTC") ?? markets[0];
+      listMarkets.find((m) => m.coin === saved) ??
+      markets.find((m) => m.coin === "BTC") ??
+      markets[0];
     setCoin(pick.coin);
     // The first market is a fresh ticket too: it takes the quick-buy default
     // order type — unless the user has already touched the ticket.
     setTicket((t) => (t === EMPTY_TICKET ? { ...EMPTY_TICKET, type: readQuickBuy().orderType } : t));
-  }, [coin, markets]);
+  }, [coin, markets, listMarkets, universeState]);
 
   const pick = useCallback((c: string) => {
     setCoin(c);
@@ -1058,11 +1085,44 @@ export function PerpsTab({
     }
   }, []);
 
-  const market = markets.find((m) => m.coin === coin) ?? null;
+  const testnetMarket = markets.find((m) => m.coin === coin) ?? null;
+  // An order can be sent only for a main-venue market the test network lists.
+  const tradable = testnetMarket !== null && coin !== null && !coin.includes(":");
   // The whole strip (the big price, the 24h change and the four market cells)
-  // is MAINNET's figures (read-only public info), matched by coin name.
-  // Everything else here, execution pricing included, is the test network.
+  // is MAINNET's figures (read-only public info), matched by coin name — the
+  // coin's own venue's reply for a builder-venue market.
+  // Everything else here, execution pricing included, is the test network for
+  // a tradable market; a market only mainnet lists is drawn from mainnet.
   const { ctx: mainnetCtx, stale: mainnetStale } = useMainnetMarketContext(coin);
+  const universeRow = useMemo(
+    () => (testnetMarket || !coin ? null : (universe.find((m) => m.coin === coin) ?? null)),
+    [testnetMarket, coin, universe]
+  );
+  // A market only mainnet lists: its sizes, leverage and tiers are mainnet's
+  // (the universe row), its four strip figures mainnet's context.
+  const market = useMemo<PerpMarket | null>(() => {
+    if (testnetMarket) return testnetMarket;
+    if (!universeRow) return null;
+    const absent: PerpMarket["absent"][number][] = [];
+    if (!mainnetCtx || mainnetCtx.absent.includes("oracle")) absent.push("oracle");
+    if (!mainnetCtx || mainnetCtx.absent.includes("funding")) absent.push("funding");
+    return {
+      coin: universeRow.coin,
+      szDecimals: universeRow.szDecimals,
+      maxLeverage: universeRow.maxLeverage,
+      markPx: mainnetCtx?.markPx ?? universeRow.markPx,
+      oraclePx: mainnetCtx && !mainnetCtx.absent.includes("oracle") ? mainnetCtx.oraclePx : 0,
+      change24h: universeRow.change24h,
+      volume24h: universeRow.volume24h,
+      funding: mainnetCtx?.funding ?? 0,
+      openInterest: universeRow.openInterest,
+      premium: null,
+      impactBid: null,
+      impactAsk: null,
+      marginTableId: universeRow.marginTableId,
+      absent,
+    };
+  }, [testnetMarket, universeRow, mainnetCtx]);
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval);
   const book = useBook(coin);
   // The live price is NOT read in this body: it ticks up to ten times a
@@ -1171,7 +1231,7 @@ export function PerpsTab({
   // The lead line is coin · price · 24h change. Neither figure reads the
   // tick, so they are built here and keep their identity. (The P&L is on the
   // chart's corner row, right of Liquidations: founder, 2026-11-23.)
-  const stripName = <span className="text-[15px] font-bold">{coin ? `${coin}-PERP` : "Perps"}</span>;
+  const stripName = <span className="text-[15px] font-bold">{coin ? `${tickerOf(coin)}-PERP` : "Perps"}</span>;
   // The mark and the 24h change are MAINNET's (founder, 2026-11-22),
   // read-only, from the same metaAndAssetCtxs reply as the four cells: no
   // extra request. A coin mainnet does not list or a missing field is "—",
@@ -1267,7 +1327,7 @@ export function PerpsTab({
           ))}
         </div>
       ) : (
-        <MarketList markets={markets} active={coin} onPick={pick} className="flex-1" />
+        <MarketList markets={listMarkets} active={coin} onPick={pick} hasCaps={hasCaps && universe.length > 0} className="flex-1" />
       )}
     </section>
   );
@@ -1543,6 +1603,7 @@ export function PerpsTab({
                     onTicket={setTicket}
                     testnet={testnet}
                     maxAiSubscribed={maxAiSubscribed}
+                    tradable={tradable}
                     onLiquidations={setLiquidations}
                   />
                 ) : (
@@ -1827,10 +1888,13 @@ function TicketStack({
   onTicket,
   testnet,
   maxAiSubscribed,
+  tradable,
   onLiquidations,
 }: {
   /** From PerpsTab's prop of the same name; only passed on from here. */
   maxAiSubscribed: boolean;
+  /** False for a market the test network does not list (PerpsTicket). */
+  tradable: boolean;
   /** Told the clusters of this market's ONE liquidation read (the Signals
    *  card's own, same range and exchange) for the chart's Liquidations tool. */
   onLiquidations: (l: ChartLiquidations & { coin: string }) => void;
@@ -2022,6 +2086,7 @@ function TicketStack({
         testnet={testnet}
         analysis={analysis}
         maxAiSubscribed={maxAiSubscribed}
+        tradable={tradable}
         titleAction={bookDoor}
       />
     </section>
@@ -2055,7 +2120,7 @@ function TicketStack({
           maxAiSubscribed
             ? (patterns) => (
                 <>
-                  <MaxAiSections analysis={analysis} symbol={`${market.coin}-PERP`} patterns={patterns} />
+                  <MaxAiSections analysis={analysis} symbol={`${tickerOf(market.coin)}-PERP`} patterns={patterns} />
                   <div className="border-t border-[#232723] pt-2.5">
                     <MaxAiChecksLine result={analysis.check} />
                     {MAX_AI_SUGGESTED_LEVELS && (

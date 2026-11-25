@@ -51,7 +51,9 @@ export function useLivePrice(coin: string | null): LivePriceFeed {
   const [snap, setSnap] = useState<Snapshot>(EMPTY);
   const [connected, setConnected] = useState(false);
 
-  useEffect(() => onConnection(setConnected), []);
+  // The socket THIS market reads over (readNetwork.ts): a market the test
+  // network does not list comes over mainnet's public feed.
+  useEffect(() => (coin ? onConnection(setConnected, coin) : onConnection(setConnected)), [coin]);
 
   useEffect(() => {
     if (!coin) return;
@@ -89,7 +91,7 @@ export function useLivePrice(coin: string | null): LivePriceFeed {
       // until the book next speaks. Nothing visible changes yet, so no flush.
       onConnection((open) => {
         if (open) live = foldTick(live, { kind: "reset" });
-      }),
+      }, coin),
       // Arrives the moment the subscription is acknowledged, so it is the seed
       // for mark, oracle and (until the first bbo) the mid.
       subscribe({ type: "activeAssetCtx", coin }, (data) => {
