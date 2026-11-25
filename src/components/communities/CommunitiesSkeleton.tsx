@@ -8,9 +8,13 @@
 // the Communities | Frats | Pre-launch pills + Create CTA, the hub's own
 // Trending ⇄ Dex Boost carousel (it renders on the Creators tab too since
 // 2026-11-24 — no suppressed sections), the ALL COMMUNITIES head +
-// gate/search/sort controls, the card grid + right-rail Top Communities
-// panel. Pure presentational JSX.
+// gate/search/sort controls, and the card grid — the grid alone: the
+// leaderboards live in the Docking Station since the same day, so there is
+// no rail to hold a place for. The grid is the hub's own (cardGrid.ts), so
+// the skeleton → hub swap lands the cards in the same columns. Pure
+// presentational JSX.
 
+import { CARD_GRID_CLASS, CARD_GRID_HOST_CLASS } from "./cardGrid";
 import { TOP_ROW_MARGIN } from "./topRow";
 
 function CardSkeleton() {
@@ -85,28 +89,13 @@ export function CommunitiesSkeleton() {
           <div className="h-[42px] w-28 shrink-0 rounded-xl bg-ink-800" />
         </div>
 
-        {/* Grid + right rail (rail becomes an order-first horizontal
-            carousel below 1080px, matching the live aside). */}
-        <div className="grid items-start gap-5 min-[1080px]:gap-8 min-[1080px]:grid-cols-[minmax(0,1fr)_320px]">
-          <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 min-[1240px]:grid-cols-4">
+        {/* The card grid — the hub's own classes (dock closed, the tab's
+            default), and nothing beside it. */}
+        <div className={CARD_GRID_HOST_CLASS}>
+          <div className={CARD_GRID_CLASS}>
             {Array.from({ length: 8 }).map((_, i) => (
               <CardSkeleton key={i} />
             ))}
-          </div>
-          <div className="flex min-w-0 flex-col gap-4 max-[1079px]:order-first">
-            <div className="rounded-2xl border border-ink-700 bg-ink-800 p-1.5">
-              <div className="mb-1 flex items-center border-b border-white/[0.06] px-2.5 pb-2 pt-1.5">
-                <div className="h-3 w-28 rounded-full bg-ink-700" />
-              </div>
-              <div className="no-scrollbar flex gap-2 overflow-hidden p-1 pb-2 min-[1080px]:flex-col min-[1080px]:gap-1 min-[1080px]:overflow-visible min-[1080px]:p-0">
-                {Array.from({ length: 8 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="h-[52px] w-[232px] shrink-0 rounded-xl bg-ink-850 min-[1080px]:w-auto"
-                  />
-                ))}
-              </div>
-            </div>
           </div>
         </div>
       </div>

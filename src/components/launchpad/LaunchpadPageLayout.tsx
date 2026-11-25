@@ -1065,7 +1065,7 @@ export function LaunchpadPageLayout({
   const predictionsV2Open = predictionsV2Market != null;
   // Creators stays a dock tab after becoming the communities hub: /launchpad
   // is not a dock ROUTE (dock/constants.ts), so this registration is the
-  // only thing that gives the hub the column its Top Communities panel,
+  // only thing that gives the hub the column its leaderboards panel,
   // no-chat tickets and + Create (Frat) flow open into — /communities had it
   // from its path.
   const isCueDockTab =
@@ -1090,6 +1090,9 @@ export function LaunchpadPageLayout({
   // renders visibly in that tab."). It used to hide Creator Tokens
   // ("tokens") while it was a creator-token grid; since it became the
   // communities hub it is the /communities page, which hid no dock module.
+  // (Later the same day the founder gave the dock on this tab to the hub's
+  // leaderboards — "so they fill it completely" — so the hub's panel holds
+  // the dock there and the module stack shows on the other tabs.)
   useEffect(() => {
     setHiddenDockModules(
       isThesisTab
@@ -1153,7 +1156,7 @@ export function LaunchpadPageLayout({
   //
   // ⚠️ THE CREATORS TAB IS NOT THIS EFFECT'S. Since it became the
   // communities hub (2026-11-23) it has no cue grid, and the hub ARBITRATES
-  // THE DOCK OVERRIDE ITSELF — its Top Communities panel, no-chat tickets and
+  // THE DOCK OVERRIDE ITSELF — its leaderboards panel, no-chat tickets and
   // + Create flow (CommunitiesView's single dock effect). So on that tab
   // this effect writes nothing: it re-runs whenever openTokenV2 changes
   // identity (every tab switch) or the demo switch flips, and React runs a
@@ -1206,8 +1209,9 @@ export function LaunchpadPageLayout({
     if (activeTab === "creator") void loadCommunitiesView();
   }, [activeTab]);
   // THE HUB'S DOCK DEFAULT IS CLOSED (founder 2026-08-18, the /communities
-  // rule: the engagement + Top Communities rail sits in-page while the dock
-  // is shut, and moves into the dock when it is opened). Asserted HERE, the
+  // rule; since 2026-11-24 the dock is where the hub's leaderboards live, so
+  // a closed dock is the grid alone and opening it shows the boards).
+  // Asserted HERE, the
   // instant the tab is chosen, rather than by the hub on mount: the hub
   // mounts only once the directory arrives, so the skeleton would lay out
   // beside an open 544px dock and the page would jump when it shut. A PAGE
@@ -2073,7 +2077,9 @@ export function LaunchpadPageLayout({
         // one surface twice. The tab keeps its label and `creator` key and
         // renders the FULL CommunitiesView /communities used to — listings,
         // discovery, its Trending ⇄ Dex Boost carousel, Frats, Pre-launch,
-        // the engagement and Top Communities rails — in its Terminal-embed
+        // and the engagement and Top Communities leaderboards, which live in
+        // the Docking Station since 2026-11-24 (two toggled views; the main
+        // area is the grid alone) — in its Terminal-embed
         // mode: the hub's sub-tab rides ?section= so it never writes over
         // this page's ?tab=, the top bar's search drives the hub's search,
         // and ⤢ Expand and carousel clicks open the in-page V2 on this tab.
@@ -2088,7 +2094,7 @@ export function LaunchpadPageLayout({
         // (PR 103) pinned a 168px carousel over a pane shorter than one
         // card on a phone, ran 60px past the window at lg, and its
         // overflow pane cut off every popover hanging left of a card (the
-        // Pre-launch peek, the engagement ⓘ).
+        // Pre-launch peek; the engagement ⓘ, a dock view since).
         <div className="flex flex-col pb-16">
           {header}
           <div ref={trackHubScroll}>
