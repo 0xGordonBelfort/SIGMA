@@ -9,9 +9,11 @@
 // campaigns built from THAT directory (getPreLaunchProjects(communities)) —
 // scripts/verify-robinhood-network.ts pins both lines in this file.
 //
-// /launchpad calls it only for a ?tab=creator request (every Terminal tab
-// switch is a server round trip already), so the other tabs never pay for
-// the directory's reads.
+// Two callers (2026-11-24): /launchpad, for a ?tab=creator request (a load, a
+// reload, an arrival from another route), and GET /api/communities/hub, which
+// the Creators tab reads on a click onto it and once on idle after /launchpad
+// loads (lib/communities/useCreatorsHub). No other tab's page request reads
+// the directory.
 
 import "server-only";
 import { getCommunities, type CommunityCardVM } from "@/lib/communities/discovery";

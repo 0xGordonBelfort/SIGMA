@@ -88,7 +88,8 @@ export default async function TerminalSmokePage({
             initialTab={initialTab}
             viewer={null}
             // Same loader, same rule as the real page: only a Creators
-            // request reads the directory.
+            // request reads the directory (a click onto the tab reads it
+            // through the hub's route instead — useCreatorsHub).
             creatorsHub={
               initialTab === "creator" ? await loadCreatorsHub(DEMO_MODE) : null
             }

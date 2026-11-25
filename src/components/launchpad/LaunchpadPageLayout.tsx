@@ -194,6 +194,7 @@ import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
 import { flashItemToast } from "./standardItemActions";
 import { CommunitiesSkeleton } from "@/components/communities/CommunitiesSkeleton";
 import type { CreatorsHub } from "@/lib/communities/creatorsHub";
+import { useCreatorsHub } from "@/lib/communities/useCreatorsHub";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -302,12 +303,18 @@ interface LaunchpadPageLayoutProps {
    *  drops, exercising the pump.fun conveyor FLIP end-to-end.
    *  Omitted (every real caller) → no simulation. */
   simulateLiveInserts?: boolean;
-  /** The Creators tab's communities hub (lib/communities/creatorsHub). The
-   *  real page loads it only for a ?tab=creator request — every tab switch
-   *  is a server round trip already — so it is null on the other tabs and
-   *  the tab paints its skeleton until the switch's payload lands. The
-   *  review mounts pass a fixture. */
+  /** The Creators tab's communities hub (lib/communities/creatorsHub), in a
+   *  ?tab=creator payload only: a load, a reload or an arrival from another
+   *  route, which then paints it with the first payload. A click onto the
+   *  tab makes no page request; the hub comes from its own route and client
+   *  store (useCreatorsHub), which takes this copy as its newest read. Null
+   *  on the other tabs. */
   creatorsHub?: CreatorsHub | null;
+  /** REVIEW-ONLY: the Creators tab renders exactly this hub and never reads
+   *  the hub's route or store, so /trenches-preview keeps its deterministic
+   *  directory on every click. Omitted (every real caller) → creatorsHub
+   *  and the hub's own route, as above. */
+  creatorsHubFixture?: CreatorsHub;
 }
 
 export function LaunchpadPageLayout({
@@ -320,6 +327,7 @@ export function LaunchpadPageLayout({
   forceDexScreener = false,
   simulateLiveInserts = false,
   creatorsHub = null,
+  creatorsHubFixture,
 }: LaunchpadPageLayoutProps) {
   const router = useRouter();
   // Own route path (/launchpad in production) — used for tab/token URL
@@ -742,7 +750,23 @@ export function LaunchpadPageLayout({
       // Current pathname (== /launchpad on the real page) rather than a
       // hardcoded route, so the dev review mounts (/trenches-preview)
       // keep tab state in-place instead of bouncing to the auth gate.
-      router.replace(`${pathname}?tab=${next}`, { scroll: false });
+      const url = `${pathname}?tab=${next}`;
+      if (next === "creator") {
+        // NO PAGE ROUND TRIP ONTO CREATORS (2026-11-24). The hub paints from
+        // its own store and its own route refreshes it (useCreatorsHub); the
+        // rest of the tab (header, bottom bar, drawers) shows the payload
+        // this page already holds. A router.replace would only re-run every
+        // read of this force-dynamic page for a payload the tab no longer
+        // waits on. replaceState(NULL, …): Next syncs useSearchParams on the
+        // client with no request, and the entry keeps Next's tree (the `__NA`
+        // gotcha — passing history.state would move the address bar only).
+        // Every other tab keeps the round trip: DEX and Thesis paint from
+        // this page's props (Thesis does not refetch its list), so leaving
+        // Creators refreshes them as before.
+        window.history.replaceState(null, "", url);
+      } else {
+        router.replace(url, { scroll: false });
+      }
     },
     [activeTab, router, pathname]
   );
@@ -1202,16 +1226,24 @@ export function LaunchpadPageLayout({
   }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride, railKey, demo, hubOwnsDock]);
 
   /* ── Creators = the communities hub (founder 2026-11-23) ────────── */
-  // The server sends the directory only with a ?tab=creator payload, so the
-  // LAST one received is kept here: a return to the tab paints the hub at
-  // once while the switch's own round trip brings the fresh copy, instead
-  // of the skeleton every time.
-  const [hub, setHub] = useState<CreatorsHub | null>(creatorsHub);
-  useEffect(() => {
-    if (creatorsHub) setHub(creatorsHub);
-  }, [creatorsHub]);
+  // The hub has its own route and client store (useCreatorsHub, 2026-11-24):
+  // warmed once on idle after this page loads, painted the moment the tab is
+  // chosen, refreshed by that click's own read. A ?tab=creator payload (a
+  // load, a reload, an arrival from another route) still carries the page's
+  // copy, which the store takes as the newest read. The idle warm-up also
+  // fetches the hub's code, so a first click waits on neither. A review
+  // mount's fixture bypasses all of it. "Showing" excludes a token view
+  // opened over the hub (?v2= / ?token= replace the whole layout below), so
+  // the refresh runs when the hub is back on screen, not behind the view.
+  const hub = useCreatorsHub({
+    demo,
+    seed: creatorsHubFixture ?? creatorsHub,
+    active: activeTab === "creator" && !v2Mint && !tokenMint,
+    onWarm: loadCommunitiesView,
+    live: !creatorsHubFixture,
+  });
   // Start the hub's chunk the moment the tab is chosen, in parallel with the
-  // switch's round trip, instead of only once the directory has landed.
+  // hub's own read, when the idle warm-up has not fetched it already.
   useEffect(() => {
     if (activeTab === "creator") void loadCommunitiesView();
   }, [activeTab]);
