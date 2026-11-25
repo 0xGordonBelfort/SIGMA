@@ -15,6 +15,16 @@ import type { TokenHoldingVM } from "@/lib/portfolio/types";
 import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { CHAINS } from "@/lib/wallets/chains";
+import { isSpotEquityMint } from "@/lib/stocks/spotEquities";
+import {
+  readStockHoldings,
+  type StockHolding,
+  type StockHoldingsResult,
+} from "@/lib/stocks/stockHoldings";
+
+/** The whole stock leg's budget, on top of each client's own timeout. */
+const STOCK_LEG_BUDGET_MS = 6_000;
 
 export const runtime = "nodejs";
 
@@ -58,8 +68,48 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: res_.error }, { status: res_.status });
   }
   const owners = res_.owners;
+
+  // ── THE STOCK LEG (2026-11-24) ──
+  // Tokenized stocks bought on the rail live on MAINNET Solana (xStocks /
+  // Backpack) or Base (the "c" tokens), never on the app's cluster that the
+  // read below uses, and none has a TokenLaunch row — so they get their own
+  // read (src/lib/stocks/stockHoldings.ts). It starts now, in parallel with
+  // the Sigma leg, and fails on its own: a mainnet RPC outage marks the
+  // response `stocksUnavailable` instead of 502-ing the holdings the page
+  // could still show.
+  //
+  // BOUNDED: the leg waits on two third-party RPCs. Every client inside it has
+  // its own timeout, and the leg as a whole gets STOCK_LEG_BUDGET_MS on top —
+  // past that it answers `partial` so a slow chain can never hold up the
+  // holdings the rest of the page is waiting for.
+  const unavailable: StockHoldingsResult = { holdings: [], partial: true };
+  const stockLeg: Promise<StockHoldingsResult> = Promise.race([
+    (async () => {
+      try {
+        const baseWallets = await prisma.wallet.findMany({
+          where: { userId: res_.userId, caip2: CHAINS.base.caip2 },
+          select: { address: true },
+        });
+        return await readStockHoldings({
+          solanaOwners: owners,
+          baseOwners: baseWallets.map((w) => w.address),
+        });
+      } catch (e) {
+        console.error("[portfolio/holdings] stock leg failed:", e);
+        return unavailable;
+      }
+    })(),
+    new Promise<StockHoldingsResult>((resolve) =>
+      setTimeout(() => resolve(unavailable), STOCK_LEG_BUDGET_MS)
+    ),
+  ]);
+
   if (owners.length === 0) {
-    return NextResponse.json({ tokens: [] });
+    const stocks = await stockLeg;
+    return NextResponse.json({
+      tokens: stockRows(stocks.holdings),
+      ...(stocks.partial ? { stocksUnavailable: true } : {}),
+    });
   }
 
   // 1. Enumerate the wallet's SPL token accounts and sum balances per mint.
@@ -87,6 +137,9 @@ export async function GET(req: Request) {
           const info = acc.account.data.parsed?.info;
           const mint = info?.mint;
           const amt = info?.tokenAmount?.uiAmount;
+          // A registry stock belongs to the stock leg alone. Skipped here so
+          // a deployment whose app cluster IS mainnet cannot count it twice.
+          if (typeof mint === "string" && isSpotEquityMint(mint)) continue;
           if (typeof mint === "string" && typeof amt === "number" && amt > 0) {
             held.set(mint, (held.get(mint) ?? 0) + amt);
           }
@@ -97,7 +150,13 @@ export async function GET(req: Request) {
     console.error("[portfolio/holdings] RPC failed:", e);
     return NextResponse.json({ error: "RPC_FAILED" }, { status: 502 });
   }
-  if (held.size === 0) return NextResponse.json({ tokens: [] });
+  if (held.size === 0) {
+    const stocks = await stockLeg;
+    return NextResponse.json({
+      tokens: stockRows(stocks.holdings),
+      ...(stocks.partial ? { stocksUnavailable: true } : {}),
+    });
+  }
 
   // 2. Resolve held mints against Sigma launches (only these have ticker/price).
   // Network partition (src/lib/launchpad/evmNetwork.ts): a Robinhood row is
@@ -149,5 +208,55 @@ export async function GET(req: Request) {
     })
     .sort((a, b) => b.valueUsd - a.valueUsd);
 
-  return NextResponse.json({ tokens });
+  const stocks = await stockLeg;
+  const merged = [...tokens, ...stockRows(stocks.holdings)].sort(
+    (a, b) => b.valueUsd - a.valueUsd
+  );
+  return NextResponse.json({
+    tokens: merged,
+    ...(stocks.partial ? { stocksUnavailable: true } : {}),
+  });
+}
+
+/** A share count a person can read: fractional positions are the norm for a
+ *  $5 stock buy (0.0033 of an AAPL), so 2-dp `compact()` — which prints that
+ *  as "0" — is not used for them. */
+function shareCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1_000) return compact(n);
+  if (n >= 1) return n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  return n.toPrecision(4).replace(/\.?0+$/, "");
+}
+
+/** Stock holdings as portfolio rows. Unpriced (no venue mark) renders "—" and
+ *  stays out of the total, exactly like an unpriced launch; a priced row with
+ *  no 24h figure says so rather than printing +0.0%.
+ *
+ *  SORTED HERE, largest value first and unpriced last, because two of the
+ *  route's three answers return these rows without the main path's merge
+ *  sort — and "Top holdings" shows the first three of whatever it is given. */
+function stockRows(holdings: StockHolding[]): TokenHoldingVM[] {
+  const ordered = [...holdings].sort((a, b) => {
+    if (a.valueUsd == null && b.valueUsd == null) return 0;
+    if (a.valueUsd == null) return 1;
+    if (b.valueUsd == null) return -1;
+    return b.valueUsd - a.valueUsd;
+  });
+  return ordered.map((h) => {
+    const priced = h.valueUsd != null && h.priceUsd != null;
+    return {
+      mint: h.token.address,
+      ticker: h.token.symbol,
+      name: h.token.name,
+      logoUrl: null,
+      colorRgb: tintFor(h.token.address),
+      balanceLabel: `${shareCount(h.uiAmount)} ${h.token.symbol}`,
+      phase: "live" as const,
+      priceUsd: priced ? (h.priceUsd as number) : 0,
+      valueUsd: priced ? (h.valueUsd as number) : 0,
+      change24hPct: priced && h.change24hPct != null ? h.change24hPct : 0,
+      ...(priced ? {} : { unpriced: true as const }),
+      ...(priced && h.change24hPct == null ? { change24hUnknown: true as const } : {}),
+    };
+  });
 }

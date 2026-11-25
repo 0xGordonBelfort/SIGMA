@@ -19,6 +19,11 @@
 // no bridge, no intent row and no new fees. The multi-chain work is ADDITIVE:
 // the launchpad, bonding curves and DEX behave exactly as they did.
 //
+// ONE EXCEPTION, BY EXACT MINT: a registry tokenized stock (xStocks, Backpack
+// equities — src/lib/stocks/spotEquities.ts). Sigma has no pool for those and
+// cannot have one, so the "existing DEX" branch can only fail for them; they
+// take the rail same-chain instead. See Dispatch["solana-spot-equity"].
+//
 // `dispatchFor()` is the single place that decision is made, so it cannot drift
 // into a dozen call sites.
 //
@@ -30,14 +35,16 @@
 // including a real Solana→Robinhood quote at 100.000000 USDC → 99.920016 USDG).
 
 import { DeBridgeProvider, MAX_COST_BPS } from "@/lib/execution/debridge";
-import type {
-  ProviderId,
-  RouteProvider,
-  RouteQuote,
-  TradeIntent,
+import {
+  NoRouteError,
+  type ProviderId,
+  type RouteProvider,
+  type RouteQuote,
+  type TradeIntent,
 } from "@/lib/execution/types";
 import type { SigmaChain } from "@/lib/wallets/chains";
 import { RelayProvider } from "@/lib/execution/relay";
+import { isSpotEquityMint } from "@/lib/stocks/spotEquities";
 
 /** Rails, in preference order for tie-breaks only — scoring decides. */
 // Both rails stay registered. routeIntent() scores every eligible provider by
@@ -49,6 +56,15 @@ const PROVIDERS: RouteProvider[] = [new RelayProvider(), new DeBridgeProvider()]
 
 export type Dispatch =
   | { kind: "solana-native"; reason: string }
+  // ── A TOKENIZED STOCK: SAME CHAIN, BUT NOT SIGMA'S MARKET ──
+  // xStocks / Backpack equities trade only on external Solana venues. Sigma
+  // has no pool for them and cannot launch one, so "the existing Sigma DEX
+  // handles this" is false for exactly these mints: sending them to
+  // useTokenTrade() fails against a bonding curve that does not exist. They
+  // go to the rail instead — USDC in, the stock out, one Solana transaction.
+  // The allowlist is an exact-mint registry (src/lib/stocks/spotEquities.ts),
+  // so a Sigma-launched token can never take this branch around its own pool.
+  | { kind: "solana-spot-equity"; reason: string }
   | { kind: "cross-chain" };
 
 /**
@@ -60,6 +76,14 @@ export type Dispatch =
  */
 export function dispatchFor(intent: TradeIntent): Dispatch {
   if (intent.sell.chain === "solana" && intent.buy.chain === "solana") {
+    if (isSpotEquityMint(intent.buy.token)) {
+      return {
+        kind: "solana-spot-equity",
+        reason:
+          "a registry tokenized stock — no Sigma pool exists for it, so it is " +
+          "bought on the rail, same chain, into the user's own wallet",
+      };
+    }
     return {
       kind: "solana-native",
       reason:
@@ -124,7 +148,12 @@ function noteSuccess(id: ProviderId) {
  * the caller must surface it as "no route", never as a failure to try.
  */
 export async function routeIntent(
-  intent: TradeIntent
+  intent: TradeIntent,
+  /** Optional out-param: receives `considered` even when the answer is null,
+   *  so a caller can say WHY there is no route (no rail answered, or every
+   *  answer was over the cost ceiling — thin liquidity) instead of a bare
+   *  "no route". Additive: the return contract is unchanged. */
+  report?: { considered?: RouteDecision["considered"] }
 ): Promise<RouteDecision | null> {
   if (dispatchFor(intent).kind === "solana-native") {
     throw new Error(
@@ -168,6 +197,8 @@ export async function routeIntent(
     id: ProviderId;
     quote: RouteQuote | null;
     failure?: string;
+    /** The rail answered "no route" (NoRouteError) — not an outage. */
+    noRoute?: boolean;
   };
   const settled = await Promise.allSettled(
     eligible.map(
@@ -175,7 +206,12 @@ export async function routeIntent(
         try {
           return { id: p.id, quote: await p.quote(intent) };
         } catch (e) {
-          return { id: p.id, quote: null, failure: String(e).slice(0, 200) };
+          return {
+            id: p.id,
+            quote: null,
+            failure: String(e).slice(0, 200),
+            noRoute: e instanceof NoRouteError,
+          };
         }
       }
     )
@@ -190,9 +226,11 @@ export async function routeIntent(
       console.error("[router] quote mapper rejected unexpectedly:", r.reason);
       continue;
     }
-    const { id, quote, failure } = r.value;
+    const { id, quote, failure, noRoute } = r.value;
     if (!quote) {
-      noteFailure(id);
+      // A rail that ANSWERED "no route" is healthy; only a missing answer
+      // (timeout, 5xx, 429, unparseable body) counts toward its breaker.
+      if (!noRoute) noteFailure(id);
       considered.push({
         provider: id,
         netMicroUsd: null,
@@ -241,6 +279,7 @@ export async function routeIntent(
     quotes.push(quote);
   }
 
+  if (report) report.considered = considered;
   if (quotes.length === 0) return null;
 
   quotes.sort((a, b) => {

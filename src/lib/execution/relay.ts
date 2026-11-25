@@ -40,10 +40,17 @@ import {
   TransactionMessage,
   VersionedTransaction,
 } from "@solana/web3.js";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from "@solana/spl-token";
 import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+import { readJupiterRouteArgs } from "@/lib/execution/solana/jupiterRoute";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
 import {
   InsufficientSellBalanceError,
+  NoRouteError,
   RoutePreflightUnavailableError,
   UnsafeRouteError,
   type BuiltRoute,
@@ -55,33 +62,204 @@ import {
 
 const RELAY_API = "https://api.relay.link";
 
-/** Legacy SPL-Token and Token-2022 program ids — the sell mint is owned by one. */
-const SPL_TOKEN_PROGRAM_ID = new PublicKey(
-  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-);
-const TOKEN_2022_PROGRAM = new PublicKey(
-  "TokenzQdBNbLqP5VvEQ3cB8BnhGKVJLvqx7dZyzTyfK"
-);
-const ASSOCIATED_TOKEN_PROGRAM = new PublicKey(
-  "ATokenGPvbdGVxr1b6hRvQoHN5ndBkrzBSsqvR9pXpF4"
-);
+/** Legacy SPL-Token and Token-2022 program ids — the sell mint is owned by one.
+ *
+ *  ⚠️ FROM THE LIBRARY, NEVER TYPED. Two of these three were hand-typed literals
+ *  that were WRONG (da4ef431): an "ATokenGPvbd…b6hRvQoHN5…" and a
+ *  "TokenzQd…VvEQ3cB8…" lookalike (scripts/verify-stock-spot-buy.ts §4 pins
+ *  them out). Both are valid 32-byte
+ *  keys, so nothing threw — the ATA below was simply derived under a program
+ *  that does not exist, read as an empty account, and EVERY Relay build from
+ *  Solana was refused as INSUFFICIENT_CUSTODY_ON_CHAIN ("that wallet holds
+ *  $0.00"). The canonical ids are ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL
+ *  and TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb, which is what Relay's own
+ *  instructions name. */
+const SPL_TOKEN_PROGRAM_ID = TOKEN_PROGRAM_ID;
+const TOKEN_2022_PROGRAM = TOKEN_2022_PROGRAM_ID;
+const ASSOCIATED_TOKEN_PROGRAM = ASSOCIATED_TOKEN_PROGRAM_ID;
+
+/** The most SOL a Relay-built Solana transaction may take from the wallet:
+ *  network and priority fees plus rent for every token account the route
+ *  opens. MEASURED 2026-11-24 on same-chain swaps: the stock's own Token-2022
+ *  account is 179 bytes (1,559,560 lamports); 13 of 65 stocks route through
+ *  wSOL (a 165-byte account, 2,039,280) and four route through ANOTHER stock
+ *  (BRKX via GLDx, MU via SKHY, …), whose accounts the route opens and never
+ *  closes. Three new accounts plus fees is ≈0.0052 SOL, so the cap is 0.01
+ *  SOL: room for any route Relay was seen to build, and still a hard ceiling
+ *  on what a bad response could take. A cross-chain deposit spends only fees. */
+const MAX_WALLET_LAMPORTS_SPENT = 10_000_000n;
+
+const JUPITER_V6_PROGRAM = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+/** Jupiter v6 `route` — the ONLY Jupiter instruction a same-chain build may
+ *  carry. Every one of the 194 measured routes used it (exact-in); the
+ *  exact-out and token-ledger variants decide their spend at execution time,
+ *  which a build-time simulation cannot bound. */
+const JUPITER_ROUTE_DISCRIMINATOR = "e517cb977ae3ad2a";
+const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
+const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
+const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 
 /**
- * Refuse a Relay-built Solana transaction that spends more of the sender's
- * sell token than the amount the ledger is about to lock.
+ * Same-chain swaps only: refuse any top-level instruction outside the shape
+ * Relay actually builds for a Solana swap.
+ *
+ * MEASURED, not assumed: across 194 live same-chain quotes (65 stocks, two
+ * sizes, 2026-11-24) every transaction was exactly — Associated Token
+ * Create / CreateIdempotent, an SPL Token Transfer (Relay's fee, from the
+ * user's USDC), a Jupiter v6 `route`, a System Transfer (0 lamports) and a
+ * Memo carrying the request id. Anything else — an Approve that would hand a
+ * delegate the user's tokens, a SetAuthority, an unknown program, a Jupiter
+ * variant whose spend is set at execution time — is refused before the user
+ * is asked to sign. Refusing is the safe direction: the cost is a
+ * ROUTE_REFUSED on a route Relay reshaped, never a signature over bytes
+ * nobody inspected.
+ *
+ * The route's own arguments are checked too, because they are what the chain
+ * enforces after the simulation is long gone: `route` ends in a fixed tail —
+ * in_amount u64, quoted_out_amount u64, slippage_bps u16, platform_fee_bps u8
+ * — and the tail must not take a platform fee, must not widen the slippage
+ * past the order's, must not spend more than the order, and must not quote an
+ * output below the order's own floor (a quoted_out of 1 would make the
+ * on-chain minimum worthless).
+ */
+function assertSameChainSwapShape(
+  instructions: TransactionInstruction[],
+  intent: TradeIntent,
+  floorOutRaw: bigint
+): void {
+  for (const ix of instructions) {
+    const program = ix.programId.toBase58();
+    const op = ix.data.length > 0 ? ix.data[0] : null;
+    if (program === MEMO_PROGRAM || program === COMPUTE_BUDGET_PROGRAM) continue;
+    if (program === JUPITER_V6_PROGRAM) {
+      const d = ix.data;
+      if (d.length < 8 + 19 || d.subarray(0, 8).toString("hex") !== JUPITER_ROUTE_DISCRIMINATOR) {
+        throw new UnsafeRouteError(
+          "same-chain Relay route uses a Jupiter instruction other than `route` — refused"
+        );
+      }
+      // The arguments are read WHERE ANCHOR READS THEM — after the walked
+      // route_plan — and nothing may follow them. Reading the last 19 bytes
+      // instead let real zero-floor arguments hide behind an appended
+      // harmless copy (see jupiterRoute.ts).
+      let args: ReturnType<typeof readJupiterRouteArgs>;
+      try {
+        args = readJupiterRouteArgs(d);
+      } catch (e) {
+        throw new UnsafeRouteError(
+          `Jupiter route could not be read exactly (${e instanceof Error ? e.message : String(e)})`
+        );
+      }
+      // platform_fee_account is Anchor's "None" (the program id itself) on
+      // every route Relay builds; anything else is a fee leg nobody agreed to.
+      const feeAccount = ix.keys[6]?.pubkey.toBase58();
+      if (feeAccount !== JUPITER_V6_PROGRAM) {
+        throw new UnsafeRouteError("Jupiter route names a platform-fee account — refused");
+      }
+      const inAmount = args.inAmount;
+      const quotedOut = args.quotedOutAmount;
+      const slippageBps = args.slippageBps;
+      const platformFeeBps = args.platformFeeBps;
+      if (platformFeeBps !== 0) {
+        throw new UnsafeRouteError(`Jupiter route takes a ${platformFeeBps} bps platform fee`);
+      }
+      if (slippageBps > intent.slippageBps) {
+        throw new UnsafeRouteError(
+          `Jupiter route allows ${slippageBps} bps slippage, more than the order's ${intent.slippageBps}`
+        );
+      }
+      if (inAmount > intent.sell.amountRaw) {
+        throw new UnsafeRouteError(
+          `Jupiter route spends ${inAmount}, more than the order's ${intent.sell.amountRaw}`
+        );
+      }
+      if (quotedOut < floorOutRaw) {
+        throw new UnsafeRouteError(
+          `Jupiter route quotes ${quotedOut} out, below the order's floor of ${floorOutRaw}`
+        );
+      }
+      continue;
+    }
+    if (program === ASSOCIATED_TOKEN_PROGRAM.toBase58()) {
+      // Create (empty data or 0) and CreateIdempotent (1).
+      if (op === null || op === 0 || op === 1) continue;
+    }
+    if (
+      program === SPL_TOKEN_PROGRAM_ID.toBase58() ||
+      program === TOKEN_2022_PROGRAM.toBase58()
+    ) {
+      // Transfer (3) and TransferChecked (12) only — never Approve (4/13),
+      // SetAuthority (6), CloseAccount (9) or anything else.
+      if (op === 3 || op === 12) continue;
+    }
+    if (program === SYSTEM_PROGRAM) {
+      // System instructions are a u32 LE discriminant; Transfer is 2.
+      if (ix.data.length >= 4 && ix.data.readUInt32LE(0) === 2) continue;
+    }
+    throw new UnsafeRouteError(
+      `same-chain Relay route carries an instruction we do not sign ` +
+        `(program ${program}, op ${op ?? "none"})`
+    );
+  }
+}
+
+/** Token account layout (the first 165 bytes are the same under Token-2022):
+ *  mint 0..32 · owner 32..64 · amount 64..72 · delegate COption 72..108 ·
+ *  state 108 · is_native COption 109..121 · delegated_amount 121..129 ·
+ *  close_authority COption 129..165. These are the fields a CPI Approve,
+ *  SetAuthority or Close would change without moving a single token. */
+const AUTHORITY_SPANS: ReadonlyArray<[number, number, string]> = [
+  [32, 64, "owner"],
+  [72, 108, "delegate"],
+  [121, 129, "delegated amount"],
+  [129, 165, "close authority"],
+];
+
+function authorityDrift(pre: Buffer, post: Buffer): string | null {
+  if (pre.length < 165 || post.length < 165) return null;
+  for (const [a, b, name] of AUTHORITY_SPANS) {
+    if (!pre.subarray(a, b).equals(post.subarray(a, b))) return name;
+  }
+  return null;
+}
+
+/**
+ * Refuse a Relay-built Solana transaction that moves, or hands control of,
+ * anything of the user's beyond what the order spends.
  *
  * Simulates the compiled message (no signatures, fresh blockhash) and reads
- * the sender's sell-token ATA before and after. The ledger debits `inRaw`, so
- * a drop larger than that — a solver bug, a changed API, a compromised
- * response — would move custody-backed funds the books never see. A failed
- * simulation is refused too: those bytes would fail on chain anyway, and an
- * unverifiable spend is not one to hand to a user to sign.
+ * the user's accounts before and after:
+ *   • the sell-token (USDC) account may fall by at most `inRaw` — what the
+ *     ledger is about to lock;
+ *   • every OTHER token account of the user that the bytes name as writable
+ *     must not fall at all, and must not be closed;
+ *   • no such account — the USDC one included — may change owner, delegate,
+ *     delegated amount or close authority (a CPI Approve / SetAuthority moves
+ *     nothing now and drains everything later);
+ *   • the wallet's own SOL may fall only by fees plus new-account rent
+ *     (MAX_WALLET_LAMPORTS_SPENT);
+ *   • for a same-chain swap, the user's account of the BOUGHT token must rise
+ *     by at least the order's floor — "nothing left the wallet that should
+ *     not" says nothing about whether the stock arrived.
+ * A failed simulation is refused too: those bytes would fail on chain anyway,
+ * and an unverifiable spend is not one to hand to a user to sign.
+ *
+ * This used to bound only the USDC account, on the reasoning that a
+ * cross-chain deposit only ever moves the sell token into an escrow. That was
+ * a claim about Relay's response, and the response is exactly what this
+ * function exists to distrust — so every Solana-source build now gets the
+ * whole check.
  */
 async function assertRelaySpendBounded(
   connection: Connection,
   tx: VersionedTransaction,
   intent: TradeIntent,
-  inRaw: bigint
+  inRaw: bigint,
+  /** The lookup tables the message was compiled with, so every account it
+   *  touches can be resolved. */
+  lookupTables: AddressLookupTableAccount[],
+  /** Same-chain swaps: the least the user must receive of the bought token. */
+  sameChain: { floorOutRaw: bigint } | null
 ): Promise<void> {
   const sender = new PublicKey(intent.sender);
   const mint = new PublicKey(intent.sell.token);
@@ -125,13 +303,107 @@ async function assertRelaySpendBounded(
     throw new InsufficientSellBalanceError(pre, inRaw);
   }
 
+  // ── EVERYTHING OF THE USER'S THAT THE BYTES TOUCH ──
+  // Every WRITABLE account the message names is resolved (through its lookup
+  // tables); each one that is a token account OWNED BY THE SENDER is read now
+  // and re-read from the simulation. See the docblock for what each may do.
+  let keys: PublicKey[];
+  try {
+    const all = tx.message.getAccountKeys({ addressLookupTableAccounts: lookupTables });
+    keys = [];
+    for (let i = 0; i < all.length; i++) {
+      if (!tx.message.isAccountWritable(i)) continue;
+      const k = all.get(i);
+      if (!k || k.equals(ata) || k.equals(sender)) continue;
+      keys.push(k);
+    }
+  } catch (e) {
+    // The compiled message did not resolve against its own tables — the
+    // bytes would not land either. Refuse rather than sign blind.
+    throw new UnsafeRouteError(
+      `Relay route: could not resolve the accounts it touches (${e instanceof Error ? e.message : String(e)})`
+    );
+  }
+
+  // ── SAME CHAIN: WHERE THE BOUGHT TOKEN MUST LAND ──
+  // The recipient's associated account for the bought mint, under the mint's
+  // own token program (Token-2022 for every registry stock). Relay creates it
+  // idempotently inside the swap; if it did not exist it starts at zero.
+  let destAta: PublicKey | null = null;
+  if (sameChain) {
+    const buyMint = new PublicKey(intent.buy.token);
+    let buyMintAcct: Awaited<ReturnType<Connection["getAccountInfo"]>> = null;
+    try {
+      buyMintAcct = await connection.getAccountInfo(buyMint, "confirmed");
+    } catch (e) {
+      return unavailable("could not read the bought mint", e);
+    }
+    if (!buyMintAcct) {
+      throw new UnsafeRouteError("Relay route: the bought mint is not on chain");
+    }
+    const buyProgram = buyMintAcct.owner.equals(TOKEN_2022_PROGRAM)
+      ? TOKEN_2022_PROGRAM
+      : SPL_TOKEN_PROGRAM_ID;
+    [destAta] = PublicKey.findProgramAddressSync(
+      [new PublicKey(intent.recipient).toBuffer(), buyProgram.toBuffer(), buyMint.toBuffer()],
+      ASSOCIATED_TOKEN_PROGRAM
+    );
+    const dest = destAta;
+    keys = keys.filter((k) => !k.equals(dest));
+  }
+
+  type Watched = { address: PublicKey; pre: bigint; preData: Buffer };
+  const watched: Watched[] = [];
+  let infos: Awaited<ReturnType<Connection["getMultipleAccountsInfo"]>>;
+  let senderInfo: Awaited<ReturnType<Connection["getAccountInfo"]>>;
+  let destInfo: Awaited<ReturnType<Connection["getAccountInfo"]>> = null;
+  try {
+    [infos, senderInfo, destInfo] = await Promise.all([
+      keys.length > 0
+        ? connection.getMultipleAccountsInfo(keys, "confirmed")
+        : Promise.resolve([]),
+      connection.getAccountInfo(sender, "confirmed"),
+      destAta ? connection.getAccountInfo(destAta, "confirmed") : Promise.resolve(null),
+    ]);
+  } catch (e) {
+    return unavailable("could not read the accounts the route touches", e);
+  }
+  const senderLamportsPre = BigInt(senderInfo?.lamports ?? 0);
+  infos.forEach((info, i) => {
+    // Created inside the transaction (an intermediate wSOL / stock account):
+    // it starts empty, so there is nothing of the user's in it to lose.
+    if (!info) return;
+    const isTokenProgram =
+      info.owner.equals(SPL_TOKEN_PROGRAM_ID) || info.owner.equals(TOKEN_2022_PROGRAM);
+    if (!isTokenProgram || info.data.length < 165) return;
+    if (!new PublicKey(info.data.subarray(32, 64)).equals(sender)) return;
+    watched.push({
+      address: keys[i],
+      pre: info.data.readBigUInt64LE(64),
+      preData: Buffer.from(info.data),
+    });
+  });
+  const destPre =
+    destInfo && destInfo.data.length >= 72 ? destInfo.data.readBigUInt64LE(64) : 0n;
+
+  // Simulation read-back, in a FIXED order the checks below index into:
+  //   [0] the sell (USDC) account · [1] the wallet · [2] the bought token's
+  //   account (same-chain only) · then every watched token account.
+  const addresses = [
+    ata.toBase58(),
+    sender.toBase58(),
+    ...(destAta ? [destAta.toBase58()] : []),
+    ...watched.map((w) => w.address.toBase58()),
+  ];
+  const watchedOffset = destAta ? 3 : 2;
+
   let sim: Awaited<ReturnType<Connection["simulateTransaction"]>>;
   try {
     sim = await connection.simulateTransaction(tx, {
       sigVerify: false,
       replaceRecentBlockhash: true,
       commitment: "confirmed",
-      accounts: { encoding: "base64", addresses: [ata.toBase58()] },
+      accounts: { encoding: "base64", addresses },
     });
   } catch (e) {
     return unavailable("could not simulate the Relay transaction", e);
@@ -141,20 +413,108 @@ async function assertRelaySpendBounded(
       `Relay transaction failed simulation: ${JSON.stringify(sim.value.err)}`
     );
   }
-  const after = sim.value.accounts?.[0] ?? null;
-  // A closed account (null / empty data) holds nothing afterwards.
-  let post = 0n;
-  if (after && Array.isArray(after.data) && after.data[0]) {
-    const bytes = Buffer.from(after.data[0], "base64");
-    // SPL token account layout: mint(32) owner(32) amount(u64 LE) — the same
-    // first 165 bytes under Token-2022.
-    if (bytes.length >= 72) post = bytes.readBigUInt64LE(64);
+  const postBytes = (i: number): Buffer | null => {
+    const a = sim.value.accounts?.[i] ?? null;
+    if (!a || !Array.isArray(a.data) || !a.data[0]) return null;
+    return Buffer.from(a.data[0], "base64");
+  };
+
+  // ── THE WALLET'S SOL ──
+  // The fee payer cannot cease to exist inside its own transaction; a missing
+  // post-state means the simulation did not answer, and an unanswered bound
+  // is not one to sign past.
+  const postSender = sim.value.accounts?.[1] ?? null;
+  if (!postSender) {
+    throw new UnsafeRouteError("Relay route: the simulation did not report the wallet's SOL");
   }
+  const postLamports = BigInt(postSender.lamports);
+  const lamportsSpent =
+    senderLamportsPre > postLamports ? senderLamportsPre - postLamports : 0n;
+  if (lamportsSpent > MAX_WALLET_LAMPORTS_SPENT) {
+    throw new UnsafeRouteError(
+      `Relay route would take ${lamportsSpent} lamports from the wallet, more than ` +
+        `fees plus new token accounts (${MAX_WALLET_LAMPORTS_SPENT})`
+    );
+  }
+
+  // ── EVERY OTHER TOKEN ACCOUNT OF THE USER'S ──
+  watched.forEach((w, i) => {
+    const bytes = postBytes(watchedOffset + i);
+    if (!bytes || bytes.length < 72) {
+      throw new UnsafeRouteError(
+        `Relay route would close token account ${w.address.toBase58()}, which the order never touches`
+      );
+    }
+    const postAmount = bytes.readBigUInt64LE(64);
+    if (postAmount < w.pre) {
+      throw new UnsafeRouteError(
+        `Relay route would reduce token account ${w.address.toBase58()} ` +
+          `(${w.pre} -> ${postAmount}), which the order never spends`
+      );
+    }
+    const drift = authorityDrift(w.preData, bytes);
+    if (drift) {
+      throw new UnsafeRouteError(
+        `Relay route would change the ${drift} of token account ${w.address.toBase58()}`
+      );
+    }
+  });
+
+  // ── SAME CHAIN: THE STOCK ACTUALLY ARRIVES ──
+  // "Nothing left the wallet that should not" says nothing about whether the
+  // bought token arrived: a route could pay someone else's account, or move
+  // the new stock straight back out of the user's freshly created one (which
+  // did not exist before, so the watched set cannot see it). The user's
+  // account must end OWNED by the recipient, with the same authorities it
+  // started with, holding at least the order's floor more than before.
+  if (sameChain && destAta) {
+    const bytes = postBytes(2);
+    const destPost = bytes && bytes.length >= 72 ? bytes.readBigUInt64LE(64) : 0n;
+    const received = destPost > destPre ? destPost - destPre : 0n;
+    if (received < sameChain.floorOutRaw) {
+      throw new UnsafeRouteError(
+        `Relay swap delivers ${received} of the bought token to the user, below the ` +
+          `order's floor of ${sameChain.floorOutRaw}`
+      );
+    }
+    if (!bytes || bytes.length < 165 || !new PublicKey(bytes.subarray(32, 64)).equals(new PublicKey(intent.recipient))) {
+      throw new UnsafeRouteError("Relay swap: the bought token's account is not the user's");
+    }
+    if (destInfo && destInfo.data.length >= 165) {
+      const drift = authorityDrift(Buffer.from(destInfo.data), bytes);
+      if (drift) {
+        throw new UnsafeRouteError(`Relay swap would change the ${drift} of the user's stock account`);
+      }
+    } else {
+      // Freshly created: it must start clean — no delegate, no close authority.
+      const clean = Buffer.alloc(165);
+      bytes.copy(clean, 0, 0, 72); // mint, owner, amount are the account's own
+      clean.fill(0, 72, 108); // delegate: None
+      clean.fill(0, 121, 165); // delegated amount 0, close authority: None
+      const drift = authorityDrift(clean, bytes);
+      if (drift) {
+        throw new UnsafeRouteError(`Relay swap opens the user's stock account with a ${drift} set`);
+      }
+    }
+  }
+
+  // ── THE SELL (USDC) ACCOUNT ──
+  const after = postBytes(0);
+  if (!after || after.length < 72) {
+    throw new UnsafeRouteError("Relay route would close the account it spends from");
+  }
+  const post = after.readBigUInt64LE(64);
   const spent = pre > post ? pre - post : 0n;
   if (spent > inRaw) {
     throw new UnsafeRouteError(
       `Relay transaction spends ${spent} of the sell token, more than the ${inRaw} quoted`
     );
+  }
+  if (ataAcct && ataAcct.data.length >= 165) {
+    const drift = authorityDrift(Buffer.from(ataAcct.data), after);
+    if (drift) {
+      throw new UnsafeRouteError(`Relay route would change the ${drift} of the account it spends from`);
+    }
   }
 }
 
@@ -312,7 +672,17 @@ export class RelayProvider implements RouteProvider {
   readonly id = "RELAY" as const;
 
   supports(from: SigmaChain, to: SigmaChain): boolean {
-    return from !== to && from in RELAY_CHAIN_ID && to in RELAY_CHAIN_ID;
+    // ── SAME CHAIN IS A SWAP, NOT A BRIDGE — AND ONLY SOLANA IS OPENED ──
+    // Relay serves same-chain requests as operation "swap": one transaction
+    // step, the user signs it, no solver, no escrow. Verified 2026-11-24
+    // against the live API (USDC -> NVDAx on Solana: create-ATA, a Jupiter
+    // route, a relayer fee leg and a memo carrying the request id), and its
+    // /intents/status answers "success" for such requests with
+    // originChainId === destinationChainId. The dispatcher only ever sends one
+    // same-chain case here — a registry tokenized stock on Solana
+    // (router.ts dispatchFor) — so that is the only one this opens.
+    if (from === to) return from === "solana";
+    return from in RELAY_CHAIN_ID && to in RELAY_CHAIN_ID;
   }
 
   private async fetchQuote(intent: TradeIntent): Promise<RelayQuoteResponse | null> {
@@ -357,7 +727,26 @@ export class RelayProvider implements RouteProvider {
     } catch {
       return null;
     }
-    if (!res.ok) return null;
+    if (!res.ok) {
+      // ── A 4xx IS RELAY ANSWERING, NOT RELAY BEING DOWN ──
+      // Measured 2026-11-24: an unsupported token comes back 400 with
+      // {"message":"Unsupported currency"}; thin or unroutable sizes answer
+      // the same way with their own message. That is a "no route", and it
+      // must not feed the breaker (see NoRouteError). 429 and 5xx stay `null`
+      // — those ARE the rail failing to answer, which is what the breaker is
+      // for.
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        let message = `HTTP ${res.status}`;
+        try {
+          const err = (await res.json()) as { message?: unknown };
+          if (typeof err?.message === "string" && err.message) message = err.message;
+        } catch {
+          /* a body we cannot read is still an answer of "no" */
+        }
+        throw new NoRouteError(message.slice(0, 200));
+      }
+      return null;
+    }
     const body = (await res.json()) as RelayQuoteResponse;
     if (!body.details?.currencyOut?.amount) return null;
     return body;
@@ -427,12 +816,23 @@ export class RelayProvider implements RouteProvider {
     };
   }
 
-  async build(intent: TradeIntent, _quote: RouteQuote): Promise<BuiltRoute> {
+  async build(intent: TradeIntent, quote: RouteQuote): Promise<BuiltRoute> {
     // Re-quote rather than reuse the scoring quote's steps. A solver's offer is
     // live, and the bytes the user signs must come from the same response that
     // produced the amounts we lock against — the deBridge path learned this as
     // actualInRaw vs requiredInRaw drift.
-    const body = await this.fetchQuote(intent);
+    // A "no route" on the re-quote keeps the shape build() has always had for
+    // a re-quote that failed (UnsafeRouteError -> ROUTE_REFUSED, nothing
+    // locked); NoRouteError is a quote()-time signal for the router only.
+    let body: RelayQuoteResponse | null;
+    try {
+      body = await this.fetchQuote(intent);
+    } catch (e) {
+      if (e instanceof NoRouteError) {
+        throw new UnsafeRouteError(`Relay would not re-quote this route (${e.railMessage})`);
+      }
+      throw e;
+    }
     if (!body) throw new UnsafeRouteError("Relay would not re-quote this route");
 
     const step = (body.steps ?? []).find((s) => s.kind === "transaction");
@@ -443,6 +843,18 @@ export class RelayProvider implements RouteProvider {
     const inRaw = BigInt(
       body.details?.currencyIn?.amount ?? intent.sell.amountRaw.toString()
     );
+    // ── THE RESPONSE MAY NOT SIZE THE ORDER ──
+    // inRaw sizes BOTH the spend bound below and the ledger lock
+    // (actualInRaw). An EXACT_INPUT order spends exactly what was asked, so a
+    // response claiming MORE — say $500 in for a $5 order, with a matching
+    // transfer out of the user's USDC — would pass a bound it set itself.
+    // It is refused, never believed. (Measured: Relay echoes the requested
+    // amount exactly, on both same-chain and cross-chain routes.)
+    if (inRaw > intent.sell.amountRaw) {
+      throw new UnsafeRouteError(
+        `Relay re-quote spends ${inRaw}, more than the ${intent.sell.amountRaw} ordered`
+      );
+    }
     const slippageDen = 10_000n;
     const minReceiveRaw =
       (outRaw * (slippageDen - BigInt(intent.slippageBps))) / slippageDen;
@@ -518,10 +930,26 @@ export class RelayProvider implements RouteProvider {
 
     // The user signs these bytes as their Quick Buy, and the ledger debits
     // `inRaw`. Relay's instructions were never inspected, so a bad or
-    // compromised response could move MORE of the sender's sell token than
-    // the lock covers. Simulate and bound the actual spend before handing
-    // the transaction over.
-    await assertRelaySpendBounded(connection, tx, intent, inRaw);
+    // compromised response could move more of the user's funds than the
+    // lock covers — or hand control of them away. Simulate and bound
+    // everything of the user's the bytes touch before handing them over
+    // (assertRelaySpendBounded); a same-chain swap (a Solana stock buy) is
+    // also held to the instruction shape Relay is measured to build, and must
+    // deliver the stock.
+    const sameChain = intent.sell.chain === intent.buy.chain;
+    // The floor the user was SHOWN — from the scored quote, never the
+    // re-quote a response could shade down.
+    const floorOutRaw =
+      (quote.estimatedOutRaw * (10_000n - BigInt(intent.slippageBps))) / 10_000n;
+    if (sameChain) assertSameChainSwapShape(instructions, intent, floorOutRaw);
+    await assertRelaySpendBounded(
+      connection,
+      tx,
+      intent,
+      inRaw,
+      lookupTables,
+      sameChain ? { floorOutRaw } : null
+    );
 
     return {
       provider: this.id,
@@ -560,7 +988,10 @@ export class RelayProvider implements RouteProvider {
    * SOMETIMES outTxs[0].stateChanges with per-address balance diffs — the
    * "sometimes" is why filledRaw stays null rather than being inferred.
    */
-  private async fulfilmentDetail(orderId: string): Promise<{
+  private async fulfilmentDetail(
+    orderId: string,
+    sameChain = false
+  ): Promise<{
     filledRaw: bigint | null;
     destTxId: string | null;
   }> {
@@ -571,31 +1002,101 @@ export class RelayProvider implements RouteProvider {
         { cache: "no-store", signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }
       );
       if (!res.ok) return none;
+      type StateChange = {
+        address?: string;
+        change?: {
+          kind?: string;
+          balanceDiff?: string;
+          data?: { tokenAddress?: string };
+        };
+      };
       const body = (await res.json()) as {
-        requests?: Array<{ data?: { outTxs?: Array<{ hash?: string }> } }>;
+        requests?: Array<{
+          recipient?: string;
+          data?: {
+            outTxs?: Array<{ hash?: string }>;
+            inTxs?: Array<{ hash?: string; stateChanges?: StateChange[] }>;
+            metadata?: { currencyOut?: { currency?: { address?: string } } };
+          };
+        }>;
       };
-      const out = body.requests?.[0]?.data?.outTxs?.[0];
-      return {
-        filledRaw: null,
-        destTxId: typeof out?.hash === "string" ? out.hash : null,
-      };
+      const req = body.requests?.[0];
+      const out = req?.data?.outTxs?.[0];
+      if (!sameChain) {
+        return {
+          filledRaw: null,
+          destTxId: typeof out?.hash === "string" ? out.hash : null,
+        };
+      }
+
+      // ── SAME CHAIN: THE SOURCE TRANSACTION IS THE FILL ──
+      // There is no destination transaction (outTxs carries no hash), so the
+      // fill lives in the user's own transaction. Relay records its balance
+      // diffs as inTxs[0].stateChanges — verified on live same-chain Solana
+      // requests, where the recipient's positive diff on the out currency
+      // equals metadata.currencyOut.amount exactly. Summed only for (recipient,
+      // out currency); anything missing or unparseable stays null rather than
+      // being inferred, exactly as the cross-chain branch above does.
+      const inTx = req?.data?.inTxs?.[0];
+      const destTxId = typeof inTx?.hash === "string" ? inTx.hash : null;
+      const recipient = req?.recipient;
+      const outMint = req?.data?.metadata?.currencyOut?.currency?.address;
+      let filledRaw: bigint | null = null;
+      if (recipient && outMint && Array.isArray(inTx?.stateChanges)) {
+        let sum = 0n;
+        let matched = false;
+        for (const sc of inTx.stateChanges) {
+          if (sc.address !== recipient) continue;
+          if (sc.change?.data?.tokenAddress !== outMint) continue;
+          const diff = sc.change?.balanceDiff;
+          if (typeof diff !== "string" || !/^-?[0-9]+$/.test(diff)) {
+            matched = false;
+            sum = 0n;
+            break;
+          }
+          matched = true;
+          sum += BigInt(diff);
+        }
+        if (matched && sum > 0n) filledRaw = sum;
+      }
+      return { filledRaw, destTxId };
     } catch {
       return none;
     }
   }
 
-  async status(providerOrderId: string): Promise<IntentStatus> {
+  async status(providerOrderId: string, sourceTxId?: string): Promise<IntentStatus> {
     try {
       const res = await fetch(
         `${RELAY_API}/intents/status?requestId=${encodeURIComponent(providerOrderId)}`,
         { cache: "no-store", signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }
       );
       if (!res.ok) return { state: "BRIDGE_PENDING" };
-      const body = (await res.json()) as { status?: string; details?: unknown };
+      const body = (await res.json()) as {
+        status?: string;
+        details?: unknown;
+        originChainId?: number;
+        destinationChainId?: number;
+        inTxHashes?: string[];
+      };
       const s = (body.status ?? "").toLowerCase();
 
       if (s === "success") {
-        const detail = await this.fulfilmentDetail(providerOrderId);
+        // A same-chain swap (a Solana stock buy) reports both chain ids equal
+        // and no destination hash — its fill IS the source transaction.
+        const sameChain =
+          typeof body.originChainId === "number" &&
+          body.originChainId === body.destinationChainId;
+        const fetched = await this.fulfilmentDetail(providerOrderId, sameChain);
+        const detail = sameChain
+          ? {
+              filledRaw: fetched.filledRaw,
+              destTxId:
+                fetched.destTxId ??
+                (sourceTxId ? sourceTxId : null) ??
+                (typeof body.inTxHashes?.[0] === "string" ? body.inTxHashes[0] : null),
+            }
+          : fetched;
         if (detail.filledRaw === null) {
           // ⚠️ THE SHORTFALL TEST IS INERT WHENEVER THIS FIRES.
           // intent-watcher's only min-out guard is

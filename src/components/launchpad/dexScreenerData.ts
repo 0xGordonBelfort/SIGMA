@@ -10,6 +10,7 @@ import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LaunchSplitBps } from "@/lib/launchpad/fees";
 import { QUOTE_ASSETS, quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
 import { PUMP_PAIRS } from "@/lib/launchpad/pumpPairs";
+import { stockTokenFor, type StockToken } from "@/lib/stocks/spotEquities";
 import { canonicalMarketForTicker } from "@/lib/launchpad/demoLaunches";
 import {
   badgeChainFrom,
@@ -874,11 +875,22 @@ const CLASS_BY_SOLANA_MINT: ReadonlyMap<string, string> = (() => {
 })();
 
 /** The registry class of the row's own token, or null when no registry
- *  lists it. Exact mint match, never a symbol guess. */
+ *  lists it. Exact mint match, never a symbol guess. An EVM row is an
+ *  "equity" only when its exact address is in the EVM stock registry
+ *  (src/lib/stocks/spotEquities.ts EVM_STOCK_TOKENS). */
 function registryClassOf(row: DexRow): string | null {
-  if (row.chain !== "solana") return null;
+  if (row.chain !== "solana") {
+    return stockTokenFor(row.chain, row.tokenAddress) ? "equity" : null;
+  }
   const mint = row.launch.mint.startsWith("solana:") ? row.launch.mint.slice("solana:".length) : row.launch.mint;
   return CLASS_BY_SOLANA_MINT.get(mint) ?? null;
+}
+
+/** The registry stock behind a DEX row (any chain), or null — what the row's
+ *  Buy chip trades. Reads the row's BARE address, never the chain-scoped
+ *  `launch.mint` identity. */
+export function stockTokenOfRow(row: DexRow): StockToken | null {
+  return stockTokenFor(row.chain, row.tokenAddress);
 }
 
 /** A meme, by data the board already holds: launched on Sigma (a meme
@@ -895,9 +907,10 @@ export function isMemeRow(row: DexRow): boolean {
 }
 
 /** A tokenised stock, by registry only: the row's own token is an equity in
- *  QUOTE_ASSETS or PUMP_PAIRS. A name that reads like a company is not
- *  evidence — no registry lists the Base or Robinhood stock tokens yet, so
- *  they are not claimed here. */
+ *  QUOTE_ASSETS or PUMP_PAIRS (Solana), or an exact address in the EVM stock
+ *  registry (the Base "c" tokens and Robinhood Chain's stock tokens, read
+ *  from chain 2026-11-24). A name that reads like a company is still not
+ *  evidence — an unlisted address is not claimed. */
 export function isStockRow(row: DexRow): boolean {
   return registryClassOf(row) === "equity";
 }

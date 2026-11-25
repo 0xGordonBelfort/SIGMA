@@ -159,6 +159,24 @@ export interface RouteProvider {
   status(providerOrderId: string, sourceTxId: string): Promise<IntentStatus>;
 }
 
+/**
+ * Thrown by a provider's quote() when the rail ANSWERED and has no route for
+ * this pair at this size — an unsupported token, no liquidity, an amount it
+ * will not fill. That is an answer, not an outage: the router records it in
+ * `considered` WITHOUT counting it toward the provider's circuit breaker.
+ *
+ * Why it matters: a board of tokenized stocks has some illiquid names, and
+ * every "no route" used to come back as `null`, which the breaker counts as a
+ * failure. Five of those in one process opened the breaker and took the rail
+ * down for EVERY pair — cross-chain buys included — for 60 seconds.
+ */
+export class NoRouteError extends Error {
+  constructor(readonly railMessage: string) {
+    super(`no route: ${railMessage}`);
+    this.name = "NoRouteError";
+  }
+}
+
 /** Thrown when a provider hands back something we will not sign. */
 export class UnsafeRouteError extends Error {
   constructor(message: string) {

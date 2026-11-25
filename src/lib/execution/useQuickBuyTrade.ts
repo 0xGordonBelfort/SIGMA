@@ -43,6 +43,7 @@ import { invalidatePositions } from "@/lib/execution/usePositions";
 import { useSignAndSubmit, type BuildResponse } from "@/lib/execution/useSignAndSubmit";
 import { assetFor } from "@/lib/ledger/assets";
 import type { SigmaChain } from "@/lib/wallets/chains";
+import { isSpotEquityMint } from "@/lib/stocks/spotEquities";
 
 export type QuickBuyTarget = {
   chain: SigmaChain;
@@ -119,10 +120,18 @@ const INERT_MINT = assetFor("solana").address;
 
 export function useQuickBuyTrade(target: QuickBuyTarget) {
   const isCrossChain = target.chain !== "solana";
+  // ── A TOKENIZED STOCK RIDES THE RAIL TOO, SAME CHAIN ──
+  // xStocks / Backpack equities are Solana mints with no Sigma curve or pool,
+  // so the Solana branch below (useTokenTrade) can only fail for them. They go
+  // through /api/intents/quote like a cross-chain buy — USD balance in, the
+  // stock out — which the server admits by exact registry mint
+  // (src/lib/stocks/spotEquities.ts). `isCrossChain` keeps its meaning (the
+  // target is on another chain); `viaRail` is what the branches below read.
+  const viaRail = isCrossChain || isSpotEquityMint(target.address);
 
   // Always called — rules of hooks. Untouched behaviour for Solana targets.
   const solanaTrade = useTokenTrade({
-    mint: isCrossChain ? INERT_MINT : target.address,
+    mint: viaRail ? INERT_MINT : target.address,
     phase: target.phase ?? "live",
   });
 
@@ -150,7 +159,7 @@ export function useQuickBuyTrade(target: QuickBuyTarget) {
       // ── SOLANA: the existing path, plus the product pre-buy gate ──
       // No intent row, no bridge, no new fee. This is the branch the
       // overwhelming majority of Quick Buys take.
-      if (!isCrossChain) {
+      if (!viaRail) {
         // The same /api/launchpad/whitelist/check every swap surface
         // consults pre-buy (launch timer + whitelist allowlist) — the
         // one-tap bolt must not be the one surface that bypasses a
@@ -189,7 +198,7 @@ export function useQuickBuyTrade(target: QuickBuyTarget) {
         });
       }
 
-      // ── BASE / BNB / ROBINHOOD: cross-chain intent ──
+      // ── BASE / BNB / ROBINHOOD, AND SOLANA STOCKS: the intent rail ──
       setCrossChainError(null);
       try {
         // One key per (user-visible) tap. A double-tap of the bolt within the
@@ -334,13 +343,16 @@ export function useQuickBuyTrade(target: QuickBuyTarget) {
         throw new QuickBuyError("BUY_FAILED", err, true);
       }
     },
-    [isCrossChain, solanaTrade, signAndSubmit, target]
+    [viaRail, solanaTrade, signAndSubmit, target]
   );
 
   return useMemo(
     () => ({
       buy,
       isCrossChain,
+      /** True when buy() goes through the intent rail — every cross-chain
+       *  target, and a Solana tokenized stock. */
+      viaRail,
       /** Mirrors useTokenTrade so existing call sites compile unchanged. */
       isAmm: solanaTrade.isAmm,
       missingEnvKeys: solanaTrade.missingEnvKeys,
@@ -353,8 +365,8 @@ export function useQuickBuyTrade(target: QuickBuyTarget) {
       ready: solanaTrade.ready,
       configured: solanaTrade.configured,
       walletAddress: solanaTrade.walletAddress,
-      /** Cross-chain only: "signing" | "submitting" | … for progress UI. */
-      phase: isCrossChain ? signState.phase : "idle",
+      /** Rail only: "signing" | "submitting" | … for progress UI. */
+      phase: viaRail ? signState.phase : "idle",
       error: crossChainError,
 
       // ── SELLING A CROSS-CHAIN TOKEN IS NOT THIS HOOK'S JOB ──
@@ -365,7 +377,10 @@ export function useQuickBuyTrade(target: QuickBuyTarget) {
       // Refusing loudly is the only safe behaviour; the way to sell a
       // cross-chain holding is useSellPosition, which swaps on the token's own
       // chain.
-      sell: isCrossChain
+      // A rail target binds the inner Solana trade to INERT_MINT (real USDC),
+      // so forwarding these would trade the user's USDC — for a Solana stock
+      // exactly as for a cross-chain token. Refused on every rail target.
+      sell: viaRail
         ? async () => {
             throw new Error(
               "CROSS_CHAIN_SELL_UNSUPPORTED: use useSellPosition — selling here " +
@@ -373,15 +388,15 @@ export function useQuickBuyTrade(target: QuickBuyTarget) {
             );
           }
         : solanaTrade.sell,
-      tokensForSol: isCrossChain
+      tokensForSol: viaRail
         ? async () => {
             throw new Error(
               "CROSS_CHAIN_QUOTE_UNSUPPORTED: this figure comes from Solana " +
-                "curve/AMM reserves, which say nothing about a token on another chain."
+                "curve/AMM reserves, which say nothing about a token Sigma has no pool for."
             );
           }
         : solanaTrade.tokensForSol,
     }),
-    [buy, isCrossChain, solanaTrade, signState.phase, crossChainError]
+    [buy, isCrossChain, viaRail, solanaTrade, signState.phase, crossChainError]
   );
 }

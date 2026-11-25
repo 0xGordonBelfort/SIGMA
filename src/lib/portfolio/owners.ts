@@ -29,7 +29,13 @@ import { SOLANA_MAINNET_CAIP2 } from "@/lib/wallets/chains";
 // answer independent of which wallet happens to be connected right now.
 
 export type OwnerResolution =
-  | { ok: true; owners: string[] }
+  | {
+      ok: true;
+      owners: string[];
+      /** The signed-in account — for legs that read OTHER chains' wallets
+       *  (the Base stock leg of /api/portfolio/holdings). */
+      userId: string;
+    }
   | { ok: false; status: 401 | 403; error: string };
 
 /**
@@ -50,7 +56,7 @@ export async function resolvePortfolioOwners(
     orderBy: { isPrimary: "desc" },
   });
   const owned = wallets.map((w) => w.address);
-  if (owned.length === 0) return { ok: true, owners: [] };
+  if (owned.length === 0) return { ok: true, owners: [], userId: user.id };
 
   // ── `owner` NARROWS NOTHING ──
   // Filtering to the requested address would rebuild the exact bug this
@@ -64,5 +70,5 @@ export async function resolvePortfolioOwners(
   if (requested && !owned.includes(requested)) {
     return { ok: false, status: 403, error: "OWNER_NOT_YOURS" };
   }
-  return { ok: true, owners: owned };
+  return { ok: true, owners: owned, userId: user.id };
 }

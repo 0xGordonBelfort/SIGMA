@@ -105,10 +105,14 @@ import {
   DEX_SUBTABS,
   DEX_WINDOWS,
   dexChainMeta,
+  stockTokenOfRow,
   type DexRow,
   type DexSubTab,
   type DexWindow,
 } from "./dexScreenerData";
+// Tokenized-stock rows: the shared Buy chip and one rail engine for the table.
+import { StockBuyChip, type StockBuyEngine } from "@/components/stocks/StockBuyChip";
+import { useStockBuy } from "@/lib/stocks/useStockBuy";
 
 
 /* ── view state types ── */
@@ -1777,6 +1781,10 @@ interface RowHandlers {
   /** The viewer's demo switch (read once by the table) — the entry a row
    *  opens carries seeded metrics only with it on. */
   demo: boolean;
+  /** Tokenized-stock rows (registry equities, any chain): ONE stock-buy
+   *  engine owned by the table, plus the ⚡ panel's size and slippage — the
+   *  rail buys the stock into the user's own wallet (StockBuyChip). */
+  stockBuy: { engine: StockBuyEngine; amountUsd: number; slippagePct: number };
 }
 
 function DexRowItem({
@@ -1805,6 +1813,12 @@ function DexRowItem({
   // Only a Sigma-launched Solana token has a quick-buy path from this table
   // (see onBuy). External pairs on every chain show a dimmed chip.
   const quickBuyable = isSigma && row.chain === "solana" && !!row.tokenAddress;
+  // A registry tokenized stock (xStocks / Backpack on Solana, the Base "c"
+  // tokens, Robinhood Chain's stock tokens) is bought on the rail from its
+  // own chip — it has no Sigma curve for the path below, and its old dimmed
+  // "launched outside Sigma isn't live yet" chip is exactly what this
+  // replaces. Read from the row's BARE address.
+  const stock = stockTokenOfRow(row);
   // A Sigma-launched Robinhood row is NOT "launched outside Sigma" — that copy
   // was false for it. Phase 1 trades Robinhood on the token page only.
   const externalBuyMessage =
@@ -1859,7 +1873,10 @@ function DexRowItem({
       chain: toFeeChain(row.chain),
       isPlatformLaunch: row.isSigma,
     },
-    { hasReferrer: true, split: row.features.split }
+    // A tokenized stock is bought on the rail, whose settlement books the
+    // whole fee to the platform — there is no referrer payout on that path,
+    // so its hover must not show a referral leg nobody is paid.
+    { hasReferrer: !stockTokenOfRow(row), split: row.features.split }
   );
 
   // Heart → reward (flutters a heart, bursts diamonds, flies +1 to the footer
@@ -2340,7 +2357,38 @@ function DexRowItem({
               Wrapped in the shared FeeHoverPopover so hovering the button
               reveals the exact same lifecycle-aware fee breakdown the
               Quick-Trade Fast-Buy button shows. The wrapper fills the grid
-              cell so the button keeps its full width. */}
+              cell so the button keeps its full width.
+
+              A TOKENIZED STOCK gets the shared StockBuyChip — the same chip,
+              same two taps, bought on the rail. Its fee hover stays ONLY on a
+              Solana stock: that row's tier (nonplatform_solana, 0.70%) is
+              exactly what the same-chain stock buy charges. An EVM stock is
+              bridged and pays the banded cross-chain fee, which this tier
+              popover cannot show — a wrong figure on hover is worse than
+              none, so it is left off there. */}
+          {stock ? (
+            stock.chain === "solana" ? (
+              <FeeHoverPopover
+                ticker={launch.ticker}
+                tradeFee={tradeFee}
+                className="block w-full"
+              >
+                <StockBuyChip
+                  stock={stock}
+                  amountUsd={h.stockBuy.amountUsd}
+                  slippagePct={h.stockBuy.slippagePct}
+                  engine={h.stockBuy.engine}
+                />
+              </FeeHoverPopover>
+            ) : (
+              <StockBuyChip
+                stock={stock}
+                amountUsd={h.stockBuy.amountUsd}
+                slippagePct={h.stockBuy.slippagePct}
+                engine={h.stockBuy.engine}
+              />
+            )
+          ) : (
           <FeeHoverPopover
             ticker={launch.ticker}
             tradeFee={tradeFee}
@@ -2386,6 +2434,7 @@ function DexRowItem({
               Buy
             </button>
           </FeeHoverPopover>
+          )}
 
           {/* Round 24 — THE standard ⋮ (exact six, exact order). Pin to
               Live Room rides the row's REAL pin flow (usePinnedItems);
@@ -2713,6 +2762,17 @@ export function DexScreener({
   const presetsState = useTradePresets();
   // Round 20: the shared Quick Buy store (header ⚡ Trade Settings).
   const quickBuy = useQuickBuy();
+  // Tokenized stocks: ONE rail engine for the whole table (useStockBuy), not
+  // one per row.
+  const stockEngine = useStockBuy();
+  const stockBuy = useMemo(
+    () => ({
+      engine: stockEngine,
+      amountUsd: quickBuy.amountUsd,
+      slippagePct: quickBuy.maxSlippagePct,
+    }),
+    [stockEngine, quickBuy.amountUsd, quickBuy.maxSlippagePct]
+  );
   // Real swap path for Instant Buy (one hook instance shared by every row)
   // + the live SOL/USD oracle for the SOL-denominated price column.
   const sigma = useSigma();
@@ -2854,6 +2914,9 @@ export function DexScreener({
     compact,
     narrow,
     demo,
+    // Stock rows read the ⚡ panel's OWN slippage (never the Terminal preset
+    // above), so the one-tap stock buy spends exactly what Trade Settings say.
+    stockBuy,
   };
   // The active view rides on the Filter button as its icon, so a view is
   // never hidden state (founder 2026-11-03) — the same icon the Display tab

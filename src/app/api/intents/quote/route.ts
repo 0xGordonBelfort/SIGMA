@@ -4,7 +4,12 @@ import { createHash } from "node:crypto";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
-import { routeIntent, providerFor, dispatchFor } from "@/lib/execution/router";
+import {
+  routeIntent,
+  providerFor,
+  dispatchFor,
+  type RouteDecision,
+} from "@/lib/execution/router";
 import {
   InsufficientSellBalanceError,
   RoutePreflightUnavailableError,
@@ -12,8 +17,11 @@ import {
 } from "@/lib/execution/types";
 import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
 import {
+  BPS_DENOMINATOR,
   computeCrossChainFeeMicroUsd,
   crossChainFeeLabel,
+  feeLabel,
+  resolveFeeTier,
 } from "@/lib/launchpad/fees";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
@@ -21,9 +29,10 @@ import { lockForIntent, lockExists } from "@/lib/execution/settlement";
 import { solvencyBlock } from "@/lib/ledger/reconcile";
 import { caip2For, CHAINS, MONEY_CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { Connection, PublicKey } from "@solana/web3.js";
-import { solanaRpcUrl } from "@/lib/execution/debridge";
+import { MAX_COST_BPS, solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 import { MAX_SLIPPAGE_BPS as PLATFORM_MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
+import { spotEquityForMint, stockTokenFor } from "@/lib/stocks/spotEquities";
 
 // POST /api/intents/quote — price a cross-chain Quick Buy and build the tx.
 //
@@ -165,7 +174,17 @@ export async function POST(req: Request) {
   // A Solana target must never reach here — that is the existing DEX's job and
   // routing it through a bridge would add cost and latency to the app's most
   // common trade. Refuse loudly rather than silently doing the slow thing.
-  if (body.targetChain === "solana") {
+  //
+  // ── EXCEPT A TOKENIZED STOCK, BY EXACT MINT ──
+  // xStocks / Backpack equities trade only on external Solana venues; Sigma
+  // has no pool for them, so "the existing DEX" can only fail. They are bought
+  // here instead, same chain: Solana USDC from the USD balance in, the stock
+  // out, into the user's own wallet (router.ts Dispatch "solana-spot-equity").
+  // The registry hands back its canonical mint string, which is what the
+  // intent carries — never the client's spelling.
+  const spotEquity =
+    body.targetChain === "solana" ? spotEquityForMint(body.targetToken) : null;
+  if (body.targetChain === "solana" && !spotEquity) {
     return NextResponse.json(
       {
         error: "USE_EXISTING_DEX",
@@ -175,6 +194,14 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
+  /** "Cross-chain orders" or "Stock orders" — the refusals below name the
+   *  kind of order the user actually placed. */
+  const orderNoun = spotEquity ? "Stock orders" : "Cross-chain orders";
+  /** Any registry stock on any chain (a Solana equity, or a Base / Robinhood
+   *  stock token bought cross-chain) — only so a refusal can name it. It
+   *  changes no routing and no fee: those follow `spotEquity` (same-chain)
+   *  or stay the cross-chain path. */
+  const stock = stockTokenFor(body.targetChain, body.targetToken);
 
   // ══════════════════════════════════════════════════════════════════════
   //  THE MONEY GATE APPLIES TO BRIDGING TOO, NOT JUST THE EXIT.
@@ -355,8 +382,8 @@ export async function POST(req: Request) {
   if (notionalMicroUsd < MIN_NOTIONAL_MICRO_USD) {
     const r = blocked(
       "BELOW_MINIMUM",
-      `Cross-chain orders have a minimum of $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)} — ` +
-        `below that the fixed network cost is too large a share of the trade. ` +
+      `${orderNoun} have a minimum of $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)} — ` +
+        `below that the fixed costs are too large a share of the trade. ` +
         `Nothing has been charged.`,
       400,
       {
@@ -387,7 +414,28 @@ export async function POST(req: Request) {
       })
     )?.referredByCode
   );
-  const feeMicroUsd = computeCrossChainFeeMicroUsd(notionalMicroUsd, { referred });
+  // ── A SAME-CHAIN STOCK SWAP IS NOT A BRIDGE, SO IT IS NOT BRIDGE-PRICED ──
+  // The bands above are the BRIDGE's schedule, and the fee model says so in
+  // as many words: a trade quoted from cross_chain is "charging bridge
+  // economics for a swap" (scripts/verify-fee-invariants.ts). Buying an xStock
+  // with Solana USDC never leaves Solana — it is Sigma routing someone else's
+  // pair, which is exactly what the non-platform tier exists for
+  // (fees.ts nonplatform_solana, 0.70%, reached through resolveFeeTier with
+  // isPlatformLaunch:false). A $2 stock buy at bridge bands would cost 5%.
+  //
+  // ⚠️ The tier's 20 bps referral leg has no payout leg on the rail: the
+  // whole fee books to PLATFORM_FEE at settle (settlement.ts), as the bridge
+  // fee does. Paying referrers on rail buys is a separate decision.
+  const stockTier = spotEquity
+    ? resolveFeeTier({ isPlatformLaunch: false, chain: "solana" })
+    : null;
+  const feeMicroUsd = stockTier
+    ? (notionalMicroUsd * BigInt(stockTier.totalBps)) / BigInt(BPS_DENOMINATOR)
+    : computeCrossChainFeeMicroUsd(notionalMicroUsd, { referred });
+  /** The effective rate for THIS order, as every surface prints it. */
+  const sigmaFeeLabel = stockTier
+    ? feeLabel(stockTier.totalBps)
+    : crossChainFeeLabel(notionalMicroUsd, referred);
 
   // ── Can they afford it? ──
   // The fee is part of what this order costs them, so it is part of what they
@@ -435,6 +483,19 @@ export async function POST(req: Request) {
         detail:
           "This spends from your Solana wallet, and there isn't one linked to your account yet." }, { status: 409 });
   }
+  // ── A LEGACY-ONLY WALLET CAN BE QUOTED BUT NEVER SUBMITTED ──
+  // resolveWallet falls back to the legacy User columns, but /submit only
+  // accepts a signer that is a linked Wallet row (SIGNER_NOT_A_LINKED_WALLET),
+  // and the sweeper's landed scan has no sender to search for such a row. So
+  // an order from a legacy-only account would LOCK the user's dollars here and
+  // could never be sent — the lock then waits on a scan that cannot run.
+  // Refusing before anything is locked is the only direction that costs
+  // nothing.
+  if (sender.legacy) {
+    return NextResponse.json({ error: "NO_SOLANA_WALLET",
+        detail:
+          "Your Solana wallet still needs to finish linking to your account. Open your wallet once, then try again. Nothing was charged." }, { status: 409 });
+  }
   if (!recipient) {
     // The destination wallet is provisioned by Privy and linked by
     // EmbeddedWalletLinker. Absent means provisioning has not completed.
@@ -461,24 +522,23 @@ export async function POST(req: Request) {
     },
     buy: {
       chain: body.targetChain,
-      // ── SAFE ONLY BECAUSE THE TARGET IS PROVABLY EVM HERE ──
+      // ── LOWERCASE ONLY AN EVM ADDRESS ──
       // EVM addresses are hex and case-insensitive, so folding is harmless.
       // Solana mints are BASE58 and case-SIGNIFICANT — lowercasing
-      // EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v yields a different string
+      // Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh yields a different string
       // that decodes to a different key, or to nothing.
       //
-      // The Solana refusal above narrows targetChain to "base"|"bsc"|"robinhood",
-      // and the compiler enforces it: adding a `=== "solana"` branch here is
-      // rejected as unreachable. WHOEVER LIFTS THAT REFUSAL must make this
-      // conditional in the same change, or every Solana buy will fail as a token
-      // that does not exist.
-      token: body.targetToken.toLowerCase(),
+      // The Solana refusal above used to narrow targetChain to EVM chains and
+      // said whoever lifted it must make this conditional in the same change.
+      // It is lifted for registry stocks, so: a stock takes the registry's
+      // canonical mint, verbatim; every other target is EVM and is folded.
+      token: spotEquity ? spotEquity.mint : body.targetToken.toLowerCase(),
       // Required by `Asset`, and read by nothing: both rails take the
       // destination exponent from their own reply and refuse the quote when it
       // is absent, so `body.targetDecimals` reaches no persisted field and no
       // floor. Do NOT re-introduce a `?? intent.buy.decimals` fallback in a
       // rail — that is exactly the defect this replaced.
-      decimals: body.targetDecimals ?? 18,
+      decimals: body.targetDecimals ?? spotEquity?.decimals ?? 18,
     },
     slippageBps,
     recipient: recipient.address,
@@ -491,11 +551,80 @@ export async function POST(req: Request) {
           "Solana tokens are traded directly, not bridged." }, { status: 400 });
   }
 
-  const decision = await routeIntent(intent);
+  const routeReport: { considered?: RouteDecision["considered"] } = {};
+  const decision = await routeIntent(intent, routeReport);
   if (!decision) {
-    return NextResponse.json({ error: "NO_ROUTE",
-        detail:
-          "No route to that token right now — it may be too new, too thinly traded, or not tradeable on that chain. Nothing was charged.", chain: body.targetChain },
+    // ── A STOCK'S REFUSAL NAMES THE STOCK AND SAYS WHICH THING WENT WRONG ──
+    // The founder's rule for the stock boards: a failed route or thin
+    // liquidity is flagged per token, never a silent error. routeIntent keeps
+    // what every rail said (`considered`), and those answers are different
+    // sentences:
+    //   • a quote dropped at the cost ceiling — the route exists but values
+    //     the fill far below what is paid. NOT necessarily thin liquidity:
+    //     measured 2026-11-24, SNDK's pool fills within 33 bps of mid, but the
+    //     rail prices its ×8 scaled-UI token per share against the unscaled
+    //     amount and so reports an 87% loss. "Too thinly traded" would be
+    //     false there, so this sentence claims only what is known;
+    //   • a rail that answered "no route" (NoRouteError) — its own reason,
+    //     in plain words where we recognise it;
+    //   • a rail that did not answer at all — the generic sentence.
+    let detail =
+      "No route to that token right now — it may be too new, too thinly traded, or not tradeable on that chain. Nothing was charged.";
+    let code = "NO_ROUTE";
+    const considered = routeReport.considered ?? [];
+    const railReason =
+      considered.map((c) => c.rejected).find((r): r is string => !!r) ?? null;
+    if (stock) {
+      const sym = stock.symbol;
+      const overCeiling = considered.some((c) => (c.rejected ?? "").includes("ceiling"));
+      // The rail's OWN words, with the "NoRouteError: no route: " wrapper
+      // stripped — classifying on the wrapped string matched "no route" in
+      // the wrapper itself and called every refusal thin liquidity.
+      const RAIL_PREFIX = /^(NoRouteError: )?no route: /;
+      const railSaid =
+        considered
+          .map((c) => c.rejected ?? "")
+          .find((r) => RAIL_PREFIX.test(r))
+          ?.replace(RAIL_PREFIX, "") ?? null;
+      if (overCeiling) {
+        code = "ROUTE_TOO_COSTLY";
+        detail =
+          `${sym} can't be bought at this size right now — the only route's quote comes in ` +
+          `more than ${Math.round(MAX_COST_BPS / 100)}% below what you'd pay, so it was refused. ` +
+          `Nothing was charged.`;
+      } else if (railSaid && /unsupported currency/i.test(railSaid)) {
+        detail =
+          `${sym} isn't supported by the routing service yet, so it can't be bought from Sigma ` +
+          `right now. Nothing was charged.`;
+      } else if (railSaid && /impact/i.test(railSaid)) {
+        code = "ROUTE_TOO_COSTLY";
+        detail =
+          `${sym} can't be filled at this size right now — the router says the price impact is ` +
+          `too high. Try a smaller amount. Nothing was charged.`;
+      } else if (railSaid && /liquidity|no (routes?|quotes?) (found|available)/i.test(railSaid)) {
+        code = "THIN_LIQUIDITY";
+        detail =
+          `${sym} doesn't have enough liquidity for an order this size right now. Try a smaller ` +
+          `amount. Nothing was charged.`;
+      } else if (railSaid) {
+        // A refusal we do not recognise: say it was refused and pass the
+        // rail's reason through verbatim, rather than guess a cause.
+        detail =
+          `${sym} can't be bought right now — the routing service refused it ` +
+          `("${railSaid.slice(0, 120)}"). Nothing was charged.`;
+      } else {
+        // No rail ANSWERED: timeouts, 5xx, 429, an open breaker. That is the
+        // router being unavailable, not the stock being unroutable.
+        code = "ROUTING_UNAVAILABLE";
+        detail =
+          `Routing for ${sym} is unavailable right now — try again in a moment. ` +
+          `Nothing was charged.`;
+      }
+    }
+    return NextResponse.json({ error: code, detail, chain: body.targetChain,
+        ...(stock ? { symbol: stock.symbol, token: stock.address } : {}),
+        // What the rail itself said, for support — the UI shows `detail`.
+        railReason },
       { status: 422 }
     );
   }
@@ -550,8 +679,14 @@ export async function POST(req: Request) {
     if (senderLamports < requiredLamports) {
       const r = blocked(
         "INSUFFICIENT_SOL_FOR_RENT",
-            `A cross-chain order needs about ${(Number(requiredLamports) / 1e9).toFixed(3)} SOL on Solana to open it — ` +
-            `most of which is returned to you when the order fills. ` +
+            // A stock buy keeps the token account it creates (that is where
+            // the shares live), so "most of it comes back" would be false for
+            // it — that refund is a property of the bridge order's accounts.
+            (spotEquity
+              ? `Buying ${spotEquity.symbol} needs about ${(Number(requiredLamports) / 1e9).toFixed(3)} SOL in your Solana wallet ` +
+                `for the network fee and the token account the stock lands in. `
+              : `A cross-chain order needs about ${(Number(requiredLamports) / 1e9).toFixed(3)} SOL on Solana to open it — ` +
+                `most of which is returned to you when the order fills. `) +
             `This wallet holds ${(Number(senderLamports) / 1e9).toFixed(6)} SOL. ` +
             `Nothing has been charged and your balance has not been touched.`,
         402,
@@ -633,7 +768,7 @@ export async function POST(req: Request) {
       quote: {
         notionalMicroUsd: notionalMicroUsd.toString(),
         sigmaFeeMicroUsd: feeMicroUsd.toString(),
-        sigmaFeeLabel: crossChainFeeLabel(notionalMicroUsd, referred),
+        sigmaFeeLabel,
         feesMicroUsd: decision.best.feesMicroUsd.toString(),
         minReceiveRaw: minReceiveRaw.toString(),
         estimatedOutRaw: decision.best.estimatedOutRaw.toString(),
@@ -686,13 +821,23 @@ export async function POST(req: Request) {
     }
     if (e instanceof UnsafeRouteError) {
       console.error("[intents/quote] provider route refused", decision.best.provider, e.message);
+      // A same-chain stock swap is simulated against the user's own wallet
+      // before it is handed over (relay.ts), so the likeliest refusal there is
+      // not a malformed route but a wallet that cannot pay the rent for the
+      // token accounts the route opens — say THAT, by name, rather than blame
+      // a "cross-chain route" that does not exist.
+      const rentShort =
+        !!spotEquity && /insufficient(fundsforrent| lamports| funds)/i.test(e.message);
       return NextResponse.json(
         {
-          error: "ROUTE_REFUSED",
-          detail:
-            "The cross-chain route came back in a shape we won't ask you to sign. Nothing has been charged — try again shortly.",
+          error: rentShort ? "INSUFFICIENT_SOL_FOR_RENT" : "ROUTE_REFUSED",
+          detail: rentShort
+            ? `Buying ${spotEquity!.symbol} needs a little more SOL in your Solana wallet for the token accounts this route opens. Nothing has been charged.`
+            : spotEquity
+              ? `The route for ${spotEquity.symbol} came back in a shape we won't ask you to sign. Nothing has been charged — try again shortly.`
+              : "The cross-chain route came back in a shape we won't ask you to sign. Nothing has been charged — try again shortly.",
         },
-        { status: 502 }
+        { status: rentShort ? 402 : 502 }
       );
     }
     throw e;
@@ -1043,7 +1188,7 @@ export async function POST(req: Request) {
       // Sigma's own fee, separate from the rail's. The UI shows ONE number to
       // the user; this is the part of it that is ours.
       sigmaFeeMicroUsd: feeMicroUsd.toString(),
-      sigmaFeeLabel: crossChainFeeLabel(notionalMicroUsd, referred),
+      sigmaFeeLabel,
       feesMicroUsd: decision.best.feesMicroUsd.toString(),
       minReceiveRaw: built.minReceiveRaw.toString(),
       // What the user actually receives, and what it is worth — so the UI can

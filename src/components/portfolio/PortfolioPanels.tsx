@@ -225,6 +225,9 @@ export function TokenRow({
             of them aligns. Same change on the LP APR below. */}
         {holding.unpriced ? (
           <div className="text-[13px] font-bold tabular-nums text-ink-500">not priced yet</div>
+        ) : holding.change24hUnknown ? (
+          // Priced, but no 24h move is known: an em dash, never "+0.0%".
+          <div className="text-[13px] font-bold tabular-nums text-ink-500">{"—"}</div>
         ) : (
           <div className={cn("text-[13px] font-bold tabular-nums", deltaColor(holding.change24hPct))}>
             {formatPct(holding.change24hPct)}

@@ -109,7 +109,10 @@ export function WorkspacePanel({
             Memes opens the right dock's trade ticket, which is why only it
             takes selectedKey / onOpenToken — a collection and a tokenised
             equity are not tradeable through that ticket, and wiring them to
-            it would have opened a token view on a row that is not one. */}
+            it would have opened a token view on a row that is not one.
+            A Stocks row is bought from its OWN Buy chip instead (2026-11-24):
+            the intent rail, USD balance in, the stock into the user's wallet
+            (components/stocks/StockBuyChip.tsx). The ticket stays Memes-only. */}
         {panel.tab === "memes" && (
           <MemesPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
         )}
