@@ -1,9 +1,14 @@
-// Right-rail chrome shared by the Communities rail (Top Communities) and the
-// Pre-launch rail (Best Pre-launches).
+// Ranking-panel chrome shared by Top Communities and Top Pre-launches.
 //
 // Extracted rather than copied, for the same reason cardGrid.ts exists: the
 // founder's ask was "same layout as the communities one", and a copied class
 // string is only the same layout until somebody retunes one of them.
+//
+// Both panels began as 320px right rails beside the card grids. Since
+// 2026-11-24 they are Docking Station views (LeaderboardsDockPanel), which
+// exist only from 1200px up, so the sub-1080px snap-carousel branch of
+// RAIL_LIST_CLASS / RAIL_ROW_CLASS no longer renders anywhere; it is kept
+// rather than unpicked from the shared strings.
 
 /** Vertical list ≥1080px, 232px snap-carousel pills below. */
 export const RAIL_LIST_CLASS =

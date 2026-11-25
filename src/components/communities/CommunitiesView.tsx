@@ -18,14 +18,23 @@ import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { CARD_GRID_CLASS, CARD_GRID_HOST_CLASS } from "./cardGrid";
 import { TOP_ROW_MARGIN } from "./topRow";
-import { RAIL_LIST_CLASS, RAIL_ROW_CLASS } from "./railChrome";
+import {
+  RAIL_HEADER_CLASS,
+  RAIL_LIST_CLASS,
+  RAIL_PANEL_CLASS,
+  RAIL_ROW_CLASS,
+} from "./railChrome";
+import { LeaderboardsDockPanel } from "./LeaderboardsDockPanel";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useRouter } from "next/navigation";
 import { DockTokenSemiView, type SemiChatOffPanel } from "@/components/dock/DockSemiExpanded";
 import { TakeoverModalShell } from "@/components/dock/useDockOrModal";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
-import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import {
+  terminalEntryFromLaunch,
+  type TerminalEntry,
+} from "@/components/launchpad/terminalData";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { Tv2TokenData } from "@/components/launchpad/tradeViewV2/tokenContext";
@@ -52,7 +61,11 @@ import {
   loadLocalFrats,
 } from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
-import { PreLaunchTab, GrindPeek } from "@/components/grind/PreLaunchTab";
+import {
+  GrindPeek,
+  PreLaunchTab,
+  TopPreLaunchesPanel,
+} from "@/components/grind/PreLaunchTab";
 import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
 import { demoGrindProjects } from "@/lib/grind/demo";
 import type { GrindProjectVM } from "@/lib/grind/types";
@@ -68,19 +81,29 @@ import type { HeartTapRects } from "./CommunityReactions";
 // /preview shell still mounts it as the standalone page it was.
 //
 // The current unified-hub layout:
-// segmented Communities | Frats page tabs + the always-visible Create CTA
-// (chrome comes from the shell-level SigmaTopBar, not a page top bar), the
-// platform-standard PageRailAlternator Trending ⇄ Dex Boost carousel above
-// both tabs, then per-tab bodies — Frats mounts SyndicatesBoard; Communities
-// renders the ALL COMMUNITIES head, gate-pill/search/sort controls (the grid
-// filter lives HERE, the top bar's search is app-wide), a fixed-ceiling
-// 1/2/3/4-column grid of CommunityGridCards (the exact Creator Token cue-card
-// grammar: 1:1 art + spark overlay + identity rows + ♥/◆ metrics), and the
-// right-rail "Top Communities" leaderboard (all-real market-cap data) that
-// morphs into a horizontal snap carousel above the grid under 1080px — or
-// moves into the Docking Station while the dock is open. Heart taps ride the
-// shared useCardEngagement store — the app-wide DiamondRewards bus, the
-// CueHeart ledger and the standard once-per-hour per-community cooldown.
+// segmented Communities | Frats | Pre-launch page tabs + the always-visible
+// Create CTA (chrome comes from the shell-level SigmaTopBar, not a page top
+// bar), the platform-standard PageRailAlternator Trending ⇄ Dex Boost
+// carousel above the tabs' bodies, then per-tab bodies — Frats mounts
+// SyndicatesBoard; Communities renders the ALL COMMUNITIES head,
+// gate-pill/search/sort controls (the grid filter lives HERE), and a
+// fixed-ceiling 1/2/3/4-column grid of CommunityGridCards (the exact Creator
+// Token cue-card grammar: 1:1 art + spark overlay + identity rows);
+// Pre-launch renders the same cards in the same grid.
+//
+// THE LEADERBOARDS LIVE IN THE DOCKING STATION ONLY (founder 2026-11-24, the
+// Creators layout pass: "Move both leaderboards into the docking station on
+// the right so they fill it completely ... When the docking station is
+// closed, the main area shows just the normal community grid ... The
+// leaderboards only appear when the docking station is open."). The
+// engagement board and Top Communities (Top Pre-launches on the Pre-launch
+// tab) are two toggled views of one dock panel, LeaderboardsDockPanel; the
+// main area has no rail, and nothing is stacked above the grid. Below the
+// dock's 1200px floor there is no dock, so there are no leaderboards.
+//
+// Heart taps ride the shared useCardEngagement store — the app-wide
+// DiamondRewards bus, the CueHeart ledger and the standard once-per-hour
+// per-community cooldown.
 // A community card opens its room at /c/[mint] — UNLESS its creator launched
 // without a chat (Community.chatEnabled = false, founder 2026-10-17), in
 // which case the click opens the token's semi-expanded trading view: in the
@@ -92,6 +115,12 @@ import type { HeartTapRects } from "./CommunityReactions";
  *  reason: the dock's default must land before the first painted frame). */
 const useIsoLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/** Set once this page load's X OAuth return (?x=) has opened the dock — see
+ *  "THE X CONNECT RETURN" in CommunitiesView. Module scope on purpose: a hub
+ *  remounted without a navigation must not act on it again, and the next
+ *  full load (every OAuth return is one) starts it false. */
+let xConnectReturnHandled = false;
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
@@ -204,6 +233,7 @@ export function CommunitiesView({
   search,
   onSearchChange,
   onOpenTokenV2,
+  onOpenRailEntry,
   urlReady = true,
 }: {
   communities: CommunityCardVM[];
@@ -230,19 +260,24 @@ export function CommunitiesView({
    *  Creators tab now renders this whole view and /communities redirects
    *  there). The Thesis tab's `wide` embed is the precedent. It changes
    *  exactly what the host page already owns, and nothing else:
-   *    • NO PageRailAlternator — the Terminal mounts the identical
-   *      Trending ⇄ Dex Boost rail right above this, so a second would stack
-   *      the same carousel twice;
    *    • the page tab rides `?section=` instead of `?tab=` — the Terminal's
    *      own tab lives in ?tab=, and this view's writer deleting it (the
    *      default tab) or overwriting it (?tab=frats) sent every reload,
    *      share and Back to the DEX tab;
-   *    • the first row's top margin, which sits under the Terminal's
-   *      carousel rather than the shell bar;
+   *    • the first row's top margin, which sits under the Terminal's tab
+   *      row rather than the shell bar;
    *    • the dock's closed-by-default, which the host asserts the moment
    *      its tab is chosen (this view mounts later, once data lands).
-   *  Absent (the dev /preview mount), the view is exactly the standalone
-   *  page it was. */
+   *  EVERY SECTION STILL RENDERS, its own Trending ⇄ Dex Boost carousel
+   *  included (founder 2026-11-24: "No hidden modules, no suppressed
+   *  sections. Whatever Communities displayed before, it all renders
+   *  visibly in that tab."). The Creators tab mounts no carousel of its own
+   *  for this one to duplicate, and it lets the page scroll as /communities
+   *  did. The leaderboards are the exception the founder set later that
+   *  day: they live in the Docking Station, on every mount (see the file
+   *  header). Absent (the dev /preview mount, which wraps this view in the
+   *  real AppShell, dock included), the view is the standalone page it was,
+   *  its boards docked the same way. */
   inTerminal?: boolean;
   /** Host-owned search text (the Terminal's top-bar search). Given, the
    *  grid's search box and the top bar edit ONE query; absent, the box keeps
@@ -254,6 +289,11 @@ export function CommunitiesView({
    *  view stays on the Creators tab; absent, it navigates to the DEX tab's
    *  ?v2= as before. */
   onOpenTokenV2?: (mint: string) => void;
+  /** Host route for a click on the carousel's cards. The Terminal passes
+   *  the same in-page opener its other tabs' carousels use, so the token's
+   *  V2 opens on the Creators tab; absent, the carousel's own default lands
+   *  on the DEX tab's ?v2=. */
+  onOpenRailEntry?: (entry: TerminalEntry) => void;
   /** False while the host's own navigation onto this view is still in
    *  flight. The DEX paints its cached hub the instant Creators is clicked,
    *  before the router has moved to ?tab=creator; a URL write in that window
@@ -270,9 +310,10 @@ export function CommunitiesView({
   // mid-page inside a DIFFERENT, longer list than the one they left.
   //
   // Reading the initial value from the query string (and writing it back)
-  // makes Back restore the same list the offset was measured against. (In
-  // the DEX's Creators tab the list scrolls in the tab's own pane, not the
-  // window; the host keeps and restores that pane's offset itself.) The
+  // makes Back restore the same list the offset was measured against. (The
+  // DEX's Creators tab scrolls the window too, so Back works the same way
+  // there; the host also puts the hub back where it was when a token view
+  // or Swap closes over it.) The
   // writes go through history.replaceState rather than router.replace on
   // purpose: the host page is `force-dynamic`, so a router navigation per
   // keystroke would re-run getCommunities() on the server every letter.
@@ -427,11 +468,12 @@ export function CommunitiesView({
     toastPortal,
   } = useCardEngagement(baselines);
 
-  // ── Docking Station behavior (founder 2026-08-18) ────────────────────
+  // ── Docking Station behavior (founder 2026-08-18; 2026-11-24) ────────
   // Closed by DEFAULT on this page (mount-only — reopening then switching
-  // tabs must not re-close it), and while OPEN the Top Communities panel
-  // moves INTO the dock (the PredictionMarketsPageLayout dockOverride
-  // pattern) — the in-page right rail hides so the grid takes the width.
+  // tabs must not re-close it). The dock is where the leaderboards live
+  // (LeaderboardsDockPanel, the PredictionMarketsPageLayout dockOverride
+  // pattern) and the only place they render: since 2026-11-24 there is no
+  // in-page rail to fall back to, open or closed.
   //
   // ⚠️ A PAGE OPINION, NOT THE SESSION FLAG (2026-11-23). This was
   // setDockExtended(false), which writes the module-scope session value
@@ -453,6 +495,7 @@ export function CommunitiesView({
     setDockExtended,
     setPageDockExtended,
     setDockOverride,
+    dockOverride,
     dockExtended,
     providerPresent,
   } = useDockUx();
@@ -464,7 +507,7 @@ export function CommunitiesView({
   }, [inTerminal, setPageDockExtended]);
   // providerPresent: the no-provider preview fallback reads extended=true
   // with no dock column — never switch to the dock-open layout there.
-  const railInDock = wideDesktop && dockExtended && providerPresent;
+  const dockOpen = wideDesktop && dockExtended && providerPresent;
   const router = useRouter();
   // A token's full in-page V2 (⤢ Expand, or a card whose token cannot be
   // resolved): the host's opener when embedded — the DEX keeps the viewer
@@ -779,7 +822,7 @@ export function CommunitiesView({
     return [...filtered].sort(cmp[sort]);
   }, [communities, gate, norm, sort]);
 
-  // ── Right rail: Top Communities — ranked by REAL market cap. ────────
+  // ── Top Communities — ranked by REAL market cap (a dock view). ──────
   const topCommunities = useMemo(
     () =>
       [...communities]
@@ -789,75 +832,239 @@ export function CommunitiesView({
   );
 
   // One station-open per create-flow ENTRY — re-runs of the effect (tab
-  // switches, orb retract flipping railInDock) must not force the column
+  // switches, orb retract flipping dockOpen) must not force the column
   // back open against the user's explicit retract.
   const createOpenedDock = useRef(false);
+
+  // ── SHARING THE DOCK'S ONE SLOT ─────────────────────────────────────
+  // The hub is not the slot's only user on this tab: Max AI (the left nav),
+  // Go Live, the callout board and the other useDockOrModal surfaces put
+  // their own panels there, each opened by the viewer on purpose. So the hub
+  // writes its panel ONLY into a slot that is empty or already its own —
+  // or when the viewer has just asked for one of the hub's own flows (a new
+  // ticket, + Create), which is the same kind of explicit request. It never
+  // clears another surface's panel, and when one of them closes and leaves
+  // the slot empty, the boards come back (the re-assert effect below)
+  // instead of the module stack. Before this, opening the dock to Max AI
+  // from a closed Creators dock showed the boards instead (the hub's re-run
+  // overwrote Max), and closing Max left the module stack behind.
+  //
+  // liveSlot: the slot's latest RENDERED value, for effects and cleanups
+  // whose closures are older than the latest write.
+  const liveSlot = useRef<ReactNode>(dockOverride);
+  liveSlot.current = dockOverride;
+  /** The node the hub last put in the slot. */
+  const hubNode = useRef<ReactNode>(null);
+  /** The node the hub wants in the slot now (null: nothing to dock). */
+  const wantedNode = useRef<ReactNode>(null);
+  /** The last of the hub's own takeovers ("create", "ticket:<mint>"), to
+   *  tell a NEW request (which may take the slot) from a re-run. */
+  const lastTakeover = useRef<string | null>(null);
+
   useEffect(() => {
-    // The + Create flow outranks everything and may OPEN the station
-    // (founder 2026-08-18: creation lives INSIDE the docking station).
-    if (createOpen && canDock) {
+    // No dock column here (under 1200px): nothing to dock, and no
+    // leaderboards anywhere. The + Create flow renders as a centered sheet
+    // instead (below).
+    if (!canDock) {
+      createOpenedDock.current = false;
+      lastTakeover.current = null;
+      wantedNode.current = null;
+      if (hubNode.current !== null && liveSlot.current === hubNode.current) {
+        liveSlot.current = null;
+        setDockOverride(null);
+      }
+      hubNode.current = null;
+      return;
+    }
+    // WHAT COVERS THE BOARDS, if anything. The + Create flow outranks
+    // everything and may OPEN the station (founder 2026-08-18: creation
+    // lives INSIDE the docking station). A card's ticket (the demo peek, or
+    // a chat-off card's trading view) comes next, shown while the dock is
+    // open; a MODAL-seat ticket is not the dock's to show. Either one is
+    // handed to the leaderboards panel as its takeover rather than put in
+    // the slot in its place, so the boards stay mounted beneath it and its
+    // ✕ hands them back exactly as they were (LeaderboardsDockPanel).
+    let takeover: ReactNode = null;
+    let takeoverId: string | null = null;
+    if (createOpen) {
       if (!createOpenedDock.current) {
         createOpenedDock.current = true;
         setDockExtended(true);
       }
-      setDockOverride(
+      takeoverId = "create";
+      takeover = (
         <CreateDockPanel
           onClose={() => setCreateOpen(false)}
           onFratCreated={handleFratCreated}
         />
       );
-      return () => setDockOverride(null);
-    }
-    createOpenedDock.current = false;
-    if (!railInDock) {
-      setDockOverride(null);
-      return;
-    }
-    // A card's ticket (the demo peek, or a chat-off card's trading view)
-    // outranks the panel; ✕ hands the dock to Top Communities, then to the
-    // module stack. A MODAL-seat ticket is not the dock's to show.
-    if (dockTicket && dockTicket.seat === "dock") {
-      const ticketMint = dockTicket.mint;
-      setDockOverride(
-        <DockTokenSemiView
-          // key: a FRESH semi-view per token — internal chart state must
-          // never carry over from the previously opened mint.
-          key={ticketMint}
-          token={dockTicket.token}
-          chatOffPanel={boardSeat(dockTicket.preLaunch)}
-          onExpand={() => openTokenV2Ref.current(ticketMint)}
-          onClose={closeTicket}
-        />
-      );
-    } else if (tab === "communities" && topCommunities.length > 0) {
-      setDockOverride(
-        <TopCommunitiesPanel
-          topCommunities={topCommunities}
-          onToast={showToast}
-          onNavigate={navigateFromPanel}
-        />
-      );
     } else {
-      setDockOverride(null);
+      createOpenedDock.current = false;
+      if (dockTicket && dockTicket.seat === "dock") {
+        const ticketMint = dockTicket.mint;
+        // The request is the ticket itself, whether or not the dock is open
+        // right now: a retract and re-open is not a new request.
+        takeoverId = `ticket:${ticketMint}`;
+        if (dockOpen) {
+          takeover = (
+            <DockTokenSemiView
+              // key: a FRESH semi-view per token — internal chart state must
+              // never carry over from the previously opened mint.
+              key={ticketMint}
+              token={dockTicket.token}
+              chatOffPanel={boardSeat(dockTicket.preLaunch)}
+              onExpand={() => openTokenV2Ref.current(ticketMint)}
+              onClose={closeTicket}
+            />
+          );
+        }
+      }
     }
-    return () => setDockOverride(null);
+    // THE LEADERBOARDS — the dock's content whenever the column exists,
+    // RETRACTED included. The column only tweens to zero width (DockColumn
+    // keeps its content mounted), so the boards load once, keep their state
+    // across the orb, and are already painted when the dock opens; they are
+    // seen only while it is open. The same element type in the same place on
+    // every run, so a re-run (a section switch, a ticket, the orb) updates
+    // the mounted panel rather than remounting it, and the panel keeps its
+    // own view selection.
+    const panel = (
+      <LeaderboardsDockPanel
+        takeover={takeover}
+        views={[
+          {
+            id: "engagement",
+            label: "Engagement",
+            content: <EngagementLeaderboardPanel />,
+          },
+          // The second view follows the section: Top Pre-launches on the
+          // Pre-launch tab, the seat Top Communities holds on the others
+          // (PreLaunchTab's founder note, 2026-10-16).
+          tab === "prelaunch"
+            ? {
+                id: "top",
+                label: "Top Pre-launches",
+                content: <TopPreLaunchesPanel projects={preLaunchProjects} />,
+              }
+            : {
+                id: "top",
+                label: "Top Communities",
+                content: (
+                  <TopCommunitiesPanel
+                    topCommunities={topCommunities}
+                    onToast={showToast}
+                    onNavigate={navigateFromPanel}
+                  />
+                ),
+              },
+        ]}
+      />
+    );
+    wantedNode.current = panel;
+    const slot = liveSlot.current;
+    const slotIsOurs = slot === null || slot === hubNode.current;
+    const newRequest = takeoverId !== null && takeoverId !== lastTakeover.current;
+    lastTakeover.current = takeoverId;
+    if (slotIsOurs || newRequest) {
+      hubNode.current = panel;
+      liveSlot.current = panel;
+      setDockOverride(panel);
+    }
+    // No cleanup here: clearing before every re-run would evict whatever
+    // another surface put in the slot meanwhile. Leaving the tab is the
+    // unmount effect's job.
     // Handlers are per-render identities; the states that MATTER are
     // createOpen/canDock — same suppression recipe as the room hooks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [createOpen, canDock, railInDock, dockTicket, tab, topCommunities, showToast, setDockOverride, router]);
+  }, [createOpen, canDock, dockOpen, dockTicket, tab, topCommunities, preLaunchProjects, showToast, setDockOverride, router]);
+
+  // Another surface closed and emptied the slot (Max AI's ✕, a callout
+  // board's): the boards take the dock back rather than leave the module
+  // stack showing on this tab.
+  useEffect(() => {
+    if (dockOverride !== null || !canDock || wantedNode.current === null) return;
+    hubNode.current = wantedNode.current;
+    liveSlot.current = wantedNode.current;
+    setDockOverride(wantedNode.current);
+  }, [dockOverride, canDock, setDockOverride]);
+
+  // Leaving the tab: clear the slot if it still holds the hub's panel, and
+  // only then (another surface's panel is its own to clear).
+  useEffect(
+    () => () => {
+      if (hubNode.current !== null && liveSlot.current === hubNode.current) {
+        liveSlot.current = null;
+        setDockOverride(null);
+      }
+      hubNode.current = null;
+    },
+    [setDockOverride]
+  );
+
+  // ── THE X CONNECT RETURN (?x=) ──────────────────────────────────────
+  // Connect X starts in the dock's Engagement view, and the OAuth trip comes
+  // back as a FULL LOAD of this tab with ?x=<result> (XConnectModal's
+  // `next`). That load re-closes the dock (the tab's closed default), while
+  // the engagement board, mounted in the retracted column, reads the result
+  // into its footer and strips it from the URL — so "X connected", or a
+  // "linked to another account" refusal, landed somewhere nobody could see
+  // or hear (the panel is inert while retracted). So a load that carries a
+  // result opens the dock, ONCE: the board's default view is Engagement and
+  // its default board is X, which is where the notice renders.
+  // setDockExtended is the open-in-dock channel (it outranks the tab's
+  // closed default), the same one a ticket uses.
+  //
+  // ONCE PER PAGE LOAD, decided from the ADDRESS BAR at mount, not from
+  // useSearchParams: the router can keep a stripped ?x= after the address
+  // bar has dropped it, and a hub remounted without navigation (Swap and
+  // back) would otherwise read it again and reopen the dock against the
+  // viewer's retract. The module flag resets on the next full load, which
+  // is what every OAuth return is.
+  const xConnectReturn = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (xConnectReturn.current === null) {
+      xConnectReturn.current =
+        !xConnectReturnHandled &&
+        new URLSearchParams(window.location.search).has("x");
+    }
+    if (!xConnectReturn.current || !canDock) return;
+    xConnectReturn.current = false;
+    xConnectReturnHandled = true;
+    setDockExtended(true);
+  }, [canDock, setDockExtended]);
 
   const empty = communities.length === 0;
   const noMatch = !empty && visible.length === 0;
+
+  // THE CARD GRID — one class for BOTH card tabs, Communities and Pre-launch
+  // (founder 2026-10-16: "both tabs use the identical grid logic so they
+  // always stay in tandem").
+  //  • Dock OPEN — the For You Creators tab EXACTLY: its 3-up class INSIDE
+  //    the feed's 680px centered column (that cap is what sizes its cards),
+  //    so the two surfaces match by construction. Centered, cushion on both
+  //    sides, never edge-to-edge.
+  //  • Dock CLOSED — the SHARED grid (see cardGrid.ts). Still ceilinged at 4
+  //    (auto-fill flowed 5 at wide widths, an old founder complaint), its
+  //    steps measured against the CONTENT width rather than the window, so
+  //    the count follows the nav expanding. With no rail beside it since
+  //    2026-11-24, the grid has the whole band.
+  const gridClass = dockOpen
+    ? cn("mx-auto w-full max-w-[680px]", CUE_GRID_3COL_CLASS)
+    : CARD_GRID_CLASS;
 
   return (
     // Full available width (founder 2026-08-18): the carousel runs from
     // the left nav to the Docking Station edge — the old centered 1440px
     // cap left dead gutters on wide screens.
     <div className="relative">
-      {/* Subtle green grid backdrop fading out down the page (v9). */}
+      {/* Subtle green grid backdrop fading out down the page (v9). Never
+          the page's scroll anchor ([overflow-anchor:none]): spanning the
+          whole hub, it was the node Chrome picked, and it does not move when
+          the hub's own content does, so a change above the cards (the
+          carousel filling in) shifted them instead of being absorbed. */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0"
+        className="pointer-events-none absolute inset-0 [overflow-anchor:none]"
         style={{
           backgroundImage:
             "linear-gradient(rgba(74,222,128,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(74,222,128,.035) 1px,transparent 1px)",
@@ -966,15 +1173,15 @@ export function CommunitiesView({
                strip until real board data exists (or
                NEXT_PUBLIC_DEMO_MODE=1 for design iteration).
 
-               In the DEX's Creators tab (inTerminal) the Terminal mounts
-               the SAME alternator right above this view — PageRailAlternator
-               IS TerminalRailAlternator — so the hub's own is not mounted
-               there, rather than stacking one carousel twice. ──────────── */}
-        {!inTerminal && (
-          <div className="mt-5">
-            <PageRailAlternator columns={railColumns} />
-          </div>
-        )}
+               It renders in the DEX's Creators tab too, in this same slot
+               (founder 2026-11-24: no suppressed sections — PR 103 had
+               swapped it for the Terminal's own carousel above the tab
+               row, which also dropped this rail's demo-switch fixtures).
+               There a card click opens the token's V2 on that tab
+               (onOpenRailEntry) rather than on the DEX tab. ──────────── */}
+        <div className="mt-5">
+          <PageRailAlternator columns={railColumns} onOpen={onOpenRailEntry} />
+        </div>
 
         {tab === "frats" ? (
           /* ── Frats — the unified board (locked Syndicates-era design)
@@ -988,9 +1195,10 @@ export function CommunitiesView({
         ) : tab === "prelaunch" ? (
           /* ── Pre-launch — tokens whose pre-launch marketing window is
                 open (2026-10-17: the airdrop window, not "not trading" —
-                §3.5a). Cards left, the Top Pre-launches rail right; each
-                card's board lives in its room's dock. Real campaigns, else
-                the DEMO_MODE stand-in; see the grindProjects prop. ── */
+                §3.5a). The cards alone, in the Communities tab's grid; the
+                Top Pre-launches ranking is a dock view since 2026-11-24, and
+                each card's board lives in its room's dock. Real campaigns,
+                else the DEMO_MODE stand-in; see the grindProjects prop. ── */
           /* The SAME side cushion the communities band gets below the
              carousel — "ONLY the carousel is full bleed", per the note on
              that wrapper. Without it this tab ran 48px wider than the other,
@@ -1003,12 +1211,13 @@ export function CommunitiesView({
                never a mix. The preview chip follows the rows' own `sample`
                mark (PreLaunchTab), so it shows on fixtures only. */
             projects={preLaunchProjects}
+            gridClassName={gridClass}
             /* The card is THIS component's own CommunityGridCard, fed a real
                CommunityCardVM — not a lookalike rebuilt inside the tab.
                Selection rides the card's existing onNavigate seam, the same
                one peekGatedChart uses to preventDefault() instead of
                navigating, so nothing about the card changes. */
-            renderCard={(proj) => (
+            renderCard={(proj, index) => (
               <div
                 key={proj.id}
                 /* ⚠️ relative + hover/focus z-lift, and it is LOAD-BEARING.
@@ -1032,6 +1241,7 @@ export function CommunitiesView({
               >
                 <CommunityGridCard
                   c={proj.card}
+                  priority={index < 4}
                   /* Chat ON: no preventDefault — the card is a real Link and
                      clicking it OPENS THE ROOM (founder 2026-10-16), whose
                      dock hosts the grind board. Chat OFF (2026-10-17): no
@@ -1094,7 +1304,9 @@ export function CommunitiesView({
             })}
           </div>
           {/* Communities grid filter — relocated here from the old page
-              header (the top bar's search is the app-wide global search). */}
+              header. On a page of its own the top bar's search is the
+              app-wide global search; in the DEX's Creators tab the top bar
+              edits this same query (the `search` prop). */}
           <div className="relative min-w-0 max-sm:basis-full flex-1 sm:max-w-[250px]">
             <Search
               size={15}
@@ -1126,21 +1338,8 @@ export function CommunitiesView({
           </select>
         </div>
 
-        {/* Engagement leaderboard while the dock is OPEN: the right rail is
-            hidden then (its Top Communities seat moves into the dock), and
-            this board has no dock seat, so it sits full-width above the grid
-            rather than disappearing with the rail. */}
-        {railInDock && <EngagementLeaderboardPanel />}
-
-        {/* ── Grid + right rail ──────────────────────────────────────── */}
-        <div
-          className={cn(
-            "grid items-start",
-            railInDock
-              ? "gap-5"
-              : "gap-5 min-[1080px]:gap-8 min-[1080px]:grid-cols-[minmax(0,1fr)_320px]"
-          )}
-        >
+        {/* ── The grid, and nothing beside or above it: the leaderboards
+               live in the dock (see the file header). ─────────────────── */}
         <div className={CARD_GRID_HOST_CLASS}>
           {empty ? (
             <EmptyState
@@ -1165,29 +1364,13 @@ export function CommunitiesView({
               </button>
             </div>
           ) : (
-            <div
-              className={cn(
-                railInDock
-                  ? // Dock OPEN — the For You Creators tab EXACTLY: its
-                    // 3-up class INSIDE the feed's 680px centered column
-                    // (that cap is what sizes its cards), so the two
-                    // surfaces match by construction. Centered, cushion
-                    // on both sides, never edge-to-edge.
-                    cn("mx-auto w-full max-w-[680px]", CUE_GRID_3COL_CLASS)
-                  : // Dock CLOSED — the SHARED grid (see cardGrid.ts). Still
-                    // ceilinged at 4 (auto-fill flowed 5 at wide widths, an
-                    // old founder complaint), but the steps are now measured
-                    // against the CONTENT width rather than the window, so
-                    // the count follows the nav expanding and the rail
-                    // appearing. The Pre-launch tab uses the same constant,
-                    // which is what keeps the two tabs the same size.
-                    CARD_GRID_CLASS
-              )}
-            >
-              {visible.map((c) => (
+            <div className={gridClass}>
+              {visible.map((c, i) => (
                 <CommunityGridCard
                   key={c.mint}
                   c={c}
+                  // The first row (four at most) is on screen at first paint.
+                  priority={i < 4}
                   onNavigate={onCardNavigate}
                   hearts={heartsOf(c.mint, c.hearts)}
                   hearted={isHearted(c.mint)}
@@ -1197,26 +1380,6 @@ export function CommunitiesView({
                 />
               ))}
             </div>
-          )}
-        </div>
-
-          {/* Right rail — Top Communities leaderboard; while the dock is
-              OPEN the panel lives THERE instead (dockOverride below), so
-              the rail hides and the grid takes the width. */}
-          {!railInDock && (
-          <aside
-            aria-label="Top Communities leaderboard"
-            className="flex min-w-0 flex-col gap-4 max-[1079px]:order-first max-[1079px]:gap-3"
-          >
-            <EngagementLeaderboardPanel />
-            {topCommunities.length > 0 && (
-              <TopCommunitiesPanel
-                topCommunities={topCommunities}
-                onToast={showToast}
-                onNavigate={onCardNavigate}
-              />
-            )}
-          </aside>
           )}
         </div>
         </div>
@@ -1280,9 +1443,11 @@ export function CommunitiesView({
 // Right-rail chrome now lives in ./railChrome so the Pre-launch rail can
 // use the SAME strings rather than a copy that drifts.
 
-// ── Top Communities panel — ONE implementation for both seats: the page
-//    right rail (dock closed) and the Docking Station (dockOverride while
-//    open — founder 2026-08-18). All-real market-cap data.
+// ── Top Communities panel — one of the dock's two leaderboard views
+//    (LeaderboardsDockPanel; founder 2026-11-24). It was ONE implementation
+//    for two seats — the page's right rail and the dock — and the rail seat
+//    is gone, so it fills the dock view's height: the header stays put and
+//    the list scrolls inside the panel. All-real market-cap data.
 function TopCommunitiesPanel({
   topCommunities,
   onToast,
@@ -1295,8 +1460,11 @@ function TopCommunitiesPanel({
   onNavigate: (c: CommunityCardVM, e: React.MouseEvent) => void;
 }) {
   return (
-    <section className="rounded-2xl border border-ink-700 bg-ink-800 p-1.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
-      <div className="mb-1 flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2 pt-1.5">
+    <section
+      aria-label="Top Communities"
+      className={cn(RAIL_PANEL_CLASS, "flex h-full min-h-0 flex-col")}
+    >
+      <div className={RAIL_HEADER_CLASS}>
         <span className="text-[13px] font-extrabold tracking-tight text-white">
           Top Communities
         </span>
@@ -1304,6 +1472,18 @@ function TopCommunitiesPanel({
           by market cap
         </span>
       </div>
+      {topCommunities.length === 0 ? (
+        // The view is always offered now (it is half of the dock's toggle),
+        // so an empty directory says so instead of leaving a blank panel.
+        <p className="px-4 py-8 text-center text-[12px] leading-snug text-ink-500">
+          No communities yet. Every new token launch gets one.
+        </p>
+      ) : (
+      /* overflow-x-hidden: a row nudges 2px right on hover (RAIL_ROW_CLASS),
+         and a vertical scroller is a horizontal one too, so without it
+         the hover flickers a sideways scrollbar. (A plain comment: this
+         is a ternary branch, where a braced one is a parse error.) */
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain">
       <ol className={RAIL_LIST_CLASS}>
         {topCommunities.map((c, i) => {
           const up = c.change24hPct >= 0;
@@ -1365,6 +1545,8 @@ function TopCommunitiesPanel({
           );
         })}
       </ol>
+      </div>
+      )}
     </section>
   );
 }
@@ -1388,7 +1570,11 @@ function CommunityGridCard({
   onNavigate,
   peek,
   hideMarket = false,
+  priority = false,
 }: {
+  /** On screen at first paint (the grid's first row): its art loads eagerly
+   *  so it keeps the server-render preload (CommunityArt's `loading`). */
+  priority?: boolean;
   /** Affordance seated in the title row IMMEDIATELY LEFT OF THE ⋮ (founder
    *  2026-10-15). Pre-launch only; absent everywhere else. */
   peek?: ReactNode;
@@ -1472,6 +1658,7 @@ function CommunityGridCard({
             hue={c.hue}
             imageUrl={c.imageUrl}
             tag="thumb"
+            loading={priority ? "eager" : "lazy"}
           />
         </span>
         <CommunitySpark ticker={c.ticker} change24hPct={c.change24hPct} />

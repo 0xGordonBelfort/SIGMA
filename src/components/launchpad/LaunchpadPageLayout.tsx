@@ -222,16 +222,10 @@ const CommunitiesView = lazy(() =>
   loadCommunitiesView().then((m) => ({ default: m.CommunitiesView }))
 );
 
-// ── BACK PUTS THE HUB WHERE IT WAS (the /communities rule) ─────────────
-// /communities scrolled the WINDOW, so Back from a community room landed
-// the viewer where they had left the list — the browser restores window
-// scroll, and the hub mirrors its section / q / gate / sort into the URL so
-// it is the same list. Here the hub scrolls inside the tab's own pane,
-// which no browser restores, so the offset is kept per URL in this module
-// (it outlives the page's unmount on a client-side visit to the room) and
-// put back when the pane mounts on that same URL. Leaving the tab by the
-// tab bar forgets it: a fresh visit starts at the top, as on every tab.
-const hubScrollMemory = new Map<string, number>();
+/** Where the Creators hub was when a takeover covered it: the first link
+ *  still on screen (its href, which of that href's links it was, and how
+ *  far down the screen it sat), plus the raw window offset as a fallback. */
+type HubPlace = { y: number; href: string | null; nth: number; top: number };
 
 export type LaunchpadTab =
   | "trending"
@@ -365,8 +359,11 @@ export function LaunchpadPageLayout({
     setActiveTab((cur) => {
       if (cur === next) return cur;
       // Mirror handleTabChange's reset — a genuinely new tab starts
-      // with a clean search, same as a clicked switch.
-      setSearchQuery("");
+      // with a clean search, same as a clicked switch. Except Creators,
+      // whose query rides the URL (the hub mirrors it as ?q=): a Back onto
+      // a filtered hub starts filtered, as the initial state does, so the
+      // scroll restore measures the list its offset was saved in.
+      setSearchQuery(next === "creator" ? searchParams.get("q") ?? "" : "");
       return next;
     });
     // activeTab deliberately NOT a dep: resync fires on URL change only,
@@ -706,13 +703,33 @@ export function LaunchpadPageLayout({
     return () => setLiquidityMode(false);
   }, [liquidityOpen, setLiquidityMode]);
 
+  // ── THE HUB'S PLACE ACROSS A TAKEOVER (Creators, 2026-11-24) ──────────
+  // The Creators tab scrolls the window, as /communities did, so Back and
+  // Forward land on each history entry's own offset — the browser's
+  // restore, which this page leaves alone (a community room's Back, two hub
+  // entries). What the browser cannot restore is a takeover that covers the
+  // hub in place: Swap has no history entry at all, V2's "Back to the
+  // board" is a push, and after V2 / ?token= / create the chrome above the
+  // hub comes back a beat late (the shell bar those views hide, the hub's
+  // carousel refilling), so even a Back lands off. So the hub's place is
+  // recorded as its wrapper unmounts (trackHubScroll's cleanup), a takeover
+  // opening over it arms the restore, and the hub's next mount on this page
+  // puts it back. A tab-bar switch disarms it: a fresh visit starts at the
+  // top, as on every tab.
+  const hubPlaceRef = useRef<HubPlace>({ y: 0, href: null, nth: 0, top: 0 });
+  const restoreHubRef = useRef(false);
   const handleTabChange = useCallback(
     (next: LaunchpadTab) => {
       setLiquidityOpen(false);
       if (next === activeTab) return;
-      // A tab-bar exit from Creators is a fresh start next time (Back and
-      // Forward still find their offsets: they never pass through here).
-      if (activeTab === "creator") hubScrollMemory.clear();
+      restoreHubRef.current = false;
+      // Creators scrolls the WINDOW (its hub flows at page height), and the
+      // switch below keeps the offset (scroll: false). So a hub offset would
+      // follow the viewer onto the next tab, and a board's would carry into
+      // the hub: crossing into or out of Creators starts at the top.
+      if (activeTab === "creator" || next === "creator") {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
       setActiveTab(next);
       setSearchQuery("");
       // Current pathname (== /launchpad on the real page) rather than a
@@ -1048,7 +1065,7 @@ export function LaunchpadPageLayout({
   const predictionsV2Open = predictionsV2Market != null;
   // Creators stays a dock tab after becoming the communities hub: /launchpad
   // is not a dock ROUTE (dock/constants.ts), so this registration is the
-  // only thing that gives the hub the column its Top Communities panel,
+  // only thing that gives the hub the column its leaderboards panel,
   // no-chat tickets and + Create (Frat) flow open into — /communities had it
   // from its path.
   const isCueDockTab =
@@ -1065,22 +1082,24 @@ export function LaunchpadPageLayout({
   // Founder 2026-08-24 (rule of thumb): the dock never mirrors the tab
   // the user is already on — the same content twice, side by side,
   // reads as a glitch. Predictions tab hides the Predictions module,
-  // Creators hides Creator Tokens ("tokens"), Pre-Sales hides
-  // Pre-Sales ("presales"). Render-time suppression only (the saved
-  // stack is untouched); any other tab restores the module.
-  // Creators keeps hiding "tokens" after becoming the communities hub
-  // (2026-11-23): its cards are those same tokens in the same cue-card
-  // grammar, under a tab still called Creators. Unchanged on purpose —
-  // whether the module should now show there is the founder's call.
+  // Pre-Sales hides Pre-Sales ("presales"). Render-time suppression only
+  // (the saved stack is untouched); any other tab restores the module.
+  //
+  // CREATORS HIDES NOTHING (founder 2026-11-24: "No hidden modules, no
+  // suppressed sections. Whatever Communities displayed before, it all
+  // renders visibly in that tab."). It used to hide Creator Tokens
+  // ("tokens") while it was a creator-token grid; since it became the
+  // communities hub it is the /communities page, which hid no dock module.
+  // (Later the same day the founder gave the dock on this tab to the hub's
+  // leaderboards — "so they fill it completely" — so the hub's panel holds
+  // the dock there and the module stack shows on the other tabs.)
   useEffect(() => {
     setHiddenDockModules(
       isThesisTab
         ? ["predictions"]
-        : activeTab === "creator"
-          ? ["tokens"]
-          : activeTab === "presale"
-            ? ["presales"]
-            : []
+        : activeTab === "presale"
+          ? ["presales"]
+          : []
     );
     return () => setHiddenDockModules([]);
   }, [setHiddenDockModules, isThesisTab, activeTab]);
@@ -1137,7 +1156,7 @@ export function LaunchpadPageLayout({
   //
   // ⚠️ THE CREATORS TAB IS NOT THIS EFFECT'S. Since it became the
   // communities hub (2026-11-23) it has no cue grid, and the hub ARBITRATES
-  // THE DOCK OVERRIDE ITSELF — its Top Communities panel, no-chat tickets and
+  // THE DOCK OVERRIDE ITSELF — its leaderboards panel, no-chat tickets and
   // + Create flow (CommunitiesView's single dock effect). So on that tab
   // this effect writes nothing: it re-runs whenever openTokenV2 changes
   // identity (every tab switch) or the demo switch flips, and React runs a
@@ -1190,8 +1209,9 @@ export function LaunchpadPageLayout({
     if (activeTab === "creator") void loadCommunitiesView();
   }, [activeTab]);
   // THE HUB'S DOCK DEFAULT IS CLOSED (founder 2026-08-18, the /communities
-  // rule: the engagement + Top Communities rail sits in-page while the dock
-  // is shut, and moves into the dock when it is opened). Asserted HERE, the
+  // rule; since 2026-11-24 the dock is where the hub's leaderboards live, so
+  // a closed dock is the grid alone and opening it shows the boards).
+  // Asserted HERE, the
   // instant the tab is chosen, rather than by the hub on mount: the hub
   // mounts only once the directory arrives, so the skeleton would lay out
   // beside an open 544px dock and the page would jump when it shut. A PAGE
@@ -1202,26 +1222,126 @@ export function LaunchpadPageLayout({
     setPageDockExtended(false);
     return () => setPageDockExtended(null);
   }, [activeTab, setPageDockExtended]);
-  // The hub pane's scroll memory (see hubScrollMemory). A CALLBACK ref, so
-  // it runs every time the pane is (re)created — a Back onto the page, the
-  // in-page V2 or Swap closing — without tracking which of those it was.
-  // The first frame may still hold the skeleton or a suspended hub, so it
-  // waits (a second at most) for the list to be tall enough to land on.
-  const restoreHubScroll = useCallback((el: HTMLDivElement | null) => {
+  // The hub wrapper's CALLBACK ref (see "THE HUB'S PLACE ACROSS A TAKEOVER"
+  // above handleTabChange), run every time the wrapper is (re)created.
+  //
+  // Its cleanup records the hub's place while the hub is still on the page
+  // (React detaches a ref before it removes the node). The place is a CARD,
+  // not a number: the first link still on screen and how far down the
+  // screen it sat, plus the raw offset as a fallback. Everything above the
+  // cards comes back a beat late: the hub's carousel remounts empty until
+  // its live board answers, and the shell bar a token view hides returns a
+  // render after the hub. So the same offset would put the viewer
+  // somewhere else.
+  //
+  // An ARMED attach puts that card back where it was and keeps it there
+  // only while the page settles: each frame it re-aligns the card if the
+  // layout above has moved it, and it stops as soon as the card has sat
+  // still for three frames, or after a second (wall clock, so a hidden
+  // tab's stalled frames cannot stretch it). It also stops at once on the
+  // viewer's own input, a Back/Forward, or ANY scroll it did not make: a
+  // screen reader, find-in-page, or the browser's scroll anchoring (which
+  // keeps the card in place itself). So it never fights a scroll.
+  const trackHubScroll = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
-    const top = hubScrollMemory.get(window.location.search);
-    if (!top) return;
-    let frames = 0;
-    const land = () => {
-      if (!el.isConnected) return;
-      if (el.scrollHeight - el.clientHeight >= top || ++frames > 60) {
-        el.scrollTop = top;
-        return;
+    if (restoreHubRef.current) {
+      restoreHubRef.current = false;
+      const place = hubPlaceRef.current;
+      const INPUTS = [
+        "wheel",
+        "touchstart",
+        "keydown",
+        "pointerdown",
+        "popstate",
+      ] as const;
+      let settling = true;
+      // The offset as this restore last left it; any scroll that lands
+      // anywhere else was not this restore's.
+      let mine = window.scrollY;
+      const stop = () => {
+        settling = false;
+      };
+      const onScroll = () => {
+        if (Math.abs(window.scrollY - mine) > 1) stop();
+      };
+      INPUTS.forEach((t) =>
+        window.addEventListener(t, stop, { capture: true, passive: true })
+      );
+      window.addEventListener("scroll", onScroll, { passive: true });
+      const finish = () => {
+        INPUTS.forEach((t) =>
+          window.removeEventListener(t, stop, { capture: true })
+        );
+        window.removeEventListener("scroll", onScroll);
+      };
+      const scrollTo = (top: number) => {
+        window.scrollTo({ top, behavior: "instant" });
+        mine = window.scrollY; // as clamped by the page's height
+      };
+      const start = performance.now();
+      let still = 0;
+      const step = () => {
+        if (!settling || !el.isConnected) return finish();
+        const late = performance.now() - start > 1000;
+        const same = place.href
+          ? el.querySelectorAll(`a[href="${CSS.escape(place.href)}"]`)
+          : null;
+        const card = same?.[place.nth] ?? same?.[0];
+        if (card) {
+          const off = card.getBoundingClientRect().top - place.top;
+          if (Math.abs(off) > 1) {
+            scrollTo(window.scrollY + off);
+            still = 0;
+          } else if (++still >= 3) {
+            return finish();
+          }
+        } else if (late) {
+          // The card never came back (a different list): the raw offset.
+          scrollTo(place.y);
+        }
+        if (late) return finish();
+        requestAnimationFrame(step);
+      };
+      step();
+    }
+    return () => {
+      const place: HubPlace = { y: window.scrollY, href: null, nth: 0, top: 0 };
+      for (const a of el.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+        const r = a.getBoundingClientRect();
+        if (r.height > 0 && r.bottom > 0) {
+          const href = a.getAttribute("href");
+          if (!href) continue;
+          place.href = href;
+          place.nth = Array.from(
+            el.querySelectorAll(`a[href="${CSS.escape(href)}"]`)
+          ).indexOf(a);
+          place.top = r.top;
+          break;
+        }
       }
-      requestAnimationFrame(land);
+      hubPlaceRef.current = place;
     };
-    land();
   }, []);
+  // A TAKEOVER OPENED OVER THE HUB STARTS AT THE TOP, and arms the hub's
+  // restore for its return. The hub scrolls the window, and every road into
+  // the in-page V2 (⤢ Expand, the carousel, the ⭐ watchlist, a dock row)
+  // pushes with scroll: false, as do Swap and the create flow, so the
+  // takeover would otherwise open at the hub's depth: past V2's header,
+  // chart and trade panel. A LAYOUT effect on the switch itself, never the
+  // openers: the hub stays on screen through a push's round trip. By now
+  // the wrapper's ref cleanup has recorded the hub's place, and the push
+  // has already saved its offset in the hub's history entry, so neither
+  // sees the 0. Only the hub → takeover switch resets; a load straight
+  // into ?v2= keeps the browser's own restore.
+  const hubTakeoverRef = useRef(fullTakeover);
+  useLayoutEffect(() => {
+    const opened = fullTakeover && !hubTakeoverRef.current;
+    hubTakeoverRef.current = fullTakeover;
+    if (opened && activeTab === "creator") {
+      restoreHubRef.current = true;
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+  }, [fullTakeover, activeTab]);
 
   /* ── Q-card grid (Pre-Sale) ─────────────────────────────────────── */
   // livePresales = the props plus any round-19 sim inserts (identical to
@@ -1956,30 +2076,28 @@ export function LaunchpadPageLayout({
         // launch auto-creates a community, so Creators and Communities were
         // one surface twice. The tab keeps its label and `creator` key and
         // renders the FULL CommunitiesView /communities used to — listings,
-        // discovery, Frats, Pre-launch, the engagement and Top Communities
-        // rails — in its Terminal-embed mode: the Terminal's own carousel
-        // below stands in for the hub's identical one, the hub's sub-tab
-        // rides ?section= so it never writes over this page's ?tab=, the
-        // top bar's search drives the hub's search, and ⤢ Expand opens the
-        // in-page V2 on this tab. Same frame as Thesis above: the header and
-        // carousel stay pinned while only the hub scrolls.
-        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        // discovery, its Trending ⇄ Dex Boost carousel, Frats, Pre-launch,
+        // and the engagement and Top Communities leaderboards, which live in
+        // the Docking Station since 2026-11-24 (two toggled views; the main
+        // area is the grid alone) — in its Terminal-embed
+        // mode: the hub's sub-tab rides ?section= so it never writes over
+        // this page's ?tab=, the top bar's search drives the hub's search,
+        // and ⤢ Expand and carousel clicks open the in-page V2 on this tab.
+        //
+        // NOTHING HIDDEN, NOTHING SQUEEZED (founder 2026-11-24: "Whatever
+        // Communities displayed before, it all renders visibly in that
+        // tab."). So this tab mounts no Terminal carousel — the hub's own
+        // sits in its /communities slot under the section row — and it takes
+        // the BOARD tabs' frame, not Thesis' fixed one: the page scrolls at
+        // natural height as /communities did, the Terminal header stays
+        // sticky, and pb-16 clears the fixed bottom bar. The fixed frame
+        // (PR 103) pinned a 168px carousel over a pane shorter than one
+        // card on a phone, ran 60px past the window at lg, and its
+        // overflow pane cut off every popover hanging left of a card (the
+        // Pre-launch peek; the engagement ⓘ, a dock view since).
+        <div className="flex flex-col pb-16">
           {header}
-          <TerminalRailAlternator
-            onOpen={openTokenV2}
-            category={topRailCategory}
-            presaleEntries={presaleEntries}
-          />
-          <div
-            ref={restoreHubScroll}
-            onScroll={(e) =>
-              hubScrollMemory.set(
-                window.location.search,
-                e.currentTarget.scrollTop
-              )
-            }
-            className="min-h-0 flex-1 -mx-4 px-4 overflow-y-auto"
-          >
+          <div ref={trackHubScroll}>
             {hub?.ok ? (
               <Suspense fallback={<CommunitiesSkeleton />}>
                 <CommunitiesView
@@ -1989,6 +2107,7 @@ export function LaunchpadPageLayout({
                   search={searchQuery}
                   onSearchChange={setSearchQuery}
                   onOpenTokenV2={openV2ByMint}
+                  onOpenRailEntry={openTokenV2}
                   // The cached hub paints before this click's router.replace
                   // lands; its URL mirror waits for the router to say so.
                   urlReady={urlTabParam === "creator"}
