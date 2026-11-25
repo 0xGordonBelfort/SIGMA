@@ -9,6 +9,8 @@
 // client component, fetch `/api/me` over HTTP instead.
 import "server-only";
 import { cache } from "react";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { Prisma } from "@prisma/client";
 import { createClient } from "@/lib/supabase/server";
 import { describeHandleProblem } from "@/lib/reserved-handles";
@@ -246,6 +248,32 @@ export async function isFrozenSession(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Send a viewer getCurrentUser() reported as null where the (app) layout
+ * sends them: /frozen for a frozen account, else /login with the deep link
+ * in ?next=. For a PAGE that reads data to call itself.
+ *
+ * The layout's own redirect doesn't protect a page's data: the layout and
+ * the page render in parallel, so the page's props still ride in the 307's
+ * body, and a client-side navigation doesn't run the layout at all (see the
+ * protectedPaths note in src/lib/supabase/middleware.ts).
+ *
+ * Frozen comes first because a frozen account keeps a valid Supabase
+ * session, so /login would bounce it straight back (see isFrozenSession).
+ * Never call this inside a try/catch: redirect() throws, and a catch-all
+ * would swallow it. Keep it in step with the (app) layout's signed-out
+ * branch, which runs the same two steps.
+ */
+export async function redirectSignedOut(): Promise<never> {
+  if (await isFrozenSession()) redirect("/frozen");
+  const pathname = (await headers()).get("x-pathname");
+  redirect(
+    pathname && pathname.startsWith("/") && !pathname.startsWith("//")
+      ? `/login?next=${encodeURIComponent(pathname)}`
+      : "/login"
+  );
 }
 
 export async function requireUser() {

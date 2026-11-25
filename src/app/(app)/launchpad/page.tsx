@@ -25,7 +25,7 @@ import {
   getMarketCardByRef,
   getThesisMarketCards,
 } from "@/lib/predictions/getOpenMarkets";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, redirectSignedOut } from "@/lib/auth";
 import { getBadgesForUser } from "@/lib/badges";
 import type { TerminalViewer } from "@/components/launchpad/TerminalBottomBar";
 import {
@@ -191,9 +191,14 @@ export default async function LaunchpadPage({
   // Signed-in viewer — feeds the bottom bar's PnL share card (real avatar,
   // username, wallet, follower/following counts). Degrades gracefully.
   let viewer: TerminalViewer | null = null;
+  // No user is a different answer from a failed read: a throw below still
+  // degrades to the placeholder card, but no user is the gate after the try.
+  let signedOut = false;
   try {
     const user = await getCurrentUser();
-    if (user) {
+    if (!user) {
+      signedOut = true;
+    } else {
       const [followers, following, badges] = await Promise.all([
         prisma.follow.count({ where: { followingId: user.id } }),
         prisma.follow.count({ where: { followerId: user.id } }),
@@ -218,6 +223,17 @@ export default async function LaunchpadPage({
   } catch {
     /* ignore — falls back to placeholder profile in the card */
   }
+
+  // THIS PAGE'S OWN SIGNED-OUT GATE (2026-11-24). The middleware already
+  // turns signed-out requests for /launchpad away before this runs; this
+  // catches what gets past it: a frozen account (a valid Supabase session,
+  // but getCurrentUser() is null) or a session the edge accepted and this
+  // check did not. The (app) layout's redirect doesn't keep this page's
+  // props in: the layout and this page render in parallel, and a client-side
+  // tab switch doesn't run the layout at all. It sits outside the try above,
+  // which would swallow the redirect, and after the reads, so a signed-in
+  // request's critical path is unchanged.
+  if (signedOut) await redirectSignedOut();
 
   const creatorsHub = creatorsHubRead ? await creatorsHubRead : null;
 

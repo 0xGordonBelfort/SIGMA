@@ -59,26 +59,32 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // Gate authenticated routes.
+  // Gate authenticated routes: a signed-out request for these never renders.
   //
-  // THIS LIST IS NOT THE APP'S AUTH BOUNDARY — the (app) layout is. Every
-  // route in the (app) group funnels through its getCurrentUser() gate,
-  // which redirects to /login and rebuilds the deep link from the
-  // x-pathname header stamped above. So a new (app) route missing from
-  // this list is still authenticated; the list is a middleware fast path
-  // that skips rendering the layout for the four most-hit destinations.
+  // THE (app) LAYOUT'S REDIRECT DOES NOT KEEP A PAGE'S DATA IN. Next renders
+  // a layout and its page in parallel, so when the layout's getCurrentUser()
+  // gate redirects to /login, the page has still run and its props ride in
+  // the 307's body. And a client-side (RSC) navigation doesn't run the layout
+  // at all: the page answers 200 with its full props. /launchpad leaked its
+  // fair launches, thesis markets and communities directory to signed-out
+  // requests that way (found 2026-11-24). So an (app) page that reads data
+  // is closed to signed-out visitors only if it is listed here or checks
+  // getCurrentUser() itself before returning (redirectSignedOut in
+  // src/lib/auth.ts). The layout's redirect still decides where a full page
+  // load lands, and rebuilds the deep link from the x-pathname header.
   //
-  // What DOES have to be added here is a route that needs auth and lives
-  // OUTSIDE the (app) group, because nothing else gates it. /welcome is
-  // exactly that case: it moved out of (app) so the post-signup takeover
-  // screen stops rendering nested inside the app shell (left nav, top bar)
-  // it was designed to replace, and it has no server-side auth of its own.
+  // /welcome is here for a different reason: it needs auth and lives OUTSIDE
+  // the (app) group, so nothing else gates it. It moved out of (app) so the
+  // post-signup takeover screen stops rendering nested inside the app shell
+  // (left nav, top bar) it was designed to replace, and it has no
+  // server-side auth of its own.
   const protectedPaths = [
     "/feed",
     "/streams",
     "/profile",
     "/settings",
     "/welcome",
+    "/launchpad",
   ];
   // Segment-boundary match, not a raw prefix. `startsWith("/profile")` would
   // also swallow a future public /profiles-directory, and the reverse is the
