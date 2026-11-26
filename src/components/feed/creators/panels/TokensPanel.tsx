@@ -79,12 +79,6 @@ import { seedHash } from "@/lib/marketplace/art";
 // the NFT board's seeded 24h move follow it.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { collectionHref } from "@/lib/collections/href";
-// Stock rows are spot-buyable (2026-11-24): the shared Buy chip, the ⚡ panel's
-// size, and the rail through useStockBuy.
-import { useQuickBuy } from "@/lib/quickbuy";
-import { stockTokenFor } from "@/lib/stocks/spotEquities";
-import { useStockBuy } from "@/lib/stocks/useStockBuy";
-import { StockBuyChip, type StockBuyEngine } from "@/components/stocks/StockBuyChip";
 
 /* ═══════════════════════════════════════════════════════════════════════
    SHARED FURNITURE
@@ -442,26 +436,13 @@ function StockRow({
   row,
   starred,
   onStar,
-  buy,
 }: {
   row: EquityFixtureRow;
   starred: boolean;
   onStar: () => void;
-  /** The board's ONE stock-buy engine and the ⚡ panel's size, shared by
-   *  every row (StocksPanel) so 65 rows do not each subscribe to both. */
-  buy: { engine: StockBuyEngine; amountUsd: number; slippagePct: number };
 }) {
   // null = no equity price feed yet (the demo switch off): ink, not a tone.
   const up = row.change24hPct != null && row.change24hPct >= 0;
-  // Every row on this board is a registry equity, so this is never null for
-  // a real row; a row that somehow is not one simply has no Buy.
-  //
-  // ⚠️ NO REAL-MONEY BUY BESIDE A SAMPLE PRICE. With the viewer's demo switch
-  // on, this row prints a hashed fixture price that equityFixture.ts says
-  // "nobody should ever act on" — and a Buy next to it would invite someone to
-  // size a real order against a made-up number. The chip appears on the
-  // honest rows only (switch off: real tickers, price "—").
-  const stock = isEquityFixtureKey(row.key) ? null : stockTokenFor("solana", row.mint);
   return (
     <div className="group flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-white/[0.05]">
       <span
@@ -498,22 +479,6 @@ function StockRow({
         </span>
       </span>
 
-      {/* BUY — the DEX row's chip, in the DEX row's 62px action column
-          (ACTION_GRID in DexScreener.tsx), so the two boards' Buy reads as
-          one control. Spot only: the rail buys the stock itself into the
-          user's own wallet. Nested <button> is valid here because this row
-          is a <div> (StarButton relies on the same). */}
-      {stock && (
-        <span className="w-[62px] shrink-0">
-          <StockBuyChip
-            stock={stock}
-            amountUsd={buy.amountUsd}
-            slippagePct={buy.slippagePct}
-            engine={buy.engine}
-          />
-        </span>
-      )}
-
       <StarButton
         starred={starred}
         label={starred ? `Unstar ${row.symbol}` : `Star ${row.symbol}`}
@@ -526,17 +491,6 @@ function StockRow({
 export function StocksPanel({ chip }: { chip: string }) {
   const { mints: favorites, toggle } = useLocalFavorites();
   const [capped, setCapped] = useState(false);
-  // ONE engine and one ⚡-panel read for the whole board, handed to the rows.
-  const quickBuy = useQuickBuy();
-  const engine = useStockBuy();
-  const buy = useMemo(
-    () => ({
-      engine,
-      amountUsd: quickBuy.amountUsd,
-      slippagePct: quickBuy.maxSlippagePct,
-    }),
-    [engine, quickBuy.amountUsd, quickBuy.maxSlippagePct]
-  );
   // The viewer's demo switch: ON → today's sample prices, OFF → the same real
   // tickers with a null price and 24h move (the em dash).
   const demo = useDemoMode();
@@ -609,7 +563,6 @@ export function StocksPanel({ chip }: { chip: string }) {
         <StockRow
           key={row.key}
           row={row}
-          buy={buy}
           starred={favorites.has(equityFavoriteKey(row.mint))}
           onStar={() => {
             const key = equityFavoriteKey(row.mint);

@@ -3,7 +3,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // WHAT THIS IS
 // ─────────────────────────────────────────────────────────────────────────────
-// The allowlist behind the stock Buy button. A mint on this list is an equity
+// The allowlist behind the stock spot buy: the router's solana-spot-equity
+// dispatch, the quote route's admission and the portfolio's stock leg all key
+// on it. No control on a board row buys a stock: the DEX board's own quick-buy
+// chip stays dimmed on stock rows, as on main, and a buy belongs to the
+// docking station. A mint on this list is an equity
 // wrapper (xStocks by Backed Assets, Backpack Securities) that trades on
 // EXTERNAL Solana venues, never on Sigma's own curve or AMM — so a buy of it
 // cannot go to useTokenTrade(), which would fail against a bonding curve that
@@ -93,10 +97,10 @@ export function allSpotEquities(): readonly SpotEquity[] {
 // list tokenized stocks that are NOT Solana mints: Base ERC-20s that
 // DexScreener prints as NVDAc, SNDKc, GOOGLc, METAc, AAPLc and TTWOc
 // (Aerodrome, USDC pools), and Robinhood Chain's own stock tokens. No registry
-// listed them, so isStockRow could not claim them and their Buy chip was
-// dimmed. They are listed by EXACT address, read from their own chains on
-// 2026-11-24 (symbol(), name(), decimals() via eth_call) — never matched by a
-// company-looking name.
+// listed them. They are listed here by EXACT address, read from their own
+// chains on 2026-11-24 (symbol(), name(), decimals() via eth_call) — never
+// matched by a company-looking name. The quote route and the portfolio's Base
+// stock leg read this list; the boards' row classification does not.
 //
 // They are bought on the EXISTING cross-chain rail (Solana USDC from the USD
 // balance -> the token, landing in the user's own wallet on that chain), so
@@ -105,7 +109,7 @@ export function allSpotEquities(): readonly SpotEquity[] {
 // through Relay at 13-106 bps. Relay refuses both Robinhood tokens
 // ("Unsupported currency"), but deBridge DLN quoted CRCL, so where the app's
 // Robinhood chain is MAINNET they can route; where it is the testnet, buying
-// there is switched off and the Buy says so by name.
+// there is switched off and the quote route refuses it by name.
 
 export type EvmStockToken = {
   chain: "base" | "robinhood";
@@ -133,7 +137,8 @@ const EVM_BY_KEY: ReadonlyMap<string, EvmStockToken> = new Map(
   EVM_STOCK_TOKENS.map((t) => [`${t.chain}:${t.address.toLowerCase()}`, t])
 );
 
-/** A stock token Sigma can buy, on any chain — what a Buy control needs. */
+/** A stock token Sigma can buy, on any chain — what the quote route and the
+ *  portfolio's stock leg key on. */
 export type StockToken = {
   chain: "solana" | "base" | "robinhood";
   /** Solana: the base58 mint verbatim. EVM: the checksummed address. */
@@ -146,7 +151,7 @@ export type StockToken = {
 /**
  * The registry stock for (chain, address), or null. Exact match only — a
  * Solana mint is case-significant; an EVM address is compared lowercased.
- * `chain` takes the board's vocabulary ("solana", "base", "robinhood", …);
+ * `chain` takes the app's chain slugs ("solana", "base", "robinhood", …);
  * any chain with no registry answers null.
  */
 export function stockTokenFor(

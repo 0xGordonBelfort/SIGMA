@@ -2,19 +2,30 @@
 
 Founder brief: every tokenized stock shown on the Trenches Stocks board and anywhere else on the main DEX or feed must be spot-buyable from Sigma, through Sigma's existing swap infrastructure, into the user's own wallet, and visible in the portfolio right after the fill. No perps, no leverage, no Hyperliquid.
 
-## What shipped
+**Revised 2026-11-25 (founder):** the row-level Buy chip is the wrong pattern. Rows in Memes, Stocks and NFTs on the For You feed and Trenches tabs stay exactly as they are. A row is meant to open the docking station, and the buy lives inside the docking station, not on the row. Today only Memes rows open it; see below. The chip was reverted. The server-side spot-buy routing, the `relay.ts` program-id fix, the portfolio stock leg and the hardened signing guard stay.
 
-**Buy surfaces.** A Buy chip on each stock row:
+## What this change keeps, and what it removed
 
-- Trenches > Stocks, all 65 registry equities, in every split panel.
-- Terminal > DEX rows for registry stocks. The Stocks tab now also lists the Base "c" stock tokens (NVDAc, SNDKc, GOOGLc, METAc, AAPLc, TTWOc) and Robinhood Chain's stock tokens (CRCL, BB). Before this change it read "No registry-listed stock tokens on the board yet."
+**No row-level Buy.** The first version put a two-tap Buy chip on every Trenches › Stocks row and on the DEX board's stock rows, and it made the DEX Stocks tab list the Base and Robinhood stock tokens. All of that is gone:
 
-The chip is the DEX row's Buy chip: same classes, two taps, an 8 s auto-disarm, and the ⚡ Trade Settings amount and slippage. There is no caption under it.
+- `TokensPanel.tsx`, `WorkspacePanel.tsx`, `DexScreener.tsx` and `dexScreenerData.ts` are byte-identical to `main`.
+- The chip (`src/components/stocks/StockBuyChip.tsx`) and its client engine (`src/lib/stocks/useStockBuy.ts`) are deleted. Both can still be read at `3fbfec03`.
 
-- **Tap 1** runs a dry-run quote, which locks nothing. If the order can't go through, the chip refuses by name: no route, too thin, or the wallet can't cover it. Otherwise it arms and says the all-in figure, because Sigma's fee is charged on top: "Tap again to spend $50.35 on NVDAX (incl. $0.35 fee)."
-- **Tap 2** buys. The chip waits for the chain to confirm (up to 45 s) and then keeps watching in the background, reporting a late fill by name.
-- **A declined or failed signature** is checked against the order itself before anything is said, so a buy that actually went out is never reported as "nothing was sent".
-- **No chip on sample prices.** Rows showing demo sample prices (the viewer's demo switch on) get no chip, so nobody sizes a real order against a made-up number.
+**What the app does today (production behaviour, unchanged by this PR).**
+
+- A Trenches › Stocks row opens nothing on click. On `main` this is deliberate: `WorkspacePanel.tsx` says an equity is not tradeable through the dock ticket.
+- A Memes row opens the docking station. An NFTs row opens its collection page.
+- The docking station's Buy (`TradePanel` in the $ drawer, and the bolt) trades on Sigma's own curve or AMM, so it cannot fill a stock.
+
+So until the docking station is wired (decision 6), no in-app surface buys a stock. Everything below is the server side it will call.
+
+**What the removed chip did that the docking station's stock buy should keep:**
+
+- Quote first with a dry run, which locks nothing, and state the all-in figure before the user confirms, because Sigma's fee is charged on top.
+- Refuse by name: no route, too thin, the wallet can't cover it, or no SOL for the token account.
+- After a declined or failed signature, read the order before saying anything, so a buy that went out is never reported as "nothing was sent".
+- Never offer a buy beside demo sample prices.
+- Wait for the fill, then call `notifyPortfolioChanged()`.
 
 **Rail.** The existing intent rail: `POST /api/intents/quote`, then the user signs, then `/submit`, then the intent watcher settles.
 
@@ -33,7 +44,7 @@ The chip is the DEX row's Buy chip: same classes, two taps, an 8 s auto-disarm, 
 - Every read in the leg is time-boxed: a slow chain marks the leg partial instead of holding up the page.
 - Stock rows arrive sorted, largest first.
 
-A buy that confirms on chain fires `sigma:portfolio-changed` in its own tab and, over a BroadcastChannel, in every other tab. An open `/portfolio` then re-reads, the same as pressing its Refresh button.
+An open `/portfolio` listens for the `sigma:portfolio-changed` window event in its own tab and for the `sigma:portfolio` BroadcastChannel from other tabs. It then re-reads every leg, like its Refresh button, but without re-reading the wallet's SOL balance. Nothing fires either signal today. The docking station's stock buy must fire it (`notifyPortfolioChanged()`) once the fill confirms.
 
 `/api/positions` skips exactly the tokens the stock leg reads, so nothing counts twice. Robinhood stock tokens stay in `/api/positions`, so nothing is dropped either.
 
@@ -55,7 +66,15 @@ Fixing those ids brings Relay builds from Solana back to life, so the guard on w
   - **Measured instruction shape.** Only the shape Relay was measured to build is accepted.
   - **The stock must arrive.** The user's account of the bought token must rise by at least the order's floor.
 - **Jupiter `route` arguments are read where Anchor reads them.** The guard walks the route plan using Jupiter's own on-chain IDL and refuses any trailing bytes. It also refuses a platform-fee account, a platform fee, a wider slippage than the order's, and a quoted output below the floor.
-- **Live results.** Seven attack variants, injected into live Relay responses, are all refused. Seven real route shapes all build: direct, a 6-decimal Backpack stock, via SOL, via another stock, a $100 route through another stock, and cross-chain to Base. `npm run verify:stock-spot-buy` pins all of this.
+- **Live results.** Seven attack variants, injected into live Relay responses, are all refused. Seven real routes all build:
+  - NVDAX, direct;
+  - AMC, a 6-decimal Backpack stock;
+  - MSTRX, via SOL;
+  - BRKX via GLDx and MU via SKHY, each via another xStock;
+  - QQQX, a $100 route via SPYX;
+  - AAPLc, cross-chain to Base.
+
+  The route walker also parses all 194 Relay routes from the probe exactly: 129 quotes at $5 and $100, plus 65 funded-wallet $5 builds. `npm run verify:stock-spot-buy` pins all of this.
 
 The independent review that found these issues is summarised in the PR.
 
@@ -63,7 +82,10 @@ The independent review that found these issues is summarised in the PR.
 
 Relay same-chain quotes were taken at $5 and $100 for all 65 Solana registry stocks. Every $5 transaction Relay built was simulated for a funded public wallet, and all 65 simulated cleanly. The app's own `routeIntent` and `RelayProvider.build()` were also run read-only for NVDAX, AMC and MSTRX, plus a cross-chain AAPLc on Base: all built and simulated.
 
-**55 ok · 9 thin · 1 no route.** "Thin" means the top pool is under $25k, or the $100 route cost is over 300 bps. The chip warns before arming when a quote costs over 3%.
+**55 ok · 9 thin · 1 no route.** "Thin" means at least one of three things holds:
+- the top pool is under $25k;
+- a route costs over 300 bps;
+- the $100 fill lands more than 300 bps from DexScreener's mid. BULL is thin on this test alone, at 431 bps. The quote route returns each route's cost, so a buy surface can warn above 3% before the user confirms.
 
 | Stock | Issuer | Verdict | $5 route cost | $100 route cost | Top pool liquidity |
 |---|---|---|---|---|---|
@@ -135,7 +157,7 @@ Relay same-chain quotes were taken at $5 and $100 for all 65 Solana registry sto
 
 Costs are Relay's own valuation of the route, so a negative figure means the fill beat Relay's reference price.
 
-**SNDK is not a liquidity problem.** Its pool fills within 33 bps of mid. SNDK carries a ×8 scaled-UI multiplier, and Relay prices it per share against the unscaled amount, so the quote looks 87% lossy. The router then refuses it at the 25% cost ceiling at $5, and Relay itself refuses $100 with "Swap impact is too high". The chip says exactly that, by name. Making SNDK buyable needs a route that values the unscaled amount correctly; it is not a Sigma-side liquidity fix.
+**SNDK is not a liquidity problem.** Its pool fills within 33 bps of mid. SNDK carries a ×8 scaled-UI multiplier, and Relay prices it per share against the unscaled amount, so the quote looks 87% lossy. The router then refuses it at the 25% cost ceiling at $5, and Relay itself refuses $100 with "Swap impact is too high". The quote route refuses it with that reason, by name. Making SNDK buyable needs a route that values the unscaled amount correctly; it is not a Sigma-side liquidity fix.
 
 **Other chains** (Relay from Solana USDC, $5 / $100):
 
@@ -150,14 +172,18 @@ Costs are Relay's own valuation of the route, so a negative figure means the fil
 | CRCL | Robinhood | Relay: "Unsupported currency"; deBridge quoted it (20 USDC → 0.4168 CRCL) |
 | BB | Robinhood | Relay: "Unsupported currency" |
 
-Where the app's Robinhood chain is mainnet, CRCL can route through deBridge. That rail's fixed fee makes small orders expensive, which the 25% cost ceiling bounds. Where it is the testnet, as in this local environment, buying there is switched off and the chip says so by name.
+Where the app's Robinhood chain is mainnet, CRCL can route through deBridge. That rail's fixed fee makes small orders expensive, which the 25% cost ceiling bounds. Where it is the testnet, as in this local environment, buying there is switched off and the quote route refuses it by name.
 
 ## Decisions this leaves with the founder
 
 1. **Same-chain routing is Jupiter behind Relay.** Every Relay same-chain Solana route was a single Jupiter v6 instruction, with Relay taking 15 bps. The 2026-08-28 rule in `src/lib/execution/solana/venues.ts` says Solana should not delegate routing to someone else's aggregator. The in-house engine there is quote-only, and it refuses the CLMM, Whirlpool and DLMM pools these stocks trade in. So Relay was the only existing path that could fill. Keeping Relay, or building the in-house execution half, is your call.
-2. **Settlement needs the intent watcher.** The buyer sees "Bought" the moment the swap confirms, because the status route reads the chain. The USD ledger only moves the reserved dollars from locked to spent when `scripts/intent-watcher.ts` runs against the beta database. It was not running on this machine. The watcher also releases the reservation of an order the user declined to sign. Without the watcher, that reservation stays locked.
-3. **SOL for the token account.** The user signs and pays the network fee plus the new token account's rent (~0.0016 SOL; up to ~0.005 SOL when the route passes through wSOL or another stock). The route asks for 0.005 SOL up front. Covering this is the existing margin-driven env switch, not code.
+2. **Settlement needs the intent watcher.** For a Solana stock, the buyer's confirmation does not wait on the watcher, because the status route reads the chain. A bridged stock's status advances only with the watcher. The USD ledger only moves the reserved dollars from locked to spent when `scripts/intent-watcher.ts` runs against the beta database. It was not running on this machine. The watcher also releases the reservation of an order the user declined to sign. Without the watcher, that reservation stays locked.
+3. **SOL for the token account.** The user signs and pays the network fee plus the new token account's rent (~0.0016 SOL; up to ~0.005 SOL when the route passes through wSOL or another stock). The quote route refuses a wallet holding under 0.005 SOL (0.021 SOL when deBridge wins), whatever the gas switch says. Gas sponsorship does not pay rent, so nothing covers it today. Covering it means sponsoring the rent and relaxing that check: a margin decision for you, made in app code, never in a contract.
 4. **Slippage default.** The ⚡ default is 20%, which Jupiter enforces as the on-chain floor. That is wide for equities. It is the one founder-locked platform default (`src/lib/trading/slippage.ts`), so it was not changed.
 5. **Referral leg.** `nonplatform_solana` includes a 20 bps referral share. Rail settlement books the whole fee to the platform, as the bridge fee does, so there is no referrer payout on rail buys yet.
-6. **The token ticket.** Clicking a stock row's body on the DEX still opens the existing ticket, whose own Buy cannot route a stock. The row's chip is the buy path. Wiring the ticket goes through `TradePanel`, which is marked untouchable.
+6. **Buying a stock in the docking station (open).** Making "the buy lives in the docking station" true for stocks takes two changes:
+   - A Trenches › Stocks row opens the docking station. This is a click on the existing row, with no visual change. It maps the row to the same token entry a Memes row hands to `useCenterDockOpen`.
+   - The dock's ticket gets a stock branch. It quotes and buys through `POST /api/intents/quote`, with the behaviours listed under "What this change keeps, and what it removed", and refuses sell by name, because the rail has no stock sell.
+
+   The ticket's Buy is `TradePanel`, which is marked untouchable, so how to add that branch is your call. One option is a branch inside `TradePanel`. The other is for the dock's $ drawer to mount a stock ticket in its place for registry stocks.
 7. **Display.** The registry spells Apple `APPLX`, while the chain and the issuer say `AAPLx`. Berkshire is `BRKX` in the registry and `BRK.Bx` on chain.

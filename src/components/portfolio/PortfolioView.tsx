@@ -276,11 +276,13 @@ export function PortfolioView({
   }, [wallet.ready, wallet.address, loadNonce, demo]);
 
   // ── A BUY ELSEWHERE IS A REFRESH HERE ──
-  // A stock bought from a board row lands while this page is usually open in
-  // ANOTHER tab (the buy surfaces are other routes). The buy fires
-  // notifyPortfolioChanged() once the chain confirms it — same tab and, over a
-  // BroadcastChannel, every other tab — and the page answers exactly like its
-  // own Refresh button: drop the short caches, then re-read every leg.
+  // A buy confirmed on another route lands while this page is usually open in
+  // ANOTHER tab. A buy surface should fire notifyPortfolioChanged() once the
+  // chain confirms it — same tab and, over a BroadcastChannel, every other
+  // tab — and the page answers the way its Refresh button does: drop the
+  // short caches, then re-read every leg, but not the wallet's SOL balance,
+  // which the button also re-reads. Nothing fires it today (the stock-row chips
+  // that did were removed 2026-11-25; see src/lib/portfolio/refresh.ts).
   useEffect(() => {
     const onChanged = () => {
       setLoadNonce((n) => n + 1);
