@@ -56,7 +56,6 @@ export async function resolvePortfolioOwners(
     orderBy: { isPrimary: "desc" },
   });
   const owned = wallets.map((w) => w.address);
-  if (owned.length === 0) return { ok: true, owners: [], userId: user.id };
 
   // ── `owner` NARROWS NOTHING ──
   // Filtering to the requested address would rebuild the exact bug this
@@ -66,6 +65,15 @@ export async function resolvePortfolioOwners(
   // It is still validated rather than ignored. An address the user does not own
   // is refused outright — answering it with their own figures would be a
   // confidently wrong reply to a question nobody asked.
+  //
+  // ── CHECKED EVEN FOR AN ACCOUNT WITH NO SOLANA WALLET ──
+  // Such an account owns no Solana address, so any `owner` it sends is not its
+  // own. This check used to come after a no-wallet early return, which was
+  // harmless while every leg read only `owners` (none, so an empty answer).
+  // The holdings route's Base stock leg reads the account's EVM wallets by
+  // `userId`, though, so the docking station's creator audit
+  // (`?owner=<creator wallet>`) would have listed the VIEWER's stock tokens as
+  // the creator's holdings.
   const requested = new URL(req.url).searchParams.get("owner");
   if (requested && !owned.includes(requested)) {
     return { ok: false, status: 403, error: "OWNER_NOT_YOURS" };

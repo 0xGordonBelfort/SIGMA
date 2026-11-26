@@ -40,6 +40,7 @@ So until the docking station is wired (decision 6), no in-app surface buys a sto
 - It reads registry stocks from mainnet Solana and Base. The old read only covered the app's devnet cluster and Sigma launches.
 - Each stock is valued at its venue price (DexScreener). The value is the raw amount times the per-token price, because Token-2022's scaled-UI multiplier (SNDK ×8) is already applied to the RPC's share count.
 - If the leg fails, the response marks `stocksUnavailable`, and the headline says so.
+- An `?owner=` the account does not own is refused (403), even for an account with no Solana wallet. Otherwise the Base stock leg, which reads the account's EVM wallets, would answer for it, and the docking station's creator audit would list the viewer's own stock tokens as the creator's. `verify:stock-spot-buy` §8 pins this.
 
 - Every read in the leg is time-boxed: a slow chain marks the leg partial instead of holding up the page.
 - Stock rows arrive sorted, largest first.

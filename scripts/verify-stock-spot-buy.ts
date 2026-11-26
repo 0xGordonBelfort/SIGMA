@@ -176,5 +176,18 @@ console.log("\n§7 Jupiter `route` arguments are read where Anchor reads them");
   check(/ix\.keys\[6\]/.test(relaySrc), "relay.ts requires the platform-fee account to be Jupiter's None");
 }
 
+console.log("\n§8 An address the account does not own is refused before any no-wallet answer");
+{
+  // The holdings route's Base stock leg reads the account's EVM wallets by
+  // userId, so an `?owner=` that is not the viewer's must be refused even when
+  // the viewer has no Solana wallet; otherwise the docking station's creator
+  // audit lists the viewer's own stock tokens as the creator's.
+  const src = read("src/lib/portfolio/owners.ts");
+  const ownerCheck = src.indexOf('searchParams.get("owner")');
+  const noWalletOk = src.search(/if\s*\(\s*owned\.length\s*===\s*0\s*\)\s*return\s*\{\s*ok:\s*true/);
+  check(ownerCheck >= 0 && (noWalletOk === -1 || ownerCheck < noWalletOk),
+    "owners.ts validates ?owner= before any ok-answer for an account with no Solana wallet");
+}
+
 console.log(`\n${failures === 0 ? "PASS" : `FAIL — ${failures} check(s)`}`);
 process.exit(failures === 0 ? 0 : 1);
