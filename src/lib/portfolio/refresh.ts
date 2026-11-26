@@ -9,10 +9,10 @@
 // This is the notification. The portfolio answers it the way its Refresh
 // button does, except that it does not re-read the wallet's SOL balance.
 //
-// ── NO CALLER TODAY (2026-11-25) ──
-// Its only caller was the stock-row Buy chip, removed on 2026-11-25: a buy
-// lives inside the docking station, not on a board row. The docking station's
-// stock buy must call this once the fill confirms.
+// ── THE CALLER ──
+// useStockBuy (src/lib/stocks/useStockBuy.ts), once the chain confirms a
+// stock fill. It is driven by the docking station's trade ticket and bolt;
+// a board row never buys (founder, 2026-11-25).
 //
 // ── TWO TRANSPORTS, BECAUSE THE BUY AND THE PAGE ARE RARELY IN ONE TAB ──
 // A buy surface and /portfolio are different routes, so the page that needs

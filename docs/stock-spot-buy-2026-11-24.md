@@ -2,30 +2,74 @@
 
 Founder brief: every tokenized stock shown on the Trenches Stocks board and anywhere else on the main DEX or feed must be spot-buyable from Sigma, through Sigma's existing swap infrastructure, into the user's own wallet, and visible in the portfolio right after the fill. No perps, no leverage, no Hyperliquid.
 
-**Revised 2026-11-25 (founder):** the row-level Buy chip is the wrong pattern. Rows in Memes, Stocks and NFTs on the For You feed and Trenches tabs stay exactly as they are. A row is meant to open the docking station, and the buy lives inside the docking station, not on the row. Today only Memes rows open it; see below. The chip was reverted. The server-side spot-buy routing, the `relay.ts` program-id fix, the portfolio stock leg and the hardened signing guard stay.
+**Revised 2026-11-25 (founder), twice.** First: the row-level Buy chip is the wrong pattern, and it was reverted. Then the direction for what replaces it:
 
-## What this change keeps, and what it removed
+> Stocks is its own category like Memes and NFTs — same card layout, same styling, just its own tab. Don't make stock rows look different. Every row click opens the semi-expanded trading modal — the docking station — and that dock should reuse the existing template for external crypto tokens that didn't launch on Sigma, as closely as possible. Buy lives inside the dock. Server-side from PR 106 stays untouched.
 
-**No row-level Buy.** The first version put a two-tap Buy chip on every Trenches › Stocks row and on the DEX board's stock rows, and it made the DEX Stocks tab list the Base and Robinhood stock tokens. All of that is gone:
+The server side below is unchanged by either revision.
 
-- `TokensPanel.tsx`, `WorkspacePanel.tsx`, `DexScreener.tsx` and `dexScreenerData.ts` are byte-identical to `main`.
-- The chip (`src/components/stocks/StockBuyChip.tsx`) and its client engine (`src/lib/stocks/useStockBuy.ts`) are deleted. Both can still be read at `3fbfec03`.
+## Where a stock is bought: the docking station
 
-**What the app does today (production behaviour, unchanged by this PR).**
+**Rows: the Memes card.**
+- Trenches › Stocks rows render with `TokenRow`, the Memes row: the same `<button>`, art tile, ticker over name, figure column and green ring while docked.
+- The one difference is the headline. A stock prints its price (`figure="price"`) where a meme prints its market cap, because no stock has a market-cap source. Printing "— MC" on every row, or a price labelled MC, would be false.
+- No star and no Buy on the row. A stock is starred from the docking station's ★, which writes the same `solana:<mint>` key the Stocks Watchlist chip reads.
+- Demo off: "—"/"—" under "Equity prices coming soon." Demo on: the sample price under the amber "Sample prices" banner.
+- `StockRow`, its star and its cap notice are gone.
 
-- A Trenches › Stocks row opens nothing on click. On `main` this is deliberate: `WorkspacePanel.tsx` says an equity is not tradeable through the dock ticket.
-- A Memes row opens the docking station. An NFTs row opens its collection page.
-- The docking station's Buy (`TradePanel` in the $ drawer, and the bolt) trades on Sigma's own curve or AMM, so it cannot fill a stock.
+**Click: the docking station, on the external-token template.**
+- A Stocks row opens through the same opener as a Memes row (`useCenterDockOpen`). It gets the right-hand dock, or the modal below 1200 px, after the same live-room hand-off.
+- Its key is not a `sample:` key, so it opens in the aggregated layout: the same template an external (non-Sigma) token opens in.
+- A sample price never reaches the dock (`dockTokenFor`).
+- Below 1200 px, the modal now passes `favoriteKey` and `aggregated` the way the dock branch always did. That also fixes external Memes rows there: the star wrote the bare mint, the bell armed a dead alert, and repost could only fail.
 
-So until the docking station is wired (decision 6), no in-app surface buys a stock. Everything below is the server side it will call.
+**Buy: inside the dock, on the rail.** The dock detects a registry stock by exact address (`stockTokenFor`), never from "external". It covers:
+- a Trenches stock;
+- a DEX-board stock row;
+- a Base "c" stock token opened from the Memes board.
 
-**What the removed chip did that the docking station's stock buy should keep:**
+There are two triggers, and both run on one engine (`src/lib/stocks/useStockBuy.ts`, restored from `3fbfec03`). That engine allows one real order per stock at a time.
 
-- Quote first with a dry run, which locks nothing, and state the all-in figure before the user confirms, because Sigma's fee is charged on top.
-- Refuse by name: no route, too thin, the wallet can't cover it, or no SOL for the token account.
-- After a declined or failed signature, read the order before saying anything, so a buy that went out is never reported as "nothing was sent".
-- Never offer a buy beside demo sample prices.
-- Wait for the fill, then call `notifyPortfolioChanged()`.
+- **$ drawer.** It is the same `TradePanel`. It takes one dock-only, registry-gated `stock` prop, the way the Robinhood branch was added; its Solana and Robinhood paths are unchanged, and the V2 page's own mount passes no stock.
+  - Balance is the USD balance.
+  - MAX is the largest order whose amount plus Sigma's fee fits.
+  - Tap 1 is a dry run, which locks nothing. The CTA becomes "Confirm $50.35", and the fee (plus a thin-route warning above 300 bps) arrives as a toast. There is no caption under the button.
+  - Tap 2 places the order, the user signs, and the ticket waits for the chain.
+  - The Solana ticket's "Add Solana" gate, wallet connect and curve whitelist never run for a stock.
+- **Bolt.** Its stock branch runs before the SOL oracle gate and the trade-guard ladder; the ladder is unchanged for everything else.
+  - Tap 1 prices the order and says the all-in figure. The control's accessible name carries that total.
+  - Tap 2 buys.
+  - There are no diamonds, because diamonds come only from indexed Sigma trades.
+- **Both triggers:**
+  - Sell is refused by name: "Selling NVDAX isn't available from Sigma yet. Nothing was charged."
+  - With the demo switch on, a buy is refused by name.
+  - A declined signature reads the order before saying it wasn't sent.
+  - A slow fill keeps being watched and is reported by name.
+  - A fill tells every open portfolio to re-read.
+
+**Money-path rules, from an independent review (2026-11-25):**
+- **No total that can't be stated.** deBridge adds its operating cost to what the order spends, and the dry run doesn't return that figure. So a stock routed through deBridge is refused by name before anything is armed. Today that is Robinhood's CRCL/BB, which only deBridge quotes, and a Base stock token whenever Relay can't route it. Allowing them needs the dry run to return the bridge's real input: a server change, and your call.
+- **The real order must match what was confirmed.** Before signing, the real quote is checked. A replay of an order placed moments ago, a deBridge route, or a total above the confirmed figure is never signed. It is cancelled unsigned, and its hold frees itself within about a minute.
+- **"Not sent" only when it's true.** If a signature existed and then no answer came back, the user is told the order couldn't be confirmed and to check the portfolio before buying again. The order keeps being watched, and its outcome is reported when it comes. "Wasn't sent, so nothing was charged" is said only when nothing was ever signed.
+- **MAX by chain.**
+  - A Solana stock pays 0.70% on top.
+  - A Base or Robinhood stock token pays the cross-chain bands: $0.10 flat under $5, 2% to $47.50, $0.95 flat to $190, then 0.5%.
+  - Examples: on $100, MAX is $99.30 for a Solana stock and $99.05 for a Base one.
+- **Balance stays current.** The ticket re-reads the USD balance after any stock order, including one placed from the bolt.
+
+**Found in the browser check: a Solana stock buy spends USDC that is on Solana.**
+- The ticket's Balance (and MAX) is the unified USD balance.
+- The order itself can only spend the USDC actually in the user's Solana wallet. The server refuses the rest by name: "…that wallet holds $7.63 of the $10.65 it needs. Your balance is fine — the money is just on another chain. Nothing was charged."
+- Moving money across chains before the buy (the display-fiction promise) is server-side and not part of this PR.
+
+**Display fixes on the same template.** An unpriced token now shows "—", where it used to show Price "0" and 24h "+0.0%" in green. The creator panel shows "—" instead of "Total holdings $0.00" for a token with no creator wallet. These change only unknown values, so external memes get the same fix.
+
+**Template gaps a stock inherits, unchanged and flagged.** All of these are your calls, and all of them also affect every external token today:
+- the band's green bonding bar reads 0%;
+- the σ seat names a "creator";
+- Holders says it couldn't be read, and Audit says "No trades in the last 24h.";
+- ⤢ dead-ends;
+- with the demo switch on, the template invents holders, trades and a chart for any mint.
 
 **Rail.** The existing intent rail: `POST /api/intents/quote`, then the user signs, then `/submit`, then the intent watcher settles.
 
@@ -45,7 +89,7 @@ So until the docking station is wired (decision 6), no in-app surface buys a sto
 - Every read in the leg is time-boxed: a slow chain marks the leg partial instead of holding up the page.
 - Stock rows arrive sorted, largest first.
 
-An open `/portfolio` listens for the `sigma:portfolio-changed` window event in its own tab and for the `sigma:portfolio` BroadcastChannel from other tabs. It then re-reads every leg, like its Refresh button, but without re-reading the wallet's SOL balance. Nothing fires either signal today. The docking station's stock buy must fire it (`notifyPortfolioChanged()`) once the fill confirms.
+An open `/portfolio` listens for the `sigma:portfolio-changed` window event in its own tab and for the `sigma:portfolio` BroadcastChannel from other tabs. It then re-reads every leg, like its Refresh button, but without re-reading the wallet's SOL balance. The docking station's stock buy fires both (`notifyPortfolioChanged()`) once the chain confirms the fill.
 
 `/api/positions` skips exactly the tokens the stock leg reads, so nothing counts twice. Robinhood stock tokens stay in `/api/positions`, so nothing is dropped either.
 
@@ -182,9 +226,8 @@ Where the app's Robinhood chain is mainnet, CRCL can route through deBridge. Tha
 3. **SOL for the token account.** The user signs and pays the network fee plus the new token account's rent (~0.0016 SOL; up to ~0.005 SOL when the route passes through wSOL or another stock). The quote route refuses a wallet holding under 0.005 SOL (0.021 SOL when deBridge wins), whatever the gas switch says. Gas sponsorship does not pay rent, so nothing covers it today. Covering it means sponsoring the rent and relaxing that check: a margin decision for you, made in app code, never in a contract.
 4. **Slippage default.** The ⚡ default is 20%, which Jupiter enforces as the on-chain floor. That is wide for equities. It is the one founder-locked platform default (`src/lib/trading/slippage.ts`), so it was not changed.
 5. **Referral leg.** `nonplatform_solana` includes a 20 bps referral share. Rail settlement books the whole fee to the platform, as the bridge fee does, so there is no referrer payout on rail buys yet.
-6. **Buying a stock in the docking station (open).** Making "the buy lives in the docking station" true for stocks takes two changes:
-   - A Trenches › Stocks row opens the docking station. This is a click on the existing row, with no visual change. It maps the row to the same token entry a Memes row hands to `useCenterDockOpen`.
-   - The dock's ticket gets a stock branch. It quotes and buys through `POST /api/intents/quote`, with the behaviours listed under "What this change keeps, and what it removed", and refuses sell by name, because the rail has no stock sell.
-
-   The ticket's Buy is `TradePanel`, which is marked untouchable, so how to add that branch is your call. One option is a branch inside `TradePanel`. The other is for the dock's $ drawer to mount a stock ticket in its place for registry stocks.
+6. **Buying a stock in the docking station: decided and built (2026-11-25).** It lives in the dock's existing `TradePanel`, through one dock-only `stock` prop, and in the bolt. See "Where a stock is bought" above.
+   - The code's old "untouchable" notes now say that `TradePanel` takes this one registry-gated prop, and that its Solana and Robinhood paths are unchanged.
+   - Still open: what an **NFT row** opens. The docking station's NFT view shows one piece; there is no collection-level view. Only minted pieces are visible to anyone but the creator. So an NFT row could open piece #1 of a collection that has minted something, or keep opening the collection page, or wait for a collection-level view, which would be new UI under the locked design. NFT rows open the collection page until you choose.
+   - Go-live: settlement needs `scripts/intent-watcher.ts` running PR 106's code against the beta database (decision 2). Your first live buy should be a small NVDAX order on beta.
 7. **Display.** The registry spells Apple `APPLX`, while the chain and the issuer say `AAPLx`. Berkshire is `BRKX` in the registry and `BRK.Bx` on chain.

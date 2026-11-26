@@ -34,6 +34,17 @@ import { DeBridgeProvider } from "../src/lib/execution/debridge";
 import { resolveFeeTier, FEE_TIERS } from "../src/lib/launchpad/fees";
 import { readJupiterRouteArgs } from "../src/lib/execution/solana/jupiterRoute";
 import type { TradeIntent } from "../src/lib/execution/types";
+import {
+  armSentence,
+  maxStockNotionalUsd,
+  maxStockNotionalUsdFor,
+  stockDemoRefusal,
+  stockInFlightRefusal,
+  stockSellRefusal,
+  ticketRefusal,
+  STOCK_MAX_ORDER_USD,
+} from "../src/lib/stocks/stockBuyCopy";
+import { stripComments } from "./lib/strip-comments.mjs";
 
 let failures = 0;
 const check = (ok: boolean, msg: string, detail?: string) => {
@@ -187,6 +198,200 @@ console.log("\n§8 An address the account does not own is refused before any no-
   const noWalletOk = src.search(/if\s*\(\s*owned\.length\s*===\s*0\s*\)\s*return\s*\{\s*ok:\s*true/);
   check(ownerCheck >= 0 && (noWalletOk === -1 || ownerCheck < noWalletOk),
     "owners.ts validates ?owner= before any ok-answer for an account with no Solana wallet");
+}
+
+// ── Helpers for the client sections (code only, comments stripped) ──
+const code = (rel: string) => stripComments(read(rel), rel);
+/** The body of the first block that opens at `head` (brace-matched). */
+const bodyAt = (src: string, head: string | RegExp): string => {
+  const at = typeof head === "string" ? src.indexOf(head) : src.search(head);
+  if (at < 0) return "";
+  const open = src.indexOf("{", at);
+  if (open < 0) return "";
+  let depth = 0;
+  for (let i = open; i < src.length; i += 1) {
+    if (src[i] === "{") depth += 1;
+    else if (src[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return src.slice(open, i + 1);
+    }
+  }
+  return "";
+};
+/** A function's BODY: skips its parameter list first (a destructured
+ *  `({ chip }: { chip: string })` would otherwise be taken for the body). */
+const fnBody = (src: string, head: string): string => {
+  const at = src.indexOf(head);
+  if (at < 0) return "";
+  const open = src.indexOf("(", at);
+  let depth = 0;
+  for (let i = open; i < src.length; i += 1) {
+    if (src[i] === "(") depth += 1;
+    else if (src[i] === ")") {
+      depth -= 1;
+      if (depth === 0) return bodyAt(src.slice(i), "{");
+    }
+  }
+  return "";
+};
+const walk = (dir: string): string[] =>
+  fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true }).flatMap((d) =>
+    d.isDirectory()
+      ? walk(`${dir}/${d.name}`)
+      : /\.(ts|tsx)$/.test(d.name)
+        ? [`${dir}/${d.name}`]
+        : []
+  );
+
+/** The whole opening tag of a JSX element starting at `at` — brace-aware,
+ *  so `=>` inside a prop and a nested `<X />` inside a prop do not end it. */
+const openTag = (src: string, at: number): string => {
+  let depth = 0;
+  for (let i = at; i < src.length; i += 1) {
+    const c = src[i];
+    if (c === "{") depth += 1;
+    else if (c === "}") depth -= 1;
+    else if (depth === 0 && c === ">") return src.slice(at, i + 1);
+  }
+  return "";
+};
+
+console.log("\n§9 Trenches Stocks rows are the Memes card: no star, no Buy, they open the docking station");
+{
+  // Founder 2026-11-25: "Stocks is its own category like Memes and NFTs —
+  // same card layout, same styling … Buy lives inside the dock."
+  const panel = code("src/components/feed/creators/panels/TokensPanel.tsx");
+  const stocks = fnBody(panel, "export function StocksPanel(");
+  check(/<TokenRow\b/.test(stocks) && /figure="price"/.test(stocks),
+    "StocksPanel renders TokenRow (the Memes card) with figure=\"price\"");
+  check(!/function\s+(StockRow|StarButton|CapNotice)\b/.test(panel),
+    "no StockRow / StarButton / CapNotice left in TokensPanel");
+  check(!/useStockBuy|stockBuyCopy|StockBuyChip/.test(panel),
+    "the Trenches board mounts no buy engine and no Buy control");
+  const boardToken = bodyAt(panel, "function stockBoardToken(");
+  check(/key:\s*equityFavoriteKey\(r\.mint\)/.test(boardToken),
+    "a stock row is keyed solana:<mint> (the Stocks Watchlist key, the ticket ★'s favoriteKey, aggregated)");
+  const dockToken = bodyAt(panel, "function dockTokenFor(");
+  check(/return\s+isEquityFixtureKey\(r\.key\)\s*\?\s*\{\s*\.\.\.token,\s*priceUsd:\s*null,\s*change24hPct:\s*null\s*\}\s*:\s*token\s*;/.test(dockToken),
+    "dockTokenFor nulls a FIXTURE row's price and move (and only a fixture row's)");
+  const rowTag = openTag(stocks, stocks.search(/<TokenRow\b/));
+  check(/onOpen=\{\(\)\s*=>\s*onOpen\(dock\)\}/.test(rowTag) && /dock:\s*dockTokenFor\(/.test(stocks),
+    "a Stocks row hands the docking station dockTokenFor()'s token — a SAMPLE price never reaches it");
+  const ws = code("src/components/feed/creators/WorkspacePanel.tsx");
+  check(/<StocksPanel\b[^>]*onOpen=\{onOpenToken\}/.test(ws),
+    "WorkspacePanel hands Stocks the same opener as Memes (the docking station)");
+  const chip = walk("src").filter((f) => /StockBuyChip/.test(fs.readFileSync(path.join(__dirname, "..", f), "utf8")));
+  check(chip.length === 0, "no StockBuyChip anywhere in src", chip.join(", "));
+}
+
+console.log("\n§10 The stock buy lives inside the docking station, on the rail");
+{
+  const dock = code("src/components/dock/DockSemiExpanded.tsx");
+  const derive = /const\s+stock\s*=\s*useMemo\(\s*\(\)\s*=>\s*stockTokenFor\([^)]*\)/.exec(dock);
+  check(!!derive && !/ggregated/.test(derive[0]),
+    "the dock detects a stock by the registry (stockTokenFor), never from isAggregated / aggregated");
+  const mounts = [...dock.matchAll(/<TradePanel\b/g)];
+  check(mounts.length === 1 && /\bstock=\{stock\}/.test(openTag(dock, mounts[0]?.index ?? -1)),
+    "exactly one TradePanel in the dock, and it carries stock={stock}", `${mounts.length} mount(s)`);
+  const bolt = bodyAt(dock, "const handleBolt = () =>");
+  const stockAt = bolt.indexOf("if (stock)");
+  check(stockAt >= 0 && bolt.indexOf("solUsd == null") > stockAt && bolt.indexOf("solanaTradeBlock(") > stockAt,
+    "the bolt's stock branch runs before the SOL oracle gate and the solanaTradeBlock ladder (which stays)");
+  const arm = bodyAt(dock, "const armStockBolt = useCallback(");
+  const fire = bodyAt(dock, "const fireStockBolt = async");
+  check(fire.length > 0 && !/fireBoltDiamonds\(|rememberMark\(/.test(fire) && /stockBuy\.buy\(/.test(fire),
+    "a stock fill buys through the engine and awards no diamonds and no trade mark");
+  check(arm.length > 0 && !/setBoltBusy\(/.test(arm),
+    "pricing (tap 1) never wears the bolt's in-flight 'Buying … in progress' face");
+  check(/\+\s*9_999n\)\s*\/\s*10_000n/.test(arm) && /expectTotalMicroUsd:/.test(fire),
+    "the bolt's spoken total rounds UP to the cent, and its fire never signs above the confirmed total");
+  for (const [name, body, call] of [["armStockBolt", arm, "stockBuy.preview("], ["fireStockBolt", fire, "stockBuy.buy("]] as const) {
+    const d = body.search(/if\s*\(demo\)\s*\{\s*sayBolt\(stockDemoRefusal\(/);
+    check(d >= 0 && d < body.indexOf(call), `${name} refuses sample data before it prices or buys`);
+  }
+
+  const tv = code("src/components/launchpad/tradeViewV2/TradeViewV2.tsx");
+  const submit = bodyAt(tv, "async function handleSubmit()");
+  check(/^\{\s*if\s*\(stock\)\s*\{\s*await\s+handleStockSubmit\(stock\);\s*return;\s*\}/.test(submit) &&
+      submit.indexOf("handleStockSubmit") < submit.indexOf("if (isEvm)"),
+    "TradePanel.handleSubmit's FIRST statement is the stock branch, ahead of the Robinhood and Solana paths");
+  const stockSubmit = bodyAt(tv, "async function handleStockSubmit(");
+  const previewAt = stockSubmit.indexOf("stockEngine.preview(");
+  const buyAt = stockSubmit.indexOf("stockEngine.buy(");
+  check(stockSubmit.length > 0 && !/openFundingSheet|trade\.(buy|sell)\(|evm\./.test(stockSubmit) && previewAt >= 0 && buyAt >= 0,
+    "the ticket's stock path prices then buys on the rail, never the SOL funding sheet or the curve");
+  const sellAt = stockSubmit.indexOf('side === "sell"');
+  const demoAt = stockSubmit.search(/if\s*\(demo\)\s*\{\s*setError\(stockDemoRefusal\(/);
+  check(sellAt >= 0 && sellAt < previewAt && demoAt >= 0 && demoAt < previewAt && demoAt < buyAt,
+    "Sell and sample data are refused by name before anything is priced or bought");
+  check(/expectTotalMicroUsd:/.test(stockSubmit.slice(buyAt)),
+    "the ticket's real order never signs above the total it confirmed");
+  check(/maxStockNotionalUsdFor\(stock\.chain,/.test(tv),
+    "MAX sizes by the stock's chain (0.70% Solana; cross-chain bands for Base / Robinhood)");
+  check(/if\s*\(isStock\)\s*return;/.test(tv),
+    "the ATA position read (app cluster) never runs for a stock");
+  check(/addEventListener\(STOCK_LEDGER_MOVED/.test(tv),
+    "the ticket re-reads the USD balance whenever an order moved it (a bolt buy included)");
+  const tvMounts = [...tv.matchAll(/<TradePanel\b/g)].map((m) => openTag(tv, m.index ?? 0));
+  check(tvMounts.length > 0 && tvMounts.every((m) => !/\bstock=/.test(m)),
+    "the V2 page's own TradePanel mount passes no stock (only the dock does)");
+
+  const engine = code("src/lib/stocks/useStockBuy.ts");
+  check(/\.\.\.\(dryRun\s*\?\s*\{\s*dryRun:\s*true\s*\}\s*:\s*\{\}\)/.test(bodyAt(engine, "function bodyFor(")) &&
+      /bodyFor\([^)]*`sp-[^`]*`,\s*true\)/.test(engine) && /bodyFor\([^)]*key,\s*false\)/.test(engine),
+    "preview() is a dry run and buy() the real order — never the other way round");
+  const previewSrc = engine.slice(engine.indexOf("const preview = useCallback("), engine.indexOf("const buy = useCallback("));
+  const bridgeAt = previewSrc.search(/provider\s*===\s*"DEBRIDGE_DLN"/);
+  check(bridgeAt >= 0 && bridgeAt < previewSrc.indexOf("ok: true"),
+    "no arm through a bridge that prepends its cost (the dry run cannot state that total)");
+  const buyFn = engine.slice(engine.indexOf("const buy = useCallback("));
+  const signAt = buyFn.indexOf("signAndSubmit(");
+  check(buyFn.indexOf("quoted.replayed") >= 0 && buyFn.indexOf("quoted.replayed") < signAt &&
+      buyFn.indexOf("DEBRIDGE_DLN") >= 0 && buyFn.indexOf("DEBRIDGE_DLN") < signAt &&
+      buyFn.indexOf("expectTotalMicroUsd") >= 0 && buyFn.indexOf("expectTotalMicroUsd") < signAt,
+    "a replayed, bridged or pricier real quote is refused BEFORE anything is signed");
+  const signedAt = buyFn.indexOf("signing.signed");
+  const notSentAt = buyFn.indexOf('"NOT_SENT"');
+  const neverSigned = bodyAt(buyFn.slice(signedAt), "if (!txId) {");
+  check(/signAndSubmit\(\s*\{[\s\S]*?\},\s*signing\s*\)/.test(buyFn) && signedAt >= 0 && signedAt < notSentAt &&
+      /"UNCONFIRMED"/.test(buyFn.slice(signedAt, notSentAt)) &&
+      neverSigned.indexOf("readStatus(intentId)") >= 0 && neverSigned.indexOf("readStatus(intentId)") < neverSigned.indexOf('"NOT_SENT"'),
+    "after a null signature: signed bytes ⇒ 'couldn't confirm' (never 'not sent'); unsigned ⇒ ask the order first");
+  const sas = code("src/lib/execution/useSignAndSubmit.ts");
+  check((sas.match(/if\s*\(report\)\s*report\.signed\s*=\s*true;/g) ?? []).length === 2,
+    "useSignAndSubmit marks a signature at both signing points (sponsored and user-pays)");
+  check(/announceFill\(\)/.test(bodyAt(buyFn, 'if (final?.phase === "filled")')) &&
+      /announceFill\(\)/.test(bodyAt(engine, "function watchLate(")),
+    "a fill, in the window or late, tells every open portfolio to re-read");
+  check(/function announceFill\(\)\s*\{[^}]*notifyPortfolioChanged\(\)/.test(engine),
+    "announceFill notifies the portfolio");
+  const deletes = engine.match(/IN_FLIGHT\.delete\(/g) ?? [];
+  check(/IN_FLIGHT\.has\(/.test(engine) && /IN_FLIGHT\.add\(/.test(engine) && deletes.length === 1 &&
+      /finally\s*\{\s*IN_FLIGHT\.delete\(/.test(engine),
+    "one real order per stock at a time: released only in the order's finally");
+
+  // Executed: the shared sentences and the MAX rules.
+  check(maxStockNotionalUsd(50_350_000n, 70) === 50, "MAX: $50.35 available at 70 bps on top is a $50 order");
+  check(maxStockNotionalUsd(0n, 70) === 0 && maxStockNotionalUsd(10n ** 15n, 70) === STOCK_MAX_ORDER_USD,
+    "MAX is 0 on an empty balance and capped at the ticket's ceiling");
+  check(maxStockNotionalUsdFor("solana", 100_000_000n) === 99.3 &&
+      maxStockNotionalUsdFor("base", 100_000_000n) === 99.05 &&
+      maxStockNotionalUsdFor("base", 20_000_000n) === 19.6 &&
+      maxStockNotionalUsdFor("robinhood", 4_000_000n) === 3.9,
+    "MAX per chain: $100 → $99.30 Solana / $99.05 Base; $20 → $19.60; $4 → $3.90 (cross-chain bands)");
+  const p = (costBps: number) => ({ notionalMicroUsd: 100_000_000n, sigmaFeeMicroUsd: 700_000n, costBps });
+  check(armSentence("BULL", 100, p(431)).startsWith("BULL is thinly traded") &&
+      armSentence("NVDAX", 100, p(12)).startsWith("Tap again to spend $100.70 on NVDAX (incl. $0.70 fee)."),
+    "the arm states the all-in figure, with the thin warning only above 300 bps");
+  check(armSentence("NVDAX", 5, { notionalMicroUsd: 5_000_000n, sigmaFeeMicroUsd: 35_000n, costBps: 12 })
+      .startsWith("Tap again to spend $5.04 on NVDAX (incl. $0.04 fee)."),
+    "a half-cent total is rounded UP, never understated ($5.035 → $5.04)");
+  check(ticketRefusal("NVDAX", "Not enough balance") === "NVDAX: Not enough balance. Nothing was charged." &&
+      ticketRefusal("NVDAX", "NVDAX has no route. Nothing was charged.") === "NVDAX has no route. Nothing was charged." &&
+      ticketRefusal("NVDAX", stockInFlightRefusal("NVDAX")) === stockInFlightRefusal("NVDAX"),
+    "a pre-lock refusal names the stock and says 'Nothing was charged' exactly once");
+  check([stockSellRefusal("NVDAX"), stockDemoRefusal("NVDAX")].every((s) => s.includes("NVDAX") && /Nothing was charged/.test(s)),
+    "the sell and sample-data refusals name the stock");
 }
 
 console.log(`\n${failures === 0 ? "PASS" : `FAIL — ${failures} check(s)`}`);

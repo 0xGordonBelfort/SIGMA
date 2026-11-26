@@ -5,9 +5,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // The allowlist behind the stock spot buy: the router's solana-spot-equity
 // dispatch, the quote route's admission and the portfolio's stock leg all key
-// on it. No control on a board row buys a stock: the DEX board's own quick-buy
-// chip stays dimmed on stock rows, as on main, and a buy belongs to the
-// docking station. A mint on this list is an equity
+// on it. The docking station's token ticket and its bolt are the ONLY buy
+// surfaces (founder 2026-11-25: "Buy lives inside the dock") — a board row's
+// click opens that ticket and nothing more. No control on a board row buys a
+// stock: the DEX board's own quick-buy chip stays dimmed on stock rows, as on
+// main. A mint on this list is an equity
 // wrapper (xStocks by Backed Assets, Backpack Securities) that trades on
 // EXTERNAL Solana venues, never on Sigma's own curve or AMM — so a buy of it
 // cannot go to useTokenTrade(), which would fail against a bonding curve that

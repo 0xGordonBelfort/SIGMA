@@ -82,9 +82,17 @@ export function microUsdToDisplay(micro: bigint): number {
   return Number(micro) / 1_000_000;
 }
 
-export function useLedgerBalance(): LedgerBalanceState {
+/**
+ * `enabled: false` makes the hook inert — no fetch, `balance` null, `loading`
+ * false. For a host that needs the figure only in one mode (the docking
+ * station's trade ticket reads it only for a registry stock, whose buy spends
+ * the USD balance), so every other mount of that host pays nothing for it.
+ * Omitted, it is true: every existing caller behaves exactly as before.
+ */
+export function useLedgerBalance(opts?: { enabled?: boolean }): LedgerBalanceState {
+  const enabled = opts?.enabled ?? true;
   const [balance, setBalance] = useState<LedgerBalance | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -104,8 +112,15 @@ export function useLedgerBalance(): LedgerBalanceState {
   }, []);
 
   useEffect(() => {
+    if (!enabled) {
+      setBalance(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     void refresh();
-  }, [refresh]);
+  }, [enabled, refresh]);
 
   return { balance, loading, error, refresh };
 }

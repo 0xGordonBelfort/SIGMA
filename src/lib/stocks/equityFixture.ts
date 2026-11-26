@@ -55,8 +55,12 @@
 //      — a feed with a gap must hand back `null`, never 0, so money()'s
 //      fail-closed em dash still does its job.
 //   3. The panel swaps `equityFixtureRows(demo)` for that fetch. Nothing else in
-//      the board changes: the row, the sort orders and the watchlist all read
-//      the fields below by name.
+//      the board changes: the board maps each row onto TokenRow — the same
+//      card the Memes board draws (stockBoardToken in the feed's
+//      TokensPanel) — and that mapping, the sort orders and the watchlist
+//      all read the fields below by name. The docking station gets the price
+//      the moment a row's key stops carrying the fixture prefix: until then
+//      dockTokenFor() strips the sample figures before a row opens it.
 // Until step 3 lands, every SAMPLE row keeps the `fixture:equity:` prefix and
 // the board keeps its banner (an unpriced board keeps its "coming soon" note).
 // Do NOT strip the prefix as a shortcut to hide the banner — the banner IS
@@ -106,7 +110,8 @@ export type EquityFixtureRow = {
  *  `solana:<mint>` on purpose — that is the house `chain:address` shape the
  *  DEX board's own watchlist already uses (TokensPanel checks
  *  `favorites.has(r.key)` where key is `chain:address`), so a ticker starred
- *  here is the SAME entry a real Solana row for that mint would read. The
+ *  from the docking station's ticket (a Stocks row's key IS this key) is the
+ *  SAME entry a real Solana row for that mint would read. The
  *  alternative — a bare mint, or the fixture key — would have made the
  *  Stocks watchlist a private little store that nothing else could ever see. */
 export function equityFavoriteKey(mint: string): string {
