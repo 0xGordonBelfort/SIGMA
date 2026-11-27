@@ -148,9 +148,11 @@ export const PANEL_CHIPS: Record<
   //   all        REAL ordering (alphabetical by ticker) over sample figures.
   //   trending   SAMPLE ordering — biggest absolute mover first. It is a real
   //              sort of a fake column, which is why the banner matters.
-  //   watchlist  REAL — stars write `solana:<mint>` into the same
-  //              sigma:dex-favorites store the DEX board reads, so this one
-  //              chip survives the fixture entirely.
+  //   watchlist  REAL — the docking station ticket's ★ writes `solana:<mint>`
+  //              (a Stocks row's own key, handed to the ticket as its
+  //              favoriteKey — the row itself carries no star, as no Memes
+  //              row does) into the same sigma:dex-favorites store the DEX
+  //              board reads, so this one chip survives the fixture entirely.
   stocks: [
     ["all", "All"],
     ["trending", "Trending"],

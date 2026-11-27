@@ -102,18 +102,25 @@ export function WorkspacePanel({
               Memes   — the old Tokens board, plus New pairs and Alerts as
                         chips. Alerts moved INTO it: an alert is about a
                         token, so it belongs under the token board.
-              Stocks  — chrome over a labelled equity fixture.
+              Stocks  — the registry's tokenised equities, on the SAME row
+                        as Memes (founder 2026-11-25: "same card layout,
+                        same styling, just its own tab").
               NFTs    — real Collection rows from the marketplace feed.
             Leaderboards left the centre column for the right-hand Docking
-            Station, and the social Feed left the page with its tab. Only
-            Memes opens the right dock's trade ticket, which is why only it
-            takes selectedKey / onOpenToken — a collection and a tokenised
-            equity are not tradeable through that ticket, and wiring them to
-            it would have opened a token view on a row that is not one. */}
+            Station, and the social Feed left the page with its tab.
+
+            Memes and Stocks rows both open the docking station's token
+            ticket, which is why both take selectedKey / onOpenToken. A
+            registry stock's buy runs through the intent rail inside that
+            ticket — TradePanel's dock-only stock prop and the bolt — never
+            from the row. NFT rows still open the collection page (pending a
+            founder decision), so that board takes neither. */}
         {panel.tab === "memes" && (
           <MemesPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
         )}
-        {panel.tab === "stocks" && <StocksPanel chip={chip} />}
+        {panel.tab === "stocks" && (
+          <StocksPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
+        )}
         {panel.tab === "nfts" && <NftsPanel chip={chip} />}
       </div>
 

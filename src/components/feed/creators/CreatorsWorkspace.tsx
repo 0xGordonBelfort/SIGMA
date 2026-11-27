@@ -70,10 +70,13 @@ export function CreatorsWorkspace() {
   const [state, setState] = useState<WorkspaceState>(DEFAULT_STATE);
   const [hydrated, setHydrated] = useState(false);
   // Founder 2026-08-28: the in-house trade flow is the priority, even for
-  // tokens that never launched here. A row opens the semi-expanded ticket in
-  // the RIGHT-hand dock (or its modal shell below 1200px), and ⤢ from there
-  // goes to the full trading view. The pair-page redirect this replaced is
-  // gone. See useCenterDockOpen for what Buy does on an external row.
+  // tokens that never launched here. A Memes or Stocks row (founder
+  // 2026-11-25: the same card on its own tab) opens the semi-expanded ticket
+  // in the RIGHT-hand dock (or its modal shell below 1200px), and ⤢ from
+  // there goes to the full trading view. The pair-page redirect this replaced
+  // is gone. See useCenterDockOpen for what Buy does on an external row: a
+  // registry stock fills through the intent rail inside that ticket; any
+  // other external token still fails honestly.
   const { openToken, dockedKey, portal } = useCenterDockOpen();
 
   // READ — once, after mount. readStored() is TOTAL (any malformed or

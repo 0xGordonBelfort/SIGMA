@@ -12,6 +12,7 @@ import {
   type SigmaChain,
 } from "@/lib/wallets/chains";
 import { UNISWAP } from "@/lib/execution/sameChainSwap";
+import { stockLegReads } from "@/lib/stocks/stockHoldings";
 
 /** One rule for "can this position be sold", shared with /api/positions/sell:
  *  that route refuses a chain with no Uniswap deployment (NO_DEX_ON_CHAIN) and
@@ -170,6 +171,15 @@ export async function GET() {
     const rawToken = stranded ? (i.strandedToken ?? i.buyToken) : i.buyToken;
     const chain = chainForCaip2(caip2);
     if (!chain || chain === "solana") continue; // Solana positions are the existing DEX's job
+    // A stock token the portfolio's STOCK LEG reads (the Base "c" stocks) is
+    // a holding listed by /api/portfolio/holdings straight from the wallet
+    // (src/lib/stocks/stockHoldings.ts). Counting it here as well would put
+    // the same dollars in the headline twice — once under Tokens, once under
+    // "Other chains". Decided by TOKEN, whatever the intent's state: the
+    // stock leg reads the wallet's whole balance of it, and a PARTIAL with no
+    // stranded asset reported keeps the stock as its token. Stock tokens the
+    // leg does NOT read (Robinhood Chain's) stay here, so nothing is dropped.
+    if (stockLegReads(chain, rawToken)) continue;
     const key = `${chain}:${rawToken.toLowerCase()}`;
     const prev = seen.get(key);
     if (!prev || i.createdAt < prev.firstBought) {

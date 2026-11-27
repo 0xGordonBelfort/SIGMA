@@ -40,8 +40,10 @@
 //      a pre-sale has no indexed trades, so the old mount fell through
 //      to the procedural demo series and drew invented candles for it.
 //
-// NOTHING in the trade-submission path is touched: TradePanel and
-// InlineTrade are mounted exactly as before, with the same props.
+// The trade-submission path is mounted, not forked: InlineTrade with the
+// same props as before, and TradePanel with one registry-gated, dock-only
+// prop (`stock`, 2026-11-25) for tokenized-stock buys through the intent
+// rail; its Solana and Robinhood submit paths are unchanged.
 //
 // ── Round 41 — PRE-SALE + PREDICTION quality pass ─────────────────────
 // Founder note: "Pre-Sales should use the blue theme with the spinning
@@ -118,8 +120,11 @@
 //     Predictions  939  (+163)   Creators  931  (+155)   Pre-Sales  874 (+98)
 // All three scrolled on the smaller of the two real dock sizes; two of
 // them scrolled on the larger one too. TradePanel alone is 391px of the
-// launch views and is UNTOUCHABLE (see the round-40 promise above), so
-// every pixel came out of chrome and duplication:
+// launch views and its layout was not this pass's to shrink (see the
+// round-40 note above — TradePanel gets one registry-gated, dock-only prop,
+// `stock`, for tokenized-stock buys through the intent rail; its Solana and
+// Robinhood submit paths are unchanged), so every pixel came out of chrome
+// and duplication:
 //   1. DockProvenance — the founder's compact line, filling a new optional
 //      `meta` slot on DockHeroHeader ABOVE the title, and carrying the
 //      kicker chip that used to be pinned on the band ("relocate the token
@@ -468,6 +473,26 @@ import {
   type FastBuyFill,
   type BurstOrigin,
 } from "@/components/liveroom/money/SuperChatCelebration";
+// 2026-11-25 — a REGISTRY STOCK is bought inside this modal (founder: "Buy
+// lives inside the dock"): the $ drawer's ticket (TradePanel's dock-only
+// `stock` prop) and the bolt, both on the intent rail through ONE engine
+// (useStockBuy — one order per stock across both triggers) and ONE copy
+// module, so the two halves of the surface say the same thing about the same
+// order. Detection is the registry's exact-address lookup, never a guess.
+import { stockTokenFor } from "@/lib/stocks/spotEquities";
+import { useStockBuy, type StockPreview } from "@/lib/stocks/useStockBuy";
+import {
+  STOCK_ARM_MS,
+  armSentence,
+  money,
+  stockDemoRefusal,
+  stockInFlightRefusal,
+  stockLateFillSentence,
+  stockPendingSentence,
+  stockSellRefusal,
+  stockUnconfirmedSentence,
+  ticketRefusal,
+} from "@/lib/stocks/stockBuyCopy";
 
 /** The V2 column's card plate (TradeViewV2's CARD constant, restated —
  *  it isn't exported and importing a string wouldn't survive review
@@ -543,9 +568,11 @@ const DockThesisPeek = dynamic(
  *  the Creators view was 931px tall there — 155px of overflow, i.e. the
  *  parallax scroll the founder is complaining about.
  *
- *  TradePanel is 391px of that 931 and is off-limits (the whole file's
- *  contract is that the trade-submission path is mounted unchanged), so
- *  the height has to come out of the chart card and the header chrome.
+ *  TradePanel is 391px of that 931 and its layout is not this file's to
+ *  shrink (it is mounted, not forked: TradePanel gets one registry-gated,
+ *  dock-only prop — `stock` — for tokenized-stock buys through the intent
+ *  rail; its Solana and Robinhood submit paths are unchanged), so the
+ *  height has to come out of the chart card and the header chrome.
  *  104px is the number that makes the view fit at 1440×900 with real
  *  headroom while still drawing a legible candle body + wick; it is also
  *  in the same family as PredictionPriceChart's own COMPACT canvas (90px),
@@ -764,7 +791,10 @@ function DockSectionLabel({
  *  subscribes to the SAME store (useTradePresets) and states it, using
  *  the exact grammar SimpleSwapPanel already uses ("20% slip"). It is
  *  display-only: editing stays in ONE place (⚡ Trade Settings) so the
- *  two can't diverge, and nothing about trade submission changes. */
+ *  two can't diverge, and the chip itself submits nothing. (TradePanel
+ *  gets one registry-gated, dock-only prop, `stock`, for tokenized-stock
+ *  buys through the intent rail — which read the same preset; its Solana
+ *  and Robinhood submit paths are unchanged.) */
 function DockSlipReadout() {
   const presets = useTradePresets();
   const pct = presets.presets[presets.active].slippagePct;
@@ -1894,8 +1924,9 @@ function SemiTokenWatchlistControl({
         // `toggle` returns false for BOTH "removed" and "refused at the 500
         // cap", so trusting it told a user at the cap "Removed from your
         // watchlist" about a token that was never on it — a confirmation of
-        // something that did not happen. TokensPanel already branches this
-        // way; this now matches it.
+        // something that did not happen. (The Stocks row's own star, removed
+        // 2026-11-25 when Stocks moved onto the Memes card, branched the same
+        // way; this ★ is now the only Trenches writer for tokens and stocks.)
         if (watched) {
           favorites.toggle(favKey);
           flashItemToast("Removed from your watchlist");
@@ -2575,6 +2606,12 @@ export function DockTokenChartCard({
   );
 
   const up = l.change24h >= 0;
+  // FAIL CLOSED (2026-11-25): an unpriced row (an external pair whose USD
+  // columns the sweep withheld arrives with priceUsd 0) has no price and no
+  // 24h move to state. The strip prints "—" for both, untinted — never "0"
+  // or a green "+0.0%". A priced row renders exactly as before.
+  const priceKnown = Number.isFinite(l.priceUsd) && l.priceUsd > 0;
+  const changeKnown = priceKnown && Number.isFinite(l.change24h);
   /* ⚠️ THE "CURVE" STAT CELL IS GONE (round 44) and the fact did not move
      far: it is now the Bonding curve TILE in DockTokenActionRow, by founder
      instruction ("Add a compact bonding curve metric in the icon row").
@@ -2695,13 +2732,17 @@ export function DockTokenChartCard({
             />
             <StripStat
               label="Price"
-              value={tv2FmtPrice(l.priceUsd)}
+              value={priceKnown ? tv2FmtPrice(l.priceUsd) : "—"}
               size={stripSize}
             />
             <StripStat
               label="24h"
-              value={`${l.change24h >= 0 ? "+" : ""}${l.change24h.toFixed(1)}%`}
-              tone={l.change24h >= 0 ? "up" : "down"}
+              value={
+                changeKnown
+                  ? `${l.change24h >= 0 ? "+" : ""}${l.change24h.toFixed(1)}%`
+                  : "—"
+              }
+              tone={changeKnown ? (l.change24h >= 0 ? "up" : "down") : undefined}
               size={stripSize}
             />
           </>
@@ -2709,7 +2750,7 @@ export function DockTokenChartCard({
           <>
             <StripStat
               label="Price"
-              value={tv2FmtPrice(l.priceUsd)}
+              value={priceKnown ? tv2FmtPrice(l.priceUsd) : "—"}
               size={stripSize}
             />
             <StripStat
@@ -3368,6 +3409,11 @@ function DockDevAuditBody({
     ((marketSubject != null && marketSubject.id.startsWith("demo-market-")) ||
       FAKE_SIGMA_LAUNCHES.some((f) => f.mint === l.mint));
   const walletOk = !!c.wallet && B58.test(c.wallet);
+  // FAIL CLOSED (2026-11-25): no creator wallet on record (an external pair
+  // has none Sigma can read) means there is nothing to total — the hero and
+  // its liquid / tokens figures say "—", never a confident $0.00 built from
+  // the empty legs the real read falls back to.
+  const noWallet = !walletOk && !fixture;
   const [data, setData] = useState<DockAuditData | null>(null);
   const [failed, setFailed] = useState(false);
   const [detail, setDetail] = useState<DockAuditDetail>(null);
@@ -4161,16 +4207,23 @@ function DockDevAuditBody({
               className="mt-1 text-[30px] font-extrabold leading-none tabular-nums text-white"
               data-testid="dock-semi-audit-total"
             >
-              {total == null ? (failed ? "—" : "…") : formatUsd2(total)}
+              {noWallet
+                ? "—"
+                : total == null
+                  ? failed
+                    ? "—"
+                    : "…"
+                  : formatUsd2(total)}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-bold tabular-nums text-ink-400">
               {data && (
                 <>
-                  {/* Same rule as the hero: an unpriced SOL leg reads as an
-                      em dash, never as a dollar figure we cannot support. */}
-                  <span>liquid {liquidUsd == null ? "—" : formatCompactUsd(liquidUsd)}</span>
+                  {/* Same rule as the hero: an unpriced SOL leg — or no
+                      wallet to read at all — reads as an em dash, never as a
+                      dollar figure we cannot support. */}
+                  <span>liquid {noWallet || liquidUsd == null ? "—" : formatCompactUsd(liquidUsd)}</span>
                   <span className="text-ink-700">·</span>
-                  <span>tokens {formatCompactUsd(tokensUsd)}</span>
+                  <span>tokens {noWallet ? "—" : formatCompactUsd(tokensUsd)}</span>
                   {data.lpUsd != null && data.lpUsd > 0 && (
                     <>
                       <span className="text-ink-700">·</span>
@@ -5665,21 +5718,27 @@ function DockTokenSemiRedesign({
   );
   // The live room's ChartSurface identity row — the launch's OWN figures,
   // nothing fabricated (ChartToken's documented contract).
-  const chartToken = useMemo<ChartToken>(
-    () => ({
+  // FAIL CLOSED (2026-11-25): an unpriced row — an external pair whose USD
+  // columns the sweep withheld arrives as 0 — states NO price, NO 24h move
+  // and NO market cap. Absent is what ChartSurface renders as "—" (or hides);
+  // a 0 here printed "0" and "+0.0%". A priced row passes exactly as before.
+  const chartToken = useMemo<ChartToken>(() => {
+    const priced = l.priceUsd > 0;
+    return {
       seed: l.mint,
       up: l.change24h >= 0,
-      priceUsd: l.priceUsd,
+      priceUsd: priced ? l.priceUsd : undefined,
       ticker: l.ticker,
-      marketCapUsd: l.marketCapUsd,
-      change24h: l.change24h,
+      // Hidden only when there is neither a price nor a cap: a PRICED token
+      // with no cap on record keeps its Line-mode strip ("MCap —" as before).
+      marketCapUsd: priced || l.marketCapUsd > 0 ? l.marketCapUsd : undefined,
+      change24h: priced ? l.change24h : undefined,
       volumeUsd24h: l.volumeUsd24h,
       holders: l.holders,
       mint: l.mint,
       hostWallet: c.wallet ?? null,
-    }),
-    [l, c.wallet]
-  );
+    };
+  }, [l, c.wallet]);
 
   // ♥/◆ metrics (founder round 3) — the SAME machinery the engagement bar
   // uses: useCardEngagement owns the hearted state + the /api/cue-hearts
@@ -5815,6 +5874,24 @@ function DockTokenSemiRedesign({
   const sigma = useSigma();
   const dex = useSigmaDex();
   const { price: solUsd } = useSolUsd();
+  /* ── A REGISTRY STOCK (founder 2026-11-25) ────────────────────────────
+     Same modal, same template as any external token; what changes is WHERE
+     a buy goes. A tokenized stock has no Sigma curve or AMM, so the bolt and
+     the $ drawer's ticket buy it on the intent rail (USD balance in, the
+     stock out, into the user's own wallet) instead of the ladder below.
+     Detected by the registry's exact-address lookup — NEVER from
+     isAggregated / `aggregated`: an external pair is not evidence of an
+     equity, and a company-looking ticker is not either. The bare address
+     covers every opener: a Trenches stock's bare Solana mint, the DEX
+     board's chain-scoped 'solana:<mint>' / 'base:0x…' rows, and the Memes
+     board's Base "c" tokens. No Sigma launch is a registry equity, so the
+     split / Big Red paths never see `stock` set. */
+  const bareMint = l.mint.includes(":")
+    ? l.mint.slice(l.mint.lastIndexOf(":") + 1)
+    : l.mint;
+  const stock = useMemo(() => stockTokenFor(l.chain, bareMint), [l.chain, bareMint]);
+  // The rail engine both triggers share. Inert until preview() / buy() runs.
+  const stockBuy = useStockBuy();
   // Pre-sale callout rows (founder 2026-08-23): demo-seeded — the raise
   // level at call time, the SOL raised since, and the caller's escrowed
   // position's worth (contribution × live SOL/USD; "—" with no oracle).
@@ -5958,6 +6035,96 @@ function DockTokenSemiRedesign({
       ? null
       : Math.floor(solIn * solUsd * TRADE_DIAMONDS_PER_USD);
 
+  /* ── THE STOCK ARM (2026-11-25) — Σ tap 1 on a registry stock ─────────
+     The rail's DRY RUN, never a lock: it prices the order — Sigma's fee
+     included, charged ON TOP of the amount — and either says the all-in
+     figure before the tap that spends, or refuses by name. The key it arms
+     is the one the line below would set, SNAPSHOTTED before the await, and
+     it is stored only if the live key still matches when the price answers
+     (an amount, side or switch moved while pricing ⇒ no arm). It then lapses
+     after STOCK_ARM_MS. Amount and side are inside the key, so a stale arm
+     can never fire, and can never fire a different amount. */
+  const liveArmKeyRef = useRef(boltLiveArmKey);
+  useEffect(() => {
+    liveArmKeyRef.current = boltLiveArmKey;
+  }, [boltLiveArmKey]);
+  const stockArmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (stockArmTimer.current) clearTimeout(stockArmTimer.current);
+    },
+    []
+  );
+  const stockPricing = useRef(false);
+  // The all-in total (amount + Sigma's on-top fee) the armed stock will
+  // spend, in dollars — what the bolt's accessible name and title must say,
+  // not the bare amount. Only read while the arm is live (see the bolt prop).
+  const [stockArmTotalUsd, setStockArmTotalUsd] = useState<number | null>(null);
+  // The exact all-in total (micro-USD) the arm confirmed — handed to buy(),
+  // which never signs a real quote above it.
+  const stockArmTotalMicro = useRef<bigint | null>(null);
+  const armStockBolt = useCallback(async () => {
+    if (!stock) return;
+    const symbol = stock.symbol;
+    // The rail has no stock sell, and never a real buy beside sample data.
+    if (quickBuy.mode === "sell") {
+      sayBolt(stockSellRefusal(symbol));
+      return;
+    }
+    if (demo) {
+      sayBolt(stockDemoRefusal(symbol));
+      return;
+    }
+    const amountUsd = quickBuy.amountUsd;
+    if (!(amountUsd > 0)) {
+      sayBolt("Set a Quick Buy amount in the ⚡ panel first.");
+      return;
+    }
+    if (boltInFlight.current.has(l.mint)) {
+      sayBolt(stockInFlightRefusal(symbol));
+      return;
+    }
+    if (stockPricing.current) return;
+    const key = boltLiveArmKey;
+    stockPricing.current = true;
+    // Pricing is a dry run, not a buy: the bolt never wears its "Buying … in
+    // progress" face for it (boltBusy means a real order in flight). The
+    // pill says what is happening; the ref ignores taps meanwhile.
+    sayBolt(`Checking ${money(amountUsd)} of ${symbol}…`);
+    let priced: StockPreview;
+    try {
+      priced = await stockBuy.preview(stock, amountUsd, quickBuy.maxSlippagePct);
+    } finally {
+      stockPricing.current = false;
+    }
+    if (!priced.ok) {
+      sayBolt(ticketRefusal(symbol, priced.detail));
+      return;
+    }
+    if (key === null || liveArmKeyRef.current !== key) return;
+    sayBolt(armSentence(symbol, amountUsd, priced));
+    const armedTotalMicro = priced.notionalMicroUsd + priced.sigmaFeeMicroUsd;
+    stockArmTotalMicro.current = armedTotalMicro;
+    // Rounded UP to the cent, like microMoney: the bolt's spoken "the next
+    // tap spends $X" must match the pill to the cent and never understate.
+    setStockArmTotalUsd(Number((armedTotalMicro + 9_999n) / 10_000n) / 100);
+    setBoltArmKey(key);
+    if (stockArmTimer.current) clearTimeout(stockArmTimer.current);
+    stockArmTimer.current = setTimeout(() => {
+      setBoltArmKey((k) => (k === key ? null : k));
+    }, STOCK_ARM_MS);
+  }, [
+    stock,
+    quickBuy.mode,
+    quickBuy.amountUsd,
+    quickBuy.maxSlippagePct,
+    demo,
+    l.mint,
+    boltLiveArmKey,
+    sayBolt,
+    stockBuy,
+  ]);
+
   // Σ tap — ARM. Refuses when the master switch is off: an armed face
   // would be a promise tap 2 refuses to keep.
   const armBolt = useCallback(() => {
@@ -5967,8 +6134,73 @@ function DockTokenSemiRedesign({
       );
       return;
     }
+    // A registry stock arms on the rail's dry run (armStockBolt above).
+    if (stock) {
+      void armStockBolt();
+      return;
+    }
     setBoltArmKey(boltLiveArmKey);
-  }, [quickBuy.on, boltLiveArmKey, sayBolt]);
+  }, [quickBuy.on, boltLiveArmKey, sayBolt, stock, armStockBolt]);
+
+  /* ── THE STOCK FIRE (2026-11-25) — tap 2 on an armed registry stock ──
+     The REAL order: buy() quotes and LOCKS the dollars, the user signs, and
+     it waits for the chain (45 s), then keeps watching in the background and
+     reports a late outcome through onLate. Deliberately absent, each for a
+     reason: no diamonds (they come only from indexed TokenTrade rows — no
+     fireBoltDiamonds, never a "+N ◆"), no trade mark (rememberMark pins THIS
+     chart's curve/AMM fills), and no FastBuyCelebration — its fill requires
+     `solIn`, the SOL that went in, and a USD-balance buy has no such figure;
+     any number there would be invented. The notice pill says it instead. */
+  const fireStockBolt = async (usdAmount: number) => {
+    if (!stock) return;
+    const symbol = stock.symbol;
+    if (quickBuy.mode === "sell") {
+      sayBolt(stockSellRefusal(symbol));
+      return;
+    }
+    if (demo) {
+      sayBolt(stockDemoRefusal(symbol));
+      return;
+    }
+    if (boltInFlight.current.has(l.mint)) {
+      sayBolt(stockInFlightRefusal(symbol));
+      return;
+    }
+    boltInFlight.current.add(l.mint);
+    setBoltBusy(true);
+    const spokenAmt = money(usdAmount);
+    sayBolt(`Buying ${spokenAmt} of $${symbol}…`);
+    try {
+      const r = await stockBuy.buy(stock, usdAmount, quickBuy.maxSlippagePct, {
+        onLate: (late) =>
+          flashItemToast(
+            late.ok ? stockLateFillSentence(symbol, usdAmount) : late.detail
+          ),
+        expectTotalMicroUsd: stockArmTotalMicro.current ?? undefined,
+      });
+      if (!r.ok) {
+        // "Nothing was charged" only where it is true: before the lock. The
+        // engine's own one-order-per-stock refusal already says so in full.
+        sayBolt(r.prelock ? ticketRefusal(symbol, r.detail) : r.detail);
+      } else if (r.state === "filled") {
+        sayBolt(
+          r.txId
+            ? `Buy confirmed — ${spokenAmt} of $${symbol} (${r.txId.slice(0, 8)}…).`
+            : `Buy confirmed — ${spokenAmt} of $${symbol}.`
+        );
+      } else {
+        sayBolt(stockPendingSentence(symbol, usdAmount));
+      }
+    } catch (err) {
+      // buy() answers every path itself; reaching here means its answer was
+      // lost, so this cannot say whether the order went out.
+      console.error("[Dock semi] Bolt stock buy failed:", err);
+      sayBolt(stockUnconfirmedSentence(symbol));
+    } finally {
+      boltInFlight.current.delete(l.mint);
+      setBoltBusy(false);
+    }
+  };
 
   const handleBolt = () => {
     const isConfirmTap =
@@ -5991,6 +6223,13 @@ function DockTokenSemiRedesign({
     const usdAmount = quickBuy.amountUsd;
     if (!(usdAmount > 0)) {
       sayBolt("Set a Quick Buy amount in the ⚡ panel first.");
+      return;
+    }
+    // A registry stock is bought on the intent rail in DOLLARS — no SOL/USD
+    // rate sizes it — and never reaches the ladder below, which stands as it
+    // was for every other subject (fixture, chain guard, parse, venue).
+    if (stock) {
+      void fireStockBolt(usdAmount);
       return;
     }
     // USD-first (founder 2026-08-23): the amount is DOLLARS; sizing any
@@ -7441,10 +7680,12 @@ function DockTokenSemiRedesign({
           {/* ── Trade drawer (founder rounds 19 + 19b) — the $ button's
                  bottom drawer: same height + slide as the chat drawer.
                  Inside: THE BUY/SELL TICKET from the pre-redesign
-                 semi-expanded modal, mounted exactly as it was there —
-                 TradePanel (the V2 trade-submission path, untouchable)
-                 with the slippage readout in its aboveBalance slot. It
-                 reads this token from the surrounding Tv2TokenProvider. */}
+                 semi-expanded modal — TradePanel, the V2 ticket, with the
+                 slippage readout in its aboveBalance slot. It reads this
+                 token from the surrounding Tv2TokenProvider. TradePanel
+                 gets one registry-gated, dock-only prop (`stock`) for
+                 tokenized-stock buys through the intent rail; its Solana
+                 and Robinhood submit paths are unchanged. */}
           <SemiDrawer open={swapOpen} testid="dock-semi-swap-drawer">
               {/* No header (founder round 20): the ticket owns the whole
                   drawer. Close = tap anywhere outside (the root catcher
@@ -7456,6 +7697,7 @@ function DockTokenSemiRedesign({
                       controlsSize="lg"
                       populate={tradeFill}
                       hidePresets
+                      stock={stock}
                       aboveBalance={
                         <div className="flex items-end justify-between">
                           {/* Which token this ticket trades — founder round
@@ -7521,7 +7763,13 @@ function DockTokenSemiRedesign({
               ? {
                   ticker: l.ticker,
                   armed: boltArmed,
-                  amountUsd: quickBuy.amountUsd,
+                  // An armed registry stock spends amount + Sigma's on-top
+                  // fee: the control's spoken "the next tap spends $X" must
+                  // carry that all-in total, never the bare amount.
+                  amountUsd:
+                    stock && boltArmed && !boltBusy && stockArmTotalUsd != null
+                      ? stockArmTotalUsd
+                      : quickBuy.amountUsd,
                   mode: quickBuy.mode,
                   busy: boltBusy,
                 }

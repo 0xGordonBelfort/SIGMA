@@ -58,6 +58,22 @@ import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useEvmTrade } from "@/lib/evm/useEvmTrade";
 import { venueRefusal } from "@/lib/evm/evmTradeCore";
+import type { StockToken } from "@/lib/stocks/spotEquities";
+import { STOCK_LEDGER_MOVED, useStockBuy, type StockPreview } from "@/lib/stocks/useStockBuy";
+import {
+  STOCK_ARM_MS,
+  armSentence,
+  maxStockNotionalUsdFor,
+  microMoney,
+  stockDemoRefusal,
+  stockFilledSentence,
+  stockLateFillSentence,
+  stockPendingSentence,
+  stockSellRefusal,
+  stockUnconfirmedSentence,
+  ticketRefusal,
+} from "@/lib/stocks/stockBuyCopy";
+import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
@@ -3015,6 +3031,7 @@ export function TradePanel({
   hidePresets = false,
   controlsSize = "md",
   onOpenTradeSettings,
+  stock,
 }: {
   aboveBalance?: React.ReactNode;
   /** ADDITIVE external fill (the dock trade drawer's quick-populate row).
@@ -3039,6 +3056,15 @@ export function TradePanel({
    *  PriorityFeeModal — the dock trade drawer slides its settings in as a
    *  sub-drawer. Omitted (every other mount): the modal, unchanged. */
   onOpenTradeSettings?: () => void;
+  /** DOCK-ONLY (founder 2026-11-25: "Buy lives inside the dock"): the
+   *  registry stock this ticket buys. Only the docking station passes it,
+   *  and only for a token stockTokenFor() resolves. A tokenized stock has
+   *  no Sigma curve or AMM, so its buy goes to the intent rail instead —
+   *  useStockBuy, USD balance in, the stock out, into the user's own
+   *  wallet — with its own balance, MAX and CTA labels. Omitted (the V2
+   *  page's own mount, every other caller) the ticket behaves
+   *  byte-identically. */
+  stock?: StockToken | null;
 } = {}) {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState(0);
@@ -3089,7 +3115,11 @@ export function TradePanel({
   // Robinhood (EVM) phase 1 — decided by the row's stamped chain, never by
   // parsing the mint. Called unconditionally (hooks rule); `enabled: false`
   // keeps it inert on Solana launches, whose path below is untouched.
-  const isEvm = launch.chain === "robinhood";
+  // A registry stock is never this branch, whatever its chain: Robinhood's
+  // own stock tokens (CRCL, BB) are not Sigma curve markets — the venue read
+  // would refuse them and block the CTA — and the stock branch below owns
+  // their ticket, so the curve hook stays inert for them too.
+  const isEvm = launch.chain === "robinhood" && !stock;
   const evm = useEvmTrade({ mint: launch.mint, ticker: launch.ticker, enabled: isEvm });
   // Keyed on the chain so a Solana ticket shares the SOL cache useSolUsd
   // already polls instead of starting an ETH/USD poll it never reads.
@@ -3098,6 +3128,68 @@ export function TradePanel({
   const [successUrl, setSuccessUrl] = useState<string | null>(null);
   const referrer = useReferrerWallet();
   const isPresale = launch.kind === "max" && launch.phase === "presale";
+
+  // ── Registry stock (the docking station only) ──
+  // The same engine the dock's bolt uses: the first tap prices the order (a
+  // dry run, nothing locked) and arms the ticket at that exact amount, the
+  // all-in total on the CTA's face; a second tap inside STOCK_ARM_MS spends.
+  // Every hook here is called unconditionally (hooks rule) and is inert
+  // without a stock: the engine acts only when called, and the USD-balance
+  // read is `enabled: false`, so every other mount pays nothing for it.
+  const isStock = !!stock;
+  const stockKey = stock ? `${stock.chain}:${stock.address}` : "";
+  const stockEngine = useStockBuy();
+  const stockLedger = useLedgerBalance({ enabled: isStock });
+  // The bolt buys through the same engine while this ticket stays mounted in
+  // its drawer: re-read the USD balance whenever an order moves it, so
+  // Balance and MAX never show the pre-buy figure.
+  const refreshStockLedger = stockLedger.refresh;
+  useEffect(() => {
+    if (!isStock) return;
+    const onMoved = () => void refreshStockLedger();
+    window.addEventListener(STOCK_LEDGER_MOVED, onMoved);
+    return () => window.removeEventListener(STOCK_LEDGER_MOVED, onMoved);
+  }, [isStock, refreshStockLedger]);
+  // Never a real buy beside a sample price: the viewer's own demo switch.
+  const demo = useDemoMode();
+  const [previewing, setPreviewing] = useState(false);
+  const [stockArm, setStockArm] = useState<{
+    key: string;
+    amount: number;
+    totalMicro: bigint;
+  } | null>(null);
+  // Armed is DERIVED: only at the exact amount, and for the exact stock, that
+  // was priced — a different figure, or another stock in the same ticket,
+  // is never spent on a total nobody was shown.
+  const armedTotalMicro: bigint | null =
+    stockArm !== null && stockArm.key === stockKey && stockArm.amount === amount
+      ? stockArm.totalMicro
+      : null;
+  const stockArmed = armedTotalMicro !== null;
+  // An arm lapses after STOCK_ARM_MS; the cleanup also clears the timer on
+  // unmount and whenever the arm is replaced or dropped.
+  useEffect(() => {
+    if (!stockArm) return;
+    const t = setTimeout(() => setStockArm(null), STOCK_ARM_MS);
+    return () => clearTimeout(t);
+  }, [stockArm]);
+  // Any change of amount (or of stock) disarms outright, so going back to the
+  // priced figure does not quietly re-arm a stale total.
+  useEffect(() => {
+    setStockArm(null);
+  }, [amount, stockKey]);
+  // What the ticket shows right now, for the pricing tap to compare against
+  // once its dry run answers: if the amount, side or stock moved meanwhile
+  // (or the ticket unmounted), that answer is about an order nobody is
+  // looking at any more and is dropped — the next tap prices what is shown.
+  const stockTicketRef = useRef("");
+  useEffect(() => {
+    stockTicketRef.current = `${stockKey}|${side}|${amount}`;
+    return () => {
+      stockTicketRef.current = "";
+    };
+  }, [stockKey, side, amount]);
+
   // Wallet's SPL position in this mint (ATA read on the shared connection,
   // same pattern as MobileLiveLayout's BuySellButton) — null while loading
   // or after a failed read; raw 0 when the wallet holds none (no ATA).
@@ -3112,6 +3204,9 @@ export function TradePanel({
     setPosition(null);
     // Robinhood positions come from useEvmTrade (tokenBalanceRaw), not an ATA.
     if (isEvm) return;
+    // A registry stock has no Sell from Sigma, and this read runs on the
+    // app's devnet-default cluster: it would print a false "0 NVDAX".
+    if (isStock) return;
     if (!wallet.address || !launch.mint) return;
     (async () => {
       try {
@@ -3144,7 +3239,7 @@ export function TradePanel({
     return () => {
       cancelled = true;
     };
-  }, [wallet.address, launch.mint, positionVersion, isEvm]);
+  }, [wallet.address, launch.mint, positionVersion, isEvm, isStock]);
 
   // Typed dollars → SOL for the on-chain calls. Divides by the live
   // oracle rate; fails closed (null) while the oracle hasn't loaded.
@@ -3288,7 +3383,109 @@ export function TradePanel({
     }
   }
 
+  // ── Registry stock: the intent rail, two taps ──
+  // Runs ahead of every other branch of handleSubmit, so none of the Solana
+  // ticket's gates apply to a stock: its buy spends the USD balance, not SOL
+  // (no "Add Solana"), and it never reaches useTokenTrade, a wallet connect
+  // or the curve whitelist. Every refusal names the stock and lands in the
+  // ticket's own error banner; the all-in total rides the arm toast and the
+  // CTA's face.
+  async function handleStockSubmit(s: StockToken) {
+    const symbol = s.symbol;
+    setError(null);
+    setSuccess(null);
+    setSuccessUrl(null);
+    // The rail has no stock sell — refused by name before anything else, so
+    // a Sell tap never answers with a sign-in or sample-data sentence.
+    if (side === "sell") {
+      setError(stockSellRefusal(symbol));
+      return;
+    }
+    // Signed out: the same door the Solana ticket's "Sign in to trade" opens.
+    if (session.status === "no-session") {
+      router.push(
+        `/login?next=${encodeURIComponent(
+          `${window.location.pathname}${window.location.search}`
+        )}`
+      );
+      return;
+    }
+    if (demo) {
+      setError(stockDemoRefusal(symbol));
+      return;
+    }
+    if (amount <= 0) {
+      setError("Set an amount first — drag the slider.");
+      return;
+    }
+    const slippagePct = getActivePreset().slippagePct;
+    if (!stockArmed) {
+      // First tap: price it. A dry run locks nothing, so every refusal here
+      // is before any charge.
+      const at = `${stockKey}|${side}|${amount}`;
+      let p: StockPreview;
+      setPreviewing(true);
+      try {
+        p = await stockEngine.preview(s, amount, slippagePct);
+      } catch {
+        // preview() answers every failure itself; this only keeps an
+        // unexpected throw from leaving the tap silent.
+        p = { ok: false, code: "PREVIEW_FAILED", detail: "" };
+      } finally {
+        setPreviewing(false);
+      }
+      if (stockTicketRef.current !== at) return;
+      if (!p.ok) {
+        setError(ticketRefusal(symbol, p.detail));
+        return;
+      }
+      setStockArm({
+        key: stockKey,
+        amount,
+        totalMicro: p.notionalMicroUsd + p.sigmaFeeMicroUsd,
+      });
+      flashItemToast(armSentence(symbol, amount, p));
+      return;
+    }
+    // Second tap, armed at this exact amount: the real order.
+    // The total this tap confirmed: a real quote above it is never signed.
+    const confirmedTotal = armedTotalMicro ?? undefined;
+    setStockArm(null);
+    setSubmitting(true);
+    try {
+      const r = await stockEngine.buy(s, amount, slippagePct, {
+        onLate: (late) =>
+          flashItemToast(late.ok ? stockLateFillSentence(symbol, amount) : late.detail),
+        expectTotalMicroUsd: confirmedTotal,
+      });
+      if (r.ok) {
+        if (r.state === "filled") {
+          setSuccess(r.txId);
+          flashItemToast(stockFilledSentence(symbol, amount));
+        } else {
+          flashItemToast(stockPendingSentence(symbol, amount));
+        }
+        setAmount(0);
+      } else {
+        // "Nothing was charged" is said only where it is true: before the lock.
+        setError(r.prelock ? ticketRefusal(symbol, r.detail) : r.detail);
+      }
+    } catch {
+      // buy() answers every outcome itself. If it ever throws, whether the
+      // order went out is unknown — say only that, and never invite a blind
+      // second buy.
+      setError(stockUnconfirmedSentence(symbol));
+    } finally {
+      setSubmitting(false);
+      void stockLedger.refresh();
+    }
+  }
+
   async function handleSubmit() {
+    if (stock) {
+      await handleStockSubmit(stock);
+      return;
+    }
     if (isEvm) {
       await handleEvmSubmit();
       return;
@@ -3447,6 +3644,21 @@ export function TradePanel({
               })}`
             : ""
         }`;
+  // A registry stock spends the USD balance (the ledger), never SOL or ETH:
+  // its available dollars — "—" while the read is outstanding, after a failed
+  // read, or signed out, never a confident $0.00 for an unknown. There is no
+  // Sell from Sigma for a stock, so no position read: the Sell side is "—".
+  const stockBalanceLabel =
+    side === "sell" ||
+    session.status === "no-session" ||
+    stockLedger.loading ||
+    stockLedger.error !== null ||
+    stockLedger.balance === null
+      ? "—"
+      : `$${microUsdToDisplay(stockLedger.balance.available).toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
   // ONE sizing on screen: while a % chip governs the sell, the big figure
   // shows that slice of the position in dollars (blank when unpriced) —
   // never a stale typed amount the submit would ignore. Typing clears the
@@ -3476,6 +3688,8 @@ export function TradePanel({
     setSuccess(null);
     setSuccessUrl(null);
     setError(null);
+    // …and a priced stock buy is not carried across to the other side.
+    setStockArm(null);
   }
 
   return (
@@ -3595,7 +3809,7 @@ export function TradePanel({
               controlsSize === "lg" ? "text-white" : "text-[#c9d1c9]"
             )}
           >
-            {side === "sell" ? sellBalanceLabel : usdLabel}
+            {isStock ? stockBalanceLabel : side === "sell" ? sellBalanceLabel : usdLabel}
           </span>
         </span>
         <span className="flex items-center gap-2.5">
@@ -3613,6 +3827,17 @@ export function TradePanel({
                 setAmount(0);
                 setAmountText(null);
                 setPctPreset("100%");
+                return;
+              }
+              if (stock) {
+                // A registry stock: the USD balance less Sigma's fee, which
+                // is charged ON TOP of the notional. Only a suggestion — the
+                // dry run on the next tap still decides.
+                const bal = stockLedger.balance;
+                if (bal === null) return;
+                // Chain-aware: a Solana stock pays 0.70% on top, a Base /
+                // Robinhood stock token the cross-chain bands.
+                setAmount(maxStockNotionalUsdFor(stock.chain, bal.available));
                 return;
               }
               if (isEvm) {
@@ -3659,17 +3884,24 @@ export function TradePanel({
 
       {/* CTA — real trade execution (curve ↔ AMM via useTokenTrade). Buy with
           0 SOL still routes to the Privy on-ramp; the sell side goes rose to
-          match the Sell tab + every sibling swap surface. */}
+          match the Sell tab + every sibling swap surface. A registry stock
+          (dock only) buys from the USD balance, so the SOL-walletless disable
+          never applies to it; its pricing tap wears the in-flight tone. */}
       <button
         type="button"
         onClick={() => void handleSubmit()}
-        disabled={submitting || evmBlocked || (solWalletless && !signInToTrade)}
+        disabled={
+          submitting ||
+          previewing ||
+          evmBlocked ||
+          (!isStock && solWalletless && !signInToTrade)
+        }
         className={cx(
           controlsSize === "lg" ? "h-[54px]" : "h-12",
           "mt-3 w-full rounded-xl text-[15px] font-bold transition",
-          submitting
+          submitting || previewing
             ? "cursor-wait bg-[#232723] text-[#8b938b]"
-            : evmBlocked || (solWalletless && !signInToTrade)
+            : evmBlocked || (!isStock && solWalletless && !signInToTrade)
               ? "cursor-not-allowed bg-[#232723] text-[#8b938b]"
               : side === "sell"
                 ? "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
@@ -3678,6 +3910,16 @@ export function TradePanel({
       >
         {submitting
           ? "Sending tx…"
+          : isStock
+            ? previewing
+              ? "Checking…"
+              : side === "sell"
+                ? `Sell ${launch.ticker}`
+                : session.status === "no-session"
+                  ? "Sign in to trade"
+                  : armedTotalMicro !== null
+                    ? `Confirm ${microMoney(armedTotalMicro)}`
+                    : "Buy"
           : isEvm
             ? !evm.configured
               ? "Not available here"

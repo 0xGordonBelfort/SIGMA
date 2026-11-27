@@ -169,7 +169,17 @@ export function useSignAndSubmit() {
   } = usePrivySnapshot();
 
   const run = useCallback(
-    async (build: BuildResponse): Promise<string | null> => {
+    async (
+      build: BuildResponse,
+      // ── OPTIONAL: "DID A SIGNATURE EVER EXIST?" ──
+      // null answers both "the user closed the wallet prompt" (nothing was
+      // signed, so nothing can be on chain) and "signed bytes existed, then
+      // an answer was lost" (it may be on chain). Only this hook knows which.
+      // A caller that must never tell a user "nothing was sent" about an
+      // order that may be landing passes an object; `signed` is set the
+      // moment a signature exists. Omitted, nothing changes for any caller.
+      report?: { signed?: boolean }
+    ): Promise<string | null> => {
       try {
         if (new Date(build.expiresAt).getTime() < Date.now()) {
           setState({ phase: "error", message: "QUOTE_EXPIRED" });
@@ -240,6 +250,7 @@ export function useSignAndSubmit() {
                 address: signerAddress,
               });
               sponsoredTxId = bs58.encode(signature);
+              if (report) report.signed = true;
             } catch (e) {
               // A disabled or unfunded sponsor is indistinguishable from any
               // other failure here, so DO NOT treat this as fatal — fall
@@ -290,6 +301,7 @@ export function useSignAndSubmit() {
             transaction: raw,
             address: signerAddress,
           });
+          if (report) report.signed = true;
           const signedHex = bytesToHex(signedTransaction);
 
           setState({ phase: "submitting" });

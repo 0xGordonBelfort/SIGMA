@@ -45,6 +45,19 @@
 //
 // Routing these to a real fill needs the Jupiter path (Solana) and the
 // cross-chain rail (EVM). Until then the failure is honest but ugly.
+//
+// ── EXCEPT A REGISTRY STOCK, WHICH NOW FILLS THROUGH THE RAIL (2026-11-25) ──
+// Founder 2026-11-25: Stocks is its own tab on the same card, every row click
+// opens this docking station, and "Buy lives inside the dock". So the Stocks
+// board's rows come through this hook exactly as Memes rows do, and a
+// registry stock (src/lib/stocks/spotEquities.ts, stockTokenFor — keyed on the
+// row's chain plus the BARE address, which is what toLaunch() below already
+// passes) no longer takes the curve path described above. Its Buy, inside
+// this same ticket, goes to the intent rail instead — TradePanel's dock-only
+// stock prop and the bolt — spending the USD balance into the stock token, in
+// the user's own wallet. EVERY OTHER external token still fails honestly,
+// exactly as written above; nothing in this hook changed to make the stock
+// path work.
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
