@@ -14,6 +14,7 @@ import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
 import { INPUT, PILL_OFF } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import {
+  dropPerpsSubmit,
   getPerpsSidebar,
   getPerpsSidebarServer,
   markPerpsQueryHandled,
@@ -157,7 +158,8 @@ export function MarketList({
   // it is in view. An Enter pressed while no list was mounted (the rail on
   // Navigation, or the list still loading), or while the universe is still
   // loading and the answer may be in it, stays pending in the store and is
-  // acted on once it can be.
+  // acted on once it can be, for the text it was pressed on: typing again or
+  // picking a row drops it (perpsSidebar.ts).
   const bestCoin = view.best?.coin ?? null;
   const pending = sidebar.submitted > sidebar.handled;
   useEffect(() => {
@@ -252,7 +254,10 @@ export function MarketList({
             <button
               key={m.coin}
               type="button"
-              onClick={() => onPick(m.coin)}
+              onClick={() => {
+                dropPerpsSubmit();
+                onPick(m.coin);
+              }}
               title={m.name ?? undefined}
               className={cn(
                 "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors duration-150",

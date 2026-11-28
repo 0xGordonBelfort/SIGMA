@@ -226,16 +226,24 @@ export function usePerpUniverse() {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let got = false;
+    let gotComplete = false;
     const load = async () => {
       try {
         const res = await fetch("/api/perps/universe", { signal: ctl.signal });
         if (!res.ok) throw new Error(`UNIVERSE_${res.status}`);
-        const body = (await res.json()) as { markets?: UniverseMarket[] };
+        const body = (await res.json()) as { markets?: UniverseMarket[]; complete?: boolean };
         if (!Array.isArray(body.markets) || body.markets.length === 0) throw new Error("UNIVERSE_EMPTY");
-        got = true;
-        setMarkets(body.markets);
-        setHasCaps(body.markets.some((m) => m.marketCap !== null));
-        setState("ready");
+        // A partial reply (a server instance that could not read some venue
+        // yet) never replaces a complete list already here. A reply without
+        // the flag (an older server) counts as complete.
+        const complete = body.complete !== false;
+        if (complete || !gotComplete) {
+          got = true;
+          gotComplete = complete;
+          setMarkets(body.markets);
+          setHasCaps(body.markets.some((m) => m.marketCap !== null));
+          setState("ready");
+        }
       } catch {
         if (ctl.signal.aborted) return;
         if (!got) setState("error");

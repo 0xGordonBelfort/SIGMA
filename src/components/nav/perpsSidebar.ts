@@ -23,9 +23,10 @@ export type PerpsSidebarState = {
   query: string;
   /** Bumped by Enter (top bar or the list's own field). */
   submitted: number;
-  /** The last `submitted` the list has acted on. While it is behind, an
-   *  Enter is pending: a list that mounts later (the rail was on Navigation
-   *  or collapsed, or still loading) acts on it then. */
+  /** The last `submitted` the list has acted on (or dropped). While it is
+   *  behind, an Enter is pending: a list that mounts later (the rail was on
+   *  Navigation or collapsed, or still loading) acts on it then. New search
+   *  text or a market picked by hand drops it. */
   handled: number;
 };
 
@@ -88,10 +89,19 @@ export function setPerpsSidebarTarget(el: HTMLElement | null) {
 }
 
 /** The market search's text. A search from the top bar brings the rail back
- *  to the market list (from Navigation or collapsed), where the results are. */
+ *  to the market list (from Navigation or collapsed), where the results are.
+ *  An Enter still pending (the list waiting for its markets) belongs to the
+ *  text it was pressed on, so new text drops it. */
 export function setPerpsQuery(query: string) {
   if (state.query === query) return;
-  set(query.trim() && state.view !== "markets" ? { query, view: "markets" } : { query });
+  const drop = state.submitted > state.handled ? { handled: state.submitted } : {};
+  set(query.trim() && state.view !== "markets" ? { query, view: "markets", ...drop } : { query, ...drop });
+}
+
+/** A market picked by hand: any Enter still pending is dropped, so it cannot
+ *  open something else a moment later. */
+export function dropPerpsSubmit() {
+  if (state.handled < state.submitted) set({ handled: state.submitted });
 }
 
 /** Enter in the top bar: the list opens its best match for the query. */

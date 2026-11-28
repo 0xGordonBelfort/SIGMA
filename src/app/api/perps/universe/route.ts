@@ -13,9 +13,11 @@
 //
 // A builder venue that fails to answer keeps its last good rows, and a failed
 // read of the venue list uses the last good list; the main venue must answer,
-// and some venue list must be known, or the route fails (and serves its last
-// good reply, uncached, if it has one). Market caps are cached for ten
-// minutes; when CoinGecko is not configured (no COINGECKO_API_KEY in
+// and some venue list must be known, or the load fails: the route then serves
+// its last good reply uncached (or an error) and waits one interval before
+// reading again. A reply missing a venue that has no last good rows (a fresh
+// instance) is marked incomplete and goes out uncached. Market caps are
+// cached for ten minutes; when CoinGecko is not configured (no COINGECKO_API_KEY in
 // production, see cgConfig) or fails, `marketCap` is null and the list sorts
 // those markets by volume. The venue's categories decide each row's `kind`
 // (the list's All / Crypto / Stocks filter); they are cached for ten minutes
@@ -147,20 +149,34 @@ interface UniverseBody {
   markets: UniverseMarket[];
   venues: string[];
   capsAt: number | null;
+  /** Every venue on the list answered or kept its last good rows. False when
+   *  a venue could not be read and had none (a fresh instance): the reply then
+   *  goes out uncached, and the client keeps a complete list it already has
+   *  rather than take this one. */
+  complete: boolean;
 }
 let markets: { at: number; body: UniverseBody } | null = null;
 let marketsInFlight: Promise<UniverseBody> | null = null;
+// After a failed load the next one waits this long, and the last good list
+// (or an error) is served meanwhile: an outage then costs each instance one
+// round of reads per interval, as a healthy one does, not one per request.
+const FAILURE_BACKOFF_MS = MARKETS_TTL_MS;
+let failedAt = 0;
 const lastGoodByVenue = new Map<string, UniverseMarket[]>();
 // The venues the last good `perpDexs` read listed. A read that fails, or
-// answers with something that is not a list, uses these instead, so every
-// builder venue is still read (or keeps its last good rows) rather than the
-// reply shrinking to the main venue's crypto for a blip.
+// answers with anything but a list naming at least one builder venue (an
+// empty list, [null]: far likelier a bad answer than every venue closing),
+// uses these instead, so every builder venue is still read (or keeps its
+// last good rows) rather than the reply shrinking to the main venue's crypto.
 let lastVenues: string[] | null = null;
 
 async function loadMarkets(): Promise<UniverseBody> {
   const [listed, capMap, categoryMap] = await Promise.all([
     hl<unknown>({ type: "perpDexs" }).then(
-      (reply) => (Array.isArray(reply) ? venuesOf(reply) : null),
+      (reply) => {
+        const v = Array.isArray(reply) ? venuesOf(reply) : null;
+        return v && v.length > 1 ? v : null;
+      },
       () => null
     ),
     currentCaps(),
@@ -182,6 +198,7 @@ async function loadMarkets(): Promise<UniverseBody> {
   if (main.status !== "fulfilled") throw new Error("HL_MAIN_UNAVAILABLE");
   const rows: UniverseMarket[] = [];
   const answered: string[] = [];
+  let missing = 0;
   replies.forEach((r, i) => {
     const dex = venues[i];
     if (r.status === "fulfilled" && Array.isArray(r.value)) {
@@ -196,14 +213,17 @@ async function loadMarkets(): Promise<UniverseBody> {
     // on screen does not vanish (and take its ticket with it) for a blip.
     const kept = lastGoodByVenue.get(dex);
     if (kept) rows.push(...kept);
+    else missing += 1;
   });
   rows.sort((a, b) => b.volume24h - a.volume24h);
-  return { markets: rows, venues: answered, capsAt: caps?.at ?? null };
+  return { markets: rows, venues: answered, capsAt: caps?.at ?? null, complete: missing === 0 };
 }
 
 export async function GET() {
-  try {
-    if (!markets || Date.now() - markets.at > MARKETS_TTL_MS) {
+  const now = Date.now();
+  const current = markets !== null && now - markets.at <= MARKETS_TTL_MS;
+  if (!current && now - failedAt >= FAILURE_BACKOFF_MS) {
+    try {
       if (!marketsInFlight) {
         marketsInFlight = loadMarkets().finally(() => {
           marketsInFlight = null;
@@ -211,16 +231,17 @@ export async function GET() {
       }
       const body = await marketsInFlight;
       markets = { at: Date.now(), body };
+    } catch {
+      failedAt = Date.now();
     }
-    const fresh = markets;
-    return NextResponse.json(fresh.body, {
-      headers: { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=60" },
-    });
-  } catch {
-    // The last good list, if there is one, rather than nothing.
-    if (markets) {
-      return NextResponse.json(markets.body, { headers: { "Cache-Control": "no-store" } });
-    }
+  }
+  if (!markets) {
     return NextResponse.json({ error: "unavailable" }, { status: 502, headers: { "Cache-Control": "no-store" } });
   }
+  // A complete, current list is shared through the CDN. A partial one, or the
+  // last good list served while reads are failing, goes out uncached.
+  const shared = markets.body.complete && Date.now() - markets.at <= MARKETS_TTL_MS;
+  return NextResponse.json(markets.body, {
+    headers: { "Cache-Control": shared ? "public, s-maxage=20, stale-while-revalidate=60" : "no-store" },
+  });
 }

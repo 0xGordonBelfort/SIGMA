@@ -405,9 +405,10 @@ export interface ListView<T> {
  *  - Search runs inside the filter. Once the universe is ready, the matches
  *    the filter hides are counted, so the list can offer them under All.
  *  - Enter opens the filter's best match, unless the filter hides an exact
- *    ticker and its own best is only a partial match ("HYPE" under Stocks
- *    opens HYPE, not Hyperliquid Strategies); with no match in the filter,
- *    the best match among every market.
+ *    ticker and its own best is a weak match, a name or a substring ("HYPE"
+ *    under Stocks opens HYPE, not Hyperliquid Strategies; a ticker prefix
+ *    such as META for "MET" is never overridden); with no match in the
+ *    filter, the best match among every market.
  *  - Before the universe is ready nothing outside the rows is known, so no
  *    match is looked for there, and an empty list says it is loading (or
  *    could not load) rather than that nothing matches. */
@@ -428,8 +429,13 @@ export function listView<T extends Searchable & { kind: MarketKind }>(
   const hidden = Math.max(0, everywhere.length - rows.length);
   const inside = rows[0] ?? null;
   const outside = everywhere.find((m) => !inFilter(m.kind, filter)) ?? null;
-  const insideExact = inside !== null && isExactMatch(inside, query);
-  const preferOutside = outside !== null && !insideExact && isExactMatch(outside, query);
+  const insideScore = inside !== null && hasQuery ? score(inside, normalizeQuery(query)) : 0;
+  const insideExact = insideScore === 6;
+  // A hidden exact ticker wins only over a weak match in the filter (a name
+  // or a substring, score 4 and under), never over a ticker that starts with
+  // the query: "MET" under Stocks keeps Meta rather than opening the MET
+  // token, "HO" keeps Robinhood rather than heating oil.
+  const preferOutside = outside !== null && insideScore < 5 && isExactMatch(outside, query);
   const best = hasQuery ? (preferOutside || inside === null ? outside : inside) : null;
   let empty: EmptyLine | null = null;
   if (rows.length === 0) {

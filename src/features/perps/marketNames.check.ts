@@ -19,6 +19,12 @@ import {
 } from "./marketNames";
 import { capFor, categoriesOf, kindOfCategory, parseVenue, venuesOf, type CapEntry } from "./hl/universe";
 import {
+  dropPerpsSubmit,
+  getPerpsSidebar,
+  setPerpsQuery,
+  submitPerpsQuery,
+} from "../../components/nav/perpsSidebar";
+import {
   noteTestnetCoins,
   readsFromMainnet,
   resetTestnetCoinsForCheck,
@@ -305,6 +311,57 @@ v = lv(UNIVERSE.filter((m) => m.kind === "crypto"), "stocks", "", "ready");
 check("Stocks with no stock listed at all: 'No stock markets are listed'", v.empty === "noneListed", v.empty);
 v = lv(UNIVERSE, "all", "NVDA", "ready");
 check("All never counts hidden matches", v.hidden === 0 && bestOf(v) === "xyz:NVDA" && !v.bestOutside, { hidden: v.hidden });
+
+// A ticker that starts with the query is never overridden by a hidden exact
+// ticker (fix review, 2026-11-28): only a name or substring match is. Live
+// collisions: MET (crypto) vs Meta, HO (heating oil) vs Robinhood, BE (Bloom
+// Energy) vs BERA, PURR vs Hyperliquid Strategies.
+const PREFIX: LM[] = [
+  lm("MET", "crypto", 3e6, null, "Meteora"),
+  lm("xyz:META", "stock", 25e6),
+  lm("io:META", "stock", 2e6),
+  lm("xyz:HOOD", "stock", 15e6),
+  lm("xyz:HO", "commodity", 1e6),
+  lm("BERA", "crypto", 5e6, null, "Berachain"),
+  lm("xyz:BE", "stock", 2e6),
+  lm("PURR", "crypto", 1e6, null, "Purr"),
+  lm("xyz:PURRDAT", "stock", 5e6),
+  lm("HYPE", "crypto", 250e6, null, "Hyperliquid"),
+  lm("HMSTR", "crypto", 1e6, null, "Hamster Kombat"),
+  lm("xyz:MSTR", "stock", 10e6),
+  lm("FARTCOIN", "crypto", 30e6, null, "Fartcoin"),
+  lm("xyz:COIN", "stock", 20e6),
+];
+for (const [f, q, want, outsideWanted] of [
+  ["stocks", "MET", "xyz:META", false],
+  ["stocks", "met", "xyz:META", false],
+  ["stocks", "HO", "xyz:HOOD", false],
+  ["crypto", "BE", "BERA", false],
+  ["stocks", "PURR", "xyz:PURRDAT", false],
+  ["stocks", "HYPE", "HYPE", true],
+  ["crypto", "MSTR", "xyz:MSTR", true],
+  ["crypto", "COIN", "xyz:COIN", true],
+] as const) {
+  const w = lv(PREFIX, f, q, "ready", "volume", false);
+  check(`${f} '${q}' + Enter opens ${want}${outsideWanted ? " (list turns to All)" : " (filter kept)"}`, bestOf(w) === want && w.bestOutside === outsideWanted, { best: bestOf(w), outside: w.bestOutside, top: w.rows[0]?.coin });
+}
+
+// A pending Enter belongs to the text it was pressed on (perpsSidebar.ts).
+const pendingEnter = () => getPerpsSidebar().submitted > getPerpsSidebar().handled;
+setPerpsQuery("nvda");
+submitPerpsQuery();
+check("Enter on a query leaves it pending until the list acts", pendingEnter(), getPerpsSidebar());
+setPerpsQuery("nvdax");
+check("new text drops the pending Enter", !pendingEnter(), getPerpsSidebar());
+setPerpsQuery("tsla");
+submitPerpsQuery();
+dropPerpsSubmit();
+check("picking a market by hand drops the pending Enter", !pendingEnter(), getPerpsSidebar());
+submitPerpsQuery();
+setPerpsQuery("tsla");
+check("the same text again does not drop it", pendingEnter(), getPerpsSidebar());
+dropPerpsSubmit();
+setPerpsQuery("");
 
 // Where each market is read from, and what can be traded.
 resetTestnetCoinsForCheck();

@@ -139,9 +139,10 @@ const connectSrc = [
   "https://bsc-rpc.publicnode.com",
   "https://rpc.hyperliquid.xyz",
   // Perps: the test network (info + its websocket) and mainnet's public
-  // info endpoint and websocket, read-only: the strip's market figures, the
-  // market list's whole universe, and the chart, book and live price of a
-  // market the test network does not list (hl/readNetwork.ts, hl/ws.ts).
+  // info endpoint and websocket, read-only: the strip's market figures, and
+  // the chart, book and live price of a market the test network does not list
+  // (hl/readNetwork.ts, hl/ws.ts). The market list itself is a same-origin
+  // read (/api/perps/universe).
   "https://api.hyperliquid-testnet.xyz",
   "wss://api.hyperliquid-testnet.xyz/ws",
   "https://api.hyperliquid.xyz",

@@ -1068,7 +1068,10 @@ export function PerpsTab({
       listMarkets.find((m) => m.coin === saved) ??
       markets.find((m) => m.coin === "BTC") ??
       markets[0];
-    setCoin(pick.coin);
+    // A market the list opened in this same commit (an Enter that waited for
+    // the universe) wins: with storage blocked the remembered market above
+    // cannot reflect it.
+    setCoin((c) => c ?? pick.coin);
     // The first market is a fresh ticket too: it takes the quick-buy default
     // order type — unless the user has already touched the ticket.
     setTicket((t) => (t === EMPTY_TICKET ? { ...EMPTY_TICKET, type: readQuickBuy().orderType } : t));
