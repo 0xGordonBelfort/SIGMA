@@ -1,6 +1,7 @@
 // The perps market list's WHOLE universe: every market mainnet lists on every
 // venue — the main venue's crypto markets and each builder venue's (stocks
-// such as xyz:NVDA, indexes, commodities, currencies, pre-IPO companies).
+// such as xyz:NVDA, indexes, commodities, currencies, pre-IPO companies),
+// each filed under the venue's own category for it (perpCategories).
 // READ-ONLY public data: no key, no wallet, no signature. Built on the server
 // (src/app/api/perps/universe) so every viewer shares one read; the parsing
 // here is pure so the check can run it on canned replies.
@@ -71,14 +72,66 @@ export function capFor(coin: string, markPx: number, caps: ReadonlyMap<string, C
   return ratio > 1 / 1.5 && ratio < 1.5 ? hit : null;
 }
 
+/** The venue's own category for each builder-venue market, from its
+ *  `perpCategories` reply: [coin, category] pairs such as
+ *  ["xyz:NVDA", "stocks"]. The venue's spelling varies ("stocks" and
+ *  "stock", "fx" and "FX"), so categories are lower-cased here. Anything
+ *  that is not a pair of strings is skipped. */
+export function categoriesOf(reply: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!Array.isArray(reply)) return out;
+  for (const e of reply) {
+    if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "string") continue;
+    out.set(e[0], e[1].trim().toLowerCase());
+  }
+  return out;
+}
+
+/** The list's kind for one of the venue's categories, or null for one this
+ *  does not know (the name table's kind is used then). Treasury yields
+ *  ("rates") are indexes; a pre-IPO company keeps its own kind and is still
+ *  listed under Stocks (marketNames.ts inFilter). */
+export function kindOfCategory(category: string | undefined): MarketKind | null {
+  switch (category?.trim().toLowerCase()) {
+    case "crypto":
+      return "crypto";
+    case "stock":
+    case "stocks":
+      return "stock";
+    case "preipo":
+    case "pre-ipo":
+      return "preipo";
+    case "index":
+    case "indices":
+    case "rates":
+      return "index";
+    case "commodity":
+    case "commodities":
+      return "commodity";
+    case "fx":
+    case "forex":
+    case "currency":
+    case "currencies":
+      return "fx";
+    default:
+      return null;
+  }
+}
+
+const NO_CATEGORIES: ReadonlyMap<string, string> = new Map();
+
 /** One venue's reply, as list rows. Delisted markets and markets with no
  *  positive mark are left out. `dex` is "" for the main venue. Market caps
- *  apply to the main venue's crypto markets only. */
+ *  apply to the main venue's crypto markets only. A builder-venue market's
+ *  kind is the venue's own category for it (`categories`, from
+ *  categoriesOf) when it has one, else the name table's; every main-venue
+ *  market is crypto. */
 export function parseVenue(
   dex: string,
   meta: RawUniverseMeta,
   ctxs: readonly RawUniverseCtx[],
-  caps: ReadonlyMap<string, CapEntry>
+  caps: ReadonlyMap<string, CapEntry>,
+  categories: ReadonlyMap<string, string> = NO_CATEGORIES
 ): UniverseMarket[] {
   const out: UniverseMarket[] = [];
   if (!Array.isArray(meta?.universe) || !Array.isArray(ctxs)) return out;
@@ -90,7 +143,9 @@ export function parseVenue(
     const prev = num(c.prevDayPx);
     const oi = num(c.openInterest);
     const cap = dex === "" ? capFor(u.name, mark, caps) : null;
-    const { name, kind } = describeCoin(u.name, cap?.name ?? null);
+    const described = describeCoin(u.name, cap?.name ?? null);
+    const name = described.name;
+    const kind = dex === "" ? described.kind : (kindOfCategory(categories.get(u.name)) ?? described.kind);
     out.push({
       coin: u.name,
       dex,

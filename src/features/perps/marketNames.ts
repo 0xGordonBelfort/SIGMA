@@ -6,15 +6,26 @@
 // still listed and still found by its ticker; it only has no name to search.
 // Names are words a trader types, so they include the common other name
 // ("Alphabet (Google)", "Meta (Facebook)").
+//
+// The KIND a builder-venue market is filed under comes first from the
+// venue's own category for it (`perpCategories`, read by the universe route;
+// hl/universe.ts kindOfCategory), so a newly listed stock is under Stocks
+// the day it lists. The kinds below are the fallback for a market the venue
+// has not categorised, or while its categories cannot be read, and follow
+// the venue's own filing: exchange-traded funds are stocks (as the venue
+// lists them), the crypto market-cap indexes are crypto, Treasury yields
+// ("rates") are indexes.
 
-export type MarketKind = "crypto" | "stock" | "index" | "commodity" | "fx" | "other";
+export type MarketKind = "crypto" | "stock" | "preipo" | "index" | "commodity" | "fx" | "other";
 
 type Named = readonly [name: string, kind: MarketKind];
 
 const S = "stock" as const;
+const P = "preipo" as const;
 const I = "index" as const;
 const C = "commodity" as const;
 const F = "fx" as const;
+const K = "crypto" as const;
 const O = "other" as const;
 
 /** Builder-venue tickers (the part after "dex:"), by ticker. */
@@ -31,9 +42,12 @@ export const BUILDER_NAMES: Readonly<Record<string, Named>> = {
   BABA: ["Alibaba", S],
   BB: ["BlackBerry", S],
   BE: ["Bloom Energy", S],
+  BIRD: ["Smartbird", S],
   BMNR: ["BitMine Immersion", S],
+  BOT: ["RoboStrategy", S],
   BX: ["Blackstone", S],
   CAMBRICON: ["Cambricon", S],
+  CBRS: ["Cerebras Systems", S],
   CIEN: ["Ciena", S],
   CIFR: ["Cipher Mining", S],
   COHR: ["Coherent", S],
@@ -69,6 +83,7 @@ export const BUILDER_NAMES: Readonly<Record<string, Named>> = {
   LRCX: ["Lam Research", S],
   MELI: ["MercadoLibre", S],
   META: ["Meta Platforms (Facebook)", S],
+  MINIMAX: ["MiniMax", S],
   MRNA: ["Moderna", S],
   MRVL: ["Marvell", S],
   MSFT: ["Microsoft", S],
@@ -81,16 +96,19 @@ export const BUILDER_NAMES: Readonly<Record<string, Named>> = {
   NOW: ["ServiceNow", S],
   NVDA: ["Nvidia", S],
   ORCL: ["Oracle", S],
-  OURA: ["Oura", S],
   PANW: ["Palo Alto Networks", S],
   PLTR: ["Palantir", S],
+  PURRDAT: ["Hyperliquid Strategies (PURR)", S],
   QCOM: ["Qualcomm", S],
+  QNT: ["Quantinuum", S],
   RDDT: ["Reddit", S],
   RELIANCE: ["Reliance Industries", S],
   RIVN: ["Rivian", S],
   RKLB: ["Rocket Lab", S],
+  SHAZ: ["Sharon AI", S],
   SHEIN: ["Shein", S],
   SKHX: ["SK hynix", S],
+  SKHY: ["SK hynix (ADS)", S],
   SMCI: ["Super Micro Computer", S],
   SMSN: ["Samsung Electronics", S],
   SNDK: ["SanDisk", S],
@@ -111,43 +129,54 @@ export const BUILDER_NAMES: Readonly<Record<string, Named>> = {
   VST: ["Vistra", S],
   WDC: ["Western Digital", S],
   XIAOMI: ["Xiaomi", S],
-  ZM: ["Zoom", S],
-  // Private companies (pre-IPO)
-  ANT: ["Anthropic", S],
-  ANTH: ["Anthropic", S],
-  MINIMAX: ["MiniMax", S],
-  OAI: ["OpenAI", S],
-  SPCX: ["SpaceX", S],
   ZHIPU: ["Zhipu AI", S],
-  // Indexes and funds
+  ZM: ["Zoom", S],
+  // Funds: the venue lists exchange-traded funds as stocks.
+  DRAM: ["Roundhill Memory ETF", S],
+  EWJ: ["iShares MSCI Japan ETF", S],
+  EWT: ["iShares MSCI Taiwan ETF", S],
+  EWY: ["iShares MSCI South Korea ETF", S],
+  EWZ: ["iShares MSCI Brazil ETF", S],
+  GDX: ["VanEck Gold Miners ETF", S],
+  IGV: ["iShares Software ETF", S],
+  KORU: ["Direxion South Korea Bull 3X ETF", S],
+  KSTR: ["KraneShares STAR 50 ETF", S],
+  LYTE: ["Roundhill Photonics & Optics ETF", S],
+  MAGS: ["Roundhill Magnificent Seven ETF", S],
+  MUU: ["Direxion Micron Bull 2X ETF", S],
+  NCLD: ["Roundhill Neocloud ETF", S],
+  SMH: ["VanEck Semiconductor ETF", S],
+  SNXX: ["Tradr 2X Long SanDisk ETF", S],
+  SOXL: ["Direxion Semiconductor Bull 3X ETF", S],
+  SOXS: ["Direxion Semiconductor Bear 3X ETF", S],
+  TLT: ["iShares 20+ Year Treasury Bond ETF", S],
+  TQQQ: ["ProShares UltraPro QQQ (Nasdaq 3X)", S],
+  URNM: ["Sprott Uranium Miners ETF", S],
+  XBI: ["SPDR Biotech ETF", S],
+  XLE: ["Energy Select Sector SPDR ETF", S],
+  // Private companies (pre-IPO)
+  ANT: ["Anthropic", P],
+  ANTH: ["Anthropic", P],
+  OAI: ["OpenAI", P],
+  OURA: ["Oura", P],
+  SPCX: ["SpaceX", P],
+  // Indexes, and Treasury yields
   "10Y": ["US 10-year Treasury yield", I],
   "2Y": ["US 2-year Treasury yield", I],
   "30Y": ["US 30-year Treasury yield", I],
-  BTCD: ["Bitcoin dominance", I],
   BVIV: ["Bitcoin volatility index", I],
-  EWJ: ["iShares MSCI Japan ETF", I],
-  EWT: ["iShares MSCI Taiwan ETF", I],
-  EWY: ["iShares MSCI South Korea ETF", I],
-  EWZ: ["iShares MSCI Brazil ETF", I],
-  GDX: ["VanEck Gold Miners ETF", I],
-  IGV: ["iShares Software ETF", I],
   JP225: ["Nikkei 225", I],
-  KORU: ["Direxion South Korea Bull 3X ETF", I],
   KR200: ["KOSPI 200", I],
-  MAGS: ["Roundhill Magnificent Seven ETF", I],
   NIFTY: ["Nifty 50", I],
-  OTHERS: ["Altcoin market cap (others)", I],
-  SMH: ["VanEck Semiconductor ETF", I],
-  SOXL: ["Direxion Semiconductor Bull 3X ETF", I],
-  SOXS: ["Direxion Semiconductor Bear 3X ETF", I],
   SP500: ["S&P 500", I],
-  TLT: ["iShares 20+ Year Treasury Bond ETF", I],
-  TOTAL2: ["Crypto market cap excluding Bitcoin", I],
-  TQQQ: ["ProShares UltraPro QQQ (Nasdaq 3X)", I],
-  URNM: ["Sprott Uranium Miners ETF", I],
-  XBI: ["SPDR Biotech ETF", I],
-  XLE: ["Energy Select Sector SPDR ETF", I],
   XYZ100: ["XYZ 100 (Nasdaq-100)", I],
+  // Crypto on a builder venue: market-cap indexes and tokens
+  ANSEM: ["Ansem", K],
+  BTCD: ["Bitcoin dominance", K],
+  DRV: ["Derive", K],
+  OTHERS: ["Altcoin market cap (others)", K],
+  TOTAL2: ["Crypto market cap excluding Bitcoin", K],
+  TREAD: ["Tread.fi", K],
   // Commodities
   BRENTOIL: ["Brent crude oil", C],
   CL: ["WTI crude oil", C],
@@ -311,4 +340,19 @@ export function searchMarkets<T extends Searchable>(rows: readonly T[], query: s
   }
   hits.sort((a, b) => b.s - a.s || compareMarkets(a.m, b.m, by));
   return hits.map((h) => h.m);
+}
+
+// ── The list's All / Crypto / Stocks filter ─────────────────────────────────
+
+export type MarketFilter = "all" | "crypto" | "stocks";
+
+/** Whether a market of this kind is listed under a filter (founder,
+ *  2026-11-28). Stocks: what the venue lists as stocks, its exchange-traded
+ *  funds included, and the pre-IPO companies (SpaceX, OpenAI, Anthropic).
+ *  Indexes, commodities, Treasury yields, currencies and any market without
+ *  a kind are under All only. */
+export function inFilter(kind: MarketKind, filter: MarketFilter): boolean {
+  if (filter === "crypto") return kind === "crypto";
+  if (filter === "stocks") return kind === "stock" || kind === "preipo";
+  return true;
 }

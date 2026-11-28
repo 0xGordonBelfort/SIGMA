@@ -999,6 +999,8 @@ export function PerpsTab({
             coin: m.coin,
             dex: "",
             name: null,
+            // The test network's own list is its main venue: all crypto.
+            kind: "crypto" as const,
             markPx: m.markPx,
             change24h: m.change24h,
             volume24h: m.volume24h,
@@ -1327,7 +1329,14 @@ export function PerpsTab({
           ))}
         </div>
       ) : (
-        <MarketList markets={listMarkets} active={coin} onPick={pick} hasCaps={hasCaps && universe.length > 0} className="flex-1" />
+        <MarketList
+          markets={listMarkets}
+          active={coin}
+          onPick={pick}
+          hasCaps={hasCaps && universe.length > 0}
+          universeState={universeState}
+          className="flex-1"
+        />
       )}
     </section>
   );

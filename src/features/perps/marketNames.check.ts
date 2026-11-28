@@ -6,12 +6,15 @@ import {
   BUILDER_NAMES,
   baseSymbol,
   describeCoin,
+  inFilter,
   normalizeQuery,
   searchMarkets,
   tickerOf,
+  type MarketFilter,
+  type MarketKind,
   type Searchable,
 } from "./marketNames";
-import { capFor, parseVenue, venuesOf, type CapEntry } from "./hl/universe";
+import { capFor, categoriesOf, kindOfCategory, parseVenue, venuesOf, type CapEntry } from "./hl/universe";
 import {
   noteTestnetCoins,
   readsFromMainnet,
@@ -49,6 +52,7 @@ const ROWS: Searchable[] = [
   row("xyz:SPCX", 112e6, null),
   row("xyz:CL", 92e6, null),
   row("para:ANSEM", 4e6, null),
+  row("io:PRL", 5e6, null),
 ];
 const coins = (q: string, by: "volume" | "marketCap" = "volume") => searchMarkets(ROWS, q, by).map((m) => m.coin);
 
@@ -73,7 +77,8 @@ for (const [q, want] of [
   check(`'${q}' finds ${want}`, coins(q)[0] === want, coins(q).slice(0, 3));
 }
 check("'SOL' puts SOL above SOLV (exact ticker first)", coins("SOL").slice(0, 2).join() === "SOL,SOLV", coins("SOL"));
-check("a ticker with no name is still found by its ticker", coins("ANSEM")[0] === "para:ANSEM", coins("ANSEM"));
+check("a ticker with no name is still found by its ticker", coins("PRL")[0] === "io:PRL" && describeCoin("io:PRL", null).name === null, coins("PRL"));
+check("a builder-venue crypto token is found by its name", coins("Ansem")[0] === "para:ANSEM", coins("Ansem"));
 check("no match is an empty list", coins("zzzzqqq").length === 0, coins("zzzzqqq"));
 check("an empty query lists every market", coins("").length === ROWS.length, coins("").length);
 
@@ -95,7 +100,7 @@ check("normalizeQuery drops -PERP and /USD", normalizeQuery(" btc-perp ") === "B
 check("tickerOf strips the venue", tickerOf("xyz:NVDA") === "NVDA" && tickerOf("BTC") === "BTC", tickerOf("xyz:NVDA"));
 check("baseSymbol reads the k unit", baseSymbol("kPEPE").unit === 1000 && baseSymbol("kPEPE").symbol === "PEPE", baseSymbol("kPEPE"));
 check("baseSymbol leaves an ordinary ticker", baseSymbol("KAITO").unit === 1, baseSymbol("KAITO"));
-check("the founder's stocks are named", ["NVDA", "TSLA", "AAPL", "GOOGL", "META", "MU", "SPCX"].every((t) => BUILDER_NAMES[t]?.[1] === "stock"), null);
+check("the founder's stocks are named and under Stocks", ["NVDA", "TSLA", "AAPL", "GOOGL", "META", "MU", "SPCX"].every((t) => BUILDER_NAMES[t] && inFilter(BUILDER_NAMES[t][1], "stocks")), null);
 check("a main-venue coin is crypto", describeCoin("BTC", "Bitcoin").kind === "crypto", describeCoin("BTC", "Bitcoin"));
 check("an unknown builder ticker is 'other', unnamed", describeCoin("xyz:QQQZ", null).kind === "other" && describeCoin("xyz:QQQZ", null).name === null, describeCoin("xyz:QQQZ", null));
 
@@ -135,6 +140,84 @@ check("parseVenue: main venue takes the cap and its name", mainRows[0].marketCap
 check("parseVenue survives a malformed reply", parseVenue("x", {} as never, null as never, caps).length === 0, null);
 check("venuesOf: main first, names kept, junk dropped", venuesOf([null, { name: "xyz" }, { name: "flx" }, { name: "bad name!" }, 3]).join() === ",xyz,flx", venuesOf([null, { name: "xyz" }, { name: "flx" }]));
 check("venuesOf: a broken reply is the main venue only", venuesOf({}).join() === "", venuesOf({}));
+
+// The venue's own categories (perpCategories) and the All / Crypto / Stocks
+// filter. The spellings below are the venue's own, as read on 2026-11-28:
+// "stocks" and "stock", "fx" and "FX", "rates" for Treasury yields.
+const cats = categoriesOf([
+  ["xyz:NVDA", "stocks"],
+  ["para:AAOI", "stock"],
+  ["xyz:SMH", "stocks"],
+  ["io:ANTH", "preipo"],
+  ["xyz:SP500", "indices"],
+  ["para:10Y", "rates"],
+  ["xyz:GOLD", "commodities"],
+  ["km:EUR", "FX"],
+  ["para:TOTAL2", "crypto"],
+  ["xyz:NEWCO", "stocks"],
+  ["xyz:ODD", "something new"],
+  ["BTC", "commodities"],
+  ["bad"],
+  [1, "stocks"],
+  null,
+]);
+check("categoriesOf keeps string pairs, lower-cased", cats.get("km:EUR") === "fx" && cats.get("para:AAOI") === "stock" && cats.size === 12, [...cats]);
+check("categoriesOf: a broken reply is no categories", categoriesOf({ not: "a list" }).size === 0 && categoriesOf(null).size === 0, null);
+const kinds: [string | undefined, MarketKind | null][] = [
+  ["stocks", "stock"],
+  ["stock", "stock"],
+  ["STOCKS", "stock"],
+  ["preipo", "preipo"],
+  ["indices", "index"],
+  ["rates", "index"],
+  ["commodities", "commodity"],
+  ["fx", "fx"],
+  ["FX", "fx"],
+  ["crypto", "crypto"],
+  ["something new", null],
+  [undefined, null],
+];
+for (const [c, want] of kinds) check(`kindOfCategory(${JSON.stringify(c)}) is ${want}`, kindOfCategory(c) === want, kindOfCategory(c));
+
+const tick = { prevDayPx: "1", dayNtlVlm: "1", openInterest: "1" };
+const venueRows = (dex: string, names: string[]) =>
+  parseVenue(
+    dex,
+    { universe: names.map((name) => ({ name, szDecimals: 2, maxLeverage: 10 })) },
+    names.map(() => ({ markPx: "10", ...tick })),
+    new Map(),
+    cats
+  );
+const kindOf = (rows: { coin: string; kind: MarketKind }[], coin: string) => rows.find((r) => r.coin === coin)?.kind;
+const xyzRows = venueRows("xyz", ["xyz:NVDA", "xyz:NEWCO", "xyz:SMH", "xyz:SOXS", "xyz:ODD", "xyz:QQQZ", "xyz:GOLD", "xyz:SP500"]);
+check("a newly listed stock the table has never heard of is a stock (the venue says so)", kindOf(xyzRows, "xyz:NEWCO") === "stock", kindOf(xyzRows, "xyz:NEWCO"));
+check("a fund the venue lists as a stock is a stock", kindOf(xyzRows, "xyz:SMH") === "stock", kindOf(xyzRows, "xyz:SMH"));
+check("an uncategorised market takes the table's kind (SOXS: a fund)", kindOf(xyzRows, "xyz:SOXS") === "stock", kindOf(xyzRows, "xyz:SOXS"));
+check("a category the code does not know falls back to the table", kindOf(xyzRows, "xyz:ODD") === "other", kindOf(xyzRows, "xyz:ODD"));
+check("neither the venue nor the table: other", kindOf(xyzRows, "xyz:QQQZ") === "other", kindOf(xyzRows, "xyz:QQQZ"));
+check("commodities and indexes keep their kinds", kindOf(xyzRows, "xyz:GOLD") === "commodity" && kindOf(xyzRows, "xyz:SP500") === "index", null);
+const paraRows = venueRows("para", ["para:TOTAL2", "para:10Y", "para:AAOI"]);
+check("a builder-venue crypto index is crypto", kindOf(paraRows, "para:TOTAL2") === "crypto", kindOf(paraRows, "para:TOTAL2"));
+check("Treasury yields are indexes", kindOf(paraRows, "para:10Y") === "index", kindOf(paraRows, "para:10Y"));
+check("the venue's singular 'stock' is a stock", kindOf(paraRows, "para:AAOI") === "stock", kindOf(paraRows, "para:AAOI"));
+const ioRows = venueRows("io", ["io:ANTH"]);
+check("a pre-IPO company keeps its own kind", kindOf(ioRows, "io:ANTH") === "preipo", kindOf(ioRows, "io:ANTH"));
+const mainVenue = venueRows("", ["BTC"]);
+check("a main-venue market is crypto whatever a category says", kindOf(mainVenue, "BTC") === "crypto", kindOf(mainVenue, "BTC"));
+check("without categories the table decides", parseVenue("xyz", { universe: [{ name: "xyz:NVDA", szDecimals: 2, maxLeverage: 10 }] }, [{ markPx: "10", ...tick }], new Map())[0].kind === "stock", null);
+
+const ALL_KINDS: MarketKind[] = ["crypto", "stock", "preipo", "index", "commodity", "fx", "other"];
+const under = (f: MarketFilter) => ALL_KINDS.filter((k) => inFilter(k, f)).join();
+check("All lists every kind", under("all") === ALL_KINDS.join(), under("all"));
+check("Crypto lists crypto only", under("crypto") === "crypto", under("crypto"));
+check("Stocks lists stocks and pre-IPO companies only", under("stocks") === "stock,preipo", under("stocks"));
+const filtered = (f: MarketFilter) =>
+  [...xyzRows, ...paraRows, ...ioRows, ...mainVenue].filter((r) => inFilter(r.kind, f)).map((r) => r.coin).join();
+check("Stocks: NVDA, the new listing, the funds, AAOI, Anthropic", filtered("stocks") === "xyz:NVDA,xyz:NEWCO,xyz:SMH,xyz:SOXS,para:AAOI,io:ANTH", filtered("stocks"));
+check("Crypto: the builder-venue crypto index and BTC", filtered("crypto") === "para:TOTAL2,BTC", filtered("crypto"));
+check("The table files every stock-like ticker under Stocks", ["NBIS", "SKHY", "CBRS", "QNT", "PURRDAT", "SMH", "TQQQ", "OAI", "OURA"].every((t) => inFilter(BUILDER_NAMES[t][1], "stocks")), null);
+check("The table keeps indexes, commodities and currencies out of Stocks", ["SP500", "XYZ100", "10Y", "GOLD", "CL", "EUR", "BVIV"].every((t) => !inFilter(BUILDER_NAMES[t][1], "stocks")), null);
+check("The table files the builder venues' crypto under Crypto", ["TOTAL2", "OTHERS", "BTCD", "ANSEM", "DRV", "TREAD"].every((t) => inFilter(BUILDER_NAMES[t][1], "crypto")), null);
 
 // Where each market is read from, and what can be traded.
 resetTestnetCoinsForCheck();

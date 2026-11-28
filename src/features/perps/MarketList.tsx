@@ -1,14 +1,15 @@
 "use client";
 // The Perps market list: every market mainnet lists on every venue (the
 // crypto markets, and the builder venues' stocks, indexes, commodities and
-// currencies), searchable by ticker or name ("Nvidia" finds NVDA) and ordered
-// by 24h volume or market cap. Its search text is shared with the app's top
-// bar while Perps is on screen (perpsSidebar.ts), so typing in either filters
+// currencies), searchable by ticker or name ("Nvidia" finds NVDA), narrowed
+// by the All / Crypto / Stocks row under the search, and ordered by 24h
+// volume or market cap. Its search text is shared with the app's top bar
+// while Perps is on screen (perpsSidebar.ts), so typing in either filters
 // this one list, and Enter in either opens the best match.
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Search } from "lucide-react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
-import { INPUT } from "@/features/max-ai/tokens";
+import { INPUT, PILL_OFF } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import {
   getPerpsSidebar,
@@ -18,77 +19,131 @@ import {
   submitPerpsQuery,
   subscribePerpsSidebar,
 } from "@/components/nav/perpsSidebar";
-import { searchMarkets, tickerOf, type MarketSort } from "./marketNames";
+import {
+  inFilter,
+  searchMarkets,
+  tickerOf,
+  type MarketFilter,
+  type MarketKind,
+  type MarketSort,
+} from "./marketNames";
+import { COLUMN_PILL_ON, COLUMN_PILL_TRACK, FOCUS_RING } from "./SidebarSection";
 
 /** One row's figures. The universe's rows carry all of them; the test
  *  network's own list (the fallback while the universe is unavailable) has
- *  no name and no market cap. */
+ *  no name and no market cap, and is all crypto. */
 export interface ListMarket {
   coin: string;
   /** Builder venue ("xyz"), or "" for the main venue. */
   dex: string;
   name: string | null;
+  /** What the market is (the venue's own category); decides the filter. */
+  kind: MarketKind;
   markPx: number;
   change24h: number | null;
   volume24h: number;
   marketCap: number | null;
 }
 
-const SORT_KEY = "sigma:perps:market-sort";
-const sortListeners = new Set<() => void>();
-const readSort = (): MarketSort => {
-  try {
-    return window.localStorage.getItem(SORT_KEY) === "marketCap" ? "marketCap" : "volume";
-  } catch {
-    return "volume";
-  }
-};
-const writeSort = (by: MarketSort) => {
-  try {
-    window.localStorage.setItem(SORT_KEY, by);
-  } catch {
-    /* storage blocked: the choice lasts this page */
-  }
-  sortListeners.forEach((fn) => fn());
-};
-const subscribeSort = (fn: () => void) => {
-  sortListeners.add(fn);
-  return () => {
-    sortListeners.delete(fn);
+/** A choice kept in this browser and shared by every reader on the page. */
+function storedChoice<T extends string>(key: string, values: readonly T[], fallback: T) {
+  const listeners = new Set<() => void>();
+  return {
+    read: (): T => {
+      try {
+        const v = window.localStorage.getItem(key);
+        return values.find((x) => x === v) ?? fallback;
+      } catch {
+        return fallback;
+      }
+    },
+    write: (v: T) => {
+      try {
+        window.localStorage.setItem(key, v);
+      } catch {
+        /* storage blocked: the choice lasts this page */
+      }
+      listeners.forEach((fn) => fn());
+    },
+    subscribe: (fn: () => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
   };
-};
+}
+
+const sortChoice = storedChoice<MarketSort>("sigma:perps:market-sort", ["volume", "marketCap"], "volume");
+const filterChoice = storedChoice<MarketFilter>("sigma:perps:market-filter", ["all", "crypto", "stocks"], "all");
 
 const SORTS: { by: MarketSort; label: string }[] = [
   { by: "volume", label: "Volume" },
   { by: "marketCap", label: "Mkt cap" },
 ];
 
+const FILTERS: { id: MarketFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "crypto", label: "Crypto" },
+  { id: "stocks", label: "Stocks" },
+];
+
+const NO_ROWS: ListMarket[] = [];
+
 export function MarketList({
   markets,
   active,
   onPick,
   hasCaps = false,
+  universeState = "ready",
   className,
 }: {
   markets: ListMarket[];
   /** Whether any row carries a market cap. Without one the list offers only
    *  the volume order (a market-cap order would be every row's "—"). */
   hasCaps?: boolean;
+  /** The whole universe's read. While it is loading or cannot be read the
+   *  rows are the test network's own, all crypto, so an empty Stocks view
+   *  says which of the two it is. */
+  universeState?: "loading" | "ready" | "error";
   active: string | null;
   onPick: (coin: string) => void;
   className?: string;
 }) {
   const sidebar = useSyncExternalStore(subscribePerpsSidebar, getPerpsSidebar, getPerpsSidebarServer);
   const q = sidebar.query;
-  const chosen = useSyncExternalStore(subscribeSort, readSort, () => "volume" as MarketSort);
-  const by: MarketSort = hasCaps ? chosen : "volume";
-  const rows = useMemo(() => searchMarkets(markets, q, by), [markets, q, by]);
+  const filter = useSyncExternalStore(filterChoice.subscribe, filterChoice.read, () => "all" as MarketFilter);
+  const shown = useMemo(
+    () => (filter === "all" ? markets : markets.filter((m) => inFilter(m.kind, filter))),
+    [markets, filter]
+  );
+  // The market-cap order is offered only where a shown row has a cap: the
+  // caps are crypto's, and under Stocks every figure would be "—".
+  const capsShown = hasCaps && shown.some((m) => m.marketCap !== null);
+  const chosen = useSyncExternalStore(sortChoice.subscribe, sortChoice.read, () => "volume" as MarketSort);
+  const by: MarketSort = capsShown ? chosen : "volume";
+  const rows = useMemo(() => searchMarkets(shown, q, by), [shown, q, by]);
+  // A search the filter hides entirely: its matches across every market,
+  // offered in the empty list and opened by Enter.
+  const elsewhere = useMemo(
+    () => (filter !== "all" && rows.length === 0 && q.trim() ? searchMarkets(markets, q, by) : NO_ROWS),
+    [filter, rows.length, q, markets, by]
+  );
+
+  // A new filter starts at the top of its list.
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    scroller.current?.scrollTo({ top: 0 });
+  }, [filter]);
 
   // Enter (here or in the top bar): open the best match, then show the whole
-  // list again. An Enter pressed while no list was mounted (the rail on
-  // Navigation, or the list still loading) is still pending in the store and
-  // is acted on when this list mounts with rows.
-  const best = rows[0]?.coin ?? null;
+  // list again. A query the filter hides entirely opens its best match among
+  // every market and turns the list to All, so the opened market is in it.
+  // An Enter pressed while no list was mounted (the rail on Navigation, or
+  // the list still loading) is still pending in the store and is acted on
+  // when this list mounts with rows.
+  const best = rows[0]?.coin ?? elsewhere[0]?.coin ?? null;
+  const bestOutside = rows.length === 0 && elsewhere.length > 0;
   const pending = sidebar.submitted > sidebar.handled;
   useEffect(() => {
     if (!pending) return;
@@ -99,10 +154,11 @@ export function MarketList({
     if (markets.length === 0) return;
     markPerpsQueryHandled(sidebar.submitted);
     if (best) {
+      if (bestOutside) filterChoice.write("all");
       onPick(best);
       setPerpsQuery("");
     }
-  }, [pending, sidebar.submitted, best, q, markets.length, onPick]);
+  }, [pending, sidebar.submitted, best, bestOutside, q, markets.length, onPick]);
 
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
@@ -120,8 +176,27 @@ export function MarketList({
           className={cn(INPUT, "h-8 pl-8 text-[12px]")}
         />
       </div>
+      {/* The ticket's Market / Limit control (PerpsTicket), in its compact
+          size: the same track, pill and type. */}
+      <div role="group" aria-label="Filter markets" className={cn(COLUMN_PILL_TRACK, "mt-2 flex w-full p-0.5")}>
+        {FILTERS.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            aria-pressed={filter === f.id}
+            onClick={() => filterChoice.write(f.id)}
+            className={cn(
+              "h-6 flex-1 rounded-lg text-[12px] font-bold transition-colors duration-150",
+              FOCUS_RING,
+              filter === f.id ? COLUMN_PILL_ON : PILL_OFF
+            )}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
       <div className="mt-2 flex items-center justify-between px-2 text-[9px] font-bold uppercase tracking-wide text-[#646c64]">
-        {hasCaps ? (
+        {capsShown ? (
           <span className="flex min-w-0 items-center gap-1 whitespace-nowrap" role="group" aria-label="Order markets by">
             {SORTS.map((s, i) => (
               <span key={s.by} className="flex items-center gap-1">
@@ -129,7 +204,7 @@ export function MarketList({
                 <button
                   type="button"
                   aria-pressed={by === s.by}
-                  onClick={() => writeSort(s.by)}
+                  onClick={() => sortChoice.write(s.by)}
                   className={cn(
                     "uppercase tracking-wide transition-colors duration-150",
                     by === s.by ? "text-white" : "hover:text-[#8b938b]"
@@ -145,8 +220,31 @@ export function MarketList({
         )}
         <span className="whitespace-nowrap">Mark · 24h</span>
       </div>
-      <div className="mt-1 min-h-0 flex-1 space-y-px overflow-y-auto">
-        {rows.length === 0 && <p className="px-2 py-3 text-[12px] text-[#8b938b]">No markets match.</p>}
+      <div ref={scroller} className="mt-1 min-h-0 flex-1 space-y-px overflow-y-auto">
+        {rows.length === 0 && (
+          <div className="px-2 py-3 text-[12px] text-[#8b938b]">
+            {q.trim() ? (
+              elsewhere.length > 0 ? (
+                <>
+                  <p>{filter === "stocks" ? "No stocks match." : "No crypto markets match."}</p>
+                  <button
+                    type="button"
+                    onClick={() => filterChoice.write("all")}
+                    className={cn("mt-1.5 text-[11px] font-bold text-green-300 hover:text-green-200", FOCUS_RING)}
+                  >
+                    {`Show ${elsewhere.length === 1 ? "1 match" : `${elsewhere.length} matches`} in All`}
+                  </button>
+                </>
+              ) : (
+                <p>No markets match.</p>
+              )
+            ) : filter === "stocks" && universeState !== "ready" ? (
+              <p>{universeState === "loading" ? "Loading stock markets…" : "Couldn't load stock markets. Trying again…"}</p>
+            ) : (
+              <p>{filter === "stocks" ? "No stock markets are listed right now." : "No markets are listed right now."}</p>
+            )}
+          </div>
+        )}
         {rows.map((m) => {
           const figure = by === "marketCap" ? m.marketCap : m.volume24h;
           return (

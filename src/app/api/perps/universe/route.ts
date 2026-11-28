@@ -4,20 +4,24 @@
 // { markets: UniverseMarket[], venues: string[], capsAt: number | null }
 //
 // READ-ONLY public data: mainnet's info endpoint (`perpDexs`, then one
-// `metaAndAssetCtxs` per venue) and, for the crypto markets' market caps,
-// CoinGecko's markets list. No key of ours, no wallet, no user data; nothing
-// here can sign or send. Built here rather than in each browser so one read
-// serves every viewer: a venue read is weighted, and eleven of them per
-// viewer per poll would run into the venue's per-address limit.
+// `metaAndAssetCtxs` per venue, and `perpCategories` for what each builder
+// market is) and, for the crypto markets' market caps, CoinGecko's markets
+// list. No key of ours, no wallet, no user data; nothing here can sign or
+// send. Built here rather than in each browser so one read serves every
+// viewer: a venue read is weighted, and eleven of them per viewer per poll
+// would run into the venue's per-address limit.
 //
 // A builder venue that fails to answer is left out of that reply (the main
 // venue must answer, or the route fails). Market caps are cached for ten
 // minutes; when CoinGecko is not configured (no COINGECKO_API_KEY in
 // production, see cgConfig) or fails, `marketCap` is null and the list sorts
-// those markets by volume.
+// those markets by volume. The venue's categories decide each row's `kind`
+// (the list's All / Crypto / Stocks filter); they are cached for ten minutes
+// too, and without them the name table's kinds decide.
 import { NextResponse } from "next/server";
 import { HL_MAINNET_INFO_URL } from "@/features/perps/config";
 import {
+  categoriesOf,
   parseVenue,
   venuesOf,
   type CapEntry,
@@ -100,6 +104,31 @@ async function currentCaps(): Promise<Map<string, CapEntry>> {
   return caps?.bySymbol ?? new Map();
 }
 
+// The venue's own category per builder market ("xyz:NVDA" → "stocks"). They
+// change only when a market lists, so they are read at most every ten
+// minutes; a failed read keeps the last good map and is tried again after
+// two, and with no map at all the name table's kinds decide.
+const CATEGORIES_TTL_MS = 10 * 60_000;
+const CATEGORIES_RETRY_MS = 2 * 60_000;
+const NO_CATEGORIES: ReadonlyMap<string, string> = new Map();
+let categories: { at: number; byCoin: Map<string, string> } | null = null;
+let categoriesTriedAt = 0;
+
+async function currentCategories(): Promise<ReadonlyMap<string, string>> {
+  const now = Date.now();
+  const fresh = categories !== null && now - categories.at < CATEGORIES_TTL_MS;
+  if (!fresh && now - categoriesTriedAt > CATEGORIES_RETRY_MS) {
+    categoriesTriedAt = now;
+    try {
+      const byCoin = categoriesOf(await hl<unknown>({ type: "perpCategories" }));
+      if (byCoin.size > 0) categories = { at: now, byCoin };
+    } catch {
+      /* the last good map, or the name table, decides meanwhile */
+    }
+  }
+  return categories?.byCoin ?? NO_CATEGORIES;
+}
+
 interface UniverseBody {
   markets: UniverseMarket[];
   venues: string[];
@@ -110,9 +139,10 @@ let marketsInFlight: Promise<UniverseBody> | null = null;
 const lastGoodByVenue = new Map<string, UniverseMarket[]>();
 
 async function loadMarkets(): Promise<UniverseBody> {
-  const [venues, capMap] = await Promise.all([
+  const [venues, capMap, categoryMap] = await Promise.all([
     hl<unknown>({ type: "perpDexs" }).then(venuesOf, () => [""]),
     currentCaps(),
+    currentCategories(),
   ]);
   const replies = await Promise.allSettled(
     venues.map((dex) =>
@@ -127,7 +157,7 @@ async function loadMarkets(): Promise<UniverseBody> {
     const dex = venues[i];
     if (r.status === "fulfilled" && Array.isArray(r.value)) {
       const [meta, ctxs] = r.value;
-      const parsed = parseVenue(dex, meta, ctxs, capMap);
+      const parsed = parseVenue(dex, meta, ctxs, capMap, categoryMap);
       lastGoodByVenue.set(dex, parsed);
       rows.push(...parsed);
       answered.push(dex);
