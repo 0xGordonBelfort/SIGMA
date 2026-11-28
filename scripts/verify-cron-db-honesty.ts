@@ -16,6 +16,17 @@
  *
  * The 500s were the honest ones. This gate keeps it that way.
  *
+ * ── AND THE POST-DEPLOY CHECK (§5, 2026-11-27) ──────────────────────────────
+ * The same failure one level up. From 2026-11-25 17:12Z production's
+ * DATABASE_URL was not a postgresql:// URL, every DB-backed route threw for
+ * about 48 hours, and `curl /api/build-info` (the post-deploy check) kept
+ * answering healthy because nothing in it touched the database. build-info
+ * now carries `db`. §5 drives src/lib/dbHealth.ts against a dead database, a
+ * malformed URL and a hung query. The module is pure, so no route is invoked
+ * and no real database is contacted. It then checks the route's source: every
+ * old field still there, the probe built once at module scope, the IP rate
+ * limit ahead of it, and the admin lookup bounded too.
+ *
  * ── WHAT IT PROVES, AND HOW ─────────────────────────────────────────────────
  * The chain has three links, each checked separately so a failure names the
  * link that broke:
@@ -237,6 +248,121 @@ async function main() {
     const inDeferred = own.filter((w) => deferred.includes(w));
     if (deferred.length > 0 && /await publishFor\(t\.tag, t\.mint\)/.test(deferred) && inDeferred.length === 0) ok("pull: the deferred publish phase carries no board, stamp or observation write");
     else bad(`pull: the deferred publish phase ${deferred.length ? `holds ${inDeferred.join(", ")}` : "is missing"}`);
+  }
+
+  // ── 5. /api/build-info reads the database, bounded and cached ──
+  console.log("\n── 5. /api/build-info cannot read healthy while the DB is down ──");
+  {
+    const { createDbHealthCheck, DB_PROBE_BOUND_MS, DB_HEALTH_TTL_MS } =
+      await import("../src/lib/dbHealth");
+    const { PrismaClient } = await import("@prisma/client");
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    if (DB_PROBE_BOUND_MS > 0 && DB_PROBE_BOUND_MS <= 3_000) ok(`a reading is bounded at ${DB_PROBE_BOUND_MS} ms`);
+    else bad(`DB_PROBE_BOUND_MS is ${DB_PROBE_BOUND_MS}: a slow database could hold the response past ~3 s`);
+    if (DB_HEALTH_TTL_MS >= 15_000 && DB_HEALTH_TTL_MS <= 30_000) ok(`a reading is reused for ${DB_HEALTH_TTL_MS / 1000} s per instance`);
+    else bad(`DB_HEALTH_TTL_MS is ${DB_HEALTH_TTL_MS}: outside 15-30 s`);
+
+    // 5a. A dead database reads "error", and the failure is cached: a second
+    // request must not probe again, or an outage turns every hit into a query.
+    // "malformed" is the 2026-11-25 shape, a value that is not a postgresql://
+    // URL (here, one pasted with its .env quotes); Prisma refuses it at the
+    // first query.
+    for (const [label, url] of [
+      ["an unreachable database", "postgresql://u:p@127.0.0.1:1/none"],
+      ["a malformed DATABASE_URL", '"postgresql://u:p@127.0.0.1:1/none"'],
+    ] as const) {
+      const client = new PrismaClient({ datasources: { db: { url } }, log: [] });
+      let queries = 0;
+      const check = createDbHealthCheck(() => {
+        queries++;
+        return client.$queryRaw`SELECT 1`;
+      });
+      const t0 = Date.now();
+      const first = await check();
+      const took = Date.now() - t0;
+      const second = await check();
+      await client.$disconnect().catch(() => {});
+      if (first === "error") ok(`${label} reads "error" (${took} ms)`);
+      else bad(`${label} read ${JSON.stringify(first)} after ${took} ms, expected "error"`);
+      if (second === "error" && queries === 1) ok(`${label}: the failed reading is reused, 1 query for 2 requests`);
+      else bad(`${label}: the second request read ${JSON.stringify(second)} after ${queries} queries; a failure must be cached too`);
+    }
+
+    // 5b. A hung database reads "timeout" AT the bound, concurrent requests
+    // share one query, and an unanswered SELECT 1 never gets a second one
+    // stacked behind it, even after the TTL. Small bound and TTL keep it fast;
+    // the watchdog turns a lost bound into a failure instead of a hung gate.
+    {
+      let queries = 0;
+      const hung = createDbHealthCheck(
+        () => {
+          queries++;
+          return new Promise<never>(() => {});
+        },
+        { boundMs: 200, ttlMs: 300 }
+      );
+      const watchdog = <T,>(p: Promise<T>) =>
+        Promise.race([p, sleep(2_000).then(() => "<no answer in 2 s>" as const)]);
+      const t0 = Date.now();
+      const [a, b] = await Promise.all([watchdog(hung()), watchdog(hung())]);
+      const took = Date.now() - t0;
+      if (a === "timeout" && b === "timeout" && took >= 150 && took < 1_500) ok(`a hung database reads "timeout" at the bound (${took} ms for a 200 ms bound)`);
+      else bad(`a hung database read ${a}/${b} after ${took} ms; the bound did not hold`);
+      if (queries === 1) ok("two concurrent requests shared one query");
+      else bad(`two concurrent requests issued ${queries} queries`);
+      await sleep(350);
+      const c = await watchdog(hung());
+      if (c === "timeout" && queries === 1) ok("past the TTL, an unanswered SELECT 1 is not joined by a second one");
+      else bad(`past the TTL the reading was ${c} after ${queries} queries; an unanswered query got company`);
+    }
+
+    // 5c. The reading is one word, never the error: a failure whose message
+    // carries a credential-shaped URL still reads exactly "error". And a
+    // recovery shows up once the TTL lapses.
+    {
+      let queries = 0;
+      const flaky = createDbHealthCheck(
+        async () => {
+          queries++;
+          if (queries === 1) throw new Error("down: postgresql://user:hunter2@db.internal:5432/x");
+          return [{ "?column?": 1 }];
+        },
+        { boundMs: 200, ttlMs: 100 }
+      );
+      const down = await flaky();
+      await sleep(150);
+      const up = await flaky();
+      if (down === "error" && up === "ok" && queries === 2) ok('a failure reads exactly "error", and the next reading after the TTL recovers to "ok"');
+      else bad(`read ${JSON.stringify(down)} then ${JSON.stringify(up)} over ${queries} queries`);
+    }
+
+    // 5d. SOURCE: the route. Comment-stripped, as in §3.
+    {
+      const code = read("src/app/api/build-info/route.ts")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^[ \t]*\/\/.*$/gm, "");
+      const body = code.slice(code.indexOf("NextResponse.json("));
+      const fields = ["commit", "branch", "message", "env", "deploymentId", "serverBootedAt"];
+      const lost = fields.filter((f) => !new RegExp(`\\b${f}:`).test(body));
+      if (lost.length === 0 && /\bdb,\s*\}/.test(body)) ok("the body keeps commit, branch, message, env, deploymentId, serverBootedAt and adds db");
+      else bad(`the body ${lost.length ? `lost ${lost.join(", ")}` : "does not end with db"}; verification habits read commit`);
+
+      if (/^const dbHealth = createDbHealthCheck\(\(\) => prisma\.\$queryRaw`SELECT 1`\);$/m.test(code)) ok("the probe is SELECT 1 through the shared Prisma client, built once at module scope");
+      else bad("no module-scope createDbHealthCheck(() => prisma.$queryRaw`SELECT 1`): per-request construction would defeat the cache");
+
+      const iGate = code.search(/if \(!gate\.ok\) return rateLimited\(gate\.retryAfterMs\);/);
+      const iProbe = code.indexOf("dbHealth(),");
+      if (/rateLimit\(\s*`build-info:ip:/.test(code) && iGate !== -1 && iProbe > iGate) ok("an IP rate limit answers 429 before the probe runs");
+      else bad("no build-info IP rate limit ahead of the probe");
+
+      const lookups = code.match(/getCurrentUser\(\)/g)?.length ?? 0;
+      if (lookups === 1 && /within\(isAdminCaller\(\), DB_PROBE_BOUND_MS, false\)/.test(code)) ok("the admin lookup (a User read) is bounded too");
+      else bad("getCurrentUser() is reachable outside within(...): a hung database could hold an admin's response");
+
+      if (/"cache-control": "no-store, max-age=0"/.test(code)) ok("still no-store");
+      else bad("cache-control no-store is gone; a cached reading defeats the endpoint");
+    }
   }
 
   console.log(`\n${fail === 0 ? "✅" : "❌"} ${pass} passed, ${fail} failed`);
