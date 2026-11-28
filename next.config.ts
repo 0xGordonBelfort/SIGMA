@@ -139,10 +139,13 @@ const connectSrc = [
   "https://bsc-rpc.publicnode.com",
   "https://rpc.hyperliquid.xyz",
   // Perps: the test network (info + its websocket) and mainnet's public
-  // info endpoint, read-only, for the strip's market figures.
+  // info endpoint and websocket, read-only: the strip's market figures, the
+  // market list's whole universe, and the chart, book and live price of a
+  // market the test network does not list (hl/readNetwork.ts, hl/ws.ts).
   "https://api.hyperliquid-testnet.xyz",
   "wss://api.hyperliquid-testnet.xyz/ws",
   "https://api.hyperliquid.xyz",
+  "wss://api.hyperliquid.xyz/ws",
   // Perps deposits on the test network: the Arbitrum Sepolia public RPC and
   // Circle's sandbox API (iris), used only for the forwarding-fee quote
   // (hl/deposit.ts fetchForwardFee). Nothing polls attestations: the

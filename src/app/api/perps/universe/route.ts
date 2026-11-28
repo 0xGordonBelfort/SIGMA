@@ -11,8 +11,10 @@
 // viewer: a venue read is weighted, and eleven of them per viewer per poll
 // would run into the venue's per-address limit.
 //
-// A builder venue that fails to answer is left out of that reply (the main
-// venue must answer, or the route fails). Market caps are cached for ten
+// A builder venue that fails to answer keeps its last good rows, and a failed
+// read of the venue list uses the last good list; the main venue must answer,
+// and some venue list must be known, or the route fails (and serves its last
+// good reply, uncached, if it has one). Market caps are cached for ten
 // minutes; when CoinGecko is not configured (no COINGECKO_API_KEY in
 // production, see cgConfig) or fails, `marketCap` is null and the list sorts
 // those markets by volume. The venue's categories decide each row's `kind`
@@ -107,25 +109,37 @@ async function currentCaps(): Promise<Map<string, CapEntry>> {
 // The venue's own category per builder market ("xyz:NVDA" → "stocks"). They
 // change only when a market lists, so they are read at most every ten
 // minutes; a failed read keeps the last good map and is tried again after
-// two, and with no map at all the name table's kinds decide.
+// two, and with no map at all the name table's kinds decide (they agree
+// with the venue's for every market listed when this was written). Like the
+// caps, only an instance's very first read is waited for, and it runs beside
+// the venue list's read; a refresh happens in the background and never holds
+// the list up.
 const CATEGORIES_TTL_MS = 10 * 60_000;
 const CATEGORIES_RETRY_MS = 2 * 60_000;
 const NO_CATEGORIES: ReadonlyMap<string, string> = new Map();
 let categories: { at: number; byCoin: Map<string, string> } | null = null;
+let categoriesInFlight: Promise<void> | null = null;
 let categoriesTriedAt = 0;
 
 async function currentCategories(): Promise<ReadonlyMap<string, string>> {
   const now = Date.now();
+  const first = categoriesTriedAt === 0;
   const fresh = categories !== null && now - categories.at < CATEGORIES_TTL_MS;
-  if (!fresh && now - categoriesTriedAt > CATEGORIES_RETRY_MS) {
+  if (!fresh && !categoriesInFlight && (first || now - categoriesTriedAt > CATEGORIES_RETRY_MS)) {
     categoriesTriedAt = now;
-    try {
-      const byCoin = categoriesOf(await hl<unknown>({ type: "perpCategories" }));
-      if (byCoin.size > 0) categories = { at: now, byCoin };
-    } catch {
-      /* the last good map, or the name table, decides meanwhile */
-    }
+    categoriesInFlight = hl<unknown>({ type: "perpCategories" })
+      .then((reply) => {
+        const byCoin = categoriesOf(reply);
+        if (byCoin.size > 0) categories = { at: Date.now(), byCoin };
+      })
+      .catch(() => {
+        /* the last good map, or the name table, decides meanwhile */
+      })
+      .finally(() => {
+        categoriesInFlight = null;
+      });
   }
+  if (first && categoriesInFlight) await categoriesInFlight;
   return categories?.byCoin ?? NO_CATEGORIES;
 }
 
@@ -137,13 +151,28 @@ interface UniverseBody {
 let markets: { at: number; body: UniverseBody } | null = null;
 let marketsInFlight: Promise<UniverseBody> | null = null;
 const lastGoodByVenue = new Map<string, UniverseMarket[]>();
+// The venues the last good `perpDexs` read listed. A read that fails, or
+// answers with something that is not a list, uses these instead, so every
+// builder venue is still read (or keeps its last good rows) rather than the
+// reply shrinking to the main venue's crypto for a blip.
+let lastVenues: string[] | null = null;
 
 async function loadMarkets(): Promise<UniverseBody> {
-  const [venues, capMap, categoryMap] = await Promise.all([
-    hl<unknown>({ type: "perpDexs" }).then(venuesOf, () => [""]),
+  const [listed, capMap, categoryMap] = await Promise.all([
+    hl<unknown>({ type: "perpDexs" }).then(
+      (reply) => (Array.isArray(reply) ? venuesOf(reply) : null),
+      () => null
+    ),
     currentCaps(),
     currentCategories(),
   ]);
+  if (listed) lastVenues = listed;
+  const venues = listed ?? lastVenues;
+  // No venue list at all (an instance whose first read failed): the builder
+  // venues cannot be read, and a crypto-only list must not go out as the
+  // universe (the CDN would hand it to every viewer). Fail instead: GET then
+  // serves the last good list, or an error the client retries in 20 s.
+  if (!venues) throw new Error("HL_VENUES_UNAVAILABLE");
   const replies = await Promise.allSettled(
     venues.map((dex) =>
       hl<[RawUniverseMeta, RawUniverseCtx[]]>(dex ? { type: "metaAndAssetCtxs", dex } : { type: "metaAndAssetCtxs" })

@@ -177,6 +177,7 @@ export const BUILDER_NAMES: Readonly<Record<string, Named>> = {
   OTHERS: ["Altcoin market cap (others)", K],
   TOTAL2: ["Crypto market cap excluding Bitcoin", K],
   TREAD: ["Tread.fi", K],
+  PRL: ["Pearl", K],
   // Commodities
   BRENTOIL: ["Brent crude oil", C],
   CL: ["WTI crude oil", C],
@@ -342,6 +343,13 @@ export function searchMarkets<T extends Searchable>(rows: readonly T[], query: s
   return hits.map((h) => h.m);
 }
 
+/** Whether a query names this market exactly: its ticker, its symbol
+ *  (PEPE for kPEPE) or its full venue name ("xyz:NVDA"). */
+export function isExactMatch(m: Searchable, query: string): boolean {
+  const q = normalizeQuery(query);
+  return q !== "" && score(m, q) === 6;
+}
+
 // ── The list's All / Crypto / Stocks filter ─────────────────────────────────
 
 export type MarketFilter = "all" | "crypto" | "stocks";
@@ -355,4 +363,90 @@ export function inFilter(kind: MarketKind, filter: MarketFilter): boolean {
   if (filter === "crypto") return kind === "crypto";
   if (filter === "stocks") return kind === "stock" || kind === "preipo";
   return true;
+}
+
+// ── What the list shows: a filter, a query and the list's state ─────────────
+
+/** The whole universe's read. Until it is "ready" the rows are the test
+ *  network's own list, all crypto: they say nothing about stocks, nor about
+ *  any market only mainnet lists. "error": no universe has arrived and the
+ *  last read failed (the hook tries again every 20 s). */
+export type UniverseState = "loading" | "ready" | "error";
+
+/** The line an empty list shows instead of rows. */
+export type EmptyLine = "loading" | "error" | "noMatchInFilter" | "noMatch" | "noneListed";
+
+export interface ListView<T> {
+  /** The markets the filter keeps, matched to the query, best first. */
+  rows: T[];
+  /** The market-cap order can be offered: a row the filter keeps has a cap
+   *  (the caps are crypto's; under Stocks every figure would be "—"). */
+  capOrder: boolean;
+  /** The order used: the chosen one where `capOrder`, else volume. */
+  by: MarketSort;
+  /** The query has something to match (not empty, nor only "-PERP"). */
+  hasQuery: boolean;
+  /** Matches the filter hides (0 under All, with no query, or before the
+   *  whole universe has arrived). */
+  hidden: number;
+  /** What Enter opens, or null. */
+  best: T | null;
+  /** `best` is outside the filter: the list turns to All so it is in view. */
+  bestOutside: boolean;
+  /** Enter must wait: the universe is still loading and the answer may be in
+   *  it (no exact match among the rows yet). */
+  waitForList: boolean;
+  /** Which line to show while `rows` is empty; null when there are rows. */
+  empty: EmptyLine | null;
+}
+
+/** Everything the market list decides for a filter, a query, the chosen
+ *  order and the universe's state, as one pure function.
+ *  - Search runs inside the filter. Once the universe is ready, the matches
+ *    the filter hides are counted, so the list can offer them under All.
+ *  - Enter opens the filter's best match, unless the filter hides an exact
+ *    ticker and its own best is only a partial match ("HYPE" under Stocks
+ *    opens HYPE, not Hyperliquid Strategies); with no match in the filter,
+ *    the best match among every market.
+ *  - Before the universe is ready nothing outside the rows is known, so no
+ *    match is looked for there, and an empty list says it is loading (or
+ *    could not load) rather than that nothing matches. */
+export function listView<T extends Searchable & { kind: MarketKind }>(
+  markets: readonly T[],
+  filter: MarketFilter,
+  query: string,
+  chosen: MarketSort,
+  hasCaps: boolean,
+  universe: UniverseState
+): ListView<T> {
+  const shown = filter === "all" ? markets : markets.filter((m) => inFilter(m.kind, filter));
+  const capOrder = hasCaps && shown.some((m) => m.marketCap !== null);
+  const by: MarketSort = capOrder ? chosen : "volume";
+  const rows = searchMarkets(shown, query, by);
+  const hasQuery = normalizeQuery(query) !== "";
+  const everywhere = universe === "ready" && filter !== "all" && hasQuery ? searchMarkets(markets, query, by) : [];
+  const hidden = Math.max(0, everywhere.length - rows.length);
+  const inside = rows[0] ?? null;
+  const outside = everywhere.find((m) => !inFilter(m.kind, filter)) ?? null;
+  const insideExact = inside !== null && isExactMatch(inside, query);
+  const preferOutside = outside !== null && !insideExact && isExactMatch(outside, query);
+  const best = hasQuery ? (preferOutside || inside === null ? outside : inside) : null;
+  let empty: EmptyLine | null = null;
+  if (rows.length === 0) {
+    if (universe === "loading") empty = "loading";
+    else if (universe === "error") empty = "error";
+    else if (hasQuery) empty = hidden > 0 ? "noMatchInFilter" : "noMatch";
+    else empty = "noneListed";
+  }
+  return {
+    rows,
+    capOrder,
+    by,
+    hasQuery,
+    hidden,
+    best,
+    bestOutside: best !== null && best !== inside,
+    waitForList: universe === "loading" && hasQuery && !insideExact,
+    empty,
+  };
 }

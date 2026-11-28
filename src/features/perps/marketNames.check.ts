@@ -7,12 +7,15 @@ import {
   baseSymbol,
   describeCoin,
   inFilter,
+  isExactMatch,
+  listView,
   normalizeQuery,
   searchMarkets,
   tickerOf,
   type MarketFilter,
   type MarketKind,
   type Searchable,
+  type UniverseState,
 } from "./marketNames";
 import { capFor, categoriesOf, kindOfCategory, parseVenue, venuesOf, type CapEntry } from "./hl/universe";
 import {
@@ -52,7 +55,7 @@ const ROWS: Searchable[] = [
   row("xyz:SPCX", 112e6, null),
   row("xyz:CL", 92e6, null),
   row("para:ANSEM", 4e6, null),
-  row("io:PRL", 5e6, null),
+  row("io:ZZQX", 5e6, null),
 ];
 const coins = (q: string, by: "volume" | "marketCap" = "volume") => searchMarkets(ROWS, q, by).map((m) => m.coin);
 
@@ -77,7 +80,7 @@ for (const [q, want] of [
   check(`'${q}' finds ${want}`, coins(q)[0] === want, coins(q).slice(0, 3));
 }
 check("'SOL' puts SOL above SOLV (exact ticker first)", coins("SOL").slice(0, 2).join() === "SOL,SOLV", coins("SOL"));
-check("a ticker with no name is still found by its ticker", coins("PRL")[0] === "io:PRL" && describeCoin("io:PRL", null).name === null, coins("PRL"));
+check("a ticker with no name is still found by its ticker", coins("ZZQX")[0] === "io:ZZQX" && describeCoin("io:ZZQX", null).name === null, coins("ZZQX"));
 check("a builder-venue crypto token is found by its name", coins("Ansem")[0] === "para:ANSEM", coins("Ansem"));
 check("no match is an empty list", coins("zzzzqqq").length === 0, coins("zzzzqqq"));
 check("an empty query lists every market", coins("").length === ROWS.length, coins("").length);
@@ -218,6 +221,90 @@ check("Crypto: the builder-venue crypto index and BTC", filtered("crypto") === "
 check("The table files every stock-like ticker under Stocks", ["NBIS", "SKHY", "CBRS", "QNT", "PURRDAT", "SMH", "TQQQ", "OAI", "OURA"].every((t) => inFilter(BUILDER_NAMES[t][1], "stocks")), null);
 check("The table keeps indexes, commodities and currencies out of Stocks", ["SP500", "XYZ100", "10Y", "GOLD", "CL", "EUR", "BVIV"].every((t) => !inFilter(BUILDER_NAMES[t][1], "stocks")), null);
 check("The table files the builder venues' crypto under Crypto", ["TOTAL2", "OTHERS", "BTCD", "ANSEM", "DRV", "TREAD"].every((t) => inFilter(BUILDER_NAMES[t][1], "crypto")), null);
+
+check("io:PRL is named Pearl and filed under Crypto by the table", BUILDER_NAMES.PRL?.[0] === "Pearl" && inFilter(describeCoin("io:PRL", null).kind, "crypto"), describeCoin("io:PRL", null));
+
+// Exact matches.
+check("an exact ticker is an exact match", isExactMatch(row("HYPE", 1, null), "hype") && isExactMatch(row("xyz:NVDA", 1, null), "NVDA-PERP"), null);
+check("the k unit's symbol is an exact match", isExactMatch(row("kPEPE", 1, null, "Pepe"), "PEPE"), null);
+check("a venue-qualified name is an exact match", isExactMatch(row("xyz:NVDA", 1, null), "xyz:nvda"), null);
+check("a name prefix or a ticker substring is not", !isExactMatch(row("xyz:PURRDAT", 1, null), "HYPE") && !isExactMatch(row("HMSTR", 1, null), "MSTR"), null);
+check("an empty query matches nothing exactly", !isExactMatch(row("BTC", 1, null), " -perp "), null);
+
+// What the list shows and what Enter opens (listView), including every case
+// the 2026-11-28 pre-merge review found: a search typed while the universe is
+// still loading or has failed, and an exact ticker the filter hides.
+type LM = Searchable & { kind: MarketKind };
+const lm = (coin: string, kind: MarketKind, volume24h: number, marketCap: number | null = null, name: string | null = null): LM => ({
+  coin,
+  kind,
+  volume24h,
+  marketCap,
+  name: name ?? describeCoin(coin, null).name,
+});
+const UNIVERSE: LM[] = [
+  lm("BTC", "crypto", 2_000e6, 1.2e12, "Bitcoin"),
+  lm("HYPE", "crypto", 250e6, 20e9, "Hyperliquid"),
+  lm("FARTCOIN", "crypto", 30e6, 0.5e9, "Fartcoin"),
+  lm("HMSTR", "crypto", 1e6, 0.05e9, "Hamster Kombat"),
+  lm("xyz:NVDA", "stock", 573e6),
+  lm("io:NVDA", "stock", 27e6),
+  lm("xyz:COIN", "stock", 20e6),
+  lm("xyz:MSTR", "stock", 10e6),
+  lm("xyz:PURRDAT", "stock", 5e6),
+  lm("xyz:SPCX", "preipo", 112e6),
+  lm("xyz:SP500", "index", 75e6),
+  lm("xyz:GOLD", "commodity", 60e6),
+];
+// The test network's own list, the fallback while the universe is missing:
+// all crypto, no names, no caps (PerpsTab).
+const FALLBACK: LM[] = ["BTC", "HYPE", "FARTCOIN", "HMSTR"].map((c, i) => lm(c, "crypto", 1e6 * (4 - i)));
+const lv = (markets: LM[], f: MarketFilter, q: string, u: UniverseState, chosen: "volume" | "marketCap" = "volume", hasCaps = true) =>
+  listView(markets, f, q, chosen, hasCaps, u);
+const bestOf = (v: { best: LM | null }) => v.best?.coin ?? null;
+
+let v = lv(FALLBACK, "stocks", "COIN", "loading");
+check("Stocks, loading, 'COIN': says loading, opens nothing yet, Enter waits", v.empty === "loading" && v.best === null && v.waitForList && v.hidden === 0, { empty: v.empty, best: bestOf(v), wait: v.waitForList });
+v = lv(FALLBACK, "stocks", "COIN", "error");
+check("Stocks, failed, 'COIN': says it could not load, does not open FARTCOIN", v.empty === "error" && v.best === null && !v.bestOutside && !v.waitForList, { empty: v.empty, best: bestOf(v) });
+v = lv(FALLBACK, "stocks", "", "loading");
+check("Stocks, loading, no query: says loading", v.empty === "loading" && v.best === null, v.empty);
+v = lv(FALLBACK, "all", "NVDA", "loading");
+check("All, loading, 'NVDA': says loading and Enter waits (no false 'No markets match')", v.empty === "loading" && v.waitForList && v.best === null, { empty: v.empty, wait: v.waitForList });
+v = lv(FALLBACK, "all", "BTC", "loading");
+check("All, loading, 'BTC': an exact match among the rows opens at once", bestOf(v) === "BTC" && !v.waitForList && !v.bestOutside, { best: bestOf(v), wait: v.waitForList });
+v = lv(FALLBACK, "all", "NVDA", "error");
+check("All, failed, 'NVDA': says it could not load all markets", v.empty === "error" && v.best === null, v.empty);
+v = lv(UNIVERSE, "stocks", "COIN", "ready");
+check("Stocks, ready, 'COIN': Coinbase", bestOf(v) === "xyz:COIN" && !v.bestOutside, bestOf(v));
+v = lv(UNIVERSE, "stocks", "HYPE", "ready");
+check("Stocks, ready, 'HYPE': the hidden exact ticker beats Hyperliquid Strategies; the list turns to All", bestOf(v) === "HYPE" && v.bestOutside && v.rows[0]?.coin === "xyz:PURRDAT" && v.hidden === 1, { best: bestOf(v), rows: v.rows.map((m) => m.coin), hidden: v.hidden });
+v = lv(UNIVERSE, "crypto", "MSTR", "ready");
+check("Crypto, ready, 'MSTR': Strategy, not Hamster Kombat", bestOf(v) === "xyz:MSTR" && v.bestOutside, bestOf(v));
+v = lv(UNIVERSE, "crypto", "COIN", "ready");
+check("Crypto, ready, 'COIN': Coinbase, not FARTCOIN", bestOf(v) === "xyz:COIN" && v.bestOutside && v.hidden === 1, { best: bestOf(v), hidden: v.hidden });
+v = lv(UNIVERSE, "crypto", "NVDA", "ready");
+check("Crypto, ready, 'NVDA': no crypto matches, 2 shown under All, Enter opens xyz:NVDA", v.empty === "noMatchInFilter" && v.hidden === 2 && bestOf(v) === "xyz:NVDA" && v.bestOutside, { empty: v.empty, hidden: v.hidden, best: bestOf(v) });
+v = lv(UNIVERSE, "stocks", "NVDA", "ready");
+check("Stocks, ready, 'NVDA': inside the filter, nothing hidden", bestOf(v) === "xyz:NVDA" && !v.bestOutside && v.hidden === 0 && v.rows.length === 2, { best: bestOf(v), hidden: v.hidden });
+v = lv(UNIVERSE, "crypto", "Bitcoin", "ready");
+check("Crypto, ready, 'Bitcoin': an in-filter match is kept when nothing hidden is exact", bestOf(v) === "BTC" && !v.bestOutside, bestOf(v));
+v = lv(UNIVERSE, "all", "zzzzqq", "ready");
+check("All, ready, no match: 'No markets match'", v.empty === "noMatch" && v.best === null, v.empty);
+v = lv(UNIVERSE, "stocks", "SpaceX", "ready");
+check("Stocks, ready, 'SpaceX': the pre-IPO company is under Stocks", bestOf(v) === "xyz:SPCX" && !v.bestOutside, bestOf(v));
+v = lv(UNIVERSE, "stocks", " -perp ", "ready");
+check("a query that is only '-PERP' is no query: Enter opens nothing", !v.hasQuery && v.best === null && v.rows.length === 6, { hasQuery: v.hasQuery, rows: v.rows.length });
+v = lv(UNIVERSE, "stocks", "", "ready", "marketCap");
+check("Stocks: no cap order offered (no stock has a cap); rows by volume", !v.capOrder && v.by === "volume" && v.rows[0]?.coin === "xyz:NVDA", { capOrder: v.capOrder, by: v.by, first: v.rows[0]?.coin });
+v = lv(UNIVERSE, "crypto", "", "ready", "marketCap");
+check("Crypto: the cap order is offered and used", v.capOrder && v.by === "marketCap" && v.rows.map((m) => m.coin).join() === "BTC,HYPE,FARTCOIN,HMSTR", v.rows.map((m) => m.coin));
+v = lv(UNIVERSE, "all", "", "ready", "marketCap", false);
+check("without caps anywhere: no cap order", !v.capOrder && v.by === "volume", { capOrder: v.capOrder, by: v.by });
+v = lv(UNIVERSE.filter((m) => m.kind === "crypto"), "stocks", "", "ready");
+check("Stocks with no stock listed at all: 'No stock markets are listed'", v.empty === "noneListed", v.empty);
+v = lv(UNIVERSE, "all", "NVDA", "ready");
+check("All never counts hidden matches", v.hidden === 0 && bestOf(v) === "xyz:NVDA" && !v.bestOutside, { hidden: v.hidden });
 
 // Where each market is read from, and what can be traded.
 resetTestnetCoinsForCheck();

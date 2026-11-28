@@ -5,7 +5,9 @@
 // by the All / Crypto / Stocks row under the search, and ordered by 24h
 // volume or market cap. Its search text is shared with the app's top bar
 // while Perps is on screen (perpsSidebar.ts), so typing in either filters
-// this one list, and Enter in either opens the best match.
+// this one list, and Enter in either opens the best match. What it shows and
+// what Enter opens are decided in one pure function (marketNames.ts
+// listView), which the self-check runs.
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Search } from "lucide-react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
@@ -20,12 +22,13 @@ import {
   subscribePerpsSidebar,
 } from "@/components/nav/perpsSidebar";
 import {
-  inFilter,
-  searchMarkets,
+  listView,
   tickerOf,
+  type EmptyLine,
   type MarketFilter,
   type MarketKind,
   type MarketSort,
+  type UniverseState,
 } from "./marketNames";
 import { COLUMN_PILL_ON, COLUMN_PILL_TRACK, FOCUS_RING } from "./SidebarSection";
 
@@ -45,11 +48,15 @@ export interface ListMarket {
   marketCap: number | null;
 }
 
-/** A choice kept in this browser and shared by every reader on the page. */
+/** A choice kept in this browser and shared by every reader on the page.
+ *  Once made on this page it is read from memory, so it holds for the page
+ *  even where storage is blocked or full. */
 function storedChoice<T extends string>(key: string, values: readonly T[], fallback: T) {
   const listeners = new Set<() => void>();
+  let made: T | null = null;
   return {
     read: (): T => {
+      if (made !== null) return made;
       try {
         const v = window.localStorage.getItem(key);
         return values.find((x) => x === v) ?? fallback;
@@ -58,10 +65,11 @@ function storedChoice<T extends string>(key: string, values: readonly T[], fallb
       }
     },
     write: (v: T) => {
+      made = v;
       try {
         window.localStorage.setItem(key, v);
       } catch {
-        /* storage blocked: the choice lasts this page */
+        /* storage blocked or full: the choice holds for this page */
       }
       listeners.forEach((fn) => fn());
     },
@@ -88,7 +96,26 @@ const FILTERS: { id: MarketFilter; label: string }[] = [
   { id: "stocks", label: "Stocks" },
 ];
 
-const NO_ROWS: ListMarket[] = [];
+/** The line an empty list shows. Each is true in the state it is shown in. */
+function emptyText(line: EmptyLine, filter: MarketFilter): string {
+  const stocks = filter === "stocks";
+  switch (line) {
+    case "loading":
+      return stocks ? "Loading stock markets…" : "Loading markets…";
+    case "error":
+      return stocks ? "Couldn't load stock markets. Trying again…" : "Couldn't load all markets. Trying again…";
+    case "noMatchInFilter":
+      return stocks ? "No stocks match." : "No crypto markets match.";
+    case "noMatch":
+      return "No markets match.";
+    case "noneListed":
+      return stocks ? "No stock markets are listed right now." : "No markets are listed right now.";
+  }
+}
+
+/** PerpsTab's "Try again" link, here turning the list to All for a search. */
+const LINK = cn("text-[11px] font-bold text-green-300 hover:text-green-200", FOCUS_RING);
+const plural = (n: number) => (n === 1 ? "match" : "matches");
 
 export function MarketList({
   markets,
@@ -103,9 +130,8 @@ export function MarketList({
    *  the volume order (a market-cap order would be every row's "—"). */
   hasCaps?: boolean;
   /** The whole universe's read. While it is loading or cannot be read the
-   *  rows are the test network's own, all crypto, so an empty Stocks view
-   *  says which of the two it is. */
-  universeState?: "loading" | "ready" | "error";
+   *  rows are the test network's own, all crypto (see UniverseState). */
+  universeState?: UniverseState;
   active: string | null;
   onPick: (coin: string) => void;
   className?: string;
@@ -113,22 +139,12 @@ export function MarketList({
   const sidebar = useSyncExternalStore(subscribePerpsSidebar, getPerpsSidebar, getPerpsSidebarServer);
   const q = sidebar.query;
   const filter = useSyncExternalStore(filterChoice.subscribe, filterChoice.read, () => "all" as MarketFilter);
-  const shown = useMemo(
-    () => (filter === "all" ? markets : markets.filter((m) => inFilter(m.kind, filter))),
-    [markets, filter]
-  );
-  // The market-cap order is offered only where a shown row has a cap: the
-  // caps are crypto's, and under Stocks every figure would be "—".
-  const capsShown = hasCaps && shown.some((m) => m.marketCap !== null);
   const chosen = useSyncExternalStore(sortChoice.subscribe, sortChoice.read, () => "volume" as MarketSort);
-  const by: MarketSort = capsShown ? chosen : "volume";
-  const rows = useMemo(() => searchMarkets(shown, q, by), [shown, q, by]);
-  // A search the filter hides entirely: its matches across every market,
-  // offered in the empty list and opened by Enter.
-  const elsewhere = useMemo(
-    () => (filter !== "all" && rows.length === 0 && q.trim() ? searchMarkets(markets, q, by) : NO_ROWS),
-    [filter, rows.length, q, markets, by]
+  const view = useMemo(
+    () => listView(markets, filter, q, chosen, hasCaps, universeState),
+    [markets, filter, q, chosen, hasCaps, universeState]
   );
+  const { rows, by } = view;
 
   // A new filter starts at the top of its list.
   const scroller = useRef<HTMLDivElement>(null);
@@ -136,29 +152,28 @@ export function MarketList({
     scroller.current?.scrollTo({ top: 0 });
   }, [filter]);
 
-  // Enter (here or in the top bar): open the best match, then show the whole
-  // list again. A query the filter hides entirely opens its best match among
-  // every market and turns the list to All, so the opened market is in it.
-  // An Enter pressed while no list was mounted (the rail on Navigation, or
-  // the list still loading) is still pending in the store and is acted on
-  // when this list mounts with rows.
-  const best = rows[0]?.coin ?? elsewhere[0]?.coin ?? null;
-  const bestOutside = rows.length === 0 && elsewhere.length > 0;
+  // Enter (here or in the top bar): open the best match (listView), then show
+  // the whole list again; a match outside the filter turns the list to All so
+  // it is in view. An Enter pressed while no list was mounted (the rail on
+  // Navigation, or the list still loading), or while the universe is still
+  // loading and the answer may be in it, stays pending in the store and is
+  // acted on once it can be.
+  const bestCoin = view.best?.coin ?? null;
   const pending = sidebar.submitted > sidebar.handled;
   useEffect(() => {
     if (!pending) return;
-    if (!q.trim()) {
+    if (!view.hasQuery) {
       markPerpsQueryHandled(sidebar.submitted);
       return;
     }
-    if (markets.length === 0) return;
+    if (markets.length === 0 || view.waitForList) return;
     markPerpsQueryHandled(sidebar.submitted);
-    if (best) {
-      if (bestOutside) filterChoice.write("all");
-      onPick(best);
+    if (bestCoin) {
+      if (view.bestOutside) filterChoice.write("all");
+      onPick(bestCoin);
       setPerpsQuery("");
     }
-  }, [pending, sidebar.submitted, best, bestOutside, q, markets.length, onPick]);
+  }, [pending, sidebar.submitted, bestCoin, view.bestOutside, view.hasQuery, view.waitForList, markets.length, onPick]);
 
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
@@ -196,7 +211,7 @@ export function MarketList({
         ))}
       </div>
       <div className="mt-2 flex items-center justify-between px-2 text-[9px] font-bold uppercase tracking-wide text-[#646c64]">
-        {capsShown ? (
+        {view.capOrder ? (
           <span className="flex min-w-0 items-center gap-1 whitespace-nowrap" role="group" aria-label="Order markets by">
             {SORTS.map((s, i) => (
               <span key={s.by} className="flex items-center gap-1">
@@ -221,27 +236,13 @@ export function MarketList({
         <span className="whitespace-nowrap">Mark · 24h</span>
       </div>
       <div ref={scroller} className="mt-1 min-h-0 flex-1 space-y-px overflow-y-auto">
-        {rows.length === 0 && (
+        {view.empty && (
           <div className="px-2 py-3 text-[12px] text-[#8b938b]">
-            {q.trim() ? (
-              elsewhere.length > 0 ? (
-                <>
-                  <p>{filter === "stocks" ? "No stocks match." : "No crypto markets match."}</p>
-                  <button
-                    type="button"
-                    onClick={() => filterChoice.write("all")}
-                    className={cn("mt-1.5 text-[11px] font-bold text-green-300 hover:text-green-200", FOCUS_RING)}
-                  >
-                    {`Show ${elsewhere.length === 1 ? "1 match" : `${elsewhere.length} matches`} in All`}
-                  </button>
-                </>
-              ) : (
-                <p>No markets match.</p>
-              )
-            ) : filter === "stocks" && universeState !== "ready" ? (
-              <p>{universeState === "loading" ? "Loading stock markets…" : "Couldn't load stock markets. Trying again…"}</p>
-            ) : (
-              <p>{filter === "stocks" ? "No stock markets are listed right now." : "No markets are listed right now."}</p>
+            <p>{emptyText(view.empty, filter)}</p>
+            {view.empty === "noMatchInFilter" && (
+              <button type="button" onClick={() => filterChoice.write("all")} className={cn(LINK, "mt-1.5")}>
+                {`Show ${view.hidden} ${plural(view.hidden)} in All`}
+              </button>
             )}
           </div>
         )}
@@ -285,6 +286,13 @@ export function MarketList({
             </button>
           );
         })}
+        {rows.length > 0 && view.hidden > 0 && (
+          <div className="px-2 py-2">
+            <button type="button" onClick={() => filterChoice.write("all")} className={LINK}>
+              {`Show ${view.hidden} more ${plural(view.hidden)} in All`}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
