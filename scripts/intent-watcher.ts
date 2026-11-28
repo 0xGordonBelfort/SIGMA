@@ -1795,6 +1795,60 @@ async function advance(
           );
           return;
         }
+
+        // ── SAME CHAIN: THE LANDED SWAP IS THE FILL ──
+        // A Solana stock buy (sell and buy both on Solana) is ONE atomic
+        // transaction. It confirmed and it is bound to the bytes we built, so
+        // the user holds the stock now — there is nothing left to wait for.
+        // Settling it through the rail's status would make the books wait on
+        // Relay indexing a transaction Sigma broadcast ITSELF, which nothing
+        // asks Relay to do (its own SDK notifies /transactions/single; we do
+        // not), and an unindexed request answers "unknown" forever — the row
+        // would sit in BRIDGE_PENDING with the user's dollars locked. So the
+        // fill is read from this transaction's own token-balance diffs: raw
+        // units (Token-2022's scaled-UI multiplier does not touch them), for
+        // the fee payer — the user, who is the recipient on this path — in
+        // the bought mint.
+        if (intent.buyCaip2 === intent.sellCaip2) {
+          const meta = landed.meta;
+          if (!meta) return; // fetchable but without meta yet; retry next tick
+          const payer = landed.transaction.message.staticAccountKeys[0]?.toBase58();
+          const sumFor = (
+            list:
+              | Array<{ mint: string; owner?: string; uiTokenAmount: { amount: string } }>
+              | null
+              | undefined
+          ): bigint =>
+            (list ?? []).reduce(
+              (s, b) =>
+                b.mint === intent.buyToken &&
+                b.owner === payer &&
+                /^[0-9]+$/.test(b.uiTokenAmount.amount)
+                  ? s + BigInt(b.uiTokenAmount.amount)
+                  : s,
+              0n
+            );
+          const delivered = sumFor(meta.postTokenBalances) - sumFor(meta.preTokenBalances);
+          if (delivered < intent.buyMinRaw) {
+            // The guard at build time and Jupiter's on-chain floor both stand
+            // between the user and this — reaching it means one of them failed.
+            // Same treatment as a rail-reported shortfall: books square, user's
+            // holding recorded, surfaced for resolution.
+            await handlePartial(intent, null, delivered > 0n ? delivered : 0n);
+            return;
+          }
+          const res = await settleIntent(intent, OPEN_STATES);
+          if (res.ok) {
+            await prisma.crossChainIntent.updateMany({
+              where: { id: intent.id },
+              data: { destTxId: intent.sourceTxId, buyFilledRaw: delivered },
+            });
+            console.log(
+              `[intents] ${intent.id} FILLED (same-chain swap, settled from its own transaction)`
+            );
+          }
+          return;
+        }
       }
     }
     await prisma.crossChainIntent.updateMany({

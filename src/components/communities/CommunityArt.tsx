@@ -223,12 +223,17 @@ export function CommunityArt({
   imageUrl,
   tag,
   className,
+  loading = "lazy",
 }: ArtSpec & {
   /** Real token graphic — used instead of procedural art when present. */
   imageUrl: string | null;
   /** Distinct seed per surface ("tile" vs "thumb") like the mockup. */
   tag: string;
   className?: string;
+  /** "eager" for art that is on screen at first paint (a grid's first row),
+   *  so it keeps the server-render preload; everything else waits until it
+   *  is about to scroll in. */
+  loading?: "lazy" | "eager";
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
 
@@ -241,11 +246,22 @@ export function CommunityArt({
   if (imageUrl) {
     return (
       <>
+        {/* LAZY BY DEFAULT + ASYNC DECODE (2026-11-24, the Creators load
+            investigation): these are the uploads' full-size originals (up
+            to 15 MB, never resized), so every card's art was fetched and
+            decoded on the main thread at mount, off-screen rows and the
+            hidden dock views included. Off-screen art now waits until it is
+            about to scroll in, and decoding stays off the main thread. A
+            grid's FIRST ROW passes loading="eager": lazy turns off React's
+            server-render preload for an image, and that row's art is the
+            page's largest paint. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={imageUrl}
           alt=""
           aria-hidden
+          loading={loading}
+          decoding="async"
           className={className ?? "absolute inset-0 h-full w-full object-cover"}
         />
         {/* Same vignette finish as the painted art so overlays stay legible. */}

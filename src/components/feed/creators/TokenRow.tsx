@@ -102,10 +102,16 @@ export function TokenRow({
   token,
   selected,
   onOpen,
+  figure = "marketCap",
 }: {
   token: BoardToken;
   selected: boolean;
   onOpen: (token: BoardToken) => void;
+  /** The headline figure. "marketCap" (the default, so every Memes row
+   *  renders exactly as before) is the market cap with its muted "MC";
+   *  "price" (the Stocks board) is the price, bare. See the note at the
+   *  figures below. */
+  figure?: "marketCap" | "price";
 }) {
   const change = token.change24hPct;
   const hasChange = typeof change === "number" && Number.isFinite(change);
@@ -135,13 +141,29 @@ export function TokenRow({
       </span>
 
       {/* The figures carry the row. FOMO sets them heavier than the
-          identity beside them — market cap in extrabold with a muted "MC"
-          suffix, the move directly under it in the same weight — so the
-          eye lands on the number first when scanning a long list. */}
+          identity beside them — the headline figure in extrabold, the move
+          directly under it in the same weight — so the eye lands on the
+          number first when scanning a long list.
+
+          ONE CARD, TWO HEADLINES. On a Memes row (`figure`'s default) the
+          headline is the market cap with a muted "MC" suffix. A Stocks row
+          passes figure="price" (founder 2026-11-25: "same card layout, same
+          styling, just its own tab"): an equity is read by its price and the
+          registry has no market cap for it, so the SAME span prints usdPrice()
+          — the formatter the Stocks board's own row used before it moved onto
+          this one — with NO suffix, because the figure is not a market cap.
+          Same span, same classes, same move line under it; both fail closed
+          to the em dash. */}
       <span className="flex shrink-0 flex-col items-end gap-1 tabular-nums">
         <span className="text-[13.5px] font-extrabold leading-none text-white">
-          {usdCompact(token.marketCapUsd)}
-          <span className="ml-1 text-[10.5px] font-bold text-ink-500">MC</span>
+          {figure === "price" ? (
+            usdPrice(token.priceUsd)
+          ) : (
+            <>
+              {usdCompact(token.marketCapUsd)}
+              <span className="ml-1 text-[10.5px] font-bold text-ink-500">MC</span>
+            </>
+          )}
         </span>
         <span
           className={cn(

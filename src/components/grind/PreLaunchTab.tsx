@@ -54,22 +54,21 @@ import { CONNECT_X_TO_BE_COUNTED, GrindXConnect, WHITELIST_ONLY_APPROVED } from 
 export function PreLaunchTab({
   projects,
   renderCard,
+  gridClassName = CARD_GRID_CLASS,
 }: {
   projects: GrindProjectVM[];
+  /** The grid itself. The host passes the class its Communities tab uses
+   *  at the moment (the dock-open 3-up column or the shared grid), so the
+   *  two tabs' cards stay the same size by construction. Defaults to the
+   *  shared grid. */
+  gridClassName?: string;
   /** Supplied by the host so the card stays the host's own component —
    *  CommunityGridCard, fed a real CommunityCardVM. Clicking it opens the
    *  project's room, where the dock carries its grind board — or, for a
    *  token launched without a chat, the trading view with the board in its
    *  chat seat (§3.5a). */
-  renderCard: (project: GrindProjectVM) => ReactNode;
+  renderCard: (project: GrindProjectVM, index: number) => ReactNode;
 }) {
-  /* THE PREVIEW CHIP FOLLOWS THE ROWS, NOT THE ROUTE (2026-10-17, §3.5a).
-     It used to be a host flag the communities page set unconditionally,
-     because every row this tab could show was a fixture. Real campaigns now
-     reach it (lib/grind/preLaunch.ts), and the page never mixes the two —
-     so the fixture's own `sample` mark decides, and a real row can never
-     wear the chip. */
-  const sample = projects.some((p) => p.sample === true);
   if (projects.length === 0) {
     // The honest empty state this file's own grammar calls for: name what is
     // missing rather than implying nobody is grinding.
@@ -86,32 +85,36 @@ export function PreLaunchTab({
   }
 
   return (
-    /* ⚠️ THE OUTER TRACKS MATCH THE COMMUNITIES BAND EXACTLY, and the grid
-       itself is the SHARED constant — not a copy of it (founder 2026-10-16:
-       the two tabs showed different card sizes, four smaller on Communities
-       and three larger here). Three things differed and all three moved the
-       card width: the rail was minmax(320px,380px) against Communities'
-       fixed 320px, the gap was 4 against 5/8, and the grid stopped at 3
-       columns. Copying the strings would have fixed it until the next time
-       one side was retuned; importing the constant is what actually keeps
-       them in tandem. */
-    <div className="mt-5 grid items-start gap-5 min-[1080px]:grid-cols-[minmax(0,1fr)_320px] min-[1080px]:gap-8">
-      <div className={CARD_GRID_HOST_CLASS}>
-      <div className={CARD_GRID_CLASS}>
-        {projects.map((p) => renderCard(p))}
-      </div>
-      </div>
+    /* ⚠️ THE GRID IS THE COMMUNITIES TAB'S, NOT A COPY OF IT (founder
+       2026-10-16: the two tabs showed different card sizes, four smaller on
+       Communities and three larger here). The host hands over the very
+       class its Communities grid is using (gridClassName), inside the same
+       container host, so the two tabs cannot drift apart.
 
-      <aside aria-label="Pre-launch rail" className="flex min-w-0 flex-col gap-4">
-        {/* ONE RAIL ONLY (founder 2026-10-16). "Top Pre-launches" takes the
-            seat Top Communities holds on the other tab, using the SAME chrome
-            constants rather than a copy. The per-project grind board used to
-            stack beneath it; it moved into the DOCK, where clicking a card
-            now opens that pre-launch's room with its own leaderboard docked
-            — so the rail ranks projects and the dock ranks people, instead of
-            two boards competing for the same column. */}
-        <TopPreLaunchesPanel projects={projects} sample={sample} />
-      </aside>
+       NO RAIL (founder 2026-11-24, the Creators layout pass: "When the
+       docking station is closed, the main area shows just the normal
+       community grid ... The leaderboards only appear when the docking
+       station is open."). Top Pre-launches, the ranking that sat in a 320px
+       rail beside these cards, is the hub's second dock view on this tab
+       (TopPreLaunchesPanel, below; the host docks it), the seat Top
+       Communities holds on the others. */
+    <div className="mt-5">
+      {/* THE FIXTURE MARKER STAYS ON SCREEN. It used to ride the rail's
+          header only; with the ranking in the dock (closed by default), the
+          grid of sample cards would otherwise read as real campaigns. Same
+          chip, same rule: the rows' own `sample` mark, never the route. */}
+      {projects.some((p) => p.sample === true) && (
+        <div className="mb-3 flex justify-end">
+          <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+            Preview — sample data
+          </span>
+        </div>
+      )}
+      <div className={CARD_GRID_HOST_CLASS}>
+        <div className={gridClassName}>
+          {projects.map((p, i) => renderCard(p, i))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -287,25 +290,36 @@ function hoursLeftLabel(h: number): string {
 }
 
 
-/* ── Top Pre-launches — the Pre-launch tab's ONLY rail.
+/* ── Top Pre-launches — the Pre-launch tab's ranking, a DOCK VIEW since
+      2026-11-24 (the hub's LeaderboardsDockPanel shows it beside the
+      engagement board on this tab, where Top Communities sits on the
+      others). It fills the view's height: the header stays put and the list
+      scrolls inside the panel.
       Ranked by COMBINED TOTAL POINTS across everyone grinding that hashtag
       (founder 2026-10-16) — not head-count, and not market cap, which does
       not exist for a token that has yet to trade (the cards show an em dash
-      for exactly that reason). This rail ranks PROJECTS; the per-project
+      for exactly that reason). This panel ranks PROJECTS; the per-project
       board, which ranks PEOPLE and keeps the tilted gold/silver/bronze
-      crowns, lives in the dock. ── */
-function TopPreLaunchesPanel({
+      crowns, lives in each project room's dock. ── */
+export function TopPreLaunchesPanel({
   projects,
-  sample,
 }: {
   projects: GrindProjectVM[];
-  /** Fixture rows — the chip says so (see PreLaunchTab). */
-  sample: boolean;
 }) {
+  /* THE PREVIEW CHIP FOLLOWS THE ROWS, NOT THE ROUTE (2026-10-17, §3.5a).
+     It used to be a host flag the communities page set unconditionally,
+     because every row this tab could show was a fixture. Real campaigns now
+     reach it (lib/grind/preLaunch.ts), and the page never mixes the two —
+     so the fixture's own `sample` mark decides, and a real row can never
+     wear the chip. */
+  const sample = projects.some((p) => p.sample === true);
   const ranked = [...projects].sort((a, b) => b.totalPoints - a.totalPoints);
 
   return (
-    <section className={RAIL_PANEL_CLASS}>
+    <section
+      aria-label="Top Pre-launches"
+      className={cn(RAIL_PANEL_CLASS, "flex h-full min-h-0 flex-col")}
+    >
       <div className={RAIL_HEADER_CLASS}>
         <span className="text-[13px] font-extrabold tracking-tight text-white">
           Top Pre-launches
@@ -320,6 +334,18 @@ function TopPreLaunchesPanel({
           </span>
         )}
       </div>
+      {ranked.length === 0 ? (
+        // Always offered now (half of the dock's toggle on this tab), so an
+        // empty cohort says so instead of leaving a blank panel.
+        <p className="px-4 py-8 text-center text-[12px] leading-snug text-[#6f776f]">
+          No pre-launch marketing running yet.
+        </p>
+      ) : (
+      /* overflow-x-hidden: a row nudges 2px right on hover (RAIL_ROW_CLASS),
+         and a vertical scroller is a horizontal one too, so without it
+         the hover flickers a sideways scrollbar. (A plain comment: this
+         is a ternary branch, where a braced one is a parse error.) */
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain">
       <ol className={RAIL_LIST_CLASS}>
         {ranked.map((p, i) => (
           <li
@@ -373,6 +399,8 @@ function TopPreLaunchesPanel({
           </li>
         ))}
       </ol>
+      </div>
+      )}
     </section>
   );
 }

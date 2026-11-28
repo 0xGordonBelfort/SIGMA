@@ -140,12 +140,21 @@ export function useOpenTokenSemi(): {
     [dockAvailable, openInDock, openModal, close, dismiss, router, demo]
   );
 
+  // ⚠️ THE MODAL BRANCH TAKES THE SAME TWO IDENTITIES THE DOCK BRANCH DOES
+  // (see OpenTokenSemiOpts). Without them the sub-1200px ticket fell back to
+  // the semi's mint-shape guess and its ★ wrote the BARE mint, so an external
+  // row or a registry stock starred here never reached the watchlist that
+  // reads `chain:address`. An aggregated subject is titled "Token", the DEX
+  // screener's external-pair modal's wording (LaunchpadPageLayout); a Sigma
+  // launch keeps "Creator token".
   const portal =
     modalOpen && modalTicket && SemiView ? (
       <TakeoverModalShell
         icon={<Coins size={14} />}
-        title="Creator token"
-        ariaLabel="Creator token ticket"
+        title={modalTicket.opts?.aggregated ? "Token" : "Creator token"}
+        ariaLabel={
+          modalTicket.opts?.aggregated ? "Token ticket" : "Creator token ticket"
+        }
         onClose={dismiss}
       >
         <SemiView
@@ -156,6 +165,8 @@ export function useOpenTokenSemi(): {
             dismiss();
             router.push(tokenHref(modalTicket.mint), { scroll: false });
           }}
+          favoriteKey={modalTicket.opts?.favoriteKey}
+          aggregated={modalTicket.opts?.aggregated}
         />
       </TakeoverModalShell>
     ) : null;

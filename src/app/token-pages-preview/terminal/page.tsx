@@ -1,8 +1,9 @@
 // DEV-ONLY smoke/review mount of the REAL Sigma Terminal
 // (LaunchpadPageLayout) — the exact component /launchpad renders behind
 // the auth gate — over the same server queries the real page runs, so
-// the cue-card grid swap on the Creator / Pre-Sale / Predictions tabs
-// can be reviewed without a session. Hard-404s outside `next dev`.
+// the Pre-Sale / Predictions cue-card grids and the Creators tab (the
+// communities hub since 2026-11-23) can be reviewed without a session.
+// Hard-404s outside `next dev`.
 //
 // Both contexts the layout consumes (RightRailOverride, TerminalMode)
 // ship safe defaults, and the wallet hooks return not-ready snapshots
@@ -25,6 +26,7 @@ import {
 } from "@/lib/launchpad/demoLaunches";
 import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { loadCreatorsHub } from "@/lib/communities/creatorsHub";
 
 export const dynamic = "force-dynamic";
 
@@ -85,6 +87,11 @@ export default async function TerminalSmokePage({
             thesisMarkets={withDemoPredictionMarkets(predictionMarkets, DEMO_MODE)}
             initialTab={initialTab}
             viewer={null}
+            // Same loader, same rule as the real page: only a Creators
+            // request reads the directory.
+            creatorsHub={
+              initialTab === "creator" ? await loadCreatorsHub(DEMO_MODE) : null
+            }
           />
         </Suspense>
       </div>

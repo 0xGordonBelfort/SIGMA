@@ -3,6 +3,8 @@ import type { IntentState } from "@prisma/client";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { CHAINS, chainForCaip2 } from "@/lib/wallets/chains";
+import { Connection } from "@solana/web3.js";
+import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
 // GET /api/intents/[id] — what happened to my order?
 //
@@ -102,6 +104,7 @@ export async function GET(
     select: {
       id: true, userId: true, state: true, createdAt: true, terminalAt: true,
       quoteExpiresAt: true, failureCode: true,
+      sellCaip2: true,
       buyCaip2: true, buyToken: true, buyDecimals: true, buyFilledRaw: true,
       notionalMicroUsd: true, feeMicroUsd: true,
       sourceTxId: true, destTxId: true,
@@ -115,10 +118,40 @@ export async function GET(
     return NextResponse.json({ error: "NOT_FOUND", detail: "That order doesn't exist, or isn't yours." }, { status: 404 });
   }
 
-  const phase = PHASE[intent.state];
-  const terminal = TERMINAL.has(phase);
+  let phase = PHASE[intent.state];
   const buyChain = chainForCaip2(intent.buyCaip2);
   const chainLabel = buyChain ? CHAINS[buyChain].label : "the destination chain";
+
+  // ── A SAME-CHAIN SWAP IS DONE WHEN ITS TRANSACTION IS ──
+  // A Solana stock buy (USDC -> xStock on Solana) is ONE atomic transaction:
+  // once it is confirmed without error the user holds the stock, whatever the
+  // ledger sidecar has or has not caught up to (it settles the books on its
+  // own tick, from Relay's status, and owns every state change). So while the
+  // row still reads "sent"/"bridging", ask the chain directly — READ-ONLY,
+  // nothing here writes — and tell the person what is true: done, or did not
+  // go through. "On its way to Solana" would be false for a swap that never
+  // left it.
+  const sameChainSolana =
+    intent.sellCaip2 === intent.buyCaip2 && buyChain === "solana";
+  let onChain: "confirmed" | "failed" | null = null;
+  if (
+    sameChainSolana &&
+    intent.sourceTxId &&
+    (phase === "sent" || phase === "bridging")
+  ) {
+    try {
+      const conn = new Connection(mainnetRpcUrl(), "confirmed");
+      const st = (await conn.getSignatureStatuses([intent.sourceTxId])).value[0];
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
+        onChain = st.err ? "failed" : "confirmed";
+      }
+    } catch {
+      // Could not ask. Not an answer — the phase stays what the row says.
+    }
+    if (onChain === "confirmed") phase = "filled";
+    if (onChain === "failed") phase = "failed";
+  }
+  const terminal = TERMINAL.has(phase);
 
   // ── A POLLING HINT, SO THE UI DOES NOT HAVE TO GUESS ──
   // The bridge settles in seconds but the watcher ticks on its own schedule, so
@@ -139,6 +172,10 @@ export async function GET(
     detail: say(phase, chainLabel),
     /** The raw state, for logs and support — a UI should switch on `phase`. */
     state: intent.state,
+    /** Same-chain swaps only: what the chain itself said about the source
+     *  transaction when `phase` was derived from it rather than from the row
+     *  (the books settle on the sidecar's tick). Null everywhere else. */
+    onChain,
     failureCode: intent.failureCode,
     pollAfterMs,
 

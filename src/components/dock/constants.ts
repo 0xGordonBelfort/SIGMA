@@ -28,6 +28,11 @@ export const DOCK_PAGE_PREFIXES = [
   // Founder 2026-08-18: the Max orb opens the Docking Station (pushing
   // content left, the For You/Profile behavior) on the Communities +
   // Syndicates surfaces AND inside both chat rooms.
+  // /communities itself 307s to the DEX's Creators tab since 2026-11-23
+  // (that tab registers the dock as a page dock, not by route), but this
+  // entry and its full-width twin below STAY: the dev /preview shell mounts
+  // the hub under pathnameOverride="/communities" and gets its dock column
+  // and full width from them.
   "/communities",
   "/c",
   "/s",

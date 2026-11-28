@@ -8,10 +8,21 @@
 // real and what is not; this file is where those claims are enforced.
 //
 // ── WHY ALL THREE LIVE IN ONE FILE ──
-// They share the parts that matter: the star (one favourites store), the
+// They share the parts that matter: one favourites store (every board's
+// Watchlist chip reads sigma:dex-favorites, and no row writes to it — a token
+// or a stock is starred from the docking station ticket's ★), the
 // honest-empty grammar, the row geometry (42.5px art, identity over two lines,
 // right-aligned tabular figures) and the three-states-never-conflated rule
 // below. Three files would have been three copies of that, drifting.
+//
+// ── MEMES AND STOCKS ARE THE SAME ROW ──
+// Founder 2026-11-25: "Stocks is its own category like Memes and NFTs — same
+// card layout, same styling, just its own tab. Don't make stock rows look
+// different." Both boards render ../TokenRow, and every row click on either
+// opens the docking station's token ticket. The one difference is the
+// headline figure: a stock row asks for its price (figure="price") because
+// the registry has no market cap for it. NFT rows keep the geometry and open
+// the collection page.
 //
 // ── THREE STATES, NEVER CONFLATED (the house fixture rule) ──
 //   loading with no data → a spinner, never an empty state. ⚠️ "Loading" means
@@ -54,7 +65,7 @@ import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useWorkspaceTokens, type BoardToken } from "../useWorkspaceTokens";
-import { TokenRow, usdPrice, pct } from "../TokenRow";
+import { TokenRow } from "../TokenRow";
 import { PanelEmpty, PanelNotice, SampleDataBanner, StaleBanner } from "./PanelShared";
 import { AlertsPanel } from "./AlertsPanel";
 import {
@@ -68,71 +79,18 @@ import {
   useCollections,
   type CollectionCardish,
 } from "@/lib/marketplace/client";
-// ⚠️ `money` ALIASED NOWHERE, but note the collision risk next door: this
-// file also imports `pct` from ../TokenRow for the Memes/Stocks boards, whose
-// grammar is ▲/▼. money.ts's own pct is +/-. The NFTs row below formats its
-// delta inline in money.ts's grammar on purpose, so it matches the dock's
-// Collections module the day a real number arrives.
+// ⚠️ `money` ALIASED NOWHERE, but note the two grammars on these boards: the
+// Memes and Stocks rows are both ../TokenRow, which formats their figures
+// itself (usdCompact / usdPrice, and its own `pct`, whose grammar is ▲/▼).
+// money.ts's own pct is +/-. The NFTs row below formats its delta inline in
+// money.ts's grammar on purpose, so it matches the dock's Collections module
+// the day a real number arrives.
 import { count as fmtCount, money } from "@/lib/marketplace/money";
 import { seedHash } from "@/lib/marketplace/art";
 // The viewer's demo switch (beta header toggle) — the Stocks sample prices and
 // the NFT board's seeded 24h move follow it.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { collectionHref } from "@/lib/collections/href";
-
-/* ═══════════════════════════════════════════════════════════════════════
-   SHARED FURNITURE
-   ═══════════════════════════════════════════════════════════════════════ */
-
-/** The watchlist star — the house recipe (CueCardStar): yellow-300 when on,
- *  ink-400 when off, the glyph filled rather than tinted.
- *
- *  ⚠️ IT REFUSES OUT LOUD. useLocalFavorites.toggle() returns false when the
- *  store is at its 500-entry cap, and a star that silently does nothing at
- *  the cap is exactly the dead control these passes exist to delete — so the
- *  caller surfaces `onRefused` as a notice above the list. */
-function StarButton({
-  starred,
-  label,
-  onToggle,
-}: {
-  starred: boolean;
-  label: string;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      // The rows that carry a star are NOT themselves buttons (Stocks) or are
-      // (NFTs, which navigate) — either way the star must not become the
-      // row's click, so it stops propagation in both cases.
-      onClick={(e) => {
-        e.stopPropagation();
-        onToggle();
-      }}
-      aria-pressed={starred}
-      aria-label={label}
-      className={cn(
-        "grid h-6 w-6 shrink-0 place-items-center rounded-md transition",
-        "focus:outline-none focus-visible:ring-2 focus-visible:ring-white",
-        starred
-          ? "text-yellow-300 hover:text-yellow-200"
-          : "text-ink-400 hover:bg-white/10 hover:text-white"
-      )}
-    >
-      <Star size={13} fill={starred ? "currentColor" : "none"} strokeWidth={1.8} />
-    </button>
-  );
-}
-
-/** The favourites cap, surfaced. One copy, three boards. */
-function CapNotice() {
-  return (
-    <PanelNotice>
-      Your watchlist is full (500). Remove one to star another.
-    </PanelNotice>
-  );
-}
 
 /* ═══════════════════════════════════════════════════════════════════════
    MEMES — REAL multi-chain market data from /api/market-tokens
@@ -174,7 +132,8 @@ function memesView(
   switch (chip) {
     case "watchlist":
       // Favourites are keyed by the row's own identity (chain:address), the
-      // same key the star writes.
+      // same key the docking station ticket's ★ writes (useCenterDockOpen
+      // hands it favoriteKey = token.key).
       return rows.filter((r) => favorites.has(r.key));
     case "newpairs":
       // The SIGMA side has no source on this feed — the caller renders the
@@ -427,70 +386,77 @@ export function MemesPanel({
    (founder 2026-10-19: switch off → "—" and "Equity prices coming soon")
    ═══════════════════════════════════════════════════════════════════════ */
 
-/** The sample row. Geometry is the token row's (42.5px art, identity over two
- *  lines, right-aligned tabular figures) so the three boards read as one
- *  product — but it is NOT TokenRow, because a BoardToken is market-cap-first
- *  and an equity is price-first, and bending one into the other would have
- *  printed a market cap this fixture does not have. */
-function StockRow({
-  row,
-  starred,
-  onStar,
-}: {
-  row: EquityFixtureRow;
-  starred: boolean;
-  onStar: () => void;
-}) {
-  // null = no equity price feed yet (the demo switch off): ink, not a tone.
-  const up = row.change24hPct != null && row.change24hPct >= 0;
-  return (
-    <div className="group flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-white/[0.05]">
-      <span
-        aria-hidden
-        className="grid h-[42.5px] w-[42.5px] shrink-0 place-items-center rounded-xl bg-ink-800 text-[11px] font-extrabold text-ink-300 ring-1 ring-inset ring-ink-700"
-      >
-        {row.symbol.slice(0, 4).toUpperCase()}
-      </span>
-
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-[13px] font-bold leading-none text-white">
-          {row.symbol}
-        </span>
-        <span className="truncate text-[11px] leading-none text-ink-400">
-          {row.name} · {row.issuer}
-        </span>
-      </span>
-
-      <span className="flex shrink-0 flex-col items-end gap-1 tabular-nums">
-        <span className="text-[13.5px] font-extrabold leading-none text-white">
-          {usdPrice(row.priceUsd)}
-        </span>
-        <span
-          className={cn(
-            "text-[12px] font-extrabold leading-none",
-            row.change24hPct == null
-              ? "text-ink-400"
-              : up
-                ? "text-green-400"
-                : "text-rose-400"
-          )}
-        >
-          {pct(row.change24hPct)}
-        </span>
-      </span>
-
-      <StarButton
-        starred={starred}
-        label={starred ? `Unstar ${row.symbol}` : `Star ${row.symbol}`}
-        onToggle={onStar}
-      />
-    </div>
-  );
+/** A registry equity dressed as the BoardToken ../TokenRow reads — which is
+ *  what makes a Stocks row a Memes row (founder 2026-11-25: "same card
+ *  layout, same styling, just its own tab").
+ *
+ *   • key `solana:<mint>` — the house `chain:address` identity, and also
+ *     equityFavoriteKey(), so the Watchlist chip below, the docking station
+ *     ticket's ★ (useCenterDockOpen passes favoriteKey = token.key) and a DEX
+ *     board row for the same mint all read and write ONE entry;
+ *   • the name alone, issuer dropped, as on a Memes row;
+ *   • no image — TokenRow draws the symbol monogram, as for any token without
+ *     art;
+ *   • the price and the 24h move exactly as the fixture holds them (null with
+ *     the demo switch off → the em dash), and NULL market cap, volume,
+ *     liquidity and pair date: the registry has none, and null fails closed
+ *     where 0 would read as a measurement. The row is asked for its price
+ *     headline (figure="price"), so it never prints the market cap this data
+ *     does not have.
+ *
+ *  `sample: false` because that flag is the Memes FALLBACK cohort's marking
+ *  (useCenterDockOpen reads it to stamp a fixture launch age). An equity's
+ *  sample marking is its fixture key, which the banner below reads — and
+ *  dockTokenFor() strips the sample figures before anything leaves the board. */
+function stockBoardToken(r: EquityFixtureRow): BoardToken {
+  return {
+    key: equityFavoriteKey(r.mint),
+    chain: "solana",
+    chainLabel: "Solana",
+    tokenAddress: r.mint,
+    symbol: r.symbol,
+    name: r.name,
+    imageUrl: null,
+    dexUrl: null,
+    priceUsd: r.priceUsd,
+    marketCapUsd: null,
+    volume24hUsd: null,
+    liquidityUsd: null,
+    change24hPct: r.change24hPct,
+    pairCreatedAt: null,
+    sample: false,
+  };
 }
 
-export function StocksPanel({ chip }: { chip: string }) {
-  const { mints: favorites, toggle } = useLocalFavorites();
-  const [capped, setCapped] = useState(false);
+/** The token a row hands the docking station: the row's own token, with the
+ *  SAMPLE figures removed.
+ *
+ *  ⚠️ A SAMPLE PRICE MUST NEVER REACH THE DOCKING STATION. On the board it
+ *  sits under the amber "Sample prices" banner; inside the ticket there is no
+ *  banner, and the ticket is where the buy happens. So a fixture row opens
+ *  with a null price and a null move, exactly as a demo-off row already
+ *  does. Asked of the row's OWN key (isEquityFixtureKey), the same
+ *  derived marking the banner reads, never a flag carried beside it. */
+function dockTokenFor(r: EquityFixtureRow): BoardToken {
+  const token = stockBoardToken(r);
+  return isEquityFixtureKey(r.key)
+    ? { ...token, priceUsd: null, change24hPct: null }
+    : token;
+}
+
+export function StocksPanel({
+  chip,
+  selectedKey,
+  onOpen,
+}: {
+  chip: string;
+  selectedKey: string | null;
+  onOpen: (token: BoardToken) => void;
+}) {
+  // `mints` only — the Watchlist chip still FILTERS on the store, but nothing
+  // on this board writes to it: a stock is starred from the docking station
+  // ticket's ★, which writes the same `solana:<mint>` key read below.
+  const { mints: favorites } = useLocalFavorites();
   // The viewer's demo switch: ON → today's sample prices, OFF → the same real
   // tickers with a null price and 24h move (the em dash).
   const demo = useDemoMode();
@@ -515,6 +481,14 @@ export function StocksPanel({ chip }: { chip: string }) {
     // "all" — already alphabetical by ticker from the fixture.
     return all;
   }, [all, chip, favorites]);
+
+  // The rendered rows as board tokens, built once per list: the token the row
+  // draws, and the one its click hands the docking station (sample figures
+  // stripped — see dockTokenFor).
+  const tokens = useMemo(
+    () => list.map((r) => ({ token: stockBoardToken(r), dock: dockTokenFor(r) })),
+    [list]
+  );
 
   // ⚠️ DERIVED FROM WHAT IS RENDERED, NOT TRACKED BESIDE IT. The question is
   // asked of `list` — the exact array the rows below are built from — so the
@@ -558,21 +532,16 @@ export function StocksPanel({ chip }: { chip: string }) {
         <SampleDataBanner label="Sample prices — equity feed not wired yet" />
       )}
       {unpriced && <PanelNotice>Equity prices coming soon.</PanelNotice>}
-      {capped && <CapNotice />}
-      {list.map((row) => (
-        <StockRow
-          key={row.key}
-          row={row}
-          starred={favorites.has(equityFavoriteKey(row.mint))}
-          onStar={() => {
-            const key = equityFavoriteKey(row.mint);
-            if (favorites.has(key)) {
-              toggle(key);
-              setCapped(false);
-              return;
-            }
-            setCapped(!toggle(key));
-          }}
+      {/* THE MEMES ROW, NOT A LOOKALIKE: the same TokenRow, the same list
+          container, the same click into the docking station. Only the
+          headline figure differs (the price, bare — see TokenRow). */}
+      {tokens.map(({ token, dock }) => (
+        <TokenRow
+          key={token.key}
+          token={token}
+          figure="price"
+          selected={selectedKey === token.key}
+          onOpen={() => onOpen(dock)}
         />
       ))}
     </div>
@@ -608,9 +577,9 @@ const NFTS_UNBACKED: Record<string, { title: string; body: string }> = {
 };
 
 /** The favourites-store key for a collection. `collection:<slug>` keeps it in
- *  the SAME store the token and equity stars write to (one watchlist, one
- *  500-entry budget) while staying unmistakable for a `chain:address` token
- *  key or a `solana:<mint>` equity key. */
+ *  the SAME store the docking station ticket's ★ writes token and equity keys
+ *  to (one watchlist, one 500-entry budget) while staying unmistakable for a
+ *  `chain:address` token key or a `solana:<mint>` equity key. */
 function collectionFavoriteKey(slug: string): string {
   return `collection:${slug}`;
 }

@@ -30,7 +30,7 @@ const PAGES = [
   {
     href: "/token-pages-preview/terminal?tab=creator",
     title: "REAL Sigma Terminal (no-auth mount)",
-    body: "The exact /launchpad component — review the cue-card swap on the Creator / Pre-Sale / Predictions tabs.",
+    body: "The exact /launchpad component — the Creators tab (the communities hub) plus the Pre-Sale / Predictions cue-card grids.",
   },
   {
     href: "/token-pages-preview/terminal-markets",

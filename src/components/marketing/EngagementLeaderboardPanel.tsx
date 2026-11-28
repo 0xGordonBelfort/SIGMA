@@ -1,12 +1,23 @@
 "use client";
 
-// EngagementLeaderboardPanel — the /communities engagement board.
+// EngagementLeaderboardPanel — the communities hub's engagement board.
 //
 // ONE panel, TWO boards: X engagement (scores from the daily poll, per ticker
 // or across all campaigns) and Sigma engagement (the diamond-points ledger
-// the /leaderboard page ranks). It sits in the 320px right rail when the dock
-// is closed and renders full-width above the grid when the dock has taken the
-// rail, so every control wraps and nothing assumes a width.
+// the /leaderboard page ranks). Since 2026-11-24 it lives in the Docking
+// Station only, as one of the DEX Creators tab's two dock views beside Top
+// Communities (LeaderboardsDockPanel; founder: "toggle between them, don't
+// stack them"). It fills the height it is given: the header and controls
+// stay put, the board scrolls inside the panel, and the footer stays pinned
+// at the bottom. Every control still wraps and nothing assumes a width.
+//
+// THE X ⇄ SIGMA SWITCH REPAINTS AT ONCE (the same pass: "the X engagement
+// toggle isn't switching cleanly"). Each board read is kept per query, so a
+// board, size, campaign or search already seen comes back immediately and
+// refreshes quietly behind; only a query never seen shows loading rows. And
+// the board no longer reloads when /api/me answers: who "you" are is matched
+// at render time, so the first paint is not followed by a second round of
+// loading rows.
 //
 // Row grammar is RoomLeaderboardPanel's (crown medal cells for 1–3, square
 // Avatar 34, name over @handle, green mono value) with DiamondGlyph on the
@@ -98,6 +109,7 @@ import { ScoringInfoBubble } from "./ScoringInfoBubble";
 import { noticeFor, type Notice } from "./XConnectButton";
 import { XConnectModal } from "./XConnectModal";
 import { XLogo } from "./XLogo";
+import { useDockViewVisible } from "@/components/dock/DockViewVisibleContext";
 
 /* ── Route shapes (spec §6), redeclared per the house rule ───────────── */
 
@@ -191,7 +203,9 @@ interface XMe {
   configured: boolean;
 }
 
-/** What every row renders, whichever board it came from. */
+/** What every row renders, whichever board it came from. `key` is the
+ *  row's user id on both boards, which is how the viewer's own row is found
+ *  (at render time — see the board effect). */
 interface BoardRow {
   key: string;
   rank: number | null;
@@ -201,8 +215,23 @@ interface BoardRow {
   /** The sub-line: @xHandle on the X board, @username on the Sigma board. */
   handle: string;
   points: number;
-  isViewer: boolean;
 }
+
+/** One board read, as the state it sets. A field is present only when that
+ *  read sets it (a Sigma search keeps the last known total and viewer row),
+ *  so replaying a kept read sets exactly what the original did. */
+interface BoardRead {
+  rows: BoardRow[];
+  total?: number;
+  xMe?: XLeaderboardResponse["me"];
+  participation?: Participation | null;
+  sigmaMe?: SigmaViewer | null;
+}
+
+/** How long a kept read is shown without asking the route again. */
+const BOARD_READ_FRESH_MS = 30_000;
+/** Kept reads per panel (one per board × size × campaign × search). */
+const BOARD_READS_KEPT = 40;
 
 type Board = "x" | "sigma";
 type Limit = 10 | 20;
@@ -253,6 +282,11 @@ function errorMessage(e: unknown): string {
 
 export function EngagementLeaderboardPanel({ className }: { className?: string }) {
   const [board, setBoard] = useState<Board>("x");
+  // Whether this board is on screen (DockViewVisibleContext). The Creators
+  // tab keeps the panel MOUNTED while the dock is retracted, while the other
+  // dock view is selected and while a ticket covers it, so mounting is no
+  // longer "being seen": the reads below refresh when this turns true.
+  const visible = useDockViewVisible();
   const [limit, setLimit] = useState<Limit>(10);
   const [ticker, setTicker] = useState("");
   const [q, setQ] = useState("");
@@ -302,19 +336,29 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
 
   // "Refreshes at" — computed on the client so the server render (in UTC)
   // and the browser (in the viewer's zone) cannot disagree on the wording.
+  // Recomputed each time the board comes into sight, so a panel mounted
+  // hours earlier never names a refresh time that has already passed.
   useEffect(() => {
+    if (!visible) return;
     const next = nextSevenPmEastern(new Date());
     setNextRefresh(
       next.toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })
     );
-  }, []);
+  }, [visible]);
 
   // ?x=<result> from the OAuth callback. Read from window, and rewritten with
-  // history.replaceState rather than router.replace: /communities is
-  // force-dynamic, so a router navigation would re-run getCommunities() on the
+  // history.replaceState rather than router.replace: the page is
+  // force-dynamic, so a router navigation would re-run the whole page on the
   // server for a URL cleanup (CommunitiesView.tsx uses the same native call for
-  // the same reason; Next syncs it into useSearchParams). Without the rewrite
-  // a reload would replay the notice.
+  // the same reason). Without the rewrite a reload would replay the notice.
+  //
+  // ⚠️ replaceState(NULL, …), NOT replaceState(window.history.state, …) — the
+  // hub's own URL mirror explains it: Next 15.5 treats a call that hands it
+  // its own history state (the `__NA` marker) as its own write, updates the
+  // address bar and SKIPS the router, so useSearchParams kept `x` long after
+  // the address bar dropped it. With null, Next syncs the router too. This
+  // runs once, at mount on the OAuth return's full load, with no navigation
+  // pending.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -326,7 +370,7 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
     params.delete("x_reason");
     const qs = params.toString();
     window.history.replaceState(
-      window.history.state,
+      null,
       "",
       `${window.location.pathname}${qs ? `?${qs}` : ""}`
     );
@@ -412,9 +456,21 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
   // route). Separate from the list fetch above: the list is DB-only by design
   // and carries no `thresholdMet`, and the chain — not the live user count —
   // is what says whether claims are open.
+  //
+  // Keyed on the CAMPAIGN, not on the board: only the X board shows it, but
+  // re-reading it on every X ⇄ Sigma switch blanked the meter's label to
+  // "unknown" each time the viewer came back to X. The ticker survives a
+  // trip to Sigma, so the read does too. It is re-read, quietly (the label
+  // stays up meanwhile), each time the board comes back into sight, and not
+  // while nobody can see it; only a different campaign blanks it.
+  const liveCampaign = useRef("");
   useEffect(() => {
-    setLive(null);
-    if (board !== "x" || !ticker) return;
+    const campaign = ticker ? `${ticker}|${selectedHashtag ?? ""}` : "";
+    if (campaign !== liveCampaign.current) {
+      liveCampaign.current = campaign;
+      setLive(null);
+    }
+    if (!ticker || !visible) return;
     const ac = new AbortController();
     const [qk, qv] = selectedHashtag ? ["hashtag", selectedHashtag] : ["ticker", ticker];
     fetch(`/api/marketing/campaigns?${qk}=${encodeURIComponent(qv)}`, {
@@ -444,16 +500,70 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
         if (!ac.signal.aborted) setLive(null);
       });
     return () => ac.abort();
-  }, [board, ticker, selectedHashtag, liveKey, reloadKey]);
+  }, [ticker, selectedHashtag, liveKey, reloadKey, visible]);
 
   // The board itself.
+  //
+  // KEPT READS. Every read is kept under its query (board, size, campaign,
+  // search), and a query already seen repaints from the kept read at once —
+  // no loading rows — then asks the route again behind it if the read is
+  // more than BOARD_READ_FRESH_MS old and the board is in sight. Coming back
+  // into sight (the dock opening, the view selected, a ticket closing) runs
+  // the same check, so a board read while hidden is never shown as current
+  // once it is stale. That is what makes the X ⇄ Sigma
+  // switch clean: it used to drop every row for loading placeholders on each
+  // click, however many times the same two boards had been shown. A quiet
+  // refresh that fails keeps the rows on screen rather than replace them
+  // with an error. Retry (reloadKey) always reads afresh.
+  //
+  // NO `viewer` DEPENDENCY. The routes identify the caller from the session
+  // themselves (`me` on both boards), and the "You" row is matched at render
+  // time (viewerId below), so /api/me answering no longer reloads the board.
+  const boardReads = useRef(new Map<string, { read: BoardRead; at: number }>());
+  const lastReloadKey = useRef(reloadKey);
   useEffect(() => {
     const ac = new AbortController();
-    setLoading(true);
-    setError(null);
-    const viewerId = viewer?.id ?? null;
+    // The query names ONLY what the route answers to, so a choice that does
+    // not change a board does not miss its kept read: the Sigma board takes
+    // no campaign, and a Sigma search takes no size.
+    const query =
+      board === "x"
+        ? ["x", limit, ticker, selectedHashtag ?? "", dq].join("|")
+        : dq
+          ? ["sigma-search", dq].join("|")
+          : ["sigma", limit].join("|");
+    const retry = lastReloadKey.current !== reloadKey;
+    lastReloadKey.current = reloadKey;
+    const kept = retry ? undefined : boardReads.current.get(query);
 
-    async function loadX() {
+    const apply = (read: BoardRead) => {
+      setRows(read.rows);
+      if (read.total !== undefined) setTotal(read.total);
+      if (read.xMe !== undefined) setXMe(read.xMe);
+      if (read.participation !== undefined) setParticipation(read.participation);
+      if (read.sigmaMe !== undefined) setSigmaMe(read.sigmaMe);
+    };
+
+    if (kept) {
+      apply(kept.read);
+      setError(null);
+      setLoading(false);
+      // Out of sight, or read moments ago: what is on screen stands. The
+      // board re-runs this when it comes back into sight (`visible`), and a
+      // stale read is then refreshed quietly behind the rows.
+      if (!visible || Date.now() - kept.at < BOARD_READ_FRESH_MS) return;
+    } else {
+      // Never read: read now, seen or not, so the board is ready the first
+      // time the dock opens.
+      setLoading(true);
+      setError(null);
+      // A campaign not read yet must not wear the last one's live pair: with
+      // it cleared, the meter shows the campaign list's own pair (its
+      // designed stand-in) until this read lands.
+      if (board === "x") setParticipation(null);
+    }
+
+    async function loadX(): Promise<BoardRead> {
       const params = new URLSearchParams({ limit: String(limit) });
       if (ticker) {
         if (selectedHashtag) params.set("hashtag", selectedHashtag);
@@ -467,8 +577,8 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = (await r.json()) as Partial<XLeaderboardResponse>;
       const list = Array.isArray(d.rows) ? d.rows : [];
-      setRows(
-        list.map((r) => ({
+      return {
+        rows: list.map((r) => ({
           key: r.userId,
           rank: r.rank,
           username: r.username,
@@ -476,21 +586,19 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
           avatarUrl: r.avatarUrl,
           handle: r.xHandle ?? r.username,
           points: r.points,
-          isViewer: viewerId !== null && r.userId === viewerId,
-        }))
-      );
-      setTotal(typeof d.total === "number" ? d.total : list.length);
-      setXMe(d.me ?? null);
-      // Only a ticker'd board carries the pair; an aggregate board has no
-      // single threshold, so the meter has nothing to show and says nothing.
-      setParticipation(
-        ticker && typeof d.participants === "number" && typeof d.threshold === "number"
-          ? { participants: d.participants, threshold: d.threshold }
-          : null
-      );
+        })),
+        total: typeof d.total === "number" ? d.total : list.length,
+        xMe: d.me ?? null,
+        // Only a ticker'd board carries the pair; an aggregate board has no
+        // single threshold, so the meter has nothing to show and says nothing.
+        participation:
+          ticker && typeof d.participants === "number" && typeof d.threshold === "number"
+            ? { participants: d.participants, threshold: d.threshold }
+            : null,
+      };
     }
 
-    async function loadSigma() {
+    async function loadSigma(): Promise<BoardRead> {
       if (dq) {
         const r = await fetch(`/api/points/search?q=${encodeURIComponent(dq)}`, {
           cache: "no-store",
@@ -499,8 +607,10 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = (await r.json()) as { results?: (SigmaRow & { rank: number | null })[] };
         const list = Array.isArray(d.results) ? d.results : [];
-        setRows(
-          list.map((r) => ({
+        // Search answers with candidates, not a total — keep the last known
+        // board size rather than print the candidate count as the field.
+        return {
+          rows: list.map((r) => ({
             key: r.id,
             rank: r.rank,
             username: r.username,
@@ -508,12 +618,8 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
             avatarUrl: r.avatarUrl,
             handle: r.username,
             points: r.points,
-            isViewer: viewerId !== null && r.id === viewerId,
-          }))
-        );
-        // Search answers with candidates, not a total — keep the last known
-        // board size rather than print the candidate count as the field.
-        return;
+          })),
+        };
       }
       const r = await fetch(`/api/points/leaderboard?limit=${limit}`, {
         cache: "no-store",
@@ -522,8 +628,8 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = (await r.json()) as { top?: SigmaRow[]; totalUsers?: number; me?: SigmaViewer | null };
       const list = Array.isArray(d.top) ? d.top : [];
-      setRows(
-        list.map((r, i) => ({
+      return {
+        rows: list.map((r, i) => ({
           key: r.id,
           rank: i + 1,
           username: r.username,
@@ -531,17 +637,32 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
           avatarUrl: r.avatarUrl,
           handle: r.username,
           points: r.points,
-          isViewer: viewerId !== null && r.id === viewerId,
-        }))
-      );
-      setTotal(typeof d.totalUsers === "number" ? d.totalUsers : list.length);
-      setSigmaMe(d.me ?? null);
+        })),
+        total: typeof d.totalUsers === "number" ? d.totalUsers : list.length,
+        sigmaMe: d.me ?? null,
+      };
     }
 
     (board === "x" ? loadX() : loadSigma())
+      .then((read) => {
+        if (ac.signal.aborted) return;
+        const reads = boardReads.current;
+        reads.delete(query);
+        reads.set(query, { read, at: Date.now() });
+        // Oldest first (Map keeps insertion order): drop past the cap.
+        while (reads.size > BOARD_READS_KEPT) {
+          const oldest = reads.keys().next().value;
+          if (oldest === undefined) break;
+          reads.delete(oldest);
+        }
+        apply(read);
+        setError(null);
+      })
       .catch((e: unknown) => {
         if (ac.signal.aborted) return;
         console.error("[EngagementLeaderboardPanel] load failed:", e);
+        // A quiet refresh keeps the kept rows; a first read has none.
+        if (kept) return;
         setRows([]);
         setError(LOAD_ERROR);
       })
@@ -549,7 +670,7 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
         if (!ac.signal.aborted) setLoading(false);
       });
     return () => ac.abort();
-  }, [board, limit, ticker, selectedHashtag, dq, viewer, reloadKey]);
+  }, [board, limit, ticker, selectedHashtag, dq, reloadKey, visible]);
 
   const selectedCampaign = useMemo(
     () => (ticker && campaigns ? campaigns.find((c) => c.ticker === ticker) ?? null : null),
@@ -571,14 +692,19 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
     return null;
   }, [board, ticker, participation, selectedCampaign]);
 
-  const viewerInList = rows.some((r) => r.isViewer);
+  // The viewer's own row, matched at render time (see the board effect).
+  const viewerId = viewer?.id ?? null;
+  const viewerInList = viewerId !== null && rows.some((r) => r.key === viewerId);
 
   /* ── Render ──────────────────────────────────────────────────────── */
   return (
+    // FILLS THE HEIGHT IT IS GIVEN (the dock view): a flex column whose board
+    // is the one flexible, scrolling part. Given no height, it lays out at its
+    // natural height exactly as before.
     <section
       aria-label="Engagement leaderboard"
       className={cn(
-        "rounded-2xl border border-ink-700 bg-ink-800 p-1.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]",
+        "flex h-full min-h-0 flex-col rounded-2xl border border-ink-700 bg-ink-800 p-1.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]",
         className
       )}
     >
@@ -587,10 +713,14 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
         <span className="text-[13px] font-extrabold tracking-tight text-white">
           Engagement leaderboard
         </span>
-        {/* Hangs LEFT: the ⓘ sits ~170px into a 320px rail on the page's
-            right edge, so a bubble extending rightward would leave the
-            viewport. Leftward it overlays the grid, which is fine at z-50. */}
-        <ScoringInfoBubble align="left" />
+        {/* Extends RIGHT, into the panel, and FITS it: the ⓘ sits ~185px into
+            a 494px dock view and the dock shell clips whatever leaves it, so
+            the bubble runs 296px wide (ending ~15px inside the panel) and is
+            capped to the screen's height, scrolling past that, rather than
+            losing its last lines off the shell's bottom on a laptop. Hanging
+            left (the old 320px rail's setting) would cross the dock's left
+            edge. */}
+        <ScoringInfoBubble align="right" fit />
         <button
           type="button"
           disabled
@@ -721,8 +851,9 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
         />
       )}
 
-      {/* Board */}
-      <div className="mx-1 mb-1 rounded-xl border border-ink-700/70 bg-ink-900/40 p-1.5">
+      {/* Board — the panel's one flexible part: it takes the height the
+          header, controls and footer leave, and scrolls inside it. */}
+      <div className="mx-1 mb-1 min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-xl border border-ink-700/70 bg-ink-900/40 p-1.5">
         {loading ? (
           <ol aria-busy="true" aria-label="Loading the board" className="space-y-1.5">
             {Array.from({ length: Math.min(limit, 6) }).map((_, i) => (
@@ -755,7 +886,7 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
         ) : (
           <ol className="space-y-1.5">
             {rows.map((r, i) => (
-              <BoardRowItem key={r.key} row={r} index={i} />
+              <BoardRowItem key={r.key} row={r} index={i} isViewer={viewerId !== null && r.key === viewerId} />
             ))}
           </ol>
         )}
@@ -790,7 +921,7 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
 
 /* ── Row ─────────────────────────────────────────────────────────────── */
 
-function BoardRowItem({ row, index }: { row: BoardRow; index: number }) {
+function BoardRowItem({ row, index, isViewer }: { row: BoardRow; index: number; isViewer: boolean }) {
   const medal = row.rank !== null && row.rank >= 1 && row.rank <= 3 ? MEDAL_TONES[row.rank - 1] : null;
   return (
     <li>
@@ -798,7 +929,7 @@ function BoardRowItem({ row, index }: { row: BoardRow; index: number }) {
         href={`/profile/${row.username}`}
         className={cn(
           "flex items-center gap-2.5 rounded-xl border py-2 pl-2 pr-3 transition-colors",
-          row.isViewer
+          isViewer
             ? "border-green-400/40 bg-green-500/[0.07] hover:bg-green-500/[0.1]"
             : "border-ink-800/70 bg-white/[0.02] hover:border-ink-700 hover:bg-white/[0.05]"
         )}
@@ -827,7 +958,7 @@ function BoardRowItem({ row, index }: { row: BoardRow; index: number }) {
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-bold text-white">
             <span className="truncate">{row.displayName}</span>
-            {row.isViewer && <YouChip />}
+            {isViewer && <YouChip />}
           </span>
           <span className="block truncate text-[10.5px] font-semibold text-ink-500">@{row.handle}</span>
         </span>

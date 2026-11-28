@@ -390,8 +390,15 @@ export function TrendingCueRail({
   columns?: TerminalColumns;
 }) {
   // The board feed still runs (one shared hook per mount); an override simply
-  // wins for this rail, so the Terminal's behaviour is untouched.
-  const { columns: feedColumns } = useTerminalColumns("trending");
+  // wins for this rail, so the Terminal's behaviour is untouched. The rail
+  // opts in to the last-good-board seed (useTerminalColumns' lastLiveBoard):
+  // it is remounted on every Terminal tab and inside the Creators hub, and
+  // without the seed each mount painted an empty strip that grew a round
+  // trip later and pushed the page down. The rail has no outage signal of its
+  // own for a seed to hide, and a seed whose first read fails is dropped.
+  const { columns: feedColumns } = useTerminalColumns("trending", {
+    seedFromLastGood: true,
+  });
   const columns = columnsOverride ?? feedColumns;
   // The viewer's demo switch, read once: the trending rank's seeded signals
   // and the ◆/♥ seeds below only run with it on.

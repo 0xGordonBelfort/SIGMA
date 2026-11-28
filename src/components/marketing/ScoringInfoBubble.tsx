@@ -17,7 +17,7 @@
 // wrapper, holds focus. Escape hides it without moving focus (WCAG 1.4.13);
 // leaving and re-entering shows it again.
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -64,6 +64,9 @@ function InfoBubble({
   heading,
   align,
   className,
+  wrapperClassName,
+  cardClassName,
+  interactive = false,
   children,
 }: {
   /** The trigger's accessible name. */
@@ -71,10 +74,21 @@ function InfoBubble({
   heading: string;
   align: Align;
   className?: string;
+  /** Extra classes for the bubble's positioned wrapper (its width) and for
+   *  its visible card (a height cap and scroll), for a host whose box clips
+   *  it — see ScoringInfoBubble's `fit`. */
+  wrapperClassName?: string;
+  cardClassName?: string;
+  /** The bubble can be scrolled (its host caps its height): while SHOWN it
+   *  takes the pointer (the gap under the ⓘ included, so the pointer can
+   *  travel into it), and its card is focusable so the keyboard can reach
+   *  and scroll it. Dismissed (Escape) or hidden, it takes nothing. */
+  interactive?: boolean;
   children: React.ReactNode;
 }) {
   const id = useId();
   const [dismissed, setDismissed] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   return (
     <span
       className={cn("group relative inline-flex items-center", className)}
@@ -82,6 +96,7 @@ function InfoBubble({
       onMouseLeave={() => setDismissed(false)}
     >
       <button
+        ref={buttonRef}
         type="button"
         aria-label={label}
         aria-describedby={id}
@@ -97,22 +112,56 @@ function InfoBubble({
       >
         <Info size={13} aria-hidden />
       </button>
-      {/* pointer-events-none stays: the align="left" bubble hangs over the
+      {/* The bubble is two boxes: a transparent WRAPPER that owns the
+          position, the fade and the pointer, with the 8px gap under the ⓘ as
+          its top padding (it was a margin, which belongs to no box — a
+          pointer crossing it left the hover group, so an `interactive`
+          bubble faded before it could be scrolled); and the visible CARD
+          inside it, which may scroll.
+
+          pointer-events-none stays at rest: the bubble hangs over the
           leaderboard rows and an opacity-0 box with pointer events would
-          swallow their clicks. */}
+          swallow their clicks. An `interactive` bubble takes the pointer
+          only while it is SHOWN, under exactly the condition that shows it,
+          so a dismissed or hidden one never catches a click meant for the
+          controls beneath. */}
       <div
-        id={id}
-        role="tooltip"
         className={cn(
-          "pointer-events-none absolute top-full z-50 mt-2 w-64 rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-left text-[11px] font-medium normal-case leading-snug tracking-normal text-ink-200 opacity-0 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] transition-opacity duration-150",
+          "pointer-events-none absolute top-full z-50 w-64 pt-2 opacity-0 transition-opacity duration-150",
           !dismissed && "group-hover:opacity-100 group-focus-within:opacity-100",
-          align === "right" ? "left-0" : "right-0"
+          interactive &&
+            !dismissed &&
+            "group-hover:pointer-events-auto group-focus-within:pointer-events-auto",
+          align === "right" ? "left-0" : "right-0",
+          wrapperClassName
         )}
       >
-        <span className="block font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-400">
-          {heading}
-        </span>
-        {children}
+        <div
+          id={id}
+          role="tooltip"
+          tabIndex={interactive ? 0 : undefined}
+          onKeyDown={
+            interactive
+              ? (e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setDismissed(true);
+                    buttonRef.current?.focus();
+                  }
+                }
+              : undefined
+          }
+          className={cn(
+            "rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-left text-[11px] font-medium normal-case leading-snug tracking-normal text-ink-200 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)]",
+            interactive && "outline-none focus-visible:ring-1 focus-visible:ring-ink-500",
+            cardClassName
+          )}
+        >
+          <span className="block font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-400">
+            {heading}
+          </span>
+          {children}
+        </div>
       </div>
     </span>
   );
@@ -121,15 +170,34 @@ function InfoBubble({
 export function ScoringInfoBubble({
   align = "right",
   className,
+  fit = false,
 }: {
   /** Which way the bubble EXTENDS from the ⓘ. "left" (the bubble's right
    *  edge sits under the icon) for an icon near a rail's right edge; "right"
    *  when the icon is at the left of a wide header with room beside it. */
   align?: Align;
   className?: string;
+  /** For a host that CLIPS (the Docking Station's shell is overflow-hidden
+   *  around a page panel, 2026-11-24): the bubble runs wider, so the long
+   *  scoring copy takes fewer lines, and is capped to the viewport's height
+   *  less the dock's chrome above the ⓘ, scrolling past that. It is then
+   *  `interactive` (see InfoBubble): the pointer can travel into it and the
+   *  keyboard can reach it, so the overflow can be scrolled; hidden or
+   *  dismissed, it still lets every click through to the rows beneath. */
+  fit?: boolean;
 }) {
   return (
-    <InfoBubble label="How engagement is scored and paid" heading="How X engagement is scored" align={align} className={className}>
+    <InfoBubble
+      label="How engagement is scored and paid"
+      heading="How X engagement is scored"
+      align={align}
+      className={className}
+      wrapperClassName={fit ? "w-[296px]" : undefined}
+      cardClassName={
+        fit ? "max-h-[calc(100vh-208px)] overflow-y-auto overscroll-contain" : undefined
+      }
+      interactive={fit}
+    >
       {/* 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md §3.5): a
           campaign is keyed by its HASHTAG and scored by the grind pull
           (src/lib/grind/scoring.ts) — the ticker-matching lines that used to

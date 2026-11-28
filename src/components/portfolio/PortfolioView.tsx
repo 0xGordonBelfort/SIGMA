@@ -34,6 +34,7 @@ import {
   invalidateLedgerBalance,
 } from "@/lib/ledger/useLedgerBalance";
 import { usePositions, invalidatePositions } from "@/lib/execution/usePositions";
+import { onPortfolioChanged } from "@/lib/portfolio/refresh";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
   PortfolioData,
@@ -201,6 +202,10 @@ export function PortfolioView({
   }>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadNonce, setLoadNonce] = useState(0);
+  // The holdings route could not read the stock chains (mainnet Solana /
+  // Base) this time: the rest of the page is real, but the stock leg is
+  // missing, and the headline must say so rather than omit it silently.
+  const [stocksUnavailable, setStocksUnavailable] = useState(false);
   // The collectibles leg fails ON ITS OWN. Its route answers 502 when the DAS
   // index or the Mint catalog read fails — a third-party index and an
   // ops-gated read, so the likeliest outage on the page. Folding it into the
@@ -221,7 +226,9 @@ export function PortfolioView({
     const get = (p: string) =>
       // No ?owner= — these are session-scoped now, covering every wallet on
       // the account so the on-chain legs and the ledger describe one subject.
-      fetch(`/api/portfolio/${p}`)
+      // no-store: a re-read after a buy must see the wallet as it is now,
+      // never a cached answer from before the fill.
+      fetch(`/api/portfolio/${p}`, { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null);
     void Promise.all([
@@ -246,6 +253,7 @@ export function PortfolioView({
         return;
       }
       setLoadFailed(false);
+      setStocksUnavailable(h?.stocksUnavailable === true);
       // Collectibles-only failure: commit the rest, keep the last collectibles
       // we showed (none on a first load), flag the slice. Under the demo
       // switch the sample collectibles stay on screen, so no error there.
@@ -266,6 +274,28 @@ export function PortfolioView({
       cancelled = true;
     };
   }, [wallet.ready, wallet.address, loadNonce, demo]);
+
+  // ── A BUY ELSEWHERE IS A REFRESH HERE ──
+  // A buy confirmed on another route lands while this page is usually open in
+  // ANOTHER tab. A buy surface should fire notifyPortfolioChanged() once the
+  // chain confirms it — same tab and, over a BroadcastChannel, every other
+  // tab — and the page answers the way its Refresh button does: drop the
+  // short caches, then re-read every leg, but not the wallet's SOL balance,
+  // which the button also re-reads. Nothing fires it today (the stock-row chips
+  // that did were removed 2026-11-25; see src/lib/portfolio/refresh.ts).
+  useEffect(() => {
+    const onChanged = () => {
+      setLoadNonce((n) => n + 1);
+      invalidateLedgerBalance();
+      void ledger.refresh();
+      invalidatePositions();
+      void positions.refresh();
+    };
+    return onPortfolioChanged(onChanged);
+    // ledger / positions are hook objects whose refresh() is what matters;
+    // re-subscribing when they re-render is harmless but needless.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Collectibles-only Retry: refetches just that leg and patches it in, so a
   // retry never re-reads (or re-risks) the legs that already loaded.
@@ -393,13 +423,33 @@ export function PortfolioView({
     () => tokens.reduce((s, t) => (t.unpriced ? s : s + t.valueUsd), 0),
     [tokens]
   );
-  const tokenChange = useMemo(() => {
-    if (tokensUsd === 0) return 0;
-    return (
-      tokens.reduce((s, t) => (t.unpriced ? s : s + t.valueUsd * t.change24hPct), 0) /
-      tokensUsd
+  // Priced rows whose 24h move is unknown (change24hUnknown — a stock whose
+  // venue reports none): in the value total, out of the weighted change, and
+  // counted so the KPI can say so.
+  const changeUnknownTokens = useMemo(
+    () => tokens.filter((t) => !t.unpriced && t.change24hUnknown).length,
+    [tokens]
+  );
+  const tokenChange = useMemo((): number | null => {
+    // Weighted over the rows whose 24h move is KNOWN. A priced row with no
+    // 24h figure is left out of both sides, so it neither drags the figure
+    // toward 0 nor claims a move nobody measured.
+    const base = tokens.reduce(
+      (s, t) => (t.unpriced || t.change24hUnknown ? s : s + t.valueUsd),
+      0
     );
-  }, [tokens, tokensUsd]);
+    // Priced holdings exist but NONE has a known move: the change is
+    // unknown, not "+0.0%" (formatPct renders null as an em dash).
+    if (base === 0 && tokens.some((t) => !t.unpriced && t.change24hUnknown)) return null;
+    if (base === 0) return 0;
+    return (
+      tokens.reduce(
+        (s, t) =>
+          t.unpriced || t.change24hUnknown ? s : s + t.valueUsd * t.change24hPct,
+        0
+      ) / base
+    );
+  }, [tokens]);
   // null = at least one LP position could not be valued (oracle down). Folding
   // it in as 0 would shorten net worth by the whole LP leg while the headline
   // still read like a complete figure — the same failure the liquid leg above
@@ -468,6 +518,9 @@ export function PortfolioView({
     // one case where the client's own oracle read succeeded and only the LP
     // route's did not.
     incomplete.push("the value of your LP positions, which couldn't be priced");
+  }
+  if (!unread && live && stocksUnavailable) {
+    incomplete.push("your stock holdings, which couldn't be loaded");
   }
   if (!unread && unpricedTokens > 0) {
     incomplete.push(
@@ -790,9 +843,16 @@ export function PortfolioView({
           sub={
             unread
               ? "\u2014"
-              : unpricedTokens > 0
-                ? `${formatPct(tokenChange)} · excl. ${unpricedTokens} unpriced`
-                : formatPct(tokenChange)
+              : [
+                  formatPct(tokenChange),
+                  unpricedTokens > 0 ? `excl. ${unpricedTokens} unpriced` : null,
+                  // Priced, but with no 24h move: in the value, not the %.
+                  changeUnknownTokens > 0 && tokenChange != null
+                    ? `${changeUnknownTokens} without 24h`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
           }
           subClass={unread ? "text-ink-400" : deltaColor(tokenChange)}
         />

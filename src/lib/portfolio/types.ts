@@ -49,6 +49,11 @@ export interface TokenHoldingVM {
    *  must render "—" and stay out of any total (which says it excludes them),
    *  never a confident $0 / +0.0%. Absent on every priced row. */
   unpriced?: true;
+  /** TRUE when the row IS priced but no 24h move is known (a tokenized
+   *  stock whose venue reports none). change24hPct is then a 0 PLACEHOLDER:
+   *  it renders "—" and stays out of the weighted 24h change — never a
+   *  confident +0.0%. */
+  change24hUnknown?: true;
 }
 
 /** A liquidity-provider position in a graduated AMM pool. */
