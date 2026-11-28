@@ -39,10 +39,18 @@ export const PERPS_TESTNET_FAUCET_URL: string | null =
 export const CIRCLE_TESTNET_FAUCET_URL = "https://faucet.circle.com/";
 
 /** Mainnet's PUBLIC info endpoint, for READ-ONLY market figures (the strip's
- *  oracle, 24h volume, open interest and funding). Nothing that signs, sends
+ *  oracle, 24h volume, open interest and funding; the market list's whole
+ *  universe; candles and the book for markets the test network does not
+ *  list). Nothing that signs, sends
  *  or could place an order may use this: execution stays on HL_ENDPOINTS,
  *  and the mainnet refusal above is unchanged. */
 export const HL_MAINNET_INFO_URL = "https://api.hyperliquid.xyz/info";
+
+/** Mainnet's PUBLIC market-data socket, under the same rule: read-only
+ *  subscriptions (candles, book, trades, quotes) for the markets the test
+ *  network does not list (hl/readNetwork.ts), so they still chart. It never
+ *  carries a signature, a wallet or an order. */
+export const HL_MAINNET_WS_URL = "wss://api.hyperliquid.xyz/ws";
 
 /** Region switch. DEFAULT BLOCKED (any unknown value too). Viewing markets is
  *  never gated.

@@ -1,7 +1,7 @@
 "use client";
 // Live read-only perps data: markets (polled), candles and the order book
 // (snapshot, then the WebSocket feed).
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Bar } from "@/features/max-ai/types";
 import {
   candleToBar,
@@ -18,6 +18,8 @@ import {
   type RawCandle,
 } from "./hl/client";
 import { subscribe } from "./hl/ws";
+import { noteTestnetCoins } from "./hl/readNetwork";
+import type { UniverseMarket } from "./hl/universe";
 
 export type LoadState = "loading" | "ready" | "error";
 
@@ -61,6 +63,9 @@ export function usePerpMarkets(pollMs = 5000) {
     const load = async () => {
       try {
         const m = await fetchMarkets(ctl.signal);
+        // Which markets the test network lists decides where every other
+        // market's chart and book are read from (readNetwork.ts).
+        noteTestnetCoins(m.map((x) => x.coin));
         setMarkets(m);
         setState("ready");
         const at = Date.now();
@@ -130,24 +135,39 @@ interface MainnetContextRead {
 }
 const MAINNET_POLL_MS = 5000;
 const NO_MAINNET_READ: MainnetContextRead = { byCoin: null, fetchedAt: null, failed: false };
-let mainnetRead: MainnetContextRead = NO_MAINNET_READ;
-const mainnetListeners = new Set<() => void>();
-let mainnetStop: (() => void) | null = null;
-function publishMainnetRead(next: MainnetContextRead) {
-  mainnetRead = next;
-  mainnetListeners.forEach((fn) => fn());
+
+// One poller per venue ("" = the main venue; "xyz" for xyz:NVDA and the
+// rest of that venue's markets), each started by its first reader and
+// stopped by its last.
+interface VenuePoll {
+  read: MainnetContextRead;
+  listeners: Set<() => void>;
+  stop: (() => void) | null;
 }
-function startMainnetPoll() {
+const venuePolls = new Map<string, VenuePoll>();
+function venuePoll(dex: string): VenuePoll {
+  let v = venuePolls.get(dex);
+  if (!v) {
+    v = { read: NO_MAINNET_READ, listeners: new Set(), stop: null };
+    venuePolls.set(dex, v);
+  }
+  return v;
+}
+function publishMainnetRead(v: VenuePoll, next: MainnetContextRead) {
+  v.read = next;
+  v.listeners.forEach((fn) => fn());
+}
+function startMainnetPoll(dex: string, v: VenuePoll) {
   const ctl = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const load = async () => {
     try {
-      const byCoin = await fetchMainnetMarketContext(ctl.signal);
+      const byCoin = await fetchMainnetMarketContext(ctl.signal, dex);
       if (ctl.signal.aborted) return;
-      publishMainnetRead({ byCoin, fetchedAt: Date.now(), failed: false });
+      publishMainnetRead(v, { byCoin, fetchedAt: Date.now(), failed: false });
     } catch {
       if (ctl.signal.aborted) return;
-      publishMainnetRead({ ...mainnetRead, failed: true });
+      publishMainnetRead(v, { ...v.read, failed: true });
     }
     if (!ctl.signal.aborted) timer = setTimeout(load, MAINNET_POLL_MS);
   };
@@ -157,32 +177,86 @@ function startMainnetPoll() {
     clearTimeout(timer);
   };
 }
-const subscribeMainnetRead = (onChange: () => void) => {
-  mainnetListeners.add(onChange);
-  if (mainnetListeners.size === 1 && !mainnetStop) mainnetStop = startMainnetPoll();
+const subscribeMainnetRead = (dex: string) => (onChange: () => void) => {
+  const v = venuePoll(dex);
+  v.listeners.add(onChange);
+  if (v.listeners.size === 1 && !v.stop) v.stop = startMainnetPoll(dex, v);
   return () => {
-    mainnetListeners.delete(onChange);
-    if (mainnetListeners.size === 0 && mainnetStop) {
-      mainnetStop();
-      mainnetStop = null;
+    v.listeners.delete(onChange);
+    if (v.listeners.size === 0 && v.stop) {
+      v.stop();
+      v.stop = null;
       // Nothing is polling: a reader mounted later starts from no read
       // rather than finding old figures and calling them current.
-      mainnetRead = NO_MAINNET_READ;
+      v.read = NO_MAINNET_READ;
     }
   };
 };
-const readMainnetRead = () => mainnetRead;
 const mainnetReadOnServer = () => NO_MAINNET_READ;
+const venueOf = (coin: string | null) => (coin && coin.includes(":") ? coin.slice(0, coin.indexOf(":")) : "");
 
 /** Mainnet's oracle, 24h volume, open interest and funding for `coin`,
- *  matched by coin name, from the public info endpoint (read-only). `ctx` is
+ *  matched by coin name, from the public info endpoint (read-only) — the
+ *  coin's own venue's reply for a builder-venue market ("xyz:NVDA"). `ctx` is
  *  null when mainnet has no such market or has never answered — the strip
  *  then prints "—", never a test-network figure. `stale` as useContextStale. */
 export function useMainnetMarketContext(coin: string | null) {
-  const read = useSyncExternalStore(subscribeMainnetRead, readMainnetRead, mainnetReadOnServer);
+  const dex = venueOf(coin);
+  const subscribeVenue = useMemo(() => subscribeMainnetRead(dex), [dex]);
+  const readVenue = useCallback(() => venuePoll(dex).read, [dex]);
+  const read = useSyncExternalStore(subscribeVenue, readVenue, mainnetReadOnServer);
   const stale = useContextStale(read.fetchedAt, read.failed);
   const ctx = coin && read.byCoin ? (read.byCoin.get(coin) ?? null) : null;
   return { ctx, stale, fetchedAt: read.fetchedAt };
+}
+
+// ── The whole universe, for the market list and search (read-only) ─────────
+// Every market mainnet lists on every venue, read through our own route so
+// one read serves every viewer (src/app/api/perps/universe). A failed refresh
+// keeps the last good list; `state` is "error" only when none has arrived.
+const UNIVERSE_POLL_MS = 20_000;
+
+export function usePerpUniverse() {
+  const [markets, setMarkets] = useState<UniverseMarket[]>([]);
+  const [state, setState] = useState<LoadState>("loading");
+  // Whether the reply carried any market cap (CoinGecko configured and
+  // answering): without one the list does not offer that order.
+  const [hasCaps, setHasCaps] = useState(false);
+  useEffect(() => {
+    const ctl = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let got = false;
+    let gotComplete = false;
+    const load = async () => {
+      try {
+        const res = await fetch("/api/perps/universe", { signal: ctl.signal });
+        if (!res.ok) throw new Error(`UNIVERSE_${res.status}`);
+        const body = (await res.json()) as { markets?: UniverseMarket[]; complete?: boolean };
+        if (!Array.isArray(body.markets) || body.markets.length === 0) throw new Error("UNIVERSE_EMPTY");
+        // A partial reply (a server instance that could not read some venue
+        // yet) never replaces a complete list already here. A reply without
+        // the flag (an older server) counts as complete.
+        const complete = body.complete !== false;
+        if (complete || !gotComplete) {
+          got = true;
+          gotComplete = complete;
+          setMarkets(body.markets);
+          setHasCaps(body.markets.some((m) => m.marketCap !== null));
+          setState("ready");
+        }
+      } catch {
+        if (ctl.signal.aborted) return;
+        if (!got) setState("error");
+      }
+      if (!ctl.signal.aborted) timer = setTimeout(load, UNIVERSE_POLL_MS);
+    };
+    load();
+    return () => {
+      ctl.abort();
+      clearTimeout(timer);
+    };
+  }, []);
+  return { markets, state, hasCaps };
 }
 
 const EMPTY_BARS: Bar[] = [];

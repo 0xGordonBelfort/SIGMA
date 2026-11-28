@@ -139,6 +139,7 @@ import {
 } from "./SidebarSection";
 import { MaxAiTopRow } from "./MaxAiAdvanced";
 import { PLACE_ORDER_GREEN } from "./columnTheme";
+import { tickerOf } from "./marketNames";
 import { QuickBuyButton, useQuickBuy } from "./QuickBuy";
 
 export interface TicketFields {
@@ -410,7 +411,7 @@ export function usePerpsAnalysis({
       // tick socket is down, so the price shown may be old.
       live: true,
       stale: !live.connected,
-      symbol: `${market.coin}-PERP`,
+      symbol: `${tickerOf(market.coin)}-PERP`,
     },
     analysis: { read, liquidation, macro, heat, volume },
   };
@@ -583,11 +584,18 @@ export function PerpsTicket({
   testnet,
   analysis,
   maxAiSubscribed = true,
+  tradable = true,
   titleAction,
   className,
 }: {
   testnet: Testnet;
   market: PerpMarket;
+  /** False for a market the test network does not list (a builder venue's
+   *  stock, or a coin only mainnet carries): the Place Order slot holds a
+   *  closed "Mainnet only", no size chip sends, and the leverage slider sends
+   *  nothing — the ticket behaves exactly as with execution off. Everything
+   *  else (fields, checks, Max AI) works as on any market. */
+  tradable?: boolean;
   ticket: TicketFields;
   onTicket: (t: TicketFields) => void;
   /** From usePerpsAnalysis, called once by the column. The ticket reads the
@@ -630,8 +638,9 @@ export function PerpsTicket({
   // 2026-11-22) — and otherwise Place Order stays, disabled. Once the
   // approvals are signed the slot is Place Order again. Nothing else changes, and no caption is added.
   const tester = testnet.tester;
-  const gate =
-    tester == null
+  const gate = !tradable
+    ? ({ label: "Mainnet only", run: null } as const)
+    : tester == null
       ? null
       : tester.status === "needs-sign-in"
         ? ({ label: "Sign in", run: "sign-in" } as const)
@@ -644,6 +653,12 @@ export function PerpsTicket({
             : tester.status === "enabling"
               ? ({ label: "Activating…", run: null } as const)
               : null;
+  // A market that cannot be traded here: the slider runs as with execution
+  // off (it moves and is remembered, and never asks or sets the account).
+  const sliderTestnet = useMemo(
+    () => (tradable ? testnet : { ...testnet, state: { ...testnet.state, enabled: false } }),
+    [tradable, testnet]
+  );
   // Its own lock: one press asks the wallet once.
   const gateLock = useRef(false);
   // "Deposit" opens the Deposit sheet; the wallet is asked from there.
@@ -685,7 +700,7 @@ export function PerpsTicket({
     if (notice) setResult(null);
   }
   const line = result ?? (notice ? { ok: false, text: notice } : null);
-  const canSend = exec.enabled && !exec.halted;
+  const canSend = tradable && exec.enabled && !exec.halted;
   const set = (patch: Partial<TicketFields>) => onTicket({ ...ticket, ...patch });
   const { draft, check } = analysis;
   // What Hyperliquid would actually accept: 5 significant figures and at most
@@ -812,7 +827,7 @@ export function PerpsTicket({
       <div className="flex items-center justify-between gap-2">
         <h2 className={cn(SECTION_TITLE, "lg:[@media(max-height:860px)]:leading-4")}>Order ticket</h2>
         <span className="ml-auto truncate text-[11px] font-semibold tabular-nums text-[#8b938b]">
-          Up to {market.maxLeverage}× · {market.coin}-PERP
+          Up to {market.maxLeverage}× · {tickerOf(market.coin)}-PERP
         </span>
         {/* The only door to Cancel, "Cancel all and halt" and Resume now that
             the balance button is gone from the tab's top strip. It opens a
@@ -964,7 +979,7 @@ export function PerpsTicket({
           and pushes nothing, so no row is added above Place Order whatever
           the checks find. A non-subscriber, and Max AI off, get none. */}
       <div className="relative mt-2 lg:[@media(max-height:860px)]:mt-1">
-        <LeverageSlider coin={market.coin} maxLeverage={market.maxLeverage} testnet={testnet} />
+        <LeverageSlider coin={market.coin} maxLeverage={market.maxLeverage} testnet={sliderTestnet} />
         {hasNotice && <NoticeChip result={check} />}
       </div>
 

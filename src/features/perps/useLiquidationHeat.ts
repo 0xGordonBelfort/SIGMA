@@ -37,8 +37,10 @@ import {
 } from "@/features/max-ai/core/analysisTypes";
 import type { MarginTier } from "@/features/max-ai/core/liquidation";
 import { HEAT_CANDLES, buildLiquidationHeat } from "@/features/max-ai/core/liquidationHeat";
-import { fetchCandles, fetchMarginTiers, type PerpMarket } from "./hl/client";
+import { fetchCandles, fetchMarginTiersByKey, marginTiersKey, type PerpMarket } from "./hl/client";
 import { useMarketContextStale } from "./hooks";
+import { readsFromMainnet } from "./hl/readNetwork";
+import { tickerOf } from "./marketNames";
 
 // ── The selected range and exchange ──────────────────────────────────────────
 // A tiny external store over localStorage per choice, so the card can be
@@ -94,6 +96,7 @@ const exchangeStore = choiceStore<LiqExchange>("maxai:liq-exchange", "all", isEx
 
 // ── The outside source ───────────────────────────────────────────────────────
 const ESTIMATE_LABEL = "Sigma model · test-network data";
+const MAINNET_ESTIMATE_LABEL = "Sigma model · mainnet data";
 /** Sigma's estimate with nothing to explain: no market yet. */
 const PLAIN_ESTIMATE: LiqSource = { kind: "estimate", network: "testnet", label: ESTIMATE_LABEL, fallbackReason: null };
 /** While the first answer for a selection is on its way. No picture is shown
@@ -336,11 +339,11 @@ async function askRoute(coin: string, exchange: LiqExchange, range: LiqRange, si
 // Same policy as useLiquidationMap (venue configuration: one request per table
 // for the life of the page, a failure evicted so a retry asks again). Kept as
 // this hook's own cache because that file's is private to it.
-const tiersCache = new Map<number, Promise<MarginTier[]>>();
-function loadTiers(id: number): Promise<MarginTier[]> {
+const tiersCache = new Map<string, Promise<MarginTier[]>>();
+function loadTiers(id: string): Promise<MarginTier[]> {
   let p = tiersCache.get(id);
   if (!p) {
-    p = fetchMarginTiers(id);
+    p = fetchMarginTiersByKey(id);
     p.catch(() => tiersCache.delete(id));
     tiersCache.set(id, p);
   }
@@ -382,7 +385,28 @@ interface Snapshot {
   openInterest: number;
 }
 
+/** Sigma's estimate for a market only mainnet lists (a builder venue's stock,
+ *  say) is built on MAINNET's candles and context (hl/readNetwork.ts), so it
+ *  says so: same wording, the network named truly. A source from the outside
+ *  provider is left as it came. */
 export function useLiquidationHeat(
+  market: PerpMarket | null,
+  opts?: Parameters<typeof useLiquidationHeatOnNetwork>[1]
+): ReturnType<typeof useLiquidationHeatOnNetwork> {
+  const r = useLiquidationHeatOnNetwork(market, opts);
+  const onMainnet = market !== null && readsFromMainnet(market.coin);
+  const source = r.source;
+  const fixed = useMemo<LiqSource>(
+    () =>
+      onMainnet && source.kind === "estimate" && source.network === "testnet"
+        ? { ...source, network: "mainnet", label: source.label === ESTIMATE_LABEL ? MAINNET_ESTIMATE_LABEL : source.label }
+        : source,
+    [onMainnet, source]
+  );
+  return fixed === source ? r : { ...r, source: fixed };
+}
+
+function useLiquidationHeatOnNetwork(
   market: PerpMarket | null,
   opts?: {
     /** Allow `heat` to be CoinGlass's map when CoinGlass serves the
@@ -507,9 +531,10 @@ export function useLiquidationHeat(
   const contextStale = useMarketContextStale();
   const modelStale = (mine !== null && mine.stale) || contextStale;
 
-  const tableId = market?.marginTableId ?? null;
+  // Keyed by network and venue as well as id (marginTiersKey).
+  const tableId = market ? marginTiersKey(market) : null;
   // `tiers: null` = the request for that id failed, retries included.
-  const [loaded, setLoaded] = useState<{ id: number; tiers: MarginTier[] | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ id: string; tiers: MarginTier[] | null } | null>(null);
   useEffect(() => {
     if (tableId === null) return;
     let live = true;
@@ -744,7 +769,7 @@ export function useLiquidationHeat(
       ...base,
       heat,
       state: localState,
-      source: estimateBecause(`CoinGlass was not asked: ${coin} is not a plain coin symbol`),
+      source: estimateBecause(`CoinGlass was not asked: ${tickerOf(coin)} is not a plain coin symbol`),
       extras: null,
       ...asEstimate(),
     };

@@ -369,6 +369,9 @@ export interface TopBarSlots {
    *  Pools view filters pools, not coins and users). Absent = the bar's
    *  default global copy. */
   searchPlaceholder?: string;
+  /** Enter in the field, for a page that rebinds it (live Perps opens its
+   *  best match). Absent on a rebound field = Enter does nothing. */
+  onSearchSubmit?: (value: string) => void;
   searchInputRef?: Ref<HTMLInputElement>;
   onBack?: () => void;
   watchlist?: TopBarWatchlist;
@@ -731,7 +734,9 @@ export function ShellTopBar({
         // Unwired pages: Enter routes to the global /search (the old
         // CommunitiesTopBar behavior, upgraded to carry the query).
         onSearchSubmit={
-          slots?.onSearchChange
+          slots?.onSearchSubmit
+            ? slots.onSearchSubmit
+            : slots?.onSearchChange
             ? undefined
             : (q) =>
                 router.push(
