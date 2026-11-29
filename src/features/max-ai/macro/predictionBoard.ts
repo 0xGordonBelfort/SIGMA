@@ -1305,8 +1305,8 @@ export interface VenueScan {
   partial: boolean;
   /** Some listing, or a later page of one, did not answer. */
   unanswered?: boolean;
-  /** A healthy listing stopped at its page cap: markets resolving after this
-   *  moment (epoch ms) may not have been read. Polymarket lists by end date,
+  /** A healthy listing stopped at its page cap: markets resolving at or
+   *  after this moment (epoch ms) may not have been read. Polymarket lists by end date,
    *  ascending, so it is the last event read; Kalshi's order is not, so it is
    *  the scan's own time (anything may be missing). Null: nothing capped. */
   cappedFrom?: number | null;
@@ -1970,7 +1970,10 @@ async function assemble(ctx: Ctx, coin: string, tf: ConfidenceTf): Promise<Predi
   // listing that stopped at its page cap hides only what resolves after its
   // last event, which matters only when this horizon reaches that far.
   const horizonEnd = now + TF_HORIZON[tf].maxMs;
-  const notAllRead = (v: VenueScan | null | undefined) => !v || v.unanswered === true || (v.cappedFrom != null && v.cappedFrom < horizonEnd);
+  // (A scan cached by an older build, without `unanswered`, falls back to
+  // `partial`.)
+  const notAllRead = (v: VenueScan | null | undefined) =>
+    !v || (v.unanswered ?? v.partial) === true || (v.cappedFrom != null && v.cappedFrom <= horizonEnd);
   const unread = notAllRead(polyR.value) || polyQ.failed || mids === null || (kalR !== null && (notAllRead(kalR.value) || kalQ.failed));
 
   const discoveredAt = Math.min(polyR.value?.at ?? now, kalR?.value?.at ?? now);

@@ -43,6 +43,13 @@ export interface BoardRead {
   /** What the score reads (see boardView). */
   scoreBoard: PredictionBoard | null;
   state: BoardState;
+  /** True until the first answer for this coin and timeframe: the only time
+   *  the wheel waits for the board (a later re-read never brings its loader
+   *  back). */
+  firstRead: boolean;
+  /** The server's clock minus this browser's: the strip's countdowns use it,
+   *  so a row the score still reads never says "closed". */
+  serverOffsetMs: number;
 }
 
 const isBoard = (v: unknown): v is PredictionBoard =>
@@ -52,7 +59,7 @@ const isBoard = (v: unknown): v is PredictionBoard =>
   typeof (v as PredictionBoard).coin === "string" &&
   typeof (v as PredictionBoard).tf === "string";
 
-const LOADING: BoardRead = { board: null, scoreBoard: null, state: "loading" };
+const LOADING: BoardRead = { board: null, scoreBoard: null, state: "loading", firstRead: true, serverOffsetMs: 0 };
 
 export function usePredictionBoard(coin: string | null, tf: ConfidenceTf): BoardRead {
   const key = coin ? `${coin}|${tf}` : null;
@@ -77,6 +84,7 @@ export function usePredictionBoard(coin: string | null, tf: ConfidenceTf): Board
       const end = () => req.abort();
       ctl.signal.addEventListener("abort", end);
       const killer = setTimeout(end, FETCH_TIMEOUT_MS);
+      const sentAt = Date.now();
       let body: unknown = null;
       try {
         const res = await fetch(`/api/max-ai/predictions?coin=${encodeURIComponent(coin)}&tf=${encodeURIComponent(tf)}`, {
@@ -92,7 +100,7 @@ export function usePredictionBoard(coin: string | null, tf: ConfidenceTf): Board
       }
       if (ctl.signal.aborted) return;
       const answer: BoardAnswer =
-        isBoard(body) && body.coin === coin && body.tf === tf ? { kind: "board", board: body } : { kind: "failed" };
+        isBoard(body) && body.coin === coin && body.tf === tf ? { kind: "board", board: body, sentAt } : { kind: "failed" };
       const now = Date.now();
       const step = boardStep(loop, answer, now);
       loop = step.loop;
@@ -119,5 +127,8 @@ export function usePredictionBoard(coin: string | null, tf: ConfidenceTf): Board
   }, [nextAt, clock]);
   // Memoised, so the score's read is recomputed only when what it reads
   // changes, not on every render.
-  return useMemo(() => (mine ? boardView(mine, now) : LOADING), [mine, now]);
+  return useMemo(
+    () => (mine ? { ...boardView(mine, now), firstRead: mine.state === "loading", serverOffsetMs: mine.skewMs } : LOADING),
+    [mine, now]
+  );
 }

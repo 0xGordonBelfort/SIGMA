@@ -103,6 +103,7 @@ export function PredictionBoardStrip({
   board,
   state,
   tfLabel,
+  serverOffsetMs = 0,
   className,
 }: {
   /** The board for the traded coin and the Confidence timeframe; null until
@@ -111,6 +112,10 @@ export function PredictionBoardStrip({
   state: "loading" | "ready" | "error";
   /** The timeframe's toggle label ("5M", "1D"), for the empty line. */
   tfLabel: string;
+  /** The server's clock minus this browser's (usePredictionBoard): the rows'
+   *  countdowns run on the server's clock, the one the board is trimmed on,
+   *  so a row that is shown never says "closed". */
+  serverOffsetMs?: number;
   className?: string;
 }) {
   const now = useSyncExternalStore(subscribeClock, clockNow, clockOnServer);
@@ -158,7 +163,7 @@ export function PredictionBoardStrip({
       ) : (
         <ul className="mt-0.5 animate-sigma-overlay-in divide-y divide-[#232723]">
           {markets.map((m) => (
-            <BoardRow key={m.id} m={m} now={now} />
+            <BoardRow key={m.id} m={m} now={now === null ? null : now + serverOffsetMs} />
           ))}
         </ul>
       )}

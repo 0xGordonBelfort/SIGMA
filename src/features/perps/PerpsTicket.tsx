@@ -272,7 +272,7 @@ export interface PerpsAnalysis {
   timeframe: ConfidenceTf;
   /** The prediction-market board the read used, for the Signals card's
    *  Prediction markets block. */
-  predictions: { board: PredictionBoard | null; state: BoardState };
+  predictions: { board: PredictionBoard | null; state: BoardState; serverOffsetMs?: number };
 }
 
 /** Owns the draft and all derived analysis for the ticket. Call it ONCE per
@@ -458,7 +458,9 @@ export function usePerpsAnalysis({
     confidenceRead,
     timeframe,
     predictions: board,
-    readPending: barsLoading || liquidation.state === "loading" || macro.state === "loading" || board.state === "loading",
+    // The board's FIRST read only: a later re-read (every market of a board
+    // having left) never brings the wheel's loader back.
+    readPending: barsLoading || liquidation.state === "loading" || macro.state === "loading" || board.firstRead,
     draft,
     check,
     chart: {

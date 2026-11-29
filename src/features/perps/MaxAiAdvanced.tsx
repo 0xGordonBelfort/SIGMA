@@ -1259,6 +1259,7 @@ export function MaxAiSections({
         <PredictionBoardStrip
           board={analysis.predictions.board}
           state={analysis.predictions.state}
+          serverOffsetMs={analysis.predictions.serverOffsetMs}
           tfLabel={TF_LABEL[analysis.timeframe]}
         />
       </AreaSection>

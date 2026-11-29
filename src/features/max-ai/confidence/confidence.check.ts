@@ -28,6 +28,7 @@ import {
   boardStep,
   boardStrength,
   boardView,
+  estimateSkew,
   nextBoardChange,
   openPart,
   type BoardLoop,
@@ -703,6 +704,27 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
   const behind = boardStep(NEW_BOARD_LOOP, { kind: "board", board: { ...board, servedAt: T + 120_000 } }, T);
   const behindView = boardView(behind.held!, T + 1_000);
   check("clock: with the browser two minutes behind, the window the server saw close is gone", behindView.board?.markets.every((m) => m.id !== "closing") === true, `${behindView.board?.markets.map((m) => m.id).join(",")}`);
+  // The offset is estimated from the round trip: a slow answer (downlink, a
+  // stalled body) is never read as the server's clock running behind.
+  check(
+    "clock: a correct clock reads 0 whatever the round trip (0.3 s, 3 s, a 15 s stall); a clock 2 minutes ahead reads about −2 minutes",
+    estimateSkew(T + 100, T, T + 300) === 0 &&
+      estimateSkew(T + 100, T, T + 3_100) === 0 &&
+      estimateSkew(T + 100, T, T + 15_100) === 0 &&
+      Math.abs(estimateSkew(T + 200, T + 120_000, T + 120_400) - -120_000) < 1_000,
+    `${estimateSkew(T + 200, T + 120_000, T + 120_400)}`
+  );
+  const slowArrival = boardStep(
+    NEW_BOARD_LOOP,
+    { kind: "board", board: { ...board, markets: [mkt("leaving", T + 30_000, 1, 1), ...board.markets.slice(1)], servedAt: T + 29_950 }, sentAt: T + 29_900 },
+    T + 33_000
+  );
+  const slowView = boardView(slowArrival.held!, T + 33_000);
+  check(
+    "clock: a market that left during a 3 s downlink is gone on arrival (never kept for the downlink) and the next ask comes at once",
+    slowView.board?.markets.every((m) => m.id !== "leaving") === true && slowArrival.nextMs === 1_500,
+    `${slowView.board?.markets.map((m) => m.id).join(",")} next ${slowArrival.nextMs}`
+  );
   // A 1H board does not read a window closing within its 15-minute floor:
   // the kept board loses it when it crosses the floor, as the server would.
   const hourBoard: PredictionBoard = { ...board, tf: "1h", markets: [mkt("w", T + 30 * 60_000, 1, 1), mkt("x", T + 3 * 3_600_000, -1, 1)] };

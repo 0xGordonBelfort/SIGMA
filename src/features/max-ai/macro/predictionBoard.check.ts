@@ -453,6 +453,8 @@ interface VenueOpts {
   /** The two big Polymarket listings (crypto, equities) do not answer; the
    *  up/down bands do. */
   bigListingsDown?: boolean;
+  /** The crypto listing's second page does not answer. */
+  cryptoPage2Down?: boolean;
   clobDown?: boolean;
   /** The crypto listing answers a next_cursor for ever. */
   endlessCrypto?: boolean;
@@ -464,6 +466,7 @@ function venueHandler(o: VenueOpts = {}): Handler {
       const tags = url.searchParams.getAll("tag_id").map(Number);
       const after = url.searchParams.get("after_cursor");
       if (o.bigListingsDown && (tags.includes(POLY_TAGS.crypto) || tags.includes(POLY_TAGS.equities))) return new Response("busy", { status: 503 });
+      if (o.cryptoPage2Down && tags.includes(POLY_TAGS.crypto) && after === "page2") return new Response("busy", { status: 503 });
       if (tags.includes(POLY_TAGS.crypto)) {
         if (o.endlessCrypto) return json({ events: [btcLadder], next_cursor: `c${Number(after?.slice(1) ?? 0) + 1}` });
         return json(after === "page2" ? { events: [touchEvent, ethLadder], next_cursor: null } : { events: [btcLadder, rangeEvent], next_cursor: "page2" });
@@ -1462,6 +1465,21 @@ async function main() {
     `5m ${capped5m.unread}, 1w ${capped1w.unread}`
   );
   check("every board says when the server sent it (its clock), so the page trims on the server's time", capped5m.servedAt === NOW, String(capped5m.servedAt));
+  // A listing whose later page did not answer is not a cap: anything may be
+  // missing, so even a 5M board is not fully read.
+  const page2 = await boardFor("BTC", "5m", { cryptoPage2Down: true });
+  check("a listing whose second page did not answer makes even a 5M board 'unread'", page2.unread === true && page2.errors.includes(BOARD_ERRORS.polyPart), `${page2.unread} ${JSON.stringify(page2.errors)}`);
+  // A capped Kalshi series (switched on, through the fake only) may hide
+  // anything: Kalshi does not list by close time.
+  let kPage = 0;
+  const endlessKalshi: Handler = (url) => {
+    const series = url.searchParams.get("series_ticker");
+    if (series === "KXBTCD") return json({ markets: [K_BTCD_A], cursor: `kpage${++kPage}` });
+    if (series) return json({ markets: [], cursor: "" });
+    return json({ markets: [], cursor: "" });
+  };
+  const kCapped = await boardFor("BTC", "5m", { kalshi: endlessKalshi }, undefined, { MAX_AI_KALSHI: "on" });
+  check("a Kalshi series stopped at its page cap makes even a 5M board 'unread'", kCapped.unread === true && kCapped.scanned.kalshi > 0, `${kCapped.unread} kalshi ${kCapped.scanned.kalshi}`);
 
   // Part of Polymarket's listings not answering is not an empty horizon: the
   // 1W board depends on the big listings alone.
@@ -1590,7 +1608,7 @@ async function main() {
   const slow = await getPredictionBoard("BTC", "1h", { fetch: hang, now: () => NOW, env: {}, log: quiet, waitMs: 40 });
   check(
     "a venue that never answers: an empty board saying it is still being read (pending, so the client asks again within seconds), without waiting for it",
-    slow.errors[0] === BOARD_ERRORS.slow && slow.markets.length === 0 && slow.pending === true && slow.unread === undefined && Date.now() - t0 < 2_000,
+    slow.errors[0] === BOARD_ERRORS.slow && slow.markets.length === 0 && slow.pending === true && slow.unread === undefined && slow.servedAt === NOW && Date.now() - t0 < 2_000,
     `${Date.now() - t0} ms, ${JSON.stringify(slow.errors)}`
   );
   const probes: string[] = [];
@@ -1598,7 +1616,7 @@ async function main() {
   const badTf = await getPredictionBoard("BTC", "2h" as ConfidenceTf, { fetch: fakeFetch(venueHandler(), probes), now: () => NOW, env: {} });
   check(
     "bad input never reaches a venue: an empty board with one plain line",
-    probes.length === 0 && badCoin.errors[0] === BOARD_ERRORS.input && badTf.errors[0] === BOARD_ERRORS.input && badTf.tf === "1h",
+    probes.length === 0 && badCoin.errors[0] === BOARD_ERRORS.input && badTf.errors[0] === BOARD_ERRORS.input && badTf.tf === "1h" && badCoin.servedAt === NOW,
     `${probes.length} requests`
   );
   check(

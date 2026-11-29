@@ -100,15 +100,33 @@ export interface BoardLoop {
 
 export const NEW_BOARD_LOOP: BoardLoop = { good: null, goodAt: 0, fails: 0, pendings: 0, reported: false, skewMs: 0, reaskedFor: -Infinity };
 
-/** One answer of the poll: a board (good, failed or still being read), or
- *  nothing usable (no reply, a timeout, a wrong shape). */
-export type BoardAnswer = { kind: "board"; board: PredictionBoard } | { kind: "failed" };
+/** One answer of the poll: a board (good, failed or still being read), with
+ *  when its request left (the client's clock), or nothing usable (no reply, a
+ *  timeout, a wrong shape). */
+export type BoardAnswer = { kind: "board"; board: PredictionBoard; sentAt?: number } | { kind: "failed" };
+
+/** A clock this close to the server's is the server's, for this purpose:
+ *  markets close on whole minutes. */
+export const SKEW_TOLERANCE_MS = 1_000;
+
+/** The server's clock minus the client's, from one answer: the board was
+ *  stamped somewhere between the request leaving (`sentAt`) and the answer
+ *  arriving (`arrivedAt`), so the best estimate is the midpoint, and any
+ *  reading inside half the round trip (plus SKEW_TOLERANCE_MS) is no
+ *  evidence of a wrong clock at all: 0. Downlink, a stalled body or a busy
+ *  page then never pass for the server's clock running behind. */
+export function estimateSkew(servedAt: number, sentAt: number, arrivedAt: number): number {
+  const rtt = Math.max(0, arrivedAt - sentAt);
+  const offset = servedAt - (sentAt + arrivedAt) / 2;
+  return Math.abs(offset) <= rtt / 2 + SKEW_TOLERANCE_MS ? 0 : offset;
+}
 
 /** The poll's next state after one answer, what to hold (null: keep what is
  *  held), and how long until the next ask. `now` is the client's clock. */
 export function boardStep(loop: BoardLoop, answer: BoardAnswer, now: number): { loop: BoardLoop; held: HeldBoard | null; nextMs: number } {
   const b = answer.kind === "board" ? answer.board : null;
-  const skewMs = b && Number.isFinite(b.servedAt) ? (b.servedAt as number) - now : loop.skewMs;
+  const sentAt = answer.kind === "board" && Number.isFinite(answer.sentAt) ? (answer.sentAt as number) : now;
+  const skewMs = b && Number.isFinite(b.servedAt) ? estimateSkew(b.servedAt as number, sentAt, now) : loop.skewMs;
   if (b?.pending && loop.pendings < BOARD_PENDING_TRIES) {
     // Still being read on the server: what is shown stays. Only with nothing
     // shown yet and no failure reported is it (still) "loading".
