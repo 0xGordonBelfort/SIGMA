@@ -89,8 +89,8 @@ Code: `confidenceFor` and `readMarket` in `src/features/max-ai/core/marketRead.t
 - **Every Sigma liquidation estimate is sized on the real market's open interest** (mainnet, read-only): the score's map, the Liquidation levels card and the chart's bands, so every dollar figure on screen is on one basis.
   - Without that, a coin traded on the test network has test-network open interest (about $3.5M on BTC, against about $2B on the real market). The founder's dollar thresholds would never trip, and the card sat beside a header strip that already shows the real market's open interest.
   - Prices and candles stay the market's own, so every level sits on the chart's axis.
-  - Until that read has answered, the estimate waits ("loading"). It is never sized on test-network open interest for a moment and then jumps. A read that hasn't answered in 7 s counts as failed, so the wait is bounded (and ends before the wheel's 8 s loader cap): the estimate then falls back to the market's own open interest.
-  - The Liquidation levels card marks the estimate stale when any of its inputs stands on a kept read: the candles, the mark (the test network's market context) or, once it has answered, the real market's open-interest read.
+  - Until that read has answered, the estimate waits ("loading") rather than showing test-network scale. The wait is bounded: if the first read has not answered in 7 s (before the wheel's 8 s loader cap), it counts as failed and the estimate falls back to the market's own open interest. That request still runs (up to 25 s), and if it lands, the estimate moves to the real market's scale then.
+  - The Liquidation levels card marks the estimate stale when any of its inputs stands on a kept read: the candles; the mark, which is the test network's market context for a market traded there (a market only mainnet lists takes its mark from mainnet's read); or, once it has answered, the real market's open-interest read.
 
 ### Fear and Greed (V-shaped, never alone) — `confidence/fearGreed.ts`
 - **The V:** at 50 it contributes nothing.
@@ -120,7 +120,7 @@ The pattern signal is the sum of three parts, held to ±1:
    - **fast, the minimum height and the zone's padding:** in the ATR as the impulse ended;
    - **strong:** the strongest the trend has read in the impulse's direction at any close since the impulse ended.
 
-   So a pullback can never push the zone deeper while price retraces into it. The one change it can make is shallower, and once: a 0.5 – 0.786 zone lifts to 0.5 or 0.382 at the first close where the trend reads strong, usually when the impulse's top is confirmed as a swing a few candles into the pullback. The zones:
+   So a pullback can never push the zone deeper while price retraces into it. The one change it can make is shallower, and once: a high-volume 0.5 – 0.786 zone (no strong trend yet) lifts to 0.5, or to 0.382 when the leg was fast, at the first close where the trend reads strong. That is usually when the impulse's top is confirmed as a swing a few candles into the pullback. The zones:
    - a strong, fast, high-volume trend: **0.382**;
    - a strong trend on heavy volume: **0.5**;
    - medium volume: **0.5 – 0.618 – 0.786**;
@@ -151,11 +151,13 @@ The pattern signal is the sum of three parts, held to ±1:
     - In the last stretch before expiry there is none either: when the move left (daily volatility × √days) is under 1% of price (`STRIKE_MIN_SIGMA`), roughly the last six hours at 2% a day. There, the few seconds between the spot read and the odds read would decide the reading, not the market.
   - range and touch markets are not read in this baseline.
 - **Reading it on the page** (`usePredictionBoard.ts`):
-  - the rules are pure and self-checked (`confidence/board.ts`: `boardStep`, `boardView`);
-  - polled once a minute, and again just after a market on the board closes; a failed or hung refresh (20 s) is tried again after 5 s, then 15 s;
+  - the rules are pure and self-checked (`confidence/board.ts`: `boardStep`, `boardView`, `nextBoardChange`);
+  - a market is shown and read only while the server would still list it: open, and no nearer than the timeframe's horizon floor (a 1H board drops a window 15 minutes before it closes). This is judged on the **server's clock** (each board carries `servedAt`), so a browser clock set wrong neither hides live markets nor keeps dead ones. A timer trims the board at the moment a market leaves;
+  - polled once a minute, and again 1.5 s after a market leaves the board. A market that left while the answer was on its way brings the next ask forward once. A failed or hung refresh (20 s) is tried again after 5 s, then 15 s;
+  - when every market of a good board has left, that is a re-read in progress ("loading" for the second or two until the next board), never "no market resolves";
   - a board the server was still reading (`pending`) is asked for again within seconds, up to three times. It counts as loading only while nothing has been shown or failed for that coin and timeframe, so it never turns an error back into "loading". Still pending after the tries, it says "still being read", never "not connected";
-  - through failed refreshes, the strip keeps the last good board, marked stale, for 15 minutes. The score reads it for only 5 minutes. Neither shows nor reads a market from the moment it closes (a timer trims the board right then);
-  - an empty board counts as "odds could not be read" (`unread`) when a venue, part of its listings or its odds didn't answer, or when spot didn't (no strike can be read without it). A note about candles alone never makes it so.
+  - through failed refreshes, the strip keeps the last good board, marked stale, for 15 minutes. The score reads it for only 5 minutes;
+  - an empty board counts as "odds could not be read" (`unread`) when a venue or its odds didn't answer, when a listing (or a later page of one) didn't answer, or when spot didn't (no strike can be read without it). A healthy listing that stopped at its page cap counts only when the board's horizon reaches past the last event it read. A note about candles alone never makes it so.
 
 ### Volume — `confidence/volume.ts`
 - **A volume extreme** (the last closed candle at 2.5× its 50-candle average) is a **trend-shift warning**, scored ±0.7 against the leg that led into it.

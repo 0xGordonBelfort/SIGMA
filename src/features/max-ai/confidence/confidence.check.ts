@@ -668,7 +668,7 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
     `${soon.nextMs} / ${minute.nextMs}`
   );
   // What each side sees through a failed refresh.
-  const keptH: HeldBoard = { good: board, goodAt: T, answered: failedBoard, state: "error" };
+  const keptH: HeldBoard = { good: board, goodAt: T, answered: failedBoard, state: "error", skewMs: 0 };
   const at4 = boardView(keptH, T + 240_000 - 1);
   check(
     "view: within 5 minutes of a failed refresh both the strip and the score read the kept board, marked stale, its closed window gone",
@@ -687,8 +687,40 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
     nextBoardChange(keptH, T) === T + 60_000 && nextBoardChange(late, T) === T + BOARD_SCORE_KEEP_MS && nextBoardChange(late, T + BOARD_SCORE_KEEP_MS) === T + BOARD_KEEP_MS,
     `${nextBoardChange(keptH, T)}`
   );
-  const readyClosed = boardView({ good: board, goodAt: T, answered: null, state: "ready" }, T + 3_600_000);
-  check("view: a good board whose markets have all closed reads as nothing open now (never the closed odds)", readyClosed.board?.markets.length === 0 && readyClosed.scoreBoard?.strength === null, "");
+  const readyClosed = boardView({ good: board, goodAt: T, answered: null, state: "ready", skewMs: 0 }, T + 3_600_000);
+  check(
+    "view: a good board whose markets have all left reads as a re-read in progress (loading), never 'no market resolves' and never the closed odds",
+    readyClosed.state === "loading" && readyClosed.board === null && readyClosed.scoreBoard === null,
+    readyClosed.state
+  );
+  const readyEmpty = boardView({ good: { ...board, markets: [] }, goodAt: T, answered: null, state: "ready", skewMs: 0 }, T + 3_600_000);
+  check("view: a board served with no market at all is an empty horizon, as served", readyEmpty.state === "ready" && readyEmpty.board?.markets.length === 0, readyEmpty.state);
+  // On the SERVER's clock: a browser clock running an hour ahead trims
+  // nothing the server still lists; one running behind keeps nothing dead.
+  const ahead = boardStep(NEW_BOARD_LOOP, { kind: "board", board: { ...board, servedAt: T } }, T + 3_600_000);
+  const aheadView = boardView(ahead.held!, T + 3_600_000 + 1_000);
+  check("clock: with the browser an hour ahead, the board as served is shown in full", aheadView.state === "ready" && aheadView.board?.markets.length === 3, `${aheadView.state} ${aheadView.board?.markets.length}`);
+  const behind = boardStep(NEW_BOARD_LOOP, { kind: "board", board: { ...board, servedAt: T + 120_000 } }, T);
+  const behindView = boardView(behind.held!, T + 1_000);
+  check("clock: with the browser two minutes behind, the window the server saw close is gone", behindView.board?.markets.every((m) => m.id !== "closing") === true, `${behindView.board?.markets.map((m) => m.id).join(",")}`);
+  // A 1H board does not read a window closing within its 15-minute floor:
+  // the kept board loses it when it crosses the floor, as the server would.
+  const hourBoard: PredictionBoard = { ...board, tf: "1h", markets: [mkt("w", T + 30 * 60_000, 1, 1), mkt("x", T + 3 * 3_600_000, -1, 1)] };
+  const floor = boardView({ good: hourBoard, goodAt: T, answered: null, state: "ready", skewMs: 0 }, T + 16 * 60_000);
+  check(
+    "view: a market crossing the timeframe's horizon floor leaves the board at that moment (1H: 15 minutes before its close)",
+    floor.board?.markets.map((m) => m.id).join(",") === "x" && nextBoardChange({ good: hourBoard, goodAt: T, answered: null, state: "ready", skewMs: 0 }, T) === T + 15 * 60_000,
+    `${floor.board?.markets.map((m) => m.id).join(",")}`
+  );
+  // A market that left while the answer was on its way brings the next ask
+  // forward, once per leaving, whatever the clocks say.
+  const inFlight = boardStep(NEW_BOARD_LOOP, { kind: "board", board: { ...board, servedAt: T + 60_000 + 100 } }, T + 60_000 + 150);
+  const again = boardStep(inFlight.loop, { kind: "board", board: { ...board, servedAt: T + 60_000 + 1_700 } }, T + 60_000 + 1_750);
+  check(
+    "poll: a market that closed in flight brings the next ask to 1.5 s, once (the same closing does not do it twice)",
+    inFlight.nextMs === 1_500 && again.nextMs !== 1_500,
+    `${inFlight.nextMs} then ${again.nextMs}`
+  );
   const bars = barsFrom(saw(100, 10, 10, 1, 5, 1, 4));
   const pm = (input: Partial<Parameters<typeof readMarket>[0]>) =>
     readMarket({ bars, timeframe: "5m", liquidation: null, detections: [], ...input }).factors.find((f) => f.key === "predictions")!;

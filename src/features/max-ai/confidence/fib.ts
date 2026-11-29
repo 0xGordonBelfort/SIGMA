@@ -22,8 +22,9 @@
 // the pullback has run, and a deepening pullback must not weaken the reading
 // of the trend it is a pullback in). So a pullback can never move the zone
 // deeper while price retraces into it. The one change it can make is
-// shallower, once: a 0.5 – 0.786 zone lifts to 0.5 or 0.382 at the first
-// close where the trend reads strong (usually when the top is confirmed).
+// shallower, once: a high-volume 0.5 – 0.786 zone (no strong trend yet)
+// lifts to 0.5, or to 0.382 when the leg was fast, at the first close where
+// the trend reads strong (usually when the top is confirmed).
 import type { Bar } from "../types";
 import { atr } from "../core/patterns";
 import { swingPivots } from "./swings";

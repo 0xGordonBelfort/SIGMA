@@ -429,11 +429,13 @@ const CANDLES: Record<string, Record<string, unknown>[]> = {
   // Main-venue SPX: the SPX6900 coin, a crypto that moves much more than the
   // S&P 500 (which is "SPX" too, as an index).
   SPX: candles((i) => 3 * BASE[i] + N3[i], 1.2),
+  // A young builder-venue bitcoin: twelve days, too short for a volatility.
+  "km:BTC": candles((i) => BASE[i], 59_100, 12),
 };
 /** Hyperliquid's builder venues, and the coins two of them list. */
 const DEXES = [null, { name: "xyz" }, { name: "flx" }, { name: "km" }];
 const MIDS_FLX = { "flx:BTC": "59200", "flx:GOLD": "2400" };
-const MIDS_KM = { "km:USTECH": "21000" };
+const MIDS_KM = { "km:USTECH": "21000", "km:BTC": "59100" };
 const series = (coin: string) => parseCandles(CANDLES[coin], NOW);
 const CORR_ETH = realizedCorrelation(series("BTC"), series("ETH")) as number;
 const CORR_SOL = realizedCorrelation(series("BTC"), series("SOL")) as number;
@@ -1428,6 +1430,18 @@ async function main() {
     near(flxOwn.volOf("BTC", "crypto"), dailyVolatility(series("BTC")) ?? NaN, 1e-9) && flxOwn.of("BTC", "crypto") === 1 && flxOwn.failed === false,
     `vol ${flxOwn.volOf("BTC", "crypto")}, failed ${flxOwn.failed}`
   );
+  const kmYoung = await correlationsForCheck(
+    { fetch: fakeFetch(venueHandler()), now: () => NOW, env: {}, log: quiet },
+    "km:BTC",
+    [{ asset: "BTC", group: "crypto", shape: "strike" }],
+    btcMids,
+    true
+  );
+  check(
+    "a young builder-venue listing (km:BTC, 12 days) keeps its own BTC strike: the volatility is BTC's, not the short listing's",
+    near(kmYoung.volOf("BTC", "crypto"), dailyVolatility(series("BTC")) ?? NaN, 1e-9) && dailyVolatility(series("km:BTC")) === null,
+    `${kmYoung.volOf("BTC", "crypto")}`
+  );
   const flxEthUnconfirmed = await correlationsForCheck(
     { fetch: fakeFetch(venueHandler()), now: () => NOW, env: {}, log: quiet },
     "flx:BTC",
@@ -1436,6 +1450,18 @@ async function main() {
     null
   );
   check("…with an ETH market to correlate, the unconfirmed listing is said", flxEthUnconfirmed.failed === true && flxEthUnconfirmed.of("ETH", "crypto") === 0.85, `${flxEthUnconfirmed.failed}`);
+
+  // A HEALTHY listing that stopped at its page cap hides only what resolves
+  // after its last event: a 5M board (an hour) is fully read, a 1W board is
+  // not.
+  const capped5m = await boardFor("BTC", "5m", { endlessCrypto: true });
+  const capped1w = await boardFor("BTC", "1w", { endlessCrypto: true });
+  check(
+    "a page-capped listing makes a board 'unread' only when its horizon reaches past the last event read (5M no, 1W yes)",
+    capped5m.unread !== true && capped1w.unread === true,
+    `5m ${capped5m.unread}, 1w ${capped1w.unread}`
+  );
+  check("every board says when the server sent it (its clock), so the page trims on the server's time", capped5m.servedAt === NOW, String(capped5m.servedAt));
 
   // Part of Polymarket's listings not answering is not an empty horizon: the
   // 1W board depends on the big listings alone.

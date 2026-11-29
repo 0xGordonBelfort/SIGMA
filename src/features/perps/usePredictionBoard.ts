@@ -7,11 +7,12 @@
 //
 // The rules live in max-ai/confidence/board.ts (pure, self-checked): when to
 // ask again, what a failed or still-being-read answer does, and what the
-// strip and the score see at a moment (closed markets never; a kept board
-// for 15 minutes on the strip, 5 for the score). This hook wires a fetch
-// (ended at FETCH_TIMEOUT_MS, so one hung request never freezes it) and a
-// timer that re-renders when a market closes or a keep runs out. The board
-// of another coin or timeframe is never shown for this one.
+// strip and the score see at a moment (a market only while the server would
+// still list it, judged on the server's clock; a kept board for 15 minutes
+// on the strip, 5 for the score). This hook wires a fetch (ended at
+// FETCH_TIMEOUT_MS, so one hung request never freezes it) and a timer that
+// re-renders when a market leaves or a keep runs out. The board of another
+// coin or timeframe is never shown for this one.
 import { useEffect, useMemo, useState } from "react";
 import {
   NEW_BOARD_LOOP,
@@ -30,6 +31,11 @@ export type { BoardState };
 
 /** A refresh that has not answered by then is a failed read. */
 const FETCH_TIMEOUT_MS = 20_000;
+/** The view timer never waits longer than this at a time. A monthly board's
+ *  markets close weeks out, and a timer longer than about 24.8 days (2^31 ms)
+ *  fires at once in every browser — which, re-armed on every tick, would be a
+ *  render loop. Waking once a day and re-arming costs nothing. */
+const MAX_VIEW_WAIT_MS = 24 * 3_600_000;
 
 export interface BoardRead {
   /** What the strip shows. */
@@ -55,7 +61,13 @@ export function usePredictionBoard(coin: string | null, tf: ConfidenceTf): Board
   // Set by the timer below at the next moment the view changes by itself.
   const [clock, setClock] = useState(0);
   useEffect(() => {
-    if (!coin || !key) return;
+    // Switched off: forget what was held, so a feed switched back on starts
+    // from nothing and never shows that board as current, not even for one
+    // frame, while its first read is on its way.
+    if (!coin || !key) {
+      setHeld(null);
+      return;
+    }
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let loop: BoardLoop = NEW_BOARD_LOOP;
@@ -99,11 +111,13 @@ export function usePredictionBoard(coin: string | null, tf: ConfidenceTf): Board
   const nextAt = mine ? nextBoardChange(mine, now) : null;
   useEffect(() => {
     if (nextAt === null) return;
-    // A little after the moment, so the view computed then has moved past it.
-    const t = setTimeout(() => setClock(Date.now()), Math.max(0, nextAt - Date.now()) + 50);
+    // A little after the moment, so the view computed then has moved past it;
+    // re-armed after every tick (`clock`), so a timer that fired early is
+    // simply set again.
+    const t = setTimeout(() => setClock(Date.now()), Math.min(MAX_VIEW_WAIT_MS, Math.max(0, nextAt - Date.now()) + 50));
     return () => clearTimeout(t);
-  }, [nextAt]);
+  }, [nextAt, clock]);
   // Memoised, so the score's read is recomputed only when what it reads
   // changes, not on every render.
-  return useMemo(() => (mine ? { ...boardView(mine, now), state: mine.state } : LOADING), [mine, now]);
+  return useMemo(() => (mine ? boardView(mine, now) : LOADING), [mine, now]);
 }

@@ -219,6 +219,10 @@ export interface PredictionBoard {
    *  failed; the read goes on into its cache, so the client asks again
    *  within seconds and treats this as still loading. */
   pending?: boolean;
+  /** Epoch ms on the SERVER's clock when the board was sent: the client
+   *  judges which markets are still open on this clock, never on a browser
+   *  clock that may be set wrong. */
+  servedAt?: number;
 }
 
 // ── What the chart draws ─────────────────────────────────────────────────

@@ -134,12 +134,15 @@ interface MainnetContextRead {
   failed: boolean;
 }
 const MAINNET_POLL_MS = 5000;
-/** A read that has not answered by then is a failed one. Without it a hung
- *  first read would leave the venue "pending" for good, and the liquidation
- *  estimates, which wait for the real open interest's first read, with it.
- *  Under the wheel's loader cap (MaxAiAdvanced LOADER_MAX_MS, 8 s), so the
- *  estimate's fallback lands before the wheel settles. */
-const MAINNET_TIMEOUT_MS = 7_000;
+/** A read still unanswered by then is abandoned (a hung request never
+ *  freezes the poll); a slow one that lands before it still counts. */
+const MAINNET_TIMEOUT_MS = 25_000;
+/** The FIRST read's say: with no figures in hand by then, the read is marked
+ *  failed — so the liquidation estimates waiting for the real open interest
+ *  fall back to the market's own before the wheel's 8 s loader cap
+ *  (MaxAiAdvanced LOADER_MAX_MS) — while the request itself runs on to
+ *  MAINNET_TIMEOUT_MS, and its figures are used when they land. */
+const MAINNET_FIRST_READ_MS = 7_000;
 const NO_MAINNET_READ: MainnetContextRead = { byCoin: null, fetchedAt: null, failed: false };
 
 // One poller per venue ("" = the main venue; "xyz" for xyz:NVDA and the
@@ -172,6 +175,12 @@ function startMainnetPoll(dex: string, v: VenuePoll) {
     const end = () => req.abort();
     ctl.signal.addEventListener("abort", end);
     const killer = setTimeout(end, MAINNET_TIMEOUT_MS);
+    const firstCut =
+      v.read.fetchedAt === null
+        ? setTimeout(() => {
+            if (!ctl.signal.aborted && v.read.fetchedAt === null && !v.read.failed) publishMainnetRead(v, { ...v.read, failed: true });
+          }, MAINNET_FIRST_READ_MS)
+        : undefined;
     try {
       const byCoin = await fetchMainnetMarketContext(req.signal, dex);
       if (ctl.signal.aborted) return;
@@ -181,6 +190,7 @@ function startMainnetPoll(dex: string, v: VenuePoll) {
       publishMainnetRead(v, { ...v.read, failed: true });
     } finally {
       clearTimeout(killer);
+      if (firstCut !== undefined) clearTimeout(firstCut);
       ctl.signal.removeEventListener("abort", end);
     }
     if (!ctl.signal.aborted) timer = setTimeout(load, MAINNET_POLL_MS);

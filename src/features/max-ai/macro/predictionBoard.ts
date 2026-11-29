@@ -1303,6 +1303,13 @@ export interface VenueScan {
   at: number;
   /** Some listing did not answer (or stopped early). */
   partial: boolean;
+  /** Some listing, or a later page of one, did not answer. */
+  unanswered?: boolean;
+  /** A healthy listing stopped at its page cap: markets resolving after this
+   *  moment (epoch ms) may not have been read. Polymarket lists by end date,
+   *  ascending, so it is the last event read; Kalshi's order is not, so it is
+   *  the scan's own time (anything may be missing). Null: nothing capped. */
+  cappedFrom?: number | null;
 }
 
 export interface BoardCache {
@@ -1462,7 +1469,7 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
 
 // ── Polymarket ─────────────────────────────────────────────────────────────
 
-async function readListing(ctx: Ctx, l: Listing, now: number): Promise<{ events: unknown[]; complete: boolean }> {
+async function readListing(ctx: Ctx, l: Listing, now: number): Promise<{ events: unknown[]; complete: boolean; failed?: boolean; frontier?: number }> {
   const events: unknown[] = [];
   let cursor: string | null = null;
   for (let page = 0; page < l.maxPages; page++) {
@@ -1474,7 +1481,7 @@ async function readListing(ctx: Ctx, l: Listing, now: number): Promise<{ events:
       // A later page failing keeps what the earlier pages read.
       if (page === 0) throw err;
       ctx.log(`Polymarket ${l.key}: page ${page + 1} did not answer; later events were not read.`);
-      return { events, complete: false };
+      return { events, complete: false, failed: true };
     }
     const pageEvents = body.events.slice(0, 100);
     events.push(...pageEvents);
@@ -1483,7 +1490,10 @@ async function readListing(ctx: Ctx, l: Listing, now: number): Promise<{ events:
     cursor = next;
   }
   ctx.log(`Polymarket ${l.key}: stopped after ${l.maxPages} pages; later events were not read.`);
-  return { events, complete: false };
+  // Listed by end date, ascending: what was not read resolves after the last
+  // event read.
+  const frontier = events.reduce<number>((t, e) => Math.max(t, (isObj(e) ? isoMs(e.endDate) : null) ?? -Infinity), -Infinity);
+  return { events, complete: false, frontier: Number.isFinite(frontier) ? frontier : now };
 }
 
 async function loadPolymarket(ctx: Ctx): Promise<VenueScan> {
@@ -1511,7 +1521,15 @@ async function loadPolymarket(ctx: Ctx): Promise<VenueScan> {
     markets += parsed.markets;
     for (const c of parsed.candidates) if (!candidates.has(c.id)) candidates.set(c.id, c);
   }
-  return { candidates: [...candidates.values()], markets, at: now, partial: results.some((r) => r === null || !r.complete) };
+  const capped = results.filter((r) => r !== null && !r.complete && !r.failed).map((r) => r!.frontier ?? now);
+  return {
+    candidates: [...candidates.values()],
+    markets,
+    at: now,
+    partial: results.some((r) => r === null || !r.complete),
+    unanswered: results.some((r) => r === null || r.failed === true),
+    cappedFrom: capped.length > 0 ? Math.min(...capped) : null,
+  };
 }
 
 async function fetchPolyQuotes(ctx: Ctx, tokens: readonly string[]): Promise<Map<string, Quote>> {
@@ -1572,7 +1590,15 @@ async function loadKalshi(ctx: Ctx): Promise<VenueScan> {
       if (c && !candidates.has(c.id)) candidates.set(c.id, c);
     }
   }
-  return { candidates: [...candidates.values()], markets, at: now, partial: results.some((x) => x.r === null || !x.r.complete) };
+  return {
+    candidates: [...candidates.values()],
+    markets,
+    at: now,
+    partial: results.some((x) => x.r === null || !x.r.complete),
+    unanswered: results.some((x) => x.r === null),
+    // Not listed by close time: a capped series may hide anything.
+    cappedFrom: results.some((x) => x.r !== null && !x.r.complete) ? now : null,
+  };
 }
 
 async function fetchKalshiQuotes(ctx: Ctx, tickers: readonly string[]): Promise<Map<string, Quote>> {
@@ -1939,10 +1965,13 @@ async function assemble(ctx: Ctx, coin: string, tf: ConfidenceTf): Promise<Predi
   if (corr.failed) errors.push(BOARD_ERRORS.candles);
   // The odds themselves could not all be read: an empty board is then not an
   // empty horizon (the other lines are about the reading, not the odds).
-  // Without spot no strike market can be read either; and a listing that did
-  // not answer (part of a venue) may have held the horizon's markets.
-  const unread =
-    !polyR.value || polyR.partial || polyQ.failed || mids === null || (kalR !== null && (!kalR.value || kalR.partial || kalQ.failed));
+  // Without spot no strike market can be read either; a listing that did not
+  // answer (part of a venue) may have held the horizon's markets; and a
+  // listing that stopped at its page cap hides only what resolves after its
+  // last event, which matters only when this horizon reaches that far.
+  const horizonEnd = now + TF_HORIZON[tf].maxMs;
+  const notAllRead = (v: VenueScan | null | undefined) => !v || v.unanswered === true || (v.cappedFrom != null && v.cappedFrom < horizonEnd);
+  const unread = notAllRead(polyR.value) || polyQ.failed || mids === null || (kalR !== null && (notAllRead(kalR.value) || kalQ.failed));
 
   const discoveredAt = Math.min(polyR.value?.at ?? now, kalR?.value?.at ?? now);
   return buildBoard({
@@ -1985,15 +2014,17 @@ export async function getPredictionBoard(coin: string, tf: ConfidenceTf, deps?: 
   try {
     const ctx = contextFor(deps);
     started = ctx.now();
-    if (!isBoardCoin(coin) || !isConfidenceTf(tf)) return empty(BOARD_ERRORS.input);
+    if (!isBoardCoin(coin) || !isConfidenceTf(tf)) return { ...empty(BOARD_ERRORS.input), servedAt: ctx.now() };
     const board = await within(
       assemble(ctx, coin, tf).catch(() => empty(BOARD_ERRORS.broken, { unread: true })),
       deps?.waitMs ?? BOARD_WAIT_MS
     );
     // Still reading when the wait ran out: nothing failed, and the read goes
     // on into the cache, so the client asks again within seconds.
-    return board ?? empty(BOARD_ERRORS.slow, { pending: true });
+    const out = board ?? empty(BOARD_ERRORS.slow, { pending: true });
+    // The server's clock as it is sent: the client trims closed markets on it.
+    return { ...out, servedAt: ctx.now() };
   } catch {
-    return empty(BOARD_ERRORS.broken, { unread: true });
+    return { ...empty(BOARD_ERRORS.broken, { unread: true }), servedAt: Date.now() };
   }
 }
