@@ -1465,6 +1465,15 @@ async function main() {
     `5m ${capped5m.unread}, 1w ${capped1w.unread}`
   );
   check("every board says when the server sent it (its clock), so the page trims on the server's time", capped5m.servedAt === NOW && capped5m.receivedAt === NOW, String(capped5m.servedAt));
+  // With a clock that moves while the board is read, the receive stamp is the
+  // start and the send stamp the end of the server's work.
+  let ticking = NOW;
+  const timed = await getPredictionBoard("BTC", "5m", { fetch: fakeFetch(venueHandler()), now: () => (ticking += 5), env: {}, log: quiet, waitMs: 20_000 });
+  check(
+    "the server stamps when the request came in (receivedAt) and when the board went out (servedAt), its work in between",
+    typeof timed.receivedAt === "number" && typeof timed.servedAt === "number" && timed.servedAt > timed.receivedAt && timed.receivedAt >= NOW,
+    `${timed.receivedAt} → ${timed.servedAt}`
+  );
   // A listing whose later page did not answer is not a cap: anything may be
   // missing, so even a 5M board is not fully read.
   const page2 = await boardFor("BTC", "5m", { cryptoPage2Down: true });

@@ -798,6 +798,31 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
       nextBoardChange(allLeft, T + 600_000 + 2_000) === T + 600_000 + BOARD_REREAD_HOLD_MS,
     `${inHold.scoreBoard?.markets.map((m) => m.id).join(",")} / ${pastHold.scoreBoard}`
   );
+  // The hold is for a board that was on screen when its last market left: a
+  // board that ARRIVED with every market already gone was never read, and
+  // brings no closed window back to the score.
+  const arrivedGone: HeldBoard = { good: board, goodAt: T + 600_500, answered: null, state: "ready", skewMs: 0 };
+  const goneView = boardView(arrivedGone, T + 601_000);
+  check(
+    "view: a board that arrived with every market already gone is a re-read with nothing held for the score",
+    goneView.state === "loading" && goneView.scoreBoard === null,
+    `${goneView.state} ${goneView.scoreBoard?.markets.length}`
+  );
+  // A first read whose answers keep arriving all gone re-asks at once for a
+  // repeat too, up to three in a row, then on the usual schedule.
+  const goneFirst = { kind: "board" as const, board: { ...board, servedAt: T + 700_000, receivedAt: T + 699_900 }, sentAt: T + 699_850 };
+  let firstLoop = NEW_BOARD_LOOP;
+  const waits: number[] = [];
+  for (let k = 0; k < 5; k++) {
+    const step = boardStep(firstLoop, goneFirst, T + 700_050 + k * 1_600);
+    firstLoop = step.loop;
+    waits.push(step.nextMs);
+  }
+  check(
+    "poll: repeated all-gone first answers re-ask at 1.5 s three times in a row, then on the usual schedule",
+    waits.slice(0, 3).every((w) => w === 1_500) && waits[3] !== 1_500 && firstLoop.good === null,
+    waits.join(",")
+  );
   // A 1H board does not read a window closing within its 15-minute floor:
   // the kept board loses it when it crosses the floor, as the server would.
   const hourBoard: PredictionBoard = { ...board, tf: "1h", markets: [mkt("w", T + 30 * 60_000, 1, 1), mkt("x", T + 3 * 3_600_000, -1, 1)] };
@@ -821,6 +846,12 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
     readMarket({ bars, timeframe: "5m", liquidation: null, detections: [], ...input }).factors.find((f) => f.key === "predictions")!;
   check("predictions: still loading is said as such", pm({ predictions: null, predictionsState: "loading" }).detail === "Prediction markets are still being read.", pm({ predictions: null, predictionsState: "loading" }).detail);
   check("predictions: a failed read with no board is the strip's words", pm({ predictions: null, predictionsState: "error" }).detail === "Prediction markets are not connected right now.", "");
+  check(
+    "predictions: a board held through a re-read is named as the last board, never as markets in range now",
+    /^The last board's \d+ markets?, while it is re-read\./.test(pm({ predictions: { ...board, strength: 0.2, stale: true }, predictionsState: "loading" }).detail) &&
+      /^\d+ markets? in range\./.test(pm({ predictions: { ...board, strength: 0.2 }, predictionsState: "ready" }).detail),
+    pm({ predictions: { ...board, strength: 0.2, stale: true }, predictionsState: "loading" }).detail
+  );
   check(
     "predictions: a board the server was still reading says so (never 'not connected')",
     pm({ predictions: { ...board, markets: [], pending: true }, predictionsState: "error" }).detail === "Prediction markets are still being read.",

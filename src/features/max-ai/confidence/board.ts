@@ -30,6 +30,10 @@ export const BOARD_PENDING_RETRY_MS = 3_000;
 export const BOARD_PENDING_TRIES = 3;
 /** After a market leaves the board, the next ask comes this soon. */
 export const BOARD_AFTER_CLOSE_MS = 1_500;
+/** A first read whose answers keep arriving with every market already gone
+ *  is asked again that soon at most this many times in a row, then on the
+ *  usual schedule (a server whose clock lags cannot turn it into a storm). */
+export const BOARD_EMPTY_FIRST_TRIES = 3;
 /** When every market of a good board has left, the score keeps reading the
  *  board as it stood just before its last market left for at most this long
  *  — the re-read, 1.5 s after the leaving, normally lands well inside it —
@@ -104,9 +108,20 @@ export interface BoardLoop {
    *  forward for: each leaving brings it forward once, however the clocks
    *  stand. */
   reaskedFor: number;
+  /** First answers in a row that arrived with every market already gone. */
+  emptyFirsts: number;
 }
 
-export const NEW_BOARD_LOOP: BoardLoop = { good: null, goodAt: 0, fails: 0, pendings: 0, reported: false, skewMs: 0, reaskedFor: -Infinity };
+export const NEW_BOARD_LOOP: BoardLoop = {
+  good: null,
+  goodAt: 0,
+  fails: 0,
+  pendings: 0,
+  reported: false,
+  skewMs: 0,
+  reaskedFor: -Infinity,
+  emptyFirsts: 0,
+};
 
 /** One answer of the poll: a board (good, failed or still being read), with
  *  when its request left (the client's clock), or nothing usable (no reply, a
@@ -177,16 +192,17 @@ export function boardStep(loop: BoardLoop, answer: BoardAnswer, now: number): { 
     const reaskedFor = Math.max(loop.reaskedFor, leftInFlight);
     // A FIRST board whose markets all left on the way is not yet a usable
     // read: it is still the first read (the wheel keeps waiting), and the
-    // re-ask comes at once.
+    // re-ask comes at once — again for a repeat (the same leaving), up to
+    // BOARD_EMPTY_FIRST_TRIES in a row.
     if (b.markets.length > 0 && nextLeave === Infinity && loop.good === null) {
       return {
-        loop: { ...loop, fails: 0, pendings: 0, skewMs, reaskedFor },
+        loop: { ...loop, fails: 0, pendings: 0, skewMs, reaskedFor, emptyFirsts: loop.emptyFirsts + 1 },
         held: loop.reported ? null : { good: null, goodAt: 0, answered: null, state: "loading", skewMs },
-        nextMs,
+        nextMs: loop.emptyFirsts < BOARD_EMPTY_FIRST_TRIES ? Math.min(nextMs, BOARD_AFTER_CLOSE_MS) : nextMs,
       };
     }
     return {
-      loop: { good: b, goodAt: now, fails: 0, pendings: 0, reported: false, skewMs, reaskedFor },
+      loop: { good: b, goodAt: now, fails: 0, pendings: 0, reported: false, skewMs, reaskedFor, emptyFirsts: 0 },
       held: { good: b, goodAt: now, answered: null, state: "ready", skewMs },
       nextMs,
     };
@@ -212,10 +228,14 @@ export function boardView(h: HeldBoard, now: number): { board: PredictionBoard |
     // Every market has left since: the next ask is due within seconds, so
     // this is a re-read, never "no market resolves". The score keeps the
     // board as it stood just before its last market left, for at most
-    // BOARD_REREAD_HOLD_MS (see there).
+    // BOARD_REREAD_HOLD_MS (see there) — but only a board that was on screen
+    // when that happened: one that ARRIVED with every market already gone
+    // was never read, and must not bring closed windows back to the score.
     if (!open) {
       const lastLeave = lastLeaveOf(h.good!);
-      const hold = serverNow - lastLeave < BOARD_REREAD_HOLD_MS ? openPart(h.good!, lastLeave - 1) : null;
+      const arrived = h.goodAt + h.skewMs;
+      const hold =
+        lastLeave > arrived && serverNow - lastLeave < BOARD_REREAD_HOLD_MS ? openPart(h.good!, lastLeave - 1) : null;
       return { board: null, scoreBoard: hold ? { ...hold, stale: true } : null, state: "loading" };
     }
     return { board: open, scoreBoard: open, state: "ready" };

@@ -231,9 +231,13 @@ function readPredictionSignal(
     return { strength: null, detail: "No crypto or tech prediction market resolves inside this timeframe's horizon." };
   const pct = Math.round(top.upProbability * 100);
   const venue = top.venue === "kalshi" ? "Kalshi" : "Polymarket";
+  const n = `${board.markets.length} market${board.markets.length === 1 ? "" : "s"}`;
+  // Held through a re-read (every market of the board having just left): the
+  // last board's reading, named as such, never as markets in range now.
+  const which = state === "loading" && board.stale ? `The last board's ${n}, while it is re-read.` : `${n} in range.`;
   return {
     strength: board.strength,
-    detail: `${board.markets.length} market${board.markets.length === 1 ? "" : "s"} in range. The heaviest: “${top.question}” on ${venue} at ${pct}% for up (${top.asset}, correlation ${top.correlation.toFixed(2)}).`,
+    detail: `${which} The heaviest: “${top.question}” on ${venue} at ${pct}% for up (${top.asset}, correlation ${top.correlation.toFixed(2)}).`,
   };
 }
 
