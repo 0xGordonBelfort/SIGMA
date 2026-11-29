@@ -2,14 +2,15 @@
 // The Max AI controls at the FAR RIGHT of the main chart's header (founder,
 // 2026-11-29), kept clear of the price scale and out of the way of the
 // chart's own chips on the left:
-//   • the OVERLAYS MENU — a dropdown box whose rows switch each type of the
-//     Confidence score's drawings on or off (confidence/overlayTypes.ts:
-//     Levels first, then Fibonacci, Sweep blocks, Patterns). Every type is on
-//     by default. The rows come from that list, so a new overlay type is one
-//     entry there and the header never changes. It never changes the score,
-//     and the choices are remembered per browser (confidence/store.ts). It is
-//     the chart-tools dropdown's own trigger, panel and rows (ChartTools), so
-//     the header stays one design; it opens toward the chart, from the right;
+//   • the OVERLAYS MENU — a dropdown box whose rows switch each overlay on or
+//     off (confidence/overlayTypes.ts: Levels first, then Fibonacci, Sweep
+//     blocks, Patterns — the score's drawings, on by default — and Thesis
+//     bubbles, the theses posted about the market, off by default). The rows
+//     come from that list, so a new overlay type is one entry there and the
+//     header never changes. It never changes the score, and the choices are
+//     remembered per browser (confidence/store.ts). It is the chart-tools
+//     dropdown's own trigger, panel and rows (ChartTools), so the header
+//     stays one design; it opens toward the chart, from the right;
 //   • the MAGNIFIER — a green magnifying glass whose panel says, in a few
 //     short sentences, what the model reads on the chart, from the patterns
 //     and the score (confidence/read.ts microscopeRead, used as it is). It
@@ -29,8 +30,8 @@ import { createPortal } from "react-dom";
 import { ChevronDown, Layers, Search } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
-import { setConfidenceOverlayType, useConfidenceOverlaysOff, useConfidenceView } from "@/features/max-ai/confidence/store";
-import { OVERLAY_TYPES } from "@/features/max-ai/confidence/overlayTypes";
+import { setChartOverlayType, useChartOverlayChoices, useConfidenceView } from "@/features/max-ai/confidence/store";
+import { OVERLAY_TYPES, isOverlayOn } from "@/features/max-ai/confidence/overlayTypes";
 import { microscopeRead } from "@/features/max-ai/confidence/read";
 import {
   CHART_TOOLS_FOCUS,
@@ -71,12 +72,12 @@ export function ConfidenceChartControls({ coin }: { coin: string | null }) {
 /** The overlays dropdown: one row per overlay type, in OVERLAY_TYPES' order,
  *  each on or off. The trigger's icon is green while any type is on. */
 function OverlaysMenu() {
-  const off = useConfidenceOverlaysOff();
+  const choices = useChartOverlayChoices();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const groupId = useId();
-  const shown = OVERLAY_TYPES.filter((t) => !off.has(t.key)).length;
+  const shown = OVERLAY_TYPES.filter((t) => isOverlayOn(choices, t.key)).length;
 
   // A press anywhere outside closes the menu, as the chart-tools one does —
   // including a press on the candles, so a drag of the chart is never fought
@@ -122,14 +123,14 @@ function OverlaysMenu() {
         // header's right end, by the price scale.
         <div id={groupId} role="group" aria-label="Max AI overlays" className={cn(CHART_TOOLS_PANEL_CLASS, "left-auto right-0")}>
           {OVERLAY_TYPES.map((t) => {
-            const on = !off.has(t.key);
+            const on = isOverlayOn(choices, t.key);
             return (
               <button
                 key={t.key}
                 type="button"
                 aria-pressed={on}
                 data-overlay-type={t.key}
-                onClick={() => setConfidenceOverlayType(t.key, !on)}
+                onClick={() => setChartOverlayType(t.key, !on)}
                 className={chartToolsRowClass(on)}
               >
                 {/* Filled when shown, hollow when not, as in the chart-tools

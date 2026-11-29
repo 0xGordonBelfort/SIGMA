@@ -46,7 +46,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChartAdapter } from "../types";
 import type { ConfidenceOverlay } from "../confidence/types";
-import { useConfidenceOverlaysOff, useConfidenceView } from "../confidence/store";
+import { useChartOverlayChoices, useConfidenceView } from "../confidence/store";
 import { visibleOverlays } from "../confidence/overlayTypes";
 import { TF_MS } from "../confidence/timeframes";
 import { useMaxAi } from "../core/MaxAiProvider";
@@ -460,15 +460,15 @@ export function ConfidenceOverlayLayer({
 }) {
   const { enabled } = useMaxAi();
   const view = useConfidenceView();
-  const off = useConfidenceOverlaysOff();
+  const choices = useChartOverlayChoices();
   const source = enabled && adapter && view && coin != null && view.coin === coin ? view.read.overlays : null;
   // The types the overlays menu has on. Memoised: the layout effect below
   // keys on this array, so it must be the same one until something changes.
   const overlays = useMemo(() => {
     if (!source) return null;
-    const shown = visibleOverlays(source, off);
+    const shown = visibleOverlays(source, choices);
     return shown.length > 0 ? shown : null;
-  }, [source, off]);
+  }, [source, choices]);
   /** Half of one score candle, in seconds: anchors sit at their candle's centre. */
   const halfCandleS = view ? TF_MS[view.tf] / 2000 : 0;
   /** The chart is on the score's own interval: anchors are its bar times. */

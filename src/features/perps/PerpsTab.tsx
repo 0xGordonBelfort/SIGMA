@@ -114,6 +114,7 @@ import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
 import { ConfidenceOverlayLayer } from "@/features/max-ai/standalone/ConfidenceOverlay";
+import { ThesisBubblesLayer } from "./ThesisBubblesLayer";
 import { CONFIDENCE_CHIPS_W, ConfidenceChartControls } from "./ChartConfidenceChips";
 import { useChartRowRoom } from "@/features/max-ai/standalone/chartRowRoom";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
@@ -127,7 +128,7 @@ import {
   type ConfidenceTf,
 } from "@/features/max-ai/confidence/timeframes";
 import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets, usePerpUniverse } from "./hooks";
-import { MarketList, type ListMarket } from "./MarketList";
+import { BUBBLE_COINS, MarketList, type ListMarket } from "./MarketList";
 import { tickerOf } from "./marketNames";
 import { ExpandBookButton, OrderBook } from "./OrderBook";
 import {
@@ -1393,6 +1394,9 @@ export function PerpsTab({
           onPick={pick}
           hasCaps={hasCaps && universe.length > 0}
           universeState={universeState}
+          // In the rail: every token in one bubble, these pinned at its foot
+          // (founder 2026-11-29). In the tab's own column: one plain list.
+          pinnedCoins={inRail ? BUBBLE_COINS : undefined}
           className="flex-1"
         />
       )}
@@ -1564,7 +1568,13 @@ export function PerpsTab({
                     // a non-subscriber gets no Max AI output in the DOM.
                     detectionOverlay={false}
                     analysisOverlay={
-                      maxAiSubscribed ? (adapter) => <ConfidenceOverlayLayer adapter={adapter} coin={coin} chartTf={liveMode ? null : interval} /> : undefined
+                      maxAiSubscribed ? (adapter) => (
+                          // Both direct children of the price pane (ChartStage).
+                          <>
+                            <ConfidenceOverlayLayer adapter={adapter} coin={coin} chartTf={liveMode ? null : interval} />
+                            <ThesisBubblesLayer adapter={adapter} coin={coin} bars={bars} />
+                          </>
+                        ) : undefined
                     }
                     analysisControls={maxAiSubscribed ? <ConfidenceChartControls coin={coin} /> : undefined}
                     analysisControlsWidth={maxAiSubscribed ? CONFIDENCE_CHIPS_W : 0}

@@ -7,8 +7,11 @@
 //      — callouts, settings, verification, clips, account-balance hover —
 //      all in one horizontal row at the bottom, sized like the marketplace
 //      and DEX squares."
-// LeftSidebar / AccountSwitcherFooter are frozen designs; these two items
-// are the founder's explicit go-ahead, and only for these changes.
+// Founder 2026-11-29 (the Perps rail): "All tokens in the Perps left nav sit
+//      inside one bubble by themselves. The Create button and rank bar sit
+//      below that bubble with no bubble around them."
+// LeftSidebar / AccountSwitcherFooter are frozen designs; these items are
+// the founder's explicit go-ahead, and only for these changes.
 //
 // ── WHAT THIS GATE PINS ──
 //   §A  item 5: the desktop rail's row order ends … Direct Messages,
@@ -22,6 +25,11 @@
 //       tile the 36px square (h-9 w-9 rounded-lg) of NavIconTile; the
 //       full-width Create bar, the wide rank bar and the 2×2 grid are gone
 //       from the rail; the mobile drawer keeps the stacked layout
+//   §B2 the Perps rail (2026-11-29): with the market list in the rail, every
+//       token sits in ONE bubble (MarketList; ADA, XMR, PAXG, SUI, kPEPE
+//       pinned at its foot), and under it the footer's Create button and
+//       rank bar sit with no container of their own — AccountSwitcherFooter's
+//       "createRank" layout: Create, then the rank bar, nothing else
 //
 // Static checks read comment-stripped source, so a comment can never satisfy
 // a check. A deliberate change to any pinned shape makes this gate fail by
@@ -91,13 +99,16 @@ section("§A  Item 5 — Dashboard directly above MAXX AI; no Communities row (2
 // ─────────────────────────────────────────────────────────────────────────
 section("§B  Correction 2026-10-23 — the footer panel");
 {
-  check("AccountSwitcherFooter has a \"panel\" variant with createSlot + tiles, defaulting to the stacked layout", /variant\?: "stack" \| "panel";/.test(footer) && /createSlot\?: React\.ReactNode;/.test(footer) && /tiles\?: React\.ReactNode;/.test(footer) && /variant = "stack",/.test(footer) && !/rowTiles/.test(footer));
+  check("AccountSwitcherFooter has a \"panel\" variant with createSlot + tiles, defaulting to the stacked layout", /variant\?: "stack" \| "panel" \| "createRank";/.test(footer) && /createSlot\?: React\.ReactNode;/.test(footer) && /tiles\?: React\.ReactNode;/.test(footer) && /variant = "stack",/.test(footer) && !/rowTiles/.test(footer));
   check("the panel, top to bottom: Create (full width) → rank bar → ONE eye line: the Σ bottom-left, then the four tiles running right, then the linked accounts — no separate tiles row", /data-testid="footer-panel"[\s\S]*?\{createSlot\}\s*<div className="px-2">\{rankBar\}<\/div>\s*<div\s*className="flex items-center gap-1\.5 border-t border-ink-700\/60 px-2 pt-2"\s*data-testid="footer-wallet-row"\s*>\s*\{sigmaTrigger\}\s*\{tiles\}\s*\{linkedAccountsRow\}/.test(footer) && !/data-testid="footer-tiles"/.test(footer));
   check("the Σ keeps its stack size (32px, glyph 26) and its portfolio hover — one trigger, built once", /"h-8 w-8",/.test(footer) && /size=\{26\}/.test(footer) && (footer.match(/ref=\{portfolioRootRef\}/g) ?? []).length === 1 && !/const rankTile = \(/.test(footer));
   check("the wide rank bar is the panel's rank row (one mount per layout)", /const rankBar = \(/.test(footer) && (footer.match(/ref=\{pointsBarRef\}/g) ?? []).length === 1);
   check("the stacked layout still exists for the mobile drawer (rank bar + wallet row + PTS pill)", /\{rankBar\}/.test(footer) && /\{sigmaTrigger\}/.test(footer) && /showSearch && \(\s*<a\s*ref=\{pointsPillRef\}/.test(footer));
 
-  const footerBlock = rail.slice(rail.indexOf("<AccountSwitcherFooter"), rail.indexOf("</aside>"));
+  // The desktop panel mount (the Perps market-list view mounts its own
+  // Create + rank footer earlier in the file, §B2).
+  const panelAt = rail.lastIndexOf("<AccountSwitcherFooter", rail.indexOf('variant="panel"'));
+  const footerBlock = rail.slice(panelAt, rail.indexOf("</aside>"));
   check("the desktop rail mounts the panel, search off, Create full-size on top", /variant="panel"/.test(footerBlock) && /showSearch=\{false\}/.test(footerBlock) && /createSlot=\{<CreateMenu \/>\}/.test(footerBlock));
   const tiles = footerBlock.slice(footerBlock.indexOf("tiles={"), footerBlock.indexOf("viewerUsername="));
   const order = [
@@ -110,6 +121,33 @@ section("§B  Correction 2026-10-23 — the footer panel");
   check("the full-width Create control is CreateMenu's non-compact bar (w-full h-11, the dropdown spanning the rail)", /: "w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500/.test(rail) && /compact \? "left-0 w-56" : "left-2 right-2"/.test(rail));
   check("every action tile keeps the NavIconTile square (h-9 w-9 rounded-lg, green hairline)", (tiles.match(/h-9 w-9 inline-flex items-center justify-center rounded-lg border/g) ?? []).length === 2 && /h-9 w-9 inline-flex items-center justify-center rounded-lg border/.test(rail.slice(rail.indexOf("function OrganizationsIconButton"))));
   check("the mobile drawer still mounts the stacked footer (no panel there)", /<AccountSwitcherFooter/.test(drawer) && !/variant="panel"/.test(drawer));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§B2 Founder 2026-11-29 — the Perps rail: every token in one bubble, Create + rank under it");
+{
+  const list = read("src/features/perps/MarketList.tsx");
+  const at = rail.indexOf("data-perps-create-rank");
+  const perpsFooter = at >= 0 ? rail.slice(at, rail.indexOf("</div>", at)) : "";
+  check(
+    "Perps market list: Create + rank sit under the list in a plain wrapper (no border, no fill), as the createRank layout — no Σ, no tiles",
+    /<div ref=\{setPerpsSidebarTarget\} className="flex min-h-\[160px\] flex-1 flex-col" \/>\s*<div data-perps-create-rank className="mt-3 shrink-0">\s*<AccountSwitcherFooter/.test(rail) &&
+      /variant="createRank"/.test(perpsFooter) &&
+      /createSlot=\{<CreateMenu \/>\}/.test(perpsFooter) &&
+      /showSearch=\{false\}/.test(perpsFooter) &&
+      !/tiles=\{/.test(perpsFooter)
+  );
+  check(
+    "the createRank layout is Create, then the rank bar, nothing else",
+    /variant === "createRank" \? \(\s*<div className="space-y-2" data-testid="footer-create-rank">\s*\{createSlot\}\s*<div className="px-2">\{rankBar\}<\/div>\s*<\/div>\s*\) : variant === "panel"/.test(footer)
+  );
+  const bubbleAt = list.indexOf("data-perps-token-bubble");
+  check(
+    "in the rail every token sits in ONE bubble, with ADA, XMR, PAXG, SUI, kPEPE pinned at its foot in that order",
+    /export const BUBBLE_COINS: readonly string\[\] = \["ADA", "XMR", "PAXG", "SUI", "kPEPE"\];/.test(list) &&
+      bubbleAt >= 0 &&
+      bubbleAt < list.indexOf('aria-label="Pinned markets"')
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────

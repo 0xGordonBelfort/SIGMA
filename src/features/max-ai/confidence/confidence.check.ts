@@ -18,7 +18,7 @@ import { readLevels } from "./levels";
 import { readLiquidations } from "./liquidation";
 import { findLsobs, lsobAt } from "./lsob";
 import { buildOverlays } from "./overlays";
-import { KIND_TYPE, OVERLAY_TYPES, visibleOverlays } from "./overlayTypes";
+import { KIND_TYPE, OVERLAY_TYPES, isOverlayOn, visibleOverlays } from "./overlayTypes";
 import {
   BOARD_KEEP_MS,
   BOARD_PENDING_RETRY_MS,
@@ -476,14 +476,23 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
     OVERLAY_TYPES.map((t) => t.label).join(", ")
   );
   const mixed = [...withLevels, { kind: "lines", id: "hs", bias: "bearish", label: "Head and shoulders", lines: [] } as ConfidenceOverlay];
-  check("overlay menu: with nothing switched off, the same array is kept (the chart's layer keys on it)", visibleOverlays(mixed, new Set()) === mixed, "");
-  const noPatterns = visibleOverlays(mixed, new Set(["patterns"]));
+  check("overlay menu: with nothing switched off, the same array is kept (the chart's layer keys on it)", visibleOverlays(mixed, {}) === mixed, "");
+  const noPatterns = visibleOverlays(mixed, { patterns: false });
   check(
     "overlay menu: switching Patterns off hides only the pattern drawings",
     noPatterns.length === mixed.length - 1 && noPatterns.every((o) => o.kind !== "lines"),
     noPatterns.map((o) => o.kind).join(",")
   );
-  check("overlay menu: switching Levels off hides only support and resistance", visibleOverlays(mixed, new Set(["levels"])).every((o) => o.kind !== "levels"), "");
+  check(
+    "overlay menu: Thesis bubbles is an entry, OFF by default (the score's drawings are on by default); a reader's choice wins either way",
+    OVERLAY_TYPES.some((t) => t.key === "theses" && t.label === "Thesis bubbles") &&
+      !isOverlayOn({}, "theses") &&
+      isOverlayOn({}, "levels") &&
+      isOverlayOn({ theses: true }, "theses") &&
+      !isOverlayOn({ levels: false }, "levels"),
+    OVERLAY_TYPES.map((t) => `${t.label}${t.defaultOn ? "" : " (off)"}`).join(", ")
+  );
+  check("overlay menu: switching Levels off hides only support and resistance", visibleOverlays(mixed, { levels: false }).every((o) => o.kind !== "levels"), "");
 }
 
 // ── 10. Higher-timeframe levels ─────────────────────────────────────────────

@@ -8,6 +8,14 @@
 // this one list, and Enter in either opens the best match. What it shows and
 // what Enter opens are decided in one pure function (marketNames.ts
 // listView), which the self-check runs.
+//
+// IN THE LEFT RAIL (founder 2026-11-29) every token sits in ONE bubble by
+// itself: the column labels, the scrolling list and, at the bubble's foot, a
+// few PINNED markets (BUBBLE_COINS) that leave the scrolling list for that
+// spot, drawn with the same row. The search and the filter stay above the
+// bubble; the rail puts its Create button and rank bar below it, with no
+// bubble of their own. While a search is typed the list searches every
+// market, pinned or not, so a search still finds them.
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Search } from "lucide-react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
@@ -83,6 +91,10 @@ function storedChoice<T extends string>(key: string, values: readonly T[], fallb
   };
 }
 
+/** The markets pinned at the foot of the rail's token bubble, in this order
+ *  (founder 2026-11-29). Coins as the venue names them (kPEPE). */
+export const BUBBLE_COINS: readonly string[] = ["ADA", "XMR", "PAXG", "SUI", "kPEPE"];
+
 const sortChoice = storedChoice<MarketSort>("sigma:perps:market-sort", ["volume", "marketCap"], "volume");
 const filterChoice = storedChoice<MarketFilter>("sigma:perps:market-filter", ["all", "crypto", "stocks"], "all");
 
@@ -118,15 +130,70 @@ function emptyText(line: EmptyLine, filter: MarketFilter): string {
 const LINK = cn("text-[11px] font-bold text-green-300 hover:text-green-200", FOCUS_RING);
 const plural = (n: number) => (n === 1 ? "match" : "matches");
 
+/** One market's row: the list's and the bubble's. */
+function MarketRow({
+  m,
+  by,
+  active,
+  onPick,
+}: {
+  m: ListMarket;
+  by: MarketSort;
+  active: string | null;
+  onPick: (coin: string) => void;
+}) {
+  const figure = by === "marketCap" ? m.marketCap : m.volume24h;
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        dropPerpsSubmit();
+        onPick(m.coin);
+      }}
+      title={m.name ?? undefined}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors duration-150",
+        m.coin === active ? "bg-[#1e221e]" : "hover:bg-[#1e221e]"
+      )}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="flex min-w-0 items-baseline gap-1">
+          <span className="truncate text-[12px] font-bold text-white">{tickerOf(m.coin)}</span>
+          {m.dex && <span className="shrink-0 text-[9px] font-bold uppercase text-[#646c64]">{m.dex}</span>}
+        </span>
+        <span className="block text-[10px] tabular-nums text-[#8b938b]">
+          {figure == null ? "—" : formatCompactUsd(figure)}
+        </span>
+      </span>
+      <span className="text-right">
+        <span className="block text-[12px] font-semibold tabular-nums text-white">{fmtPrice(m.markPx)}</span>
+        <span
+          className={cn(
+            "block text-[10px] font-bold tabular-nums",
+            m.change24h == null || m.change24h === 0 ? "text-[#8b938b]" : m.change24h > 0 ? "text-[#4ade80]" : "text-[#f87171]"
+          )}
+        >
+          {formatPct(m.change24h)}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 export function MarketList({
   markets,
   active,
   onPick,
   hasCaps = false,
   universeState = "ready",
+  pinnedCoins,
   className,
 }: {
   markets: ListMarket[];
+  /** In the left rail: every token in one bubble, with these markets pinned
+   *  at its foot (out of the scrolling list) in this order. Absent: the
+   *  tab's own column, one plain list as before. */
+  pinnedCoins?: readonly string[];
   /** Whether any row carries a market cap. Without one the list offers only
    *  the volume order (a market-cap order would be every row's "—"). */
   hasCaps?: boolean;
@@ -141,9 +208,22 @@ export function MarketList({
   const q = sidebar.query;
   const filter = useSyncExternalStore(filterChoice.subscribe, filterChoice.read, () => "all" as MarketFilter);
   const chosen = useSyncExternalStore(sortChoice.subscribe, sortChoice.read, () => "volume" as MarketSort);
+  // The pinned markets (the rail only): out of the scrolling list, unless a
+  // search is typed (it searches everything).
+  const bubble = pinnedCoins !== undefined;
+  const pinned = useMemo(() => {
+    if (!pinnedCoins?.length) return [];
+    const byCoin = new Map(markets.map((m) => [m.coin, m]));
+    return pinnedCoins.map((c) => byCoin.get(c)).filter((m): m is ListMarket => m !== undefined);
+  }, [markets, pinnedCoins]);
+  const listed = useMemo(() => {
+    if (pinned.length === 0 || q.trim()) return markets;
+    const out = new Set(pinned.map((m) => m.coin));
+    return markets.filter((m) => !out.has(m.coin));
+  }, [markets, pinned, q]);
   const view = useMemo(
-    () => listView(markets, filter, q, chosen, hasCaps, universeState),
-    [markets, filter, q, chosen, hasCaps, universeState]
+    () => listView(listed, filter, q, chosen, hasCaps, universeState),
+    [listed, filter, q, chosen, hasCaps, universeState]
   );
   const { rows, by } = view;
 
@@ -212,7 +292,16 @@ export function MarketList({
           </button>
         ))}
       </div>
-      <div className="mt-2 flex items-center justify-between px-2 text-[9px] font-bold uppercase tracking-wide text-[#646c64]">
+      {/* THE TOKEN BUBBLE (rail): the labels, the rows and the pinned rows.
+          In the tab's column it adds no box. */}
+      <div
+        data-perps-token-bubble={bubble ? "" : undefined}
+        className={cn(
+          "flex min-h-0 flex-1 flex-col",
+          bubble ? "mt-2 rounded-2xl border border-ink-700/60 bg-white/[0.03] p-1.5" : "contents"
+        )}
+      >
+      <div className={cn("flex items-center justify-between px-2 text-[9px] font-bold uppercase tracking-wide text-[#646c64]", bubble ? "mt-0.5" : "mt-2")}>
         {view.capOrder ? (
           <span className="flex min-w-0 items-center gap-1 whitespace-nowrap" role="group" aria-label="Order markets by">
             {SORTS.map((s, i) => (
@@ -248,49 +337,9 @@ export function MarketList({
             )}
           </div>
         )}
-        {rows.map((m) => {
-          const figure = by === "marketCap" ? m.marketCap : m.volume24h;
-          return (
-            <button
-              key={m.coin}
-              type="button"
-              onClick={() => {
-                dropPerpsSubmit();
-                onPick(m.coin);
-              }}
-              title={m.name ?? undefined}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors duration-150",
-                m.coin === active ? "bg-[#1e221e]" : "hover:bg-[#1e221e]"
-              )}
-            >
-              <span className="min-w-0 flex-1">
-                <span className="flex min-w-0 items-baseline gap-1">
-                  <span className="truncate text-[12px] font-bold text-white">{tickerOf(m.coin)}</span>
-                  {m.dex && <span className="shrink-0 text-[9px] font-bold uppercase text-[#646c64]">{m.dex}</span>}
-                </span>
-                <span className="block text-[10px] tabular-nums text-[#8b938b]">
-                  {figure == null ? "—" : formatCompactUsd(figure)}
-                </span>
-              </span>
-              <span className="text-right">
-                <span className="block text-[12px] font-semibold tabular-nums text-white">{fmtPrice(m.markPx)}</span>
-                <span
-                  className={cn(
-                    "block text-[10px] font-bold tabular-nums",
-                    m.change24h == null || m.change24h === 0
-                      ? "text-[#8b938b]"
-                      : m.change24h > 0
-                        ? "text-[#4ade80]"
-                        : "text-[#f87171]"
-                  )}
-                >
-                  {formatPct(m.change24h)}
-                </span>
-              </span>
-            </button>
-          );
-        })}
+        {rows.map((m) => (
+          <MarketRow key={m.coin} m={m} by={by} active={active} onPick={onPick} />
+        ))}
         {rows.length > 0 && view.hidden > 0 && (
           <div className="px-2 py-2">
             <button type="button" onClick={() => filterChoice.write("all")} className={LINK}>
@@ -298,6 +347,14 @@ export function MarketList({
             </button>
           </div>
         )}
+      </div>
+      {pinned.length > 0 && (
+        <div role="group" aria-label="Pinned markets" className="mt-1 shrink-0 space-y-px border-t border-ink-700/60 pt-1">
+          {pinned.map((m) => (
+            <MarketRow key={m.coin} m={m} by={by} active={active} onPick={onPick} />
+          ))}
+        </div>
+      )}
       </div>
     </div>
   );

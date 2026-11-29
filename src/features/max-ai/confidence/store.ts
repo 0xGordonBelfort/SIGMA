@@ -6,15 +6,16 @@
 //   • The VIEW: the coin, timeframe and side the score was run for, the read
 //     and the score. Published by the ticket's top row while a score is on
 //     screen; cleared when it is not (size cleared, Max AI off, market switch).
-//   • The OVERLAYS MENU's choices: which overlay types (overlayTypes.ts) the
-//     reader switched OFF in the dropdown at the top of the chart. Every type
-//     is on by default, and a type added later starts on, because only what
-//     was switched off is stored. They show or hide the drawings
-//     independently of the score (never changing it), remembered per
-//     browser.
+//   • The OVERLAYS MENU's choices: which entries (overlayTypes.ts) the reader
+//     turned on or off in the dropdown at the top of the chart. Only what a
+//     reader chose is stored, so every entry otherwise stands at its own
+//     default (the score's drawings on, Thesis bubbles off), and one added
+//     later starts at its default. They show or hide drawings independently
+//     of the score (never changing it), remembered per browser.
 import { useSyncExternalStore } from "react";
 import type { Confidence, MarketRead } from "../core/marketRead";
 import type { ConfidenceTf } from "./timeframes";
+import type { OverlayChoices } from "./overlayTypes";
 import type { Side } from "./types";
 
 export interface ConfidenceView {
@@ -46,45 +47,59 @@ export function useConfidenceView(): ConfidenceView | null {
   return useSyncExternalStore(subscribeView, readView, viewOnServer);
 }
 
-/** The overlay types a reader switched off, as a JSON list. (The older
- *  "sigma:perps:confidence-overlays" on/off key is no longer read: the menu
- *  starts with every overlay on, as the founder set it.) */
-export const OVERLAYS_OFF_KEY = "sigma:perps:confidence-overlays-off";
-const NONE_OFF: ReadonlySet<string> = new Set();
-let overlaysOff: ReadonlySet<string> | null = null;
+/** The reader's choices in the overlays menu, as a JSON object
+ *  ({"levels": false, "theses": true}). An entry they never touched is
+ *  absent and stands at its own default (overlayTypes.ts). */
+export const OVERLAY_CHOICES_KEY = "sigma:perps:chart-overlays";
+/** The first version of the menu stored only the entries switched OFF, as a
+ *  JSON list: read once if the newer key is absent. */
+const OVERLAYS_OFF_KEY = "sigma:perps:confidence-overlays-off";
+const NO_CHOICES: OverlayChoices = Object.freeze({});
+let choices: OverlayChoices | null = null;
 const overlayListeners = new Set<() => void>();
 
-function parseOff(raw: string | null): ReadonlySet<string> {
-  if (!raw) return NONE_OFF;
+function parseChoices(raw: string | null): OverlayChoices | null {
+  if (!raw) return null;
   try {
-    const list: unknown = JSON.parse(raw);
-    return Array.isArray(list) ? new Set(list.filter((x): x is string => typeof x === "string").slice(0, 32)) : NONE_OFF;
+    const v: unknown = JSON.parse(raw);
+    if (Array.isArray(v)) {
+      const out: Record<string, boolean> = {};
+      for (const k of v.slice(0, 32)) if (typeof k === "string") out[k] = false;
+      return out;
+    }
+    if (v && typeof v === "object") {
+      const out: Record<string, boolean> = {};
+      for (const [k, on] of Object.entries(v as Record<string, unknown>).slice(0, 32)) if (typeof on === "boolean") out[k] = on;
+      return out;
+    }
   } catch {
-    return NONE_OFF;
+    /* unreadable: treated as no choices */
   }
+  return null;
 }
 
-function readOverlaysOff(): ReadonlySet<string> {
-  if (overlaysOff === null) {
+function readChoices(): OverlayChoices {
+  if (choices === null) {
     try {
-      overlaysOff = parseOff(window.localStorage.getItem(OVERLAYS_OFF_KEY));
+      choices =
+        parseChoices(window.localStorage.getItem(OVERLAY_CHOICES_KEY)) ??
+        parseChoices(window.localStorage.getItem(OVERLAYS_OFF_KEY)) ??
+        NO_CHOICES;
     } catch {
-      overlaysOff = NONE_OFF;
+      choices = NO_CHOICES;
     }
   }
-  return overlaysOff;
+  return choices;
 }
 
-/** Switches one overlay type on or off. */
-export function setConfidenceOverlayType(type: string, on: boolean): void {
-  const cur = readOverlaysOff();
-  if (cur.has(type) === !on) return;
-  const next = new Set(cur);
-  if (on) next.delete(type);
-  else next.add(type);
-  overlaysOff = next;
+/** Switches one overlay entry on or off (remembered per browser). */
+export function setChartOverlayType(type: string, on: boolean): void {
+  const cur = readChoices();
+  if (cur[type] === on) return;
+  const next = { ...cur, [type]: on };
+  choices = next;
   try {
-    window.localStorage.setItem(OVERLAYS_OFF_KEY, JSON.stringify([...next]));
+    window.localStorage.setItem(OVERLAY_CHOICES_KEY, JSON.stringify(next));
   } catch {
     /* storage blocked: kept in memory for this page */
   }
@@ -94,8 +109,8 @@ export function setConfidenceOverlayType(type: string, on: boolean): void {
 const subscribeOverlays = (l: () => void) => {
   overlayListeners.add(l);
   const onStorage = (e: StorageEvent) => {
-    if (e.key !== OVERLAYS_OFF_KEY) return;
-    overlaysOff = parseOff(e.newValue);
+    if (e.key !== OVERLAY_CHOICES_KEY) return;
+    choices = parseChoices(e.newValue) ?? NO_CHOICES;
     l();
   };
   window.addEventListener("storage", onStorage);
@@ -104,10 +119,10 @@ const subscribeOverlays = (l: () => void) => {
     window.removeEventListener("storage", onStorage);
   };
 };
-const overlaysOffOnServer = () => NONE_OFF;
+const choicesOnServer = () => NO_CHOICES;
 
-/** The overlay types switched off in the chart's overlays menu (the same Set
- *  until it changes). Empty: every overlay on. */
-export function useConfidenceOverlaysOff(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribeOverlays, readOverlaysOff, overlaysOffOnServer);
+/** The reader's choices in the chart's overlays menu (the same object until
+ *  it changes); see isOverlayOn. */
+export function useChartOverlayChoices(): OverlayChoices {
+  return useSyncExternalStore(subscribeOverlays, readChoices, choicesOnServer);
 }
