@@ -1,7 +1,7 @@
 "use client";
 // Live read-only perps data: markets (polled), candles and the order book
 // (snapshot, then the WebSocket feed).
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Bar } from "@/features/max-ai/types";
 import {
   candleToBar,
@@ -207,7 +207,9 @@ export function useMainnetMarketContext(coin: string | null) {
   const read = useSyncExternalStore(subscribeVenue, readVenue, mainnetReadOnServer);
   const stale = useContextStale(read.fetchedAt, read.failed);
   const ctx = coin && read.byCoin ? (read.byCoin.get(coin) ?? null) : null;
-  return { ctx, stale, fetchedAt: read.fetchedAt };
+  // `pending`: the venue's first read has not answered yet (neither figures
+  // nor a failure), so whether mainnet lists the coin is not known.
+  return { ctx, stale, fetchedAt: read.fetchedAt, pending: read.fetchedAt === null && !read.failed };
 }
 
 // ── The whole universe, for the market list and search (read-only) ─────────
@@ -261,12 +263,17 @@ export function usePerpUniverse() {
 
 const EMPTY_BARS: Bar[] = [];
 
-/** A failed candle read is tried again this many times, this far apart, on
- *  its own (the chart's Retry button is still there after that): the info
- *  endpoint does fail transiently, and a feed that only the score reads has
- *  no button of its own. */
+/** A failed candle read is tried again on its own: this many times, this far
+ *  apart, with the feed still "loading" (a read that recovers never flashes
+ *  an error, and the score never settles on a degraded read in between)…
+ *  the info endpoint does fail transiently. */
 const CANDLE_RETRIES = 2;
 const CANDLE_RETRY_MS = 4000;
+/** …then the feed reports "error" (the chart's error card and Retry) and
+ *  keeps trying behind it, further apart each time up to the last step: a
+ *  feed that only the score reads has no Retry button anyone can see, so it
+ *  must recover by itself once the endpoint answers again. */
+const CANDLE_SLOW_RETRY_MS = [15_000, 30_000, 60_000];
 
 export function useCandles(coin: string | null, interval: CandleInterval, count = 240) {
   const [bars, setBars] = useState<Bar[]>([]);
@@ -275,9 +282,8 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
   // that render would pair the new market with the previous one's candles.
   const [tag, setTag] = useState<string | null>(null);
   const [state, setState] = useState<LoadState>("loading");
+  // Bumped by the caller's Retry: a fresh read with a fresh retry budget.
   const [nonce, setNonce] = useState(0);
-  // Automatic retries spent on the current coin and interval.
-  const retries = useRef({ key: "", left: CANDLE_RETRIES });
   const want = coin ? `${coin}:${interval}` : null;
   useEffect(() => {
     // Switched off (a feed the caller does not need right now): forget what
@@ -288,45 +294,54 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
       return;
     }
     const key = `${coin}:${interval}`;
-    if (retries.current.key !== key) retries.current = { key, left: CANDLE_RETRIES };
     const ctl = new AbortController();
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let off = () => {};
+    let quick = CANDLE_RETRIES;
+    let slow = 0;
     setState("loading");
     setBars([]);
     setTag(key);
-    let off = () => {};
-    fetchCandles(coin, interval, count, ctl.signal)
-      .then((snapshot) => {
-        retries.current.left = CANDLE_RETRIES;
-        setBars(snapshot);
-        setState("ready");
-        off = subscribe({ type: "candle", coin, interval }, (data) => {
-          const bar = candleToBar(data as RawCandle);
-          if (!Number.isFinite(bar.close)) return;
-          setBars((cur) => {
-            const last = cur[cur.length - 1];
-            if (!last || bar.time > last.time) return [...cur, bar];
-            if (bar.time === last.time) return [...cur.slice(0, -1), bar];
-            return cur;
+    const attempt = () => {
+      fetchCandles(coin, interval, count, ctl.signal)
+        .then((snapshot) => {
+          if (ctl.signal.aborted) return;
+          setBars(snapshot);
+          setState("ready");
+          off = subscribe({ type: "candle", coin, interval }, (data) => {
+            const bar = candleToBar(data as RawCandle);
+            if (!Number.isFinite(bar.close)) return;
+            setBars((cur) => {
+              const last = cur[cur.length - 1];
+              if (!last || bar.time > last.time) return [...cur, bar];
+              if (bar.time === last.time) return [...cur.slice(0, -1), bar];
+              return cur;
+            });
           });
+        })
+        .catch(() => {
+          if (ctl.signal.aborted) return;
+          if (quick > 0) {
+            quick -= 1;
+            timer = setTimeout(attempt, CANDLE_RETRY_MS);
+            return;
+          }
+          setState("error");
+          timer = setTimeout(attempt, CANDLE_SLOW_RETRY_MS[Math.min(slow, CANDLE_SLOW_RETRY_MS.length - 1)]);
+          slow += 1;
         });
-      })
-      .catch(() => {
-        if (ctl.signal.aborted) return;
-        setState("error");
-        if (retries.current.left > 0) {
-          retries.current.left -= 1;
-          retryTimer = setTimeout(() => setNonce((n) => n + 1), CANDLE_RETRY_MS);
-        }
-      });
+    };
+    attempt();
     return () => {
       ctl.abort();
-      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      if (timer !== undefined) clearTimeout(timer);
       off();
     };
   }, [coin, interval, count, nonce]);
   const retry = useCallback(() => setNonce((n) => n + 1), []);
-  const current = tag === want;
+  // A switched-off feed is never current: it returns no candles and
+  // "loading", never the last activation's candles as if they were live.
+  const current = want !== null && tag === want;
   return { bars: current ? bars : EMPTY_BARS, state: current ? state : ("loading" as LoadState), retry };
 }
 

@@ -149,6 +149,9 @@ export interface ReadInput {
    *  (too few candles). */
   detections: Detection[] | null;
   predictions?: PredictionBoard | null;
+  /** The board's read state on a surface that polls it: with no board,
+   *  "loading" is said as such, never as "not connected". */
+  predictionsState?: "loading" | "ready" | "error";
   fearGreed?: FearGreed | null;
   /** The ticket's side and entry: the wheel's read. Omitted: the market's
    *  own read at the last close. */
@@ -196,12 +199,31 @@ function readPatternSignal(
   return { strength: clamp1(s), detail: parts.join(" ") };
 }
 
-function readPredictionSignal(board: PredictionBoard | null | undefined): { strength: number | null; detail: string } {
-  if (board == null) return { strength: null, detail: "Prediction markets are not connected on this surface." };
-  // An empty board with errors is a venue or its odds that did not answer,
-  // not an empty horizon.
-  if (board.markets.length === 0 && board.errors.length > 0)
-    return { strength: null, detail: "Prediction-market odds could not be read right now." };
+function readPredictionSignal(
+  board: PredictionBoard | null | undefined,
+  state: ReadInput["predictionsState"]
+): { strength: number | null; detail: string } {
+  // The same words as the strip (PredictionBoardStrip) for the same case.
+  if (board == null)
+    return {
+      strength: null,
+      detail:
+        state === "loading"
+          ? "Prediction markets are still being read."
+          : state === "error"
+            ? "Prediction markets are not connected right now."
+            : "Prediction markets are not connected on this surface.",
+    };
+  // An empty board whose venue or odds did not answer is not an empty
+  // horizon (with nothing scanned, the venue itself is not connected).
+  if (board.markets.length === 0 && board.unread === true)
+    return {
+      strength: null,
+      detail:
+        board.scanned.polymarket + board.scanned.kalshi === 0
+          ? "Prediction markets are not connected right now."
+          : "Prediction-market odds could not be read right now.",
+    };
   const top = board.markets[0];
   if (!top || board.strength == null)
     return { strength: null, detail: "No crypto or tech prediction market resolves inside this timeframe's horizon." };
@@ -231,7 +253,7 @@ export function readMarket(input: ReadInput): MarketRead {
   const liq = readLiquidations(input.liquidation, tf, levels, input.entry);
   const fg = readFearGreed(input.fearGreed, trend, levels);
   const pattern = readPatternSignal(input.detections, lsobs, fib, at, atEntry);
-  const preds = readPredictionSignal(input.predictions);
+  const preds = readPredictionSignal(input.predictions, input.predictionsState);
 
   const trendDetail =
     trend.strength == null
@@ -359,7 +381,8 @@ export interface Confidence {
   /** 0–100, or null when the trend has no data (the trend is half the score
    *  and is never left out). */
   score: number | null;
-  /** Points the RSI divergence added (0 or DIVERGENCE_BONUS). */
+  /** Points the RSI divergence added: DIVERGENCE_BONUS, less what the 100
+   *  cap absorbed; 0 without one on this side. */
   bonus: number;
   /** The trend half for this side, −50 … +50. */
   trendPart: number | null;
@@ -379,11 +402,12 @@ export function confidenceFor(read: MarketRead, side: Side): Confidence {
   const sign = side === "buy" ? 1 : -1;
   const parts = halves(read.factors, sign);
   if (parts.trend == null) return { score: null, bonus: 0, trendPart: null, flexPart: parts.flex, coverage: read.coverage };
-  const bonus = divergenceBonus(read.divergence, side, DIVERGENCE_BONUS);
-  const raw = Math.round(50 + (parts.trend + parts.flex) / 2);
+  const raw = Math.max(0, Math.min(100, Math.round(50 + (parts.trend + parts.flex) / 2)));
+  const score = Math.max(0, Math.min(100, raw + divergenceBonus(read.divergence, side, DIVERGENCE_BONUS)));
   return {
-    score: Math.max(0, Math.min(100, raw + bonus)),
-    bonus,
+    score,
+    // The points the divergence actually added: the 100 cap can absorb some.
+    bonus: score - raw,
     trendPart: parts.trend,
     flexPart: parts.flex,
     coverage: read.coverage,

@@ -1196,7 +1196,7 @@ export function MaxAiSections({
             trend it names is in Signal metrics and the liquidation sides are
             named, in their colours, in the card directly under the chart.
             The chart is at its compact size — the smaller plot, and the
-            RSI and MACD panes off until the reader switches them on — so
+            RSI pane off until the reader switches it on — so
             that the liquidation card under it starts within the first
             scroll of the column; its legend is ONE line that scrolls
             sideways (a thin bar shows there is more) instead of three

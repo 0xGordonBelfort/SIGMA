@@ -287,6 +287,8 @@ export function usePerpsAnalysis({
   htfBars,
   timeframe,
   realOpenInterestUsd,
+  realOpenInterestStale = false,
+  realOpenInterestPending = false,
   detections,
   patternsChecked,
   macro,
@@ -295,6 +297,7 @@ export function usePerpsAnalysis({
   equity,
   live,
   barsLoading = false,
+  maxAi = true,
 }: {
   market: PerpMarket;
   /** The CONFIDENCE TIMEFRAME's candles, the forming one included: the risk
@@ -313,6 +316,12 @@ export function usePerpsAnalysis({
    *  pool of "$20M" means what it says even for a market the ticket trades on
    *  the test network. */
   realOpenInterestUsd: number | null;
+  /** That read has stopped answering: the figure is a kept one, and the
+   *  estimate sized on it is marked stale. */
+  realOpenInterestStale?: boolean;
+  /** That read has not answered yet: the estimate waits for it instead of
+   *  being sized on the test network's open interest for a moment. */
+  realOpenInterestPending?: boolean;
   /** The pattern detector's result on `closedBars`. */
   detections: Detection[];
   /** False when there were too few closed candles to look for patterns. */
@@ -330,6 +339,9 @@ export function usePerpsAnalysis({
   live: LivePriceFeed;
   /** True while the tab's candles for this market are still loading. */
   barsLoading?: boolean;
+  /** False for a viewer without Max AI: none of the read is shown to them,
+   *  so the prediction board is not polled for them. */
+  maxAi?: boolean;
 }): PerpsAnalysis {
   // The Stop Loss and the Take Profit count only while they APPLY (always on
   // Limit; on Market while the pill is open). With the pill closed the
@@ -378,17 +390,22 @@ export function usePerpsAnalysis({
   // founder's thresholds are real-market dollars ($20M on the daily, $100M on
   // the weekly), and the header strip already shows the real market's open
   // interest — and on the market's own until then.
-  const liquidation = useLiquidationMap(market, { openInterestUsd: realOpenInterestUsd });
+  const liquidation = useLiquidationMap(market, { openInterestUsd: realOpenInterestUsd, openInterestPending: realOpenInterestPending });
   // The same estimate over time, with its own range, and the market's volume
   // against its own average. Neither feeds the verdict or the market read.
   // outsideHeat: the liquidation card may show an outside source's map; every
   // reader of a dollar figure uses heat.estimate instead.
   // Sized on the same real-market open interest as the score's map, so the
   // card, the chart's bands and the score print one basis of dollars.
-  const heat = useLiquidationHeat(market, { outsideHeat: true, openInterestUsd: realOpenInterestUsd });
+  const heat = useLiquidationHeat(market, {
+    outsideHeat: true,
+    openInterestUsd: realOpenInterestUsd,
+    openInterestStale: realOpenInterestStale,
+    openInterestPending: realOpenInterestPending,
+  });
   const volume = useVolumeRead(market);
   // The prediction-market board for this coin on this timeframe.
-  const board = usePredictionBoard(market.coin, timeframe);
+  const board = usePredictionBoard(maxAi ? market.coin : null, timeframe);
   // TWO READS, on purpose.
   // `read` is the MARKET's own read, at the last close, with nothing from the
   // ticket in it. The BULLISH / BEARISH badge and Signal metrics show this
@@ -405,9 +422,12 @@ export function usePerpsAnalysis({
         // The macro feed's sentiment index, when the feed carries one. Null
         // (feed not loaded, or no index in it) is "no data" to the read.
         fearGreed,
-        predictions: board.board,
+        // The score's view of the board: through a failed refresh, only the
+        // kept board's open markets, and only for a few minutes.
+        predictions: board.scoreBoard,
+        predictionsState: board.state,
       }),
-    [closedBars, timeframe, htfBars, liquidation.map, detections, patternsChecked, fearGreed, board.board]
+    [closedBars, timeframe, htfBars, liquidation.map, detections, patternsChecked, fearGreed, board.scoreBoard, board.state]
   );
   // `confidenceRead` is the read the WHEEL scores: the same signals taken at
   // the ticket's ENTRY and side. The entry is the one the ticket itself uses:
@@ -427,11 +447,12 @@ export function usePerpsAnalysis({
             liquidation: liquidation.map,
             detections: patternsChecked ? detections : null,
             fearGreed,
-            predictions: board.board,
+            predictions: board.scoreBoard,
+            predictionsState: board.state,
             entry: { side: draft.side, price: entryPrice },
           })
         : read,
-    [read, entryOk, entryPrice, draft.side, closedBars, timeframe, htfBars, liquidation.map, detections, patternsChecked, fearGreed, board.board]
+    [read, entryOk, entryPrice, draft.side, closedBars, timeframe, htfBars, liquidation.map, detections, patternsChecked, fearGreed, board.scoreBoard, board.state]
   );
   return {
     confidenceRead,

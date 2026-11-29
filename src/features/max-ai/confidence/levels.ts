@@ -9,13 +9,19 @@
 // most recent swing low, which a trader marks first even when it has been
 // touched once.
 //
-// A LEVEL KEEPS ITS ROLE. A group made mostly of swing lows is support and one
-// made mostly of swing highs is resistance, wherever price is inside its band:
-// a dip a hair under a support is price AT that support (the sweep the
-// founder's bounce case is about), never "at resistance". A group with as many
-// highs as lows takes its role from the side price is on. Outside every band,
-// support is the nearest level below price and resistance the nearest above
-// (a broken level has swapped roles by then).
+// A LEVEL'S ROLE IS THE SIDE PRICE CAME TO IT FROM: the newest
+// higher-timeframe close outside its band. Price that came down to a level
+// meets it as support; price that came up to it meets it as resistance. So
+// the role holds wherever price is inside the band: a dip a hair under a
+// support is price AT that support (the sweep the founder's bounce case is
+// about), never "at resistance", because closes that stay inside the band
+// (wicks, sweeps) do not move it. And a level that price closed through has
+// swapped roles by the time price comes back to it: a breakout retest meets
+// the old resistance as support, a breakdown retest meets the old support as
+// resistance. A level price has not closed outside of takes its role from its
+// own swings (mostly lows: support; mostly highs: resistance; as many of
+// each: its newest swing's). Outside every band, support is the nearest level
+// below price and resistance the nearest above.
 //
 // It is read at the MARKET's price (the last close), never at a ticket's
 // entry: where price is is a fact about the market, and a limit order placed
@@ -35,13 +41,15 @@ export const LEVEL_BAND_ATR = 0.5;
 /** …and never inside less than this share of price. */
 export const LEVEL_BAND_MIN_PCT = 0.0025;
 
-/** A significant level before it is placed against a price: its role comes
- *  from its own swings (null = as many highs as lows). */
+/** A significant level before it is placed against a price. `pivotRole` is
+ *  the role its own swings give it (mostly lows: support; mostly highs:
+ *  resistance; as many of each: its newest swing's); it decides only when no
+ *  close has left the level's band (see `approachRole`). */
 export interface FoundLevel {
   price: number;
   touches: number;
   lastTime: number;
-  role: "support" | "resistance" | null;
+  pivotRole: "support" | "resistance";
 }
 
 /** All significant levels on the higher timeframe's closed candles, sorted by
@@ -57,7 +65,7 @@ export function findLevels(htf: Bar[]): { levels: FoundLevel[]; atr: number | nu
   // Group by price: walk the pivots sorted by price and start a new group
   // whenever the next is further than `merge` from the group's mean.
   const sorted = [...pivots].sort((x, y) => x.price - y.price);
-  const groups: { prices: number[]; times: number[]; idx: number[]; highs: number; lows: number }[] = [];
+  const groups: { prices: number[]; times: number[]; idx: number[]; highs: number; lows: number; newest: { i: number; type: "H" | "L" } }[] = [];
   for (const p of sorted) {
     const g = groups[groups.length - 1];
     const mean = g ? g.prices.reduce((s, v) => s + v, 0) / g.prices.length : 0;
@@ -67,7 +75,16 @@ export function findLevels(htf: Bar[]): { levels: FoundLevel[]; atr: number | nu
       g.idx.push(p.i);
       if (p.type === "H") g.highs += 1;
       else g.lows += 1;
-    } else groups.push({ prices: [p.price], times: [htf[p.i].time], idx: [p.i], highs: p.type === "H" ? 1 : 0, lows: p.type === "L" ? 1 : 0 });
+      if (p.i > g.newest.i) g.newest = { i: p.i, type: p.type };
+    } else
+      groups.push({
+        prices: [p.price],
+        times: [htf[p.i].time],
+        idx: [p.i],
+        highs: p.type === "H" ? 1 : 0,
+        lows: p.type === "L" ? 1 : 0,
+        newest: { i: p.i, type: p.type },
+      });
   }
   const lastHigh = [...pivots].reverse().find((p) => p.type === "H");
   const lastLow = [...pivots].reverse().find((p) => p.type === "L");
@@ -77,9 +94,23 @@ export function findLevels(htf: Bar[]): { levels: FoundLevel[]; atr: number | nu
       price: g.prices.reduce((s, v) => s + v, 0) / g.prices.length,
       touches: g.prices.length,
       lastTime: Math.max(...g.times),
-      role: g.lows > g.highs ? ("support" as const) : g.highs > g.lows ? ("resistance" as const) : null,
+      pivotRole:
+        g.lows > g.highs || (g.lows === g.highs && g.newest.type === "L") ? ("support" as const) : ("resistance" as const),
     }));
   return { levels, atr: lastAtr };
+}
+
+/** The side price came to a level from: the newest higher-timeframe close
+ *  outside the level's band. Above it: support (price came down to it).
+ *  Below it: resistance (price came up to it). Null when every close is
+ *  inside the band. */
+export function approachRole(htf: Bar[], level: number, band: number): "support" | "resistance" | null {
+  for (let i = htf.length - 1; i >= 0; i--) {
+    const c = htf[i].close;
+    if (c > level + band) return "support";
+    if (c < level - band) return "resistance";
+  }
+  return null;
 }
 
 /** The level price is AT (within the band; the nearest when two are), with
@@ -99,7 +130,7 @@ export function readLevels(htf: Bar[] | null | undefined, tf: HigherTf, price: n
     .filter((l) => Math.abs(l.price - price) <= band)
     .reduce<FoundLevel | null>((best, l) => (!best || Math.abs(l.price - price) < Math.abs(best.price - price) ? l : best), null);
   if (at) {
-    const role = at.role ?? (price >= at.price ? "support" : "resistance");
+    const role = approachRole(htf, at.price, band) ?? at.pivotRole;
     if (role === "support") {
       const r = above(Math.max(price, at.price), at);
       return { tf, support: as(at, "support"), resistance: r ? as(r, "resistance") : null, location: "support", band };

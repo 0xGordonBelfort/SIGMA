@@ -426,6 +426,11 @@ function useLiquidationHeatOnNetwork(
      *  dollars on BTC, against billions on the real market). Prices and
      *  candles stay the market's own. Null or absent: the market's own. */
     openInterestUsd?: number | null;
+    /** That read has stopped answering: the estimate sized on it is stale. */
+    openInterestStale?: boolean;
+    /** That read has not answered yet: the estimate waits ("loading") rather
+     *  than being sized on the market's own for a moment (useLiquidationMap). */
+    openInterestPending?: boolean;
   }
 ): {
   heat: LiquidationHeat | null;
@@ -537,7 +542,6 @@ function useLiquidationHeatOnNetwork(
   const mine = key !== null && fetched !== null && fetched.key === key ? fetched : null;
   const modelAt: number | null = key === null ? null : mine !== null ? mine.at : (candleCache.get(key)?.at ?? null);
   const contextStale = useMarketContextStale();
-  const modelStale = (mine !== null && mine.stale) || contextStale;
 
   // Keyed by network and venue as well as id (marginTiersKey).
   const tableId = market ? marginTiersKey(market) : null;
@@ -572,8 +576,13 @@ function useLiquidationHeatOnNetwork(
   const liveMark = market?.markPx ?? 0;
   const realOiUsd =
     opts?.openInterestUsd != null && Number.isFinite(opts.openInterestUsd) && opts.openInterestUsd > 0 ? opts.openInterestUsd : null;
+  const oiPending = opts?.openInterestPending === true && realOiUsd === null;
   const liveOi = market && liveMark > 0 ? (realOiUsd ?? market.openInterest) / liveMark : 0;
-  const usable = market !== null && Number.isFinite(liveMark) && liveMark > 0 && Number.isFinite(liveOi);
+  const usable = !oiPending && market !== null && Number.isFinite(liveMark) && liveMark > 0 && Number.isFinite(liveOi);
+  // The open interest the estimate stands on is the real market's when it
+  // was read, so ITS read going stale is what makes the estimate stale; on
+  // the market's own, the test network's context read.
+  const modelStale = (mine !== null && mine.stale) || (realOiUsd !== null ? opts?.openInterestStale === true : contextStale);
 
   // Hysteresis on the real readings (React's "adjust state while rendering"
   // pattern — it converges because the replacement equals the live reading),
@@ -608,7 +617,7 @@ function useLiquidationHeatOnNetwork(
 
   // The estimate's own state — unchanged, and now the fallback path.
   const localState: "loading" | "ready" | "unavailable" =
-    !market || tiers === undefined || bars === undefined
+    !market || tiers === undefined || bars === undefined || oiPending
       ? "loading"
       : tiers === null || bars === null
         ? "unavailable"

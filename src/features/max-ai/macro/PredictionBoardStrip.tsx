@@ -115,10 +115,11 @@ export function PredictionBoardStrip({
 }) {
   const now = useSyncExternalStore(subscribeClock, clockNow, clockOnServer);
   const kalshi = (board?.scanned.kalshi ?? 0) > 0;
-  // An empty board that carries errors is a venue (or its odds) that did not
-  // answer, never an empty horizon: with nothing scanned, the venue is not
-  // connected; with markets scanned, their odds could not be read.
-  const failedEmpty = board != null && board.markets.length === 0 && board.errors.length > 0;
+  // An empty board whose venue (or its odds) did not answer is never an
+  // empty horizon: with nothing scanned, the venue is not connected; with
+  // markets scanned, their odds could not be read. (A board the server was
+  // still reading never reaches here: the hook holds it as loading.)
+  const failedEmpty = board != null && board.markets.length === 0 && board.unread === true;
   const notConnected = !board || (failedEmpty && board.scanned.polymarket + board.scanned.kalshi === 0);
   const oddsUnread = failedEmpty && !notConnected;
   const markets = board?.markets.slice(0, SHOWN) ?? [];

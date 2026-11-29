@@ -29,6 +29,10 @@ import {
   normCdf,
   priorSessionClose,
   strikeDirection,
+  STRIKE_MIN_SIGMA,
+  parseDexes,
+  correlationsForCheck,
+  tradedListingForCheck,
   HORIZON_FLOOR,
   KALSHI_HOSTS,
   KALSHI_MARKETS_URL,
@@ -304,7 +308,9 @@ const spyLadder = event({
 });
 const NVDA_START = Date.parse("2026-11-30T14:30:00Z");
 const NVDA_END = Date.parse("2026-11-30T21:00:00Z");
-// Monday's session window: not open yet, so not read.
+// Monday's session window: live since Friday's close (priorSessionClose),
+// but its book (0.35 / 0.72) is too wide to be a price, so it is not read.
+// With a tight book (nvdaTight) it is read on a weekend.
 const nvdaUpDown = event({
   id: "e-nvdaud",
   slug: "nvda-up-or-down-on-november-30-2026",
@@ -420,7 +426,14 @@ const CANDLES: Record<string, Record<string, unknown>[]> = {
   "xyz:NVDA": candles((i) => BASE[i], 148, 10),
   // Listed and long enough: its strike reads a volatility.
   "xyz:AAPL": candles((i) => 0.4 * BASE[i] + 0.6 * N1[i], 358),
+  // Main-venue SPX: the SPX6900 coin, a crypto that moves much more than the
+  // S&P 500 (which is "SPX" too, as an index).
+  SPX: candles((i) => 3 * BASE[i] + N3[i], 1.2),
 };
+/** Hyperliquid's builder venues, and the coins two of them list. */
+const DEXES = [null, { name: "xyz" }, { name: "flx" }, { name: "km" }];
+const MIDS_FLX = { "flx:BTC": "59200", "flx:GOLD": "2400" };
+const MIDS_KM = { "km:USTECH": "21000" };
 const series = (coin: string) => parseCandles(CANDLES[coin], NOW);
 const CORR_ETH = realizedCorrelation(series("BTC"), series("ETH")) as number;
 const CORR_SOL = realizedCorrelation(series("BTC"), series("SOL")) as number;
@@ -429,6 +442,12 @@ const CORR_SPX = realizedCorrelation(series("BTC"), series("xyz:SP500")) as numb
 // ── The venue fake (Polymarket + Hyperliquid) ─────────────────────────────
 interface VenueOpts {
   hlDown?: boolean;
+  /** perpDexs fails (the builder venues' list). */
+  dexesDown?: boolean;
+  /** Monday's NVDA daily up/down gets a tight book. */
+  nvdaTight?: boolean;
+  /** Every Hyperliquid request body, in order. */
+  hlBodies?: unknown[];
   clobDown?: boolean;
   /** The crypto listing answers a next_cursor for ever. */
   endlessCrypto?: boolean;
@@ -455,17 +474,28 @@ function venueHandler(o: VenueOpts = {}): Handler {
       const out: Record<string, { BUY: string; SELL: string }> = {};
       for (const e of Array.isArray(body) ? body : []) {
         const t = (e as { token_id?: string }).token_id;
-        if (t && PRICES[t]) out[t] = { BUY: PRICES[t][0], SELL: PRICES[t][1] };
+        if (o.nvdaTight && t === "171") out[t] = { BUY: "0.55", SELL: "0.57" };
+        else if (t && PRICES[t]) out[t] = { BUY: PRICES[t][0], SELL: PRICES[t][1] };
       }
       return json(out);
     }
     if (url.href === HL_MAINNET_INFO_URL) {
+      o.hlBodies?.push(body);
       if (o.hlDown) return new Response("null", { status: 500 });
       const b = body as { type?: string; dex?: string; req?: { coin?: string } };
-      if (b?.type === "allMids") return json(b.dex === "xyz" ? MIDS_XYZ : MIDS_MAIN);
+      if (b?.type === "perpDexs") return o.dexesDown ? new Response("busy", { status: 503 }) : json(DEXES);
+      if (b?.type === "allMids") {
+        if (!b.dex) return json(MIDS_MAIN);
+        if (b.dex === "xyz") return json(MIDS_XYZ);
+        if (b.dex === "flx") return json(MIDS_FLX);
+        if (b.dex === "km") return json(MIDS_KM);
+        return new Response("null", { status: 500 });
+      }
       if (b?.type === "candleSnapshot") {
         const c = b.req?.coin ?? "";
-        return CANDLES[c] ? json(CANDLES[c]) : new Response("null", { status: 500 });
+        // flx:BTC trades as bitcoin.
+        const k = c === "flx:BTC" ? "BTC" : c;
+        return CANDLES[k] ? json(CANDLES[k]) : new Response("null", { status: 500 });
       }
     }
     if (o.kalshi && KALSHI_HOSTS.includes(url.host)) return o.kalshi(url, body);
@@ -953,13 +983,20 @@ async function main() {
       strikeDirection(0.5, 100, 100, 0, 0.02) === null,
     "null"
   );
-  const belowCand = cand({ id: "k-below", shape: "strike", side: -1, strike: 59_000, yesChangePts: 6, volume24hUsd: 999, closesAt: NOW + 2 * HOUR });
+  // Near expiry the fair odds swing with every small move of price: the
+  // reading would be the gap between the spot read and the odds read.
+  check(
+    `a strike inside its last ${STRIKE_MIN_SIGMA * 100}% of move (σ√T) is not read: BTC at 2% a day with 2 h left has none, with 10 h left it has one`,
+    strikeDirection(0.5, 100, 100, 2 / 24, 0.02) === null && strikeDirection(0.5, 100, 100, 10 / 24, 0.02) !== null,
+    `${strikeDirection(0.5, 100, 100, 2 / 24, 0.02)} / ${strikeDirection(0.5, 100, 100, 10 / 24, 0.02)}`
+  );
+  const belowCand = cand({ id: "k-below", shape: "strike", side: -1, strike: 59_000, yesChangePts: 6, volume24hUsd: 999, closesAt: NOW + 10 * HOUR });
   const belowBoard = pure([{ cand: belowCand, quote: q(0.39, 0.41) }], "1h");
   check(
     "a below market on the board: upProbability is 1 − Yes, yesProbability is its own Yes price, direction net of time",
     near(belowBoard.markets[0]?.upProbability, 0.6) &&
       near(belowBoard.markets[0]?.yesProbability, 0.4) &&
-      near(belowBoard.markets[0]?.direction, Math.round((strikeDirection(0.6, 59_249.5, 59_000, 2 / 24, 0.02) ?? NaN) * 1e4) / 1e4, 1e-4),
+      near(belowBoard.markets[0]?.direction, Math.round((strikeDirection(0.6, 59_249.5, 59_000, 10 / 24, 0.02) ?? NaN) * 1e4) / 1e4, 1e-4),
     JSON.stringify(belowBoard.markets[0] && { up: belowBoard.markets[0].upProbability, yes: belowBoard.markets[0].yesProbability, dir: belowBoard.markets[0].direction })
   );
   const noSpot = pure([{ cand: cand({ id: "s", shape: "strike", strike: 60_000, spotKey: null, closesAt: NOW + DAY }), quote: q(0.4, 0.42) }], "1d");
@@ -1076,6 +1113,17 @@ async function main() {
     priorSessionClose(Date.parse("2026-11-30T21:00:00Z")) === Date.parse("2026-11-27T21:00:00Z") &&
       priorSessionClose(Date.parse("2026-12-01T21:00:00Z")) === Date.parse("2026-11-30T21:00:00Z"),
     `${new Date(priorSessionClose(Date.parse("2026-11-30T21:00:00Z"))).toISOString()}`
+  );
+  check(
+    "the prior close is 16:00 New York on that day's clock: across the March and November changes it is the real close, never an hour off",
+    priorSessionClose(Date.parse("2026-03-09T20:00:00Z")) === Date.parse("2026-03-06T21:00:00Z") &&
+      priorSessionClose(Date.parse("2026-11-02T21:00:00Z")) === Date.parse("2026-10-30T20:00:00Z"),
+    `${new Date(priorSessionClose(Date.parse("2026-03-09T20:00:00Z"))).toISOString()} / ${new Date(priorSessionClose(Date.parse("2026-11-02T21:00:00Z"))).toISOString()}`
+  );
+  check(
+    "after a market holiday the session is read from the holiday's close: a day late, never early (Friday after Thanksgiving from Thursday)",
+    priorSessionClose(Date.parse("2026-11-27T21:00:00Z")) === Date.parse("2026-11-26T21:00:00Z"),
+    new Date(priorSessionClose(Date.parse("2026-11-27T21:00:00Z"))).toISOString()
   );
 
   // ── Ranking and strength ─────────────────────────────────────────────────
@@ -1266,7 +1314,13 @@ async function main() {
     pepe.markets.map((m) => `${m.asset}:${m.correlation}`).join(" ")
   );
 
+  const asksBeforeDown = CANDLE_ASKS.length;
   const hlDown = await boardFor("BTC", "1d", { hlDown: true });
+  check(
+    "Hyperliquid down: no candle (correlation or volatility) is even asked for, and the board says its odds are not all read (strikes need spot)",
+    CANDLE_ASKS.length === asksBeforeDown && hlDown.unread === true,
+    `${CANDLE_ASKS.length - asksBeforeDown} candle reads, unread ${hlDown.unread}`
+  );
   check(
     "Hyperliquid down: no spot, so no strike can be read net of time and none is shown; no candle is asked for an unlisted-looking coin; correlations fall back to the table; and it is said",
     hlDown.errors.includes(BOARD_ERRORS.spot) &&
@@ -1278,8 +1332,73 @@ async function main() {
   const clobDown = await boardFor("BTC", "1d", { clobDown: true });
   check(
     "CLOB down: no odds, so no market is shown (Gamma's cached prices never stand in), and it is said",
-    clobDown.markets.length === 0 && clobDown.strength === null && clobDown.errors.includes(BOARD_ERRORS.polyPrices),
+    clobDown.markets.length === 0 && clobDown.strength === null && clobDown.errors.includes(BOARD_ERRORS.polyPrices) && clobDown.unread === true,
     JSON.stringify(clobDown.errors)
+  );
+
+  // ── The traded coin's own venue ──────────────────────────────────────────
+  // A builder-venue coin outside xyz is listed in its own venue's allMids:
+  // its candles are read and the board's correlations are measured.
+  const flx = await boardFor("flx:BTC", "1d");
+  const flxEth = flx.markets.find((m) => m.asset === "ETH");
+  check(
+    "flx:BTC: listed on its own venue, so ETH's correlation is MEASURED (not the static 0.85), with no error line",
+    flx.asset === "BTC" && flxEth !== undefined && near(flxEth.correlation, Math.round(CORR_ETH * 1000) / 1000, 1e-3) && flx.errors.length === 0,
+    `${flxEth?.correlation} vs ${CORR_ETH.toFixed(3)}, errors ${JSON.stringify(flx.errors)}`
+  );
+  const fakeBodies: unknown[] = [];
+  const fakeListed = await tradedListingForCheck(
+    { fetch: fakeFetch(venueHandler({ hlBodies: fakeBodies })), now: () => NOW, env: {}, log: quiet },
+    "zzz:FAKE",
+    { mids: new Map(Object.entries(MIDS_MAIN).map(([k, v]) => [k, Number(v)])), partial: false }
+  );
+  check(
+    "a made-up venue prefix costs one perpDexs read and nothing else: not listed, no allMids for it, no candles",
+    fakeListed === false && fakeBodies.length === 1 && (fakeBodies[0] as { type?: string }).type === "perpDexs",
+    `${fakeListed}, ${JSON.stringify(fakeBodies)}`
+  );
+  const kmListed = await tradedListingForCheck(
+    { fetch: fakeFetch(venueHandler()), now: () => NOW, env: {}, log: quiet },
+    "km:USTECH",
+    { mids: new Map(), partial: false }
+  );
+  check("km:USTECH is listed on its own venue (perpDexs, then that venue's allMids)", kmListed === true, String(kmListed));
+  const dexesDown = await boardFor("flx:BTC", "1d", { dexesDown: true });
+  check(
+    "when the venue list does not answer, the traded coin's correlation is the fixed table and it is said",
+    dexesDown.errors.includes(BOARD_ERRORS.candles) && dexesDown.markets.every((m) => m.asset !== "ETH" || m.correlation === 0.85),
+    JSON.stringify(dexesDown.errors)
+  );
+  check("parseDexes: the named venues only (the main venue is null)", [...parseDexes(DEXES)].join(",") === "xyz,flx,km", [...parseDexes(DEXES)].join(","));
+
+  // Main-venue SPX is the SPX6900 coin (crypto); the S&P 500 is "SPX" as an
+  // index. An S&P strike must read the index's correlation and volatility.
+  const spxAsks = CANDLE_ASKS.length;
+  const spx = await correlationsForCheck(
+    { fetch: fakeFetch(venueHandler()), now: () => NOW, env: {}, log: quiet },
+    "SPX",
+    [{ asset: "SPX", group: "tech", shape: "strike" }],
+    new Map([...Object.entries(MIDS_MAIN), ...Object.entries(MIDS_XYZ), ["SPX", "1.2"]].map(([k, v]) => [k, Number(v)])),
+    true
+  );
+  const spxVol = spx.volOf("SPX", "tech");
+  check(
+    "main-venue SPX (SPX6900) is not the S&P 500: the S&P strike's correlation is measured against the index, its volatility is the index's",
+    spx.of("SPX", "tech") !== 1 &&
+      spx.of("SPX", "crypto") === 1 &&
+      spxVol !== null &&
+      near(spxVol, dailyVolatility(series("xyz:SP500")) ?? NaN, 1e-9) &&
+      CANDLE_ASKS.slice(spxAsks).includes("xyz:SP500"),
+    `corr ${spx.of("SPX", "tech")}, vol ${spxVol}, asks ${CANDLE_ASKS.slice(spxAsks).join(",")}`
+  );
+
+  // A stock's daily up/down is live from the prior session's close: on a
+  // Saturday, Monday's NVDA daily is read once its book is a price.
+  const nvdaWeekend = await boardFor("xyz:NVDA", "1d", { nvdaTight: true });
+  check(
+    "Monday's NVDA daily is read on the weekend (open since Friday's close) once its book is tight",
+    nvdaWeekend.markets.some((m) => m.id === "polymarket:m-nvdaud"),
+    nvdaWeekend.markets.map((m) => m.id).join(",")
   );
   const capLog: string[] = [];
   const capLines: string[] = [];
@@ -1390,8 +1509,8 @@ async function main() {
   const t0 = Date.now();
   const slow = await getPredictionBoard("BTC", "1h", { fetch: hang, now: () => NOW, env: {}, log: quiet, waitMs: 40 });
   check(
-    "a venue that never answers: an empty board saying it is still being read, without waiting for it",
-    slow.errors[0] === BOARD_ERRORS.slow && slow.markets.length === 0 && Date.now() - t0 < 2_000,
+    "a venue that never answers: an empty board saying it is still being read (pending, so the client asks again within seconds), without waiting for it",
+    slow.errors[0] === BOARD_ERRORS.slow && slow.markets.length === 0 && slow.pending === true && slow.unread === undefined && Date.now() - t0 < 2_000,
     `${Date.now() - t0} ms, ${JSON.stringify(slow.errors)}`
   );
   const probes: string[] = [];

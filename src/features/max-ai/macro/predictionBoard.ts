@@ -145,8 +145,10 @@ const PRICE_AHEAD_MS = 90_000;
 export const SCAN_SPAN_MS = Math.max(...Object.values(TF_HORIZON).map((h) => h.maxMs));
 const TIMEOUT_MS = 8_000;
 /** The board does not wait longer than this for the venues; the read goes on
- *  and lands in the cache for the next poll. */
-const BOARD_WAIT_MS = 9_000;
+ *  and lands in the cache, and the board answers `pending`, so the client asks
+ *  again within seconds. Under the wheel's loader cap (MaxAiAdvanced
+ *  LOADER_MAX_MS, 8 s), so a first read answers before the wheel settles. */
+const BOARD_WAIT_MS = 7_000;
 /** A reply larger than this is refused rather than parsed. The largest Gamma
  *  page seen was 3.1 MB with the exclusions above (7 MB without). */
 const MAX_BODY_CHARS = 8_000_000;
@@ -162,6 +164,13 @@ const MAX_POLY_TOKENS = 1_000;
 const KALSHI_TICKERS_PER_CALL = 50;
 const MAX_KALSHI_TICKERS = 400;
 const MAX_CANDLE_COINS = 400;
+/** Builder venues whose own listing is kept (allMids per venue), least
+ *  recently used first out. Only venues Hyperliquid lists are ever read. */
+const MAX_VENUE_LISTINGS = 16;
+/** Hyperliquid's list of builder venues (perpDexs) changes rarely. */
+const DEXES_TTL_MS = 10 * MIN;
+const DEXES_FAIL_TTL_MS = MIN;
+const DEXES_KEEP_MS = 6 * HOUR;
 
 // ── The board's rules (BASELINES, tuned in later passes) ──────────────────
 
@@ -174,6 +183,13 @@ export const DECIDED = 0.02;
  *  against a flat market's (strikeDirection): this many points of excess is
  *  a full reading. */
 export const STRIKE_FULL_EXCESS = 0.15;
+/** A strike whose move left to expiry (daily volatility × √days) is under
+ *  this share of price is not read. Near expiry a strike's fair odds swing
+ *  with every small move of price, so the gap between the moment spot was
+ *  read and the moment the odds were (and between Hyperliquid's mid and the
+ *  price the venue settles on) would decide the reading, not the market. At
+ *  2% a day that is the last six hours. */
+export const STRIKE_MIN_SIGMA = 0.01;
 /** Markets whose asset moves with the coin less than this are dropped. */
 export const MIN_ABS_CORRELATION = 0.2;
 export const MAX_BOARD_MARKETS = 12;
@@ -559,15 +575,38 @@ export function polyFamily(slug: string, tagIds: ReadonlySet<number>, configAsse
   return null;
 }
 
-/** The prior US session's close for a session closing at `closesAt`: the
- *  previous weekday at the same time of day (market holidays are not known
- *  here, so the day after one opens a day early). */
+const NY_DATE = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" });
+const NY_OFFSET = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", timeZoneName: "shortOffset" });
+
+/** New York's offset from UTC at an instant, ms (−5 h in winter, −4 h in
+ *  summer). */
+function nyOffsetMs(at: number): number {
+  const name = NY_OFFSET.formatToParts(at).find((p) => p.type === "timeZoneName")?.value ?? "";
+  const m = /GMT([+-])(\d{1,2})(?::(\d{2}))?/.exec(name);
+  if (!m) return -5 * HOUR;
+  const mins = Number(m[2]) * 60 + Number(m[3] ?? 0);
+  return (m[1] === "-" ? -1 : 1) * mins * 60_000;
+}
+
+/** The prior US session's close for a session closing at `closesAt`: 16:00
+ *  New York time on the weekday before the session's own day, on that day's
+ *  clock (so the week the clocks change is right). Market holidays are not
+ *  known here: the session after one is read from the holiday's close, a
+ *  day LATER than the real prior close. That is the safe direction (a market
+ *  is never read before its reference close exists). */
 export function priorSessionClose(closesAt: number): number {
-  let t = closesAt - DAY;
+  const parts = Object.fromEntries(NY_DATE.formatToParts(closesAt).map((p) => [p.type, p.value]));
+  let day = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day));
+  if (!Number.isFinite(day)) return closesAt - DAY;
   for (let i = 0; i < 7; i++) {
-    const day = new Date(t).getUTCDay();
-    if (day !== 0 && day !== 6) return t;
-    t -= DAY;
+    day -= DAY;
+    const wd = new Date(day).getUTCDay();
+    if (wd === 0 || wd === 6) continue;
+    // 16:00 on that New York day: 21:00 UTC in winter, 20:00 in summer. The
+    // offset is read at 16:00 UTC that day (late morning in New York, after
+    // any 2 a.m. clock change), so it is that afternoon's.
+    const fourPmUtc = day + 16 * HOUR;
+    return fourPmUtc - nyOffsetMs(fourPmUtc);
   }
   return closesAt - DAY;
 }
@@ -1016,11 +1055,13 @@ export function normCdf(x: number): number {
  *  driftless lognormal): what is left over is what the market expects beyond
  *  today's price. STRIKE_FULL_EXCESS points of excess is a full reading.
  *  Read on the strike nearest spot, where the volatility used matters least.
- *  Null without a spot, a strike, time left or a volatility. */
+ *  Null without a spot, a strike, time left or a volatility, and inside
+ *  STRIKE_MIN_SIGMA of expiry. */
 export function strikeDirection(up: number, spot: number | null, strike: number | null, daysLeft: number, dailyVol: number | null): number | null {
   if (spot === null || strike === null || dailyVol === null) return null;
   if (!(spot > 0) || !(strike > 0) || !(daysLeft > 0) || !(dailyVol > 0) || !Number.isFinite(up)) return null;
   const s = dailyVol * Math.sqrt(daysLeft);
+  if (s < STRIKE_MIN_SIGMA) return null;
   const fair = normCdf((Math.log(spot / strike) - (s * s) / 2) / s);
   return clamp1((up - fair) / STRIKE_FULL_EXCESS);
 }
@@ -1103,6 +1144,8 @@ export interface BoardInput {
   /** Fallback read time when no market made the board. */
   asOf: number;
   stale: boolean;
+  /** Some venue or its odds did not answer (see PredictionBoard.unread). */
+  unread?: boolean;
 }
 
 /** The board from priced candidates. Pure.
@@ -1221,6 +1264,7 @@ export function buildBoard(input: BoardInput): PredictionBoard {
     asOf,
   };
   if (input.stale || keptStale) board.stale = true;
+  if (input.unread) board.unread = true;
   return board;
 }
 
@@ -1262,6 +1306,10 @@ export interface BoardCache {
   poly: Slot<VenueScan>;
   kalshi: Slot<VenueScan>;
   spot: Slot<{ mids: Map<string, number>; partial: boolean }>;
+  /** Hyperliquid's builder venues (perpDexs). */
+  dexes: Slot<Set<string>>;
+  /** A builder venue's listed coins, per venue (LRU). */
+  venues: Map<string, Slot<Set<string>>>;
   candles: Map<string, Slot<Map<number, number>>>;
   quotes: Map<string, Quote>;
   pricing: Record<Venue, Promise<void> | null>;
@@ -1273,6 +1321,8 @@ export function createBoardCache(): BoardCache {
     poly: newSlot(),
     kalshi: newSlot(),
     spot: newSlot(),
+    dexes: newSlot(),
+    venues: new Map(),
     candles: new Map(),
     quotes: new Map(),
     pricing: { polymarket: null, kalshi: null },
@@ -1599,6 +1649,54 @@ async function loadSpot(ctx: Ctx): Promise<{ mids: Map<string, number>; partial:
   return { mids, partial: xyz === null };
 }
 
+/** perpDexs → the builder venues' names ([null, {name: "xyz"}, …]). */
+export function parseDexes(body: unknown): Set<string> {
+  if (!Array.isArray(body)) throw new Error("unexpected reply shape");
+  const out = new Set<string>();
+  for (const d of body.slice(0, 200)) {
+    const name = isObj(d) ? str(d.name, 20) : null;
+    if (name && /^[A-Za-z0-9]{1,20}$/.test(name)) out.add(name);
+  }
+  return out;
+}
+
+/** Whether Hyperliquid lists the TRADED coin, so its own candles may be read
+ *  (a made-up string must cost no candle read). The main venue and xyz are
+ *  in the board's own mids. Another builder venue's coins are in that
+ *  venue's own allMids, read only for a venue perpDexs lists, so a made-up
+ *  prefix costs one shared, cached read and no more. Null: it could not be
+ *  confirmed (a read failed), which the board says. */
+async function tradedListing(ctx: Ctx, coin: string, spot: { mids: Map<string, number>; partial: boolean }): Promise<boolean | null> {
+  if (spot.mids.has(coin)) return true;
+  const i = coin.indexOf(":");
+  const dex = i < 0 ? "" : coin.slice(0, i);
+  if (dex === "") return false;
+  if (dex === "xyz") return spot.partial ? null : false;
+  const dexes = await readSlot(ctx, ctx.cache.dexes, { ttl: DEXES_TTL_MS, failTtl: DEXES_FAIL_TTL_MS, keepMs: DEXES_KEEP_MS }, async () =>
+    parseDexes(await getJson(ctx, HL_MAINNET_INFO_URL, { type: "perpDexs" }))
+  );
+  if (!dexes.value) return null;
+  if (!dexes.value.has(dex)) return false;
+  const v = ctx.cache.venues;
+  let slot = v.get(dex);
+  if (slot) {
+    v.delete(dex);
+    v.set(dex, slot);
+  } else {
+    if (v.size >= MAX_VENUE_LISTINGS) {
+      const oldest = v.keys().next().value;
+      if (oldest !== undefined) v.delete(oldest);
+    }
+    slot = newSlot<Set<string>>();
+    v.set(dex, slot);
+  }
+  const listed = await readSlot(ctx, slot, { ttl: SPOT_TTL_MS, failTtl: SPOT_FAIL_TTL_MS, keepMs: SPOT_KEEP_MS }, async () => {
+    const mids = parseAllMids(await getJson(ctx, HL_MAINNET_INFO_URL, { type: "allMids", dex }));
+    return new Set([...mids.keys()].filter((k) => k.startsWith(`${dex}:`)));
+  });
+  return listed.value ? listed.value.has(coin) : null;
+}
+
 async function dailyCloses(ctx: Ctx, coin: string): Promise<Map<number, number> | null> {
   const c = ctx.cache.candles;
   let slot = c.get(coin);
@@ -1648,34 +1746,41 @@ async function correlations(
   ctx: Ctx,
   traded: TradedAsset,
   assets: readonly { asset: string; group: AssetGroup; shape: "updown" | "strike" }[],
-  mids: ReadonlyMap<string, number> | null
+  mids: ReadonlyMap<string, number> | null,
+  listed: boolean | null
 ): Promise<{
   of: (asset: string, group: AssetGroup) => number;
   volOf: (asset: string, group: AssetGroup) => number | null;
   failed: boolean;
 }> {
   const xyzListed = mids ? new Set([...mids.keys()].filter((k) => k.startsWith("xyz:"))) : null;
-  // The traded coin's own candles are read only for a coin the venue lists
-  // (its mid is in hand): any string the route accepts would otherwise cost a
-  // candle read, and a cache slot, at Hyperliquid. Another coin falls back to
-  // the static table.
-  const tradedKnown = mids !== null && mids.has(traded.coin);
+  // An asset is the TRADED one only by label AND group: main-venue SPX (the
+  // SPX6900 coin) is crypto, the S&P 500 is "SPX" too but an index.
+  const isTraded = (asset: string, group: AssetGroup) => asset === traded.label && group === traded.group;
+  const keyOf = (asset: string, group: AssetGroup) => `${group}|${asset}`;
+  // The traded coin's own candles are read only for a coin Hyperliquid lists
+  // (tradedListing): any string the route accepts would otherwise cost a
+  // candle read, and a cache slot. Another coin falls back to the static
+  // table; one whose listing could not be confirmed says so.
+  const tradedKnown = listed === true;
+  let failed = listed === null && mids !== null;
   // For correlation: each other asset's proxy coin.
   const want = new Map<string, string>();
   for (const a of assets) {
-    if (a.asset === traded.label || want.has(a.asset)) continue;
+    const k = keyOf(a.asset, a.group);
+    if (isTraded(a.asset, a.group) || want.has(k)) continue;
     const coin = proxyCoin(a.asset, a.group, xyzListed);
-    if (coin && coin !== traded.coin) want.set(a.asset, coin);
+    if (coin && coin !== traded.coin) want.set(k, coin);
   }
   // For a strike's direction: its asset's volatility, the traded asset's
-  // included.
+  // included. Without spot no strike can be read, so none is asked for.
   const volWant = new Map<string, string>();
-  for (const a of assets) {
-    if (a.shape !== "strike" || volWant.has(a.asset)) continue;
-    const coin = a.asset === traded.label && tradedKnown ? traded.coin : proxyCoin(a.asset, a.group, xyzListed);
-    if (coin) volWant.set(a.asset, coin);
+  for (const a of mids ? assets : []) {
+    const k = keyOf(a.asset, a.group);
+    if (a.shape !== "strike" || volWant.has(k)) continue;
+    const coin = isTraded(a.asset, a.group) ? (tradedKnown ? traded.coin : null) : proxyCoin(a.asset, a.group, xyzListed);
+    if (coin) volWant.set(k, coin);
   }
-  let failed = false;
   const needTraded = tradedKnown && (want.size > 0 || [...volWant.values()].includes(traded.coin));
   const tradedSeries = needTraded ? await dailyCloses(ctx, traded.coin) : null;
   if (needTraded && tradedSeries === null) failed = true;
@@ -1692,22 +1797,38 @@ async function correlations(
   });
   const memo = new Map<string, number>();
   const of = (asset: string, group: AssetGroup): number => {
-    if (asset === traded.label) return 1;
-    const hit = memo.get(asset);
+    if (isTraded(asset, group)) return 1;
+    const k = keyOf(asset, group);
+    const hit = memo.get(k);
     if (hit !== undefined) return hit;
-    const coin = want.get(asset);
+    const coin = want.get(k);
     const s = coin ? series.get(coin) : null;
     const measured = tradedSeries && s ? realizedCorrelation(tradedSeries, s) : null;
     const value = measured ?? staticCorrelation({ label: traded.label, group: traded.group }, { label: asset, group });
-    memo.set(asset, value);
+    memo.set(k, value);
     return value;
   };
-  const volOf = (asset: string): number | null => {
-    const coin = volWant.get(asset);
+  const volOf = (asset: string, group: AssetGroup): number | null => {
+    const coin = volWant.get(keyOf(asset, group));
     const s = coin ? series.get(coin) : null;
     return s ? dailyVolatility(s) : null;
   };
   return { of, volOf, failed };
+}
+
+/** For the self-check only: the correlation step and the traded coin's
+ *  listing, on the check's fake network (a fresh cache each call). */
+export function correlationsForCheck(
+  deps: BoardDeps,
+  coin: string,
+  assets: readonly { asset: string; group: AssetGroup; shape: "updown" | "strike" }[],
+  mids: ReadonlyMap<string, number> | null,
+  listed: boolean | null
+) {
+  return correlations(contextFor(deps), tradedAssetOf(coin), assets, mids, listed);
+}
+export function tradedListingForCheck(deps: BoardDeps, coin: string, spot: { mids: Map<string, number>; partial: boolean }) {
+  return tradedListing(contextFor(deps), coin, spot);
 }
 
 // ── The entry point ────────────────────────────────────────────────────────
@@ -1721,7 +1842,7 @@ export const BOARD_ERRORS = {
   kalshiKept: "Kalshi did not answer; the markets read before are shown.",
   kalshiPart: "Part of Kalshi's listings did not answer.",
   kalshiPrices: "Kalshi odds did not answer.",
-  spot: "Hyperliquid prices did not answer; ladder strikes are picked from the odds.",
+  spot: "Hyperliquid prices did not answer; strike markets and measured correlations are left out.",
   candles: "Hyperliquid candles did not answer for some assets; their correlation is the fixed table.",
   slow: "Prediction markets were still being read; the next refresh picks them up.",
   input: "Unknown market or timeframe.",
@@ -1786,13 +1907,21 @@ async function assemble(ctx: Ctx, coin: string, tf: ConfidenceTf): Promise<Predi
   const priced = [...polySel, ...kalSel]
     .map((c) => ({ cand: c, quote: ctx.cache.quotes.get(`${c.venue}:${c.quoteKey}`) ?? null }))
     .filter((p) => quotable(p.cand, p.quote, now, tf) !== null);
+  // Without spot nothing is measured (the spot line says so): no listing or
+  // candle read is made.
+  const listed = spotR.value ? await tradedListing(ctx, traded.coin, spotR.value) : false;
   const corr = await correlations(
     ctx,
     traded,
     priced.map((p) => p.cand),
-    mids
+    mids,
+    listed
   );
   if (corr.failed) errors.push(BOARD_ERRORS.candles);
+  // The odds themselves could not all be read: an empty board is then not an
+  // empty horizon (the other lines are about the reading, not the odds).
+  // Without spot no strike market can be read either.
+  const unread = !polyR.value || polyQ.failed || mids === null || (kalR !== null && (!kalR.value || kalQ.failed));
 
   const discoveredAt = Math.min(polyR.value?.at ?? now, kalR?.value?.at ?? now);
   return buildBoard({
@@ -1808,6 +1937,7 @@ async function assemble(ctx: Ctx, coin: string, tf: ConfidenceTf): Promise<Predi
     errors,
     asOf: discoveredAt,
     stale,
+    unread,
   });
 }
 
@@ -1820,7 +1950,7 @@ export async function getPredictionBoard(coin: string, tf: ConfidenceTf, deps?: 
   const safeCoin = typeof coin === "string" ? coin.slice(0, 41) : "";
   const safeTf: ConfidenceTf = isConfidenceTf(tf) ? tf : "1h";
   let started = Date.now();
-  const empty = (error: string): PredictionBoard => ({
+  const empty = (error: string, flags: Pick<PredictionBoard, "unread" | "pending"> = {}): PredictionBoard => ({
     coin: safeCoin,
     tf: safeTf,
     asset: isBoardCoin(safeCoin) ? tradedAssetOf(safeCoin).label : "",
@@ -1829,17 +1959,20 @@ export async function getPredictionBoard(coin: string, tf: ConfidenceTf, deps?: 
     scanned: { polymarket: 0, kalshi: 0 },
     errors: [error],
     asOf: started,
+    ...flags,
   });
   try {
     const ctx = contextFor(deps);
     started = ctx.now();
     if (!isBoardCoin(coin) || !isConfidenceTf(tf)) return empty(BOARD_ERRORS.input);
     const board = await within(
-      assemble(ctx, coin, tf).catch(() => empty(BOARD_ERRORS.broken)),
+      assemble(ctx, coin, tf).catch(() => empty(BOARD_ERRORS.broken, { unread: true })),
       deps?.waitMs ?? BOARD_WAIT_MS
     );
-    return board ?? empty(BOARD_ERRORS.slow);
+    // Still reading when the wait ran out: nothing failed, and the read goes
+    // on into the cache, so the client asks again within seconds.
+    return board ?? empty(BOARD_ERRORS.slow, { pending: true });
   } catch {
-    return empty(BOARD_ERRORS.broken);
+    return empty(BOARD_ERRORS.broken, { unread: true });
   }
 }

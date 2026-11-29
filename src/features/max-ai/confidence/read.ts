@@ -6,7 +6,8 @@
 // the read's own facts, put in order of what matters on this timeframe.
 // It describes; it never tells anyone to buy or sell.
 import type { Confidence, MarketRead } from "../core/marketRead";
-import { TF_WORDS } from "./timeframes";
+import { HTF_LABEL, TF_WORDS } from "./timeframes";
+import { lsobAt } from "./lsob";
 import type { Side } from "./types";
 import { formatLiquidationUsd } from "../core/liquidation";
 
@@ -37,21 +38,22 @@ export function microscopeRead(read: MarketRead, confidence: Confidence | null, 
 
   // 2. The trend: half of the score.
   const t = read.trend;
-  if (t.strength == null) lines.push("Not enough candles on this timeframe to read the trend yet.");
+  const Tf = tf.charAt(0).toUpperCase() + tf.slice(1);
+  if (t.strength == null) lines.push(`Not enough ${tf} candles to read the trend yet.`);
   else {
     const s = t.structure.state;
     const trendLine =
       s === "up"
-        ? "Uptrend: higher highs and higher lows"
+        ? `${Tf} uptrend: higher highs and higher lows`
         : s === "down"
-          ? "Downtrend: lower highs and lower lows"
+          ? `${Tf} downtrend: lower highs and lower lows`
           : s === "turning-down"
-            ? "The uptrend has broken: price closed below its last higher low"
+            ? `The ${tf} uptrend has broken: price closed below its last higher low`
             : s === "turning-up"
-              ? "The downtrend has broken: price closed above its last lower high"
+              ? `The ${tf} downtrend has broken: price closed above its last lower high`
               : s === "range"
-                ? "A range: no higher highs and lows, and no lower ones"
-                : "Swing structure is not readable yet";
+                ? `A ${tf} range: no higher highs and lows, and no lower ones`
+                : `Swing structure on the ${tf} chart is not readable yet`;
     const e = t.ema;
     const emaLine =
       e.e21 == null
@@ -63,20 +65,29 @@ export function microscopeRead(read: MarketRead, confidence: Confidence | null, 
   }
 
   // 3. What the chart shows: sweep blocks, patterns, the Fibonacci zone.
-  // The MARKET's price and the ticket's entry are told apart: "price" is only
-  // ever the last close, and an entry is named as the entry.
+  // The MARKET's price and the ticket's entry are told apart. With an entry,
+  // the market's price is named as what it is, the last close (on a market
+  // ticket the entry is the live price, and the last closed candle can be a
+  // day old on 1D); without one, "price" is the last close.
   const within = (p: number | null, lo: number, hi: number) => p != null && p >= lo && p <= hi;
   const entry = read.atEntry ? read.at : null;
-  const zone =
-    read.lsobs.find((z) => within(read.lastClose, z.low, z.high)) ?? read.lsobs.find((z) => within(entry, z.low, z.high)) ?? read.lsobs[0];
+  const Close = entry != null ? "The last close" : "Price";
+  // The block the score counted (the same lsobAt call at the same price),
+  // else the one the last close is in, else the newest.
+  const counted = read.at != null ? lsobAt(read.lsobs, read.at) : null;
+  const zone = counted ?? (read.lastClose != null ? lsobAt(read.lsobs, read.lastClose) : null) ?? read.lsobs[0];
   if (zone) {
-    const where = within(read.lastClose, zone.low, zone.high)
-      ? "Price is back in it — the entry trigger"
-      : within(entry, zone.low, zone.high)
-        ? "This entry sits in it; a return of price into it is the entry trigger"
-        : zone.state === "triggered"
-          ? "Price has come back into it"
-          : "A return into it is the entry trigger";
+    const closeIn = within(read.lastClose, zone.low, zone.high);
+    const where =
+      entry != null && within(entry, zone.low, zone.high)
+        ? closeIn
+          ? "This entry sits in it, and the last close is back in it — the entry trigger"
+          : "This entry sits in it; a return of price into it is the entry trigger"
+        : closeIn
+          ? `${Close} is back in it — the entry trigger`
+          : zone.state === "triggered"
+            ? "Price has come back into it"
+            : "A return into it is the entry trigger";
     lines.push(
       `${zone.bias === "bullish" ? "Bullish" : "Bearish"} sweep block at ${fmt(zone.low)}–${fmt(zone.high)}: the wick took liquidity at ${fmt(zone.swept)} and price left it behind. ${where}, with the stop beyond ${fmt(zone.stop)}.`
     );
@@ -90,16 +101,18 @@ export function microscopeRead(read: MarketRead, confidence: Confidence | null, 
   if (read.fib) {
     const f = read.fib;
     const px = read.lastClose;
-    const where = px == null ? "" : px > f.zone.high ? " Price is above it." : px < f.zone.low ? " Price is below it." : " Price is in it.";
+    const where = px == null ? "" : px > f.zone.high ? ` ${Close} is above it.` : px < f.zone.low ? ` ${Close} is below it.` : ` ${Close} is in it.`;
     const entryNote = entry != null && !within(px, f.zone.low, f.zone.high) && within(entry, f.zone.low, f.zone.high) ? " This entry sits in it." : "";
     lines.push(`Fibonacci: ${f.zone.why.replace(/\.$/, "")}, ${fmt(f.zone.low)}–${fmt(f.zone.high)}.${where}${entryNote}`);
   }
 
-  // 4. The liquidity hunt.
+  // 4. The liquidity hunt: where the crowded side's stops are pooled. It
+  // names the pool; it does not forecast the sweep.
   if (read.hunt) {
     const h = read.hunt;
+    const level = h.beyond ? ` past the ${read.levels ? `${HTF_LABEL[read.levels.tf]} ` : ""}${h.beyond.kind} at ${fmt(h.beyond.price)}` : "";
     lines.push(
-      `${h.side === "long" ? "Longs" : "Shorts"} are crowded: a sweep of ${formatLiquidationUsd(h.usd)} near ${fmt(h.price)}${h.beyond ? ` past the ${h.beyond.kind} at ${fmt(h.beyond.price)}` : ""} is likely before a reversal.`
+      `${h.side === "long" ? "Longs" : "Shorts"} are crowded: their largest pool is ${formatLiquidationUsd(h.usd)} near ${fmt(h.price)}${level}.`
     );
   }
 

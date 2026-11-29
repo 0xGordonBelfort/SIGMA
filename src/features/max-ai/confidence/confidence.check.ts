@@ -18,6 +18,7 @@ import { readLevels } from "./levels";
 import { readLiquidations } from "./liquidation";
 import { findLsobs, lsobAt } from "./lsob";
 import { buildOverlays } from "./overlays";
+import { boardStrength, openPart } from "./board";
 import { microscopeRead } from "./read";
 import {
   CONFIDENCE_TFS,
@@ -32,7 +33,7 @@ import {
   type ConfidenceTf,
 } from "./timeframes";
 import { readEmas, readStructure, readTrend } from "./trend";
-import type { LevelsRead } from "./types";
+import type { LevelsRead, PredictionBoard } from "./types";
 import { readVolume } from "./volume";
 
 let failed = 0;
@@ -135,6 +136,9 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
   check("divergence: against the trade it adds nothing (never a deduction)", confidenceFor(withDiv, "sell").score === 50 && confidenceFor(withDiv, "sell").bonus === 0, `${confidenceFor(withDiv, "sell").score}`);
   check("divergence: the score never passes 100", confidenceFor(readOf(all(1), "1h", div), "buy").score === 100, `${confidenceFor(readOf(all(1), "1h", div), "buy").score}`);
   check("divergence: bonus helper", divergenceBonus(div, "buy", 6) === 6 && divergenceBonus(div, "sell", 6) === 0 && divergenceBonus(null, "buy", 6) === 0, "");
+  // At a raw 98 the cap absorbs 4 of the 6: the reported bonus is what was added.
+  const nearTop = confidenceFor(readOf({ trend: 1, liquidation: 0.92, feargreed: 0.92, pattern: 0.92, predictions: 0.92, volume: 0.92 }, "1h", div), "buy");
+  check("divergence: the bonus reported is the points actually added under the 100 cap", nearTop.score === 100 && nearTop.bonus === 2, `${nearTop.score} +${nearTop.bonus}`);
   // The timeframe moves the score by moving the weights.
   const mixed = { trend: 0, liquidation: 1, feargreed: 0, pattern: -1, predictions: -1, volume: 1 };
   const s5 = confidenceFor(readOf(mixed, "5m"), "buy").score!;
@@ -228,6 +232,14 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
   check("reach: on 5M only pools within 1.5% count (the 97 pool is out of reach)", reach.longUsd === 30e6, `${reach.longUsd}`);
   check("no map: no data", readLiquidations(null, "1h", null).strength === null, "");
   check("wording: never an instruction", !BANNED.test(m.detail + early.detail + hunt.detail), "");
+  const shortAtPool = readLiquidations(crowdedLongs, "1d", levels, { side: "sell", price: 92.1 });
+  check(
+    "entry: a short at the long pool enters at the end of the hunt, against the reversal (scored against it, and worded so)",
+    shortAtPool.strength === 1 && shortAtPool.entryInHunt && /against the reversal/.test(shortAtPool.detail) && !/takes the reversal/.test(shortAtPool.detail),
+    shortAtPool.detail
+  );
+  check("entry: a long at the long pool takes the reversal", /This long's entry is at the hunt: it takes the reversal/.test(hunt.detail), hunt.detail);
+  check("wording: the hunt target is named as a pool, never forecast", /Hunt target: the largest long pool/.test(m.detail) && !/likely|before a reversal/i.test(m.detail), m.detail);
 }
 
 // ── 5. Swing structure and the EMAs ────────────────────────────────────────
@@ -360,6 +372,48 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
     check("Fib: levels are measured down from the impulse's high in an uptrend", Math.abs(at382 - (fast.to.price - 0.382 * h)) < 1e-9 && fast.zone.low <= at382 && fast.zone.high >= at382, `${at382.toFixed(2)} in ${fast.zone.low.toFixed(2)}–${fast.zone.high.toFixed(2)}`);
   }
   check("Fib: no trend, no levels", readFib(fastBars, { direction: "flat", strength: 0 }, "1h") === null, "");
+  // A pullback that ranges WIDER than the impulse (long lower wicks) lifts
+  // the current ATR; the zone is sized in the ATR as the impulse ended, so it
+  // must not move from 0.382 to 0.5 as price reaches it.
+  {
+    const flush: Bar[] = barsFrom([...decline, ...impulse], { wick: 0.3, vol: vols(160) });
+    let px = 140;
+    const zones: string[] = [];
+    for (let k = 0; k < 4; k++) {
+      const open = px;
+      px -= 3.8;
+      flush.push({ time: flush[flush.length - 1].time + 3600, open, close: px, high: open + 0.3, low: px - 2.5, volume: 60 });
+      const f = readFib(flush, strongUp, "1h");
+      zones.push(f ? f.zone.ratios.join("/") : "none");
+    }
+    check("Fib: a wide-ranging pullback does not move the 0.382 (sized in the ATR as the impulse ended)", zones.every((z) => z === "0.382"), zones.join(" "));
+  }
+  // The impulse's top is confirmed as a swing only a few candles into the
+  // pullback, so "strong" can arrive after the impulse ended; once it has, a
+  // deepening pullback must not take it away (the zone never goes deeper).
+  for (const tf of ["1h", "1d"] as const) {
+    const c: number[] = [];
+    let p = 150;
+    const leg = (to: number, n: number) => {
+      const s0 = p;
+      for (let i = 1; i <= n; i++) c.push(s0 + ((to - s0) * i) / n);
+      p = to;
+    };
+    leg(160, 10); leg(130, 15); leg(145, 8); leg(120, 12); leg(132, 8); leg(124, 6);
+    const s0 = c.length;
+    leg(156, 14);
+    const e0 = c.length;
+    leg(141, 14);
+    const all = barsFrom(c, { wick: 0.3, vol: c.map((_, i) => (i >= s0 && i < e0 ? 170 : 100)) });
+    const seq: string[] = [];
+    for (let n = e0; n <= all.length; n++) {
+      const b = all.slice(0, n);
+      const f = readFib(b, readTrend(b, tf), tf);
+      const z = f ? f.zone.ratios.join("/") : "none";
+      if (seq[seq.length - 1] !== z) seq.push(z);
+    }
+    check(`Fib (${tf}): through the whole pullback the zone changes at most once, and only shallower (0.5–0.786 → 0.382 when the top is confirmed)`, seq.join(" → ") === "0.5/0.618/0.786 → 0.382", seq.join(" → "));
+  }
   const ov = buildOverlays({ detections: [], lsobs: [], fib: med });
   const fibOv = ov.find((o) => o.kind === "fib");
   check("overlays: the Fibonacci levels become one overlay with the zone emphasised", fibOv?.kind === "fib" && fibOv.levels.filter((l) => l.inZone).length === 3, `${fibOv?.kind}`);
@@ -391,6 +445,24 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
   const onRes = readLevels(htf, "4h", res);
   const overRes = readLevels(htf, "4h", res + 0.3);
   check("levels: exactly at resistance, and a hair over it, is at resistance", onRes?.location === "resistance" && overRes?.location === "resistance", `${onRes?.location} / ${overRes?.location}`);
+  // A level price CLOSED through has swapped roles when price comes back to
+  // it: the breakdown retest meets the old support as resistance, the
+  // breakout retest meets the old resistance as support.
+  const walk = (from: number, to: number, n: number) => Array.from({ length: n }, (_, i) => from + ((to - from) * (i + 1)) / n);
+  const down = readLevels(barsFrom([...range, ...walk(100, 78, 22), ...walk(78, 89.4, 12)], { wick: 0.3, step: 4 * 3600 }), "4h", 89.4);
+  check("levels: a breakdown retest of the old support from below is at resistance", down?.location === "resistance" && Math.abs((down.resistance?.price ?? 0) - sup) < 1, `${down?.location} R=${down?.resistance?.price.toFixed(2)}`);
+  const upRetest = readLevels(barsFrom([...range, ...walk(100, 122, 22), ...walk(122, 110.5, 12)], { wick: 0.3, step: 4 * 3600 }), "4h", 110.5);
+  check("levels: a breakout retest of the old resistance from above is at support", upRetest?.location === "support" && Math.abs((upRetest.support?.price ?? 0) - res) < 1, `${upRetest?.location} S=${upRetest?.support?.price.toFixed(2)}`);
+  // A level made of one swing high and one swing low (the textbook flip
+  // level, here ~105) reads the same role a hair either side of its mean.
+  const flip = barsFrom([...walk(100, 100.5, 6), ...walk(100.5, 105, 8), ...walk(105, 92, 14), ...walk(92, 116, 22), ...walk(116, 105, 11), ...walk(105, 112, 9), ...walk(112, 106.2, 8)], { wick: 0.3, step: 4 * 3600 });
+  const flipAbove = readLevels(flip, "4h", 105.05);
+  const flipBelow = readLevels(flip, "4h", 104.95);
+  check(
+    "levels: a level of as many highs as lows keeps one role either side of its mean (price came down to it: support)",
+    flipAbove?.location === "support" && flipBelow?.location === "support" && flipAbove.support?.price === flipBelow.support?.price,
+    `${flipAbove?.location} ${flipAbove?.support?.price.toFixed(2)} / ${flipBelow?.location} ${flipBelow?.support?.price.toFixed(2)}`
+  );
 }
 
 // ── 10b. The hunt and Fear and Greed are read at the MARKET in both reads ───
@@ -456,9 +528,84 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
   const micro = microscopeRead(r1, same, "buy");
   check("microscope: names the score, the side and the timeframe", /Confidence \d+% for a long on the 1-hour chart/.test(micro.headline), micro.headline);
   check("microscope: three to seven short lines, trend among them", micro.lines.length >= 1 && micro.lines.length <= 7 && micro.lines.some((l) => /trend|range|swing/i.test(l)), micro.lines.join(" | "));
+  check("microscope: the trend line names the timeframe too", micro.lines.some((l) => /^(1-hour|The 1-hour|A 1-hour|Swing structure on the 1-hour)/.test(l)), micro.lines.join(" | "));
   check("microscope: never words an instruction", !BANNED.test([micro.headline, ...micro.lines].join(" ")), [micro.headline, ...micro.lines].join(" | "));
+  {
+    // A long LIMIT in a bullish sweep block while the last close sits in a
+    // bearish one: the microscope describes the block the score counted.
+    const mk = (t: number, open: number, high: number, low: number, close: number): Bar => ({ time: T0 + t * 3600, open, high, low, close, volume: 100 });
+    const zb: Bar[] = [];
+    for (let i = 0; i < 10; i++) zb.push(mk(i, 100.5, 101, 100, 100.5));
+    zb.push(mk(10, 100.2, 100.6, 98, 100.1));
+    for (let i = 11; i < 25; i++) zb.push(mk(i, 100.5, 101, 99.5, 100.6));
+    zb.push(mk(25, 99.5, 100, 97, 99.8));
+    for (let i = 26; i < 32; i++) zb.push(mk(i, 100 + (i - 26) * 0.8, 100.6 + (i - 26) * 0.8, 100.2 + (i - 26) * 0.8, 100.8 + (i - 26) * 0.8));
+    for (let i = 32; i < 36; i++) zb.push(mk(i, 104.8, 105.4, 104.5, 105));
+    zb.push(mk(36, 105, 106, 104.9, 105.3));
+    for (let i = 37; i < 47; i++) zb.push(mk(i, 105, 105.5, 104.3, 104.8));
+    zb.push(mk(47, 105, 107, 104.6, 105.2));
+    for (let i = 48; i < 54; i++) zb.push(mk(i, 104.4 - (i - 48) * 0.3, 104.5 - (i - 48) * 0.3, 103.6 - (i - 48) * 0.3, 104.1 - (i - 48) * 0.3));
+    zb.push(mk(54, 102.6, 105, 102.5, 104.8));
+    const limit = readMarket({ bars: zb, timeframe: "1h", liquidation: null, detections: [], entry: { side: "buy", price: 98.5 } });
+    const counted = lsobAt(limit.lsobs, 98.5);
+    const zoneLine = microscopeRead(limit, confidenceFor(limit, "buy"), "buy").lines.find((l) => /sweep block/.test(l)) ?? "";
+    check(
+      "microscope: with an entry, the sweep block described is the one the score counted",
+      counted?.bias === "bullish" && /^Bullish sweep block/.test(zoneLine) && /This entry sits in it/.test(zoneLine),
+      zoneLine
+    );
+    const marketLine = microscopeRead(readMarket({ bars: zb, timeframe: "1h", liquidation: null, detections: [] }), null, null).lines.find((l) => /sweep block/.test(l)) ?? "";
+    check("microscope: without an entry, price is the last close and its block is described", /^Bearish sweep block/.test(marketLine) && /Price is back in it/.test(marketLine), marketLine);
+    const elsewhere = readMarket({ bars: zb, timeframe: "1h", liquidation: null, detections: [], entry: { side: "buy", price: 102 } });
+    const elsewhereLine = microscopeRead(elsewhere, confidenceFor(elsewhere, "buy"), "buy").lines.find((l) => /sweep block/.test(l)) ?? "";
+    check("microscope: with an entry, the market's price is named as the last close", /The last close is back in it/.test(elsewhereLine) && !/Price is back/.test(elsewhereLine), elsewhereLine);
+  }
   const none = readMarket({ bars: [], liquidation: null, detections: null });
   check("read: no candles is no score, never a made-up one", confidenceFor(none, "buy").score === null && none.headline === "No trend read yet", none.headline);
+}
+
+// ── 12. The prediction board on the client ─────────────────────────────────
+// Through a failed refresh the score reads only the kept board's markets
+// that are still open, its strength recomputed over them; and with no board,
+// a loading read is said as loading, never as "not connected".
+{
+  const T = 1_800_000_000_000;
+  const mkt = (id: string, closesAt: number, direction: number, weight: number, correlation = 1) =>
+    ({ id, venue: "polymarket", question: id, asset: "BTC", group: "crypto", upProbability: 0.5, shape: "updown", changePts24h: null, direction, volume24hUsd: null, closesAt, url: "", correlation, horizonFit: 1, weight }) as PredictionBoard["markets"][number];
+  const board: PredictionBoard = {
+    coin: "BTC",
+    tf: "5m",
+    asset: "BTC",
+    markets: [mkt("closing", T + 60_000, 1, 1), mkt("later", T + 600_000, -0.5, 1), mkt("against", T + 600_000, 0.5, 2, -0.7)],
+    strength: null,
+    scanned: { polymarket: 3, kalshi: 0 },
+    errors: [],
+    asOf: T,
+  };
+  check("board: the strength is the server's formula (Σ weight × direction × sign(corr) / Σ weight)", boardStrength(board.markets) === Math.round(((1 - 0.5 - 1) / 4) * 1e4) / 1e4, `${boardStrength(board.markets)}`);
+  const later = openPart(board, T + 120_000);
+  check(
+    "board: after a window closes, only the open markets are read and the strength is recomputed over them",
+    later?.markets.length === 2 && later.strength === boardStrength(later.markets) && later.strength === Math.round(((-0.5 - 1) / 3) * 1e4) / 1e4,
+    `${later?.markets.map((m) => m.id).join(",")} ${later?.strength}`
+  );
+  check("board: with every market closed there is nothing to read", openPart(board, T + 3_600_000) === null, "");
+  check("board: nothing closed yet is the same board", openPart(board, T) === board, "");
+  const bars = barsFrom(saw(100, 10, 10, 1, 5, 1, 4));
+  const pm = (input: Partial<Parameters<typeof readMarket>[0]>) =>
+    readMarket({ bars, timeframe: "5m", liquidation: null, detections: [], ...input }).factors.find((f) => f.key === "predictions")!;
+  check("predictions: still loading is said as such", pm({ predictions: null, predictionsState: "loading" }).detail === "Prediction markets are still being read.", pm({ predictions: null, predictionsState: "loading" }).detail);
+  check("predictions: a failed read with no board is the strip's words", pm({ predictions: null, predictionsState: "error" }).detail === "Prediction markets are not connected right now.", "");
+  check(
+    "predictions: an empty board whose odds did not answer is never an empty horizon",
+    pm({ predictions: { ...board, markets: [], unread: true }, predictionsState: "error" }).detail === "Prediction-market odds could not be read right now.",
+    ""
+  );
+  check(
+    "predictions: an empty board with only a note about the reading (spot, candles) is an empty horizon",
+    /No crypto or tech prediction market resolves/.test(pm({ predictions: { ...board, markets: [], errors: ["Part of Polymarket's listings did not answer."] }, predictionsState: "ready" }).detail),
+    ""
+  );
 }
 
 console.log(failed === 0 ? "\nAll checks passed." : `\n${failed} check(s) FAILED.`);

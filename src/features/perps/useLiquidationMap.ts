@@ -76,6 +76,10 @@ export function useLiquidationMap(
      *  every level still sits on the chart's price axis. Null or absent: the
      *  market's own open interest. */
     openInterestUsd?: number | null;
+    /** True while that open interest has not been read yet: the estimate
+     *  waits ("loading") rather than being sized on the market's own for a
+     *  moment and then jumping to real-market scale. */
+    openInterestPending?: boolean;
   } = {}
 ): {
   map: LiquidationMap | null;
@@ -146,9 +150,10 @@ export function useLiquidationMap(
   // PerpMarket.openInterest is USD (contracts × mark); the model takes base units.
   const liveMark = market?.markPx ?? 0;
   const realOi = opts.openInterestUsd != null && Number.isFinite(opts.openInterestUsd) && opts.openInterestUsd > 0 ? opts.openInterestUsd : null;
+  const oiPending = opts.openInterestPending === true && realOi === null;
   const oiUsd = realOi ?? market?.openInterest ?? 0;
   const liveOi = market && liveMark > 0 ? oiUsd / liveMark : 0;
-  const usable = market !== null && Number.isFinite(liveMark) && liveMark > 0 && Number.isFinite(liveOi);
+  const usable = !oiPending && market !== null && Number.isFinite(liveMark) && liveMark > 0 && Number.isFinite(liveOi);
 
   // Held in state and replaced during render only when the market changes or a
   // reading drifts past its threshold (React's "adjust state while rendering"
@@ -208,7 +213,7 @@ export function useLiquidationMap(
   );
 
   const state: "loading" | "ready" | "unavailable" =
-    !market || tiers === undefined || bars === undefined
+    !market || tiers === undefined || bars === undefined || oiPending
       ? "loading"
       : tiers === null || bars === null
         ? "unavailable"

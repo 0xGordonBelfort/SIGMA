@@ -15,6 +15,9 @@ A compact cycler sits to the right of the Confidence wheel on the order ticket. 
 Stepping the cycler also moves the main chart to that timeframe, so the chart and its overlays show what was scored. The chart's own row under the chart changes only the chart.
 
 - **The month:** it isn't on the chart's row, because the one-minute "1m" is drawn upper-case there and would read the same. When 1M moves the chart to monthly candles, no button on the row is lit.
+- **The feeds:** the Confidence timeframe and its higher timeframe each read up to 240 closed candles (`TF_BARS`, `HTF_BARS`). When the chart is on one of them, the chart's candles stand in, and the chart's window is never shorter than either (`CHART_BARS` in `PerpsTab.tsx`), so moving the chart never changes the score.
+  - A failed read retries twice, 4 s apart, while still "loading". It then reports an error (the chart's Retry) and keeps retrying, after 15 s, 30 s and then every 60 s. A feed only the score reads has no button anyone can see, so it must recover on its own.
+  - The score's own feeds and the prediction board run only for a viewer with Max AI.
 
 Code: `src/features/max-ai/confidence/timeframes.ts` (`CONFIDENCE_TFS`, `HIGHER_TF`, `TF_WEIGHTS`, `TF_LIQUIDITY`, `TF_HORIZON`). The state and the chart move live in `src/features/perps/PerpsTab.tsx` (`confidenceTf`, `pickConfidenceTf`). The cycler lives in `MaxAiAdvanced.tsx` (`TimeframeCycler`, mounted in `MaxAiTopRow`).
 
@@ -50,7 +53,7 @@ score         = round(50 + (trend half + flexible half) / 2) + divergence bonus,
 - **Every signal fully with the side** gives 100. Every signal fully against gives 0. An all-neutral read gives 50.
 - **No trend data** (too few candles) gives no score. The trend is half the score and is never left out.
 - **A flexible signal with no data** (prediction markets on an obscure coin, for example) gives its weight to the flexible signals that have data, inside their own half. The trend stays at exactly half.
-- **RSI divergence is an event, not a weight.** Present and on the trade's side, it adds a flat **+6** (`DIVERGENCE_BONUS`). Absent, or against the trade, it adds nothing: it is never a deduction. The wheel's panel shows the event either way.
+- **RSI divergence is an event, not a weight.** Present and on the trade's side, it adds a flat **+6** (`DIVERGENCE_BONUS`), less whatever the 100 cap absorbs. The wheel's panel and the microscope print the points it actually added. Absent, or against the trade, it adds nothing: it is never a deduction. The wheel's panel shows the event either way.
 - **MACD and raw RSI are gone.** MACD is gone from the score, from the main chart's tools menu and from the Signals card's chart. The RSI pane stays on both charts, so a divergence can be seen.
 - **The ticket's size, stop loss and take profit are not inputs.** They belong to the seven risk checks. The risk checks' own figure was renamed **"passed weight"**, so the two numbers can never be confused.
 
@@ -78,18 +81,25 @@ Code: `confidenceFor` and `readMarket` in `src/features/max-ai/core/marketRead.t
   - It is at full strength by 3×.
 - **Thresholds:** the crowded pool must be at least $2M (5M), $7M (1H), **$20M (1D)**, **$100M (1W)** or $250M (1M). Below that it is "not meaningful", which reads 0.
 - **Reach:** 1.5% (5M), 4% (1H), then the whole ±10% map.
-- **The path:** the hunt target is the largest pool on the crowded side, past the nearest higher-timeframe support (for longs) or resistance (for shorts). The model expects price to sweep it before reversing.
-- **Entry is not the bounce; entry is the hunt into it.** An entry at or beyond the hunt target takes the reversal's side. An entry short of it is "early" and takes the hunt's side.
+- **The path:** the hunt target is the largest pool on the crowded side, past the nearest higher-timeframe support (for longs) or resistance (for shorts). That is where the cascade logic puts the crowded side's stops. The words name the pool ("Hunt target: the largest long pool, $30.0M near 97.00, past the 4H support at 98.10") and never forecast the sweep.
+- **Entry is not the bounce; entry is the hunt into it.** An entry at or beyond the hunt target takes the reversal's side, which runs against the crowded side.
+  - A long at the long pool takes the reversal.
+  - A short at the long pool enters at the end of the hunt, against the reversal. It is scored against the short and worded so.
+  - An entry short of the hunt target is "early" and takes the hunt's side.
 - **Every Sigma liquidation estimate is sized on the real market's open interest** (mainnet, read-only): the score's map, the Liquidation levels card and the chart's bands, so every dollar figure on screen is on one basis.
   - Without that, a coin traded on the test network has test-network open interest (about $3.5M on BTC, against about $2B on the real market). The founder's dollar thresholds would never trip, and the card sat beside a header strip that already shows the real market's open interest.
   - Prices and candles stay the market's own, so every level sits on the chart's axis.
+  - Until that read has answered, the estimate waits ("loading"). It is never sized on test-network open interest for a moment and then jumps. When that read stops answering, the Liquidation levels card marks the estimate stale.
 
 ### Fear and Greed (V-shaped, never alone) — `confidence/fearGreed.ts`
 - **The V:** at 50 it contributes nothing.
   - From 50 down to 25 the bullish pull grows gently (to 0.30). Below 25 it ramps steeply, to 1 at 0.
   - From 50 up to 60 the bearish pull grows gently (to 0.12). Above 60 it ramps steeply, to 1 at 100.
 - **Read through the trend and the nearest significant higher-timeframe support and resistance** (`confidence/levels.ts`). "At" a level means within half a higher-timeframe ATR, and never less than 0.25% of price.
-  - A level keeps its role inside its band: a group of swing lows is support, a group of swing highs is resistance. A dip a hair under a support is price at that support (the sweep), never "at resistance".
+  - **A level's role is the side price came to it from:** the newest higher-timeframe close outside its band (`approachRole`). Price that came down to a level meets support; price that came up to it meets resistance.
+  - Closes inside the band (wicks, sweeps) never move it. So a dip a hair under a support is price at that support (the sweep), never "at resistance".
+  - A level price closed through has swapped roles when price comes back to it. A breakout retest meets the old resistance as support, and a breakdown retest meets the old support as resistance.
+  - Only a level price has never closed outside of takes its role from its own swings: mostly lows means support, mostly highs resistance, and an even split goes by the newest swing.
 
 | Reading | At support | At resistance | Between them |
 |---|---|---|---|
@@ -104,7 +114,12 @@ The pattern signal is the sum of three parts, held to ±1:
    - That candle, body plus wick, is the zone. Among candles sweeping the same level, the longest wick is the signal candle.
    - Price leaving the zone and then **returning into it is the entry trigger**. The stop sits just beyond the wick's extreme.
    - A close through the wick side cancels the zone.
-3. **Fibonacci entry zone,** ±0.6 in the trend's direction. It is measured on the active trend's last impulse (last swing low to the highest high since, or the mirror). The qualifiers are measured on the impulse itself: its volume against the candles before it, and how strong and fast the trend was. Pullbacks trade light, so judging them by the last few candles would push a strong trend's 0.382 deeper exactly when price reached it. The zone stays fixed while price retraces into it:
+3. **Fibonacci entry zone,** ±0.6 in the trend's direction. It is measured on the active trend's last impulse (last swing low to the highest high since, or the mirror). Every qualifier is measured on the impulse itself, never on the pullback. Pullbacks trade light and often range wider, so judging them by the last few candles would push a strong trend's 0.382 deeper exactly when price reached it. The qualifiers:
+   - **volume:** the impulse's own volume against the candles before it (`impulseRegime`, `FIB_RULES`);
+   - **fast, the minimum height and the zone's padding:** in the ATR as the impulse ended;
+   - **strong:** the strongest the trend has read in the impulse's direction at any close since the impulse ended.
+
+   So a pullback can never push the zone deeper while price retraces into it. The one change it can make: the impulse's top is confirmed as a swing a few candles into the pullback, which can lift a 0.5 – 0.786 zone to 0.382. The zones:
    - a strong, fast, high-volume trend: **0.382**;
    - a strong trend on heavy volume: **0.5**;
    - medium volume: **0.5 – 0.618 – 0.786**;
@@ -124,18 +139,27 @@ The pattern signal is the sum of three parts, held to ±1:
 
   A 5-minute trade reads the live 5- and 15-minute windows. A daily trade reads tomorrow's daily markets and the week's ladders, never a 5-minute window. Code: `TF_HORIZON` in `timeframes.ts`, `horizonFit` in `macro/predictionBoard.ts`.
 - **Correlation:** each market's asset is correlated into the traded coin, using realised correlation of daily returns from Hyperliquid's real-market candles, with a static fallback table. So a BTC trade also reads ETH, SOL and the altcoin complex.
-- **Ranking:** by resolution proximity and correlation strength.
+  - The traded coin's own candles are read only for a coin Hyperliquid lists: in the main and xyz venues' prices, or, for another builder venue (flx:, km:, …), in that venue's own price list. That list is read only for a venue Hyperliquid names (`perpDexs`), so a made-up prefix costs no read beyond one cached list. When a listing cannot be confirmed, the board uses the static table and says so.
+  - An asset matches the traded coin by name and group: main-venue SPX (the SPX6900 coin, crypto) is never the S&P 500 (an index, also "SPX").
+- **Ranking:** by weight, which is |correlation| × horizon fit × liquidity: resolution proximity and correlation strength together. One strike per asset counts (the heaviest rung), so one asset's dated ladders can't fill the board.
 - **Direction:**
   - an up/down market reads its own odds (2p − 1), current window only;
-  - a strike ladder reads the move of the odds at the strike nearest price;
+  - a strike ladder reads its rung nearest spot **net of time**. Its odds of finishing above the strike are compared with the odds a flat (driftless lognormal) market would give at Hyperliquid's spot, using the asset's realised daily volatility and the time left. Fifteen points of excess is a full reading (`STRIKE_FULL_EXCESS`). A strike's odds drift toward 0 or 1 as expiry nears even on a flat price, so their day change is shown but never read as a direction. (The founder's pass doesn't specify how a strike is read; this is the baseline's choice.)
+    - With no spot or no volatility there is no reading.
+    - In the last stretch before expiry there is none either: when the move left (daily volatility × √days) is under 1% of price (`STRIKE_MIN_SIGMA`), roughly the last six hours at 2% a day. There, the few seconds between the spot read and the odds read would decide the reading, not the market.
   - range and touch markets are not read in this baseline.
+- **Reading it on the page** (`usePredictionBoard.ts`):
+  - polled once a minute; a failed or hung refresh (20 s) is tried again after 5 s, then 15 s;
+  - a board the server was still reading (`pending`) counts as still loading and is asked for again within seconds;
+  - through failed refreshes, the strip keeps the last good board, marked stale, for 15 minutes. The score reads it for only 5 minutes, and neither shows nor reads a market that has closed since;
+  - an empty board counts as "odds could not be read" only when a venue or its odds didn't answer (`unread`), never because of a note about spot or candles alone.
 
 ### Volume — `confidence/volume.ts`
 - **A volume extreme** (the last closed candle at 2.5× its 50-candle average) is a **trend-shift warning**, scored ±0.7 against the leg that led into it.
 - **Price rising while volume diminishes** (the last 6 candles' volume at 0.75× the 6 before) is a **trap warning**: −0.6 on a bounce, −0.4 otherwise.
 - **Price falling while volume shrinks** is a **breakdown-trap warning:** +0.6 / +0.4.
 - **Price and volume rising together** confirm the move: ±0.4.
-- **The regime** (the last 5 candles against the average) picks the Fibonacci zone.
+- **The current regime** (the last 5 candles against the average) is described in the volume sentence only. The Fibonacci zone is picked by the impulse's own volume (§4, Chart patterns).
 
 ## 5. What the chart shows
 
@@ -147,9 +171,15 @@ After the score has run, the main chart draws the overlays:
 
 An **Overlays** checkbox at the top of the chart shows or hides them, independently of the score. It is remembered per browser.
 
+On a chart of the score's own interval, every shape is anchored on the chart's own candles exactly, gaps or not (a quiet market skips intervals with no trade). On another interval, every anchor is placed by time at its score candle's centre, so shapes don't zigzag between bar centres and edges.
+
 A small green **microscope** at the top of the chart opens, on hover, a concise verbal breakdown of what the model thinks is happening (`confidence/read.ts`). Every sentence in it is one of the read's own facts, so the words can't disagree with the number. There is no model call: production has no Anthropic key, and a rule-based read is reproducible.
 
-"Pass the active timeframe into the scoring prompt" is met by the timeframe being an input of the score and of the read. Every sentence names it.
+"Pass the active timeframe into the scoring prompt" is met by the timeframe being an input of the score and of the read. The headline and the trend line name it ("Confidence 73% for a long on the 1-hour chart.", "1-hour uptrend: …"). Every other sentence is a fact read on that timeframe; the Fear and Greed line names the higher timeframe its levels come from.
+
+The words keep the market and the ticket apart:
+- with a ticket entry, the market's price is called "the last close", because on a market order the entry is the live price and the last closed candle can be a day old on 1D;
+- the sweep block described is the one the score counted at that price.
 
 ## 6. Open decisions for the founder
 

@@ -14,8 +14,15 @@
 // volume it moved on — are measured ON THE IMPULSE, not on the pullback:
 // healthy pullbacks trade light, so judging the zone by the last few candles
 // would push a strong trend's 0.382 entry deeper exactly when price reaches
-// it. Measured on the leg, the zone is fixed for as long as the leg is: it
-// does not move while price retraces into it.
+// it. The volume regime is the leg's own volume against the candles before
+// it; "fast", the minimum height and the zone's padding use the ATR as the
+// leg ended (a wide-ranging pullback lifts the current ATR); and "strong" is
+// the strongest the trend has read, in the leg's direction, at any close
+// from the leg's end to now (the leg's top is confirmed as a swing only once
+// the pullback has run, and a deepening pullback must not weaken the reading
+// of the trend it is a pullback in). So a pullback can never move the zone
+// deeper while price retraces into it; the one change it can make is the
+// confirmation of the top lifting a 0.5 – 0.786 zone to 0.382.
 import type { Bar } from "../types";
 import { atr } from "../core/patterns";
 import { swingPivots } from "./swings";
@@ -67,8 +74,6 @@ export function readFib(
   if (trend.direction !== "up" && trend.direction !== "down") return null;
   if (bars.length < 30) return null;
   const a = atr(bars);
-  const lastAtr = a[a.length - 1];
-  if (!(lastAtr > 0)) return null;
   const pivots = swingPivots(bars, STRUCTURE_SWING_ATR, 0.002, a);
   const up = trend.direction === "up";
   const start = [...pivots].reverse().find((p) => p.type === (up ? "L" : "H"));
@@ -79,20 +84,23 @@ export function readFib(
     if (up ? bars[i].high > bars[end].high : bars[i].low < bars[end].low) end = i;
   }
   if (end === start.i) return null;
+  // Every size is measured in the ATR as the leg ended, not the current one.
+  const legAtr = a[end];
+  if (!(legAtr > 0)) return null;
   const from = { time: bars[start.i].time, price: start.price };
   const to = { time: bars[end].time, price: up ? bars[end].high : bars[end].low };
   const height = Math.abs(to.price - from.price);
-  if (height < F.minHeightAtr * lastAtr) return null;
+  if (height < F.minHeightAtr * legAtr) return null;
   const at = (r: number) => (up ? to.price - r * height : to.price + r * height);
   const levels = [0, ...FIB_RATIOS, 1].map((ratio) => ({ ratio, price: at(ratio) }));
 
-  // Strong: the trend as it stood when the impulse ended, or as it stands now,
-  // whichever is stronger (a pullback weakens the reading of the trend it is
-  // a pullback in).
-  const atEnd = readTrend(bars.slice(0, end + 1), tf).strength;
-  const strength = Math.max(Math.abs(trend.strength ?? 0), Math.abs(atEnd ?? 0));
+  // Strong: the strongest the trend has read in the leg's direction at any
+  // close from the leg's end to now (see the header).
+  const along = (s: number | null) => (up ? 1 : -1) * (s ?? 0);
+  let strength = along(trend.strength);
+  for (let k = end; k < bars.length - 1 && strength < F.strong; k++) strength = Math.max(strength, along(readTrend(bars.slice(0, k + 1), tf).strength));
   const strong = strength >= F.strong;
-  const fast = height / (Math.max(1, end - start.i) * lastAtr) >= F.fastAtrPerBar;
+  const fast = height / (Math.max(1, end - start.i) * legAtr) >= F.fastAtrPerBar;
   const regime = impulseRegime(bars, start.i, end);
   let ratios: number[];
   let why: string;
@@ -110,7 +118,7 @@ export function readFib(
     why = `${regime === "high" ? "High volume without a strong trend" : "Medium volume"}: the 0.5 – 0.618 – 0.786 retracements.`;
   }
   const prices = ratios.map(at);
-  const pad = F.padAtr * lastAtr;
+  const pad = F.padAtr * legAtr;
   return {
     direction: up ? "up" : "down",
     from,

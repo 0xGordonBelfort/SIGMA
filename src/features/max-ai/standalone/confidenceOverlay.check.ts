@@ -16,6 +16,7 @@ import {
   type DrawnLabel,
   type PlotMap,
 } from "./ConfidenceOverlay";
+import { timeSpanFromBars } from "../adapters/timeSpan";
 
 let failed = 0;
 let passed = 0;
@@ -283,6 +284,38 @@ const lsob = (over: Partial<Extract<ConfidenceOverlay, { kind: "lsob" }>> = {}):
   check("past the span's end it is held to the end", anchorX(4 * H4, half1h, span, centreX) === span.toX(4 * H4), anchorX(4 * H4, half1h, span, centreX));
   check("older than the chart's first candle: the first candle with orFirst, else nothing", anchorX(-H4, half1h, span, centreX, true) === 0 && anchorX(-H4, half1h, span, centreX) === null, null);
   check("without a span: the chart's own bar time", anchorX(H4, half1h, null, centreX) === centreX(H4), null);
+}
+
+// ── Anchors on a chart of the score's own interval, with no-trade gaps ─────
+{
+  // A quiet market's 5-minute chart: the venue sends no candle for an
+  // interval without a trade, so the chart's bars skip intervals (3 after the
+  // third bar, 6 after the fifth). The chart draws bars by index, 12 px apart,
+  // whatever the time between them. Through the REAL time span, a bar
+  // followed by a gap is spread over the whole gap, so its centre by time is
+  // not its candle's centre; on the score's own interval the anchors must go
+  // to the chart's own candles exactly.
+  const M5 = 300;
+  const times = [0, M5, 2 * M5, 5 * M5, 6 * M5, 12 * M5, 13 * M5];
+  const centreX = (t: number) => {
+    const i = times.indexOf(t);
+    return i < 0 ? null : 6 + 12 * i;
+  };
+  const span = timeSpanFromBars(times, centreX);
+  const exact = times.map((t) => anchorX(t, M5 / 2, span, centreX, false, true));
+  check(
+    "same interval: every anchor is its own candle's centre, gaps or not",
+    exact.every((x, i) => x === centreX(times[i])),
+    exact
+  );
+  const bySpan = anchorX(2 * M5, M5 / 2, span, centreX);
+  check(
+    "(why) through the span alone, a bar followed by a gap would sit left of its candle",
+    bySpan != null && centreX(2 * M5)! - bySpan > 1,
+    { bySpan, candle: centreX(2 * M5) }
+  );
+  const inGap = anchorX(4 * M5, M5 / 2, span, centreX, false, true);
+  check("same interval: a time the chart does not hold falls back to the span", inGap != null && inGap > centreX(2 * M5)! && inGap < centreX(5 * M5)!, inGap);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

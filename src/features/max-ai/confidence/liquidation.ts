@@ -118,15 +118,23 @@ export function readLiquidations(
     entry != null && hunt != null && (crowded === "long" ? entry.price <= hunt.price + tol : entry.price >= hunt.price - tol);
   const strength = entryInHunt ? -crowd : crowd;
   const crowdText = `${crowded === "long" ? "Longs" : "Shorts"} are crowded: ${formatLiquidationUsd(crowded === "long" ? longUsd : shortUsd)} of ${crowded} liquidations ${within} against ${formatLiquidationUsd(crowded === "long" ? shortUsd : longUsd)} of ${crowded === "long" ? "short" : "long"} (${Number.isFinite(r) ? ratioText(r) : "one-sided"}). The crowded side gets hunted, so it leans ${crowded === "long" ? "down" : "up"}.`;
+  // The hunt target is named as a pool, never forecast as a sweep.
   const huntText = hunt
-    ? ` Likely sweep: ${formatLiquidationUsd(hunt.usd)} near ${fmt(hunt.price)}${hunt.beyond ? `, past the ${HTF_LABEL[levels!.tf]} ${hunt.beyond.kind} at ${fmt(hunt.beyond.price)}` : ""}, before a reversal.`
+    ? ` Hunt target: the largest ${crowded} pool, ${formatLiquidationUsd(hunt.usd)} near ${fmt(hunt.price)}${hunt.beyond ? `, past the ${HTF_LABEL[levels!.tf]} ${hunt.beyond.kind} at ${fmt(hunt.beyond.price)}` : ""}.`
     : "";
+  // The reversal after the sweep runs against the crowded side: up when
+  // longs are hunted, down when shorts are. An entry at the hunt on that side
+  // takes it; one on the other side enters at the end of the hunt, against it.
+  const reversalSide = (crowded === "long") === (entry?.side === "buy");
+  const entryWord = entry?.side === "buy" ? "long" : "short";
   const entryText = !entry || !hunt
     ? ""
     : entryInHunt
-      ? ` This ${entry.side === "buy" ? "long" : "short"}'s entry is at the hunt: it takes the reversal after the sweep.`
-      : (crowded === "long") === (entry.side === "buy")
-        ? ` This ${entry.side === "buy" ? "long" : "short"} is early: entry is the hunt into ${fmt(hunt.price)}, not the bounce before it.`
+      ? reversalSide
+        ? ` This ${entryWord}'s entry is at the hunt: it takes the reversal after the sweep.`
+        : ` This ${entryWord}'s entry is at the end of the hunt, against the reversal after the sweep.`
+      : reversalSide
+        ? ` This ${entryWord} is early: entry is the hunt into ${fmt(hunt.price)}, not the bounce before it.`
         : "";
   return { strength, longUsd, shortUsd, ratio, crowded, hunt, entryInHunt, detail: `${crowdText}${huntText}${entryText}` };
 }

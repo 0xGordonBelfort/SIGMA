@@ -89,7 +89,9 @@ export interface Divergence {
 export interface VolumeRead {
   strength: Strength | null;
   /** The last closed candles' volume against the longer average: high
-   *  ≥ 1.3×, low < 0.8×, medium between. Decides the Fibonacci entry zone. */
+   *  ≥ 1.3×, low < 0.8×, medium between. Descriptive only: the Fibonacci
+   *  entry zone is picked by the IMPULSE's own volume (fib.ts impulseRegime,
+   *  FIB_RULES), never by this. */
   regime: "high" | "medium" | "low" | null;
   /** spike = a volume extreme (a trend-shift warning); bounce-trap = price up
    *  on fading volume; breakdown-trap = price down on fading volume;
@@ -137,7 +139,8 @@ export interface FibRead {
   from: PricePoint;
   to: PricePoint;
   levels: { ratio: number; price: number }[];
-  /** The impulse's own volume against the candles before it. */
+  /** The impulse's own volume against the candles before it (fib.ts
+   *  impulseRegime): what picks the zone. */
   regime: "high" | "medium" | "low";
   /** The entry zone the market's volume calls for: 0.382 in a fast,
    *  high-volume trend; 0.5 in a strong trend on heavy volume; 0.5–0.786 on
@@ -161,7 +164,9 @@ export interface BoardMarket {
    *  above its strike), 0..1. */
   upProbability: number;
   /** How the market reads as a direction: "updown" markets read the up
-   *  probability itself; "strike" markets read the move of their odds. */
+   *  probability itself (2p − 1); "strike" markets read their odds against a
+   *  flat market's at today's spot, net of time (macro/predictionBoard.ts
+   *  strikeDirection), never the day change of their odds. */
   shape: "updown" | "strike";
   /** Change of the up probability over the venue's last day, in points, when
    *  the venue gives one. */
@@ -206,6 +211,14 @@ export interface PredictionBoard {
   asOf: number;
   /** True when this is the last good board kept through a failed read. */
   stale?: boolean;
+  /** Some venue or its odds did not answer: with no market on the board,
+   *  that is odds that could not be read, never an empty horizon. (A line
+   *  in `errors` alone can be about the reading, e.g. spot or candles.) */
+  unread?: boolean;
+  /** The server was still reading the venues when its wait ran out. Nothing
+   *  failed; the read goes on into its cache, so the client asks again
+   *  within seconds and treats this as still loading. */
+  pending?: boolean;
 }
 
 // ── What the chart draws ─────────────────────────────────────────────────

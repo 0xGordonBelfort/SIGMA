@@ -13,11 +13,19 @@
 // words for the same read are the microscope's (perps/ChartConfidenceChips),
 // so the drawing itself is hidden from assistive technology.
 //
-// The score's timeframe need not be the chart's: an anchor that is not one
-// of the chart's bar times is placed by the adapter's time span, between the
-// bars. The chart holds fewer candles than the score reads (240 against 300),
-// so a zone or level that runs from its anchor to now and began before the
-// chart's first candle is drawn from that candle rather than dropped.
+// An anchor is a score candle's open time, and the score's timeframe need
+// not be the chart's. On a chart of ANOTHER interval every anchor goes one
+// way, through the adapter's time span, at the centre of its own score
+// candle (mixing the chart's bar centres with interpolated instants would
+// zigzag shapes on a coarser chart). On a chart of the score's OWN interval
+// every anchor is one of the chart's bar times and goes exactly to that
+// candle's centre (timeToX); through the span it would sit up to half a bar
+// left wherever the chart skips intervals (a quiet market's no-trade gaps),
+// because the span spreads a bar over the time to the next one. An anchor
+// the chart does not hold falls back to the span. When the score reaches
+// further back than the chart (a score on another timeframe), a zone or
+// level that runs from its anchor to now and began before the chart's first
+// candle is drawn from that candle rather than dropped (`orFirst`).
 //
 // One SVG, laid in the price pane as a direct child at z-[5] (where the
 // detection overlay sits on other charts), clipped to the plot so nothing
@@ -66,9 +74,10 @@ export const FIB_ZONE_FILL = 0.06;
 
 /** The chart's mapping, as the geometry needs it. */
 export interface PlotMap {
-  /** x px of an instant (unix seconds), or null when the chart cannot place
-   *  it. With `orFirst`, an instant before the chart's first candle is put at
-   *  that candle's left edge instead: a shape that runs from it to now covers
+  /** x px of the CENTRE of the score candle that opens at `time` (unix
+   *  seconds; see anchorX), or null when the chart cannot place it. With
+   *  `orFirst`, a candle whose centre comes before the chart's first candle
+   *  is put at that candle instead: a shape that runs from it to now covers
    *  everything the chart holds. */
   x(time: number, orFirst?: boolean): number | null;
   /** y px of a price, or null when the chart cannot place it. */
@@ -381,17 +390,25 @@ const SETTLED = 2;
 const TAIL_MS = 300;
 
 /** Where a score candle's open time `t` goes on the chart: the centre of that
- *  candle (t + half a candle), through the chart's time span, so the chart's
- *  own interval does not matter; held to the span's end; with `orFirst`, an
- *  anchor older than the chart's first candle starts at that candle. Without
- *  a span (fewer than two bars), the chart's own bar time. */
+ *  candle. On a chart of the score's own interval (`sameInterval`), the
+ *  chart's own bar at `t` (timeToX: exact, gaps or not), falling back to the
+ *  span for a time the chart does not hold. Otherwise t + half a candle,
+ *  through the chart's time span, so the chart's interval does not matter;
+ *  held to the span's end; with `orFirst`, an anchor older than the chart's
+ *  first candle starts at that candle. Without a span (fewer than two bars),
+ *  the chart's own bar time. */
 export function anchorX(
   t: number,
   halfCandleS: number,
   span: { from: number; to: number; toX(time: number): number | null } | null,
   timeToX: (time: number) => number | null,
-  orFirst = false
+  orFirst = false,
+  sameInterval = false
 ): number | null {
+  if (sameInterval) {
+    const exact = timeToX(t);
+    if (exact != null) return exact;
+  }
   if (span) {
     const between = span.toX(Math.min(t + halfCandleS, span.to));
     if (between != null) return between;
@@ -402,8 +419,18 @@ export function anchorX(
 
 /** Lay it in MaxChart's `overlay` slot (ChartStage's `analysisOverlay`), as a
  *  direct child of the price pane. `coin` is the market on the chart: a score
- *  run for another market draws nothing here. */
-export function ConfidenceOverlayLayer({ adapter, coin }: { adapter: ChartAdapter | null; coin: string | null }) {
+ *  run for another market draws nothing here. `chartTf` is the chart's candle
+ *  interval (null in live mode): when it is the score's own, anchors go to
+ *  the chart's own candles exactly. */
+export function ConfidenceOverlayLayer({
+  adapter,
+  coin,
+  chartTf = null,
+}: {
+  adapter: ChartAdapter | null;
+  coin: string | null;
+  chartTf?: string | null;
+}) {
   const { enabled } = useMaxAi();
   const view = useConfidenceView();
   const overlaysOn = useConfidenceOverlays();
@@ -413,6 +440,8 @@ export function ConfidenceOverlayLayer({ adapter, coin }: { adapter: ChartAdapte
       : null;
   /** Half of one score candle, in seconds: anchors sit at their candle's centre. */
   const halfCandleS = view ? TF_MS[view.tf] / 2000 : 0;
+  /** The chart is on the score's own interval: anchors are its bar times. */
+  const sameInterval = view != null && chartTf === view.tf;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const clipId = useId();
   const [drawn, setDrawn] = useState<Drawn | null>(null);
@@ -432,13 +461,10 @@ export function ConfidenceOverlayLayer({ adapter, coin }: { adapter: ChartAdapte
       const height = plotHeight(pane);
       // One span per pass: it is good until the chart's next change.
       const span = adapter.timeSpan?.() ?? null;
-      // EVERY ANCHOR ONE WAY: at the centre of its own score candle. An anchor
-      // is a score candle's open time, and the chart may be on another
-      // interval; mixing the chart's bar centres (timeToX) with interpolated
-      // instants (timeSpan) would zigzag shapes on a coarser chart. On a chart
-      // of the score's own interval the centre is exactly timeToX's.
+      // Every anchor at the centre of its own score candle (see the header):
+      // the chart's own candle on the score's interval, the span otherwise.
       const map: PlotMap = {
-        x: (t, orFirst = false) => anchorX(t, halfCandleS, span, (u) => adapter.timeToX(u), orFirst),
+        x: (t, orFirst = false) => anchorX(t, halfCandleS, span, (u) => adapter.timeToX(u), orFirst, sameInterval),
         y: (p) => adapter.priceToY(p),
         width,
         height,
@@ -499,7 +525,7 @@ export function ConfidenceOverlayLayer({ adapter, coin }: { adapter: ChartAdapte
       window.removeEventListener("pointercancel", up);
       cancelAnimationFrame(raf);
     };
-  }, [adapter, overlays, halfCandleS]);
+  }, [adapter, overlays, halfCandleS, sameInterval]);
 
   // Every render may follow new candles or a tick, which can rescale the
   // price axis without a notification: look again (a pass that finds nothing

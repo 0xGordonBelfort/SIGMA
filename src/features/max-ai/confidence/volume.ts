@@ -6,8 +6,9 @@
 //     buyers are not backing); price FALLING while volume shrinks is a
 //     possible breakdown trap;
 //   • price and volume rising together confirm the move.
-// It also gives the volume REGIME (high / medium / low), which picks the
-// Fibonacci entry zone (fib.ts).
+// It also gives the current volume REGIME (high / medium / low), for its own
+// sentence only: the Fibonacci entry zone is picked by the impulse's volume
+// (fib.ts impulseRegime and FIB_RULES), not by this.
 import type { Bar } from "../types";
 import type { VolumeRead } from "./types";
 

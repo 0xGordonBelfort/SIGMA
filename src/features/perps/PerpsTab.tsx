@@ -161,6 +161,12 @@ const COIN_KEY = "sigma:perps:coin";
 type Timeframe = Interval | "LIVE" | "1M";
 const TIMEFRAMES: readonly Timeframe[] = [...INTERVALS, "LIVE"];
 const LIVE_INTERVAL: Interval = "1m";
+/** The chart's own candle window. Never shorter than the score's windows:
+ *  when the chart is on the Confidence timeframe or its higher timeframe, its
+ *  candles stand in for the score's own feed (useClosedBars trims them to
+ *  TF_BARS / HTF_BARS), so a longer score window must not make moving the
+ *  chart change the score. */
+const CHART_BARS = Math.max(240, TF_BARS, HTF_BARS);
 /** The detector needs this many closed candles before it can run. */
 const PATTERN_MIN_BARS = 60;
 /** What a non-subscriber's Max AI provider is given. One stable array, so the
@@ -1138,7 +1144,7 @@ export function PerpsTab({
   // coin's own venue's reply for a builder-venue market.
   // Everything else here, execution pricing included, is the test network for
   // a tradable market; a market only mainnet lists is drawn from mainnet.
-  const { ctx: mainnetCtx, stale: mainnetStale } = useMainnetMarketContext(coin);
+  const { ctx: mainnetCtx, stale: mainnetStale, pending: mainnetPending } = useMainnetMarketContext(coin);
   const universeRow = useMemo(
     () => (testnetMarket || !coin ? null : (universe.find((m) => m.coin === coin) ?? null)),
     [testnetMarket, coin, universe]
@@ -1168,7 +1174,7 @@ export function PerpsTab({
       absent,
     };
   }, [testnetMarket, universeRow, mainnetCtx]);
-  const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval);
+  const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval, CHART_BARS);
   const book = useBook(coin);
   // The live price is NOT read in this body: it ticks up to ten times a
   // second, and a hook here would re-render the whole tab (market list,
@@ -1204,20 +1210,24 @@ export function PerpsTab({
   // toggles move the chart), otherwise a read of their own, so the chart's
   // row can show anything without moving the score.
   const confOnChart = !liveMode && interval === confidenceTf;
-  const confFeed = useCandles(confOnChart ? null : coin, confidenceTf, TF_BARS);
+  // Neither feed of the score's own runs for a viewer without Max AI:
+  // nothing read from them is shown to them.
+  const confFeed = useCandles(confOnChart || !maxAiSubscribed ? null : coin, confidenceTf, TF_BARS);
   const confBars = confOnChart ? bars : confFeed.bars;
   const confState = confOnChart ? candleState : confFeed.state;
   const retryConf = confFeed.retry;
+  const confFeedFailed = confFeed.state === "error";
   const confClosed = useClosedBars(confBars, confidenceTf, coin ?? "", TF_BARS);
   // The HIGHER timeframe, for the nearest significant support and resistance
   // (the month has nothing above it and reads its own candles).
   const htf = HIGHER_TF[confidenceTf];
   const htfOwn = htf === confidenceTf;
   const htfOnChart = !htfOwn && !liveMode && interval === htf;
-  const htfFeed = useCandles(htfOwn || htfOnChart ? null : coin, htf, HTF_BARS);
+  const htfFeed = useCandles(htfOwn || htfOnChart || !maxAiSubscribed ? null : coin, htf, HTF_BARS);
   const htfBars = htfOwn ? confBars : htfOnChart ? bars : htfFeed.bars;
   const htfState = htfOwn ? confState : htfOnChart ? candleState : htfFeed.state;
   const retryHtf = htfFeed.retry;
+  const htfFeedFailed = htfFeed.state === "error";
   const htfClosed = useClosedBars(htfBars, htf, coin ?? "", HTF_BARS);
   // PATTERNS come from the rule-based detector in max-ai/core/patterns.ts,
   // which returns nothing unless a full rule set is met (the old placeholder
@@ -1245,10 +1255,12 @@ export function PerpsTab({
   const retry = useCallback(() => {
     retryMarkets();
     retryCandles();
-    // The score's own feeds (they retry twice on their own first).
-    retryConf();
-    retryHtf();
-  }, [retryMarkets, retryCandles, retryConf, retryHtf]);
+    // The score's own feeds too, but only one that has failed: a Retry for
+    // the chart must not throw away a working score's candles. (They keep
+    // retrying on their own as well; see useCandles.)
+    if (confFeedFailed) retryConf();
+    if (htfFeedFailed) retryHtf();
+  }, [retryMarkets, retryCandles, retryConf, retryHtf, confFeedFailed, htfFeedFailed]);
 
   // Handed to TicketStack when there is a market (see `orderBook` there).
   const orderBookCard = (
@@ -1552,7 +1564,7 @@ export function PerpsTab({
                     // a non-subscriber gets no Max AI output in the DOM.
                     detectionOverlay={false}
                     analysisOverlay={
-                      maxAiSubscribed ? (adapter) => <ConfidenceOverlayLayer adapter={adapter} coin={coin} /> : undefined
+                      maxAiSubscribed ? (adapter) => <ConfidenceOverlayLayer adapter={adapter} coin={coin} chartTf={liveMode ? null : interval} /> : undefined
                     }
                     analysisControls={maxAiSubscribed ? <ConfidenceChartControls coin={coin} /> : undefined}
                     analysisControlsWidth={maxAiSubscribed ? CONFIDENCE_CHIPS_W : 0}
@@ -1663,6 +1675,8 @@ export function PerpsTab({
                     confidenceTf={confidenceTf}
                     onConfidenceTf={pickConfidenceTf}
                     realOpenInterestUsd={mainnetCtx?.openInterest ?? null}
+                    realOpenInterestStale={mainnetStale}
+                    realOpenInterestPending={mainnetPending}
                     interval={interval}
                     closedBars={closedBars}
                     detections={detections}
@@ -1670,7 +1684,7 @@ export function PerpsTab({
                     macro={macro}
                     book={book}
                     live={live}
-                    barsLoading={confState === "loading" || htfState === "loading"}
+                    barsLoading={maxAiSubscribed && (confState === "loading" || htfState === "loading")}
                     orderBook={orderBookCard}
                     ticket={ticket}
                     onTicket={setTicket}
@@ -1953,6 +1967,8 @@ function TicketStack({
   confidenceTf,
   onConfidenceTf,
   realOpenInterestUsd,
+  realOpenInterestStale,
+  realOpenInterestPending,
   interval,
   closedBars,
   detections,
@@ -1991,6 +2007,10 @@ function TicketStack({
   onConfidenceTf: (tf: ConfidenceTf) => void;
   /** Mainnet's open interest for this market, USD, or null until read. */
   realOpenInterestUsd: number | null;
+  /** Mainnet's read has stopped answering: the figure above is a kept one. */
+  realOpenInterestStale: boolean;
+  /** Mainnet's first read for this venue has not answered yet. */
+  realOpenInterestPending: boolean;
   /** The CHART's timeframe; the analysis box names it. */
   interval: CandleInterval;
   /** The CHART's closed candles; the analysis levels are worked out on these. */
@@ -2014,6 +2034,8 @@ function TicketStack({
     htfBars: htfClosed,
     timeframe: confidenceTf,
     realOpenInterestUsd,
+    realOpenInterestStale,
+    realOpenInterestPending,
     detections,
     patternsChecked,
     macro,
@@ -2023,6 +2045,7 @@ function TicketStack({
     equity: testnet.state.account?.accountValue ?? null,
     live,
     barsLoading,
+    maxAi: maxAiSubscribed,
   });
   // Handed up rather than read a second time: a second useLiquidationHeat
   // would double the candle and source requests and could sit on another
