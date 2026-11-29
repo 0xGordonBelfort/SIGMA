@@ -458,9 +458,9 @@ export function usePerpsAnalysis({
     confidenceRead,
     timeframe,
     predictions: board,
-    // The board's FIRST read only: a later re-read (every market of a board
-    // having left) never brings the wheel's loader back.
-    readPending: barsLoading || liquidation.state === "loading" || macro.state === "loading" || board.firstRead,
+    // The board's FIRST read only (and only where it is read at all): a
+    // later re-read never brings the wheel's loader back.
+    readPending: barsLoading || liquidation.state === "loading" || macro.state === "loading" || (maxAi && board.firstRead),
     draft,
     check,
     chart: {

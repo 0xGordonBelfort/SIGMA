@@ -2017,7 +2017,7 @@ export async function getPredictionBoard(coin: string, tf: ConfidenceTf, deps?: 
   try {
     const ctx = contextFor(deps);
     started = ctx.now();
-    if (!isBoardCoin(coin) || !isConfidenceTf(tf)) return { ...empty(BOARD_ERRORS.input), servedAt: ctx.now() };
+    if (!isBoardCoin(coin) || !isConfidenceTf(tf)) return { ...empty(BOARD_ERRORS.input), receivedAt: started, servedAt: ctx.now() };
     const board = await within(
       assemble(ctx, coin, tf).catch(() => empty(BOARD_ERRORS.broken, { unread: true })),
       deps?.waitMs ?? BOARD_WAIT_MS
@@ -2025,9 +2025,10 @@ export async function getPredictionBoard(coin: string, tf: ConfidenceTf, deps?: 
     // Still reading when the wait ran out: nothing failed, and the read goes
     // on into the cache, so the client asks again within seconds.
     const out = board ?? empty(BOARD_ERRORS.slow, { pending: true });
-    // The server's clock as it is sent: the client trims closed markets on it.
-    return { ...out, servedAt: ctx.now() };
+    // The server's clock when the request came in and as the board is sent:
+    // the client reads its offset from them and trims closed markets on it.
+    return { ...out, receivedAt: started, servedAt: ctx.now() };
   } catch {
-    return { ...empty(BOARD_ERRORS.broken, { unread: true }), servedAt: Date.now() };
+    return { ...empty(BOARD_ERRORS.broken, { unread: true }), receivedAt: started, servedAt: Date.now() };
   }
 }

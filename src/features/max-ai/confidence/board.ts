@@ -30,6 +30,11 @@ export const BOARD_PENDING_RETRY_MS = 3_000;
 export const BOARD_PENDING_TRIES = 3;
 /** After a market leaves the board, the next ask comes this soon. */
 export const BOARD_AFTER_CLOSE_MS = 1_500;
+/** When every market of a good board has left, the score keeps reading the
+ *  board as it stood just before its last market left for at most this long
+ *  — the re-read, 1.5 s after the leaving, normally lands well inside it —
+ *  so the wheel's figure does not dip and jump back at every boundary. */
+export const BOARD_REREAD_HOLD_MS = 10_000;
 /** Through failed refreshes the strip keeps the last good board this long
  *  after it arrived, marked stale… */
 export const BOARD_KEEP_MS = 15 * 60_000;
@@ -53,6 +58,9 @@ export function boardStrength(markets: PredictionBoard["markets"]): Strength | n
  *  earlier by the timeframe's floor (a 1H board does not read a window
  *  closing within 15 minutes). */
 const leaveAt = (m: PredictionBoard["markets"][number], tf: PredictionBoard["tf"]) => m.closesAt - (TF_HORIZON[tf]?.minMs ?? 0);
+
+/** When the board's last market leaves it (server clock). */
+const lastLeaveOf = (b: PredictionBoard) => b.markets.reduce((t, m) => Math.max(t, leaveAt(m, b.tf)), -Infinity);
 
 /** The board with only the markets the server would still list at
  *  `serverNow`, its strength recomputed over them; null when none is left. */
@@ -109,16 +117,27 @@ export type BoardAnswer = { kind: "board"; board: PredictionBoard; sentAt?: numb
  *  markets close on whole minutes. */
 export const SKEW_TOLERANCE_MS = 1_000;
 
-/** The server's clock minus the client's, from one answer: the board was
- *  stamped somewhere between the request leaving (`sentAt`) and the answer
- *  arriving (`arrivedAt`), so the best estimate is the midpoint, and any
- *  reading inside half the round trip (plus SKEW_TOLERANCE_MS) is no
- *  evidence of a wrong clock at all: 0. Downlink, a stalled body or a busy
- *  page then never pass for the server's clock running behind. */
-export function estimateSkew(servedAt: number, sentAt: number, arrivedAt: number): number {
-  const rtt = Math.max(0, arrivedAt - sentAt);
-  const offset = servedAt - (sentAt + arrivedAt) / 2;
-  return Math.abs(offset) <= rtt / 2 + SKEW_TOLERANCE_MS ? 0 : offset;
+/** The server's clock minus the client's, from one answer, the way NTP reads
+ *  it: the request left at `sentAt` and the answer arrived at `arrivedAt`
+ *  (client clock); the server received it at `receivedAt` and sent it at
+ *  `servedAt` (server clock). The offset is θ = ((receivedAt − sentAt) +
+ *  (servedAt − arrivedAt)) / 2, true to within half the network's own round
+ *  trip δ (the server's work excluded). An offset still inside that band
+ *  around the one already held is kept (so it never flips from answer to
+ *  answer); otherwise a reading inside the band around 0 (plus
+ *  SKEW_TOLERANCE_MS) is a correct clock: 0. A server that sent no receive
+ *  time is read as having done no work (the midpoint). */
+export function estimateSkew(
+  t: { sentAt: number; arrivedAt: number; servedAt: number; receivedAt?: number },
+  held = 0
+): number {
+  const receivedAt = Number.isFinite(t.receivedAt) ? (t.receivedAt as number) : t.servedAt;
+  const work = Math.max(0, t.servedAt - receivedAt);
+  const theta = (receivedAt - t.sentAt + (t.servedAt - t.arrivedAt)) / 2;
+  const delta = Math.max(0, t.arrivedAt - t.sentAt - work);
+  const band = delta / 2 + SKEW_TOLERANCE_MS;
+  if (Math.abs(held - theta) <= band) return held;
+  return Math.abs(theta) <= band ? 0 : theta;
 }
 
 /** The poll's next state after one answer, what to hold (null: keep what is
@@ -126,7 +145,10 @@ export function estimateSkew(servedAt: number, sentAt: number, arrivedAt: number
 export function boardStep(loop: BoardLoop, answer: BoardAnswer, now: number): { loop: BoardLoop; held: HeldBoard | null; nextMs: number } {
   const b = answer.kind === "board" ? answer.board : null;
   const sentAt = answer.kind === "board" && Number.isFinite(answer.sentAt) ? (answer.sentAt as number) : now;
-  const skewMs = b && Number.isFinite(b.servedAt) ? estimateSkew(b.servedAt as number, sentAt, now) : loop.skewMs;
+  const skewMs =
+    b && Number.isFinite(b.servedAt)
+      ? estimateSkew({ sentAt, arrivedAt: now, servedAt: b.servedAt as number, receivedAt: b.receivedAt }, loop.skewMs)
+      : loop.skewMs;
   if (b?.pending && loop.pendings < BOARD_PENDING_TRIES) {
     // Still being read on the server: what is shown stays. Only with nothing
     // shown yet and no failure reported is it (still) "loading".
@@ -149,12 +171,24 @@ export function boardStep(loop: BoardLoop, answer: BoardAnswer, now: number): { 
       else leftInFlight = Math.max(leftInFlight, t);
     }
     const reask = leftInFlight > loop.reaskedFor;
+    const nextMs = reask
+      ? BOARD_AFTER_CLOSE_MS
+      : Math.max(1_000, Math.min(BOARD_POLL_MS, nextLeave - serverNow + BOARD_AFTER_CLOSE_MS));
+    const reaskedFor = Math.max(loop.reaskedFor, leftInFlight);
+    // A FIRST board whose markets all left on the way is not yet a usable
+    // read: it is still the first read (the wheel keeps waiting), and the
+    // re-ask comes at once.
+    if (b.markets.length > 0 && nextLeave === Infinity && loop.good === null) {
+      return {
+        loop: { ...loop, fails: 0, pendings: 0, skewMs, reaskedFor },
+        held: loop.reported ? null : { good: null, goodAt: 0, answered: null, state: "loading", skewMs },
+        nextMs,
+      };
+    }
     return {
-      loop: { good: b, goodAt: now, fails: 0, pendings: 0, reported: false, skewMs, reaskedFor: Math.max(loop.reaskedFor, leftInFlight) },
+      loop: { good: b, goodAt: now, fails: 0, pendings: 0, reported: false, skewMs, reaskedFor },
       held: { good: b, goodAt: now, answered: null, state: "ready", skewMs },
-      nextMs: reask
-        ? BOARD_AFTER_CLOSE_MS
-        : Math.max(1_000, Math.min(BOARD_POLL_MS, nextLeave - serverNow + BOARD_AFTER_CLOSE_MS)),
+      nextMs,
     };
   }
   // A failed read: nothing usable, a failed board, or still being read after
@@ -176,8 +210,14 @@ export function boardView(h: HeldBoard, now: number): { board: PredictionBoard |
     // A board with no market at all is an empty horizon, as served.
     if (h.good && h.good.markets.length === 0) return { board: h.good, scoreBoard: h.good, state: "ready" };
     // Every market has left since: the next ask is due within seconds, so
-    // this is a re-read, never "no market resolves".
-    if (!open) return { board: null, scoreBoard: null, state: "loading" };
+    // this is a re-read, never "no market resolves". The score keeps the
+    // board as it stood just before its last market left, for at most
+    // BOARD_REREAD_HOLD_MS (see there).
+    if (!open) {
+      const lastLeave = lastLeaveOf(h.good!);
+      const hold = serverNow - lastLeave < BOARD_REREAD_HOLD_MS ? openPart(h.good!, lastLeave - 1) : null;
+      return { board: null, scoreBoard: hold ? { ...hold, stale: true } : null, state: "loading" };
+    }
     return { board: open, scoreBoard: open, state: "ready" };
   }
   const age = now - h.goodAt;
@@ -195,6 +235,11 @@ export function nextBoardChange(h: HeldBoard, now: number): number | null {
       const t = Math.min(m.closesAt, leaveAt(m, h.good.tf)) - h.skewMs;
       if (t > now && t < next) next = t;
     }
+  }
+  if (h.state === "ready" && h.good && h.good.markets.length > 0) {
+    // The re-read hold's end, once every market has left.
+    const holdEnd = lastLeaveOf(h.good) + BOARD_REREAD_HOLD_MS - h.skewMs;
+    if (holdEnd > now && holdEnd < next) next = holdEnd;
   }
   if (h.state === "error" && h.good) {
     for (const t of [h.goodAt + BOARD_SCORE_KEEP_MS, h.goodAt + BOARD_KEEP_MS]) if (t > now && t < next) next = t;

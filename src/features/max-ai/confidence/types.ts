@@ -219,9 +219,12 @@ export interface PredictionBoard {
    *  failed; the read goes on into its cache, so the client asks again
    *  within seconds and treats this as still loading. */
   pending?: boolean;
-  /** Epoch ms on the SERVER's clock when the board was sent: the client
-   *  judges which markets are still open on this clock, never on a browser
+  /** Epoch ms on the SERVER's clock when the request was received and when
+   *  the board was sent: the client reads the offset between its clock and
+   *  the server's from them (confidence/board.ts estimateSkew) and judges
+   *  which markets are still open on the server's clock, never on a browser
    *  clock that may be set wrong. */
+  receivedAt?: number;
   servedAt?: number;
 }
 

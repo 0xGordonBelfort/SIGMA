@@ -22,6 +22,7 @@ import {
   BOARD_KEEP_MS,
   BOARD_PENDING_RETRY_MS,
   BOARD_POLL_MS,
+  BOARD_REREAD_HOLD_MS,
   BOARD_RETRY_MS,
   BOARD_SCORE_KEEP_MS,
   NEW_BOARD_LOOP,
@@ -704,19 +705,37 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
   const behind = boardStep(NEW_BOARD_LOOP, { kind: "board", board: { ...board, servedAt: T + 120_000 } }, T);
   const behindView = boardView(behind.held!, T + 1_000);
   check("clock: with the browser two minutes behind, the window the server saw close is gone", behindView.board?.markets.every((m) => m.id !== "closing") === true, `${behindView.board?.markets.map((m) => m.id).join(",")}`);
-  // The offset is estimated from the round trip: a slow answer (downlink, a
-  // stalled body) is never read as the server's clock running behind.
+  // The offset is read the way NTP reads it, from four stamps: the request
+  // leaving and the answer arriving (client clock), the server receiving it
+  // and sending the board (server clock). `answer(D, up, work, down)`: the
+  // server's clock D ms ahead, the uplink, the server's work, the downlink.
+  const answer = (D: number, up: number, work: number, down: number) => ({
+    sentAt: T,
+    receivedAt: T + up + D,
+    servedAt: T + up + work + D,
+    arrivedAt: T + up + work + down,
+  });
   check(
-    "clock: a correct clock reads 0 whatever the round trip (0.3 s, 3 s, a 15 s stall); a clock 2 minutes ahead reads about −2 minutes",
-    estimateSkew(T + 100, T, T + 300) === 0 &&
-      estimateSkew(T + 100, T, T + 3_100) === 0 &&
-      estimateSkew(T + 100, T, T + 15_100) === 0 &&
-      Math.abs(estimateSkew(T + 200, T + 120_000, T + 120_400) - -120_000) < 1_000,
-    `${estimateSkew(T + 200, T + 120_000, T + 120_400)}`
+    "clock: a correct clock reads 0 whatever the round trip or the server's work (a 15 s stalled body, 6.9 s of reading)",
+    estimateSkew(answer(0, 50, 0, 250)) === 0 && estimateSkew(answer(0, 50, 0, 15_000)) === 0 && estimateSkew(answer(0, 50, 6_900, 50)) === 0,
+    `${estimateSkew(answer(0, 50, 6_900, 50))}`
+  );
+  check(
+    "clock: a clock 2 s or 2 min off reads its true offset, however long the server worked (never half the work time)",
+    estimateSkew(answer(2_000, 50, 2_400, 50)) === 2_000 &&
+      estimateSkew(answer(-2_000, 50, 6_900, 50)) === -2_000 &&
+      estimateSkew(answer(-120_000, 50, 300, 50)) === -120_000,
+    `${estimateSkew(answer(2_000, 50, 2_400, 50))} / ${estimateSkew(answer(-2_000, 50, 6_900, 50))}`
+  );
+  check(
+    "clock: an offset already held is kept while a new answer's band still holds it (no flip from answer to answer)",
+    estimateSkew({ ...answer(2_000, 700, 0, 700), receivedAt: T + 700 + 2_600 }, 2_000) === 2_000 &&
+      estimateSkew(answer(0, 50, 0, 50), 2_000) === 0,
+    `${estimateSkew({ ...answer(2_000, 700, 0, 700), receivedAt: T + 700 + 2_600 }, 2_000)}`
   );
   const slowArrival = boardStep(
     NEW_BOARD_LOOP,
-    { kind: "board", board: { ...board, markets: [mkt("leaving", T + 30_000, 1, 1), ...board.markets.slice(1)], servedAt: T + 29_950 }, sentAt: T + 29_900 },
+    { kind: "board", board: { ...board, markets: [mkt("leaving", T + 30_000, 1, 1), ...board.markets.slice(1)], receivedAt: T + 29_920, servedAt: T + 29_950 }, sentAt: T + 29_900 },
     T + 33_000
   );
   const slowView = boardView(slowArrival.held!, T + 33_000);
@@ -724,6 +743,26 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
     "clock: a market that left during a 3 s downlink is gone on arrival (never kept for the downlink) and the next ask comes at once",
     slowView.board?.markets.every((m) => m.id !== "leaving") === true && slowArrival.nextMs === 1_500,
     `${slowView.board?.markets.map((m) => m.id).join(",")} next ${slowArrival.nextMs}`
+  );
+  // A FIRST board whose markets all left on the way is still the first read:
+  // the wheel keeps waiting, and the re-ask comes at once.
+  const unusableFirst = boardStep(NEW_BOARD_LOOP, { kind: "board", board: { ...board, servedAt: T + 700_000, receivedAt: T + 699_900 }, sentAt: T + 699_850 }, T + 700_050);
+  check(
+    "poll: a first board with no market still open on arrival keeps 'loading' (the first read goes on) and re-asks at once",
+    unusableFirst.held?.state === "loading" && unusableFirst.loop.good === null && unusableFirst.nextMs === 1_500,
+    `${unusableFirst.held?.state} ${unusableFirst.nextMs}`
+  );
+  // Through the re-read after every market has left, the score keeps the
+  // board as it stood just before the last one left, for at most 10 s.
+  const allLeft: HeldBoard = { good: board, goodAt: T, answered: null, state: "ready", skewMs: 0 };
+  const inHold = boardView(allLeft, T + 600_000 + 2_000);
+  const pastHold = boardView(allLeft, T + 600_000 + BOARD_REREAD_HOLD_MS + 1);
+  check(
+    "view: in the re-read the strip says it is loading while the score keeps the last markets (stale) for 10 s, then nothing",
+    inHold.state === "loading" && inHold.board === null && inHold.scoreBoard?.stale === true && inHold.scoreBoard.markets.map((m) => m.id).join(",") === "later,against" &&
+      pastHold.scoreBoard === null &&
+      nextBoardChange(allLeft, T + 600_000 + 2_000) === T + 600_000 + BOARD_REREAD_HOLD_MS,
+    `${inHold.scoreBoard?.markets.map((m) => m.id).join(",")} / ${pastHold.scoreBoard}`
   );
   // A 1H board does not read a window closing within its 15-minute floor:
   // the kept board loses it when it crosses the floor, as the server would.

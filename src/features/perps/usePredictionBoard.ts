@@ -43,9 +43,12 @@ export interface BoardRead {
   /** What the score reads (see boardView). */
   scoreBoard: PredictionBoard | null;
   state: BoardState;
-  /** True until the first answer for this coin and timeframe: the only time
-   *  the wheel waits for the board (a later re-read never brings its loader
-   *  back). */
+  /** True until this coin and timeframe's first USABLE board is in (one with
+   *  a market still open, or a genuinely empty horizon) or its first read has
+   *  failed — through any "still being read" answers. The only time the
+   *  wheel waits for the board: a later re-read never brings its loader back.
+   *  Also true for a switched-off feed (nothing is read; the caller ignores
+   *  it then). */
   firstRead: boolean;
   /** The server's clock minus this browser's: the strip's countdowns use it,
    *  so a row the score still reads never says "closed". */
@@ -63,18 +66,23 @@ const LOADING: BoardRead = { board: null, scoreBoard: null, state: "loading", fi
 
 export function usePredictionBoard(coin: string | null, tf: ConfidenceTf): BoardRead {
   const key = coin ? `${coin}|${tf}` : null;
-  // What is held for `key`, and when it was set (the client's clock).
-  const [held, setHeld] = useState<(HeldBoard & { key: string; at: number }) | null>(null);
+  // Each activation of a key (a switch to it, or the feed switched back on)
+  // is a generation of its own, worked out while rendering (React's "adjust
+  // state while rendering"), so what an earlier activation held is never
+  // shown as current, not even for the one frame before an effect could
+  // clear it.
+  const [activation, setActivation] = useState<{ key: string | null; gen: number }>({ key, gen: 0 });
+  let gen = activation.gen;
+  if (activation.key !== key) {
+    gen = activation.gen + 1;
+    setActivation({ key, gen });
+  }
+  // What is held for this activation, and when it was set (the client's clock).
+  const [held, setHeld] = useState<(HeldBoard & { key: string; gen: number; at: number }) | null>(null);
   // Set by the timer below at the next moment the view changes by itself.
   const [clock, setClock] = useState(0);
   useEffect(() => {
-    // Switched off: forget what was held, so a feed switched back on starts
-    // from nothing and never shows that board as current, not even for one
-    // frame, while its first read is on its way.
-    if (!coin || !key) {
-      setHeld(null);
-      return;
-    }
+    if (!coin || !key) return;
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let loop: BoardLoop = NEW_BOARD_LOOP;
@@ -104,7 +112,7 @@ export function usePredictionBoard(coin: string | null, tf: ConfidenceTf): Board
       const now = Date.now();
       const step = boardStep(loop, answer, now);
       loop = step.loop;
-      if (step.held) setHeld({ key, at: now, ...step.held });
+      if (step.held) setHeld({ key, gen, at: now, ...step.held });
       timer = setTimeout(load, step.nextMs);
     };
     void load();
@@ -112,9 +120,9 @@ export function usePredictionBoard(coin: string | null, tf: ConfidenceTf): Board
       ctl.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [coin, tf, key]);
+  }, [coin, tf, key, gen]);
 
-  const mine = held !== null && held.key === key ? held : null;
+  const mine = held !== null && held.key === key && held.gen === gen ? held : null;
   const now = mine ? Math.max(mine.at, clock) : 0;
   const nextAt = mine ? nextBoardChange(mine, now) : null;
   useEffect(() => {

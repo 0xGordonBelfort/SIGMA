@@ -1464,7 +1464,7 @@ async function main() {
     capped5m.unread !== true && capped1w.unread === true,
     `5m ${capped5m.unread}, 1w ${capped1w.unread}`
   );
-  check("every board says when the server sent it (its clock), so the page trims on the server's time", capped5m.servedAt === NOW, String(capped5m.servedAt));
+  check("every board says when the server sent it (its clock), so the page trims on the server's time", capped5m.servedAt === NOW && capped5m.receivedAt === NOW, String(capped5m.servedAt));
   // A listing whose later page did not answer is not a cap: anything may be
   // missing, so even a 5M board is not fully read.
   const page2 = await boardFor("BTC", "5m", { cryptoPage2Down: true });
