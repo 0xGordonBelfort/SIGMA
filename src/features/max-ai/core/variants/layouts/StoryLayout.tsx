@@ -22,7 +22,7 @@ import type { CardLayoutProps } from "../layoutTypes";
 import {
   CardFooter,
   CheckIcon,
-  ConfidenceTip,
+  PassedWeightTip,
   RatioFigure,
   SoftWarnings,
   itemColor,
@@ -141,14 +141,14 @@ function Step({
   );
 }
 
-/** The confidence figure as one thin bar: seven segments, each as wide as its
+/** The passed-weight figure as one thin bar: seven segments, each as wide as its
  *  check's weight. A passed segment is green only when the verdict is PASS. */
-function ConfidenceBar({ result, compact }: { result: CheckResult; compact: boolean }) {
+function PassedWeightBar({ result, compact }: { result: CheckResult; compact: boolean }) {
   const passed = result.verdict === "PASS" ? verdictColor(result) : COLOR.soft;
   return (
     // A grid so the tip's wrapper stretches to the full width of the body.
     <div className="grid">
-      <ConfidenceTip result={result} className="w-full rounded text-left" tipClassName="-left-7">
+      <PassedWeightTip result={result} className="w-full rounded text-left" tipClassName="-left-7">
         <span className="flex items-baseline gap-1.5">
           <span
             className={cn(
@@ -156,7 +156,7 @@ function ConfidenceBar({ result, compact }: { result: CheckResult; compact: bool
               compact ? "text-[17px]" : "text-[20px]"
             )}
           >
-            {result.confidence}%
+            {result.passedWeight}%
           </span>
           <span className="min-w-0 truncate text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">
             Checks passed, weighted
@@ -175,7 +175,7 @@ function ConfidenceBar({ result, compact }: { result: CheckResult; compact: bool
             />
           ))}
         </span>
-      </ConfidenceTip>
+      </PassedWeightTip>
     </div>
   );
 }
@@ -388,7 +388,7 @@ export function StoryLayout({ result, compact, chart, analysis }: CardLayoutProp
           compact={compact}
         >
           <div className={gap}>
-            <ConfidenceBar result={result} compact={compact} />
+            <PassedWeightBar result={result} compact={compact} />
             <RatioFigure result={result} className="flex-wrap" />
             <SoftWarnings result={result} />
             <CheckRows result={result} compact={compact} />

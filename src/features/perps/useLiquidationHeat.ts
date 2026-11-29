@@ -418,6 +418,14 @@ function useLiquidationHeatOnNetwork(
      *  non-dollar sizes under a "Sigma estimate" label. The route is asked
      *  either way: the selector and the fallback notice work without it. */
     outsideHeat?: boolean;
+    /** The REAL market's open interest, USD (mainnet's, read-only). When
+     *  given, Sigma's estimate is sized on it instead of the market's own, the
+     *  same basis as the Confidence score's estimate (useLiquidationMap), so
+     *  every dollar figure Sigma prints is real-market scale: a market traded
+     *  on the test network has test-network open interest (a few million
+     *  dollars on BTC, against billions on the real market). Prices and
+     *  candles stay the market's own. Null or absent: the market's own. */
+    openInterestUsd?: number | null;
   }
 ): {
   heat: LiquidationHeat | null;
@@ -562,7 +570,9 @@ function useLiquidationHeatOnNetwork(
 
   // PerpMarket.openInterest is USD (contracts × mark); the model takes base units.
   const liveMark = market?.markPx ?? 0;
-  const liveOi = market && liveMark > 0 ? market.openInterest / liveMark : 0;
+  const realOiUsd =
+    opts?.openInterestUsd != null && Number.isFinite(opts.openInterestUsd) && opts.openInterestUsd > 0 ? opts.openInterestUsd : null;
+  const liveOi = market && liveMark > 0 ? (realOiUsd ?? market.openInterest) / liveMark : 0;
   const usable = market !== null && Number.isFinite(liveMark) && liveMark > 0 && Number.isFinite(liveOi);
 
   // Hysteresis on the real readings (React's "adjust state while rendering"
@@ -589,13 +599,12 @@ function useLiquidationHeatOnNetwork(
   const snapMark = snap?.markPx ?? 0;
   const snapOi = snap?.openInterest ?? 0;
 
-  const heat = useMemo(
-    () =>
-      tiers && bars
-        ? buildLiquidationHeat({ bars, range, markPx: snapMark, openInterest: snapOi, maxLeverage, marginTiers: tiers })
-        : null,
-    [bars, range, snapMark, snapOi, maxLeverage, tiers]
-  );
+  const sizedOnReal = realOiUsd !== null;
+  const heat = useMemo(() => {
+    const built =
+      tiers && bars ? buildLiquidationHeat({ bars, range, markPx: snapMark, openInterest: snapOi, maxLeverage, marginTiers: tiers }) : null;
+    return built && sizedOnReal ? { ...built, assumptions: ["Sized on the real market's open interest.", ...built.assumptions] } : built;
+  }, [bars, range, snapMark, snapOi, maxLeverage, tiers, sizedOnReal]);
 
   // The estimate's own state — unchanged, and now the fallback path.
   const localState: "loading" | "ready" | "unavailable" =

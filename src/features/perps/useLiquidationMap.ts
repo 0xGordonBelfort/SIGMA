@@ -64,7 +64,20 @@ const MODEL_BARS = 240;
 const MODEL_REFRESH_MS = 5 * 60_000;
 const HOUR_S = 3600;
 
-export function useLiquidationMap(market: PerpMarket | null): {
+export function useLiquidationMap(
+  market: PerpMarket | null,
+  opts: {
+    /** The REAL market's open interest, USD (mainnet's, read-only). When
+     *  given, the estimate is sized on it instead of the market's own: a
+     *  market the ticket trades on the test network has test-network open
+     *  interest (a few million dollars on BTC, against billions on the real
+     *  market), and the Confidence score's liquidation thresholds are
+     *  real-market dollars. Prices and candles stay the market's own, so
+     *  every level still sits on the chart's price axis. Null or absent: the
+     *  market's own open interest. */
+    openInterestUsd?: number | null;
+  } = {}
+): {
   map: LiquidationMap | null;
   positioning: PositioningSkew | null;
   state: "loading" | "ready" | "unavailable";
@@ -132,7 +145,9 @@ export function useLiquidationMap(market: PerpMarket | null): {
 
   // PerpMarket.openInterest is USD (contracts × mark); the model takes base units.
   const liveMark = market?.markPx ?? 0;
-  const liveOi = market && liveMark > 0 ? market.openInterest / liveMark : 0;
+  const realOi = opts.openInterestUsd != null && Number.isFinite(opts.openInterestUsd) && opts.openInterestUsd > 0 ? opts.openInterestUsd : null;
+  const oiUsd = realOi ?? market?.openInterest ?? 0;
+  const liveOi = market && liveMark > 0 ? oiUsd / liveMark : 0;
   const usable = market !== null && Number.isFinite(liveMark) && liveMark > 0 && Number.isFinite(liveOi);
 
   // Held in state and replaced during render only when the market changes or a
@@ -159,6 +174,7 @@ export function useLiquidationMap(market: PerpMarket | null): {
   }
 
   const maxLeverage = market?.maxLeverage ?? 0;
+  const sizedOnReal = realOi !== null;
   const snapMark = snap?.markPx ?? 0;
   const snapOi = snap?.openInterest ?? 0;
 
@@ -174,11 +190,12 @@ export function useLiquidationMap(market: PerpMarket | null): {
           ...built,
           assumptions: [
             "Built from one-hour candles over the last ten days, whichever chart timeframe is selected.",
+            ...(sizedOnReal ? ["Sized on the real market's open interest."] : []),
             ...built.assumptions,
           ],
         }
       : null;
-  }, [bars, snapMark, snapOi, maxLeverage, tiers]);
+  }, [bars, snapMark, snapOi, maxLeverage, tiers, sizedOnReal]);
 
   // Only the two readings matter; `market` itself is a new object on every
   // poll, so it is kept out of the dependencies.

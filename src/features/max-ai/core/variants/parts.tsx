@@ -1,6 +1,6 @@
 "use client";
 // Shared pieces for the pre-trade card variants. Every variant keeps the same
-// rules: the confidence figure is never shown without its definition one
+// rules: the passed-weight figure is never shown without its definition one
 // hover, focus or tap away; green appears only on PASS; reward-to-risk is its
 // own figure and turns red under 2:1.
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -8,7 +8,7 @@ import { Check, Minus, TriangleAlert, X } from "lucide-react";
 import { cn } from "../../host";
 import { COLOR } from "../../tokens";
 import { Disclaimer } from "../MaxAiToggle";
-import { CONFIDENCE_DEFINITION, type CheckItem, type CheckResult } from "../riskCheck";
+import { PASSED_WEIGHT_DEFINITION, type CheckItem, type CheckResult } from "../riskCheck";
 
 export const verdictColor = (result: CheckResult) =>
   result.verdict === "PASS" ? COLOR.up : COLOR.rose;
@@ -17,8 +17,8 @@ export const verdictColor = (result: CheckResult) =>
 export const itemColor = (pass: boolean | null, soft?: boolean) =>
   pass == null ? COLOR.faint : pass ? COLOR.up : soft ? COLOR.warn : COLOR.rose;
 
-/** A button that opens the confidence definition and the weight table. */
-export function ConfidenceTip({
+/** A button that opens the passed-weight definition and the weight table. */
+export function PassedWeightTip({
   result,
   children,
   className,
@@ -78,7 +78,7 @@ export function ConfidenceTip({
       <button
         type="button"
         aria-describedby={tipId}
-        aria-label={`Confidence ${result.confidence}%. ${CONFIDENCE_DEFINITION}`}
+        aria-label={`Checks passed, weighted: ${result.passedWeight}%. ${PASSED_WEIGHT_DEFINITION}`}
         // Mouse only: a touch also fires an enter, and opening there would
         // make the click that follows close it again.
         onPointerEnter={(e) => {
@@ -130,7 +130,7 @@ export function ConfidenceTip({
           tipClassName
         )}
       >
-        <span className="block text-[11.5px] font-semibold text-white">{CONFIDENCE_DEFINITION}</span>
+        <span className="block text-[11.5px] font-semibold text-white">{PASSED_WEIGHT_DEFINITION}</span>
         <span className="mt-2 block space-y-1">
           {result.items.map((i) => (
             <span key={i.key} className="flex items-center justify-between gap-3 text-[11px]">
@@ -178,7 +178,7 @@ export function Ring({
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={c}
-          strokeDashoffset={c * (1 - result.confidence / 100)}
+          strokeDashoffset={c * (1 - result.passedWeight / 100)}
           className="transition-[stroke-dashoffset] duration-300 ease-out"
         />
       </svg>
@@ -188,7 +188,7 @@ export function Ring({
           textClassName
         )}
       >
-        {result.confidence}%
+        {result.passedWeight}%
       </span>
     </span>
   );

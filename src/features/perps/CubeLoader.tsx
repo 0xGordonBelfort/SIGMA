@@ -1,5 +1,5 @@
 "use client";
-// The loader shown in the CENTRE of the confluence wheel, where the number
+// The loader shown in the CENTRE of the Confidence wheel, where the number
 // goes, while the score is being worked out: a cube drawn as dots (3×3 on
 // every face), seen from above one corner and turning about its vertical axis.
 // It is a status mark and nothing else: it holds no data and must never show
@@ -69,7 +69,7 @@ const n2 = (n: number) => n.toFixed(2);
 export function CubeLoader({
   box,
   size = box,
-  label = "Working out the confluence score",
+  label = "Working out the Confidence score",
   className,
 }: {
   /** The square it occupies. */

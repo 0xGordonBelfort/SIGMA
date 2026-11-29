@@ -25,7 +25,7 @@ import type { CardLayoutProps } from "../layoutTypes";
 import {
   CardFooter,
   CheckIcon,
-  ConfidenceTip,
+  PassedWeightTip,
   RatioFigure,
   Ring,
   SoftWarnings,
@@ -115,7 +115,7 @@ function WordChip({ children, color }: { children: ReactNode; color: string }) {
   );
 }
 
-/** The frame every market graphic shares with the confidence Ring: the same
+/** The frame every market graphic shares with the passed-weight Ring: the same
  *  diameter, the same stroke, a track, and one small thing in the centre.
  *  `dashed` is the track for "there is no reading here". */
 function Dial({
@@ -348,7 +348,7 @@ function VolumeDial({ read, size, stroke }: { read: VolumeRead | null; size: num
  *  word, caption — in fixed-height slots, so the grid reads as four equals.
  *
  *  The card's own action is a button stretched over the whole frame rather
- *  than a button wrapping the content: the confidence ring inside "Your
+ *  than a button wrapping the content: the passed-weight ring inside "Your
  *  ticket" is already a button (it opens the definition), and a button may
  *  not contain another. */
 function CueCard({
@@ -841,7 +841,7 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
       <div className="grid grid-cols-2 gap-2">
         <CueCard
           label="Your ticket"
-          ariaLabel={`Your ticket: ${verdictLabel(result.verdict)}, confidence ${result.confidence}%, ${passed} of ${result.items.length} checks passed. Shows the checks list.`}
+          ariaLabel={`Your ticket: ${verdictLabel(result.verdict)}, checks passed, weighted ${result.passedWeight}%, ${passed} of ${result.items.length} checks passed. Shows the checks list.`}
           onActivate={() => {
             setChecksOpen(true);
             setScrollRequest({ to: "checks" });
@@ -849,7 +849,7 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
           graphicSize={size}
           graphicIsControl
           graphic={
-            <ConfidenceTip
+            <PassedWeightTip
               result={result}
               className="rounded-full"
               tipClassName="-left-8 w-[240px] max-w-[calc(100vw-32px)]"
@@ -860,7 +860,7 @@ export function TwinDialsLayout({ result, compact, chart, analysis }: CardLayout
                 stroke={stroke}
                 textClassName={compact ? "text-[13px]" : "text-[15px]"}
               />
-            </ConfidenceTip>
+            </PassedWeightTip>
           }
           word={<WordChip color={verdictColor(result)}>{verdictLabel(result.verdict)}</WordChip>}
           caption="Checks passed, weighted"

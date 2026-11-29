@@ -57,7 +57,7 @@ export interface CheckItem {
   /** A soft check warns and never returns NO TRADE. */
   soft?: boolean;
   detail: string;
-  /** Share of the confidence figure this check carries. The seven sum to 100. */
+  /** Share of the passed weight this check carries. The seven sum to 100. */
   weight: number;
 }
 
@@ -68,10 +68,10 @@ export interface CheckResult {
   /** Soft checks that did not pass. Shown as a disclaimer; the ticket can
    *  still be placed. */
   warnings: CheckItem[];
-  /** CONFIDENCE, 0–100: the weights of the checks that passed, added up.
+  /** PASSED WEIGHT, 0–100: the weights of the checks that passed, added up.
    *  It measures how complete the ticket's risk plan is. It is not a win
    *  probability and not a historical hit rate. */
-  confidence: number;
+  passedWeight: number;
   /** Reward-to-risk of the ticket, or null without a valid stop and target. */
   ratio: number | null;
   checked: number;
@@ -130,7 +130,7 @@ export const verdictBasis = (r: Pick<CheckResult, "checked" | "items">) =>
     ? VERDICT_BASIS
     : `By the ${r.checked} of ${r.items.length} risk checks that could be run. Not a prediction.`;
 
-export const CONFIDENCE_DEFINITION =
+export const PASSED_WEIGHT_DEFINITION =
   "Share of the seven checks passed, weighted by how much each one protects the trade. Not a win probability.";
 
 // Biggest-reason order when several hard checks fail.
@@ -306,7 +306,7 @@ export function runPreTradeCheck(draft: TradeDraft, ctx: CheckContext): CheckRes
           : `All ${checked} checks that could be run passed.`),
     items,
     warnings,
-    confidence: items.reduce((sum, i) => sum + (i.pass ? i.weight : 0), 0),
+    passedWeight: items.reduce((sum, i) => sum + (i.pass ? i.weight : 0), 0),
     ratio,
     checked,
     levels: {

@@ -3,20 +3,21 @@
 //   • usePerpsAnalysis() turns the ticket fields into the draft, runs the
 //     seven-check result once and mounts the liquidation / volume hooks once
 //     (the live price is mounted by the tab and handed in). The ticket's
-//     confluence wheel and the Signals card's body (the checks line
+//     Confidence wheel and the Signals card's body (the checks line
 //     included) all read that same object, so they can never disagree — and
 //     they work with that card closed, because the hooks live here and not
 //     inside it.
-//   • TWO SEPARATE FIGURES: the wheel is the CONFLUENCE score — the market
-//     read measured against the ticket's side, from the entry (and the Take
-//     Profit when there is one on the ticket's side of it). The market-read
-//     badge is the market's OWN read and never takes the ticket's path. The
+//   • TWO SEPARATE FIGURES: the wheel is the CONFIDENCE score — the market
+//     read on the Confidence timeframe, taken at the ticket's entry and
+//     measured against its side. The market-read badge is the market's OWN
+//     read, at the last close, with nothing from the ticket in it. The
 //     risk checks (stop loss, 2:1, size risk, …) are behind the checks line
 //     in the Signals card only. The Stop Loss and the size reach the checks
 //     and never the read.
 //   • The card reads, top to bottom: the "Order ticket" heading, DIRECTLY
 //     under it the top row (the check button that runs the score with the
-//     market-read badge under it, and the confluence wheel centred; the Max
+//     market-read badge under it, the Confidence wheel centred and the
+//     timeframe toggles at its right; the Max
 //     AI switch is in the Signals card's header, not here),
 //     then Long / Short, Market / Limit (Market first and the default —
 //     founder, 2026-11-21), the fields, the leverage slider (the high-risk
@@ -119,7 +120,10 @@ import { AccountMenu } from "./AccountMenu";
 import { FundsSheet } from "./FundsSheet";
 import { LeverageSlider } from "./LeverageSlider";
 import type { Testnet } from "./useTestnet";
-import { pathForTicket, readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
+import { readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
+import type { ConfidenceTf } from "@/features/max-ai/confidence/timeframes";
+import type { PredictionBoard } from "@/features/max-ai/confidence/types";
+import { usePredictionBoard, type BoardState } from "./usePredictionBoard";
 import { toMarketEvents } from "@/features/max-ai/macro/fomc";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { MacroFeed } from "@/features/max-ai/core/analysisTypes";
@@ -252,16 +256,23 @@ export interface PerpsAnalysis {
   /** Ready to pass to <PreTradeCheck analysis>. `heat` is the whole return of
    *  useLiquidationHeat, so fields added to it flow through untouched. */
   analysis: AnalysisInput;
-  /** True while an input of the market read is still arriving (the candles,
-   *  the liquidation estimate or the macro feed). The confluence wheel shows
-   *  its loader for this, when the ticket has an entry. */
+  /** True while an input of the market read is still arriving (the
+   *  Confidence timeframe's candles or the higher timeframe's, the
+   *  liquidation estimate, the macro feed or the prediction board's first
+   *  read). The Confidence wheel shows its loader for this, when the ticket
+   *  has an entry. */
   readPending: boolean;
-  /** The read the confluence WHEEL scores. `analysis.read` is the market's
-   *  own read (the badge, the Confluences section); this one measures the
-   *  liquidation signal along the ticket's entry-to-target path when the
-   *  ticket has a target on its own side of the entry, and is otherwise the
-   *  very same object as `analysis.read`. */
-  confluenceRead: MarketRead;
+  /** The read the Confidence WHEEL scores: the same signals as
+   *  `analysis.read` (the market's own read: the badge, Signal metrics), taken
+   *  at the ticket's entry and side, so a sweep block, the Fibonacci zone and
+   *  the liquidity hunt are measured where the order is. The very same object
+   *  as `analysis.read` while the ticket has no entry. */
+  confidenceRead: MarketRead;
+  /** The Confidence timeframe every signal above was read on. */
+  timeframe: ConfidenceTf;
+  /** The prediction-market board the read used, for the Signals card's
+   *  Prediction markets block. */
+  predictions: { board: PredictionBoard | null; state: BoardState };
 }
 
 /** Owns the draft and all derived analysis for the ticket. Call it ONCE per
@@ -272,6 +283,10 @@ export interface PerpsAnalysis {
 export function usePerpsAnalysis({
   market,
   bars,
+  closedBars,
+  htfBars,
+  timeframe,
+  realOpenInterestUsd,
   detections,
   patternsChecked,
   macro,
@@ -282,8 +297,23 @@ export function usePerpsAnalysis({
   barsLoading = false,
 }: {
   market: PerpMarket;
-  /** Live candles from the tab's own feed; the card's chart draws these. */
+  /** The CONFIDENCE TIMEFRAME's candles, the forming one included: the risk
+   *  checks and the Signals card's chart read these. */
   bars: Bar[];
+  /** The same candles, CLOSED only: every signal of the read is taken on
+   *  these, so the score cannot flicker with the forming candle's ticks. */
+  closedBars: Bar[];
+  /** The higher timeframe's closed candles (HIGHER_TF), for support and
+   *  resistance. */
+  htfBars: Bar[];
+  /** The Confidence timeframe: the master switch. */
+  timeframe: ConfidenceTf;
+  /** The real market's open interest, USD (mainnet's, read-only), or null
+   *  until it has been read. The liquidation estimate is sized on it, so a
+   *  pool of "$20M" means what it says even for a market the ticket trades on
+   *  the test network. */
+  realOpenInterestUsd: number | null;
+  /** The pattern detector's result on `closedBars`. */
   detections: Detection[];
   /** False when there were too few closed candles to look for patterns. */
   patternsChecked: boolean;
@@ -343,62 +373,71 @@ export function usePerpsAnalysis({
   );
   // The market side of the card: the tick-by-tick price (from the tab), the
   // ESTIMATED liquidation map and the weighted read. None of it changes the
-  // verdict.
-  const liquidation = useLiquidationMap(market);
+  // verdict. Every Sigma estimate here (this map, and the heat map below) is
+  // sized on the REAL market's open interest once it has been read — the
+  // founder's thresholds are real-market dollars ($20M on the daily, $100M on
+  // the weekly), and the header strip already shows the real market's open
+  // interest — and on the market's own until then.
+  const liquidation = useLiquidationMap(market, { openInterestUsd: realOpenInterestUsd });
   // The same estimate over time, with its own range, and the market's volume
   // against its own average. Neither feeds the verdict or the market read.
   // outsideHeat: the liquidation card may show an outside source's map; every
   // reader of a dollar figure uses heat.estimate instead.
-  const heat = useLiquidationHeat(market, { outsideHeat: true });
+  // Sized on the same real-market open interest as the score's map, so the
+  // card, the chart's bands and the score print one basis of dollars.
+  const heat = useLiquidationHeat(market, { outsideHeat: true, openInterestUsd: realOpenInterestUsd });
   const volume = useVolumeRead(market);
+  // The prediction-market board for this coin on this timeframe.
+  const board = usePredictionBoard(market.coin, timeframe);
   // TWO READS, on purpose.
-  // `read` is the MARKET's own read: no path, nothing from the ticket. The
-  // BULLISH / BEARISH badge, the Confluences summary and the signal list show
-  // this one, so a target the user types can never change what "the market
-  // leans" says.
+  // `read` is the MARKET's own read, at the last close, with nothing from the
+  // ticket in it. The BULLISH / BEARISH badge and Signal metrics show this
+  // one, so nothing the user types can change what "the market leans" says.
   const fearGreed = macro.feed?.fearGreed ?? null;
-  const predictions = macro.feed?.predictions ?? null;
   const read = useMemo(
     () =>
       readMarket({
-        bars,
+        bars: closedBars,
+        timeframe,
+        htfBars,
         liquidation: liquidation.map,
         detections: patternsChecked ? detections : null,
         // The macro feed's sentiment index, when the feed carries one. Null
         // (feed not loaded, or no index in it) is "no data" to the read.
         fearGreed,
-        // The prediction-market signal, from the same macro feed.
-        predictions,
+        predictions: board.board,
       }),
-    [bars, liquidation.map, detections, patternsChecked, fearGreed, predictions]
+    [closedBars, timeframe, htfBars, liquidation.map, detections, patternsChecked, fearGreed, board.board]
   );
-  // `confluenceRead` is the read the WHEEL scores: the same signals, with the
-  // liquidation signal measured along the ticket's path once there is a
-  // target ON THE TICKET'S SIDE of the entry (pathForTicket; a wrong-side or
-  // half-typed target is no path). Without one it IS `read` — same object.
-  // The entry is the one the ticket itself uses: the market's mark for a
-  // market ticket, NOT the tick-by-tick mid, which would re-run the read ten
-  // times a second and let a cluster beside the entry flicker the score.
-  // The stop loss is deliberately not handed over: it is risk management.
-  const pathEntry = draft.type === "market" ? market.markPx : draft.price;
-  const path = useMemo(() => pathForTicket(draft.side, pathEntry, draft.target), [draft.side, pathEntry, draft.target]);
-  const confluenceRead = useMemo(
+  // `confidenceRead` is the read the WHEEL scores: the same signals taken at
+  // the ticket's ENTRY and side. The entry is the one the ticket itself uses:
+  // the market's mark for a market ticket, NOT the tick-by-tick mid, which
+  // would re-run the read ten times a second. Without an entry it IS `read`.
+  // The stop loss and the target are deliberately not handed over: they are
+  // risk management, never a market signal.
+  const entryPrice = draft.type === "market" ? market.markPx : draft.price;
+  const entryOk = entryPrice != null && Number.isFinite(entryPrice) && entryPrice > 0;
+  const confidenceRead = useMemo(
     () =>
-      path
+      entryOk
         ? readMarket({
-            bars,
+            bars: closedBars,
+            timeframe,
+            htfBars,
             liquidation: liquidation.map,
             detections: patternsChecked ? detections : null,
             fearGreed,
-            predictions,
-            path,
+            predictions: board.board,
+            entry: { side: draft.side, price: entryPrice },
           })
         : read,
-    [read, path, bars, liquidation.map, detections, patternsChecked, fearGreed, predictions]
+    [read, entryOk, entryPrice, draft.side, closedBars, timeframe, htfBars, liquidation.map, detections, patternsChecked, fearGreed, board.board]
   );
   return {
-    confluenceRead,
-    readPending: barsLoading || liquidation.state === "loading" || macro.state === "loading",
+    confidenceRead,
+    timeframe,
+    predictions: board,
+    readPending: barsLoading || liquidation.state === "loading" || macro.state === "loading" || board.state === "loading",
     draft,
     check,
     chart: {
@@ -586,10 +625,14 @@ export function PerpsTicket({
   maxAiSubscribed = true,
   tradable = true,
   titleAction,
+  onConfidenceTf,
   className,
 }: {
   testnet: Testnet;
   market: PerpMarket;
+  /** Sets the Confidence timeframe (the toggles beside the wheel). The tab
+   *  owns it: it is the master switch and moves the chart with it. */
+  onConfidenceTf: (tf: ConfidenceTf) => void;
   /** False for a market the test network does not list (a builder venue's
    *  stock, or a coin only mainnet carries): the Place Order slot holds a
    *  closed "Mainnet only", no size chip sends, and the leverage slider sends
@@ -711,7 +754,7 @@ export function PerpsTicket({
     draft.size != null && entry != null ? roundSize(draft.size / entry, market.szDecimals) : null;
   const ready = draft.size != null && px != null && contracts != null && contracts > 0;
   const buy = ticket.side === "buy";
-  // AN ENTRY is what the confluence score is measured from: a side (always
+  // AN ENTRY is what the Confidence score is measured from: a side (always
   // set) plus a market order or a limit price. Without one the wheel is the
   // empty ring and the check button that runs the score is disabled.
   const hasEntry = entry != null && entry > 0;
@@ -850,15 +893,17 @@ export function PerpsTicket({
         // clearing it forgets the score. It is not an input of the score.
         hasSize={draft.size != null}
         side={ticket.side}
-        // What the score is computed FROM, as the user typed it: once the
-        // score has been run, a change here is what starts the wheel's
-        // "computing" loader again. The Stop Loss and the size are not in it
-        // — they are not inputs to the score. A market ticket's entry is the
-        // mark, so its (hidden) limit price is left out, and so is a Take
-        // Profit that does not apply.
-        scoreKey={`${ticket.side}|${ticket.type}|${ticket.type === "limit" ? ticket.price : ""}|${applies ? ticket.target : ""}`}
+        // What the score is computed FROM, as the user typed or picked it:
+        // once the score has been run, a change here is what starts the
+        // wheel's "computing" loader again. The Stop Loss, the Take Profit and
+        // the size are not in it — they are not inputs to the score. A market
+        // ticket's entry is the mark, so its (hidden) limit price is left out.
+        scoreKey={`${ticket.side}|${ticket.type}|${ticket.type === "limit" ? ticket.price : ""}|${analysis.timeframe}`}
         read={analysis.analysis.read}
-        confluenceRead={analysis.confluenceRead}
+        confidenceRead={analysis.confidenceRead}
+        coin={market.coin}
+        timeframe={analysis.timeframe}
+        onTimeframe={onConfidenceTf}
         pending={analysis.readPending}
         subscribed={maxAiSubscribed}
       />

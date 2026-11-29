@@ -12,7 +12,7 @@ import { verdictLabel } from "../riskCheck";
 import {
   CardFooter,
   CheckIcon,
-  ConfidenceTip,
+  PassedWeightTip,
   RatioFigure,
   Ring,
   itemColor,
@@ -40,7 +40,7 @@ function Badge({ result }: { result: CheckResult }) {
   );
 }
 
-/** 2 · Dial — CHECKS ONLY. The confidence wheel, the verdict words, the basis
+/** 2 · Dial — CHECKS ONLY. The passed-weight wheel, the verdict words, the basis
  *  line, the reason and reward-to-risk used to be this card's hero; they now
  *  live in the order ticket (the wheel directly under the Trade button, the
  *  verdict inside the ticket's risk emblem), so this card must not draw them
@@ -166,11 +166,11 @@ export function LedgerVariant({ result, compact, className }: VariantProps) {
       </div>
       <div className="mt-2 flex items-end justify-between gap-3">
         <span className="flex items-baseline gap-1.5">
-          <ConfidenceTip result={result} className="rounded">
+          <PassedWeightTip result={result} className="rounded">
             <span className="text-[22px] font-extrabold leading-none tabular-nums text-white">
-              {result.confidence}%
+              {result.passedWeight}%
             </span>
-          </ConfidenceTip>
+          </PassedWeightTip>
           <span className="text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">
             Checks passed, weighted
           </span>
@@ -247,9 +247,9 @@ export function BannerVariant({ result, compact, className }: VariantProps) {
             {result.reason}
           </p>
         </div>
-        <ConfidenceTip result={result} className="rounded-full" tipClassName="right-0">
+        <PassedWeightTip result={result} className="rounded-full" tipClassName="right-0">
           <Ring result={result} size={compact ? 46 : 54} />
-        </ConfidenceTip>
+        </PassedWeightTip>
       </div>
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className="text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">
@@ -323,16 +323,16 @@ export function QuietVariant({ result, compact, className }: VariantProps) {
           </span>
           <span className="text-[10px] text-[#646c64]">Pre-trade check</span>
         </span>
-        <ConfidenceTip result={result} className="rounded" tipClassName="right-0">
+        <PassedWeightTip result={result} className="rounded" tipClassName="right-0">
           <span className="text-[12px] font-bold tabular-nums text-white underline decoration-[#646c64] decoration-dotted underline-offset-2">
-            {result.confidence}%
+            {result.passedWeight}%
           </span>
-        </ConfidenceTip>
+        </PassedWeightTip>
       </div>
       <div className="mt-1.5 h-[3px] rounded-full bg-[#232723]" aria-hidden>
         <div
           className="h-full rounded-full transition-[width] duration-300 ease-out"
-          style={{ width: `${result.confidence}%`, background: verdictColor(result) }}
+          style={{ width: `${result.passedWeight}%`, background: verdictColor(result) }}
         />
       </div>
       <div className="mt-1 flex items-center justify-between gap-2">

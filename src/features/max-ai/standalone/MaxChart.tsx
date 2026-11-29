@@ -5,9 +5,10 @@
 // #dd6b76 candles with a dashed last-price line and a bottom volume band.
 // It hands a ChartAdapter up so the Max AI overlay can draw on it.
 //
-// Chart tools (ChartTools.tsx) add EMA lines to the price pane and an RSI and
-// a MACD pane UNDER it. The panes are separate chart instances whose time
-// scales follow the price pane's. A pane leads the price pane ONLY while the
+// Chart tools (ChartTools.tsx) add EMA lines to the price pane and an RSI
+// pane UNDER it (MACD was dropped from Max AI entirely, founder 2026-11-28).
+// The pane is a separate chart instance whose time scale follows the price
+// pane's. A pane leads the price pane ONLY while the
 // reader is dragging or wheeling that pane; every other change of a pane's
 // range (a new axis width, a resize, fresh data) is programmatic and is
 // answered by putting the pane back on the price pane's range, never by moving
@@ -63,7 +64,7 @@ import {
   headSlot,
   isForming,
 } from "../core/chartLayers";
-import { ema, last as lastDefined, macd, rsi } from "../core/indicators";
+import { ema, last as lastDefined, rsi } from "../core/indicators";
 import { CHART_TOOLS, type ChartToolKey, type ChartView } from "./ChartTools";
 import { chartTickMarkFormatter, chartTimeFormatter } from "./chartTime";
 
@@ -85,11 +86,8 @@ const toolColor = (key: ChartToolKey) => CHART_TOOLS.find((t) => t.key === key)!
 
 const RSI_PERIOD = 14;
 const RSI_H = 64;
-const MACD_H = 76;
 /** Room the bottom-most pane gives its time axis. */
 const TIME_AXIS_H = 26;
-const MACD_COLOR = toolColor("macd");
-const SIGNAL_COLOR = COLOR.muted;
 
 const LINE_QUIET = {
   lineWidth: 1 as const,
@@ -98,14 +96,6 @@ const LINE_QUIET = {
   crosshairMarkerVisible: false,
 };
 
-/** MACD is a price difference, so its size follows the market's price. */
-function fmtMacd(v: number): string {
-  const a = Math.abs(v);
-  if (a >= 1000) return v.toFixed(0);
-  if (a >= 1) return v.toFixed(2);
-  if (a === 0) return "0";
-  return v.toPrecision(2);
-}
 
 /** How long after the reader's last touch a pane may still lead: covers the
  *  library's kinetic scroll after a flick. */
@@ -140,7 +130,7 @@ const paneOptions = (el: HTMLElement) => ({
   crosshair: { mode: CrosshairMode.Normal },
 });
 
-type Charts = { main: IChartApi | null; rsi: IChartApi | null; macd: IChartApi | null };
+type Charts = { main: IChartApi | null; rsi: IChartApi | null };
 /** The price series, tagged so each update is given the shape it takes. */
 type MainSeries =
   | { kind: "candles"; series: ISeriesApi<"Candlestick"> }
@@ -177,11 +167,11 @@ export default function MaxChart({
   tools?: ChartToolKey[];
   showVolume?: boolean;
   showTimeAxis?: boolean;
-  /** Laid over the PRICE pane only (never over the RSI / MACD panes), so
+  /** Laid over the PRICE pane only (never over the RSI pane), so
    *  whatever draws through the adapter shares that pane's box exactly. */
   overlay?: React.ReactNode;
   /** Laid UNDER the candles, clipped to the price pane's plot (never under
-   *  the axes or the RSI / MACD panes). Null or absent = no box, no work. */
+   *  the axes or the RSI pane). Null or absent = no box, no work. */
   underlay?: React.ReactNode;
   onAdapter: (adapter: ChartAdapter | null) => void;
 }) {
@@ -190,8 +180,7 @@ export default function MaxChart({
   /** The adapter handed up, kept so the underlay's box hears the same changes. */
   const adapterRef = useRef<ChartAdapter | null>(null);
   const rsiWrapRef = useRef<HTMLDivElement | null>(null);
-  const macdWrapRef = useRef<HTMLDivElement | null>(null);
-  const charts = useRef<Charts>({ main: null, rsi: null, macd: null });
+  const charts = useRef<Charts>({ main: null, rsi: null });
   /** The same series as mainRef, for the adapter (which only measures). */
   const priceRef = useRef<ISeriesApi<"Candlestick"> | ISeriesApi<"Line"> | null>(null);
   const mainRef = useRef<MainSeries | null>(null);
@@ -214,11 +203,6 @@ export default function MaxChart({
   const volRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const emaRef = useRef<Partial<Record<ChartToolKey, ISeriesApi<"Line">>>>({});
   const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const macdSeriesRef = useRef<{
-    hist: ISeriesApi<"Histogram">;
-    macd: ISeriesApi<"Line">;
-    signal: ISeriesApi<"Line">;
-  } | null>(null);
   const onAdapterRef = useRef(onAdapter);
   onAdapterRef.current = onAdapter;
   const fitKeyRef = useRef<string | null>(null);
@@ -252,7 +236,6 @@ export default function MaxChart({
   const active = useMemo(() => new Set(activeKey ? activeKey.split(",") : []), [activeKey]);
   const volumeOn = active.has("volume");
   const rsiOn = active.has("rsi");
-  const macdOn = active.has("macd");
   const emaKey = EMA_LINES.filter((e) => active.has(e.key))
     .map((e) => e.key)
     .join(",");
@@ -269,15 +252,14 @@ export default function MaxChart({
   targetRef.current = liveOn ? (livePrice as number) : null;
   const hasBars = clean.length > 0;
   const rsiValues = useMemo(() => (rsiOn ? rsi(closes, RSI_PERIOD) : null), [closes, rsiOn]);
-  const macdValues = useMemo(() => (macdOn ? macd(closes) : null), [closes, macdOn]);
 
   // ── Panes in step with the price pane ────────────────────────────────────
   /** Price-axis widths equal on every pane (so the plots end at the same x),
    *  the panes on the price pane's visible range, and the overlay told. */
   const sync = useCallback((): boolean => {
-    const { main, rsi: rsiPane, macd: macdPane } = charts.current;
+    const { main, rsi: rsiPane } = charts.current;
     if (!main) return false;
-    const panes = [rsiPane, macdPane].filter((c): c is IChartApi => c != null);
+    const panes = [rsiPane].filter((c): c is IChartApi => c != null);
     if (remeasureRef.current) {
       remeasureRef.current = false;
       if (scaleWidthRef.current !== 0) {
@@ -949,75 +931,14 @@ export default function MaxChart({
     scheduleSync();
   }, [times, rsiValues, followMain, scheduleSync]);
 
-  // ── MACD pane ────────────────────────────────────────────────────────────
-  useEffect(() => {
-    const el = macdWrapRef.current;
-    if (!macdOn || !el) return;
-    const chart = createChart(el, {
-      ...paneOptions(el),
-      rightPriceScale: {
-        borderVisible: false,
-        scaleMargins: { top: 0.14, bottom: 0.08 },
-        minimumWidth: paneAxisWidth(),
-      },
-      localization: { priceFormatter: fmtMacd, timeFormatter: chartTimeFormatter },
-    });
-    const priceFormat = { type: "custom" as const, formatter: fmtMacd, minMove: 0.00000001 };
-    const hist = chart.addHistogramSeries({ priceFormat, priceLineVisible: false, lastValueVisible: false });
-    const macdLine = chart.addLineSeries({ ...LINE_QUIET, priceFormat, color: MACD_COLOR });
-    const signal = chart.addLineSeries({ ...LINE_QUIET, priceFormat, color: SIGNAL_COLOR });
-    const registry = charts.current;
-    registry.macd = chart;
-    macdSeriesRef.current = { hist, macd: macdLine, signal };
-    const unlink = link(chart);
-    const unlead = trackLead(el, chart);
-    const ro = new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth, height: el.clientHeight }));
-    ro.observe(el);
-    return () => {
-      unlink();
-      unlead();
-      ro.disconnect();
-      chart.remove();
-      registry.macd = null;
-      macdSeriesRef.current = null;
-    };
-  }, [macdOn, link, trackLead, paneAxisWidth]);
-  useEffect(() => {
-    const s = macdSeriesRef.current;
-    if (!s || !macdValues) return;
-    s.hist.setData(
-      alignedPoints(
-        times,
-        macdValues.map((m) => m.hist)
-      ).map((p) =>
-        "value" in p ? { ...p, color: p.value >= 0 ? "rgba(74,222,128,0.55)" : "rgba(251,113,133,0.55)" } : p
-      )
-    );
-    s.macd.setData(
-      alignedPoints(
-        times,
-        macdValues.map((m) => m.macd)
-      )
-    );
-    s.signal.setData(
-      alignedPoints(
-        times,
-        macdValues.map((m) => m.signal)
-      )
-    );
-    followMain(charts.current.macd);
-    scheduleSync();
-  }, [times, macdValues, followMain, scheduleSync]);
-
   // The time axis sits on the bottom-most pane only.
   useEffect(() => {
     charts.current.main?.applyOptions({
-      timeScale: { visible: showTimeAxis && !rsiOn && !macdOn, lockVisibleTimeRangeOnResize: lockRange },
+      timeScale: { visible: showTimeAxis && !rsiOn, lockVisibleTimeRangeOnResize: lockRange },
     });
-    charts.current.rsi?.applyOptions({ timeScale: { visible: showTimeAxis && !macdOn } });
-    charts.current.macd?.applyOptions({ timeScale: { visible: showTimeAxis } });
+    charts.current.rsi?.applyOptions({ timeScale: { visible: showTimeAxis } });
     scheduleSync();
-  }, [showTimeAxis, rsiOn, macdOn, lockRange, scheduleSync]);
+  }, [showTimeAxis, rsiOn, lockRange, scheduleSync]);
 
   // Re-run the autoscale when the prices to keep in view change.
   useEffect(() => {
@@ -1026,7 +947,6 @@ export default function MaxChart({
   }, [includeKey]);
 
   const rsiNow = rsiValues ? lastDefined(rsiValues) : null;
-  const macdNow = macdValues ? (macdValues[macdValues.length - 1] ?? null) : null;
   const axisH = showTimeAxis ? TIME_AXIS_H : 0;
   const PANE_LABEL =
     "pointer-events-none absolute left-1.5 top-0.5 text-[10px] font-bold tabular-nums text-[#8b938b]";
@@ -1047,29 +967,12 @@ export default function MaxChart({
       {rsiOn && (
         <div
           className="relative min-h-[40px] shrink overflow-hidden border-t border-[#232723]"
-          style={{ height: RSI_H + (macdOn ? 0 : axisH) }}
+          style={{ height: RSI_H + axisH }}
         >
           <div ref={rsiWrapRef} className="absolute inset-0" />
           <p className={PANE_LABEL}>
             RSI {RSI_PERIOD}
             <span className="ml-1 text-[#c9d1c9]">{rsiNow == null ? "—" : rsiNow.toFixed(1)}</span>
-          </p>
-        </div>
-      )}
-      {macdOn && (
-        <div
-          className="relative min-h-[40px] shrink overflow-hidden border-t border-[#232723]"
-          style={{ height: MACD_H + axisH }}
-        >
-          <div ref={macdWrapRef} className="absolute inset-0" />
-          <p className={PANE_LABEL}>
-            MACD 12 26 9
-            <span className="ml-1" style={{ color: MACD_COLOR }}>
-              {macdNow?.macd == null ? "—" : fmtMacd(macdNow.macd)}
-            </span>
-            <span className="ml-1 text-[#8b938b]">
-              signal {macdNow?.signal == null ? "—" : fmtMacd(macdNow.signal)}
-            </span>
           </p>
         </div>
       )}

@@ -43,11 +43,11 @@
 // the column's top, and Place Order, the chips and the Signals header still
 // do not move (useHoldPressedStill).
 // The right-hand column reads, top to bottom: order book; order ticket (the
-// check button that runs the score, the confluence wheel and the market-read
+// check button that runs the score, the Confidence wheel and the market-read
 // badge; the controls; Place Order with the quick-buy bolt; size chips — and
 // the card ends there); the Signals card, the column's ONE dropdown (founder,
 // 2026-11-21): its header holds the Max AI switch, and its body is the
-// confluence chart, the liquidation card at full size, then one-line
+// analysis chart, the liquidation card at full size, then one-line
 // dropdown rows closed by default (signal metrics, patterns, prediction
 // markets, scheduled catalysts), then the checks line directly above the
 // market-analysis block. Nothing follows it: the automated orders card was
@@ -113,10 +113,19 @@ import type { LiqExchange, LiqTotals, MacroFeed } from "@/features/max-ai/core/a
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
 import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
+import { ConfidenceOverlayLayer } from "@/features/max-ai/standalone/ConfidenceOverlay";
+import { CONFIDENCE_CHIPS_W, ConfidenceChartControls } from "./ChartConfidenceChips";
 import { useChartRowRoom } from "@/features/max-ai/standalone/chartRowRoom";
 import type { ChartLiquidations } from "@/features/max-ai/standalone/LiquidationUnderlay";
 import { chooseChartClusters, holdChartMark } from "@/features/max-ai/standalone/liquidationChart";
-import { INTERVALS, type Book, type Interval, type PerpMarket } from "./hl/client";
+import { INTERVALS, type Book, type CandleInterval, type Interval, type PerpMarket } from "./hl/client";
+import {
+  DEFAULT_CONFIDENCE_TF,
+  HIGHER_TF,
+  HTF_BARS,
+  TF_BARS,
+  type ConfidenceTf,
+} from "@/features/max-ai/confidence/timeframes";
 import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets, usePerpUniverse } from "./hooks";
 import { MarketList, type ListMarket } from "./MarketList";
 import { tickerOf } from "./marketNames";
@@ -149,7 +158,7 @@ const COIN_KEY = "sigma:perps:coin";
 /** The timeframe row: the venue's candle intervals, then LIVE. LIVE is not a
  *  candle interval of its own — it is one-minute candles drawn in the chart's
  *  live mode. */
-type Timeframe = Interval | "LIVE";
+type Timeframe = Interval | "LIVE" | "1M";
 const TIMEFRAMES: readonly Timeframe[] = [...INTERVALS, "LIVE"];
 const LIVE_INTERVAL: Interval = "1m";
 /** The detector needs this many closed candles before it can run. */
@@ -157,6 +166,26 @@ const PATTERN_MIN_BARS = 60;
 /** What a non-subscriber's Max AI provider is given. One stable array, so the
  *  provider's memo does not see a new list on every render. */
 const NO_DETECTIONS: Detection[] = [];
+
+/** A feed's CLOSED candles, with an identity that changes only when a candle
+ *  closes. The venue sends no candle for an interval with no trade yet, so on
+ *  a quiet market the last bar is already closed — it is dropped only while
+ *  its interval is still running. The last closed bar's own values are in the
+ *  key: its final update can land just after it is first treated as closed,
+ *  and must not be frozen out.
+ *  `limit`: at most this many, the newest. A feed grows by a candle each
+ *  interval for as long as the page is open, and the score must read the same
+ *  window whichever feed its candles come from (the chart's own, when the
+ *  chart is on that timeframe, or a read of their own). */
+function useClosedBars(bars: Bar[], interval: CandleInterval, coin: string, limit = Infinity): Bar[] {
+  const last = bars[bars.length - 1];
+  const forming = last != null && Date.now() / 1000 < last.time + INTERVAL_MS[interval] / 1000;
+  const count = bars.length - (forming ? 1 : 0);
+  const lc = bars[count - 1];
+  const key = `${coin}:${interval}:${count}:${limit}:${lc?.time ?? 0}:${lc?.close ?? 0}:${lc?.high ?? 0}:${lc?.low ?? 0}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on closed candles, not on every tick
+  return useMemo(() => bars.slice(Math.max(0, count - limit), count), [key]);
+}
 
 // The grid's own breakpoint, as a media query: Tailwind's `lg` is
 // (min-width: 1024px), so "single column" is exactly that query NOT matching —
@@ -936,7 +965,7 @@ function SignalsShortcut({ scrollerRef }: { scrollerRef: RefObject<HTMLDivElemen
 }
 
 // THE SUBSCRIPTION GATE IS DECIDED HERE, AND ONLY HERE: `maxAiSubscribed`.
-// Perps trading stays free; Max AI (the confluence percentage, its check
+// Perps trading stays free; Max AI (the Confidence percentage, its check
 // button, the Signals card's body) needs the Sigma subscription. No
 // subscription or billing code is wired yet, so the prop defaults to true:
 // when the entitlement exists, the caller passes it in and nothing else in the
@@ -1010,11 +1039,22 @@ export function PerpsTab({
   );
   const [coin, setCoin] = useState<string | null>(null);
   // The selected timeframe is not stored (it never was): a reload starts on
-  // 1h, LIVE included.
+  // 1h, LIVE included. The month ("1M") is never on the row: the chart is on
+  // it only when the Confidence timeframe's toggle put it there.
   const [timeframe, setTimeframe] = useState<Timeframe>("1h");
   const liveMode = timeframe === "LIVE";
   // The candle interval everything below is keyed on. LIVE is 1m.
-  const interval: Interval = liveMode ? LIVE_INTERVAL : timeframe;
+  const interval: CandleInterval = liveMode ? LIVE_INTERVAL : timeframe;
+  // THE CONFIDENCE TIMEFRAME (founder, 2026-11-28): the toggles beside the
+  // ticket's wheel. It is the MASTER SWITCH: every Max AI signal reads its
+  // candles, and picking one moves the chart to it, so the chart and its
+  // overlays show what was scored. The chart's own row below the chart
+  // changes only the chart. Not stored, like the chart's row.
+  const [confidenceTf, setConfidenceTf] = useState<ConfidenceTf>(DEFAULT_CONFIDENCE_TF);
+  const pickConfidenceTf = useCallback((tf: ConfidenceTf) => {
+    setConfidenceTf(tf);
+    setTimeframe(tf);
+  }, []);
   const [ticket, setTicket] = useState<TicketFields>(EMPTY_TICKET);
   // The liquidation read lives in TicketStack (one mount per market); what the
   // chart's Liquidations tool draws is that same read, handed up. Tagged with
@@ -1157,37 +1197,37 @@ export function PerpsTab({
     [accountOrders, coin]
   );
 
-  // PATTERNS ON LIVE CANDLES come from the rule-based detector in
-  // max-ai/core/patterns.ts, which returns nothing unless a full rule set is
-  // met (the old placeholder in detect.ts force-fitted templates and stays on
-  // the mock gallery only). It reads CLOSED candles: the forming one is
-  // dropped so a pattern cannot flicker with every tick, and the memo key
-  // changes only when a candle closes.
-  // The venue sends no candle for an interval with no trade yet, so on a quiet
-  // market the last bar is already closed — it is dropped only while its
-  // interval is still running.
-  const lastBar = bars[bars.length - 1];
-  const lastIsForming =
-    lastBar != null && Date.now() / 1000 < lastBar.time + INTERVAL_MS[interval] / 1000;
-  const closedCount = bars.length - (lastIsForming ? 1 : 0);
-  // The last closed bar's own values are in the key: its final update can land
-  // just after it is first treated as closed, and must not be frozen out.
-  const lastClosed = bars[closedCount - 1];
-  const closedKey = `${coin}:${interval}:${closedCount}:${lastClosed?.time ?? 0}:${lastClosed?.close ?? 0}:${lastClosed?.high ?? 0}:${lastClosed?.low ?? 0}`;
-  // Closed candles, with an identity that changes only when a candle closes.
-  const closedBars = useMemo(
-    () => bars.slice(0, closedCount),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on closed candles, not on every tick
-    [closedKey]
-  );
-  const detections: Detection[] = useMemo(
-    () => detectPatterns(bars.slice(0, closedCount)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on closed candles, not on every tick
-    [closedKey]
-  );
+  // The chart's closed candles (the analysis-levels box reads these).
+  const closedBars = useClosedBars(bars, interval, coin ?? "");
+  // THE CONFIDENCE TIMEFRAME'S CANDLES: every Max AI signal reads these. The
+  // chart's own when the chart is on that timeframe (the usual case: the
+  // toggles move the chart), otherwise a read of their own, so the chart's
+  // row can show anything without moving the score.
+  const confOnChart = !liveMode && interval === confidenceTf;
+  const confFeed = useCandles(confOnChart ? null : coin, confidenceTf, TF_BARS);
+  const confBars = confOnChart ? bars : confFeed.bars;
+  const confState = confOnChart ? candleState : confFeed.state;
+  const retryConf = confFeed.retry;
+  const confClosed = useClosedBars(confBars, confidenceTf, coin ?? "", TF_BARS);
+  // The HIGHER timeframe, for the nearest significant support and resistance
+  // (the month has nothing above it and reads its own candles).
+  const htf = HIGHER_TF[confidenceTf];
+  const htfOwn = htf === confidenceTf;
+  const htfOnChart = !htfOwn && !liveMode && interval === htf;
+  const htfFeed = useCandles(htfOwn || htfOnChart ? null : coin, htf, HTF_BARS);
+  const htfBars = htfOwn ? confBars : htfOnChart ? bars : htfFeed.bars;
+  const htfState = htfOwn ? confState : htfOnChart ? candleState : htfFeed.state;
+  const retryHtf = htfFeed.retry;
+  const htfClosed = useClosedBars(htfBars, htf, coin ?? "", HTF_BARS);
+  // PATTERNS come from the rule-based detector in max-ai/core/patterns.ts,
+  // which returns nothing unless a full rule set is met (the old placeholder
+  // in detect.ts force-fitted templates and stays on the mock gallery only).
+  // It reads the Confidence timeframe's CLOSED candles, like every other
+  // signal of the score, so a pattern cannot flicker with every tick.
+  const detections: Detection[] = useMemo(() => detectPatterns(confClosed), [confClosed]);
   /** False when there are too few closed candles for the detector to run, so
    *  "no pattern" is never shown for a chart that was not analysed. */
-  const patternsChecked = closedCount >= PATTERN_MIN_BARS;
+  const patternsChecked = confClosed.length >= PATTERN_MIN_BARS;
   // One macro feed for the tab. The ticket remounts on every market switch;
   // held here, the Fed calendar is not refetched and the news check does not
   // drop to "not checked" each time.
@@ -1205,7 +1245,10 @@ export function PerpsTab({
   const retry = useCallback(() => {
     retryMarkets();
     retryCandles();
-  }, [retryMarkets, retryCandles]);
+    // The score's own feeds (they retry twice on their own first).
+    retryConf();
+    retryHtf();
+  }, [retryMarkets, retryCandles, retryConf, retryHtf]);
 
   // Handed to TicketStack when there is a market (see `orderBook` there).
   const orderBookCard = (
@@ -1500,6 +1543,19 @@ export function PerpsTab({
                     // tall, 4px of air), so the row never covers the top
                     // price label (founder, 2026-11-23). The card is unchanged.
                     chartTop={40}
+                    // THE CONFIDENCE SCORE'S CHART LAYER (founder, 2026-11-28):
+                    // once the ticket's score has run, its patterns are drawn
+                    // here (sweep blocks, head and shoulders, double tops, the
+                    // Fibonacci levels), with the Overlays checkbox and the
+                    // microscope read at the top of the chart. It replaces the
+                    // plain detection overlay on this chart. Subscribers only:
+                    // a non-subscriber gets no Max AI output in the DOM.
+                    detectionOverlay={false}
+                    analysisOverlay={
+                      maxAiSubscribed ? (adapter) => <ConfidenceOverlayLayer adapter={adapter} coin={coin} /> : undefined
+                    }
+                    analysisControls={maxAiSubscribed ? <ConfidenceChartControls coin={coin} /> : undefined}
+                    analysisControlsWidth={maxAiSubscribed ? CONFIDENCE_CHIPS_W : 0}
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
@@ -1601,7 +1657,12 @@ export function PerpsTab({
                   <TicketStack
                     key={market.coin}
                     market={market}
-                    bars={bars}
+                    bars={confBars}
+                    confClosed={confClosed}
+                    htfClosed={htfClosed}
+                    confidenceTf={confidenceTf}
+                    onConfidenceTf={pickConfidenceTf}
+                    realOpenInterestUsd={mainnetCtx?.openInterest ?? null}
                     interval={interval}
                     closedBars={closedBars}
                     detections={detections}
@@ -1609,7 +1670,7 @@ export function PerpsTab({
                     macro={macro}
                     book={book}
                     live={live}
-                    barsLoading={candleState === "loading"}
+                    barsLoading={confState === "loading" || htfState === "loading"}
                     orderBook={orderBookCard}
                     ticket={ticket}
                     onTicket={setTicket}
@@ -1872,7 +1933,7 @@ const AREA_SUBSECTION = "min-w-0 pt-1";
 
 /** The order ticket card and the Signals card: the blocks that share one
  *  ticket. usePerpsAnalysis runs HERE, once and always — outside the Signals
- *  card's body — so the ticket's confluence wheel and check button work with
+ *  card's body — so the ticket's Confidence wheel and check button work with
  *  that card closed, read the same analysis object as the blocks inside it,
  *  and the liquidation / volume hooks are mounted once per market (the live
  *  price comes from the tab's single mount).
@@ -1887,6 +1948,11 @@ const AREA_SUBSECTION = "min-w-0 pt-1";
 function TicketStack({
   market,
   bars,
+  confClosed,
+  htfClosed,
+  confidenceTf,
+  onConfidenceTf,
+  realOpenInterestUsd,
   interval,
   closedBars,
   detections,
@@ -1914,10 +1980,20 @@ function TicketStack({
    *  card, because the two change places in the single column. */
   orderBook: ReactElement;
   market: PerpMarket;
+  /** The Confidence timeframe's candles, the forming one included. */
   bars: Bar[];
-  /** The chart timeframe the candles are on; the analysis box names it. */
-  interval: Interval;
-  /** Closed candles only; the analysis levels are worked out on these. */
+  /** The same, closed only: the score's signals are read on these. */
+  confClosed: Bar[];
+  /** The higher timeframe's closed candles (support and resistance). */
+  htfClosed: Bar[];
+  /** The Confidence timeframe (the master switch) and its setter. */
+  confidenceTf: ConfidenceTf;
+  onConfidenceTf: (tf: ConfidenceTf) => void;
+  /** Mainnet's open interest for this market, USD, or null until read. */
+  realOpenInterestUsd: number | null;
+  /** The CHART's timeframe; the analysis box names it. */
+  interval: CandleInterval;
+  /** The CHART's closed candles; the analysis levels are worked out on these. */
   closedBars: Bar[];
   detections: Detection[];
   patternsChecked: boolean;
@@ -1934,6 +2010,10 @@ function TicketStack({
   const analysis = usePerpsAnalysis({
     market,
     bars,
+    closedBars: confClosed,
+    htfBars: htfClosed,
+    timeframe: confidenceTf,
+    realOpenInterestUsd,
     detections,
     patternsChecked,
     macro,
@@ -2100,6 +2180,7 @@ function TicketStack({
         maxAiSubscribed={maxAiSubscribed}
         tradable={tradable}
         titleAction={bookDoor}
+        onConfidenceTf={onConfidenceTf}
       />
     </section>
   );
@@ -2112,7 +2193,7 @@ function TicketStack({
       {singleColumn ? [ticketCard, orderBook] : [orderBook, ticketCard]}
       {/* THE ONE MAX AI CARD, at every width, and one instance of its body:
           a single dropdown with the Max AI switch in its header. Its body,
-          in the founder's order: the confluence chart, the liquidation
+          in the founder's order: the analysis chart, the liquidation
           card at full size, then the dropdown rows — signal metrics,
           patterns (the card's own readout, handed back here to be that
           row's content), prediction markets, scheduled catalysts — and last the
@@ -2179,7 +2260,7 @@ function AnalysisLevelsSlot({
   className,
 }: {
   market: PerpMarket;
-  interval: Interval;
+  interval: CandleInterval;
   closedBars: Bar[];
   ticket: TicketFields;
   onTicket: (t: TicketFields) => void;

@@ -1,7 +1,7 @@
 "use client";
 // Live read-only perps data: markets (polled), candles and the order book
 // (snapshot, then the WebSocket feed).
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Bar } from "@/features/max-ai/types";
 import {
   candleToBar,
@@ -12,7 +12,7 @@ import {
   parseBook,
   type MainnetMarketContext,
   type Book,
-  type Interval,
+  type CandleInterval,
   type PerpMarket,
   type RawBook,
   type RawCandle,
@@ -261,7 +261,14 @@ export function usePerpUniverse() {
 
 const EMPTY_BARS: Bar[] = [];
 
-export function useCandles(coin: string | null, interval: Interval) {
+/** A failed candle read is tried again this many times, this far apart, on
+ *  its own (the chart's Retry button is still there after that): the info
+ *  endpoint does fail transiently, and a feed that only the score reads has
+ *  no button of its own. */
+const CANDLE_RETRIES = 2;
+const CANDLE_RETRY_MS = 4000;
+
+export function useCandles(coin: string | null, interval: CandleInterval, count = 240) {
   const [bars, setBars] = useState<Bar[]>([]);
   // Which market and timeframe `bars` belongs to. The effect below clears the
   // array, but only AFTER the first render of a switch — without this tag
@@ -269,16 +276,28 @@ export function useCandles(coin: string | null, interval: Interval) {
   const [tag, setTag] = useState<string | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const [nonce, setNonce] = useState(0);
+  // Automatic retries spent on the current coin and interval.
+  const retries = useRef({ key: "", left: CANDLE_RETRIES });
   const want = coin ? `${coin}:${interval}` : null;
   useEffect(() => {
-    if (!coin) return;
+    // Switched off (a feed the caller does not need right now): forget what
+    // it held, so switching it back on can never hand out those candles as
+    // current before the new read lands.
+    if (!coin) {
+      setTag(null);
+      return;
+    }
+    const key = `${coin}:${interval}`;
+    if (retries.current.key !== key) retries.current = { key, left: CANDLE_RETRIES };
     const ctl = new AbortController();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     setState("loading");
     setBars([]);
-    setTag(`${coin}:${interval}`);
+    setTag(key);
     let off = () => {};
-    fetchCandles(coin, interval, 240, ctl.signal)
+    fetchCandles(coin, interval, count, ctl.signal)
       .then((snapshot) => {
+        retries.current.left = CANDLE_RETRIES;
         setBars(snapshot);
         setState("ready");
         off = subscribe({ type: "candle", coin, interval }, (data) => {
@@ -293,13 +312,19 @@ export function useCandles(coin: string | null, interval: Interval) {
         });
       })
       .catch(() => {
-        if (!ctl.signal.aborted) setState("error");
+        if (ctl.signal.aborted) return;
+        setState("error");
+        if (retries.current.left > 0) {
+          retries.current.left -= 1;
+          retryTimer = setTimeout(() => setNonce((n) => n + 1), CANDLE_RETRY_MS);
+        }
       });
     return () => {
       ctl.abort();
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
       off();
     };
-  }, [coin, interval, nonce]);
+  }, [coin, interval, count, nonce]);
   const retry = useCallback(() => setNonce((n) => n + 1), []);
   const current = tag === want;
   return { bars: current ? bars : EMPTY_BARS, state: current ? state : ("loading" as LoadState), retry };

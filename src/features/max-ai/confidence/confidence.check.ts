@@ -1,0 +1,465 @@
+// Self-check for the Confidence score (founder's master pass, 2026-11-28):
+// the timeframe weights, the score's formula, the RSI divergence bonus, the
+// V-shaped Fear and Greed pull and the trend / support-and-resistance rules
+// it is read through, the liquidation cascade and its hunt, volume spikes and
+// traps, liquidity sweep order blocks, the Fibonacci entry zones, swing
+// structure and the higher-timeframe levels. Run:
+//   npx tsx src/features/max-ai/confidence/confidence.check.ts
+// Prints one line per case and exits non-zero on any failure. Everything here
+// is SYNTHETIC (constructed candles, maps and reads) and must never reach the
+// UI. It runs offline and imports only pure modules.
+import type { Bar } from "../types";
+import type { FearGreed, LiquidationMap } from "../core/analysisTypes";
+import { CONFIDENCE_DEFINITION, READ_DEFINITION, confidenceFor, readMarket, type MarketRead, type ReadFactor } from "../core/marketRead";
+import { findDivergence, divergenceBonus } from "./divergence";
+import { fearGreedPull, readFearGreed } from "./fearGreed";
+import { readFib } from "./fib";
+import { readLevels } from "./levels";
+import { readLiquidations } from "./liquidation";
+import { findLsobs, lsobAt } from "./lsob";
+import { buildOverlays } from "./overlays";
+import { microscopeRead } from "./read";
+import {
+  CONFIDENCE_TFS,
+  DIVERGENCE_BONUS,
+  FLEX_KEYS,
+  HIGHER_TF,
+  TF_HORIZON,
+  TF_LABEL,
+  TF_LIQUIDITY,
+  TF_MS,
+  TF_WEIGHTS,
+  type ConfidenceTf,
+} from "./timeframes";
+import { readEmas, readStructure, readTrend } from "./trend";
+import type { LevelsRead } from "./types";
+import { readVolume } from "./volume";
+
+let failed = 0;
+function check(name: string, ok: boolean, got: string) {
+  if (!ok) failed += 1;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name} — ${got}`);
+}
+
+const T0 = 1_790_000_000;
+/** Candles from closes: each opens at the previous close; `wick` beyond the
+ *  body each side; `vol` per candle (a number for all). */
+function barsFrom(closes: number[], opts: { wick?: number; vol?: number | number[]; step?: number } = {}): Bar[] {
+  const wick = opts.wick ?? 0.2;
+  const step = opts.step ?? 3600;
+  return closes.map((close, i) => {
+    const open = i === 0 ? close : closes[i - 1];
+    const volume = Array.isArray(opts.vol) ? opts.vol[i] : (opts.vol ?? 100);
+    return { time: T0 + i * step, open, close, high: Math.max(open, close) + wick, low: Math.min(open, close) - wick, volume };
+  });
+}
+/** A sawtooth: `cycles` × (up `upLen` bars of +upStep, down `downLen` bars of −downStep). */
+function saw(start: number, cycles: number, upLen: number, upStep: number, downLen: number, downStep: number, tail = 0): number[] {
+  const out: number[] = [];
+  let p = start;
+  for (let c = 0; c < cycles; c++) {
+    for (let i = 0; i < upLen; i++) out.push((p += upStep));
+    for (let i = 0; i < downLen; i++) out.push((p -= downStep));
+  }
+  for (let i = 0; i < tail; i++) out.push((p += upStep));
+  return out;
+}
+const fg = (value: number, label = "x"): FearGreed => ({ value, label, previous: null, asOf: 0, source: "Alternative.me" });
+const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
+
+// ── 1. The timeframes and their weights ─────────────────────────────────────
+{
+  const all = CONFIDENCE_TFS.map((tf) => {
+    const w = TF_WEIGHTS[tf];
+    const flex = FLEX_KEYS.reduce((s, k) => s + w[k], 0);
+    return { tf, trend: w.structure + w.ema, flex, w };
+  });
+  check(
+    "weights: trend + the 21/50 EMAs are exactly 50 on every timeframe",
+    all.every((x) => x.trend === 50),
+    all.map((x) => `${x.tf} ${x.trend}`).join(", ")
+  );
+  check("weights: the five flexible signals sum to 50 on every timeframe", all.every((x) => x.flex === 50), all.map((x) => `${x.tf} ${x.flex}`).join(", "));
+  check("weights: every weight is positive", all.every((x) => Object.values(x.w).every((v) => v > 0)), "");
+  const flexTop = (tf: ConfidenceTf) => [...FLEX_KEYS].sort((a, b) => TF_WEIGHTS[tf][b] - TF_WEIGHTS[tf][a]);
+  check("weights: 5M leans on liquidation clusters and volume (momentum)", flexTop("5m").slice(0, 2).sort().join() === "liquidation,volume", flexTop("5m").join(","));
+  check(
+    "weights: 1D and 1W lean on trend and prediction markets",
+    (["1d", "1w"] as const).every((tf) => TF_WEIGHTS[tf].structure > TF_WEIGHTS[tf].ema && flexTop(tf)[0] === "predictions"),
+    `1d top ${flexTop("1d")[0]}, 1w top ${flexTop("1w")[0]}`
+  );
+  check("labels: the five timeframes, in order, as the founder wrote them (15M and 4H dropped)", CONFIDENCE_TFS.map((t) => TF_LABEL[t]).join(" ") === "5M 1H 1D 1W 1M", CONFIDENCE_TFS.map((t) => TF_LABEL[t]).join(" "));
+  const HTF_MS: Record<string, number> = { "1h": 3_600_000, "4h": 4 * 3_600_000, "1d": 86_400_000, "1w": 7 * 86_400_000, "1M": 30 * 86_400_000 };
+  check("higher timeframe: never shorter than the timeframe", CONFIDENCE_TFS.every((t) => HTF_MS[HIGHER_TF[t]] >= TF_MS[t]), CONFIDENCE_TFS.map((t) => `${t}→${HIGHER_TF[t]}`).join(" "));
+  check(
+    "horizon: ideal under max, and both grow with the timeframe",
+    CONFIDENCE_TFS.every((t, i) => TF_HORIZON[t].idealMs < TF_HORIZON[t].maxMs && (i === 0 || TF_HORIZON[t].maxMs > TF_HORIZON[CONFIDENCE_TFS[i - 1]].maxMs)),
+    CONFIDENCE_TFS.map((t) => `${t} ${TF_HORIZON[t].maxMs / 60_000}m`).join(", ")
+  );
+  check("horizon: a 5-minute trade only reaches markets resolving within the hour", TF_HORIZON["5m"].maxMs === 3_600_000, `${TF_HORIZON["5m"].maxMs}`);
+  check("liquidity: $20M meaningful on the daily, $100M on the weekly", TF_LIQUIDITY["1d"].minUsd === 20_000_000 && TF_LIQUIDITY["1w"].minUsd === 100_000_000, `${TF_LIQUIDITY["1d"].minUsd} / ${TF_LIQUIDITY["1w"].minUsd}`);
+  check(
+    "liquidity: thresholds grow with the timeframe",
+    CONFIDENCE_TFS.every((t, i) => i === 0 || TF_LIQUIDITY[t].minUsd > TF_LIQUIDITY[CONFIDENCE_TFS[i - 1]].minUsd),
+    CONFIDENCE_TFS.map((t) => `${t} ${TF_LIQUIDITY[t].minUsd / 1e6}M`).join(", ")
+  );
+}
+
+// ── 2. The score's formula ──────────────────────────────────────────────────
+{
+  const keys: ReadFactor["key"][] = ["trend", "liquidation", "feargreed", "pattern", "predictions", "volume"];
+  const readOf = (s: Partial<Record<ReadFactor["key"], number | null>>, tf: ConfidenceTf = "1h", divergence: MarketRead["divergence"] = null): MarketRead => {
+    const w = TF_WEIGHTS[tf];
+    const weight = (k: ReadFactor["key"]) => (k === "trend" ? 50 : w[k as Exclude<ReadFactor["key"], "trend">]);
+    return {
+      timeframe: tf,
+      factors: keys.map((key) => ({ key, label: key, weight: weight(key), strength: s[key] ?? null, lean: null, detail: "synthetic" })),
+      divergence,
+    } as unknown as MarketRead;
+  };
+  const all = (v: number | null) => Object.fromEntries(keys.map((k) => [k, v]));
+  const up = readOf(all(1));
+  check("score: every signal fully with the side is 100", confidenceFor(up, "buy").score === 100, `${confidenceFor(up, "buy").score}`);
+  check("score: every signal fully against the side is 0", confidenceFor(up, "sell").score === 0, `${confidenceFor(up, "sell").score}`);
+  check("score: an all-neutral read is 50", confidenceFor(readOf(all(0)), "buy").score === 50, `${confidenceFor(readOf(all(0)), "buy").score}`);
+  check("score: no trend data is no score (trend is half of it and is never left out)", confidenceFor(readOf({ ...all(1), trend: null }), "buy").score === null, `${confidenceFor(readOf({ ...all(1), trend: null }), "buy").score}`);
+  const trendOnly = confidenceFor(readOf({ trend: 1 }), "buy");
+  check("score: trend alone fully with the side, nothing else read, is 75 (the other half neutral, not re-weighted onto trend)", trendOnly.score === 75, `${trendOnly.score}`);
+  const oneFlex = confidenceFor(readOf({ trend: 1, liquidation: -1 }), "buy");
+  check("score: a missing flexible signal's weight goes to the ones that have data, inside their half (trend +1, the one read flexible signal −1 → 50)", oneFlex.score === 50, `${oneFlex.score}`);
+  const half = confidenceFor(readOf({ trend: 0.5, liquidation: 0.5, feargreed: 0.5, pattern: 0.5, predictions: 0.5, volume: 0.5 }), "buy");
+  check("score: every signal at half strength is 75", half.score === 75, `${half.score}`);
+  const div = { kind: "bullish" as const, from: { time: 0, price: 1, rsi: 30 }, to: { time: 1, price: 0.9, rsi: 35 }, detail: "x" };
+  const withDiv = readOf(all(0), "1h", div);
+  check("divergence: bullish adds the flat bonus to a long", confidenceFor(withDiv, "buy").score === 50 + DIVERGENCE_BONUS && confidenceFor(withDiv, "buy").bonus === DIVERGENCE_BONUS, `${confidenceFor(withDiv, "buy").score}`);
+  check("divergence: against the trade it adds nothing (never a deduction)", confidenceFor(withDiv, "sell").score === 50 && confidenceFor(withDiv, "sell").bonus === 0, `${confidenceFor(withDiv, "sell").score}`);
+  check("divergence: the score never passes 100", confidenceFor(readOf(all(1), "1h", div), "buy").score === 100, `${confidenceFor(readOf(all(1), "1h", div), "buy").score}`);
+  check("divergence: bonus helper", divergenceBonus(div, "buy", 6) === 6 && divergenceBonus(div, "sell", 6) === 0 && divergenceBonus(null, "buy", 6) === 0, "");
+  // The timeframe moves the score by moving the weights.
+  const mixed = { trend: 0, liquidation: 1, feargreed: 0, pattern: -1, predictions: -1, volume: 1 };
+  const s5 = confidenceFor(readOf(mixed, "5m"), "buy").score!;
+  const s1d = confidenceFor(readOf(mixed, "1d"), "buy").score!;
+  check("timeframe: the same signals score higher on 5M (liquidation + volume heavy) than on 1D (patterns and prediction markets heavy)", s5 > s1d, `5m ${s5} vs 1d ${s1d}`);
+  check(
+    "definition: names the Confidence score for what it is and is not",
+    CONFIDENCE_DEFINITION.includes("selected timeframe") && CONFIDENCE_DEFINITION.includes("Not a win probability") && READ_DEFINITION.includes("half the read"),
+    CONFIDENCE_DEFINITION
+  );
+}
+
+// ── 3. Fear and Greed: the V, and never alone ───────────────────────────────
+{
+  const p = (v: number) => fearGreedPull(v)!;
+  check("V: 50 contributes nothing", p(50) === 0, `${p(50)}`);
+  check("V: fear pulls bullish, greed bearish", p(40) > 0 && p(55) < 0, `${p(40).toFixed(3)} / ${p(55).toFixed(3)}`);
+  check("V: full pull at the ends", Math.abs(p(0) - 1) < 1e-9 && Math.abs(p(100) + 1) < 1e-9, `${p(0)} / ${p(100)}`);
+  const slope = (a: number, b: number) => Math.abs(p(b) - p(a)) / Math.abs(b - a);
+  check("V: below 25 the bullish pull ramps steeply (steeper than 25–50)", slope(0, 25) > 2 * slope(25, 50), `${slope(0, 25).toFixed(4)} vs ${slope(25, 50).toFixed(4)}`);
+  check("V: above 60 the bearish pull ramps steeply (steeper than 50–60)", slope(60, 100) > 1.5 * slope(50, 60), `${slope(60, 100).toFixed(4)} vs ${slope(50, 60).toFixed(4)}`);
+  let mono = true;
+  for (let v = 1; v <= 100; v++) if (p(v) > p(v - 1)) mono = false;
+  check("V: the pull falls monotonically from fear to greed", mono, "");
+  check("V: out of range is null", fearGreedPull(-1) === null && fearGreedPull(101) === null && fearGreedPull(Number.NaN) === null, "");
+  const lv = (location: LevelsRead["location"]): LevelsRead => ({
+    tf: "4h",
+    support: { price: 90, kind: "support", touches: 3, lastTime: 0 },
+    resistance: { price: 110, kind: "resistance", touches: 2, lastTime: 0 },
+    location,
+    band: 1,
+  });
+  const s = (v: number, dir: "up" | "down" | "flat", loc: LevelsRead["location"] | null) => readFearGreed(fg(v), { direction: dir }, loc ? lv(loc) : null).strength!;
+  check("context: extreme fear at major support in a downtrend is a bounce candidate (bullish)", s(10, "down", "support") > 0.5, `${s(10, "down", "support").toFixed(3)}`);
+  check("context: extreme greed at major resistance in an uptrend is a pullback candidate (bearish)", s(90, "up", "resistance") < -0.5, `${s(90, "up", "resistance").toFixed(3)}`);
+  check("context: the same fear at resistance in a downtrend reads the other way (bearish)", s(10, "down", "resistance") < 0, `${s(10, "down", "resistance").toFixed(3)}`);
+  check("context: the same greed at support in an uptrend reads the other way (bullish)", s(90, "up", "support") > 0, `${s(90, "up", "support").toFixed(3)}`);
+  check("context: fear between the levels in an uptrend leans up at half weight", Math.abs(s(10, "up", "mid") - p(10) / 2) < 1e-9, `${s(10, "up", "mid").toFixed(3)}`);
+  check("context: fear between the levels in a downtrend is not scored alone (0)", s(10, "down", "mid") === 0, `${s(10, "down", "mid")}`);
+  check("context: greed between the levels in a downtrend leans down at half weight", Math.abs(s(90, "down", "mid") - p(90) / 2) < 1e-9, `${s(90, "down", "mid").toFixed(3)}`);
+  check("context: greed between the levels in an uptrend is not scored alone (0)", s(90, "up", "mid") === 0, `${s(90, "up", "mid")}`);
+  check("context: no levels read counts as between them", s(10, "down", null) === 0, `${s(10, "down", null)}`);
+  check("context: neutral 50 is 0 everywhere", s(50, "down", "support") === 0 && s(50, "up", "resistance") === 0, "");
+  check("context: no reading is no data", readFearGreed(null, { direction: "up" }, null).strength === null, "");
+}
+
+// ── 4. Liquidations: the crowded side gets hunted ───────────────────────────
+{
+  const map = (clusters: [number, "long" | "short", number][]): LiquidationMap => ({
+    estimated: true,
+    markPx: 100,
+    openInterestUsd: 1e9,
+    windowPct: 10,
+    clusters: clusters.map(([price, side, usd]) => ({ price, side, usd })).sort((a, b) => a.price - b.price),
+    longUsd: 0,
+    shortUsd: 0,
+    heavier: "balanced",
+    ratio: null,
+    largest: { long: null, short: null },
+    assumptions: [],
+  });
+  const crowdedLongs = map([
+    [95, "long", 10e6],
+    [92, "long", 20e6],
+    [105, "short", 5e6],
+    [108, "short", 5e6],
+  ]);
+  const levels: LevelsRead = {
+    tf: "1w",
+    support: { price: 94, kind: "support", touches: 2, lastTime: 0 },
+    resistance: { price: 104, kind: "resistance", touches: 2, lastTime: 0 },
+    location: "mid",
+    band: 1,
+  };
+  const m = readLiquidations(crowdedLongs, "1d", levels);
+  check("cascade: longs 3 to 1 over $20M on the daily lean short, at full strength", m.crowded === "long" && m.strength === -1, `${m.crowded} ${m.strength} — ${m.detail}`);
+  check("path: the hunt target is the largest long pool past support", m.hunt?.price === 92 && m.hunt.beyond?.kind === "support", `${m.hunt?.price} beyond ${m.hunt?.beyond?.kind}`);
+  const early = readLiquidations(crowdedLongs, "1d", levels, { side: "buy", price: 100 });
+  check("entry: a long above the hunt is early and takes the hunt's side (bearish)", early.strength === -1 && !early.entryInHunt && /early/.test(early.detail), `${early.strength} — ${early.detail}`);
+  const hunt = readLiquidations(crowdedLongs, "1d", levels, { side: "buy", price: 92.1 });
+  check("entry: entry is the hunt into it — a long placed at the pool takes the reversal (bullish)", hunt.strength === 1 && hunt.entryInHunt, `${hunt.strength}`);
+  const short = readLiquidations(crowdedLongs, "1d", levels, { side: "sell", price: 100 });
+  check("entry: a short short of the hunt is with the hunt (bearish strength)", short.strength === -1, `${short.strength}`);
+  const weekly = readLiquidations(crowdedLongs, "1w", levels);
+  check("thresholds: the same $30M is not meaningful on the weekly ($100M)", weekly.strength === 0 && /not meaningful/.test(weekly.detail), `${weekly.strength} — ${weekly.detail}`);
+  const even = readLiquidations(map([[94, "long", 25e6], [106, "short", 21e6]]), "1d", levels);
+  check("cascade: close to even is no crowded side (0)", even.strength === 0 && even.crowded === null, `${even.strength}`);
+  const shortsCrowded = readLiquidations(map([[94, "long", 10e6], [106, "short", 15e6], [109, "short", 15e6]]), "1d", levels);
+  check("cascade: shorts crowded lean long", shortsCrowded.crowded === "short" && shortsCrowded.strength! > 0, `${shortsCrowded.strength}`);
+  const reach = readLiquidations(map([[99, "long", 30e6], [97, "long", 30e6], [101, "short", 1e6]]), "5m", null);
+  check("reach: on 5M only pools within 1.5% count (the 97 pool is out of reach)", reach.longUsd === 30e6, `${reach.longUsd}`);
+  check("no map: no data", readLiquidations(null, "1h", null).strength === null, "");
+  check("wording: never an instruction", !BANNED.test(m.detail + early.detail + hunt.detail), "");
+}
+
+// ── 5. Swing structure and the EMAs ────────────────────────────────────────
+{
+  const upBars = barsFrom(saw(100, 8, 10, 1, 5, 1, 3));
+  const st = readStructure(upBars);
+  check("structure: higher highs and higher lows is an uptrend", st.state === "up" && st.strength! > 0, `${st.state} ${st.strength} — ${st.detail}`);
+  const downBars = barsFrom(saw(200, 8, 5, 1, 10, 1));
+  const sd = readStructure(downBars);
+  check("structure: lower highs and lower lows is a downtrend", sd.state === "down" && sd.strength! < 0, `${sd.state} ${sd.strength}`);
+  const broke = barsFrom([...saw(100, 8, 10, 1, 5, 1, 3), ...Array.from({ length: 12 }, (_, i) => 138 - i * 1.6)]);
+  const sb = readStructure(broke);
+  check("structure: a close below the last higher low ends the uptrend (turning)", sb.state === "turning-down" && sb.strength! < 0, `${sb.state} — ${sb.detail}`);
+  const em = readEmas(barsFrom(Array.from({ length: 80 }, (_, i) => 100 + i)));
+  check("EMAs: stacked up with price above both is +1", em.strength === 1, `${em.strength} — ${em.detail}`);
+  const short = readEmas(barsFrom(Array.from({ length: 30 }, (_, i) => 100 + i)));
+  check("EMAs: under 50 candles the 21 is read alone at half strength", short.strength === 0.5 && short.e50 === null, `${short.strength}`);
+  const tr = readTrend(upBars, "1h");
+  check("trend: combined by the timeframe's split", tr.direction === "up" && tr.strength! > 0.25, `${tr.direction} ${tr.strength?.toFixed(2)}`);
+}
+
+// ── 6. RSI divergence ───────────────────────────────────────────────────────
+{
+  const closes: number[] = [];
+  for (let i = 0; i < 30; i++) closes.push(100 + Math.sin(i) * 0.3);
+  let p = 100;
+  for (let i = 0; i < 10; i++) closes.push((p -= 1.5)); // sharp drop to the first low
+  for (let i = 0; i < 8; i++) closes.push((p += 1)); // bounce
+  for (let i = 0; i < 13; i++) closes.push((p -= 0.66)); // slow grind to a lower low
+  for (let i = 0; i < 4; i++) closes.push((p += 0.5)); // turn up (confirms the pivot)
+  const bull = findDivergence(barsFrom(closes, { wick: 0.1 }));
+  check("divergence: price lower low + RSI higher low is bullish", bull?.kind === "bullish" && bull.to.price < bull.from.price && bull.to.rsi > bull.from.rsi, bull ? bull.detail : "none");
+  const bear = findDivergence(barsFrom(closes.map((c) => 200 - c), { wick: 0.1 }));
+  check("divergence: price higher high + RSI lower high is bearish", bear?.kind === "bearish", bear ? bear.detail : "none");
+  check("divergence: a straight trend has none", findDivergence(barsFrom(Array.from({ length: 90 }, (_, i) => 100 + i * 0.5))) === null, "");
+  const failedLow = [...closes, 80, 79, 78];
+  check("divergence: a close under the second low cancels it", findDivergence(barsFrom(failedLow, { wick: 0.1 }))?.kind !== "bullish", "");
+}
+
+// ── 7. Volume ───────────────────────────────────────────────────────────────
+{
+  const rising = Array.from({ length: 60 }, (_, i) => 100 + i * 0.3);
+  const spike = readVolume(barsFrom(rising, { vol: rising.map((_, i) => (i === 59 ? 400 : 100)) }));
+  check("volume: a spike after a rise warns of a shift down", spike.event === "spike" && spike.strength === -0.7 && !!spike.warning, `${spike.event} ${spike.strength} — ${spike.warning}`);
+  const fallThenSpike = Array.from({ length: 60 }, (_, i) => 120 - i * 0.3);
+  const capit = readVolume(barsFrom(fallThenSpike, { vol: fallThenSpike.map((_, i) => (i === 59 ? 400 : 100)) }));
+  check("volume: a spike after a fall warns of a shift up", capit.event === "spike" && capit.strength === 0.7, `${capit.strength}`);
+  const bounce = [...Array.from({ length: 40 }, () => 100), ...Array.from({ length: 18 }, (_, i) => 99 - i * 0.5), ...Array.from({ length: 6 }, (_, i) => 90.5 + (i + 1) * 0.5)];
+  const bVol = bounce.map((_, i) => (i >= bounce.length - 6 ? 60 : 100));
+  const bt = readVolume(barsFrom(bounce, { vol: bVol }));
+  check("volume: a bounce on fading volume is a possible trap", bt.event === "bounce-trap" && bt.strength === -0.6 && /trap/.test(bt.warning ?? ""), `${bt.event} ${bt.strength} — ${bt.warning}`);
+  const breakdown = [...Array.from({ length: 40 }, () => 100), ...Array.from({ length: 18 }, (_, i) => 100 + i * 0.5), ...Array.from({ length: 6 }, (_, i) => 108.5 - (i + 1) * 0.5)];
+  const bd = readVolume(barsFrom(breakdown, { vol: bVol }));
+  check("volume: a breakdown on shrinking volume is a possible breakdown trap", bd.event === "breakdown-trap" && bd.strength === 0.6, `${bd.event} ${bd.strength}`);
+  const confirm = readVolume(barsFrom(bounce, { vol: bounce.map((_, i) => (i >= bounce.length - 6 ? 140 : 100)) }));
+  check("volume: price and volume rising together confirm the move", confirm.event === "confirm-up" && confirm.strength === 0.4, `${confirm.event} ${confirm.strength}`);
+  check("volume: regime high when the last candles run well above the average", readVolume(barsFrom(rising, { vol: rising.map((_, i) => (i >= 55 ? 150 : 100)) })).regime === "high", "");
+  check("volume: too few candles is no data", readVolume(barsFrom([1, 2, 3])).strength === null, "");
+}
+
+// ── 8. Liquidity sweep order blocks ─────────────────────────────────────────
+{
+  const mk = (time: number, open: number, high: number, low: number, close: number): Bar => ({ time: T0 + time * 3600, open, high, low, close, volume: 100 });
+  const bars: Bar[] = [];
+  for (let i = 0; i < 10; i++) bars.push(mk(i, 100.5, 101, 100, 100.5));
+  bars.push(mk(10, 100.2, 100.6, 98, 100.1)); // the swing low: liquidity rests under 98
+  for (let i = 11; i < 25; i++) bars.push(mk(i, 100.5, 101, 99.5, 100.6));
+  bars.push(mk(25, 99.5, 100, 97, 99.8)); // the sweep: wick to 97, closes back above 98
+  bars.push(mk(26, 99.8, 100.1, 97.6, 99.9)); // a second sweep, shorter wick
+  for (let i = 27; i < 33; i++) bars.push(mk(i, 100 + (i - 27) * 0.5, 100.6 + (i - 27) * 0.5, 99.9 + (i - 27) * 0.5, 100.5 + (i - 27) * 0.5)); // leaves the zone
+  bars.push(mk(33, 102, 102.2, 99.8, 100.4)); // returns into it: the trigger
+  bars.push(mk(34, 100.4, 101, 100, 100.8));
+  bars.push(mk(35, 100.8, 101.2, 100.3, 101));
+  const zones = findLsobs(bars);
+  const z = zones.find((x) => x.bias === "bullish" && x.time === T0 + 25 * 3600);
+  check("LSOB: the wick that took the swing low's liquidity defines the zone", !!z && z.low === 97 && z.high === 100 && z.swept === 98, z ? `${z.low}–${z.high} swept ${z.swept}` : zones.map((x) => x.id).join(","));
+  check("LSOB: of two sweeps of the same level, the longer wick is the signal candle", !zones.some((x) => x.bias === "bullish" && x.time === T0 + 26 * 3600), "");
+  check("LSOB: price leaving then returning into the zone is the trigger", z?.state === "triggered" && z.triggeredAt === T0 + 33 * 3600, `${z?.state} at ${z?.triggeredAt}`);
+  check("LSOB: the stop sits beyond the wick's extreme", z != null && z.stop < z.low, `${z?.stop}`);
+  check("LSOB: an entry inside the zone is found by lsobAt", lsobAt(zones, 98.5)?.id === z?.id, "");
+  const dead = [...bars.slice(0, 33), mk(33, 100, 100.2, 96, 96.5)];
+  check("LSOB: a close through the wick side cancels the zone", !findLsobs(dead).some((x) => x.bias === "bullish" && x.time === T0 + 25 * 3600), "");
+  const notLeft = [...bars.slice(0, 27), mk(27, 99.9, 100, 99.2, 99.6), mk(28, 99.6, 99.9, 99.1, 99.5), mk(29, 99.5, 99.8, 99.2, 99.7)];
+  check("LSOB: a sweep price has not left behind yet is not a block", !findLsobs(notLeft).some((x) => x.bias === "bullish" && x.time === T0 + 25 * 3600), "");
+  const ov = buildOverlays({ detections: [], lsobs: zones, fib: null });
+  check("overlays: each zone becomes a rectangle", ov.some((o) => o.kind === "lsob" && o.id === z?.id && o.fromTime === z.time), `${ov.length} overlays`);
+  // The market closed at 101, above the zone; a long limit at 98.5 sits in it.
+  const entryRead = readMarket({ bars, timeframe: "1h", liquidation: null, detections: [], entry: { side: "buy", price: 98.5 } });
+  const micro = microscopeRead(entryRead, confidenceFor(entryRead, "buy"), "buy");
+  const line = micro.lines.find((l) => /sweep block at 97/.test(l)) ?? "";
+  check("microscope: an entry in the zone is named as the entry, never as price", /This entry sits in it/.test(line) && !/Price is back in it/.test(line), line);
+  const pat = entryRead.factors.find((f) => f.key === "pattern");
+  check("pattern detail: the same, in the signal list", /This entry sits in a bullish liquidity sweep order block/.test(pat?.detail ?? "") && (pat?.strength ?? 0) > 0, pat?.detail ?? "");
+}
+
+// ── 9. Fibonacci entry zones ────────────────────────────────────────────────
+// The zone is picked by the IMPULSE's own volume (against the candles before
+// it) and by how strong and fast the trend was then, never by the pullback.
+{
+  const decline = Array.from({ length: 30 }, (_, i) => 120 - (i * 20) / 29);
+  const impulse = Array.from({ length: 20 }, (_, i) => 100 + (i + 1) * 2); // 100 → 140: fast
+  const vols = (impulseVol: number, tail: number[] = []) => [...decline.map(() => 100), ...impulse.map(() => impulseVol), ...tail];
+  const strongUp = { direction: "up" as const, strength: 0.9 };
+  const fastBars = barsFrom([...decline, ...impulse], { wick: 0.3, vol: vols(160) });
+  const fast = readFib(fastBars, strongUp, "1h");
+  check("Fib: a strong, fast trend on high impulse volume — the 0.382", fast?.zone.ratios.join() === "0.382" && fast.regime === "high" && fast.direction === "up", `${fast?.zone.ratios.join()} (${fast?.regime}) — ${fast?.zone.why}`);
+  // The pullback trades light, as healthy pullbacks do: the zone must not move
+  // deeper while price retraces into it.
+  const pull = Array.from({ length: 5 }, (_, i) => 140 - (i + 1) * 3);
+  const pulled = readFib(barsFrom([...decline, ...impulse, ...pull], { wick: 0.3, vol: vols(160, pull.map(() => 30)) }), strongUp, "1h");
+  check("Fib: a light-volume pullback keeps the strong trend's 0.382 zone (measured on the impulse)", pulled?.zone.ratios.join() === "0.382" && pulled.regime === "high", `${pulled?.zone.ratios.join()} (${pulled?.regime})`);
+  const med = readFib(barsFrom([...decline, ...impulse], { wick: 0.3, vol: vols(100) }), strongUp, "1h");
+  check("Fib: medium impulse volume — 0.5 to 0.618 to 0.786", med?.zone.ratios.join() === "0.5,0.618,0.786" && med.regime === "medium", `${med?.zone.ratios.join()} (${med?.regime})`);
+  const low = readFib(barsFrom([...decline, ...impulse], { wick: 0.3, vol: vols(60) }), strongUp, "1h");
+  check("Fib: low impulse volume — pullbacks reach 0.882 or 0.941", low?.zone.ratios.join() === "0.882,0.941" && low.regime === "low", `${low?.zone.ratios.join()} (${low?.regime})`);
+  const slowCloses = [...decline, ...Array.from({ length: 60 }, (_, i) => 100 + (i + 1) * 0.7)];
+  const slow = readFib(barsFrom(slowCloses, { wick: 0.3, vol: [...decline.map(() => 100), ...Array.from({ length: 60 }, () => 160)] }), strongUp, "1h");
+  check("Fib: a strong trend on heavy volume that is not fast takes the 0.5", slow?.zone.ratios.join() === "0.5", `${slow?.zone.ratios.join()} (${slow?.regime})`);
+  const longDecline = Array.from({ length: 60 }, (_, i) => 160 - i);
+  const relief = Array.from({ length: 15 }, (_, i) => 101 + (i + 1) * 2);
+  const weak = readFib(
+    barsFrom([...longDecline, ...relief], { wick: 0.3, vol: [...longDecline.map(() => 100), ...relief.map(() => 160)] }),
+    { direction: "up", strength: 0.5 },
+    "1h"
+  );
+  check("Fib: high volume without a strong trend takes the medium zone", weak?.zone.ratios.join() === "0.5,0.618,0.786", `${weak?.zone.ratios.join()} (${weak?.regime})`);
+  if (fast) {
+    const h = fast.to.price - fast.from.price;
+    const at382 = fast.levels.find((l) => l.ratio === 0.382)!.price;
+    check("Fib: levels are measured down from the impulse's high in an uptrend", Math.abs(at382 - (fast.to.price - 0.382 * h)) < 1e-9 && fast.zone.low <= at382 && fast.zone.high >= at382, `${at382.toFixed(2)} in ${fast.zone.low.toFixed(2)}–${fast.zone.high.toFixed(2)}`);
+  }
+  check("Fib: no trend, no levels", readFib(fastBars, { direction: "flat", strength: 0 }, "1h") === null, "");
+  const ov = buildOverlays({ detections: [], lsobs: [], fib: med });
+  const fibOv = ov.find((o) => o.kind === "fib");
+  check("overlays: the Fibonacci levels become one overlay with the zone emphasised", fibOv?.kind === "fib" && fibOv.levels.filter((l) => l.inZone).length === 3, `${fibOv?.kind}`);
+}
+
+// ── 10. Higher-timeframe levels ─────────────────────────────────────────────
+{
+  const range: number[] = [];
+  let p = 100;
+  for (let c = 0; c < 4; c++) {
+    for (let i = 0; i < 10; i++) range.push((p += 1)); // to ~110
+    for (let i = 0; i < 20; i++) range.push((p -= 1)); // to ~90
+    for (let i = 0; i < 10; i++) range.push((p += 1)); // back to ~100
+  }
+  const htf = barsFrom(range, { wick: 0.3, step: 4 * 3600 });
+  const atSupport = readLevels(htf, "4h", 90.4);
+  check("levels: price just over a twice-tested low is at support", atSupport?.location === "support" && atSupport.support != null && Math.abs(atSupport.support.price - 89.7) < 1 && atSupport.support.touches >= 2, `${atSupport?.location} ${atSupport?.support?.price.toFixed(2)} ×${atSupport?.support?.touches}`);
+  const atRes = readLevels(htf, "4h", 109.6);
+  check("levels: price just under a twice-tested high is at resistance", atRes?.location === "resistance", `${atRes?.location} ${atRes?.resistance?.price.toFixed(2)}`);
+  const mid = readLevels(htf, "4h", 100);
+  check("levels: between them is mid", mid?.location === "mid" && mid.support != null && mid.resistance != null, `${mid?.location}`);
+  check("levels: no candles, no levels", readLevels(null, "4h", 100) === null, "");
+  // A level keeps its role inside its band: a dip a hair under a support is
+  // price AT that support (the sweep), never at resistance.
+  const sup = atSupport!.support!.price;
+  const under = readLevels(htf, "4h", sup - 0.3);
+  check("levels: a hair under support is still at support (the role does not flip at the mean)", under?.location === "support" && Math.abs((under.support?.price ?? 0) - sup) < 1e-9, `${under?.location} ${under?.support?.price.toFixed(2)}`);
+  const res = atRes!.resistance!.price;
+  const onRes = readLevels(htf, "4h", res);
+  const overRes = readLevels(htf, "4h", res + 0.3);
+  check("levels: exactly at resistance, and a hair over it, is at resistance", onRes?.location === "resistance" && overRes?.location === "resistance", `${onRes?.location} / ${overRes?.location}`);
+}
+
+// ── 10b. The hunt and Fear and Greed are read at the MARKET in both reads ───
+{
+  const range: number[] = [];
+  let p = 100;
+  for (let c = 0; c < 4; c++) {
+    for (let i = 0; i < 10; i++) range.push((p += 1));
+    for (let i = 0; i < 20; i++) range.push((p -= 1));
+    for (let i = 0; i < 10; i++) range.push((p += 1));
+  }
+  const htf = barsFrom(range, { wick: 0.3, step: 4 * 3600 });
+  const tfBars = barsFrom(Array.from({ length: 80 }, (_, i) => 92 + Math.sin(i / 2) * 0.4), { wick: 0.2 });
+  const markPx = tfBars[tfBars.length - 1].close;
+  const map: LiquidationMap = {
+    estimated: true,
+    markPx,
+    openInterestUsd: 1e9,
+    windowPct: 10,
+    clusters: [
+      { price: 85, side: "long", usd: 10e6 },
+      { price: 89, side: "long", usd: 30e6 },
+      { price: 96, side: "short", usd: 5e6 },
+    ],
+    longUsd: 0,
+    shortUsd: 0,
+    heavier: "balanced",
+    ratio: null,
+    largest: { long: null, short: null },
+    assumptions: [],
+  };
+  const base = { bars: tfBars, timeframe: "1h" as const, htfBars: htf, liquidation: map, detections: [] };
+  const market = readMarket(base);
+  const atPool = readMarket({ ...base, entry: { side: "buy", price: 89 } });
+  check("hunt: the market read names the largest long pool past support", market.hunt?.price === 89, `${market.hunt?.price}`);
+  check(
+    "hunt: a long limit placed into that pool (just through support) keeps the SAME hunt target and takes the reversal (bullish)",
+    atPool.hunt?.price === 89 && (atPool.factors.find((f) => f.key === "liquidation")?.strength ?? 0) > 0,
+    `${atPool.hunt?.price} ${atPool.factors.find((f) => f.key === "liquidation")?.strength}`
+  );
+  check("levels: both reads are taken at the market's price", JSON.stringify(market.levels) === JSON.stringify(atPool.levels), `${market.levels?.location} / ${atPool.levels?.location}`);
+  const fearful = { ...base, fearGreed: fg(10, "Extreme Fear") };
+  const fgMarket = readMarket(fearful).factors.find((f) => f.key === "feargreed")?.strength;
+  const fgEntry = readMarket({ ...fearful, entry: { side: "buy", price: 89 } }).factors.find((f) => f.key === "feargreed")?.strength;
+  check("Fear and Greed: the entry does not move where price is", fgMarket === fgEntry, `${fgMarket} / ${fgEntry}`);
+}
+
+// ── 11. The read end to end ─────────────────────────────────────────────────
+{
+  const bars = barsFrom(saw(100, 10, 10, 1, 5, 1, 4));
+  const r1 = readMarket({ bars, timeframe: "1h", liquidation: null, detections: [] });
+  check("read: trend first, then the five by this timeframe's weight", r1.factors[0].key === "trend" && r1.factors[0].weight === 50 && r1.factors.slice(1).every((f, i, a) => i === 0 || a[i - 1].weight >= f.weight), r1.factors.map((f) => `${f.key} ${f.weight}`).join(", "));
+  check("read: six factors, the weights summing to 100", r1.factors.length === 6 && r1.factors.reduce((s, f) => s + f.weight, 0) === 100, "");
+  const rd = readMarket({ bars, timeframe: "1d", liquidation: null, detections: [] });
+  check("read: the timeframe re-weights the list (1D puts prediction markets first)", rd.factors[1].key === "predictions" && rd.timeframe === "1d", rd.factors.map((f) => f.key).join(","));
+  check("read: no data is left out of the coverage", r1.coverage === 50 + TF_WEIGHTS["1h"].pattern + TF_WEIGHTS["1h"].volume, `${r1.coverage}`);
+  check("read: the headline names the timeframe", r1.headline.endsWith("1H"), r1.headline);
+  check("read: no MACD and no raw RSI any more", !r1.factors.some((f) => /macd|rsi/i.test(f.key + f.label)), r1.factors.map((f) => f.label).join(", "));
+  const same = confidenceFor(r1, "buy");
+  check("score: the read and the side are the only inputs", JSON.stringify(same) === JSON.stringify(confidenceFor(r1, "buy")) && same.score != null, `${same.score}`);
+  const entryRead = readMarket({ bars, timeframe: "1h", liquidation: null, detections: [], entry: { side: "buy", price: bars[bars.length - 1].close } });
+  check("read: an entry at the last close reads the same trend as the market's own read", entryRead.factors[0].strength === r1.factors[0].strength, "");
+  const micro = microscopeRead(r1, same, "buy");
+  check("microscope: names the score, the side and the timeframe", /Confidence \d+% for a long on the 1-hour chart/.test(micro.headline), micro.headline);
+  check("microscope: three to seven short lines, trend among them", micro.lines.length >= 1 && micro.lines.length <= 7 && micro.lines.some((l) => /trend|range|swing/i.test(l)), micro.lines.join(" | "));
+  check("microscope: never words an instruction", !BANNED.test([micro.headline, ...micro.lines].join(" ")), [micro.headline, ...micro.lines].join(" | "));
+  const none = readMarket({ bars: [], liquidation: null, detections: null });
+  check("read: no candles is no score, never a made-up one", confidenceFor(none, "buy").score === null && none.headline === "No trend read yet", none.headline);
+}
+
+console.log(failed === 0 ? "\nAll checks passed." : `\n${failed} check(s) FAILED.`);
+if (failed > 0) process.exit(1);
