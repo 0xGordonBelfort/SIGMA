@@ -20,6 +20,7 @@ import { findLsobs, lsobAt } from "./lsob";
 import { buildOverlays } from "./overlays";
 import { KIND_TYPE, OVERLAY_TYPES, isOverlayOn, visibleOverlays } from "./overlayTypes";
 import {
+  BOARD_AFTER_CLOSE_MS,
   BOARD_KEEP_MS,
   BOARD_PENDING_RETRY_MS,
   BOARD_POLL_MS,
@@ -817,6 +818,99 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
     goneView.state === "loading" && goneView.scoreBoard === null,
     `${goneView.state} ${goneView.scoreBoard?.markets.length}`
   );
+  // A refresh the server listed just before the last market left, landing
+  // just after it (all gone on arrival), never replaces the board that was on
+  // screen: that board's hold runs on, and the re-ask still comes at once.
+  // After a failed refresh the same answer leaves the error as it is.
+  {
+    const lastTwo: PredictionBoard = { ...board, markets: board.markets.slice(1) }; // both leave at T + 600_000
+    const onScreen = boardStep(NEW_BOARD_LOOP, { kind: "board", board: { ...lastTwo, receivedAt: T + 539_950, servedAt: T + 539_960 }, sentAt: T + 539_900 }, T + 540_050);
+    const straddler = { kind: "board" as const, board: { ...lastTwo, receivedAt: T + 599_950, servedAt: T + 599_960 }, sentAt: T + 599_900 };
+    const landed = boardStep(onScreen.loop, straddler, T + 600_200);
+    const heldView = boardView(landed.held ?? onScreen.held!, T + 600_300);
+    check(
+      "poll: a refresh listed just before the last market left and landing after it keeps the board on screen, its hold running (no dip), and re-asks at once",
+      onScreen.held?.state === "ready" &&
+        landed.held?.good === onScreen.loop.good &&
+        landed.held.goodAt === onScreen.loop.goodAt &&
+        landed.held.goodArrived === onScreen.held.goodArrived &&
+        landed.loop.good === onScreen.loop.good &&
+        landed.nextMs === BOARD_AFTER_CLOSE_MS &&
+        heldView.state === "loading" &&
+        heldView.scoreBoard?.stale === true &&
+        heldView.scoreBoard.markets.map((m) => m.id).join(",") === "later,against",
+      `held ${landed.held?.good === onScreen.loop.good ? "the board on screen" : (landed.held?.state ?? "none")} next ${landed.nextMs} score ${heldView.scoreBoard?.markets.map((m) => m.id).join(",") ?? "none"}`
+    );
+    // Over a reported failure there is no good board on screen: the answer
+    // takes the error's place (the server is answering), as a re-read with
+    // nothing closed held for the score.
+    const failedRefresh = boardStep(onScreen.loop, { kind: "failed" }, T + 590_000);
+    const afterFail = boardStep(failedRefresh.loop, straddler, T + 600_200);
+    const errView = boardView(afterFail.held ?? failedRefresh.held!, T + 600_300);
+    check(
+      "poll: after a failed refresh, an answer whose markets all left on the way reads as a re-read (never 'not connected' once the server answers) and brings no closed window back",
+      afterFail.held?.state === "ready" && errView.state === "loading" && errView.scoreBoard === null && errView.board === null,
+      `held ${afterFail.held?.state ?? "kept"} view ${errView.state} score ${errView.scoreBoard?.markets.length ?? "none"}`
+    );
+    // The browser's clock stepped back 5 s just before the straddler: the
+    // board on screen is handed back with the new offset, so its closed
+    // windows are not shown as live (the old offset would still read them
+    // as open) and the score keeps the re-read hold.
+    const stepped = { kind: "board" as const, board: { ...lastTwo, receivedAt: T + 599_950, servedAt: T + 599_960 }, sentAt: T + 594_900 };
+    const afterStep = boardStep(onScreen.loop, stepped, T + 595_200);
+    const stepView = boardView(afterStep.held ?? onScreen.held!, T + 595_300);
+    check(
+      "clock: a straddler that moves the clock offset hands the board on screen back with the new offset (its closed windows read as a re-read, held for the score)",
+      afterStep.held?.good === onScreen.loop.good &&
+        afterStep.held?.goodAt === onScreen.loop.goodAt &&
+        afterStep.held?.skewMs === afterStep.loop.skewMs &&
+        afterStep.loop.skewMs !== onScreen.loop.skewMs &&
+        stepView.state === "loading" &&
+        stepView.scoreBoard?.stale === true &&
+        stepView.scoreBoard.markets.length === 2,
+      `skew ${onScreen.loop.skewMs} → ${afterStep.loop.skewMs}, held ${afterStep.held ? "re-handed" : "kept"}, view ${stepView.state}, score ${stepView.scoreBoard?.markets.length ?? "none"}`
+    );
+    // A board's arrival is judged on the server's clock as recorded when it
+    // was taken, never re-read through a later offset. (1) After a failure,
+    // the straddler that took the error's place arrived with every market
+    // gone; a second straddler for the same leaving that moves the offset
+    // down must not make it look as if it was on screen: nothing closed
+    // comes back to the score.
+    const fellThrough = boardStep(failedRefresh.loop, { kind: "board", board: { ...lastTwo, receivedAt: T + 599_950, servedAt: T + 599_960 }, sentAt: T + 600_000 }, T + 600_100);
+    const secondStraddler = { kind: "board" as const, board: { ...lastTwo, receivedAt: T + 599_980, servedAt: T + 599_990 }, sentAt: T + 601_600 };
+    const lowered = boardStep(fellThrough.loop, secondStraddler, T + 601_800);
+    const loweredView = boardView(lowered.held ?? fellThrough.held ?? failedRefresh.held!, T + 601_900);
+    check(
+      "clock: after a failure, a board that arrived with every market gone stays never-on-screen when a later straddler lowers the offset (no closed window comes back)",
+      fellThrough.held?.state === "ready" && lowered.loop.skewMs < fellThrough.loop.skewMs && loweredView.state === "loading" && loweredView.scoreBoard === null,
+      `skew ${fellThrough.loop.skewMs} → ${lowered.loop.skewMs}, view ${loweredView.state}, score ${loweredView.scoreBoard?.markets.map((m) => m.id).join(",") ?? "none"}`
+    );
+    // (2) A 65 s backward clock step before the straddler: the board was on
+    // screen a minute before the leaving, and its hold still runs.
+    const bigStep = boardStep(onScreen.loop, { kind: "board", board: { ...lastTwo, receivedAt: T + 599_950, servedAt: T + 599_960 }, sentAt: T + 534_900 }, T + 535_200);
+    const bigStepView = boardView(bigStep.held ?? onScreen.held!, T + 535_300);
+    check(
+      "clock: a large backward clock step before the straddler does not cut the hold of the board that was on screen",
+      bigStep.loop.skewMs > 60_000 && bigStepView.state === "loading" && bigStepView.scoreBoard?.stale === true && bigStepView.scoreBoard.markets.length === 2,
+      `skew ${bigStep.loop.skewMs}, view ${bigStepView.state}, score ${bigStepView.scoreBoard?.markets.length ?? "none"}`
+    );
+    // (3) A "still being read" answer moved the offset first (it keeps what
+    // is held); the straddler that follows reads the same offset. The board
+    // on screen is still handed back with it, so its closed windows are not
+    // shown as live on the old offset.
+    const pendingMoved = boardStep(onScreen.loop, { kind: "board", board: { ...pendingBoard, receivedAt: T + 593_050, servedAt: T + 593_060 }, sentAt: T + 590_000 }, T + 590_100);
+    const sameOffset = boardStep(pendingMoved.loop, { kind: "board", board: { ...lastTwo, receivedAt: T + 599_950, servedAt: T + 599_960 }, sentAt: T + 596_900 }, T + 597_100);
+    const sameOffsetView = boardView(sameOffset.held ?? pendingMoved.held ?? onScreen.held!, T + 597_200);
+    check(
+      "clock: an offset already moved by a 'still being read' answer is handed to the board on screen at the straddler (its closed windows read as a re-read, held for the score)",
+      pendingMoved.held === null &&
+        pendingMoved.loop.skewMs !== onScreen.loop.skewMs &&
+        sameOffset.loop.skewMs === pendingMoved.loop.skewMs &&
+        sameOffsetView.state === "loading" &&
+        sameOffsetView.scoreBoard?.stale === true,
+      `skew ${onScreen.loop.skewMs} → ${pendingMoved.loop.skewMs} → ${sameOffset.loop.skewMs}, view ${sameOffsetView.state}, score ${sameOffsetView.scoreBoard?.markets.length ?? "none"}`
+    );
+  }
   // A first read whose answers keep arriving all gone re-asks at once for a
   // repeat too, up to three in a row, then on the usual schedule.
   const goneFirst = { kind: "board" as const, board: { ...board, servedAt: T + 700_000, receivedAt: T + 699_900 }, sentAt: T + 699_850 };

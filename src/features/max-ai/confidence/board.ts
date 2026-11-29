@@ -84,6 +84,12 @@ export interface HeldBoard {
   /** The last good board, and when it arrived (the client's clock). */
   good: PredictionBoard | null;
   goodAt: number;
+  /** When it arrived on the SERVER's clock: goodAt plus the offset read at
+   *  that moment. It stays as recorded when the board is handed back with a
+   *  newer offset, so a later clock step or a moved offset never re-judges
+   *  whether the board was on screen when its markets left. Absent: goodAt +
+   *  skewMs. */
+  goodArrived?: number;
   /** What the last failed read answered: an empty board saying what failed,
    *  a board the server was still reading, or nothing. */
   answered: PredictionBoard | null;
@@ -96,6 +102,8 @@ export interface HeldBoard {
 export interface BoardLoop {
   good: PredictionBoard | null;
   goodAt: number;
+  /** goodAt on the server's clock, as recorded (HeldBoard.goodArrived). */
+  goodArrived: number;
   /** Failed reads in a row. */
   fails: number;
   /** "Still being read" answers since the last good board. */
@@ -115,6 +123,7 @@ export interface BoardLoop {
 export const NEW_BOARD_LOOP: BoardLoop = {
   good: null,
   goodAt: 0,
+  goodArrived: 0,
   fails: 0,
   pendings: 0,
   reported: false,
@@ -201,9 +210,27 @@ export function boardStep(loop: BoardLoop, answer: BoardAnswer, now: number): { 
         nextMs: loop.emptyFirsts < BOARD_EMPTY_FIRST_TRIES ? Math.min(nextMs, BOARD_AFTER_CLOSE_MS) : nextMs,
       };
     }
+    // A LATER answer whose markets all left on the way (the server listed
+    // them when the request reached it, a moment before the leaving) never
+    // replaces a good board on screen: that board keeps its own re-read hold,
+    // judged by when IT arrived (boardView), so the wheel's figure does not
+    // dip. It is handed back with the answer's offset, the latest reading of
+    // "now" on the server (a pending answer may already have moved it), and
+    // its recorded arrival unchanged. The re-ask still comes forward, once
+    // per leaving. Over a reported failure there is no good board on screen:
+    // the answer takes the error's place as before (a re-read; nothing
+    // closed comes back to the score), since the server is answering again.
+    if (b.markets.length > 0 && nextLeave === Infinity && loop.good !== null && !loop.reported) {
+      return {
+        loop: { ...loop, fails: 0, pendings: 0, skewMs, reaskedFor },
+        held: { good: loop.good, goodAt: loop.goodAt, goodArrived: loop.goodArrived, answered: null, state: "ready", skewMs },
+        nextMs,
+      };
+    }
+    const goodArrived = now + skewMs;
     return {
-      loop: { good: b, goodAt: now, fails: 0, pendings: 0, reported: false, skewMs, reaskedFor, emptyFirsts: 0 },
-      held: { good: b, goodAt: now, answered: null, state: "ready", skewMs },
+      loop: { good: b, goodAt: now, goodArrived, fails: 0, pendings: 0, reported: false, skewMs, reaskedFor, emptyFirsts: 0 },
+      held: { good: b, goodAt: now, goodArrived, answered: null, state: "ready", skewMs },
       nextMs,
     };
   }
@@ -211,7 +238,7 @@ export function boardStep(loop: BoardLoop, answer: BoardAnswer, now: number): { 
   // the tries (its words then say so: "still being read").
   return {
     loop: { ...loop, fails: loop.fails + 1, reported: true, skewMs },
-    held: { good: loop.good, goodAt: loop.goodAt, answered: b, state: "error", skewMs },
+    held: { good: loop.good, goodAt: loop.goodAt, goodArrived: loop.goodArrived, answered: b, state: "error", skewMs },
     nextMs: loop.fails < BOARD_RETRY_MS.length ? BOARD_RETRY_MS[loop.fails] : BOARD_POLL_MS,
   };
 }
@@ -231,9 +258,12 @@ export function boardView(h: HeldBoard, now: number): { board: PredictionBoard |
     // BOARD_REREAD_HOLD_MS (see there) — but only a board that was on screen
     // when that happened: one that ARRIVED with every market already gone
     // was never read, and must not bring closed windows back to the score.
+    // (boardStep never holds such an answer in place of a good board on
+    // screen, so a refresh landing just after the leaving does not end this
+    // hold.)
     if (!open) {
       const lastLeave = lastLeaveOf(h.good!);
-      const arrived = h.goodAt + h.skewMs;
+      const arrived = h.goodArrived ?? h.goodAt + h.skewMs;
       const hold =
         lastLeave > arrived && serverNow - lastLeave < BOARD_REREAD_HOLD_MS ? openPart(h.good!, lastLeave - 1) : null;
       return { board: null, scoreBoard: hold ? { ...hold, stale: true } : null, state: "loading" };

@@ -43,12 +43,15 @@
 // FAR RIGHT of the header, out of the way of the corner row: 8px in when the
 // header is a band of its own above the chart (`chartTop`), else clear of the
 // price scale, with the fill dots and liquidation labels keeping out of its
-// corner. It never shrinks; the corner row's cap leaves room for it, and its
-// drawn width is part of the room key, so the caller's chips fit again when
-// it comes or goes. `analysisControlsWidth` is its width until it is
-// measured. A caller that passes none of the four gets the chart exactly as
-// before.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+// corner. It never shrinks; the corner row's cap leaves room for it while it
+// draws anything, and its drawn width is part of the room key, so the
+// caller's chips fit again when it comes or goes. `analysisControlsWidth` is
+// its width until it is measured; once measured, controls that draw nothing
+// take no room. On a chart too narrow for the row's chips that never shrink
+// and the controls side by side, the two are drawn smaller by one factor,
+// each from its own corner (the fit), never one over the other. A caller
+// that passes none of the four gets the chart exactly as before.
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle, CandlestickChart, Pin } from "lucide-react";
 import { COPY } from "../copy";
@@ -58,7 +61,7 @@ import { useMaxAi } from "../core/MaxAiProvider";
 import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
 import { CHART_TOOL_MIN_BARS, CHART_TOOLS_FOCUS, ChartTools, useChartTools } from "./ChartTools";
-import { ChartRowRoomContext } from "./chartRowRoom";
+import { ChartFitContext, ChartRowRoomContext } from "./chartRowRoom";
 import { setLiquidationLabelsPinned, useLiquidationLabelsPinned } from "./liquidationLabelPin";
 import { FillDots, type ChartFill, type ChartOrder, type Rect } from "./FillDots";
 import { LiquidationTools } from "./LiquidationTools";
@@ -79,6 +82,10 @@ const ROW_RIGHT_ROOM = 72;
 
 /** The pin chip's square and the gap before it, until the row is measured. */
 const PIN_CHIP_W = 4 + 28;
+
+/** The smallest the fit draws the corner row and the analysis controls (the
+ *  app's scaling floor). */
+const FIT_MIN = 0.5;
 /** The corner row's chip (Perps' CHIP in ChartPositionChips), squared: the
  *  pin's, and the microscope's (perps/ChartConfidenceChips.tsx), imported
  *  rather than re-typed so the row stays one design. */
@@ -208,34 +215,86 @@ export function ChartStage({
   // and over the price scale. `visibility`, not `display`: it keeps laying
   // out, so the next measure says when it fits again.
   const [slotOver, setSlotOver] = useState(false);
-  // The analysis controls' DRAWN width, 0 while they draw nothing (they come
-  // and go with the caller's own switches): it changes the caller's room
-  // without the stage resizing, so it is part of the room key below.
+  // The analysis controls' laid-out width: null until measured (the caller's
+  // `analysisControlsWidth` stands in), 0 while they draw nothing (they come
+  // and go with the caller's own switches; Perps' Max AI switch empties
+  // them). It changes the caller's room without the stage resizing, so it is
+  // part of the room key below.
   const controlsRef = useRef<HTMLDivElement | null>(null);
-  const [controlsW, setControlsW] = useState(0);
+  const [controlsW, setControlsW] = useState<number | null>(null);
+  // THE FIT: on a chart too narrow for the row's chips that never shrink and
+  // the analysis controls side by side, both are drawn smaller by ONE factor
+  // — the same design at a smaller size (founder rule, 2026-10-08), never
+  // one over the other — each from its own corner. 1 = as designed.
+  const [fitK, setFitK] = useState(1);
   const hasRow = tools && (!!liquidations || !!cornerExtra || !!analysisControls);
-  useEffect(() => {
+  const hasControls = tools && !!analysisControls;
+  // A layout effect, measuring once before the browser paints: on mount and
+  // on every reload of the chart (each timeframe or market switch), the row
+  // is never painted for a frame laid out on stale values (the slot shown
+  // over the pin, the stand-in's room, an old fit). Later changes come
+  // through the observers below.
+  useLayoutEffect(() => {
     const el = rowRef.current;
     if (!hasRow || !el || typeof ResizeObserver === "undefined") {
       setRowW(null);
       setSlotOver(false);
-      setControlsW(0);
+      // While the caller still passes the controls, the chart is only
+      // reloading (every timeframe or market switch passes through
+      // "loading"): their last measurement and the fit stand, so the row
+      // comes back as it was, not for a frame laid out for the stand-in.
+      if (!hasControls) {
+        setControlsW(null);
+        setFitK(1);
+      }
       return;
     }
     const measure = () => {
+      // Nothing to measure while the row is not drawn (an ancestor is
+      // hidden, as Perps is below its breakpoint): every box reads 0 then,
+      // which would say the controls draw nothing. The last measurement
+      // stands until it is drawn again.
+      if (el.getClientRects().length === 0) return;
       const slot = slotRef.current;
       const over = !!slot && slot.scrollWidth > slot.clientWidth + 0.5;
       setSlotOver(over);
+      // Laid-out sizes (offset*), never drawn ones: the fit scales the row
+      // and the controls, and a scaled box must not feed back into its own
+      // scale.
       const controls = controlsRef.current;
-      setControlsW(controls ? Math.round(controls.getBoundingClientRect().width) : 0);
+      const cw = controls ? controls.offsetWidth : 0;
+      setControlsW(controls ? cw : null);
       // The kept-clear corner is what is drawn: the row's box, or further
       // where a chip that never shrinks (the triggers, the pin) is pushed
       // past the row's cap on a very narrow chart. Each item's own box is
       // read; the slot's contents only overflow it while they are hidden.
-      const r = el.getBoundingClientRect();
-      let right = r.width;
-      for (const c of Array.from(el.children)) right = Math.max(right, c.getBoundingClientRect().right - r.left);
-      setRowW(Math.ceil(right));
+      // The fit counts only the chips that never shrink, where they lie
+      // with the caller's slot squeezed to nothing (it is the row's only
+      // shrinking item and gives way first): a new cap or a chip stepping
+      // down never moves the fit, so a changed controls width gives the
+      // final factor in one pass.
+      const slotLeft = slot ? slot.offsetLeft : Infinity;
+      const slotW = slot ? slot.offsetWidth : 0;
+      let right = el.offsetWidth;
+      let fixedRight = 0;
+      for (const c of Array.from(el.children)) {
+        if (!(c instanceof HTMLElement)) continue;
+        const end = c.offsetLeft + c.offsetWidth;
+        right = Math.max(right, end);
+        if (c !== slot) fixedRight = Math.max(fixedRight, end - (c.offsetLeft > slotLeft ? slotW : 0));
+      }
+      setRowW(right);
+      // The fit: the room runs from the row's left edge to the controls'
+      // right edge (both are laid in the stage); the row's chips, 4px of
+      // air and the controls must fit in it. Controls that draw nothing
+      // take no room.
+      if (controls && cw > 0) {
+        const room = controls.offsetLeft + cw - el.offsetLeft;
+        const need = fixedRight + 4 + cw;
+        setFitK(need > room ? Math.max(FIT_MIN, Math.floor((room / need) * 1000) / 1000) : 1);
+      } else {
+        setFitK(1);
+      }
     };
     const ro = new ResizeObserver(measure);
     // The row, each item in it, and each of the caller's chips: a chip that
@@ -254,6 +313,7 @@ export function ChartStage({
       }
     };
     watch();
+    measure();
     // Items come and go (the pin with the layer, a position's chips): the
     // new ones are watched, and the row measured again.
     const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
@@ -266,7 +326,7 @@ export function ChartStage({
       mo?.disconnect();
       ro.disconnect();
     };
-  }, [hasRow, state]);
+  }, [hasRow, hasControls, state]);
   const dots = (avoid?: Rect[], avoidRight?: { w: number; h: number } | null) =>
     (fills && fills.length > 0) || (orders && orders.length > 0) ? (
       <FillDots adapter={adapter} bars={bars} fills={fills ?? NO_FILLS} orders={orders} unit={fillUnit} avoid={avoid} avoidRight={avoidRight} />
@@ -327,30 +387,38 @@ export function ChartStage({
     // controls, the caller's extra, or any of them. Its kept-clear corner
     // grows with what it holds.
     const extra = (cornerExtra ? cornerExtraWidth : 0) + (pinShown ? PIN_CHIP_W : 0);
-    // What changes the caller's room without the stage resizing: the pin, and
-    // the analysis controls' drawn width. With neither it is the key it
-    // always was.
-    const roomKey = `${pinShown ? "pin" : ""}${controlsW > 0 ? `|${controlsW}` : ""}`;
     // The row is 8px in and 28px tall: a chart starting at or below 36px is
     // clear of it, and keeps no corner free.
     const cleared = chartTop >= 36;
+    // Kept-clear corners are what is drawn: the fit (1 unless the chart is
+    // too narrow for the row and the controls side by side) scales both.
     const cornerW = cleared
       ? 0
       : rowW != null
-        ? rowW + 8 + 4
+        ? Math.ceil(rowW * fitK) + 8 + 4
         : (liquidations ? TOOLS_CORNER_WIDE_W : TOOLS_CORNER[0].w) + extra;
     const corner: Rect[] = cleared ? [] : [{ x: 0, y: 0, w: cornerW, h: 40 }];
     // THE ANALYSIS CONTROLS, at the header's far right: 8px in over a header
     // band of its own (nothing of the chart is under it), else clear of the
     // price scale, with its corner kept clear on the plot (the plot's right
     // edge is about where the price scale starts, ROW_RIGHT_ROOM − 8 in).
+    // Until measured the caller's width stands in; once measured, controls
+    // that draw nothing (0) take no room and keep no corner.
     const controlsShown = !!analysisControls;
-    const controlsDrawnW = controlsShown ? (controlsW > 0 ? controlsW : analysisControlsWidth) : 0;
+    const controlsDrawnW = controlsShown ? (controlsW ?? analysisControlsWidth) : 0;
     const controlsInset = cleared ? 8 : ROW_RIGHT_ROOM;
-    const rightCorner = !controlsShown || cleared || controlsDrawnW <= 0 ? null : { w: controlsDrawnW + 8 + 4, h: 40 };
+    const rightCorner = cleared || controlsDrawnW <= 0 ? null : { w: Math.ceil(controlsDrawnW * fitK) + 8 + 4, h: 40 };
     // The corner row stops short of the controls (4px of air) as well as of
     // the price scale.
-    const rowCap = controlsShown ? Math.max(ROW_RIGHT_ROOM, controlsInset + controlsDrawnW + 4 + 8) : ROW_RIGHT_ROOM;
+    const rowCap = controlsDrawnW > 0 ? Math.max(ROW_RIGHT_ROOM, controlsInset + controlsDrawnW + 4 + 8) : ROW_RIGHT_ROOM;
+    // What changes the caller's room without the stage resizing: the pin, and
+    // the width the cap keeps for the analysis controls (the stand-in until
+    // measured, so a measured "nothing" frees the room AND tells the chips).
+    // With neither it is the key it always was.
+    const roomKey = `${pinShown ? "pin" : ""}${controlsDrawnW > 0 ? `|${controlsDrawnW}` : ""}`;
+    // Each drawn smaller from its own corner, so the two meet nowhere.
+    const rowFit = fitK < 1 ? { transform: `scale(${fitK})`, transformOrigin: "left top" } : null;
+    const controlsFit = fitK < 1 ? { transform: `scale(${fitK})`, transformOrigin: "right top" } : null;
     const chart = (
         <MaxChart
           bars={bars}
@@ -403,7 +471,9 @@ export function ChartStage({
             right, then the caller's extra. The row is only as large as what
             it holds; each menu drops from its own trigger. ChartTools pins
             itself when it stands alone, so in the row it is told to stand in
-            the flow. The analysis controls sit apart, at the far right. */}
+            the flow. The analysis controls sit apart, at the far right. Both
+            tell their menus the fit they are drawn at. */}
+        <ChartFitContext.Provider value={fitK}>
         {liquidations || cornerExtra || analysisControls ? (
           // Capped short of the price scale: on a narrow chart the caller's
           // extra gives way (it is the row's only shrinking item; inside it
@@ -412,7 +482,7 @@ export function ChartStage({
           <div
             ref={rowRef}
             className="absolute left-2 top-2 z-10 flex items-start gap-1"
-            style={{ maxWidth: `calc(100% - ${rowCap}px)` }}
+            style={{ maxWidth: `calc(100% - ${rowCap}px)`, ...rowFit }}
           >
             <ChartTools barCount={bars.length} className="relative left-0 top-0 z-auto shrink-0" />
             {liquidations && (
@@ -446,17 +516,20 @@ export function ChartStage({
         ) : (
           <ChartTools barCount={bars.length} />
         )}
-        {/* Never shrinking. A wrapper the controls left empty is not drawn. */}
+        {/* Never shrinking: on a chart too narrow for it beside the row, the
+            two are drawn smaller together (the fit). A wrapper the controls
+            left empty is not drawn and takes no room. */}
         {analysisControls && (
           <div
             ref={controlsRef}
             data-chart-corner-analysis
             className="absolute top-2 z-10 flex items-start empty:hidden"
-            style={{ right: controlsInset }}
+            style={{ right: controlsInset, ...controlsFit }}
           >
             {analysisControls}
           </div>
         )}
+        </ChartFitContext.Provider>
         {children?.(adapter)}
       </>
     );

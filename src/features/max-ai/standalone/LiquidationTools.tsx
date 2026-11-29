@@ -34,6 +34,7 @@ import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { LIQ_EXCHANGES, type LiqExchange, type LiqRange } from "../core/analysisTypes";
 import { cn } from "../host";
 import type { RecordedLiquidationsRow } from "./LiquidationUnderlay";
+import { useChartFit } from "./chartRowRoom";
 import { HEAT_GRADIENT, compactUsd, cycleExchange } from "./liquidationChart";
 import {
   CHART_TOOLS_FOCUS,
@@ -116,6 +117,12 @@ export function LiquidationTools({
   // the chart (it would otherwise run over the order book and be cut).
   // Measured before paint on open and whenever the window resizes.
   const [panelBox, setPanelBox] = useState<{ left: number; width: number } | null>(null);
+  // On a chart too narrow for the corner row and the analysis controls side
+  // by side the row, this menu included, is drawn `fit` times its size
+  // (chartRowRoom.ts): the cap and the insets are then drawn at that size,
+  // and what is written back is in the row's own px. Placed again when the
+  // fit changes, which comes after the window's 'resize'.
+  const fit = useChartFit();
   useLayoutEffect(() => {
     if (!expanded) {
       setPanelBox(null);
@@ -128,15 +135,18 @@ export function LiquidationTools({
       if (!root || !stage) return;
       const chip = root.getBoundingClientRect();
       const box = stage.getBoundingClientRect();
-      const width = Math.max(0, Math.min(PANEL_MAX_W, box.width - 2 * PANEL_INSET));
+      const inset = PANEL_INSET * fit;
+      const drawnW = Math.max(0, Math.min(PANEL_MAX_W * fit, box.width - 2 * inset));
       // Slide left only as far as needed, never past the chart's left edge.
-      const left = Math.max(box.left + PANEL_INSET - chip.left, Math.min(0, box.right - PANEL_INSET - width - chip.left));
+      const drawnLeft = Math.max(box.left + inset - chip.left, Math.min(0, box.right - inset - drawnW - chip.left));
+      const width = drawnW / fit;
+      const left = drawnLeft / fit;
       setPanelBox((b) => (b && b.left === left && b.width === width ? b : { left, width }));
     };
     place();
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
-  }, [expanded]);
+  }, [expanded, fit]);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const groupId = useId();

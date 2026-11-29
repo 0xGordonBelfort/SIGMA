@@ -40,6 +40,7 @@ import {
   chartToolsTriggerClass,
 } from "@/features/max-ai/standalone/ChartTools";
 import { PIN_CHIP } from "@/features/max-ai/standalone/ChartStage";
+import { useChartFit } from "@/features/max-ai/standalone/chartRowRoom";
 
 /** What the controls take at the header's right end until ChartStage has
  *  measured them: the overlays trigger (the chart-tools trigger: 8px in on
@@ -202,7 +203,10 @@ function MagnifierChip({ coin }: { coin: string | null }) {
     });
   }, [close]);
 
-  // Placed when it opens, when what it says changes and on scroll / resize.
+  // Placed when it opens, when what it says changes, on scroll / resize, and
+  // when the header's fit changes (the button moves and shrinks with it, after
+  // the window's 'resize' has fired).
+  const fit = useChartFit();
   useLayoutEffect(() => {
     if (!open) return;
     measure();
@@ -212,7 +216,7 @@ function MagnifierChip({ coin }: { coin: string | null }) {
       window.removeEventListener("scroll", measure, true);
       window.removeEventListener("resize", measure);
     };
-  }, [open, measure, read]);
+  }, [open, measure, read, fit]);
 
   useEffect(() => {
     if (!open) return;
