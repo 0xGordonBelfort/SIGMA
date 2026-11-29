@@ -134,6 +134,10 @@ interface MainnetContextRead {
   failed: boolean;
 }
 const MAINNET_POLL_MS = 5000;
+/** A read that has not answered by then is a failed one. Without it a hung
+ *  first read would leave the venue "pending" for good, and the liquidation
+ *  estimates, which wait for the real open interest's first read, with it. */
+const MAINNET_TIMEOUT_MS = 10_000;
 const NO_MAINNET_READ: MainnetContextRead = { byCoin: null, fetchedAt: null, failed: false };
 
 // One poller per venue ("" = the main venue; "xyz" for xyz:NVDA and the
@@ -161,13 +165,21 @@ function startMainnetPoll(dex: string, v: VenuePoll) {
   const ctl = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const load = async () => {
+    // One request, ended by the poll stopping or by the timeout.
+    const req = new AbortController();
+    const end = () => req.abort();
+    ctl.signal.addEventListener("abort", end);
+    const killer = setTimeout(end, MAINNET_TIMEOUT_MS);
     try {
-      const byCoin = await fetchMainnetMarketContext(ctl.signal, dex);
+      const byCoin = await fetchMainnetMarketContext(req.signal, dex);
       if (ctl.signal.aborted) return;
       publishMainnetRead(v, { byCoin, fetchedAt: Date.now(), failed: false });
     } catch {
       if (ctl.signal.aborted) return;
       publishMainnetRead(v, { ...v.read, failed: true });
+    } finally {
+      clearTimeout(killer);
+      ctl.signal.removeEventListener("abort", end);
     }
     if (!ctl.signal.aborted) timer = setTimeout(load, MAINNET_POLL_MS);
   };

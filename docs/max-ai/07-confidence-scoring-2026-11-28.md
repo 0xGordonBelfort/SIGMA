@@ -89,7 +89,7 @@ Code: `confidenceFor` and `readMarket` in `src/features/max-ai/core/marketRead.t
 - **Every Sigma liquidation estimate is sized on the real market's open interest** (mainnet, read-only): the score's map, the Liquidation levels card and the chart's bands, so every dollar figure on screen is on one basis.
   - Without that, a coin traded on the test network has test-network open interest (about $3.5M on BTC, against about $2B on the real market). The founder's dollar thresholds would never trip, and the card sat beside a header strip that already shows the real market's open interest.
   - Prices and candles stay the market's own, so every level sits on the chart's axis.
-  - Until that read has answered, the estimate waits ("loading"). It is never sized on test-network open interest for a moment and then jumps. When that read stops answering, the Liquidation levels card marks the estimate stale.
+  - Until that read has answered, the estimate waits ("loading"). It is never sized on test-network open interest for a moment and then jumps. A read that hasn't answered in 10 s counts as failed, so the wait is bounded: the estimate then falls back to the market's own open interest. When the read stops answering after it has answered once, the Liquidation levels card marks the estimate stale.
 
 ### Fear and Greed (V-shaped, never alone) — `confidence/fearGreed.ts`
 - **The V:** at 50 it contributes nothing.
