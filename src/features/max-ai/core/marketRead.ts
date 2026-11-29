@@ -214,6 +214,8 @@ function readPredictionSignal(
             ? "Prediction markets are not connected right now."
             : "Prediction markets are not connected on this surface.",
     };
+  // The server was still reading the venues (after the hook's re-asks).
+  if (board.markets.length === 0 && board.pending === true) return { strength: null, detail: "Prediction markets are still being read." };
   // An empty board whose venue or odds did not answer is not an empty
   // horizon (with nothing scanned, the venue itself is not connected).
   if (board.markets.length === 0 && board.unread === true)

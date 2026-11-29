@@ -118,21 +118,26 @@ export function readLiquidations(
     entry != null && hunt != null && (crowded === "long" ? entry.price <= hunt.price + tol : entry.price >= hunt.price - tol);
   const strength = entryInHunt ? -crowd : crowd;
   const crowdText = `${crowded === "long" ? "Longs" : "Shorts"} are crowded: ${formatLiquidationUsd(crowded === "long" ? longUsd : shortUsd)} of ${crowded} liquidations ${within} against ${formatLiquidationUsd(crowded === "long" ? shortUsd : longUsd)} of ${crowded === "long" ? "short" : "long"} (${Number.isFinite(r) ? ratioText(r) : "one-sided"}). The crowded side gets hunted, so it leans ${crowded === "long" ? "down" : "up"}.`;
-  // The hunt target is named as a pool, never forecast as a sweep.
-  const huntText = hunt
-    ? ` Hunt target: the largest ${crowded} pool, ${formatLiquidationUsd(hunt.usd)} near ${fmt(hunt.price)}${hunt.beyond ? `, past the ${HTF_LABEL[levels!.tf]} ${hunt.beyond.kind} at ${fmt(hunt.beyond.price)}` : ""}.`
-    : "";
-  // The reversal after the sweep runs against the crowded side: up when
+  // The hunt target is named as a pool, never forecast as a sweep. Past a
+  // level it is the largest pool PAST that level, said so.
+  const huntPool = hunt ? `${formatLiquidationUsd(hunt.usd)} near ${fmt(hunt.price)}` : "";
+  const huntText = !hunt
+    ? ""
+    : hunt.beyond
+      ? ` Hunt target: the largest ${crowded} pool past the ${HTF_LABEL[levels!.tf]} ${hunt.beyond.kind} at ${fmt(hunt.beyond.price)}, ${huntPool}.`
+      : ` Hunt target: the largest ${crowded} pool, ${huntPool}.`;
+  // In the cascade logic the reversal runs against the crowded side: up when
   // longs are hunted, down when shorts are. An entry at the hunt on that side
-  // takes it; one on the other side enters at the end of the hunt, against it.
+  // is on the reversal's side; one on the other side is against it. Worded as
+  // the model's reading, never as an event to come.
   const reversalSide = (crowded === "long") === (entry?.side === "buy");
   const entryWord = entry?.side === "buy" ? "long" : "short";
   const entryText = !entry || !hunt
     ? ""
     : entryInHunt
       ? reversalSide
-        ? ` This ${entryWord}'s entry is at the hunt: it takes the reversal after the sweep.`
-        : ` This ${entryWord}'s entry is at the end of the hunt, against the reversal after the sweep.`
+        ? ` This ${entryWord}'s entry is at the hunt, on the side the cascade logic reads for the reversal.`
+        : ` This ${entryWord}'s entry is at the end of the hunt, against the side the cascade logic reads for the reversal.`
       : reversalSide
         ? ` This ${entryWord} is early: entry is the hunt into ${fmt(hunt.price)}, not the bounce before it.`
         : "";

@@ -950,7 +950,10 @@ export const INVERSE_FUNDS: ReadonlySet<string> = new Set([
 ]);
 
 export function staticCorrelation(a: { label: string; group: string }, b: { label: string; group: string }): number {
-  if (a.label === b.label) return 1;
+  // The same name is the same asset only within one kind (or where one kind
+  // is not known): main-venue SPX (the SPX6900 coin, crypto) and the S&P 500
+  // (an index, "SPX" too) share a name and nothing else.
+  if (a.label === b.label && (a.group === b.group || a.group === "other" || b.group === "other")) return 1;
   // One side an inverse fund (and not both): the same size, the other sign.
   const inv = INVERSE_FUNDS.has(a.label) !== INVERSE_FUNDS.has(b.label);
   if (inv) return -staticMagnitude(a, b);
@@ -1342,11 +1345,17 @@ interface Ctx {
 }
 
 function contextFor(deps?: BoardDeps): Ctx {
+  const cache = deps?.cache ?? (deps?.fetch ? createBoardCache() : (g.__maxAiPredictionBoardCache ??= createBoardCache()));
+  // A cache made by an older build of this module (kept on globalThis across
+  // a dev hot reload) may lack the slots added since.
+  const c = cache as Partial<BoardCache>;
+  c.dexes ??= newSlot();
+  c.venues ??= new Map();
   return {
     fetch: deps?.fetch ?? ((input, init) => fetch(input, init)),
     now: deps?.now ?? Date.now,
     env: deps?.env ?? process.env,
-    cache: deps?.cache ?? (deps?.fetch ? createBoardCache() : (g.__maxAiPredictionBoardCache ??= createBoardCache())),
+    cache,
     log: deps?.log ?? ((m) => console.warn(`[predictionBoard] ${m}`)),
   };
 }
@@ -1763,7 +1772,6 @@ async function correlations(
   // candle read, and a cache slot. Another coin falls back to the static
   // table; one whose listing could not be confirmed says so.
   const tradedKnown = listed === true;
-  let failed = listed === null && mids !== null;
   // For correlation: each other asset's proxy coin.
   const want = new Map<string, string>();
   for (const a of assets) {
@@ -1772,22 +1780,31 @@ async function correlations(
     const coin = proxyCoin(a.asset, a.group, xyzListed);
     if (coin && coin !== traded.coin) want.set(k, coin);
   }
-  // For a strike's direction: its asset's volatility, the traded asset's
-  // included. Without spot no strike can be read, so none is asked for.
+  // For a strike's direction: its asset's volatility, read on the series its
+  // spot comes from (the asset's own reference coin: BTC for a BTC strike
+  // whichever venue's bitcoin is traded, xyz:SP500 for the S&P). Without
+  // spot no strike can be read, so none is asked for.
   const volWant = new Map<string, string>();
   for (const a of mids ? assets : []) {
     const k = keyOf(a.asset, a.group);
     if (a.shape !== "strike" || volWant.has(k)) continue;
-    const coin = isTraded(a.asset, a.group) ? (tradedKnown ? traded.coin : null) : proxyCoin(a.asset, a.group, xyzListed);
+    const coin = proxyCoin(a.asset, a.group, xyzListed);
     if (coin) volWant.set(k, coin);
   }
+  // The traded coin's listing could not be confirmed while its series was
+  // wanted for a correlation: the board says so.
+  let failed = listed === null && want.size > 0;
   const needTraded = tradedKnown && (want.size > 0 || [...volWant.values()].includes(traded.coin));
   const tradedSeries = needTraded ? await dailyCloses(ctx, traded.coin) : null;
   if (needTraded && tradedSeries === null) failed = true;
   const series = new Map<string, Map<number, number> | null>();
   if (tradedSeries) series.set(traded.coin, tradedSeries);
   const corrCoins = new Set(tradedSeries ? want.values() : []);
-  const coins = [...new Set([...corrCoins, ...volWant.values()])].filter((c) => c !== traded.coin);
+  // A strike's reference coin can be the traded coin itself (a BTC strike
+  // while BTC is traded): read once, through the traded series when that was
+  // read. Every coin here comes from a venue's market, never from the
+  // request, so none of these reads is the caller's to multiply.
+  const coins = [...new Set([...corrCoins, ...volWant.values()])].filter((c) => !(tradedSeries && c === traded.coin));
   const got = await mapLimit(coins, CANDLE_CONCURRENCY, (coin) => dailyCloses(ctx, coin));
   coins.forEach((coin, i) => {
     series.set(coin, got[i]);
@@ -1817,9 +1834,11 @@ async function correlations(
 }
 
 /** For the self-check only: the correlation step and the traded coin's
- *  listing, on the check's fake network (a fresh cache each call). */
+ *  listing, on the check's fake network. `fetch` is required, so these can
+ *  never reach the real network or the shared cache (a fresh cache each
+ *  call). */
 export function correlationsForCheck(
-  deps: BoardDeps,
+  deps: BoardDeps & { fetch: typeof fetch },
   coin: string,
   assets: readonly { asset: string; group: AssetGroup; shape: "updown" | "strike" }[],
   mids: ReadonlyMap<string, number> | null,
@@ -1827,7 +1846,7 @@ export function correlationsForCheck(
 ) {
   return correlations(contextFor(deps), tradedAssetOf(coin), assets, mids, listed);
 }
-export function tradedListingForCheck(deps: BoardDeps, coin: string, spot: { mids: Map<string, number>; partial: boolean }) {
+export function tradedListingForCheck(deps: BoardDeps & { fetch: typeof fetch }, coin: string, spot: { mids: Map<string, number>; partial: boolean }) {
   return tradedListing(contextFor(deps), coin, spot);
 }
 
@@ -1920,8 +1939,10 @@ async function assemble(ctx: Ctx, coin: string, tf: ConfidenceTf): Promise<Predi
   if (corr.failed) errors.push(BOARD_ERRORS.candles);
   // The odds themselves could not all be read: an empty board is then not an
   // empty horizon (the other lines are about the reading, not the odds).
-  // Without spot no strike market can be read either.
-  const unread = !polyR.value || polyQ.failed || mids === null || (kalR !== null && (!kalR.value || kalQ.failed));
+  // Without spot no strike market can be read either; and a listing that did
+  // not answer (part of a venue) may have held the horizon's markets.
+  const unread =
+    !polyR.value || polyR.partial || polyQ.failed || mids === null || (kalR !== null && (!kalR.value || kalR.partial || kalQ.failed));
 
   const discoveredAt = Math.min(polyR.value?.at ?? now, kalR?.value?.at ?? now);
   return buildBoard({

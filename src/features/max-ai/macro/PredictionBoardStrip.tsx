@@ -117,8 +117,10 @@ export function PredictionBoardStrip({
   const kalshi = (board?.scanned.kalshi ?? 0) > 0;
   // An empty board whose venue (or its odds) did not answer is never an
   // empty horizon: with nothing scanned, the venue is not connected; with
-  // markets scanned, their odds could not be read. (A board the server was
-  // still reading never reaches here: the hook holds it as loading.)
+  // markets scanned, their odds could not be read. A board the server was
+  // still reading reaches here only after the hook's quick re-asks: it says
+  // so, never "not connected".
+  const stillReading = board != null && board.markets.length === 0 && board.pending === true;
   const failedEmpty = board != null && board.markets.length === 0 && board.unread === true;
   const notConnected = !board || (failedEmpty && board.scanned.polymarket + board.scanned.kalshi === 0);
   const oddsUnread = failedEmpty && !notConnected;
@@ -139,6 +141,8 @@ export function PredictionBoardStrip({
 
       {!board && state === "loading" ? (
         <p className={cn(NOTE, "mt-1.5 animate-sigma-overlay-in")}>Loading prediction markets.</p>
+      ) : stillReading ? (
+        <p className={cn(NOTE, "mt-1.5 animate-sigma-overlay-in")}>Prediction markets are still being read. No odds are shown.</p>
       ) : notConnected ? (
         <p className={cn(NOTE, "mt-1.5 animate-sigma-overlay-in")}>
           Prediction markets are not connected right now. No odds are shown.

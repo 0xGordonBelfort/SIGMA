@@ -448,6 +448,9 @@ interface VenueOpts {
   nvdaTight?: boolean;
   /** Every Hyperliquid request body, in order. */
   hlBodies?: unknown[];
+  /** The two big Polymarket listings (crypto, equities) do not answer; the
+   *  up/down bands do. */
+  bigListingsDown?: boolean;
   clobDown?: boolean;
   /** The crypto listing answers a next_cursor for ever. */
   endlessCrypto?: boolean;
@@ -458,6 +461,7 @@ function venueHandler(o: VenueOpts = {}): Handler {
     if (url.host === "gamma-api.polymarket.com" && url.pathname === "/events/keyset") {
       const tags = url.searchParams.getAll("tag_id").map(Number);
       const after = url.searchParams.get("after_cursor");
+      if (o.bigListingsDown && (tags.includes(POLY_TAGS.crypto) || tags.includes(POLY_TAGS.equities))) return new Response("busy", { status: 503 });
       if (tags.includes(POLY_TAGS.crypto)) {
         if (o.endlessCrypto) return json({ events: [btcLadder], next_cursor: `c${Number(after?.slice(1) ?? 0) + 1}` });
         return json(after === "page2" ? { events: [touchEvent, ethLadder], next_cursor: null } : { events: [btcLadder, rangeEvent], next_cursor: "page2" });
@@ -1383,6 +1387,21 @@ async function main() {
   );
   const spxVol = spx.volOf("SPX", "tech");
   check(
+    "static table: the same name in another kind is not the same asset (SPX6900, crypto, against the S&P 500, an index, is the crypto–tech 0.3); within one kind, or with an unknown kind, it is",
+    staticCorrelation({ label: "SPX", group: "crypto" }, { label: "SPX", group: "tech" }) === 0.3 &&
+      staticCorrelation({ label: "SPX", group: "tech" }, { label: "SPX", group: "tech" }) === 1 &&
+      staticCorrelation({ label: "FOO", group: "other" }, { label: "FOO", group: "crypto" }) === 1,
+    `${staticCorrelation({ label: "SPX", group: "crypto" }, { label: "SPX", group: "tech" })}`
+  );
+  const spxNoData = await correlationsForCheck(
+    { fetch: fakeFetch(venueHandler()), now: () => NOW, env: {}, log: quiet },
+    "SPX",
+    [{ asset: "SPX", group: "tech", shape: "updown" }],
+    null,
+    false
+  );
+  check("…and with no measured data at all (Hyperliquid down) SPX6900 still never reads the S&P 500 at 1", spxNoData.of("SPX", "tech") === 0.3, String(spxNoData.of("SPX", "tech")));
+  check(
     "main-venue SPX (SPX6900) is not the S&P 500: the S&P strike's correlation is measured against the index, its volatility is the index's",
     spx.of("SPX", "tech") !== 1 &&
       spx.of("SPX", "crypto") === 1 &&
@@ -1390,6 +1409,41 @@ async function main() {
       near(spxVol, dailyVolatility(series("xyz:SP500")) ?? NaN, 1e-9) &&
       CANDLE_ASKS.slice(spxAsks).includes("xyz:SP500"),
     `corr ${spx.of("SPX", "tech")}, vol ${spxVol}, asks ${CANDLE_ASKS.slice(spxAsks).join(",")}`
+  );
+
+  // A builder-venue coin's own strike reads its volatility on the series its
+  // spot comes from (BTC's), whether or not the coin's own listing could be
+  // confirmed or is long enough; and an unconfirmed listing is an error line
+  // only when the traded series was wanted for a correlation.
+  const btcMids = new Map([...Object.entries(MIDS_MAIN), ...Object.entries(MIDS_XYZ)].map(([k, v]) => [k, Number(v)]));
+  const flxOwn = await correlationsForCheck(
+    { fetch: fakeFetch(venueHandler()), now: () => NOW, env: {}, log: quiet },
+    "flx:BTC",
+    [{ asset: "BTC", group: "crypto", shape: "strike" }],
+    btcMids,
+    null
+  );
+  check(
+    "flx:BTC's own BTC strike reads BTC's volatility even with its listing unconfirmed, and nothing needed correlating, so no error line",
+    near(flxOwn.volOf("BTC", "crypto"), dailyVolatility(series("BTC")) ?? NaN, 1e-9) && flxOwn.of("BTC", "crypto") === 1 && flxOwn.failed === false,
+    `vol ${flxOwn.volOf("BTC", "crypto")}, failed ${flxOwn.failed}`
+  );
+  const flxEthUnconfirmed = await correlationsForCheck(
+    { fetch: fakeFetch(venueHandler()), now: () => NOW, env: {}, log: quiet },
+    "flx:BTC",
+    [{ asset: "ETH", group: "crypto", shape: "updown" }],
+    btcMids,
+    null
+  );
+  check("…with an ETH market to correlate, the unconfirmed listing is said", flxEthUnconfirmed.failed === true && flxEthUnconfirmed.of("ETH", "crypto") === 0.85, `${flxEthUnconfirmed.failed}`);
+
+  // Part of Polymarket's listings not answering is not an empty horizon: the
+  // 1W board depends on the big listings alone.
+  const partialWeek = await boardFor("BTC", "1w", { bigListingsDown: true });
+  check(
+    "a 1W board whose big listings did not answer is 'unread' (odds could not be read), never 'no market resolves'",
+    partialWeek.markets.length === 0 && partialWeek.unread === true && partialWeek.errors.includes(BOARD_ERRORS.polyPart),
+    `${partialWeek.markets.length} markets, unread ${partialWeek.unread}, ${JSON.stringify(partialWeek.errors)}`
   );
 
   // A stock's daily up/down is live from the prior session's close: on a

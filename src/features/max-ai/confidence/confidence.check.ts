@@ -18,7 +18,21 @@ import { readLevels } from "./levels";
 import { readLiquidations } from "./liquidation";
 import { findLsobs, lsobAt } from "./lsob";
 import { buildOverlays } from "./overlays";
-import { boardStrength, openPart } from "./board";
+import {
+  BOARD_KEEP_MS,
+  BOARD_PENDING_RETRY_MS,
+  BOARD_POLL_MS,
+  BOARD_RETRY_MS,
+  BOARD_SCORE_KEEP_MS,
+  NEW_BOARD_LOOP,
+  boardStep,
+  boardStrength,
+  boardView,
+  nextBoardChange,
+  openPart,
+  type BoardLoop,
+  type HeldBoard,
+} from "./board";
 import { microscopeRead } from "./read";
 import {
   CONFIDENCE_TFS,
@@ -235,11 +249,28 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
   const shortAtPool = readLiquidations(crowdedLongs, "1d", levels, { side: "sell", price: 92.1 });
   check(
     "entry: a short at the long pool enters at the end of the hunt, against the reversal (scored against it, and worded so)",
-    shortAtPool.strength === 1 && shortAtPool.entryInHunt && /against the reversal/.test(shortAtPool.detail) && !/takes the reversal/.test(shortAtPool.detail),
+    shortAtPool.strength === 1 && shortAtPool.entryInHunt && /against the side the cascade logic reads for the reversal/.test(shortAtPool.detail) && !/takes the reversal/.test(shortAtPool.detail),
     shortAtPool.detail
   );
-  check("entry: a long at the long pool takes the reversal", /This long's entry is at the hunt: it takes the reversal/.test(hunt.detail), hunt.detail);
-  check("wording: the hunt target is named as a pool, never forecast", /Hunt target: the largest long pool/.test(m.detail) && !/likely|before a reversal/i.test(m.detail), m.detail);
+  check("entry: a long at the long pool is on the reversal's side in the cascade logic", /This long's entry is at the hunt, on the side the cascade logic reads for the reversal/.test(hunt.detail), hunt.detail);
+  check("wording: the hunt target is named as a pool, never forecast", /Hunt target: the largest long pool/.test(m.detail) && !/likely|before a reversal|will/i.test(m.detail), m.detail);
+  // Past a level the hunt target is the largest pool PAST it; a bigger pool
+  // can sit short of the level, so the words say "past the level".
+  const shortOfLevel = readLiquidations(
+    map([
+      [99, "long", 30e6],
+      [97, "long", 10e6],
+      [102, "short", 5e6],
+      [104, "short", 5e6],
+    ]),
+    "1h",
+    { ...levels, tf: "4h", support: { price: 98.1, kind: "support", touches: 2, lastTime: 0 } }
+  );
+  check(
+    "wording: with a bigger pool short of the level, the target is called the largest pool PAST the level",
+    shortOfLevel.hunt?.price === 97 && /the largest long pool past the 4H support at 98\.10, \$10\.0M near 97\.00/.test(shortOfLevel.detail),
+    shortOfLevel.detail
+  );
 }
 
 // ── 5. Swing structure and the EMAs ────────────────────────────────────────
@@ -591,11 +622,83 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
   );
   check("board: with every market closed there is nothing to read", openPart(board, T + 3_600_000) === null, "");
   check("board: nothing closed yet is the same board", openPart(board, T) === board, "");
+
+  // The poll, answer by answer (boardStep), and what each side sees (boardView).
+  const pendingBoard: PredictionBoard = { ...board, markets: [], strength: null, errors: ["still being read"], pending: true };
+  const failedBoard: PredictionBoard = { ...board, markets: [], strength: null, errors: ["odds did not answer"], unread: true };
+  const run = (answers: ("good" | "pending" | "failed" | "unread")[]) => {
+    let loop: BoardLoop = NEW_BOARD_LOOP;
+    let held: HeldBoard | null = null;
+    const states: string[] = [];
+    const waits: number[] = [];
+    answers.forEach((a, i) => {
+      const step = boardStep(
+        loop,
+        a === "failed" ? { kind: "failed" } : { kind: "board", board: a === "good" ? board : a === "pending" ? pendingBoard : failedBoard },
+        T + i * 1000
+      );
+      loop = step.loop;
+      if (step.held) held = step.held;
+      states.push((held as HeldBoard | null)?.state ?? "none");
+      waits.push(step.nextMs);
+    });
+    return { states, waits, held: held as HeldBoard | null };
+  };
+  const slowFirst = run(["pending", "pending", "pending", "pending", "pending", "pending"]);
+  check(
+    "poll: a server that stays slow is 'loading' for three quick re-asks, then an error that stays an error (never back to 'loading')",
+    slowFirst.states.join(",") === "loading,loading,loading,error,error,error" && slowFirst.waits.slice(0, 3).every((w) => w === BOARD_PENDING_RETRY_MS),
+    slowFirst.states.join(",")
+  );
+  const failThenPending = run(["failed", "pending", "good"]);
+  check("poll: a failure followed by a slow answer stays an error until a good board lands", failThenPending.states.join(",") === "error,error,ready", failThenPending.states.join(","));
+  const goodThenPending = run(["good", "pending"]);
+  check("poll: a slow refresh after a good board keeps the good board on screen", goodThenPending.states.join(",") === "ready,ready" && goodThenPending.held?.good === board, goodThenPending.states.join(","));
+  const backoff = run(["failed", "failed", "failed", "unread"]);
+  check(
+    "poll: failed reads come back after 5 s, then 15 s, then the minute; an empty board whose odds did not answer is a failed read",
+    backoff.waits.join(",") === [...BOARD_RETRY_MS, BOARD_POLL_MS, BOARD_POLL_MS].join(",") && backoff.held?.state === "error" && backoff.held.answered?.unread === true,
+    backoff.waits.join(",")
+  );
+  const soon = boardStep(NEW_BOARD_LOOP, { kind: "board", board: { ...board, markets: [mkt("soon", T + 20_000, 1, 1), ...board.markets] } }, T);
+  const minute = boardStep(NEW_BOARD_LOOP, { kind: "board", board }, T);
+  check(
+    "poll: after a good board the next ask comes just after its first market closes, else within the minute",
+    soon.nextMs === 20_000 + 1_500 && minute.nextMs === BOARD_POLL_MS,
+    `${soon.nextMs} / ${minute.nextMs}`
+  );
+  // What each side sees through a failed refresh.
+  const keptH: HeldBoard = { good: board, goodAt: T, answered: failedBoard, state: "error" };
+  const at4 = boardView(keptH, T + 240_000 - 1);
+  check(
+    "view: within 5 minutes of a failed refresh both the strip and the score read the kept board, marked stale, its closed window gone",
+    at4.board?.stale === true && at4.scoreBoard?.stale === true && at4.scoreBoard.markets.every((m) => m.closesAt > T + 240_000 - 1),
+    `${at4.board?.markets.length} / ${at4.scoreBoard?.markets.length}`
+  );
+  const late: HeldBoard = { ...keptH, good: { ...board, markets: board.markets.map((m) => ({ ...m, closesAt: T + 3_600_000 })) } };
+  const at6 = boardView(late, T + BOARD_SCORE_KEEP_MS + 1);
+  check("view: past 5 minutes the score stops reading it (the strip keeps it)", at6.board?.stale === true && at6.scoreBoard === failedBoard, `${at6.scoreBoard?.unread}`);
+  const at16 = boardView(late, T + BOARD_KEEP_MS + 1);
+  check("view: past 15 minutes the strip stops showing it too", at16.board === failedBoard, "");
+  const serverStale = boardView({ ...late, good: { ...late.good!, stale: true } }, T + 1000);
+  check("view: a board the server had already marked stale is not kept for the score", serverStale.scoreBoard === failedBoard && serverStale.board?.stale === true, "");
+  check(
+    "view: the next change comes at the first close, then at the keeps' ends",
+    nextBoardChange(keptH, T) === T + 60_000 && nextBoardChange(late, T) === T + BOARD_SCORE_KEEP_MS && nextBoardChange(late, T + BOARD_SCORE_KEEP_MS) === T + BOARD_KEEP_MS,
+    `${nextBoardChange(keptH, T)}`
+  );
+  const readyClosed = boardView({ good: board, goodAt: T, answered: null, state: "ready" }, T + 3_600_000);
+  check("view: a good board whose markets have all closed reads as nothing open now (never the closed odds)", readyClosed.board?.markets.length === 0 && readyClosed.scoreBoard?.strength === null, "");
   const bars = barsFrom(saw(100, 10, 10, 1, 5, 1, 4));
   const pm = (input: Partial<Parameters<typeof readMarket>[0]>) =>
     readMarket({ bars, timeframe: "5m", liquidation: null, detections: [], ...input }).factors.find((f) => f.key === "predictions")!;
   check("predictions: still loading is said as such", pm({ predictions: null, predictionsState: "loading" }).detail === "Prediction markets are still being read.", pm({ predictions: null, predictionsState: "loading" }).detail);
   check("predictions: a failed read with no board is the strip's words", pm({ predictions: null, predictionsState: "error" }).detail === "Prediction markets are not connected right now.", "");
+  check(
+    "predictions: a board the server was still reading says so (never 'not connected')",
+    pm({ predictions: { ...board, markets: [], pending: true }, predictionsState: "error" }).detail === "Prediction markets are still being read.",
+    ""
+  );
   check(
     "predictions: an empty board whose odds did not answer is never an empty horizon",
     pm({ predictions: { ...board, markets: [], unread: true }, predictionsState: "error" }).detail === "Prediction-market odds could not be read right now.",

@@ -107,12 +107,16 @@ export function microscopeRead(read: MarketRead, confidence: Confidence | null, 
   }
 
   // 4. The liquidity hunt: where the crowded side's stops are pooled. It
-  // names the pool; it does not forecast the sweep.
+  // names the pool; it does not forecast the sweep. Past a level, the pool
+  // is the largest PAST that level (a bigger one can sit short of it).
   if (read.hunt) {
     const h = read.hunt;
-    const level = h.beyond ? ` past the ${read.levels ? `${HTF_LABEL[read.levels.tf]} ` : ""}${h.beyond.kind} at ${fmt(h.beyond.price)}` : "";
+    const who = h.side === "long" ? "Longs" : "Shorts";
+    const size = `${formatLiquidationUsd(h.usd)} near ${fmt(h.price)}`;
     lines.push(
-      `${h.side === "long" ? "Longs" : "Shorts"} are crowded: their largest pool is ${formatLiquidationUsd(h.usd)} near ${fmt(h.price)}${level}.`
+      h.beyond
+        ? `${who} are crowded: their largest pool past the ${read.levels ? `${HTF_LABEL[read.levels.tf]} ` : ""}${h.beyond.kind} at ${fmt(h.beyond.price)} is ${size}.`
+        : `${who} are crowded: their largest pool is ${size}.`
     );
   }
 

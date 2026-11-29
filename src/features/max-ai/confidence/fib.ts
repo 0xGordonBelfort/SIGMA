@@ -21,8 +21,9 @@
 // from the leg's end to now (the leg's top is confirmed as a swing only once
 // the pullback has run, and a deepening pullback must not weaken the reading
 // of the trend it is a pullback in). So a pullback can never move the zone
-// deeper while price retraces into it; the one change it can make is the
-// confirmation of the top lifting a 0.5 – 0.786 zone to 0.382.
+// deeper while price retraces into it. The one change it can make is
+// shallower, once: a 0.5 – 0.786 zone lifts to 0.5 or 0.382 at the first
+// close where the trend reads strong (usually when the top is confirmed).
 import type { Bar } from "../types";
 import { atr } from "../core/patterns";
 import { swingPivots } from "./swings";

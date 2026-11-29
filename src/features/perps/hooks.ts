@@ -136,8 +136,10 @@ interface MainnetContextRead {
 const MAINNET_POLL_MS = 5000;
 /** A read that has not answered by then is a failed one. Without it a hung
  *  first read would leave the venue "pending" for good, and the liquidation
- *  estimates, which wait for the real open interest's first read, with it. */
-const MAINNET_TIMEOUT_MS = 10_000;
+ *  estimates, which wait for the real open interest's first read, with it.
+ *  Under the wheel's loader cap (MaxAiAdvanced LOADER_MAX_MS, 8 s), so the
+ *  estimate's fallback lands before the wheel settles. */
+const MAINNET_TIMEOUT_MS = 7_000;
 const NO_MAINNET_READ: MainnetContextRead = { byCoin: null, fetchedAt: null, failed: false };
 
 // One poller per venue ("" = the main venue; "xyz" for xyz:NVDA and the
@@ -277,10 +279,11 @@ const EMPTY_BARS: Bar[] = [];
 
 /** A failed candle read is tried again on its own: this many times, this far
  *  apart, with the feed still "loading" (a read that recovers never flashes
- *  an error, and the score never settles on a degraded read in between)…
- *  the info endpoint does fail transiently. */
+ *  an error in between; the info endpoint does fail transiently). With the
+ *  endpoint answering promptly, both tries land inside the wheel's 8 s
+ *  loader cap (MaxAiAdvanced LOADER_MAX_MS)… */
 const CANDLE_RETRIES = 2;
-const CANDLE_RETRY_MS = 4000;
+const CANDLE_RETRY_MS = 3000;
 /** …then the feed reports "error" (the chart's error card and Retry) and
  *  keeps trying behind it, further apart each time up to the last step: a
  *  feed that only the score reads has no Retry button anyone can see, so it

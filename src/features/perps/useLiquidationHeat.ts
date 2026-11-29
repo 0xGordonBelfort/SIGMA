@@ -579,10 +579,10 @@ function useLiquidationHeatOnNetwork(
   const oiPending = opts?.openInterestPending === true && realOiUsd === null;
   const liveOi = market && liveMark > 0 ? (realOiUsd ?? market.openInterest) / liveMark : 0;
   const usable = !oiPending && market !== null && Number.isFinite(liveMark) && liveMark > 0 && Number.isFinite(liveOi);
-  // The open interest the estimate stands on is the real market's when it
-  // was read, so ITS read going stale is what makes the estimate stale; on
-  // the market's own, the test network's context read.
-  const modelStale = (mine !== null && mine.stale) || (realOiUsd !== null ? opts?.openInterestStale === true : contextStale);
+  // Stale when any input stands on a kept read: the candles, the mark (the
+  // test network's context, as above) and, when the estimate is sized on
+  // the real market's open interest, that read too.
+  const modelStale = (mine !== null && mine.stale) || contextStale || (realOiUsd !== null && opts?.openInterestStale === true);
 
   // Hysteresis on the real readings (React's "adjust state while rendering"
   // pattern — it converges because the replacement equals the live reading),

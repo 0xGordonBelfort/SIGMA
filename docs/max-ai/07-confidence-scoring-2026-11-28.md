@@ -16,7 +16,7 @@ Stepping the cycler also moves the main chart to that timeframe, so the chart an
 
 - **The month:** it isn't on the chart's row, because the one-minute "1m" is drawn upper-case there and would read the same. When 1M moves the chart to monthly candles, no button on the row is lit.
 - **The feeds:** the Confidence timeframe and its higher timeframe each read up to 240 closed candles (`TF_BARS`, `HTF_BARS`). When the chart is on one of them, the chart's candles stand in, and the chart's window is never shorter than either (`CHART_BARS` in `PerpsTab.tsx`), so moving the chart never changes the score.
-  - A failed read retries twice, 4 s apart, while still "loading". It then reports an error (the chart's Retry) and keeps retrying, after 15 s, 30 s and then every 60 s. A feed only the score reads has no button anyone can see, so it must recover on its own.
+  - A failed read retries twice, 3 s apart, while still "loading". It then reports an error (the chart's Retry) and keeps retrying, after 15 s, 30 s and then every 60 s. A feed only the score reads has no button anyone can see, so it must recover on its own.
   - The score's own feeds and the prediction board run only for a viewer with Max AI.
 
 Code: `src/features/max-ai/confidence/timeframes.ts` (`CONFIDENCE_TFS`, `HIGHER_TF`, `TF_WEIGHTS`, `TF_LIQUIDITY`, `TF_HORIZON`). The state and the chart move live in `src/features/perps/PerpsTab.tsx` (`confidenceTf`, `pickConfidenceTf`). The cycler lives in `MaxAiAdvanced.tsx` (`TimeframeCycler`, mounted in `MaxAiTopRow`).
@@ -81,15 +81,16 @@ Code: `confidenceFor` and `readMarket` in `src/features/max-ai/core/marketRead.t
   - It is at full strength by 3×.
 - **Thresholds:** the crowded pool must be at least $2M (5M), $7M (1H), **$20M (1D)**, **$100M (1W)** or $250M (1M). Below that it is "not meaningful", which reads 0.
 - **Reach:** 1.5% (5M), 4% (1H), then the whole ±10% map.
-- **The path:** the hunt target is the largest pool on the crowded side, past the nearest higher-timeframe support (for longs) or resistance (for shorts). That is where the cascade logic puts the crowded side's stops. The words name the pool ("Hunt target: the largest long pool, $30.0M near 97.00, past the 4H support at 98.10") and never forecast the sweep.
+- **The path:** the hunt target is the largest pool on the crowded side past the nearest higher-timeframe support (for longs) or resistance (for shorts); with no pool past it, the largest pool. That is where the cascade logic puts the crowded side's stops. The words name the pool ("Hunt target: the largest long pool past the 4H support at 98.10, $30.0M near 97.00"), qualified as past the level because a bigger pool can sit short of it, and never forecast the sweep.
 - **Entry is not the bounce; entry is the hunt into it.** An entry at or beyond the hunt target takes the reversal's side, which runs against the crowded side.
-  - A long at the long pool takes the reversal.
-  - A short at the long pool enters at the end of the hunt, against the reversal. It is scored against the short and worded so.
+  - A long at the long pool is on the side the cascade logic reads for the reversal.
+  - A short at the long pool enters at the end of the hunt, against that side. It is scored against the short and worded so.
   - An entry short of the hunt target is "early" and takes the hunt's side.
 - **Every Sigma liquidation estimate is sized on the real market's open interest** (mainnet, read-only): the score's map, the Liquidation levels card and the chart's bands, so every dollar figure on screen is on one basis.
   - Without that, a coin traded on the test network has test-network open interest (about $3.5M on BTC, against about $2B on the real market). The founder's dollar thresholds would never trip, and the card sat beside a header strip that already shows the real market's open interest.
   - Prices and candles stay the market's own, so every level sits on the chart's axis.
-  - Until that read has answered, the estimate waits ("loading"). It is never sized on test-network open interest for a moment and then jumps. A read that hasn't answered in 10 s counts as failed, so the wait is bounded: the estimate then falls back to the market's own open interest. When the read stops answering after it has answered once, the Liquidation levels card marks the estimate stale.
+  - Until that read has answered, the estimate waits ("loading"). It is never sized on test-network open interest for a moment and then jumps. A read that hasn't answered in 7 s counts as failed, so the wait is bounded (and ends before the wheel's 8 s loader cap): the estimate then falls back to the market's own open interest.
+  - The Liquidation levels card marks the estimate stale when any of its inputs stands on a kept read: the candles, the mark (the test network's market context) or, once it has answered, the real market's open-interest read.
 
 ### Fear and Greed (V-shaped, never alone) — `confidence/fearGreed.ts`
 - **The V:** at 50 it contributes nothing.
@@ -119,7 +120,7 @@ The pattern signal is the sum of three parts, held to ±1:
    - **fast, the minimum height and the zone's padding:** in the ATR as the impulse ended;
    - **strong:** the strongest the trend has read in the impulse's direction at any close since the impulse ended.
 
-   So a pullback can never push the zone deeper while price retraces into it. The one change it can make: the impulse's top is confirmed as a swing a few candles into the pullback, which can lift a 0.5 – 0.786 zone to 0.382. The zones:
+   So a pullback can never push the zone deeper while price retraces into it. The one change it can make is shallower, and once: a 0.5 – 0.786 zone lifts to 0.5 or 0.382 at the first close where the trend reads strong, usually when the impulse's top is confirmed as a swing a few candles into the pullback. The zones:
    - a strong, fast, high-volume trend: **0.382**;
    - a strong trend on heavy volume: **0.5**;
    - medium volume: **0.5 – 0.618 – 0.786**;
@@ -140,19 +141,21 @@ The pattern signal is the sum of three parts, held to ±1:
   A 5-minute trade reads the live 5- and 15-minute windows. A daily trade reads tomorrow's daily markets and the week's ladders, never a 5-minute window. Code: `TF_HORIZON` in `timeframes.ts`, `horizonFit` in `macro/predictionBoard.ts`.
 - **Correlation:** each market's asset is correlated into the traded coin, using realised correlation of daily returns from Hyperliquid's real-market candles, with a static fallback table. So a BTC trade also reads ETH, SOL and the altcoin complex.
   - The traded coin's own candles are read only for a coin Hyperliquid lists: in the main and xyz venues' prices, or, for another builder venue (flx:, km:, …), in that venue's own price list. That list is read only for a venue Hyperliquid names (`perpDexs`), so a made-up prefix costs no read beyond one cached list. When a listing cannot be confirmed, the board uses the static table and says so.
-  - An asset matches the traded coin by name and group: main-venue SPX (the SPX6900 coin, crypto) is never the S&P 500 (an index, also "SPX").
+  - An asset matches the traded coin by name and group, in the measured correlation and in the static table: main-venue SPX (the SPX6900 coin, crypto) is never the S&P 500 (an index, also "SPX"); without measured data their static correlation is the crypto–tech 0.3.
 - **Ranking:** by weight, which is |correlation| × horizon fit × liquidity: resolution proximity and correlation strength together. One strike per asset counts (the heaviest rung), so one asset's dated ladders can't fill the board.
 - **Direction:**
   - an up/down market reads its own odds (2p − 1), current window only;
   - a strike ladder reads its rung nearest spot **net of time**. Its odds of finishing above the strike are compared with the odds a flat (driftless lognormal) market would give at Hyperliquid's spot, using the asset's realised daily volatility and the time left. Fifteen points of excess is a full reading (`STRIKE_FULL_EXCESS`). A strike's odds drift toward 0 or 1 as expiry nears even on a flat price, so their day change is shown but never read as a direction. (The founder's pass doesn't specify how a strike is read; this is the baseline's choice.)
+    - The volatility is read on the series the strike's spot comes from: the asset's own reference coin (BTC for a BTC strike, whichever venue's bitcoin is traded; xyz:SP500 for the S&P).
     - With no spot or no volatility there is no reading.
     - In the last stretch before expiry there is none either: when the move left (daily volatility × √days) is under 1% of price (`STRIKE_MIN_SIGMA`), roughly the last six hours at 2% a day. There, the few seconds between the spot read and the odds read would decide the reading, not the market.
   - range and touch markets are not read in this baseline.
 - **Reading it on the page** (`usePredictionBoard.ts`):
-  - polled once a minute; a failed or hung refresh (20 s) is tried again after 5 s, then 15 s;
-  - a board the server was still reading (`pending`) counts as still loading and is asked for again within seconds;
-  - through failed refreshes, the strip keeps the last good board, marked stale, for 15 minutes. The score reads it for only 5 minutes, and neither shows nor reads a market that has closed since;
-  - an empty board counts as "odds could not be read" only when a venue or its odds didn't answer (`unread`), never because of a note about spot or candles alone.
+  - the rules are pure and self-checked (`confidence/board.ts`: `boardStep`, `boardView`);
+  - polled once a minute, and again just after a market on the board closes; a failed or hung refresh (20 s) is tried again after 5 s, then 15 s;
+  - a board the server was still reading (`pending`) is asked for again within seconds, up to three times. It counts as loading only while nothing has been shown or failed for that coin and timeframe, so it never turns an error back into "loading". Still pending after the tries, it says "still being read", never "not connected";
+  - through failed refreshes, the strip keeps the last good board, marked stale, for 15 minutes. The score reads it for only 5 minutes. Neither shows nor reads a market from the moment it closes (a timer trims the board right then);
+  - an empty board counts as "odds could not be read" (`unread`) when a venue, part of its listings or its odds didn't answer, or when spot didn't (no strike can be read without it). A note about candles alone never makes it so.
 
 ### Volume — `confidence/volume.ts`
 - **A volume extreme** (the last closed candle at 2.5× its 50-candle average) is a **trend-shift warning**, scored ±0.7 against the leg that led into it.
