@@ -18,6 +18,7 @@ import { readLevels } from "./levels";
 import { readLiquidations } from "./liquidation";
 import { findLsobs, lsobAt } from "./lsob";
 import { buildOverlays } from "./overlays";
+import { KIND_TYPE, OVERLAY_TYPES, visibleOverlays } from "./overlayTypes";
 import {
   BOARD_KEEP_MS,
   BOARD_PENDING_RETRY_MS,
@@ -49,7 +50,7 @@ import {
   type ConfidenceTf,
 } from "./timeframes";
 import { readEmas, readStructure, readTrend } from "./trend";
-import type { LevelsRead, PredictionBoard } from "./types";
+import type { ConfidenceOverlay, LevelsRead, PredictionBoard } from "./types";
 import { readVolume } from "./volume";
 
 let failed = 0;
@@ -450,6 +451,39 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
   const ov = buildOverlays({ detections: [], lsobs: [], fib: med });
   const fibOv = ov.find((o) => o.kind === "fib");
   check("overlays: the Fibonacci levels become one overlay with the zone emphasised", fibOv?.kind === "fib" && fibOv.levels.filter((l) => l.inZone).length === 3, `${fibOv?.kind}`);
+  // The overlays menu (overlayTypes.ts): Levels first, every drawing kind
+  // under exactly one entry, and switching an entry off hides only its kinds.
+  const lvRead: LevelsRead = {
+    tf: "4h",
+    support: { price: 94, kind: "support", touches: 2, lastTime: 0 },
+    resistance: { price: 104, kind: "resistance", touches: 3, lastTime: 0 },
+    location: "mid",
+    band: 1,
+  };
+  const withLevels = buildOverlays({ detections: [], lsobs: [], fib: med, levels: lvRead });
+  const lvOv = withLevels.find((o) => o.kind === "levels");
+  check(
+    "overlays: the score's support and resistance become the Levels overlay, named for the higher timeframe",
+    lvOv?.kind === "levels" && lvOv.tf === "4H" && lvOv.support === 94 && lvOv.resistance === 104,
+    JSON.stringify(lvOv)
+  );
+  check("overlays: no levels read, no Levels overlay", !buildOverlays({ detections: [], lsobs: [], fib: null, levels: null }).some((o) => o.kind === "levels"), "");
+  check(
+    "overlay menu: Levels is the first entry, and every drawing kind belongs to exactly one entry",
+    OVERLAY_TYPES[0].key === "levels" &&
+      OVERLAY_TYPES[0].label === "Levels" &&
+      (["levels", "fib", "lsob", "lines", "markers"] as const).every((k) => OVERLAY_TYPES.some((t) => t.key === KIND_TYPE[k])),
+    OVERLAY_TYPES.map((t) => t.label).join(", ")
+  );
+  const mixed = [...withLevels, { kind: "lines", id: "hs", bias: "bearish", label: "Head and shoulders", lines: [] } as ConfidenceOverlay];
+  check("overlay menu: with nothing switched off, the same array is kept (the chart's layer keys on it)", visibleOverlays(mixed, new Set()) === mixed, "");
+  const noPatterns = visibleOverlays(mixed, new Set(["patterns"]));
+  check(
+    "overlay menu: switching Patterns off hides only the pattern drawings",
+    noPatterns.length === mixed.length - 1 && noPatterns.every((o) => o.kind !== "lines"),
+    noPatterns.map((o) => o.kind).join(",")
+  );
+  check("overlay menu: switching Levels off hides only support and resistance", visibleOverlays(mixed, new Set(["levels"])).every((o) => o.kind !== "levels"), "");
 }
 
 // ── 10. Higher-timeframe levels ─────────────────────────────────────────────

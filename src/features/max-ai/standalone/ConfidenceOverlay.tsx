@@ -1,17 +1,20 @@
 "use client";
 // THE CONFIDENCE OVERLAY (founder, 2026-11-28): what the ticket's Confidence
 // score read, drawn on the main price chart once the score has run. The
-// liquidity sweep order blocks are rectangles running to the chart's right
-// edge with their stop dashed beside them, head and shoulders and cup and
-// handle are connected lines, double tops and bottoms are horizontal markers
-// (the neckline dashed), and the Fibonacci levels are horizontal lines with
-// the entry zone the volume calls for drawn stronger and lightly filled.
+// higher-timeframe support and resistance are lines across the chart
+// (2026-11-29), the liquidity sweep order blocks are rectangles running to
+// the chart's right edge with their stop dashed beside them, head and
+// shoulders and cup and handle are connected lines, double tops and bottoms
+// are horizontal markers (the neckline dashed), and the Fibonacci levels are
+// horizontal lines with the entry zone the volume calls for drawn stronger
+// and lightly filled.
 //
 // It draws what the score handed the chart (confidence/store.ts) and nothing
 // else. The shapes come and go with the score on screen for THIS market and
-// with the chart's Overlays checkbox, which never changes the score. The
-// words for the same read are the microscope's (perps/ChartConfidenceChips),
-// so the drawing itself is hidden from assistive technology.
+// with the chart's overlays menu (confidence/overlayTypes.ts: each type on
+// or off), which never changes the score. The words for the same read are
+// the magnifier's (perps/ChartConfidenceChips), so the drawing itself is
+// hidden from assistive technology.
 //
 // An anchor is a score candle's open time, and the score's timeframe need
 // not be the chart's. On a chart of ANOTHER interval every anchor goes one
@@ -40,10 +43,11 @@
 //
 // This file must never: compute a pattern, a level or a price (it maps what
 // it is handed), print a sentence (labels only), or take a pointer event.
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChartAdapter } from "../types";
 import type { ConfidenceOverlay } from "../confidence/types";
-import { useConfidenceOverlays, useConfidenceView } from "../confidence/store";
+import { useConfidenceOverlaysOff, useConfidenceView } from "../confidence/store";
+import { visibleOverlays } from "../confidence/overlayTypes";
 import { TF_MS } from "../confidence/timeframes";
 import { useMaxAi } from "../core/MaxAiProvider";
 import { labelWidth, placeLabels, type LabelBox } from "../core/chartLayers";
@@ -71,6 +75,11 @@ const STOP_OPACITY = 0.7;
 export const FIB_ZONE_LINE = { color: COLOR.warn, opacity: 0.9, width: 1.25, dashed: false } as const;
 export const FIB_LEVEL_LINE = { color: COLOR.muted, opacity: 0.45, width: 1, dashed: true } as const;
 export const FIB_ZONE_FILL = 0.06;
+
+/** Support and resistance: solid and thin in the market's own colours (green
+ *  support, rose resistance), so they never read as the dashed Fibonacci
+ *  lines. */
+export const LEVEL_LINE = { opacity: 0.75, width: 1, dashed: false } as const;
 
 /** The chart's mapping, as the geometry needs it. */
 export interface PlotMap {
@@ -269,7 +278,25 @@ export function overlayGeometry(
       }
       // The pattern's name over the first mark's own label.
       if (first) names.push(name(`${o.id}:name`, o.label, color, first.x, first.y - tickH - 1 - nameH - 2));
-    } else {
+    } else if (o.kind === "levels") {
+      // Across the whole plot, each named at the right end for its timeframe
+      // ("4H support"), where the Fibonacci ratios sit too: the labels are
+      // laid out together, so none covers another.
+      const sides = [
+        { price: o.support, side: "support" as const, color: biasColor("bullish") },
+        { price: o.resistance, side: "resistance" as const, color: biasColor("bearish") },
+      ];
+      for (const { price, side, color } of sides) {
+        if (price == null) continue;
+        const y = map.y(price);
+        if (y == null || y < 0 || y > H) continue;
+        const ly = px(y);
+        out.lines.push({ key: `${o.id}:${side}`, x1: 0, x2: W, y: ly, color, ...LEVEL_LINE });
+        const text = `${o.tf} ${side}`;
+        const w = labelWidth(text, TICK_TEXT);
+        pinned.push({ id: `${o.id}:${side}`, text, color, size: TICK_TEXT, x: W - w - 2, y: ly - tickH - 1, alt: ly + 2, w, h: tickH });
+      }
+    } else if (o.kind === "fib") {
       const x0 = map.x(o.fromTime, true);
       if (x0 == null || x0 >= W) continue;
       const x = px(Math.max(x0, -1));
@@ -433,11 +460,15 @@ export function ConfidenceOverlayLayer({
 }) {
   const { enabled } = useMaxAi();
   const view = useConfidenceView();
-  const overlaysOn = useConfidenceOverlays();
-  const overlays =
-    enabled && adapter && overlaysOn && view && coin != null && view.coin === coin && view.read.overlays.length > 0
-      ? view.read.overlays
-      : null;
+  const off = useConfidenceOverlaysOff();
+  const source = enabled && adapter && view && coin != null && view.coin === coin ? view.read.overlays : null;
+  // The types the overlays menu has on. Memoised: the layout effect below
+  // keys on this array, so it must be the same one until something changes.
+  const overlays = useMemo(() => {
+    if (!source) return null;
+    const shown = visibleOverlays(source, off);
+    return shown.length > 0 ? shown : null;
+  }, [source, off]);
   /** Half of one score candle, in seconds: anchors sit at their candle's centre. */
   const halfCandleS = view ? TF_MS[view.tf] / 2000 : 0;
   /** The chart is on the score's own interval: anchors are its bar times. */

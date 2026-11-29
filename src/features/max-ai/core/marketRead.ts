@@ -350,7 +350,7 @@ export function readMarket(input: ReadInput): MarketRead {
     at,
     lastClose,
     atEntry,
-    overlays: buildOverlays({ detections: input.detections, lsobs, fib }),
+    overlays: buildOverlays({ detections: input.detections, lsobs, fib, levels }),
   };
 }
 

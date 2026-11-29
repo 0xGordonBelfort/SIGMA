@@ -1,99 +1,162 @@
 "use client";
-// The Max AI chips on the main chart's corner row (founder, 2026-11-28),
-// right after Liquidations:
-//   • OVERLAYS — a checkbox that shows or hides the patterns the Confidence
-//     score drew on the chart (standalone/ConfidenceOverlay.tsx). It never
-//     changes the score, and it is remembered per browser
-//     (confidence/store.ts).
-//   • The MICROSCOPE — a green icon whose panel says, in a few short
-//     sentences, what the model reads on the chart, from the patterns and the
-//     score (confidence/read.ts microscopeRead, used as it is). It opens on
-//     hover, on keyboard focus and on a tap (pinned), and closes on Escape, a
-//     press outside or blur: the Confidence wheel's pattern
+// The Max AI controls at the FAR RIGHT of the main chart's header (founder,
+// 2026-11-29), kept clear of the price scale and out of the way of the
+// chart's own chips on the left:
+//   • the OVERLAYS MENU — a dropdown box whose rows switch each type of the
+//     Confidence score's drawings on or off (confidence/overlayTypes.ts:
+//     Levels first, then Fibonacci, Sweep blocks, Patterns). Every type is on
+//     by default. The rows come from that list, so a new overlay type is one
+//     entry there and the header never changes. It never changes the score,
+//     and the choices are remembered per browser (confidence/store.ts). It is
+//     the chart-tools dropdown's own trigger, panel and rows (ChartTools), so
+//     the header stays one design; it opens toward the chart, from the right;
+//   • the MAGNIFIER — a green magnifying glass whose panel says, in a few
+//     short sentences, what the model reads on the chart, from the patterns
+//     and the score (confidence/read.ts microscopeRead, used as it is). It
+//     opens on hover, on keyboard focus and on a tap (pinned), and closes on
+//     Escape, a press outside or blur: the Confidence wheel's pattern
 //     (MaxAiAdvanced.tsx ConfidenceTip). The panel is drawn in a portal with
 //     fixed coordinates because the chart clips. Until a score is on screen
-//     for the market on the chart, it says so in one line.
-// Both are the corner row's own chips: the checkbox is the Liquidations
-// chip's (ChartTools' trigger and the same box), the microscope the pin
-// chip's square (ChartStage), so the row stays one design. Max AI only:
-// nothing is drawn while it is off.
+//     for the market on the chart, it says so in one line. It is the pin
+//     chip's square (ChartStage), last in the header.
+// Max AI only: nothing is drawn while it is off.
 //
 // This file must never: compute a read (microscopeRead does), change the
-// score, add a caption or helper line under a chip, or word anything as a
+// score, add a caption or helper line under a control, or word anything as a
 // call to trade.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Microscope } from "lucide-react";
+import { ChevronDown, Layers, Search } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
-import { setConfidenceOverlays, useConfidenceOverlays, useConfidenceView } from "@/features/max-ai/confidence/store";
+import { setConfidenceOverlayType, useConfidenceOverlaysOff, useConfidenceView } from "@/features/max-ai/confidence/store";
+import { OVERLAY_TYPES } from "@/features/max-ai/confidence/overlayTypes";
 import { microscopeRead } from "@/features/max-ai/confidence/read";
-import { CHART_TOOLS_FOCUS, chartToolsTriggerClass } from "@/features/max-ai/standalone/ChartTools";
+import {
+  CHART_TOOLS_FOCUS,
+  CHART_TOOLS_PANEL_CLASS,
+  chartToolsRowClass,
+  chartToolsTriggerClass,
+} from "@/features/max-ai/standalone/ChartTools";
 import { PIN_CHIP } from "@/features/max-ai/standalone/ChartStage";
 
-/** What the two chips add to the corner row, each with the 4px gap before
- *  it, until ChartStage has measured the row: the Overlays chip (the 12px
- *  box, a 6px gap and "Overlays" at 11px bold, 8px in on either side, about
- *  84px) and the microscope's 28px square. */
-export const CONFIDENCE_CHIPS_W = 4 + 84 + 4 + 28;
+/** What the controls take at the header's right end until ChartStage has
+ *  measured them: the overlays trigger (the chart-tools trigger: 8px in on
+ *  either side, two 13px icons and a 4px gap, a 1px border: 48px), a 4px
+ *  gap and the magnifier's 28px square. */
+export const CONFIDENCE_CHIPS_W = 48 + 4 + 28;
 
-/** A button filling its chip (LiquidationTools' PART). */
-const PART = cn("flex h-full items-center rounded-lg transition hover:text-white", CHART_TOOLS_FOCUS);
+/** The house green: the magnifier, the overlays icon while any is on, and the
+ *  menu rows' swatches. */
+const GREEN = "#4ade80";
 
 /** The panel: the Confidence wheel's, a little wider for sentences. */
 const TIP_WIDTH = 300;
 const TIP_GAP = 8;
 
-/** Lay it in ChartStage's corner row (`analysisControls`). `coin` is the
- *  market on the chart: a score run for another market is not read here. */
+/** Lay it in ChartStage's header (`analysisControls`, drawn at the right
+ *  end). `coin` is the market on the chart: a score run for another market is
+ *  not read here. */
 export function ConfidenceChartControls({ coin }: { coin: string | null }) {
   const { enabled } = useMaxAi();
   if (!enabled) return null;
   return (
     <div data-confidence-chips className="flex items-start gap-1">
-      <OverlaysChip />
-      <MicroscopeChip coin={coin} />
+      <OverlaysMenu />
+      <MagnifierChip coin={coin} />
     </div>
   );
 }
 
-/** The checkbox chip: the Liquidations chip's look, border kept transparent,
- *  with the box and its label in one button. */
-function OverlaysChip() {
-  const on = useConfidenceOverlays();
+/** The overlays dropdown: one row per overlay type, in OVERLAY_TYPES' order,
+ *  each on or off. The trigger's icon is green while any type is on. */
+function OverlaysMenu() {
+  const off = useConfidenceOverlaysOff();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const groupId = useId();
+  const shown = OVERLAY_TYPES.filter((t) => !off.has(t.key)).length;
+
+  // A press anywhere outside closes the menu, as the chart-tools one does —
+  // including a press on the candles, so a drag of the chart is never fought
+  // by a menu lying over it.
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+  }, [open]);
+
   return (
     <div
-      data-confidence-overlays={on ? "on" : "off"}
-      className={cn(chartToolsTriggerClass(false), "gap-0 border-transparent px-0 hover:border-transparent")}
+      ref={rootRef}
+      data-confidence-overlays={shown > 0 ? "on" : "off"}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !open) return;
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }}
     >
       <button
+        ref={triggerRef}
         type="button"
-        role="checkbox"
-        aria-checked={on}
-        aria-label="Show Max AI overlays on chart"
-        onClick={() => setConfidenceOverlays(!on)}
-        className={cn(PART, "gap-1.5 px-2")}
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        // Only while the menu exists: an id that points at nothing is worse
+        // than no reference.
+        aria-controls={open ? groupId : undefined}
+        aria-label={`Max AI overlays, ${shown} of ${OVERLAY_TYPES.length} shown`}
+        title="Overlays"
+        className={chartToolsTriggerClass(open)}
       >
-        <span
-          aria-hidden
-          className={cn(
-            "flex h-3 w-3 shrink-0 items-center justify-center rounded-[3px] border-[1.5px]",
-            on ? "border-[#4ade80] bg-[#4ade80] text-[#0e100e]" : "border-[#646c64] bg-transparent"
-          )}
-        >
-          {on && <Check size={9} strokeWidth={4} />}
-        </span>
-        <span className="text-[11px] font-bold">Overlays</span>
+        <Layers size={13} aria-hidden style={shown > 0 ? { color: GREEN } : undefined} />
+        <ChevronDown size={13} aria-hidden className={cn("transition-transform duration-150", open && "rotate-180")} />
       </button>
+      {open && (
+        // Opens from the right edge toward the chart: the trigger sits at the
+        // header's right end, by the price scale.
+        <div id={groupId} role="group" aria-label="Max AI overlays" className={cn(CHART_TOOLS_PANEL_CLASS, "left-auto right-0")}>
+          {OVERLAY_TYPES.map((t) => {
+            const on = !off.has(t.key);
+            return (
+              <button
+                key={t.key}
+                type="button"
+                aria-pressed={on}
+                data-overlay-type={t.key}
+                onClick={() => setConfidenceOverlayType(t.key, !on)}
+                className={chartToolsRowClass(on)}
+              >
+                {/* Filled when shown, hollow when not, as in the chart-tools
+                    menu: the shape and the word carry the state. */}
+                <span
+                  aria-hidden
+                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] border-[1.5px]"
+                  style={{ borderColor: GREEN, backgroundColor: on ? GREEN : "transparent" }}
+                />
+                <span className="flex-1 truncate text-left">{t.label}</span>
+                <span aria-hidden className={cn("shrink-0 text-[10px]", on ? "text-[#4ade80]" : "text-[#8b938b]")}>
+                  {on ? "On" : "Off"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
 
-/** The microscope and its panel. The panel's place is measured from the chip
+/** The magnifier and its panel. The panel's place is measured from the chip
  *  and kept inside the window: under the chip when it fits there, else over
  *  it, else on whichever side has more room with its own scroll. A press on
  *  the panel is swallowed, so it can never become a press on the chart. */
-function MicroscopeChip({ coin }: { coin: string | null }) {
+function MagnifierChip({ coin }: { coin: string | null }) {
   const view = useConfidenceView();
   const scored = view && coin != null && view.coin === coin ? view : null;
   const read = useMemo(
@@ -179,7 +242,7 @@ function MicroscopeChip({ coin }: { coin: string | null }) {
         title={open ? undefined : "Max AI read"}
         aria-expanded={open}
         aria-describedby={open ? panelId : undefined}
-        data-confidence-microscope={scored ? "read" : "none"}
+        data-confidence-magnifier={scored ? "read" : "none"}
         // Mouse only: a touch also fires an enter, and opening there would
         // make the click that follows close it again.
         onPointerEnter={(e) => {
@@ -207,7 +270,7 @@ function MicroscopeChip({ coin }: { coin: string | null }) {
           open ? "border-[#4ade80]/60 hover:border-[#4ade80]" : "border-[#232723] hover:border-[#3a403a]"
         )}
       >
-        <Microscope className="h-3.5 w-3.5" aria-hidden strokeWidth={2.25} />
+        <Search className="h-3.5 w-3.5" aria-hidden strokeWidth={2.25} />
       </button>
       {open &&
         createPortal(
@@ -215,7 +278,7 @@ function MicroscopeChip({ coin }: { coin: string | null }) {
             ref={panelRef}
             id={panelId}
             role="tooltip"
-            data-confidence-microscope-panel
+            data-confidence-magnifier-panel
             // Keeps focus on the chip while the panel is pressed or scrolled,
             // so the blur handler does not close it.
             onMouseDown={(e) => e.preventDefault()}

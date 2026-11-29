@@ -53,7 +53,7 @@ score         = round(50 + (trend half + flexible half) / 2) + divergence bonus,
 - **Every signal fully with the side** gives 100. Every signal fully against gives 0. An all-neutral read gives 50.
 - **No trend data** (too few candles) gives no score. The trend is half the score and is never left out.
 - **A flexible signal with no data** (prediction markets on an obscure coin, for example) gives its weight to the flexible signals that have data, inside their own half. The trend stays at exactly half.
-- **RSI divergence is an event, not a weight.** Present and on the trade's side, it adds a flat **+6** (`DIVERGENCE_BONUS`), less whatever the 100 cap absorbs. The wheel's panel and the microscope print the points it actually added. Absent, or against the trade, it adds nothing: it is never a deduction. The wheel's panel shows the event either way.
+- **RSI divergence is an event, not a weight.** Present and on the trade's side, it adds a flat **+6** (`DIVERGENCE_BONUS`), less whatever the 100 cap absorbs. The wheel's panel and the magnifier's read print the points it actually added. Absent, or against the trade, it adds nothing: it is never a deduction. The wheel's panel shows the event either way.
 - **MACD and raw RSI are gone.** MACD is gone from the score, from the main chart's tools menu and from the Signals card's chart. The RSI pane stays on both charts, so a divergence can be seen.
 - **The ticket's size, stop loss and take profit are not inputs.** They belong to the seven risk checks. The risk checks' own figure was renamed **"passed weight"**, so the two numbers can never be confused.
 
@@ -172,16 +172,21 @@ The pattern signal is the sum of three parts, held to ±1:
 ## 5. What the chart shows
 
 After the score has run, the main chart draws the overlays:
+- the higher-timeframe support and resistance the score reads, as solid lines across the chart in the market's colours, each named for its timeframe ("4H support");
 - LSOB zones as rectangles, with the stop dashed;
 - head and shoulders and cup and handle as connected lines;
 - double tops and bottoms as horizontal markers (the peaks and the neckline);
 - the Fibonacci levels as horizontal lines, with the entry zone emphasised.
 
-An **Overlays** checkbox at the top of the chart shows or hides them, independently of the score. It is remembered per browser.
+**The chart header** (founder, 2026-11-29). The Max AI controls sit at the header's far right, out of the way of the chart's own chips on the left (tools, Liquidations, the P&L):
+- an **overlays dropdown**, the same trigger, panel and rows as the chart-tools menu. It lists the overlay types in order: **Levels** (support and resistance), Fibonacci, Sweep blocks, Patterns. Each switches its drawings on or off, independently of the score.
+  - Every type is on by default. Only what a reader switched off is remembered (per browser), so a type added later starts on.
+  - The list is `confidence/overlayTypes.ts`: a new overlay type is a new drawing kind plus one entry there, and the header never changes. `KIND_TYPE` must name every drawing kind (TypeScript holds it to that).
+- the **magnifier** (a magnifying glass, the pin chip's 28px square), last in the header.
 
 On a chart of the score's own interval, every shape is anchored on the chart's own candles exactly, gaps or not (a quiet market skips intervals with no trade). On another interval, every anchor is placed by time at its score candle's centre, so shapes don't zigzag between bar centres and edges.
 
-A small green **microscope** at the top of the chart opens, on hover, a concise verbal breakdown of what the model thinks is happening (`confidence/read.ts`). Every sentence in it is one of the read's own facts, so the words can't disagree with the number. There is no model call: production has no Anthropic key, and a rule-based read is reproducible.
+The green **magnifier** opens, on hover, a concise verbal breakdown of what the model thinks is happening (`confidence/read.ts`). Every sentence in it is one of the read's own facts, so the words can't disagree with the number. There is no model call: production has no Anthropic key, and a rule-based read is reproducible.
 
 "Pass the active timeframe into the scoring prompt" is met by the timeframe being an input of the score and of the read. The headline and the trend line name it ("Confidence 73% for a long on the 1-hour chart.", "1-hour uptrend: …"). Every other sentence is a fact read on that timeframe; the Fear and Greed line names the higher timeframe its levels come from.
 

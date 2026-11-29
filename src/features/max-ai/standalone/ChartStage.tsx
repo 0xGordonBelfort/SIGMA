@@ -39,12 +39,15 @@
 // laid in the price pane where the detection overlay sits, before the fill
 // dots. It must stay a direct child of the pane: the layers there find the
 // pane through their parent. `analysisControls` is the chrome that goes with
-// it (Perps: the Overlays checkbox and the microscope), in the corner row
-// right after Liquidations and before the caller's extra. Like the triggers
-// it never shrinks, and its drawn width is part of the room key, so the
-// caller's chips fit again when it comes or goes. `analysisControlsWidth` is
-// its share of the kept-clear corner until the row is measured. A caller that
-// passes none of the four gets the chart exactly as before.
+// it (Perps: the overlays menu and the magnifier, founder 2026-11-29), at the
+// FAR RIGHT of the header, out of the way of the corner row: 8px in when the
+// header is a band of its own above the chart (`chartTop`), else clear of the
+// price scale, with the fill dots and liquidation labels keeping out of its
+// corner. It never shrinks; the corner row's cap leaves room for it, and its
+// drawn width is part of the room key, so the caller's chips fit again when
+// it comes or goes. `analysisControlsWidth` is its width until it is
+// measured. A caller that passes none of the four gets the chart exactly as
+// before.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle, CandlestickChart, Pin } from "lucide-react";
@@ -143,11 +146,10 @@ export function ChartStage({
    *  place and before the fill dots, handed the adapter. Whatever it returns
    *  is a direct child of the pane (no wrapper), in plot coordinates. */
   analysisOverlay?: (adapter: ChartAdapter | null) => ReactNode;
-  /** With `tools`: controls in the corner row, right after Liquidations and
-   *  before `cornerExtra`. They never shrink. */
+  /** With `tools`: controls at the far right of the header (see the header
+   *  comment). They never shrink. */
   analysisControls?: ReactNode;
-  /** The width `analysisControls` adds to the kept-clear corner, gap
-   *  included, until the row has been measured. */
+  /** The width `analysisControls` takes until it has been measured. */
   analysisControlsWidth?: number;
   /** With `tools`: how far down the stage the chart (plot and both axes)
    *  starts, so the corner row sits ABOVE it instead of over its top price
@@ -244,6 +246,12 @@ export function ChartStage({
       for (const c of Array.from(el.children)) ro.observe(c);
       const slot = slotRef.current;
       if (slot) for (const c of Array.from(slot.children)) ro.observe(c);
+      // The analysis controls sit apart, at the header's right end.
+      const controls = controlsRef.current;
+      if (controls) {
+        ro.observe(controls);
+        for (const c of Array.from(controls.children)) ro.observe(c);
+      }
     };
     watch();
     // Items come and go (the pin with the layer, a position's chips): the
@@ -253,14 +261,15 @@ export function ChartStage({
       measure();
     });
     mo?.observe(el, { childList: true, subtree: true });
+    if (controlsRef.current) mo?.observe(controlsRef.current, { childList: true, subtree: true });
     return () => {
       mo?.disconnect();
       ro.disconnect();
     };
   }, [hasRow, state]);
-  const dots = (avoid?: Rect[]) =>
+  const dots = (avoid?: Rect[], avoidRight?: { w: number; h: number } | null) =>
     (fills && fills.length > 0) || (orders && orders.length > 0) ? (
-      <FillDots adapter={adapter} bars={bars} fills={fills ?? NO_FILLS} orders={orders} unit={fillUnit} avoid={avoid} />
+      <FillDots adapter={adapter} bars={bars} fills={fills ?? NO_FILLS} orders={orders} unit={fillUnit} avoid={avoid} avoidRight={avoidRight} />
     ) : null;
 
   if (state === "loading")
@@ -317,10 +326,7 @@ export function ChartStage({
     // The row holds more than the tools trigger: Liquidations, the analysis
     // controls, the caller's extra, or any of them. Its kept-clear corner
     // grows with what it holds.
-    const extra =
-      (analysisControls ? analysisControlsWidth : 0) +
-      (cornerExtra ? cornerExtraWidth : 0) +
-      (pinShown ? PIN_CHIP_W : 0);
+    const extra = (cornerExtra ? cornerExtraWidth : 0) + (pinShown ? PIN_CHIP_W : 0);
     // What changes the caller's room without the stage resizing: the pin, and
     // the analysis controls' drawn width. With neither it is the key it
     // always was.
@@ -334,6 +340,17 @@ export function ChartStage({
         ? rowW + 8 + 4
         : (liquidations ? TOOLS_CORNER_WIDE_W : TOOLS_CORNER[0].w) + extra;
     const corner: Rect[] = cleared ? [] : [{ x: 0, y: 0, w: cornerW, h: 40 }];
+    // THE ANALYSIS CONTROLS, at the header's far right: 8px in over a header
+    // band of its own (nothing of the chart is under it), else clear of the
+    // price scale, with its corner kept clear on the plot (the plot's right
+    // edge is about where the price scale starts, ROW_RIGHT_ROOM − 8 in).
+    const controlsShown = !!analysisControls;
+    const controlsDrawnW = controlsShown ? (controlsW > 0 ? controlsW : analysisControlsWidth) : 0;
+    const controlsInset = cleared ? 8 : ROW_RIGHT_ROOM;
+    const rightCorner = !controlsShown || cleared || controlsDrawnW <= 0 ? null : { w: controlsDrawnW + 8 + 4, h: 40 };
+    // The corner row stops short of the controls (4px of air) as well as of
+    // the price scale.
+    const rowCap = controlsShown ? Math.max(ROW_RIGHT_ROOM, controlsInset + controlsDrawnW + 4 + 8) : ROW_RIGHT_ROOM;
     const chart = (
         <MaxChart
           bars={bars}
@@ -356,6 +373,7 @@ export function ChartStage({
                 unit={liquidations?.unit}
                 source={liquidations?.source}
                 cornerWidth={cornerW}
+                cornerRightWidth={rightCorner?.w ?? 0}
                 grid={liquidations?.grid ?? null}
               />
             ) : null
@@ -367,7 +385,7 @@ export function ChartStage({
             <>
               {detectionOverlay && <OverlayLayer adapter={adapter} compact={compact} />}
               {analysisOverlay?.(adapter)}
-              {dots(corner)}
+              {dots(corner, rightCorner)}
             </>
           }
         />
@@ -382,10 +400,10 @@ export function ChartStage({
           chart
         )}
         {/* One row in the corner: the tools extender, then Liquidations to its
-            right, then the analysis controls. The row is only as large as
-            what it holds; each menu drops from its own trigger. ChartTools
-            pins itself when it stands alone, so in the row it is told to
-            stand in the flow. */}
+            right, then the caller's extra. The row is only as large as what
+            it holds; each menu drops from its own trigger. ChartTools pins
+            itself when it stands alone, so in the row it is told to stand in
+            the flow. The analysis controls sit apart, at the far right. */}
         {liquidations || cornerExtra || analysisControls ? (
           // Capped short of the price scale: on a narrow chart the caller's
           // extra gives way (it is the row's only shrinking item; inside it
@@ -394,7 +412,7 @@ export function ChartStage({
           <div
             ref={rowRef}
             className="absolute left-2 top-2 z-10 flex items-start gap-1"
-            style={{ maxWidth: `calc(100% - ${ROW_RIGHT_ROOM}px)` }}
+            style={{ maxWidth: `calc(100% - ${rowCap}px)` }}
           >
             <ChartTools barCount={bars.length} className="relative left-0 top-0 z-auto shrink-0" />
             {liquidations && (
@@ -408,13 +426,6 @@ export function ChartStage({
                 perExchange={liquidations.perExchange}
                 className="shrink-0"
               />
-            )}
-            {/* Never shrinking, like the triggers. A wrapper the controls
-                left empty is not drawn, so it leaves no gap behind. */}
-            {analysisControls && (
-              <div ref={controlsRef} data-chart-corner-analysis className="flex shrink-0 items-start empty:hidden">
-                {analysisControls}
-              </div>
             )}
             {cornerExtra && (
               <ChartRowRoomContext.Provider value={roomKey}>
@@ -434,6 +445,17 @@ export function ChartStage({
           </div>
         ) : (
           <ChartTools barCount={bars.length} />
+        )}
+        {/* Never shrinking. A wrapper the controls left empty is not drawn. */}
+        {analysisControls && (
+          <div
+            ref={controlsRef}
+            data-chart-corner-analysis
+            className="absolute top-2 z-10 flex items-start empty:hidden"
+            style={{ right: controlsInset }}
+          >
+            {analysisControls}
+          </div>
         )}
         {children?.(adapter)}
       </>

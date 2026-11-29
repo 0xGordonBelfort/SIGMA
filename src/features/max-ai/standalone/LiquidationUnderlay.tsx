@@ -301,6 +301,7 @@ export function LiquidationUnderlay({
   unit = "usd",
   source = null,
   cornerWidth = 0,
+  cornerRightWidth = 0,
   grid = null,
 }: {
   adapter: ChartAdapter | null;
@@ -317,6 +318,10 @@ export function LiquidationUnderlay({
   /** Width of the controls in the plot's top-left corner (the two dropdown
    *  triggers). A label in their rows starts to their right. */
   cornerWidth?: number;
+  /** The same at the plot's top-right corner (chrome there, e.g. the
+   *  analysis controls when the header is not a band of its own): a label on
+   *  a top row ends before it. */
+  cornerRightWidth?: number;
   /** An outside map's grid on the chart's price axis: drawn as cells across
    *  time in place of the bands' fills. */
   grid?: ChartHeatGrid | null;
@@ -528,7 +533,8 @@ export function LiquidationUnderlay({
           let x = LABEL_LEFT;
           if (cornerWidth > 0 && y < CORNER_H) x = cornerWidth + LABEL_LEFT;
           else if (y + LABEL_H > height - MARK_CORNER.h) x = MARK_CORNER.w + LABEL_LEFT;
-          return x + w <= width ? x : null;
+          const limit = cornerRightWidth > 0 && y < CORNER_H ? width - cornerRightWidth : width;
+          return x + w <= limit ? x : null;
         };
         for (const { band, centre } of [...inView].sort((p, q) => q.band.usd - p.band.usd)) {
           const w = widths.get(band.id) ?? 0;
@@ -714,7 +720,7 @@ export function LiquidationUnderlay({
     // looked up when this effect starts.
     // `unit`: it changes every label's text, and so its width.
     // `grid` / `gridMode`: the cells are painted in this pass.
-  }, [adapter, bands, cornerWidth, pane, unit, grid, gridMode]);
+  }, [adapter, bands, cornerWidth, cornerRightWidth, pane, unit, grid, gridMode]);
 
   // The popover is placed in the commit that mounts it, beside its label, so
   // it is never seen at the plot's corner first. No frame is started for it.

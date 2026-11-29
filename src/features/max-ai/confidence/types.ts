@@ -256,6 +256,16 @@ export type ConfidenceOverlay =
       label: string;
       marks: { price: number; fromTime: number; toTime: number; label: string }[];
     }
+  /** The higher-timeframe support and resistance the score reads (levels.ts),
+   *  as horizontal lines across the chart, named for their timeframe. */
+  | {
+      kind: "levels";
+      id: string;
+      /** "4H", "1W": the timeframe the levels were found on. */
+      tf: string;
+      support: number | null;
+      resistance: number | null;
+    }
   /** Fibonacci levels: horizontal lines from the impulse's start to the
    *  chart's right edge, the entry zone's lines emphasised. */
   | {

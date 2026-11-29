@@ -1,19 +1,34 @@
 // What the chart draws once the Confidence score has run (founder,
 // 2026-11-28): liquidity sweep order blocks as rectangles, head and
 // shoulders (and cup and handle) as connected lines, double tops and bottoms
-// as horizontal markers, and the Fibonacci levels as horizontal lines. Pure:
+// as horizontal markers, and the Fibonacci levels as horizontal lines; and
+// (2026-11-29, the overlays menu's "Levels") the higher-timeframe support
+// and resistance the score reads, as two horizontal lines. Pure:
 // the detectors' results in, chart-agnostic shapes out (types.ts
 // ConfidenceOverlay); the chart's overlay layer maps them to pixels.
 import type { Detection } from "../types";
 import { KIND_LABEL } from "../copy";
-import type { ConfidenceOverlay, FibRead, LsobZone } from "./types";
+import { HTF_LABEL } from "./timeframes";
+import type { ConfidenceOverlay, FibRead, LevelsRead, LsobZone } from "./types";
 
 export function buildOverlays(input: {
   detections: Detection[] | null;
   lsobs: LsobZone[];
   fib: FibRead | null;
+  /** The score's higher-timeframe support and resistance. */
+  levels?: LevelsRead | null;
 }): ConfidenceOverlay[] {
   const out: ConfidenceOverlay[] = [];
+  const lv = input.levels;
+  if (lv && (lv.support || lv.resistance)) {
+    out.push({
+      kind: "levels",
+      id: `levels-${lv.tf}`,
+      tf: HTF_LABEL[lv.tf],
+      support: lv.support?.price ?? null,
+      resistance: lv.resistance?.price ?? null,
+    });
+  }
   for (const z of input.lsobs) {
     out.push({
       kind: "lsob",

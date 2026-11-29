@@ -54,6 +54,24 @@ const lsob = (over: Partial<Extract<ConfidenceOverlay, { kind: "lsob" }>> = {}):
   ...over,
 });
 
+// ── Levels (support and resistance) ────────────────────────────────────────
+{
+  const g = overlayGeometry([{ kind: "levels", id: "lv", tf: "4H", support: 80, resistance: 220 }], plot());
+  const sup = g.lines.find((l) => l.key === "lv:support");
+  const res = g.lines.find((l) => l.key === "lv:resistance");
+  check(
+    "levels: support and resistance run across the whole plot, solid, in the market's colours",
+    sup?.x1 === 0 && sup.x2 === W && sup.y === H - 80 && sup.dashed === false && res?.y === H - 220 && sup.color !== res.color,
+    { sup, res }
+  );
+  const texts = g.labels.map((l) => l.text);
+  check("levels: each is named for its timeframe ('4H support', '4H resistance')", texts.includes("4H support") && texts.includes("4H resistance"), texts);
+  const one = overlayGeometry([{ kind: "levels", id: "lv", tf: "1W", support: null, resistance: 220 }], plot());
+  check("levels: a side the score has no level for is not drawn", one.lines.length === 1 && one.lines[0].key === "lv:resistance", one.lines.map((l) => l.key));
+  const off = overlayGeometry([{ kind: "levels", id: "lv", tf: "4H", support: -50, resistance: 999 }], plot());
+  check("levels: a level off the plot is not drawn", off.lines.length === 0, off.lines.length);
+}
+
 // ── Sweep blocks ───────────────────────────────────────────────────────────
 {
   const g = overlayGeometry([lsob()], plot());

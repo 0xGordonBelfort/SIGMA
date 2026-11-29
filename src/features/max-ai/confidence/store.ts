@@ -6,9 +6,12 @@
 //   • The VIEW: the coin, timeframe and side the score was run for, the read
 //     and the score. Published by the ticket's top row while a score is on
 //     screen; cleared when it is not (size cleared, Max AI off, market switch).
-//   • The OVERLAYS SWITCH: the checkbox at the top of the chart. It shows or
-//     hides the drawn patterns independently of the score (it never changes
-//     the score), and is remembered per browser.
+//   • The OVERLAYS MENU's choices: which overlay types (overlayTypes.ts) the
+//     reader switched OFF in the dropdown at the top of the chart. Every type
+//     is on by default, and a type added later starts on, because only what
+//     was switched off is stored. They show or hide the drawings
+//     independently of the score (never changing it), remembered per
+//     browser.
 import { useSyncExternalStore } from "react";
 import type { Confidence, MarketRead } from "../core/marketRead";
 import type { ConfidenceTf } from "./timeframes";
@@ -43,26 +46,45 @@ export function useConfidenceView(): ConfidenceView | null {
   return useSyncExternalStore(subscribeView, readView, viewOnServer);
 }
 
-export const OVERLAYS_KEY = "sigma:perps:confidence-overlays";
-let overlaysOn: boolean | null = null;
+/** The overlay types a reader switched off, as a JSON list. (The older
+ *  "sigma:perps:confidence-overlays" on/off key is no longer read: the menu
+ *  starts with every overlay on, as the founder set it.) */
+export const OVERLAYS_OFF_KEY = "sigma:perps:confidence-overlays-off";
+const NONE_OFF: ReadonlySet<string> = new Set();
+let overlaysOff: ReadonlySet<string> | null = null;
 const overlayListeners = new Set<() => void>();
 
-function readOverlays(): boolean {
-  if (overlaysOn === null) {
-    try {
-      // On unless the reader switched them off.
-      overlaysOn = window.localStorage.getItem(OVERLAYS_KEY) !== "0";
-    } catch {
-      overlaysOn = true;
-    }
+function parseOff(raw: string | null): ReadonlySet<string> {
+  if (!raw) return NONE_OFF;
+  try {
+    const list: unknown = JSON.parse(raw);
+    return Array.isArray(list) ? new Set(list.filter((x): x is string => typeof x === "string").slice(0, 32)) : NONE_OFF;
+  } catch {
+    return NONE_OFF;
   }
-  return overlaysOn;
 }
 
-export function setConfidenceOverlays(on: boolean): void {
-  overlaysOn = on;
+function readOverlaysOff(): ReadonlySet<string> {
+  if (overlaysOff === null) {
+    try {
+      overlaysOff = parseOff(window.localStorage.getItem(OVERLAYS_OFF_KEY));
+    } catch {
+      overlaysOff = NONE_OFF;
+    }
+  }
+  return overlaysOff;
+}
+
+/** Switches one overlay type on or off. */
+export function setConfidenceOverlayType(type: string, on: boolean): void {
+  const cur = readOverlaysOff();
+  if (cur.has(type) === !on) return;
+  const next = new Set(cur);
+  if (on) next.delete(type);
+  else next.add(type);
+  overlaysOff = next;
   try {
-    window.localStorage.setItem(OVERLAYS_KEY, on ? "1" : "0");
+    window.localStorage.setItem(OVERLAYS_OFF_KEY, JSON.stringify([...next]));
   } catch {
     /* storage blocked: kept in memory for this page */
   }
@@ -72,8 +94,8 @@ export function setConfidenceOverlays(on: boolean): void {
 const subscribeOverlays = (l: () => void) => {
   overlayListeners.add(l);
   const onStorage = (e: StorageEvent) => {
-    if (e.key !== OVERLAYS_KEY) return;
-    overlaysOn = e.newValue !== "0";
+    if (e.key !== OVERLAYS_OFF_KEY) return;
+    overlaysOff = parseOff(e.newValue);
     l();
   };
   window.addEventListener("storage", onStorage);
@@ -82,9 +104,10 @@ const subscribeOverlays = (l: () => void) => {
     window.removeEventListener("storage", onStorage);
   };
 };
-const overlaysOnServer = () => true;
+const overlaysOffOnServer = () => NONE_OFF;
 
-/** The chart's overlays checkbox. */
-export function useConfidenceOverlays(): boolean {
-  return useSyncExternalStore(subscribeOverlays, readOverlays, overlaysOnServer);
+/** The overlay types switched off in the chart's overlays menu (the same Set
+ *  until it changes). Empty: every overlay on. */
+export function useConfidenceOverlaysOff(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribeOverlays, readOverlaysOff, overlaysOffOnServer);
 }
