@@ -7,18 +7,14 @@
 // (05:28 UTC), untouched; anything built from it with `edit(...)` or
 // `fg(...)` is synthetic and must never reach the UI.
 //
-// The last block compares today's readMarket against the file as it was
-// before the seventh signal. That needs a copy of the old module, which is
-// not kept in the tree:
-//   git show HEAD:src/features/max-ai/core/marketRead.ts \
-//     | sed "s#from \"\.\./#from \"$PWD/src/features/max-ai/#; s#from \"\./#from \"$PWD/src/features/max-ai/core/#" \
-//     > /tmp/marketRead.head.ts
-//   MARKET_READ_SNAPSHOT=/tmp/marketRead.head.ts npx tsx src/features/max-ai/macro/fearGreed.check.ts
-// (HEAD must still be the commit before this change.) Without the variable
-// that one comparison is reported as SKIP and the rest still runs.
+// The signal's own rules — the V-shaped contrarian pull and the trend and
+// higher-timeframe support / resistance it is read against (founder's
+// Confidence pass, 2026-11-28) — are pinned in
+// src/features/max-ai/confidence/confidence.check.ts. This file checks the
+// reader, and that its reading reaches the read.
 import { createRequire } from "node:module";
-import type { FearGreed, PredictionFeed } from "../core/analysisTypes";
-import { READ_DEFINITION, READ_WEIGHTS, readFearGreedSignal, readMarket } from "../core/marketRead";
+import type { FearGreed } from "../core/analysisTypes";
+import { READ_DEFINITION, readMarket } from "../core/marketRead";
 import type { Bar } from "../types";
 
 // fearGreed.ts imports "server-only", which throws when loaded outside
@@ -146,7 +142,7 @@ async function main() {
     check(`failure: ${name} is null plus one error line and does not throw`, !threw && r?.reading === null && r.errors.length === 1, threw ? "THREW" : (r?.errors[0] ?? "no error line"));
   }
 
-  // ── The market read's Fear and Greed signal ───────────────────────────
+  // ── The reading reaches the read ──────────────────────────────────────
   // Synthetic bars and synthetic readings from here on.
   const bars: Bar[] = Array.from({ length: 80 }, (_, i) => {
     const close = 100 + i * 0.4 + Math.sin(i / 3) * 2;
@@ -154,115 +150,26 @@ async function main() {
   });
   const fg = (value: number, label: string): FearGreed => ({ value, label, previous: null, asOf: NOW, source: "Alternative.me" });
   const base = { bars, liquidation: null, detections: null };
-
-  const entries = Object.entries(READ_WEIGHTS) as [string, number][];
-  const sum = entries.reduce((s, [, w]) => s + w, 0);
-  check("weights: the seven sum to 100", entries.length === 7 && sum === 100, JSON.stringify(READ_WEIGHTS));
-  check("weights: liquidation is strictly the largest", entries.every(([k, w]) => k === "liquidation" || w < READ_WEIGHTS.liquidation), `liquidation ${READ_WEIGHTS.liquidation}`);
+  const without = readMarket(base);
+  const row = without.factors.find((f) => f.key === "feargreed");
+  check("omitted: without the index the signal has no data", row?.strength === null && row.lean === null && row.detail === "Fear and Greed is not connected on this surface.", `${row?.strength} — ${row?.detail}`);
+  check("tag: credited to its publisher and not marked as an estimate", row?.source === "via Alternative.me" && row.estimated === undefined && row.label === "Fear and Greed", `${row?.source}`);
+  const neutral = readMarket({ ...base, fearGreed: fg(50, "Neutral") }).factors.find((f) => f.key === "feargreed");
+  check("neutral: 50 contributes nothing (strength 0, not no data)", neutral?.strength === 0 && /Fear and Greed is 50 \(Neutral\)/.test(neutral.detail), `${neutral?.strength} — ${neutral?.detail}`);
+  const recorded = parseFearGreed(FIXTURE, NOW);
+  const fromFixture = readMarket({ ...base, fearGreed: recorded.reading }).factors.find((f) => f.key === "feargreed");
   check(
-    "weights: Fear and Greed is strictly second",
-    READ_WEIGHTS.feargreed < READ_WEIGHTS.liquidation && entries.every(([k, w]) => k === "liquidation" || k === "feargreed" || w < READ_WEIGHTS.feargreed),
-    `feargreed ${READ_WEIGHTS.feargreed}`
+    "fixture: the recorded reading reaches the read with its number in the sentence",
+    recorded.reading !== null && fromFixture?.strength != null && fromFixture.detail.includes(`Fear and Greed is ${Math.round(recorded.reading.value)}`),
+    `${fromFixture?.strength} — ${fromFixture?.detail}`
   );
+  const outOfRange = readMarket({ ...base, fearGreed: fg(140, "?") }).factors.find((f) => f.key === "feargreed");
+  check("range: a value outside 0–100 is no data", outOfRange?.strength === null, `${outOfRange?.strength}`);
   check(
-    "weights: the stated figures",
-    JSON.stringify(READ_WEIGHTS) === JSON.stringify({ liquidation: 30, feargreed: 20, trend: 15, macd: 10, pattern: 10, sentiment: 10, rsi: 5 }),
-    JSON.stringify(READ_WEIGHTS)
-  );
-  check(
-    "definition: lists the seven weights and says what it is not",
-    ["Seven", "liquidation levels 30", "Fear and Greed 20", "trend 15", "MACD 10", "chart pattern 10", "prediction markets 10", "RSI 5", "design choice", "contrarian", "fear leans up", "greed leans down", "current conditions", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
+    "definition: says what the read is and is not",
+    ["half the read", "Fear and Greed", "design choice", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
     READ_DEFINITION
   );
-
-  const without = readMarket(base);
-  const order = without.factors.map((f) => f.key).join(",");
-  check(
-    "order: seven factors, by weight descending, weights from READ_WEIGHTS",
-    order === "liquidation,feargreed,trend,macd,pattern,sentiment,rsi" &&
-      without.factors.every((f, i, all) => f.weight === READ_WEIGHTS[f.key] && (i === 0 || all[i - 1].weight >= f.weight)),
-    without.factors.map((f) => `${f.key} ${f.weight}`).join(", ")
-  );
-  const signalOf = (v: FearGreed | null | undefined) => readMarket({ ...base, fearGreed: v }).factors.find((f) => f.key === "feargreed");
-  const row = without.factors.find((f) => f.key === "feargreed");
-  check("omitted: without the index the signal has no data", row?.lean === null && row.detail === "Fear and Greed is not connected on this surface.", `${row?.lean} — ${row?.detail}`);
-  check("omitted: null is the same", signalOf(null)?.lean === null && signalOf(null)?.detail === row?.detail, `${signalOf(null)?.lean}`);
-  check("tag: credited to its publisher and not marked as an estimate", row?.source === "via Alternative.me" && row.estimated === undefined && row.label === "Fear and Greed", `${row?.source}`);
-
-  const cases: [number, string, string, string][] = [
-    // Read AGAINST the crowd: fear leans up, greed leans down, and the
-    // sentence says so whenever it leans. 24/25, 44/45, 55/56 and 75/76 are
-    // the edges of the stretched and the neutral bands.
-    [12, "Extreme Fear", "up", "Fear and Greed is 12 (Extreme Fear), historically stretched. Read against the crowd: leans up."],
-    [24, "Extreme Fear", "up", "Fear and Greed is 24 (Extreme Fear), historically stretched. Read against the crowd: leans up."],
-    [25, "Extreme Fear", "up", "Fear and Greed is 25 (Extreme Fear), historically stretched. Read against the crowd: leans up."],
-    [26, "Fear", "up", "Fear and Greed is 26 (Fear). Read against the crowd: leans up."],
-    [44, "Fear", "up", "Fear and Greed is 44 (Fear). Read against the crowd: leans up."],
-    [45, "Fear", "neutral", "Fear and Greed is 45 (Fear)."],
-    [50, "Neutral", "neutral", "Fear and Greed is 50 (Neutral)."],
-    [55, "Greed", "neutral", "Fear and Greed is 55 (Greed)."],
-    [56, "Greed", "down", "Fear and Greed is 56 (Greed). Read against the crowd: leans down."],
-    [61, "Greed", "down", "Fear and Greed is 61 (Greed). Read against the crowd: leans down."],
-    [74, "Greed", "down", "Fear and Greed is 74 (Greed). Read against the crowd: leans down."],
-    [75, "Extreme Greed", "down", "Fear and Greed is 75 (Extreme Greed), historically stretched. Read against the crowd: leans down."],
-    [76, "Extreme Greed", "down", "Fear and Greed is 76 (Extreme Greed), historically stretched. Read against the crowd: leans down."],
-  ];
-  for (const [value, label, lean, detail] of cases) {
-    const f = signalOf(fg(value, label));
-    check(`lean: ${value} leans ${lean}`, f?.lean === lean && f.detail === detail, `${f?.lean} — ${f?.detail}`);
-  }
-  // A caller that hands in a fraction: the lean and the sentence use the
-  // same rounded number.
-  const lo = readFearGreedSignal(fg(44.6, "Fear"));
-  const hi = readFearGreedSignal(fg(55.4, "Greed"));
-  check("lean: 44.6 and 55.4 read as 45 and 55, neutral in both lean and text", lo.lean === "neutral" && /is 45 /.test(lo.detail) && hi.lean === "neutral" && /is 55 /.test(hi.detail), `${lo.lean} — ${lo.detail} / ${hi.lean} — ${hi.detail}`);
-  const outOfRange = readFearGreedSignal(fg(140, "?"));
-  const notNumber = readFearGreedSignal(fg(Number.NaN, "?"));
-  check("lean: a value outside 0–100 or not a number is no data", outOfRange.lean === null && notNumber.lean === null, `${outOfRange.lean} / ${notNumber.lean}`);
-
-  const greedy = readMarket({ ...base, fearGreed: fg(61, "Greed") });
-  check("coverage: the signal adds its 20 only when it has data", greedy.coverage === without.coverage + 20, `${without.coverage} → ${greedy.coverage}`);
-  const six = (r: ReturnType<typeof readMarket>) => JSON.stringify(r.factors.filter((f) => f.key !== "feargreed"));
-  check(
-    "unchanged: the other six signals are identical with, without and with a null index",
-    six(without) === six(greedy) && six(without) === six(readMarket({ ...base, fearGreed: null })),
-    without.factors.filter((f) => f.key !== "feargreed").map((f) => `${f.key} ${f.lean}`).join(", ")
-  );
-  // Contrarian: against a rising chart a GREEDY index pulls the read down,
-  // and a fearful one agrees with the chart, so it cannot lower it.
-  const fearful = readMarket({ ...base, fearGreed: fg(23, "Extreme Fear") });
-  check("score: a greedy index pulls a rising chart's read down and a fearful one does not", greedy.score < without.score && fearful.score >= without.score, `${without.score} → ${greedy.score} (greed), ${fearful.score} (fear)`);
-
-  // ── Against the module as it was before this signal ───────────────────
-  const snapshotPath = process.env.MARKET_READ_SNAPSHOT;
-  if (!snapshotPath) {
-    console.log("SKIP  before/after: MARKET_READ_SNAPSHOT is not set (see the header) — not compared");
-  } else {
-    const old = load(snapshotPath) as { readMarket: (i: Parameters<typeof readMarket>[0]) => { factors: { key: string; lean: string | null; detail: string; label: string }[] } };
-    const feed: PredictionFeed = {
-      asOf: NOW,
-      note: "synthetic",
-      markets: [{ id: "x", question: "Fed Decision in December?", outcome: "25 bps decrease", probability: 0.5, changePts24h: 4, history: [], volume24hUsd: 1_000_000, endsAt: null, topic: "fed", lean: "up", leanRule: "Synthetic rule.", url: "https://polymarket.com/event/x" }],
-    };
-    const inputs: [string, Parameters<typeof readMarket>[0]][] = [
-      ["80 bars", base],
-      ["80 bars with predictions", { ...base, predictions: feed }],
-      ["10 bars", { ...base, bars: bars.slice(0, 10) }],
-      ["no bars", { ...base, bars: [] }],
-      ["falling bars, no patterns found", { ...base, bars: bars.map((b, i) => ({ ...b, close: 200 - i })), detections: [] }],
-    ];
-    const pick = (fs: { key: string; lean: string | null; detail: string; label: string }[]) =>
-      JSON.stringify(fs.filter((f) => f.key !== "feargreed").map((f) => [f.key, f.label, f.lean, f.detail]).sort());
-    for (const [name, input] of inputs) {
-      const before = old.readMarket(input).factors;
-      const after = readMarket(input).factors;
-      check(
-        `before/after (${name}): the six earlier signals keep their label, lean and detail when fearGreed is omitted`,
-        before.length === 6 && after.length === 7 && pick(before) === pick(after),
-        after.filter((f) => f.key !== "feargreed").map((f) => `${f.key} ${f.lean}`).join(", ")
-      );
-    }
-  }
 
   console.log(failed === 0 ? "\nAll checks passed." : `\n${failed} check(s) FAILED.`);
   if (failed > 0) process.exit(1);

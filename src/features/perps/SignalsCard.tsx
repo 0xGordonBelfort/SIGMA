@@ -7,7 +7,7 @@
 // show/hide button, never inside it, so pressing it cannot collapse the card.
 // BODY: whatever the tab hands in through `area`, which is given this card's
 // pattern readout to place (the tab's order, founder 2026-11-21: the
-// confluence chart, the liquidation levels, the prediction markets, then
+// analysis chart, the liquidation levels, the prediction markets, then
 // one-line dropdown rows closed by default — signal metrics, patterns,
 // scheduled catalysts — then the checks line and the market analysis). The readout is
 // handed over BARE: the tab puts it in its own "Patterns" row. Without an

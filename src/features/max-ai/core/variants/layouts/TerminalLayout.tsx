@@ -18,7 +18,7 @@ import type { CardLayoutProps } from "../layoutTypes";
 import {
   CardFooter,
   CheckIcon,
-  ConfidenceTip,
+  PassedWeightTip,
   SoftWarnings,
   itemColor,
   statusWord,
@@ -198,16 +198,16 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
 
   return (
     <div className="min-w-0">
-      {/* STATUS LINE: verdict · confidence · reward-to-risk · market lean. */}
+      {/* STATUS LINE: verdict · passed weight · reward-to-risk · market lean. */}
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
         <VerdictBadge result={result} />
         {/* No "wtd" tag here: the caption under the hairline carries the full
             words, and the line has to hold four figures at 280px. */}
-        <ConfidenceTip result={result} className="rounded" tipClassName="-left-[60px] max-w-[calc(100vw-24px)]">
+        <PassedWeightTip result={result} className="rounded" tipClassName="-left-[60px] max-w-[calc(100vw-24px)]">
           <span className="text-[13px] font-extrabold tabular-nums text-white underline decoration-[#646c64] decoration-dotted underline-offset-2">
-            {result.confidence}%
+            {result.passedWeight}%
           </span>
-        </ConfidenceTip>
+        </PassedWeightTip>
         <span className="inline-flex items-baseline gap-1">
           <span className="text-[9px] font-bold uppercase tracking-wide text-[#8b938b]">
             <span aria-hidden>R:R</span>
@@ -224,11 +224,11 @@ export function TerminalLayout({ result, compact, chart, analysis }: CardLayoutP
         </span>
         {read && <LeanChip read={read} />}
       </div>
-      {/* The confidence as a hairline: green only on PASS. */}
+      {/* The passed weight as a hairline: green only on PASS. */}
       <div className="mt-1.5 h-0.5 overflow-hidden rounded-full bg-[#232723]" aria-hidden>
         <span
           className="block h-full rounded-full transition-[width] duration-300 ease-out"
-          style={{ width: `${result.confidence}%`, background: verdictColor(result) }}
+          style={{ width: `${result.passedWeight}%`, background: verdictColor(result) }}
         />
       </div>
       {/* Captions, short enough to stay one row each at 280px: the left one

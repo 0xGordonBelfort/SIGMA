@@ -12,7 +12,7 @@ import {
   parseBook,
   type MainnetMarketContext,
   type Book,
-  type Interval,
+  type CandleInterval,
   type PerpMarket,
   type RawBook,
   type RawCandle,
@@ -134,6 +134,15 @@ interface MainnetContextRead {
   failed: boolean;
 }
 const MAINNET_POLL_MS = 5000;
+/** A read still unanswered by then is abandoned (a hung request never
+ *  freezes the poll); a slow one that lands before it still counts. */
+const MAINNET_TIMEOUT_MS = 25_000;
+/** The FIRST read's say: with no figures in hand by then, the read is marked
+ *  failed — so the liquidation estimates waiting for the real open interest
+ *  fall back to the market's own before the wheel's 8 s loader cap
+ *  (MaxAiAdvanced LOADER_MAX_MS) — while the request itself runs on to
+ *  MAINNET_TIMEOUT_MS, and its figures are used when they land. */
+const MAINNET_FIRST_READ_MS = 7_000;
 const NO_MAINNET_READ: MainnetContextRead = { byCoin: null, fetchedAt: null, failed: false };
 
 // One poller per venue ("" = the main venue; "xyz" for xyz:NVDA and the
@@ -161,13 +170,28 @@ function startMainnetPoll(dex: string, v: VenuePoll) {
   const ctl = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const load = async () => {
+    // One request, ended by the poll stopping or by the timeout.
+    const req = new AbortController();
+    const end = () => req.abort();
+    ctl.signal.addEventListener("abort", end);
+    const killer = setTimeout(end, MAINNET_TIMEOUT_MS);
+    const firstCut =
+      v.read.fetchedAt === null
+        ? setTimeout(() => {
+            if (!ctl.signal.aborted && v.read.fetchedAt === null && !v.read.failed) publishMainnetRead(v, { ...v.read, failed: true });
+          }, MAINNET_FIRST_READ_MS)
+        : undefined;
     try {
-      const byCoin = await fetchMainnetMarketContext(ctl.signal, dex);
+      const byCoin = await fetchMainnetMarketContext(req.signal, dex);
       if (ctl.signal.aborted) return;
       publishMainnetRead(v, { byCoin, fetchedAt: Date.now(), failed: false });
     } catch {
       if (ctl.signal.aborted) return;
       publishMainnetRead(v, { ...v.read, failed: true });
+    } finally {
+      clearTimeout(killer);
+      if (firstCut !== undefined) clearTimeout(firstCut);
+      ctl.signal.removeEventListener("abort", end);
     }
     if (!ctl.signal.aborted) timer = setTimeout(load, MAINNET_POLL_MS);
   };
@@ -207,7 +231,9 @@ export function useMainnetMarketContext(coin: string | null) {
   const read = useSyncExternalStore(subscribeVenue, readVenue, mainnetReadOnServer);
   const stale = useContextStale(read.fetchedAt, read.failed);
   const ctx = coin && read.byCoin ? (read.byCoin.get(coin) ?? null) : null;
-  return { ctx, stale, fetchedAt: read.fetchedAt };
+  // `pending`: the venue's first read has not answered yet (neither figures
+  // nor a failure), so whether mainnet lists the coin is not known.
+  return { ctx, stale, fetchedAt: read.fetchedAt, pending: read.fetchedAt === null && !read.failed };
 }
 
 // ── The whole universe, for the market list and search (read-only) ─────────
@@ -261,47 +287,86 @@ export function usePerpUniverse() {
 
 const EMPTY_BARS: Bar[] = [];
 
-export function useCandles(coin: string | null, interval: Interval) {
+/** A failed candle read is tried again on its own: this many times, this far
+ *  apart, with the feed still "loading" (a read that recovers never flashes
+ *  an error in between; the info endpoint does fail transiently). With the
+ *  endpoint answering promptly, both tries land inside the wheel's 8 s
+ *  loader cap (MaxAiAdvanced LOADER_MAX_MS)… */
+const CANDLE_RETRIES = 2;
+const CANDLE_RETRY_MS = 3000;
+/** …then the feed reports "error" (the chart's error card and Retry) and
+ *  keeps trying behind it, further apart each time up to the last step: a
+ *  feed that only the score reads has no Retry button anyone can see, so it
+ *  must recover by itself once the endpoint answers again. */
+const CANDLE_SLOW_RETRY_MS = [15_000, 30_000, 60_000];
+
+export function useCandles(coin: string | null, interval: CandleInterval, count = 240) {
   const [bars, setBars] = useState<Bar[]>([]);
   // Which market and timeframe `bars` belongs to. The effect below clears the
   // array, but only AFTER the first render of a switch — without this tag
   // that render would pair the new market with the previous one's candles.
   const [tag, setTag] = useState<string | null>(null);
   const [state, setState] = useState<LoadState>("loading");
+  // Bumped by the caller's Retry: a fresh read with a fresh retry budget.
   const [nonce, setNonce] = useState(0);
   const want = coin ? `${coin}:${interval}` : null;
   useEffect(() => {
-    if (!coin) return;
+    // Switched off (a feed the caller does not need right now): forget what
+    // it held, so switching it back on can never hand out those candles as
+    // current before the new read lands.
+    if (!coin) {
+      setTag(null);
+      return;
+    }
+    const key = `${coin}:${interval}`;
     const ctl = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let off = () => {};
+    let quick = CANDLE_RETRIES;
+    let slow = 0;
     setState("loading");
     setBars([]);
-    setTag(`${coin}:${interval}`);
-    let off = () => {};
-    fetchCandles(coin, interval, 240, ctl.signal)
-      .then((snapshot) => {
-        setBars(snapshot);
-        setState("ready");
-        off = subscribe({ type: "candle", coin, interval }, (data) => {
-          const bar = candleToBar(data as RawCandle);
-          if (!Number.isFinite(bar.close)) return;
-          setBars((cur) => {
-            const last = cur[cur.length - 1];
-            if (!last || bar.time > last.time) return [...cur, bar];
-            if (bar.time === last.time) return [...cur.slice(0, -1), bar];
-            return cur;
+    setTag(key);
+    const attempt = () => {
+      fetchCandles(coin, interval, count, ctl.signal)
+        .then((snapshot) => {
+          if (ctl.signal.aborted) return;
+          setBars(snapshot);
+          setState("ready");
+          off = subscribe({ type: "candle", coin, interval }, (data) => {
+            const bar = candleToBar(data as RawCandle);
+            if (!Number.isFinite(bar.close)) return;
+            setBars((cur) => {
+              const last = cur[cur.length - 1];
+              if (!last || bar.time > last.time) return [...cur, bar];
+              if (bar.time === last.time) return [...cur.slice(0, -1), bar];
+              return cur;
+            });
           });
+        })
+        .catch(() => {
+          if (ctl.signal.aborted) return;
+          if (quick > 0) {
+            quick -= 1;
+            timer = setTimeout(attempt, CANDLE_RETRY_MS);
+            return;
+          }
+          setState("error");
+          timer = setTimeout(attempt, CANDLE_SLOW_RETRY_MS[Math.min(slow, CANDLE_SLOW_RETRY_MS.length - 1)]);
+          slow += 1;
         });
-      })
-      .catch(() => {
-        if (!ctl.signal.aborted) setState("error");
-      });
+    };
+    attempt();
     return () => {
       ctl.abort();
+      if (timer !== undefined) clearTimeout(timer);
       off();
     };
-  }, [coin, interval, nonce]);
+  }, [coin, interval, count, nonce]);
   const retry = useCallback(() => setNonce((n) => n + 1), []);
-  const current = tag === want;
+  // A switched-off feed is never current: it returns no candles and
+  // "loading", never the last activation's candles as if they were live.
+  const current = want !== null && tag === want;
   return { bars: current ? bars : EMPTY_BARS, state: current ? state : ("loading" as LoadState), retry };
 }
 

@@ -17,7 +17,7 @@ import type { CardLayoutProps } from "../layoutTypes";
 import {
   CardFooter,
   CheckIcon,
-  ConfidenceTip,
+  PassedWeightTip,
   RatioFigure,
   Ring,
   SoftWarnings,
@@ -71,14 +71,14 @@ function VerdictStrip({ result, compact }: { result: CheckResult; compact: boole
   return (
     <div className={cn(WELL, "sticky top-0 z-10 bg-[#0e100e]", compact ? "p-2" : "p-2.5")}>
       <div className="flex items-start gap-2">
-        <ConfidenceTip result={result} className="rounded-full">
+        <PassedWeightTip result={result} className="rounded-full">
           <Ring
             result={result}
             size={compact ? 38 : 44}
             stroke={4}
             textClassName={compact ? "text-[10px]" : "text-[11px]"}
           />
-        </ConfidenceTip>
+        </PassedWeightTip>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center justify-between gap-x-1 gap-y-1">
             <Badge result={result} />

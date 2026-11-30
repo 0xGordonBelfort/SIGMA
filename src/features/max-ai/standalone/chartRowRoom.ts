@@ -11,3 +11,15 @@ export const ChartRowRoomContext = createContext<string>("");
 export function useChartRowRoom(): string {
   return useContext(ChartRowRoomContext);
 }
+
+// The corner row's FIT: the one factor ChartStage draws the corner row and the
+// analysis controls at when the chart is too narrow for them side by side
+// (1 = as designed). Their menus are drawn at it too. A menu that places
+// itself in the stage from drawn sizes (LiquidationTools, the magnifier's
+// read) places itself again when it changes: a window's 'resize' event comes
+// before the new fit does.
+export const ChartFitContext = createContext<number>(1);
+
+export function useChartFit(): number {
+  return useContext(ChartFitContext);
+}

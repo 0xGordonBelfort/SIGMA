@@ -480,6 +480,7 @@ export function FillDots({
   orders = NO_ORDERS,
   unit,
   avoid,
+  avoidRight,
 }: {
   adapter: ChartAdapter | null;
   /** The candles on the chart: a fill is placed on the one that contains it. */
@@ -491,6 +492,9 @@ export function FillDots({
   unit?: string;
   /** Rectangles in the pane's pixels a dot must not cover. */
   avoid?: readonly Rect[];
+  /** A box at the plot's top-right corner a dot must not cover (`w` wide,
+   *  `h` tall, measured from the plot's right edge). */
+  avoidRight?: { w: number; h: number } | null;
 }) {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const tipId = useId();
@@ -533,6 +537,8 @@ export function FillDots({
   );
   const orderByKey = useMemo(() => new Map(drawnOrders.map((s) => [s.key, s])), [drawnOrders]);
   const avoidKey = (avoid ?? []).map((r) => `${r.x},${r.y},${r.w},${r.h}`).join(";");
+  const rightW = avoidRight?.w ?? 0;
+  const rightH = avoidRight?.h ?? 0;
 
   const measure = useCallback(() => {
     const layer = layerRef.current;
@@ -560,6 +566,7 @@ export function FillDots({
         })
       : [];
     if (logo) obstacles.push(logo);
+    if (rightW > 0 && rightH > 0) obstacles.push({ x: width - rightW, y: 0, w: rightW, h: rightH });
     const linePrice = new Map<string, number>();
     for (const s of drawnOrders) {
       const y = adapter.priceToY(s.order.price);
@@ -583,7 +590,7 @@ export function FillDots({
         ? prev
         : { w: layer.clientWidth, h: height, layerH: layer.clientHeight, plotW: width }
     );
-  }, [adapter, snapped, drawnOrders, avoidKey]);
+  }, [adapter, snapped, drawnOrders, avoidKey, rightW, rightH]);
 
   // One measure per frame however many notifications arrive in it.
   const raf = useRef(0);

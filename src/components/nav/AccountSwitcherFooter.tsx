@@ -185,7 +185,7 @@ export interface AccountSwitcherFooterProps {
    *  the action tiles the rail owns), then the Σ account-balance tile —
    *  every tile the 36px square of the nav's Marketplace / DEX tiles.
    *  "stack" is the original three-row layout the mobile drawer keeps. */
-  variant?: "stack" | "panel";
+  variant?: "stack" | "panel" | "createRank";
   /** panel: the full-width Create control the rail places on top. */
   createSlot?: React.ReactNode;
   /** panel: the four action tiles that run right from the Σ on its eye line. */
@@ -1089,7 +1089,17 @@ export function AccountSwitcherFooter({
 
   return (
     <>
-      {variant === "panel" ? (
+      {variant === "createRank" ? (
+        /* ── CREATE + RANK ONLY (founder 2026-11-29) ────────────────────
+           On Perps, with the market list in the rail, the Create button and
+           the rank bar (rank and diamond points) sit under the token bubble
+           with no bubble of their own, each exactly as in the panel; the Σ
+           and the action tiles stay on the Sigma nav. */
+        <div className="space-y-2" data-testid="footer-create-rank">
+          {createSlot}
+          <div className="px-2">{rankBar}</div>
+        </div>
+      ) : variant === "panel" ? (
         /* ── THE PANEL (founder correction 2026-10-23, confirmed) ───────
            Top to bottom, the rail's full width:
              [ Create — full size                       ]

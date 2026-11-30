@@ -43,7 +43,8 @@ export const CHART_TOOLS = [
   { key: "ema21", label: "EMA 21", color: "#38bdf8" },
   { key: "ema50", label: "EMA 50", color: "#c084fc" },
   { key: "ema200", label: "EMA 200", color: "#fb923c" },
-  { key: "macd", label: "MACD (12, 26, 9)", color: "#f472b6" },
+  // MACD was dropped from Max AI entirely (founder, 2026-11-28). A stored
+  // "macd" flag is an unknown key now and parseStoredChartTools drops it.
   { key: "volume", label: "Volume", color: "#4ade80" },
 ] as const;
 export type ChartToolKey = (typeof CHART_TOOLS)[number]["key"];
@@ -57,7 +58,6 @@ export const CHART_TOOL_MIN_BARS: Record<ChartToolKey, number> = {
   ema21: 21,
   ema50: 50,
   ema200: 200,
-  macd: 26,
   volume: 1,
 };
 

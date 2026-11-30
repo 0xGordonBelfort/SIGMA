@@ -3,7 +3,8 @@
 // prices the checks ran on (CheckResult.levels) — entry, stop, target and the
 // risk / reward bands between them — over the host's candles, with:
 //   • a live head that eases toward the host's latest price tick
-//   • EMA 9 / 21 / 50 on the price pane, RSI and MACD as panels underneath
+//   • EMA 9 / 21 / 50 on the price pane, RSI as a panel underneath (MACD was
+//     dropped from Max AI entirely, founder 2026-11-28)
 //   • detected chart patterns and the ESTIMATED liquidation levels
 // Above the plot sits ONE legend: every overlay is a small square in its own
 // colour plus its name, and each is a real toggle button — filled square =
@@ -35,7 +36,7 @@ import { KIND_LABEL } from "../copy";
 import type { Bar, Detection } from "../types";
 import type { LiquidationMap } from "./analysisTypes";
 import type { CheckResult } from "./riskCheck";
-import { ema, last as lastDefined, macd, rsi } from "./indicators";
+import { ema, last as lastDefined, rsi } from "./indicators";
 import { formatLiquidationUsd } from "./liquidation";
 import {
   LAYERS_STORAGE_KEY,
@@ -72,10 +73,7 @@ const SCALE_MIN_WIDTH = 56;
  *  axis, so its plot keeps the same height either way. */
 const TIME_AXIS_H = 22;
 const RSI_H = 56;
-const MACD_H = 64;
 const RSI_PERIOD = 14;
-const MACD_COLOR = "#38bdf8";
-const SIGNAL_COLOR = "#eab308";
 
 const EMAS = [
   { key: "ema9", period: 9, color: "#eab308" },
@@ -229,14 +227,6 @@ const LINE_QUIET = {
   crosshairMarkerVisible: false,
 };
 
-/** MACD is a price difference, so its size follows the market's price. */
-function fmtMacd(v: number): string {
-  const a = Math.abs(v);
-  if (a >= 1000) return v.toFixed(0);
-  if (a >= 1) return v.toFixed(2);
-  if (a === 0) return "0";
-  return v.toPrecision(2);
-}
 
 export default function AnalysisChart({
   bars,
@@ -324,7 +314,6 @@ export default function AnalysisChart({
     return { times, closes, interval: barInterval(clean) };
   }, [clean]);
   const rsiValues = useMemo(() => rsi(series.closes, RSI_PERIOD), [series]);
-  const macdValues = useMemo(() => macd(series.closes), [series]);
   const lastBar = clean[clean.length - 1] ?? null;
   const hasBars = clean.length > 0;
   const hasLive = livePrice != null && Number.isFinite(livePrice);
@@ -340,11 +329,9 @@ export default function AnalysisChart({
   // ── Refs the chart callbacks read (they outlive a render) ────────────────
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const rsiWrapRef = useRef<HTMLDivElement | null>(null);
-  const macdWrapRef = useRef<HTMLDivElement | null>(null);
-  const charts = useRef<{ main: IChartApi | null; rsi: IChartApi | null; macd: IChartApi | null }>({
+  const charts = useRef<{ main: IChartApi | null; rsi: IChartApi | null }>({
     main: null,
     rsi: null,
-    macd: null,
   });
   // The series and the view it was built for travel together: the frame loop
   // can run between a render and its effects, and a candle update sent to a
@@ -356,11 +343,6 @@ export default function AnalysisChart({
   >(null);
   const emaRef = useRef<Partial<Record<EmaKey, ISeriesApi<"Line">>>>({});
   const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const macdSeriesRef = useRef<{
-    hist: ISeriesApi<"Histogram">;
-    macd: ISeriesApi<"Line">;
-    signal: ISeriesApi<"Line">;
-  } | null>(null);
   const linesRef = useRef<LevelLines>(noLines());
   /** Which levels the axis was last auto-fitted around. */
   const autoKeyRef = useRef<string | null>(null);
@@ -394,7 +376,7 @@ export default function AnalysisChart({
   layersRef.current = layers;
   const liveRef = useRef(live);
   liveRef.current = live;
-  const mainAxis = !layers.rsi && !layers.macd;
+  const mainAxis = !layers.rsi;
   const mainAxisRef = useRef(mainAxis);
   mainAxisRef.current = mainAxis;
 
@@ -550,7 +532,7 @@ export default function AnalysisChart({
 
     // The panels' plots must end where the main plot ends, whatever the
     // price labels of this market happen to measure.
-    for (const panel of [charts.current.rsi, charts.current.macd]) {
+    for (const panel of [charts.current.rsi]) {
       if (panel && scaleW > 0 && panel.priceScale("right").width() !== scaleW)
         panel.applyOptions({ rightPriceScale: { minimumWidth: scaleW } });
     }
@@ -998,72 +980,12 @@ export default function AnalysisChart({
     scheduleMeasure();
   }, [series, rsiValues, layers.rsi, view, followMain, scheduleMeasure]);
 
-  // ── MACD panel ───────────────────────────────────────────────────────────
-  useEffect(() => {
-    const el = macdWrapRef.current;
-    if (!layers.macd || !el) return;
-    const chart = createChart(el, {
-      ...chartBase(el, true, false),
-      rightPriceScale: {
-        borderVisible: false,
-        scaleMargins: { top: 0.12, bottom: 0.08 },
-        minimumWidth: SCALE_MIN_WIDTH,
-      },
-      localization: { priceFormatter: fmtMacd },
-    });
-    const priceFormat = { type: "custom" as const, formatter: fmtMacd, minMove: 0.00000001 };
-    const hist = chart.addHistogramSeries({ priceFormat, priceLineVisible: false, lastValueVisible: false });
-    const macdLine = chart.addLineSeries({ ...LINE_QUIET, priceFormat, color: MACD_COLOR });
-    const signal = chart.addLineSeries({ ...LINE_QUIET, priceFormat, color: SIGNAL_COLOR });
-    // The registry object itself is stable; held here for the cleanup.
-    const registry = charts.current;
-    registry.macd = chart;
-    macdSeriesRef.current = { hist, macd: macdLine, signal };
-    const unlink = link(chart);
-    const ro = new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth, height: el.clientHeight }));
-    ro.observe(el);
-    return () => {
-      unlink();
-      ro.disconnect();
-      chart.remove();
-      registry.macd = null;
-      macdSeriesRef.current = null;
-    };
-  }, [layers.macd, link]);
-  useEffect(() => {
-    const s = macdSeriesRef.current;
-    if (!s) return;
-    // One entry per candle on all three, as for the RSI.
-    s.hist.setData(
-      alignedPoints(
-        series.times,
-        macdValues.map((m) => m.hist)
-      ).map((p) =>
-        "value" in p ? { ...p, color: p.value >= 0 ? "rgba(74,222,128,0.55)" : "rgba(251,113,133,0.55)" } : p
-      )
-    );
-    s.macd.setData(
-      alignedPoints(
-        series.times,
-        macdValues.map((m) => m.macd)
-      )
-    );
-    s.signal.setData(
-      alignedPoints(
-        series.times,
-        macdValues.map((m) => m.signal)
-      )
-    );
-    followMain(charts.current.macd);
-    scheduleMeasure();
-  }, [series, macdValues, layers.macd, view, followMain, scheduleMeasure]);
-
   // The time axis sits on the bottom-most chart only.
   useEffect(() => {
     charts.current.main?.applyOptions({ timeScale: { visible: mainAxis } });
-    charts.current.rsi?.applyOptions({ timeScale: { visible: !layers.macd } });
+    charts.current.rsi?.applyOptions({ timeScale: { visible: true } });
     scheduleMeasure();
-  }, [mainAxis, layers.rsi, layers.macd, view, scheduleMeasure]);
+  }, [mainAxis, layers.rsi, view, scheduleMeasure]);
 
   // Layers that only change what is laid over the plot.
   useEffect(() => {
@@ -1184,7 +1106,6 @@ export default function AnalysisChart({
   const price = hasLive ? (shown && shown.symbol === symbol ? shown.value : livePrice) : (lastBar?.close ?? null);
   const trend = result.items.find((i) => i.key === "trend");
   const rsiNow = lastDefined(rsiValues);
-  const macdNow = macdValues[macdValues.length - 1] ?? null;
   // The legend's order is fixed and nothing is ever left out of it, so the
   // row keeps its shape whatever the ticket or the feeds hold.
   const legend: LegendEntry[] = [
@@ -1204,7 +1125,6 @@ export default function AnalysisChart({
     },
     // Panels, not lines: a neutral square.
     { key: "rsi", label: "RSI", name: `RSI ${RSI_PERIOD} panel`, colors: [COLOR.muted] },
-    { key: "macd", label: "MACD", name: "MACD 12 26 9 panel", colors: [COLOR.muted] },
   ];
 
   return (
@@ -1422,7 +1342,7 @@ export default function AnalysisChart({
       </div>
 
       {layers.rsi && (
-        <div className="relative overflow-hidden" style={{ height: RSI_H + (layers.macd ? 0 : TIME_AXIS_H) }}>
+        <div className="relative overflow-hidden" style={{ height: RSI_H + TIME_AXIS_H }}>
           <div ref={rsiWrapRef} className="absolute inset-0" />
           <p className="pointer-events-none absolute left-1 top-0.5 text-[10px] font-bold tabular-nums text-[#8b938b]">
             RSI {RSI_PERIOD}
@@ -1430,21 +1350,6 @@ export default function AnalysisChart({
           </p>
         </div>
       )}
-      {layers.macd && (
-        <div className="relative overflow-hidden" style={{ height: MACD_H + TIME_AXIS_H }}>
-          <div ref={macdWrapRef} className="absolute inset-0" />
-          <p className="pointer-events-none absolute left-1 top-0.5 text-[10px] font-bold tabular-nums text-[#8b938b]">
-            MACD 12 26 9
-            <span className="ml-1" style={{ color: MACD_COLOR }}>
-              {macdNow?.macd == null ? "—" : fmtMacd(macdNow.macd)}
-            </span>
-            <span className="ml-1" style={{ color: SIGNAL_COLOR }}>
-              {macdNow?.signal == null ? "—" : fmtMacd(macdNow.signal)}
-            </span>
-          </p>
-        </div>
-      )}
-
       {/* Notes in words — the keys themselves are the legend above. */}
       <p className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] font-semibold text-[#8b938b]">
         {trend?.pass != null && (

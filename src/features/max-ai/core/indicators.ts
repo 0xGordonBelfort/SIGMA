@@ -46,30 +46,6 @@ export function rsi(values: number[], period = 14): (number | null)[] {
   return out;
 }
 
-export interface MacdPoint {
-  macd: number | null;
-  signal: number | null;
-  hist: number | null;
-}
-
-/** MACD: fast EMA − slow EMA, its signal EMA, and the histogram between. */
-export function macd(values: number[], fast = 12, slow = 26, signalPeriod = 9): MacdPoint[] {
-  const f = ema(values, fast);
-  const s = ema(values, slow);
-  const line = values.map((_, i) => (f[i] != null && s[i] != null ? f[i]! - s[i]! : null));
-  const start = line.findIndex((v) => v != null);
-  const sig: (number | null)[] = new Array(values.length).fill(null);
-  if (start >= 0) {
-    const tail = ema(line.slice(start) as number[], signalPeriod);
-    tail.forEach((v, i) => (sig[start + i] = v));
-  }
-  return values.map((_, i) => ({
-    macd: line[i],
-    signal: sig[i],
-    hist: line[i] != null && sig[i] != null ? line[i]! - sig[i]! : null,
-  }));
-}
-
 export const last = <T,>(xs: (T | null)[]): T | null => {
   for (let i = xs.length - 1; i >= 0; i--) if (xs[i] != null) return xs[i];
   return null;

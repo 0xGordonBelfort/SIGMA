@@ -5,7 +5,7 @@
 import dynamic from "next/dynamic";
 import { cn } from "../host";
 import { MICRO } from "../tokens";
-import { ConfidenceWheel } from "./ConfidenceWheel";
+import { PassedWeightWheel } from "./PassedWeightWheel";
 import { Disclaimer } from "./MaxAiToggle";
 import type { Bar, Detection } from "../types";
 import type { LiquidationMap } from "./analysisTypes";
@@ -177,7 +177,7 @@ function ClassicVariant({ result, compact }: { result: CheckResult; compact: boo
       <p className={cn("mt-1.5 font-semibold text-white", compact ? "text-[11.5px]" : "text-[12.5px]")}>
         {result.reason}
       </p>
-      <ConfidenceWheel result={result} size={compact ? 44 : 52} className="mt-2.5" />
+      <PassedWeightWheel result={result} size={compact ? 44 : 52} className="mt-2.5" />
       <ul className={cn("mt-3", compact ? "space-y-1" : "space-y-1.5")}>
         {result.items.map((i) => (
           <li key={i.key} className="flex items-start gap-2">

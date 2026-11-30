@@ -4,10 +4,16 @@ import type { Bar } from "@/features/max-ai/types";
 import { HL_ENDPOINTS, HL_MAINNET_INFO_URL } from "../config";
 import { readsFromMainnet } from "./readNetwork";
 
+/** The chart's timeframe row. */
 export const INTERVALS = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"] as const;
 export type Interval = (typeof INTERVALS)[number];
+/** Every candle length the app reads: the chart's row plus the month ("1M",
+ *  the Confidence timeframe's longest). The month is not on the chart's row,
+ *  where the one-minute "1m" is drawn upper-case and would read the same.
+ *  The venue is case-sensitive: "1m" is a minute, "1M" a month. */
+export type CandleInterval = Interval | "1M";
 
-export const INTERVAL_MS: Record<Interval, number> = {
+export const INTERVAL_MS: Record<CandleInterval, number> = {
   "1m": 60_000,
   "5m": 300_000,
   "15m": 900_000,
@@ -15,6 +21,9 @@ export const INTERVAL_MS: Record<Interval, number> = {
   "4h": 14_400_000,
   "1d": 86_400_000,
   "1w": 604_800_000,
+  // The venue's month candles are fixed 30-day buckets aligned to the epoch
+  // (checked live 2026-11-28), not calendar months.
+  "1M": 2_592_000_000,
 };
 
 export interface PerpMarket {
@@ -291,7 +300,7 @@ export const candleToBar = (c: RawCandle): Bar => ({
 
 export async function fetchCandles(
   coin: string,
-  interval: Interval,
+  interval: CandleInterval,
   count = 240,
   signal?: AbortSignal
 ): Promise<Bar[]> {

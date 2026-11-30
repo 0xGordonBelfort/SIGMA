@@ -642,11 +642,34 @@ export function LeftSidebar({
       )}
       {perpsMarkets ? (
         // The Perps tab portals its market list in here (one instance; the
-        // tab owns its state). It fills the rail: no header, no footer.
-        <div
-          ref={setPerpsSidebarTarget}
-          className="flex min-h-0 flex-1 flex-col px-2 pb-3 pt-10"
-        />
+        // tab owns its state): no header, and no footer of its own. Every
+        // token sits in one bubble inside that list (MarketList), and under
+        // it (founder 2026-11-29) the Sigma nav footer's Create button and
+        // rank bar (rank and points) float in the rail with no bubble around
+        // them, each exactly as on the nav. The list takes the height that
+        // leaves and scrolls.
+        <div className="flex min-h-0 flex-1 flex-col px-2 pb-3 pt-10">
+          <div ref={setPerpsSidebarTarget} className="flex min-h-[160px] flex-1 flex-col" />
+          <div data-perps-create-rank className="mt-3 shrink-0">
+            <AccountSwitcherFooter
+              linkedAccounts={linkedAccounts}
+              points={points}
+              diamondRank={diamondRank}
+              diamondTotal={diamondTotal}
+              showSearch={false}
+              variant="createRank"
+              createSlot={<CreateMenu />}
+              viewerUsername={username}
+              viewerDisplayName={displayName}
+              viewerAvatarUrl={avatarUrl}
+              embeddedWalletAddress={embeddedWalletAddress}
+              referralUrl={referralUrl}
+              onSwitched={() => {
+                if (typeof window !== "undefined") window.location.reload();
+              }}
+            />
+          </div>
+        </div>
       ) : (
       <>
       {/* ── FIXED HEADER — identity tile ──────────────────────────── */}

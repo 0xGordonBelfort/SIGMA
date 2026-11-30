@@ -259,7 +259,7 @@ export async function getMacroFeed(): Promise<MacroFeed> {
   const asOf = Date.now();
   // A read that was merely slow (null here) is a failed attempt for this
   // response too: the kept copy, if any, is what is shown. A kept reading
-  // still counts in the confluence score for as long as it is shown — the
+  // still counts in the Confidence score for as long as it is shown — the
   // score and the block always read the same figure.
   const predictions = keepLast("predictions", predictionsInTime?.feed ?? null, PREDICTIONS_KEEP_MS, asOf);
   const fearGreed = keepLast("fear-greed", fearGreedInTime?.reading ?? null, FEAR_GREED_KEEP_MS, asOf);

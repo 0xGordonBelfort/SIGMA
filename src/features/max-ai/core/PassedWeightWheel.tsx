@@ -1,14 +1,14 @@
 "use client";
-// Confidence wheel for the pre-trade card. The number is never shown bare:
+// Passed-weight wheel for the pre-trade card. The number is never shown bare:
 // hover, keyboard focus or a tap opens its definition and the weight of every
 // check. Reward-to-risk sits beside it as its own figure, so a high percentage
 // cannot hide a poor R:R. The ring is green only on PASS.
 import { useId, useState } from "react";
 import { cn } from "../host";
 import { COLOR } from "../tokens";
-import { CONFIDENCE_DEFINITION, type CheckResult } from "./riskCheck";
+import { PASSED_WEIGHT_DEFINITION, type CheckResult } from "./riskCheck";
 
-export function ConfidenceWheel({
+export function PassedWeightWheel({
   result,
   size = 52,
   className,
@@ -31,7 +31,7 @@ export function ConfidenceWheel({
       <button
         type="button"
         aria-describedby={tipId}
-        aria-label={`Confidence ${result.confidence}%. ${CONFIDENCE_DEFINITION}`}
+        aria-label={`Checks passed, weighted: ${result.passedWeight}%. ${PASSED_WEIGHT_DEFINITION}`}
         onMouseEnter={() => setOpen(true)}
         onMouseLeave={() => setOpen(false)}
         onFocus={() => setOpen(true)}
@@ -51,12 +51,12 @@ export function ConfidenceWheel({
             strokeWidth={stroke}
             strokeLinecap="round"
             strokeDasharray={c}
-            strokeDashoffset={c * (1 - result.confidence / 100)}
+            strokeDashoffset={c * (1 - result.passedWeight / 100)}
             className="transition-[stroke-dashoffset] duration-300 ease-out"
           />
         </svg>
         <span className="absolute inset-0 flex items-center justify-center text-[12px] font-extrabold tabular-nums text-white">
-          {result.confidence}%
+          {result.passedWeight}%
         </span>
       </button>
 
@@ -86,7 +86,7 @@ export function ConfidenceWheel({
         hidden={!open}
         className="absolute left-0 top-full z-30 mt-2 w-[250px] animate-sigma-overlay-in rounded-xl border border-[#232723] bg-[#151815] p-3 shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
       >
-        <p className="text-[11.5px] font-semibold text-white">{CONFIDENCE_DEFINITION}</p>
+        <p className="text-[11.5px] font-semibold text-white">{PASSED_WEIGHT_DEFINITION}</p>
         <ul className="mt-2 space-y-1">
           {result.items.map((i) => (
             <li key={i.key} className="flex items-center justify-between gap-3 text-[11px]">

@@ -2,14 +2,15 @@
 // The Max AI parts of the perps tab's right-hand column:
 //   • MaxAiTopRow — in the order ticket card, the row directly under the
 //     "Order ticket" heading and above Long / Short (founder, 2026-11-21):
-//     on the left the round check button that RUNS the confluence score
-//     with the BULLISH / BEARISH badge directly under it, and the CONFLUENCE
-//     wheel in the centre. Nothing at the right: the Max AI switch left this
-//     row for the Signals card's header (founder, 2026-11-21).
+//     on the left the round check button that RUNS the Confidence score
+//     with the BULLISH / BEARISH badge directly under it, the CONFIDENCE
+//     wheel in the centre, and at the right the seven compact timeframe
+//     toggles (5M 15M 1H 4H 1D 1W 1M), the score's master switch (founder,
+//     2026-11-28). The Max AI switch is in the Signals card's header.
 //   • MaxAiSwitch — the Max AI on/off switch, drawn in the Signals card's
 //     header where the status label used to be.
 //   • MaxAiSections — the body of the Signals card (founder, 2026-11-21):
-//     the confluence chart and, directly under it, the liquidation levels
+//     the analysis chart and, directly under it, the liquidation levels
 //     (header, figures and map — no text under them) and the prediction
 //     markets, open — all always on screen — then three one-line dropdown
 //     rows, closed by default and remembered: signal metrics (the trend
@@ -22,12 +23,14 @@
 //   • MaxAiChecksLine — the risk checks' count, a button that opens the
 //     seven checks (RiskEmblem.tsx); the card's last block, directly above
 //     the market analysis.
-// THE WHEEL SHOWS THE CONFLUENCE SCORE (founder, 2026-11-21): how much of the
-// weighted market-signal set agrees with the side on the ticket
-// (confluenceFor in marketRead.ts). It is NOT the risk checks' figure any
-// more: the stop loss, the 2:1 check, size risk and the rest are risk
+// THE WHEEL SHOWS THE CONFIDENCE SCORE (founder, 2026-11-28): how much of the weighted market-signal set agrees
+// with the side on the ticket, on the selected timeframe (confidenceFor in
+// marketRead.ts). It is NOT the risk checks' figure (that one is the "passed
+// weight"): the stop loss, the 2:1 check, size risk and the rest are risk
 // management and live only behind the checks line in the Signals card, so
 // typing a stop cannot move the wheel. Its colour is the score's band, never the risk verdict.
+// Once a score is on screen the top row publishes it (confidence/store.ts) so
+// the main chart can draw its overlays and its microscope read.
 // THE SCORE IS RUN BY THE CHECK BUTTON (founder, 2026-11-21). Until it is
 // pressed for the ticket on screen the wheel is the grey 0% ring and there is
 // no badge. A press shows the loader for at least RUN_MIN_MS and then the
@@ -71,38 +74,42 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ArrowDown, ArrowUp, Check, ChevronDown, Lock, Minus } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Lock, Minus } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { COLOR, MICRO } from "@/features/max-ai/tokens";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { LiquidationHeatCard } from "@/features/max-ai/core/LiquidationHeatCard";
 import { MarketReadPanel } from "@/features/max-ai/core/MarketReadPanel";
 import {
-  CONFLUENCE_DEFINITION,
-  CONFLUENCE_HIGH,
-  CONFLUENCE_LOW,
-  confluenceFor,
-  type Confluence,
+  CONFIDENCE_DEFINITION,
+  CONFIDENCE_HIGH,
+  CONFIDENCE_LOW,
+  confidenceFor,
+  type Confidence,
   type Lean,
   type MarketRead,
 } from "@/features/max-ai/core/marketRead";
+import { CONFIDENCE_TFS, TF_LABEL, TF_WORDS, type ConfidenceTf } from "@/features/max-ai/confidence/timeframes";
+import { setConfidenceView } from "@/features/max-ai/confidence/store";
 import type { CheckResult } from "@/features/max-ai/core/riskCheck";
 import type { LiqFreshness, LiqTotals } from "@/features/max-ai/core/analysisTypes";
 import { CatalystsFreshness, MacroPanel, catalystsStale, countdown } from "@/features/max-ai/macro/MacroPanel";
 import { Freshness } from "@/features/max-ai/core/Freshness";
-import { PredictionStrip } from "@/features/max-ai/macro/PredictionStrip";
+import { PredictionBoardStrip } from "@/features/max-ai/macro/PredictionBoardStrip";
 import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
 import type { PerpsAnalysis } from "./PerpsTicket";
 import { ChecksLine } from "./RiskEmblem";
-import { FOCUS_RING, usePersistedFlags } from "./SidebarSection";
+import { COLUMN_PILL_TRACK, FOCUS_RING, usePersistedFlags } from "./SidebarSection";
 
 // The chart engine touches the DOM, so it loads on the client only.
 const AnalysisChart = dynamic(() => import("@/features/max-ai/core/AnalysisChart"), { ssr: false });
@@ -200,8 +207,8 @@ const BADGE_LINE = "absolute left-1/2 top-full mt-0.5 flex h-[14px] -translate-x
 /** The score's band decides the ring's colour: 60 and above green, 40 and
  *  below rose, between them the neutral soft grey. The number is always
  *  printed in the ring, so the colour is never the only carrier. */
-export const confluenceColor = (score: number) =>
-  score >= CONFLUENCE_HIGH ? COLOR.up : score <= CONFLUENCE_LOW ? COLOR.rose : COLOR.soft;
+export const confidenceColor = (score: number) =>
+  score >= CONFIDENCE_HIGH ? COLOR.up : score <= CONFIDENCE_LOW ? COLOR.rose : COLOR.soft;
 
 /** Once shown, the loader stays at least this long, so it never flashes. */
 const LOADER_MIN_MS = 300;
@@ -326,9 +333,10 @@ const CUBE_IN_WHEEL = 32;
 /** The ticket's side as the ticket names it. */
 const sideWord = (side: "buy" | "sell") => (side === "buy" ? "long" : "short");
 
-/** The wheel as a button, and the panel it opens: what the score is, the
- *  seven signals with their weights and which way each leans against the
- *  ticket's side, and how many had data. Opens on hover, on keyboard focus
+/** The wheel as a button, and the panel it opens: what the score is, on
+ *  which timeframe, the six weighted signals with this timeframe's weights
+ *  and which way each leans against the ticket's side, the RSI divergence
+ *  bonus when there is one, and how many signals had data. Opens on hover, on keyboard focus
  *  and on a tap (pinned), and closes on Escape or a press outside — the same
  *  pattern as the checks line's panel. Drawn in a portal with fixed
  *  coordinates because the column clips sideways. A press on the panel is
@@ -338,16 +346,16 @@ const sideWord = (side: "buy" | "sell") => (side === "buy" ? "long" : "short");
  *  name says "working" instead of the score that is being replaced. It is
  *  aria-disabled rather than disabled so that keyboard focus resting on it is
  *  not thrown away every time a level is typed. */
-function ConfluenceTip({
+function ConfidenceTip({
   read,
   side,
-  confluence,
+  confidence,
   busy = false,
   children,
 }: {
   read: MarketRead;
   side: "buy" | "sell";
-  confluence: Confluence;
+  confidence: Confidence;
   busy?: boolean;
   children: ReactNode;
 }) {
@@ -430,7 +438,8 @@ function ConfluenceTip({
 
   const want: Lean = side === "buy" ? "up" : "down";
   const withData = read.factors.filter((f) => f.lean != null).length;
-  const { score } = confluence;
+  const { score } = confidence;
+  const tf = TF_LABEL[read.timeframe];
 
   return (
     <>
@@ -439,15 +448,15 @@ function ConfluenceTip({
         type="button"
         aria-label={
           busy
-            ? "Confluence: working out the score."
+            ? "Confidence: working out the score."
             : score == null
-              ? "Confluence: no market signal has data yet. Show the signals."
-              : `Confluence ${score}% for this ${sideWord(side)}. Show the signals.`
+              ? `Confidence: no trend read on the ${TF_WORDS[read.timeframe]} chart yet. Show the signals.`
+              : `Confidence ${score}% for this ${sideWord(side)} on the ${TF_WORDS[read.timeframe]} chart. Show the signals.`
         }
         aria-disabled={busy || undefined}
         aria-expanded={open && !busy}
         aria-describedby={open && !busy ? panelId : undefined}
-        data-confluence={busy ? "working" : (score ?? "none")}
+        data-confidence={busy ? "working" : (score ?? "none")}
         // Mouse only: a touch also fires an enter, and opening there would
         // make the click that follows close it again.
         onPointerEnter={(e) => {
@@ -480,7 +489,7 @@ function ConfluenceTip({
             ref={panelRef}
             id={panelId}
             role="tooltip"
-            data-confluence-panel
+            data-confidence-panel
             // Keeps focus on the wheel while the panel is pressed or
             // scrolled, so the blur handler does not close it.
             onMouseDown={(e) => e.preventDefault()}
@@ -496,11 +505,11 @@ function ConfluenceTip({
           >
             <p
               className="text-[12px] font-extrabold tabular-nums"
-              style={{ color: score == null ? COLOR.muted : confluenceColor(score) }}
+              style={{ color: score == null ? COLOR.muted : confidenceColor(score) }}
             >
-              {score == null ? "Confluence: no signal has data yet" : `Confluence ${score}% for this ${sideWord(side)}`}
+              {score == null ? `Confidence: no trend read on the ${tf} yet` : `Confidence ${score}% for this ${sideWord(side)} · ${tf}`}
             </p>
-            <p className="mt-0.5 text-[11px] leading-snug text-[#8b938b]">{CONFLUENCE_DEFINITION}</p>
+            <p className="mt-0.5 text-[11px] leading-snug text-[#8b938b]">{CONFIDENCE_DEFINITION}</p>
             <ul className="mt-2 space-y-1.5 border-t border-[#232723] pt-2">
               {read.factors.map((f) => (
                 <li key={f.key} className="flex items-start gap-2">
@@ -522,7 +531,7 @@ function ConfluenceTip({
                       {f.lean == null ? (
                         <span className="text-[#8b938b]">not counted</span>
                       ) : f.lean === "neutral" ? (
-                        <span className="text-[#8b938b]">counts half</span>
+                        <span className="text-[#8b938b]">neither way</span>
                       ) : f.lean === want ? (
                         <span className="font-semibold text-[#4ade80]">with this {sideWord(side)}</span>
                       ) : (
@@ -538,6 +547,23 @@ function ConfluenceTip({
                 </li>
               ))}
             </ul>
+            {/* The event, apart from the weighted signals: it adds a flat bonus
+                when it is on this side and nothing otherwise. */}
+            <p className="mt-2 flex items-baseline justify-between gap-2 border-t border-[#232723] pt-2 text-[11px] leading-snug">
+              <span className="min-w-0 font-bold text-white">RSI divergence</span>
+              <span
+                className={cn(
+                  "shrink-0 font-semibold tabular-nums",
+                  confidence.bonus > 0 ? "text-[#4ade80]" : "text-[#8b938b]"
+                )}
+              >
+                {read.divergence == null
+                  ? "None"
+                  : confidence.bonus > 0
+                    ? `${read.divergence.kind === "bullish" ? "Bullish" : "Bearish"} · +${confidence.bonus}`
+                    : `${read.divergence.kind === "bullish" ? "Bullish" : "Bearish"} · no bonus`}
+              </span>
+            </p>
             <p className="mt-2 border-t border-[#232723] pt-2 text-[11px] font-semibold tabular-nums text-[#c9d1c9]">
               {withData} of {read.factors.length} signals have data
             </p>
@@ -551,17 +577,72 @@ function ConfluenceTip({
   );
 }
 
+/** THE CONFIDENCE TIMEFRAME CYCLER: the current timeframe between a left and
+ *  a right arrow; each press steps to the previous or next of the five,
+ *  wrapping at the ends, and ArrowLeft / ArrowRight do the same on either
+ *  arrow. The arrows are the column's quiet pill buttons inside the house
+ *  track. Every label sits in one grid cell with only the current one seen,
+ *  so the box never changes width and the arrows never move under the
+ *  pointer. The timeframe is said in words to assistive technology, and
+ *  announced when it changes. */
+function TimeframeCycler({ value, onChange }: { value: ConfidenceTf; onChange: (tf: ConfidenceTf) => void }) {
+  const at = CONFIDENCE_TFS.indexOf(value);
+  const step = (d: -1 | 1) => onChange(CONFIDENCE_TFS[(at + d + CONFIDENCE_TFS.length) % CONFIDENCE_TFS.length]);
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    step(e.key === "ArrowLeft" ? -1 : 1);
+  };
+  const prev = CONFIDENCE_TFS[(at - 1 + CONFIDENCE_TFS.length) % CONFIDENCE_TFS.length];
+  const next = CONFIDENCE_TFS[(at + 1) % CONFIDENCE_TFS.length];
+  const arrow = cn(
+    "flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[#8b938b] transition-colors hover:bg-[#232723] hover:text-white max-lg:h-10 max-lg:w-10",
+    FOCUS_RING
+  );
+  return (
+    <div role="group" aria-label="Confidence timeframe" data-confidence-tf={value} className={cn(COLUMN_PILL_TRACK, "gap-0 p-0.5")}>
+      <button type="button" aria-label={`Previous timeframe: ${TF_WORDS[prev]}`} onClick={() => step(-1)} onKeyDown={onKeyDown} className={arrow}>
+        <ChevronLeft size={14} strokeWidth={2.5} aria-hidden />
+      </button>
+      <span className="grid min-w-[26px] px-0.5 text-center text-[11px] font-bold tabular-nums text-white">
+        {CONFIDENCE_TFS.map((tf) => (
+          <span key={tf} aria-hidden className={cn("col-start-1 row-start-1", tf !== value && "invisible")}>
+            {TF_LABEL[tf]}
+          </span>
+        ))}
+      </span>
+      {/* The timeframe in words for a screen reader, announced on a step. */}
+      <span className="sr-only" aria-live="polite">
+        {`${TF_WORDS[value]} timeframe`}
+      </span>
+      <button type="button" aria-label={`Next timeframe: ${TF_WORDS[next]}`} onClick={() => step(1)} onKeyDown={onKeyDown} className={arrow}>
+        <ChevronRight size={14} strokeWidth={2.5} aria-hidden />
+      </button>
+    </div>
+  );
+}
+
 export function MaxAiTopRow({
+  coin,
   hasEntry,
   hasSize,
   side,
   read,
-  confluenceRead,
+  confidenceRead,
+  timeframe,
+  onTimeframe,
   pending,
   scoreKey,
   subscribed,
   className,
 }: {
+  /** The market on the ticket: the chart only draws a score published for
+   *  its own coin. */
+  coin: string;
+  /** The Confidence timeframe: the master switch (confidence/timeframes.ts).
+   *  The toggles beside the wheel set it, and the tab moves the chart with it. */
+  timeframe: ConfidenceTf;
+  onTimeframe: (tf: ConfidenceTf) => void;
   /** True when the ticket has an entry: a side plus either a market order or
    *  a limit price. */
   hasEntry: boolean;
@@ -575,10 +656,11 @@ export function MaxAiTopRow({
   /** The MARKET's own read (analysis.read): the badge's lean. Nothing from
    *  the ticket is in it, so a typed target cannot move the badge. */
   read: MarketRead;
-  /** The read the WHEEL scores (PerpsAnalysis.confluenceRead): `read` with
-   *  the liquidation signal measured along the ticket's path when it has a
-   *  target on its side of the entry. Omitted: the wheel scores `read`. */
-  confluenceRead?: MarketRead;
+  /** The read the WHEEL scores (PerpsAnalysis.confidenceRead): the same
+   *  signals taken at the ticket's entry and side, so a sweep block, the
+   *  Fibonacci zone and the liquidity hunt are measured where the order is.
+   *  Omitted: the wheel scores `read`. */
+  confidenceRead?: MarketRead;
   /** True while an input of the read is still loading (candles, the
    *  liquidation estimate or the macro feed). */
   pending: boolean;
@@ -612,11 +694,10 @@ export function MaxAiTopRow({
   // The figure keeps its size (compacting must not shrink type); only a
   // narrow column, where it always was 17px, steps down.
   const figure = narrow ? "text-[17px]" : "text-[20px]";
-  // The wheel and its tip score the path-aware read; the badge above reads
-  // the market's own (`read`). They are the same object until the ticket has
-  // a target on its side of the entry.
-  const scored = confluenceRead ?? read;
-  const confluence = confluenceFor(scored, side);
+  // The wheel and its tip score the read taken at the entry; the badge reads
+  // the market's own (`read`).
+  const scored = confidenceRead ?? read;
+  const confidence = useMemo(() => confidenceFor(scored, side), [scored, side]);
   // WHETHER THE SCORE HAS BEEN RUN for this ticket. Set only by the check
   // button; dropped during render (state adjusted from props, so no frame
   // shows a score that should be gone) when the size is cleared or Max AI
@@ -661,6 +742,27 @@ export function MaxAiTopRow({
   // so the cube keeps turning instead of restarting.
   const working = inputsLoading || computing || (pressed !== false && scoring);
 
+  // THE CHART HEARS ABOUT THE SCORE HERE (confidence/store.ts): its overlays
+  // and its microscope read exist only while a score is on screen. While a
+  // new score is being worked out (a timeframe switch, a level being typed)
+  // the last one stays published, so the chart does not blink; it is dropped
+  // the moment no score is on screen, and on unmount (a market switch).
+  useEffect(() => {
+    if (!scoring) {
+      setConfidenceView(null);
+      return;
+    }
+    if (working) return;
+    // Settled with no score (no trend read on this timeframe yet): nothing
+    // is drawn, rather than the last timeframe's shapes.
+    if (confidence.score == null) {
+      setConfidenceView(null);
+      return;
+    }
+    setConfidenceView({ coin, tf: timeframe, side, read: scored, confidence });
+  }, [scoring, working, coin, timeframe, side, scored, confidence]);
+  useEffect(() => () => setConfidenceView(null), []);
+
   return (
     <div className={className}>
       {/* Equal side cells keep the wheel on the card's centre line. */}
@@ -686,10 +788,10 @@ export function MaxAiTopRow({
             <button
               type="button"
               disabled={!runnable}
-              aria-label="Run the confluence score"
+              aria-label="Run the Confidence score"
               aria-pressed={scoring}
               aria-busy={working}
-              data-confluence-run={working ? "running" : scoring ? "done" : "idle"}
+              data-confidence-run={working ? "running" : scoring ? "done" : "idle"}
               onClick={runScore}
               className={cn(
                 "relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 max-lg:h-10 max-lg:w-10",
@@ -754,7 +856,7 @@ export function MaxAiTopRow({
         ) : !scoring ? (
           // Not run yet (or nothing to run it on): the same ring, grey, at
           // zero. The number is in the muted colour.
-          <span role="img" aria-label="Confluence 0%. The score has not been run for this ticket.">
+          <span role="img" aria-label="Confidence 0%. The score has not been run for this ticket.">
             <Wheel size={size} stroke={stroke} pct={0}>
               <span aria-hidden className={cn("font-extrabold tabular-nums text-[#8b938b]", figure)}>
                 0%
@@ -766,12 +868,12 @@ export function MaxAiTopRow({
           // what is in it changes. The wrapper is the wheel's exact box in
           // both, so nothing around it moves.
           <span className="relative block" style={{ width: size, height: size }} data-wheel-state={working ? "working" : "scored"}>
-            <ConfluenceTip read={scored} side={side} confluence={confluence} busy={working}>
+            <ConfidenceTip read={scored} side={side} confidence={confidence} busy={working}>
               {working ? (
                 // The grey track alone: the arc and colour of the score being
                 // replaced must not stand beside the loader.
                 <Wheel size={size} stroke={stroke} pct={null} />
-              ) : confluence.score == null ? (
+              ) : confidence.score == null ? (
                 // Settled, and no signal has data: a dash, never a made-up figure.
                 <Wheel size={size} stroke={stroke} pct={0}>
                   <span aria-hidden className={cn("font-extrabold tabular-nums text-[#8b938b]", figure)}>
@@ -779,11 +881,11 @@ export function MaxAiTopRow({
                   </span>
                 </Wheel>
               ) : (
-                <Wheel size={size} stroke={stroke} pct={confluence.score} color={confluenceColor(confluence.score)}>
-                  <span className={cn("font-extrabold tabular-nums text-white", figure)}>{confluence.score}%</span>
+                <Wheel size={size} stroke={stroke} pct={confidence.score} color={confidenceColor(confidence.score)}>
+                  <span className={cn("font-extrabold tabular-nums text-white", figure)}>{confidence.score}%</span>
                 </Wheel>
               )}
-            </ConfluenceTip>
+            </ConfidenceTip>
             {/* The loader, where the number goes. A SIBLING of the button, not
                 a child: a button's content is presentational to a screen
                 reader, which would drop the loader's status role. It takes no
@@ -798,10 +900,17 @@ export function MaxAiTopRow({
           </span>
         )}
 
-        {/* RIGHT: nothing (the Max AI switch is in the Signals card's header
-            now). The cell is kept: the two equal side cells are what hold the
-            wheel on the card's centre line. */}
-        <div aria-hidden />
+        {/* RIGHT: the Confidence timeframe (founder, 2026-11-28): ONE value
+            at a time with a left and a right arrow that step through the five
+            (5M 1H 1D 1W 1M), wrapping at the ends; it is the score's master
+            switch. Every label is laid in one cell with only the current one
+            seen, so the box is as wide as the widest label and stepping moves
+            nothing (the exchange cycler's rule). The cell keeps its width
+            with or without it, so the wheel stays on the card's centre line.
+            Shown wherever the check button is (a subscriber with Max AI on). */}
+        <div className="flex min-w-0 items-center justify-end self-stretch">
+          {live && <TimeframeCycler value={timeframe} onChange={onTimeframe} />}
+        </div>
       </div>
 
       {!subscribed ? (
@@ -810,7 +919,7 @@ export function MaxAiTopRow({
         </p>
       ) : (
         <p className="mt-0.5 text-center text-[10px] font-bold uppercase tracking-wide text-[#8b938b] lg:[@media(max-height:860px)]:mt-0 lg:[@media(max-height:860px)]:leading-3">
-          {enabled ? "Confluence" : "Max AI is off"}
+          {enabled ? "Confidence" : "Max AI is off"}
         </p>
       )}
     </div>
@@ -1033,7 +1142,7 @@ const LEAN_SHORT: Record<Lean, { word: string; color: string }> = {
 };
 
 /** The Signals card's body above the checks line, in the founder's order: the
- *  confluence chart; the liquidation levels; the prediction markets directly
+ *  analysis chart; the liquidation levels; the prediction markets directly
  *  under them, open; then the dropdown rows — signal metrics, patterns,
  *  scheduled catalysts. The seven
  *  check rows are NOT listed here: they are in the checks line's panel.
@@ -1087,7 +1196,7 @@ export function MaxAiSections({
             trend it names is in Signal metrics and the liquidation sides are
             named, in their colours, in the card directly under the chart.
             The chart is at its compact size — the smaller plot, and the
-            RSI and MACD panes off until the reader switches them on — so
+            RSI pane off until the reader switches it on — so
             that the liquidation card under it starts within the first
             scroll of the column; its legend is ONE line that scrolls
             sideways (a thin bar shows there is more) instead of three
@@ -1141,16 +1250,17 @@ export function MaxAiSections({
       </AreaSection>
 
       {/* DIRECTLY UNDER THE LIQUIDATION LEVELS, OPEN (founder, 2026-11-21):
-          a block of the card, not a dropdown row — its own label, then every
-          market in one list drawn on the card's colour (`embedded`). */}
+          a block of the card, not a dropdown row — its own label, then the
+          markets drawn on the card's colour. Since the Confidence pass
+          (2026-11-28) it is the prediction board the score reads: crypto and
+          tech markets correlated into this coin and resolving inside the
+          Confidence timeframe's horizon, closest and most correlated first. */}
       <AreaSection tight>
-        <PredictionStrip
-          predictions={macro?.feed?.predictions}
-          state={macro?.state ?? "error"}
-          embedded
-          // "BTC-PERP" → "BTC": the strip prefers the crypto question that
-          // names the market on screen.
-          coin={symbol.replace(/-PERP$/, "")}
+        <PredictionBoardStrip
+          board={analysis.predictions.board}
+          state={analysis.predictions.state}
+          serverOffsetMs={analysis.predictions.serverOffsetMs}
+          tfLabel={TF_LABEL[analysis.timeframe]}
         />
       </AreaSection>
 

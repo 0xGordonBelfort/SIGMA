@@ -1,5 +1,8 @@
-// Self-check for the prediction-market reader and the sentiment signal it
-// feeds into the market read. Run:
+// Self-check for the macro prediction-market reader (the Fed, inflation and
+// election odds of the macro feed). Since the Confidence pass (2026-11-28)
+// these odds no longer feed the score: its prediction-market signal is the
+// crypto and tech board (macro/predictionBoard.ts, checked in
+// predictionBoard.check.ts). Run:
 //   npx tsx src/features/max-ai/macro/polymarket.check.ts
 // Prints one line per case and exits non-zero on any failure.
 // It runs OFFLINE: every request goes to the fake fetch below, and it must
@@ -8,9 +11,7 @@
 // built from them with `edit(...)` or `pm(...)` is synthetic and must never
 // reach the UI.
 import { createRequire } from "node:module";
-import type { PredictionFeed, PredictionMarket } from "../core/analysisTypes";
-import { READ_DEFINITION, READ_WEIGHTS, readMarket, readSentiment } from "../core/marketRead";
-import type { Bar } from "../types";
+import type { PredictionMarket } from "../core/analysisTypes";
 
 // polymarket.ts imports "server-only", which throws when loaded outside
 // Next's server build. The guard is about bundling, not about this script,
@@ -444,12 +445,7 @@ async function main() {
     check("empty: no active market is an empty list, which is not 'not connected'", r.feed !== null && r.feed.markets.length === 0 && r.errors.length === 0, `${r.feed?.markets.length} rows`);
   }
 
-  // ── The market read's sixth signal ────────────────────────────────────
-  // Synthetic bars and synthetic markets from here on.
-  const bars: Bar[] = Array.from({ length: 80 }, (_, i) => {
-    const close = 100 + i * 0.4 + Math.sin(i / 3) * 2;
-    return { time: 1_700_000_000 + i * 3600, open: close - 0.2, high: close + 0.5, low: close - 0.6, close, volume: 1_000 };
-  });
+  // Synthetic markets from here on.
   const pm = (over: Partial<PredictionMarket>): PredictionMarket => ({
     id: `x:${over.question ?? "q"}:${over.outcome ?? "o"}`,
     question: "Fed Decision in December?",
@@ -465,74 +461,6 @@ async function main() {
     url: "https://polymarket.com/event/x",
     ...over,
   });
-  const feedOf = (...markets: PredictionMarket[]): PredictionFeed => ({ markets, note: "synthetic", asOf: NOW });
-  const base = { bars, liquidation: null, detections: null };
-
-  const sum = Object.values(READ_WEIGHTS).reduce((s, w) => s + w, 0);
-  check(
-    "weights: the seven sum to 100 and liquidation is the largest",
-    sum === 100 && Object.entries(READ_WEIGHTS).every(([k, w]) => k === "liquidation" || w < READ_WEIGHTS.liquidation) && READ_WEIGHTS.sentiment === 10,
-    JSON.stringify(READ_WEIGHTS)
-  );
-  check(
-    "definition: lists the seven weights and says what it is not",
-    ["30", "20", "15", "prediction markets 10", "contrarian", "design choice", "not a forecast", "not a trade call"].every((w) => READ_DEFINITION.includes(w)),
-    READ_DEFINITION
-  );
-
-  const without = readMarket(base);
-  const sentimentOf = (p: PredictionFeed | null | undefined) => readMarket({ ...base, predictions: p }).factors.find((f) => f.key === "sentiment");
-  // Seven signals since Fear and Greed joined; by weight, prediction markets
-  // are still the sixth row (index 5), ahead of RSI.
-  check("omitted: without predictions the sixth signal has no data", without.factors.length === 7 && without.factors[5].key === "sentiment" && without.factors[5].lean === null && without.factors[5].weight === 10, `${without.factors[5].lean} — ${without.factors[5].detail}`);
-  check("omitted: null predictions are the same", sentimentOf(null)?.lean === null, `${sentimentOf(null)?.lean}`);
-
-  const up = readMarket({ ...base, predictions: feedOf(pm({})) });
-  check("sentiment: rising cut odds lean up", up.factors[5].lean === "up", `${up.factors[5].lean} — ${up.factors[5].detail}`);
-  check(
-    "sentiment: the sentence names the market and the move",
-    up.factors[5].detail === `Odds of “25 bps decrease” (Fed Decision in December?) rose 4 points in 24 hours. ${RULE_CUT}`,
-    up.factors[5].detail
-  );
-  const down = sentimentOf(feedOf(pm({ changePts24h: -4 })));
-  check("sentiment: falling cut odds lean down", down?.lean === "down", `${down?.lean} — ${down?.detail}`);
-  const hikeFalling = sentimentOf(feedOf(pm({ outcome: "25 bps increase", lean: "down", leanRule: RULE_HIKE, changePts24h: -4 })));
-  check("sentiment: falling hike odds lean up", hikeFalling?.lean === "up", `${hikeFalling?.lean} — ${hikeFalling?.detail}`);
-  const small = sentimentOf(feedOf(pm({ changePts24h: 0.9 })));
-  check("sentiment: a move under 1 point is neutral", small?.lean === "neutral", `${small?.lean} — ${small?.detail}`);
-  const unknown = sentimentOf(feedOf(pm({ changePts24h: null })));
-  check("sentiment: an unknown change is no data, never 'did not move'", unknown?.lean === null && unknown.detail === "The 24-hour change is not available for the markets that have a direction rule.", `${unknown?.lean} — ${unknown?.detail}`);
-  const nan = sentimentOf(feedOf(pm({ changePts24h: Number.NaN })));
-  check("sentiment: a change that is not a number is no data", nan?.lean === null, `${nan?.lean}`);
-  const unknownCoverage = readMarket({ ...base, predictions: feedOf(pm({ changePts24h: null })) });
-  check("sentiment: an unknown change adds nothing to coverage or score", unknownCoverage.coverage === without.coverage && unknownCoverage.score === without.score, `${unknownCoverage.coverage} / ${unknownCoverage.score}`);
-  const partKnown = sentimentOf(feedOf(pm({ changePts24h: null }), pm({ question: "second", changePts24h: 0.4 })));
-  check("sentiment: one known sub-1-point change beside an unknown one is neutral", partKnown?.lean === "neutral", `${partKnown?.lean} — ${partKnown?.detail}`);
-  const partMoved = sentimentOf(feedOf(pm({ changePts24h: null, volume24hUsd: 9_000_000 }), pm({ question: "second", changePts24h: -3 })));
-  check("sentiment: an unknown change does not outvote a known move", partMoved?.lean === "down", `${partMoved?.lean} — ${partMoved?.detail}`);
-  const noRule = sentimentOf(feedOf(pm({ topic: "election", lean: null, leanRule: null, changePts24h: 9 })));
-  check("sentiment: no market with a rule is no data", noRule?.lean === null, `${noRule?.lean} — ${noRule?.detail}`);
-  check("sentiment: an empty list is no data", sentimentOf(feedOf())?.lean === null, `${sentimentOf(feedOf())?.lean}`);
-  const weighted = readSentiment(
-    feedOf(pm({ question: "small", volume24hUsd: 10_000, changePts24h: 6 }), pm({ question: "big", outcome: "Yes", lean: "down", leanRule: RULE_HIKE, volume24hUsd: 900_000, changePts24h: 2 }))
-  );
-  check("sentiment: weighted by 24-hour volume, the heavier market decides and is the one named", weighted.lean === "down" && weighted.detail.startsWith("Odds of Yes on “big” rose 2 points"), `${weighted.lean} — ${weighted.detail}`);
-
-  const rest = (r: ReturnType<typeof readMarket>) => JSON.stringify(r.factors.filter((f) => f.key !== "sentiment"));
-  const others = without.factors.filter((f) => f.key !== "sentiment");
-  check(
-    "unchanged: the other six signals are identical with and without predictions",
-    rest(without) === rest(up) && rest(without) === rest(readMarket({ ...base, predictions: null })) && others.length === 6,
-    others.map((f) => `${f.key} ${f.lean} ${f.weight}`).join(", ")
-  );
-  check("coverage: the sixth signal adds its 10 only when it has data", up.coverage === without.coverage + 10, `${without.coverage} → ${up.coverage}`);
-
-  // On the recorded replies, end to end: the December and "another hike"
-  // markets both show hike odds falling, so the signal leans up.
-  const { impl } = fakeFetch();
-  const real = await readPredictionMarkets({ fetch: impl, now });
-  const recorded = readSentiment(real.feed);
-  check("recorded: falling hike odds on the recorded day lean up", recorded.lean === "up" && recorded.detail.startsWith("Odds of “25 bps increase” (Fed Decision in December?) fell 4 points"), `${recorded.lean} — ${recorded.detail}`);
 
   // ── The three rows the Signals card shows ───────────────────────────────
   // The rule is the strip's (pickTopMarkets); the feed's order is this file's.

@@ -5,7 +5,7 @@
 // biggest reason and the seven checks — on hover, on keyboard focus and on a
 // tap, because a hover-only explanation cannot be reached on a phone or by
 // keyboard. (Until 2026-11-21 the panel hung off a square emblem at the left
-// of the ticket's wheel; that spot is now the button that runs the confluence
+// of the ticket's wheel; that spot is now the button that runs the Confidence
 // score, so the checks moved here. The file keeps its name: the tab imports
 // from it.)
 // The panel is drawn in a portal with fixed coordinates: the right-hand column

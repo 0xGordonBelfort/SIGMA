@@ -19,7 +19,7 @@ import { verdictLabel } from "../../riskCheck";
 import {
   CardFooter,
   CheckIcon,
-  ConfidenceTip,
+  PassedWeightTip,
   RatioFigure,
   SoftWarnings,
   itemColor,
@@ -43,7 +43,7 @@ const TILE_WORD = "font-extrabold leading-tight text-white";
 
 /** One headline tile. With `onOpen` its title is a real button stretched over
  *  the whole tile, so the tile is one tap target and anything interactive
- *  inside it (the confidence tip) can still sit above without nesting buttons. */
+ *  inside it (the passed-weight tip) can still sit above without nesting buttons. */
 function Tile({
   title,
   compact,
@@ -238,21 +238,21 @@ export function BriefLayout({ result, compact, chart, analysis }: CardLayoutProp
           </span>
           {/* Above the stretched tile button, so the tip stays its own target. */}
           <span className="relative z-10 flex self-start leading-none">
-            <ConfidenceTip result={result} className="rounded" tipClassName="-left-2">
+            <PassedWeightTip result={result} className="rounded" tipClassName="-left-2">
               <span
                 className={cn(
                   "font-extrabold leading-none tabular-nums text-white underline decoration-[#646c64] decoration-dotted underline-offset-2",
                   compact ? "text-[13px]" : "text-[15px]"
                 )}
               >
-                {result.confidence}%
+                {result.passedWeight}%
               </span>
-            </ConfidenceTip>
+            </PassedWeightTip>
           </span>
           <span className="block h-[3px] rounded-full bg-[#232723]" aria-hidden>
             <span
               className="block h-full rounded-full transition-[width] duration-300 ease-out"
-              style={{ width: `${result.confidence}%`, background: verdictColor(result) }}
+              style={{ width: `${result.passedWeight}%`, background: verdictColor(result) }}
             />
           </span>
           {/* Runs 4px into the tile's right padding and tightens its tracking so

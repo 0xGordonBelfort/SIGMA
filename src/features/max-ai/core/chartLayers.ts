@@ -18,7 +18,6 @@ export const LAYER_KEYS = [
   "ema21",
   "ema50",
   "rsi",
-  "macd",
   "patterns",
   "liquidations",
   "entry",
@@ -30,14 +29,13 @@ export type LayerState = Record<LayerKey, boolean>;
 
 export const LAYERS_STORAGE_KEY = "maxai:chart-layers";
 
-/** Everything on, except the two panels at the compact size (no room). */
+/** Everything on, except the RSI panel at the compact size (no room). */
 export function defaultLayers(compact: boolean): LayerState {
   return {
     ema9: true,
     ema21: true,
     ema50: true,
     rsi: !compact,
-    macd: !compact,
     patterns: true,
     liquidations: true,
     entry: true,
@@ -137,7 +135,7 @@ export function definedPoints<T extends number>(
 
 /** One entry per candle, whatever the indicator knows there: {time, value}
  *  where it is defined and a bare {time} — the chart library's "whitespace" —
- *  where it is not. For a series on its OWN chart (the RSI and MACD panels):
+ *  where it is not. For a series on its OWN chart (the RSI panel):
  *  each chart numbers its points from zero, and the panels follow the price
  *  pane by that number, so a panel that dropped its leading nulls would draw
  *  every value that many candles to the left of the candle it belongs to. */
