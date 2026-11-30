@@ -108,7 +108,10 @@ Backed by Postgres + broadcast over Supabase Realtime channels (`chat:{streamId}
 
 ### ⚠️ Two Vercel projects build from this repo — one of them is dead
 
-`sigmasocial/sigma-beta` is the live site (aliased `sigma-beta-orcin.vercel.app`).
+`sigmasocial/sigma-beta` is the live site, at **https://sigmadex.io** (founder,
+2026-11-30; `/api/build-info` there names the commit that is live). Its older
+Vercel aliases, `sigma-beta-orcin.vercel.app` and
+`sigma-beta-sigmasocial.vercel.app`, serve the same deployment.
 
 `sigmasocial/sigma` is a **known-broken empty shell**. It is still wired to this
 repo's `main`, so every push triggers a Production build there and every one of
