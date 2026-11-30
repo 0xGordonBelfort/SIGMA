@@ -4,8 +4,9 @@
 // the chart's layer (standalone/ConfidenceOverlay.tsx) draws only the kinds
 // of the entries that are on. An entry can also be a layer of its own: Thesis
 // bubbles (perps/ThesisBubblesLayer.tsx) is the theses posted about the
-// market, not a score drawing, and is OFF until a reader turns it on. Pure,
-// so the self-check can run it.
+// market, not a score drawing, and is ON by default like the rest (founder,
+// 2026-11-30, production too; it was off on 2026-11-29). Pure, so the
+// self-check can run it.
 //
 // ADDING AN OVERLAY TYPE: either give the score's read a new ConfidenceOverlay
 // kind (confidence/types.ts, built in overlays.ts) and draw it in
@@ -27,8 +28,8 @@ export const OVERLAY_TYPES = [
   /** Head and shoulders, cup and handle, double tops and bottoms. */
   { key: "patterns", label: "Patterns", defaultOn: true },
   /** The theses posted about this market, as the meme chart's callout
-   *  bubbles (founder, 2026-11-29: default off). */
-  { key: "theses", label: "Thesis bubbles", defaultOn: false },
+   *  bubbles (founder, 2026-11-30: default on, production too). */
+  { key: "theses", label: "Thesis bubbles", defaultOn: true },
 ] as const;
 
 export type OverlayTypeKey = (typeof OVERLAY_TYPES)[number]["key"];

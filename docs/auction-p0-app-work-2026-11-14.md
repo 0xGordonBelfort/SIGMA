@@ -28,7 +28,7 @@ Objects already published under the old keys stay fetchable until they are delet
 1. **The canonical origin must be right before the first ImmutableMetadata mint.**
    - Each item's uri is `${canonicalOrigin()}/api/collections/<id>/items/<n>/metadata.json` (`nftCoreClient.ts:353`, `:595`). Once ImmutableMetadata is on (decision 6), whatever origin is baked in can never be rewritten.
    - sigma-beta's `NEXT_PUBLIC_APP_URL` is still a dev value, so `canonicalOrigin()` falls back to `window.location.origin` (`:63-71`), possibly a preview URL.
-   - **Founder step:** set it to `https://sigma-beta-sigmasocial.vercel.app` (set it, don't delete it).
+   - **Founder step:** set it to `https://sigmadex.io` (set it, don't delete it). Updated 2026-11-30: sigmadex.io is the live domain; this step first named the older `sigma-beta-sigmasocial.vercel.app` alias.
    - **Code:** both client builders refuse rather than fall back when the origin is unusable. The server mint verifiers (`mint/submit`, `mints`) and the auction eligibility check compare the **whole** uri, not just the path, against `${canonical origin}/api/collections/<id>/items/<n>/metadata.json`. An asset whose uri does not point at the snapshot-serving route can never be hash-committed or listed.
 2. **The program is deployed to devnet (P2), and `initialize_config` has run** with:
    - `config_authority` = the founder's dedicated key (decision 5);

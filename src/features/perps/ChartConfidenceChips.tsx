@@ -4,8 +4,8 @@
 // chart's own chips on the left:
 //   • the OVERLAYS MENU — a dropdown box whose rows switch each overlay on or
 //     off (confidence/overlayTypes.ts: Levels first, then Fibonacci, Sweep
-//     blocks, Patterns — the score's drawings, on by default — and Thesis
-//     bubbles, the theses posted about the market, off by default). The rows
+//     blocks, Patterns — the score's drawings — and Thesis bubbles, the
+//     theses posted about the market; all on by default). The rows
 //     come from that list, so a new overlay type is one entry there and the
 //     header never changes. It never changes the score, and the choices are
 //     remembered per browser (confidence/store.ts). It is the chart-tools
