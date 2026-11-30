@@ -485,10 +485,11 @@ const BANNED = /\b(buy|sell|should|will|wait|expect)\b/i;
     noPatterns.map((o) => o.kind).join(",")
   );
   check(
-    "overlay menu: Thesis bubbles is an entry, OFF by default (the score's drawings are on by default); a reader's choice wins either way",
+    "overlay menu: Thesis bubbles is an entry, ON by default like the score's drawings (founder, 2026-11-30); a reader's choice wins either way",
     OVERLAY_TYPES.some((t) => t.key === "theses" && t.label === "Thesis bubbles") &&
-      !isOverlayOn({}, "theses") &&
+      isOverlayOn({}, "theses") &&
       isOverlayOn({}, "levels") &&
+      !isOverlayOn({ theses: false }, "theses") &&
       isOverlayOn({ theses: true }, "theses") &&
       !isOverlayOn({ levels: false }, "levels"),
     OVERLAY_TYPES.map((t) => `${t.label}${t.defaultOn ? "" : " (off)"}`).join(", ")

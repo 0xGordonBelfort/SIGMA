@@ -9,8 +9,9 @@
 //   • The OVERLAYS MENU's choices: which entries (overlayTypes.ts) the reader
 //     turned on or off in the dropdown at the top of the chart. Only what a
 //     reader chose is stored, so every entry otherwise stands at its own
-//     default (the score's drawings on, Thesis bubbles off), and one added
-//     later starts at its default. They show or hide drawings independently
+//     default (all on, Thesis bubbles included since 2026-11-30), and one
+//     added later starts at its default. A reader who switched an entry
+//     off keeps it off. They show or hide drawings independently
 //     of the score (never changing it), remembered per browser.
 import { useSyncExternalStore } from "react";
 import type { Confidence, MarketRead } from "../core/marketRead";

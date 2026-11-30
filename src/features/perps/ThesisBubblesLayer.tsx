@@ -1,6 +1,6 @@
 "use client";
 // THESIS BUBBLES on the perps chart (founder, 2026-11-29): the "Thesis bubbles"
-// entry of the chart's overlays menu (confidence/overlayTypes.ts, off by
+// entry of the chart's overlays menu (confidence/overlayTypes.ts, on by
 // default). When it is on, the theses posted about this market
 // (GET /api/perps/theses) are drawn as the meme chart's callout bubbles: the
 // same 26px avatar in a green ring (violet while hovered), above the candle
