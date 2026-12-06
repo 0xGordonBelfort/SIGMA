@@ -71,6 +71,9 @@ export interface ListMarket {
   change24h: number | null;
   volume24h: number;
   marketCap: number | null;
+  /** The coin's logo, where the universe's row has one (hl/universe.ts).
+   *  The list does not draw it; the header's pair does. */
+  logo?: string | null;
 }
 
 /** A choice kept in this browser and shared by every reader on the page.

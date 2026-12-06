@@ -5,14 +5,26 @@
 // its name under them. It shows the market on the chart and follows it.
 // A static display: it is not a control and opens nothing (the market is
 // picked in the list, in the right-hand column).
-// THE TILE: Bitcoin has its drawn mark, white on the coin's orange. Any other
-// market has a dark tile with the first letter of its ticker — market logos
-// are a later pass. The tile grows to a little over twice its size under the
-// pointer, to show the whole mark; it is laid over what is beside it then
-// and moves nothing.
+// THE TILE (founder, 2026-12-06: market logos instead of letter tiles).
+//   • Bitcoin has its drawn mark, white on the coin's orange, as the mockup
+//     draws it.
+//   • Any other market shows ITS OWN LOGO where the app has a real one: the
+//     image the market-cap source gives for the coin, in the same row its
+//     market cap and name come from and matched the same way, by symbol and
+//     by price (hl/universe.ts `logo`). That covers the main venue's crypto
+//     markets the source lists.
+//   • A market with no such row keeps the dark tile with the first letter of
+//     its ticker: every builder-venue market (stocks, indexes, commodities,
+//     currencies, pre-IPO companies), a crypto market the source does not
+//     list or whose price it cannot be matched on, and every market while
+//     the source is not configured or cannot be read. So does one whose
+//     image fails to load. No logo is guessed from a ticker.
+// The tile grows to a little over twice its size under the pointer, to show
+// the whole mark; it is laid over what is beside it then and moves nothing.
 // THE TOP LEVERAGE is the market's own maximum (the venue's), the same
 // figure the ticket's leverage control ends at. The name is the list's own
 // (the universe's); a market without one shows its ticker alone.
+import { useState } from "react";
 import { cn } from "@/features/max-ai/host";
 import { tickerOf } from "./marketNames";
 
@@ -23,6 +35,7 @@ const BTC_MARK =
 export function PairLead({
   coin,
   name,
+  logo = null,
   maxLeverage,
   className,
 }: {
@@ -30,12 +43,18 @@ export function PairLead({
   coin: string | null;
   /** The market's name ("Bitcoin"), when the list carries one. */
   name: string | null;
+  /** The market's logo (an https address), when the list carries one. */
+  logo?: string | null;
   /** The market's own top leverage; null while the market is not known. */
   maxLeverage: number | null;
   className?: string;
 }) {
   const ticker = coin ? tickerOf(coin) : "Perps";
   const btc = coin === "BTC";
+  // The address that failed to load, if one did: that market then keeps its
+  // letter. Kept by address, so the next market's logo is tried afresh.
+  const [failed, setFailed] = useState<string | null>(null);
+  const image = !btc && logo && failed !== logo ? logo : null;
   return (
     <span data-perps-pair={coin ?? ""} className={cn("flex items-center gap-2.5 whitespace-nowrap", className)}>
       <span
@@ -50,6 +69,21 @@ export function PairLead({
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden className="block h-full w-full">
             <path fill="#ffffff" d={BTC_MARK} />
           </svg>
+        ) : image ? (
+          // A plain <img>: the address is the source's own and is not on the
+          // image optimizer's list of hosts. Nothing about the page goes
+          // with the request.
+          // eslint-disable-next-line @next/next/no-img-element -- a remote logo, drawn as it comes
+          <img
+            src={image}
+            alt=""
+            data-pair-logo
+            referrerPolicy="no-referrer"
+            decoding="async"
+            draggable={false}
+            onError={() => setFailed(image)}
+            className="block h-full w-full rounded-[7px] object-cover"
+          />
         ) : (
           <span aria-hidden className="absolute inset-0 flex items-center justify-center text-[14px] font-extrabold leading-none text-white">
             {ticker.slice(0, 1).toUpperCase()}

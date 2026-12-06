@@ -19,7 +19,9 @@
 // instance) is marked incomplete and goes out uncached. Market caps are
 // cached for ten minutes; when CoinGecko is not configured (no COINGECKO_API_KEY in
 // production, see cgConfig) or fails, `marketCap` is null and the list sorts
-// those markets by volume. The venue's categories decide each row's `kind`
+// those markets by volume. The same row carries the coin's image, which is
+// passed on as the market's `logo` (the header's pair shows it): an https
+// address or nothing, never one made up here. The venue's categories decide each row's `kind`
 // (the list's All / Crypto / Stocks filter); they are cached for ten minutes
 // too, and without them the name table's kinds decide.
 import { NextResponse } from "next/server";
@@ -75,14 +77,21 @@ async function loadCaps(): Promise<void> {
       { headers: cfg.headers, signal: AbortSignal.timeout(TIMEOUT_MS), cache: "no-store" }
     );
     if (!res.ok) throw new Error(`CG_${res.status}`);
-    const rows = (await res.json()) as { symbol?: string; name?: string; market_cap?: number; current_price?: number }[];
+    const rows = (await res.json()) as { symbol?: string; name?: string; market_cap?: number; current_price?: number; image?: unknown }[];
     for (const r of rows) {
       if (typeof r.symbol !== "string" || typeof r.name !== "string") continue;
       if (!(Number(r.market_cap) > 0) || !(Number(r.current_price) > 0)) continue;
       const key = r.symbol.toUpperCase();
       // Largest first, so a shared symbol keeps the largest coin's entry;
       // capFor's price check then refuses it for a different coin.
-      if (!bySymbol.has(key)) bySymbol.set(key, { cap: r.market_cap!, name: r.name, price: r.current_price! });
+      if (!bySymbol.has(key))
+        bySymbol.set(key, {
+          cap: r.market_cap!,
+          name: r.name,
+          price: r.current_price!,
+          // Only a plain https address is passed on to be drawn.
+          image: typeof r.image === "string" && /^https:\/\/[^\s"'<>]+$/.test(r.image) ? r.image : null,
+        });
     }
   }
   caps = { at: Date.now(), bySymbol };

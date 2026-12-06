@@ -1267,10 +1267,13 @@ export function PerpsTab({
   // chart's corner row, right of Liquidations: founder, 2026-11-23.)
   // THE PAIR (the mockup's Round 7, item 8; it was "BTC-PERP" in type): the
   // market's tile, its ticker with the top leverage beside it, and its name
-  // under them (PairLead.tsx). The name is the list's own (the universe's);
-  // a market with none shows the ticker alone.
-  const pairName = useMemo(() => listMarkets.find((m) => m.coin === coin)?.name ?? null, [listMarkets, coin]);
-  const stripName = <PairLead coin={coin} name={pairName} maxLeverage={market?.maxLeverage ?? null} />;
+  // under them (PairLead.tsx). The name and the logo are the list's own (the
+  // universe's); a market with no name shows the ticker alone, and one with
+  // no logo a tile with its first letter.
+  const pairRow = useMemo(() => listMarkets.find((m) => m.coin === coin) ?? null, [listMarkets, coin]);
+  const stripName = (
+    <PairLead coin={coin} name={pairRow?.name ?? null} logo={pairRow?.logo ?? null} maxLeverage={market?.maxLeverage ?? null} />
+  );
   // The mark and the 24h change are MAINNET's (founder, 2026-11-22),
   // read-only, from the same metaAndAssetCtxs reply as the four cells: no
   // extra request. A coin mainnet does not list or a missing field is "—",
