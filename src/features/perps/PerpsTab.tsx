@@ -1758,14 +1758,17 @@ export function PerpsTab({
 
 /** The ticket's result line from `lg`, written on the ticket CARD because
  *  the ticket itself is not to change: out of the flow, in the card's own
- *  bottom padding (its top edge on the chips' bottom edge), one 16px line;
- *  in full while the pointer is on it, on the card's own surface so what it
+ *  bottom padding — its top edge on the chips' bottom edge, its one line
+ *  exactly as tall as that padding (16px; 12px on a short window, where the
+ *  padding is 12px) — so it covers no chip and the card keeps its height.
+ *  In full while the pointer is on it, on the card's own surface so what it
  *  covers does not show through. */
 const RESULT_LINE_IN_SLOT = [
-  "lg:[&>div>p[role=status]]:absolute lg:[&>div>p[role=status]]:inset-x-4 lg:[&>div>p[role=status]]:top-[calc(100%-17px)] lg:[&>div>p[role=status]]:z-20",
+  "lg:[&>div>p[role=status]]:absolute lg:[&>div>p[role=status]]:inset-x-4 lg:[&>div>p[role=status]]:top-[calc(100%-16px)] lg:[&>div>p[role=status]]:z-20",
   "lg:[&>div>p[role=status]]:!mt-0 lg:[&>div>p[role=status]]:truncate lg:[&>div>p[role=status]]:rounded-sm lg:[&>div>p[role=status]]:bg-[#151815]",
   "lg:[&>div>p[role=status]]:text-[11.5px] lg:[&>div>p[role=status]]:leading-4",
-  "lg:[@media(max-height:860px)]:[&>div>p[role=status]]:inset-x-3 lg:[@media(max-height:860px)]:[&>div>p[role=status]]:top-[calc(100%-13px)]",
+  "lg:[@media(max-height:860px)]:[&>div>p[role=status]]:inset-x-3 lg:[@media(max-height:860px)]:[&>div>p[role=status]]:top-[calc(100%-12px)]",
+  "lg:[@media(max-height:860px)]:[&>div>p[role=status]]:leading-3",
   "lg:[&>div>p[role=status]:hover]:whitespace-normal",
   "lg:[&>div>p[role=status]:hover]:shadow-[0_0_0_4px_#151815,0_0_0_5px_#232723]",
 ].join(" ");
