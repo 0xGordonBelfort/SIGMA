@@ -28,6 +28,13 @@
 // it on and nothing has to be migrated; this menu only leaves it out of its
 // rows and its count. The trigger, panel, row and pill styles are exported so
 // the second dropdown is the same control, not a look-alike.
+// LIQUIDATIONS IS ON BY DEFAULT (founder, 2026-12-06: the liquidation layers
+// on by default; it was off until someone switched it on). A reader's own
+// choice still wins: from now on a press on its box is stored as a choice
+// (`liquidationsChosen`), on or off, and a stored "off" stays off. A list
+// stored BEFORE the choice was recorded cannot say whether Liquidations was
+// ever switched off — it was off for everyone who had not switched it on —
+// so such a list counts as no choice, and the layer is on.
 import { useCallback, useEffect, useId, useRef, useSyncExternalStore } from "react";
 import { CandlestickChart, ChevronDown, LineChart, SlidersHorizontal } from "lucide-react";
 import { cn } from "../host";
@@ -73,13 +80,19 @@ export interface ChartToolsState {
   expanded: boolean;
   tools: ChartToolKey[];
   view: ChartView;
+  /** The reader's own choice for Liquidations, once they have made one: true
+   *  = switched on, false = switched off. Absent: never chosen, and the
+   *  default (on) stands. `tools` always agrees with it. */
+  liquidationsChosen?: boolean;
 }
 
 export const CHART_TOOLS_STORAGE_KEY = "sigma:perps:chart-tools:v1";
-/** What the chart showed before the extender existed: the volume band only. */
+/** With nothing stored: the volume band, as the chart showed before the
+ *  extender existed, and the liquidation layer (on by default since
+ *  2026-12-06; drawn only on a chart that is handed a liquidation read). */
 export const DEFAULT_CHART_TOOLS: ChartToolsState = Object.freeze({
   expanded: false,
-  tools: ["volume"] as ChartToolKey[],
+  tools: ["liquidations", "volume"] as ChartToolKey[],
   view: "candles",
 });
 
@@ -89,7 +102,10 @@ const MENU_TOOLS = CHART_TOOLS.filter((t) => t.key !== "liquidations");
 
 /** Stored text → state. Anything that is not exactly the expected shape falls
  *  back field by field; unknown and repeated keys are dropped and the rest are
- *  returned in the row's order, so a hand-edited value cannot break the chart. */
+ *  returned in the row's order, so a hand-edited value cannot break the chart.
+ *  Liquidations follows the reader's recorded choice when there is one, and
+ *  is on when there is none (see the file's head), whatever the stored list
+ *  says about it. */
 export function parseStoredChartTools(raw: string | null | undefined): ChartToolsState {
   if (!raw) return DEFAULT_CHART_TOOLS;
   let v: unknown;
@@ -103,9 +119,18 @@ export function parseStoredChartTools(raw: string | null | undefined): ChartTool
   const expanded = typeof o.expanded === "boolean" ? o.expanded : DEFAULT_CHART_TOOLS.expanded;
   // Entries written before the view existed simply lack it: candles, as then.
   const view: ChartView = o.view === "line" ? "line" : DEFAULT_CHART_TOOLS.view;
-  if (!Array.isArray(o.tools)) return { expanded, tools: DEFAULT_CHART_TOOLS.tools, view };
+  const o2 = v as { liquidationsChosen?: unknown };
+  const chosen = typeof o2.liquidationsChosen === "boolean" ? o2.liquidationsChosen : undefined;
+  const choice = chosen === undefined ? {} : { liquidationsChosen: chosen };
+  /** The list with Liquidations as chosen, or on with no choice; it is the
+   *  first key in the row's order. */
+  const withLiquidations = (keys: readonly ChartToolKey[]): ChartToolKey[] => {
+    const rest = keys.filter((k) => k !== "liquidations");
+    return (chosen ?? true) ? ["liquidations", ...rest] : rest;
+  };
+  if (!Array.isArray(o.tools)) return { expanded, tools: withLiquidations(DEFAULT_CHART_TOOLS.tools), view, ...choice };
   const picked = new Set(o.tools.filter((k): k is string => typeof k === "string" && KNOWN.has(k)));
-  return { expanded, tools: CHART_TOOLS.map((t) => t.key).filter((k) => picked.has(k)), view };
+  return { expanded, tools: withLiquidations(CHART_TOOLS.map((t) => t.key).filter((k) => picked.has(k))), view, ...choice };
 }
 
 // ── One small store, so every chart on the page shows the same choice ───────
@@ -155,14 +180,17 @@ export function useChartTools(enabled = true): ChartToolsState {
 }
 
 /** Turns one stored tool on or off. For the Liquidations dropdown, which
- *  keeps its flag in this store; an event handler's call, never a render's. */
+ *  keeps its flag in this store; an event handler's call, never a render's.
+ *  For Liquidations the press is also recorded as the reader's own choice,
+ *  so a later load keeps it against the default. */
 export function setChartTool(key: ChartToolKey, on: boolean) {
   const cur = readState();
-  if (cur.tools.includes(key) === on) return;
+  const choice = key === "liquidations" ? { liquidationsChosen: on } : {};
+  if (cur.tools.includes(key) === on && (key !== "liquidations" || cur.liquidationsChosen === on)) return;
   const next = new Set(cur.tools);
   if (on) next.add(key);
   else next.delete(key);
-  writeState({ ...cur, tools: CHART_TOOLS.map((t) => t.key).filter((k) => next.has(k)) });
+  writeState({ ...cur, tools: CHART_TOOLS.map((t) => t.key).filter((k) => next.has(k)), ...choice });
 }
 
 export const CHART_TOOLS_FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
