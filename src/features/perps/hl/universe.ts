@@ -25,6 +25,13 @@ export interface UniverseMarket {
   openInterest: number;
   /** USD, crypto only, from the market-cap source; null when it has none. */
   marketCap: number | null;
+  /** The coin's logo: an https address from the market-cap source's own row
+   *  for it — the same row its market cap and name come from, matched the
+   *  same way (by symbol AND price, capFor) — or null when that source has
+   *  no row for it. So only a main-venue crypto market can have one: no
+   *  source the app reads has a logo for a builder venue's stock, index,
+   *  commodity or currency. */
+  logo: string | null;
   maxLeverage: number;
   szDecimals: number;
   marginTableId: number;
@@ -58,6 +65,9 @@ export interface CapEntry {
   name: string;
   /** The source's USD price, to check that the symbol is the same coin. */
   price: number;
+  /** The source's own image for the coin (an https address), when it gave
+   *  one. */
+  image?: string | null;
 }
 
 /** A source entry belongs to a venue coin only when their prices agree to
@@ -156,6 +166,7 @@ export function parseVenue(
       volume24h: num(c.dayNtlVlm) ?? 0,
       openInterest: oi !== null ? oi * mark : 0,
       marketCap: cap ? cap.cap : null,
+      logo: cap?.image ?? null,
       maxLeverage: u.maxLeverage,
       szDecimals: u.szDecimals,
       marginTableId: u.marginTableId ?? u.maxLeverage,

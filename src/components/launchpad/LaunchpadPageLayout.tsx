@@ -2065,7 +2065,7 @@ export function LaunchpadPageLayout({
             // Flagged (NEXT_PUBLIC_SIGMA_PERPS): live read-only Hyperliquid
             // TESTNET markets. Flag off → the placeholder below, unchanged.
             perpsMobileDoor ? (
-              <PerpsTab marketListInShell />
+              <PerpsTab leftColumnInShell />
             ) : (
               <>
                 {/* Phones and tablets: one static line, no PerpsTab. The
@@ -2076,7 +2076,7 @@ export function LaunchpadPageLayout({
                 </div>
                 {!perpsDeviceBlocked && (
                   <div className="contents max-lg:hidden [@media(pointer:coarse)]:hidden">
-                    <PerpsTab marketListInShell />
+                    <PerpsTab leftColumnInShell />
                   </div>
                 )}
               </>

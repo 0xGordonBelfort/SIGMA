@@ -1,6 +1,6 @@
 "use client";
 // Quick buy for the perps ticket: the stored settings, the hook the ticket
-// reads them through, and the lightning-bolt button beside Place Order that opens
+// reads them through, and the lightning-bolt button beside the order button that opens
 // the settings in a small modal.
 // It mirrors Sigma's existing header Quick Buy (components/chrome/
 // SigmaTopBar.tsx + TradeSettingsPanel.tsx) — the same bolt trigger with an
@@ -9,7 +9,7 @@
 // at the foot — but it shares NO state with it: that store spends real money
 // on spot buys, this one only ever shapes a test-network perps ticket.
 // What the settings do, all of it in PerpsTicket / PerpsTab:
-//   • presets      – the four size chips under Place Order.
+//   • presets      – the four size chips under the order button.
 //   • orderType    – the type a FRESH ticket starts with after a market switch.
 //   • instant      – when on, a size chip sends the order at once.
 // This file must never send an order, never import the order hook, and never
@@ -178,7 +178,7 @@ export function useQuickBuy(): {
 }
 
 // ── The bolt ─────────────────────────────────────────────────────────────────
-/** The lightning-bolt button beside Place Order. It only opens the settings; it can
+/** The lightning-bolt button beside the order button. It only opens the settings; it can
  *  never send an order. Amber and filled while instant buy is on, and its name
  *  says so, so the armed state is never carried by colour alone. */
 export function QuickBuyButton({ className }: { className?: string }) {
@@ -343,7 +343,7 @@ function QuickBuyModal({ onClose }: { onClose: () => void }) {
   return createPortal(
     // Centred over the viewport, so it is never off-screen whatever the width
     // of the column the bolt sits in. A press on the scrim closes it — ON
-    // CLICK, NEVER ON POINTERDOWN. The scrim covers Place Order and the size chips;
+    // CLICK, NEVER ON POINTERDOWN. The scrim covers the order button and the size chips;
     // unmounted on pointerdown, a touch's click (hit-tested after the finger
     // lifts) would land on whatever was underneath and could send an order.
     // Closing on click keeps the scrim in place until the click has been
@@ -439,7 +439,7 @@ function QuickBuyModal({ onClose }: { onClose: () => void }) {
               ))}
             </div>
             <p className="mt-1 text-[11px] leading-snug text-[#8b938b]">
-              These are the size chips under the Place Order button.
+              These are the size chips under the order button.
             </p>
           </div>
 

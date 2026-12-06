@@ -1,12 +1,13 @@
 "use client";
-// The Max AI parts of the perps tab's right-hand column:
-//   • MaxAiTopRow — in the order ticket card, the row directly under the
-//     "Order ticket" heading and above Long / Short (founder, 2026-11-21):
-//     on the left the round check button that RUNS the Confidence score
-//     with the BULLISH / BEARISH badge directly under it, the CONFIDENCE
-//     wheel in the centre, and at the right the seven compact timeframe
-//     toggles (5M 15M 1H 4H 1D 1W 1M), the score's master switch (founder,
-//     2026-11-28). The Max AI switch is in the Signals card's header.
+// The Max AI parts of the perps tab's left column:
+//   • MaxAiTopRow — the CONFIDENCE CARD's content (the perps mockup's Rounds
+//     2 and 5, built 2026-12-06: the score is a card of its own under the
+//     rank bar; from 2026-11-21 this row opened the order ticket card): on
+//     the left the round check button that RUNS the Confidence score with
+//     the BULLISH / BEARISH badge directly under it, the CONFIDENCE wheel in
+//     the centre, and at the right the timeframe stepper, the score's master
+//     switch (founder, 2026-11-28). It still scores the ticket on screen.
+//     The Max AI switch is in the Signals card's header.
 //   • MaxAiSwitch — the Max AI on/off switch, drawn in the Signals card's
 //     header where the status label used to be.
 //   • MaxAiSections — the body of the Signals card (founder, 2026-11-21):
@@ -109,7 +110,7 @@ import { COLUMN } from "./columnTheme";
 import { CubeLoader } from "./CubeLoader";
 import type { PerpsAnalysis } from "./PerpsTicket";
 import { ChecksLine } from "./RiskEmblem";
-import { COLUMN_PILL_TRACK, FOCUS_RING, usePersistedFlags } from "./SidebarSection";
+import { FOCUS_RING, usePersistedFlags } from "./SidebarSection";
 
 // The chart engine touches the DOM, so it loads on the client only.
 const AnalysisChart = dynamic(() => import("@/features/max-ai/core/AnalysisChart"), { ssr: false });
@@ -122,9 +123,9 @@ export const MAXAI_SUBSCRIPTION_NOTE = "Max AI is part of the Sigma subscription
  *  at a time, so it is unique. */
 export const MAXAI_SUBSCRIPTION_NOTE_ID = "sigma-perps-maxai-subscription-note";
 
-/** The ticket card's inner width under which the wheel's figure steps down:
- *  a 300px column less the column's and the card's own padding and border. */
-const NARROW_ROW_PX = 262;
+/** The card's inner width under which the wheel's figure steps down. The
+ *  left column's card is 272px wide, 246px inside its padding and border. */
+const NARROW_ROW_PX = 230;
 
 /** The ring. `pct` null draws the grey track alone; a number adds the arc. */
 function Wheel({
@@ -577,12 +578,13 @@ function ConfidenceTip({
   );
 }
 
-/** THE CONFIDENCE TIMEFRAME CYCLER: the current timeframe between a left and
- *  a right arrow; each press steps to the previous or next of the five,
- *  wrapping at the ends, and ArrowLeft / ArrowRight do the same on either
- *  arrow. The arrows are the column's quiet pill buttons inside the house
- *  track. Every label sits in one grid cell with only the current one seen,
- *  so the box never changes width and the arrows never move under the
+/** THE CONFIDENCE TIMEFRAME STEPPER: the current timeframe between a left
+ *  and a right arrow; each press steps to the previous or next, wrapping at
+ *  the ends, and ArrowLeft / ArrowRight do the same on either arrow. One
+ *  64px by 28px box in the tile's charcoal (the mockup's Round 4, item 3,
+ *  and Round 5, item 3: it was 80px wide and near-black, and sat 8px from
+ *  the wheel). Every label sits in one grid cell with only the current one
+ *  seen, so the box never changes width and the arrows never move under the
  *  pointer. The timeframe is said in words to assistive technology, and
  *  announced when it changes. */
 function TimeframeCycler({ value, onChange }: { value: ConfidenceTf; onChange: (tf: ConfidenceTf) => void }) {
@@ -596,15 +598,20 @@ function TimeframeCycler({ value, onChange }: { value: ConfidenceTf; onChange: (
   const prev = CONFIDENCE_TFS[(at - 1 + CONFIDENCE_TFS.length) % CONFIDENCE_TFS.length];
   const next = CONFIDENCE_TFS[(at + 1) % CONFIDENCE_TFS.length];
   const arrow = cn(
-    "flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[#8b938b] transition-colors hover:bg-[#232723] hover:text-white max-lg:h-10 max-lg:w-10",
+    "flex h-[22px] w-[18px] shrink-0 items-center justify-center rounded-md text-[#8b938b] transition-colors hover:text-white max-lg:h-10 max-lg:w-10",
     FOCUS_RING
   );
   return (
-    <div role="group" aria-label="Confidence timeframe" data-confidence-tf={value} className={cn(COLUMN_PILL_TRACK, "gap-0 p-0.5")}>
+    <div
+      role="group"
+      aria-label="Confidence timeframe"
+      data-confidence-tf={value}
+      className="box-border flex h-7 w-16 items-center justify-between rounded-xl border border-[#232723] bg-[#1e221e] px-0.5 max-lg:h-auto max-lg:w-auto"
+    >
       <button type="button" aria-label={`Previous timeframe: ${TF_WORDS[prev]}`} onClick={() => step(-1)} onKeyDown={onKeyDown} className={arrow}>
-        <ChevronLeft size={14} strokeWidth={2.5} aria-hidden />
+        <ChevronLeft size={14} aria-hidden />
       </button>
-      <span className="grid min-w-[26px] px-0.5 text-center text-[11px] font-bold tabular-nums text-white">
+      <span className="grid text-center text-[11px] font-bold leading-[17px] tabular-nums text-white">
         {CONFIDENCE_TFS.map((tf) => (
           <span key={tf} aria-hidden className={cn("col-start-1 row-start-1", tf !== value && "invisible")}>
             {TF_LABEL[tf]}
@@ -616,7 +623,7 @@ function TimeframeCycler({ value, onChange }: { value: ConfidenceTf; onChange: (
         {`${TF_WORDS[value]} timeframe`}
       </span>
       <button type="button" aria-label={`Next timeframe: ${TF_WORDS[next]}`} onClick={() => step(1)} onKeyDown={onKeyDown} className={arrow}>
-        <ChevronRight size={14} strokeWidth={2.5} aria-hidden />
+        <ChevronRight size={14} aria-hidden />
       </button>
     </div>
   );
@@ -913,12 +920,15 @@ export function MaxAiTopRow({
         </div>
       </div>
 
+      {/* The word under the wheel, centred on it, 8px clear (the mockup's
+          Round 4, item 2). One 15px line in every state, so the card's
+          height never changes. */}
       {!subscribed ? (
-        <p id={MAXAI_SUBSCRIPTION_NOTE_ID} className="mt-0.5 text-center text-[11px] font-semibold leading-snug text-[#8b938b]">
+        <p id={MAXAI_SUBSCRIPTION_NOTE_ID} className="mt-2 truncate text-center text-[10px] font-semibold leading-[15px] text-[#8b938b]" title={MAXAI_SUBSCRIPTION_NOTE}>
           {MAXAI_SUBSCRIPTION_NOTE}
         </p>
       ) : (
-        <p className="mt-0.5 text-center text-[10px] font-bold uppercase tracking-wide text-[#8b938b] lg:[@media(max-height:860px)]:mt-0 lg:[@media(max-height:860px)]:leading-3">
+        <p className="mt-2 text-center text-[10px] font-bold uppercase leading-[15px] tracking-wide text-[#8b938b]">
           {enabled ? "Confidence" : "Max AI is off"}
         </p>
       )}
@@ -1129,6 +1139,10 @@ const subscribeClock = (onTick: () => void) => {
 const clockNow = () => Math.floor(Date.now() / CLOCK_TICK_MS) * CLOCK_TICK_MS;
 const clockOnServer = () => null;
 
+/** The analysis chart's header line without the market's name (it is the
+ *  line's only `truncate` span); the price, the Live mark and the view
+ *  switch stay. See where it is used. */
+const CHART_HEAD_NO_SYMBOL = "[&>div:first-child>span:first-child>.truncate]:hidden";
 const LEGEND_ONE_LINE = [
   "[&>[role=group]]:-mx-0.5 [&>[role=group]]:flex-nowrap [&>[role=group]]:overflow-x-auto [&>[role=group]]:p-0.5",
   "[&>[role=group]]:overscroll-x-contain [&>[role=group]]:[scrollbar-width:thin]",
@@ -1188,9 +1202,12 @@ export function MaxAiSections({
 
   return (
     <div className={cn("min-w-0", className)}>
-      {/* No title: the chart's own header line names the market, and the
-          title's line is a line of the rows under the chart that the card's
-          short window would not show. */}
+      {/* No title, and the chart's own header line does not name the market
+          here either (CHART_HEAD_NO_SYMBOL): in the left column's 272px card
+          there is no room for it beside the price and the view switch, and
+          a name cut to a letter reads as broken. The liquidation block
+          directly under the chart is headed with the market's name, and the
+          page's header shows the pair. */}
       <AreaSection tight>
         {/* The chart's notes line (its last child) is not drawn here: the
             trend it names is in Signal metrics and the liquidation sides are
@@ -1213,7 +1230,7 @@ export function MaxAiSections({
           symbol={chart.symbol}
           result={check}
           compact
-          className={cn("[&>p:last-child]:hidden", LEGEND_ONE_LINE)}
+          className={cn("[&>p:last-child]:hidden", CHART_HEAD_NO_SYMBOL, LEGEND_ONE_LINE)}
         />
       </AreaSection>
 

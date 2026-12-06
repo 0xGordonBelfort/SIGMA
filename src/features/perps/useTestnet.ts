@@ -53,6 +53,11 @@ export interface TestnetAccount {
   user: string;
   accountValue: number;
   withdrawable: number;
+  /** The maintenance margin the cross account's positions need, USD. Absent
+   *  from a state built before the account read carried it. */
+  maintenanceMargin?: number;
+  /** The positions' total notional, USD. Absent likewise. */
+  totalNotional?: number;
   positions: TestnetPosition[];
   orders: {
     coin: string;

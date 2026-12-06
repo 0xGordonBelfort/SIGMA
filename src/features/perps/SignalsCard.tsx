@@ -1,6 +1,8 @@
 "use client";
-// The Max AI Signals card on the perps tab: the ONE dropdown in the
-// right-hand column, directly under the order ticket (founder, 2026-11-21).
+// The Max AI Signals card on the perps tab: the ONE dropdown in the page's
+// LEFT column, on its baseline, 6px under the Confidence card (the perps
+// mockup's Rounds 4 to 6, built 2026-12-06; from 2026-11-21 it was the
+// right-hand column's, directly under the order ticket).
 // HEADER: the wordmark and "Signals" at the left — that is the show/hide
 // button — then the Max AI switch, then the chevron. There is no status
 // label: the switch sits where it was. The switch is a SIBLING of the
@@ -37,6 +39,11 @@
 // (no billing or subscription import here), and while locked it must never
 // put pattern data or the area in the DOM, not even hidden. It proposes no
 // trade.
+// NOT SUBSCRIBED (`locked`; the mockup's Round 13): the card is greyed out,
+// with no switch and no chevron, and it cannot open — the title is not a
+// control. The sentence that says why is under the Confidence wheel, in the
+// card above this one. (Before, a locked card opened onto that sentence and
+// drew a locked switch.)
 import { useId, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
@@ -79,14 +86,13 @@ export function SignalsCard({
   patternsChecked,
   locked = false,
   area,
-  noteId,
   tail,
   className,
 }: {
   /** False when there were too few closed candles for the detector to run,
    *  so "No pattern" is never shown for a chart that was not analysed. */
   patternsChecked: boolean;
-  /** The subscription gate. True swaps the body for one plain block. */
+  /** The subscription gate. True: greyed out, no switch, cannot open. */
   locked?: boolean;
   /** The card's body for a subscriber with Max AI switched on, and for nobody
    *  else. It is called with the pattern readout (no heading, no frame: the
@@ -95,9 +101,6 @@ export function SignalsCard({
    *  (the body is not kept mounted): it owns chart instances and live
    *  subscriptions, and there must never be a second copy of it. */
   area?: (patterns: ReactNode) => ReactNode;
-  /** The id of the subscription sentence under the ticket's wheel, when a
-   *  ticket is on screen: the locked switch names it as its description. */
-  noteId?: string;
   /** Rendered after the body box, outside the card's frame and at the very
    *  end of what the column scrolls: the tab's scroll-holding spacer. It is
    *  always mounted at the same place, open or closed. */
@@ -107,15 +110,19 @@ export function SignalsCard({
   const [stored, setOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
   const { enabled } = useMaxAi();
   const bodyId = useId();
-  // With Max AI off a subscriber's card has no body at all. A locked card
-  // keeps its one block whatever the switch's stored state is.
-  const hasBody = locked || enabled;
+  // With Max AI off a subscriber's card has no body at all, and a locked
+  // card never has one.
+  const hasBody = !locked && enabled;
   const open = stored && hasBody;
   return (
     <>
       {/* `relative`: the containing block of the header's stretched press
           area. `lg:shrink-0`: the stack never squeezes the header. */}
-      <section className={cn(COLUMN_CARD, "relative min-w-0 p-3 lg:shrink-0", open && HEADER_JOINED, className)}>
+      <section
+        data-signals-card
+        data-locked={locked || undefined}
+        className={cn(COLUMN_CARD, "relative min-w-0 p-3 lg:shrink-0", open && HEADER_JOINED, locked && "opacity-45", className)}
+      >
         <div data-signals-header className="relative flex min-w-0 shrink-0 items-center gap-2">
           <h2 className="min-w-0 flex-1">
             <button
@@ -141,28 +148,31 @@ export function SignalsCard({
               <span className={cn(SECTION_TITLE, "min-w-0 truncate")}>Signals</span>
             </button>
           </h2>
-          <MaxAiSwitch
-            subscribed={!locked}
-            describedBy={locked ? noteId : undefined}
-            // Turning Max AI on opens the card; turning it off needs no write,
-            // the body is gone while it is off and the stored choice is kept.
-            onEnabledChange={(on) => {
-              if (on) setOpen(true);
-            }}
-            className="relative z-10"
-          />
-          {/* Hidden, not removed, with Max AI off: it keeps its place, so the
-              switch beside it does not slide from under the pointer that just
-              pressed it. */}
-          <ChevronDown
-            size={14}
-            aria-hidden
-            className={cn(
-              "pointer-events-none shrink-0 text-[#8b938b] transition-transform duration-150",
-              open && "rotate-180",
-              !hasBody && "invisible"
-            )}
-          />
+          {!locked && (
+            <>
+              <MaxAiSwitch
+                subscribed
+                // Turning Max AI on opens the card; turning it off needs no write,
+                // the body is gone while it is off and the stored choice is kept.
+                onEnabledChange={(on) => {
+                  if (on) setOpen(true);
+                }}
+                className="relative z-10"
+              />
+              {/* Hidden, not removed, with Max AI off: it keeps its place, so the
+                  switch beside it does not slide from under the pointer that just
+                  pressed it. */}
+              <ChevronDown
+                size={14}
+                aria-hidden
+                className={cn(
+                  "pointer-events-none shrink-0 text-[#8b938b] transition-transform duration-150",
+                  open && "rotate-180",
+                  !hasBody && "invisible"
+                )}
+              />
+            </>
+          )}
         </div>
       </section>
       {/* What hangs under the header box. The negative margin cancels the
@@ -177,15 +187,9 @@ export function SignalsCard({
           // `relative` (in BODY_BOX): the containing block of the `sr-only`
           // spans in the body's blocks, so none is positioned against the
           // column.
-          <div id={bodyId} data-signals-body data-maxai-area={locked ? undefined : ""} className={cn(BODY_BOX, BODY_FLAT)}>
+          <div id={bodyId} data-signals-body data-maxai-area="" className={cn(BODY_BOX, BODY_FLAT)}>
             <div className="min-w-0 animate-sigma-overlay-in">
-              {locked ? (
-                <p className="text-[12px] text-[#c9d1c9]">
-                  Max AI signals are part of the Sigma subscription. Perps trading stays free.
-                </p>
-              ) : (
-                <Body patternsChecked={patternsChecked} area={area} />
-              )}
+              <Body patternsChecked={patternsChecked} area={area} />
             </div>
           </div>
         )}

@@ -456,3 +456,25 @@ export function listView<T extends Searchable & { kind: MarketKind }>(
     empty,
   };
 }
+
+// ── The list picker's four lists ────────────────────────────────────────────
+
+/** The lists the picker beside the market search offers (the perps mockup's
+ *  Round 13; built 2026-12-06 — the row of All / Crypto / Stocks buttons it
+ *  replaced had three). Perps is every perp, crypto and stocks together;
+ *  Trending is the same markets in another order; Crypto and Stocks are each
+ *  kind alone. */
+export type MarketListId = "perps" | "trending" | "crypto" | "stocks";
+
+/** Which filter a list is: the kinds it keeps. */
+export const filterOfList = (list: MarketListId): MarketFilter =>
+  list === "crypto" ? "crypto" : list === "stocks" ? "stocks" : "all";
+
+/** TRENDING's order: how far each market has moved in 24 hours, the largest
+ *  move first, up or down alike; a market with no figure last; ties by 24h
+ *  volume. It is a stand-in, as in the mockup: there is no trending feed,
+ *  and the order is worked out from the list's own live figures. */
+export function trendingOrder<T extends Searchable & { change24h: number | null }>(rows: readonly T[]): T[] {
+  const move = (m: T) => (m.change24h == null || !Number.isFinite(m.change24h) ? -1 : Math.abs(m.change24h));
+  return [...rows].sort((a, b) => move(b) - move(a) || b.volume24h - a.volume24h);
+}

@@ -285,7 +285,7 @@ export function ChecksLine({ result, className }: { result: CheckResult; classNa
               </p>
             )}
             <p className="mt-2 border-t border-[#232723] pt-2 text-[10.5px] leading-snug text-[#8b938b]">
-              The checks never block the Place Order button.
+              The checks never block the order button.
             </p>
           </div>,
           document.body

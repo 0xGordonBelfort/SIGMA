@@ -14,7 +14,8 @@
 //   • Alerts    — price alerts + notifications
 //   • Feed      — connect external social feeds (X / TikTok / Instagram…)
 //   • News      — curated news feed
-// RIGHT: at-a-glance market stats (SOL price, 24h volume, gas, TPS).
+// RIGHT: at-a-glance market stats (SOL price, 24h volume, gas, TPS). On the
+//        Perps tab the SOL price gives way to four: BTC, ETH, HYPE, SOL.
 //
 // Everything is presentational for now (mock data — shown only with the
 // viewer's demo switch on, honest empty states otherwise; nothing executes a
@@ -81,6 +82,7 @@ import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { Avatar } from "@/components/ui/Avatar";
 import { useRouter } from "next/navigation";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { usePerpsTicker } from "@/components/nav/perpsTicker";
 
 type DrawerKey = "watchlist" | "wallets" | "pnl" | "alerts" | "feed" | "news";
 
@@ -178,6 +180,10 @@ export function TerminalBottomBar({
   // Live SOL price for the right-hand market stat — withheld ("—")
   // while the oracle is down, never the old hardcoded figure.
   const { price: bottomSolUsd } = useSolUsd();
+  // On the Perps tab the right-hand end carries four prices, BTC, ETH, HYPE
+  // and SOL, from the perps market list itself (founder, 2026-12-06;
+  // perpsTicker.ts). Null everywhere else, where the one SOL figure stands.
+  const perpsTicks = usePerpsTicker();
   // ── HYDRATION MOUNT GATE (the RelativeTime lesson) ──
   // The server renders "—" (no oracle server-side), but useSolUsd can
   // answer SYNCHRONOUSLY on the client's first render from its module
@@ -343,18 +349,33 @@ export function TerminalBottomBar({
 
         {/* RIGHT — market stats */}
         <div className="flex shrink-0 items-center gap-3 tabular-nums">
-          <BottomStat
-            label="SOL"
-            value={
-              statsMounted && bottomSolUsd != null
-                ? `$${bottomSolUsd.toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}`
-                : "—"
-            }
-            tone="green"
-          />
+          {perpsTicks ? (
+            perpsTicks.map((t) => (
+              <BottomStat
+                key={t.coin}
+                label={t.coin}
+                value={
+                  t.markPx != null && Number.isFinite(t.markPx)
+                    ? `$${t.markPx.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                    : "—"
+                }
+                tone="green"
+              />
+            ))
+          ) : (
+            <BottomStat
+              label="SOL"
+              value={
+                statsMounted && bottomSolUsd != null
+                  ? `$${bottomSolUsd.toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}`
+                  : "—"
+              }
+              tone="green"
+            />
+          )}
           <span className="h-3 w-px bg-white/10" />
           {/* "24h Vol" and "TPS" are hardcoded literals with no source behind
               them — demo furniture, shown only with the viewer's demo switch

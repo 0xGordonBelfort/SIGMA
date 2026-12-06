@@ -1,7 +1,21 @@
 "use client";
-// The order ticket's leverage slider: 1× to the selected market's own maximum
-// (never above MAX_LEVERAGE), with the chosen multiple on a pill that rides
-// above the thumb.
+// The order ticket's leverage control: 1× to the selected market's own maximum
+// (never above MAX_LEVERAGE).
+// IT IS A DROPDOWN (the perps mockup's Round 7, item 2, built 2026-12-06; it
+// was a slider always open above the order button from 2026-11-21). The
+// label on the ticket shows the multiple in use, as in "10× Leverage".
+// Pointing at it, focusing it or pressing it opens a panel with the slider
+// and three quick picks — a quarter, a half and the whole of the market's
+// top leverage (Round 16). The slider is the same real control it always
+// was; a quick pick is the same change, released at once. The panel is an
+// overlay: it takes no height on the ticket, so opening it moves nothing.
+// IT OPENS ABOVE THE LABEL, over the margin fields — the mockup draws it
+// under the label, over the order button. That one thing is not followed,
+// on purpose: the panel closes when the pointer leaves it, and under the
+// label its quick picks would sit a few pixels above the order button, so a
+// pointer that slipped past a pick would press the button the panel had
+// just uncovered. Above the label, a slip lands on a field (the rule the
+// high-risk notice's panel already keeps: PerpsTicket.tsx).
 // IT REALLY SETS THE ACCOUNT'S LEVERAGE for this market, on the test network,
 // through testnet.setLeverage — and only there. What it must keep true:
 //   • It never lies about the account. With execution on (or not yet known
@@ -26,16 +40,18 @@
 //     unknown again and is re-read.
 //   • With execution not enabled it still moves and is remembered, and
 //     nothing is sent.
-//   • ITS HEIGHT IS THE SAME IN EVERY STATE: Trade sits below it, and nothing
-//     above Trade may move while the user is acting (see PerpsTicket.tsx).
-//     The result text takes the max tick's place instead of adding a line.
+//   • ITS HEIGHT IS THE SAME IN EVERY STATE: the label is one line, the
+//     panel is laid over the ticket, and a refusal takes the max tick's place
+//     in the panel (and the label's tooltip) instead of adding a line.
 // It has nothing to do with trade(): it does not gate, delay or change an
 // order, and an order's size in USD is the same at any leverage.
 // The <input type="range"> is the real control (keyboard, pointer, assistive
-// technology) and is transparent; the track, fill, thumb and pill are drawn
-// over it so the look is the house one in every browser.
+// technology) and is transparent; the track, fill and thumb are drawn over
+// it so the look is the house one in every browser.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
+import { FOCUS_RING } from "./SidebarSection";
 import { DEFAULT_LEVERAGE, MAX_LEVERAGE, type Testnet } from "./useTestnet";
 
 /** `{ [coin]: multiple }`. Versioned so a later shape does not read this one. */
@@ -49,12 +65,12 @@ const FAILURE_MS = 4000;
  *  the pointer maps to the same place the drawing shows. */
 const THUMB_PX = 16;
 
-/** TIERED WEIGHT (founder, 2026-11-23). Below 10× the slider is neutral
- *  charcoal; from 10× the value turns green and steps up in size, and above
- *  10× it stays green and keeps growing until 40×. The value is the slider's
- *  most prominent element at every tier (12px against the 10px label and
- *  ticks). Only the NUMBER grows: the pill is one fixed box sized for the
- *  largest, so the slider's height and the pill's footprint never change. */
+/** TIERED WEIGHT (founder, 2026-11-23). Below 10× the multiple is neutral;
+ *  from 10× it is green, stepping up to 40×. Since the control became a
+ *  dropdown (2026-12-06) the ticket's own label is green type at every
+ *  multiple, as the mockup draws it, and the tier colours the multiple in
+ *  the panel's heading; `fontPx` is the size the old pill grew to and is no
+ *  longer drawn. */
 export const LEVERAGE_GREEN_AT = 10;
 export const LEVERAGE_FULL_AT = 40;
 export function leverageTier(value: number): { green: boolean; fontPx: number } {
@@ -114,14 +130,35 @@ export function LeverageSlider({
   className,
 }: {
   coin: string;
-  /** The selected market's own maximum (the title row's "Up to N×"). */
+  /** The selected market's own maximum (the header pair's top leverage). */
   maxLeverage: number;
   testnet: Testnet;
   className?: string;
 }) {
   const id = useId();
+  const panelId = useId();
   const cap = Math.max(1, Math.min(Math.floor(maxLeverage) || 1, MAX_LEVERAGE));
   const clamp = useCallback((n: number) => Math.min(cap, Math.max(1, Math.round(n))), [cap]);
+  // The three quick picks: a quarter, a half and the whole of the market's
+  // top leverage (the mockup's Round 16), each a whole multiple, none twice.
+  const picks = Array.from(new Set([clamp(cap / 4), clamp(cap / 2), cap]));
+  // THE PANEL IS OPEN while the pointer is on the control, while focus is in
+  // it, or after a press on the label (pinned: a hover-only panel cannot be
+  // reached on a touch screen). A press anywhere else, or Escape, closes it.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const open = hover || focus || pinned;
+  useEffect(() => {
+    if (!pinned) return;
+    const onDown = (e: PointerEvent) => {
+      if (rootRef.current?.contains(e.target as Node | null)) return;
+      setPinned(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [pinned]);
 
   // The first paint is the default on the server and the client alike; the
   // stored and the account's values arrive in effects.
@@ -299,6 +336,25 @@ export function LeverageSlider({
     return () => el.removeEventListener("change", release);
   }, [release]);
 
+  /** A change by the user's hand: the slider's own, or a quick pick. */
+  const choose = useCallback(
+    (v: number) => {
+      touched.current = true;
+      // Any account read still out is older than this choice.
+      wireFor(coin).epoch += 1;
+      setSure(true);
+      // A send waiting on the previous release must not fire with a value
+      // the user is still moving; the next release re-arms it.
+      if (debounce.current) {
+        clearTimeout(debounce.current);
+        debounce.current = null;
+      }
+      show(v);
+      remember(coin, v);
+    },
+    [coin, show]
+  );
+
   const pct = cap > 1 ? (value - 1) / (cap - 1) : 0;
   // Where the native thumb's centre is: it travels the track's width less
   // its own, so the drawing and the pointer agree at both ends.
@@ -306,111 +362,163 @@ export function LeverageSlider({
   // neither the account's nor the user's choice: it is drawn as not known.
   const unsure = flagged && (!loaded || enabled) && !sure;
   const centre = `calc(${THUMB_PX / 2}px + ${pct} * (100% - ${THUMB_PX}px))`;
-  // While the number is not known it is drawn as before: grey, "—".
   const tier = leverageTier(value);
   const green = !unsure && tier.green;
-
   return (
-    <div data-leverage-slider className={cn("min-w-0", className)}>
-      <label
-        htmlFor={id}
-        className="block truncate text-[10px] font-bold uppercase tracking-wide text-[#8b938b] lg:[@media(max-height:860px)]:leading-3"
+    <div
+      ref={rootRef}
+      data-leverage-slider
+      className={cn("relative min-w-0", className)}
+      // Mouse only: a touch also fires an enter, and opening there would
+      // make the click that follows close it again.
+      onPointerEnter={(e) => {
+        if (e.pointerType === "mouse") setHover(true);
+      }}
+      onPointerLeave={() => setHover(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocus(false);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !open) return;
+        setPinned(false);
+        setHover(false);
+        setFocus(false);
+        (document.activeElement as HTMLElement | null)?.blur?.();
+      }}
+    >
+      {/* The label on the ticket: the multiple in use, in green type. A
+          refusal is in its tooltip as well as in the panel. */}
+      <button
+        type="button"
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-controls={panelId}
+        title={failure ?? undefined}
+        onClick={() => setPinned((p) => !p)}
+        className={cn(
+          "flex h-6 items-center gap-1 rounded-md text-[12px] font-bold leading-[18px]",
+          unsure ? "text-[#8b938b]" : "text-[#4ade80]",
+          FOCUS_RING
+        )}
       >
-        Leverage
-      </label>
-      {/* Pill row (16px), a 2px gap, thumb row (16px). The input covers both,
-          so the whole 34px is the target. */}
-      <div className="relative mt-1 h-[34px] lg:[@media(max-height:860px)]:mt-0.5">
-        <input
-          ref={inputRef}
-          id={id}
-          type="range"
-          min={1}
-          max={cap}
-          step={1}
-          value={value}
-          aria-valuetext={unsure ? "not known" : `${value} time${value === 1 ? "" : "s"}`}
-          onChange={(e) => {
-            const v = clamp(Number(e.target.value));
-            touched.current = true;
-            // Any account read still out is older than this choice.
-            wireFor(coin).epoch += 1;
-            setSure(true);
-            // A send waiting on the previous release must not fire with a
-            // value the user is still moving; the next release re-arms it.
-            if (debounce.current) {
-              clearTimeout(debounce.current);
-              debounce.current = null;
-            }
-            show(v);
-            remember(coin, v);
-          }}
-          onPointerDown={() => {
-            dragging.current = true;
-            if (debounce.current) {
-              clearTimeout(debounce.current);
-              debounce.current = null;
-            }
-          }}
-          onPointerUp={release}
-          onPointerCancel={release}
-          onKeyUp={release}
-          onBlur={release}
-          className="peer absolute inset-0 m-0 h-full w-full cursor-pointer touch-pan-y appearance-none bg-transparent opacity-0 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:border-0 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none"
-        />
-        <span
-          aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-[6px] h-1 rounded-full bg-[#232723]"
-        />
-        <span
-          aria-hidden
-          className={cn(
-            "pointer-events-none absolute bottom-[6px] left-0 h-1 rounded-full",
-            unsure ? "bg-[#8b938b]" : green ? "bg-[#4ade80]" : "bg-[#4a524a]"
-          )}
-          style={{ width: centre }}
-        />
-        <span
-          aria-hidden
-          data-leverage-thumb
-          className={cn(
-            "pointer-events-none absolute bottom-0 h-4 w-4 -translate-x-1/2 rounded-full peer-focus-visible:ring-2 peer-focus-visible:ring-white",
-            unsure ? "bg-[#8b938b]" : green ? "bg-[#4ade80]" : "bg-[#c9d1c9]"
-          )}
-          style={{ left: centre }}
-        />
-        {/* The selected multiple, riding above the thumb: the slider's most
-            prominent element, weighted by tier (leverageTier). One fixed box
-            (sized for "40×" at its largest), held inside the track's ends, so
-            it never pokes out of the card and never changes the row's height.
-            Hidden from assistive technology: the input's value text says it. */}
-        <span
-          aria-hidden
-          data-leverage-label
-          data-leverage-tier={unsure ? "unknown" : green ? "green" : "neutral"}
-          className={cn(
-            "pointer-events-none absolute top-0 flex h-4 w-10 -translate-x-1/2 items-center justify-center rounded-md border font-extrabold leading-none tabular-nums transition-[font-size,color] duration-150",
-            green ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-[#4ade80]" : "border-[#232723] bg-[#1e221e] text-[#c9d1c9]"
-          )}
-          style={{ left: `clamp(20px, ${centre}, calc(100% - 20px))`, fontSize: `${unsure ? 12 : tier.fontPx}px` }}
-        >
+        <span data-leverage-label data-leverage-tier={unsure ? "unknown" : green ? "green" : "neutral"} className="tabular-nums">
           {unsure ? "—" : `${value}×`}
         </span>
-      </div>
-      <div className="mt-0.5 flex h-4 items-center justify-between gap-2 text-[10px] font-semibold leading-4 tabular-nums text-[#8b938b] lg:[@media(max-height:860px)]:h-3 lg:[@media(max-height:860px)]:leading-3">
-        {/* A refusal gets the whole row (the min tick steps aside) so as much
-            of the reason as fits is on screen, not only in the title. */}
-        {!failure && <span className="shrink-0">1×</span>}
-        {/* The max tick; for a moment after a refusal, the refusal instead —
-            in the same row, so nothing under the slider moves. */}
-        <span
-          role="status"
-          data-leverage-max
-          title={failure ?? undefined}
-          className={cn("min-w-0 truncate", failure && "text-[#fb7185]")}
+        <span>Leverage</span>
+        <ChevronDown size={12} aria-hidden className={cn("shrink-0 transition-transform duration-150", open && "rotate-180")} />
+      </button>
+      {/* The panel. Always in the tree (the slider's own state and its sends
+          must not depend on it being open); not displayed while closed.
+          Above the label (see the file's head). The padding, not a margin,
+          is the gap to the label: the pointer crossing a margin would close
+          it. */}
+      <div id={panelId} data-leverage-panel className={cn("absolute bottom-full left-0 z-20 w-[294px] pb-1.5", !open && "hidden")}>
+        <div
+          role="group"
+          aria-label="Leverage"
+          className="rounded-xl border border-[#2c322c] bg-[#151815] px-3 pb-3 pt-2.5 shadow-[0_18px_48px_-12px_rgba(0,0,0,0.85)]"
         >
-          {failure ?? `${cap}×`}
-        </span>
+          <div className="grid h-5 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 text-[11px] font-semibold leading-[17px] tabular-nums text-[#8b938b]">
+            {/* A refusal gets the row's two ends (the min tick steps aside)
+                so as much of the reason as fits is on screen. */}
+            <span>{failure ? "" : "1×"}</span>
+            <label htmlFor={id} className="flex items-center gap-1.5">
+              <span>Leverage</span>
+              <span
+                aria-hidden
+                className={cn(
+                  "flex h-[18px] items-center rounded px-1.5 font-bold leading-none",
+                  green ? "bg-[#4ade80]/10 text-[#4ade80]" : "bg-[#1e221e] text-white"
+                )}
+              >
+                {unsure ? "—" : `${value}×`}
+              </span>
+            </label>
+            {/* The max tick; for a moment after a refusal, the refusal
+                instead — in the same row, so nothing in the panel moves. */}
+            <span
+              role="status"
+              data-leverage-max
+              title={failure ?? undefined}
+              className={cn("min-w-0 truncate text-right", failure && "text-[#fb7185]")}
+            >
+              {failure ?? `${cap}×`}
+            </span>
+          </div>
+          <div className="relative mt-2 h-7 rounded-lg border border-[#232723] bg-[#1e221e]">
+            <input
+              ref={inputRef}
+              id={id}
+              type="range"
+              min={1}
+              max={cap}
+              step={1}
+              value={value}
+              aria-valuetext={unsure ? "not known" : `${value} time${value === 1 ? "" : "s"}`}
+              onChange={(e) => choose(clamp(Number(e.target.value)))}
+              onPointerDown={() => {
+                dragging.current = true;
+                if (debounce.current) {
+                  clearTimeout(debounce.current);
+                  debounce.current = null;
+                }
+              }}
+              onPointerUp={release}
+              onPointerCancel={release}
+              onKeyUp={release}
+              onBlur={release}
+              className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer touch-pan-y appearance-none bg-transparent opacity-0 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:border-0 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none"
+            />
+            <span
+              aria-hidden
+              className={cn("pointer-events-none absolute inset-y-0 left-0 rounded-l-[4px]", unsure ? "bg-white/[0.06]" : "bg-[#4ade80]/[0.14]")}
+              style={{ width: centre }}
+            />
+            {[25, 50, 75].map((t) => (
+              <span
+                key={t}
+                aria-hidden
+                className="pointer-events-none absolute top-1/2 -mt-[3px] h-1.5 w-px bg-[#3a413a]"
+                style={{ left: `${t}%` }}
+              />
+            ))}
+            <span
+              aria-hidden
+              data-leverage-thumb
+              className={cn(
+                "pointer-events-none absolute top-[5px] -ml-0.5 h-4 w-1 rounded-sm peer-focus-visible:ring-2 peer-focus-visible:ring-white",
+                unsure ? "bg-[#8b938b]" : "bg-[#4ade80]"
+              )}
+              style={{ left: centre }}
+            />
+          </div>
+          <div className="mt-2 grid gap-1.5" style={{ gridTemplateColumns: `repeat(${picks.length}, minmax(0, 1fr))` }}>
+            {picks.map((x) => {
+              const on = !unsure && value === x;
+              return (
+                <button
+                  key={x}
+                  type="button"
+                  aria-pressed={on}
+                  // The slider's own change, released at once: the same send,
+                  // after the same quiet time.
+                  onClick={() => {
+                    choose(x);
+                    release();
+                  }}
+                  className={cn(
+                    "h-7 rounded-lg text-[12px] font-bold tabular-nums transition-colors duration-150",
+                    FOCUS_RING,
+                    on ? "bg-[#2c322c] text-white" : "bg-[#1e221e] text-[#c9d1c9] hover:text-white"
+                  )}
+                >
+                  {x}×
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -24,66 +24,12 @@ import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { useChartOverlayChoices } from "@/features/max-ai/confidence/store";
 import { isOverlayOn } from "@/features/max-ai/confidence/overlayTypes";
 import type { Bar, ChartAdapter } from "@/features/max-ai/types";
-import {
-  BUBBLE_AVATAR,
-  BUBBLE_STACK_GAP,
-  placeTheses,
-  postedAgo,
-  type PerpThesis,
-  type PlacedThesis,
-} from "./thesisBubbles";
+import { BUBBLE_AVATAR, BUBBLE_STACK_GAP, placeTheses, postedAgo, type PlacedThesis } from "./thesisBubbles";
+import { useTheses } from "./useTheses";
 
-const POLL_MS = 60_000;
 /** The hover card (Tv2Chart's): its width, and the room it needs above. */
 const CARD_W = 240;
 const CARD_ROOM_ABOVE = 190;
-const NO_THESES: PerpThesis[] = [];
-
-const isThesis = (v: unknown): v is PerpThesis => {
-  if (typeof v !== "object" || v === null) return false;
-  const t = v as Partial<PerpThesis>;
-  return (
-    typeof t.id === "string" &&
-    (t.kind === "market" || t.kind === "callout") &&
-    typeof t.at === "string" &&
-    typeof t.handle === "string" &&
-    typeof t.market === "object" &&
-    t.market !== null &&
-    typeof t.market.slug === "string" &&
-    typeof t.market.question === "string"
-  );
-};
-
-/** The theses for `coin` (null: read nothing), refreshed once a minute; the
- *  last good list is kept through a failed refresh. */
-function useTheses(coin: string | null): PerpThesis[] {
-  const [held, setHeld] = useState<{ coin: string; items: PerpThesis[] } | null>(null);
-  useEffect(() => {
-    if (!coin) return;
-    const ctl = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = async () => {
-      try {
-        const res = await fetch(`/api/perps/theses?coin=${encodeURIComponent(coin)}`, { signal: ctl.signal, cache: "no-store" });
-        if (res.ok) {
-          const body: unknown = await res.json();
-          const items = (body as { items?: unknown }).items;
-          if (!ctl.signal.aborted && Array.isArray(items)) setHeld({ coin, items: items.filter(isThesis) });
-        }
-      } catch {
-        /* kept: the last good list stays until the next refresh */
-      }
-      if (!ctl.signal.aborted) timer = setTimeout(load, POLL_MS);
-    };
-    void load();
-    return () => {
-      ctl.abort();
-      if (timer) clearTimeout(timer);
-    };
-  }, [coin]);
-  return held && held.coin === coin ? held.items : NO_THESES;
-}
-
 export function ThesisBubblesLayer({ adapter, coin, bars }: { adapter: ChartAdapter | null; coin: string | null; bars: Bar[] }) {
   const { enabled } = useMaxAi();
   const choices = useChartOverlayChoices();

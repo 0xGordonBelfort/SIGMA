@@ -6,12 +6,14 @@ import {
   BUILDER_NAMES,
   baseSymbol,
   describeCoin,
+  filterOfList,
   inFilter,
   isExactMatch,
   listView,
   normalizeQuery,
   searchMarkets,
   tickerOf,
+  trendingOrder,
   type MarketFilter,
   type MarketKind,
   type Searchable,
@@ -115,7 +117,7 @@ check("an unknown builder ticker is 'other', unnamed", describeCoin("xyz:QQQZ", 
 
 // Market caps: only a price match counts.
 const caps = new Map<string, CapEntry>([
-  ["BTC", { cap: 1.2e12, name: "Bitcoin", price: 60_000 }],
+  ["BTC", { cap: 1.2e12, name: "Bitcoin", price: 60_000, image: "https://img.example/btc.png" }],
   ["PEPE", { cap: 3e9, name: "Pepe", price: 0.000007 }],
   ["TST", { cap: 5e9, name: "Some Other Coin", price: 12 }],
 ]);
@@ -146,6 +148,13 @@ check("parseVenue: name, kind, venue, OI in USD, no crypto cap", parsed[0].name 
 check("parseVenue: 24h change from prevDayPx", Math.abs((parsed[0].change24h ?? 0) - (5 / 175) * 100) < 1e-9, parsed[0].change24h);
 const mainRows = parseVenue("", { universe: [{ name: "BTC", szDecimals: 5, maxLeverage: 40 }] }, [{ markPx: "60100", prevDayPx: "59000", dayNtlVlm: "1", openInterest: "1" }], caps);
 check("parseVenue: main venue takes the cap and its name", mainRows[0].marketCap === 1.2e12 && mainRows[0].name === "Bitcoin", mainRows[0]);
+// The logo is the cap row's own image, and only where that row is matched.
+check("parseVenue: a matched coin takes the row's image as its logo", mainRows[0].logo === "https://img.example/btc.png", mainRows[0].logo);
+check("parseVenue: a builder-venue market has no logo", parsed[0].logo === null, parsed[0].logo);
+const noImage = parseVenue("", { universe: [{ name: "kPEPE", szDecimals: 0, maxLeverage: 10 }] }, [{ markPx: "0.0071", prevDayPx: "0.007", dayNtlVlm: "1", openInterest: "1" }], caps);
+check("parseVenue: a matched row with no image gives no logo", noImage[0].marketCap === 3e9 && noImage[0].logo === null, noImage[0]);
+const otherCoin = parseVenue("", { universe: [{ name: "BTC", szDecimals: 5, maxLeverage: 40 }] }, [{ markPx: "12", prevDayPx: "12", dayNtlVlm: "1", openInterest: "1" }], caps);
+check("parseVenue: a shared symbol at another price takes neither the cap nor the logo", otherCoin[0].marketCap === null && otherCoin[0].logo === null, otherCoin[0]);
 check("parseVenue survives a malformed reply", parseVenue("x", {} as never, null as never, caps).length === 0, null);
 check("venuesOf: main first, names kept, junk dropped", venuesOf([null, { name: "xyz" }, { name: "flx" }, { name: "bad name!" }, 3]).join() === ",xyz,flx", venuesOf([null, { name: "xyz" }, { name: "flx" }]));
 check("venuesOf: a broken reply is the main venue only", venuesOf({}).join() === "", venuesOf({}));
@@ -372,6 +381,23 @@ noteTestnetCoins(["BTC", "ETH", "SOL"]);
 check("a coin the test network lists reads the test network and trades", readsFromMainnet("BTC") === false && tradableOnTestnet("BTC"), null);
 check("a coin only mainnet lists reads mainnet and does not trade", readsFromMainnet("ANSEM") === true && !tradableOnTestnet("ANSEM"), null);
 check("a builder-venue coin never trades", !tradableOnTestnet("xyz:NVDA"), null);
+
+// The list picker's four lists (the perps mockup's Round 13).
+check(
+  "Perps and Trending keep every kind; Crypto and Stocks keep their own",
+  filterOfList("perps") === "all" && filterOfList("trending") === "all" && filterOfList("crypto") === "crypto" && filterOfList("stocks") === "stocks",
+  null
+);
+const moved = (coin: string, change24h: number | null, volume24h: number) => ({ coin, name: null, volume24h, marketCap: null, change24h });
+const trending = trendingOrder([moved("A", 0.02, 900), moved("B", -0.2, 10), moved("C", null, 5000), moved("D", 0.2, 50), moved("E", 0, 70)]);
+check(
+  "Trending: the largest 24h move first, up or down alike, ties by volume, no figure last",
+  trending.map((m) => m.coin).join(",") === "D,B,A,E,C",
+  trending.map((m) => m.coin)
+);
+const before = [moved("X", 0.01, 1), moved("Y", 0.5, 2)];
+trendingOrder(before);
+check("Trending leaves the list it was given in its own order", before.map((m) => m.coin).join(",") === "X,Y", before.map((m) => m.coin));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
