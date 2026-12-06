@@ -43,19 +43,14 @@
 //   • ITS HEIGHT IS THE SAME IN EVERY STATE: the label is one line, the
 //     panel is laid over the ticket, and a refusal takes the max tick's place
 //     in the panel (and the label's tooltip) instead of adding a line.
-// WHAT IT PUBLISHES (leverageStore.ts): the multiple it shows and whether
-// that multiple is known. The ticket's amount is a margin, and the ticket
-// turns it into a position size with this multiple (PerpsTicket.tsx,
-// ticketSizeUsd) — so, since 2026-12-06, an order sized by its margin DOES
-// follow the leverage; one sized by a quick-size chip does not. This file
-// still never gates, delays or sends an order itself.
+// It has nothing to do with trade(): it does not gate, delay or change an
+// order, and an order's size in USD is the same at any leverage.
 // The <input type="range"> is the real control (keyboard, pointer, assistive
 // technology) and is transparent; the track, fill and thumb are drawn over
 // it so the look is the house one in every browser.
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
-import { publishTicketLeverage } from "./leverageStore";
 import { FOCUS_RING } from "./SidebarSection";
 import { DEFAULT_LEVERAGE, MAX_LEVERAGE, type Testnet } from "./useTestnet";
 
@@ -369,12 +364,6 @@ export function LeverageSlider({
   const centre = `calc(${THUMB_PX / 2}px + ${pct} * (100% - ${THUMB_PX}px))`;
   const tier = leverageTier(value);
   const green = !unsure && tier.green;
-  // What the ticket reads (leverageStore.ts). Before the paint, so the
-  // ticket never draws a margin against the multiple of the frame before.
-  useLayoutEffect(() => {
-    publishTicketLeverage(coin, { value, known: !unsure });
-  }, [coin, value, unsure]);
-
   return (
     <div
       ref={rootRef}

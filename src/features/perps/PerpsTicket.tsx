@@ -19,7 +19,7 @@
 //     (Market first and the default, Limit, then Pro, whose menu lists what
 //     the engine cannot place yet) with the margin mode beside them; Long /
 //     Short, the one picked tinted in its own colour; on Limit, the price;
-//     the MARGIN in dollars, then the same amount as a share of what is
+//     the SIZE in dollars, then the same amount as a share of what is
 //     available, on a slider with its box; the leverage label, which opens
 //     the leverage control (LeverageSlider.tsx), with Add TP and Add SL
 //     beside it; a compact row for each of the two once it is added; the
@@ -31,15 +31,18 @@
 //     The founder's rows of 2026-11-21 (Size (USD), the TP / SL pill, the
 //     slider always open, "Place Order" in every state, 8px gaps) are what
 //     these replace.
-//   • THE AMOUNT IS A MARGIN. What is typed in the Margin field, or set with
-//     its slider, is the collateral; the position's size is that margin
-//     times the leverage the leverage control shows (ticketSizeUsd), and it
-//     is that size the draft, the checks and trade() read. A QUICK-SIZE CHIP
-//     is still a position SIZE (QuickBuy.tsx calls them that, and an
-//     instant-buy chip sends exactly what it always sent): pressing one
-//     sets the size, and the Margin field then shows the margin that size
-//     takes at the leverage on screen. While the leverage is not known a
-//     margin cannot be sized, and the button waits for it.
+//   • WHAT SHAPES AND SENDS AN ORDER IS BETA'S, UNCHANGED (founder,
+//     2026-12-06: the ticket takes the mockup's arrangement and look, and
+//     nothing else). The amount is the POSITION'S SIZE in dollars, exactly
+//     the Size (USD) field it replaced: the number in it is the number
+//     trade() sends, at any leverage. The mockup labels that row "Margin";
+//     here it reads "Size", because that is what the number is. (Making it
+//     a margin would multiply what a typed number sends by the leverage:
+//     that is a decision about orders, not about layout, and it has not
+//     been made.) The slider under it, and its percent box, are a second
+//     way to fill the same field — the size as a share of what is available
+//     to trade (ticketShare.ts) — and send nothing. The size chips fill it
+//     too, as they always did.
 //   • TAKE PROFIT AND STOP LOSS ARE REAL ORDERS. When they APPLY they are
 //     sent with the order, in the same request, and the server attaches them
 //     as reduce-only trigger orders. Each applies EXACTLY WHILE ITS ROW IS
@@ -115,8 +118,7 @@ import {
 import type { Book, PerpMarket } from "./hl/client";
 import { FundsSheet } from "./FundsSheet";
 import { LeverageSlider } from "./LeverageSlider";
-import type { TicketLeverage } from "./leverageStore";
-import { amountOf as num, ticketSizeUsd } from "./ticketSize";
+import { shareOfAvailable, sizeForShare } from "./ticketShare";
 import type { Testnet } from "./useTestnet";
 import { readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
 import type { ConfidenceTf } from "@/features/max-ai/confidence/timeframes";
@@ -141,13 +143,9 @@ export interface TicketFields {
   side: "buy" | "sell";
   type: "limit" | "market";
   price: string;
-  /** The position's size in USD, when the amount was given AS A SIZE: by a
-   *  quick-size chip. Empty while the amount is a margin. */
+  /** The position's size in USD, as typed (or filled by a size chip or the
+   *  share slider). The number trade() sends. */
   size: string;
-  /** The margin in USD, as typed in the Margin field or set with its slider.
-   *  Empty while the amount is a size. At most one of the two is set; see
-   *  ticketSizeUsd. */
-  margin: string;
   /** The Stop Loss and Take Profit prices, as typed. (The names predate the
    *  labels and are what the checks and the levels box call them.) */
   stop: string;
@@ -172,9 +170,13 @@ export const EMPTY_TICKET: TicketFields = {
   type: "market",
   price: "",
   size: "",
-  margin: "",
   stop: "",
   target: "",
+};
+
+const num = (s: string) => {
+  const n = Number(s);
+  return s.trim() !== "" && Number.isFinite(n) && n > 0 ? n : null;
 };
 
 const digitsAndPoint = (raw: string) => raw.replace(/[^0-9.]/g, "");
@@ -273,7 +275,6 @@ export interface PerpsAnalysis {
  *  once per market (its main chart needs the same value) and passes it in. */
 export function usePerpsAnalysis({
   market,
-  leverage,
   bars,
   closedBars,
   htfBars,
@@ -292,9 +293,6 @@ export function usePerpsAnalysis({
   maxAi = true,
 }: {
   market: PerpMarket;
-  /** The ticket's leverage for this market (leverageStore.ts), or null while
-   *  it is not known: what a margin is turned into a size with. */
-  leverage: number | null;
   /** The CONFIDENCE TIMEFRAME's candles, the forming one included: the risk
    *  checks and the Signals card's chart read these. */
   bars: Bar[];
@@ -342,8 +340,7 @@ export function usePerpsAnalysis({
   // their row is on the ticket). A number left in state without its row must
   // not be graded by the checks, bend the score's path or be drawn on the
   // analysis chart as if it were in force — and trade() sends exactly what
-  // this draft holds, so it is not sent either. The size is the ticket's
-  // amount as a position size (ticketSizeUsd).
+  // this draft holds, so it is not sent either.
   const tpOn = tpApplies(ticket);
   const slOn = slApplies(ticket);
   const draft: TradeDraft = useMemo(
@@ -351,11 +348,11 @@ export function usePerpsAnalysis({
       side: ticket.side,
       type: ticket.type,
       price: num(ticket.price),
-      size: ticketSizeUsd(ticket, leverage),
+      size: num(ticket.size),
       stop: slOn ? num(ticket.stop) : null,
       target: tpOn ? num(ticket.target) : null,
     }),
-    [ticket, leverage, tpOn, slOn]
+    [ticket, tpOn, slOn]
   );
   // Liquidity reads the live order book, on the side this order takes.
   const bookSnap = useMemo(() => {
@@ -834,7 +831,6 @@ export function PerpsTicket({
   onTicket,
   testnet,
   analysis,
-  leverage,
   maxAiSubscribed = true,
   tradable = true,
   className,
@@ -852,9 +848,6 @@ export function PerpsTicket({
   /** From usePerpsAnalysis, called once by the column. The ticket reads the
    *  draft and the check result from it and computes neither itself. */
   analysis: PerpsAnalysis;
-  /** The ticket's leverage for this market, as the leverage control shows
-   *  it (leverageStore.ts): what the Margin field shows a size as. */
-  leverage: TicketLeverage;
   /** The subscription gate, decided by the tab (PerpsTab) and only passed
    *  through here. False: no Max AI output is rendered anywhere in the ticket.
    *  It never changes what the action button, the fields or the chips do. */
@@ -987,23 +980,17 @@ export function PerpsTicket({
   const tpInvalid = draft.target != null && entry != null && (buy ? draft.target <= entry : draft.target >= entry);
   const slInvalid = draft.stop != null && entry != null && (buy ? draft.stop >= entry : draft.stop <= entry);
   const roundLevel = (price: number) => roundPrice(price, market.szDecimals);
-  // THE MARGIN, as the field shows it. Typed (or set with the slider), it is
-  // the text itself. With a size from a chip, it is the margin that size
-  // takes at the leverage on screen, to the cent; the size is not changed by
-  // being shown that way.
+  // THE SIZE AS A SHARE OF WHAT IS AVAILABLE to trade (the strip's
+  // Available): what the slider and its percent box show, and what either
+  // writes back into the Size field (ticketShare.ts). With nothing available
+  // (or no account) there is no share to show or to set, and both rest.
   const available = testnet.state.account?.withdrawable ?? null;
-  const sizeGiven = num(ticket.size);
-  const marginNow = num(ticket.margin) ?? (sizeGiven != null && leverage.value > 0 ? sizeGiven / leverage.value : null);
-  const marginShown = ticket.margin !== "" ? ticket.margin : marginNow != null ? marginNow.toFixed(2) : "";
-  // The same amount as a share of what is available to trade. With nothing
-  // available (or no account) there is no share to show or to set.
   const canShare = available != null && available > 0;
-  const share = canShare && marginNow != null ? (marginNow / available) * 100 : null;
+  const share = canShare ? shareOfAvailable(draft.size, available) : null;
   const [shareDraft, setShareDraft] = useState<string | null>(null);
   const setShare = (pct: number) => {
-    if (!canShare || !Number.isFinite(pct)) return;
-    const margin = Math.round(available * Math.min(100, Math.max(0, pct))) / 100;
-    set({ margin: margin > 0 ? margin.toFixed(2) : "", size: "" });
+    if (!canShare) return;
+    set({ size: sizeForShare(pct, available) });
   };
   const ticker = tickerOf(market.coin);
 
@@ -1160,9 +1147,9 @@ export function PerpsTicket({
           price comes back when Limit is chosen again. */}
       <div className={GROUP}>
         {/* KEYED BY WHAT THEY HOLD: without the keys React could reuse one
-            input for the price and the margin, and a caret left in it when
+            input for the price and the size, and a caret left in it when
             the type is changed from outside (the analysis levels' "use")
-            would be typing a margin into a price. */}
+            would be typing a size into a price. */}
         {ticket.type === "limit" && (
           <label key="price" className={cn(BOX, "mb-2 h-9 gap-2 px-3")}>
             <span className="shrink-0 text-[12px] font-semibold text-[#8b938b]">Price</span>
@@ -1177,21 +1164,24 @@ export function PerpsTicket({
             <span className="shrink-0 text-[12px] font-bold text-[#c9d1c9]">USD</span>
           </label>
         )}
-        {/* MARGIN: the amount in dollars. See THE AMOUNT IS A MARGIN above. */}
-        <label key="margin" className={cn(BOX, "h-9 gap-2 px-3")}>
-          <span className="shrink-0 text-[12px] font-semibold text-[#8b938b]">Margin</span>
+        {/* SIZE: the position's size in dollars, the number that is sent.
+            The mockup's row, reading "Size" where it draws "Margin": see WHAT
+            SHAPES AND SENDS AN ORDER above. */}
+        <label key="size" className={cn(BOX, "h-9 gap-2 px-3")}>
+          <span className="shrink-0 text-[12px] font-semibold text-[#8b938b]">Size</span>
           <input
             inputMode="decimal"
-            aria-label="Margin in dollars"
-            value={marginShown}
+            aria-label="Size in dollars"
+            value={ticket.size}
             placeholder="0.00"
-            onChange={(e) => set({ margin: digitsAndPoint(e.target.value), size: "" })}
+            onChange={(e) => set({ size: digitsAndPoint(e.target.value) })}
             className={cn(BOX_INPUT, "text-right text-[13px]")}
           />
           <span className="shrink-0 text-[12px] font-bold text-[#c9d1c9]">USD</span>
         </label>
         {/* The same amount as a share of what is available to trade (the
-            strip's Available): the slider and its box are one value. The
+            strip's Available): the slider and its box are one value, and
+            moving either fills the Size field above; neither sends. The
             range input is the real control and is transparent; the track,
             the fill and the thumb are drawn under it. With nothing available
             both are drawn at rest and take no input. */}
@@ -1204,7 +1194,7 @@ export function PerpsTicket({
               step={1}
               disabled={!canShare}
               value={share != null ? Math.min(100, Math.max(0, Math.round(share))) : 0}
-              aria-label="Margin as a share of what is available"
+              aria-label="Size as a share of what is available"
               aria-valuetext={share != null ? `${Math.round(share)} percent` : "not set"}
               onChange={(e) => setShare(Number(e.target.value))}
               className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer touch-pan-y appearance-none bg-transparent opacity-0 disabled:cursor-default [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-1 [&::-moz-range-thumb]:border-0 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-1 [&::-webkit-slider-thumb]:appearance-none"
@@ -1235,7 +1225,7 @@ export function PerpsTicket({
             <input
               inputMode="decimal"
               disabled={!canShare}
-              aria-label="Margin in percent"
+              aria-label="Size as a percent of what is available"
               value={shareDraft ?? (share != null ? String(Math.round(share)) : "")}
               placeholder="0"
               onFocus={() => setShareDraft(share != null ? String(Math.round(share)) : "")}
@@ -1388,11 +1378,8 @@ export function PerpsTicket({
       {/* Quick sizes, under the action button, from the quick-buy presets.
           Kept clear of the button and drawn as a faint green fill, clearly
           lighter than it, so the two are distinct targets.
-          A CHIP IS A POSITION SIZE, as it always was (see THE AMOUNT IS A
-          MARGIN above).
-          INSTANT BUY OFF (the default): a chip ONLY sets the ticket's size —
-          the Margin field then shows what margin it takes — and trade() is
-          not called.
+          INSTANT BUY OFF (the default): a chip ONLY fills the size field — the
+          same setter the input uses — and trade() is not called.
           INSTANT BUY ON: the chip sets the size and calls the SAME trade()
           as the action button, with the chip's size. Every guard in trade()
           applies (the synchronous lock, the cool-down, canSend), a burst or a
@@ -1402,7 +1389,7 @@ export function PerpsTicket({
       <div className={cn(GROUP, "grid grid-cols-4 gap-1.5")} role="group" aria-label={chipSends ? "Quick sizes. Instant buy is on." : "Quick sizes"}>
         {quickBuy.presets.map((p, i) => {
           const text = String(p);
-          const picked = ticket.margin === "" && ticket.size === text;
+          const picked = ticket.size === text;
           return (
             <button
               key={i}
@@ -1411,7 +1398,7 @@ export function PerpsTicket({
               aria-disabled={chipsHeld || undefined}
               onClick={(e) => {
                 if (chipsHeld) return;
-                set({ size: text, margin: "" });
+                set({ size: text });
                 if (!chipSends) return;
                 // The tail of a double or triple click is dropped, as on
                 // the action button (a keyboard press reports 0 and goes through).

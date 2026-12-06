@@ -198,7 +198,6 @@ import { SIGNALS_OPEN_KEY, SignalsCard } from "./SignalsCard";
 import { ACCOUNT_OPEN_KEY, AccountCard } from "./AccountMenu";
 import { ActivityTabs } from "./ActivityTabs";
 import { PairLead } from "./PairLead";
-import { useTicketLeverage } from "./leverageStore";
 import { known, signedUsd, usd } from "./PositionCards";
 import { CHART_POSITION_CHIPS_W, ChartPositionChips } from "./ChartPositionChips";
 import { ChartTimeframeBox } from "./ChartTimeframeBox";
@@ -2095,12 +2094,8 @@ function TicketStack({
   onTicket: (t: TicketFields) => void;
   testnet: Testnet;
 }) {
-  // The ticket's leverage for this market (the multiple the Margin field is
-  // turned into a position size with; leverageStore.ts).
-  const leverage = useTicketLeverage(market.coin, market.maxLeverage);
   const analysis = usePerpsAnalysis({
     market,
-    leverage: leverage.known ? leverage.value : null,
     bars,
     closedBars: confClosed,
     htfBars: htfClosed,
@@ -2263,7 +2258,6 @@ function TicketStack({
         onTicket={onTicket}
         testnet={testnet}
         analysis={analysis}
-        leverage={leverage}
         maxAiSubscribed={maxAiSubscribed}
         tradable={tradable}
       />
