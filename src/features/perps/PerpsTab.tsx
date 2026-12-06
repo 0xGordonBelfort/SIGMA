@@ -1719,7 +1719,20 @@ export function PerpsTab({
                         when the market list cannot be loaded too, so the
                         card stands without a ticket above it. */}
                     <AccountCard testnet={testnet} />
-                    {leftSlots.foot && createPortal(<SignalsCard patternsChecked={patternsChecked} locked={!maxAiSubscribed} />, leftSlots.foot)}
+                    {/* The left column's foot while there is no market yet
+                        (the first load): the Confidence card's own frame at
+                        its own height, empty, then the Signals card — so
+                        the order book above them, Create and the rank bar
+                        are already where they will be, and nothing jumps
+                        under a pointer when the market arrives. */}
+                    {leftSlots.foot &&
+                      createPortal(
+                        <>
+                          <div aria-hidden className={cn(COLUMN_CARD, "h-[124px] min-w-0 shrink-0")} />
+                          <SignalsCard patternsChecked={patternsChecked} locked={!maxAiSubscribed} />
+                        </>,
+                        leftSlots.foot
+                      )}
                   </>
                 )}
               </div>
