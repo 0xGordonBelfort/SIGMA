@@ -1,42 +1,39 @@
 "use client";
-// The order book at the top of the perps tab's right-hand column: the best
-// levels on each side of the live test-network book, with the spread between
-// them. Read-only — a row is not a button and it must never fill the ticket
-// or send anything. With no book it shows a skeleton or a plain "no resting
-// orders" line, never an invented level. Its surfaces are the house ones, the
-// same as the rest of the tab (columnTheme.ts).
-// THE CARD'S HEIGHT IS NEVER SET BY THE DATA. Each side always occupies the
-// same number of rows — a level, a skeleton bar, or the blank that stands in
-// for a level the book does not have — so no row can be pushed past the
-// card's edge, the spread stays in the middle with as many rows above it as
-// below, and nothing under the card moves when the book arrives or thins out.
-// HOW MANY ROWS depends on `fill`:
-//   – `fill` (the desktop column, founder 2026-11-21): the card is the ONE
-//     flexible thing in a bottom-anchored column, so it is handed whatever
-//     height the ticket and the Signals header leave, and shows as many rows a
-//     side as fit in it whole, up to MAX_DEPTH. When the ticket grows (Limit,
-//     the TP / SL fields) the book gives up rows; nothing below it moves. The
-//     rows share the body's exact height, so the last one is never cut and
-//     nothing scrolls. It shows MIN_DEPTH rows a side or more wherever
-//     they fit; on a window too short for that, the one row a side that
-//     does (SHORT_DEPTH). When not even that fits (a short window with a
-//     Limit ticket) it reports a depth of ZERO and draws nothing, and its
-//     caller hides the whole card (`data-book-depth="0"`): a card cut by
-//     the column's edge reads as broken, an absent one does not. The
-//     expand button then lives in the ticket's title row. Its height
-//     is still the column's, so it comes back by itself. The open Signals
-//     card never takes room from it: that card's body is below the column's
-//     baseline.
-//   – not `fill` (the single column under the grid's breakpoint): DEPTH rows
-//     a side at ROW_PX each, a fixed natural height, as it always was.
-// THE EXPAND BUTTON (founder, 2026-11-22) at the right of the header opens
-// the same book in a centred modal (BookModal below): wider, every level the
-// feed sends (its l2Book carries up to 20 a side; no second subscription,
-// the modal is handed this card's own `book`, so it updates with it), with a
-// running total beside each size. The header's "Price · Size" label sits on
-// the left, after the title.
+// The order book, in the perps page's LEFT column (the perps mockup's Round
+// 9; built 2026-12-06 — from 2026-11-21 it was the top of the right-hand
+// column): the levels on each side of the live test-network book, with the
+// spread between them. Read-only — a row is not a button and it must never
+// fill the ticket or send anything. With no book it shows a skeleton or a
+// plain "no resting orders" line, never an invented level. Its surfaces are
+// the house ones, the same as the rest of the tab (columnTheme.ts).
+// THE CARD'S HEIGHT IS NEVER SET BY THE DATA. It is the column's one flexible
+// card and is handed whatever height is spare, from under the Navigation
+// button down to Create. Each side takes half of what the head and the
+// spread row leave and shows AS MANY WHOLE LEVELS AS FIT, nearest the spread
+// first: the rows are laid out in a wrapping column that is clipped, so a
+// level that does not fit whole wraps out of sight instead of being cut, and
+// the rows that do fit share the height evenly (never under ROW_PX). That is
+// layout alone: nothing is measured, so nothing can lag a frame behind a
+// resize (it used to be counted in script, with the row count published to
+// the column).
+// WHAT IT DRAWS (the mockup's Round 4, items 5 to 9, and Round 5, item 4):
+//   • Tabs: Book, Trades, Liquidations. Book is the book. The other two have
+//     nothing behind them yet — the mockup draws no panel for either — so
+//     they are drawn as unavailable and do nothing.
+//   • The expand button, at the right of the tabs: it opens the same book in
+//     a centred modal (BookModal below), wider, with every level the feed
+//     sends. The mockup draws a collapse toggle in that square; the book is
+//     the column's flexible card, so a collapse would give its height to
+//     nothing, and the square keeps the door that was the header's.
+//   • The layout row: asks only, bids only, side by side, both sides (the
+//     default). Each is the same live book, laid out another way.
+//   • Three columns: price, size, and the running total from the spread
+//     outward, in 13px figures.
+//   • On hover a level lights up and a small card to the right of the book
+//     gives its size and its total in dollars. The card is fixed to the
+//     window and placed from the row, because the column clips what leaves it.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { createPortal } from "react-dom";
 import { Maximize2, X } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { MICRO } from "@/features/max-ai/tokens";
@@ -46,88 +43,153 @@ import { fmtPrice } from "@/features/max-ai/format";
 import type { Book, BookLevel } from "./hl/client";
 import { tickerOf } from "./marketNames";
 
-/** Rows a side where the card is not stretched. */
+/** Skeleton rows a side, and the modal's while it has no book. */
 const DEPTH = 5;
-/** The fewest rows a side a stretched card shows where the window allows
- *  it: a column of 683px or more beside a Market ticket, 744px beside a
- *  Limit one. */
-const MIN_DEPTH = 2;
-/** What a stretched card falls back to when MIN_DEPTH do not fit: on a
- *  720px-tall window one row a side is all there is room for beside a Market
- *  ticket, and the best bid and ask are worth more there than no book. With
- *  room for less than this the card is hidden. */
-const SHORT_DEPTH = 1;
-/** A cap on the rows a side, not the feed's limit (the feed's levels are
- *  kept as they come); a taller card shows no more than this. */
-const MAX_DEPTH = 20;
-/** One row's height, and its smallest height where rows share a stretched card. */
-const ROW_PX = 18;
-/** The hairline between two rows of a side (`gap-px`). */
-const ROW_GAP_PX = 1;
-/** The spread row with its margins (`my-0.5`). */
-const SPREAD_PX = ROW_PX + 4;
-/** The most rows a side that fit `height` whole: MIN_DEPTH or more, else
- *  SHORT_DEPTH when that fits, else 0. */
-const rowsFor = (height: number) => {
-  const n = Math.min(MAX_DEPTH, Math.floor((height - SPREAD_PX + 2 * ROW_GAP_PX) / (2 * (ROW_PX + ROW_GAP_PX))));
-  return n >= MIN_DEPTH ? n : n >= SHORT_DEPTH ? SHORT_DEPTH : 0;
+/** The grid every level row and the heading row share: the price column is
+ *  narrower than the other two, so the two headings stay clear of each
+ *  other in a 272px card. */
+const COLS = "grid grid-cols-[minmax(0,0.75fr)_minmax(0,1fr)_minmax(0,1fr)] items-center";
+/** A level row: it shares its side's height with the others and is never
+ *  under 20px; one that does not fit whole wraps out of the clipped side. */
+const ROW = "relative box-border w-full flex-[1_0_20px] px-1.5 text-[13px] leading-[18px] tabular-nums";
+
+type Layout = "asks" | "bids" | "split" | "both";
+const LAYOUTS: readonly { id: Layout; label: string }[] = [
+  { id: "asks", label: "Asks only" },
+  { id: "bids", label: "Bids only" },
+  { id: "split", label: "Side by side" },
+  { id: "both", label: "Both sides" },
+];
+const ASK = "#fb7185";
+const BID = "#4ade80";
+/** The layout buttons' glyphs: bars in the sides' own colours. */
+function LayoutGlyph({ id }: { id: Layout }) {
+  const bar = (x: number, y: number, w: number, fill: string) => <rect key={`${x}-${y}`} x={x} y={y} width={w} height="2" rx="0.5" fill={fill} />;
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14" aria-hidden className="block shrink-0">
+      {id === "asks" && [2, 6, 10].map((y) => bar(1, y, 12, ASK))}
+      {id === "bids" && [2, 6, 10].map((y) => bar(1, y, 12, BID))}
+      {id === "split" && [2, 6, 10].flatMap((y) => [bar(1, y, 5, BID), bar(8, y, 5, ASK)])}
+      {id === "both" && [bar(1, 1.5, 12, ASK), bar(1, 4.5, 12, ASK), bar(1, 8.5, 12, BID), bar(1, 11.5, 12, BID)]}
+    </svg>
+  );
+}
+
+/** A size or a running total, without the float noise a sum picks up. */
+const fmtSize = (n: number) => String(Number(n.toPrecision(10)));
+const usd0 = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
+
+/** A level with its running total from the spread outward. */
+interface Row {
+  px: number;
+  sz: number;
+  total: number;
+}
+const withTotals = (levels: readonly BookLevel[]): Row[] => {
+  let run = 0;
+  return levels.map((l) => {
+    run += l.sz;
+    return { px: l.px, sz: l.sz, total: run };
+  });
 };
 
-/** A fixed row, and a row that shares a stretched body: never under ROW_PX
- *  (rowsFor sees to that), and capped so a very tall card with a thin feed
- *  does not draw bars the height of buttons. */
-const ROW_FIXED = "h-[18px]";
-const ROW_FILL = "min-h-[18px] max-h-[26px] flex-1";
+/** What the hover card shows, and where: beside the row under the pointer. */
+interface Tip {
+  x: number;
+  y: number;
+  sizeUsd: number;
+  totalUsd: number;
+}
 
+/** One side's levels, best price first in `rows`. `reverse`: drawn from the
+ *  bottom up (the asks above the spread), so the best price is against the
+ *  spread and it is the far levels that wrap out of sight. */
 function Side({
-  levels,
+  rows,
   side,
   max,
-  depth,
-  fill,
+  reverse,
+  onTip,
 }: {
-  levels: BookLevel[];
+  rows: Row[];
   side: "bid" | "ask";
   max: number;
-  depth: number;
-  fill: boolean;
+  reverse: boolean;
+  onTip: (tip: Tip | null) => void;
 }) {
-  const row = fill ? ROW_FILL : ROW_FIXED;
-  // A thin book has fewer than `depth` levels on a side. The rows it lacks
-  // are kept as blanks on the far side from the spread (above the asks, below
-  // the bids), so the best prices still sit against the spread.
-  const blanks = Array.from({ length: Math.max(0, depth - levels.length) }, (_, i) => (
-    <div key={`blank-${i}`} aria-hidden className={row} />
-  ));
   return (
-    <div className={cn("flex flex-col gap-px", fill && "min-h-0 flex-1")}>
-      {side === "ask" && blanks}
-      {levels.map((l) => (
-        <div key={l.px} className={cn("relative flex items-center justify-between px-1.5 text-[11px] tabular-nums", row)}>
+    <div
+      role="group"
+      aria-label={side === "ask" ? "Asks" : "Bids"}
+      className={cn("flex min-h-0 flex-[1_1_0px] flex-wrap overflow-hidden", reverse ? "flex-col-reverse" : "flex-col")}
+    >
+      {rows.map((l) => (
+        <div
+          key={l.px}
+          data-book-level={side}
+          onMouseEnter={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            onTip({ x: r.right + 8, y: r.top + r.height / 2, sizeUsd: l.px * l.sz, totalUsd: l.px * l.total });
+          }}
+          onMouseLeave={() => onTip(null)}
+          className={cn(ROW, COLS, "hover:bg-white/[0.05]")}
+        >
           <span
-            className={cn("absolute inset-y-0 right-0", side === "bid" ? "bg-green-500/[0.12]" : "bg-[#fb7185]/[0.12]")}
+            aria-hidden
+            className={cn("absolute inset-y-px right-0", side === "bid" ? "bg-green-500/[0.12]" : "bg-[#fb7185]/[0.12]")}
             style={{ width: `${Math.min(100, (l.sz / max) * 100)}%` }}
           />
           <span className={cn("relative font-semibold", side === "bid" ? "text-[#4ade80]" : "text-[#fb7185]")}>
             <span className="sr-only">{side === "bid" ? "Bid " : "Ask "}</span>
             {fmtPrice(l.px).slice(1)}
           </span>
-          <span className="relative text-[#c9d1c9]">{l.sz}</span>
+          <span className="relative truncate text-right text-[#c9d1c9]">{fmtSize(l.sz)}</span>
+          <span className="relative truncate text-right text-[#c9d1c9]">{fmtSize(l.total)}</span>
         </div>
       ))}
-      {side === "bid" && blanks}
     </div>
   );
 }
 
-function SkeletonSide({ depth, fill }: { depth: number; fill: boolean }) {
+/** One half of the side-by-side layout: bids at the left (size, then price
+ *  against the middle), asks at the right (price, then size). Best prices
+ *  at the top on both. */
+function HalfSide({ rows, side, max, onTip }: { rows: Row[]; side: "bid" | "ask"; max: number; onTip: (tip: Tip | null) => void }) {
   return (
-    <div className={cn("flex flex-col gap-px", fill && "min-h-0 flex-1")}>
-      {Array.from({ length: depth }, (_, i) => (
+    <div role="group" aria-label={side === "ask" ? "Asks" : "Bids"} className="flex min-h-0 min-w-0 flex-1 flex-col flex-wrap overflow-hidden">
+      {rows.map((l) => (
         <div
-          key={i}
-          className={cn("animate-pulse rounded bg-[#1e221e] motion-reduce:animate-none", fill ? ROW_FILL : ROW_FIXED)}
-        />
+          key={l.px}
+          data-book-level={side}
+          onMouseEnter={(e) => {
+            const r = e.currentTarget.closest("[data-book-body]")?.getBoundingClientRect() ?? e.currentTarget.getBoundingClientRect();
+            const row = e.currentTarget.getBoundingClientRect();
+            onTip({ x: r.right + 8, y: row.top + row.height / 2, sizeUsd: l.px * l.sz, totalUsd: l.px * l.total });
+          }}
+          onMouseLeave={() => onTip(null)}
+          className={cn(ROW, "flex items-center justify-between gap-1 hover:bg-white/[0.05]", side === "ask" && "flex-row-reverse")}
+        >
+          <span
+            aria-hidden
+            className={cn("absolute inset-y-px", side === "bid" ? "right-0 bg-green-500/[0.12]" : "left-0 bg-[#fb7185]/[0.12]")}
+            style={{ width: `${Math.min(100, (l.sz / max) * 100)}%` }}
+          />
+          <span className="relative min-w-0 truncate text-[12px] text-[#c9d1c9]">{fmtSize(l.sz)}</span>
+          <span className={cn("relative shrink-0 font-semibold", side === "bid" ? "text-[#4ade80]" : "text-[#fb7185]")}>
+            <span className="sr-only">{side === "bid" ? "Bid " : "Ask "}</span>
+            {fmtPrice(l.px).slice(1)}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SkeletonSide() {
+  return (
+    <div className="flex min-h-0 flex-[1_1_0px] flex-col flex-wrap gap-px overflow-hidden">
+      {Array.from({ length: DEPTH }, (_, i) => (
+        <div key={i} className="w-full flex-[1_0_20px] animate-pulse rounded bg-[#1e221e] motion-reduce:animate-none" />
       ))}
     </div>
   );
@@ -136,104 +198,157 @@ function SkeletonSide({ depth, fill }: { depth: number; fill: boolean }) {
 export function OrderBook({
   book,
   coin,
-  fill = false,
   className,
 }: {
   book: Book | null;
   coin: string;
-  /** True where the card is stretched by its column: the row count then
-   *  follows the height it is given. The caller must give this component a
-   *  height of its own (a flex child with `min-h-0 flex-1`) that may go to
-   *  nothing, and hide the card while `data-book-depth` is "0" (showing an
-   *  ExpandBookButton of its own elsewhere meanwhile). */
-  fill?: boolean;
+  /** The caller gives this component its height (a flex child with
+   *  `min-h-0 flex-1` in a card that clips). */
   className?: string;
 }) {
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const [fitted, setFitted] = useState(DEPTH);
-  // The body's height is the column's doing, never the rows' (it is a clipped
-  // flex child with a zero basis), so measuring it and then drawing more or
-  // fewer rows cannot change the measurement: there is no loop to settle.
-  useLayoutEffect(() => {
-    const body = bodyRef.current;
-    if (!fill || !body) return;
-    const fit = (height: number) => {
-      const next = rowsFor(height);
-      setFitted((cur) => (cur === next ? cur : next));
-    };
-    fit(body.clientHeight);
-    const observer = new ResizeObserver((entries) => {
-      const height = entries[entries.length - 1].contentRect.height;
-      // Observer callbacks run after layout and before the paint. Committing
-      // here, not in a later task, means the frame in which the ticket grew
-      // is already drawn with the smaller row count: no frame shows a row cut
-      // by the card's edge.
-      flushSync(() => fit(height));
-    });
-    observer.observe(body);
-    return () => observer.disconnect();
-  }, [fill]);
-  const depth = fill ? fitted : DEPTH;
+  const [layout, setLayout] = useState<Layout>("both");
+  const [tip, setTip] = useState<Tip | null>(null);
+  // The card goes when the book's column scrolls or the market changes under
+  // a resting pointer: it is placed once, from the row it was opened on.
+  useEffect(() => setTip(null), [coin, layout]);
 
-  const asks = book ? book.asks.slice(0, depth).reverse() : [];
-  const bids = book ? book.bids.slice(0, depth) : [];
+  const asks = book ? withTotals(book.asks) : [];
+  const bids = book ? withTotals(book.bids) : [];
   const max = Math.max(1e-12, ...asks.map((l) => l.sz), ...bids.map((l) => l.sz));
-  const spread = book?.asks[0] && book?.bids[0] ? book.asks[0].px - book.bids[0].px : null;
+  const bestAsk = book?.asks[0]?.px;
+  const bestBid = book?.bids[0]?.px;
+  const spread = bestAsk != null && bestBid != null ? bestAsk - bestBid : null;
+  const spreadPct = spread != null && bestBid != null && bestBid > 0 ? (spread / bestBid) * 100 : null;
+  const unit = coin ? tickerOf(coin) : "";
+  // With a ticker of five letters or more there is no room for the unit
+  // twice: it stays on Size.
+  const totalHead = unit && unit.length < 5 ? `Total (${unit})` : "Total";
+  const empty = book !== null && asks.length === 0 && bids.length === 0;
+
   return (
-    <div className={cn(fill && "flex flex-col", className)}>
-      <div className="flex shrink-0 items-center gap-2">
-        <h2 className={cn(SECTION_TITLE, "shrink-0 lg:[@media(max-height:860px)]:leading-4")}>Order book</h2>
-        <span className={cn(MICRO, "min-w-0 truncate")}>Price · Size{coin ? ` (${tickerOf(coin)})` : ""}</span>
-        <ExpandBookButton book={book} coin={coin} className="ml-auto" />
+    <div data-order-book className={cn("flex min-w-0 flex-col", className)}>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <div role="tablist" aria-label="Order book views" className="flex h-[30px] min-w-0 flex-1 items-center gap-4">
+          <span
+            role="tab"
+            aria-selected="true"
+            className="flex h-[30px] items-center border-b-2 border-white pt-0.5 text-[12px] font-bold leading-[18px] text-white"
+          >
+            Book
+          </span>
+          {/* Nothing is behind these two yet, so neither is a control. */}
+          {["Trades", "Liquidations"].map((t) => (
+            <span
+              key={t}
+              role="tab"
+              aria-selected="false"
+              aria-disabled="true"
+              title={`${t}: not available yet`}
+              className="flex h-[30px] cursor-default items-center border-b-2 border-transparent pt-0.5 text-[12px] font-bold leading-[18px] text-[#646c64]"
+            >
+              {t}
+            </span>
+          ))}
+        </div>
+        <ExpandBookButton book={book} coin={coin} />
       </div>
-      {/* Stretched: a zero basis and no floor, clipped, so its height is
-          what the column leaves and its content never sets it. The rows are
-          centred in it, which only shows once a side is at MAX_DEPTH and
-          the card is taller still. */}
-      <div
-        ref={bodyRef}
-        data-book-body
-        data-book-depth={depth}
-        className={cn("mt-2", fill && "flex flex-[1_1_0px] flex-col justify-center overflow-hidden lg:[@media(max-height:860px)]:mt-1")}
-      >
-        {depth === 0 ? null : !book ? (
-          // The loaded book's own structure, row for row, so nothing changes
-          // size when the book arrives.
+      <div role="group" aria-label="Book layout" className="mt-1.5 flex h-6 shrink-0 items-center gap-1">
+        {LAYOUTS.map((l) => (
+          <button
+            key={l.id}
+            type="button"
+            aria-label={l.label}
+            title={l.label}
+            aria-pressed={layout === l.id}
+            onClick={() => setLayout(l.id)}
+            className={cn(
+              "flex h-6 w-[26px] shrink-0 items-center justify-center rounded-lg transition-colors duration-150",
+              FOCUS_RING,
+              layout === l.id ? "bg-[#232723]" : "hover:bg-[#1e221e]"
+            )}
+          >
+            <LayoutGlyph id={l.id} />
+          </button>
+        ))}
+      </div>
+      {layout === "split" ? (
+        <div className={cn(MICRO, "mt-1.5 flex shrink-0 justify-between whitespace-nowrap px-1.5 leading-[15px] tracking-[0.5px]")}>
+          <span>Size{unit ? ` (${unit})` : ""}</span>
+          <span>Bid · Ask</span>
+          <span>Size{unit ? ` (${unit})` : ""}</span>
+        </div>
+      ) : (
+        <div className={cn(MICRO, COLS, "mt-1.5 shrink-0 whitespace-nowrap px-1.5 leading-[15px] tracking-[0.5px]")}>
+          <span>Price</span>
+          <span className="text-right">Size{unit ? ` (${unit})` : ""}</span>
+          <span className="text-right">{totalHead}</span>
+        </div>
+      )}
+      {/* The levels. A zero basis and no floor, clipped: its height is what
+          the column leaves and its content never sets it. */}
+      <div data-book-body className="mt-0.5 flex min-h-0 flex-[1_1_0px] flex-col overflow-hidden">
+        {!book ? (
+          // The loaded book's own structure, so nothing changes size when
+          // the book arrives.
           <>
-            <SkeletonSide depth={depth} fill={fill} />
-            <div aria-hidden className={cn("my-0.5 shrink-0", ROW_FIXED)} />
-            <SkeletonSide depth={depth} fill={fill} />
+            <SkeletonSide />
+            <div aria-hidden className="h-[22px] shrink-0" />
+            <SkeletonSide />
           </>
-        ) : asks.length === 0 && bids.length === 0 ? (
-          <p className="text-[12px] text-[#8b938b]">No resting orders on this market.</p>
+        ) : empty ? (
+          <p className="px-1.5 py-1 text-[12px] text-[#8b938b]">No resting orders on this market.</p>
+        ) : layout === "split" ? (
+          <>
+            <div className="flex min-h-0 flex-[1_1_0px] gap-1.5">
+              <HalfSide rows={bids} side="bid" max={max} onTip={setTip} />
+              <HalfSide rows={asks} side="ask" max={max} onTip={setTip} />
+            </div>
+            <SpreadRow spread={spread} spreadPct={spreadPct} />
+          </>
         ) : (
           // Asks sit above the spread and bids below it, so the side is told
           // by position as well as by colour.
           <>
-            <Side levels={asks} side="ask" max={max} depth={depth} fill={fill} />
-            <div
-              className={cn(
-                "my-0.5 flex shrink-0 items-center justify-between px-1.5 text-[11px] text-[#8b938b]",
-                ROW_FIXED
-              )}
-            >
-              <span>Spread</span>
-              <span className="tabular-nums">{spread != null ? fmtPrice(spread).slice(1) : "—"}</span>
-            </div>
-            <Side levels={bids} side="bid" max={max} depth={depth} fill={fill} />
+            {layout !== "bids" && <Side rows={asks} side="ask" max={max} reverse onTip={setTip} />}
+            <SpreadRow spread={spread} spreadPct={spreadPct} />
+            {layout !== "asks" && <Side rows={bids} side="bid" max={max} reverse={false} onTip={setTip} />}
           </>
         )}
       </div>
+      {tip &&
+        createPortal(
+          <div
+            role="tooltip"
+            data-book-tip
+            style={{ left: tip.x, top: tip.y }}
+            className="pointer-events-none fixed z-50 grid -translate-y-1/2 grid-cols-[auto_auto] gap-x-3 gap-y-0.5 whitespace-nowrap rounded-lg border border-[#2c322c] bg-[#1e221e] px-[9px] py-1.5 text-[12px] leading-[17px] text-[#8b938b] shadow-[0_8px_24px_rgba(0,0,0,0.5)]"
+          >
+            <span>Size</span>
+            <b className="text-right font-bold tabular-nums text-white">{usd0(tip.sizeUsd)}</b>
+            <span>Total</span>
+            <b className="text-right font-bold tabular-nums text-white">{usd0(tip.totalUsd)}</b>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
 
-/** "Expand order book": the icon button that opens BookModal, with the modal
- *  it owns, so focus goes back to whichever button opened it. Rendered in the
- *  card's header and, while the card is hidden on a short window
- *  (`data-book-depth="0"`), in the ticket's title row (PerpsTab's
- *  `bookDoor`). Both are handed the same `book`. `-my-1`: the row it sits in
- *  keeps its title's height. */
+/** The spread, between the two sides: the gap in price, and as a share of
+ *  the best bid. */
+function SpreadRow({ spread, spreadPct }: { spread: number | null; spreadPct: number | null }) {
+  return (
+    <div className={cn(COLS, "h-[22px] shrink-0 px-1.5 text-[13px] leading-[18px] text-[#8b938b]")}>
+      <span>Spread</span>
+      <span className="text-right tabular-nums">{spread != null ? fmtPrice(spread).slice(1) : "—"}</span>
+      <span className="text-right tabular-nums">{spreadPct != null ? `${spreadPct.toFixed(3)}%` : ""}</span>
+    </div>
+  );
+}
+
+/** "Expand order book": the square button at the right of the book's tabs
+ *  that opens BookModal, with the modal it owns, so focus goes back to it.
+ *  30px, in the card's own frame. */
 export function ExpandBookButton({
   book,
   coin,
@@ -260,12 +375,12 @@ export function ExpandBookButton({
         onClick={() => setExpanded(true)}
         data-book-expand
         className={cn(
-          "-my-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#8b938b] transition hover:bg-[#1e221e] hover:text-white",
+          "flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-xl border border-[#232723] bg-[#151815] text-[#8b938b] transition hover:border-white/20 hover:text-white",
           FOCUS_RING,
           className
         )}
       >
-        <Maximize2 size={13} aria-hidden />
+        <Maximize2 size={14} aria-hidden />
       </button>
       {expanded && <BookModal book={book} coin={coin} onClose={close} />}
     </>
@@ -307,14 +422,11 @@ function ModalSide({ levels, side, max }: { levels: BookLevel[]; side: "bid" | "
   );
 }
 
-/** A running total, without the float noise a sum of sizes picks up. */
-const fmtSize = (n: number) => String(Number(n.toPrecision(10)));
-
 /** The order book at full depth, centred over the page. The same `book` the
  *  card draws, so it is live without a subscription of its own. Read-only, as
  *  the card is: a level is not a button. Escape, the close button or a press
  *  on the scrim closes it — ON CLICK, never on pointerdown (QuickBuy's rule:
- *  the scrim covers Place Order and the chips, and a touch's click must land
+ *  the scrim covers what is behind it, and a touch's click must land
  *  on the scrim, not on what was under it). Tab stays inside it. */
 function BookModal({ book, coin, onClose }: { book: Book | null; coin: string; onClose: () => void }) {
   const panelRef = useRef<HTMLDivElement>(null);

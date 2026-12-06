@@ -6,12 +6,14 @@ import {
   BUILDER_NAMES,
   baseSymbol,
   describeCoin,
+  filterOfList,
   inFilter,
   isExactMatch,
   listView,
   normalizeQuery,
   searchMarkets,
   tickerOf,
+  trendingOrder,
   type MarketFilter,
   type MarketKind,
   type Searchable,
@@ -372,6 +374,23 @@ noteTestnetCoins(["BTC", "ETH", "SOL"]);
 check("a coin the test network lists reads the test network and trades", readsFromMainnet("BTC") === false && tradableOnTestnet("BTC"), null);
 check("a coin only mainnet lists reads mainnet and does not trade", readsFromMainnet("ANSEM") === true && !tradableOnTestnet("ANSEM"), null);
 check("a builder-venue coin never trades", !tradableOnTestnet("xyz:NVDA"), null);
+
+// The list picker's four lists (the perps mockup's Round 13).
+check(
+  "Perps and Trending keep every kind; Crypto and Stocks keep their own",
+  filterOfList("perps") === "all" && filterOfList("trending") === "all" && filterOfList("crypto") === "crypto" && filterOfList("stocks") === "stocks",
+  null
+);
+const moved = (coin: string, change24h: number | null, volume24h: number) => ({ coin, name: null, volume24h, marketCap: null, change24h });
+const trending = trendingOrder([moved("A", 0.02, 900), moved("B", -0.2, 10), moved("C", null, 5000), moved("D", 0.2, 50), moved("E", 0, 70)]);
+check(
+  "Trending: the largest 24h move first, up or down alike, ties by volume, no figure last",
+  trending.map((m) => m.coin).join(",") === "D,B,A,E,C",
+  trending.map((m) => m.coin)
+);
+const before = [moved("X", 0.01, 1), moved("Y", 0.5, 2)];
+trendingOrder(before);
+check("Trending leaves the list it was given in its own order", before.map((m) => m.coin).join(",") === "X,Y", before.map((m) => m.coin));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

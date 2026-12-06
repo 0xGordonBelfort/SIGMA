@@ -1,244 +1,256 @@
 "use client";
-// The door to the test wallet's orders and trading controls: a small icon
-// button at the right end of the order ticket's title row, and the menu it
-// opens — account value, agent and fee approval, positions, open orders EACH
-// WITH ITS CANCEL, recent fills, and the kill switch ("Cancel all and halt" /
-// "Resume") with its result note.
-// WHY IT IS A MENU AND NOT GONE: these are the only Cancel for a resting
-// order and the only halt / resume in the app. They first left the right-hand
-// column for a balance button in the tab's top strip; the founder then had
-// the testnet badge and that balance removed (2026-11-21: the wallet balance
-// is already in the header), so the trigger moved here and carries NO figure
-// and no badge. It is reachable flat, with positions, and while halted.
-// A HALT IS SHOWN ON THE TRIGGER ITSELF, without opening the menu: a rose dot
-// on the icon, and the button's name (spoken, and its tooltip) says trading
-// is halted — the dot is never the only carrier.
-// The menu is drawn in a portal with fixed coordinates so no scroller can clip
-// it, takes focus when it opens, keeps Tab inside, and closes on Escape or a
-// press outside, returning focus to the trigger.
-// This file must never place an order, and never render anything when
-// execution is not flagged — exactly when the old card was not rendered.
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { AlertTriangle, MoreHorizontal } from "lucide-react";
+// THE ACCOUNT CARD: the one dropdown of the perps tab's right-hand column, on
+// its baseline, directly under the order ticket (the perps mockup's Round 4,
+// item 15, and Round 6, item 2; built 2026-12-06).
+// WHAT IT REPLACES: the account menu, a small icon button in the order
+// ticket's title row (founder, 2026-11-21) that opened a floating panel. The
+// ticket has no title row any more, so the door moved here and became a card
+// like Max AI Signals. What that menu held is all still reachable:
+//   • here, in the card's body: the kill switch ("Cancel all and halt") and
+//     its Resume with their result note, the agent and fee approvals,
+//     Deposit / Withdraw and the test wallet's address;
+//   • in the tab strip under the chart (ActivityTabs.tsx): the open orders,
+//     EACH WITH ITS CANCEL (the Orders tab), the recent fills (History) and
+//     the positions (Positions).
+// HEADER: "Account" at the left — that is the show/hide button, stretched
+// over the whole line — and the chevron. It carries no figure (the wallet
+// balance is in the header strip's Available).
+// BODY, top to bottom: the PERPS OVERVIEW — portfolio value, unrealised PnL,
+// cross account ratio, maintenance margin, cross account leverage — every
+// figure the venue's own or worked out from the venue's own, "—" where one
+// is not known, never a made-up number; then Deposit and Withdraw; then the
+// trading controls and the account's details.
+// THE CARD IS TWO BOXES DRAWN AS ONE, exactly as the Signals card is
+// (SignalsCard.tsx): the header box is the last card of the column's stack,
+// on the baseline, and FROM THE GRID'S BREAKPOINT UP THE BODY EXTENDS
+// DOWNWARD, PAST THAT BASELINE: its wrapper takes no height in the stack, so
+// opening the card changes nothing above it — the market list keeps its
+// rows, the ticket and this header stay where they are — and the column
+// scrolls down to it. Closing a card the column was scrolled for is the one
+// press that does move things (the column goes back to where it rests): the
+// tab handles that (useHoldPressedStill in PerpsTab.tsx), which is why the
+// header is marked `data-account-header` and the body `data-account-body`.
+// It is CLOSED until the reader opens it, and the choice is remembered.
+// A HALT IS SHOWN ON THE HEADER ITSELF, without opening the card: a rose dot
+// beside the title, and the button's name (spoken, and its tooltip) says
+// trading is halted — the dot is never the only carrier. A halt, resume or
+// cancel that did not fully go through is marked there too until the card,
+// where the note is, has been opened.
+// This file must never place an order, and never render a card when
+// execution is not flagged — exactly when the old menu was not rendered.
+import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { AlertTriangle, ChevronDown } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
+import { MICRO } from "@/features/max-ai/tokens";
 import { COLUMN_CARD } from "./columnTheme";
-import { FOCUS_RING, keepTabInside } from "./SidebarSection";
+import { FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
 import { FundsSheet, type FundsMode } from "./FundsSheet";
-import { NO_TESTNET_FEEDBACK, TestnetOrders, type TestnetFeedback } from "./TestnetOrders";
-import type { Testnet } from "./useTestnet";
+import { known, signedUsd, tone, usd } from "./PositionCards";
+import {
+  AccountDetails,
+  FundsButtons,
+  NO_TESTNET_FEEDBACK,
+  TradingControls,
+  type TestnetFeedback,
+} from "./TestnetOrders";
+import type { Testnet, TestnetAccount } from "./useTestnet";
 
-const MENU_WIDTH = 320;
-/** Clear space kept between the menu and the button / the screen edge. */
-const GAP = 8;
+/** Remembers whether the reader left the Account card open. */
+export const ACCOUNT_OPEN_KEY = "sigma:perps:account-open";
+/** The header box while the body box hangs under it (SignalsCard's
+ *  HEADER_JOINED): square bottom corners and a transparent bottom line, so
+ *  the two read as one card and the header keeps its height when it opens. */
+const HEADER_JOINED = "rounded-b-none border-b-transparent";
+/** The body box (SignalsCard's BODY_BOX): the card's frame without its top,
+ *  pulled up over the header box's transparent line and 2px of its padding. */
+const BODY_BOX = "relative -mt-[3px] min-w-0 rounded-b-2xl border border-t-0 border-[#232723] bg-[#151815] px-3 pb-3";
 
-interface Place {
-  left: number;
-  top: number;
-  maxHeight: number;
+/** Server and venue messages can name the venue; user-facing copy must not. */
+const withoutVenueName = (text: string) =>
+  text.replace(/\bHyperliquid\s+testnet\b/gi, "the test network").replace(/\bHyperliquid\b/gi, "the venue");
+
+/** One row of the overview: its label at the left, its figure at the right. */
+function Row({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return (
+    <div className="flex h-[22px] items-center justify-between gap-3">
+      <dt className="text-[11px] font-medium leading-[17px] text-[#8b938b]">{label}</dt>
+      <dd className={cn("text-[12px] font-bold leading-[18px] tabular-nums text-white", className)}>{children}</dd>
+    </div>
+  );
 }
 
-export function AccountMenu({ testnet, className }: { testnet: Testnet; className?: string }) {
+/** THE PERPS OVERVIEW: five figures of the cross account.
+ *  – Portfolio value: the account's value, the venue's own.
+ *  – Unrealized PnL: the open positions' unrealised PnL, added up; the sign
+ *    is written out, so colour is never the only thing telling a gain.
+ *  – Cross account ratio: the maintenance margin as a share of the account's
+ *    value (the account is liquidated as it nears 100%). The figure alone:
+ *    no word is put on it, because no bands have been decided for one.
+ *  – Maintenance margin: the venue's own.
+ *  – Cross account leverage: the positions' total notional over the
+ *    account's value.
+ *  The last three need figures the account read carries since 2026-12-06;
+ *  a state without them reads "—". */
+function PerpsOverview({ account }: { account: TestnetAccount }) {
+  const pnl = account.positions.reduce((sum, p) => sum + (known(p.unrealizedPnl) ? p.unrealizedPnl : 0), 0);
+  const value = account.accountValue;
+  const mm = account.maintenanceMargin;
+  const notional = account.totalNotional;
+  const ratio = known(mm) && known(value) && value > 0 ? (mm / value) * 100 : null;
+  const leverage = known(notional) && known(value) && value > 0 ? notional / value : null;
+  return (
+    <div>
+      <p className={MICRO}>Perps overview</p>
+      <dl className="mt-1.5">
+        <Row label="Portfolio value">{usd(value)}</Row>
+        <Row label="Unrealized PnL" className={tone(pnl)}>
+          {signedUsd(pnl)}
+        </Row>
+        <Row label="Cross account ratio">{ratio != null ? `${ratio.toFixed(1)}%` : "—"}</Row>
+        <Row label="Maintenance margin">{usd(mm)}</Row>
+        <Row label="Cross account leverage">{leverage != null ? `${leverage.toFixed(2)}×` : "—"}</Row>
+      </dl>
+    </div>
+  );
+}
+
+export function AccountCard({
+  testnet,
+  tail,
+  className,
+}: {
+  testnet: Testnet;
+  /** Rendered after the body box, outside the card's frame and at the very
+   *  end of what the column scrolls: the tab's scroll-holding spacer. It is
+   *  always mounted at the same place, open or closed, card or no card. */
+  tail?: ReactNode;
+  className?: string;
+}) {
   const { state } = testnet;
-  const [open, setOpen] = useState(false);
-  const [place, setPlace] = useState<Place | null>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const menuId = useId();
-  // The result of the last halt, resume or cancel, and whether one is in
-  // flight. Held HERE, not in TestnetOrders: that component is unmounted each
-  // time the menu closes, and a halt whose reply lands after an outside press
-  // must still be reported when the menu is opened again (and its buttons
-  // must still be disabled while the request is out).
+  const [open, setOpen] = usePersistedOpen(ACCOUNT_OPEN_KEY, false);
+  const bodyId = useId();
+  // The result of the last halt or resume, and whether one is in flight.
+  // Held HERE, not in the body: the body is unmounted each time the card
+  // closes, and a halt whose reply lands after that must still be reported
+  // when the card is opened again (and its buttons must still be disabled
+  // while the request is out).
   const [feedback, setFeedback] = useState<TestnetFeedback>(NO_TESTNET_FEEDBACK);
-  // The Deposit / Withdraw sheet, held here: the menu closes when it opens
-  // (a press inside the sheet is outside the menu), and the sheet must not
-  // go with it.
+  // The Deposit / Withdraw sheet, held here so it outlives the body.
   const [funds, setFunds] = useState<FundsMode | null>(null);
   const closeFunds = useCallback(() => setFunds(null), []);
   // A result that needs attention (the action failed, or a halt could not
-  // cancel resting orders) is marked on the trigger itself until the
-  // menu, where the note is, has been opened.
+  // cancel resting orders) is marked on the header itself until the card,
+  // where the note is, has been opened.
   const [seen, setSeen] = useState(true);
   const onFeedback = useCallback((next: TestnetFeedback) => {
     setFeedback(next);
     if (next.attention) setSeen(false);
   }, []);
-  // Seen once the menu is open with a settled result in it.
+  // Seen once the card is open with a settled result in it.
   useEffect(() => {
     if (open && !feedback.busy && feedback.attention) setSeen(true);
   }, [open, feedback]);
   const unseen = !open && !seen && feedback.attention;
 
-  const close = useCallback((returnFocus: boolean) => {
-    setOpen(false);
-    setPlace(null);
-    if (returnFocus) buttonRef.current?.focus();
-  }, []);
+  // What hangs under the header box. The negative margin cancels the stack's
+  // gap, so closed (and empty) it adds nothing and the header box's bottom
+  // edge is the column's. From `lg` it has NO HEIGHT in the stack whatever
+  // it holds: the body overflows it downward, past the column's baseline,
+  // where the column's scroll reaches it. Always mounted, so `tail` keeps
+  // its element.
+  const under = (body: ReactNode) => <div className="-mt-1.5 min-w-0 lg:h-0 lg:shrink-0">{body}{tail}</div>;
 
-  // Its right edge on the button's right edge, pulled back inside the
-  // viewport on a narrow screen. Under the button when the whole menu fits
-  // there. The trigger sits mid-page (lower still on a phone), so often it
-  // does not: then the menu is slid UP just far enough to show all of itself,
-  // and only a menu taller than the screen scrolls inside itself. The halt,
-  // Resume and Cancel must never be left in a sliver under the button.
-  const measure = useCallback(() => {
-    const button = buttonRef.current;
-    const menu = menuRef.current;
-    if (!button || !menu) return;
-    const b = button.getBoundingClientRect();
-    const vw = document.documentElement.clientWidth;
-    const vh = document.documentElement.clientHeight;
-    const width = menu.offsetWidth;
-    // scrollHeight is the content's height whatever max-height is in force;
-    // the two borders are not part of it.
-    const wanted = menu.scrollHeight + (menu.offsetHeight - menu.clientHeight);
-    const maxHeight = Math.max(0, vh - GAP * 2);
-    const height = Math.min(wanted, maxHeight);
-    const next = {
-      left: Math.max(GAP, Math.min(b.right - width, vw - width - GAP)),
-      top: Math.max(GAP, Math.min(b.bottom + GAP, vh - GAP - height)),
-      maxHeight,
-    };
-    // Scrolling inside the menu lands here too; an unchanged place must not
-    // re-render it.
-    setPlace((prev) =>
-      prev && prev.left === next.left && prev.top === next.top && prev.maxHeight === next.maxHeight ? prev : next
-    );
-  }, []);
+  // Not flagged: the old menu was not rendered either. The spacer still is.
+  if (!state.flagged) return under(null);
 
-  useLayoutEffect(() => {
-    if (!open) return;
-    measure();
-    window.addEventListener("scroll", measure, true);
-    window.addEventListener("resize", measure);
-    // The account inside refreshes every few seconds and its lists grow and
-    // shrink; the place depends on the content's height.
-    const body = menuRef.current?.firstElementChild;
-    const watch = body && typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-    if (body && watch) watch.observe(body);
-    return () => {
-      window.removeEventListener("scroll", measure, true);
-      window.removeEventListener("resize", measure);
-      watch?.disconnect();
-    };
-  }, [open, measure]);
-
-  // Focus moves into the menu once, when it has been placed (it is hidden
-  // until then, and a hidden element cannot take focus) — not on every
-  // 3-second refresh of the account inside it.
-  const placed = open && place !== null;
-  useEffect(() => {
-    if (placed) menuRef.current?.focus();
-  }, [placed]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        close(true);
-        return;
-      }
-      keepTabInside(e, menuRef.current);
-    };
-    const onDown = (e: PointerEvent) => {
-      const t = e.target as Node | null;
-      if (t && (buttonRef.current?.contains(t) || menuRef.current?.contains(t))) return;
-      // Focus stays where the press landed.
-      close(false);
-    };
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("pointerdown", onDown, true);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("pointerdown", onDown, true);
-    };
-  }, [open, close]);
-
-  // Not flagged: the old card was not rendered either.
-  if (!state.flagged) return null;
-
-  // The button has no text, so its whole meaning is this name: what it
-  // opens, and the two states its glyphs stand for.
+  // The header's whole meaning for assistive technology: what it opens, and
+  // the two states its glyphs stand for.
   const name = [
-    "Orders and trading controls",
+    "Account",
     state.halted ? (testnet.tester ? "Trading is halted here" : "Trading is halted") : "",
-    unseen ? "The last halt, resume or cancel did not fully go through" : "",
+    unseen ? "The last halt or resume did not fully go through" : "",
   ]
     .filter(Boolean)
     .join(". ");
+  const a = state.account;
+  // No account AND an error is a failed read, not a pending one.
+  const failed = !a && Boolean(state.error);
 
   return (
     <>
-      <button
-        ref={buttonRef}
-        type="button"
-        aria-label={name}
-        title={name}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        data-account-menu-button
-        data-halted={state.halted || undefined}
-        onClick={() => (open ? close(false) : setOpen(true))}
-        className={cn(
-          "relative inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border px-1.5 transition",
-          FOCUS_RING,
-          open
-            ? "border-white/25 bg-[#1e221e] text-white"
-            : "border-[#232723] bg-[#151815] text-[#c9d1c9] hover:border-white/20 hover:text-white",
-          className
-        )}
+      {/* `relative`: the containing block of the header's stretched press
+          area. `lg:shrink-0`: the stack never squeezes the header. */}
+      <section
+        data-account-card
+        aria-label="Account"
+        className={cn(COLUMN_CARD, "relative min-w-0 p-3 lg:shrink-0", open && HEADER_JOINED, className)}
       >
-        <MoreHorizontal size={14} aria-hidden className="shrink-0" />
-        {/* A failed halt, resume or cancel: a glyph, with the words in the
-            button's name. */}
-        {unseen && (
-          <AlertTriangle size={12} aria-hidden data-account-attention className="shrink-0 text-[#eab308]" />
-        )}
-        {/* Trading is halted: the dot, with the words in the button's name. */}
-        {state.halted && (
-          <span
+        <div data-account-header className="relative flex min-w-0 shrink-0 items-center gap-2">
+          <h2 className="min-w-0 flex-1">
+            <button
+              type="button"
+              aria-label={name}
+              title={name === "Account" ? undefined : name}
+              aria-expanded={open}
+              // Only while the body exists (see SignalsCard).
+              aria-controls={open ? bodyId : undefined}
+              data-halted={state.halted || undefined}
+              onClick={() => setOpen(!open)}
+              className={cn(
+                // The `after` box stretches the press over the whole header
+                // line, the chevron included.
+                "flex w-full min-w-0 items-center gap-2 rounded-md text-left leading-[18px] after:absolute after:inset-0",
+                FOCUS_RING
+              )}
+            >
+              <span className={SECTION_TITLE}>Account</span>
+              {/* Trading is halted: the dot, with the words in the button's name. */}
+              {state.halted && <span aria-hidden data-halted-dot className="h-2 w-2 shrink-0 rounded-full bg-[#fb7185]" />}
+              {/* A failed halt or resume: a glyph, with the words in the name. */}
+              {unseen && <AlertTriangle size={12} aria-hidden data-account-attention className="shrink-0 text-[#eab308]" />}
+            </button>
+          </h2>
+          <ChevronDown
+            size={15}
             aria-hidden
-            data-halted-dot
-            className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[#fb7185] ring-2 ring-[#151815]"
+            className={cn("pointer-events-none shrink-0 text-[#c9d1c9] transition-transform duration-150", open && "rotate-180")}
           />
-        )}
-      </button>
-      {open &&
-        createPortal(
-          <div
-            ref={menuRef}
-            id={menuId}
-            role="dialog"
-            aria-label="Orders and trading controls"
-            data-account-menu
-            tabIndex={-1}
-            style={{
-              width: MENU_WIDTH,
-              left: place?.left ?? 0,
-              top: place?.top ?? 0,
-              maxHeight: place?.maxHeight,
-              // Not shown until it has been measured and placed.
-              visibility: place ? "visible" : "hidden",
-            }}
-            className={cn(
-              COLUMN_CARD,
-              "fixed z-50 max-w-[calc(100vw-16px)] animate-sigma-overlay-in overflow-y-auto overscroll-contain p-3 text-left text-white shadow-[0_18px_40px_-12px_rgba(0,0,0,0.8)] outline-none [scrollbar-width:thin]"
-            )}
-          >
-            <TestnetOrders
-              testnet={testnet}
-              feedback={feedback}
-              onFeedback={onFeedback}
-              onFunds={(m) => {
-                close(false);
-                setFunds(m);
-              }}
-            />
-          </div>,
-          document.body
-        )}
+        </div>
+      </section>
+      {under(
+        open && (
+          <div id={bodyId} data-account-body className={BODY_BOX}>
+            <div className="min-w-0 animate-sigma-overlay-in">
+              {!state.enabled ? (
+                // Trading is not on for this viewer: the reason, and the way
+                // to fund the account where there is one.
+                <>
+                  <p className="text-[12px] text-[#8b938b]">
+                    {state.reason ? withoutVenueName(state.reason) : "Testnet execution is not available."}
+                  </p>
+                  <FundsButtons testnet={testnet} modes={["deposit"]} onFunds={setFunds} className="mt-2.5" />
+                  <AccountDetails testnet={testnet} className="mt-2.5" />
+                </>
+              ) : (
+                <>
+                  {a ? (
+                    <PerpsOverview account={a} />
+                  ) : (
+                    <p className="text-[12px] text-[#8b938b]">
+                      {failed ? "The test wallet could not be read." : "Loading the test wallet…"}
+                    </p>
+                  )}
+                  <FundsButtons testnet={testnet} modes={["deposit", "withdraw"]} onFunds={setFunds} className="mt-2.5" />
+                  {/* The halt, in one press once the card is open; then the
+                      approvals and the wallet. */}
+                  <TradingControls testnet={testnet} feedback={feedback} onFeedback={onFeedback} className="mt-3" />
+                  <AccountDetails testnet={testnet} className="mt-3 border-t border-[#232723] pt-2.5" />
+                </>
+              )}
+            </div>
+          </div>
+        )
+      )}
       {funds && <FundsSheet testnet={testnet} mode={funds} onClose={closeFunds} />}
     </>
   );

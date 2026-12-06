@@ -14,55 +14,52 @@
 //     risk checks (stop loss, 2:1, size risk, …) are behind the checks line
 //     in the Signals card only. The Stop Loss and the size reach the checks
 //     and never the read.
-//   • The card reads, top to bottom: the "Order ticket" heading, DIRECTLY
-//     under it the top row (the check button that runs the score with the
-//     market-read badge under it, the Confidence wheel centred and the
-//     timeframe toggles at its right; the Max
-//     AI switch is in the Signals card's header, not here),
-//     then Long / Short, Market / Limit (Market first and the default —
-//     founder, 2026-11-21), the fields, the leverage slider (the high-risk
-//     notice is a chip at the right of its label), the Place Order row
-//     (Place Order + the quick-buy bolt), the size chips and the result line
-//     — and the card ENDS there (the advanced metrics live from the Signals
-//     card downward; the tab draws them, see TicketStack in PerpsTab.tsx).
-//     Nothing goes between the heading and the top row, or between the top
-//     row and Long / Short, and there is NO line of text between the slider
-//     and Place Order (founder, 2026-11-21).
-//   • THE FIELDS FOLLOW THE ORDER TYPE. Market: Size and the "TP / SL" pill
-//     in one row; the pill opens a row with Take Profit and Stop Loss.
-//     Limit: Limit price and Size, then Take Profit and Stop Loss, always.
+//   • THE CARD'S ROWS ARE THE PERPS MOCKUP'S (Rounds 4, 6 and 7; built
+//     2026-12-06). Top to bottom, with no heading: the order type as tabs
+//     (Market first and the default, Limit, then Pro, whose menu lists what
+//     the engine cannot place yet) with the margin mode beside them; Long /
+//     Short, the one picked tinted in its own colour; on Limit, the price;
+//     the MARGIN in dollars, then the same amount as a share of what is
+//     available, on a slider with its box; the leverage label, which opens
+//     the leverage control (LeverageSlider.tsx), with Add TP and Add SL
+//     beside it; a compact row for each of the two once it is added; the
+//     action button, which names the side and the market ("Long BTC"), with
+//     the quick-buy bolt; the size chips; the result line — and the card
+//     ENDS there. The Confidence wheel and its check button, which were the
+//     card's top row from 2026-11-21, are a card of their own in the page's
+//     left column (PerpsTab's LeftFoot); they still score this ticket.
+//     The founder's rows of 2026-11-21 (Size (USD), the TP / SL pill, the
+//     slider always open, "Place Order" in every state, 8px gaps) are what
+//     these replace.
+//   • THE AMOUNT IS A MARGIN. What is typed in the Margin field, or set with
+//     its slider, is the collateral; the position's size is that margin
+//     times the leverage the leverage control shows (ticketSizeUsd), and it
+//     is that size the draft, the checks and trade() read. A QUICK-SIZE CHIP
+//     is still a position SIZE (QuickBuy.tsx calls them that, and an
+//     instant-buy chip sends exactly what it always sent): pressing one
+//     sets the size, and the Margin field then shows the margin that size
+//     takes at the leverage on screen. While the leverage is not known a
+//     margin cannot be sized, and the button waits for it.
 //   • TAKE PROFIT AND STOP LOSS ARE REAL ORDERS. When they APPLY they are
 //     sent with the order, in the same request, and the server attaches them
-//     as reduce-only trigger orders. They apply on a Limit ticket always and
-//     on a Market ticket ONLY WHILE THE PILL IS OPEN (tpslApplies): closing
-//     the pill keeps what was typed and takes it out of everything at once —
-//     not sent, not graded by the checks, not on the score's path, not drawn.
-//     So a level is never in force while its field is off screen, and the
-//     pill is lit exactly when its levels are in force.
-//   • IT IS COMPACT ON PURPOSE (founder, 2026-11-21): Place Order must be on
-//     screen without scrolling the column with the order book above at its
-//     default height. That is why the wheel is 72px, the gaps are 8px and the
-//     high-risk notice is a chip on the slider's label row and not a row of
-//     its own. Do not add a row above Place Order.
+//     as reduce-only trigger orders. Each applies EXACTLY WHILE ITS ROW IS
+//     ON THE TICKET (tpApplies / slApplies), on Market and on Limit alike:
+//     removing a row takes its level out of everything at once — not sent,
+//     not graded by the checks, not on the score's path, not drawn — and
+//     clears it. So a level is never in force while its field is off screen.
 //   • SHORT WINDOWS (founder, 2026-11-22: at 1280×720 nothing in the column
 //     may be cut off on load). From the tab's `lg` and at a window height of
 //     860px or less (`lg:[@media(max-height:860px)]:`, written out on each
-//     class because Tailwind needs whole class names) the same card takes a
-//     tighter vertical rhythm: 4px gaps for 8px, inputs and the TP / SL pill
-//     32px for 36px, Place Order and the bolt 36px for 40px, the type switch
-//     and the size chips 24px for 28px, the title on a 16px line, and the
-//     field and slider labels and the slider's ticks on a 12px line. The
-//     wheel stays 72px: its 60px inner circle is what holds a "100%" score.
-//     No type size changes and no input goes under 32px. With it the ticket (Market or Limit), the
-//     Signals header and the shell fit 1280×720 with the column at rest at
-//     scrollTop 0; the card (PerpsTab's ticketCard) and the order book card
-//     take the same rhythm for their padding.
+//     class because Tailwind needs whole class names) the groups sit 8px
+//     apart for 16px and the card's padding is 12px for 16px (PerpsTab's
+//     ticketCard). No type size changes and no control gets shorter; the
+//     market list above the ticket gives up rows for it.
 //   • PerpsTicket computes and rounds an order and sends it through ONE
 //     function, trade(). There is no review screen and no confirmation step
-//     (founder, 2026-11-20): one click on Place Order sends. Whether it CAN
+//     (founder, 2026-11-20): one click on the action button sends. Whether it CAN
 //     send depends on the second flag:
 //       – execution off (the default): the button is disabled.
-//       – execution on: Place Order posts to this app's testnet route, which
+//       – execution on: the button posts to this app's testnet route, which
 //         signs with the server-held agent key and sends to the TEST network.
 // It must never report a success it did not get back from the venue, never
 // call testnet.place anywhere but inside trade() (no form, no Enter key, no
@@ -70,41 +67,41 @@
 // or the score's check button block, delay or send an order: they are a read
 // on the user's own ticket, not a gate. No verdict is worded anywhere in the
 // ticket.
-// SIZE CHIPS: with instant buy OFF (the default) a chip only fills the size
-// field and must never reach trade(). With instant buy ON (a stored quick-buy
-// setting the user switched on in the bolt's modal) a chip sets the size AND
-// calls the same trade() with that size, behind every guard Place Order has;
-// such a chip carries a bolt and says "Send … now", so it never looks like
-// one that only fills.
+// SIZE CHIPS: with instant buy OFF (the default) a chip only sets the
+// ticket's size and must never reach trade(). With instant buy ON (a stored
+// quick-buy setting the user switched on in the bolt's modal) a chip sets
+// the size AND calls the same trade() with that size, behind every guard the
+// action button has; such a chip carries a bolt and says "Send … now", so it
+// never looks like one that only fills.
 // NO CONTROL MAY MOVE OUT FROM UNDER THE POINTER THAT IS ACTING ON IT, or a
 // second press lands on something the user never aimed at (and under the
-// chips and Place Order, on something that sends). What keeps that true, and
-// must stay:
-//   – the top row is the same height in every state of the wheel (the loader
-//     is drawn INSIDE the ring), of the check button (its pulse takes no
-//     layout space) and of Max AI being on or off, and it is the first
-//     thing in the card: nothing above Long / Short ever changes height, so
-//     pressing them cannot move them;
-//   – Market / Limit and the TP / SL pill change the rows BELOW themselves
-//     only, and only when the user presses them;
-//   – the leverage slider is one fixed height (its result text takes the
-//     max tick's place);
-//   – nothing in the card sits below the chips but the result line;
-//   – the high-risk notice is a chip laid OVER the slider's label row (its
-//     full text opens as an overlay that pushes nothing), so it can follow
-//     the live check without changing any height: no row above Place Order
-//     comes and goes, on either order type.
+// chips and the action button, on something that sends). What keeps that
+// true, and must stay:
+//   – nothing above Long / Short ever changes height, so pressing them
+//     cannot move them, and the action button keeps its place and size
+//     whichever side it names;
+//   – Market / Limit, Add TP, Add SL and a row's remove button change the
+//     rows BELOW the type tabs only, and only when the user presses them;
+//     from the tab's `lg` the card is bottom-anchored, so those rows push
+//     what is ABOVE them up and the action button and chips stay still;
+//   – the leverage control's panel and the menus are overlays: they take no
+//     height, and while open they cover what is under them;
+//   – nothing in the card sits below the chips but the result line, which
+//     the tab lays in the card's own padding;
+//   – the high-risk notice is a chip on the leverage row (its full text
+//     opens as an overlay that pushes nothing), so it can follow the live
+//     check without changing any height: no row above the action button
+//     comes and goes on its own, on either order type.
 // With `maxAiSubscribed` false it must render NO Max AI output at all (no
-// percentage, no badge, no check button, no checks) while the controls, Place
-// Order, the chips and the result line work exactly as for a subscriber:
-// perps trading stays free.
+// high-risk notice, no checks) while the controls, the action button, the
+// chips and the result line work exactly as for a subscriber: perps trading
+// stays free.
 // User-facing copy here never names the venue; it does say "test network".
 // Surfaces are the house ones, the same as the rest of the tab
 // (columnTheme.ts).
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, TriangleAlert, Zap } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, Plus, TriangleAlert, X, Zap } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
-import { PILL_OFF } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import type { Bar, Detection } from "@/features/max-ai/types";
 import type { PreTradeChartInput } from "@/features/max-ai/core/PreTradeCheck";
@@ -116,9 +113,10 @@ import {
   type TradeDraft,
 } from "@/features/max-ai/core/riskCheck";
 import type { Book, PerpMarket } from "./hl/client";
-import { AccountMenu } from "./AccountMenu";
 import { FundsSheet } from "./FundsSheet";
 import { LeverageSlider } from "./LeverageSlider";
+import type { TicketLeverage } from "./leverageStore";
+import { amountOf as num, ticketSizeUsd } from "./ticketSize";
 import type { Testnet } from "./useTestnet";
 import { readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
 import type { ConfidenceTf } from "@/features/max-ai/confidence/timeframes";
@@ -134,14 +132,7 @@ import type { LivePriceFeed } from "./useLivePrice";
 import { roundPrice, roundSize } from "./hl/rounding";
 import { useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { SoftWarnings } from "@/features/max-ai/core/variants/parts";
-import {
-  COLUMN_INPUT,
-  COLUMN_PILL_ON,
-  COLUMN_PILL_TRACK,
-  FOCUS_RING,
-  SECTION_TITLE,
-} from "./SidebarSection";
-import { MaxAiTopRow } from "./MaxAiAdvanced";
+import { FOCUS_RING } from "./SidebarSection";
 import { PLACE_ORDER_GREEN } from "./columnTheme";
 import { tickerOf } from "./marketNames";
 import { QuickBuyButton, useQuickBuy } from "./QuickBuy";
@@ -150,21 +141,29 @@ export interface TicketFields {
   side: "buy" | "sell";
   type: "limit" | "market";
   price: string;
+  /** The position's size in USD, when the amount was given AS A SIZE: by a
+   *  quick-size chip. Empty while the amount is a margin. */
   size: string;
+  /** The margin in USD, as typed in the Margin field or set with its slider.
+   *  Empty while the amount is a size. At most one of the two is set; see
+   *  ticketSizeUsd. */
+  margin: string;
   /** The Stop Loss and Take Profit prices, as typed. (The names predate the
    *  labels and are what the checks and the levels box call them.) */
   stop: string;
   target: string;
-  /** MARKET only: the TP / SL pill is open. On a Limit ticket the two fields
-   *  are always shown and this is not read. See tpslApplies. */
-  tpsl?: boolean;
+  /** The take profit's row is on the ticket. See tpApplies. */
+  tp?: boolean;
+  /** The stop loss's row is on the ticket. See slApplies. */
+  sl?: boolean;
 }
 
-/** Whether the ticket's Take Profit and Stop Loss are IN FORCE: sent with the
- *  order, graded by the checks, on the score's path and drawn. The one rule,
- *  read by the draft and by the fields alike, so a level can never be in
- *  force while its field is hidden. */
-export const tpslApplies = (t: Pick<TicketFields, "type" | "tpsl">) => t.type === "limit" || t.tpsl === true;
+/** Whether the ticket's Take Profit / Stop Loss is IN FORCE: sent with the
+ *  order, graded by the checks, on the score's path and drawn. The one rule
+ *  for each, read by the draft and by the rows alike, so a level can never
+ *  be in force while its row is off the ticket. */
+export const tpApplies = (t: Pick<TicketFields, "tp">) => t.tp === true;
+export const slApplies = (t: Pick<TicketFields, "sl">) => t.sl === true;
 
 export const EMPTY_TICKET: TicketFields = {
   side: "buy",
@@ -173,48 +172,39 @@ export const EMPTY_TICKET: TicketFields = {
   type: "market",
   price: "",
   size: "",
+  margin: "",
   stop: "",
   target: "",
 };
 
-const num = (s: string) => {
-  const n = Number(s);
-  return s.trim() !== "" && Number.isFinite(n) && n > 0 ? n : null;
-};
-
 const digitsAndPoint = (raw: string) => raw.replace(/[^0-9.]/g, "");
 
-function Field({
-  label,
-  value,
-  onChange,
-  placeholder,
-  invalid = false,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-  /** The value cannot stand as typed (a level on the wrong side of the
-   *  entry). Drawn, and said to assistive technology; it blocks nothing. */
-  invalid?: boolean;
-}) {
-  return (
-    <label className="block min-w-0">
-      <span className="mb-0.5 block truncate text-[10px] font-bold uppercase tracking-wide text-[#8b938b] lg:[@media(max-height:860px)]:mb-0 lg:[@media(max-height:860px)]:leading-3">
-        {label}
-      </span>
-      <input
-        inputMode="decimal"
-        value={value}
-        placeholder={placeholder}
-        aria-invalid={invalid || undefined}
-        onChange={(e) => onChange(digitsAndPoint(e.target.value))}
-        className={cn(COLUMN_INPUT, "lg:[@media(max-height:860px)]:h-8", invalid && "border-[#fb7185]/70 focus:border-[#fb7185]")}
-      />
-    </label>
-  );
+/** What the score's row is told about the ticket (PerpsTab's LeftFoot): the
+ *  same entry rule the ticket uses, in one place. */
+export function ticketScoreInputs(market: PerpMarket, ticket: TicketFields, analysis: PerpsAnalysis) {
+  const { draft } = analysis;
+  const entry = draft.type === "market" ? market.markPx : draft.price;
+  return {
+    // AN ENTRY is what the Confidence score is measured from: a side (always
+    // set) plus a market order or a limit price.
+    hasEntry: entry != null && entry > 0,
+    // A usable size is what lets the check button run the score, and
+    // clearing it forgets the score. It is not an input of the score.
+    hasSize: draft.size != null,
+    // What the score is computed FROM, as the user typed or picked it: once
+    // the score has been run, a change here is what starts the wheel's
+    // "computing" loader again. The Stop Loss, the Take Profit and the size
+    // are not in it — they are not inputs to the score. A market ticket's
+    // entry is the mark, so its (hidden) limit price is left out.
+    scoreKey: `${ticket.side}|${ticket.type}|${ticket.type === "limit" ? ticket.price : ""}|${analysis.timeframe}`,
+  };
 }
+
+/** The frame of every box on the ticket (the mockup's: 5px corners, the
+ *  tile's fill, a hairline), and its text input. */
+const BOX = "flex min-w-0 items-center rounded-lg border border-[#232723] bg-[#1e221e] focus-within:border-green-400/50";
+const BOX_INPUT =
+  "h-full w-0 min-w-0 flex-1 border-0 bg-transparent p-0 font-bold tabular-nums text-white outline-none placeholder:text-[#646c64]";
 
 /** A level as the text a ticket field holds: plain decimals, never an
  *  exponent (the fields accept digits and one dot only). */
@@ -224,13 +214,13 @@ const levelText = (n: number) =>
 /** THE SEAM FOR FILLING THE TICKET FROM OUTSIDE (e.g. an analysis-levels box).
  *  Returns a new TicketFields with the given levels written in; a level left
  *  out or null is not touched. Hand the result to the same `onTicket` the
- *  ticket uses. It changes neither the side, the type nor the size. Filling
+ *  ticket uses. It changes neither the side, the type nor the amount. Filling
  *  the fields SENDS NOTHING: there is no review step any more, and the only
- *  thing that sends an order is a click on the ticket's Place Order button,
+ *  thing that sends an order is a click on the ticket's action button,
  *  which sends whatever the fields hold at that moment. A stop or a target
  *  written here is a Stop Loss / Take Profit the user must be able to SEE, so
- *  writing one also opens the Market ticket's TP / SL pill (tpslApplies):
- *  a filled level is never left hidden. */
+ *  writing one also puts its row on the ticket (tpApplies / slApplies): a
+ *  filled level is never left hidden. */
 export function withTicketLevels(
   ticket: TicketFields,
   levels: { price?: number | null; stop?: number | null; target?: number | null }
@@ -240,7 +230,8 @@ export function withTicketLevels(
     ...(levels.price != null ? { price: levelText(levels.price) } : {}),
     ...(levels.stop != null ? { stop: levelText(levels.stop) } : {}),
     ...(levels.target != null ? { target: levelText(levels.target) } : {}),
-    ...(levels.stop != null || levels.target != null ? { tpsl: true } : {}),
+    ...(levels.stop != null ? { sl: true } : {}),
+    ...(levels.target != null ? { tp: true } : {}),
   };
 }
 
@@ -282,6 +273,7 @@ export interface PerpsAnalysis {
  *  once per market (its main chart needs the same value) and passes it in. */
 export function usePerpsAnalysis({
   market,
+  leverage,
   bars,
   closedBars,
   htfBars,
@@ -300,6 +292,9 @@ export function usePerpsAnalysis({
   maxAi = true,
 }: {
   market: PerpMarket;
+  /** The ticket's leverage for this market (leverageStore.ts), or null while
+   *  it is not known: what a margin is turned into a size with. */
+  leverage: number | null;
   /** The CONFIDENCE TIMEFRAME's candles, the forming one included: the risk
    *  checks and the Signals card's chart read these. */
   bars: Bar[];
@@ -343,22 +338,24 @@ export function usePerpsAnalysis({
    *  so the prediction board is not polled for them. */
   maxAi?: boolean;
 }): PerpsAnalysis {
-  // The Stop Loss and the Take Profit count only while they APPLY (always on
-  // Limit; on Market while the pill is open). With the pill closed the
-  // numbers left in state must not be graded by the checks, bend the score's
-  // path or be drawn on the analysis chart as if they were in force — and
-  // trade() sends exactly what this draft holds, so they are not sent either.
-  const applies = tpslApplies(ticket);
+  // The Stop Loss and the Take Profit count only while they APPLY (while
+  // their row is on the ticket). A number left in state without its row must
+  // not be graded by the checks, bend the score's path or be drawn on the
+  // analysis chart as if it were in force — and trade() sends exactly what
+  // this draft holds, so it is not sent either. The size is the ticket's
+  // amount as a position size (ticketSizeUsd).
+  const tpOn = tpApplies(ticket);
+  const slOn = slApplies(ticket);
   const draft: TradeDraft = useMemo(
     () => ({
       side: ticket.side,
       type: ticket.type,
       price: num(ticket.price),
-      size: num(ticket.size),
-      stop: applies ? num(ticket.stop) : null,
-      target: applies ? num(ticket.target) : null,
+      size: ticketSizeUsd(ticket, leverage),
+      stop: slOn ? num(ticket.stop) : null,
+      target: tpOn ? num(ticket.target) : null,
     }),
-    [ticket, applies]
+    [ticket, leverage, tpOn, slOn]
   );
   // Liquidity reads the live order book, on the side this order takes.
   const bookSnap = useMemo(() => {
@@ -479,22 +476,23 @@ export function usePerpsAnalysis({
   };
 }
 
-/** The high-risk notice as a CHIP laid over the right end of the leverage
- *  slider's label row: it takes no height of its own, so it can come and go
- *  with the live check and nothing under it — Place Order, the chips — ever
- *  moves. (It was a 92px box, then a 36px line of its own, then a chip in
- *  the "rounds to" line, which is gone.) It is the label row's height, and
- *  clear of the slider's own value pill, which starts under that row. The
- *  whole notice opens ABOVE the slider as an overlay — on hover, on keyboard
- *  focus and on a press (pinned), because a hover-only text cannot be reached
- *  on a phone or by keyboard. It is inside the ticket card (not a portal): it
- *  only ever covers the fields above the slider, never Place Order or a
+/** The high-risk notice as a CHIP on the leverage row, right after the
+ *  leverage label: it takes no height of its own, and the row's two ends
+ *  (the label at the left, Add TP / Add SL at the right) are held where they
+ *  are, so it can come and go with the live check and nothing — the action
+ *  button, the chips — ever moves. (It was a 92px box, then a 36px line of
+ *  its own, then a chip over the slider's label row, which is gone.) With
+ *  both Add buttons on the row there is room for its mark and count only
+ *  (`compact`); the words come back once either has become a row. The whole
+ *  notice opens ABOVE the row as an overlay — on hover, on keyboard focus and
+ *  on a press (pinned), because a hover-only text cannot be reached on a
+ *  phone or by keyboard. It is inside the ticket card (not a portal): it
+ *  only ever covers the fields above the row, never the action button or a
  *  chip, and a press on it is swallowed. It draws the warnings it is given
  *  and words nothing itself: the chip's word is the warning's own first
  *  words.
- *  The caller's box must be `relative`: the chip and the panel are placed
- *  against it. */
-function NoticeChip({ result }: { result: CheckResult }) {
+ *  The caller's box must be `relative`: the panel is placed against it. */
+function NoticeChip({ result, compact }: { result: CheckResult; compact: boolean }) {
   const panelId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState(false);
@@ -555,20 +553,16 @@ function NoticeChip({ result }: { result: CheckResult }) {
           setHover(false);
         }}
         className={cn(
-          // The pseudo-element widens the press target upward and to the
-          // left only: never down, where the slider is. Further up under the
-          // tab's `lg`, where this is a touch target and a press is the only
-          // way to read the warning — but only as far as the lower edge of
-          // the field above, which must stay pressable. On a short window
-          // (the compact rhythm, 4px gap above) the chip sits 3px up and the
-          // reach upward is 1px, so it stops at that gap's top edge.
-          "absolute -top-0.5 right-0 z-10 flex h-[18px] lg:[@media(max-height:860px)]:-top-[3px] lg:[@media(max-height:860px)]:h-4 animate-sigma-overlay-in items-center gap-1 rounded-md border border-[#eab308]/30 bg-[#eab308]/[0.08] px-1.5 text-[10px] font-semibold leading-none text-[#eab308] before:absolute before:-left-2 before:-top-2 before:bottom-0 before:right-0 max-lg:before:-left-3 max-lg:before:-top-3 lg:[@media(max-height:860px)]:before:-top-px",
+          // The pseudo-element widens the press target upward only (never
+          // down, where the next row is), and only as far as the row's own
+          // top edge: the field above must stay pressable.
+          "relative z-10 flex h-[18px] shrink-0 animate-sigma-overlay-in items-center gap-1 rounded-md border border-[#eab308]/30 bg-[#eab308]/[0.08] px-1.5 text-[10px] font-semibold leading-none text-[#eab308] before:absolute before:-top-[3px] before:bottom-0 before:left-0 before:right-0",
           FOCUS_RING
         )}
       >
         <TriangleAlert size={11} aria-hidden className="shrink-0" />
-        {lead && <span className="whitespace-nowrap">{lead}</span>}
-        {(count > 1 || !lead) && <span className="tabular-nums">{lead ? `+${count - 1}` : count}</span>}
+        {lead && !compact && <span className="whitespace-nowrap">{lead}</span>}
+        {(count > 1 || !lead || compact) && <span className="tabular-nums">{lead && !compact ? `+${count - 1}` : count}</span>}
       </button>
       {open && (
         // The padding, not a margin, is the gap to the row: a margin would
@@ -633,48 +627,238 @@ function placedResult(
   return { ok: true, text: placed };
 }
 
-/** How long Place Order stays locked AFTER the reply to a send has landed. With no
+/** How long the action button stays locked AFTER the reply to a send has landed. With no
  *  review step, nothing else stands between a late second click and a second
  *  identical order: the second half of a double click can arrive after a fast
  *  reply (an OS double click may be ~500 ms apart). Longer than that, short
  *  enough that a deliberate second order is not held up. */
 const REARM_MS = 800;
+/** A menu on the ticket's top row: its trigger and, under it, a short list.
+ *  Opened by a press, closed by a pick, Escape or a press anywhere else. An
+ *  overlay: it takes no height. `items` with `soon` are what the engine
+ *  cannot do yet — listed so the row is the mockup's, drawn as unavailable
+ *  with the word "Soon", and inert: they are never a choice the ticket then
+ *  ignores. */
+function TicketMenu({
+  label,
+  trigger,
+  items,
+  align = "left",
+  className,
+}: {
+  /** The menu's name for assistive technology. */
+  label: string;
+  /** The trigger's content and class (the tab's look, or a box). */
+  trigger: { text: string; className: string; chevron: number };
+  items: { text: string; picked?: boolean; soon?: boolean }[];
+  align?: "left" | "right";
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (rootRef.current?.contains(e.target as Node | null)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  return (
+    <div ref={rootRef} className={cn("relative shrink-0", className)}>
+      <button
+        type="button"
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen((o) => !o)}
+        className={cn(trigger.className, FOCUS_RING)}
+      >
+        {trigger.text}
+        <ChevronDown
+          size={trigger.chevron}
+          aria-hidden
+          className={cn("shrink-0 text-[#8b938b] transition-transform duration-150", open && "rotate-180")}
+        />
+      </button>
+      {open && (
+        <div
+          id={menuId}
+          role="menu"
+          aria-label={label}
+          className={cn(
+            "absolute top-[calc(100%+6px)] z-20 min-w-full animate-sigma-overlay-in rounded-xl border border-[#2c322c] bg-[#151815] p-1 shadow-[0_18px_48px_-12px_rgba(0,0,0,0.85)]",
+            align === "right" ? "right-0" : "left-0"
+          )}
+        >
+          {items.map((item) => (
+            <button
+              key={item.text}
+              type="button"
+              role="menuitemradio"
+              aria-checked={item.picked === true}
+              aria-disabled={item.soon || undefined}
+              // A pick closes the menu. One that is not available yet does
+              // nothing at all: it is not a choice.
+              onClick={item.soon ? undefined : () => setOpen(false)}
+              className={cn(
+                "flex h-8 w-full items-center justify-between gap-3 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-semibold",
+                FOCUS_RING,
+                item.soon ? "cursor-default text-[#646c64]" : "text-[#c9d1c9] hover:bg-[#1e221e] hover:text-white"
+              )}
+            >
+              {item.text}
+              {item.soon ? (
+                <span className="rounded border border-[#232723] px-1 text-[9px] font-bold uppercase leading-[14px] tracking-wide text-[#8b938b]">
+                  Soon
+                </span>
+              ) : item.picked ? (
+                <Check size={14} aria-hidden className="shrink-0 text-[#4ade80]" />
+              ) : null}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A percentage as a level's row shows it: one decimal, the sign written
+ *  out ("+2.9", "−2.0"). */
+const signedPct = (pct: number) => `${pct > 0 ? "+" : pct < 0 ? "−" : ""}${Math.abs(pct).toFixed(1)}`;
+
+/** ONE LEVEL'S ROW: Take Profit or Stop Loss, once it is added (the mockup's
+ *  Round 7, item 3). Its tag, the price, the same price as a distance from
+ *  the entry in percent, and a cross that removes it. The two boxes are one
+ *  value: typing a price moves the percent and typing a percent sets the
+ *  price (rounded as the venue takes it). A percent typed without a sign is
+ *  taken on the level's own side — above the entry for a long's take profit,
+ *  below it for its stop — and a typed sign is kept. While a box has focus
+ *  it shows what was typed, not the value worked back from the other. */
+function LevelRow({
+  kind,
+  value,
+  entry,
+  buy,
+  invalid,
+  round,
+  onChange,
+  onRemove,
+}: {
+  kind: "tp" | "sl";
+  /** The price as typed (the ticket's field). */
+  value: string;
+  /** The ticket's entry: the mark, or the limit price. Null: none yet. */
+  entry: number | null;
+  buy: boolean;
+  /** The level is on the wrong side of the entry. Drawn, and said to
+   *  assistive technology; it blocks nothing. */
+  invalid: boolean;
+  /** The venue's rounding for a price on this market. */
+  round: (price: number) => number;
+  onChange: (price: string) => void;
+  onRemove: () => void;
+}) {
+  const name = kind === "tp" ? "take profit" : "stop loss";
+  const price = num(value);
+  const pct = price != null && entry != null && entry > 0 ? ((price - entry) / entry) * 100 : null;
+  // What is being typed in the percent box, while it has focus.
+  const [pctDraft, setPctDraft] = useState<string | null>(null);
+  // The level's own side of the entry: +1 above it, −1 below.
+  const own = (kind === "tp") === buy ? 1 : -1;
+  const typePct = (raw: string) => {
+    const text = raw.replace(/[^0-9.+\-−]/g, "");
+    setPctDraft(text);
+    const body = text.replace(/[+\-−]/g, "");
+    const n = Number(body);
+    if (body.trim() === "" || !Number.isFinite(n) || entry == null || !(entry > 0)) return;
+    const sign = /^[-−]/.test(text) ? -1 : /^\+/.test(text) ? 1 : own;
+    const next = round(entry * (1 + (sign * n) / 100));
+    if (next > 0) onChange(levelText(next));
+  };
+  return (
+    <div data-level-row={kind} className="mt-2 grid grid-cols-[22px_minmax(0,1fr)_76px_24px] items-center gap-2">
+      <span className={cn("text-[11px] font-extrabold leading-[17px]", kind === "tp" ? "text-[#4ade80]" : "text-[#fb7185]")}>
+        {kind === "tp" ? "TP" : "SL"}
+      </span>
+      <label className={cn(BOX, "h-8 gap-1 px-2", invalid && "border-[#fb7185]/70 focus-within:border-[#fb7185]")}>
+        <span className="shrink-0 text-[12px] font-bold text-[#8b938b]">$</span>
+        <input
+          inputMode="decimal"
+          aria-label={`${kind === "tp" ? "Take profit" : "Stop loss"} price`}
+          aria-invalid={invalid || undefined}
+          value={value}
+          placeholder="Price"
+          onChange={(e) => onChange(digitsAndPoint(e.target.value))}
+          className={cn(BOX_INPUT, "text-[12px]")}
+        />
+      </label>
+      <label className={cn(BOX, "h-8 gap-1 px-2")}>
+        <input
+          inputMode="decimal"
+          aria-label={`${kind === "tp" ? "Take profit" : "Stop loss"}, percent from the price`}
+          value={pctDraft ?? (pct != null ? signedPct(pct) : "")}
+          placeholder="0.0"
+          onFocus={() => setPctDraft(pct != null ? signedPct(pct) : "")}
+          onBlur={() => setPctDraft(null)}
+          onChange={(e) => typePct(e.target.value)}
+          className={cn(BOX_INPUT, "text-right text-[12px]")}
+        />
+        <span className="shrink-0 text-[12px] font-bold text-[#8b938b]">%</span>
+      </label>
+      <button
+        type="button"
+        aria-label={`Remove the ${name}`}
+        onClick={onRemove}
+        className={cn("flex h-6 w-6 items-center justify-center rounded-lg text-[#8b938b] transition hover:text-white", FOCUS_RING)}
+      >
+        <X size={12} aria-hidden />
+      </button>
+    </div>
+  );
+}
+
 export function PerpsTicket({
   market,
   ticket,
   onTicket,
   testnet,
   analysis,
+  leverage,
   maxAiSubscribed = true,
   tradable = true,
-  titleAction,
-  onConfidenceTf,
   className,
 }: {
   testnet: Testnet;
   market: PerpMarket;
-  /** Sets the Confidence timeframe (the toggles beside the wheel). The tab
-   *  owns it: it is the master switch and moves the chart with it. */
-  onConfidenceTf: (tf: ConfidenceTf) => void;
   /** False for a market the test network does not list (a builder venue's
-   *  stock, or a coin only mainnet carries): the Place Order slot holds a
-   *  closed "Mainnet only", no size chip sends, and the leverage slider sends
-   *  nothing — the ticket behaves exactly as with execution off. Everything
-   *  else (fields, checks, Max AI) works as on any market. */
+   *  stock, or a coin only mainnet carries): the action button's slot holds a
+   *  closed "Mainnet only", no size chip sends, and the leverage control
+   *  sends nothing — the ticket behaves exactly as with execution off.
+   *  Everything else (fields, checks, Max AI) works as on any market. */
   tradable?: boolean;
   ticket: TicketFields;
   onTicket: (t: TicketFields) => void;
   /** From usePerpsAnalysis, called once by the column. The ticket reads the
    *  draft and the check result from it and computes neither itself. */
   analysis: PerpsAnalysis;
+  /** The ticket's leverage for this market, as the leverage control shows
+   *  it (leverageStore.ts): what the Margin field shows a size as. */
+  leverage: TicketLeverage;
   /** The subscription gate, decided by the tab (PerpsTab) and only passed
    *  through here. False: no Max AI output is rendered anywhere in the ticket.
-   *  It never changes what Place Order, the fields or the chips do. */
+   *  It never changes what the action button, the fields or the chips do. */
   maxAiSubscribed?: boolean;
-  /** Drawn in the title row before the account menu: the column's
-   *  "Expand order book" door while the book card is hidden (PerpsTab). Not
-   *  an order control; `-my-1` sized, so the row keeps its height. */
-  titleAction?: ReactNode;
   className?: string;
 }) {
   const { enabled: maxAiOn } = useMaxAi();
@@ -698,11 +882,12 @@ export function PerpsTicket({
   );
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   // A signed-in tester's own account (testnet.tester) may not be ready to
-  // trade yet. Then the Place Order slot holds the ONE control that moves it
-  // on — "Sign in", "Deposit" (no funds in the account yet; it opens the
+  // trade yet. Then the action button's slot holds the ONE control that moves
+  // it on — "Sign in", "Deposit" (no funds in the account yet; it opens the
   // Deposit sheet) or "Activate Trading" (also after an expiry; founder,
-  // 2026-11-22) — and otherwise Place Order stays, disabled. Once the
-  // approvals are signed the slot is Place Order again. Nothing else changes, and no caption is added.
+  // 2026-11-22) — and otherwise the action button stays, disabled. Once the
+  // approvals are signed the slot is the action button again. Nothing else
+  // changes, and no caption is added.
   const tester = testnet.tester;
   const gate = !tradable
     ? ({ label: "Mainnet only", run: null } as const)
@@ -777,10 +962,6 @@ export function PerpsTicket({
     draft.size != null && entry != null ? roundSize(draft.size / entry, market.szDecimals) : null;
   const ready = draft.size != null && px != null && contracts != null && contracts > 0;
   const buy = ticket.side === "buy";
-  // AN ENTRY is what the Confidence score is measured from: a side (always
-  // set) plus a market order or a limit price. Without one the wheel is the
-  // empty ring and the check button that runs the score is disabled.
-  const hasEntry = entry != null && entry > 0;
   const sendable = ready && canSend && !sending && !cooling;
   // Whether a size chip SENDS. Instant buy alone is not enough: with trading
   // halted or not enabled, or a limit ticket that has no valid price yet, a
@@ -794,42 +975,42 @@ export function PerpsTicket({
   // keyboard user's focus is not thrown away) for that time.
   const chipsHeld = chipSends && (sending || cooling);
 
-  // The high-risk notice follows the live check. It can: it is a chip laid
-  // over the slider's label row, so it changes no height anywhere.
+  // The high-risk notice follows the live check. It can: it is a chip on
+  // the leverage row, so it changes no height anywhere.
   const hasNotice = maxAiLive && check.warnings.length > 0;
-  // TAKE PROFIT / STOP LOSS. `draft` holds them only while they apply, and it
-  // is what trade() sends; the fields below show the same two numbers. A
-  // level on the wrong side of the entry is drawn as invalid and nothing
-  // more: the server is what refuses it, and Place Order is not gated.
-  const applies = tpslApplies(ticket);
-  const tpslPanelId = useId();
+  // TAKE PROFIT / STOP LOSS. `draft` holds each only while its row is on the
+  // ticket, and it is what trade() sends; the rows show the same two
+  // numbers. A level on the wrong side of the entry is drawn as invalid and
+  // nothing more: the server is what refuses it, and the button is not gated.
+  const tpOn = tpApplies(ticket);
+  const slOn = slApplies(ticket);
   const tpInvalid = draft.target != null && entry != null && (buy ? draft.target <= entry : draft.target >= entry);
   const slInvalid = draft.stop != null && entry != null && (buy ? draft.stop >= entry : draft.stop <= entry);
-  const tpslFields = (
-    <>
-      <Field
-        key="target"
-        label="Take Profit"
-        value={ticket.target}
-        onChange={(v) => set({ target: v })}
-        placeholder="Optional"
-        invalid={tpInvalid}
-      />
-      <Field
-        key="stop"
-        label="Stop Loss"
-        value={ticket.stop}
-        onChange={(v) => set({ stop: v })}
-        placeholder="Optional"
-        invalid={slInvalid}
-      />
-    </>
-  );
+  const roundLevel = (price: number) => roundPrice(price, market.szDecimals);
+  // THE MARGIN, as the field shows it. Typed (or set with the slider), it is
+  // the text itself. With a size from a chip, it is the margin that size
+  // takes at the leverage on screen, to the cent; the size is not changed by
+  // being shown that way.
+  const available = testnet.state.account?.withdrawable ?? null;
+  const sizeGiven = num(ticket.size);
+  const marginNow = num(ticket.margin) ?? (sizeGiven != null && leverage.value > 0 ? sizeGiven / leverage.value : null);
+  const marginShown = ticket.margin !== "" ? ticket.margin : marginNow != null ? marginNow.toFixed(2) : "";
+  // The same amount as a share of what is available to trade. With nothing
+  // available (or no account) there is no share to show or to set.
+  const canShare = available != null && available > 0;
+  const share = canShare && marginNow != null ? (marginNow / available) * 100 : null;
+  const [shareDraft, setShareDraft] = useState<string | null>(null);
+  const setShare = (pct: number) => {
+    if (!canShare || !Number.isFinite(pct)) return;
+    const margin = Math.round(available * Math.min(100, Math.max(0, pct))) / 100;
+    set({ margin: margin > 0 ? margin.toFixed(2) : "", size: "" });
+  };
+  const ticker = tickerOf(market.coin);
 
-  // THE ONLY CALLER OF testnet.place. It is run from the Place Order button's
+  // THE ONLY CALLER OF testnet.place. It is run from the action button's
   // onClick and — only while instant buy is on — from a size chip's onClick,
   // which passes the chip's size as `sizeOverride` because the ticket's own
-  // size field has not re-rendered yet. It re-checks every guard itself rather
+  // size has not re-rendered yet. It re-checks every guard itself rather
   // than trusting a button's disabled attribute, and an override must also be
   // a finite size above zero (no maximum) and round to a real order on
   // this ticket (so a limit ticket with no valid price sends nothing).
@@ -873,7 +1054,7 @@ export function PerpsTicket({
       // "not placed" here would be a guess.
       setResult({
         ok: false,
-        text: "No reply from Sigma, so it is not known whether the order was placed. The menu in this card's title row lists open orders and fills.",
+        text: "No reply from Sigma, so it is not known whether the order was placed. The Orders and History tabs under the chart list open orders and fills.",
       });
     } finally {
       // The reply is in, so the label and the result line say so now — but
@@ -888,52 +1069,69 @@ export function PerpsTicket({
     }
   };
 
+  // The gap between the card's groups: 16px, and 8px on a short window.
+  const GROUP = "mt-4 lg:[@media(max-height:860px)]:mt-2";
   return (
     <div className={className}>
-      <div className="flex items-center justify-between gap-2">
-        <h2 className={cn(SECTION_TITLE, "lg:[@media(max-height:860px)]:leading-4")}>Order ticket</h2>
-        <span className="ml-auto truncate text-[11px] font-semibold tabular-nums text-[#8b938b]">
-          Up to {market.maxLeverage}× · {tickerOf(market.coin)}-PERP
-        </span>
-        {/* The only door to Cancel, "Cancel all and halt" and Resume now that
-            the balance button is gone from the tab's top strip. It opens a
-            menu and can do nothing else; it renders nothing when execution is
-            not flagged. The negative margin keeps this row the height it had,
-            so nothing below it in the card moves. */}
-        {titleAction}
-        <AccountMenu testnet={testnet} className="-my-1" />
+      {/* THE TOP ROW: the order type as tabs, a line under the one in use,
+          with the margin mode beside them. Nothing is above it, and it never
+          changes height. Market first: it is the default. */}
+      <div className="flex items-center gap-2">
+        <div role="group" aria-label="Order type" className="flex h-8 min-w-0 flex-1 items-center gap-4">
+          {(["market", "limit"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              aria-pressed={ticket.type === t}
+              onClick={() => set({ type: t })}
+              className={cn(
+                "h-8 border-b-2 pt-0.5 text-[13px] font-bold capitalize leading-5 transition-colors duration-150",
+                FOCUS_RING,
+                ticket.type === t ? "border-white text-white" : "border-transparent text-[#8b938b] hover:text-white"
+              )}
+            >
+              {t}
+            </button>
+          ))}
+          {/* Pro's order types are not ones the engine can place yet, so
+              each is listed as unavailable and none can be picked. */}
+          <TicketMenu
+            label="Pro order types"
+            trigger={{
+              text: "Pro",
+              chevron: 12,
+              className:
+                "flex h-8 items-center gap-0.5 border-b-2 border-transparent pt-0.5 text-[13px] font-bold leading-5 text-[#8b938b] transition-colors duration-150 hover:text-white",
+            }}
+            items={[
+              { text: "TWAP", soon: true },
+              { text: "Trailing Stop", soon: true },
+              { text: "Scale", soon: true },
+            ]}
+          />
+        </div>
+        {/* The margin mode. Every order here is on cross margin (the engine
+            sets leverage as cross and refuses a market held on isolated),
+            so Cross is what it says and Isolated is listed as unavailable. */}
+        <TicketMenu
+          label="Margin mode"
+          align="right"
+          className="w-[98px]"
+          trigger={{
+            text: "Cross",
+            chevron: 14,
+            className:
+              "flex h-8 w-full items-center justify-between rounded-xl border border-[#232723] bg-[#1e221e] pl-2.5 pr-2 text-[12px] font-bold text-white",
+          }}
+          items={[{ text: "Cross", picked: true }, { text: "Isolated", soon: true }]}
+        />
       </div>
 
-      {/* The top row, directly under the heading and above Long / Short
-          (founder, 2026-11-21). Its height is the same in every state of the
-          wheel (the loader is drawn inside the ring) and of the check button,
-          and nothing above it changes, so Long / Short under it never moves.
-          The Max AI switch is not in it: it is in the Signals card's header. */}
-      <MaxAiTopRow
-        className="mt-2 lg:[@media(max-height:860px)]:mt-1"
-        hasEntry={hasEntry}
-        // A usable size is what lets the check button run the score, and
-        // clearing it forgets the score. It is not an input of the score.
-        hasSize={draft.size != null}
-        side={ticket.side}
-        // What the score is computed FROM, as the user typed or picked it:
-        // once the score has been run, a change here is what starts the
-        // wheel's "computing" loader again. The Stop Loss, the Take Profit and
-        // the size are not in it — they are not inputs to the score. A market
-        // ticket's entry is the mark, so its (hidden) limit price is left out.
-        scoreKey={`${ticket.side}|${ticket.type}|${ticket.type === "limit" ? ticket.price : ""}|${analysis.timeframe}`}
-        read={analysis.analysis.read}
-        confidenceRead={analysis.confidenceRead}
-        coin={market.coin}
-        timeframe={analysis.timeframe}
-        onTimeframe={onConfidenceTf}
-        pending={analysis.readPending}
-        subscribed={maxAiSubscribed}
-      />
-
       {/* The side. The stored values stay "buy" / "sell" (the venue's words,
-          and what the server takes); the ticket calls them Long and Short. */}
-      <div className="mt-2 grid grid-cols-2 gap-2 lg:[@media(max-height:860px)]:mt-1">
+          and what the server takes); the ticket calls them Long and Short.
+          The one picked is tinted in its own colour, see-through; the other
+          is the plain tile. */}
+      <div className={cn(GROUP, "grid grid-cols-2 gap-2")}>
         {(["buy", "sell"] as const).map((s) => (
           <button
             key={s}
@@ -942,124 +1140,194 @@ export function PerpsTicket({
             onClick={() => set({ side: s })}
             className={cn(
               // 40px tall under the tab's `lg`, where it is a touch target.
-              "h-8 rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition max-lg:h-10",
+              "h-9 rounded-xl text-[14px] font-bold transition-colors duration-150 max-lg:h-10",
               FOCUS_RING,
               ticket.side === s
                 ? s === "buy"
-                  ? "bg-[#4ade80] text-[#052e16]"
-                  : "bg-[#fb7185] text-[#450a12]"
-                : "border border-[#232723] bg-[#1e221e] text-[#8b938b] hover:border-white/20 hover:text-white"
+                  ? "bg-[#4ade80]/[0.14] text-[#4ade80]"
+                  : "bg-[#fb7185]/[0.14] text-[#fb7185]"
+                : "bg-[#1e221e] text-[#8b938b] hover:text-white"
             )}
           >
             {s === "buy" ? "Long" : "Short"}
           </button>
         ))}
       </div>
-      {/* Market first: it is the default. */}
-      <div className={cn(COLUMN_PILL_TRACK, "mt-2 flex w-full lg:[@media(max-height:860px)]:p-0.5 lg:[@media(max-height:860px)]:mt-1")}>
-        {(["market", "limit"] as const).map((t) => (
-          <button
-            key={t}
-            type="button"
-            aria-pressed={ticket.type === t}
-            onClick={() => set({ type: t })}
-            className={cn(
-              "h-7 flex-1 rounded-lg text-[12px] font-bold capitalize lg:[@media(max-height:860px)]:h-6 transition-colors duration-150",
-              FOCUS_RING,
-              ticket.type === t ? COLUMN_PILL_ON : PILL_OFF
-            )}
-          >
-            {t}
-          </button>
-        ))}
-      </div>
+
       {/* Plain inputs, deliberately NOT inside a form: pressing Enter in a
-          field must never send an order.
-          MARKET: Size and the TP / SL pill; the pill opens the Take Profit
-          and Stop Loss row. LIMIT: Limit price and Size, then Take Profit
-          and Stop Loss. Every value lives in the ticket's state, not in the
-          inputs, so the size carries over and the price and the two levels
-          come back when Limit (or the pill) is chosen again. */}
-      <div className="mt-2 grid grid-cols-2 gap-2 lg:[@media(max-height:860px)]:mt-1 lg:[@media(max-height:860px)]:gap-y-1">
-        {/* KEYED BY WHAT THEY HOLD: without the keys React reuses the first
-            input for Size on Market and for Limit price on Limit, and a caret
-            left in it when the type is changed from outside (the analysis
-            levels' "use") would be typing a size into a price. */}
+          field must never send an order. Every value lives in the ticket's
+          state, not in the inputs, so the amount carries over and the limit
+          price comes back when Limit is chosen again. */}
+      <div className={GROUP}>
+        {/* KEYED BY WHAT THEY HOLD: without the keys React could reuse one
+            input for the price and the margin, and a caret left in it when
+            the type is changed from outside (the analysis levels' "use")
+            would be typing a margin into a price. */}
         {ticket.type === "limit" && (
-          <Field key="price" label="Limit price" value={ticket.price} onChange={(v) => set({ price: v })} placeholder="0.00" />
+          <label key="price" className={cn(BOX, "mb-2 h-9 gap-2 px-3")}>
+            <span className="shrink-0 text-[12px] font-semibold text-[#8b938b]">Price</span>
+            <input
+              inputMode="decimal"
+              aria-label="Limit price in dollars"
+              value={ticket.price}
+              placeholder="0.00"
+              onChange={(e) => set({ price: digitsAndPoint(e.target.value) })}
+              className={cn(BOX_INPUT, "text-right text-[13px]")}
+            />
+            <span className="shrink-0 text-[12px] font-bold text-[#c9d1c9]">USD</span>
+          </label>
         )}
-        <Field key="size" label="Size (USD)" value={ticket.size} onChange={(v) => set({ size: v })} placeholder="0" />
-        {ticket.type === "market" && (
-          // The pill is the on/off of the two levels as well as the door to
-          // their fields: lit and open are one state (see tpslApplies), so
-          // an unlit pill always means no Take Profit or Stop Loss goes with
-          // the order. Closing it clears nothing. It sits on the inputs'
-          // line, and only the row under it changes when it is pressed.
-          <div key="tpsl" className="flex min-w-0 items-end">
-            <button
-              type="button"
-              data-tpsl-pill
-              aria-label="Take Profit and Stop Loss"
-              aria-expanded={applies}
-              aria-controls={tpslPanelId}
-              onClick={() => set({ tpsl: !applies })}
-              className={cn(
-                "flex h-9 w-full min-w-0 items-center justify-center gap-1 rounded-lg border px-2 lg:[@media(max-height:860px)]:h-8 text-[12px] font-bold transition-colors duration-150",
-                FOCUS_RING,
-                applies
-                  ? "border-[#4ade80]/50 bg-[#4ade80]/[0.12] text-[#4ade80]"
-                  : "border-[#232723] bg-[#1e221e] text-[#8b938b] hover:border-white/20 hover:text-white"
-              )}
-            >
-              {/* The tick says a level is set and in force; the chevron
-                  says which way the pill is, so colour is not the only
-                  carrier of either. */}
-              {(draft.target != null || draft.stop != null) && (
-                <Check size={13} strokeWidth={3} aria-hidden className="shrink-0" />
-              )}
-              <span className="truncate">TP / SL</span>
-              <ChevronDown
-                size={13}
+        {/* MARGIN: the amount in dollars. See THE AMOUNT IS A MARGIN above. */}
+        <label key="margin" className={cn(BOX, "h-9 gap-2 px-3")}>
+          <span className="shrink-0 text-[12px] font-semibold text-[#8b938b]">Margin</span>
+          <input
+            inputMode="decimal"
+            aria-label="Margin in dollars"
+            value={marginShown}
+            placeholder="0.00"
+            onChange={(e) => set({ margin: digitsAndPoint(e.target.value), size: "" })}
+            className={cn(BOX_INPUT, "text-right text-[13px]")}
+          />
+          <span className="shrink-0 text-[12px] font-bold text-[#c9d1c9]">USD</span>
+        </label>
+        {/* The same amount as a share of what is available to trade (the
+            strip's Available): the slider and its box are one value. The
+            range input is the real control and is transparent; the track,
+            the fill and the thumb are drawn under it. With nothing available
+            both are drawn at rest and take no input. */}
+        <div className="mt-2 grid grid-cols-[minmax(0,1fr)_64px] gap-2">
+          <div className={cn("relative h-8 rounded-lg border border-[#232723] bg-[#1e221e]", !canShare && "opacity-60")}>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              disabled={!canShare}
+              value={share != null ? Math.min(100, Math.max(0, Math.round(share))) : 0}
+              aria-label="Margin as a share of what is available"
+              aria-valuetext={share != null ? `${Math.round(share)} percent` : "not set"}
+              onChange={(e) => setShare(Number(e.target.value))}
+              className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer touch-pan-y appearance-none bg-transparent opacity-0 disabled:cursor-default [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-1 [&::-moz-range-thumb]:border-0 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-1 [&::-webkit-slider-thumb]:appearance-none"
+            />
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-y-0 left-0 rounded-l-[4px] bg-[#4ade80]/[0.14]"
+              style={{ width: `${share != null ? Math.min(100, Math.max(0, share)) : 0}%` }}
+            />
+            {[25, 50, 75].map((t) => (
+              <span
+                key={t}
                 aria-hidden
-                className={cn("shrink-0 transition-transform duration-150", applies && "rotate-180")}
+                className="pointer-events-none absolute top-1/2 -mt-[3px] h-1.5 w-px bg-[#3a413a]"
+                style={{ left: `${t}%` }}
               />
-            </button>
+            ))}
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute top-[7px] -ml-0.5 h-4 w-1 rounded-sm peer-focus-visible:ring-2 peer-focus-visible:ring-white",
+                canShare ? "bg-[#4ade80]" : "bg-[#8b938b]"
+              )}
+              style={{ left: `clamp(2px, ${share != null ? Math.min(100, Math.max(0, share)) : 0}%, calc(100% - 2px))` }}
+            />
           </div>
-        )}
-        {ticket.type === "limit" && tpslFields}
-      </div>
-      {ticket.type === "market" && (
-        // Always in the tree, so aria-controls has a target; it has no
-        // height while the pill is closed.
-        <div id={tpslPanelId} className={cn("grid grid-cols-2 gap-2", applies && "mt-2 lg:[@media(max-height:860px)]:mt-1")}>
-          {applies && tpslFields}
+          <label className={cn(BOX, "h-8 gap-1 px-2", !canShare && "opacity-60")}>
+            <input
+              inputMode="decimal"
+              disabled={!canShare}
+              aria-label="Margin in percent"
+              value={shareDraft ?? (share != null ? String(Math.round(share)) : "")}
+              placeholder="0"
+              onFocus={() => setShareDraft(share != null ? String(Math.round(share)) : "")}
+              onBlur={() => setShareDraft(null)}
+              onChange={(e) => {
+                const text = digitsAndPoint(e.target.value);
+                setShareDraft(text);
+                if (text.trim() !== "") setShare(Number(text));
+              }}
+              className={cn(BOX_INPUT, "text-right text-[12px]")}
+            />
+            <span className="shrink-0 text-[12px] font-bold text-[#8b938b]">%</span>
+          </label>
         </div>
-      )}
-      {/* Leverage, directly above Place Order on both order types (founder,
-          2026-11-21). It sets the account's leverage for this market by
-          itself, after the user lets go of it; trade() neither reads nor
-          waits for it. Its height is fixed in every state, so Place Order
-          below never moves.
-          NO LINE OF TEXT UNDER IT (founder, 2026-11-21): the "rounds to …
-          fee" line is gone and nothing replaces it.
-          The high-risk notice is laid over the right end of the slider's
-          label row (see NoticeChip): its full text opens over the card above
-          and pushes nothing, so no row is added above Place Order whatever
-          the checks find. A non-subscriber, and Max AI off, get none. */}
-      <div className="relative mt-2 lg:[@media(max-height:860px)]:mt-1">
-        <LeverageSlider coin={market.coin} maxLeverage={market.maxLeverage} testnet={sliderTestnet} />
-        {hasNotice && <NoticeChip result={check} />}
       </div>
 
-      {/* Place Order, and beside it the quick-buy bolt, the same height. The
-          bolt only opens the quick-buy settings; it is a sibling of the
-          button, never inside it, and it can never send. Nothing about the
-          checks or the score disables or delays Place Order.
+      {/* LEVERAGE, then Add TP and Add SL. The label shows the multiple in
+          use and opens the leverage control under it (an overlay: it takes
+          no height). The control sets the account's leverage for this market
+          by itself, after the user lets go of it; trade() does not wait for
+          it. `relative`: the high-risk notice's panel is placed against this
+          row and opens over the fields above it, never over the action
+          button or a chip. A non-subscriber, and Max AI off, get no notice.
+          Each Add button is here only until its level is added: the level's
+          own row, under this one, then carries the cross that removes it. */}
+      <div className={cn(GROUP, "relative flex h-6 items-center justify-between gap-2")}>
+        <div className="flex min-w-0 items-center gap-2">
+          <LeverageSlider coin={market.coin} maxLeverage={market.maxLeverage} testnet={sliderTestnet} />
+          {hasNotice && <NoticeChip result={check} compact={!tpOn && !slOn} />}
+        </div>
+        <div className="flex shrink-0 items-center gap-3.5">
+          {!tpOn && (
+            <button
+              type="button"
+              data-add-level="tp"
+              onClick={() => set({ tp: true })}
+              className={cn("flex h-6 items-center gap-1 rounded-md text-[12px] font-semibold text-[#c9d1c9] transition hover:text-white", FOCUS_RING)}
+            >
+              <Plus size={12} aria-hidden className="text-[#8b938b]" />
+              Add TP
+            </button>
+          )}
+          {!slOn && (
+            <button
+              type="button"
+              data-add-level="sl"
+              onClick={() => set({ sl: true })}
+              className={cn("flex h-6 items-center gap-1 rounded-md text-[12px] font-semibold text-[#c9d1c9] transition hover:text-white", FOCUS_RING)}
+            >
+              <Plus size={12} aria-hidden className="text-[#8b938b]" />
+              Add SL
+            </button>
+          )}
+        </div>
+      </div>
+      {tpOn && (
+        <LevelRow
+          kind="tp"
+          value={ticket.target}
+          entry={entry ?? null}
+          buy={buy}
+          invalid={tpInvalid}
+          round={roundLevel}
+          onChange={(v) => set({ target: v })}
+          onRemove={() => set({ tp: false, target: "" })}
+        />
+      )}
+      {slOn && (
+        <LevelRow
+          kind="sl"
+          value={ticket.stop}
+          entry={entry ?? null}
+          buy={buy}
+          invalid={slInvalid}
+          round={roundLevel}
+          onChange={(v) => set({ stop: v })}
+          onRemove={() => set({ sl: false, stop: "" })}
+        />
+      )}
+
+      {/* THE ACTION BUTTON, and beside it the quick-buy bolt, the same
+          height. The button names the side and the market, in the side's
+          colour, see-through ("Long BTC" / "Short BTC": the mockup's P0-1;
+          it read "Place Order" in every state from 2026-11-21). The bolt
+          only opens the quick-buy settings; it is a sibling of the button,
+          never inside it, and it can never send. Nothing about the checks or
+          the score disables or delays the button.
           The wrapper around this row and the chips only groups the two
           things that can send; it has no handlers. */}
       {depositOpen && <FundsSheet testnet={testnet} mode="deposit" onClose={closeDeposit} />}
-      <div className="mt-2 lg:[@media(max-height:860px)]:mt-1" data-senders>
-      <div className="flex items-center gap-2">
+      <div className={GROUP} data-senders>
+      <div className="grid grid-cols-[minmax(0,1fr)_40px] gap-2">
         {gate ? (
           // The same button, in the same place, at the same size.
           <button
@@ -1070,7 +1338,7 @@ export function PerpsTicket({
               void pressGate();
             }}
             className={cn(
-              "h-10 min-w-0 flex-1 rounded-xl px-2 text-[14px] font-bold transition lg:[@media(max-height:860px)]:h-9",
+              "h-10 min-w-0 rounded-xl px-2 text-[14px] font-extrabold transition",
               FOCUS_RING,
               gate.run == null
                 ? "bg-[#232723] text-[#8b938b]"
@@ -1085,6 +1353,7 @@ export function PerpsTicket({
         <button
           type="button"
           disabled={!sendable}
+          data-order-button={buy ? "long" : "short"}
           // Only a single, deliberate click sends. `detail` counts clicks in
           // a burst: 2+ is the tail of a double or triple click and is dropped
           // (a keyboard press reports 0 and goes through).
@@ -1097,45 +1366,43 @@ export function PerpsTicket({
           onKeyDown={(e) => {
             if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
           }}
-          aria-label={
-            canSend && !sending ? `Place Order: ${buy ? "long" : "short"} ${market.coin}` : undefined
-          }
           className={cn(
-            "h-10 min-w-0 flex-1 rounded-xl px-2 text-[14px] font-bold transition lg:[@media(max-height:860px)]:h-9",
+            "h-10 min-w-0 rounded-xl px-2 text-[14px] font-extrabold transition",
             FOCUS_RING,
             !sendable
               ? "bg-[#232723] text-[#8b938b]"
               : buy
-                ? PLACE_ORDER_GREEN
-                : "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
+                ? "bg-[#4ade80]/60 text-black hover:bg-[#4ade80]/75"
+                : "bg-[#fb7185]/60 text-black hover:bg-[#fb7185]/75"
           )}
         >
-          {/* The same label in every state (founder, 2026-11-21). Why it is
-              greyed out is carried by the menu in this card's title row,
-              never by a caption. */}
-          Place Order
+          {/* The side and the market, in every state. Why it is greyed out
+              is carried by the Account card, never by a caption. */}
+          {buy ? "Long" : "Short"} {ticker}
         </button>
         )}
-        {/* The bolt is drawn at Place Order's height. */}
-        <QuickBuyButton className="h-10 w-10 lg:[@media(max-height:860px)]:h-9 lg:[@media(max-height:860px)]:w-9" />
+        {/* The bolt is drawn at the action button's height. */}
+        <QuickBuyButton className="h-10 w-10" />
       </div>
 
-      {/* Quick sizes, under Place Order, from the quick-buy presets. Kept 8px
-          clear of Place Order and drawn as a faint green fill, clearly
-          lighter than the solid Place Order button, so the two are distinct
-          targets.
-          INSTANT BUY OFF (the default): a chip ONLY fills the size field — the
-          same setter the input uses — and trade() is not called.
-          INSTANT BUY ON: the chip fills the size and calls the SAME trade()
-          as the Place Order button, with the chip's size. Every guard in trade()
+      {/* Quick sizes, under the action button, from the quick-buy presets.
+          Kept clear of the button and drawn as a faint green fill, clearly
+          lighter than it, so the two are distinct targets.
+          A CHIP IS A POSITION SIZE, as it always was (see THE AMOUNT IS A
+          MARGIN above).
+          INSTANT BUY OFF (the default): a chip ONLY sets the ticket's size —
+          the Margin field then shows what margin it takes — and trade() is
+          not called.
+          INSTANT BUY ON: the chip sets the size and calls the SAME trade()
+          as the action button, with the chip's size. Every guard in trade()
           applies (the synchronous lock, the cool-down, canSend), a burst or a
           held key sends once, and nothing is sent unless the ticket would be
           sendable with that size. The chip then carries a bolt and its name
           says it sends, so it never looks like one that only fills. */}
-      <div className="mt-2 flex gap-1.5 lg:[@media(max-height:860px)]:mt-1" role="group" aria-label={chipSends ? "Quick sizes. Instant buy is on." : "Quick sizes"}>
+      <div className={cn(GROUP, "grid grid-cols-4 gap-1.5")} role="group" aria-label={chipSends ? "Quick sizes. Instant buy is on." : "Quick sizes"}>
         {quickBuy.presets.map((p, i) => {
           const text = String(p);
-          const picked = ticket.size === text;
+          const picked = ticket.margin === "" && ticket.size === text;
           return (
             <button
               key={i}
@@ -1144,10 +1411,10 @@ export function PerpsTicket({
               aria-disabled={chipsHeld || undefined}
               onClick={(e) => {
                 if (chipsHeld) return;
-                set({ size: text });
+                set({ size: text, margin: "" });
                 if (!chipSends) return;
                 // The tail of a double or triple click is dropped, as on
-                // Place Order (a keyboard press reports 0 and goes through).
+                // the action button (a keyboard press reports 0 and goes through).
                 if (e.detail > 1) return;
                 void trade(p);
               }}
@@ -1161,7 +1428,7 @@ export function PerpsTicket({
               aria-pressed={picked}
               className={cn(
                 // 40px tall under the tab's `lg`, where they are touch targets.
-                "flex h-7 min-w-0 flex-1 items-center justify-center gap-0.5 rounded-lg bg-green-500/[0.16] px-1 text-[12px] font-bold tabular-nums text-green-300 transition-colors duration-150 hover:bg-green-500/[0.24] max-lg:h-10 lg:[@media(max-height:860px)]:h-6",
+                "flex h-7 min-w-0 items-center justify-center gap-0.5 rounded-lg bg-green-500/[0.16] px-1 text-[12px] font-bold tabular-nums text-green-300 transition-colors duration-150 hover:bg-green-500/[0.24] max-lg:h-10",
                 FOCUS_RING,
                 // The picked chip is outlined as well as tinted.
                 picked && "bg-green-500/[0.28] shadow-[inset_0_0_0_1px_rgba(134,239,172,0.7)]",
@@ -1185,15 +1452,15 @@ export function PerpsTicket({
           // breakpoint up; the title carries the whole sentence there for a
           // reader who cannot hover it open.
           title={line.text}
-          className={cn("mt-2 text-[12px] font-semibold lg:[@media(max-height:860px)]:mt-1", line.ok ? "text-white" : "text-[#fb7185]")}
+          className={cn("mt-2 text-[12px] font-semibold", line.ok ? "text-white" : "text-[#fb7185]")}
         >
           {line.text}
         </p>
       )}
-      {/* NO CAPTION HERE. Nothing is written under the Place Order button or the
+      {/* NO CAPTION HERE. Nothing is written under the action button or the
           chips: no "sends to", no "no confirmation" line, no helper text. The
-          menu in this card's title row already says whether execution is on.
-          Do not re-add one when editing this component. */}
+          Account card already says whether trading is on. Do not re-add one
+          when editing this component. */}
     </div>
   );
 }

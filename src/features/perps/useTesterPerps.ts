@@ -2,7 +2,7 @@
 // Sigma Perps — a signed-in tester trading their OWN test-network account.
 //
 // Same contract as the shared path (PerpsSource in useTestnet.ts), so the
-// ticket, the position cards, the leverage slider and the account menu read
+// ticket, the position cards, the leverage control and the Account card read
 // it unchanged. What differs:
 //   - every read is keyed on the tester's own address (their Privy embedded
 //     EVM wallet), straight from the browser to the test network;

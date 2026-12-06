@@ -1,32 +1,30 @@
 "use client";
-// The open positions: a COLLAPSED SECTION at the bottom of the middle column,
-// under the chart, that works like the right column's Max AI Signals card
-// (founder, 2026-11-22: "Positions should work like Max AI Signals ... Chart
-// never shrinks, positions never squish it"). The HEADER BOX — "Positions"
-// and the count (the show/hide button), Close All, the chevron — is the last
-// thing in the column, on the shared baseline. It is CLOSED until the reader
-// opens it, and the choice is remembered (POSITIONS_OPEN_KEY). The BODY,
-// ONE CARD PER POSITION, hangs under the header: from `lg` it takes no height
-// in the column and extends DOWNWARD past the baseline, and the column
-// scrolls to it (PerpsTab, `data-perps-middle`) — so opening it moves
-// nothing above. Under `lg` header and cards are in the flow. Each card is
-// two rows of label-over-value cells:
-//   1. Market (coin, LONG / SHORT, leverage tag) · Size · Position value ·
-//      Entry · Mark
-//   2. PNL · ROE · Liq. price · Margin · Funding · TP / SL
-// The cells WRAP where the column is narrow — no sideways scrolling, nothing
-// cut. It renders NOTHING — no header, no body — while the account is flat
-// or could not be read, and the chart then has the column to the baseline.
+// The open positions, as the POSITIONS TAB under the chart draws them, and
+// the Close All button at the right end of the tab strip (ActivityTabs.tsx;
+// the perps mockup's Round 10, built 2026-12-06). From 2026-11-22 these were
+// one collapsed section of their own under the chart — a header ("Positions",
+// the count, Close All, a chevron) drawn only while a position was open,
+// with the cards opening under it. The header is the tab strip now: it is
+// always there, Positions is one of its six tabs, and Close All is the
+// strip's. What is here is what that section was made of:
+//   • PositionList — ONE CARD PER POSITION, the Positions tab's panel. Each
+//     card is two rows of label-over-value cells:
+//       1. Market (coin, LONG / SHORT, leverage tag) · Size · Position value ·
+//          Entry · Mark
+//       2. PNL · ROE · Liq. price · Margin · Funding · TP / SL
+//     The cells WRAP where the column is narrow — no sideways scrolling,
+//     nothing cut. With no position it is one plain line.
+//   • CloseAllButton — the strip's Close All.
 // Every figure is the venue's own; the only thing worked out here is the
 // SELECTED market's mark, value, PNL and ROE, which follow the tab's single
 // live price (handed in — this file must never open a subscription of its
 // own). Unknown is "—", never a made-up number.
 // TWO CONTROLS SEND:
 //   - CLOSE ALL takes two separate presses (the first only arms it) and
-//     carries the same guards as the ticket's Trade: a synchronous lock while
-//     the request is out, a short cool-down after the reply, burst clicks and
-//     key auto-repeat dropped. It sends no size, side or market — the
-//     positions are read at send time and closed reduce-only
+//     carries the same guards as the ticket's action button: a synchronous
+//     lock while the request is out, a short cool-down after the reply,
+//     burst clicks and key auto-repeat dropped. It sends no size, side or
+//     market — the positions are read at send time and closed reduce-only
 //     (hl/exec.ts closeAllPositions).
 //   - A card's TP / SL Save, with the same guards. It sends the market, the
 //     two prices and the ids of the triggers the card showed (only those are
@@ -38,14 +36,14 @@
 //   cooling), every other send is dropped, so a Save can never race a close
 //   into placing levels for a position that just went flat (sendGuard.ts).
 //   The TP / SL editor itself is shared with the chart's chip (TpslEditor).
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, Pencil } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Pencil } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
-import { CARD, MICRO } from "@/features/max-ai/tokens";
+import { MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
-import { COLUMN_BUTTON, FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
-import { COLUMN_CARD, PLACE_ORDER_GREEN } from "./columnTheme";
-import { useSendGuard, type SendGuard } from "./sendGuard";
+import { COLUMN_BUTTON, FOCUS_RING } from "./SidebarSection";
+import { COLUMN_WELL, PLACE_ORDER_GREEN } from "./columnTheme";
+import type { SendGuard } from "./sendGuard";
 import { TpslForm, TpslResultLine, useTpslEditor, withoutVenueName } from "./TpslEditor";
 import type { Testnet, TestnetAccount, TestnetPosition } from "./useTestnet";
 
@@ -210,9 +208,9 @@ function PositionCard({
     <article
       data-position-card={p.coin}
       aria-label={`${p.coin} ${long ? "long" : "short"}`}
-      // The house bubble (the chart header's and the right column's card
-      // frame: rounded-2xl, 1px border, card fill).
-      className={cn(COLUMN_CARD, "min-w-0 p-3")}
+      // A well on the panel's own surface (the panel is the card; a card
+      // inside it would be a second tone).
+      className={cn(COLUMN_WELL, "min-w-0 p-3")}
     >
       <dl className="flex flex-wrap gap-x-3 gap-y-2">
         <Cell label="Market">
@@ -276,20 +274,13 @@ function PositionCard({
   );
 }
 
-/** Remembers whether the reader left the Positions section open. */
-export const POSITIONS_OPEN_KEY = "sigma:perps:positions-open:v1";
-/** The header box while the body hangs under it (SignalsCard's HEADER_JOINED):
- *  square bottom corners and a transparent bottom line, so the two read as one
- *  card and the header keeps its height when the section opens. */
-const HEADER_JOINED = "rounded-b-none border-b-transparent";
-/** The body box (SignalsCard's BODY_BOX): the card's frame without its top,
- *  pulled up over the header box's transparent line and 2px of its padding. */
-const BODY_BOX = "relative -mt-[3px] min-w-0 rounded-b-2xl border border-t-0 border-[#232723] bg-[#151815] px-3 pb-3";
-
-export function PositionCards({
+/** THE POSITIONS TAB'S PANEL: one card per position, or one plain line.
+ *  Nothing at all while the account has not been read. */
+export function PositionList({
   testnet,
   coin,
   liveMark,
+  guard,
   className,
 }: {
   testnet: Testnet;
@@ -298,14 +289,35 @@ export function PositionCards({
   /** That market's live mark from the tab's single price feed; null until it
    *  has spoken. */
   liveMark: number | null;
+  /** The tab strip's one send lock, shared with Close All. */
+  guard: SendGuard;
   className?: string;
 }) {
+  const account = testnet.state.account;
+  if (!account) return null;
+  if (account.positions.length === 0)
+    return <p className={cn("text-[12px] text-[#8b938b]", className)}>No open positions.</p>;
+  return (
+    <div data-position-list className={cn("flex min-w-0 flex-col gap-2", className)}>
+      {account.positions.map((p) => (
+        <PositionCard key={p.coin} p={p} liveMark={p.coin === coin ? liveMark : null} testnet={testnet} guard={guard} />
+      ))}
+    </div>
+  );
+}
+
+/** CLOSE ALL, at the right end of the tab strip: two separate presses. At
+ *  rest the column's quiet charcoal button; the first press turns it the
+ *  action green (nothing is sent); the second sends. The label is "Close
+ *  All" in every state — the armed state is in its name for a screen reader
+ *  — and its box never changes size, so it cannot move under the pointer
+ *  between the two presses. With no position open (or the account not read)
+ *  it is drawn disabled: there is nothing to close. A failure is said beside
+ *  it, in the strip. */
+export function CloseAllButton({ testnet, guard }: { testnet: Testnet; guard: SendGuard }) {
   const { state, closeAll } = testnet;
-  const [open, setOpen] = usePersistedOpen(POSITIONS_OPEN_KEY, false);
-  const bodyId = useId();
   const [armed, setArmed] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const guard = useSendGuard();
   const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -321,15 +333,13 @@ export function PositionCards({
   };
 
   const positions = state.account?.positions ?? [];
-  // WHAT the second press would close. The component stays mounted while it
-  // renders nothing, so `armed` and `failure` would otherwise outlive the
-  // positions they were about: a header that vanished for one failed poll
-  // would come back still armed, a fill in another market would be closed
-  // by a press armed before it was on screen, and an old "Close failed"
-  // would sit beside a later, unrelated position. So any change in the set
-  // of positions (or losing the state) disarms, and going flat drops the
-  // failure. Done while rendering, not in an effect, so no frame is painted
-  // with the stale button.
+  // WHAT the second press would close. `armed` and `failure` would otherwise
+  // outlive the positions they were about: a fill in another market would be
+  // closed by a press armed before it was on screen, and an old "Close
+  // failed" would sit beside a later, unrelated position. So any change in
+  // the set of positions (or losing the state) disarms, and going flat drops
+  // the failure. Done while rendering, not in an effect, so no frame is
+  // painted with the stale button.
   const signature = state.account ? positions.map((p) => `${p.coin}:${p.size}`).join("|") : "unavailable";
   const [seenSignature, setSeenSignature] = useState(signature);
   if (signature !== seenSignature) {
@@ -337,14 +347,11 @@ export function PositionCards({
     if (armed) setArmed(false);
     if (failure && signature === "") setFailure(null);
   }
-  // Trading lost while armed (the agent expired, the region fence refused):
-  // the button is disabled, and a disabled button is never drawn armed.
-  if (armed && !state.enabled) setArmed(false);
-  // Flat, or no readable state: nothing at all.
-  if (!state.account || positions.length === 0) return null;
-
   // A halt does NOT disable this: closing only takes risk off.
-  const canClose = state.enabled;
+  const canClose = state.enabled && positions.length > 0;
+  // Trading lost while armed (the agent expired, the region fence refused),
+  // or the last position gone: a disabled button is never drawn armed.
+  if (armed && !canClose) setArmed(false);
 
   const press = async () => {
     if (guard.locked() || !canClose) return;
@@ -373,123 +380,50 @@ export function PositionCards({
 
   return (
     <>
-      {/* THE HEADER BOX: "Positions" and the count (that is the show/hide
-          button, stretched over the whole line), Close All, the chevron —
-          the Signals header's layout. `relative`: the containing block of
-          the stretched press area. */}
-      <section
-        aria-label="Open positions"
-        data-positions
-        className={cn(CARD, "relative min-w-0 shrink-0 p-3", open && HEADER_JOINED, className)}
-      >
-        <div data-positions-header className="relative flex min-w-0 items-center gap-2">
-          <h2 className="min-w-0 flex-1">
-            <button
-              type="button"
-              aria-expanded={open}
-              // Only while the body exists (see SignalsCard).
-              aria-controls={open ? bodyId : undefined}
-              onClick={() => setOpen(!open)}
-              data-positions-toggle
-              className={cn(
-                "flex w-full min-w-0 items-center gap-1.5 rounded-md text-left leading-[18px] after:absolute after:inset-0",
-                FOCUS_RING
-              )}
-            >
-              <span className={SECTION_TITLE}>Positions</span>
-              <span className="text-[12px] font-bold tabular-nums text-[#8b938b]">{positions.length}</span>
-            </button>
-          </h2>
-          {failure && (
-            <span
-              role="alert"
-              className="relative z-10 min-w-0 shrink truncate text-right text-[11px] font-semibold text-[#fb7185]"
-              title={failure}
-            >
-              {failure}
-            </span>
-          )}
-          {/* CLOSE ALL: two separate presses. At rest the column's quiet
-              charcoal button; the first press turns it Place Order's green
-              (nothing is sent); the second sends. The label is "Close All"
-              in every state — the armed state is in its name for a screen
-              reader — and its box never changes size, so it cannot move
-              under the pointer between the two presses. */}
-          <button
-            type="button"
-            disabled={!canClose || guard.busy}
-            aria-label={armed ? "Close All, press again to confirm" : undefined}
-            // Only single, separate presses count: `detail` > 1 is the tail of
-            // a double click, which must neither arm nor confirm (a keyboard
-            // press reports 0 and goes through).
-            onClick={(e) => {
-              if (e.detail > 1) return;
-              void press();
-            }}
-            // A held key auto-repeats; a repeat must not be the second press.
-            onKeyDown={(e) => {
-              if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
-              if (e.key === "Escape" && armed) {
-                e.stopPropagation();
-                disarm();
-              }
-            }}
-            onBlur={() => {
-              if (armed) disarm();
-            }}
-            data-close-all
-            data-armed={armed || undefined}
-            className={cn(
-              // Drawn above the header's stretched toggle, so a press here is
-              // Close All's alone. `-my-[5px]`: the header line stays 18px, the Signals header's.
-              "relative z-10 -my-[5px] h-7 shrink-0 rounded-lg border px-3 text-[11px] font-bold transition disabled:cursor-default",
-              FOCUS_RING,
-              // Disabled first: a disabled button is never drawn armed.
-              !canClose
-                ? "border-[#232723] bg-[#1e221e] text-[#8b938b]"
-                : armed
-                  ? cn("border-transparent", PLACE_ORDER_GREEN)
-                  : guard.busy
-                    ? "border-[#232723] bg-[#1e221e] text-[#c9d1c9]"
-                    : COLUMN_BUTTON
-            )}
-          >
-            Close All
-          </button>
-          <ChevronDown
-            size={14}
-            aria-hidden
-            className={cn("pointer-events-none shrink-0 text-[#8b938b] transition-transform duration-150", open && "rotate-180")}
-          />
-        </div>
-      </section>
-      {/* What hangs under the header box (SignalsCard's arrangement). The
-          negative margin cancels the column's gap, so closed it adds nothing
-          and the header box's bottom edge is the column's. From `lg` it has
-          NO HEIGHT in the column whatever it holds: the cards overflow it
-          downward, past the baseline, where the column's own scroll reaches
-          them — so the chart and the header do not move when it opens.
-          Under `lg` it is in the flow, under the header. `data-positions-
-          spacer` is the column's scroll-holding spacer (PerpsTab), always
-          the last thing it scrolls. */}
-      <div className="-mt-3 min-w-0 shrink-0 lg:h-0">
-        {open && (
-          <div id={bodyId} data-positions-body className={BODY_BOX}>
-            <div data-position-list className="flex min-w-0 animate-sigma-overlay-in flex-col gap-2">
-              {positions.map((p) => (
-                <PositionCard
-                  key={p.coin}
-                  p={p}
-                  liveMark={p.coin === coin ? liveMark : null}
-                  testnet={testnet}
-                  guard={guard}
-                />
-              ))}
-            </div>
-          </div>
+      {failure && (
+        <span role="alert" className="min-w-0 shrink truncate text-right text-[11px] font-semibold text-[#fb7185]" title={failure}>
+          {failure}
+        </span>
+      )}
+      <button
+        type="button"
+        disabled={!canClose || guard.busy}
+        aria-label={armed ? "Close All, press again to confirm" : undefined}
+        // Only single, separate presses count: `detail` > 1 is the tail of
+        // a double click, which must neither arm nor confirm (a keyboard
+        // press reports 0 and goes through).
+        onClick={(e) => {
+          if (e.detail > 1) return;
+          void press();
+        }}
+        // A held key auto-repeats; a repeat must not be the second press.
+        onKeyDown={(e) => {
+          if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+          if (e.key === "Escape" && armed) {
+            e.stopPropagation();
+            disarm();
+          }
+        }}
+        onBlur={() => {
+          if (armed) disarm();
+        }}
+        data-close-all
+        data-armed={armed || undefined}
+        className={cn(
+          "h-7 shrink-0 rounded-lg border px-2.5 text-[11px] font-bold leading-[17px] transition disabled:cursor-default",
+          FOCUS_RING,
+          // Disabled first: a disabled button is never drawn armed.
+          !canClose
+            ? "border-[#232723] bg-[#1e221e] text-[#8b938b]"
+            : armed
+              ? cn("border-transparent", PLACE_ORDER_GREEN)
+              : guard.busy
+                ? "border-[#232723] bg-[#1e221e] text-[#c9d1c9]"
+                : COLUMN_BUTTON
         )}
-        <div data-positions-spacer aria-hidden />
-      </div>
+      >
+        Close All
+      </button>
     </>
   );
 }

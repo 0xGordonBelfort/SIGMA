@@ -10,6 +10,15 @@
 // Founder 2026-11-29 (the Perps rail): "All tokens in the Perps left nav sit
 //      inside one bubble by themselves. The Create button and rank bar sit
 //      below that bubble with no bubble around them."
+// Founder 2026-12-06 (the perps mockup into beta: "Deploy everything from
+//      the mockup's current commit into the beta"): on Perps the rail is
+//      the page's LEFT COLUMN — the order book, then Create and the rank
+//      bar, then the Confidence card and Max AI Signals (the mockup's Rounds
+//      2 to 9). The market list left the rail for the tab's right-hand
+//      column, four markets at a time behind a list picker (Round 13), so
+//      the 2026-11-29 bubble and its pinned markets are no longer the
+//      rail's. Create and the rank bar are still the footer's own, with no
+//      bubble around them.
 // LeftSidebar / AccountSwitcherFooter are frozen designs; these items are
 // the founder's explicit go-ahead, and only for these changes.
 //
@@ -25,11 +34,14 @@
 //       tile the 36px square (h-9 w-9 rounded-lg) of NavIconTile; the
 //       full-width Create bar, the wide rank bar and the 2×2 grid are gone
 //       from the rail; the mobile drawer keeps the stacked layout
-//   §B2 the Perps rail (2026-11-29): with the market list in the rail, every
-//       token sits in ONE bubble (MarketList; ADA, XMR, PAXG, SUI, kPEPE
-//       pinned at its foot), and under it the footer's Create button and
-//       rank bar sit with no container of their own — AccountSwitcherFooter's
-//       "createRank" layout: Create, then the rank bar, nothing else
+//   §B2 the Perps rail (2026-12-06; it pinned the 2026-11-29 token bubble
+//       until then): the rail hands the Perps tab two slots — the order
+//       book's, then the Confidence / Signals one — and between them the
+//       footer's Create button and rank bar sit with no container of their
+//       own — AccountSwitcherFooter's "createRank" layout: Create, then the
+//       rank bar, nothing else. The market list is not the rail's: it is the
+//       tab's (MarketList), every market in ONE bubble, four at a time,
+//       behind a picker of four lists, with no pinned markets
 //
 // Static checks read comment-stripped source, so a comment can never satisfy
 // a check. A deliberate change to any pinned shape makes this gate fail by
@@ -124,29 +136,46 @@ section("§B  Correction 2026-10-23 — the footer panel");
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-section("§B2 Founder 2026-11-29 — the Perps rail: every token in one bubble, Create + rank under it");
+section("§B2 Founder 2026-12-06 — the Perps rail is the page's left column: order book, Create + rank, Confidence and Signals");
 {
   const list = read("src/features/perps/MarketList.tsx");
   const at = rail.indexOf("data-perps-create-rank");
   const perpsFooter = at >= 0 ? rail.slice(at, rail.indexOf("</div>", at)) : "";
+  const bookSlot = rail.indexOf("ref={setPerpsBookTarget}");
+  const footSlot = rail.indexOf("ref={setPerpsFootTarget}");
   check(
-    "Perps market list: Create + rank sit under the list in a plain wrapper (no border, no fill), as the createRank layout — no Σ, no tiles",
-    /<div ref=\{setPerpsSidebarTarget\} className="flex min-h-\[160px\] flex-1 flex-col" \/>\s*<div data-perps-create-rank className="mt-3 shrink-0">\s*<AccountSwitcherFooter/.test(rail) &&
+    "Perps rail: the order book's slot, then Create + rank in a plain wrapper (no border, no fill), as the createRank layout — no Σ, no tiles — then the Confidence / Signals slot",
+    /<div ref=\{setPerpsBookTarget\} className="mt-1\.5 flex min-h-0 flex-1 flex-col" \/>/.test(rail) &&
+      /<div data-perps-create-rank className="mt-1 shrink-0">\s*<AccountSwitcherFooter/.test(rail) &&
+      /<div ref=\{setPerpsFootTarget\} className="mt-2 flex shrink-0 flex-col gap-1\.5" \/>/.test(rail) &&
+      bookSlot >= 0 &&
+      bookSlot < at &&
+      at < footSlot &&
       /variant="createRank"/.test(perpsFooter) &&
       /createSlot=\{<CreateMenu \/>\}/.test(perpsFooter) &&
       /showSearch=\{false\}/.test(perpsFooter) &&
-      !/tiles=\{/.test(perpsFooter)
+      !/tiles=\{/.test(perpsFooter),
+    `book slot ${bookSlot}, create + rank ${at}, foot slot ${footSlot}`
   );
   check(
     "the createRank layout is Create, then the rank bar, nothing else",
-    /variant === "createRank" \? \(\s*<div className="space-y-2" data-testid="footer-create-rank">\s*\{createSlot\}\s*<div className="px-2">\{rankBar\}<\/div>\s*<\/div>\s*\) : variant === "panel"/.test(footer)
+    /variant === "createRank" \? \(\s*<div className="space-y-1" data-testid="footer-create-rank">\s*\{createSlot\}\s*<div className="px-2">\{rankBar\}<\/div>\s*<\/div>\s*\) : variant === "panel"/.test(footer)
   );
-  const bubbleAt = list.indexOf("data-perps-token-bubble");
   check(
-    "in the rail every token sits in ONE bubble, with ADA, XMR, PAXG, SUI, kPEPE pinned at its foot in that order",
-    /export const BUBBLE_COINS: readonly string\[\] = \["ADA", "XMR", "PAXG", "SUI", "kPEPE"\];/.test(list) &&
-      bubbleAt >= 0 &&
-      bubbleAt < list.indexOf('aria-label="Pinned markets"')
+    "the rail does not mount the market list: no list slot is handed over, and the rail's column ends on the tab's baseline",
+    !/setPerpsSidebarTarget/.test(rail) && !/MarketList/.test(rail) && /style=\{\{ paddingBottom: perps\.baseline \?\? 40 \}\}/.test(rail)
+  );
+  check(
+    "the market list is the tab's: every market in ONE bubble, four at a time, behind a picker of Perps, Trending, Crypto, Stocks — no pinned markets",
+    !/BUBBLE_COINS/.test(list) &&
+      !/Pinned markets/.test(list) &&
+      /data-perps-token-bubble/.test(list) &&
+      /const ROWS_AT_A_TIME = 4;/.test(list) &&
+      /\{ id: "perps", label: "Perps", Icon: Star \},\s*\{ id: "trending", label: "Trending", Icon: TrendingUp \},\s*\{ id: "crypto", label: "Crypto", Icon: Bitcoin \},\s*\{ id: "stocks", label: "Stocks", Icon: ChartColumn \},/.test(list)
+  );
+  check(
+    "the list picker rests dark (the Watchlist button's fill, border and grey) and its icon turns #86efac under the pointer",
+    /border-\[#232723\] bg-\[#161916\] text-\[#8b938b\] transition-colors duration-150 hover:text-\[#86efac\]/.test(list)
   );
 }
 

@@ -87,8 +87,14 @@ export function LiquidationTools({
   exchange,
   onExchange,
   perExchange,
+  locked = false,
   className,
 }: {
+  /** The caller's gate (Perps: a viewer without the subscription; the perps
+   *  mockup's Round 13). True: the chip is greyed out and takes no input —
+   *  its box reads off whatever is stored, its menu cannot open, and the
+   *  keyboard cannot reach it. The stored choice is left as it is. */
+  locked?: boolean;
   /** What the outside source recorded as liquidated, for the row under the
    *  timeframe. Drawn only when it is for the timeframe selected. */
   recorded?: RecordedLiquidationsRow | null;
@@ -109,8 +115,9 @@ export function LiquidationTools({
   perExchange?: boolean;
   className?: string;
 }) {
-  const on = useChartTools().tools.includes("liquidations");
-  const [expanded, setExpanded] = useState(false);
+  const on = useChartTools().tools.includes("liquidations") && !locked;
+  const [wanted, setExpanded] = useState(false);
+  const expanded = wanted && !locked;
   // Where the open menu sits: inside the chart, whatever its width. It drops
   // from this chip, at most PANEL_MAX_W wide, and on a narrow chart it is
   // made narrower and slid left so its right edge stays PANEL_INSET inside
@@ -182,7 +189,12 @@ export function LiquidationTools({
   return (
     <div
       ref={rootRef}
-      className={cn("relative", className)}
+      data-liquidation-locked={locked || undefined}
+      aria-disabled={locked || undefined}
+      // `inert`: no pointer, no focus, nothing for assistive technology to
+      // press. Greyed, so it reads as unavailable rather than broken.
+      inert={locked || undefined}
+      className={cn("relative", locked && "pointer-events-none opacity-45", className)}
       onKeyDown={(e) => {
         if (e.key !== "Escape" || !expanded) return;
         e.stopPropagation();

@@ -6,7 +6,7 @@
 // fiction).
 //
 // It is the app's ONE funding sheet (founder 2026-11-23: "extend it, don't
-// duplicate it"). Perps opens it from the account menu's Deposit · Withdraw
+// duplicate it"). Perps opens it from the Account card's Deposit · Withdraw
 // row and the ticket's "Deposit" slot, passing its own account; every other
 // Deposit / Fund / Buy-crypto control in the app opens it through
 // openFundingSheet() (components/wallet/fundingSheet.ts), which

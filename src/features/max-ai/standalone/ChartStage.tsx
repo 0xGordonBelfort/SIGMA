@@ -150,6 +150,7 @@ export function ChartStage({
   orders,
   fillUnit,
   liquidations,
+  liquidationsLocked = false,
   cornerLead,
   cornerLeadWidth = 0,
   cornerExtra,
@@ -197,6 +198,10 @@ export function ChartStage({
   cornerExtraWidth?: number;
   /** The page's liquidation read for THIS market. Only read with `tools`. */
   liquidations?: ChartLiquidations;
+  /** With `liquidations`: the caller's gate on the tool (Perps: not
+   *  subscribed). The chip is drawn greyed out and takes no input, and no
+   *  liquidation layer, label pin or cluster is drawn, whatever is stored. */
+  liquidationsLocked?: boolean;
   /** The LIVE timeframe is selected (the bars are then one-minute candles):
    *  the last candle, or the line's end, follows `livePrice`. */
   liveMode?: boolean;
@@ -416,7 +421,7 @@ export function ChartStage({
     // Liquidations is not the chart's to draw from candles: it is taken out
     // of the list MaxChart switches its series on.
     const drawn = toolState.tools.filter((k) => k !== "liquidations" && bars.length >= CHART_TOOL_MIN_BARS[k]);
-    const layerOn = toolState.tools.includes("liquidations");
+    const layerOn = toolState.tools.includes("liquidations") && !liquidationsLocked;
     const clusters = layerOn ? (liquidations?.clusters ?? null) : null;
     // The pin is drawn only while the layer is on (and there is a layer).
     const pinShown = !!liquidations && layerOn;
@@ -538,6 +543,7 @@ export function ChartStage({
                 exchange={liquidations.exchange}
                 onExchange={liquidations.onExchange}
                 perExchange={liquidations.perExchange}
+                locked={liquidationsLocked}
                 className="shrink-0"
               />
             )}

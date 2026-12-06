@@ -1091,11 +1091,13 @@ export function AccountSwitcherFooter({
     <>
       {variant === "createRank" ? (
         /* ── CREATE + RANK ONLY (founder 2026-11-29) ────────────────────
-           On Perps, with the market list in the rail, the Create button and
-           the rank bar (rank and diamond points) sit under the token bubble
-           with no bubble of their own, each exactly as in the panel; the Σ
-           and the action tiles stay on the Sigma nav. */
-        <div className="space-y-2" data-testid="footer-create-rank">
+           On Perps, in the rail's perps column, the Create button and the
+           rank bar (rank and diamond points) sit between the order book and
+           the Confidence card with no bubble of their own, each exactly as
+           in the panel; the Σ and the action tiles stay on the Sigma nav.
+           4px here, on top of the 4px under Create inside its own wrapper,
+           is the 8px the column keeps between its cards (2026-12-06). */
+        <div className="space-y-1" data-testid="footer-create-rank">
           {createSlot}
           <div className="px-2">{rankBar}</div>
         </div>
@@ -1641,7 +1643,7 @@ function AddAccountModal({
         </div>
         <div className="px-5 pb-4 space-y-3">
           <p className="text-[12px] text-ink-400 leading-relaxed">
-            Sign in with a second account's email + password. We'll link
+            Sign in with a second account&apos;s email + password. We&apos;ll link
             it so you can switch back and forth without signing in again.
           </p>
           <input

@@ -135,8 +135,10 @@ import {
   getPerpsSidebar,
   getPerpsSidebarServer,
   registerPerpsRail,
+  setPerpsBookTarget,
+  setPerpsFootTarget,
+  setPerpsFrameTarget,
   setPerpsRailView,
-  setPerpsSidebarTarget,
   subscribePerpsSidebar,
 } from "./perpsSidebar";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
@@ -373,28 +375,28 @@ export function LeftSidebar({
     getPerpsSidebar,
     getPerpsSidebarServer
   );
-  // Tells a shell-mounted Perps tab there is a rail to take its market list.
+  // Tells a shell-mounted Perps tab there is a rail to take its left column.
   useEffect(() => registerPerpsRail(), []);
-  const perpsMarkets = perps.active && perps.view === "markets";
+  const perpsColumn = perps.active && perps.view === "perps";
   // On Perps with the Sigma nav showing (founder 2026-11-23: "the left nav
   // toggle is a trap"): a round back arrow at the top left returns to the
-  // market list in one press, instead of collapse-then-expand.
+  // perps column in one press, instead of collapse-then-expand.
   const perpsNav = perps.active && perps.view === "nav";
   const navCollapsed = perps.active
     ? perps.view === "collapsed"
     : (navChoice ?? !navWide);
-  // On Perps the one button is a two-way toggle: Navigation (market list →
+  // On Perps the one button is a two-way toggle: Navigation (perps column →
   // Sigma nav), collapse (Sigma nav → icons), and expand goes back to the
-  // market list.
+  // perps column.
   const toggleNavPinned = () => {
     if (!perps.active) setNavChoice(!navCollapsed);
     else
       setPerpsRailView(
-        perps.view === "markets" ? "nav" : perps.view === "nav" ? "collapsed" : "markets"
+        perps.view === "perps" ? "nav" : perps.view === "nav" ? "collapsed" : "perps"
       );
   };
   // The collapsed footer's "+" expands to CREATE, so on Perps it opens the
-  // Sigma nav rather than the market list.
+  // Sigma nav rather than the perps column.
   const expandToCreate = () => {
     if (perps.active) setPerpsRailView("nav");
     else setNavChoice(false);
@@ -604,71 +606,102 @@ export function LeftSidebar({
           it was laptop-only). Same button, same behaviour, same persistence:
           the only change is that it renders above 1440 too, where the rail
           could previously never be collapsed by hand. */}
-      {/* On Perps with the market list showing, the same button reads
-          "Navigation" with a left arrow and flips the rail to the Sigma nav. */}
-      <button
-        type="button"
-        onClick={toggleNavPinned}
-        aria-label={perpsMarkets ? "Navigation" : navCollapsed ? "Expand navigation" : "Collapse navigation"}
-        title={perpsMarkets ? "Navigation" : navCollapsed ? "Expand navigation" : "Collapse navigation"}
-        className={cn(
-          "absolute right-1.5 top-1.5 z-20 inline-flex h-7 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95",
-          perpsMarkets ? "gap-1.5 px-2 text-[12px] font-semibold" : "w-7"
-        )}
-      >
-        {perpsMarkets ? (
-          <>
-            <ArrowLeft size={14} />
-            <span>Navigation</span>
-          </>
-        ) : navCollapsed ? (
-          <ChevronsRight size={14} />
-        ) : (
-          <ChevronsLeft size={14} />
-        )}
-      </button>
+      {/* On Perps with the perps column showing, the same button reads
+          "Navigation" with a left arrow and flips the rail to the Sigma nav.
+          There it is the column's first row and scrolls with the column
+          (the mockup's Round 9); everywhere else it is pinned to the rail's
+          top right corner. */}
+      {!perpsColumn && (
+        <button
+          type="button"
+          onClick={toggleNavPinned}
+          aria-label={navCollapsed ? "Expand navigation" : "Collapse navigation"}
+          title={navCollapsed ? "Expand navigation" : "Collapse navigation"}
+          className="absolute right-1.5 top-1.5 z-20 inline-flex h-7 w-7 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
+        >
+          {navCollapsed ? <ChevronsRight size={14} /> : <ChevronsLeft size={14} />}
+        </button>
+      )}
       {perpsNav && (
         <button
           type="button"
-          onClick={() => setPerpsRailView("markets")}
-          aria-label="Back to Perps markets"
-          title="Back to Perps markets"
-          // The down-arrows' look (PerpsTab's shortcuts): round, faint, 28px,
-          // the column button's charcoal, pointing back.
+          onClick={() => setPerpsRailView("perps")}
+          aria-label="Back to Perps"
+          title="Back to Perps"
+          // The down-arrows' look (PerpsTab's seam arrows): round, faint,
+          // 28px, the column button's charcoal, pointing back.
           className="absolute left-1.5 top-1.5 z-20 flex h-7 w-7 items-center justify-center rounded-full border border-[#232723] bg-[#1e221e] text-[#c9d1c9] shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] transition hover:border-white/20 hover:text-white active:scale-95"
         >
           <ChevronLeft size={15} aria-hidden />
         </button>
       )}
-      {perpsMarkets ? (
-        // The Perps tab portals its market list in here (one instance; the
-        // tab owns its state): no header, and no footer of its own. Every
-        // token sits in one bubble inside that list (MarketList), and under
-        // it (founder 2026-11-29) the Sigma nav footer's Create button and
-        // rank bar (rank and points) float in the rail with no bubble around
-        // them, each exactly as on the nav. The list takes the height that
-        // leaves and scrolls.
-        <div className="flex min-h-0 flex-1 flex-col px-2 pb-3 pt-10">
-          <div ref={setPerpsSidebarTarget} className="flex min-h-[160px] flex-1 flex-col" />
-          <div data-perps-create-rank className="mt-3 shrink-0">
-            <AccountSwitcherFooter
-              linkedAccounts={linkedAccounts}
-              points={points}
-              diamondRank={diamondRank}
-              diamondTotal={diamondTotal}
-              showSearch={false}
-              variant="createRank"
-              createSlot={<CreateMenu />}
-              viewerUsername={username}
-              viewerDisplayName={displayName}
-              viewerAvatarUrl={avatarUrl}
-              embeddedWalletAddress={embeddedWalletAddress}
-              referralUrl={referralUrl}
-              onSwitched={() => {
-                if (typeof window !== "undefined") window.location.reload();
-              }}
-            />
+      {perpsColumn ? (
+        // THE PERPS PAGE'S LEFT COLUMN (the perps mockup, Rounds 2 to 9;
+        // built 2026-12-06 — it was the market list from 2026-11-29). Top to
+        // bottom: the Navigation button; the order book, which takes the
+        // height that is spare; the Sigma nav footer's Create button and
+        // rank bar, floating in the rail with no bubble around them, each
+        // exactly as on the nav; the Confidence card; the Max AI Signals
+        // card. The book, the Confidence card and the Signals card are the
+        // Perps tab's own (one instance each; the tab owns their state) and
+        // are portalled into the two slots here.
+        // THE COLUMN ENDS ON THE PAGE'S BASELINE, not on the window's bottom
+        // edge: `perps.baseline` is how far above it the tab's columns end
+        // (the tab measures it), so the Signals card is level with the tab
+        // strip and the Account card. THE SIGNALS CARD OPENS DOWNWARD, past
+        // that baseline: the stack is exactly the column's height and the
+        // card's body hangs under it, so nothing above moves and the column
+        // alone scrolls down to it. The stack keeps the rail's 288px, so the
+        // thin bar that shows while the column can scroll is drawn in the
+        // cards' own right margin and narrows nothing. The frame around the
+        // scroller does not scroll: the tab puts the seam's arrow in it.
+        <div className="flex min-h-0 flex-1 flex-col" style={{ paddingBottom: perps.baseline ?? 40 }}>
+        <div ref={setPerpsFrameTarget} data-perps-rail-frame className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            data-perps-column
+            className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto [overflow-anchor:none] supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
+          >
+            <div data-perps-stack className="flex min-h-0 w-72 flex-[0_0_100%] flex-col px-2 pt-1.5">
+              <div className="flex h-7 shrink-0 justify-end">
+                <button
+                  type="button"
+                  onClick={toggleNavPinned}
+                  aria-label="Navigation"
+                  title="Navigation"
+                  className="-mr-0.5 inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 text-[12px] font-semibold text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
+                >
+                  <ArrowLeft size={14} />
+                  <span>Navigation</span>
+                </button>
+              </div>
+              <div ref={setPerpsBookTarget} className="mt-1.5 flex min-h-0 flex-1 flex-col" />
+              {/* Create's own wrapper carries 4px above and below the button,
+                  so 4px here is the 8px the cards keep between them. */}
+              <div data-perps-create-rank className="mt-1 shrink-0">
+                <AccountSwitcherFooter
+                  linkedAccounts={linkedAccounts}
+                  points={points}
+                  diamondRank={diamondRank}
+                  diamondTotal={diamondTotal}
+                  showSearch={false}
+                  variant="createRank"
+                  createSlot={<CreateMenu />}
+                  viewerUsername={username}
+                  viewerDisplayName={displayName}
+                  viewerAvatarUrl={avatarUrl}
+                  embeddedWalletAddress={embeddedWalletAddress}
+                  referralUrl={referralUrl}
+                  onSwitched={() => {
+                    if (typeof window !== "undefined") window.location.reload();
+                  }}
+                />
+              </div>
+              {/* 6px between the Confidence card and Max AI Signals: the gap
+                  the Signals card's own body wrapper is written against. */}
+              <div ref={setPerpsFootTarget} className="mt-2 flex shrink-0 flex-col gap-1.5" />
+            </div>
           </div>
+        </div>
         </div>
       ) : (
       <>
@@ -1023,7 +1056,7 @@ export function LeftSidebar({
           The full-page reload on `onSwitched` is what every Sigma
           surface does after a linked-account switch — server
           components re-fetch with the new session cookies. */}
-      {!perpsMarkets && (
+      {!perpsColumn && (
       <div className="shrink-0 px-3 pt-3 pb-4 border-t border-ink-700/60">
         {navCollapsed ? (
           // Collapsed footer: one green "+" that EXPANDS the rail (creating

@@ -481,7 +481,7 @@ export interface CloseResult {
  *  are left to the venue. A trigger still held by a resting parent is not in
  *  this list (it is that order's child) and is not touched.
  *  Not reached by a position closed with an opposite ORDER: for that the
- *  account menu's Cancel list is the way, which is why it names triggers. */
+ *  Orders tab's Cancel list is the way, which is why it names triggers. */
 async function cancelLeftoverTriggers(ctx: ExecContext, coin: string, asset: number) {
   const user = ctx.user();
   if (!user) return { cancelled: 0 };
@@ -907,7 +907,7 @@ export async function setLeverage(ctx: ExecContext, input: { coin: string; lever
 }
 
 /** Everything resting, for the kill switch. The front-end list — the same
- *  one the account menu's Cancel list is drawn from — because it is the one
+ *  one the Orders tab's Cancel list is drawn from — because it is the one
  *  known to carry untriggered Take Profit / Stop Loss orders; the halt must
  *  cancel exactly what that menu shows. */
 async function openOrders(ctx: ExecContext) {
@@ -986,7 +986,7 @@ export async function readAccount(ctx: ExecContext) {
     // its position closes only for position-level TP/SL, and these are
     // fixed-size ones tied to an order. Close All removes them itself
     // (cancelLeftoverTriggers); after a close by an opposite ORDER the
-    // account menu's Cancel list is the way. One left behind is reduce-only,
+    // Orders tab's Cancel list is the way. One left behind is reduce-only,
     // so it cannot open a position — but it can close the NEXT one.
     ctx.info.frontendOpenOrders({ user }),
     ctx.info.userFills({ user }).catch(() => []),
@@ -1015,6 +1015,11 @@ export function mapAccount(
     user,
     accountValue: Number(state.marginSummary.accountValue),
     withdrawable: Number(state.withdrawable),
+    // The Account card's overview (the same reply, two more of its figures):
+    // the maintenance margin the cross account's positions need, and their
+    // total notional. Read-only; nothing here is used to size or send.
+    maintenanceMargin: Number(state.crossMaintenanceMarginUsed),
+    totalNotional: Number(state.marginSummary.totalNtlPos),
     positions: state.assetPositions
       .map((p) => p.position)
       .filter((p) => Number(p.szi) !== 0)
