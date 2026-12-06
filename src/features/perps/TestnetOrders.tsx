@@ -16,10 +16,17 @@
 // the block was divided between the two. Nothing was dropped: without
 // OpenOrdersList a resting order could not be cancelled from the app at all,
 // and TradingControls is the only halt and resume.
+// ONE RESULT AND ONE "IN FLIGHT" FOR ALL THREE ACTIONS, as the menu had: the
+// halt, the resume and every Cancel share a single feedback (the store
+// below), so while one of them is out the others' buttons are disabled, and
+// the last one's result is what is reported. They are drawn in two places
+// now, so the feedback cannot live in either; it is a small module-level
+// store, like the positions' send lock (sendGuard.ts): one Perps tab per
+// page.
 // Each draws no frame of its own. This file must never place an order — it
 // only halts, resumes and cancels — and the wiring of those three
 // (testnet.kill / testnet.resume / testnet.cancel) must not change here.
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { OctagonX } from "lucide-react";
 import { cn, formatRelative } from "@/features/max-ai/host";
 import { MICRO } from "@/features/max-ai/tokens";
@@ -51,25 +58,49 @@ export const NO_TESTNET_FEEDBACK: TestnetFeedback = { note: null, busy: false, a
 
 type Reply = { ok: boolean; error?: string; [k: string]: unknown };
 
-/** Runs one halt, resume or cancel and reports it. The previous note stays
- *  up while the next action is in flight. */
-function runner(feedback: TestnetFeedback, setFeedback: (next: TestnetFeedback) => void) {
-  return async (fn: () => Promise<Reply>, done: string | ((r: Reply) => string)) => {
-    setFeedback({ note: feedback.note, busy: true, attention: false });
-    let r: Reply;
-    try {
-      r = await fn();
-    } catch {
-      // No reply at all: the buttons must not stay disabled for good, and
-      // the outcome is not known either way.
-      r = { ok: false, error: "No reply from Sigma, so it is not known whether that went through." };
-    }
-    setFeedback({
-      note: r.ok ? (typeof done === "string" ? done : done(r)) : (r.error ?? "That didn't go through."),
-      busy: false,
-      attention: !r.ok || Boolean(r.cancelError),
-    });
+// ── The one feedback (see the file's head) ──────────────────────────────────
+let shared: TestnetFeedback = NO_TESTNET_FEEDBACK;
+const feedbackListeners = new Set<() => void>();
+function setShared(next: TestnetFeedback) {
+  shared = next;
+  feedbackListeners.forEach((l) => l());
+}
+function subscribeFeedback(cb: () => void) {
+  feedbackListeners.add(cb);
+  return () => {
+    feedbackListeners.delete(cb);
   };
+}
+/** What the last halt, resume or cancel did, and whether one is in flight.
+ *  A new object for every change, so a reader can tell a new result from
+ *  the one it has already shown. */
+export function useTestnetFeedback(): TestnetFeedback {
+  return useSyncExternalStore(
+    subscribeFeedback,
+    () => shared,
+    () => NO_TESTNET_FEEDBACK
+  );
+}
+
+/** Runs one halt, resume or cancel and reports it. One at a time: a press
+ *  while another is out is dropped (its button is disabled as well). The
+ *  previous note stays up while the next action is in flight. */
+async function run(fn: () => Promise<Reply>, done: string | ((r: Reply) => string)) {
+  if (shared.busy) return;
+  setShared({ note: shared.note, busy: true, attention: false });
+  let r: Reply;
+  try {
+    r = await fn();
+  } catch {
+    // No reply at all: the buttons must not stay disabled for good, and
+    // the outcome is not known either way.
+    r = { ok: false, error: "No reply from Sigma, so it is not known whether that went through." };
+  }
+  setShared({
+    note: r.ok ? (typeof done === "string" ? done : done(r)) : (r.error ?? "That didn't go through."),
+    busy: false,
+    attention: !r.ok || Boolean(r.cancelError),
+  });
 }
 
 /** Says exactly what the venue did — never "cancelled" for a cancel that failed. */
@@ -85,26 +116,16 @@ const killNote = (r: Reply) =>
     .filter(Boolean)
     .join(" ");
 
-/** The kill switch and its Resume, then what the last halt or resume did
- *  and any venue error, directly under the control that was pressed.
- *  `feedback` is held by the caller: the Account card unmounts its body each
- *  time it closes, and a halt whose reply lands after that must still be
- *  reported when it is opened again (and its buttons must still be disabled
- *  while the request is out). Rendered only while trading is enabled. */
-export function TradingControls({
-  testnet,
-  feedback,
-  onFeedback,
-  className,
-}: {
-  testnet: Testnet;
-  feedback: TestnetFeedback;
-  onFeedback: (next: TestnetFeedback) => void;
-  className?: string;
-}) {
+/** The kill switch and its Resume, then what the last halt, resume or
+ *  cancel did and any venue error, directly under the control that was
+ *  pressed. The feedback is the shared one, which outlives this component:
+ *  the Account card unmounts its body each time it closes, and a halt whose
+ *  reply lands after that is still reported when it is opened again (and
+ *  its buttons are still disabled while the request is out). Rendered only
+ *  while trading is enabled. */
+export function TradingControls({ testnet, className }: { testnet: Testnet; className?: string }) {
   const { state } = testnet;
-  const { note, busy } = feedback;
-  const run = runner(feedback, onFeedback);
+  const { note, busy } = useTestnetFeedback();
   return (
     <div className={cn("min-w-0", className)}>
       {state.halted ? (
@@ -229,12 +250,13 @@ export function FundsButtons({
 /** The resting orders, each with its Cancel. A Take Profit or Stop Loss is
  *  named, with the price it fires at: this list is where one left behind
  *  after its position closed is cancelled. A resting order names the ones it
- *  carries; they go with it when it is cancelled. The result of a cancel is
- *  said under the list. */
+ *  carries; they go with it when it is cancelled. What the last halt, resume
+ *  or cancel did is said under the list (and in the Account card): it is
+ *  the one shared result, and Cancel is disabled while any of the three is
+ *  in flight, as it was in the menu. */
 export function OpenOrdersList({ testnet, className }: { testnet: Testnet; className?: string }) {
-  const [feedback, setFeedback] = useState<TestnetFeedback>(NO_TESTNET_FEEDBACK);
+  const feedback = useTestnetFeedback();
   const a = testnet.state.account;
-  const run = runner(feedback, setFeedback);
   if (!a) return null;
   return (
     <div className={cn("min-w-0", className)}>

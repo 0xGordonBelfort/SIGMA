@@ -35,7 +35,8 @@
 // beside the title, and the button's name (spoken, and its tooltip) says
 // trading is halted — the dot is never the only carrier. A halt, resume or
 // cancel that did not fully go through is marked there too until the card,
-// where the note is, has been opened.
+// where the note is, has been opened (a cancel is pressed in the Orders tab
+// under the chart; its result is the same shared one).
 // This file must never place an order, and never render a card when
 // execution is not flagged — exactly when the old menu was not rendered.
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
@@ -46,13 +47,7 @@ import { COLUMN_CARD } from "./columnTheme";
 import { FOCUS_RING, SECTION_TITLE, usePersistedOpen } from "./SidebarSection";
 import { FundsSheet, type FundsMode } from "./FundsSheet";
 import { known, signedUsd, tone, usd } from "./PositionCards";
-import {
-  AccountDetails,
-  FundsButtons,
-  NO_TESTNET_FEEDBACK,
-  TradingControls,
-  type TestnetFeedback,
-} from "./TestnetOrders";
+import { AccountDetails, FundsButtons, TradingControls, useTestnetFeedback, type TestnetFeedback } from "./TestnetOrders";
 import type { Testnet, TestnetAccount } from "./useTestnet";
 
 /** Remembers whether the reader left the Account card open. */
@@ -129,28 +124,24 @@ export function AccountCard({
   const { state } = testnet;
   const [open, setOpen] = usePersistedOpen(ACCOUNT_OPEN_KEY, false);
   const bodyId = useId();
-  // The result of the last halt or resume, and whether one is in flight.
-  // Held HERE, not in the body: the body is unmounted each time the card
-  // closes, and a halt whose reply lands after that must still be reported
-  // when the card is opened again (and its buttons must still be disabled
-  // while the request is out).
-  const [feedback, setFeedback] = useState<TestnetFeedback>(NO_TESTNET_FEEDBACK);
+  // The result of the last halt, resume or cancel, and whether one is in
+  // flight: the ONE shared feedback (TestnetOrders.tsx), which outlives this
+  // card's body — the body is unmounted each time the card closes, and a
+  // halt whose reply lands after that must still be reported when the card
+  // is opened again.
+  const feedback = useTestnetFeedback();
   // The Deposit / Withdraw sheet, held here so it outlives the body.
   const [funds, setFunds] = useState<FundsMode | null>(null);
   const closeFunds = useCallback(() => setFunds(null), []);
   // A result that needs attention (the action failed, or a halt could not
   // cancel resting orders) is marked on the header itself until the card,
-  // where the note is, has been opened.
-  const [seen, setSeen] = useState(true);
-  const onFeedback = useCallback((next: TestnetFeedback) => {
-    setFeedback(next);
-    if (next.attention) setSeen(false);
-  }, []);
-  // Seen once the card is open with a settled result in it.
+  // where the note is, has been opened with that result in it. Each result
+  // is a new object, so "seen" is the one that was on screen.
+  const [seen, setSeen] = useState<TestnetFeedback | null>(null);
   useEffect(() => {
-    if (open && !feedback.busy && feedback.attention) setSeen(true);
+    if (open && !feedback.busy && feedback.attention) setSeen(feedback);
   }, [open, feedback]);
-  const unseen = !open && !seen && feedback.attention;
+  const unseen = !open && !feedback.busy && feedback.attention && seen !== feedback;
 
   // What hangs under the header box. The negative margin cancels the stack's
   // gap, so closed (and empty) it adds nothing and the header box's bottom
@@ -168,7 +159,7 @@ export function AccountCard({
   const name = [
     "Account",
     state.halted ? (testnet.tester ? "Trading is halted here" : "Trading is halted") : "",
-    unseen ? "The last halt or resume did not fully go through" : "",
+    unseen ? "The last halt, resume or cancel did not fully go through" : "",
   ]
     .filter(Boolean)
     .join(". ");
@@ -206,7 +197,7 @@ export function AccountCard({
               <span className={SECTION_TITLE}>Account</span>
               {/* Trading is halted: the dot, with the words in the button's name. */}
               {state.halted && <span aria-hidden data-halted-dot className="h-2 w-2 shrink-0 rounded-full bg-[#fb7185]" />}
-              {/* A failed halt or resume: a glyph, with the words in the name. */}
+              {/* A failed halt, resume or cancel: a glyph, with the words in the name. */}
               {unseen && <AlertTriangle size={12} aria-hidden data-account-attention className="shrink-0 text-[#eab308]" />}
             </button>
           </h2>
@@ -243,7 +234,7 @@ export function AccountCard({
                   <FundsButtons testnet={testnet} modes={["deposit", "withdraw"]} onFunds={setFunds} className="mt-2.5" />
                   {/* The halt, in one press once the card is open; then the
                       approvals and the wallet. */}
-                  <TradingControls testnet={testnet} feedback={feedback} onFeedback={onFeedback} className="mt-3" />
+                  <TradingControls testnet={testnet} className="mt-3" />
                   <AccountDetails testnet={testnet} className="mt-3 border-t border-[#232723] pt-2.5" />
                 </>
               )}
