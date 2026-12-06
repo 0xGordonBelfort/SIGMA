@@ -45,11 +45,16 @@
 //     too, as they always did.
 //   • TAKE PROFIT AND STOP LOSS ARE REAL ORDERS. When they APPLY they are
 //     sent with the order, in the same request, and the server attaches them
-//     as reduce-only trigger orders. Each applies EXACTLY WHILE ITS ROW IS
-//     ON THE TICKET (tpApplies / slApplies), on Market and on Limit alike:
-//     removing a row takes its level out of everything at once — not sent,
-//     not graded by the checks, not on the score's path, not drawn — and
-//     clears it. So a level is never in force while its field is off screen.
+//     as reduce-only trigger orders. WHEN THEY APPLY IS BETA'S RULE,
+//     unchanged, written per level because each now has a row of its own
+//     where there was one pill for both (tpApplies / slApplies): on a Limit
+//     ticket always — both rows are always on it, as both fields always
+//     were — and on a Market ticket ONLY WHILE THE LEVEL'S ROW IS ON THE
+//     TICKET. Add TP / Add SL put a row on; its cross takes it off, which
+//     keeps what was typed and takes it out of everything at once — not
+//     sent, not graded by the checks, not on the score's path, not drawn —
+//     exactly as closing the pill did. So a level is never in force while
+//     its field is off screen.
 //   • SHORT WINDOWS (founder, 2026-11-22: at 1280×720 nothing in the column
 //     may be cut off on load). From the tab's `lg` and at a window height of
 //     860px or less (`lg:[@media(max-height:860px)]:`, written out on each
@@ -150,18 +155,20 @@ export interface TicketFields {
    *  labels and are what the checks and the levels box call them.) */
   stop: string;
   target: string;
-  /** The take profit's row is on the ticket. See tpApplies. */
+  /** MARKET only: the take profit's row is on the ticket. On a Limit ticket
+   *  both rows are always shown and this is not read. See tpApplies. */
   tp?: boolean;
-  /** The stop loss's row is on the ticket. See slApplies. */
+  /** MARKET only: the stop loss's row is on the ticket. See slApplies. */
   sl?: boolean;
 }
 
 /** Whether the ticket's Take Profit / Stop Loss is IN FORCE: sent with the
  *  order, graded by the checks, on the score's path and drawn. The one rule
  *  for each, read by the draft and by the rows alike, so a level can never
- *  be in force while its row is off the ticket. */
-export const tpApplies = (t: Pick<TicketFields, "tp">) => t.tp === true;
-export const slApplies = (t: Pick<TicketFields, "sl">) => t.sl === true;
+ *  be in force while its row is off the ticket. It is the rule the single
+ *  TP / SL pill had (always on Limit; on Market while open), per level. */
+export const tpApplies = (t: Pick<TicketFields, "type" | "tp">) => t.type === "limit" || t.tp === true;
+export const slApplies = (t: Pick<TicketFields, "type" | "sl">) => t.type === "limit" || t.sl === true;
 
 export const EMPTY_TICKET: TicketFields = {
   side: "buy",
@@ -336,8 +343,9 @@ export function usePerpsAnalysis({
    *  so the prediction board is not polled for them. */
   maxAi?: boolean;
 }): PerpsAnalysis {
-  // The Stop Loss and the Take Profit count only while they APPLY (while
-  // their row is on the ticket). A number left in state without its row must
+  // The Stop Loss and the Take Profit count only while they APPLY (always on
+  // Limit; on Market while their row is on the ticket). A number left in
+  // state without its row must
   // not be graded by the checks, bend the score's path or be drawn on the
   // analysis chart as if it were in force — and trade() sends exactly what
   // this draft holds, so it is not sent either.
@@ -741,7 +749,9 @@ const signedPct = (pct: number) => `${pct > 0 ? "+" : pct < 0 ? "−" : ""}${Mat
  *  price (rounded as the venue takes it). A percent typed without a sign is
  *  taken on the level's own side — above the entry for a long's take profit,
  *  below it for its stop — and a typed sign is kept. While a box has focus
- *  it shows what was typed, not the value worked back from the other. */
+ *  it shows what was typed, not the value worked back from the other.
+ *  Without `onRemove` (a Limit ticket, where both rows always stand) there
+ *  is no cross, and its place is kept so the boxes line up on both types. */
 function LevelRow({
   kind,
   value,
@@ -764,7 +774,7 @@ function LevelRow({
   /** The venue's rounding for a price on this market. */
   round: (price: number) => number;
   onChange: (price: string) => void;
-  onRemove: () => void;
+  onRemove?: () => void;
 }) {
   const name = kind === "tp" ? "take profit" : "stop loss";
   const price = num(value);
@@ -813,14 +823,18 @@ function LevelRow({
         />
         <span className="shrink-0 text-[12px] font-bold text-[#8b938b]">%</span>
       </label>
-      <button
-        type="button"
-        aria-label={`Remove the ${name}`}
-        onClick={onRemove}
-        className={cn("flex h-6 w-6 items-center justify-center rounded-lg text-[#8b938b] transition hover:text-white", FOCUS_RING)}
-      >
-        <X size={12} aria-hidden />
-      </button>
+      {onRemove ? (
+        <button
+          type="button"
+          aria-label={`Remove the ${name}`}
+          onClick={onRemove}
+          className={cn("flex h-6 w-6 items-center justify-center rounded-lg text-[#8b938b] transition hover:text-white", FOCUS_RING)}
+        >
+          <X size={12} aria-hidden />
+        </button>
+      ) : (
+        <span aria-hidden />
+      )}
     </div>
   );
 }
@@ -971,9 +985,9 @@ export function PerpsTicket({
   // The high-risk notice follows the live check. It can: it is a chip on
   // the leverage row, so it changes no height anywhere.
   const hasNotice = maxAiLive && check.warnings.length > 0;
-  // TAKE PROFIT / STOP LOSS. `draft` holds each only while its row is on the
-  // ticket, and it is what trade() sends; the rows show the same two
-  // numbers. A level on the wrong side of the entry is drawn as invalid and
+  // TAKE PROFIT / STOP LOSS. `draft` holds each only while it applies (its
+  // row is on the ticket), and it is what trade() sends; the rows show the
+  // same two numbers. A level on the wrong side of the entry is drawn as invalid and
   // nothing more: the server is what refuses it, and the button is not gated.
   const tpOn = tpApplies(ticket);
   const slOn = slApplies(ticket);
@@ -1249,15 +1263,17 @@ export function PerpsTicket({
           it. `relative`: the high-risk notice's panel is placed against this
           row and opens over the fields above it, never over the action
           button or a chip. A non-subscriber, and Max AI off, get no notice.
-          Each Add button is here only until its level is added: the level's
-          own row, under this one, then carries the cross that removes it. */}
+          Each Add button is on a MARKET ticket only, and only until its level
+          is added: the level's own row, under this one, then carries the
+          cross that takes it off again. A Limit ticket has both rows always
+          and neither button. */}
       <div className={cn(GROUP, "relative flex h-6 items-center justify-between gap-2")}>
         <div className="flex min-w-0 items-center gap-2">
           <LeverageSlider coin={market.coin} maxLeverage={market.maxLeverage} testnet={sliderTestnet} />
           {hasNotice && <NoticeChip result={check} compact={!tpOn && !slOn} />}
         </div>
         <div className="flex shrink-0 items-center gap-3.5">
-          {!tpOn && (
+          {ticket.type === "market" && !tpOn && (
             <button
               type="button"
               data-add-level="tp"
@@ -1268,7 +1284,7 @@ export function PerpsTicket({
               Add TP
             </button>
           )}
-          {!slOn && (
+          {ticket.type === "market" && !slOn && (
             <button
               type="button"
               data-add-level="sl"
@@ -1290,7 +1306,8 @@ export function PerpsTicket({
           invalid={tpInvalid}
           round={roundLevel}
           onChange={(v) => set({ target: v })}
-          onRemove={() => set({ tp: false, target: "" })}
+          // Taking the row off keeps what was typed, as closing the pill did.
+          onRemove={ticket.type === "market" ? () => set({ tp: false }) : undefined}
         />
       )}
       {slOn && (
@@ -1302,7 +1319,7 @@ export function PerpsTicket({
           invalid={slInvalid}
           round={roundLevel}
           onChange={(v) => set({ stop: v })}
-          onRemove={() => set({ sl: false, stop: "" })}
+          onRemove={ticket.type === "market" ? () => set({ sl: false }) : undefined}
         />
       )}
 
