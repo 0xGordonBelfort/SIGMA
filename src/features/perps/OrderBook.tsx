@@ -93,12 +93,16 @@ const withTotals = (levels: readonly BookLevel[]): Row[] => {
   });
 };
 
-/** What the hover card shows, and where: beside the row under the pointer. */
+/** Which level the hover card is for, and where it is drawn: beside the row
+ *  under the pointer. Only the level is kept, never its figures: the card
+ *  reads them from the live book each time it is drawn, and is not drawn at
+ *  all once that level has left the book (a level that goes away under a
+ *  resting pointer sends no "left" event). */
 interface Tip {
+  side: "bid" | "ask";
+  px: number;
   x: number;
   y: number;
-  sizeUsd: number;
-  totalUsd: number;
 }
 
 /** One side's levels, best price first in `rows`. `reverse`: drawn from the
@@ -129,7 +133,7 @@ function Side({
           data-book-level={side}
           onMouseEnter={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
-            onTip({ x: r.right + 8, y: r.top + r.height / 2, sizeUsd: l.px * l.sz, totalUsd: l.px * l.total });
+            onTip({ side, px: l.px, x: r.right + 8, y: r.top + r.height / 2 });
           }}
           onMouseLeave={() => onTip(null)}
           className={cn(ROW, COLS, "hover:bg-white/[0.05]")}
@@ -164,7 +168,7 @@ function HalfSide({ rows, side, max, onTip }: { rows: Row[]; side: "bid" | "ask"
           onMouseEnter={(e) => {
             const r = e.currentTarget.closest("[data-book-body]")?.getBoundingClientRect() ?? e.currentTarget.getBoundingClientRect();
             const row = e.currentTarget.getBoundingClientRect();
-            onTip({ x: r.right + 8, y: row.top + row.height / 2, sizeUsd: l.px * l.sz, totalUsd: l.px * l.total });
+            onTip({ side, px: l.px, x: r.right + 8, y: row.top + row.height / 2 });
           }}
           onMouseLeave={() => onTip(null)}
           className={cn(ROW, "flex items-center justify-between gap-1 hover:bg-white/[0.05]", side === "ask" && "flex-row-reverse")}
@@ -208,8 +212,8 @@ export function OrderBook({
 }) {
   const [layout, setLayout] = useState<Layout>("both");
   const [tip, setTip] = useState<Tip | null>(null);
-  // The card goes when the book's column scrolls or the market changes under
-  // a resting pointer: it is placed once, from the row it was opened on.
+  // The card goes when the market or the layout changes under a resting
+  // pointer: it is placed once, from the row it was opened on.
   useEffect(() => setTip(null), [coin, layout]);
 
   const asks = book ? withTotals(book.asks) : [];
@@ -224,6 +228,8 @@ export function OrderBook({
   // twice: it stays on Size.
   const totalHead = unit && unit.length < 5 ? `Total (${unit})` : "Total";
   const empty = book !== null && asks.length === 0 && bids.length === 0;
+  // The hovered level as the book has it NOW (see Tip).
+  const tipLevel = tip ? ((tip.side === "ask" ? asks : bids).find((l) => l.px === tip.px) ?? null) : null;
 
   return (
     <div data-order-book className={cn("flex min-w-0 flex-col", className)}>
@@ -286,7 +292,7 @@ export function OrderBook({
       )}
       {/* The levels. A zero basis and no floor, clipped: its height is what
           the column leaves and its content never sets it. */}
-      <div data-book-body className="mt-0.5 flex min-h-0 flex-[1_1_0px] flex-col overflow-hidden">
+      <div data-book-body onMouseLeave={() => setTip(null)} className="mt-0.5 flex min-h-0 flex-[1_1_0px] flex-col overflow-hidden">
         {!book ? (
           // The loaded book's own structure, so nothing changes size when
           // the book arrives.
@@ -316,6 +322,7 @@ export function OrderBook({
         )}
       </div>
       {tip &&
+        tipLevel &&
         createPortal(
           <div
             role="tooltip"
@@ -324,9 +331,9 @@ export function OrderBook({
             className="pointer-events-none fixed z-50 grid -translate-y-1/2 grid-cols-[auto_auto] gap-x-3 gap-y-0.5 whitespace-nowrap rounded-lg border border-[#2c322c] bg-[#1e221e] px-[9px] py-1.5 text-[12px] leading-[17px] text-[#8b938b] shadow-[0_8px_24px_rgba(0,0,0,0.5)]"
           >
             <span>Size</span>
-            <b className="text-right font-bold tabular-nums text-white">{usd0(tip.sizeUsd)}</b>
+            <b className="text-right font-bold tabular-nums text-white">{usd0(tipLevel.px * tipLevel.sz)}</b>
             <span>Total</span>
-            <b className="text-right font-bold tabular-nums text-white">{usd0(tip.totalUsd)}</b>
+            <b className="text-right font-bold tabular-nums text-white">{usd0(tipLevel.px * tipLevel.total)}</b>
           </div>,
           document.body
         )}
