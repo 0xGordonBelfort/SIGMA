@@ -54,9 +54,20 @@
 // removed from this tab (founder, 2026-11-21). Its
 // surfaces are the SAME house two-tone ones as the first two columns (a warm
 // charcoal was tried and reverted; columnTheme.ts).
-// THE TIMEFRAME ROW ends with LIVE, after 1W: one-minute candles with the
-// chart in its live mode. Everything keyed on the candle interval (pattern
-// detection, the analysis levels) treats LIVE as 1m.
+// THE TIMEFRAME is a box in the chart's corner row, right after the chart
+// tools (founder, 2026-12-06; ChartTimeframeBox.tsx): its menu lists the
+// venue's seven intervals and ends with LIVE, and the chart opens on 5m. The
+// row of buttons it replaced sat under the chart; without it the chart runs
+// down to the foot of its card, the time axis its last strip. LIVE is
+// one-minute candles with the chart in its live mode. Everything keyed on
+// the candle interval (pattern detection, the analysis levels) treats LIVE
+// as 1m.
+// PRICE | FUNDING (founder, 2026-12-06; FundingView.tsx): a switch at the
+// right of the chart's header swaps the chart for the market's funding rate,
+// one green line with a timeframe of its own (1h, 8h, 1d). A pick in the
+// chart's timeframe box moves that timeframe to the one that goes with the
+// candles; a pick in the funding view's own row changes the funding view
+// alone.
 // The live price is mounted ONCE per market, in <LiveFeed> (useLivePrice),
 // and handed to the main chart, to the chart's P&L chip and down to the
 // ticket's analysis: a
@@ -108,7 +119,6 @@ import { MaxAiProvider, useMaxAi } from "@/features/max-ai/core/MaxAiProvider";
 import { detectPatterns } from "@/features/max-ai/core/patterns";
 import { useMacro } from "@/features/max-ai/macro/useMacro";
 import { INTERVAL_MS } from "./hl/client";
-import { Disclaimer } from "@/features/max-ai/core/MaxAiToggle";
 import type { LiqExchange, LiqTotals, MacroFeed } from "@/features/max-ai/core/analysisTypes";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
@@ -147,6 +157,10 @@ import { SIGNALS_OPEN_KEY, SignalsCard } from "./SignalsCard";
 import { AccountMenu } from "./AccountMenu";
 import { POSITIONS_OPEN_KEY, PositionCards, known, signedUsd, usd } from "./PositionCards";
 import { CHART_POSITION_CHIPS_W, ChartPositionChips } from "./ChartPositionChips";
+import { ChartTimeframeBox } from "./ChartTimeframeBox";
+import { CHART_VIEW_SWITCH_W, ChartViewSwitch, FundingView, type ChartViewKind } from "./FundingView";
+import { fundingFrameFor, type FundingFrame } from "./funding";
+import { setPerpsTicker } from "@/components/nav/perpsTicker";
 import { change24hText, headerPnl } from "./headerPnl";
 import { COLUMN_CARD } from "./columnTheme";
 import { MAXAI_SUBSCRIPTION_NOTE_ID, MaxAiChecksLine, MaxAiSections } from "./MaxAiAdvanced";
@@ -156,12 +170,14 @@ import { type Testnet, type TestnetAccount } from "./useTestnet";
 import { useActivePerps } from "./useActivePerps";
 
 const COIN_KEY = "sigma:perps:coin";
-/** The timeframe row: the venue's candle intervals, then LIVE. LIVE is not a
- *  candle interval of its own — it is one-minute candles drawn in the chart's
- *  live mode. */
+/** The timeframe box's menu: the venue's candle intervals, then LIVE. LIVE
+ *  is not a candle interval of its own — it is one-minute candles drawn in
+ *  the chart's live mode. */
 type Timeframe = Interval | "LIVE" | "1M";
 const TIMEFRAMES: readonly Timeframe[] = [...INTERVALS, "LIVE"];
 const LIVE_INTERVAL: Interval = "1m";
+/** The markets whose prices the Terminal's bottom bar carries on this tab. */
+const TICKER_COINS = ["BTC", "ETH", "HYPE", "SOL"] as const;
 /** The chart's own candle window. Never shorter than the score's windows:
  *  when the chart is on the Confidence timeframe or its higher timeframe, its
  *  candles stand in for the score's own feed (useClosedBars trims them to
@@ -623,9 +639,10 @@ function useMiddleColumn() {
  *  moves. Its bottom is 36px over the column's baseline: the header is 44px
  *  tall and the gap above it 12px, so the seam's middle is 50px up and a
  *  28px button spans 36–64px — clear of the header's text line (which starts
- *  32px up) and of the timeframe row (whose bottom is 68px up: the chart
- *  card's 12px padding above the gap), and nowhere near the price axis at the
- *  chart's right edge.
+ *  32px up), and nowhere near the price axis at the chart's right edge. Its
+ *  top 8px lie over the chart card's foot: the card's 4px of padding and the
+ *  last 4px of the time axis, under the axis's labels (the chart is flush to
+ *  the card's foot since 2026-12-06; a timeframe row used to end 68px up).
  *  PRESS: opens the section if it is closed and smoothly scrolls the column
  *  until the cards' bottom meets the column's (never past the Positions
  *  header's top). Nothing else: it is not a trading control, and opening the
@@ -1044,31 +1061,54 @@ export function PerpsTab({
           })),
     [universe, markets]
   );
+  // The bottom bar's four prices on this tab (founder, 2026-12-06): BTC,
+  // ETH, HYPE and SOL, as the list has them. Cleared when the tab unmounts,
+  // and the bar goes back to its own SOL figure.
+  const tickerKey = TICKER_COINS.map((c) => listMarkets.find((m) => m.coin === c)?.markPx ?? "").join(":");
+  useEffect(() => {
+    const marks = tickerKey.split(":").map((v) => (v === "" ? null : Number(v)));
+    setPerpsTicker(TICKER_COINS.map((coin, i) => ({ coin, markPx: marks[i] })));
+  }, [tickerKey]);
+  useEffect(() => () => setPerpsTicker(null), []);
   const [coin, setCoin] = useState<string | null>(null);
   // The selected timeframe is not stored (it never was): a reload starts on
-  // 1h, LIVE included. The month ("1M") is never on the row: the chart is on
-  // it only when the Confidence timeframe's toggle put it there.
-  const [timeframe, setTimeframe] = useState<Timeframe>("1h");
+  // 5m (founder, 2026-12-06; it was 1h), LIVE included. The month ("1M") is
+  // never in the menu: the chart is on it only when the Confidence
+  // timeframe's toggle put it there.
+  const [timeframe, setTimeframe] = useState<Timeframe>("5m");
+  // The chart's view, and the funding view's own timeframe. Neither is
+  // stored. The funding timeframe moves IN TANDEM with the chart's (every
+  // way the chart's timeframe is set goes through `pickTimeframe`), and on
+  // its own from the funding view's row.
+  const [chartView, setChartView] = useState<ChartViewKind>("price");
+  const [fundingFrame, setFundingFrame] = useState<FundingFrame>(fundingFrameFor("5m"));
+  const pickTimeframe = useCallback((t: Timeframe) => {
+    setTimeframe(t);
+    setFundingFrame(fundingFrameFor(t));
+  }, []);
   const liveMode = timeframe === "LIVE";
   // The candle interval everything below is keyed on. LIVE is 1m.
   const interval: CandleInterval = liveMode ? LIVE_INTERVAL : timeframe;
   // THE CONFIDENCE TIMEFRAME (founder, 2026-11-28): the toggles beside the
   // ticket's wheel. It is the MASTER SWITCH: every Max AI signal reads its
   // candles, and picking one moves the chart to it, so the chart and its
-  // overlays show what was scored. The chart's own row below the chart
-  // changes only the chart. Not stored, like the chart's row.
+  // overlays show what was scored. The chart's own timeframe box changes
+  // only the chart. Not stored, like the chart's own.
   const [confidenceTf, setConfidenceTf] = useState<ConfidenceTf>(DEFAULT_CONFIDENCE_TF);
-  const pickConfidenceTf = useCallback((tf: ConfidenceTf) => {
-    setConfidenceTf(tf);
-    setTimeframe(tf);
-  }, []);
+  const pickConfidenceTf = useCallback(
+    (tf: ConfidenceTf) => {
+      setConfidenceTf(tf);
+      pickTimeframe(tf);
+    },
+    [pickTimeframe]
+  );
   const [ticket, setTicket] = useState<TicketFields>(EMPTY_TICKET);
   // The liquidation read lives in TicketStack (one mount per market); what the
   // chart's Liquidations tool draws is that same read, handed up. Tagged with
   // its coin so a switch of market never draws the last coin's clusters.
   const [liquidations, setLiquidations] = useState<(ChartLiquidations & { coin: string }) | null>(null);
   // Between two markets the clusters are withheld, but the range is not a
-  // market's: it is the page's one, so the chart's timeframe pills keep it
+  // market's: it is the page's one, so the chart's range pills keep it
   // (and its setter) while the next market's read arrives.
   const chartLiquidations = useMemo<ChartLiquidations>(
     () =>
@@ -1523,7 +1563,10 @@ export function PerpsTab({
               <section
                 className={cn(
                   CARD,
-                  "flex min-h-[360px] min-w-0 flex-[1_0_360px] flex-col gap-2 p-3",
+                  // 4px under the chart: its time axis is the card's last
+                  // strip (founder, 2026-12-06; a row of timeframe buttons
+                  // used to sit under it).
+                  "flex min-h-[360px] min-w-0 flex-[1_0_360px] flex-col p-3 pb-1",
                   hasPositionsHeader && "lg:min-h-[304px] lg:basis-[304px]"
                 )}
               >
@@ -1540,6 +1583,10 @@ export function PerpsTab({
                     fillUnit={coin ?? undefined}
                     orders={chartOrders}
                     liquidations={chartLiquidations}
+                    // The chart's timeframe, right after the tools (founder,
+                    // 2026-12-06): a 28px box, 4px of gap before it.
+                    cornerLead={<ChartTimeframeBox value={timeframe} options={TIMEFRAMES} onPick={pickTimeframe} />}
+                    cornerLeadWidth={4 + 28}
                     // The P&L, then (only with a position open on this
                     // market) the TP / SL and close chips (founder,
                     // 2026-11-23; ChartPositionChips).
@@ -1576,29 +1623,21 @@ export function PerpsTab({
                           </>
                         ) : undefined
                     }
-                    analysisControls={maxAiSubscribed ? <ConfidenceChartControls coin={coin} /> : undefined}
-                    analysisControlsWidth={maxAiSubscribed ? CONFIDENCE_CHIPS_W : 0}
+                    // The header's right end: the Price | Funding switch
+                    // (for everyone: funding is the venue's figure, not Max
+                    // AI output), then the Max AI controls.
+                    analysisControls={
+                      <div className="flex items-start gap-1">
+                        <ChartViewSwitch view={chartView} onView={setChartView} />
+                        {maxAiSubscribed && <ConfidenceChartControls coin={coin} />}
+                      </div>
+                    }
+                    analysisControlsWidth={CHART_VIEW_SWITCH_W + (maxAiSubscribed ? 4 + CONFIDENCE_CHIPS_W : 0)}
+                    // The funding view is laid over the chart, which stays
+                    // mounted under it.
+                    chartHidden={chartView === "funding"}
                   />
-                </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
-                  <div className="flex items-center gap-0.5" role="group" aria-label="Chart timeframe">
-                    {TIMEFRAMES.map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        aria-pressed={timeframe === t}
-                        onClick={() => setTimeframe(t)}
-                        className={cn(
-                          "rounded px-2 py-0.5 font-semibold uppercase transition",
-                          FOCUS_RING,
-                          timeframe === t ? "bg-[#242824] text-white" : "text-[#8b938b] hover:text-white"
-                        )}
-                      >
-                        {t}
-                      </button>
-                    ))}
-                  </div>
-                  <Disclaimer className="ml-auto" />
+                  {chartView === "funding" && <FundingView coin={coin} frame={fundingFrame} onFrame={setFundingFrame} top={40} />}
                 </div>
               </section>
               {/* The selected market's card follows the live mark this
@@ -1822,8 +1861,10 @@ const chipTone = (pnl: number | null) => (!known(pnl) ? "text-[#8b938b]" : pnl <
 const CHART_PNL_CHIP_W = 204;
 
 /** The P&L on the chart's corner row, right of Liquidations (founder,
- *  2026-11-23): the position on screen when there is one ("PNL"), else the
- *  wallet's total over every open position ("Total PNL"; headerPnl.ts). The
+ *  2026-11-23). It is THE PAIR'S OWN (founder, 2026-12-06): it names the
+ *  market on screen ("BTC PNL") and gives the P&L of the position there, and
+ *  $0.00 on a market with no position; switch the pair and it switches with
+ *  it (headerPnl.ts — it used to fall back to the wallet's total). The
  *  row's own chip shape (the triggers' height, border and backdrop) with the
  *  strip's heaviest figure in it. It follows the tab's single live mark
  *  (handed in — nothing here may open a subscription). signedUsd writes the
@@ -1838,8 +1879,11 @@ function ChartPnlChip({
   coin: string | null;
   liveMark: number | null;
 }) {
-  const { scope, pnl } = headerPnl(account, coin, liveMark);
-  const label = scope === "position" ? "PNL" : "Total PNL";
+  const { open, pnl } = headerPnl(account, coin, liveMark);
+  // The market's ticker as the list writes it ("kPEPE"), then PNL. MICRO
+  // upper-cases the label; the ticker keeps its own case.
+  const ticker = coin ? tickerOf(coin) : "";
+  const label = ticker ? `${ticker} PNL` : "PNL";
   // The label is shown WHOLE or not at all (a cut "P…" reads as broken): on
   // a narrow row it is dropped, before paint, the moment it would be cut; it
   // comes back whenever the room can have grown (the chart stage resized) or
@@ -1874,7 +1918,7 @@ function ChartPnlChip({
       ref={chipRef}
       // Not a live region: it ticks with the price, and a screen reader
       // would be read every tick. Its text is there to read on demand.
-      data-chart-pnl={scope}
+      data-chart-pnl={open ? "position" : "flat"}
       title={`${label} ${signedUsd(pnl)}`}
       // A grid whose label column is minmax(0, max-content): the chip's
       // smallest size is its amount (plus padding), so on a narrow row the
@@ -1887,7 +1931,8 @@ function ChartPnlChip({
     >
       {labelOn && (
         <span ref={labelRef} className={cn(MICRO, "min-w-0 overflow-hidden")}>
-          {label}
+          {ticker && <span className="normal-case">{ticker}</span>}
+          {ticker ? " PNL" : "PNL"}
         </span>
       )}
       <span className={cn("shrink-0 text-[14px] font-extrabold leading-none tabular-nums", chipTone(pnl))}>

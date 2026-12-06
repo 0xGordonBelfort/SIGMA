@@ -1,17 +1,18 @@
-// The header's ONE P&L figure (founder, 2026-11-23): context-aware.
+// The chart's ONE P&L figure: the pair's own (founder, 2026-12-06).
 //
-// With a position open on the market on screen it is THAT position's P&L,
-// following the tab's live mark through the same formula the position cards
-// use (positionPnl). Flat on that market it falls back to the wallet's total:
-// the sum of the venue's own unrealised P&L over every open position — none of
-// which is on this market, so none of them has a live mark here and the
-// venue's figure is the honest one. No positions anywhere is a total of zero.
-// No account known is null ("—"), never a made-up number.
+// It is the P&L of the position on the market on screen, following the tab's
+// live mark through the same formula the position cards use (positionPnl).
+// Flat on that market it is zero: a known figure, and the market's own. Until
+// 2026-12-06 a flat market fell back to the wallet's total over every other
+// position (founder, 2026-11-23), so the figure stayed put when the market
+// changed; now it follows the pair, and another market's P&L is read on that
+// market. No account known, or no market, is null ("—"), never a made-up
+// number.
 import type { TestnetAccount } from "./useTestnet";
 
 export interface HeaderPnl {
-  /** "position": the market on screen. "wallet": every open position. */
-  scope: "position" | "wallet";
+  /** A position is open on the market on screen. */
+  open: boolean;
   /** Signed USD; null when it cannot be known. */
   pnl: number | null;
 }
@@ -23,20 +24,11 @@ export function headerPnl(
   coin: string | null,
   liveMark: number | null
 ): HeaderPnl {
-  if (!account) return { scope: "wallet", pnl: null };
-  const open = account.positions.filter((p) => finite(p.size) && p.size !== 0);
-  const here = coin ? open.find((p) => p.coin === coin) : undefined;
-  if (here) {
-    const live = finite(liveMark) && liveMark > 0 && finite(here.entryPx) ? here.size * (liveMark - here.entryPx) : here.unrealizedPnl;
-    return { scope: "position", pnl: finite(live) ? live : null };
-  }
-  let total = 0;
-  for (const p of open) {
-    // One unreadable figure makes the total unknowable, not smaller.
-    if (!finite(p.unrealizedPnl)) return { scope: "wallet", pnl: null };
-    total += p.unrealizedPnl;
-  }
-  return { scope: "wallet", pnl: total };
+  if (!account || !coin) return { open: false, pnl: null };
+  const here = account.positions.find((p) => p.coin === coin && finite(p.size) && p.size !== 0);
+  if (!here) return { open: false, pnl: 0 };
+  const live = finite(liveMark) && liveMark > 0 && finite(here.entryPx) ? here.size * (liveMark - here.entryPx) : here.unrealizedPnl;
+  return { open: true, pnl: finite(live) ? live : null };
 }
 
 /** The 24h move as the header writes it, dollar move first then percent:

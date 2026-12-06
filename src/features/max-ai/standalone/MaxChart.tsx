@@ -34,6 +34,17 @@
 // transparent, so the grid, the candles and every line are painted over it.
 // The box is measured only while there is something in it.
 //
+// THE PRICE SCALE (`scaleAuto`, `scaleLog`; founder, 2026-12-06): the caller
+// says whether the scale fits the candles in view and whether it is
+// logarithmic, and the library does the rest. A drag on the price axis is the
+// library's own way of setting the scale by hand, and it switches the fit off
+// without telling anyone, so after every press, wheel and double-click on the
+// chart the scale's own setting is read back and a change is reported
+// (`onScaleAuto`). `corner` is chrome laid in the corner where the two axes
+// meet, in a box kept at that corner's size (the price axis's width by the
+// time axis's height); `cornerPanel` is what that chrome opens, laid over
+// the chart just above the corner and never taller than the chart.
+//
 // This file must never: recreate the price chart because a tool or the view
 // was toggled (that would throw away the reader's pan and zoom and the
 // overlay's adapter), fit on a live tick, compute an indicator itself
@@ -43,6 +54,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   CrosshairMode,
   LineStyle,
+  PriceScaleMode,
   createChart,
   type AutoscaleInfo,
   type IChartApi,
@@ -149,7 +161,24 @@ export default function MaxChart({
   view = "candles",
   liveMode = false,
   livePrice,
+  scaleAuto = true,
+  scaleLog = false,
+  onScaleAuto,
+  corner,
+  cornerPanel,
 }: {
+  /** The price scale fits the candles in view. False keeps the prices the
+   *  reader set. */
+  scaleAuto?: boolean;
+  /** The price scale is logarithmic. */
+  scaleLog?: boolean;
+  /** The reader set the scale by hand on the chart itself (a drag on the
+   *  price axis switches the fit off; a double-click there switches it on). */
+  onScaleAuto?: (auto: boolean) => void;
+  /** Laid in the corner where the price axis and the time axis meet. */
+  corner?: React.ReactNode;
+  /** Laid over the chart, right-aligned, its foot just above the corner. */
+  cornerPanel?: React.ReactNode;
   /** Candles, or a line through the closes. */
   view?: ChartView;
   /** The LIVE timeframe is selected: the last point follows `livePrice`. */
@@ -205,6 +234,11 @@ export default function MaxChart({
   const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const onAdapterRef = useRef(onAdapter);
   onAdapterRef.current = onAdapter;
+  const cornerRef = useRef<HTMLDivElement | null>(null);
+  const onScaleAutoRef = useRef(onScaleAuto);
+  onScaleAutoRef.current = onScaleAuto;
+  const scaleAutoRef = useRef(scaleAuto);
+  scaleAutoRef.current = scaleAuto;
   const fitKeyRef = useRef<string | null>(null);
   const includeRef = useRef<number[]>([]);
   includeRef.current = includePrices ?? [];
@@ -946,6 +980,66 @@ export default function MaxChart({
     priceRef.current?.applyOptions({});
   }, [includeKey]);
 
+  // ── The price scale: the caller's setting, and the reader's own hand ─────
+  // Declared after the effect above, which fits the scale again: on mount the
+  // caller's setting is the one that stands.
+  useEffect(() => {
+    charts.current.main?.priceScale("right").applyOptions({
+      autoScale: scaleAuto,
+      mode: scaleLog ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+    });
+  }, [scaleAuto, scaleLog]);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    let frame = 0;
+    // After the library has acted on the event: its own setting, read back.
+    const read = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const main = charts.current.main;
+        if (!main) return;
+        const auto = main.priceScale("right").options().autoScale;
+        if (auto !== scaleAutoRef.current) onScaleAutoRef.current?.(auto);
+      });
+    };
+    el.addEventListener("pointerup", read);
+    el.addEventListener("dblclick", read);
+    el.addEventListener("wheel", read, { passive: true });
+    window.addEventListener("pointerup", read);
+    return () => {
+      cancelAnimationFrame(frame);
+      el.removeEventListener("pointerup", read);
+      el.removeEventListener("dblclick", read);
+      el.removeEventListener("wheel", read);
+      window.removeEventListener("pointerup", read);
+    };
+  }, []);
+
+  // ── The corner's box: the price axis's width by the time axis's height ───
+  const hasCorner = corner != null && showTimeAxis;
+  useEffect(() => {
+    const adapter = adapterRef.current;
+    if (!hasCorner || !adapter) return;
+    const size = () => {
+      const box = cornerRef.current;
+      const { main, rsi: rsiPane } = charts.current;
+      if (!main || !box) return;
+      try {
+        // The time axis is on the bottom-most pane.
+        const axis = rsiPane ?? main;
+        const w = Math.max(main.priceScale("right").width(), axis.priceScale("right").width());
+        box.style.width = `${w}px`;
+        box.style.height = `${axis.timeScale().height() || TIME_AXIS_H}px`;
+      } catch {
+        /* mid-teardown */
+      }
+    };
+    const off = adapter.subscribe(size);
+    size();
+    return off;
+  }, [hasCorner, rsiOn]);
+
   const rsiNow = rsiValues ? lastDefined(rsiValues) : null;
   const axisH = showTimeAxis ? TIME_AXIS_H : 0;
   const PANE_LABEL =
@@ -974,6 +1068,19 @@ export default function MaxChart({
             RSI {RSI_PERIOD}
             <span className="ml-1 text-[#c9d1c9]">{rsiNow == null ? "—" : rsiNow.toFixed(1)}</span>
           </p>
+        </div>
+      )}
+      {/* Where the two axes meet, at the foot of the bottom-most pane. Not
+          clipped by the outer box's overflow: what it opens, it opens upward
+          over the chart, inside the box. */}
+      {hasCorner && (
+        <div ref={cornerRef} data-chart-corner className="absolute bottom-0 right-0 z-20" style={{ width: 0, height: TIME_AXIS_H }}>
+          {corner}
+        </div>
+      )}
+      {hasCorner && cornerPanel != null && (
+        <div className="absolute right-0 top-1 z-30 flex flex-col justify-end" style={{ bottom: TIME_AXIS_H + 4 }}>
+          {cornerPanel}
         </div>
       )}
     </div>

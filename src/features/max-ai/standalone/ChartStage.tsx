@@ -26,6 +26,19 @@
 // pointer events and any popover they drop). `cornerExtraWidth` is how much wider it makes the corner that
 // fill dots and liquidation labels keep out of.
 //
+// With `tools` the chart also has THE PRICE SCALE'S CONTROLS (founder,
+// 2026-12-06; ChartScale.tsx): A, L and a settings wheel in the corner where
+// the two axes meet, and the scale's settings as a panel over the chart. This
+// component owns the two settings and hands them to MaxChart; they are not
+// stored, and a chart that reloads (another market, another timeframe) is
+// fitted afresh. `chartHidden` (with `tools`) keeps the chart mounted but not
+// drawn, for a caller that lays a view of its own over it (Perps: the funding
+// rate): the reader's pan, zoom and scale are there when it comes back.
+//
+// `cornerLead` (with `tools`) is chrome the caller puts right after the tools
+// trigger, before Liquidations (Perps: the timeframe box, founder 2026-12-06).
+// Like the triggers it never shrinks, and the caller owns its menu.
+//
 // While the Liquidations layer is on, the row ENDS with the pin chip (founder,
 // 2026-11-23): the labels are hover-only by default and the pin shows them all
 // (liquidationLabelPin.ts). It belongs to this component, which knows when the
@@ -51,7 +64,7 @@
 // and the controls side by side, the two are drawn smaller by one factor,
 // each from its own corner (the fit), never one over the other. A caller
 // that passes none of the four gets the chart exactly as before.
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle, CandlestickChart, Pin } from "lucide-react";
 import { COPY } from "../copy";
@@ -62,6 +75,7 @@ import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
 import { CHART_TOOL_MIN_BARS, CHART_TOOLS_FOCUS, ChartTools, useChartTools } from "./ChartTools";
 import { ChartFitContext, ChartRowRoomContext } from "./chartRowRoom";
+import { ChartScaleCorner, ChartScalePanel, DEFAULT_CHART_SCALE, type ChartScaleState } from "./ChartScale";
 import { setLiquidationLabelsPinned, useLiquidationLabelsPinned } from "./liquidationLabelPin";
 import { FillDots, type ChartFill, type ChartOrder, type Rect } from "./FillDots";
 import { LiquidationTools } from "./LiquidationTools";
@@ -136,6 +150,8 @@ export function ChartStage({
   orders,
   fillUnit,
   liquidations,
+  cornerLead,
+  cornerLeadWidth = 0,
   cornerExtra,
   cornerExtraWidth = 0,
   detectionOverlay = true,
@@ -143,6 +159,7 @@ export function ChartStage({
   analysisControls,
   analysisControlsWidth = 0,
   chartTop = 0,
+  chartHidden = false,
   children,
 }: {
   /** With `tools`: false leaves the Max AI detection overlay (OverlayLayer)
@@ -164,6 +181,15 @@ export function ChartStage({
    *  chart takes what is left. Once the row is cleared, nothing on the plot
    *  has to keep out of its corner. 0 = the chart fills the stage. */
   chartTop?: number;
+  /** With `tools`: the chart stays mounted but is not drawn (the caller
+   *  has laid a view of its own over it). */
+  chartHidden?: boolean;
+  /** Chrome right after the tools trigger, which never shrinks. Only read
+   *  with `tools`. */
+  cornerLead?: ReactNode;
+  /** The width `cornerLead` adds to the kept-clear corner, gap included,
+   *  until the row has been measured. */
+  cornerLeadWidth?: number;
   /** Chrome at the end of the corner row. Only read with `tools`. */
   cornerExtra?: ReactNode;
   /** The width `cornerExtra` adds to the kept-clear corner, gap included,
@@ -202,6 +228,17 @@ export function ChartStage({
   const { enabled, selected } = useMaxAi();
   const zonePrices = enabled && selected ? selected.zones.flatMap((z) => [z.low, z.high]) : [];
   const toolState = useChartTools(tools);
+  // The price scale's two settings and whether its panel is open. A chart
+  // that is not drawn (loading, empty, failed) comes back fitted.
+  const [scale, setScale] = useState<ChartScaleState>(DEFAULT_CHART_SCALE);
+  const [scaleOpen, setScaleOpen] = useState(false);
+  useEffect(() => {
+    if (state === "ready") return;
+    setScale((s) => (s.auto ? s : { ...s, auto: true }));
+    setScaleOpen(false);
+  }, [state]);
+  const onScaleAuto = useCallback((auto: boolean) => setScale((s) => (s.auto === auto ? s : { ...s, auto })), []);
+  const closeScale = useCallback(() => setScaleOpen(false), []);
   // The corner row's DRAWN width, so the kept-clear corner is what is on
   // screen (a short P&L keeps less clear than a long one, and a row capped by
   // a narrow chart keeps only what it covers). Null until measured: the
@@ -227,7 +264,7 @@ export function ChartStage({
   // — the same design at a smaller size (founder rule, 2026-10-08), never
   // one over the other — each from its own corner. 1 = as designed.
   const [fitK, setFitK] = useState(1);
-  const hasRow = tools && (!!liquidations || !!cornerExtra || !!analysisControls);
+  const hasRow = tools && (!!liquidations || !!cornerLead || !!cornerExtra || !!analysisControls);
   const hasControls = tools && !!analysisControls;
   // A layout effect, measuring once before the browser paints: on mount and
   // on every reload of the chart (each timeframe or market switch), the row
@@ -386,7 +423,7 @@ export function ChartStage({
     // The row holds more than the tools trigger: Liquidations, the analysis
     // controls, the caller's extra, or any of them. Its kept-clear corner
     // grows with what it holds.
-    const extra = (cornerExtra ? cornerExtraWidth : 0) + (pinShown ? PIN_CHIP_W : 0);
+    const extra = (cornerLead ? cornerLeadWidth : 0) + (cornerExtra ? cornerExtraWidth : 0) + (pinShown ? PIN_CHIP_W : 0);
     // The row is 8px in and 28px tall: a chart starting at or below 36px is
     // clear of it, and keeps no corner free.
     const cleared = chartTop >= 36;
@@ -431,6 +468,11 @@ export function ChartStage({
           // without it they would only squeeze the candles.
           includePrices={detectionOverlay ? zonePrices : undefined}
           onAdapter={setAdapter}
+          scaleAuto={scale.auto}
+          scaleLog={scale.log}
+          onScaleAuto={onScaleAuto}
+          corner={<ChartScaleCorner scale={scale} onScale={setScale} open={scaleOpen} onOpen={setScaleOpen} />}
+          cornerPanel={scaleOpen ? <ChartScalePanel scale={scale} onScale={setScale} onClose={closeScale} /> : null}
           underlay={
             clusters ? (
               <LiquidationUnderlay
@@ -460,21 +502,22 @@ export function ChartStage({
     );
     return (
       <>
-        {chartTop > 0 ? (
-          <div className="absolute inset-x-0 bottom-0" style={{ top: chartTop }}>
+        {chartTop > 0 || chartHidden ? (
+          <div className={cn("absolute inset-x-0 bottom-0", chartHidden && "invisible")} style={{ top: chartTop }}>
             {chart}
           </div>
         ) : (
           chart
         )}
-        {/* One row in the corner: the tools extender, then Liquidations to its
-            right, then the caller's extra. The row is only as large as what
+        {/* One row in the corner: the tools extender, the caller's lead (the
+            timeframe box), then Liquidations to its right, then the caller's
+            extra. The row is only as large as what
             it holds; each menu drops from its own trigger. ChartTools pins
             itself when it stands alone, so in the row it is told to stand in
             the flow. The analysis controls sit apart, at the far right. Both
             tell their menus the fit they are drawn at. */}
         <ChartFitContext.Provider value={fitK}>
-        {liquidations || cornerExtra || analysisControls ? (
+        {liquidations || cornerLead || cornerExtra || analysisControls ? (
           // Capped short of the price scale: on a narrow chart the caller's
           // extra gives way (it is the row's only shrinking item; inside it
           // the caller decides what shrinks), never the triggers or the
@@ -485,6 +528,7 @@ export function ChartStage({
             style={{ maxWidth: `calc(100% - ${rowCap}px)`, ...rowFit }}
           >
             <ChartTools barCount={bars.length} className="relative left-0 top-0 z-auto shrink-0" />
+            {cornerLead}
             {liquidations && (
               <LiquidationTools
                 estimated={liquidations.estimated}

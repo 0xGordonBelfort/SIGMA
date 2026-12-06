@@ -314,6 +314,36 @@ export async function fetchCandles(
   return raw.map(candleToBar).filter((b) => Number.isFinite(b.close));
 }
 
+/** One hour of a market's funding: the hour's start in ms, and the rate
+ *  paid for it, as a fraction. */
+export interface FundingHour {
+  time: number;
+  rate: number;
+}
+
+/** A market's funding history between two times, oldest first, from MAINNET
+ *  (read-only public info, no key, no wallet, no user data), like the strip's
+ *  hourly funding figure it charts: the funding view never reads the test
+ *  network's rates. The venue returns at most 500 rows, the oldest from
+ *  `startTime`, so a caller asks for no more than that many hours at once
+ *  (funding.ts). Rows that are not numbers are left out. */
+export async function fetchFundingHistory(
+  coin: string,
+  startTime: number,
+  endTime: number,
+  signal?: AbortSignal
+): Promise<FundingHour[]> {
+  const raw = await info<{ time: number; fundingRate: string }[]>(
+    { type: "fundingHistory", coin, startTime, endTime },
+    signal,
+    HL_MAINNET_INFO_URL
+  );
+  if (!Array.isArray(raw)) throw new Error("HL_FUNDING_SHAPE");
+  return raw
+    .map((r) => ({ time: Number(r.time), rate: Number(r.fundingRate) }))
+    .filter((r) => Number.isFinite(r.time) && r.time > 0 && Number.isFinite(r.rate));
+}
+
 export interface RawBook {
   coin: string;
   levels: [{ px: string; sz: string }[], { px: string; sz: string }[]];
