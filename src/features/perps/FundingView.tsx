@@ -35,6 +35,8 @@ import { CHART_TOOLS_FOCUS } from "@/features/max-ai/standalone/ChartTools";
 import { chartTickMarkFormatter, chartTimeFormatter } from "@/features/max-ai/standalone/chartTime";
 import { FUNDING_FRAMES, fundingApr, fundingPct, type FundingFrame, type FundingPeriod } from "./funding";
 import { useFundingHistory } from "./useFundingHistory";
+import type { ReadoutStore } from "@/features/max-ai/standalone/readoutStore";
+import type { FundingReadout } from "./ChartLegendStrip";
 
 export type ChartViewKind = "price" | "funding";
 
@@ -78,7 +80,12 @@ export function FundingView({
   onFrame,
   top = 0,
   scale = 1,
+  readout,
 }: {
+  /** Where the view writes the period under the pointer (or the latest), for
+   *  the page's token metrics strip. With it the view does not print the
+   *  readout beside its own buttons: the strip is where the mockup has it. */
+  readout?: ReadoutStore<FundingReadout | null>;
   /** The factor the page is drawn at (pageScale.ts; 1 = as designed). The
    *  view is in the chart's stage, which is never zoomed, so its own type
    *  and its row of buttons take the factor here. */
@@ -195,6 +202,16 @@ export function FundingView({
 
   const shown = (hover != null ? periods.find((p) => p.time === hover) : null) ?? periods[periods.length - 1] ?? null;
   const tone = shown && shown.rate < 0 ? "text-[#dd6b76]" : "text-[#4ade80]";
+  // The page's strip reads the same period; nothing once the view is gone.
+  const shownRate = shown ? shown.rate : null;
+  useEffect(() => {
+    if (!readout) return;
+    readout.set(shownRate == null ? null : { rate: shownRate, frame });
+  }, [readout, shownRate, frame]);
+  useEffect(() => {
+    if (!readout) return;
+    return () => readout.set(null);
+  }, [readout]);
 
   return (
     <div data-funding-view={frame} className="absolute inset-x-0 bottom-0 bg-[#151815]" style={{ top }}>
@@ -210,7 +227,7 @@ export function FundingView({
             </button>
           ))}
         </div>
-        {shown && (
+        {shown && !readout && (
           <p className="whitespace-nowrap text-[11px] font-medium tabular-nums text-[#8b938b]">
             Funding <span className={cn("font-semibold", tone)}>{fundingPct(shown.rate)}</span>
             <span className="ml-1.5">APR</span> <span className={cn("font-semibold", tone)}>{fundingPct(fundingApr(shown.rate, frame), 2)}</span>

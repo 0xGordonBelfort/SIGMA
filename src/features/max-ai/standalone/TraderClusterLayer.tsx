@@ -16,6 +16,7 @@ import { useEffect, useReducer } from "react";
 import type { ChartAdapter } from "../types";
 import {
   drawnTraderClusters,
+  spacedTraderClusters,
   TRADER_CLUSTER_RGB,
   TRADER_TAG_H,
   traderClusterInView,
@@ -65,6 +66,15 @@ export function TraderClusterLayer({
   if (drawn.length === 0) return null;
   const width = adapter.plotWidth?.() ?? null;
   const height = adapter.plotHeight?.() ?? null;
+  // Where each one falls on the plot; those off it, and those whose tag
+  // would lie on a larger cluster's, are not drawn.
+  const placed: (TraderCluster & { y: number })[] = [];
+  for (const c of drawn) {
+    const y = adapter.priceToY(c.price);
+    if (traderClusterInView(y, height)) placed.push({ ...c, y });
+  }
+  const shown = spacedTraderClusters(placed);
+  if (shown.length === 0) return null;
 
   return (
     <div
@@ -74,9 +84,8 @@ export function TraderClusterLayer({
       className="pointer-events-none absolute left-0 top-0 z-[4] overflow-hidden"
       style={{ width: width ?? "100%", height: height ?? "100%" }}
     >
-      {drawn.map((c) => {
-        const y = adapter.priceToY(c.price);
-        if (!traderClusterInView(y, height)) return null;
+      {shown.map((c) => {
+        const y = c.y;
         const rgb = TRADER_CLUSTER_RGB[c.kind];
         return (
           <div

@@ -88,6 +88,22 @@ export function traderTagRise(y: number): number {
   return Math.min(TRADER_TAG_RISE, Math.max(0, y));
 }
 
+/** The air kept between two tags. */
+export const TRADER_TAG_GAP = 2;
+
+/** Which clusters are drawn when some would lie on one another: placed at
+ *  their `y`, the cluster with more traders (then the larger) keeps its
+ *  place, and one whose tag would touch a tag already kept is left out, line
+ *  and all, as a cluster off the plot is. Returned top to bottom. */
+export function spacedTraderClusters<T extends { y: number; traders: number; usd: number }>(placed: readonly T[]): T[] {
+  const kept: T[] = [];
+  const byWeight = placed.slice().sort((a, b) => b.traders - a.traders || b.usd - a.usd);
+  for (const c of byWeight) {
+    if (kept.every((k) => Math.abs(k.y - c.y) >= TRADER_TAG_H + TRADER_TAG_GAP)) kept.push(c);
+  }
+  return kept.sort((a, b) => a.y - b.y);
+}
+
 /** Whether a line at `y` is on a plot `height` tall. A line off it is not
  *  drawn, and neither is its tag. */
 export function traderClusterInView(y: number | null, height: number | null): y is number {

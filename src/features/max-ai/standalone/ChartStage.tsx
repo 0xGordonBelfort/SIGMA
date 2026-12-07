@@ -82,6 +82,7 @@ import { LiquidationTools } from "./LiquidationTools";
 import { LiquidationUnderlay, type ChartLiquidations } from "./LiquidationUnderlay";
 import { TraderClusterLayer } from "./TraderClusterLayer";
 import type { ChartTraderClusters } from "./traderClusters";
+import type { ReadoutStore } from "./readoutStore";
 
 /** The chart-tools button's corner (it sits 8px in, 28px tall), which a fill
  *  dot must not slide under. */
@@ -139,6 +140,13 @@ const NO_FILLS: ChartFill[] = [];
 
 const MaxChart = dynamic(() => import("./MaxChart"), { ssr: false });
 
+/** Where the caller's `strip` sits: under the corner row (8px in, 28px tall)
+ *  and 4px of air. */
+export const STRIP_TOP = 40;
+/** What a strip of the mockup's size adds over the chart at full size: its
+ *  16px and the 11px between it and the plot. */
+export const STRIP_ROOM = 27;
+
 export function ChartStage({
   bars,
   state = "ready",
@@ -165,6 +173,8 @@ export function ChartStage({
   chartTop = 0,
   chartHidden = false,
   rightGap = 0,
+  strip,
+  hover,
   scale: pageScale = 1,
   children,
 }: {
@@ -200,6 +210,13 @@ export function ChartStage({
   /** The gap, in px, between the newest candle and the price axis when the
    *  chart is fitted (MaxChart's `rightGap`). Absent: none. */
   rightGap?: number;
+  /** A line of the caller's under the corner row and over the chart (Perps:
+   *  the token metrics strip). Drawn STRIP_TOP down the stage, the full
+   *  width; the caller's `chartTop` leaves it room. */
+  strip?: ReactNode;
+  /** Where the chart writes the candle under the pointer (MaxChart's
+   *  `hover`), for a readout the caller draws. */
+  hover?: ReadoutStore<number | null>;
   /** Chrome right after the tools trigger, which never shrinks. Only read
    *  with `tools`. */
   cornerLead?: ReactNode;
@@ -542,6 +559,7 @@ export function ChartStage({
           scaleInvert={scale.invert}
           scaleCandlesOnly={scale.only}
           rightGap={rightGap}
+          hover={hover}
           onScaleAuto={onScaleAuto}
           corner={<ChartScaleCorner scale={scale} onScale={setScale} open={scaleOpen} onOpen={setScaleOpen} />}
           cornerPanel={scaleOpen ? <ChartScalePanel scale={scale} onScale={setScale} onClose={closeScale} onMore={moreSettings} /> : null}
@@ -561,6 +579,9 @@ export function ChartStage({
                 // With the gap: each side band stops short of the candles
                 // too. Without it a band keeps its own length, as before.
                 candles={rightGap > 0 ? bars : null}
+                // And the side bands are the mockup's strip of thin bars,
+                // where the page has the levels one by one.
+                railLevels={rightGap > 0 ? (liquidations?.rail ?? null) : null}
               />
             ) : null
           }
@@ -593,6 +614,13 @@ export function ChartStage({
             itself when it stands alone, so in the row it is told to stand in
             the flow. The analysis controls sit apart, at the far right. Both
             tell their menus the fit they are drawn at. */}
+        {/* The caller's line under the corner row: 4px under the row's 28px,
+            which is 8px in. Under the row's menus, which drop over it. */}
+        {strip && (
+          <div data-chart-strip className="absolute inset-x-0 z-[9]" style={{ top: STRIP_TOP }}>
+            {strip}
+          </div>
+        )}
         <ChartFitContext.Provider value={drawK}>
         {liquidations || cornerLead || cornerExtra || analysisControls ? (
           // Capped short of the price scale: on a narrow chart the caller's

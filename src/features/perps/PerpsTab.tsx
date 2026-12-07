@@ -162,7 +162,8 @@ import { INTERVAL_MS } from "./hl/client";
 import type { LiqExchange, LiqTotals, MacroFeed } from "@/features/max-ai/core/analysisTypes";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
-import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
+import { ChartStage, STRIP_ROOM as CHART_STRIP_ROOM } from "@/features/max-ai/standalone/ChartStage";
+import { createReadoutStore } from "@/features/max-ai/standalone/readoutStore";
 import { ConfidenceOverlayLayer } from "@/features/max-ai/standalone/ConfidenceOverlay";
 import { ThesisBubblesLayer } from "./ThesisBubblesLayer";
 import { CONFIDENCE_CHIPS_W, ConfidenceChartControls } from "./ChartConfidenceChips";
@@ -180,6 +181,7 @@ import {
 import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets, usePerpUniverse } from "./hooks";
 import { MarketList, type ListMarket } from "./MarketList";
 import { demoTraderClusters } from "./traderClustersDemo";
+import { ChartLegendStrip, type FundingReadout } from "./ChartLegendStrip";
 import type { ChartTraderClusters, TraderCluster } from "@/features/max-ai/standalone/traderClusters";
 import { placeTraderClusters } from "./traderClusterData";
 import { useTraderClusters } from "./useTraderClusters";
@@ -1000,6 +1002,12 @@ export function PerpsTab({
   // The viewer's demo switch (never the build flag): the Holders tab's
   // sample table is drawn only while it is on.
   const demo = useDemoMode();
+  // THE TOKEN METRICS STRIP's two readouts (ChartLegendStrip.tsx): the candle
+  // under the pointer, written by the chart, and the funding period under
+  // it, written by the funding view. Stores, made once: a pointer move
+  // renders the strip and nothing else in this tab.
+  const chartHover = useMemo(() => createReadoutStore<number | null>(null), []);
+  const fundingReadout = useMemo(() => createReadoutStore<FundingReadout | null>(null), []);
   // The test network's market list: the rail, the chart's market and the
   // ticket's size rules. The strip's figures are NOT read from it (mainnet's,
   // see stripPrice), so its staleness has no tag on the strip.
@@ -1353,6 +1361,11 @@ export function PerpsTab({
   // shell's rail and the price strip is the shell's bottom bar; set only
   // while this tab is mounted, so nothing else in the app ever sees it.
   const pageK = usePerpsScale(paneH);
+  // Where the chart starts in its stage: under the toolbar row (8px in, 28px
+  // tall, 4px of air: 40px at every size, as it always was) and then the
+  // token metrics strip, whose 16px and the 11px under it follow the page's
+  // factor (ChartStage's STRIP_ROOM, here CHART_STRIP_ROOM).
+  const chartTop = 40 + Math.round(CHART_STRIP_ROOM * pageK);
   useLayoutEffect(() => {
     const root = document.documentElement;
     if (pageK < 1) root.style.setProperty(PERPS_SCALE_VAR, String(pageK));
@@ -1701,7 +1714,26 @@ export function PerpsTab({
                     // The chart starts under the corner row (8px in, 28px
                     // tall, 4px of air), so the row never covers the top
                     // price label (founder, 2026-11-23). The card is unchanged.
-                    chartTop={40}
+                    chartTop={chartTop}
+                    // THE TOKEN METRICS STRIP (the mockup's `.legend`; founder,
+                    // 2026-12-07: "restore the per-token metrics strip from
+                    // the mockup"), between the toolbar row and the plot.
+                    strip={
+                      coin && market ? (
+                        <ChartLegendStrip
+                          ticker={tickerOf(coin)}
+                          timeframe={timeframe}
+                          bars={bars}
+                          szDecimals={market.szDecimals}
+                          hover={chartHover}
+                          funding={fundingReadout}
+                          fundingFrame={fundingFrame}
+                          view={chartView}
+                          scale={pageK}
+                        />
+                      ) : null
+                    }
+                    hover={chartHover}
                     // THE CONFIDENCE SCORE'S CHART LAYER (founder, 2026-11-28):
                     // once the score has run, its patterns are drawn
                     // here (sweep blocks, head and shoulders, double tops, the
@@ -1737,7 +1769,7 @@ export function PerpsTab({
                     scale={pageK}
                   />
                   {chartView === "funding" && (
-                    <FundingView coin={coin} frame={fundingFrame} onFrame={setFundingFrame} top={40} scale={pageK} />
+                    <FundingView coin={coin} frame={fundingFrame} onFrame={setFundingFrame} top={chartTop} scale={pageK} readout={fundingReadout} />
                   )}
                 </div>
               </section>
@@ -2392,6 +2424,9 @@ function TicketStack({
   // The outside map's time × price grid, placed on the chart's price axis
   // like its clusters; null for Sigma's estimate (bands, as before).
   const liqGrid = chosen.grid;
+  // The side bands' levels, one by one: Sigma's own model's, on this chart's
+  // prices (useLiquidationHeat).
+  const liqRail = heatRead?.estimate?.levels ?? null;
   const liqSource = useMemo(
     () => (liqOutside ? { name: "CoinGlass", url: outsideUrl } : null),
     [liqOutside, outsideUrl]
@@ -2436,8 +2471,9 @@ function TicketStack({
       onExchange: liqOnExchange,
       perExchange: liqPerExchange,
       grid: liqGrid,
+      rail: liqRail,
     });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange, liqGrid]);
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange, liqGrid, liqRail]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise

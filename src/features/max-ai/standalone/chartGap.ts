@@ -13,8 +13,70 @@
 
 /** The fitted chart's gap between its newest candle and the price axis. */
 export const CHART_RIGHT_GAP_PX = 33;
-/** The gap kept between a candle and the side band at its price. */
-export const RAIL_CANDLE_GAP = 6;
+/** The gap kept between a candle and the side band at its price (the
+ *  mockup's). */
+export const RAIL_CANDLE_GAP = 29;
+
+// THE SIDE BANDS, as the perps mockup and Pump.fun draw them (founder,
+// 2026-12-07, with Pump.fun's screenshot: "the thin horizontal bands"): a
+// strip of thin grey bars beside the price axis, one for each row of prices,
+// as long as that row's liquidation levels are large. The mockup's numbers:
+// the strip is 150px wide, a bar is at most 140px, there is a row for every
+// 110th of the plot's height (about 5px) and a bar is a pixel short of its
+// row, in #4b524b.
+export const RAIL_STRIP_W = 150;
+export const RAIL_BAR_MAX = 140;
+export const RAIL_ROWS = 110;
+export const RAIL_COLOR = "#4b524b";
+
+/** One liquidation level: a price and the notional standing there. */
+export interface RailLevel {
+  price: number;
+  usd: number;
+}
+
+/** One row of the strip: which row from the top, what stands in it, and the
+ *  prices of the levels it holds (for the room beside the candles). */
+export interface RailRow {
+  index: number;
+  usd: number;
+  low: number;
+  high: number;
+}
+
+/** The levels gathered into the strip's rows by where the chart draws them:
+ *  a level at y falls in row floor(y / pitch). Levels off the plot are left
+ *  out. Rows in order from the top; none without a level. */
+export function railRows(
+  levels: readonly RailLevel[] | null | undefined,
+  priceToY: (price: number) => number | null,
+  height: number,
+  rows: number = RAIL_ROWS
+): RailRow[] {
+  if (!levels || !(height > 0) || !(rows > 0)) return [];
+  const pitch = height / rows;
+  const by = new Map<number, RailRow>();
+  for (const l of levels) {
+    if (!(l.usd > 0) || !(l.price > 0)) continue;
+    const y = priceToY(l.price);
+    if (y == null || !Number.isFinite(y) || y < 0 || y >= height) continue;
+    const index = Math.floor(y / pitch);
+    const row = by.get(index);
+    if (row) {
+      row.usd += l.usd;
+      row.low = Math.min(row.low, l.price);
+      row.high = Math.max(row.high, l.price);
+    } else by.set(index, { index, usd: l.usd, low: l.price, high: l.price });
+  }
+  return [...by.values()].sort((a, b) => a.index - b.index);
+}
+
+/** A row's bar: as long as the row is large beside the largest in view,
+ *  whole pixels, at most RAIL_BAR_MAX. */
+export function railBarWidth(usd: number, largest: number, max: number = RAIL_BAR_MAX): number {
+  if (!(usd > 0) || !(largest > 0)) return 0;
+  return Math.min(max, Math.floor((max * usd) / largest));
+}
 /** The gap in bars before the plot's width is known. */
 const FALLBACK_BARS = 11;
 

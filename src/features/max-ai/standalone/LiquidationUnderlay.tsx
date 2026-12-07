@@ -61,7 +61,17 @@ import {
   type LiqSizeUnit,
 } from "./liquidationChart";
 import { useLiquidationLabelsPinned } from "./liquidationLabelPin";
-import { halfCandleSlot, railRoom, type RailCandle } from "./chartGap";
+import {
+  halfCandleSlot,
+  RAIL_COLOR,
+  RAIL_ROWS,
+  RAIL_STRIP_W,
+  railBarWidth,
+  railRoom,
+  railRows,
+  type RailCandle,
+  type RailLevel,
+} from "./chartGap";
 
 export { compactUsd, exactUsd } from "./liquidationChart";
 
@@ -96,6 +106,10 @@ export interface ChartLiquidations {
    *  (chooseChartClusters). Set: the layer is drawn as cells across time
    *  instead of full-width bands. Absent/null (Sigma's estimate): bands. */
   grid?: ChartHeatGrid | null;
+  /** The liquidation levels one by one, on the chart's price axis, for the
+   *  side bands: a thin bar for each row of prices (chartGap.ts). Absent or
+   *  null: the side bands are one bar for each band, as they were. */
+  rail?: readonly RailLevel[] | null;
 }
 
 /** The dropdown's "Liquidated" row: both sides for one range, and whose. */
@@ -333,7 +347,12 @@ export function LiquidationUnderlay({
   grid = null,
   layers = EVERY_LAYER,
   candles = null,
+  railLevels = null,
 }: {
+  /** The levels the side bands are drawn from, one by one (ChartLiquidations'
+   *  `rail`). With them the side bands are the mockup's strip of thin bars;
+   *  without, one bar for each band. */
+  railLevels?: readonly RailLevel[] | null;
   adapter: ChartAdapter | null;
   clusters: readonly HeatCluster[] | null;
   /** The chart's candles, oldest first: a side band stops short of the
@@ -409,6 +428,15 @@ export function LiquidationUnderlay({
     candlesRef.current = candles;
     placeRef.current?.();
   }, [candles]);
+  // The side bands' strip: its levels and whether it is on, read by the same
+  // pass for the same reason.
+  const stripOn = showRail && railLevels != null && railLevels.length > 0;
+  const railCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const railRef = useRef<{ levels: readonly RailLevel[] | null; on: boolean }>({ levels: railLevels, on: stripOn });
+  useEffect(() => {
+    railRef.current = { levels: railLevels, on: stripOn };
+    placeRef.current?.();
+  }, [railLevels, stripOn]);
   // Pinned: every placed label shows. Read by the measuring pass through a
   // ref, so a pin press re-applies visibility without re-measuring anything.
   const pinned = useLiquidationLabelsPinned();
@@ -472,6 +500,46 @@ export function LiquidationUnderlay({
       }
       ctx.globalAlpha = 1;
       return true;
+    };
+    // THE SIDE BANDS' STRIP (chartGap.ts): thin grey bars beside the price
+    // axis, a row for every 110th of the plot's height, each as long as its
+    // row's levels are large and never onto a candle. Painted on its own
+    // canvas at the plot's right edge, under the candles like the bands.
+    const paintRail = (width: number, height: number, half: number) => {
+      const canvas = railCanvasRef.current;
+      if (!canvas) return;
+      const { levels, on } = railRef.current;
+      const rows = on ? railRows(levels, (price) => adapter.priceToY(price), height) : [];
+      if (rows.length === 0 || width <= 0 || height <= 0) {
+        canvas.style.display = "none";
+        return;
+      }
+      const strip = Math.min(RAIL_STRIP_W, width);
+      const dpr = window.devicePixelRatio || 1;
+      const cw = Math.max(1, Math.round(strip * dpr));
+      const ch = Math.max(1, Math.round(height * dpr));
+      if (canvas.width !== cw) canvas.width = cw;
+      if (canvas.height !== ch) canvas.height = ch;
+      canvas.style.display = "block";
+      canvas.style.width = `${strip}px`;
+      canvas.style.height = `${height}px`;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, strip, height);
+      ctx.fillStyle = RAIL_COLOR;
+      // Whole pixels, so every bar has a sharp edge and a pixel of air
+      // under it.
+      const pitch = height / RAIL_ROWS;
+      const thick = Math.max(1, Math.round(pitch) - 1);
+      const largest = rows.reduce((m, r) => Math.max(m, r.usd), 0);
+      for (const row of rows) {
+        let w = railBarWidth(row.usd, largest, Math.min(strip - 10, 140));
+        const room = railRoom(candlesRef.current, row.low, row.high, (time) => adapter.timeToX(time), width, half);
+        if (room != null) w = Math.min(w, Math.floor(room));
+        if (w < 1) continue;
+        ctx.fillRect(strip - w, Math.round(row.index * pitch), w, thick);
+      }
     };
     const labelEls = new Map<string, HTMLElement>();
     layer?.querySelectorAll<HTMLElement>("[data-liquidation-label]").forEach((el) => {
@@ -574,6 +642,7 @@ export function LiquidationUnderlay({
       }
       rows = inView.map((v) => ({ id: v.band.id, top: v.top, bottom: v.bottom, size: v.band.usd }));
       showFills(!paintGrid(width, height));
+      paintRail(width, height, half);
 
       // ── Labels, in the same pass ──────────────────────────────────────────
       // Largest first: the larger cluster keeps its place on its band's centre
@@ -856,7 +925,7 @@ export function LiquidationUnderlay({
             )}
             {/* The side band: this level's bar at the plot's right edge. Not
                 a fill: it stays when the cells are painted. */}
-            {showRail && (
+            {showRail && !stripOn && (
               <div
                 data-liquidation-rail
                 className="absolute right-0 top-1/2 max-h-full -translate-y-1/2 rounded-l-[2px]"
@@ -868,6 +937,9 @@ export function LiquidationUnderlay({
       })}
       {/* After the bands: the measuring pass finds band i at children[i]. */}
       {gridMode && <canvas ref={canvasRef} data-liquidation-grid className="absolute left-0 top-0" />}
+      {/* The side bands' strip, at the plot's right edge. After the bands too:
+          the measuring pass paints it. */}
+      <canvas ref={railCanvasRef} data-liquidation-rail-strip className="absolute right-0 top-0" style={{ display: "none" }} />
       {pane &&
         showLevels &&
         createPortal(

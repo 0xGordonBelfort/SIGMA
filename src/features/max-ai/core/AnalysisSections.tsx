@@ -51,7 +51,13 @@ export interface AnalysisInput {
     /** Always Sigma's own testnet estimate, whatever \`heat\` is showing.
      *  Readers that print a dollar figure (the cue card) use this, because
      *  an outside source's map is intensity on real-market prices. */
-    estimate?: { heat: LiquidationHeat | null; state: "loading" | "ready" | "unavailable" };
+    estimate?: {
+      heat: LiquidationHeat | null;
+      state: "loading" | "ready" | "unavailable";
+      /** The model's standing levels one by one, for a chart's side bands
+       *  (perps/useLiquidationHeat.ts). Absent from a caller that has none. */
+      levels?: readonly { price: number; usd: number }[] | null;
+    };
   };
   /** This market's volume against its own average. Omit when not available. */
   volume?: { read: VolumeRead | null; state: "loading" | "ready" | "unavailable" };
