@@ -1,0 +1,307 @@
+// verify-thesis-feed: pins the thesis build that put the accepted designs on
+// beta (founder 2026-12-07: designs 3, 8 and 9 of the thesis review).
+//
+//   §A  the SQL file is additive only, and schema.prisma matches it
+//   §B  POST /api/theses: auth, the post bucket, no reward at posting (R2),
+//       nothing priced from the client
+//   §C  the feed shaper attaches a thesis without ever risking the feed
+//   §D  PostCard draws the row and moves ◆ into the 📣 slot on thesis posts only
+//   §E  the row's pieces: square art, × leverage, the market icon is not a control
+//   §F  Create Thesis (design 3): one search, no default stance, posts to /api/theses
+//   §G  the perps ticket: still one caller of testnet.place; the popup only after a fill
+//   §H  the profile's Call Outs tab never meets a thesis row
+//   §I  the pure helpers (formats, the fill's average and direction, search order)
+//
+// Static checks run on comment-stripped source.
+//   npx tsx scripts/verify-thesis-feed.ts
+
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { stripComments } from "./lib/strip-comments.mjs";
+import {
+  fmtSignedUsd,
+  fmtUsd,
+  leverageLabel,
+  matchRank,
+  MINUS,
+  parseUsdInput,
+  rankResults,
+  stanceFromDir,
+  vwap,
+} from "../src/lib/thesis/math";
+import { THESIS_SUBJECT_PREFIXES, thesisSubjectId, thesisTradeRef } from "../src/lib/thesis/types";
+
+const ROOT = join(__dirname, "..");
+
+let failures = 0;
+let passes = 0;
+function check(name: string, ok: boolean, detail = "") {
+  if (ok) {
+    passes += 1;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failures += 1;
+    console.log(`  ✗ ${name}${detail ? `\n      ${detail}` : ""}`);
+  }
+}
+function section(title: string) {
+  console.log(`\n${title}`);
+}
+function raw(rel: string): string {
+  const abs = join(ROOT, rel);
+  return existsSync(abs) ? readFileSync(abs, "utf8") : "";
+}
+function read(rel: string): string {
+  const src = raw(rel);
+  return src ? stripComments(src, rel) : "";
+}
+function model(schema: string, name: string): string {
+  const at = schema.indexOf(`model ${name} {`);
+  return at < 0 ? "" : schema.slice(at, schema.indexOf("\n}", at));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§A  The SQL is additive only; the schema matches it");
+{
+  const file = raw("prisma/sql/2026-12-07-thesis-posts.sql");
+  const sql = file
+    .split("\n")
+    .filter((l) => !l.trim().startsWith("--"))
+    .join("\n");
+  check("the file exists", file.length > 0);
+  check(
+    "no DROP, TRUNCATE, DELETE FROM, UPDATE … SET, RENAME, ALTER COLUMN or CHECK",
+    !/\bDROP\b/i.test(sql) &&
+      !/\bTRUNCATE\b/i.test(sql) &&
+      !/\bDELETE\s+FROM\b/i.test(sql) &&
+      !/\bUPDATE\s+"?\w+"?\s+SET\b/i.test(sql) &&
+      !/\bRENAME\b/i.test(sql) &&
+      !/\bALTER\s+COLUMN\b/i.test(sql) &&
+      !/\bCHECK\s*\(/i.test(sql)
+  );
+  const adds = (sql.match(/ADD COLUMN/g) ?? []).length;
+  check(
+    "ten ADD COLUMNs on Callout, every one IF NOT EXISTS and nullable",
+    adds === 10 && (sql.match(/ADD COLUMN IF NOT EXISTS/g) ?? []).length === 10 && !/NOT NULL/i.test(sql) && /ALTER TABLE "Callout"/.test(sql)
+  );
+  check(
+    "two unique indexes, both IF NOT EXISTS",
+    (sql.match(/CREATE UNIQUE INDEX IF NOT EXISTS/g) ?? []).length === 2 &&
+      (sql.match(/CREATE (UNIQUE )?INDEX/g) ?? []).length === 2 &&
+      /"Callout_tradeRef_key" ON "Callout"\("tradeRef"\)/.test(sql) &&
+      /"Callout_postId_key" ON "Callout"\("postId"\)/.test(sql)
+  );
+  check(
+    "the post link is guarded and ON DELETE SET NULL (a post's deletion never deletes the thesis row or its rewards)",
+    /IF NOT EXISTS \(SELECT 1 FROM pg_constraint WHERE conname = 'Callout_postId_fkey'\)/.test(sql) &&
+      /FOREIGN KEY \("postId"\) REFERENCES "Post"\("id"\) ON DELETE SET NULL/.test(sql) &&
+      !/CASCADE/i.test(sql)
+  );
+  const schema = raw("prisma/schema.prisma");
+  const callout = model(schema, "Callout");
+  check(
+    "schema: Callout declares the same ten columns",
+    /assetClass\s+String\?/.test(callout) &&
+      /assetChain\s+String\?/.test(callout) &&
+      /assetTicker\s+String\?/.test(callout) &&
+      /assetImageUrl\s+String\?/.test(callout) &&
+      /stance\s+String\?/.test(callout) &&
+      /entryPriceUsd\s+Decimal\?\s+@db\.Decimal\(20, 12\)/.test(callout) &&
+      /targetPriceUsd\s+Decimal\?\s+@db\.Decimal\(20, 12\)/.test(callout) &&
+      /leverage\s+Int\?/.test(callout) &&
+      /tradeRef\s+String\?\s+@unique/.test(callout) &&
+      /postId\s+String\?\s+@unique/.test(callout) &&
+      /@relation\("CalloutPost", fields: \[postId\], references: \[id\], onDelete: SetNull, onUpdate: NoAction\)/.test(callout)
+  );
+  const post = model(schema, "Post");
+  check(
+    "schema: Post gains only the back-relation (no column: every feed read selects all Post scalars)",
+    /thesis\s+Callout\?\s+@relation\("CalloutPost"\)/.test(post) && !/quotedMarketId/.test(post) && !/thesisId/.test(post)
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§B  POST /api/theses");
+{
+  const r = read("src/app/api/theses/route.ts");
+  const body = r.slice(r.indexOf("const Body = z.object("), r.indexOf("function fail("));
+  check("the route exists and requires a signed-in user", r.length > 0 && /await requireUser\(\)/.test(r) && /fail\(401, "UNAUTHORIZED"\)/.test(r));
+  check("the post route's own rate-limit bucket", /rateLimit\(`post:create:\$\{user\.id\}`, SOCIAL_LIMITS\.postCreate\)/.test(r));
+  check("the text is 1–280 characters", /text: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(280\)/.test(body));
+  check(
+    "nothing a figure is made of comes from the client: the fill is an order id only",
+    /fill: z\s*\.object\(\{ venue: z\.literal\("hl-testnet"\), oid: z\.number\(\)\.int\(\)\.positive\(\) \}\)/.test(body) &&
+      !/avgPx|entryUsd|sizeUsd|entryPrice|leverage|positionUsd/.test(body)
+  );
+  check("a fill is re-read on the venue, and Entry comes from it or from the server's own resolver", /await verifyPerpsFill\(user\.id, body\.fill\.oid\)/.test(r) && /entryUsd = fill\.entryUsd;/.test(r) && /entryUsd = asset\.entryUsd;/.test(r));
+  check("the target is capped below the column's limit", /targetPriceUsd: z\.number\(\)\.positive\(\)\.max\(MAX_TARGET_USD\)/.test(body));
+  check(
+    "R2: no reward at posting, no cooldown, stored RESOLVED",
+    !/rewards:/.test(r) && !/calloutReward/i.test(r) && !/CALLOUT_COOLDOWN/.test(r) && /status: "RESOLVED"/.test(r) && /resolvedAt: new Date\(\)/.test(r)
+  );
+  check("the Post and the thesis row are written in one transaction, linked", /prisma\.\$transaction\(async \(tx\) =>/.test(r) && /tx\.post\.create\(/.test(r) && /tx\.callout\.create\(/.test(r) && /postId: post\.id,/.test(r));
+  check("the thesis text lives only in the post body", /quote: null,/.test(r) && /body: body\.text/.test(r));
+  check("one thesis per fill answers 409", /e\.code === "P2002"/.test(r) && /TRADE_ALREADY_POSTED/.test(r));
+  check(
+    "the diamonds it answers are the post's own Diamond Points (CREATE_POST × the multiplier)",
+    /diamonds: POINTS\.CREATE_POST \* multiplier/.test(r) && /getDiamondMultiplier\(authorId\)/.test(r)
+  );
+  check("no demo seam in the route", !/DEMO_MODE/.test(r) && !/FAKE_|fixture/i.test(r));
+  const assets = read("src/lib/thesis/assets.ts");
+  check(
+    "the resolver reads Sigma's own rows; a stock or NFT entry is null, never a guess",
+    /import "server-only"/.test(raw("src/lib/thesis/assets.ts")) &&
+      /status: \{ in: \["LIVE", "GRADUATED"\] \}/.test(assets) &&
+      /ROBINHOOD_NETWORK_FILTER\.OR/.test(assets) &&
+      (assets.match(/entryUsd: null,/g) ?? []).length === 2 &&
+      !/: 0,/.test(assets.replace(/calledAtMarketCapUsd[^\n]*/g, ""))
+  );
+  const fill = read("src/lib/thesis/perpsFill.ts");
+  check(
+    "the fill check runs on the test network, on the author's own account, and refuses a close",
+    /testnetInfo\(\)\.userFills\(\{ user \}\)/.test(fill) && /embeddedEvmAddress\(userId\)/.test(fill) && /FILL_CLOSES_POSITION/.test(fill) && /stanceFromDir\(/.test(fill)
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§C  The feed shaper");
+{
+  const posts = read("src/lib/posts.ts");
+  const shape = read("src/lib/thesis/shape.ts");
+  check("ShapedPost carries `thesis`", /thesis: ShapedThesis \| null;/.test(posts));
+  check(
+    "one batched lookup per page, started beside the other reads, never for a post locked to the viewer",
+    /: thesesForPosts\(rows\.map\(\(p\) => p\.id\)\);/.test(posts) && /const thesisByPost = await thesisLookup;/.test(posts) && /thesis: locked \? null : thesisByPost\.get\(p\.id\) \?\? null,/.test(posts)
+  );
+  check("the quoted-post recursion skips it (an embedded quote never draws a thesis)", /me,\s*demo,\s*\{ theses: false \}\s*\);/.test(posts) && /opts\.theses === false/.test(posts));
+  check(
+    "the lookup never throws (a missing column or a slow venue leaves plain posts)",
+    /catch \(e\) \{[\s\S]*?return new Map\(\);/.test(shape) && /livePerpPositions\(perpAuthors\)\.catch\(\(\) => new Map\(\)\)/.test(shape)
+  );
+  check("only thesis rows, by their post link", /where: \{ postId: \{ in: \[\.\.\.postIds\] \}, assetClass: \{ not: null \} \}/.test(shape));
+  check(
+    "Position and Profit are the venue's own figures for the author's live position on the thesis's side, else none",
+    /held\.long === \(stance === "LONG"\)/.test(shape) && /positionUsd = held\.positionUsd;/.test(shape) && /profitUsd = held\.profitUsd;/.test(shape)
+  );
+  check("Exit is always empty in this pass, and the market icon is blue", /exitUsd: null,/.test(shape) && /market: "none",/.test(shape));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§D  PostCard");
+{
+  const pc = read("src/components/post/PostCard.tsx");
+  check("the thesis row is drawn only on a top-level, non-Q-card post", /const thesisRow: ShapedThesis \| null = !embedded && !isQcard \? post\.thesis \?\? null : null;/.test(pc));
+  check("…under the text, as one scaled block", /\{thesisRow && \(\s*<div className="mt-2">\s*<FitWidth>\s*<ThesisPair thesis=\{thesisRow\} \/>/.test(pc));
+  check(
+    "on a thesis post ◆ takes the 📣 slot and draws no number at zero, never the demo seed",
+    /\{thesisRow \? \(\s*<span\s*ref=\{diamondChipRef\}/.test(pc) &&
+      /\{thesisDiamondCount > 0 && \(/.test(pc) &&
+      /const thesisDiamondCount = \(thesisRow\?\.diamonds \?\? 0\) \+ \(liked \? 1 : 0\);/.test(pc) &&
+      /\{!thesisRow && \(\s*<span\s*ref=\{diamondChipRef\}/.test(pc)
+  );
+  check("every other post keeps the inert 📣", /aria-label="Call"/.test(pc) && /<Megaphone size=\{16\} \/>/.test(pc));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§E  The row's pieces");
+{
+  const b = read("src/components/thesis/ThesisBubble.tsx");
+  check("the bubble is 136 px and the metrics card 44 px, on #151815 with a #232723 hairline", /h-\[136px\]/.test(b) && /h-11/.test(b) && /bg-\[#151815\]/.test(b) && /border-\[#232723\]/.test(b));
+  check("the 5 px gap and the 12 px row", /gap-\[5px\]/.test(b) && /<div className="flex items-center gap-3">/.test(b));
+  check("square art, never a circle", !/rounded-full/.test(b) && !/borderRadius: "50%"/.test(b));
+  check("literal radii (this app's rounded-lg is 5 px): 10 px surfaces, an 8 px market icon", /rounded-\[10px\]/.test(b) && /h-11 w-11 flex-none items-center justify-center rounded-\[8px\]/.test(b) && !/rounded-(sm|md|lg|xl|2xl)\b/.test(b));
+  check("the market icon is an indicator in this pass, not a control", /role="img"/.test(b) && !/<button/.test(b) && /#3e6693/.test(b) && /#1c262c/.test(b) && /#60a5fa/.test(b));
+  check("one scale factor below 592 px, never a breakpoint", /THESIS_ROW_WIDTH = 592/.test(b) && /transform: `scale\(\$\{fit\.k\}\)`/.test(b) && !/\b(sm|md|lg|xl):/.test(b));
+  check("no web-font loader", !/next\/font/.test(raw("src/components/thesis/ThesisBubble.tsx")));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§F  Create Thesis");
+{
+  const m = read("src/components/thesis/CreateThesisModal.tsx");
+  const ctx = read("src/components/thesis/ThesisComposeContext.tsx");
+  check("the modal and its context exist", m.length > 0 && ctx.length > 0);
+  check("one search across every class", /Search memes, stocks, NFTs and perps/.test(m) && /role="combobox"/.test(m) && /role="listbox"/.test(m) && /rankResults\(/.test(m));
+  check("it posts to /api/theses, with Post Thesis as its button", /["'`]\/api\/theses["'`]/.test(m) && /Post Thesis/.test(m) && !/\/api\/posts["'`]/.test(m));
+  check("the burst carries the server's figure", /rewardFromHeart\(/.test(m) && /diamonds/.test(m));
+  check("Enter or an arrow never acts on rows ranked for an older query", /query\.trim\(\) !== debounced\) \{\s*e\.preventDefault\(\);\s*setDebounced\(query\.trim\(\)\);/.test(m));
+  check("the picked bubble spans the modal's 598 px column", /const MODAL_COLUMN = 598;/.test(m) && /<FitWidth base=\{MODAL_COLUMN\}>/.test(m));
+  check("Long and Short, never Bullish or Bearish", /Long/.test(m) && /Short/.test(m) && !/Bullish|Bearish/.test(m));
+  check("no web-font loader", !/next\/font/.test(raw("src/components/thesis/CreateThesisModal.tsx")));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§G  The perps ticket");
+{
+  const t = read("src/features/perps/PerpsTicket.tsx");
+  check("trade() is still the only caller of testnet.place", (t.match(/testnet\.place\(/g) ?? []).length === 1);
+  check("the popup opens only after a fill", /openFromFill\(/.test(t) && /status !== "filled"|status === "filled"/.test(t));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§H  The profile's Call Outs tab");
+{
+  const p = read("src/app/(app)/profile/[username]/page.tsx");
+  const at = p.indexOf("prisma.callout.findMany(");
+  const q = at < 0 ? "" : p.slice(at, at + 900);
+  check(
+    "thesis rows stay out by their class prefixes only (an external-token call keyed chain:address stays listed)",
+    /NOT: \{ OR: THESIS_SUBJECT_PREFIXES\.map\(\(p\) => \(\{ subjectId: \{ startsWith: p \} \}\)\) \}/.test(q) && !/contains: ":"/.test(q)
+  );
+  check("its read names its columns, so it never depends on the thesis columns", /select: \{/.test(q) && /subjectId: true/.test(q) && !/assetClass/.test(q));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§I  Pure helpers");
+{
+  check("fmtUsd: grouped dollars, four significant digits under a dollar, — for none", fmtUsd(93190) === "$93,190.00" && fmtUsd(0.5) === "$0.50" && fmtUsd(0.00001234) === "$0.00001234" && fmtUsd(null) === "—" && fmtUsd(Number.NaN) === "—");
+  check("fmtSignedUsd: +$, $0.00 unsigned, U+2212 on a loss", fmtSignedUsd(127) === "+$127.00" && fmtSignedUsd(0) === "$0.00" && fmtSignedUsd(-12.4) === `${MINUS}$12.40` && MINUS === "−" && fmtSignedUsd(null) === "—");
+  check("leverage is written N× (U+00D7), never a plain x", leverageLabel(3) === "3×" && leverageLabel(null) === null && leverageLabel(0) === null);
+  const v = vwap([
+    { px: "100", sz: "1" },
+    { px: "110", sz: "3" },
+  ]);
+  check("vwap: the size-weighted average and the notional", !!v && v.entryUsd === 107.5 && v.sizeUsd === 430 && v.size === 4 && vwap([]) === null);
+  check(
+    "a fill's direction: opens and flips are stances, closes are not",
+    stanceFromDir("Open Long") === "LONG" &&
+      stanceFromDir("Open Short") === "SHORT" &&
+      stanceFromDir("Short > Long") === "LONG" &&
+      stanceFromDir("Long > Short") === "SHORT" &&
+      stanceFromDir("Close Long") === null &&
+      stanceFromDir("Close Short") === null
+  );
+  const rows = [
+    { assetClass: "NFT" as const, ticker: "SPRITES", name: "Sol Sprites" },
+    { assetClass: "MEME" as const, ticker: "$SOAP", name: "Soap" },
+    { assetClass: "STOCK" as const, ticker: "SOFIx", name: "SoFi Technologies" },
+    { assetClass: "PERP" as const, ticker: "SOL-PERP", name: "Solana" },
+    { assetClass: "MEME" as const, ticker: "$GRAIN", name: "Grain" },
+  ];
+  const ranked = rankResults("so", rows).map((r) => r.ticker);
+  check("search: best match first, then Perp, Stock, Meme, NFT; no match left out", JSON.stringify(ranked) === JSON.stringify(["SOL-PERP", "SOFIx", "$SOAP", "SPRITES"]));
+  const memes = Array.from({ length: 10 }, (_, i) => ({ assetClass: "MEME" as const, ticker: `$E2E${i}`, name: `e2e ${i}` }));
+  const mixed = rankResults("e2e", [...memes, { assetClass: "NFT" as const, ticker: "E2EART", name: "e2e art" }]);
+  check("one class never fills the list while another class has a match", mixed.length === 8 && mixed.some((r) => r.assetClass === "NFT"));
+  check("a name matches at a word start, never mid-word", matchRank("so", { ticker: "MSFTX", name: "Microsoft" }) === -1 && matchRank("spr", { ticker: "VKEYS", name: "Sol Sprites" }) === 3 && matchRank("so", { ticker: "RESOLV", name: "Resolv" }) === 3);
+  check(
+    "a pasted contract address finds its row (a mint whole, or a stock's address after its chain)",
+    matchRank("7mTExxAbCdEfGhsigma", { ticker: "$GRAIN", name: "Grain", key: "7mTExxAbCdEfGhsigma" }) === 0 &&
+      matchRank("0xB20000000000000000000078EE7CE2FE4908108C", { ticker: "NVDAc", name: "NVIDIA", key: "base:0xb20000000000000000000078ee7ce2fe4908108c" }) === 0 &&
+      matchRank("xyz", { ticker: "$GRAIN", name: "Grain", key: "xyz" }) === -1
+  );
+  check("a ticker typed part of the way through its suffix still matches", matchRank("sol-pe", { ticker: "SOL-PERP", name: "Solana" }) === 1 && matchRank("sol-perp", { ticker: "SOL-PERP", name: "Solana" }) === 0);
+  check("an exact ticker beats a prefix ($ and -PERP ignored)", matchRank("sol", { ticker: "SOL-PERP", name: "Solana" }) === 0 && matchRank("grain", { ticker: "$GRAIN", name: "Grain" }) === 0 && matchRank("nvda", { ticker: "NVDAx", name: "NVIDIA" }) === 1);
+  check("a typed target: digits, one point, $ and commas allowed; nothing else", parseUsdInput("$100,000") === 100000 && parseUsdInput("0.5") === 0.5 && parseUsdInput("1e5") === null && parseUsdInput("-3") === null && parseUsdInput("") === null);
+  const CHAIN_SLUGS = ["solana", "base", "bsc", "bnb", "ethereum", "hyperevm", "robinhood"];
+  check(
+    "the four thesis prefixes are exactly what thesisSubjectId writes, and none is a chain slug",
+    JSON.stringify([...THESIS_SUBJECT_PREFIXES].sort()) === JSON.stringify(["meme:", "nft:", "perp:", "stock:"]) &&
+      CHAIN_SLUGS.every((c) => !THESIS_SUBJECT_PREFIXES.some((p) => `${c}:0xabc`.startsWith(p)))
+  );
+  check("subject keys are class-prefixed, so no mint reader ever meets one", thesisSubjectId("PERP", "BTC") === "perp:BTC" && thesisSubjectId("MEME", "abc") === "meme:abc" && thesisTradeRef({ venue: "hl-testnet", oid: 7 }) === "hl-testnet:7");
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+console.log(`\n${passes} passed, ${failures} failed`);
+if (failures > 0) process.exit(1);

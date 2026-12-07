@@ -2,6 +2,8 @@
 // PostCard expects. Used by /api/posts, /api/posts/trending, /api/bookmarks,
 // and any server page that renders posts directly.
 import { prisma } from "@/lib/prisma";
+import { thesesForPosts } from "@/lib/thesis/shape";
+import type { ShapedThesis } from "@/lib/thesis/types";
 import type { Prisma } from "@prisma/client";
 import { getBadgesForUsers } from "@/lib/badges";
 // LiveKit participant lookups share the Live page's module-level TTL cache
@@ -332,6 +334,11 @@ export interface ShapedPost {
    *  to the FAKE_SIGMA_LAUNCHES fixtures for fixture mints. PostCard
    *  renders it as a LaunchCueCard "Q-card". */
   quotedLaunch: FakeSigmaLaunch | null;
+  /** The thesis this post carries (Create Thesis): its asset, stance,
+   *  entry, target and the author's live position. Null on every other
+   *  post, on a post locked for this viewer, and whenever the thesis read
+   *  failed (src/lib/thesis/shape.ts never throws). */
+  thesis: ShapedThesis | null;
 }
 
 /**
@@ -352,9 +359,20 @@ export interface ShapedPost {
 export async function shapePosts(
   rows: any[],
   me: { id: string } | null,
-  demo: boolean
+  demo: boolean,
+  /** theses: false skips the thesis lookup (the quoted-post recursion: an
+   *  embedded quote never draws its thesis). */
+  opts: { theses?: boolean } = {}
 ): Promise<ShapedPost[]> {
   if (rows.length === 0) return [];
+
+  // The thesis under each post (Create Thesis): one batched read, started
+  // now so it runs beside the reads below. Never throws; a failure leaves
+  // every post without one.
+  const thesisLookup =
+    opts.theses === false
+      ? Promise.resolve(new Map<string, ShapedThesis>())
+      : thesesForPosts(rows.map((p) => p.id));
 
   // Resolve linked streams
   const streamIds = rows
@@ -547,7 +565,8 @@ export async function shapePosts(
       quotedLaunchMint: null,
     })),
     me,
-    demo
+    demo,
+    { theses: false }
   );
   const quotedById = new Map(shapedQuoted.map((q) => [q.id, q]));
 
@@ -635,6 +654,8 @@ export async function shapePosts(
       /* schema not generated yet — no chips rendered */
     }
   }
+
+  const thesisByPost = await thesisLookup;
 
   return rows.map((p) => {
     const linkedStream = p.streamId ? streamById.get(p.streamId) : null;
@@ -752,6 +773,7 @@ export async function shapePosts(
       quotedLaunch: p.quotedLaunchMint
         ? launchByMint.get(p.quotedLaunchMint) ?? null
         : null,
+      thesis: locked ? null : thesisByPost.get(p.id) ?? null,
     };
   });
 }
