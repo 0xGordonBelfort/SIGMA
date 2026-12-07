@@ -2,6 +2,7 @@
 // no key, no signature. Nothing in this file can place or cancel an order.
 import type { Bar } from "@/features/max-ai/types";
 import { HL_ENDPOINTS, HL_MAINNET_INFO_URL } from "../config";
+import { noteRateLimited } from "./readBudget";
 import { readsFromMainnet } from "./readNetwork";
 
 /** The chart's timeframe row. */
@@ -98,7 +99,11 @@ async function info<T>(
       body: JSON.stringify(body),
       signal: limit ? limit.signal : signal,
     });
-    if (!res.ok) throw new Error(`HL_INFO_${res.status}`);
+    if (!res.ok) {
+      // Refused for rate: the polls to that network stand down (readBudget.ts).
+      if (res.status === 429) noteRateLimited(url === HL_MAINNET_INFO_URL ? "mainnet" : "testnet");
+      throw new Error(`HL_INFO_${res.status}`);
+    }
     return (await res.json()) as T;
   } catch (err) {
     if (timedOut) throw new Error("HL_INFO_TIMEOUT");
@@ -233,7 +238,10 @@ export async function fetchMainnetMarketContext(
     body: JSON.stringify(dex ? { type: "metaAndAssetCtxs", dex } : { type: "metaAndAssetCtxs" }),
     signal,
   });
-  if (!res.ok) throw new Error(`HL_MAINNET_INFO_${res.status}`);
+  if (!res.ok) {
+    if (res.status === 429) noteRateLimited("mainnet");
+    throw new Error(`HL_MAINNET_INFO_${res.status}`);
+  }
   const [meta, ctxs] = (await res.json()) as [RawMeta, RawCtx[]];
   if (!Array.isArray(meta?.universe) || !Array.isArray(ctxs)) throw new Error("HL_MAINNET_INFO_SHAPE");
   const out = new Map<string, MainnetMarketContext>();
