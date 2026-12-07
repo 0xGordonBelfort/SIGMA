@@ -199,6 +199,7 @@ import { SIGNALS_OPEN_KEY, SignalsCard } from "./SignalsCard";
 import { ACCOUNT_OPEN_KEY, AccountCard } from "./AccountMenu";
 import { ActivityTabs } from "./ActivityTabs";
 import { PairLead } from "./PairLead";
+import { PERPS_SCALE_VAR, PERPS_ZOOM, usePerpsScale } from "./pageScale";
 import { known, signedUsd, usd } from "./PositionCards";
 import { CHART_POSITION_CHIPS_W, ChartPositionChips } from "./ChartPositionChips";
 import { ChartTimeframeBox } from "./ChartTimeframeBox";
@@ -1275,9 +1276,23 @@ export function PerpsTab({
   const stripName = (
     <PairLead coin={coin} name={pairRow?.name ?? null} logo={pairRow?.logo ?? null} maxLeverage={market?.maxLeverage ?? null} />
   );
+  // THE PAGE'S ONE SCALE FACTOR (pageScale.ts; founder, 2026-12-06: "Dynamic
+  // scaling across the whole perps page"), as the CSS variable the zoomed
+  // blocks read. On the document's root, because the left column is in the
+  // shell's rail and the price strip is the shell's bottom bar; set only
+  // while this tab is mounted, so nothing else in the app ever sees it.
+  const pageK = usePerpsScale();
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (pageK < 1) root.style.setProperty(PERPS_SCALE_VAR, String(pageK));
+    else root.style.removeProperty(PERPS_SCALE_VAR);
+    return () => {
+      root.style.removeProperty(PERPS_SCALE_VAR);
+    };
+  }, [pageK]);
   // The one factor the strip's row is drawn at, so it is one line at every
-  // width (see the strip).
-  const stripFit = useStripFit();
+  // width (see the strip): the page's, or less where the row needs less.
+  const stripFit = useStripFit(pageK);
   // The mark and the 24h change are MAINNET's (founder, 2026-11-22),
   // read-only, from the same metaAndAssetCtxs reply as the four cells: no
   // extra request. A coin mainnet does not list or a missing field is "—",
@@ -1471,7 +1486,12 @@ export function PerpsTab({
           data-perps-pane
           className={cn(
             "grid min-h-0 flex-1 grid-cols-1 gap-3 max-lg:relative max-lg:overflow-y-auto max-lg:overflow-x-hidden max-lg:[overflow-anchor:none] max-lg:[scrollbar-gutter:stable]",
-            ownLeft ? "lg:grid-cols-[272px_minmax(0,1fr)_328px]" : "lg:grid-cols-[minmax(0,1fr)_328px]"
+            // The side tracks are the page's factor times their design
+            // width (pageScale.ts): the stacks in them are zoomed by it, and
+            // the chart's track takes what they give up.
+            ownLeft
+              ? "lg:grid-cols-[calc(272px*var(--perps-k,1))_minmax(0,1fr)_calc(328px*var(--perps-k,1))]"
+              : "lg:grid-cols-[minmax(0,1fr)_calc(328px*var(--perps-k,1))]"
           )}
         >
           {/* THE TAB'S OWN LEFT COLUMN, where no rail takes it: the rail's
@@ -1487,7 +1507,7 @@ export function PerpsTab({
                 data-perps-column
                 className="relative flex min-w-0 flex-col lg:min-h-0 lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto lg:[overflow-anchor:none] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
               >
-                <div data-perps-stack className="flex min-w-0 flex-col gap-2 lg:w-[272px] lg:flex-[1_0_auto] lg:justify-end">
+                <div data-perps-stack className={cn("flex min-w-0 flex-col gap-2 lg:w-[272px] lg:flex-[1_0_auto] lg:justify-end", PERPS_ZOOM)}>
                   <div ref={setOwnBook} className="flex min-w-0 flex-col lg:min-h-0 lg:flex-[1_1_0px]" />
                   <div ref={setOwnFoot} className="flex min-w-0 shrink-0 flex-col gap-1.5" />
                 </div>
@@ -1617,8 +1637,13 @@ export function PerpsTab({
                     // The funding view is laid over the chart, which stays
                     // mounted under it.
                     chartHidden={chartView === "funding"}
+                    // The chart is never zoomed (pageScale.ts): its type and
+                    // its toolbar row follow the page's factor instead.
+                    scale={pageK}
                   />
-                  {chartView === "funding" && <FundingView coin={coin} frame={fundingFrame} onFrame={setFundingFrame} top={40} />}
+                  {chartView === "funding" && (
+                    <FundingView coin={coin} frame={fundingFrame} onFrame={setFundingFrame} top={40} scale={pageK} />
+                  )}
                 </div>
               </section>
               {/* The selected market's position card follows the live mark
@@ -1701,7 +1726,16 @@ export function PerpsTab({
                   bottom (useHoldPressedStill), so the Account header is
                   still on the baseline and a growing ticket still grows
                   upward. `data-perps-stack` is how that hook finds it. */}
-              <div data-perps-stack className="flex min-w-0 flex-col gap-1.5 max-lg:shrink-0 max-lg:[&>*]:shrink-0 lg:w-[328px] lg:flex-[1_0_auto] lg:justify-end">
+              <div
+                data-perps-stack
+                className={cn(
+                  "flex min-w-0 flex-col gap-1.5 max-lg:shrink-0 max-lg:[&>*]:shrink-0 lg:w-[328px] lg:flex-[1_0_auto] lg:justify-end",
+                  // Drawn at the page's factor (pageScale.ts). The scroller
+                  // around it is not: its scroll offsets and the measured
+                  // boxes the column's hooks compare stay in one space.
+                  PERPS_ZOOM
+                )}
+              >
                 {market ? (
                   // Keyed by market: a switch remounts the ticket (its sending
                   // state and last result line) and the price / liquidation hooks
@@ -1840,12 +1874,15 @@ const STRIP_FIT_MIN = 0.5;
  *  room there is. `leadRef` goes on the lead, whose own width follows the
  *  market's name and price. Both are LAYOUT widths (client / offset), which
  *  the zoom does not change, so the fit cannot feed itself. Under `lg` the
- *  strip is three lines and is never scaled. */
-function useStripFit() {
+ *  strip is three lines and is never scaled.
+ *  THE PAGE'S FACTOR (`pageK`, pageScale.ts) comes first: on a window under
+ *  the design width the strip is drawn at it like everything else, and this
+ *  fit only takes over where the row would still not fit. */
+function useStripFit(pageK: number) {
   // Callback refs held in state: the observer must follow the elements.
   const [box, boxRef] = useState<HTMLDivElement | null>(null);
   const [lead, leadRef] = useState<HTMLDivElement | null>(null);
-  const [fit, setFit] = useState<{ k: number; need: number }>({ k: 1, need: 0 });
+  const [fit, setFit] = useState<{ k: number; room: number }>({ k: 1, room: 0 });
   useLayoutEffect(() => {
     if (!box || !lead) return;
     const wide = window.matchMedia("(min-width: 1024px)");
@@ -1854,7 +1891,7 @@ function useStripFit() {
       const need = lead.offsetWidth + STRIP_LEAD_GAP + STRIP_MIN_ROOM;
       const k =
         wide.matches && room > 0 && need > room ? Math.max(STRIP_FIT_MIN, Math.floor((room / need) * 1000) / 1000) : 1;
-      setFit((f) => (f.k === k && f.need === need ? f : { k, need }));
+      setFit((f) => (f.k === k && f.room === room ? f : { k, room }));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -1866,7 +1903,12 @@ function useStripFit() {
       wide.removeEventListener("change", measure);
     };
   }, [box, lead]);
-  const style: CSSProperties | undefined = fit.k < 1 ? { flex: "none", width: fit.need, zoom: fit.k } : undefined;
+  // The page's own factor (pageScale.ts), or less where the row needs less
+  // to fit. The row is laid out as wide as the room is at that factor: with
+  // the page's factor alone that is more than the row needs, and the cells
+  // take the rest as they would on a wider window.
+  const z = Math.min(fit.k, pageK);
+  const style: CSSProperties | undefined = z < 1 && fit.room > 0 ? { flex: "none", width: fit.room / z, zoom: z } : undefined;
   return { boxRef, leadRef, style };
 }
 

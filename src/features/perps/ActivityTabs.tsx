@@ -41,6 +41,7 @@ import { cn, formatCompactUsd } from "@/features/max-ai/host";
 import { CARD, MICRO } from "@/features/max-ai/tokens";
 import { fmtPrice } from "@/features/max-ai/format";
 import { demoHolders, type DemoHolder } from "./holdersDemo";
+import { PERPS_ZOOM } from "./pageScale";
 import { tickerOf } from "./marketNames";
 import { CloseAllButton, PositionList } from "./PositionCards";
 import { FOCUS_RING } from "./SidebarSection";
@@ -139,7 +140,9 @@ export function ActivityTabs({
       <section
         aria-label="Activity"
         data-activity
-        className={cn(CARD, "flex h-11 min-w-0 shrink-0 items-center justify-between gap-2 pl-3 pr-[22px]")}
+        // Drawn at the page's factor (pageScale.ts), as the panel under it
+        // is; the column that scrolls them is not.
+        className={cn(CARD, "flex h-11 min-w-0 shrink-0 items-center justify-between gap-2 pl-3 pr-[22px]", PERPS_ZOOM)}
       >
         <div
           role="tablist"
@@ -196,7 +199,7 @@ export function ActivityTabs({
             role="tabpanel"
             aria-labelledby={`${baseId}-tab-${tab}`}
             data-activity-body={tab}
-            className={cn(CARD, "min-w-0 px-2.5 py-3")}
+            className={cn(CARD, "min-w-0 px-2.5 py-3", PERPS_ZOOM)}
           >
             {panel}
           </section>

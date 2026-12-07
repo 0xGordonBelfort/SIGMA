@@ -578,10 +578,23 @@ export function LeftSidebar({
     <aside
       className={cn(
         "hidden lg:flex relative flex-col shrink-0 sticky top-0 h-screen bg-ink-900 overflow-hidden",
-        navCollapsed ? "w-[76px] sigma-nav-collapsed" : "w-72"
+        // With the perps column showing the rail is the page's factor times
+        // its 288px (features/perps/pageScale.ts; `--perps-k` is only set
+        // while the Perps tab is mounted, and is 1 without it): the column's
+        // stack is zoomed by the same factor, so it fills the rail exactly.
+        navCollapsed ? "w-[76px] sigma-nav-collapsed" : perpsColumn ? "w-[calc(18rem*var(--perps-rail-k,1))]" : "w-72"
       )}
       aria-label="Primary navigation"
     >
+      {perpsColumn && (
+        // THE RAIL'S OWN FACTOR, for whatever is pinned to the window beside
+        // the rail (TerminalBottomBar and its two panels read it for their
+        // left edge): the page's factor while the perps column is what the
+        // rail shows, and nothing — so 1 — while it shows the Sigma nav or
+        // is collapsed, where the rail keeps its own width whatever the
+        // Perps page is drawn at.
+        <style dangerouslySetInnerHTML={{ __html: ":root{--perps-rail-k:var(--perps-k,1)}" }} />
+      )}
       {navCollapsed && (
         // Collapsed-mode label/badge suppression, scoped by the root class.
         // Targeting span.flex-1 (every nav row's label) + its trailing
@@ -661,7 +674,10 @@ export function LeftSidebar({
             data-perps-column
             className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto [overflow-anchor:none] supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
           >
-            <div data-perps-stack className="flex min-h-0 w-72 flex-[0_0_100%] flex-col px-2 pt-1.5">
+            {/* Drawn at the page's factor (features/perps/pageScale.ts):
+                the stack is zoomed, the scroller and the frame around it are
+                not, so scroll offsets and measured boxes stay in one space. */}
+            <div data-perps-stack className="flex min-h-0 w-72 flex-[0_0_100%] flex-col px-2 pt-1.5 [zoom:var(--perps-k,1)]">
               <div className="flex h-7 shrink-0 justify-end">
                 <button
                   type="button"

@@ -78,6 +78,7 @@ import {
 } from "../core/chartLayers";
 import { ema, last as lastDefined, rsi } from "../core/indicators";
 import { CHART_TOOLS, type ChartToolKey, type ChartView } from "./ChartTools";
+import { chartFontSize } from "./chartFont";
 import { chartTickMarkFormatter, chartTimeFormatter } from "./chartTime";
 
 /** The legacy toggle set (EMA 9 / EMA 21 under the chart). Kept as it was for
@@ -166,7 +167,14 @@ export default function MaxChart({
   onScaleAuto,
   corner,
   cornerPanel,
+  fontScale = 1,
 }: {
+  /** The factor the caller's page is drawn at (ChartStage's `scale`; 1 = as
+   *  designed). The chart is never zoomed, so its own type — the price and
+   *  time scales' labels, the crosshair's — is set to this factor of its
+   *  11px here, no smaller than 8px (chartFont.ts). The scales size themselves
+   *  to their type, so the plot takes what they give up. */
+  fontScale?: number;
   /** The price scale fits the candles in view. False keeps the prices the
    *  reader set. */
   scaleAuto?: boolean;
@@ -979,6 +987,16 @@ export default function MaxChart({
     charts.current.main?.priceScale("right").applyOptions({ autoScale: true });
     priceRef.current?.applyOptions({});
   }, [includeKey]);
+
+  // ── The type's size: the caller's page factor ────────────────────────────
+  // After the charts exist (the effects above), and again whenever the
+  // factor changes or the RSI pane comes or goes: a pane made later starts
+  // at the design size like any other.
+  useEffect(() => {
+    const fontSize = chartFontSize(fontScale);
+    charts.current.main?.applyOptions({ layout: { fontSize } });
+    charts.current.rsi?.applyOptions({ layout: { fontSize } });
+  }, [fontScale, rsiOn]);
 
   // ── The price scale: the caller's setting, and the reader's own hand ─────
   // Declared after the effect above, which fits the scale again: on mount the

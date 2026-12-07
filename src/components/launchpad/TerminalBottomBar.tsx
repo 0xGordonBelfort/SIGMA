@@ -321,6 +321,9 @@ export function TerminalBottomBar({
       <div
         data-terminalbar
         // ── LEFT OFFSET FOLLOWS THE RAIL, NOT A LITERAL ────────────────
+        // The wide rail is 288px times `--perps-rail-k`, which LeftSidebar
+        // sets only while it shows the Perps page's left column on a page
+        // drawn smaller (features/perps/pageScale.ts), and is 1 otherwise.
         // `left-72` (288px) is only right while LeftSidebar is WIDE. At
         // ≤1440 it collapses to w-[76px] and stamps `sigma-nav-collapsed`
         // on itself (LeftSidebar.tsx:378) — AppShell's <main> is a flex
@@ -330,7 +333,7 @@ export function TerminalBottomBar({
         // own state class off <body> with :has() instead of duplicating
         // the breakpoint. Pinning the rail open at ≤1440 drops the class
         // and the 288px offset comes straight back.
-        className="hidden lg:flex fixed bottom-0 left-72 [body:has(.sigma-nav-collapsed)_&]:left-[76px] right-0 z-30 h-6 items-center justify-between gap-4 border-t border-white/[0.06] bg-ink-900/95 px-2.5 text-[11px] text-ink-400 backdrop-blur-md select-none"
+        className="hidden lg:flex fixed bottom-0 left-[calc(18rem*var(--perps-rail-k,1))] [body:has(.sigma-nav-collapsed)_&]:left-[76px] right-0 z-30 h-6 items-center justify-between gap-4 border-t border-white/[0.06] bg-ink-900/95 px-2.5 text-[11px] text-ink-400 backdrop-blur-md select-none"
       >
         {/* LEFT — quick navigation.
             The "● Stable · 75 FPS" pair that used to open this row is GONE
@@ -338,7 +341,11 @@ export function TerminalBottomBar({
             and nothing measured a connection — permanently-visible chrome
             asserting two metrics the app never took. There is no rAF sampler
             here to replace them with, so they are deleted rather than faked. */}
-        <div className="flex min-w-0 items-center gap-0.5">
+        {/* Both clusters are drawn at the Perps page's factor while that tab
+            is mounted (features/perps/pageScale.ts: `--perps-k`, 1 without
+            it). The bar itself keeps its 24px: the Perps pane is fitted to
+            it. */}
+        <div className="flex min-w-0 items-center gap-0.5 [zoom:var(--perps-k,1)]">
           <BarButton icon={<Star size={13} />} label="Watchlist" active={active === "watchlist"} onEnter={() => onIconEnter("watchlist")} onLeave={scheduleClose} onClick={() => onIconClick("watchlist")} />
           <BarButton icon={<Wallet size={13} />} label="Wallets" active={active === "wallets"} onEnter={() => onIconEnter("wallets")} onLeave={scheduleClose} onClick={() => onIconClick("wallets")} />
           <BarButton icon={<BarChart3 size={13} />} label="PnL" active={active === "pnl"} onEnter={() => onIconEnter("pnl")} onLeave={scheduleClose} onClick={() => onIconClick("pnl")} />
@@ -348,7 +355,7 @@ export function TerminalBottomBar({
         </div>
 
         {/* RIGHT — market stats */}
-        <div className="flex shrink-0 items-center gap-3 tabular-nums">
+        <div className="flex shrink-0 items-center gap-3 tabular-nums [zoom:var(--perps-k,1)]">
           {perpsTicks ? (
             perpsTicks.map((t) => (
               <BottomStat
@@ -606,7 +613,7 @@ function BottomDrawer({
         // NO gap; the bottom corners are squared so the join is seamless.
         // 19.5rem = 288 + a 24px cushion; the collapsed rail is 76px, so the
         // same cushion there is 100px (6.25rem). Same :has() hook as the bar.
-        "fixed bottom-6 left-[19.5rem] [body:has(.sigma-nav-collapsed)_&]:left-[6.25rem] z-[200] flex w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900/95 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] backdrop-blur-xl transition-all duration-200 ease-out",
+        "fixed bottom-6 left-[calc(18rem*var(--perps-rail-k,1)+1.5rem)] [body:has(.sigma-nav-collapsed)_&]:left-[6.25rem] z-[200] flex w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900/95 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] backdrop-blur-xl transition-all duration-200 ease-out",
         heightClass,
         shown ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
       )}
@@ -1431,7 +1438,7 @@ function ShareSheet({
           // inner content swaps. The Recent list scrolls within the fixed box.
           // Solid background, NO backdrop-blur (the rest of the screen stays clear).
           // Left offset tracks the rail exactly like the drawer above.
-          "fixed bottom-6 left-[19.5rem] [body:has(.sigma-nav-collapsed)_&]:left-[6.25rem] flex h-[440px] max-h-[80vh] w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] transition-all duration-200 ease-out",
+          "fixed bottom-6 left-[calc(18rem*var(--perps-rail-k,1)+1.5rem)] [body:has(.sigma-nav-collapsed)_&]:left-[6.25rem] flex h-[440px] max-h-[80vh] w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] transition-all duration-200 ease-out",
           shown ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
         )}
       >
