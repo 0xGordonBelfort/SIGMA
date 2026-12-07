@@ -17,10 +17,20 @@
 //   • the search field, and beside it THE LIST PICKER: a dark square with
 //     the icon of the list in use in outline, as the Watchlist button in the
 //     top bar is, the icon turning the chat icon's green (#86efac) under the
-//     pointer (Round 16). Its menu has four lists, each with its icon and a
-//     tick on the one in use: Perps (every perp, by volume), Trending (the
-//     same markets by how far each has moved in 24 hours), Crypto and
+//     pointer (Round 16). Its menu has four lists, each with its icon, the
+//     one in use marked: THE STAR IS THE WATCHLIST, the pairs the reader
+//     saved (founder, 2026-12-07: "The star is not a perps label, it's the
+//     user's personal watchlist"; it read "Perps" until then), then Trending
+//     (every market by how far each has moved in 24 hours), Crypto and
 //     Stocks (each kind alone). It replaces the All / Crypto / Stocks row.
+//     THE MENU OPENS ALONG THE SEARCH ROW, never over the rows under it
+//     (the same insert: "sits in its fixed spot ... never overlapping the
+//     token bubbles below it"): the four lists side by side, from the
+//     picker's own right edge leftward over the search field, the row's
+//     height. It dropped over the list's first three rows until then.
+//     A pair is saved with the star beside its name in the header
+//     (PairLead); the list in use before the reader picks one is their
+//     watchlist once it holds a pair, and Crypto until then.
 //   • the list, in one bubble: the column labels, then FOUR MARKETS AT A
 //     TIME (the mockup's Round 13), each a quarter of the bubble's height.
 //     It scrolls through the rest inside its own height without growing,
@@ -38,7 +48,7 @@
 // A click on a market puts it on the chart. The market on the chart is not
 // marked in the list: the header's pair says which it is.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Bitcoin, ChartColumn, Check, Search, Star, TrendingUp, type LucideIcon } from "lucide-react";
+import { Bitcoin, ChartColumn, Search, Star, TrendingUp, type LucideIcon } from "lucide-react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
 import { fmtPrice } from "@/features/max-ai/format";
 import { marketRowsShown } from "./marketRows";
@@ -52,10 +62,14 @@ import {
   subscribePerpsSidebar,
 } from "@/components/nav/perpsSidebar";
 import {
+  MARKET_LIST_IDS,
+  defaultList,
   filterOfList,
+  listOfKind,
   listView,
   tickerOf,
   trendingOrder,
+  watchlistRows,
   type EmptyLine,
   type MarketFilter,
   type MarketKind,
@@ -64,6 +78,7 @@ import {
   type UniverseState,
 } from "./marketNames";
 import { FOCUS_RING } from "./SidebarSection";
+import { usePerpsWatchlist } from "./perpsWatchlist";
 
 /** One row's figures. The universe's rows carry all of them; the test
  *  network's own list (the fallback while the universe is unavailable) has
@@ -90,16 +105,20 @@ export interface ListMarket {
 function storedChoice<T extends string>(key: string, values: readonly T[], fallback: T) {
   const listeners = new Set<() => void>();
   let made: T | null = null;
+  /** The reader's own choice, or null when they have not made one (or what
+   *  is stored is not one of `values` any more). */
+  const chosen = (): T | null => {
+    if (made !== null) return made;
+    try {
+      const v = window.localStorage.getItem(key);
+      return values.find((x) => x === v) ?? null;
+    } catch {
+      return null;
+    }
+  };
   return {
-    read: (): T => {
-      if (made !== null) return made;
-      try {
-        const v = window.localStorage.getItem(key);
-        return values.find((x) => x === v) ?? fallback;
-      } catch {
-        return fallback;
-      }
-    },
+    chosen,
+    read: (): T => chosen() ?? fallback,
     write: (v: T) => {
       made = v;
       try {
@@ -120,17 +139,19 @@ function storedChoice<T extends string>(key: string, values: readonly T[], fallb
 
 const sortChoice = storedChoice<MarketSort>("sigma:perps:market-sort", ["volume", "marketCap"], "volume");
 // The list in use. Its own key: the row of filter buttons it replaced kept
-// "all" / "crypto" / "stocks" under another, which is not read any more.
-const listChoice = storedChoice<MarketListId>("sigma:perps:market-list:v1", ["perps", "trending", "crypto", "stocks"], "perps");
+// "all" / "crypto" / "stocks" under another, which is not read any more. A
+// stored "perps" (the star's list until 2026-12-07, every perp) is no list
+// now and counts as no choice: it must not become the reader's watchlist.
+const listChoice = storedChoice<MarketListId>("sigma:perps:market-list:v1", MARKET_LIST_IDS, "crypto");
 
 const SORTS: { by: MarketSort; label: string }[] = [
   { by: "volume", label: "Volume" },
   { by: "marketCap", label: "Mkt cap" },
 ];
 
-/** The picker's four lists, each with its icon: Perps carries the star. */
+/** The picker's four lists, each with its icon: the star is the Watchlist. */
 const LISTS: readonly { id: MarketListId; label: string; Icon: LucideIcon }[] = [
-  { id: "perps", label: "Perps", Icon: Star },
+  { id: "watchlist", label: "Watchlist", Icon: Star },
   { id: "trending", label: "Trending", Icon: TrendingUp },
   { id: "crypto", label: "Crypto", Icon: Bitcoin },
   { id: "stocks", label: "Stocks", Icon: ChartColumn },
@@ -153,7 +174,8 @@ function emptyText(line: EmptyLine, filter: MarketFilter): string {
   }
 }
 
-/** PerpsTab's "Try again" link, here turning the list to Perps for a search. */
+/** PerpsTab's "Try again" link, here turning the list to Trending (every
+ *  market) for a search. */
 const LINK = cn("text-[11px] font-bold text-green-300 hover:text-green-200", FOCUS_RING);
 const plural = (n: number) => (n === 1 ? "match" : "matches");
 
@@ -244,34 +266,42 @@ function ListPicker({ value, onPick }: { value: MarketListId; onPick: (list: Mar
         <current.Icon size={14} aria-hidden />
       </button>
       {open && (
+        // ALONG THE SEARCH ROW (see the file's head): laid from the picker's
+        // right edge leftward, the row's own 32px, so it covers the search
+        // field while it is open and never a row of the list under it. No
+        // shadow, which would fall on the list. The list in use is the lit
+        // one, its icon green.
         <div
           id={menuId}
           role="menu"
           aria-label="Market list"
-          className="absolute right-0 top-[calc(100%+6px)] z-20 min-w-[156px] animate-sigma-overlay-in rounded-xl border border-[#2c322c] bg-[#151815] p-1 shadow-[0_18px_48px_-12px_rgba(0,0,0,0.85)]"
+          data-market-list-menu
+          className="absolute right-0 top-0 z-20 flex h-8 animate-sigma-overlay-in items-center gap-0.5 rounded-lg border border-[#2c322c] bg-[#151815] p-0.5"
         >
-          {LISTS.map((l) => (
-            <button
-              key={l.id}
-              type="button"
-              role="menuitemradio"
-              aria-checked={l.id === value}
-              onClick={() => {
-                onPick(l.id);
-                setOpen(false);
-              }}
-              className={cn(
-                "flex h-8 w-full items-center justify-between gap-3 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-semibold text-[#c9d1c9] hover:bg-[#1e221e] hover:text-white",
-                FOCUS_RING
-              )}
-            >
-              <span className="flex items-center gap-2">
-                <l.Icon size={14} aria-hidden className="shrink-0" />
+          {LISTS.map((l) => {
+            const on = l.id === value;
+            return (
+              <button
+                key={l.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={on}
+                data-market-list={l.id}
+                onClick={() => {
+                  onPick(l.id);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "flex h-full items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 text-[11px] font-semibold transition-colors duration-150",
+                  on ? "bg-[#1e221e] text-white" : "text-[#c9d1c9] hover:bg-[#1e221e] hover:text-white",
+                  FOCUS_RING
+                )}
+              >
+                <l.Icon size={13} aria-hidden className={cn("shrink-0", on && "text-[#4ade80]")} />
                 {l.label}
-              </span>
-              <Check size={14} aria-hidden className={cn("shrink-0 text-[#4ade80]", l.id !== value && "invisible")} />
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
@@ -297,7 +327,11 @@ export function MarketList({
 }) {
   const sidebar = useSyncExternalStore(subscribePerpsSidebar, getPerpsSidebar, getPerpsSidebarServer);
   const q = sidebar.query;
-  const list = useSyncExternalStore(listChoice.subscribe, listChoice.read, () => "perps" as MarketListId);
+  // The list in use: the reader's pick, or, before they have made one, their
+  // watchlist once it holds a pair and Crypto until then (defaultList).
+  const saved = usePerpsWatchlist();
+  const picked = useSyncExternalStore(listChoice.subscribe, listChoice.chosen, () => null);
+  const list: MarketListId = picked ?? defaultList(saved);
   const filter: MarketFilter = filterOfList(list);
   const chosen = useSyncExternalStore(sortChoice.subscribe, sortChoice.read, () => "volume" as MarketSort);
   const view = useMemo(
@@ -305,12 +339,19 @@ export function MarketList({
     [markets, filter, q, chosen, hasCaps, universeState]
   );
   const { by } = view;
-  // TRENDING is Perps in another order: by the size of the 24-hour move. A
-  // search keeps its own order (best match first).
-  const rows = useMemo(
-    () => (list === "trending" && !view.hasQuery ? trendingOrder(view.rows) : view.rows),
-    [list, view.rows, view.hasQuery]
-  );
+  // THE WATCHLIST is the pairs the reader saved, out of every market;
+  // TRENDING is every market in another order, by the size of the 24-hour
+  // move. A search keeps its own rows and order (every match, best first):
+  // from the watchlist it runs over every market, which is how a pair to
+  // save is found.
+  const rows = useMemo(() => {
+    if (view.hasQuery) return view.rows;
+    if (list === "watchlist") return watchlistRows(view.rows, saved);
+    return list === "trending" ? trendingOrder(view.rows) : view.rows;
+  }, [list, view.rows, view.hasQuery, saved]);
+  // The watchlist with nothing to show, and no other line saying why: the
+  // reader has saved no pair, or none of the saved ones is listed right now.
+  const noSaved = list === "watchlist" && !view.hasQuery && view.empty === null && rows.length === 0;
 
   // A new list starts at the top.
   const scroller = useRef<HTMLDivElement>(null);
@@ -338,12 +379,14 @@ export function MarketList({
   }, []);
 
   // Enter (here or in the top bar): open the best match (listView), then show
-  // the whole list again; a match outside the list in use turns it to Perps
-  // so it is in view. An Enter pressed while the list is still loading, or
+  // the whole list again; a match outside the list in use turns it to the
+  // list that holds it (listOfKind) so it is in view. An Enter pressed while
+  // the list is still loading, or
   // while the universe is still loading and the answer may be in it, stays
   // pending in the store and is acted on once it can be, for the text it was
   // pressed on: typing again or picking a row drops it (perpsSidebar.ts).
   const bestCoin = view.best?.coin ?? null;
+  const bestKind = view.best?.kind ?? null;
   const pending = sidebar.submitted > sidebar.handled;
   useEffect(() => {
     if (!pending) return;
@@ -354,11 +397,11 @@ export function MarketList({
     if (markets.length === 0 || view.waitForList) return;
     markPerpsQueryHandled(sidebar.submitted);
     if (bestCoin) {
-      if (view.bestOutside) listChoice.write("perps");
+      if (view.bestOutside && bestKind) listChoice.write(listOfKind(bestKind));
       onPick(bestCoin);
       setPerpsQuery("");
     }
-  }, [pending, sidebar.submitted, bestCoin, view.bestOutside, view.hasQuery, view.waitForList, markets.length, onPick]);
+  }, [pending, sidebar.submitted, bestCoin, bestKind, view.bestOutside, view.hasQuery, view.waitForList, markets.length, onPick]);
 
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
@@ -424,10 +467,18 @@ export function MarketList({
             <div className="py-2 text-[12px] text-[#8b938b]">
               <p>{emptyText(view.empty, filter)}</p>
               {view.empty === "noMatchInFilter" && (
-                <button type="button" onClick={() => listChoice.write("perps")} className={cn(LINK, "mt-1.5")}>
-                  {`Show ${view.hidden} ${plural(view.hidden)} in Perps`}
+                <button type="button" onClick={() => listChoice.write("trending")} className={cn(LINK, "mt-1.5")}>
+                  {`Show ${view.hidden} ${plural(view.hidden)} in Trending`}
                 </button>
               )}
+            </div>
+          )}
+          {/* THE WATCHLIST WITH NOTHING IN IT: said, with where a pair is
+              saved. Never a pair the reader did not save. */}
+          {noSaved && (
+            <div data-watchlist-empty className="py-2 text-[12px] text-[#8b938b]">
+              <p>{saved.length === 0 ? "No saved pairs yet." : "None of your saved pairs is listed right now."}</p>
+              {saved.length === 0 && <p className="mt-1.5">Press the star beside a pair&apos;s name to save it.</p>}
             </div>
           )}
           {rows.map((m) => (
@@ -435,8 +486,8 @@ export function MarketList({
           ))}
           {rows.length > 0 && view.hidden > 0 && (
             <div className="snap-start py-2">
-              <button type="button" onClick={() => listChoice.write("perps")} className={LINK}>
-                {`Show ${view.hidden} more ${plural(view.hidden)} in Perps`}
+              <button type="button" onClick={() => listChoice.write("trending")} className={LINK}>
+                {`Show ${view.hidden} more ${plural(view.hidden)} in Trending`}
               </button>
             </div>
           )}
