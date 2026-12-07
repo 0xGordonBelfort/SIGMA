@@ -37,22 +37,15 @@
 // unchanged.
 
 import { notFound } from "next/navigation";
-import { Orbitron } from "next/font/google";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUser } from "@/lib/badges";
 import type { PreviewCurrentUser } from "@/components/liveroom/NewLiveRoomPreview";
-import { LiveSpacesBench } from "./LiveSpacesBench";
-import { BENCH_HOST } from "./benchFixtures";
-
 // Same ticker font the /liveroom-v2-preview route supplies — the top bar's
 // $ticker reads the `--font-ticker` variable, so without it the linked-token
 // view renders in the fallback face.
-const tickerFont = Orbitron({
-  subsets: ["latin"],
-  weight: ["700", "800"],
-  variable: "--font-ticker",
-  display: "swap",
-});
+import { tickerFont } from "@/components/liveroom/tickerFont";
+import { LiveSpacesBench } from "./LiveSpacesBench";
+import { BENCH_HOST } from "./benchFixtures";
 
 export const metadata = {
   title: "Live Spaces — Design, Overlay & Role-Gating Bench",
