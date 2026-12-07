@@ -65,6 +65,9 @@ export interface ChartAdapter {
   timeToX(time: number): number | null;
   /** y pixel of a price inside the overlay box, or null when unknown. */
   priceToY(price: number): number | null;
+  /** The price at a y pixel inside the overlay box: priceToY the other way
+   *  round. Null when unknown. Optional. */
+  yToPrice?(y: number): number | null;
   /** Called whenever the mapping changes (pan, zoom, resize). */
   subscribe(onChange: () => void): () => void;
   /** Width of the plot area in px (excludes the price axis). Optional. */

@@ -11,6 +11,7 @@ export function createLightweightAdapter(
   return {
     timeToX: (time) => chart.timeScale().timeToCoordinate(time as UTCTimestamp),
     priceToY: (price) => getSeries()?.priceToCoordinate(price) ?? null,
+    yToPrice: (y) => getSeries()?.coordinateToPrice(y) ?? null,
     // Not timeScale().width(): that reads 0 when the time axis is hidden, as it
     // is on Sigma's expanded trading view.
     plotWidth: () => {

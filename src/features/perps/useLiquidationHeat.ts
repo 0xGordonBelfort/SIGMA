@@ -631,7 +631,7 @@ function useLiquidationHeatOnNetwork(
   const levels = useMemo<readonly RailLevel[] | null>(() => {
     if (!tiers || !bars) return null;
     const modelled = modelHeatLevels({ bars, range, markPx: snapMark, openInterest: snapOi, maxLeverage, marginTiers: tiers });
-    return modelled ? modelled.levels.filter((l) => l.standing).map((l) => ({ price: l.price, usd: l.usd })) : null;
+    return modelled ? modelled.levels.filter((l) => l.standing).map((l) => ({ price: l.price, usd: l.usd, side: l.side })) : null;
   }, [bars, range, snapMark, snapOi, maxLeverage, tiers]);
 
   // The estimate's own state — unchanged, and now the fallback path.

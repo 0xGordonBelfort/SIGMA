@@ -21,8 +21,14 @@ import {
   RAIL_ROWS,
   RAIL_STRIP_W,
   railBarWidth,
+  railCumulative,
+  railPriceRange,
   railRoom,
+  railRowAt,
+  railRowPrices,
   railRows,
+  railRowSide,
+  railRowUsd,
   rightGapBars,
 } from "./chartGap";
 import { demoTraderClusters } from "../../perps/traderClustersDemo";
@@ -123,13 +129,77 @@ eq(
     550
   ),
   [
-    { index: 0, usd: 15, low: 995.1, high: 997.6 },
-    { index: 1, usd: 7, low: 995, high: 995 },
-    { index: 60, usd: 3, low: 700, high: 700 },
+    { index: 0, usd: 15, low: 995.1, high: 997.6, longUsd: 0, shortUsd: 0 },
+    { index: 1, usd: 7, low: 995, high: 995, longUsd: 0, shortUsd: 0 },
+    { index: 60, usd: 3, low: 700, high: 700, longUsd: 0, shortUsd: 0 },
   ]
 );
 eq("no levels, no height, or a chart with no scale yet: no rows", [railRows(null, yOf, 550), railRows([{ price: 990, usd: 1 }], yOf, 0), railRows([{ price: 990, usd: 1 }], () => null, 550)], [[], [], []]);
 eq("a bar is as long as its row is large beside the largest, in whole pixels", [railBarWidth(100, 100), railBarWidth(50, 100), railBarWidth(33, 100), railBarWidth(0.5, 100), railBarWidth(0, 100), railBarWidth(5, 0)], [140, 70, 46, 0, 0, 0]);
+
+// ── Pointing at a side band ──────────────────────────────────────────────
+// The same plot, 700px wide: the strip is its last 150px. The price is at
+// 900 (row 20): shorts' levels above it, longs' below, one row with both and
+// one level that says no side.
+const sided = railRows(
+  [
+    { price: 990, usd: 40, side: "short" },
+    { price: 950, usd: 30, side: "short" },
+    { price: 948, usd: 5, side: "short" },
+    { price: 898, usd: 3, side: "long" },
+    { price: 897, usd: 9, side: "short" },
+    { price: 850, usd: 20, side: "long" },
+    { price: 800, usd: 60, side: "long" },
+    { price: 700, usd: 10, side: "long" },
+    { price: 600, usd: 8 },
+  ],
+  yOf,
+  550
+);
+const rowAt = (index: number) => sided.find((r) => r.index === index)!;
+eq("each row keeps how much of it is each side's", sided.map((r) => [r.index, r.usd, r.longUsd, r.shortUsd]), [
+  [2, 40, 0, 40],
+  [10, 35, 0, 35],
+  [20, 12, 3, 9],
+  [30, 20, 20, 0],
+  [40, 60, 60, 0],
+  [60, 10, 10, 0],
+  [80, 8, 0, 0],
+]);
+const over = (px: number, py: number, reach?: number) => railRowAt(sided, px, py, 700, 550, 150, RAIL_ROWS, reach)?.index ?? null;
+eq("the band's row is the target across the whole strip, not the bar alone", [over(550, 52), over(625, 50), over(699, 54.9)], [10, 10, 10]);
+eq("left of the strip, on the price axis, above or below the plot: nothing", [over(549, 52), over(700, 52), over(600, -1), over(600, 550)], [null, null, null, null]);
+eq("a row with no level takes the band next to it", [over(600, 47), over(600, 57)], [10, 10]);
+eq("but not one two rows away", [over(600, 44), over(600, 61)], [null, null]);
+eq("with no reach, only the row the pointer is in", [over(600, 52, 0), over(600, 57, 0)], [10, null]);
+const pair = railRows([{ price: 948, usd: 1 }, { price: 938, usd: 1 }], yOf, 550);
+eq("between two bands, the nearer one; the upper one when as near", [railRowAt(pair, 600, 56, 700, 550, 150)?.index, railRowAt(pair, 600, 59, 700, 550, 150)?.index, railRowAt(pair, 600, 57.5, 700, 550, 150)?.index], [10, 12, 10]);
+eq("no strip, no plot: nothing", [railRowAt(sided, 600, 52, 700, 0, 150), railRowAt(sided, 600, 52, 700, 550, 0), railRowAt([], 600, 52, 700, 550, 150)], [null, null, null]);
+
+// What the card says of a band.
+eq("whose levels a row holds: the side with more; none when no level says", [2, 20, 30, 80].map((i) => railRowSide(rowAt(i))), ["short", "short", "long", null]);
+eq("its figure is its side's own; the whole row's when no level says a side", [10, 20, 30, 80].map((i) => railRowUsd(rowAt(i))), [35, 9, 20, 8]);
+eq("cumulative longs: from the price down to the band, the band included", [30, 40, 60].map((i) => railCumulative(sided, rowAt(i), "long")), [23, 83, 93]);
+eq("cumulative shorts: from the price up to the band, the band included", [20, 10, 2].map((i) => railCumulative(sided, rowAt(i), "short")), [9, 44, 84]);
+// An inverted scale draws the prices the other way up: the same totals.
+const inverted = railRows(
+  [
+    { price: 990, usd: 40, side: "short" },
+    { price: 950, usd: 30, side: "short" },
+    { price: 850, usd: 20, side: "long" },
+    { price: 800, usd: 60, side: "long" },
+  ],
+  (price) => price - 500,
+  550
+);
+eq("by price, not by row number: an inverted scale gives the same totals", [railCumulative(inverted, inverted.find((r) => r.low === 800)!, "long"), railCumulative(inverted, inverted.find((r) => r.low === 990)!, "short")], [80, 70]);
+eq("the prices a row covers: what the chart puts at its two edges, low first", railRowPrices(rowAt(10), 550, (py) => 1000 - py), { low: 945, high: 950 });
+eq("the same on an inverted scale", railRowPrices({ index: 10, low: 1, high: 2 }, 550, (py) => 500 + py), { low: 550, high: 555 });
+eq("a chart that cannot say: the prices of the levels the row holds", [railRowPrices(rowAt(10), 550, null), railRowPrices(rowAt(10), 550, () => null), railRowPrices(rowAt(10), 0, (py) => 1000 - py)], [{ low: 948, high: 950 }, { low: 948, high: 950 }, { low: 948, high: 950 }]);
+
+eq("the range as the card prints it: whole dollars from 1,000 up, cents below, four figures under a dollar", [railPriceRange(42_645.2, 42_688.4), railPriceRange(62.381, 62.462), railPriceRange(0.012341, 0.012352)], ["$42,645 – $42,688", "$62.38 – $62.46", "$0.01234 – $0.01235"]);
+eq("a row so thin that both ends would read the same gets two more places", [railPriceRange(48_114.1, 48_114.4), railPriceRange(62.381, 62.384), railPriceRange(0.0123411, 0.0123419)], ["$48,114.10 – $48,114.40", "$62.3810 – $62.3840", "$0.0123411 – $0.0123419"]);
+eq("one price is printed as it is, twice", railPriceRange(950, 950), "$950.00 – $950.00");
 
 // ── The demo switch's sample ──────────────────────────────────────────────
 eq("switch off: nothing", demoTraderClusters(false, 47_000), []);

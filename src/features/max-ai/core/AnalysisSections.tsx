@@ -56,7 +56,7 @@ export interface AnalysisInput {
       state: "loading" | "ready" | "unavailable";
       /** The model's standing levels one by one, for a chart's side bands
        *  (perps/useLiquidationHeat.ts). Absent from a caller that has none. */
-      levels?: readonly { price: number; usd: number }[] | null;
+      levels?: readonly { price: number; usd: number; side?: "long" | "short" }[] | null;
     };
   };
   /** This market's volume against its own average. Omit when not available. */

@@ -99,27 +99,44 @@ export type ChartView = (typeof CHART_VIEWS)[number]["key"];
  *              (perps/traderClustersDemo.ts). They are never called Sigma's
  *              traders: they are not Sigma's users.
  *  The flags live in the chart tools' store, as Liquidations' own always
- *  did. What is stored is what the reader switched OFF: with nothing stored
- *  every layer is on. */
+ *  did.
+ *
+ *  WHICH ARE ON WITH NOTHING STORED (`on`; founder, 2026-12-07: "set
+ *  sidebands and liquidation levels as the only two toggles on by default.
+ *  Trader clusters and heat map start off"; all four were on until then).
+ *  A reader's own press still wins either way: a layer they switched off is
+ *  stored in `liquidationLayersOff` and one they switched on in
+ *  `liquidationLayersOn`. A layer in neither list was never pressed and
+ *  takes its default, so a list stored while all four were on by default
+ *  keeps what its reader switched off and starts the other two as above. */
 export const LIQUIDATION_LAYERS = [
   {
     key: "clusters",
     label: "Trader clusters",
     hint: "Dotted lines where this market's most active traders entered, set stops or would be liquidated, with their count and size.",
     needsData: true,
+    on: false,
   },
-  { key: "rail", label: "Side bands", hint: "A bar beside the price scale for each liquidation level. Longer holds more.", needsData: false },
+  {
+    key: "rail",
+    label: "Side bands",
+    hint: "A bar beside the price scale for each liquidation level. Longer holds more.",
+    needsData: false,
+    on: true,
+  },
   {
     key: "levels",
     label: "Liquidation levels",
     hint: "Each level's size and side as you point at it, and a line on the three largest.",
     needsData: false,
+    on: true,
   },
   {
     key: "heat",
     label: "Heat map",
     hint: "Colour under the candles where leveraged positions would be liquidated. Brighter holds more.",
     needsData: false,
+    on: false,
   },
 ] as const;
 export type LiquidationLayerKey = (typeof LIQUIDATION_LAYERS)[number]["key"];
@@ -133,9 +150,14 @@ export interface ChartToolsState {
    *  = switched on, false = switched off. Absent: never chosen, and the
    *  default (on) stands. `tools` always agrees with it. */
   liquidationsChosen?: boolean;
-  /** The Liquidations layers the reader switched off. Absent: none, every
-   *  layer is on. In the menu's order, without repeats. */
+  /** The Liquidations layers the reader switched off. Absent: none. In the
+   *  menu's order, without repeats. */
   liquidationLayersOff?: LiquidationLayerKey[];
+  /** The Liquidations layers the reader switched on. Absent: none. In the
+   *  menu's order, without repeats, and never one that is also switched
+   *  off. A layer in neither list takes its default (LIQUIDATION_LAYERS'
+   *  `on`). */
+  liquidationLayersOn?: LiquidationLayerKey[];
 }
 
 export const CHART_TOOLS_STORAGE_KEY = "sigma:perps:chart-tools:v1";
@@ -173,13 +195,17 @@ export function parseStoredChartTools(raw: string | null | undefined): ChartTool
   const view: ChartView = o.view === "line" ? "line" : DEFAULT_CHART_TOOLS.view;
   const o2 = v as { liquidationsChosen?: unknown };
   const chosen = typeof o2.liquidationsChosen === "boolean" ? o2.liquidationsChosen : undefined;
-  const o3 = v as { liquidationLayersOff?: unknown };
-  const off = Array.isArray(o3.liquidationLayersOff)
-    ? LIQUIDATION_LAYERS.map((l) => l.key).filter((k) => (o3.liquidationLayersOff as unknown[]).includes(k))
-    : [];
+  const o3 = v as { liquidationLayersOff?: unknown; liquidationLayersOn?: unknown };
+  /** A stored list of layers: the known ones, in the menu's order, once. */
+  const layerList = (list: unknown): LiquidationLayerKey[] =>
+    Array.isArray(list) ? LIQUIDATION_LAYERS.map((l) => l.key).filter((k) => list.includes(k)) : [];
+  const off = layerList(o3.liquidationLayersOff);
+  // A layer in both lists (only a hand-edited value can say so) is off.
+  const on = layerList(o3.liquidationLayersOn).filter((k) => !off.includes(k));
   const choice = {
     ...(chosen === undefined ? {} : { liquidationsChosen: chosen }),
     ...(off.length > 0 ? { liquidationLayersOff: off } : {}),
+    ...(on.length > 0 ? { liquidationLayersOn: on } : {}),
   };
   /** The list with Liquidations as chosen, or on with no choice; it is the
    *  first key in the row's order. */
@@ -259,29 +285,48 @@ export function setChartToolsExpanded(expanded: boolean) {
   if (cur.expanded !== expanded) writeState({ ...cur, expanded });
 }
 
-/** Which of the Liquidations layers the reader has on: every one they have
- *  not switched off. A layer that needs data the page did not hand over is
+/** Which of the Liquidations layers are on: the reader's own press where
+ *  they made one (switched off beats switched on), the layer's default
+ *  where they did not. A layer that needs data the page did not hand over is
  *  still not drawn (ChartStage) and its row cannot be pressed (the menu):
  *  that is the page's to say, not the store's. */
 export function liquidationLayers(state: ChartToolsState): Record<LiquidationLayerKey, boolean> {
   const off = new Set<string>(state.liquidationLayersOff ?? []);
+  const on = new Set<string>(state.liquidationLayersOn ?? []);
   const out = {} as Record<LiquidationLayerKey, boolean>;
-  for (const l of LIQUIDATION_LAYERS) out[l.key] = !off.has(l.key);
+  for (const l of LIQUIDATION_LAYERS) out[l.key] = off.has(l.key) ? false : on.has(l.key) ? true : l.on;
   return out;
+}
+
+/** `state` with one Liquidations layer pressed on or off. The press is
+ *  recorded as the reader's own choice, on or off, so a later load keeps it
+ *  against the default, whichever way the default goes. The same state back
+ *  when the layer already is as pressed and already recorded so. Pure. */
+export function withLiquidationLayer(state: ChartToolsState, key: LiquidationLayerKey, on: boolean): ChartToolsState {
+  if (!KNOWN_LAYERS.has(key)) return state;
+  const off = new Set<string>(state.liquidationLayersOff ?? []);
+  const chosenOn = new Set<string>(state.liquidationLayersOn ?? []);
+  if (on ? chosenOn.has(key) && !off.has(key) : off.has(key) && !chosenOn.has(key)) return state;
+  (on ? chosenOn : off).add(key);
+  (on ? off : chosenOn).delete(key);
+  const list = (set: Set<string>) => LIQUIDATION_LAYERS.map((l) => l.key).filter((k) => set.has(k));
+  const { liquidationLayersOff: _off, liquidationLayersOn: _on, ...rest } = state;
+  void _off;
+  void _on;
+  const offList = list(off);
+  const onList = list(chosenOn);
+  return {
+    ...rest,
+    ...(offList.length > 0 ? { liquidationLayersOff: offList } : {}),
+    ...(onList.length > 0 ? { liquidationLayersOn: onList } : {}),
+  };
 }
 
 /** Switches one Liquidations layer on or off; an event handler's call. */
 export function setLiquidationLayer(key: LiquidationLayerKey, on: boolean) {
-  if (!KNOWN_LAYERS.has(key)) return;
   const cur = readState();
-  const off = new Set<string>(cur.liquidationLayersOff ?? []);
-  if (off.has(key) !== on) return;
-  if (on) off.delete(key);
-  else off.add(key);
-  const list = LIQUIDATION_LAYERS.map((l) => l.key).filter((k) => off.has(k));
-  const { liquidationLayersOff: _was, ...rest } = cur;
-  void _was;
-  writeState(list.length > 0 ? { ...rest, liquidationLayersOff: list } : rest);
+  const next = withLiquidationLayer(cur, key, on);
+  if (next !== cur) writeState(next);
 }
 
 export const CHART_TOOLS_FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
