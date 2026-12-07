@@ -49,6 +49,8 @@ jobs:
         run: npm run verify:sigma-filters
       - name: tokenized-stock spot buy
         run: npm run verify:stock-spot-buy
+      - name: thesis posts (Create Thesis, the thesis row, the feed shaper)
+        run: npm run verify:thesis-feed
       # The whole app does not type-check inside Node's default ~2 GB heap.
       - name: type check (app)
         run: npx tsc --noEmit -p tsconfig.json --incremental false

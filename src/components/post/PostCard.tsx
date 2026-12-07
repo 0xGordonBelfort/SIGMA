@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { FitWidth, ThesisPair } from "@/components/thesis/ThesisBubble";
+import type { ShapedThesis } from "@/lib/thesis/types";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
 import { repostFailureMessage } from "@/components/post/repostFailure";
@@ -217,6 +219,9 @@ export interface PostCardData {
    *  CTA in place of content. Counts/engagement stay live. */
   gated?: boolean;
   gate?: { priceUsd: number | null } | null;
+  /** The thesis this post carries (Create Thesis), drawn under its text:
+   *  the bubble, the metrics card and the market icon (designs 8 and 9). */
+  thesis?: ShapedThesis | null;
   /** Fired when the user clicks the quote button — parent owns the compose modal. */
   onQuotePost?: never; // not on data; handled via prop on PostCard
 }
@@ -321,6 +326,10 @@ export const PostCard = memo(function PostCard({
   const quotedLaunch = post.quotedLaunch ?? null;
   const quotedMarket = post.quotedMarket ?? null;
   const isQcard = !embedded && !!(quotedLaunch || quotedMarket);
+  // A thesis post (Create Thesis) draws its thesis row under the text, and
+  // its ◆ takes the 📣 slot in the action row ("diamonds are the social
+  // reward signal now"). Never in an embedded quote, never on a Q-card.
+  const thesisRow: ShapedThesis | null = !embedded && !isQcard ? post.thesis ?? null : null;
 
   // Whole-Q-card click → the token's full-page trading view. Same
   // canonical URL LaunchpadPageLayout itself navigates with
@@ -371,6 +380,7 @@ export const PostCard = memo(function PostCard({
     ? 40 + (seedFrom(`${post.id}-diamonds`) % 4000)
     : 0;
   const diamondCount = baseDiamonds + (liked ? 1 : 0);
+  const thesisDiamondCount = (thesisRow?.diamonds ?? 0) + (liked ? 1 : 0);
 
   // ── DIAMOND REWARD ANIMATION ────────────────────────────────────────
   // The app-wide heart reward (heart flutters up, the ◆ chip explodes,
@@ -843,9 +853,25 @@ export const PostCard = memo(function PostCard({
           {post.gated && <GatedContentWall post={post} />}
 
           {post.body && (
-            <p className="mt-1 text-white whitespace-pre-wrap break-words">
+            <p
+              className={cn(
+                "mt-1 text-white whitespace-pre-wrap break-words",
+                thesisRow && "text-[15px] font-medium leading-[22px] [text-wrap:balance]"
+              )}
+            >
               {post.body}
             </p>
+          )}
+
+          {/* The thesis under its text: the bubble, then 5 px under it the
+              metrics card with the market icon at its right. One block,
+              scaled by one factor in a column narrower than its 592 px. */}
+          {thesisRow && (
+            <div className="mt-2">
+              <FitWidth>
+                <ThesisPair thesis={thesisRow} />
+              </FitWidth>
+            </div>
           )}
 
           {/* Token / pre-sale / prediction-market Q-card. The quoter's
@@ -1132,22 +1158,44 @@ export const PostCard = memo(function PostCard({
                     post has no token subject to call. Token / market
                     Q-cards get the live 📣 from MarketEngagementRow
                     instead (this bar doesn't render for them at all). */}
-                <button
-                  type="button"
-                  disabled
-                  aria-disabled="true"
-                  aria-label="Call"
-                  title="Callouts are only available on token posts"
-                  className="inline-flex items-center gap-1.5 text-sm text-ink-600 cursor-not-allowed"
-                >
-                  <span className="h-8 w-8 rounded-full inline-flex items-center justify-center">
-                    <Megaphone size={16} />
+                {/* On a thesis post the ◆ takes this slot (designs 8 and 9):
+                    the thesis's own diamonds, plus the viewer's fresh heart.
+                    No number at zero, and never the demo seed. */}
+                {thesisRow ? (
+                  <span
+                    ref={diamondChipRef}
+                    data-testid="engagement-diamonds"
+                    className="inline-flex h-8 shrink-0 items-center gap-1 text-[13px] font-bold text-green-300"
+                    title={`${thesisDiamondCount} diamonds earned`}
+                  >
+                    <DiamondGlyph size={13} />
+                    {thesisDiamondCount > 0 && (
+                      <span key={thesisDiamondCount} className="sigma-count-pop tabular-nums">
+                        {thesisDiamondCount >= 1000
+                          ? `${(thesisDiamondCount / 1000).toFixed(1)}K`
+                          : thesisDiamondCount}
+                      </span>
+                    )}
                   </span>
-                </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    aria-label="Call"
+                    title="Callouts are only available on token posts"
+                    className="inline-flex items-center gap-1.5 text-sm text-ink-600 cursor-not-allowed"
+                  >
+                    <span className="h-8 w-8 rounded-full inline-flex items-center justify-center">
+                      <Megaphone size={16} />
+                    </span>
+                  </button>
+                )}
               </div>
               {/* ◆ diamond counter — earned diamonds for this post, on the
                   bottom row right before the ⋮ menu; a fresh heart mints one
                   (count pops). */}
+              {!thesisRow && (
               <span
                 ref={diamondChipRef}
                 // Same stable hook MarketEngagementRow's ◆ carries: it is how
@@ -1166,6 +1214,7 @@ export const PostCard = memo(function PostCard({
                     : diamondCount}
                 </span>
               </span>
+              )}
               {!embedded && (
                 <PostActionsMenu
                   postId={post.id}

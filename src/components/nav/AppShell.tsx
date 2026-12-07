@@ -32,6 +32,7 @@ import {
   type QuoteCompose,
 } from "@/components/post/QuoteComposeContext";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
+import { ThesisComposeProvider } from "@/components/thesis/ThesisComposeContext";
 import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import { useTerminalMode } from "./TerminalModeContext";
@@ -251,6 +252,11 @@ export function AppShell({
   return (
     <QuoteComposeProvider value={quoteCtx}>
       <DiamondRewardsProvider>
+      {/* Create Thesis (the left-nav Create menu, and a perps fill). It owns
+          its own open state, so opening it never re-renders this shell, and
+          it sits inside the rewards provider: a posted thesis plays the
+          diamond reward. */}
+      <ThesisComposeProvider>
       {/* r28 merge: main's LiveRoomProvider (v2 app-wide live room) joins
           this branch's TopBarProvider in the provider stack. */}
       <NavDrawerProvider value={navDrawerCtx}>
@@ -463,6 +469,7 @@ export function AppShell({
       </LiveRoomProvider>
       </MiniLiveProvider>
       </NavDrawerProvider>
+      </ThesisComposeProvider>
       </DiamondRewardsProvider>
     </QuoteComposeProvider>
   );
