@@ -2,8 +2,8 @@
 // DEV-ONLY RECORDED FILL over whichever Perps source is active: with
 // ?perpsMock=fill in the URL the account's fill list is a RECORDED one, and a
 // new recorded row joins it three seconds after the account is read, so what
-// the page does on a fill (the diamond animation, the post-trade prompt) can
-// be looked at WITHOUT AN ORDER. Nobody may trade to test a fill, so in this
+// the page does on a fill (the diamond animation) can be looked at WITHOUT
+// AN ORDER. Nobody may trade to test a fill, so in this
 // mode EVERY send of the source is refused with MOCK_FILL_REFUSAL and makes
 // no network call (devMockPosition.ts refusingSource); the reads go on.
 //

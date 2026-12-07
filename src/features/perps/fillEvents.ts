@@ -1,5 +1,8 @@
 // A PERPS FILL, as the page hears of it (founder, 2026-12-07: "Every fill
-// earns diamonds … The post-trade prompt widget fires on every fill").
+// earns diamonds … with the explosion animation trickling into the rank
+// box"). The diamond animation is its one reader today (FillDiamondFx.tsx);
+// what an event says of the fill (which position, opened or closed, the
+// size, the price, the dollars) is there for whatever fires on a fill next.
 //
 // WHERE A FILL IS KNOWN FOR CERTAIN: the venue's own list of the account's
 // fills (`userFills`), which both account sources already read and hand the
@@ -187,13 +190,4 @@ export function watchFills(
   }
   const events = [...groups.values()].map(toEvent).sort((a, b) => a.at - b.at);
   return { watch, events };
-}
-
-/** "Opened long", "Closed short", "Flipped to short"; "Bought" / "Sold" when
- *  the rows do not say what the position was. */
-export function fillVerb(e: Pick<PerpsFillEvent, "effect" | "position" | "side">): string {
-  if (!e.effect || !e.position) return e.side === "buy" ? "Bought" : "Sold";
-  if (e.effect === "open") return `Opened ${e.position}`;
-  if (e.effect === "close") return `Closed ${e.position}`;
-  return `Flipped to ${e.position}`;
 }

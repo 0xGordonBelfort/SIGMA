@@ -389,7 +389,7 @@ interface PerpsFillRewardGroups {
     by: ["userId"];
     where: { userId: { in: string[] } };
     _sum: { amount: true };
-  }): Promise<Array<{ userId: string; _sum: { amount: { toFixed(places: number): string } | null } }>>;
+  }): Promise<Array<{ userId: string; _sum: { amount: { toFixed(places: number): string } | null } | null }>>;
 }
 
 /** Whole diamonds each user has been credited for perps fills. */
@@ -405,7 +405,8 @@ async function perpsLedgerDiamonds(userIds: string[]): Promise<Map<string, numbe
       _sum: { amount: true },
     });
     for (const g of grouped) {
-      const whole = g._sum.amount ? Math.floor(Number(g._sum.amount.toFixed(6))) : 0;
+      const amount = g._sum?.amount;
+      const whole = amount ? Math.floor(Number(amount.toFixed(6))) : 0;
       if (Number.isFinite(whole) && whole > 0) map.set(g.userId, whole);
     }
   } catch (e) {

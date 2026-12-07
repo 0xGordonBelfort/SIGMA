@@ -4549,7 +4549,8 @@ model PerpsFillReward {
   network     String
   /// The perps account the trade is on (lowercase 0x…).
   account     String
-  /// The venue's id of the trade, and of its order.
+  /// The venue's id of the trade (shared by both of its sides: with
+  /// `account` it names one side), and of this side's order.
   tid         BigInt
   oid         BigInt
   coin        String
@@ -4563,8 +4564,9 @@ model PerpsFillReward {
   filledAt    DateTime
   createdAt   DateTime @default(now())
 
-  // A venue trade is credited once per role, whoever asks.
-  @@unique([network, tid, role])
+  // One account's side of a venue trade is credited once per role. The
+  // account is in the key because the trade's two sides share one tid.
+  @@unique([network, account, tid, role])
   @@index([userId, filledAt])
 }
 

@@ -1,9 +1,8 @@
 "use client";
 // The account's NEW fills, handed to one listener (fillEvents.ts holds the
 // rule and its check). Each caller keeps its own memory of what it has seen,
-// so two readers of the same account — the diamond animation and the
-// post-trade prompt — share nothing: one of them failing, unmounting or being
-// dismissed cannot keep a fill from the other.
+// so two readers of the same account share nothing: one of them failing or
+// unmounting cannot keep a fill from the other.
 //
 // It reads what the page already polls (`account.fills`, the venue's own list
 // of the account's trades). It makes no request and sends nothing.

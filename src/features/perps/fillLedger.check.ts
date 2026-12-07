@@ -123,9 +123,9 @@ function memoryLedger(setup: { testers: string[]; addresses: Record<string, stri
   const state = { venueReads: 0, venueDown: false, readFrom: [] as number[] };
   const pause = () => new Promise<void>((r) => setTimeout(r, 1));
   const tx: FillLedgerTx = {
-    recorded: async (tids) => {
+    recorded: async (address, tids) => {
       await pause();
-      return new Set(tids.filter((t) => rows.some((r) => r.tid === t)));
+      return new Set(tids.filter((t) => rows.some((r) => r.tid === t && r.address === address)));
     },
     total: async (userId) => {
       await pause();
@@ -133,18 +133,24 @@ function memoryLedger(setup: { testers: string[]; addresses: Record<string, stri
     },
     insert: async (userId, address, add) => {
       await pause();
-      for (const r of add) if (!rows.some((x) => x.tid === r.tid)) rows.push({ ...r, userId, address });
+      // The table's key: one account's side of a trade, once.
+      for (const r of add) if (!rows.some((x) => x.tid === r.tid && x.address === address)) rows.push({ ...r, userId, address });
     },
   };
   const deps: FillLedgerDeps = {
     isTester: async (userId) => setup.testers.includes(userId),
     addressOf: async (userId) => setup.addresses[userId] ?? null,
+    creditedThrough: async (userId, address) => {
+      const mine = rows.filter((r) => r.userId === userId && r.address === address);
+      return mine.length ? Math.max(...mine.map((r) => r.filledAt)) : null;
+    },
     readFills: async (address, fromMs) => {
       state.venueReads++;
       state.readFrom.push(fromMs);
       await pause();
       if (state.venueDown) throw new Error("the venue did not answer");
-      return setup.fills[address] ?? [];
+      // As the venue does: only what is at or after the time asked from.
+      return (setup.fills[address] ?? []).filter((f) => f.time >= fromMs);
     },
     locked: (userId, fn) => {
       const run = (queue.get(userId) ?? Promise.resolve()).then(() => fn(tx));
@@ -181,6 +187,11 @@ async function runs() {
 
   eq("the same fills read again credit nothing", await creditFills(led.deps, "tester", FROM), { eligible: true, fills: 0, added: 0 });
   eq("…and write nothing", [led.rows.length, total(led.rows, "tester")], [2, "108.957100"]);
+  eq(
+    "…and that second read asked the venue from the start instant again: the last recorded fill is under an hour past it",
+    led.state.readFrom,
+    [FROM, FROM]
+  );
 
   // A later fill of $0.25: 0.05 of a diamond. It carries 108.9571 to 109.0071.
   led.setup.fills[A].push(venue({ tid: 103, px: "0.25", sz: "1" }));
@@ -219,11 +230,52 @@ async function runs() {
   eq("a tester with no perps wallet yet is told so", await creditFills(noWallet.deps, "new", FROM), { eligible: false, reason: "no-wallet" });
   eq("…and the venue is not read", noWallet.state.venueReads, 0);
 
-  // A trade already written for one account is never written for another.
+  // Two testers on the two sides of ONE venue trade: the venue gives both
+  // rows the same trade id. Each made a fill; each is credited for theirs.
+  const pair = memoryLedger({
+    testers: ["maker", "taker"],
+    addresses: { maker: "0xeeee", taker: "0xffff" },
+    fills: {
+      "0xeeee": [venue({ tid: 401, oid: 9001, px: "100", sz: "1", side: "B", dir: "Open Long" })],
+      "0xffff": [venue({ tid: 401, oid: 9002, px: "100", sz: "1", side: "A", dir: "Open Short" })],
+    },
+  });
+  const makerRun = await creditFills(pair.deps, "maker", FROM);
+  const takerRun = await creditFills(pair.deps, "taker", FROM);
+  eq(
+    "two testers on the two sides of one trade (one trade id) are each credited",
+    [makerRun, takerRun, pair.rows.map((r) => `${r.userId}:${r.tid}:${r.side}`)],
+    [{ eligible: true, fills: 1, added: 20 }, { eligible: true, fills: 1, added: 20 }, ["maker:401:buy", "taker:401:sell"]]
+  );
+  eq("…and each only once", [await creditFills(pair.deps, "maker", FROM), await creditFills(pair.deps, "taker", FROM), pair.rows.length], [{ eligible: true, fills: 0, added: 0 }, { eligible: true, fills: 0, added: 0 }, 2]);
+
+  // One account's fill is one row whichever user it is credited through.
   const shared = memoryLedger({ testers: ["one", "two"], addresses: { one: "0xcccc", two: "0xcccc" }, fills: { "0xcccc": [venue({ tid: 301, px: "100", sz: "1" })] } });
   const one = await creditFills(shared.deps, "one", FROM);
   const two = await creditFills(shared.deps, "two", FROM);
-  eq("a venue trade is one row, whoever asks second", [one, two, shared.rows.map((r) => r.userId)], [{ eligible: true, fills: 1, added: 20 }, { eligible: true, fills: 0, added: 0 }, ["one"]]);
+  eq("one account's side of a trade is one row, whoever asks second", [one, two, shared.rows.map((r) => r.userId)], [{ eligible: true, fills: 1, added: 20 }, { eligible: true, fills: 0, added: 0 }, ["one"]]);
+
+  // A long-running account: its rows end a day after the start. The next
+  // run reads the venue from an hour before its last recorded fill, not from
+  // the start, and still credits a trade the venue lists inside that hour.
+  const DAY = 24 * 3_600_000;
+  const busy = memoryLedger({
+    testers: ["busy"],
+    addresses: { busy: "0x9999" },
+    fills: { "0x9999": [venue({ tid: 501, px: "100", sz: "1", time: FROM + 1_000 }), venue({ tid: 502, px: "100", sz: "1", time: FROM + DAY })] },
+  });
+  await creditFills(busy.deps, "busy", FROM);
+  busy.setup.fills["0x9999"].push(
+    venue({ tid: 503, px: "100", sz: "1", time: FROM + DAY - 30 * 60_000 }),
+    venue({ tid: 504, px: "100", sz: "1", time: FROM + DAY + 5_000 })
+  );
+  const later = await creditFills(busy.deps, "busy", FROM);
+  eq(
+    "a later run reads the venue from an hour before the account's last recorded fill",
+    [busy.state.readFrom, later],
+    [[FROM, FROM + DAY - 3_600_000], { eligible: true, fills: 2, added: 40 }]
+  );
+  eq("…and never from before the start instant", busy.state.readFrom.every((t) => t >= FROM), true);
 
   // A tester with nothing on the venue.
   const quiet = memoryLedger({ testers: ["quiet"], addresses: { quiet: "0xdddd" }, fills: {} });

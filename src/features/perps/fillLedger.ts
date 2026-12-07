@@ -29,8 +29,13 @@
 // credit ADDS to a balance is the floor after it less the floor before it,
 // and an order filled in pieces earns on the pieces' total.
 //
-// ONCE: a row is keyed on the venue's id of the trade (the table's unique
-// index), so reading the same fills any number of times credits them once.
+// ONCE: a row is one ACCOUNT'S SIDE of one venue trade, keyed on the account
+// and the venue's id of the trade (the table's unique index), so reading the
+// same fills any number of times credits them once. The account is part of
+// the key because the venue's trade id is not a fill's alone: the maker's
+// row and the taker's row of one trade carry the SAME id (read on the test
+// network, 2026-12-07: twelve of twelve trades). Two testers who trade
+// against each other have each made a fill, and each is credited for theirs.
 //
 // FROM WHEN: PERPS_FILL_REWARDS_FROM_MS, the day of the decision. Whether a
 // tester's earlier test fills count too is not said; this errs on the side
@@ -51,6 +56,14 @@ export const MICRO = 1_000_000n;
  *  the founder decided test-network fills earn. */
 export const PERPS_FILL_REWARDS_FROM_MS = Date.UTC(2026, 11, 7);
 
+/** How far behind an account's last recorded fill a run starts reading the
+ *  venue again. The venue lists trades oldest first, two thousand to a page,
+ *  so reading from the start instant every time would cost a busy account a
+ *  page more with every two thousand fills, for ever. An hour's overlap
+ *  costs nothing (what is already written is skipped by its key) and covers
+ *  a trade the venue's list showed late. */
+export const RECHECK_MS = 60 * 60 * 1000;
+
 /** The one role a row is written for today. A second (the founder's "pair
  *  creator") waits on who that is. */
 export const FILL_REWARD_ROLE = "TRADER";
@@ -70,7 +83,9 @@ export interface VenueFill {
 
 /** What is written for one venue row. */
 export interface FillRewardRow {
-  /** The venue's ids, as decimal strings (64-bit in the table). */
+  /** The venue's ids, as decimal strings (64-bit in the table). `tid` is
+   *  the TRADE's id, shared by both of its sides; with the account it names
+   *  one side. */
   tid: string;
   oid: string;
   coin: string;
@@ -169,6 +184,9 @@ export interface FillLedgerDeps {
   /** The account's own perps address, from the server's own record of its
    *  wallets, lowercase. Null while it has none. */
   addressOf(userId: string): Promise<string | null>;
+  /** The venue's time (ms) of the latest fill already written for this
+   *  account, or null with none written. */
+  creditedThrough(userId: string, address: string): Promise<number | null>;
   /** The venue's fills of that address from `fromMs` on. Throws when the
    *  venue cannot be read: a failed read must never look like "no fills". */
   readFills(address: string, fromMs: number): Promise<VenueFill[]>;
@@ -179,12 +197,14 @@ export interface FillLedgerDeps {
 
 /** The ledger, inside one account's lock. */
 export interface FillLedgerTx {
-  /** Of these venue trade ids, the ones already written (for anyone). */
-  recorded(tids: readonly string[]): Promise<Set<string>>;
+  /** Of these venue trade ids, the ones already written FOR THIS ACCOUNT
+   *  (the perps address): the other side of the same trade is another
+   *  account's row and is not this one's. */
+  recorded(address: string, tids: readonly string[]): Promise<Set<string>>;
   /** Everything this account has been credited, in millionths. */
   total(userId: string): Promise<bigint>;
-  /** Writes the rows for this account. A row whose trade is already written
-   *  is left as it is. */
+  /** Writes the rows for this account. A row this account already has for
+   *  the trade is left as it is. */
   insert(userId: string, address: string, rows: readonly FillRewardRow[]): Promise<void>;
 }
 
@@ -205,12 +225,16 @@ export async function creditFills(deps: FillLedgerDeps, userId: string, fromMs: 
   if (!(await deps.isTester(userId))) return { eligible: false, reason: "not-a-tester" };
   const address = await deps.addressOf(userId);
   if (!address) return { eligible: false, reason: "no-wallet" };
+  // Read from where this account's rows end (less the overlap), never from
+  // before the start instant. With nothing written yet: from the start.
+  const through = await deps.creditedThrough(userId, address);
+  const readFrom = through == null ? fromMs : Math.max(fromMs, through - RECHECK_MS);
   // The venue is read before the lock is taken: a slow venue must not hold
   // the account's other credit waiting on a transaction.
-  const rows = rewardRows(await deps.readFills(address, fromMs), fromMs);
+  const rows = rewardRows(await deps.readFills(address, readFrom), fromMs);
   if (rows.length === 0) return { eligible: true, fills: 0, added: 0 };
   return deps.locked(userId, async (tx) => {
-    const known = await tx.recorded(rows.map((r) => r.tid));
+    const known = await tx.recorded(address, rows.map((r) => r.tid));
     const fresh = rows.filter((r) => !known.has(r.tid));
     if (fresh.length === 0) return { eligible: true, fills: 0, added: 0 };
     const before = await tx.total(userId);

@@ -60,13 +60,18 @@ export class VenueUnreadable extends Error {
  *  property at all. */
 interface FillRewardClient {
   findMany(args: {
-    where: { network: string; role: string; tid: { in: bigint[] } };
+    where: { network: string; role: string; account: string; tid: { in: bigint[] } };
     select: { tid: true };
   }): Promise<{ tid: bigint }[]>;
   aggregate(args: {
     where: { userId: string };
     _sum: { amount: true };
-  }): Promise<{ _sum: { amount: { toFixed(places: number): string } | null } }>;
+  }): Promise<{ _sum: { amount: { toFixed(places: number): string } | null } | null }>;
+  findFirst(args: {
+    where: { userId: string; network: string; account: string };
+    orderBy: { filledAt: "desc" };
+    select: { filledAt: true };
+  }): Promise<{ filledAt: Date } | null>;
   createMany(args: {
     data: {
       userId: string;
@@ -134,16 +139,19 @@ async function readFills(address: string, fromMs: number): Promise<VenueFill[]> 
 function ledgerIn(db: unknown): FillLedgerTx {
   const rows = clientOf(db);
   return {
-    recorded: async (tids) => {
+    recorded: async (address, tids) => {
+      // This account's side only: the trade's other side carries the same
+      // trade id and is another account's row.
       const found = await rows.findMany({
-        where: { network: PERPS_NETWORK, role: FILL_REWARD_ROLE, tid: { in: tids.map((t) => BigInt(t)) } },
+        where: { network: PERPS_NETWORK, role: FILL_REWARD_ROLE, account: address, tid: { in: tids.map((t) => BigInt(t)) } },
         select: { tid: true },
       });
       return new Set(found.map((r) => r.tid.toString()));
     },
     total: async (userId) => {
       const sum = await rows.aggregate({ where: { userId }, _sum: { amount: true } });
-      return sum._sum.amount ? decimalToMicros(sum._sum.amount.toFixed(6)) : 0n;
+      const amount = sum._sum?.amount;
+      return amount ? decimalToMicros(amount.toFixed(6)) : 0n;
     },
     insert: async (userId, address, add: readonly FillRewardRow[]) => {
       // In hundreds: a first credit can carry thousands of rows.
@@ -162,8 +170,9 @@ function ledgerIn(db: unknown): FillLedgerTx {
             amount: microsToDecimal(r.amountMicros),
             filledAt: new Date(r.filledAt),
           })),
-          // The unique index is the authority: a trade written by a run that
-          // raced this one is left as it is.
+          // The unique index (network, account, tid, role) is the authority:
+          // a row this account already has for a trade, written by a run
+          // that raced this one, is left as it is.
           skipDuplicates: true,
         });
       }
@@ -174,6 +183,15 @@ function ledgerIn(db: unknown): FillLedgerTx {
 const DEPS: FillLedgerDeps = {
   isTester: isBuilderWhitelisted,
   addressOf: embeddedEvmAddress,
+  // The account's latest recorded fill (the table's userId + filledAt index).
+  creditedThrough: async (userId, address) => {
+    const last = await clientOf(prisma).findFirst({
+      where: { userId, network: PERPS_NETWORK, account: address },
+      orderBy: { filledAt: "desc" },
+      select: { filledAt: true },
+    });
+    return last ? last.filledAt.getTime() : null;
+  },
   readFills,
   // One account's credits run one at a time. pg_advisory_XACT_lock, not the
   // session variant: DATABASE_URL is a transaction pooler, where a session

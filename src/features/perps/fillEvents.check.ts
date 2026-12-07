@@ -5,7 +5,6 @@
 import {
   NO_FILL_WATCH,
   fillKey,
-  fillVerb,
   isForcedFill,
   watchFills,
   type AccountFill,
@@ -38,7 +37,7 @@ const fill = (tid: number, over: Partial<AccountFill> = {}): AccountFill => ({
 });
 const ids = (w: FillWatch) => [...(w.seen ?? [])];
 const brief = (events: ReturnType<typeof watchFills>["events"]) =>
-  events.map((e) => `${fillVerb(e)} ${e.coin} ${e.size} @ ${e.price} = $${e.notionalUsd} (${e.rows})`);
+  events.map((e) => `${e.effect ?? e.side} ${e.position ?? ""} ${e.coin} ${e.size} @ ${e.price} = $${e.notionalUsd} (${e.rows})`.replace(/ +/g, " "));
 
 // ── The first list is history ───────────────────────────────────────────────
 const history = [fill(3), fill(2), fill(1)];
@@ -53,7 +52,7 @@ eq("…and is remembered", ids(first.watch), ["t1", "t2", "t3"]);
 
 // ── A new row is news, once ─────────────────────────────────────────────────
 const second = watchFills(first.watch, A, [fill(4), ...history]);
-eq("a row that was not there is one event", brief(second.events), ["Opened long BTC 0.01 @ 50000 = $500 (1)"]);
+eq("a row that was not there is one event", brief(second.events), ["open long BTC 0.01 @ 50000 = $500 (1)"]);
 eq("…with a stable id", second.events[0]?.id, "t4");
 const third = watchFills(second.watch, A, [fill(4), ...history]);
 eq("the same list again announces nothing", third.events, []);
@@ -105,8 +104,8 @@ eq("back on the first account, its list is history again", watchFills(switched.w
   // A resting order filled in two reads: a later piece is a later event.
   const one = watchFills(first.watch, A, [fill(21, { oid: 950, size: 0.004 })]);
   const two = watchFills(one.watch, A, [fill(22, { oid: 950, size: 0.006, startPosition: 0.004 }), fill(21, { oid: 950, size: 0.004 })]);
-  eq("a resting order's first piece is an event", brief(one.events), ["Opened long BTC 0.004 @ 50000 = $200 (1)"]);
-  eq("…and its later piece is another, of that piece only", brief(two.events), ["Opened long BTC 0.006 @ 50000 = $300 (1)"]);
+  eq("a resting order's first piece is an event", brief(one.events), ["open long BTC 0.004 @ 50000 = $200 (1)"]);
+  eq("…and its later piece is another, of that piece only", brief(two.events), ["open long BTC 0.006 @ 50000 = $300 (1)"]);
 }
 {
   const got = watchFills(first.watch, A, [
@@ -117,40 +116,40 @@ eq("back on the first account, its list is history again", watchFills(switched.w
   eq(
     "two orders in one read are two events, oldest first",
     brief(got.events),
-    ["Opened short SOL 3 @ 100 = $300 (1)", "Opened long ETH 1 @ 2000 = $2000 (2)"]
+    ["open short SOL 3 @ 100 = $300 (1)", "open long ETH 1 @ 2000 = $2000 (2)"]
   );
 }
 eq(
   "the same row listed twice in one read counts once",
   brief(watchFills(first.watch, A, [fill(41), fill(41)]).events),
-  ["Opened long BTC 0.01 @ 50000 = $500 (1)"]
+  ["open long BTC 0.01 @ 50000 = $500 (1)"]
 );
 
 // ── What a fill did ─────────────────────────────────────────────────────────
 const did = (over: Partial<AccountFill>) => {
   const e = watchFills(first.watch, A, [fill(50, over)]).events[0];
-  return e ? [e.effect, e.position, fillVerb(e)] : null;
+  return e ? [e.effect, e.position] : null;
 };
-eq("a buy from flat opens a long", did({ side: "buy", startPosition: 0 }), ["open", "long", "Opened long"]);
-eq("a sell from flat opens a short", did({ side: "sell", startPosition: 0 }), ["open", "short", "Opened short"]);
-eq("a buy onto a long adds to it", did({ side: "buy", startPosition: 0.2 }), ["open", "long", "Opened long"]);
-eq("a sell onto a short adds to it", did({ side: "sell", startPosition: -0.2 }), ["open", "short", "Opened short"]);
-eq("a sell of a long's whole size closes it", did({ side: "sell", startPosition: 0.01 }), ["close", "long", "Closed long"]);
-eq("a buy of a short's whole size closes it", did({ side: "buy", startPosition: -0.01 }), ["close", "short", "Closed short"]);
-eq("a sell of part of a long closes long", did({ side: "sell", startPosition: 0.5 }), ["close", "long", "Closed long"]);
-eq("a sell of more than the long flips to short", did({ side: "sell", startPosition: 0.004 }), ["flip", "short", "Flipped to short"]);
-eq("a buy of more than the short flips to long", did({ side: "buy", startPosition: -0.004 }), ["flip", "long", "Flipped to long"]);
+eq("a buy from flat opens a long", did({ side: "buy", startPosition: 0 }), ["open", "long"]);
+eq("a sell from flat opens a short", did({ side: "sell", startPosition: 0 }), ["open", "short"]);
+eq("a buy onto a long adds to it", did({ side: "buy", startPosition: 0.2 }), ["open", "long"]);
+eq("a sell onto a short adds to it", did({ side: "sell", startPosition: -0.2 }), ["open", "short"]);
+eq("a sell of a long's whole size closes it", did({ side: "sell", startPosition: 0.01 }), ["close", "long"]);
+eq("a buy of a short's whole size closes it", did({ side: "buy", startPosition: -0.01 }), ["close", "short"]);
+eq("a sell of part of a long closes long", did({ side: "sell", startPosition: 0.5 }), ["close", "long"]);
+eq("a sell of more than the long flips to short", did({ side: "sell", startPosition: 0.004 }), ["flip", "short"]);
+eq("a buy of more than the short flips to long", did({ side: "buy", startPosition: -0.004 }), ["flip", "long"]);
 eq(
   "a hair of float in the venue's sizes is a close, not a flip",
   did({ side: "sell", size: 0.1 + 0.2, startPosition: 0.3 }),
-  ["close", "long", "Closed long"]
+  ["close", "long"]
 );
 eq(
-  "rows that do not say what the position was read as a plain buy or sell",
+  "rows that do not say what the position was have no effect and no position",
   [did({ side: "buy", startPosition: undefined }), did({ side: "sell", startPosition: undefined })],
   [
-    [null, null, "Bought"],
-    [null, null, "Sold"],
+    [null, null],
+    [null, null],
   ]
 );
 
@@ -192,7 +191,7 @@ eq(
   eq("a row with no trade id is keyed on its own figures", fillKey(bare(T0)), `rBTC|buy|50000|0.01|${T0}`);
   const base = watchFills(NO_FILL_WATCH, A, [bare(T0)]);
   const next = watchFills(base.watch, A, [bare(T0 + 5_000), bare(T0)]);
-  eq("…and is still news exactly once", [brief(next.events), watchFills(next.watch, A, [bare(T0 + 5_000), bare(T0)]).events], [["Bought BTC 0.01 @ 50000 = $500 (1)"], []]);
+  eq("…and is still news exactly once", [brief(next.events), watchFills(next.watch, A, [bare(T0 + 5_000), bare(T0)]).events], [["buy BTC 0.01 @ 50000 = $500 (1)"], []]);
 }
 
 // ── Memory is bounded ───────────────────────────────────────────────────────

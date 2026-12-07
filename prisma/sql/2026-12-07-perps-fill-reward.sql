@@ -26,7 +26,10 @@
 --                to discount a row; it is the record.
 --   account      the perps account the trade is on (lowercase 0x…): the
 --                user's embedded wallet at the time of the credit.
---   tid, oid     the venue's id of the trade and of its order.
+--   tid, oid     the venue's id of the trade and of this side's order. The
+--                trade id is shared by BOTH sides of a trade (the maker's row
+--                and the taker's carry the same one), so it names a fill only
+--                together with the account.
 --   notionalUsd  price × size, to the millionth, rounded down.
 --   amount       diamonds, to the millionth, at the rate in force when it was
 --                written. It is never recomputed: a later change of the rate
@@ -69,9 +72,12 @@ CREATE TABLE IF NOT EXISTS "PerpsFillReward" (
     REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
--- ── S2 · a venue trade is credited once per role, whoever asks ───────────────
-CREATE UNIQUE INDEX IF NOT EXISTS "PerpsFillReward_network_tid_role_key"
-  ON "PerpsFillReward"("network", "tid", "role");
+-- ── S2 · one account's side of a venue trade is credited once per role ───────
+-- (Changed 2026-12-07 before anything was applied: the first draft keyed on
+-- the trade id alone, which would have let only ONE of two testers who trade
+-- against each other be credited.)
+CREATE UNIQUE INDEX IF NOT EXISTS "PerpsFillReward_network_account_tid_role_key"
+  ON "PerpsFillReward"("network", "account", "tid", "role");
 
 -- ── S3 · a user's rows, for the balance and for a day's sum ──────────────────
 CREATE INDEX IF NOT EXISTS "PerpsFillReward_userId_filledAt_idx"
