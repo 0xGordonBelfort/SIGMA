@@ -704,12 +704,20 @@ function useMiddleColumn() {
  *  under its column's baseline: between the chart and the tab strip, between
  *  the Confidence card and Max AI Signals, between the order ticket and
  *  Account. It is an optional shortcut; the column's own scroll is unchanged.
- *  WHEN: only while there is something under the baseline — the two dropdown
- *  cards OPEN (a closed card has no arrow: the founder's rule of 2026-11-23,
- *  an arrow that also opened the card, is reversed by the mockup), the middle
- *  column whenever the tab in use has a panel — and never as a press that
- *  does nothing: with nothing left to bring in and the column at rest it is
- *  not drawn. From `lg` only; under it the content is in the pane's flow.
+ *  WHEN: the middle column's whenever the tab in use has a panel, and never
+ *  as a press that does nothing: with nothing left to bring in and the
+ *  column at rest it is not drawn. THE TWO CARDS' ARROWS ARE ALWAYS DRAWN,
+ *  card open or shut (`card`; founder, 2026-12-07: "The left and right
+ *  column collapse arrows ... didn't carry over to beta ... The bubbles in
+ *  both columns stay rendered at all times, just grayed out when their
+ *  column is collapsed. Clicking the arrow expands that column back to full.
+ *  Match the center column's arrow styling for both"; the mockup's Round 13
+ *  drew them only while the card was open, and beta followed it). A shut
+ *  card is the column collapsed: its bubble is greyed (SignalsCard,
+ *  AccountCard), its arrow points down, and a press OPENS it and brings its
+ *  content up, in one. With the content's end in view the arrow points up,
+ *  and a press takes the column back and SHUTS the card again. From `lg`
+ *  only; under it the content is in the pane's flow.
  *  PRESS: with content still under the column's bottom edge it points DOWN
  *  and scrolls down — first until the content's end meets the column's
  *  bottom, never past the top of the card it hangs under; then, once that
@@ -758,6 +766,18 @@ interface SeamPlace {
   top: number | null;
 }
 
+/** Scrolls a column down to the content under `header`: until the content's
+ *  end meets the column's bottom, never past the top of the card it hangs
+ *  under; once that card is at the column's top, about a screen at a time. */
+function bringUp(scroller: HTMLElement, header: string, body: string, behavior: ScrollBehavior) {
+  const below = stillBelow(scroller, scroller.querySelector(body));
+  if (below < 1) return;
+  const head = scroller.querySelector(header);
+  const cap = head ? head.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+  const by = Math.min(below, cap > 1 ? cap : scroller.clientHeight * CONTINUE_PAGE);
+  scroller.scrollTo({ top: scroller.scrollTop + by, behavior });
+}
+
 function SeamArrow({
   getScroller,
   shown,
@@ -765,11 +785,20 @@ function SeamArrow({
   body,
   what,
   gap,
+  card,
 }: {
+  /** The card the content hangs under, where it can be shut (the two
+   *  dropdown cards): whether it is open, and the call that opens or shuts
+   *  it. With it the arrow is drawn while the card is shut as well, a press
+   *  then opens the card and brings its content up, and the press that takes
+   *  the column back shuts it. Absent (the middle column): the content is
+   *  always there. */
+  card?: { open: boolean; setOpen: (open: boolean) => void };
   /** The column's scroller. Stable (a useCallback), read when it is needed.
    *  Its parent is the frame this button is drawn in. */
   getScroller: () => HTMLElement | null;
-  /** Whether there is content under the baseline at all. */
+  /** Whether there is content under the baseline at all (a card: whether it
+   *  is there and can be opened). */
   shown: boolean;
   /** Selector, inside the scroller, of the card the content hangs under. */
   header: string;
@@ -782,6 +811,11 @@ function SeamArrow({
   gap: number;
 }) {
   const [place, setPlace] = useState<SeamPlace | null>(null);
+  const hasCard = card !== undefined;
+  const shut = hasCard && !card.open;
+  // A press on a shut card's arrow: the card is opened, and its content is
+  // brought up once it is there to measure (the next read after it mounts).
+  const expanding = useRef(false);
   useEffect(() => {
     const scroller = shown ? getScroller() : null;
     const frameEl = scroller?.parentElement;
@@ -793,8 +827,16 @@ function SeamArrow({
     const read = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const more = stillBelow(scroller, scroller.querySelector(body)) > 1;
-        const way = more ? "down" : scroller.scrollTop > restOf(scroller) + 4 ? "up" : null;
+        const content = scroller.querySelector(body);
+        if (expanding.current && content) {
+          expanding.current = false;
+          const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          bringUp(scroller, header, body, smooth ? "smooth" : "auto");
+        }
+        const more = stillBelow(scroller, content) > 1;
+        // A card's arrow is always there: down while the card is shut or its
+        // content is still under the column's edge, up once it is in view.
+        const way = shut || more ? "down" : hasCard || scroller.scrollTop > restOf(scroller) + 4 ? "up" : null;
         if (way === null) {
           setPlace(null);
           return;
@@ -821,7 +863,7 @@ function SeamArrow({
       resize.disconnect();
       mutations.disconnect();
     };
-  }, [shown, getScroller, header, body, gap]);
+  }, [shown, getScroller, header, body, gap, hasCard, shut]);
 
   // The shield: see WHAT A PRESS MUST NEVER DO. One at a time; ended by the
   // timer, by the pointer moving away, or by this button going away.
@@ -849,8 +891,10 @@ function SeamArrow({
   return (
     <button
       type="button"
-      aria-label={way === "down" ? `Show ${what}` : "Back up"}
+      aria-label={way === "down" ? `Show ${what}` : hasCard ? `Hide ${what}` : "Back up"}
+      aria-expanded={hasCard ? card.open : undefined}
       data-seam-arrow={way}
+      data-seam-card={hasCard ? (card.open ? "open" : "shut") : undefined}
       onClick={(e) => {
         // One press per click: the tail of a double click is dropped.
         if (e.detail > 1) return;
@@ -861,17 +905,44 @@ function SeamArrow({
         // A pointer press (a keyboard press reports 0 and moves no pointer).
         if (e.detail === 1) holdColumn(scroller, e.clientX, e.clientY);
         if (way === "up") {
-          scroller.scrollTo({ top: restOf(scroller), behavior });
+          const rest = restOf(scroller);
+          // The middle column goes back and that is all. A card's column
+          // goes back and the card is shut: at once where the column is
+          // already at rest, else when the scroll back has ended (shutting
+          // it first would take its content from under the scroll).
+          if (!hasCard) {
+            scroller.scrollTo({ top: rest, behavior });
+            return;
+          }
+          const shutCard = () => card.setOpen(false);
+          if (!smooth || Math.abs(scroller.scrollTop - rest) < 2) {
+            scroller.scrollTo({ top: rest, behavior: "auto" });
+            shutCard();
+            return;
+          }
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            scroller.removeEventListener("scrollend", finish);
+            window.clearTimeout(timer);
+            shutCard();
+          };
+          const timer = window.setTimeout(finish, SETTLE_MS);
+          scroller.addEventListener("scrollend", finish, { once: true });
+          scroller.scrollTo({ top: rest, behavior });
           return;
         }
-        const below = stillBelow(scroller, scroller.querySelector(body));
-        if (below < 1) return;
-        const head = scroller.querySelector(header);
-        const cap = head ? head.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+        // A shut card: opened here, and brought up by the next read, once
+        // its content is there.
+        if (shut) {
+          expanding.current = true;
+          card.setOpen(true);
+          return;
+        }
         // From rest: no further than brings that card to the column's top.
         // Once it is there: a screen at a time.
-        const by = Math.min(below, cap > 1 ? cap : scroller.clientHeight * CONTINUE_PAGE);
-        scroller.scrollTo({ top: scroller.scrollTop + by, behavior });
+        bringUp(scroller, header, body, behavior);
       }}
       // The wheel over it is the column's.
       onWheel={(e) => getScroller()?.scrollBy({ top: e.deltaY })}
@@ -1111,8 +1182,9 @@ export function PerpsTab({
   const rightRef = useRef<HTMLDivElement | null>(null);
   const getMiddle = useCallback(() => middleRef.current, [middleRef]);
   const getRight = useCallback(() => rightRef.current, []);
-  // The Account card's open / closed choice, read here for its seam arrow.
-  const [accountOpen] = usePersistedOpen(ACCOUNT_OPEN_KEY, false);
+  // The Account card's open / closed choice, read and set here for its seam
+  // arrow (which opens and shuts the card: SeamArrow's `card`).
+  const [accountOpen, setAccountOpen] = usePersistedOpen(ACCOUNT_OPEN_KEY, false);
 
   // Default to the remembered market, else BTC, else the most traded. Waits
   // for the test network's list (it decides where a market is read from) and
@@ -1925,10 +1997,11 @@ export function PerpsTab({
               </div>
               </div>
               {/* The seam is 3px over the Account card (half the stack's 6px
-                  gap). Only while the card is open. */}
+                  gap). Always there while the card is, open or shut. */}
               <SeamArrow
                 getScroller={getRight}
-                shown={accountOpen && testnet.state.flagged}
+                shown={testnet.state.flagged}
+                card={{ open: accountOpen, setOpen: setAccountOpen }}
                 header="[data-account-card]"
                 body="[data-account-body]"
                 what="the account figures"
@@ -2675,17 +2748,19 @@ function LeftFoot({
 }
 
 /** The arrow on the seam between the Confidence card and Max AI Signals,
- *  in the left column's frame. Only while the card is open, which needs a
- *  subscriber with Max AI switched on. The seam is 3px over the card (half
- *  the foot's 6px gap). */
+ *  in the left column's frame. Always there while the card can be opened,
+ *  open or shut: that needs a subscriber with Max AI switched on (a card
+ *  with nothing to open has no arrow, which would be a press that does
+ *  nothing). The seam is 3px over the card (half the foot's 6px gap). */
 function SignalsSeamArrow({ frame, subscribed }: { frame: HTMLElement; subscribed: boolean }) {
   const { enabled } = useMaxAi();
-  const [open] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
+  const [open, setOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
   const getScroller = useCallback(() => frame.querySelector<HTMLElement>("[data-perps-column]"), [frame]);
   return (
     <SeamArrow
       getScroller={getScroller}
-      shown={subscribed && enabled && open}
+      shown={subscribed && enabled}
+      card={{ open, setOpen }}
       header="[data-signals-card]"
       body="[data-signals-body]"
       what="the Max AI signals"
