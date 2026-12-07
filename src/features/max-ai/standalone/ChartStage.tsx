@@ -80,6 +80,8 @@ import { setLiquidationLabelsPinned, useLiquidationLabelsPinned } from "./liquid
 import { FillDots, type ChartFill, type ChartOrder, type Rect } from "./FillDots";
 import { LiquidationTools } from "./LiquidationTools";
 import { LiquidationUnderlay, type ChartLiquidations } from "./LiquidationUnderlay";
+import { TraderClusterLayer } from "./TraderClusterLayer";
+import type { ChartTraderClusters } from "./traderClusters";
 
 /** The chart-tools button's corner (it sits 8px in, 28px tall), which a fill
  *  dot must not slide under. */
@@ -151,6 +153,7 @@ export function ChartStage({
   fillUnit,
   liquidations,
   liquidationsLocked = false,
+  traderClusters = null,
   cornerLead,
   cornerLeadWidth = 0,
   cornerExtra,
@@ -161,6 +164,7 @@ export function ChartStage({
   analysisControlsWidth = 0,
   chartTop = 0,
   chartHidden = false,
+  rightGap = 0,
   scale: pageScale = 1,
   children,
 }: {
@@ -193,6 +197,9 @@ export function ChartStage({
   /** With `tools`: the chart stays mounted but is not drawn (the caller
    *  has laid a view of its own over it). */
   chartHidden?: boolean;
+  /** The gap, in px, between the newest candle and the price axis when the
+   *  chart is fitted (MaxChart's `rightGap`). Absent: none. */
+  rightGap?: number;
   /** Chrome right after the tools trigger, which never shrinks. Only read
    *  with `tools`. */
   cornerLead?: ReactNode;
@@ -206,6 +213,11 @@ export function ChartStage({
   cornerExtraWidth?: number;
   /** The page's liquidation read for THIS market. Only read with `tools`. */
   liquidations?: ChartLiquidations;
+  /** With `liquidations`: other traders' entries, stops and liquidation
+   *  prices, for the Liquidations menu's Trader clusters layer
+   *  (traderClusters.ts). Absent or null: the page has none, the layer is not
+   *  drawn and its row in the menu cannot be pressed. */
+  traderClusters?: ChartTraderClusters | null;
   /** With `liquidations`: the caller's gate on the tool (Perps: not
    *  subscribed). The chip is drawn greyed out and takes no input, and no
    *  liquidation layer, label pin or cluster is drawn, whatever is stored. */
@@ -457,6 +469,10 @@ export function ChartStage({
     const liqLayers = liquidationLayers(toolState);
     const anyLayer = liqLayers.heat || liqLayers.levels || liqLayers.rail;
     const clusters = layerOn && anyLayer ? (liquidations?.clusters ?? null) : null;
+    // The Trader clusters layer: the tags on the plot's left edge. Its own
+    // data (the page's, not the liquidation read's), so it is drawn with the
+    // other three off, and never without the box on the chip.
+    const traders = layerOn && liqLayers.clusters && traderClusters && traderClusters.clusters.length > 0 ? traderClusters.clusters : null;
     // The pin holds the levels' labels on: drawn only while the layer is on
     // (and there is a layer) and its levels are.
     const pinShown = !!liquidations && layerOn && liqLayers.levels;
@@ -525,6 +541,7 @@ export function ChartStage({
           scaleMode={scale.mode}
           scaleInvert={scale.invert}
           scaleCandlesOnly={scale.only}
+          rightGap={rightGap}
           onScaleAuto={onScaleAuto}
           corner={<ChartScaleCorner scale={scale} onScale={setScale} open={scaleOpen} onOpen={setScaleOpen} />}
           cornerPanel={scaleOpen ? <ChartScalePanel scale={scale} onScale={setScale} onClose={closeScale} onMore={moreSettings} /> : null}
@@ -541,6 +558,9 @@ export function ChartStage({
                 cornerRightWidth={rightCorner?.w ?? 0}
                 grid={liquidations?.grid ?? null}
                 layers={liqLayers}
+                // With the gap: each side band stops short of the candles
+                // too. Without it a band keeps its own length, as before.
+                candles={rightGap > 0 ? bars : null}
               />
             ) : null
           }
@@ -549,6 +569,7 @@ export function ChartStage({
           // here is a direct child of the pane: no wrapper.
           overlay={
             <>
+              {traders && <TraderClusterLayer adapter={adapter} clusters={traders} />}
               {detectionOverlay && <OverlayLayer adapter={adapter} compact={compact} />}
               {analysisOverlay?.(adapter)}
               {dots(corner, rightCorner)}
@@ -594,6 +615,7 @@ export function ChartStage({
                 exchange={liquidations.exchange}
                 onExchange={liquidations.onExchange}
                 perExchange={liquidations.perExchange}
+                traderClusters={traderClusters ? { sample: traderClusters.sample } : null}
                 locked={liquidationsLocked}
                 className="shrink-0"
               />

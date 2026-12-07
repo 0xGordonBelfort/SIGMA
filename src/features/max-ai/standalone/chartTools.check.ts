@@ -38,13 +38,16 @@ eq("the view is kept", parseStoredChartTools(JSON.stringify({ tools: [], view: "
 eq("an unknown view is candles", parseStoredChartTools(JSON.stringify({ tools: [], view: "bars" })).view, "candles");
 eq("expanded is kept", parseStoredChartTools(JSON.stringify({ expanded: true, tools: [] })).expanded, true);
 
-// The Liquidations menu's four layers: all on with nothing stored, except the
-// one the app has no data for, which is never on.
+// The Liquidations menu's four layers: all on with nothing stored. Whether
+// the page has data for Trader clusters is the page's to say, not the store's
+// (ChartStage draws it, and the menu lets it be pressed, only with data).
 const layers = (raw: unknown) => liquidationLayers(parseStoredChartTools(JSON.stringify(raw)));
 eq("the menu's order", LIQUIDATION_LAYERS.map((l) => l.key), ["clusters", "rail", "levels", "heat"]);
-eq("nothing stored: every layer with data is on", liquidationLayers(DEFAULT_CHART_TOOLS), { clusters: false, rail: true, levels: true, heat: true });
-eq("a layer switched off stays off", layers({ tools: [], liquidationLayersOff: ["heat"] }), { clusters: false, rail: true, levels: true, heat: false });
-eq("two off", layers({ tools: [], liquidationLayersOff: ["rail", "levels"] }), { clusters: false, rail: false, levels: false, heat: true });
+eq("nothing stored: every layer is on", liquidationLayers(DEFAULT_CHART_TOOLS), { clusters: true, rail: true, levels: true, heat: true });
+eq("a layer switched off stays off", layers({ tools: [], liquidationLayersOff: ["heat"] }), { clusters: true, rail: true, levels: true, heat: false });
+eq("two off", layers({ tools: [], liquidationLayersOff: ["rail", "levels"] }), { clusters: true, rail: false, levels: false, heat: true });
+eq("Trader clusters is switched off like any other", layers({ tools: [], liquidationLayersOff: ["clusters"] }), { clusters: false, rail: true, levels: true, heat: true });
+eq("only Trader clusters waits on data the page hands over", LIQUIDATION_LAYERS.filter((l) => l.needsData).map((l) => l.key), ["clusters"]);
 eq("unknown and repeated layers are dropped, the rest in the menu's order", parseStoredChartTools(JSON.stringify({ tools: [], liquidationLayersOff: ["heat", "nope", "rail", "heat", 3] })).liquidationLayersOff, ["rail", "heat"]);
 eq("a list that is not a list is no choice", "liquidationLayersOff" in parseStoredChartTools(JSON.stringify({ tools: [], liquidationLayersOff: "heat" })), false);
 eq("an empty list is kept as no choice", "liquidationLayersOff" in parseStoredChartTools(JSON.stringify({ tools: [], liquidationLayersOff: [] })), false);

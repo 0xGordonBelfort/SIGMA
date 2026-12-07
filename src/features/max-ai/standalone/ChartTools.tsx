@@ -87,10 +87,15 @@ export type ChartView = (typeof CHART_VIEWS)[number]["key"];
  *              pinned), and the line on the three largest;
  *    rail      a bar at the plot's right edge for each level, as long as the
  *              level is large;
- *    clusters  other traders' entries, stops and liquidation prices. The app
- *              has NO DATA for these, so the row is drawn, says what it would
- *              show, and cannot be switched on (`available: false`): a switch
- *              that drew nothing would be a lie.
+ *    clusters  other traders' entries, stops and liquidation prices, as tags
+ *              on the plot's left edge (TraderClusterLayer.tsx). It is the
+ *              one layer that does not come from the liquidation read: the
+ *              page hands the chart its trader clusters, or does not
+ *              (`needsData`). Without them the row is drawn, says what it
+ *              would show, and cannot be switched: a switch that drew
+ *              nothing would be a lie. Sigma has no source for other
+ *              traders' positions yet, so today the page has them only as
+ *              the demo switch's sample (perps/traderClustersDemo.ts).
  *  The flags live in the chart tools' store, as Liquidations' own always
  *  did. What is stored is what the reader switched OFF: with nothing stored
  *  every layer is on. */
@@ -99,20 +104,20 @@ export const LIQUIDATION_LAYERS = [
     key: "clusters",
     label: "Trader clusters",
     hint: "Dotted lines where groups of traders entered, set stops or would be liquidated, with their count and size.",
-    available: false,
+    needsData: true,
   },
-  { key: "rail", label: "Side bands", hint: "A bar beside the price scale for each liquidation level. Longer holds more.", available: true },
+  { key: "rail", label: "Side bands", hint: "A bar beside the price scale for each liquidation level. Longer holds more.", needsData: false },
   {
     key: "levels",
     label: "Liquidation levels",
     hint: "Each level's size and side as you point at it, and a line on the three largest.",
-    available: true,
+    needsData: false,
   },
   {
     key: "heat",
     label: "Heat map",
     hint: "Colour under the candles where leveraged positions would be liquidated. Brighter holds more.",
-    available: true,
+    needsData: false,
   },
 ] as const;
 export type LiquidationLayerKey = (typeof LIQUIDATION_LAYERS)[number]["key"];
@@ -252,12 +257,14 @@ export function setChartToolsExpanded(expanded: boolean) {
   if (cur.expanded !== expanded) writeState({ ...cur, expanded });
 }
 
-/** Which of the Liquidations layers are drawn: every available one the
- *  reader has not switched off. A layer the app has no data for is never on. */
+/** Which of the Liquidations layers the reader has on: every one they have
+ *  not switched off. A layer that needs data the page did not hand over is
+ *  still not drawn (ChartStage) and its row cannot be pressed (the menu):
+ *  that is the page's to say, not the store's. */
 export function liquidationLayers(state: ChartToolsState): Record<LiquidationLayerKey, boolean> {
   const off = new Set<string>(state.liquidationLayersOff ?? []);
   const out = {} as Record<LiquidationLayerKey, boolean>;
-  for (const l of LIQUIDATION_LAYERS) out[l.key] = l.available && !off.has(l.key);
+  for (const l of LIQUIDATION_LAYERS) out[l.key] = !off.has(l.key);
   return out;
 }
 

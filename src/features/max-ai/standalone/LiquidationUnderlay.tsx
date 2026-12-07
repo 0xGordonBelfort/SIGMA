@@ -61,6 +61,7 @@ import {
   type LiqSizeUnit,
 } from "./liquidationChart";
 import { useLiquidationLabelsPinned } from "./liquidationLabelPin";
+import { halfCandleSlot, railRoom, type RailCandle } from "./chartGap";
 
 export { compactUsd, exactUsd } from "./liquidationChart";
 
@@ -331,9 +332,14 @@ export function LiquidationUnderlay({
   cornerRightWidth = 0,
   grid = null,
   layers = EVERY_LAYER,
+  candles = null,
 }: {
   adapter: ChartAdapter | null;
   clusters: readonly HeatCluster[] | null;
+  /** The chart's candles, oldest first: a side band stops short of the
+   *  newest one in view that traded through its prices (chartGap.ts). Absent:
+   *  every band keeps its own length. */
+  candles?: readonly RailCandle[] | null;
   /** The clusters are Sigma's own model. Not shown (no "est." on the
    *  heatmap); kept so the caller's read is passed through unchanged. */
   estimated?: boolean;
@@ -395,6 +401,14 @@ export function LiquidationUnderlay({
   const shown = open === null || !showLevels ? null : (bands.find((b) => b.id === open) ?? null);
   const openRef = useRef<string | null>(null);
   const placeRef = useRef<(() => void) | null>(null);
+  // The candles the side bands stop short of: read by the measuring pass,
+  // which runs again when they change (a new candle, or the forming one
+  // reaching a band's prices), without the pass's subscriptions being rebuilt.
+  const candlesRef = useRef(candles);
+  useEffect(() => {
+    candlesRef.current = candles;
+    placeRef.current?.();
+  }, [candles]);
   // Pinned: every placed label shows. Read by the measuring pass through a
   // ref, so a pin press re-applies visibility without re-measuring anything.
   const pinned = useLiquidationLabelsPinned();
@@ -517,6 +531,7 @@ export function LiquidationUnderlay({
         layer.style.height = `${height}px`;
       }
       const inView: { band: LiquidationBand; top: number; bottom: number; centre: number }[] = [];
+      const half = halfCandleSlot(candlesRef.current, (time) => adapter.timeToX(time));
       for (let i = 0; i < bands.length; i += 1) {
         const el = box.children[i] as HTMLElement | undefined;
         if (!el) continue;
@@ -541,6 +556,15 @@ export function LiquidationUnderlay({
         el.style.display = "block";
         el.style.top = `${top}px`;
         el.style.height = `${h}px`;
+        // The side band: as long as its level is large, and never onto a
+        // candle (founder, 2026-12-07: "so the bands have room ... so
+        // nothing collides").
+        const rail = el.querySelector<HTMLElement>("[data-liquidation-rail]");
+        if (rail) {
+          const own = liquidationRailWidth(bands[i].heat);
+          const room = railRoom(candlesRef.current, bands[i].low, bands[i].high, (time) => adapter.timeToX(time), width, half);
+          rail.style.width = `${room == null ? own : Math.min(own, Math.round(room))}px`;
+        }
         // The part of the band that is on screen. A band cut by the plot's
         // edge is labelled at the middle of what the reader can see of it, not
         // at the middle of a band that is mostly off the plot.

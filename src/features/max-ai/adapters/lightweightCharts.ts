@@ -17,6 +17,12 @@ export function createLightweightAdapter(
       const total = chart.chartElement().clientWidth;
       return total > 0 ? total - chart.priceScale("right").width() : null;
     },
+    // The pane without its time axis (whose height reads 0 while it is
+    // hidden, so the plot is then the whole pane).
+    plotHeight: () => {
+      const total = chart.chartElement().clientHeight;
+      return total > 0 ? Math.max(0, total - chart.timeScale().height()) : null;
+    },
     // Instants that are not bar times, placed between the bars' own
     // coordinates (timeSpanFromBars). The series' points are read once per
     // call; the caller builds one span per drawing pass.

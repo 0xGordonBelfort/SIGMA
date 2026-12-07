@@ -179,6 +179,9 @@ import {
 } from "@/features/max-ai/confidence/timeframes";
 import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets, usePerpUniverse } from "./hooks";
 import { MarketList, type ListMarket } from "./MarketList";
+import { demoTraderClusters } from "./traderClustersDemo";
+import type { ChartTraderClusters } from "@/features/max-ai/standalone/traderClusters";
+import { CHART_RIGHT_GAP_PX } from "@/features/max-ai/standalone/chartGap";
 import { MARKET_BLOCK_MAX_CSS } from "./marketRows";
 import { tickerOf } from "./marketNames";
 import { OrderBook } from "./OrderBook";
@@ -1176,6 +1179,25 @@ export function PerpsTab({
       absent,
     };
   }, [testnetMarket, universeRow, mainnetCtx]);
+  // THE CHART'S TRADER CLUSTERS (the tags on its left edge: where groups of
+  // traders entered, set stops or would be liquidated; founder, 2026-12-07:
+  // "Restore the side-band entry and stop-loss bubbles from the mockup").
+  // There is NO SOURCE in the app for other traders' positions, the same gap
+  // as the Holders tab's, so what the chart is handed is the demo switch's
+  // sample and nothing without the switch: the Liquidations menu's Trader
+  // clusters row then cannot be pressed (traderClustersDemo.ts).
+  // The sample is laid out round the price the market had when it came on
+  // screen, kept per market, so the tags stay put while the price moves.
+  const marketMark = market?.markPx ?? null;
+  const [clusterAnchor, setClusterAnchor] = useState<{ coin: string; px: number } | null>(null);
+  useEffect(() => {
+    if (!demo || !coin || marketMark == null || !(marketMark > 0)) return;
+    setClusterAnchor((cur) => (cur && cur.coin === coin ? cur : { coin, px: marketMark }));
+  }, [demo, coin, marketMark]);
+  const traderClusters = useMemo<ChartTraderClusters | null>(() => {
+    const list = demoTraderClusters(demo, clusterAnchor && clusterAnchor.coin === coin ? clusterAnchor.px : null);
+    return list.length > 0 ? { clusters: list, sample: true } : null;
+  }, [demo, coin, clusterAnchor]);
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval, CHART_BARS);
   const book = useBook(coin);
   // The live price is NOT read in this body: it ticks up to ten times a
@@ -1626,6 +1648,12 @@ export function PerpsTab({
                     // and no liquidation layer is drawn.
                     liquidations={chartLiquidations}
                     liquidationsLocked={!maxAiSubscribed}
+                    // The tags on the plot's left edge: the demo switch's
+                    // sample, or nothing (see `traderClusters` above).
+                    traderClusters={traderClusters}
+                    // The newest candle stops short of the price axis, so
+                    // the side bands beside it have room (chartGap.ts).
+                    rightGap={CHART_RIGHT_GAP_PX}
                     // The chart's timeframe, right after the tools (founder,
                     // 2026-12-06): a 28px box, 4px of gap before it.
                     cornerLead={<ChartTimeframeBox value={timeframe} options={TIMEFRAMES} onPick={pickTimeframe} />}

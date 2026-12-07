@@ -71,6 +71,7 @@ import type { Bar, ChartAdapter } from "../types";
 import { COLOR } from "../tokens";
 import { fmtPrice } from "../format";
 import { createLightweightAdapter } from "../adapters/lightweightCharts";
+import { rightGapBars } from "./chartGap";
 import {
   alignedPoints,
   barInterval,
@@ -170,6 +171,7 @@ export default function MaxChart({
   includePrices,
   overlay,
   underlay,
+  rightGap = 0,
   onAdapter,
   view = "candles",
   liveMode = false,
@@ -229,6 +231,10 @@ export default function MaxChart({
   /** Laid UNDER the candles, clipped to the price pane's plot (never under
    *  the axes or the RSI pane). Null or absent = no box, no work. */
   underlay?: React.ReactNode;
+  /** The gap, in px, the fitted chart keeps between its newest candle and
+   *  the price axis (chartGap.ts), for a page that draws beside the axis.
+   *  0 or absent: the candles run to the axis, as they always did. */
+  rightGap?: number;
   onAdapter: (adapter: ChartAdapter | null) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -790,6 +796,12 @@ export default function MaxChart({
     if (fitKeyRef.current !== key) {
       fitKeyRef.current = key;
       remeasureRef.current = true;
+      // THE NEWEST CANDLE STOPS SHORT OF THE PRICE AXIS where the page asks
+      // for it (`rightGap`; chartGap.ts), so what is drawn beside the axis
+      // (the liquidation side bands) has room. The library takes the gap in
+      // bars and keeps it through the fit.
+      const plot = chart.chartElement().clientWidth - chart.priceScale("right").width();
+      chart.timeScale().applyOptions({ rightOffset: rightGap > 0 ? rightGapBars(clean.length, plot > 0 ? plot : null, rightGap) : 0 });
       chart.timeScale().fitContent();
     } else if (keep) {
       // Same candles on a new series (the view changed): the reader's pan and
@@ -800,7 +812,7 @@ export default function MaxChart({
     // that is already there, so no point is added or taken away.
     if (head != null) paintHead(head);
     scheduleSync();
-  }, [clean, view, setMainData, paintHead, scheduleSync]);
+  }, [clean, view, rightGap, setMainData, paintHead, scheduleSync]);
 
   // One frame loop for the live head. Runs only in LIVE with a price and
   // candles, and only while the tab is visible.

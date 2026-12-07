@@ -69,6 +69,8 @@ export interface ChartAdapter {
   subscribe(onChange: () => void): () => void;
   /** Width of the plot area in px (excludes the price axis). Optional. */
   plotWidth?(): number | null;
+  /** Height of the plot area in px (excludes the time axis). Optional. */
+  plotHeight?(): number | null;
   /** For drawing across TIME at instants that are not bar times (an outside
    *  heatmap's columns, on candles of another length): a mapper built from
    *  the chart's own bars, good until the next change notification. `from` /

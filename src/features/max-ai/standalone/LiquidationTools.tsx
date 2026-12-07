@@ -90,9 +90,14 @@ export function LiquidationTools({
   exchange,
   onExchange,
   perExchange,
+  traderClusters = null,
   locked = false,
   className,
 }: {
+  /** What the page has for the Trader clusters layer. Absent or null: nothing,
+   *  so the row cannot be pressed and reads "Soon". `sample`: the clusters are
+   *  the demo switch's sample, and the row says so. */
+  traderClusters?: { sample: boolean } | null;
   /** The caller's gate (Perps: a viewer without the subscription; the perps
    *  mockup's Round 13). True: the chip is greyed out and takes no input —
    *  its box reads off whatever is stored, its menu cannot open, and the
@@ -265,9 +270,10 @@ export function LiquidationTools({
         >
           {/* THE FOUR LAYERS (founder, 2026-12-06), first in the panel, above
               the exchange row: a switch for each part of the layer, drawn as
-              the tools menu draws its rows. A layer the app has no data for
-              is there, says what it would show, and cannot be switched (it
-              takes no press and reads "Soon"). Each row's bubble says what
+              the tools menu draws its rows. A layer the page has no data for
+              (Trader clusters, without `traderClusters`) is there, says what
+              it would show, and cannot be switched (it takes no press and
+              reads "Soon"). Each row's bubble says what
               it does: under the row, inside the menu's width, over whatever
               is below it, on hover and on keyboard focus. The box on the
               chip stays the master: off hides every layer and keeps these
@@ -279,35 +285,43 @@ export function LiquidationTools({
             className="mb-0.5 flex flex-col gap-0.5 border-b border-[#232723] pb-1"
           >
             {LIQUIDATION_LAYERS.map((l) => {
-              const layerOn = layers[l.key];
+              // A layer that needs data the page did not hand over cannot be
+              // pressed, and is not on whatever is stored.
+              const usable = !l.needsData || traderClusters != null;
+              const layerOn = usable && layers[l.key];
               const hintId = `${groupId}-${l.key}`;
               return (
                 <div key={l.key} className="group/layer relative">
                   <button
                     type="button"
                     data-liquidation-layer={l.key}
-                    aria-pressed={l.available ? layerOn : undefined}
-                    aria-disabled={l.available ? undefined : true}
+                    aria-pressed={usable ? layerOn : undefined}
+                    aria-disabled={usable ? undefined : true}
                     aria-describedby={hintId}
-                    onClick={l.available ? () => setLiquidationLayer(l.key, !layerOn) : undefined}
+                    onClick={usable ? () => setLiquidationLayer(l.key, !layerOn) : undefined}
                     className={cn(
                       chartToolsRowClass(layerOn),
-                      !l.available && "cursor-default text-[#646c64] hover:bg-transparent hover:text-[#646c64]"
+                      !usable && "cursor-default text-[#646c64] hover:bg-transparent hover:text-[#646c64]"
                     )}
                   >
                     <span
                       aria-hidden
                       className={cn(
                         "inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] border-[1.5px]",
-                        layerOn ? "border-[#4ade80] bg-[#4ade80]" : l.available ? "border-[#646c64]" : "border-[#3a403a]"
+                        layerOn ? "border-[#4ade80] bg-[#4ade80]" : usable ? "border-[#646c64]" : "border-[#3a403a]"
                       )}
                     />
                     <span className="flex-1 truncate text-left">{l.label}</span>
+                    {/* The demo switch's sample is marked where it is switched,
+                        as the Holders tab marks its sample rows. */}
+                    {l.needsData && traderClusters?.sample && (
+                      <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-[#646c64]">Demo data</span>
+                    )}
                     <span
                       aria-hidden
-                      className={cn("shrink-0 text-[10px]", layerOn ? "text-[#4ade80]" : l.available ? "text-[#8b938b]" : "text-[#646c64]")}
+                      className={cn("shrink-0 text-[10px]", layerOn ? "text-[#4ade80]" : usable ? "text-[#8b938b]" : "text-[#646c64]")}
                     >
-                      {l.available ? (layerOn ? "On" : "Off") : "Soon"}
+                      {usable ? (layerOn ? "On" : "Off") : "Soon"}
                     </span>
                   </button>
                   <span
