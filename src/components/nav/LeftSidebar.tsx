@@ -110,9 +110,8 @@ import {
   Gem,
   ChevronsLeft,
   ChevronsRight,
-  ChevronLeft,
-  CandlestickChart,
   ArrowLeft,
+  ArrowRight,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
@@ -129,7 +128,6 @@ import {
   type LinkedAccountRow,
 } from "@/components/nav/AccountSwitcherFooter";
 import { cn } from "@/lib/utils";
-import { MAX_AI_CHART_VIEW } from "@/features/max-ai/flags";
 import { useTerminalMode } from "./TerminalModeContext";
 import {
   getPerpsSidebar,
@@ -234,6 +232,10 @@ export const SIGMA_DEX_NAV = {
 // component). Module-level so the subscribe identity is stable across renders
 // — an inline closure would resubscribe the MediaQueryList every render.
 const NAV_WIDE_QUERY = "(min-width: 1441px)";
+/** The rail's two switches on Perps, one look: "Navigation" at the foot of
+ *  the Perps page's left column, "Order book" at the foot of the nav. */
+const RAIL_SWITCH =
+  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 text-[12px] font-semibold text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95";
 function subscribeNavWide(onChange: () => void) {
   const mql = window.matchMedia(NAV_WIDE_QUERY);
   mql.addEventListener("change", onChange);
@@ -574,15 +576,69 @@ export function LeftSidebar({
     // the dedicated Support nav item is no longer needed.
   ];
 
+  // THE PROFILE CARD: the picture, the name with its badges, the handle and
+  // the two counts, as one link to the profile. Drawn at the top of the
+  // Sigma nav and, the same card, at the top of the Perps page's left column
+  // (`collapsed` is the nav's icon-only rail: the picture alone).
+  const identityTile = (collapsed: boolean) => (
+    <Link
+      href={`/profile/${username}`}
+      title={collapsed ? `@${username}` : undefined}
+      className={cn(
+        "flex items-center gap-3 min-w-0 -mx-2 px-2 py-2 rounded-2xl transition-all duration-150 ease-out hover:bg-white/[0.08] active:scale-[0.99]",
+        collapsed && "justify-center gap-0"
+      )}
+    >
+      <Avatar
+        src={avatarUrl ?? null}
+        alt={username}
+        size={collapsed ? 40 : 48}
+        className="!rounded-2xl shrink-0"
+      />
+      {!collapsed && (
+      <div className="min-w-0">
+        <div className="flex items-center gap-1 text-[15px] font-extrabold text-white">
+          <span className="truncate">
+            {displayName ?? `@${username}`}
+          </span>
+          {badges.length > 0 && (
+            <BadgeRow badges={badges} size={14} />
+          )}
+        </div>
+        <div className="text-[12px] text-ink-400 truncate">
+          @{username}
+        </div>
+        <div className="mt-1.5 flex items-center gap-3 text-[12px]">
+          <span className="text-ink-200">
+            <span className="font-bold text-white tabular-nums">
+              {followingCount.toLocaleString()}
+            </span>{" "}
+            <span className="text-ink-400">Following</span>
+          </span>
+          <span className="text-ink-200">
+            <span className="font-bold text-white tabular-nums">
+              {followersCount.toLocaleString()}
+            </span>{" "}
+            <span className="text-ink-400">Followers</span>
+          </span>
+        </div>
+      </div>
+      )}
+    </Link>
+  );
+
   return (
     <aside
       className={cn(
         "hidden lg:flex relative flex-col shrink-0 sticky top-0 h-screen bg-ink-900 overflow-hidden",
+        navCollapsed ? "w-[76px] sigma-nav-collapsed" : "w-72",
         // With the perps column showing the rail is the page's factor times
         // its 288px (features/perps/pageScale.ts; `--perps-k` is only set
         // while the Perps tab is mounted, and is 1 without it): the column's
         // stack is zoomed by the same factor, so it fills the rail exactly.
-        navCollapsed ? "w-[76px] sigma-nav-collapsed" : perpsColumn ? "w-[calc(18rem*var(--perps-rail-k,1))]" : "w-72"
+        // After the line above, whose width it replaces (`cn` keeps the last
+        // width); the collapsed rail is never the perps column.
+        perpsColumn && "w-[calc(18rem*var(--perps-rail-k,1))]"
       )}
       aria-label="Primary navigation"
     >
@@ -635,19 +691,6 @@ export function LeftSidebar({
           {navCollapsed ? <ChevronsRight size={14} /> : <ChevronsLeft size={14} />}
         </button>
       )}
-      {perpsNav && (
-        <button
-          type="button"
-          onClick={() => setPerpsRailView("perps")}
-          aria-label="Back to Perps"
-          title="Back to Perps"
-          // The down-arrows' look (PerpsTab's seam arrows): round, faint,
-          // 28px, the column button's charcoal, pointing back.
-          className="absolute left-1.5 top-1.5 z-20 flex h-7 w-7 items-center justify-center rounded-full border border-[#232723] bg-[#1e221e] text-[#c9d1c9] shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] transition hover:border-white/20 hover:text-white active:scale-95"
-        >
-          <ChevronLeft size={15} aria-hidden />
-        </button>
-      )}
       {perpsColumn ? (
         // THE PERPS PAGE'S LEFT COLUMN (the perps mockup, Rounds 2 to 9;
         // built 2026-12-06 — it was the market list from 2026-11-29). Top to
@@ -668,7 +711,31 @@ export function LeftSidebar({
         // thin bar that shows while the column can scroll is drawn in the
         // cards' own right margin and narrows nothing. The frame around the
         // scroller does not scroll: the tab puts the seam's arrow in it.
-        <div className="flex min-h-0 flex-1 flex-col" style={{ paddingBottom: perps.baseline ?? 40 }}>
+        <div className="relative flex min-h-0 flex-1 flex-col" style={{ paddingBottom: perps.baseline ?? 40 }}>
+        {/* THE NAVIGATION BUTTON, at the foot of the column (founder,
+            2026-12-06: "Keep the nav toggle button at the bottom of that
+            column so users can flip back to the full left-side
+            navigation"; it was the column's first row until the profile
+            card took the top). It lies in the strip under the page's
+            baseline, which the column's cards never reach, so nothing in
+            the column gives it room and it does not scroll with the
+            column. Drawn at the page's factor like the column. */}
+        <div
+          data-perps-rail-foot
+          className="absolute inset-x-0 bottom-0 flex items-center justify-end px-2"
+          style={{ height: perps.baseline ?? 40 }}
+        >
+          <button
+            type="button"
+            onClick={toggleNavPinned}
+            aria-label="Navigation"
+            title="Navigation"
+            className={cn(RAIL_SWITCH, "[zoom:var(--perps-k,1)]")}
+          >
+            <ArrowLeft size={14} />
+            <span>Navigation</span>
+          </button>
+        </div>
         <div ref={setPerpsFrameTarget} data-perps-rail-frame className="relative flex min-h-0 flex-1 flex-col">
           <div
             data-perps-column
@@ -678,17 +745,14 @@ export function LeftSidebar({
                 the stack is zoomed, the scroller and the frame around it are
                 not, so scroll offsets and measured boxes stay in one space. */}
             <div data-perps-stack className="flex min-h-0 w-72 flex-[0_0_100%] flex-col px-2 pt-1.5 [zoom:var(--perps-k,1)]">
-              <div className="flex h-7 shrink-0 justify-end">
-                <button
-                  type="button"
-                  onClick={toggleNavPinned}
-                  aria-label="Navigation"
-                  title="Navigation"
-                  className="-mr-0.5 inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 text-[12px] font-semibold text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
-                >
-                  <ArrowLeft size={14} />
-                  <span>Navigation</span>
-                </button>
+              {/* THE PROFILE CARD, the Sigma nav's own, first in the column
+                  (founder, 2026-12-06: "Shrink the order book column just
+                  enough to fit the profile card from the left nav — avatar,
+                  name, following count, rank badge — into the top of that
+                  column"). The order book under it is the column's one
+                  flexible card and gives up exactly the card's height. */}
+              <div data-perps-identity className="shrink-0 px-2">
+                {identityTile(false)}
               </div>
               <div ref={setPerpsBookTarget} className="mt-1.5 flex min-h-0 flex-1 flex-col" />
               {/* Create's own wrapper carries 4px above and below the button,
@@ -725,55 +789,11 @@ export function LeftSidebar({
       <div
         className={cn(
           "shrink-0 border-b border-ink-700/60",
-          // Room for the top row of buttons: collapsed, or the Perps nav
-          // view with its back arrow at the top left.
-          navCollapsed ? "px-2 pt-10 pb-3" : perpsNav ? "px-4 pt-10 pb-3" : "px-4 pt-4 pb-3"
+          // Room for the button at the top right while collapsed.
+          navCollapsed ? "px-2 pt-10 pb-3" : "px-4 pt-4 pb-3"
         )}
       >
-        <Link
-          href={`/profile/${username}`}
-          title={navCollapsed ? `@${username}` : undefined}
-          className={cn(
-            "flex items-center gap-3 min-w-0 -mx-2 px-2 py-2 rounded-2xl transition-all duration-150 ease-out hover:bg-white/[0.08] active:scale-[0.99]",
-            navCollapsed && "justify-center gap-0"
-          )}
-        >
-          <Avatar
-            src={avatarUrl ?? null}
-            alt={username}
-            size={navCollapsed ? 40 : 48}
-            className="!rounded-2xl shrink-0"
-          />
-          {!navCollapsed && (
-          <div className="min-w-0">
-            <div className="flex items-center gap-1 text-[15px] font-extrabold text-white">
-              <span className="truncate">
-                {displayName ?? `@${username}`}
-              </span>
-              {badges.length > 0 && (
-                <BadgeRow badges={badges} size={14} />
-              )}
-            </div>
-            <div className="text-[12px] text-ink-400 truncate">
-              @{username}
-            </div>
-            <div className="mt-1.5 flex items-center gap-3 text-[12px]">
-              <span className="text-ink-200">
-                <span className="font-bold text-white tabular-nums">
-                  {followingCount.toLocaleString()}
-                </span>{" "}
-                <span className="text-ink-400">Following</span>
-              </span>
-              <span className="text-ink-200">
-                <span className="font-bold text-white tabular-nums">
-                  {followersCount.toLocaleString()}
-                </span>{" "}
-                <span className="text-ink-400">Followers</span>
-              </span>
-            </div>
-          </div>
-          )}
-        </Link>
+        {identityTile(navCollapsed)}
       </div>
 
       {/* ── SCROLLING MIDDLE — nav list ──────────────────────────── */}
@@ -1005,27 +1025,11 @@ export function LeftSidebar({
                     </span>
                   </button>
                 )}
-                {/* Max AI chart view — ADDITIVE and flagged (design/max-ai-standalone).
-                    The MAXX AI row above is untouched: it still opens the
-                    modal / dock view, and every live-space Max mechanic is as
-                    it was. With NEXT_PUBLIC_MAX_AI_CHART_VIEW unset this
-                    renders nothing. See docs/max-ai/03-merge-plan.md. */}
-                {MAX_AI_CHART_VIEW && item.href === "/portfolio" && (
-                  <Link
-                    href="/max-ai"
-                    className="flex items-center gap-4 px-4 py-2.5 rounded-xl text-base transition-all duration-150 ease-out w-full text-left will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] text-ink-200 hover:bg-white/[0.10] hover:text-white hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
-                  >
-                    <NavIconTile>
-                      <CandlestickChart size={18} />
-                    </NavIconTile>
-                    <span className="flex-1 flex items-baseline gap-2">
-                      <span className="font-extrabold tracking-tight">Max AI chart</span>
-                      <span className="ml-auto text-[11px] font-semibold text-ink-400 opacity-50">
-                        Signals
-                      </span>
-                    </span>
-                  </Link>
-                )}
+                {/* The "Max AI chart" row that followed MAXX AI was removed
+                    (founder, 2026-12-06: "remove Max AI chart from the left
+                    nav — it's redundant with the MAX AI entry already
+                    there"). Its page, /max-ai, is still there for whoever
+                    has the address. */}
                 {/* Clips — round 27 (user-authorized): relocated OUT of the
                     main list into the bottom utility cluster (with the
                     Organizations tile + Settings gear). Same modal-not-route
@@ -1093,6 +1097,25 @@ export function LeftSidebar({
           </div>
         ) : (
         <>
+        {/* THE WAY BACK TO THE ORDER BOOK, on Perps only (founder,
+            2026-12-06: "Add a matching toggle to return to the order book
+            view from the nav"): the Navigation button's own pill, at the
+            foot of the nav as that one is at the foot of the column. It
+            replaces the round arrow that sat at the nav's top left. */}
+        {perpsNav && (
+          <div className="mb-2 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setPerpsRailView("perps")}
+              aria-label="Order book"
+              title="Back to the order book"
+              className={RAIL_SWITCH}
+            >
+              <span>Order book</span>
+              <ArrowRight size={14} />
+            </button>
+          </div>
+        )}
         {/* ── THE FOOTER PANEL (founder correction 2026-10-23) ────────
             "Create button on top, full size. Directly below it, same width,
             the rank panel. The Sigma symbol with its wallet-balance hover —
