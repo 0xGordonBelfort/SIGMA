@@ -175,6 +175,7 @@ export function ChartStage({
   rightGap = 0,
   strip,
   hover,
+  plainAxis = false,
   scale: pageScale = 1,
   children,
 }: {
@@ -217,6 +218,9 @@ export function ChartStage({
   /** Where the chart writes the candle under the pointer (MaxChart's
    *  `hover`), for a readout the caller draws. */
   hover?: ReadoutStore<number | null>;
+  /** Prices on the axis without a thousands separator (MaxChart's
+   *  `plainAxis`). */
+  plainAxis?: boolean;
   /** Chrome right after the tools trigger, which never shrinks. Only read
    *  with `tools`. */
   cornerLead?: ReactNode;
@@ -560,6 +564,7 @@ export function ChartStage({
           scaleCandlesOnly={scale.only}
           rightGap={rightGap}
           hover={hover}
+          plainAxis={plainAxis}
           onScaleAuto={onScaleAuto}
           corner={<ChartScaleCorner scale={scale} onScale={setScale} open={scaleOpen} onOpen={setScaleOpen} />}
           cornerPanel={scaleOpen ? <ChartScalePanel scale={scale} onScale={setScale} onClose={closeScale} onMore={moreSettings} /> : null}

@@ -174,6 +174,7 @@ export default function MaxChart({
   underlay,
   rightGap = 0,
   hover,
+  plainAxis = false,
   onAdapter,
   view = "candles",
   liveMode = false,
@@ -241,6 +242,11 @@ export default function MaxChart({
    *  when the pointer is on none), for a readout drawn outside the chart. A
    *  store, so a pointer move renders that readout and nothing else. */
   hover?: ReadoutStore<number | null>;
+  /** The price axis and the crosshair print prices with no thousands
+   *  separator ("48800.00"), as the perps mockup's axis does: its labels
+   *  are then narrow enough for the mockup's 66px axis. Absent: grouped
+   *  ("48,800.00"), as the chart always printed them. */
+  plainAxis?: boolean;
   onAdapter: (adapter: ChartAdapter | null) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -275,6 +281,8 @@ export default function MaxChart({
   onAdapterRef.current = onAdapter;
   const hoverRef = useRef(hover);
   hoverRef.current = hover;
+  const plainAxisRef = useRef(plainAxis);
+  plainAxisRef.current = plainAxis;
   const cornerRef = useRef<HTMLDivElement | null>(null);
   const onScaleAutoRef = useRef(onScaleAuto);
   onScaleAutoRef.current = onScaleAuto;
@@ -487,7 +495,12 @@ export default function MaxChart({
       timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, tickMarkFormatter: chartTickMarkFormatter },
       rightPriceScale: { borderVisible: false },
       crosshair: { mode: CrosshairMode.Normal },
-      localization: { priceFormatter: (v: number) => fmtPrice(v).slice(1), timeFormatter: chartTimeFormatter },
+      localization: {
+        // Read at each label, so the page's choice holds without the chart
+        // being rebuilt.
+        priceFormatter: (v: number) => (plainAxisRef.current ? fmtPrice(v).slice(1).replace(/,/g, "") : fmtPrice(v).slice(1)),
+        timeFormatter: chartTimeFormatter,
+      },
     });
     const registry = charts.current;
     const subs = adapterSubs.current;

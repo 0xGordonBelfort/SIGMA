@@ -1734,6 +1734,8 @@ export function PerpsTab({
                       ) : null
                     }
                     hover={chartHover}
+                    // The mockup's axis: "48800.00", in 66px.
+                    plainAxis
                     // THE CONFIDENCE SCORE'S CHART LAYER (founder, 2026-11-28):
                     // once the score has run, its patterns are drawn
                     // here (sweep blocks, head and shoulders, double tops, the
