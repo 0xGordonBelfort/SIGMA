@@ -278,6 +278,8 @@ model User {
   // NOT applied yet): the entry for this account, and the entries it added.
   perpsBuilderWhitelist      PerpsBuilderWhitelist?  @relation("PerpsBuilderWhitelisted")
   perpsBuilderWhitelistAdded PerpsBuilderWhitelist[] @relation("PerpsBuilderWhitelistAdder")
+  // Diamonds earned on perps fills (founder 2026-12-07).
+  perpsFillRewards           PerpsFillReward[]       @relation("UserPerpsFillRewards")
   // Launches whose Whitelist-Only Bonding Curve this user is allowed to
   // buy on. Resolved from the creator's @handle list at creation time.
   whitelistedLaunches        LaunchWhitelistEntry[]  @relation("WhitelistedLaunches")
@@ -4503,6 +4505,45 @@ model PerpsBuilderWhitelist {
   updatedAt  DateTime @default(now()) @updatedAt
 
   @@index([evmAddress])
+}
+
+/// The perps fill ledger (founder 2026-12-07: "Internal testers keep every
+/// diamond they earned on testnet. Balances carry over to mainnet at
+/// migration — no reset"). One row per venue trade of a perps fill that
+/// earned diamonds, read by the server for the tester's own account.
+/// SQL: prisma/sql/2026-12-07-perps-fill-reward.sql — NOT APPLIED until the
+/// founder says so; src/lib/perps/fillRewards.ts and the points engine both
+/// treat a missing table as "nothing recorded".
+/// Rows are only ever inserted. `amount` is never recomputed: a balance is
+/// FLOOR(SUM(amount)) over a user's rows (src/lib/points.ts), and a later
+/// change of the rate does not restate what was earned.
+model PerpsFillReward {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation("UserPerpsFillRewards", fields: [userId], references: [id], onDelete: Cascade)
+  /// "TRADER" today. A second role waits on who the "pair creator" is.
+  role        String
+  /// "testnet" | "mainnet": where it was earned. Never read to discount a row.
+  network     String
+  /// The perps account the trade is on (lowercase 0x…).
+  account     String
+  /// The venue's id of the trade, and of its order.
+  tid         BigInt
+  oid         BigInt
+  coin        String
+  /// "buy" | "sell". The amount does not depend on it.
+  side        String
+  /// price × size, to the millionth, rounded down.
+  notionalUsd Decimal  @db.Decimal(24, 6)
+  /// Diamonds, to the millionth, at the rate in force when written.
+  amount      Decimal  @db.Decimal(24, 6)
+  /// The venue's time of the trade.
+  filledAt    DateTime
+  createdAt   DateTime @default(now())
+
+  // A venue trade is credited once per role, whoever asks.
+  @@unique([network, tid, role])
+  @@index([userId, filledAt])
 }
 
 /// One record per test-SOL disbursement. Written ONLY after a signature is

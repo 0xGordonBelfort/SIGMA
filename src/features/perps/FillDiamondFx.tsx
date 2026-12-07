@@ -6,7 +6,7 @@
 // It is the app's ONE diamond animation, the rewards bus every heart and
 // every buy already fires (components/rewards/DiamondRewards.tsx
 // `rewardFromHeart`, glyph "none": a trade, not a like). Nothing is drawn
-// here: this file only says when, from where and to whom.
+// here: this file only says when, from where, to whom and with what figure.
 //   • WHEN: on a fill the venue reports for the account (useFillEvents), never
 //     on a button press or a send's reply.
 //   • FROM: the order button, the point of action. With the ticket scrolled
@@ -19,18 +19,31 @@
 //     side only with a Sigma creator"), which the bus keeps by skipping a
 //     null `creatorRect`. Whose the second diamond is, is the founder's.
 //
-// NOTHING IS CLAIMED. A perps fill is not recorded as diamonds anywhere yet
-// (perps trade on the test network, with free funds; what a fill earns there
-// is the founder's decision), so the reward is sent as `uncredited`: the
-// explosion and the flight run, no "+1" pops and the rank bar's count does
-// not move. The day a fill is credited, the count it shows must be the
-// recorded one, and it must NOT go in as `amount`: the bus flies one diamond
-// per unit of `amount`, and fillDiamonds.ts's figure runs to hundreds.
+// THE FIGURE IS THE SERVER'S, OR THERE IS NONE (founder, 2026-12-07:
+// "Internal testers keep every diamond they earned on testnet"). On a fill
+// the page asks the server to look (POST /api/perps/fills/credit, which is
+// sent nothing: the server reads the venue for the account itself, and
+// credits only an account on the tester list). What it answers is the whole
+// diamonds that credit ADDED to the balance:
+//   • above zero → the animation carries it as `credit`: "+N" pops at the
+//     rank bar and the bar's total rises by it, held apart from the session
+//     `bonus` and taken off again as the server's own total catches up, so
+//     it is never counted twice. ONE diamond flies whatever N is: the figure
+//     never goes in as `amount`, which is how many fly.
+//   • zero, or no answer in time, or a refusal (not a tester, the ledger not
+//     applied yet, the venue not answering) → the animation runs
+//     `uncredited`: the explosion and the flight, no "+N", the total
+//     unmoved. A fill that earned under a whole diamond is recorded all the
+//     same; its fraction shows with the fill that completes it.
+// Every fill asks for itself. Two fills in one read are two requests, the
+// server credits each venue trade once, and the one figure goes to whichever
+// request wrote the rows.
 //
-// This file must never send, read the network, or show a figure.
+// This file must never send an order, never say what filled to the server,
+// and never show a figure the server did not give it.
 import { useCallback } from "react";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
-import { devMockFillCredited } from "./devMockFill";
+import { devMockFillCredited, isDevMockFill } from "./devMockFill";
 import { useFillEvents } from "./useFillEvents";
 import type { TestnetAccount } from "./useTestnet";
 
@@ -49,23 +62,57 @@ function originRect(): DOMRect | null {
   return null;
 }
 
+/** How long the animation waits for the server's figure before running
+ *  without one. The credit itself is not cancelled: what it writes shows in
+ *  the total the next time the page is given one. */
+const CREDIT_WAIT_MS = 5_000;
+
+/** Asks the server to credit the account's new fills. Resolves to the whole
+ *  diamonds that added to the balance, and to 0 for anything else. Never
+ *  throws. */
+async function creditNewFills(): Promise<number> {
+  // The dev-only recorded fill is on no venue: the server is not asked, and
+  // the door's own switch says whether to draw it as a credited one.
+  if (isDevMockFill()) return devMockFillCredited() ? 1 : 0;
+  try {
+    const res = await fetch("/api/perps/fills/credit", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    if (!res.ok) return 0;
+    const body = (await res.json()) as { ok?: unknown; eligible?: unknown; added?: unknown };
+    const added = body.ok === true && body.eligible === true ? body.added : 0;
+    return typeof added === "number" && Number.isSafeInteger(added) && added > 0 ? added : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Fires the animation once per fill of `account`. Draws nothing itself. */
 export function FillDiamondFx({ account }: { account: TestnetAccount | null }) {
   const rewards = useDiamondRewards();
   const onFill = useCallback(() => {
-    // No bus on this surface, or nowhere to start from: no animation.
-    if (!rewards) return;
-    const heartRect = originRect();
-    if (!heartRect) return;
-    rewards.rewardFromHeart({
-      heartRect,
-      diamondRect: null,
-      creatorRect: null,
-      amount: 1,
-      glyph: "none",
-      // Credited only behind the dev-only recorded-fill door's own switch
-      // (devMockFill.ts), to look at the "+1": never for a real fill.
-      uncredited: !devMockFillCredited(),
+    // No bus on this surface: no animation. The fill is still credited.
+    const credit = Promise.race([
+      creditNewFills(),
+      new Promise<number>((resolve) => setTimeout(() => resolve(0), CREDIT_WAIT_MS)),
+    ]);
+    void credit.then((added) => {
+      if (!rewards) return;
+      // Measured now, not when the fill was heard of: the page may have moved.
+      const heartRect = originRect();
+      if (!heartRect) return;
+      rewards.rewardFromHeart({
+        heartRect,
+        diamondRect: null,
+        creatorRect: null,
+        amount: 1,
+        glyph: "none",
+        ...(added > 0 ? { credit: added } : { uncredited: true }),
+      });
     });
   }, [rewards]);
   useFillEvents(account, onFill);

@@ -61,7 +61,7 @@
 import Link from "next/link";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   // `Copy` is gone: the only <Copy> glyph in this file sat in the deleted
@@ -105,7 +105,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useTerminalMode } from "./TerminalModeContext";
-import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { useDiamondRewards, useRecordedDiamonds } from "@/components/rewards/DiamondRewards";
 import { PhantomLogo, MetaMaskLogo } from "@/components/wallet/WalletLogos";
 import { formatPoints } from "@/lib/points";
 import {
@@ -246,7 +246,17 @@ export function AccountSwitcherFooter({
       .map((el) => rewards.registerCounter(el));
     return () => unsubs.forEach((u) => u?.());
   }, [rewards]);
-  const livePoints = points + (rewards?.bonus ?? 0);
+  // Diamonds the server recorded this session that `points` does not show
+  // yet (a tester's perps fill). Added on top, and taken off again by the
+  // bus as a newer `points` arrives with them in it, so they are never
+  // counted twice: every `points` this footer is given is reported. Before
+  // paint, so the total never shows both for a frame.
+  const recordedDiamonds = useRecordedDiamonds();
+  const serverPointsSeen = recordedDiamonds?.serverPointsSeen;
+  useLayoutEffect(() => {
+    serverPointsSeen?.(points);
+  }, [serverPointsSeen, points]);
+  const livePoints = points + (rewards?.bonus ?? 0) + (recordedDiamonds?.recorded ?? 0);
   const [searchQuery, setSearchQuery] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [walletPickerOpen, setWalletPickerOpen] = useState(false);

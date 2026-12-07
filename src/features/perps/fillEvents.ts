@@ -86,7 +86,7 @@ const isPerpRow = (f: AccountFill) => !f.coin.includes("/") && !f.coin.startsWit
 
 /** A close the venue made, not the trader: a liquidation, an auto-deleverage
  *  or a market's settlement. Nobody chose it, so it is not announced. */
-export const isForcedFill = (f: AccountFill) => /liquidat|deleverag|settle/i.test(f.dir ?? "");
+export const isForcedFill = (f: Pick<AccountFill, "dir">) => /liquidat|deleverag|settle/i.test(f.dir ?? "");
 
 const usable = (f: AccountFill) =>
   typeof f.coin === "string" &&

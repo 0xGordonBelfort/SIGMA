@@ -152,12 +152,37 @@ export interface HeartReward {
    *  explosion and the flights run, and nothing is claimed. No "+N" pops at
    *  a counter and `bonus` is left alone, so the footer's total stays the
    *  recorded one. Absent → credited, as for every caller before it. (A
-   *  perps fill on the test network, until the founder decides what one
-   *  earns: features/perps/FillDiamondFx.tsx.) */
+   *  perps fill nothing was written for: features/perps/FillDiamondFx.tsx.) */
   uncredited?: boolean;
+  /** The RECORDED figure this reward stands for, when the server has just
+   *  written it (a tester's perps fill). It is what pops as "+N" at the
+   *  footer counter and what the footer's total rises by, in place of
+   *  `amount`, which still says how many diamonds FLY: a credit of 800 is
+   *  one diamond in the air, not eight hundred. It does not go into `bonus`:
+   *  it is held apart and taken off again as the server's own total catches
+   *  up (useRecordedDiamonds), so a figure the server already shows is never
+   *  shown twice. */
+  credit?: number;
+}
+
+/** Diamonds the server recorded during this session that its own total, as
+ *  the page last got it, does not show yet. The footer adds `recorded` to
+ *  that total and reports each total it is given (`serverPointsSeen`); when a
+ *  newer total is higher, what it rose by comes off `recorded`. `bonus` is
+ *  not touched by any of it: every earlier caller behaves as it did. */
+interface RecordedDiamondsValue {
+  recorded: number;
+  serverPointsSeen: (points: number) => void;
 }
 
 const DiamondRewardsCtx = createContext<DiamondRewardsValue | null>(null);
+const RecordedDiamondsCtx = createContext<RecordedDiamondsValue | null>(null);
+
+/** The recorded-this-session figure and its reconciler, or null outside the
+ *  provider. */
+export function useRecordedDiamonds(): RecordedDiamondsValue | null {
+  return useContext(RecordedDiamondsCtx);
+}
 
 /** Returns the rewards bus, or null when rendered outside the provider
  *  (e.g. a card on a surface that doesn't mount it). Callers must handle
@@ -269,6 +294,10 @@ export function DiamondRewardsProvider({
   children: React.ReactNode;
 }) {
   const [bonus, setBonus] = useState(0);
+  // Recorded by the server this session and not in its total yet (see
+  // RecordedDiamondsValue), and the last total a footer reported.
+  const [recorded, setRecorded] = useState(0);
+  const serverPoints = useRef<number | null>(null);
   const [flying, setFlying] = useState<FlyingDiamond[]>([]);
   const [burst, setBurst] = useState<BurstDiamond[]>([]);
   const [pops, setPops] = useState<CounterPop[]>([]);
@@ -358,6 +387,12 @@ export function DiamondRewardsProvider({
       const amount = reward.amount ?? 1;
       // Whether a figure may be shown for it (see HeartReward.uncredited).
       const credited = reward.uncredited !== true;
+      // The figure the server recorded for it, when there is one (see
+      // HeartReward.credit): a whole number above zero, or it is not used.
+      const recordedFigure =
+        credited && typeof reward.credit === "number" && Number.isSafeInteger(reward.credit) && reward.credit > 0
+          ? reward.credit
+          : null;
       // THE POINT OF ACTION. The floating glyph, the burst and BOTH flying
       // diamonds all originate at the ♥/★ the user actually tapped — nothing
       // spawns at the ◆ pill any more, which is now a DESTINATION.
@@ -437,12 +472,13 @@ export function DiamondRewardsProvider({
         spawn(heartFrom, to, amount, 60);
         const arrive = 60 + amount * FLY_STAGGER + FLY_DURATION;
         if (credited) window.setTimeout(() => {
-          setBonus((b) => b + amount);
+          if (recordedFigure != null) setRecorded((r) => r + recordedFigure);
+          else setBonus((b) => b + amount);
           seq.current += 1;
           const popId = `p${seq.current}`;
           setPops((p) => [
             ...p,
-            { id: popId, x: to.x, y: cRect.top - 4, amount },
+            { id: popId, x: to.x, y: cRect.top - 4, amount: recordedFigure ?? amount },
           ]);
           window.setTimeout(
             () => setPops((p) => p.filter((x) => x.id !== popId)),
@@ -452,7 +488,10 @@ export function DiamondRewardsProvider({
       } else if (credited) {
         // No registered counter (e.g. the footer isn't mounted on this
         // surface) — still credit the balance so the tap isn't lost.
-        window.setTimeout(() => setBonus((b) => b + amount), 300);
+        window.setTimeout(() => {
+          if (recordedFigure != null) setRecorded((r) => r + recordedFigure);
+          else setBonus((b) => b + amount);
+        }, 300);
       }
     },
     [spawn, nextId, pickVisibleCounter]
@@ -473,9 +512,22 @@ export function DiamondRewardsProvider({
     [bonus, registerCounter, rewardFromHeart, revokeBonus]
   );
 
+  // A footer reports the total the server gave the page. The first report is
+  // the baseline. A later, HIGHER one means the server has caught up by the
+  // difference, so that much comes off `recorded` (never below zero). The
+  // footer is mounted more than once with the same total: a repeat is no
+  // change. A lower total (a staler cache answered) changes nothing.
+  const serverPointsSeen = useCallback((points: number) => {
+    if (!Number.isFinite(points)) return;
+    const was = serverPoints.current;
+    serverPoints.current = points;
+    if (was !== null && points > was) setRecorded((r) => Math.max(0, r - (points - was)));
+  }, []);
+  const recordedValue = useMemo(() => ({ recorded, serverPointsSeen }), [recorded, serverPointsSeen]);
+
   return (
     <DiamondRewardsCtx.Provider value={ctxValue}>
-      {children}
+      <RecordedDiamondsCtx.Provider value={recordedValue}>{children}</RecordedDiamondsCtx.Provider>
       {mounted &&
         createPortal(
           <div className="pointer-events-none fixed inset-0 z-[300] overflow-hidden">
@@ -504,7 +556,7 @@ export function DiamondRewardsProvider({
                   className="sigma-bond-reward inline-block text-[13px] font-extrabold tabular-nums text-green-300"
                   style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
                 >
-                  +{p.amount}
+                  +{p.amount.toLocaleString("en-US")}
                 </span>
               </div>
             ))}

@@ -12,7 +12,9 @@
 //   &perpsMockCoin=<market>            on that market (default BTC)
 //   &perpsMockCredit=1                 …drawn as a fill that WAS credited: the
 //                                      "+1" and the rank bar's count (this
-//                                      session only; nothing is recorded)
+//                                      session only; nothing is recorded, and
+//                                      the server is never asked about a
+//                                      recorded fill)
 //   window.dispatchEvent(new Event("sigma:perps-mock-fill"))   the next one:
 //                                      open long, close long, open short,
 //                                      close short, round again
@@ -51,13 +53,18 @@ export function recordedFill(coin: string, n: number, at: number): Fill {
   return { coin, price, size, at, builderFee: null, tid: 900_000_000 + n, oid: 800_000_000 + n, ...step[n % step.length] };
 }
 
+/** Whether the recorded-fill door is open. False in a production build.
+ *  Read in a handler, never during render. */
+export function isDevMockFill(): boolean {
+  if (process.env.NODE_ENV === "production") return false;
+  return new URLSearchParams(window.location.search).get("perpsMock") === "fill";
+}
+
 /** Whether the recorded fill is to be drawn as a credited one. False in a
  *  production build and outside the mock door. Read in a handler, never
  *  during render. */
 export function devMockFillCredited(): boolean {
-  if (process.env.NODE_ENV === "production") return false;
-  const q = new URLSearchParams(window.location.search);
-  return q.get("perpsMock") === "fill" && q.get("perpsMockCredit") === "1";
+  return isDevMockFill() && new URLSearchParams(window.location.search).get("perpsMockCredit") === "1";
 }
 
 /** The source with the recorded fills in place of the account's own and every

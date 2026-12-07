@@ -44,8 +44,9 @@
 // side, size, price, dollars, time, the venue's ids) is what to hand it.
 //
 // No figure here is made up: every one is the venue's row. No diamond figure
-// is shown (FillDiamondFx.tsx says why). The copy never names the venue, and
-// no line of text sits under a control.
+// is shown here: the animation carries the one the server recorded, when
+// there is one (FillDiamondFx.tsx). The copy never names the venue, and no
+// line of text sits under a control.
 //
 // This file must never send an order, and never post a thesis or a market
 // itself.

@@ -1,7 +1,7 @@
 // WHAT A PERPS FILL EARNS IN DIAMONDS — the rule, as arithmetic. Nothing is
-// recorded here and nothing here is shown to anyone: who is credited, with
-// what cap and on which network is the founder's decision and a ledger's
-// job. This file is only the amount.
+// recorded here and nothing here is shown to anyone. This file is only the
+// rate and the amount; who is credited, from when and exactly once is the
+// ledger's rule (fillLedger.ts, which takes its rate from here).
 //
 // The founder, 2026-12-07: "Opening a long or short earns the same as closing
 // it. No penalty for selling. Diamond amounts scale with notional dollar
@@ -19,7 +19,8 @@
 //
 // The function takes the dollars and nothing else on purpose. It is never
 // handed a side or a direction, so it cannot treat one differently.
-// fillDiamonds.check.ts proves that through the page's own fill events.
+// fillDiamonds.check.ts proves that through the page's own fill events, and
+// fillLedger.check.ts that the ledger's exact figures floor to the same.
 import { TRADE_DIAMONDS_PER_USD } from "@/lib/points";
 
 /** Diamonds per dollar of notional, for every perps fill. */
