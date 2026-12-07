@@ -29,21 +29,24 @@
 // not, unless PERPS_FILL_REWARDS_DEV=1 is set for them: each reads the same
 // venue and may be pointed at the same database (the local ones are, as
 // things stand), and each runs its own branch's version of the rule, whose
-// rows could never be taken back. Left to write, any of them would start
-// crediting the moment the table exists, ahead of the deploy the founder is
-// to say yes to. Without the switch they answer 503 LEDGER_UNAVAILABLE, as
-// production does while the table is missing.
+// rows could never be taken back. Left to write, any of them would be
+// crediting already (the table has been on the live database since
+// 2026-12-07), ahead of the deploy the founder is to say yes to. Without the
+// switch they answer 503 LEDGER_UNAVAILABLE, as production does where the
+// table is missing.
 // (What the test cannot tell apart: a production deployment that a later
 // one has replaced is still a production deployment at its own address, and
 // writes by the rule it was built with. When the rule or the rate changes,
 // the replaced deployments are to be removed or shut. Nor a local build
 // started with the production deployment's own environment.)
 //
-// UNTIL prisma/sql/2026-12-07-perps-fill-ledger.sql IS APPLIED a listed
-// account with a perps wallet is answered 503 LEDGER_UNAVAILABLE (and for up
-// to a minute after: the store remembers "missing" that long), and the page
-// draws the fill's animation without a figure, as it did before there was a
-// ledger. An account that is not on the list, or has no wallet, is answered
+// ON A DATABASE WITHOUT THE TABLE (prisma/sql/2026-12-07-perps-fill-ledger.sql
+// was applied to the live one on 2026-12-07; any other has it only once it
+// is applied there) a listed account with a perps wallet is answered 503
+// LEDGER_UNAVAILABLE (and for up to a minute after the table arrives: the
+// store remembers "missing" that long), and the page draws the fill's
+// animation without a figure, as it did before there was a ledger. An
+// account that is not on the list, or has no wallet, is answered
 // eligible: false, as the ledger is not looked at for it; except within a
 // minute of a listed account's request having found the table missing in
 // the same process, when it is answered that 503 too.

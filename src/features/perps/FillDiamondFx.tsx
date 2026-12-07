@@ -35,11 +35,11 @@
 //     own total does not hold yet, at that total's multiplier, so nothing is
 //     ever counted twice). ONE diamond flies whatever N is: the figure never
 //     goes in as `amount`, which is how many fly.
-//   • zero, or no answer in time, or a refusal (not a tester, the ledger not
-//     applied yet, the venue not answering) → the animation runs
-//     `uncredited`: the explosion and the flight, no "+N". A fill that
-//     earned under a whole diamond is recorded all the same; its fraction
-//     shows with the fill that completes it.
+//   • zero, or no answer in time, or a refusal (not a tester, a build that
+//     does not write to the ledger, the venue not answering) → the
+//     animation runs `uncredited`: the explosion and the flight, no "+N". A
+//     fill that earned under a whole diamond is recorded all the same; its
+//     fraction shows with the fill that completes it.
 //
 // WHEN THE SERVER IS ASKED. A fill is credited by the server looking, and
 // nothing but this page asks it to:
