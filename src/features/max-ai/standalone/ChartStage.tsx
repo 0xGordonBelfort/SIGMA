@@ -154,6 +154,7 @@ export function ChartStage({
   tools = false,
   compact = false,
   onRetry,
+  errorDetail = null,
   liveMode,
   livePrice,
   fills,
@@ -267,6 +268,10 @@ export function ChartStage({
   tools?: boolean;
   compact?: boolean;
   onRetry?: () => void;
+  /** With `state` "error": what the caller knows of why (Perps: which read
+   *  failed and how, perps/ChartFailureNote.tsx), drawn under the card's own
+   *  sentence and over Retry. Absent: the sentence alone, as it was. */
+  errorDetail?: React.ReactNode;
   /** Extra chrome laid over the chart (the widget's control pill). */
   children?: (adapter: ChartAdapter | null) => React.ReactNode;
 }) {
@@ -465,6 +470,7 @@ export function ChartStage({
         <p className="mt-2 text-[13px] font-semibold text-white">
           {error ? COPY.chartError : COPY.chartEmpty}
         </p>
+        {error && errorDetail}
         {error && onRetry && (
           <button
             type="button"

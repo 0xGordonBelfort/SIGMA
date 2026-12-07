@@ -65,16 +65,53 @@ export interface Book {
   asks: BookLevel[];
 }
 
-async function info<T>(body: Record<string, unknown>, signal?: AbortSignal, url = `${HL_ENDPOINTS.http}/info`): Promise<T> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
-  if (!res.ok) throw new Error(`HL_INFO_${res.status}`);
-  return (await res.json()) as T;
+/** One read of the venue's public info. It throws `HL_INFO_<status>` for an
+ *  answer that is not a success, and with `timeoutMs` it throws
+ *  `HL_INFO_TIMEOUT` when no answer has come in that time: a request that
+ *  never answers never fails either, and its reader would wait on it for
+ *  ever. readFailure.ts reads both codes. The limit is a controller and a
+ *  timer, not `AbortSignal.timeout` / `.any`, which older Safari lacks. */
+async function info<T>(
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+  url = `${HL_ENDPOINTS.http}/info`,
+  timeoutMs?: number
+): Promise<T> {
+  const limit = timeoutMs && timeoutMs > 0 ? new AbortController() : null;
+  let timedOut = false;
+  const timer = limit
+    ? setTimeout(() => {
+        timedOut = true;
+        limit.abort();
+      }, timeoutMs)
+    : undefined;
+  // The caller's own abort still ends the read.
+  const onAbort = () => limit?.abort();
+  if (limit && signal) {
+    if (signal.aborted) limit.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: limit ? limit.signal : signal,
+    });
+    if (!res.ok) throw new Error(`HL_INFO_${res.status}`);
+    return (await res.json()) as T;
+  } catch (err) {
+    if (timedOut) throw new Error("HL_INFO_TIMEOUT");
+    throw err;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (limit && signal) signal.removeEventListener("abort", onAbort);
+  }
 }
+
+/** How long a candle read may take before it counts as failed. The answer
+ *  is tens of kilobytes and comes in under a second on a working line. */
+export const CANDLE_READ_TIMEOUT_MS = 15_000;
 
 interface RawMeta {
   universe: {
@@ -309,8 +346,12 @@ export async function fetchCandles(
   const raw = await info<RawCandle[]>(
     { type: "candleSnapshot", req: { coin, interval, startTime, endTime } },
     signal,
-    readUrlFor(coin)
+    readUrlFor(coin),
+    CANDLE_READ_TIMEOUT_MS
   );
+  // An answer that is not a list of candles (an error object, a proxy's
+  // page parsed as something else) is a failed read, said as such.
+  if (!Array.isArray(raw)) throw new Error("HL_CANDLES_SHAPE");
   return raw.map(candleToBar).filter((b) => Number.isFinite(b.close));
 }
 
