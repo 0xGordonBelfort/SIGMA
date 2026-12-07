@@ -1443,7 +1443,14 @@ export function PerpsTab({
         <div ref={stripFit.boxRef} data-perps-strip className="flex min-w-0 flex-col lg:h-[33px] lg:flex-row lg:items-center">
           <div
             data-perps-strip-row
-            className="flex min-w-0 flex-col gap-y-2 lg:h-[33px] lg:flex-1 lg:flex-row lg:items-center lg:gap-x-6"
+            // 32px between the 24h change and the first cell, and the cells
+            // packed after it (STRIP_CELLS): the strip reads as ONE group,
+            // lead and figures, at every width (founder, 2026-12-06: "The
+            // gap between Oracle and the green percentage-dollar pair is too
+            // wide. Tighten it to match the spacing between the other
+            // metrics in that row so it reads as one continuous group"). The
+            // figures' own type sits 24 to 51px apart in their 98px tracks.
+            className="flex min-w-0 flex-col gap-y-2 lg:h-[33px] lg:flex-1 lg:flex-row lg:items-center lg:gap-x-8"
             style={stripFit.style}
           >
             <div ref={stripFit.leadRef} className="flex shrink-0 items-center gap-3.5">
@@ -1836,14 +1843,16 @@ const RESULT_LINE_IN_SLOT = [
  *  dropped by this room itself — which is what is left after the lead, whose
  *  width follows the market's name and price — and not by the window's. */
 const STRIP_ROOM = "min-w-0 lg:flex-1 lg:[container-type:inline-size]";
-/** From `lg`: one line of 98px cells, 16px apart, PACKED AT THE RIGHT END of
- *  STRIP_ROOM, so the strip ends on the page's edge with the pair beside the
- *  price (the mockup's Round 7; from 2026-11-21 they were equal tracks
- *  across the whole room). The two lists below are `contents` there, so the
+/** From `lg`: one line of 98px cells, 16px apart, PACKED AFTER THE LEAD, at
+ *  the start of STRIP_ROOM, so the price, its change and the figures read as
+ *  one group and whatever room is spare lies after the last cell (founder,
+ *  2026-12-06). They were packed at the room's right end from the mockup's
+ *  Round 7, which left the spare room between the change and Oracle; and
+ *  equal tracks across the whole room from 2026-11-21. The two lists below are `contents` there, so the
  *  cells are this row's own items and a dropped cell takes its place with
  *  it.
  *  Below `lg`: the two lists stacked, as two of the strip's three lines. */
-const STRIP_CELLS = "flex min-w-0 flex-col gap-y-1 lg:flex-row lg:justify-end lg:gap-x-4";
+const STRIP_CELLS = "flex min-w-0 flex-col gap-y-1 lg:flex-row lg:justify-start lg:gap-x-4";
 /** One cell's width from `lg`. Available is money and is never cut: a
  *  six-figure balance is about 90px. The position is the one cell that may
  *  be wider (its own figure), up to twice this, and shortens with an
@@ -1855,8 +1864,8 @@ const STRIP_CELL_W = "lg:w-[98px]";
 const DROP_FIRST = "lg:[@container(max-width:667px)]:hidden";
 const DROP_SECOND = "lg:[@container(max-width:553px)]:hidden";
 /** What the strip's row needs besides its lead: the gap after the lead
- *  (`lg:gap-x-6`) and the four cells that never give way (4 × 98 + 3 × 16). */
-const STRIP_LEAD_GAP = 24;
+ *  (`lg:gap-x-8`) and the four cells that never give way (4 × 98 + 3 × 16). */
+const STRIP_LEAD_GAP = 32;
 const STRIP_MIN_ROOM = 4 * 98 + 3 * 16;
 /** The smallest the strip's row is drawn (the app-wide scaling rule's floor). */
 const STRIP_FIT_MIN = 0.5;
