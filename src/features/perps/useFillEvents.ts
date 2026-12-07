@@ -12,19 +12,29 @@ import type { TestnetAccount } from "./useTestnet";
 
 /** Calls `onFill` once for each fill event of `account` that was not in the
  *  list before, oldest first. The first list read for an account is history
- *  and calls nothing. `onFill` may change between renders: the latest one is
- *  called. */
-export function useFillEvents(account: TestnetAccount | null, onFill: (event: PerpsFillEvent) => void): void {
+ *  and calls `onFill` for nothing; `onBaseline`, when given, is called once
+ *  then with the account (again after a switch to another account). A list
+ *  that could not be read (`fillsKnown: false`) is no list: it is neither
+ *  the baseline nor news. Either callback may change between renders: the
+ *  latest one is called. */
+export function useFillEvents(
+  account: TestnetAccount | null,
+  onFill: (event: PerpsFillEvent) => void,
+  onBaseline?: (user: string) => void
+): void {
   const watch = useRef(NO_FILL_WATCH);
   const listener = useRef(onFill);
+  const baselineListener = useRef(onBaseline);
   useEffect(() => {
     listener.current = onFill;
+    baselineListener.current = onBaseline;
   });
   const user = account?.user ?? null;
-  const fills = account?.fills;
+  const fills = account?.fillsKnown === false ? null : account?.fills;
   useEffect(() => {
     const next = watchFills(watch.current, user, fills);
     watch.current = next.watch;
+    if (next.baseline && user) baselineListener.current?.(user);
     for (const event of next.events) listener.current(event);
   }, [user, fills]);
 }

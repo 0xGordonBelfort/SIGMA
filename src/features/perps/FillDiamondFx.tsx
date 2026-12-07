@@ -8,7 +8,11 @@
 // `rewardFromHeart`, glyph "none": a trade, not a like). Nothing is drawn
 // here: this file only says when, from where, to whom and with what figure.
 //   • WHEN: on a fill the venue reports for the account (useFillEvents), never
-//     on a button press or a send's reply.
+//     on a button press or a send's reply. AND NOT UNDERNEATH CREATE THESIS:
+//     a fill that opened a position opens that popup at once (PerpsTicket),
+//     a moment before the fill is heard of here, and the burst's layer sits
+//     under every modal. So the animation waits for the popup to be closed
+//     and plays then (ThesisComposeContext `whenClosed`).
 //   • FROM: the order button, the point of action. With the ticket scrolled
 //     out of view, the pair of senders, then the middle of the page.
 //   • TO THE TRADER: the bus's own counter, which on this page is the rank
@@ -20,29 +24,52 @@
 //     null `creatorRect`. Whose the second diamond is, is the founder's.
 //
 // THE FIGURE IS THE SERVER'S, OR THERE IS NONE (founder, 2026-12-07:
-// "Internal testers keep every diamond they earned on testnet"). On a fill
-// the page asks the server to look (POST /api/perps/fills/credit, which is
-// sent nothing: the server reads the venue for the account itself, and
-// credits only an account on the tester list). What it answers is the whole
-// diamonds that credit ADDED to the balance:
-//   • above zero → the animation carries it as `credit`: "+N" pops at the
-//     rank bar and the bar's total rises by it, held apart from the session
-//     `bonus` and taken off again as the server's own total catches up, so
-//     it is never counted twice. ONE diamond flies whatever N is: the figure
-//     never goes in as `amount`, which is how many fly.
+// "Internal testers keep every diamond they earned on testnet"). The page
+// asks the server to look (POST /api/perps/fills/credit, which is sent
+// nothing: the server reads the venue for the account itself, and credits
+// only an account on the tester list). What it answers is the whole diamonds
+// the credit ADDED to the ledger and the ledger's balance after it:
+//   • added above zero → the animation carries both as `kept`: "+N" pops at
+//     the rank bar when the diamond lands, and the bar's total takes the
+//     balance (DiamondRewards.tsx, KEPT DIAMONDS: exactly what the server's
+//     own total does not hold yet, at that total's multiplier, so nothing is
+//     ever counted twice). ONE diamond flies whatever N is: the figure never
+//     goes in as `amount`, which is how many fly.
 //   • zero, or no answer in time, or a refusal (not a tester, the ledger not
 //     applied yet, the venue not answering) → the animation runs
-//     `uncredited`: the explosion and the flight, no "+N", the total
-//     unmoved. A fill that earned under a whole diamond is recorded all the
-//     same; its fraction shows with the fill that completes it.
-// Every fill asks for itself. Two fills in one read are two requests, the
-// server credits each venue trade once, and the one figure goes to whichever
-// request wrote the rows.
+//     `uncredited`: the explosion and the flight, no "+N". A fill that
+//     earned under a whole diamond is recorded all the same; its fraction
+//     shows with the fill that completes it.
+//
+// WHEN THE SERVER IS ASKED. A fill is credited by the server looking, and
+// nothing but this page asks it to:
+//   • ONCE WHEN THE ACCOUNT'S FILLS ARE FIRST IN HAND (the page opening, a
+//     switch of account): what filled while no page was open (an order left
+//     resting, a trade made elsewhere) is credited then, without an
+//     animation, and the bar takes the balance.
+//   • ON EACH READ THAT BRINGS A FILL. Fills heard of together share one
+//     ask, and so do fills heard of while one is in flight: one ask at a
+//     time. The figure an ask answers with pops on ONE of the fills that
+//     shared it.
+//   • AGAIN, a bounded number of times, when the answer says to: the server
+//     or the venue did not answer (or not in time), the venue listed more
+//     than one request reads, or (after a fill) the venue's list did not
+//     show the fill yet.
+//   • LATER, up to three more asks, when an ask ended without getting
+//     through: at half a minute, a minute and two minutes after no answer
+//     (its tries used up) or "no perps wallet on record yet"; two seconds
+//     apart when the server only had more to read.
+// An answer of "not on the list" is believed for a minute: the account's
+// fills are drawn and nothing is asked. When the minute is up the next fill
+// asks again; and if a fill was drawn unasked during the minute, one ask is
+// made by itself at its end (an account can be put on the list while its
+// page is open).
 //
 // This file must never send an order, never say what filled to the server,
 // and never show a figure the server did not give it.
-import { useCallback } from "react";
-import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { useCallback, useEffect, useRef } from "react";
+import { useDiamondRewards, useKeptDiamonds, type KeptCredit } from "@/components/rewards/DiamondRewards";
+import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
 import { devMockFillCredited, isDevMockFill } from "./devMockFill";
 import { useFillEvents } from "./useFillEvents";
 import type { TestnetAccount } from "./useTestnet";
@@ -63,17 +90,50 @@ function originRect(): DOMRect | null {
 }
 
 /** How long the animation waits for the server's figure before running
- *  without one. The credit itself is not cancelled: what it writes shows in
- *  the total the next time the page is given one. */
+ *  without one. The credit itself is not cancelled: what it writes reaches
+ *  the bar's total when the answer comes. */
 const CREDIT_WAIT_MS = 5_000;
+/** Requests one ask may make: the first and three more. */
+const MAX_REQUESTS = 4;
+/** How long one request may take before it is given up as unanswered. A
+ *  first credit can read several pages of the venue and write thousands of
+ *  rows; what it has written by then is kept, and the next request goes on
+ *  from there. */
+const REQUEST_TIMEOUT_MS = 20_000;
+/** The wait before asking again after no answer. */
+const RETRY_MS = 2_000;
+/** The longest a "too many requests" answer is waited out. */
+const RATE_WAIT_MAX_MS = 10_000;
+/** After a fill, the wait before the one second look when the first wrote
+ *  nothing: the venue's list can trail the page's own read by a moment. */
+const FILL_LAG_MS = 2_000;
+/** How long "not on the list" is believed before the server is asked again. */
+const INELIGIBLE_MS = 60_000;
+/** When an ask that did not get through is made again, by how many it has
+ *  been already; and the short wait when the server only had more to read. */
+const FOLLOW_UP_MS = [30_000, 60_000, 120_000] as const;
+const MORE_FOLLOW_UP_MS = 2_000;
 
-/** Asks the server to credit the account's new fills. Resolves to the whole
- *  diamonds that added to the balance, and to 0 for anything else. Never
- *  throws. */
-async function creditNewFills(): Promise<number> {
-  // The dev-only recorded fill is on no venue: the server is not asked, and
-  // the door's own switch says whether to draw it as a credited one.
-  if (isDevMockFill()) return devMockFillCredited() ? 1 : 0;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const whole = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
+/** One request's answer, as far as the page acts on it. */
+type Answer =
+  | { kind: "credited"; fills: number; added: number; balance: number | null; more: boolean }
+  /** Not on the tester list. */
+  | { kind: "ineligible" }
+  /** On the list, with no perps wallet on the server's record yet. */
+  | { kind: "no-wallet" }
+  /** Nothing to wait for: signed out, the route or the ledger not there, or
+   *  an answer about another account than this page's. */
+  | { kind: "off" }
+  /** No answer worth the name; worth asking again after `afterMs`. */
+  | { kind: "again"; afterMs: number };
+
+/** One request. `account` is the perps account this page shows. */
+async function request(account: string | null): Promise<Answer> {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), REQUEST_TIMEOUT_MS);
   try {
     const res = await fetch("/api/perps/fills/credit", {
       method: "POST",
@@ -81,40 +141,318 @@ async function creditNewFills(): Promise<number> {
       body: "{}",
       cache: "no-store",
       credentials: "same-origin",
+      signal: stop.signal,
     });
-    if (!res.ok) return 0;
-    const body = (await res.json()) as { ok?: unknown; eligible?: unknown; added?: unknown };
-    const added = body.ok === true && body.eligible === true ? body.added : 0;
-    return typeof added === "number" && Number.isSafeInteger(added) && added > 0 ? added : 0;
+    if (res.status === 429) {
+      const seconds = Number(res.headers.get("retry-after"));
+      const wait = Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : RETRY_MS;
+      return { kind: "again", afterMs: Math.min(wait, RATE_WAIT_MAX_MS) };
+    }
+    const body = (await res.json().catch(() => null)) as {
+      ok?: unknown;
+      error?: unknown;
+      eligible?: unknown;
+      reason?: unknown;
+      account?: unknown;
+      fills?: unknown;
+      added?: unknown;
+      balance?: unknown;
+      more?: unknown;
+    } | null;
+    if (!res.ok) {
+      // A ledger that is not there is not worth another ask now; nor is
+      // anything the server refused outright. Every other server-side
+      // failure is: a failed run, the venue or the session lookup not
+      // answering, a long run the platform cut short (what it wrote is kept).
+      const notThere = res.status === 503 && body?.error === "LEDGER_UNAVAILABLE";
+      return res.status >= 500 && !notThere ? { kind: "again", afterMs: RETRY_MS } : { kind: "off" };
+    }
+    // An answer that said yes and whose body did not arrive whole (the
+    // connection dropped, the request ran out of time mid-body) is no answer.
+    if (body === null) return { kind: "again", afterMs: RETRY_MS };
+    if (body.ok !== true) return { kind: "off" };
+    if (body.eligible !== true) return body.reason === "no-wallet" ? { kind: "no-wallet" } : { kind: "ineligible" };
+    // The server answers for the signed-in user's own account. When that is
+    // not the account on this page (the session changed in another tab; a
+    // development server's shared wallet), the answer is not this page's.
+    if (account !== null && typeof body.account === "string" && body.account.toLowerCase() !== account.toLowerCase()) return { kind: "off" };
+    return {
+      kind: "credited",
+      fills: whole(body.fills) ? body.fills : 0,
+      added: whole(body.added) ? body.added : 0,
+      balance: whole(body.balance) ? body.balance : null,
+      more: body.more === true,
+    };
   } catch {
-    return 0;
+    // The network failed, or the request ran out of time.
+    return { kind: "again", afterMs: RETRY_MS };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/** Fires the animation once per fill of `account`. Draws nothing itself. */
+/** What one ask came to, over all its requests. Shared by every fill that
+ *  rode it; `claimed` is set by the one that pops its figure. */
+interface Credit {
+  status: "credited" | "ineligible" | "no-wallet" | "off" | "failed";
+  /** Whole diamonds the ask added to the ledger. */
+  added: number;
+  /** The ledger's balance after it, when the server said. */
+  balance: number | null;
+  /** The server still had more to read when the ask ran out of requests. */
+  more: boolean;
+  claimed: boolean;
+}
+
+/** One ask: a request, and the bounded follow-ups its answers call for.
+ *  Never throws. */
+async function ask(afterFill: boolean, account: string | null): Promise<Credit> {
+  const credit: Credit = { status: "failed", added: 0, balance: null, more: false, claimed: false };
+  let fills = 0;
+  let lookedAgain = false;
+  for (let n = 0; n < MAX_REQUESTS; n++) {
+    const answer = await request(account);
+    if (answer.kind === "again") {
+      if (n < MAX_REQUESTS - 1) await sleep(answer.afterMs);
+      continue;
+    }
+    if (answer.kind !== "credited") {
+      // What earlier requests of this ask credited stands.
+      if (credit.status !== "credited") credit.status = answer.kind;
+      return credit;
+    }
+    credit.status = "credited";
+    credit.added += answer.added;
+    if (answer.balance !== null) credit.balance = answer.balance;
+    credit.more = answer.more;
+    fills += answer.fills;
+    // The venue listed more than one request reads: go on.
+    if (answer.more) continue;
+    // After a fill, a look that wrote nothing gets one second look.
+    if (afterFill && fills === 0 && !lookedAgain && n < MAX_REQUESTS - 1) {
+      lookedAgain = true;
+      await sleep(FILL_LAG_MS);
+      continue;
+    }
+    return credit;
+  }
+  return credit;
+}
+
+/** One ask at a time. Callers in the same moment share an ask; callers
+ *  while one is in flight share the next, which starts when that one ends. */
+function createAsker(): (afterFill: boolean, account: string | null) => Promise<Credit> {
+  let waiting: { afterFill: boolean; account: string | null; promise: Promise<Credit>; resolve: (credit: Credit) => void } | null = null;
+  let running = false;
+  const pump = () => {
+    if (running || !waiting) return;
+    const turn = waiting;
+    waiting = null;
+    running = true;
+    void ask(turn.afterFill, turn.account)
+      .then(turn.resolve, () => turn.resolve({ status: "failed", added: 0, balance: null, more: false, claimed: false }))
+      .finally(() => {
+        running = false;
+        pump();
+      });
+  };
+  return (afterFill, account) => {
+    if (waiting) {
+      waiting.afterFill = waiting.afterFill || afterFill;
+      waiting.account = account;
+      return waiting.promise;
+    }
+    let resolve!: (credit: Credit) => void;
+    const promise = new Promise<Credit>((r) => {
+      resolve = r;
+    });
+    waiting = { afterFill, account, promise, resolve };
+    // Started after this moment's other callers have joined.
+    queueMicrotask(pump);
+    return promise;
+  };
+}
+
+/** Asks the server to credit the account's fills (when the page opens, and
+ *  on each fill) and fires the animation once per fill of `account`. Draws
+ *  nothing itself. */
 export function FillDiamondFx({ account }: { account: TestnetAccount | null }) {
   const rewards = useDiamondRewards();
+  const balanceSeen = useKeptDiamonds()?.balanceSeen;
+  const whenThesisClosed = useThesisCompose()?.whenClosed;
+  const asker = useRef<ReturnType<typeof createAsker> | null>(null);
+  const askServer = useCallback((afterFill: boolean, forUser: string | null) => {
+    if (!asker.current) asker.current = createAsker();
+    return asker.current(afterFill, forUser);
+  }, []);
+  /** The account the server has said is not on the list, and until when
+   *  that is believed. */
+  const ineligible = useRef<{ user: string; until: number } | null>(null);
+  /** The asks owed after one that did not get through. */
+  const owed = useRef<{ tries: number; timer: ReturnType<typeof setTimeout> | null }>({ tries: 0, timer: null });
+  /** The one ask owed at the end of a believed "not on the list", when a
+   *  fill was drawn unasked meanwhile. */
+  const recheck = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const user = account?.user ?? null;
+  const userNow = useRef(user);
+  const mounted = useRef(true);
+  useEffect(() => {
+    userNow.current = user;
+  }, [user]);
+  useEffect(() => {
+    mounted.current = true;
+    const pending = owed.current;
+    return () => {
+      mounted.current = false;
+      if (pending.timer !== null) clearTimeout(pending.timer);
+      pending.timer = null;
+      if (recheck.current !== null) clearTimeout(recheck.current);
+      recheck.current = null;
+    };
+  }, []);
+
+  /** Draws the animation, with the kept figure or without one, once Create
+   *  Thesis is not covering the page. When nothing can be drawn then (no bus
+   *  on this surface, nothing on screen to start from) the bar's total still
+   *  takes a kept balance. */
+  const draw = useCallback(
+    (kept: KeptCredit | null) => {
+      const now = () => {
+        // Measured now, not when the fill was heard of: the page may have moved.
+        const heartRect = rewards ? originRect() : null;
+        if (!rewards || !heartRect) {
+          if (kept) balanceSeen?.(kept.balance);
+          return;
+        }
+        rewards.rewardFromHeart({
+          heartRect,
+          diamondRect: null,
+          creatorRect: null,
+          amount: 1,
+          glyph: "none",
+          ...(kept ? { kept } : { uncredited: true }),
+        });
+      };
+      if (whenThesisClosed) whenThesisClosed(now);
+      else now();
+    },
+    [rewards, balanceSeen, whenThesisClosed]
+  );
+
+  /** What every ask's outcome means for the asks to come: how long "not on
+   *  the list" is believed, and an ask that did not get through is made
+   *  again later. Shows nothing. */
+  const settle = useCallback(
+    function settle(credit: Credit, forUser: string | null) {
+      if (credit.status === "ineligible" && forUser !== null) ineligible.current = { user: forUser, until: Date.now() + INELIGIBLE_MS };
+      const unfinished = credit.status === "failed" || credit.status === "no-wallet" || (credit.status === "credited" && credit.more);
+      const later = owed.current;
+      if (!unfinished) {
+        later.tries = 0;
+        return;
+      }
+      if (later.timer !== null || later.tries >= FOLLOW_UP_MS.length) return;
+      const wait = credit.status === "credited" ? MORE_FOLLOW_UP_MS : FOLLOW_UP_MS[later.tries];
+      later.tries += 1;
+      later.timer = setTimeout(() => {
+        later.timer = null;
+        if (!mounted.current || userNow.current !== forUser) return;
+        void askServer(false, forUser).then((again) => {
+          // No animation for a credit found late: the bar takes the balance.
+          if (again.balance !== null) balanceSeen?.(again.balance);
+          settle(again, forUser);
+        });
+      }, wait);
+    },
+    [askServer, balanceSeen]
+  );
+
+  const onBaseline = useCallback(
+    (forUser: string) => {
+      // The dev-only recorded fills are on no venue: the server is not asked.
+      if (isDevMockFill()) return;
+      // Another account's owed asks are not this one's.
+      if (owed.current.timer !== null) clearTimeout(owed.current.timer);
+      owed.current.timer = null;
+      owed.current.tries = 0;
+      if (recheck.current !== null) clearTimeout(recheck.current);
+      recheck.current = null;
+      void askServer(false, forUser).then((credit) => {
+        // No animation for what filled while no page was open: the bar just
+        // takes the balance.
+        if (credit.balance !== null) balanceSeen?.(credit.balance);
+        settle(credit, forUser);
+      });
+    },
+    [askServer, balanceSeen, settle]
+  );
+
   const onFill = useCallback(() => {
-    // No bus on this surface: no animation. The fill is still credited.
-    const credit = Promise.race([
-      creditNewFills(),
-      new Promise<number>((resolve) => setTimeout(() => resolve(0), CREDIT_WAIT_MS)),
-    ]);
-    void credit.then((added) => {
-      if (!rewards) return;
-      // Measured now, not when the fill was heard of: the page may have moved.
+    if (isDevMockFill()) {
+      // On no venue, so the server is not asked; the door's own switch says
+      // whether to draw it as a credited one: an ordinary session "+1", as
+      // a heart's is. Nothing is recorded.
       const heartRect = originRect();
-      if (!heartRect) return;
+      if (!rewards || !heartRect) return;
       rewards.rewardFromHeart({
         heartRect,
         diamondRect: null,
         creatorRect: null,
         amount: 1,
         glyph: "none",
-        ...(added > 0 ? { credit: added } : { uncredited: true }),
+        ...(devMockFillCredited() ? {} : { uncredited: true }),
       });
+      return;
+    }
+    const forUser = userNow.current;
+    const held = ineligible.current;
+    if (forUser !== null && held !== null && held.user === forUser && Date.now() < held.until) {
+      draw(null);
+      // Drawn without asking. The account may have been put on the list
+      // since: ask once, by itself, when the minute is up.
+      if (recheck.current === null) {
+        recheck.current = setTimeout(() => {
+          recheck.current = null;
+          if (!mounted.current || userNow.current !== forUser) return;
+          void askServer(false, forUser).then((credit) => {
+            // No animation for a credit found late: the bar takes the balance.
+            if (credit.balance !== null) balanceSeen?.(credit.balance);
+            settle(credit, forUser);
+          });
+        }, Math.max(0, held.until - Date.now()) + 250);
+      }
+      return;
+    }
+    const asked = askServer(true, forUser);
+    let waitedOut = false;
+    const wait = setTimeout(() => {
+      waitedOut = true;
+      draw(null);
+    }, CREDIT_WAIT_MS);
+    void asked.then((credit) => {
+      settle(credit, forUser);
+      if (waitedOut) {
+        // The animation has run without a figure. The total still takes
+        // the balance.
+        if (credit.balance !== null) balanceSeen?.(credit.balance);
+        return;
+      }
+      clearTimeout(wait);
+      if (credit.balance !== null && credit.added > 0 && !credit.claimed) {
+        // This fill pops the figure; the bar takes the balance as its
+        // diamond lands (or at once, when nothing can be drawn).
+        credit.claimed = true;
+        draw({ added: credit.added, balance: credit.balance });
+        return;
+      }
+      draw(null);
+      // Nothing added (the balance is still worth having: it may have grown
+      // by another page's ask). A figure another fill is popping reaches the
+      // bar with that fill's diamond.
+      if (credit.balance !== null && credit.added === 0) balanceSeen?.(credit.balance);
     });
-  }, [rewards]);
-  useFillEvents(account, onFill);
+  }, [rewards, draw, askServer, balanceSeen, settle]);
+
+  useFillEvents(account, onFill, onBaseline);
   return null;
 }

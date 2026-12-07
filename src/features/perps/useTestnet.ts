@@ -89,7 +89,13 @@ export interface TestnetAccount {
     oid?: number;
     dir?: string;
     startPosition?: number;
+    /** The venue marked the row as this account being liquidated. */
+    forced?: boolean;
   }[];
+  /** False when the venue's list of fills could not be read this time, so
+   *  `fills` is empty for want of an answer. Absent (a state built before the
+   *  read said) counts as known. */
+  fillsKnown?: boolean;
   agentApproved: boolean;
   builderFeeApproved: number;
 }

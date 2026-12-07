@@ -7,6 +7,14 @@
 //   • openFromFill(fill)    — the modal pre-filled from a perps fill
 //                             (PerpsTicket's trade(), after the venue filled
 //                             an order that opened or added to a position).
+// And one way to wait for it:
+//   • whenClosed(fn)        — runs fn once the modal is not on screen: now
+//                             when it is closed, otherwise when it next
+//                             closes. For an effect that would otherwise
+//                             play UNDERNEATH it: the diamond burst's layer
+//                             sits under every modal, and a fill's burst
+//                             (features/perps/FillDiamondFx.tsx) comes a
+//                             moment after the fill has opened this one.
 //
 // THE OPEN STATE LIVES HERE, NOT IN AppShell. The shell re-renders the whole
 // feed whenever its own state changes (see the context-identity note in
@@ -25,6 +33,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -61,6 +70,9 @@ export interface ThesisCompose {
   openThesis: () => void;
   /** Open Create Thesis about a fill. Ignored while it is already open. */
   openFromFill: (fill: ThesisFill) => void;
+  /** Run `fn` once Create Thesis is not on screen: at once when it is
+   *  closed, otherwise after it next closes. Opens and changes nothing. */
+  whenClosed: (fn: () => void) => void;
 }
 
 const Ctx = createContext<ThesisCompose | null>(null);
@@ -112,7 +124,29 @@ export function ThesisComposeProvider({ children }: { children: ReactNode }) {
     toast("Couldn't open Create Thesis. Reload the page and try again.");
   }, [close]);
 
-  const value = useMemo<ThesisCompose>(() => ({ openThesis, openFromFill }), [openThesis, openFromFill]);
+  // What is waiting for the modal to be gone (whenClosed). Held in a ref and
+  // run from an effect after the render that removed the modal, so nothing
+  // here re-renders a consumer and the waiting work starts with the modal
+  // already off the screen, however it closed (X, Escape, Post, a failure).
+  const waiting = useRef<Array<() => void>>([]);
+  const whenClosed = useCallback((fn: () => void) => {
+    if (openRef.current) waiting.current.push(fn);
+    else fn();
+  }, []);
+  useEffect(() => {
+    if (session || waiting.current.length === 0) return;
+    const run = waiting.current;
+    waiting.current = [];
+    for (const fn of run) {
+      try {
+        fn();
+      } catch {
+        // One waiter failing must not keep the others from running.
+      }
+    }
+  }, [session]);
+
+  const value = useMemo<ThesisCompose>(() => ({ openThesis, openFromFill, whenClosed }), [openThesis, openFromFill, whenClosed]);
 
   return (
     <Ctx.Provider value={value}>

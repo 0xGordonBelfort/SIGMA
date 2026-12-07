@@ -6,6 +6,8 @@ import {
   NO_FILL_WATCH,
   fillKey,
   isForcedFill,
+  isPerpCoin,
+  isTraderDirection,
   watchFills,
   type AccountFill,
   type FillWatch,
@@ -36,6 +38,8 @@ const fill = (tid: number, over: Partial<AccountFill> = {}): AccountFill => ({
   ...over,
 });
 const ids = (w: FillWatch) => [...(w.seen ?? [])];
+/** The key of the n-th recorded row: its trade id and its time. */
+const k = (tid: number) => `t${tid}@${T0 + tid * 1_000}`;
 const brief = (events: ReturnType<typeof watchFills>["events"]) =>
   events.map((e) => `${e.effect ?? e.side} ${e.position ?? ""} ${e.coin} ${e.size} @ ${e.price} = $${e.notionalUsd} (${e.rows})`.replace(/ +/g, " "));
 
@@ -43,17 +47,35 @@ const brief = (events: ReturnType<typeof watchFills>["events"]) =>
 const history = [fill(3), fill(2), fill(1)];
 const first = watchFills(NO_FILL_WATCH, A, history);
 eq("the first list for an account announces nothing", first.events, []);
-eq("…and is remembered", ids(first.watch), ["t1", "t2", "t3"]);
+eq("…and is remembered, each row by its trade id and its time", ids(first.watch), [k(1), k(2), k(3)]);
+eq("…and says it was the first (the moment the page asks the server to look)", first.baseline, true);
 {
   const w = watchFills(NO_FILL_WATCH, A, []).watch;
   eq("an account with no fills yet has a baseline too", [w.user, w.seen?.size], [A, 0]);
-  eq("…so its first fill is news", watchFills(w, A, [fill(1)]).events.length, 1);
+  const next = watchFills(w, A, [fill(1)]);
+  eq("…so its first fill is news, and that read is no longer the first", [next.events.length, next.baseline], [1, false]);
+}
+{
+  // The venue's list could not be read: the page hands in null for it
+  // (useFillEvents.ts, from the account's `fillsKnown`), never an empty list.
+  const failedFirst = watchFills(NO_FILL_WATCH, A, null);
+  eq("a first read that failed is not a baseline", [failedFirst.baseline, failedFirst.watch === NO_FILL_WATCH, failedFirst.events], [false, true, []]);
+  const good = watchFills(failedFirst.watch, A, history);
+  eq("…so the next good read is the baseline, and the account's old fills are not announced as new", [good.baseline, good.events], [true, []]);
+  const failedLater = watchFills(first.watch, A, null);
+  eq("a later read that failed forgets nothing", [failedLater.watch === first.watch, failedLater.baseline, watchFills(failedLater.watch, A, history).events], [true, false, []]);
 }
 
 // ── A new row is news, once ─────────────────────────────────────────────────
 const second = watchFills(first.watch, A, [fill(4), ...history]);
 eq("a row that was not there is one event", brief(second.events), ["open long BTC 0.01 @ 50000 = $500 (1)"]);
-eq("…with a stable id", second.events[0]?.id, "t4");
+eq("…with a stable id", second.events[0]?.id, k(4));
+{
+  // The venue's trade id is a hash, not a serial: an account can meet one
+  // twice. A second trade with an id the list already showed is still news.
+  const again = watchFills(second.watch, A, [fill(4, { at: T0 + 99_000, oid: 777 }), fill(4), ...history]);
+  eq("a second trade with the same id at another time is a new fill", [again.events.length, again.events[0]?.id], [1, `t4@${T0 + 99_000}`]);
+}
 const third = watchFills(second.watch, A, [fill(4), ...history]);
 eq("the same list again announces nothing", third.events, []);
 eq("…and keeps the very same memory", third.watch === second.watch, true);
@@ -78,7 +100,7 @@ eq("before any list was read, a failed read is not a baseline", watchFills(NO_FI
 // ── Another account starts over ─────────────────────────────────────────────
 const switched = watchFills(second.watch, B, [fill(7), fill(6)]);
 eq("another account's first list is history", switched.events, []);
-eq("…and the first account's memory is gone", [switched.watch.user, ids(switched.watch)], [B, ["t6", "t7"]]);
+eq("…and the first account's memory is gone", [switched.watch.user, ids(switched.watch)], [B, [k(6), k(7)]]);
 eq("back on the first account, its list is history again", watchFills(switched.watch, A, [fill(4)]).events, []);
 
 // ── One order, several rows ─────────────────────────────────────────────────
@@ -155,9 +177,34 @@ eq(
 
 // ── What is never announced ─────────────────────────────────────────────────
 eq(
-  "a liquidation, an auto-deleverage and a settlement are forced",
+  "the venue's six wordings for a trade the trader made, and nothing else",
+  ["Open Long", "Close Long", "Open Short", "Close Short", "Long > Short", "Short > Long", "open long", "Buy", "Sell", "Liquidated Cross Long", "Auto-Deleveraging", "Settlement", "", undefined, 7].map((dir) => isTraderDirection(dir)),
+  [true, true, true, true, true, true, false, false, false, false, false, false, false, false, false]
+);
+eq(
+  "a liquidation, an auto-deleverage and a settlement are known forced closes",
   ["Liquidated Cross Long", "Liquidated Isolated Short", "Auto-Deleveraging", "Settlement", "Open Long", "Close Short", undefined].map((dir) => isForcedFill(fill(1, { dir }))),
   [true, true, true, true, false, false, false]
+);
+eq(
+  "a market on the venue's own perps board; not spot, not somebody else's board",
+  ["BTC", "kPEPE", "PURR/USDC", "@107", "xyz:XYZ100", ""].map(isPerpCoin),
+  [true, true, false, false, false, false]
+);
+{
+  const got = watchFills(first.watch, A, [fill(65, { dir: "Net Child Vaults" }), fill(66, { dir: "Buy" })]);
+  eq("a row worded as anything but a trade is not announced", got.events, []);
+  eq("…and is remembered, so it never is", ids(got.watch).slice(-2), [k(65), k(66)]);
+}
+{
+  const got = watchFills(first.watch, A, [fill(67, { dir: "Close Long", side: "sell", startPosition: 0.01, forced: true })]);
+  eq("a row the venue marked as the account's own liquidation is not announced, even worded as a close", got.events, []);
+  eq("…while the same row unmarked is", watchFills(first.watch, A, [fill(67, { dir: "Close Long", side: "sell", startPosition: 0.01, forced: false })]).events.length, 1);
+}
+eq(
+  "a trade on a board somebody else deployed is not a perps fill here",
+  watchFills(first.watch, A, [fill(68, { coin: "xyz:XYZ100" })]).events,
+  []
 );
 {
   const got = watchFills(first.watch, A, [fill(61, { dir: "Liquidated Cross Long", side: "sell", startPosition: 0.01 })]);
@@ -204,7 +251,7 @@ eq(
     w = r.watch;
   }
   eq("a thousand fills, one at a time, are a thousand events", announced, 1_000);
-  eq("…and the memory keeps the newest 400 ids", [w.seen?.size, w.seen?.has("t11000"), w.seen?.has("t10601"), w.seen?.has("t10600")], [400, true, true, false]);
+  eq("…and the memory keeps the newest 400 ids", [w.seen?.size, w.seen?.has(k(11_000)), w.seen?.has(k(10_601)), w.seen?.has(k(10_600))], [400, true, true, false]);
 }
 
 console.log(failed === 0 ? "\nAll fill-event checks passed." : `\n${failed} check(s) FAILED.`);

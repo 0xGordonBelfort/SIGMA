@@ -62,6 +62,29 @@ export async function isBuilderWhitelisted(userId: string): Promise<boolean> {
   }
 }
 
+/** When this account was first put on the list (ms), if it is on it and
+ *  active now; null when it is not (or there is no list at all). An entry
+ *  that was revoked and re-added answers with its FIRST listing: the table
+ *  keeps no time of a re-add (updatedAt moves whenever the address snapshot
+ *  is refreshed, so it is not one).
+ *
+ *  UNLIKE isBuilderWhitelisted, A FAILED READ THROWS. That one gates trading
+ *  and must answer "no" when in doubt. This one decides whether fills are
+ *  credited, and its caller (src/lib/perps/fillRewards.ts) tells the page
+ *  "not on the list" for a null, which the page believes for a while: a
+ *  lookup that merely failed must fail the run (nothing is credited, and the
+ *  page asks again) instead of being taken for an answer. */
+export async function builderWhitelistedSince(userId: string): Promise<number | null> {
+  try {
+    const row = await guard((t) => t.findUnique({ where: { userId }, select: { active: true, createdAt: true } }));
+    return row?.active === true ? row.createdAt.getTime() : null;
+  } catch (e) {
+    // No list at all: nobody is on it.
+    if (e instanceof WhitelistTableMissing) return null;
+    throw e;
+  }
+}
+
 /** The user's Privy embedded EVM address (lowercase), or null. One Privy EOA
  *  is fanned out into one Wallet row per EVM chain, so the rows share it; the
  *  primary row wins, then the newest. Never resolveWallet(): it prefers a

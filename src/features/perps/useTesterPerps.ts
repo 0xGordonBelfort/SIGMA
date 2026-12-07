@@ -342,7 +342,8 @@ export function useTesterPerps(active: boolean): PerpsSource {
     let alive = true;
     const user = master as `0x${string}`;
     let slow: {
-      fills: Awaited<ReturnType<ReturnType<typeof info>["userFills"]>>;
+      /** Null when the list could not be read (mapAccount's `fillsKnown`). */
+      fills: Awaited<ReturnType<ReturnType<typeof info>["userFills"]>> | null;
       agents: VenueAgent[] | null;
       maxFee: number;
       at: number;
@@ -355,7 +356,8 @@ export function useTesterPerps(active: boolean): PerpsSource {
       // approval still counts as older than it.
       const at = Date.now();
       const [fills, agents, maxFee] = await Promise.all([
-        i.userFills({ user }).catch(() => []),
+        // null, not []: a failed read must not look like "no fills".
+        i.userFills({ user }).catch(() => null),
         i.extraAgents({ user }).catch(() => null),
         BUILDER_ADDRESS
           ? i.maxBuilderFee({ user, builder: BUILDER_ADDRESS as `0x${string}` }).catch(() => 0)

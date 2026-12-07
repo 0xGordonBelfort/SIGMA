@@ -361,14 +361,14 @@ async function computeGatedEngagementPoints(
 // over to mainnet at migration — no reset." So unlike the meme-trade term
 // below, which is recomputed from raw volume on every read (and restated by
 // any change of the rate), a perps fill's diamonds are KEPT ROWS: one per
-// venue trade in "PerpsFillReward", each carrying the amount it earned at
+// venue trade in "PerpsFillLedger", each carrying the amount it earned at
 // the rate in force when it was written, fraction and all
 // (src/features/perps/fillLedger.ts is the rule; src/lib/perps/fillRewards.ts
 // writes them). A user's term is the FLOOR OF THE SUM of their rows — floored
 // once, as the trading term is — whatever network a row was earned on.
 //
 // The table is declared in schema.prisma ahead of its SQL
-// (prisma/sql/2026-12-07-perps-fill-reward.sql, applied only on the founder's
+// (prisma/sql/2026-12-07-perps-fill-ledger.sql, applied only on the founder's
 // yes). Until then, and in a process whose generated client predates the
 // model, this reads nothing: nothing has been earned.
 //
@@ -376,15 +376,19 @@ async function computeGatedEngagementPoints(
 // Those two fail the whole computation rather than zero a term. This read is
 // new, sits on every page's shell, and could not be run against a real table
 // before it shipped, so ANY failure counts as 0 here, is logged, and is not
-// retried for ten minutes — a display total short by the perps term rather
-// than every page down. Before a snapshot or a redemption reads this engine,
-// make this term fail the way the other two ledgers do.
-const PERPS_LEDGER_RETRY_MS = 10 * 60 * 1000;
+// retried for a minute — a display total short by the perps term rather
+// than every page down. A minute, not longer: the credit route works within
+// a minute of the table being applied (it remembers "missing" that long,
+// src/lib/perps/fillRewards.ts), and a total that went on leaving the term
+// out would show a tester less than the "+N" they were just shown. Before a
+// snapshot or a redemption reads this engine, make this term fail the way
+// the other two ledgers do.
+const PERPS_LEDGER_RETRY_MS = 60 * 1000;
 let perpsLedgerQuietUntil = 0;
 
 /** The model's client, as far as this file uses it (a generated client that
  *  predates the model has no such property). */
-interface PerpsFillRewardGroups {
+interface PerpsFillLedgerGroups {
   groupBy(args: {
     by: ["userId"];
     where: { userId: { in: string[] } };
@@ -396,7 +400,7 @@ interface PerpsFillRewardGroups {
 async function perpsLedgerDiamonds(userIds: string[]): Promise<Map<string, number>> {
   const map = new Map<string, number>();
   if (userIds.length === 0 || Date.now() < perpsLedgerQuietUntil) return map;
-  const rows = (prisma as unknown as { perpsFillReward?: PerpsFillRewardGroups }).perpsFillReward;
+  const rows = (prisma as unknown as { perpsFillLedger?: PerpsFillLedgerGroups }).perpsFillLedger;
   if (!rows || typeof rows.groupBy !== "function") return map;
   try {
     const grouped = await rows.groupBy({
@@ -416,7 +420,7 @@ async function perpsLedgerDiamonds(userIds: string[]): Promise<Map<string, numbe
     // An unapplied table is the expected state before the founder's yes.
     if (!missing) {
       console.error(
-        "[points] perps fill ledger unreadable; counted as 0 for ten minutes:",
+        "[points] perps fill ledger unreadable; counted as 0 for a minute:",
         e instanceof Error ? e.name : "unknown"
       );
     }
@@ -504,7 +508,7 @@ async function computePointsForUserUncached(
   // halving snapshot / any redemption math — see the RECORDED LIMITATION
   // note on the return expression. All live-balance callers omit it.
   opts?: { applyMultiplier?: boolean }
-): Promise<number> {
+): Promise<PointsWithPerps> {
   // PointGift is awarded by admins (canGiftPoints = true) via the
   // POST /api/points/gift endpoint. Each row stores an `amount`
   // that gets summed straight into the recipient's balance — no
@@ -673,7 +677,10 @@ async function computePointsForUserUncached(
   // { applyMultiplier: false } to read multiplier-free totals. The
   // retroactive shape is the documented behavior for LIVE balances only
   // (display, leaderboard rank) — never for redemption math. ──
-  return (
+  // The perps ledger's part, kept apart so the total can say how much of it
+  // is that, and by what it was multiplied (computePointsWithPerps).
+  const perpsDiamonds = perpsLedger.get(userId) ?? 0;
+  const points =
     (posts * POINTS.CREATE_POST +
       likes * POINTS.LIKE +
       comments * POINTS.COMMENT +
@@ -691,9 +698,9 @@ async function computePointsForUserUncached(
       // Trading rewards — 0.2 diamonds per $1 of BUY volume (1 per $5).
       tradingDiamonds +
       // Perps fills — the kept rows' whole diamonds (PERPS FILL DIAMONDS).
-      (perpsLedger.get(userId) ?? 0)) *
-    diamondMultiplier
-  );
+      perpsDiamonds) *
+    diamondMultiplier;
+  return { points, perps: perpsDiamonds, multiplier: diamondMultiplier };
 }
 
 /* ─────────────────────── single-user result cache ──────────────────────── */
@@ -730,26 +737,66 @@ async function computePointsForUserUncached(
  */
 const POINTS_TTL_MS = 30_000;
 const POINTS_CACHE_MAX = 5_000;
-const pointsCache = new Map<string, { at: number; value: number }>();
+const pointsCache = new Map<string, { at: number; value: number; perps: number; multiplier: number }>();
 
-export async function computePointsForUser(
+/** A user's total, the whole diamonds of the perps fill ledger that are IN
+ *  that total (before the multiplier), and the multiplier the total was
+ *  given: all three from ONE computation. */
+export interface PointsWithPerps {
+  points: number;
+  perps: number;
+  multiplier: number;
+}
+
+/**
+ * The total with the perps ledger's part of it. For a reader that is told the
+ * ledger's balance by another route (the left nav: POST
+ * /api/perps/fills/credit answers with the balance after a credit) and must
+ * add only what this total does not already hold: (balance − perps) ×
+ * multiplier. The three figures are one computation's, so no other term
+ * moving (a re-priced trade, an un-like, a lapsed subscription) can be
+ * mistaken for the ledger catching up, and the multiplier on what is added
+ * is always the one on the total it is added to.
+ */
+export async function computePointsWithPerps(
   userId: string,
   opts?: { applyMultiplier?: boolean }
-): Promise<number> {
+): Promise<PointsWithPerps> {
   const key = `${userId}:${opts?.applyMultiplier === false ? "raw" : "mult"}`;
   const hit = pointsCache.get(key);
-  if (hit && Date.now() - hit.at < POINTS_TTL_MS) return hit.value;
+  if (hit && Date.now() - hit.at < POINTS_TTL_MS) return { points: hit.value, perps: hit.perps, multiplier: hit.multiplier };
 
-  const value = await computePointsForUserUncached(userId, opts);
+  const { points, perps, multiplier } = await computePointsForUserUncached(userId, opts);
 
   if (pointsCache.size >= POINTS_CACHE_MAX) {
     // Map preserves insertion order, so the first key is the oldest write.
     const oldest = pointsCache.keys().next();
     if (!oldest.done) pointsCache.delete(oldest.value);
   }
-  pointsCache.set(key, { at: Date.now(), value });
-  return value;
+  pointsCache.set(key, { at: Date.now(), value: points, perps, multiplier });
+  return { points, perps, multiplier };
 }
+
+export async function computePointsForUser(
+  userId: string,
+  opts?: { applyMultiplier?: boolean }
+): Promise<number> {
+  return (await computePointsWithPerps(userId, opts)).points;
+}
+
+/** Drops this process's memoised totals for a user, so the next read is
+ *  computed. For a write that has just changed the total by more than the
+ *  thirty seconds of staleness are worth (a perps credit can be hundreds).
+ *  This process only: another instance keeps its own for its thirty seconds. */
+export function forgetPointsFor(userId: string): void {
+  pointsCache.delete(`${userId}:mult`);
+  pointsCache.delete(`${userId}:raw`);
+}
+
+/** The cache tag of a user's total in the app shell (the (app) layout wraps
+ *  its read in unstable_cache under this tag). Expiring it makes the next
+ *  render of the shell compute the total instead of serving the kept one. */
+export const pointsTag = (userId: string): string => `points:${userId}`;
 
 /**
  * Compute points for many users at once. Returns a map userId -> points.

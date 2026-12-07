@@ -1605,10 +1605,12 @@ export function PerpsTab({
           not re-render it. */}
       {leftSlots.book && createPortal(bookCard, leftSlots.book)}
       {/* ON A FILL the venue reports for the account (founder, 2026-12-07):
-          the app's diamond animation into the rank bar. It shares nothing
-          with Create Thesis's own popup after a fill (PerpsTicket's trade(),
-          ThesisComposeContext), so each fires whether or not the other does.
-          Outside <LiveFeed>: it does not read the price. */}
+          the app's diamond animation into the rank bar. Create Thesis's own
+          popup after a fill (PerpsTicket's trade(), ThesisComposeContext)
+          fires whether or not this does, and this whether or not that does;
+          the one thing they share is the screen: while that popup is open
+          the animation waits and plays when it closes (its layer is under
+          every modal). Outside <LiveFeed>: it does not read the price. */}
       <FillDiamondFx account={testnet.state.account} />
       {/* The top strip's P&L, the chart and the right-hand column are
           the readers of the live price, so the one <LiveFeed> wraps the tab's

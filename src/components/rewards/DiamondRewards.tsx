@@ -154,35 +154,67 @@ export interface HeartReward {
    *  recorded one. Absent → credited, as for every caller before it. (A
    *  perps fill nothing was written for: features/perps/FillDiamondFx.tsx.) */
   uncredited?: boolean;
-  /** The RECORDED figure this reward stands for, when the server has just
-   *  written it (a tester's perps fill). It is what pops as "+N" at the
-   *  footer counter and what the footer's total rises by, in place of
-   *  `amount`, which still says how many diamonds FLY: a credit of 800 is
-   *  one diamond in the air, not eight hundred. It does not go into `bonus`:
-   *  it is held apart and taken off again as the server's own total catches
-   *  up (useRecordedDiamonds), so a figure the server already shows is never
-   *  shown twice. */
-  credit?: number;
+  /** This reward stands for a write to a ledger the server KEEPS (a tester's
+   *  perps fill), and this is what that write reported. `added` (times the
+   *  total's multiplier) is what pops as "+N" at the footer counter, in
+   *  place of `amount`, which still says how many diamonds FLY: a credit of
+   *  800 is one diamond in the air, not eight hundred. Nothing of it goes
+   *  into `bonus`: when the diamond lands the ledger's balance is handed to
+   *  KEPT DIAMONDS below, which adds to the footer's total exactly what the
+   *  server's own total does not hold yet. */
+  kept?: KeptCredit;
 }
 
-/** Diamonds the server recorded during this session that its own total, as
- *  the page last got it, does not show yet. The footer adds `recorded` to
- *  that total and reports each total it is given (`serverPointsSeen`); when a
- *  newer total is higher, what it rose by comes off `recorded`. `bonus` is
- *  not touched by any of it: every earlier caller behaves as it did. */
-interface RecordedDiamondsValue {
-  recorded: number;
-  serverPointsSeen: (points: number) => void;
+// ── KEPT DIAMONDS ─────────────────────────────────────────────────────
+// Some diamonds are rows the server keeps in a ledger (a tester's perps
+// fills: "PerpsFillLedger"), and the write that credits them answers with
+// the ledger's whole balance. The footer's server `points` is a cached
+// total that may not hold the newest of those rows yet, and its other terms
+// move by themselves (a meme trade re-priced, an un-like, a subscription
+// lapsing), so nothing can be read off how the total moved.
+//
+// So nothing is inferred. The app shell hands this provider two figures from
+// the SAME computation as `points` (src/lib/points.ts
+// computePointsWithPerps): `keptIncluded`, the ledger's whole diamonds that
+// are in `points`, and `keptMultiplier`, the multiplier `points` was given.
+// A write hands in the ledger's balance in whole diamonds. What the footer
+// adds on top of `points` is what the total lacks, at the total's own
+// multiplier, never below zero:
+//
+//     extra = max(0, balance − keptIncluded) × keptMultiplier
+//
+// When a newer `points` arrives with the rows in it, `keptIncluded` arrives
+// with it and the difference closes by itself; when the multiplier changes,
+// it changes on both together. `bonus` is not touched by any of it: every
+// other caller behaves as it did. A surface that mounts this provider
+// without `keptIncluded` adds nothing.
+
+/** What a reward that stands for a kept write carries, both in the ledger's
+ *  own whole diamonds (before any multiplier): what this write added, and
+ *  the ledger's balance after it. */
+export interface KeptCredit {
+  added: number;
+  balance: number;
+}
+
+interface KeptDiamondsValue {
+  /** What the footer adds to its server `points`. */
+  extra: number;
+  /** A write's report of the ledger's balance (whole diamonds, before any
+   *  multiplier), when there is no reward to carry it (a credit found when
+   *  the page opened, an animation that could not be drawn). */
+  balanceSeen: (balance: number) => void;
 }
 
 const DiamondRewardsCtx = createContext<DiamondRewardsValue | null>(null);
-const RecordedDiamondsCtx = createContext<RecordedDiamondsValue | null>(null);
+const KeptDiamondsCtx = createContext<KeptDiamondsValue | null>(null);
 
-/** The recorded-this-session figure and its reconciler, or null outside the
- *  provider. */
-export function useRecordedDiamonds(): RecordedDiamondsValue | null {
-  return useContext(RecordedDiamondsCtx);
+/** KEPT DIAMONDS (above), or null outside the provider. */
+export function useKeptDiamonds(): KeptDiamondsValue | null {
+  return useContext(KeptDiamondsCtx);
 }
+
+const wholeAmount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
 /** Returns the rewards bus, or null when rendered outside the provider
  *  (e.g. a card on a surface that doesn't mount it). Callers must handle
@@ -290,14 +322,34 @@ export function RewardBurstParticle({
 
 export function DiamondRewardsProvider({
   children,
+  keptIncluded,
+  keptMultiplier,
 }: {
   children: React.ReactNode;
+  /** The kept ledger's whole diamonds that are in the footer's server
+   *  `points`, and the multiplier `points` was given (KEPT DIAMONDS above).
+   *  Omitted on surfaces with no such total. */
+  keptIncluded?: number;
+  keptMultiplier?: number;
 }) {
   const [bonus, setBonus] = useState(0);
-  // Recorded by the server this session and not in its total yet (see
-  // RecordedDiamondsValue), and the last total a footer reported.
-  const [recorded, setRecorded] = useState(0);
-  const serverPoints = useRef<number | null>(null);
+  // The kept ledger's balance in whole diamonds, as the latest write
+  // reported it (KEPT DIAMONDS above). Null until one has.
+  const [kept, setKept] = useState<number | null>(null);
+  const balanceSeen = useCallback((balance: number) => {
+    if (!wholeAmount(balance)) return;
+    // The ledger only grows: a smaller balance is an older answer that came
+    // back late.
+    setKept((cur) => (cur === null || balance > cur ? balance : cur));
+  }, []);
+  // The multiplier the server's total was given: a whole number of at least
+  // one, or one. Read through a ref by the reward below, so its identity
+  // does not change with it.
+  const multiplier = typeof keptMultiplier === "number" && Number.isSafeInteger(keptMultiplier) && keptMultiplier >= 1 ? keptMultiplier : 1;
+  const multiplierNow = useRef(multiplier);
+  useEffect(() => {
+    multiplierNow.current = multiplier;
+  }, [multiplier]);
   const [flying, setFlying] = useState<FlyingDiamond[]>([]);
   const [burst, setBurst] = useState<BurstDiamond[]>([]);
   const [pops, setPops] = useState<CounterPop[]>([]);
@@ -387,12 +439,13 @@ export function DiamondRewardsProvider({
       const amount = reward.amount ?? 1;
       // Whether a figure may be shown for it (see HeartReward.uncredited).
       const credited = reward.uncredited !== true;
-      // The figure the server recorded for it, when there is one (see
-      // HeartReward.credit): a whole number above zero, or it is not used.
-      const recordedFigure =
-        credited && typeof reward.credit === "number" && Number.isSafeInteger(reward.credit) && reward.credit > 0
-          ? reward.credit
-          : null;
+      // What a kept write reported for it, when it stands for one (see
+      // HeartReward.kept): whole figures, or it is not used.
+      const keptCredit =
+        credited && reward.kept && wholeAmount(reward.kept.added) && wholeAmount(reward.kept.balance) ? reward.kept : null;
+      // The "+N" at the footer counter: for a kept write, what it added at
+      // the total's own multiplier (what the total rises by).
+      const footerFigure = keptCredit ? keptCredit.added * multiplierNow.current : amount;
       // THE POINT OF ACTION. The floating glyph, the burst and BOTH flying
       // diamonds all originate at the ♥/★ the user actually tapped — nothing
       // spawns at the ◆ pill any more, which is now a DESTINATION.
@@ -472,13 +525,15 @@ export function DiamondRewardsProvider({
         spawn(heartFrom, to, amount, 60);
         const arrive = 60 + amount * FLY_STAGGER + FLY_DURATION;
         if (credited) window.setTimeout(() => {
-          if (recordedFigure != null) setRecorded((r) => r + recordedFigure);
+          if (keptCredit) balanceSeen(keptCredit.balance);
           else setBonus((b) => b + amount);
+          // A kept write that added nothing to the total pops nothing.
+          if (footerFigure <= 0) return;
           seq.current += 1;
           const popId = `p${seq.current}`;
           setPops((p) => [
             ...p,
-            { id: popId, x: to.x, y: cRect.top - 4, amount: recordedFigure ?? amount },
+            { id: popId, x: to.x, y: cRect.top - 4, amount: footerFigure },
           ]);
           window.setTimeout(
             () => setPops((p) => p.filter((x) => x.id !== popId)),
@@ -489,12 +544,12 @@ export function DiamondRewardsProvider({
         // No registered counter (e.g. the footer isn't mounted on this
         // surface) — still credit the balance so the tap isn't lost.
         window.setTimeout(() => {
-          if (recordedFigure != null) setRecorded((r) => r + recordedFigure);
+          if (keptCredit) balanceSeen(keptCredit.balance);
           else setBonus((b) => b + amount);
         }, 300);
       }
     },
-    [spawn, nextId, pickVisibleCounter]
+    [spawn, nextId, pickVisibleCounter, balanceSeen]
   );
 
   // Memoized context value. This provider also owns the FX arrays (hearts /
@@ -512,22 +567,17 @@ export function DiamondRewardsProvider({
     [bonus, registerCounter, rewardFromHeart, revokeBonus]
   );
 
-  // A footer reports the total the server gave the page. The first report is
-  // the baseline. A later, HIGHER one means the server has caught up by the
-  // difference, so that much comes off `recorded` (never below zero). The
-  // footer is mounted more than once with the same total: a repeat is no
-  // change. A lower total (a staler cache answered) changes nothing.
-  const serverPointsSeen = useCallback((points: number) => {
-    if (!Number.isFinite(points)) return;
-    const was = serverPoints.current;
-    serverPoints.current = points;
-    if (was !== null && points > was) setRecorded((r) => Math.max(0, r - (points - was)));
-  }, []);
-  const recordedValue = useMemo(() => ({ recorded, serverPointsSeen }), [recorded, serverPointsSeen]);
+  // KEPT DIAMONDS: what the ledger holds beyond what the server's total
+  // already counts of it, at that total's multiplier. Worked out here, in
+  // render, from the three figures: nothing is remembered that could go
+  // stale.
+  const keptExtra =
+    kept !== null && typeof keptIncluded === "number" && Number.isFinite(keptIncluded) ? Math.max(0, kept - keptIncluded) * multiplier : 0;
+  const keptValue = useMemo(() => ({ extra: keptExtra, balanceSeen }), [keptExtra, balanceSeen]);
 
   return (
     <DiamondRewardsCtx.Provider value={ctxValue}>
-      <RecordedDiamondsCtx.Provider value={recordedValue}>{children}</RecordedDiamondsCtx.Provider>
+      <KeptDiamondsCtx.Provider value={keptValue}>{children}</KeptDiamondsCtx.Provider>
       {mounted &&
         createPortal(
           <div className="pointer-events-none fixed inset-0 z-[300] overflow-hidden">
