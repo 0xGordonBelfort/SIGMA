@@ -4,17 +4,21 @@
 // Pure: opens nothing, reads nothing, sends nothing.
 import {
   BUILDER_NAMES,
+  MARKET_LIST_IDS,
   baseSymbol,
+  defaultList,
   describeCoin,
   filterOfList,
   inFilter,
   isExactMatch,
+  listOfKind,
   listView,
   normalizeQuery,
   searchMarkets,
   tickerOf,
   venueIconUrl,
   trendingOrder,
+  watchlistRows,
   type MarketFilter,
   type MarketKind,
   type Searchable,
@@ -388,11 +392,27 @@ check("a coin the test network lists reads the test network and trades", readsFr
 check("a coin only mainnet lists reads mainnet and does not trade", readsFromMainnet("ANSEM") === true && !tradableOnTestnet("ANSEM"), null);
 check("a builder-venue coin never trades", !tradableOnTestnet("xyz:NVDA"), null);
 
-// The list picker's four lists (the perps mockup's Round 13).
+// The list picker's four lists (the perps mockup's Round 13; the star is the
+// watchlist since 2026-12-07).
+check("the four lists, the watchlist first", MARKET_LIST_IDS.join(",") === "watchlist,trending,crypto,stocks", MARKET_LIST_IDS);
 check(
-  "Perps and Trending keep every kind; Crypto and Stocks keep their own",
-  filterOfList("perps") === "all" && filterOfList("trending") === "all" && filterOfList("crypto") === "crypto" && filterOfList("stocks") === "stocks",
+  "Watchlist and Trending keep every kind; Crypto and Stocks keep their own",
+  filterOfList("watchlist") === "all" && filterOfList("trending") === "all" && filterOfList("crypto") === "crypto" && filterOfList("stocks") === "stocks",
   null
+);
+const listed = [{ coin: "BTC" }, { coin: "ETH" }, { coin: "xyz:NVDA" }, { coin: "SOL" }];
+check(
+  "the watchlist is the saved pairs, in the list's own order, not the order they were saved in",
+  watchlistRows(listed, ["SOL", "BTC"]).map((m) => m.coin).join(",") === "BTC,SOL",
+  watchlistRows(listed, ["SOL", "BTC"])
+);
+check("a saved pair that is not listed right now is not in it", watchlistRows(listed, ["DOGE", "xyz:NVDA"]).map((m) => m.coin).join(",") === "xyz:NVDA", watchlistRows(listed, ["DOGE", "xyz:NVDA"]));
+check("nothing saved: no rows, never a pair nobody saved", watchlistRows(listed, []).length === 0, watchlistRows(listed, []));
+check("before a list is picked: the watchlist once it holds a pair, Crypto until then", defaultList([]) === "crypto" && defaultList(["BTC"]) === "watchlist", [defaultList([]), defaultList(["BTC"])]);
+check(
+  "a market opened from a search is shown under its own kind's list; one with no list of its own under Trending",
+  listOfKind("crypto") === "crypto" && listOfKind("stock") === "stocks" && listOfKind("preipo") === "stocks" && listOfKind("index") === "trending" && listOfKind("commodity") === "trending",
+  [listOfKind("crypto"), listOfKind("stock"), listOfKind("preipo"), listOfKind("index"), listOfKind("commodity")]
 );
 const moved = (coin: string, change24h: number | null, volume24h: number) => ({ coin, name: null, volume24h, marketCap: null, change24h });
 const trending = trendingOrder([moved("A", 0.02, 900), moved("B", -0.2, 10), moved("C", null, 5000), moved("D", 0.2, 50), moved("E", 0, 70)]);

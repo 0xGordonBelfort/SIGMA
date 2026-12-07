@@ -71,6 +71,8 @@ import type { Bar, ChartAdapter } from "../types";
 import { COLOR } from "../tokens";
 import { fmtPrice } from "../format";
 import { createLightweightAdapter } from "../adapters/lightweightCharts";
+import { rightGapBars } from "./chartGap";
+import type { ReadoutStore } from "./readoutStore";
 import {
   alignedPoints,
   barInterval,
@@ -170,6 +172,9 @@ export default function MaxChart({
   includePrices,
   overlay,
   underlay,
+  rightGap = 0,
+  hover,
+  plainAxis = false,
   onAdapter,
   view = "candles",
   liveMode = false,
@@ -229,6 +234,19 @@ export default function MaxChart({
   /** Laid UNDER the candles, clipped to the price pane's plot (never under
    *  the axes or the RSI pane). Null or absent = no box, no work. */
   underlay?: React.ReactNode;
+  /** The gap, in px, the fitted chart keeps between its newest candle and
+   *  the price axis (chartGap.ts), for a page that draws beside the axis.
+   *  0 or absent: the candles run to the axis, as they always did. */
+  rightGap?: number;
+  /** Where the chart writes the time of the candle under the pointer (null
+   *  when the pointer is on none), for a readout drawn outside the chart. A
+   *  store, so a pointer move renders that readout and nothing else. */
+  hover?: ReadoutStore<number | null>;
+  /** The price axis and the crosshair print prices with no thousands
+   *  separator ("48800.00"), as the perps mockup's axis does: its labels
+   *  are then narrow enough for the mockup's 66px axis. Absent: grouped
+   *  ("48,800.00"), as the chart always printed them. */
+  plainAxis?: boolean;
   onAdapter: (adapter: ChartAdapter | null) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -261,6 +279,10 @@ export default function MaxChart({
   const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const onAdapterRef = useRef(onAdapter);
   onAdapterRef.current = onAdapter;
+  const hoverRef = useRef(hover);
+  hoverRef.current = hover;
+  const plainAxisRef = useRef(plainAxis);
+  plainAxisRef.current = plainAxis;
   const cornerRef = useRef<HTMLDivElement | null>(null);
   const onScaleAutoRef = useRef(onScaleAuto);
   onScaleAutoRef.current = onScaleAuto;
@@ -473,7 +495,12 @@ export default function MaxChart({
       timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, tickMarkFormatter: chartTickMarkFormatter },
       rightPriceScale: { borderVisible: false },
       crosshair: { mode: CrosshairMode.Normal },
-      localization: { priceFormatter: (v: number) => fmtPrice(v).slice(1), timeFormatter: chartTimeFormatter },
+      localization: {
+        // Read at each label, so the page's choice holds without the chart
+        // being rebuilt.
+        priceFormatter: (v: number) => (plainAxisRef.current ? fmtPrice(v).slice(1).replace(/,/g, "") : fmtPrice(v).slice(1)),
+        timeFormatter: chartTimeFormatter,
+      },
     });
     const registry = charts.current;
     const subs = adapterSubs.current;
@@ -499,7 +526,12 @@ export default function MaxChart({
     };
     adapterRef.current = adapter;
     onAdapterRef.current(adapter);
+    // The candle under the pointer, for the page's readout (`hover`).
+    const onMove = (param: { time?: unknown }) => hoverRef.current?.set(typeof param.time === "number" ? param.time : null);
+    chart.subscribeCrosshairMove(onMove);
     return () => {
+      chart.unsubscribeCrosshairMove(onMove);
+      hoverRef.current?.set(null);
       adapterRef.current = null;
       onAdapterRef.current(null);
       unlink();
@@ -790,6 +822,12 @@ export default function MaxChart({
     if (fitKeyRef.current !== key) {
       fitKeyRef.current = key;
       remeasureRef.current = true;
+      // THE NEWEST CANDLE STOPS SHORT OF THE PRICE AXIS where the page asks
+      // for it (`rightGap`; chartGap.ts), so what is drawn beside the axis
+      // (the liquidation side bands) has room. The library takes the gap in
+      // bars and keeps it through the fit.
+      const plot = chart.chartElement().clientWidth - chart.priceScale("right").width();
+      chart.timeScale().applyOptions({ rightOffset: rightGap > 0 ? rightGapBars(clean.length, plot > 0 ? plot : null, rightGap) : 0 });
       chart.timeScale().fitContent();
     } else if (keep) {
       // Same candles on a new series (the view changed): the reader's pan and
@@ -800,7 +838,7 @@ export default function MaxChart({
     // that is already there, so no point is added or taken away.
     if (head != null) paintHead(head);
     scheduleSync();
-  }, [clean, view, setMainData, paintHead, scheduleSync]);
+  }, [clean, view, rightGap, setMainData, paintHead, scheduleSync]);
 
   // One frame loop for the live head. Runs only in LIVE with a price and
   // candles, and only while the tab is visible.

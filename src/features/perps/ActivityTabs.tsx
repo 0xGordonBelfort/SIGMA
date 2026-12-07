@@ -187,13 +187,15 @@ export function ActivityTabs({
       </section>
       {/* What hangs under the strip. The negative margin cancels the
           column's 12px gap and the padding puts it back, so the panel is 12px
-          under the strip; from `lg` the wrapper has NO HEIGHT in the column
+          under the strip (both times the page's factor, as the column's gap
+          is: with the margin left at 12px the strip came up 2.4px under the
+          baseline on a page drawn at 0.8); from `lg` the wrapper has NO HEIGHT in the column
           whatever it holds, and the panel overflows it downward, past the
           baseline, where the column's own scroll reaches it. `data-activity-
           spacer` is the column's scroll-holding spacer (PerpsTab), always
           the last thing it scrolls. */}
-      <div className="-mt-3 min-w-0 shrink-0 lg:h-0">
-        <div className="pt-3">
+      <div className="-mt-[calc(0.75rem*var(--perps-k,1))] min-w-0 shrink-0 lg:h-0">
+        <div className="pt-[calc(0.75rem*var(--perps-k,1))]">
           <section
             id={`${baseId}-panel`}
             role="tabpanel"

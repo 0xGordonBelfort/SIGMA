@@ -29,7 +29,11 @@
 // one press that does move things (the column goes back to where it rests): the tab
 // handles that (useHoldPressedStill in PerpsTab.tsx), which is why the header
 // is marked `data-signals-header` and the body `data-signals-body`.
-// It is CLOSED until the reader opens it.
+// It is CLOSED until the reader opens it, and WHILE IT IS SHUT THE CARD IS
+// GREYED OUT (founder, 2026-12-07: "The bubbles in both columns stay
+// rendered at all times, just grayed out when their column is collapsed"):
+// the header box at the non-subscriber's 45%, its switch and its title still
+// working. The arrow on the seam above it opens it (PerpsTab's SeamArrow).
 // Under the breakpoint the two boxes are in the flow, one under the other,
 // at natural height.
 // MAX AI OFF: the header only — the switch reads off, the chevron is hidden and
@@ -121,7 +125,8 @@ export function SignalsCard({
       <section
         data-signals-card
         data-locked={locked || undefined}
-        className={cn(COLUMN_CARD, "relative min-w-0 p-3 lg:shrink-0", open && HEADER_JOINED, locked && "opacity-45", className)}
+        data-collapsed={!open || undefined}
+        className={cn(COLUMN_CARD, "relative min-w-0 p-3 transition-opacity duration-150 lg:shrink-0", open && HEADER_JOINED, !open && "opacity-45", className)}
       >
         <div data-signals-header className="relative flex min-w-0 shrink-0 items-center gap-2">
           <h2 className="min-w-0 flex-1">

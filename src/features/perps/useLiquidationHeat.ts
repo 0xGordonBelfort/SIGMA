@@ -36,7 +36,8 @@ import {
   type LiquidationHeat,
 } from "@/features/max-ai/core/analysisTypes";
 import type { MarginTier } from "@/features/max-ai/core/liquidation";
-import { HEAT_CANDLES, buildLiquidationHeat } from "@/features/max-ai/core/liquidationHeat";
+import { HEAT_CANDLES, buildLiquidationHeat, modelHeatLevels } from "@/features/max-ai/core/liquidationHeat";
+import type { RailLevel } from "@/features/max-ai/standalone/chartGap";
 import { fetchCandles, fetchMarginTiersByKey, marginTiersKey, type PerpMarket } from "./hl/client";
 import { useMarketContextStale } from "./hooks";
 import { readsFromMainnet } from "./hl/readNetwork";
@@ -453,7 +454,15 @@ function useLiquidationHeatOnNetwork(
   /** Sigma's own estimate from Hyperliquid testnet for this coin and range,
    *  whatever `heat` is and whichever exchange is picked. Never CoinGlass
    *  data: this is what a consumer that does not print `source` reads. */
-  estimate: { heat: LiquidationHeat | null; state: "loading" | "ready" | "unavailable" };
+  estimate: {
+    heat: LiquidationHeat | null;
+    state: "loading" | "ready" | "unavailable";
+    /** The model's levels still standing, one by one, BEFORE they are grouped
+     *  into the few bands the map draws: what the chart's side bands are
+     *  drawn from, a bar for each row of prices. On the chart's own prices,
+     *  like the heat. Null with no estimate. */
+    levels: readonly RailLevel[] | null;
+  };
   /** The long and short totals to print, with whose they are, when they were
    *  read and whether they are stale. `estimated: true` = Sigma's own model
    *  (no outside source answered); the figures are null until it has loaded,
@@ -618,6 +627,13 @@ function useLiquidationHeatOnNetwork(
     return built && sizedOnReal ? { ...built, assumptions: ["Sized on the real market's open interest.", ...built.assumptions] } : built;
   }, [bars, range, snapMark, snapOi, maxLeverage, tiers, sizedOnReal]);
 
+  // The same model's levels, one by one: the chart's side bands.
+  const levels = useMemo<readonly RailLevel[] | null>(() => {
+    if (!tiers || !bars) return null;
+    const modelled = modelHeatLevels({ bars, range, markPx: snapMark, openInterest: snapOi, maxLeverage, marginTiers: tiers });
+    return modelled ? modelled.levels.filter((l) => l.standing).map((l) => ({ price: l.price, usd: l.usd, side: l.side })) : null;
+  }, [bars, range, snapMark, snapOi, maxLeverage, tiers]);
+
   // The estimate's own state — unchanged, and now the fallback path.
   const localState: "loading" | "ready" | "unavailable" =
     !market || tiers === undefined || bars === undefined || oiPending
@@ -725,7 +741,7 @@ function useLiquidationHeatOnNetwork(
     onRange,
     exchange: perExchange === false ? ("all" as const) : exchange,
     onExchange,
-    estimate: { heat, state: localState },
+    estimate: { heat, state: localState, levels },
     perExchange,
     recorded,
   };

@@ -169,7 +169,7 @@ section("§B2 Founder 2026-12-06 — the Perps rail is the page's left column: o
   );
   const rows = read("src/features/perps/marketRows.ts");
   check(
-    "the market list is the tab's: every market in ONE bubble, four at a time and never over 60px a row on screen, behind a picker of Perps, Trending, Crypto, Stocks — no pinned markets",
+    "the market list is the tab's: every market in ONE bubble, four at a time and never over 60px a row on screen, behind a picker of Watchlist (the star), Trending, Crypto, Stocks — no pinned markets",
     !/BUBBLE_COINS/.test(list) &&
       !/Pinned markets/.test(list) &&
       /data-perps-token-bubble/.test(list) &&
@@ -180,7 +180,7 @@ section("§B2 Founder 2026-12-06 — the Perps rail is the page's left column: o
       /export const MARKET_ROW_MAX_PX = 60;/.test(rows) &&
       /return Math\.max\(1, Math\.min\(MARKET_ROWS, Math\.floor\(height \/ MARKET_ROW_MIN_PX\)\)\);/.test(rows) &&
       /style=\{\{ maxHeight: MARKET_BLOCK_MAX_CSS \}\}/.test(read("src/features/perps/PerpsTab.tsx")) &&
-      /\{ id: "perps", label: "Perps", Icon: Star \},\s*\{ id: "trending", label: "Trending", Icon: TrendingUp \},\s*\{ id: "crypto", label: "Crypto", Icon: Bitcoin \},\s*\{ id: "stocks", label: "Stocks", Icon: ChartColumn \},/.test(list)
+      /\{ id: "watchlist", label: "Watchlist", Icon: Star \},\s*\{ id: "trending", label: "Trending", Icon: TrendingUp \},\s*\{ id: "crypto", label: "Crypto", Icon: Bitcoin \},\s*\{ id: "stocks", label: "Stocks", Icon: ChartColumn \},/.test(list)
   );
   check(
     "the list picker rests dark (the Watchlist button's fill, border and grey) and its icon turns #86efac under the pointer",

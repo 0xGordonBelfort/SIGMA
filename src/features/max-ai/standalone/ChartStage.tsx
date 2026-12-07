@@ -80,6 +80,9 @@ import { setLiquidationLabelsPinned, useLiquidationLabelsPinned } from "./liquid
 import { FillDots, type ChartFill, type ChartOrder, type Rect } from "./FillDots";
 import { LiquidationTools } from "./LiquidationTools";
 import { LiquidationUnderlay, type ChartLiquidations } from "./LiquidationUnderlay";
+import { TraderClusterLayer } from "./TraderClusterLayer";
+import type { ChartTraderClusters } from "./traderClusters";
+import type { ReadoutStore } from "./readoutStore";
 
 /** The chart-tools button's corner (it sits 8px in, 28px tall), which a fill
  *  dot must not slide under. */
@@ -137,6 +140,13 @@ const NO_FILLS: ChartFill[] = [];
 
 const MaxChart = dynamic(() => import("./MaxChart"), { ssr: false });
 
+/** Where the caller's `strip` sits: under the corner row (8px in, 28px tall)
+ *  and 4px of air. */
+export const STRIP_TOP = 40;
+/** What a strip of the mockup's size adds over the chart at full size: its
+ *  16px and the 11px between it and the plot. */
+export const STRIP_ROOM = 27;
+
 export function ChartStage({
   bars,
   state = "ready",
@@ -151,6 +161,7 @@ export function ChartStage({
   fillUnit,
   liquidations,
   liquidationsLocked = false,
+  traderClusters = null,
   cornerLead,
   cornerLeadWidth = 0,
   cornerExtra,
@@ -161,6 +172,10 @@ export function ChartStage({
   analysisControlsWidth = 0,
   chartTop = 0,
   chartHidden = false,
+  rightGap = 0,
+  strip,
+  hover,
+  plainAxis = false,
   scale: pageScale = 1,
   children,
 }: {
@@ -193,6 +208,19 @@ export function ChartStage({
   /** With `tools`: the chart stays mounted but is not drawn (the caller
    *  has laid a view of its own over it). */
   chartHidden?: boolean;
+  /** The gap, in px, between the newest candle and the price axis when the
+   *  chart is fitted (MaxChart's `rightGap`). Absent: none. */
+  rightGap?: number;
+  /** A line of the caller's under the corner row and over the chart (Perps:
+   *  the token metrics strip). Drawn STRIP_TOP down the stage, the full
+   *  width; the caller's `chartTop` leaves it room. */
+  strip?: ReactNode;
+  /** Where the chart writes the candle under the pointer (MaxChart's
+   *  `hover`), for a readout the caller draws. */
+  hover?: ReadoutStore<number | null>;
+  /** Prices on the axis without a thousands separator (MaxChart's
+   *  `plainAxis`). */
+  plainAxis?: boolean;
   /** Chrome right after the tools trigger, which never shrinks. Only read
    *  with `tools`. */
   cornerLead?: ReactNode;
@@ -206,6 +234,11 @@ export function ChartStage({
   cornerExtraWidth?: number;
   /** The page's liquidation read for THIS market. Only read with `tools`. */
   liquidations?: ChartLiquidations;
+  /** With `liquidations`: other traders' entries, stops and liquidation
+   *  prices, for the Liquidations menu's Trader clusters layer
+   *  (traderClusters.ts). Absent or null: the page has none, the layer is not
+   *  drawn and its row in the menu cannot be pressed. */
+  traderClusters?: ChartTraderClusters | null;
   /** With `liquidations`: the caller's gate on the tool (Perps: not
    *  subscribed). The chip is drawn greyed out and takes no input, and no
    *  liquidation layer, label pin or cluster is drawn, whatever is stored. */
@@ -457,6 +490,10 @@ export function ChartStage({
     const liqLayers = liquidationLayers(toolState);
     const anyLayer = liqLayers.heat || liqLayers.levels || liqLayers.rail;
     const clusters = layerOn && anyLayer ? (liquidations?.clusters ?? null) : null;
+    // The Trader clusters layer: the tags on the plot's left edge. Its own
+    // data (the page's, not the liquidation read's), so it is drawn with the
+    // other three off, and never without the box on the chip.
+    const traders = layerOn && liqLayers.clusters && traderClusters && traderClusters.clusters.length > 0 ? traderClusters.clusters : null;
     // The pin holds the levels' labels on: drawn only while the layer is on
     // (and there is a layer) and its levels are.
     const pinShown = !!liquidations && layerOn && liqLayers.levels;
@@ -464,9 +501,10 @@ export function ChartStage({
     // controls, the caller's extra, or any of them. Its kept-clear corner
     // grows with what it holds.
     const extra = (cornerLead ? cornerLeadWidth : 0) + (cornerExtra ? cornerExtraWidth : 0) + (pinShown ? PIN_CHIP_W : 0);
-    // The row is 8px in and 28px tall: a chart starting at or below 36px is
-    // clear of it, and keeps no corner free.
-    const cleared = chartTop >= 36;
+    // The row is 8px in and 28px tall, at the caller's page factor: a chart
+    // starting at or below its foot (36px at full size) is clear of it, and
+    // keeps no corner free.
+    const cleared = chartTop >= Math.floor(36 * pageScale);
     // What the row and the controls are DRAWN at: the caller's page factor
     // (`scale`), or the fit where the chart is too narrow even for that.
     const drawK = Math.min(fitK, pageScale);
@@ -486,7 +524,7 @@ export function ChartStage({
     // that draw nothing (0) take no room and keep no corner.
     const controlsShown = !!analysisControls;
     const controlsDrawnW = controlsShown ? (controlsW ?? analysisControlsWidth) : 0;
-    const controlsInset = cleared ? 8 : ROW_RIGHT_ROOM;
+    const controlsInset = cleared ? 8 * pageScale : ROW_RIGHT_ROOM;
     const rightCorner = cleared || controlsDrawnW <= 0 ? null : { w: Math.ceil(controlsDrawnW * drawK) + 8 + 4, h: 40 };
     // The corner row stops short of the controls (4px of air) as well as of
     // the price scale.
@@ -525,6 +563,9 @@ export function ChartStage({
           scaleMode={scale.mode}
           scaleInvert={scale.invert}
           scaleCandlesOnly={scale.only}
+          rightGap={rightGap}
+          hover={hover}
+          plainAxis={plainAxis}
           onScaleAuto={onScaleAuto}
           corner={<ChartScaleCorner scale={scale} onScale={setScale} open={scaleOpen} onOpen={setScaleOpen} />}
           cornerPanel={scaleOpen ? <ChartScalePanel scale={scale} onScale={setScale} onClose={closeScale} onMore={moreSettings} /> : null}
@@ -541,6 +582,14 @@ export function ChartStage({
                 cornerRightWidth={rightCorner?.w ?? 0}
                 grid={liquidations?.grid ?? null}
                 layers={liqLayers}
+                // With the gap: each side band stops short of the candles
+                // too. Without it a band keeps its own length, as before.
+                candles={rightGap > 0 ? bars : null}
+                // And the side bands are the mockup's strip of thin bars,
+                // where the page has the levels one by one.
+                railLevels={rightGap > 0 ? (liquidations?.rail ?? null) : null}
+                // The strip and its card at the caller's page factor.
+                scale={pageScale}
               />
             ) : null
           }
@@ -549,6 +598,7 @@ export function ChartStage({
           // here is a direct child of the pane: no wrapper.
           overlay={
             <>
+              {traders && <TraderClusterLayer adapter={adapter} clusters={traders} scale={pageScale} />}
               {detectionOverlay && <OverlayLayer adapter={adapter} compact={compact} />}
               {analysisOverlay?.(adapter)}
               {dots(corner, rightCorner)}
@@ -572,6 +622,15 @@ export function ChartStage({
             itself when it stands alone, so in the row it is told to stand in
             the flow. The analysis controls sit apart, at the far right. Both
             tell their menus the fit they are drawn at. */}
+        {/* The caller's line under the corner row: 4px under the row's 28px,
+            which is 8px in, all at the caller's page factor (the row is
+            drawn at it, so the line under it starts that much higher).
+            Under the row's menus, which drop over it. */}
+        {strip && (
+          <div data-chart-strip className="absolute inset-x-0 z-[9]" style={{ top: STRIP_TOP * pageScale }}>
+            {strip}
+          </div>
+        )}
         <ChartFitContext.Provider value={drawK}>
         {liquidations || cornerLead || cornerExtra || analysisControls ? (
           // Capped short of the price scale: on a narrow chart the caller's
@@ -580,8 +639,10 @@ export function ChartStage({
           // analysis controls, and never past the axis.
           <div
             ref={rowRef}
-            className="absolute left-2 top-2 z-10 flex items-start gap-1"
-            style={{ maxWidth: rowMaxWidth, ...rowFit }}
+            // 8px in from the stage's corner, at the caller's page factor:
+            // the row is drawn at it (rowFit), and so is where it starts.
+            className="absolute z-10 flex items-start gap-1"
+            style={{ left: 8 * pageScale, top: 8 * pageScale, maxWidth: rowMaxWidth, ...rowFit }}
           >
             <ChartTools barCount={bars.length} className="relative left-0 top-0 z-auto shrink-0" />
             {cornerLead}
@@ -594,6 +655,7 @@ export function ChartStage({
                 exchange={liquidations.exchange}
                 onExchange={liquidations.onExchange}
                 perExchange={liquidations.perExchange}
+                traderClusters={traderClusters ? { sample: traderClusters.sample } : null}
                 locked={liquidationsLocked}
                 className="shrink-0"
               />
@@ -624,8 +686,8 @@ export function ChartStage({
           <div
             ref={controlsRef}
             data-chart-corner-analysis
-            className="absolute top-2 z-10 flex items-start empty:hidden"
-            style={{ right: controlsInset, ...controlsFit }}
+            className="absolute z-10 flex items-start empty:hidden"
+            style={{ top: 8 * pageScale, right: controlsInset, ...controlsFit }}
           >
             {analysisControls}
           </div>

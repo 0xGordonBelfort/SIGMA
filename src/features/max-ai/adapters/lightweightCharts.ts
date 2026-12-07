@@ -11,11 +11,18 @@ export function createLightweightAdapter(
   return {
     timeToX: (time) => chart.timeScale().timeToCoordinate(time as UTCTimestamp),
     priceToY: (price) => getSeries()?.priceToCoordinate(price) ?? null,
+    yToPrice: (y) => getSeries()?.coordinateToPrice(y) ?? null,
     // Not timeScale().width(): that reads 0 when the time axis is hidden, as it
     // is on Sigma's expanded trading view.
     plotWidth: () => {
       const total = chart.chartElement().clientWidth;
       return total > 0 ? total - chart.priceScale("right").width() : null;
+    },
+    // The pane without its time axis (whose height reads 0 while it is
+    // hidden, so the plot is then the whole pane).
+    plotHeight: () => {
+      const total = chart.chartElement().clientHeight;
+      return total > 0 ? Math.max(0, total - chart.timeScale().height()) : null;
     },
     // Instants that are not bar times, placed between the bars' own
     // coordinates (timeSpanFromBars). The series' points are read once per
