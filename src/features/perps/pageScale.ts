@@ -13,10 +13,11 @@
 // at ONE factor, the smaller of two:
 //   • by width: window width / 1440, down to 1024px, under which the tab is
 //     not mounted at all (LaunchpadPageLayout's PERPS_BLOCK_QUERY);
-//   • by height: the height the page's columns have / the 619px they have
-//     at that 840px window (founder, 2026-12-07: "everything shrinks
-//     together as one unit, columns keep their ratios, nothing overlaps or
-//     wraps"). Without it a short window kept every card at full size and
+//   • by height: the height the page's columns have / the 624px they need
+//     (the 619 they have at that 840px window, and a little over; founder,
+//     2026-12-07: "everything shrinks together as one unit, columns keep
+//     their ratios, nothing overlaps or wraps"). Without it a short window
+//     kept every card at full size and
 //     squeezed the flexible ones to nothing: at 640px tall the market list
 //     had no rows left and the order book six. The columns' height is
 //     MEASURED (PerpsTab, off the pane, which is never zoomed and whose
@@ -64,10 +65,13 @@ export const PERPS_SCALE_VAR = "--perps-k";
 /** The classes of a block that is drawn at the page's factor, from `lg`. */
 export const PERPS_ZOOM = "lg:[zoom:var(--perps-k,1)]";
 
-/** The height the page's columns have at the smallest window the design
- *  holds at as designed (1440 × 840): the ticket, the Account header and the
- *  market search over four rows of the list fit it exactly. */
-export const PERPS_PANE_MIN_H = 619;
+/** The height the page's columns need: the 619px they have at the smallest
+ *  window the design holds at as designed (1440 × 840), where the ticket,
+ *  the Account header and the market search over four rows of the list fit
+ *  exactly, and 5px over. The factor is rounded and the zoomed cards land on
+ *  whole pixels, and with nothing to spare the list came up 2px short of its
+ *  fourth row at some windows. */
+export const PERPS_PANE_MIN_H = 624;
 /** The smallest the page is ever drawn (the app-wide rule's floor). */
 export const PERPS_SCALE_MIN = 0.5;
 

@@ -1272,7 +1272,15 @@ export function PerpsTab({
   const bookCard = (
     <section
       aria-label="Order book"
-      className={cn(COLUMN_CARD, "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-3 py-2 max-lg:h-[340px] max-lg:flex-none")}
+      // THE BOOK HAS A HEIGHT IT NEVER PASSES (founder, 2026-12-07: "Cap the
+      // order book's max height so the profile card, nav toggle, and book
+      // all fit"): 923px, which is every level the feed sends — twenty a
+      // side at their 20px, the 22px spread row between them — under the
+      // card's 101px of head and padding. Up to there it takes the height
+      // that is spare and shows more levels; past it the rows would only be
+      // stretched, so the card stops and what is spare stays under it, over
+      // Create. The profile card over it never gives way to it.
+      className={cn(COLUMN_CARD, "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-3 py-2 max-lg:h-[340px] max-lg:flex-none lg:max-h-[923px]")}
     >
       <OrderBook book={book} coin={coin ?? ""} className="min-h-0 flex-1" />
     </section>
@@ -1840,16 +1848,14 @@ export function PerpsTab({
 /** The ticket's result line from `lg`, written on the ticket CARD because
  *  the ticket itself is not to change: out of the flow, in the card's own
  *  bottom padding — its top edge on the chips' bottom edge, its one line
- *  exactly as tall as that padding (16px; 12px on a short window, where the
- *  padding is 12px) — so it covers no chip and the card keeps its height.
+ *  exactly as tall as that padding (16px) — so it covers no chip and the
+ *  card keeps its height.
  *  In full while the pointer is on it, on the card's own surface so what it
  *  covers does not show through. */
 const RESULT_LINE_IN_SLOT = [
   "lg:[&>div>p[role=status]]:absolute lg:[&>div>p[role=status]]:inset-x-4 lg:[&>div>p[role=status]]:top-[calc(100%-16px)] lg:[&>div>p[role=status]]:z-20",
   "lg:[&>div>p[role=status]]:!mt-0 lg:[&>div>p[role=status]]:truncate lg:[&>div>p[role=status]]:rounded-sm lg:[&>div>p[role=status]]:bg-[#151815]",
   "lg:[&>div>p[role=status]]:text-[11.5px] lg:[&>div>p[role=status]]:leading-4",
-  "lg:[@media(max-height:860px)]:[&>div>p[role=status]]:inset-x-3 lg:[@media(max-height:860px)]:[&>div>p[role=status]]:top-[calc(100%-12px)]",
-  "lg:[@media(max-height:860px)]:[&>div>p[role=status]]:leading-3",
   "lg:[&>div>p[role=status]:hover]:whitespace-normal",
   "lg:[&>div>p[role=status]:hover]:shadow-[0_0_0_4px_#151815,0_0_0_5px_#232723]",
 ].join(" ");
@@ -2382,15 +2388,24 @@ function TicketStack({
     // `data-settling` (useHoldPressedStill): for the moment after the
     // Account card was closed with the column scrolled, the card takes no
     // pointer input, so a second press cannot land on it as it slides back.
-    // 16px of padding (the mockup's Round 6); 12px on a short window, with
-    // the ticket's own tighter rhythm (PerpsTicket.tsx).
+    // 16px of padding (the mockup's Round 6), at every window size.
+    // NEVER CRUSHED (founder, 2026-12-07: "the order ticket is compressed
+    // against the bottom edge. Give it a fixed minimum height so it doesn't
+    // get crushed when the viewport scales"): from `lg` the card is never
+    // under the 350px a Market ticket is designed at, and it never shrinks.
+    // Until the page scaled by height (pageScale.ts) a window 860px tall or
+    // less also put the card on 12px of padding and the ticket's groups 8px
+    // apart, so that nothing was cut off at 1280 × 720. The scale now keeps
+    // the column as tall as the design needs at every window, and with both
+    // the ticket was drawn smaller AND tighter on most laptops: that
+    // tightening is gone.
     <section
       key="ticket"
       data-ticket-card
       aria-label="Order ticket"
       className={cn(
         COLUMN_CARD,
-        "min-w-0 p-4 lg:relative lg:shrink-0 lg:[@media(max-height:860px)]:p-3 lg:[[data-settling]_&]:pointer-events-none",
+        "min-w-0 p-4 lg:relative lg:min-h-[350px] lg:shrink-0 lg:[[data-settling]_&]:pointer-events-none",
         RESULT_LINE_IN_SLOT
       )}
     >

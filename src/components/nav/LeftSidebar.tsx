@@ -750,8 +750,16 @@ export function LeftSidebar({
                   enough to fit the profile card from the left nav — avatar,
                   name, following count, rank badge — into the top of that
                   column"). The order book under it is the column's one
-                  flexible card and gives up exactly the card's height. */}
-              <div data-perps-identity className="shrink-0 px-2">
+                  flexible card and gives up exactly the card's height.
+                  THE CARD KEEPS THE NAV'S OWN ROOM (founder, 2026-12-07:
+                  "the order book column is expanding and squishing the
+                  profile card at the top … without the profile getting
+                  clipped"): 16px over it and 10px under it, as at the top of
+                  the Sigma nav — it sat 6px under the window's edge, with
+                  the book starting 6px below it. It never shrinks: the book
+                  is what gives way, and the book has a height it never
+                  passes (PerpsTab's bookCard). */}
+              <div data-perps-identity className="shrink-0 px-2 pb-1 pt-2.5">
                 {identityTile(false)}
               </div>
               <div ref={setPerpsBookTarget} className="mt-1.5 flex min-h-0 flex-1 flex-col" />

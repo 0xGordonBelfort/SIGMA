@@ -56,12 +56,14 @@
 //     exactly as closing the pill did. So a level is never in force while
 //     its field is off screen.
 //   • SHORT WINDOWS (founder, 2026-11-22: at 1280×720 nothing in the column
-//     may be cut off on load). From the tab's `lg` and at a window height of
-//     860px or less (`lg:[@media(max-height:860px)]:`, written out on each
-//     class because Tailwind needs whole class names) the groups sit 8px
-//     apart for 16px and the card's padding is 12px for 16px (PerpsTab's
-//     ticketCard). No type size changes and no control gets shorter; the
-//     market list above the ticket gives up rows for it.
+//     may be cut off on load). The page is drawn smaller on a short window
+//     now (pageScale.ts: one factor, by the window's width and by the
+//     columns' height), so the column is always as tall as the ticket's
+//     design needs and the ticket keeps its one rhythm: groups 16px apart,
+//     16px of padding (PerpsTab's ticketCard). Until 2026-12-07 a window
+//     860px tall or less put the groups 8px apart and the padding at 12px
+//     instead; with the scale that drew the ticket both smaller and tighter
+//     (founder: "the order ticket is compressed against the bottom edge").
 //   • PerpsTicket computes and rounds an order and sends it through ONE
 //     function, trade(). There is no review screen and no confirmation step
 //     (founder, 2026-11-20): one click on the action button sends. Whether it CAN
@@ -1070,8 +1072,9 @@ export function PerpsTicket({
     }
   };
 
-  // The gap between the card's groups: 16px, and 8px on a short window.
-  const GROUP = "mt-4 lg:[@media(max-height:860px)]:mt-2";
+  // The gap between the card's groups: 16px, at every window size (it was
+  // 8px on a window 860px tall or less until the page scaled by height).
+  const GROUP = "mt-4";
   return (
     <div className={className}>
       {/* THE TOP ROW: the order type as tabs, a line under the one in use,

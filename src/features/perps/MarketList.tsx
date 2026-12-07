@@ -21,19 +21,27 @@
 //     tick on the one in use: Perps (every perp, by volume), Trending (the
 //     same markets by how far each has moved in 24 hours), Crypto and
 //     Stocks (each kind alone). It replaces the All / Crypto / Stocks row.
-//   • the list, in one bubble: the column labels, then FOUR MARKETS AT A
-//     TIME. It scrolls through the rest inside its own height without
-//     growing, settling on whole rows, with a thin bar in the bubble's edge.
-//     It shows WHOLE ROWS ONLY: four, each a quarter of the height the
-//     bubble is given; where four rows of 34px do not fit (a short window,
-//     or a ticket that has grown into the list) it shows three, two or one,
-//     sharing that height, never a row cut by the bubble's edge.
+//   • the list, in one bubble: the column labels, then the markets, in
+//     COMPACT ROWS THAT NEVER STRETCH (founder, 2026-12-07: "the token
+//     bubbles above the ticket have excessive vertical padding. Reduce each
+//     bubble's height so four or five fit in the space without
+//     stretching"). A row is 40px; the bubble shows as many whole rows as
+//     its height holds at that (four or five at the design's sizes, more on
+//     a tall window), each sharing what is left over, so a row is never 50px
+//     and never cut by the bubble's edge. It scrolls through the rest inside
+//     its own height without growing, settling on whole rows, with a thin
+//     bar in the bubble's edge. Until then it showed four at a time whatever
+//     its height, each a quarter of it: 98px rows on a tall window. Where
+//     four 40px rows do not fit (the smallest window the design holds at, or
+//     a ticket that has grown into the list) it shows four, three, two or
+//     one at no less than 34px each.
 // A click on a market puts it on the chart. The market on the chart is not
 // marked in the list: the header's pair says which it is.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Bitcoin, ChartColumn, Check, Search, Star, TrendingUp, type LucideIcon } from "lucide-react";
 import { cn, formatCompactUsd, formatPct } from "@/features/max-ai/host";
 import { fmtPrice } from "@/features/max-ai/format";
+import { marketRowsShown } from "./marketRows";
 import {
   dropPerpsSubmit,
   getPerpsSidebar,
@@ -149,13 +157,10 @@ function emptyText(line: EmptyLine, filter: MarketFilter): string {
 const LINK = cn("text-[11px] font-bold text-green-300 hover:text-green-200", FOCUS_RING);
 const plural = (n: number) => (n === 1 ? "match" : "matches");
 
-/** The most rows shown at a time, and the least height a row is given. */
-const ROWS_AT_A_TIME = 4;
-const ROW_MIN_PX = 34;
-
 /** One market's row. An equal share of the scroller's height (`--market-rows`
- *  of them fit: see the list's layout effect) and a snap point, so only
- *  whole rows show and the scroll settles on one. */
+ *  of them fit: see the list's layout effect, which keeps that share between
+ *  ROW_PX and under ROW_PX and a quarter) and a snap point, so only whole
+ *  rows show and the scroll settles on one. */
 function MarketRow({ m, by, onPick }: { m: ListMarket; by: MarketSort; onPick: (coin: string) => void }) {
   const figure = by === "marketCap" ? m.marketCap : m.volume24h;
   return (
@@ -313,8 +318,9 @@ export function MarketList({
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
   }, [list]);
-  // HOW MANY ROWS SHOW AT A TIME: four, or as many 34px rows as the height
-  // the column gives the list holds whole, down to one. Written to the
+  // HOW MANY ROWS SHOW AT A TIME (marketRowsShown): as many 40px rows as the
+  // height the column gives the list holds whole, and on a list too short
+  // for four of those, up to four at no less than 34px. Written to the
   // scroller as `--market-rows`, which each row's height is a share of. The
   // scroller's height is the column's doing, never the rows' (it is a flex
   // child with a zero basis), so measuring it and then resizing the rows
@@ -324,8 +330,7 @@ export function MarketList({
     const el = scroller.current;
     if (!el) return;
     const fit = () => {
-      const n = Math.max(1, Math.min(ROWS_AT_A_TIME, Math.floor(el.clientHeight / ROW_MIN_PX)));
-      el.style.setProperty("--market-rows", String(n));
+      el.style.setProperty("--market-rows", String(marketRowsShown(el.clientHeight)));
     };
     fit();
     const observer = new ResizeObserver(fit);

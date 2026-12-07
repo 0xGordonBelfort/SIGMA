@@ -40,8 +40,11 @@
 //       footer's Create button and rank bar sit with no container of their
 //       own — AccountSwitcherFooter's "createRank" layout: Create, then the
 //       rank bar, nothing else. The market list is not the rail's: it is the
-//       tab's (MarketList), every market in ONE bubble, four at a time,
-//       behind a picker of four lists, with no pinned markets
+//       tab's (MarketList), every market in ONE bubble, in compact rows that
+//       never stretch (2026-12-07; it pinned "four at a time" until then: as
+//       many whole 40px rows as the bubble holds, the design's four at the
+//       least, marketRows.ts), behind a picker of four lists, with no pinned
+//       markets
 //
 // Static checks read comment-stripped source, so a comment can never satisfy
 // a check. A deliberate change to any pinned shape makes this gate fail by
@@ -165,12 +168,18 @@ section("§B2 Founder 2026-12-06 — the Perps rail is the page's left column: o
     "the rail does not mount the market list: no list slot is handed over, and the rail's column ends on the tab's baseline",
     !/setPerpsSidebarTarget/.test(rail) && !/MarketList/.test(rail) && /style=\{\{ paddingBottom: perps\.baseline \?\? 40 \}\}/.test(rail)
   );
+  const rows = read("src/features/perps/marketRows.ts");
   check(
-    "the market list is the tab's: every market in ONE bubble, four at a time, behind a picker of Perps, Trending, Crypto, Stocks — no pinned markets",
+    "the market list is the tab's: every market in ONE bubble, in compact rows that never stretch (as many whole 40px rows as fit, four at the least), behind a picker of Perps, Trending, Crypto, Stocks — no pinned markets",
     !/BUBBLE_COINS/.test(list) &&
       !/Pinned markets/.test(list) &&
       /data-perps-token-bubble/.test(list) &&
-      /const ROWS_AT_A_TIME = 4;/.test(list) &&
+      !/ROWS_AT_A_TIME/.test(list) &&
+      /el\.style\.setProperty\("--market-rows", String\(marketRowsShown\(el\.clientHeight\)\)\);/.test(list) &&
+      /h-\[calc\(100%\/var\(--market-rows,4\)\)\]/.test(list) &&
+      /const ROW_PX = 40;/.test(rows) &&
+      /const ROWS_WHEN_TIGHT = 4;/.test(rows) &&
+      /if \(height >= ROWS_WHEN_TIGHT \* ROW_PX\) return Math\.floor\(height \/ ROW_PX\);/.test(rows) &&
       /\{ id: "perps", label: "Perps", Icon: Star \},\s*\{ id: "trending", label: "Trending", Icon: TrendingUp \},\s*\{ id: "crypto", label: "Crypto", Icon: Bitcoin \},\s*\{ id: "stocks", label: "Stocks", Icon: ChartColumn \},/.test(list)
   );
   check(

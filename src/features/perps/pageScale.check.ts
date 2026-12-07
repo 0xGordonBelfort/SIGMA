@@ -23,10 +23,11 @@ eq("not a number", perpsScaleFor(Number.NaN), 1);
 // By height: the columns' measured height against the height they need.
 eq("columns as tall as they need: as designed", perpsScaleFor(1440, PERPS_PANE_MIN_H), 1);
 eq("taller columns: as designed, never larger", perpsScaleFor(1440, 900), 1);
-eq("a 1440 x 790 window (columns 569px): scaled by height", perpsScaleFor(1440, 569), 0.919);
-eq("a 1440 x 640 window (columns 419px)", perpsScaleFor(1440, 419), 0.677);
+eq("a 1440 x 790 window (columns 569px): scaled by height", perpsScaleFor(1440, 569), 0.912);
+eq("a 1440 x 640 window (columns 419px)", perpsScaleFor(1440, 419), 0.671);
+eq("the columns always come out at least 619px tall in their own pixels", [569, 499, 419, 380].every((h) => h / perpsScaleFor(1440, h) >= 619 + 3), true);
 eq("the smaller of the two: width wins on a narrow, tall window", perpsScaleFor(1024, 700), 0.711);
-eq("the smaller of the two: height wins on a wide, short one", perpsScaleFor(1280, 499), 0.806);
+eq("the smaller of the two: height wins on a wide, short one", perpsScaleFor(1280, 499), 0.8);
 eq("a height not measured yet counts as enough", [perpsScaleFor(1280, null), perpsScaleFor(1280, 0), perpsScaleFor(1280)], [0.889, 0.889, 0.889]);
 eq("never under the floor", perpsScaleFor(1440, 120), PERPS_SCALE_MIN);
 eq("under the breakpoint the height is not read either", perpsScaleFor(900, 200), 1);
