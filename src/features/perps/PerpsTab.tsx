@@ -137,6 +137,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -1274,6 +1275,9 @@ export function PerpsTab({
   const stripName = (
     <PairLead coin={coin} name={pairRow?.name ?? null} logo={pairRow?.logo ?? null} maxLeverage={market?.maxLeverage ?? null} />
   );
+  // The one factor the strip's row is drawn at, so it is one line at every
+  // width (see the strip).
+  const stripFit = useStripFit();
   // The mark and the 24h change are MAINNET's (founder, 2026-11-22),
   // read-only, from the same metaAndAssetCtxs reply as the four cells: no
   // extra request. A coin mainnet does not list or a missing field is "—",
@@ -1409,21 +1413,39 @@ export function PerpsTab({
             depend on what the figures read — a position opening, or a figure
             ticking, must not add or take a line and slide a control under a
             pointer. */}
-        <div className="flex min-w-0 flex-col gap-y-2 lg:h-[33px] lg:flex-row lg:items-center lg:gap-x-6">
-          <div className="flex shrink-0 items-center gap-3.5">
-            {stripName}
-            <div className="flex items-baseline gap-2.5">
-              {stripPrice}
-              {stripChange}
-              {stripLeadTag}
+        {/* ONE LINE, ALWAYS, from `lg` (founder, 2026-12-06: "Keep price,
+            green percentage, dollar change, Oracle, 24h volume, Available,
+            and Position on one single line at all times. As the screen
+            shrinks, scale all five metrics down proportionally in font size
+            and spacing so they still fit on that one line — nothing wraps,
+            nothing stacks, nothing moves to a second row. Everything below
+            the metrics row stays exactly where it is."). The box keeps the
+            strip's 33px whatever the row does. The row inside it is drawn at
+            ONE factor (useStripFit): 1 while the lead and the four cells
+            that never give way fit side by side, and under that the room
+            there is over the room they need, so type, gaps and cells shrink
+            together and the row still ends on the page's edge. */}
+        <div ref={stripFit.boxRef} data-perps-strip className="flex min-w-0 flex-col lg:h-[33px] lg:flex-row lg:items-center">
+          <div
+            data-perps-strip-row
+            className="flex min-w-0 flex-col gap-y-2 lg:h-[33px] lg:flex-1 lg:flex-row lg:items-center lg:gap-x-6"
+            style={stripFit.style}
+          >
+            <div ref={stripFit.leadRef} className="flex shrink-0 items-center gap-3.5">
+              {stripName}
+              <div className="flex items-baseline gap-2.5">
+                {stripPrice}
+                {stripChange}
+                {stripLeadTag}
+              </div>
             </div>
-          </div>
-          <div className={STRIP_ROOM}>
-            <div className={STRIP_CELLS}>
-              <dl className={MARKET_CELLS}>{marketCells}</dl>
-              <dl className={ACCOUNT_CELLS}>
-                <AccountCells account={testnet.state.account} coin={coin} />
-              </dl>
+            <div className={STRIP_ROOM}>
+              <div className={STRIP_CELLS}>
+                <dl className={MARKET_CELLS}>{marketCells}</dl>
+                <dl className={ACCOUNT_CELLS}>
+                  <AccountCells account={testnet.state.account} coin={coin} />
+                </dl>
+              </div>
             </div>
           </div>
         </div>
@@ -1798,6 +1820,56 @@ const STRIP_CELL_W = "lg:w-[98px]";
  *  cell.) */
 const DROP_FIRST = "lg:[@container(max-width:667px)]:hidden";
 const DROP_SECOND = "lg:[@container(max-width:553px)]:hidden";
+/** What the strip's row needs besides its lead: the gap after the lead
+ *  (`lg:gap-x-6`) and the four cells that never give way (4 × 98 + 3 × 16). */
+const STRIP_LEAD_GAP = 24;
+const STRIP_MIN_ROOM = 4 * 98 + 3 * 16;
+/** The smallest the strip's row is drawn (the app-wide scaling rule's floor). */
+const STRIP_FIT_MIN = 0.5;
+
+/** THE STRIP'S FIT (founder, 2026-12-06): the one factor the strip's row is
+ *  drawn at, so that the price, its 24h change and the four cells that never
+ *  give way are one line at every width — the app-wide rule, the same design
+ *  smaller, never a re-flow (as TradeViewV2's `useFitZoom`). 1 while they fit
+ *  side by side; under that, the room there is over the room they need, and
+ *  the row keeps the width it needs and is zoomed by that factor (CSS zoom
+ *  scales the layout box too, so nothing spills). Open interest and Funding
+ *  still come and go with the cells' room, which only grows past the four
+ *  cells once the factor is back at 1.
+ *  `boxRef` goes on the strip's box, which is never zoomed: its width is the
+ *  room there is. `leadRef` goes on the lead, whose own width follows the
+ *  market's name and price. Both are LAYOUT widths (client / offset), which
+ *  the zoom does not change, so the fit cannot feed itself. Under `lg` the
+ *  strip is three lines and is never scaled. */
+function useStripFit() {
+  // Callback refs held in state: the observer must follow the elements.
+  const [box, boxRef] = useState<HTMLDivElement | null>(null);
+  const [lead, leadRef] = useState<HTMLDivElement | null>(null);
+  const [fit, setFit] = useState<{ k: number; need: number }>({ k: 1, need: 0 });
+  useLayoutEffect(() => {
+    if (!box || !lead) return;
+    const wide = window.matchMedia("(min-width: 1024px)");
+    const measure = () => {
+      const room = box.clientWidth;
+      const need = lead.offsetWidth + STRIP_LEAD_GAP + STRIP_MIN_ROOM;
+      const k =
+        wide.matches && room > 0 && need > room ? Math.max(STRIP_FIT_MIN, Math.floor((room / need) * 1000) / 1000) : 1;
+      setFit((f) => (f.k === k && f.need === need ? f : { k, need }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    observer.observe(lead);
+    wide.addEventListener("change", measure);
+    return () => {
+      observer.disconnect();
+      wide.removeEventListener("change", measure);
+    };
+  }, [box, lead]);
+  const style: CSSProperties | undefined = fit.k < 1 ? { flex: "none", width: fit.need, zoom: fit.k } : undefined;
+  return { boxRef, leadRef, style };
+}
+
 /** The strip's market figures. Below `lg`: one line that scrolls sideways
  *  inside itself when it is too long; the scrollbar is not drawn, so it
  *  cannot add height. The gap is a step tight so the four fit a 390px screen
