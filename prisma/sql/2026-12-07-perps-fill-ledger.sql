@@ -6,7 +6,12 @@
 -- two statements exactly as they stand below, by the procedure below, each
 -- run once: step 0 clear (all four NULL), S1, read-backs a, b and c as
 -- described there, S2, the three indexes as described there. No row was
--- inserted. DO NOT RUN IT THERE AGAIN (S1 would fail: the table exists).
+-- inserted. They were sent by a script through the app's own database
+-- client, not typed into an editor: S1 in a transaction of its own, after
+-- SET LOCAL lock_timeout = '3s' (so that it would give up, instead of
+-- holding writes to "User" behind it, had the lock not come); everything
+-- else that script sent was a read.
+-- DO NOT RUN IT THERE AGAIN (S1 would fail: the table exists).
 -- Any OTHER database is given it only on the founder's yes, by the same
 -- procedure. NEVER via `prisma db push`.
 --
