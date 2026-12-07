@@ -2,6 +2,7 @@
 // no key, no signature. Nothing in this file can place or cancel an order.
 import type { Bar } from "@/features/max-ai/types";
 import { HL_ENDPOINTS, HL_MAINNET_INFO_URL } from "../config";
+import { noteRateLimited } from "./readBudget";
 import { readsFromMainnet } from "./readNetwork";
 
 /** The chart's timeframe row. */
@@ -98,7 +99,11 @@ async function info<T>(
       body: JSON.stringify(body),
       signal: limit ? limit.signal : signal,
     });
-    if (!res.ok) throw new Error(`HL_INFO_${res.status}`);
+    if (!res.ok) {
+      // Refused for rate: the polls to that network stand down (readBudget.ts).
+      if (res.status === 429) noteRateLimited(url === HL_MAINNET_INFO_URL ? "mainnet" : "testnet");
+      throw new Error(`HL_INFO_${res.status}`);
+    }
     return (await res.json()) as T;
   } catch (err) {
     if (timedOut) throw new Error("HL_INFO_TIMEOUT");
@@ -140,6 +145,20 @@ interface RawCtx {
   impactPxs?: string[] | null;
 }
 
+/** The venue's answer to `metaAndAssetCtxs` as its two lists, or `code`
+ *  thrown when it is anything else (an error object, a proxy's own JSON, a
+ *  list of the wrong things): a failed read, said as such. Without this a
+ *  reader that takes the answer apart throws a TypeError, and the chart's
+ *  error card reads a TypeError as "the request did not get through"
+ *  (readFailure.ts), which a wrong answer is not. */
+function metaAndCtxs(raw: unknown, code: string): [RawMeta, RawCtx[]] {
+  const pair: unknown[] = Array.isArray(raw) ? raw : [];
+  const meta = pair[0] as RawMeta | null | undefined;
+  const ctxs = pair[1];
+  if (!meta || typeof meta !== "object" || !Array.isArray(meta.universe) || !Array.isArray(ctxs)) throw new Error(code);
+  return [meta, ctxs as RawCtx[]];
+}
+
 /** Where `coin`'s read-only data (candles, book) is read: mainnet's public
  *  endpoint for a market the test network does not list (readNetwork.ts),
  *  the test network otherwise. */
@@ -153,11 +172,11 @@ const numOrNull = (v: string | null | undefined): number | null => {
 };
 
 export async function fetchMarkets(signal?: AbortSignal): Promise<PerpMarket[]> {
-  const [meta, ctxs] = await info<[RawMeta, RawCtx[]]>({ type: "metaAndAssetCtxs" }, signal);
+  const [meta, ctxs] = metaAndCtxs(await info<unknown>({ type: "metaAndAssetCtxs" }, signal), "HL_MARKETS_SHAPE");
   const out: PerpMarket[] = [];
   meta.universe.forEach((u, i) => {
     const c = ctxs[i];
-    if (!c || u.isDelisted) return;
+    if (!u || !c || u.isDelisted) return;
     const mark = Number(c.markPx);
     const prev = Number(c.prevDayPx);
     if (!Number.isFinite(mark) || mark <= 0) return;
@@ -233,13 +252,15 @@ export async function fetchMainnetMarketContext(
     body: JSON.stringify(dex ? { type: "metaAndAssetCtxs", dex } : { type: "metaAndAssetCtxs" }),
     signal,
   });
-  if (!res.ok) throw new Error(`HL_MAINNET_INFO_${res.status}`);
-  const [meta, ctxs] = (await res.json()) as [RawMeta, RawCtx[]];
-  if (!Array.isArray(meta?.universe) || !Array.isArray(ctxs)) throw new Error("HL_MAINNET_INFO_SHAPE");
+  if (!res.ok) {
+    if (res.status === 429) noteRateLimited("mainnet");
+    throw new Error(`HL_MAINNET_INFO_${res.status}`);
+  }
+  const [meta, ctxs] = metaAndCtxs((await res.json()) as unknown, "HL_MAINNET_INFO_SHAPE");
   const out = new Map<string, MainnetMarketContext>();
   meta.universe.forEach((u, i) => {
     const c = ctxs[i];
-    if (!c || u.isDelisted) return;
+    if (!u || !c || u.isDelisted) return;
     const absent: PerpMarket["absent"][number][] = [];
     const oracle = numOrNull(c.oraclePx);
     const volume = numOrNull(c.dayNtlVlm);

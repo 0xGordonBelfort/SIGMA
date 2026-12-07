@@ -17,7 +17,10 @@
 // request bodies). Callers get `message` strings only.
 import "server-only";
 import { type ExchangeClient, type InfoClient } from "@nktkas/hyperliquid";
+import { accountMark } from "../accountMark";
+import { accountReads } from "../accountReads";
 import {
+  BUILDER_ADDRESS,
   PERPS_NETWORK,
   PERPS_TESTNET_EXECUTION,
   PERPS_TRADING_REGION,
@@ -83,12 +86,26 @@ export function fromThisApp(req: Request) {
 export const userAddress = () =>
   (process.env.HL_TESTNET_USER_ADDRESS?.toLowerCase() as `0x${string}` | undefined) ?? null;
 
+/** The shared wallet's account as the routes return it. */
+type SharedAccount = ReturnType<typeof exec.mapAccount>["account"];
+
+/** One reader of the shared wallet's account (see accountState below). */
+interface SharedReader {
+  user: `0x${string}`;
+  /** One pass: the balance and positions, the lists when they are due. */
+  pass: () => Promise<SharedAccount>;
+  /** A pass that is out: calls that arrive together share it. */
+  pending: Promise<SharedAccount> | null;
+}
+
 interface Runtime {
   exchange: ExchangeClient | null;
   info: InfoClient;
   /** App-side kill switch: while true, no order is sent. */
   halted: boolean;
   cache: ReturnType<typeof exec.universeCache>;
+  /** Absent on a runtime an older build of this file left behind. */
+  reader?: SharedReader | null;
 }
 
 // ONE agent client per process (the SDK keeps an atomic millisecond nonce per
@@ -105,6 +122,7 @@ function runtime(): Runtime {
       info,
       halted: prev?.halted === true,
       cache: exec.universeCache(info),
+      reader: null,
     };
   }
   return g.__sigmaPerpsTestnet as Runtime;
@@ -137,16 +155,96 @@ function ctx(): exec.ExecContext {
   };
 }
 
+/** After anything this server sends, whether it went through or not, the
+ *  account is read afresh: the next /state call starts a new reader, which
+ *  reads everything at once and the lists again over the following seconds
+ *  (accountReads.ts). */
+async function sent<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } finally {
+    runtime().reader = null;
+  }
+}
+
 // The same names and signatures the routes have always imported.
-export const placeOrder = (input: exec.OrderInput) => exec.placeOrder(ctx(), input);
+export const placeOrder = (input: exec.OrderInput) => sent(() => exec.placeOrder(ctx(), input));
 /** Every open position, or with `coin` that market's only. */
-export const closeAllPositions = (opts?: { coin?: string | null }) => exec.closeAllPositions(ctx(), opts);
-export const setPositionTpsl = (input: exec.PositionTpslInput) => exec.setPositionTpsl(ctx(), input);
+export const closeAllPositions = (opts?: { coin?: string | null }) => sent(() => exec.closeAllPositions(ctx(), opts));
+export const setPositionTpsl = (input: exec.PositionTpslInput) => sent(() => exec.setPositionTpsl(ctx(), input));
 export const accountLeverage = (coin: string) => exec.accountLeverage(ctx(), coin);
-export const setLeverage = (input: { coin: string; leverage: number }) => exec.setLeverage(ctx(), input);
-export const cancelOrder = (coin: string, oid: number) => exec.cancelOrder(ctx(), coin, oid);
+export const setLeverage = (input: { coin: string; leverage: number }) => sent(() => exec.setLeverage(ctx(), input));
+export const cancelOrder = (coin: string, oid: number) => sent(() => exec.cancelOrder(ctx(), coin, oid));
 /** Kill switch, venue side. Revoking the agent needs the test wallet's
  *  signature, so that step is the setup script's `revoke-agent` — the main
  *  key never comes into the app. */
-export const killAll = () => exec.killAll(ctx());
-export const accountState = () => exec.accountState(ctx());
+export const killAll = () => sent(() => exec.killAll(ctx()));
+
+// ── The shared wallet's account, as the page polls it ───────────────────────
+// GET /state is asked every 3 s by each open dev tab. Until 2026-12-07 every
+// call read all five of the venue's lists (exec.readAccount): 82 of its
+// weight a call, about 1,640 a minute from ONE open tab. The venue allows a
+// whole network address 1,200 (hl/readBudget.ts), so a developer's machine
+// with a Perps tab open had every other device on its network refused,
+// whatever those devices were looking at.
+// It is read as a tester's own account is (accountReads.ts): the balance and
+// positions on every call, the open orders and the slow list when the account
+// changes, at their own intervals, and afresh after anything this server
+// sends (`sent` above). Calls that arrive together share one read.
+function sharedReader(info: InfoClient, user: `0x${string}`): SharedReader {
+  const held: {
+    slow: {
+      /** Null when the list could not be read. */
+      fills: Awaited<ReturnType<InfoClient["userFills"]>> | null;
+      agents: Awaited<ReturnType<InfoClient["extraAgents"]>> | null;
+      maxFee: number;
+    } | null;
+  } = { slow: null };
+  const read = accountReads({
+    readState: () => info.clearinghouseState({ user }),
+    // The front-end list, not the plain one (exec.readAccount says why).
+    readOrders: () => info.frontendOpenOrders({ user }),
+    readSlow: async () => {
+      const [fills, agents, maxFee] = await Promise.all([
+        // null, not []: a failed read must not look like "no fills" to the
+        // reader, which asks for the list again on the next call.
+        info.userFills({ user }).catch(() => null),
+        // null, not []: a failed read must not look like "no agent".
+        info.extraAgents({ user }).catch(() => null),
+        BUILDER_ADDRESS
+          ? info.maxBuilderFee({ user, builder: BUILDER_ADDRESS as `0x${string}` }).catch(() => 0)
+          : Promise.resolve(0),
+      ]);
+      held.slow = { fills, agents, maxFee: Number(maxFee) };
+      return agents !== null && fills !== null;
+    },
+    markOf: accountMark,
+    now: Date.now,
+  });
+  return {
+    user,
+    pending: null,
+    pass: async () => {
+      const fast = await read();
+      // A reader's first pass reads the slow list before it resolves.
+      const slow = held.slow;
+      if (!slow) throw new Error("The account's lists were not read.");
+      // mapAccount takes a list: fills that could not be read show as none
+      // for the one call, and the next call reads them again.
+      return exec.mapAccount(user, fast.state, fast.orders, slow.fills ?? [], slow.agents, slow.maxFee).account;
+    },
+  };
+}
+
+/** The shared wallet's account, or null with no wallet configured. */
+export function accountState(): Promise<SharedAccount | null> {
+  const rt = runtime();
+  const user = userAddress();
+  if (!user) return Promise.resolve(null);
+  if (!rt.reader || rt.reader.user !== user) rt.reader = sharedReader(rt.info, user);
+  const reader = rt.reader;
+  reader.pending ??= reader.pass().finally(() => {
+    reader.pending = null;
+  });
+  return reader.pending;
+}
