@@ -13,6 +13,7 @@ import {
   normalizeQuery,
   searchMarkets,
   tickerOf,
+  venueIconUrl,
   trendingOrder,
   type MarketFilter,
   type MarketKind,
@@ -109,6 +110,11 @@ check("by market cap: no cap sorts after every cap, then by volume", byCap[5] ==
 // Queries and names.
 check("normalizeQuery drops -PERP and /USD", normalizeQuery(" btc-perp ") === "BTC" && normalizeQuery("eth/usdc") === "ETH", [normalizeQuery(" btc-perp "), normalizeQuery("eth/usdc")]);
 check("tickerOf strips the venue", tickerOf("xyz:NVDA") === "NVDA" && tickerOf("BTC") === "BTC", tickerOf("xyz:NVDA"));
+// The venue's own icon: by the market's own name there.
+check("a crypto market's icon is under its ticker", venueIconUrl("ETH") === "https://app.hyperliquid.xyz/coins/ETH.svg", venueIconUrl("ETH"));
+check("a builder venue's market keeps its venue", venueIconUrl("xyz:NVDA") === "https://app.hyperliquid.xyz/coins/xyz:NVDA.svg", venueIconUrl("xyz:NVDA"));
+check("a thousands market is under the coin it is thousands of", venueIconUrl("kPEPE") === "https://app.hyperliquid.xyz/coins/PEPE.svg", venueIconUrl("kPEPE"));
+check("a name that is not a market's gets no address", venueIconUrl("../x") === null && venueIconUrl("a b") === null && venueIconUrl("") === null, venueIconUrl("../x"));
 check("baseSymbol reads the k unit", baseSymbol("kPEPE").unit === 1000 && baseSymbol("kPEPE").symbol === "PEPE", baseSymbol("kPEPE"));
 check("baseSymbol leaves an ordinary ticker", baseSymbol("KAITO").unit === 1, baseSymbol("KAITO"));
 check("the founder's stocks are named and under Stocks", ["NVDA", "TSLA", "AAPL", "GOOGL", "META", "MU", "SPCX"].every((t) => BUILDER_NAMES[t] && inFilter(BUILDER_NAMES[t][1], "stocks")), null);

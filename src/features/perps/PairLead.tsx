@@ -8,17 +8,19 @@
 // THE TILE (founder, 2026-12-06: market logos instead of letter tiles).
 //   • Bitcoin has its drawn mark, white on the coin's orange, as the mockup
 //     draws it.
-//   • Any other market shows ITS OWN LOGO where the app has a real one: the
-//     image the market-cap source gives for the coin, in the same row its
-//     market cap and name come from and matched the same way, by symbol and
-//     by price (hl/universe.ts `logo`). That covers the main venue's crypto
-//     markets the source lists.
-//   • A market with no such row keeps the dark tile with the first letter of
-//     its ticker: every builder-venue market (stocks, indexes, commodities,
-//     currencies, pre-IPO companies), a crypto market the source does not
-//     list or whose price it cannot be matched on, and every market while
-//     the source is not configured or cannot be read. So does one whose
-//     image fails to load. No logo is guessed from a ticker.
+//   • Any other market shows ITS OWN LOGO where there is a real one, from
+//     two places in turn. First the image the market-cap source gives for
+//     the coin, in the same row its market cap and name come from and
+//     matched the same way, by symbol and by price (hl/universe.ts `logo`):
+//     the main venue's crypto markets the source lists. Then THE VENUE'S OWN
+//     ICON for the market, by the market's own name there (marketNames.ts
+//     `venueIconUrl`; polish pass, 2026-12-06): that is where a builder
+//     venue's stocks, indexes and commodities get theirs, and a crypto
+//     market the first source does not list.
+//   • A market neither has a picture for keeps the dark tile with the first
+//     letter of its ticker, and so does one whose pictures fail to load (the
+//     venue answers a name it has no icon for with a page, not a picture).
+//     No logo is guessed from a ticker.
 // The tile grows to a little over twice its size under the pointer, to show
 // the whole mark; it is laid over what is beside it then and moves nothing.
 // THE TOP LEVERAGE is the market's own maximum (the venue's), the same
@@ -26,7 +28,7 @@
 // (the universe's); a market without one shows its ticker alone.
 import { useState } from "react";
 import { cn } from "@/features/max-ai/host";
-import { tickerOf } from "./marketNames";
+import { tickerOf, venueIconUrl } from "./marketNames";
 
 /** The Bitcoin mark, as the mockup draws it (a 32-unit square). */
 const BTC_MARK =
@@ -51,10 +53,12 @@ export function PairLead({
 }) {
   const ticker = coin ? tickerOf(coin) : "Perps";
   const btc = coin === "BTC";
-  // The address that failed to load, if one did: that market then keeps its
-  // letter. Kept by address, so the next market's logo is tried afresh.
-  const [failed, setFailed] = useState<string | null>(null);
-  const image = !btc && logo && failed !== logo ? logo : null;
+  // The addresses that failed to load: the market's next picture is tried,
+  // and with none left it keeps its letter. Kept by address (the last few),
+  // so another market's pictures are tried afresh.
+  const [failed, setFailed] = useState<readonly string[]>([]);
+  const candidates = btc || !coin ? [] : [logo, venueIconUrl(coin)].filter((a): a is string => !!a);
+  const image = candidates.find((a) => !failed.includes(a)) ?? null;
   return (
     <span data-perps-pair={coin ?? ""} className={cn("flex items-center gap-2.5 whitespace-nowrap", className)}>
       <span
@@ -75,13 +79,14 @@ export function PairLead({
           // with the request.
           // eslint-disable-next-line @next/next/no-img-element -- a remote logo, drawn as it comes
           <img
+            key={image}
             src={image}
             alt=""
             data-pair-logo
             referrerPolicy="no-referrer"
             decoding="async"
             draggable={false}
-            onError={() => setFailed(image)}
+            onError={() => setFailed((f) => (f.includes(image) ? f : [...f.slice(-7), image]))}
             className="block h-full w-full rounded-[7px] object-cover"
           />
         ) : (

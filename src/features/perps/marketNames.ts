@@ -278,6 +278,25 @@ export function baseSymbol(coin: string): { symbol: string; unit: number } {
   return { symbol: coin, unit: 1 };
 }
 
+/** THE VENUE'S OWN ICON for one of its markets (founder, 2026-12-06: "market
+ *  logos instead of letter tiles"): the picture the venue's own site shows
+ *  for the market, by the market's own name there — `BTC`, `xyz:NVDA` — with
+ *  a thousands market under the coin it is thousands of (kPEPE → PEPE). It is
+ *  the second place the header's tile looks, after the market-cap source's
+ *  row (hl/universe.ts `logo`), which has nothing for a builder venue's
+ *  stocks, indexes and commodities. An address, not a promise: a market the
+ *  venue has no icon for answers with a page, not a picture, so the image
+ *  fails to load and the tile keeps its letter (PairLead.tsx). Keyed by the
+ *  venue's exact market name: nothing is guessed from a ticker. */
+export const VENUE_ICON_BASE = "https://app.hyperliquid.xyz/coins/";
+export function venueIconUrl(coin: string): string | null {
+  const name = coin.includes(":") ? coin : baseSymbol(coin).symbol;
+  // The venue's names are letters, digits and one venue prefix; anything
+  // else is not a market name and gets no address.
+  if (!/^(?:[a-z0-9]+:)?[A-Za-z0-9]+$/.test(name)) return null;
+  return `${VENUE_ICON_BASE}${name}.svg`;
+}
+
 // ── Search and order ────────────────────────────────────────────────────────
 
 export interface Searchable {
