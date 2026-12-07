@@ -2,11 +2,13 @@
 // src/features/perps/fillLedger.ts, which holds the rule (who, what, how
 // much, once) and its check. This file decides nothing; it reads and writes.
 //
-// Table: "PerpsFillLedger" (prisma/sql/2026-12-07-perps-fill-ledger.sql).
-// IT MAY NOT EXIST YET: the SQL is applied only on the founder's yes. Every
-// read and write here turns "table missing" (and a generated client that
-// predates the model: a running dev server) into FillLedgerMissing, and the
-// route answers 503. Nothing here throws a raw database error at a page.
+// Table: "PerpsFillLedger" (prisma/sql/2026-12-07-perps-fill-ledger.sql,
+// applied to the live database on 2026-12-07, on the founder's yes). A
+// DATABASE MAY STILL BE WITHOUT IT: any other is given it only on the
+// founder's yes. Every read and write here turns "table missing" (and a
+// generated client that predates the model: a running dev server) into
+// FillLedgerMissing, and the route answers 503. Nothing here throws a raw
+// database error at a page.
 //
 // WHO IS A TESTER, AND SINCE WHEN: an active entry on the Beta Whitelist and
 // the instant it was first listed (builderWhitelist.ts
@@ -69,7 +71,7 @@ import {
 } from "@/features/perps/fillLedger";
 import { builderWhitelistedSince, embeddedEvmAddress } from "./builderWhitelist";
 
-/** The table has not been applied (or this process's client predates it). */
+/** This database is without the table (or this process's client predates the model). */
 export class FillLedgerMissing extends Error {
   constructor() {
     super("Perps fill ledger missing");
@@ -86,9 +88,9 @@ export class VenueUnreadable extends Error {
 }
 
 /** The model's client, as far as this file uses it. Declared here and not
- *  taken from the generated client's types: schema.prisma declares the model
- *  ahead of its table, and a client generated before the model has no such
- *  property at all. */
+ *  taken from the generated client's types: a client generated before the
+ *  model was declared has no such property at all, and this file has to
+ *  compile and answer there too. */
 interface FillRewardClient {
   findMany(args: {
     where: { network: string; role: string; account: string; tid: { in: bigint[] } };
@@ -403,15 +405,15 @@ const DEPS: FillLedgerDeps = {
     ),
 };
 
-/** How long "the table is not there" is remembered. Until the SQL is
- *  applied every credit would otherwise look the account up, find no table
- *  and say so in the log, on every fill of every tester; once it is applied,
- *  credits begin within the minute. */
+/** How long "the table is not there" is remembered. On a database without
+ *  it every credit would otherwise look the account up, find no table and
+ *  say so in the log, on every fill of every tester; once it is applied
+ *  there, credits begin within the minute. */
 const MISSING_RECHECK_MS = 60_000;
 let missingUntil = 0;
 
 /** Credit the account's new test-network fills. Throws FillLedgerMissing
- *  while the table is not applied and VenueUnreadable when the venue did not
+ *  where the table is missing and VenueUnreadable when the venue did not
  *  answer; anything else is a real failure and is thrown as it is.
  *
  *  `full` reads the venue from the start again (THE SWEEP, in this file's
@@ -432,7 +434,7 @@ export async function creditTesterFills(userId: string, opts: { full?: boolean }
       // process whose generated client predates the model, where the table
       // may already be there; and the SQL has a procedure, and earlier drafts
       // that must never be run.
-      console.error("[perps/fill-rewards] the PerpsFillLedger table is missing, or this process's database client predates it. Its SQL is applied only on the founder's yes, by the steps in the header of this build's prisma/sql/2026-12-07-perps-fill-ledger.sql (looked for again in a minute)");
+      console.error("[perps/fill-rewards] the PerpsFillLedger table is missing from this database, or this process's database client predates it. The live database has had it since 2026-12-07; another is given it only on the founder's yes, by the steps in the header of this build's prisma/sql/2026-12-07-perps-fill-ledger.sql (looked for again in a minute)");
       throw new FillLedgerMissing();
     }
     throw e;

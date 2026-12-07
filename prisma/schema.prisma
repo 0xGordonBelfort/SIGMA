@@ -4533,9 +4533,10 @@ model PerpsBuilderWhitelist {
 /// diamond they earned on testnet. Balances carry over to mainnet at
 /// migration — no reset"). One row per venue trade of a perps fill that
 /// earned diamonds, read by the server for the tester's own account.
-/// SQL: prisma/sql/2026-12-07-perps-fill-ledger.sql — NOT APPLIED until the
-/// founder says so; src/lib/perps/fillRewards.ts and the points engine both
-/// treat a missing table as "nothing recorded".
+/// SQL: prisma/sql/2026-12-07-perps-fill-ledger.sql — APPLIED 2026-12-07 to
+/// the live database, on the founder's yes. Where a database is without the
+/// table, src/lib/perps/fillRewards.ts and the points engine both treat it
+/// as "nothing recorded".
 /// THE NAME is one no earlier draft of that SQL used (two drafts, never
 /// applied, were written for a table called "PerpsFillReward" with fewer
 /// columns and a narrower key): a draft run by mistake makes a table of its

@@ -1,16 +1,22 @@
 -- 2026-12-07-perps-fill-ledger.sql — the perps fill ledger: one row per venue
 -- trade of a perps fill that earned diamonds.
 --
--- ⛔ NOT APPLIED. Show it to the founder; apply only on an explicit yes, by
--- the procedure below. NEVER via `prisma db push`.
+-- ✅ APPLIED 2026-12-07 to the live database (the one sigmadex.io reads;
+-- PostgreSQL 17.6), on the founder's yes of that day ("Approve both") for the
+-- two statements exactly as they stand below, by the procedure below, each
+-- run once: step 0 clear (all four NULL), S1, read-backs a, b and c as
+-- described there, S2, the three indexes as described there. No row was
+-- inserted. DO NOT RUN IT THERE AGAIN (S1 would fail: the table exists).
+-- Any OTHER database is given it only on the founder's yes, by the same
+-- procedure. NEVER via `prisma db push`.
 --
--- ⚠ THE FOUNDER'S YES OF 2026-12-07 ("Approve them") WAS FOR AN EARLIER DRAFT
--- of three statements, for a table called "PerpsFillReward". That draft was
--- NOT run: its key was wrong (see the key's note in S1). What is here differs
--- from it: the table's NAME, five more columns (px, sz, dir, hash, venueRow),
--- another key, the key INSIDE the table's own statement (so there are two
--- statements, not three), and no IF NOT EXISTS on the table. It needs the
--- founder's yes again, as it stands here.
+-- (The founder's first yes of 2026-12-07, "Approve them", was for an earlier
+-- draft of three statements, for a table called "PerpsFillReward". That draft
+-- was NOT run: its key was wrong (see the key's note in S1). What was applied
+-- differs from it: the table's NAME, five more columns (px, sz, dir, hash,
+-- venueRow), another key, the key INSIDE the table's own statement (so there
+-- are two statements, not three), and no IF NOT EXISTS on the table. The
+-- second yes was for the statements as they stand here.)
 --
 -- WHY THE NAME CHANGED. Two earlier drafts of this file exist in the
 -- branch's history (commits d6cf54d0 and 2953db5e, as
@@ -100,8 +106,8 @@
 -- If a statement errors, stop there and report the error's text. Insert no
 -- test row: a row cannot be deleted afterwards.
 --
--- AFTER IT IS APPLIED: change the "NOT APPLIED" line (the fourth of this
--- file) to APPLIED with the date.
+-- AFTER IT IS APPLIED to a database, say so where that database's state is
+-- kept. For the live database it is said at the top of this file.
 --
 -- ── WHY ─────────────────────────────────────────────────────────────────────
 -- Founder 2026-12-07, on what a perps fill earns on the test network:
@@ -155,8 +161,10 @@
 -- A balance is FLOOR(SUM(amount)) over a user's rows (src/lib/points.ts).
 -- Rows are only ever inserted: nothing in the app updates or deletes one.
 --
--- WHO CAN REACH IT (read from the database's catalog, 2026-12-07, nothing
--- changed): tables in schema public are owned by the app's own role; the
+-- WHO CAN REACH IT (read from the live database's catalog, 2026-12-07, before
+-- the table existed; read-back c after S1 agreed: owned by the app's role,
+-- row-level security off, privileges for the owner and preview_app and no
+-- one else): tables in schema public are owned by the app's own role; the
 -- browser-facing roles (anon, authenticated) hold no privilege on any table
 -- there and no USAGE on the schema, so this table is not reachable through
 -- the hosted data API; no table in the schema has row-level security on.
@@ -170,14 +178,15 @@
 -- production deployment that a later one has replaced is still one, at its
 -- own address, with the rule and the rate it was built with.)
 --
--- UNTIL THIS IS APPLIED the table does not exist, and its two readers are
--- each written to degrade:
+-- ON A DATABASE WITHOUT THE TABLE (any but the live one), and in a process
+-- whose generated client predates the model, its two readers are each written
+-- to degrade:
 --   • POST /api/perps/fills/credit answers a listed account 503
---     LEDGER_UNAVAILABLE; the fill's animation then runs without a figure, as
---     it does today. It finds the table within a minute of its being applied.
+--     LEDGER_UNAVAILABLE; the fill's animation then runs without a figure. It
+--     finds the table within a minute of its being applied.
 --   • The points engine's perps term reads nothing and asks again a minute
---     later, so balances, the leaderboard and the nav rank are as they are
---     now.
+--     later, so balances, the leaderboard and the nav rank are what they are
+--     without it.
 --
 -- Column, key and index names follow Prisma's generator exactly (schema.prisma
 -- model PerpsFillLedger). Timestamps are TIMESTAMP(3) to match Prisma's

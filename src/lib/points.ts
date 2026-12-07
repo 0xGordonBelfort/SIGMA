@@ -367,17 +367,18 @@ async function computeGatedEngagementPoints(
 // writes them). A user's term is the FLOOR OF THE SUM of their rows — floored
 // once, as the trading term is — whatever network a row was earned on.
 //
-// The table is declared in schema.prisma ahead of its SQL
-// (prisma/sql/2026-12-07-perps-fill-ledger.sql, applied only on the founder's
-// yes). Until then, and in a process whose generated client predates the
-// model, this reads nothing: nothing has been earned.
+// The table (prisma/sql/2026-12-07-perps-fill-ledger.sql) was applied to the
+// live database on 2026-12-07, on the founder's yes. On a database without
+// it, and in a process whose generated client predates the model, this
+// reads nothing: nothing has been earned there.
 //
 // ⚠ FAILURE DIRECTION, deliberately not the PointGift / CalloutReward one.
 // Those two fail the whole computation rather than zero a term. This read is
-// new, sits on every page's shell, and could not be run against a real table
-// before it shipped, so ANY failure counts as 0 here, is logged, and is not
-// retried for a minute — a display total short by the perps term rather
-// than every page down. A minute, not longer: the credit route works within
+// new and sits on every page's shell. Before it shipped it had been run
+// against the live table only while that held no row (2026-12-07, read-only),
+// and against rows only on a throwaway database, so ANY failure counts as 0
+// here, is logged, and is not retried for a minute — a display total short
+// by the perps term rather than every page down. A minute, not longer: the credit route works within
 // a minute of the table being applied (it remembers "missing" that long,
 // src/lib/perps/fillRewards.ts), and a total that went on leaving the term
 // out would show a tester less than the "+N" they were just shown. Before a
@@ -417,7 +418,8 @@ async function perpsLedgerDiamonds(userIds: string[]): Promise<Map<string, numbe
     perpsLedgerQuietUntil = Date.now() + PERPS_LEDGER_RETRY_MS;
     const missing =
       e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2021";
-    // An unapplied table is the expected state before the founder's yes.
+    // A database without the table is an expected state (any but the live
+    // one), so that is not logged.
     if (!missing) {
       console.error(
         "[points] perps fill ledger unreadable; counted as 0 for a minute:",
