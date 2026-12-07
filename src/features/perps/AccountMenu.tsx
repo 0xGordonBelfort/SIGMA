@@ -31,6 +31,12 @@
 // tab handles that (useHoldPressedStill in PerpsTab.tsx), which is why the
 // header is marked `data-account-header` and the body `data-account-body`.
 // It is CLOSED until the reader opens it, and the choice is remembered.
+// WHILE IT IS SHUT THE CARD IS GREYED OUT (founder, 2026-12-07: "The bubbles
+// in both columns stay rendered at all times, just grayed out when their
+// column is collapsed"), at the Signals card's 45%; the arrow on the seam
+// above it opens it (PerpsTab's SeamArrow). NOT WHILE IT CARRIES A HALT OR A
+// FAILED ACTION: those marks are there to be read, so the header keeps its
+// full strength until they are gone.
 // A HALT IS SHOWN ON THE HEADER ITSELF, without opening the card: a rose dot
 // beside the title, and the button's name (spoken, and its tooltip) says
 // trading is halted — the dot is never the only carrier. A halt, resume or
@@ -173,8 +179,15 @@ export function AccountCard({
           area. `lg:shrink-0`: the stack never squeezes the header. */}
       <section
         data-account-card
+        data-collapsed={!open || undefined}
         aria-label="Account"
-        className={cn(COLUMN_CARD, "relative min-w-0 p-3 lg:shrink-0", open && HEADER_JOINED, className)}
+        className={cn(
+          COLUMN_CARD,
+          "relative min-w-0 p-3 transition-opacity duration-150 lg:shrink-0",
+          open && HEADER_JOINED,
+          !open && !state.halted && !unseen && "opacity-45",
+          className
+        )}
       >
         <div data-account-header className="relative flex min-w-0 shrink-0 items-center gap-2">
           <h2 className="min-w-0 flex-1">

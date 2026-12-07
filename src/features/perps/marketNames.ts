@@ -480,14 +480,44 @@ export function listView<T extends Searchable & { kind: MarketKind }>(
 
 /** The lists the picker beside the market search offers (the perps mockup's
  *  Round 13; built 2026-12-06 — the row of All / Crypto / Stocks buttons it
- *  replaced had three). Perps is every perp, crypto and stocks together;
- *  Trending is the same markets in another order; Crypto and Stocks are each
- *  kind alone. */
-export type MarketListId = "perps" | "trending" | "crypto" | "stocks";
+ *  replaced had three). THE STAR IS THE WATCHLIST (founder, 2026-12-07: "a
+ *  star icon for Watchlist, which holds your saved perps pairs; Trending,
+ *  showing what's moving right now across tokens; Crypto, the full crypto
+ *  list; and Stocks, the tokenized stock list. The star is not a perps
+ *  label, it's the user's personal watchlist"; it read "Perps" and listed
+ *  every perp until then). Watchlist is the pairs the reader saved
+ *  (perpsWatchlist.ts); Trending is every market, by how far each has moved;
+ *  Crypto and Stocks are each kind alone. */
+export type MarketListId = "watchlist" | "trending" | "crypto" | "stocks";
+export const MARKET_LIST_IDS: readonly MarketListId[] = ["watchlist", "trending", "crypto", "stocks"];
 
-/** Which filter a list is: the kinds it keeps. */
+/** Which filter a list is: the kinds it keeps. The watchlist keeps every
+ *  kind (a saved pair may be a stock) and is narrowed to the saved pairs by
+ *  watchlistRows; a search from it runs over every market, which is how a
+ *  pair to save is found. */
 export const filterOfList = (list: MarketListId): MarketFilter =>
   list === "crypto" ? "crypto" : list === "stocks" ? "stocks" : "all";
+
+/** The watchlist's rows: of `rows`, the pairs the reader saved, in the
+ *  order `rows` is in (the list's own: by volume or market cap). A saved
+ *  pair that is not listed right now is simply not in it. */
+export function watchlistRows<T extends { coin: string }>(rows: readonly T[], saved: readonly string[]): T[] {
+  if (saved.length === 0) return [];
+  const set = new Set(saved);
+  return rows.filter((m) => set.has(m.coin));
+}
+
+/** The list in use before the reader has picked one: their watchlist once it
+ *  holds a pair, the crypto list until then (an empty watchlist is no list
+ *  to open the page on). */
+export const defaultList = (saved: readonly string[]): MarketListId => (saved.length > 0 ? "watchlist" : "crypto");
+
+/** The list a market of this kind is in view under: where the picker turns
+ *  when a search opens a market the list in use does not hold. Crypto and
+ *  the stocks have lists of their own; an index, a commodity or a currency
+ *  is under Trending, which holds every market. */
+export const listOfKind = (kind: MarketKind): MarketListId =>
+  inFilter(kind, "crypto") ? "crypto" : inFilter(kind, "stocks") ? "stocks" : "trending";
 
 /** TRENDING's order: how far each market has moved in 24 hours, the largest
  *  move first, up or down alike; a market with no figure last; ties by 24h

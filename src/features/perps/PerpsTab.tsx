@@ -162,7 +162,8 @@ import { INTERVAL_MS } from "./hl/client";
 import type { LiqExchange, LiqTotals, MacroFeed } from "@/features/max-ai/core/analysisTypes";
 import type { MacroState } from "@/features/max-ai/macro/useMacro";
 import type { Bar } from "@/features/max-ai/types";
-import { ChartStage } from "@/features/max-ai/standalone/ChartStage";
+import { ChartStage, STRIP_ROOM as CHART_STRIP_ROOM } from "@/features/max-ai/standalone/ChartStage";
+import { createReadoutStore } from "@/features/max-ai/standalone/readoutStore";
 import { ConfidenceOverlayLayer } from "@/features/max-ai/standalone/ConfidenceOverlay";
 import { ThesisBubblesLayer } from "./ThesisBubblesLayer";
 import { CONFIDENCE_CHIPS_W, ConfidenceChartControls } from "./ChartConfidenceChips";
@@ -179,6 +180,12 @@ import {
 } from "@/features/max-ai/confidence/timeframes";
 import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets, usePerpUniverse } from "./hooks";
 import { MarketList, type ListMarket } from "./MarketList";
+import { demoTraderClusters } from "./traderClustersDemo";
+import { ChartLegendStrip, type FundingReadout } from "./ChartLegendStrip";
+import type { ChartTraderClusters, TraderCluster } from "@/features/max-ai/standalone/traderClusters";
+import { placeTraderClusters } from "./traderClusterData";
+import { useTraderClusters } from "./useTraderClusters";
+import { CHART_RIGHT_GAP_PX } from "@/features/max-ai/standalone/chartGap";
 import { MARKET_BLOCK_MAX_CSS } from "./marketRows";
 import { tickerOf } from "./marketNames";
 import { OrderBook } from "./OrderBook";
@@ -200,7 +207,7 @@ import { SIGNALS_OPEN_KEY, SignalsCard } from "./SignalsCard";
 import { ACCOUNT_OPEN_KEY, AccountCard } from "./AccountMenu";
 import { ActivityTabs } from "./ActivityTabs";
 import { PairLead } from "./PairLead";
-import { PERPS_SCALE_VAR, PERPS_ZOOM, usePerpsScale } from "./pageScale";
+import { PERPS_SCALE_VAR, PERPS_SCALED_ATTR, PERPS_ZOOM, perpsShellExtra, usePerpsScale } from "./pageScale";
 import { known, signedUsd, usd } from "./PositionCards";
 import { CHART_POSITION_CHIPS_W, ChartPositionChips } from "./ChartPositionChips";
 import { ChartTimeframeBox } from "./ChartTimeframeBox";
@@ -697,12 +704,20 @@ function useMiddleColumn() {
  *  under its column's baseline: between the chart and the tab strip, between
  *  the Confidence card and Max AI Signals, between the order ticket and
  *  Account. It is an optional shortcut; the column's own scroll is unchanged.
- *  WHEN: only while there is something under the baseline — the two dropdown
- *  cards OPEN (a closed card has no arrow: the founder's rule of 2026-11-23,
- *  an arrow that also opened the card, is reversed by the mockup), the middle
- *  column whenever the tab in use has a panel — and never as a press that
- *  does nothing: with nothing left to bring in and the column at rest it is
- *  not drawn. From `lg` only; under it the content is in the pane's flow.
+ *  WHEN: the middle column's whenever the tab in use has a panel, and never
+ *  as a press that does nothing: with nothing left to bring in and the
+ *  column at rest it is not drawn. THE TWO CARDS' ARROWS ARE ALWAYS DRAWN,
+ *  card open or shut (`card`; founder, 2026-12-07: "The left and right
+ *  column collapse arrows ... didn't carry over to beta ... The bubbles in
+ *  both columns stay rendered at all times, just grayed out when their
+ *  column is collapsed. Clicking the arrow expands that column back to full.
+ *  Match the center column's arrow styling for both"; the mockup's Round 13
+ *  drew them only while the card was open, and beta followed it). A shut
+ *  card is the column collapsed: its bubble is greyed (SignalsCard,
+ *  AccountCard), its arrow points down, and a press OPENS it and brings its
+ *  content up, in one. With the content's end in view the arrow points up,
+ *  and a press takes the column back and SHUTS the card again. From `lg`
+ *  only; under it the content is in the pane's flow.
  *  PRESS: with content still under the column's bottom edge it points DOWN
  *  and scrolls down — first until the content's end meets the column's
  *  bottom, never past the top of the card it hangs under; then, once that
@@ -751,6 +766,18 @@ interface SeamPlace {
   top: number | null;
 }
 
+/** Scrolls a column down to the content under `header`: until the content's
+ *  end meets the column's bottom, never past the top of the card it hangs
+ *  under; once that card is at the column's top, about a screen at a time. */
+function bringUp(scroller: HTMLElement, header: string, body: string, behavior: ScrollBehavior) {
+  const below = stillBelow(scroller, scroller.querySelector(body));
+  if (below < 1) return;
+  const head = scroller.querySelector(header);
+  const cap = head ? head.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+  const by = Math.min(below, cap > 1 ? cap : scroller.clientHeight * CONTINUE_PAGE);
+  scroller.scrollTo({ top: scroller.scrollTop + by, behavior });
+}
+
 function SeamArrow({
   getScroller,
   shown,
@@ -758,11 +785,25 @@ function SeamArrow({
   body,
   what,
   gap,
+  card,
+  scale = 1,
 }: {
+  /** The factor the page is drawn at (pageScale.ts): the button's 28px, its
+   *  chevron and the seam's `gap` are the design's times it. The button is
+   *  in a frame that is not zoomed, so it takes the factor here. */
+  scale?: number;
+  /** The card the content hangs under, where it can be shut (the two
+   *  dropdown cards): whether it is open, and the call that opens or shuts
+   *  it. With it the arrow is drawn while the card is shut as well, a press
+   *  then opens the card and brings its content up, and the press that takes
+   *  the column back shuts it. Absent (the middle column): the content is
+   *  always there. */
+  card?: { open: boolean; setOpen: (open: boolean) => void };
   /** The column's scroller. Stable (a useCallback), read when it is needed.
    *  Its parent is the frame this button is drawn in. */
   getScroller: () => HTMLElement | null;
-  /** Whether there is content under the baseline at all. */
+  /** Whether there is content under the baseline at all (a card: whether it
+   *  is there and can be opened). */
   shown: boolean;
   /** Selector, inside the scroller, of the card the content hangs under. */
   header: string;
@@ -775,6 +816,11 @@ function SeamArrow({
   gap: number;
 }) {
   const [place, setPlace] = useState<SeamPlace | null>(null);
+  const hasCard = card !== undefined;
+  const shut = hasCard && !card.open;
+  // A press on a shut card's arrow: the card is opened, and its content is
+  // brought up once it is there to measure (the next read after it mounts).
+  const expanding = useRef(false);
   useEffect(() => {
     const scroller = shown ? getScroller() : null;
     const frameEl = scroller?.parentElement;
@@ -786,18 +832,29 @@ function SeamArrow({
     const read = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const more = stillBelow(scroller, scroller.querySelector(body)) > 1;
-        const way = more ? "down" : scroller.scrollTop > restOf(scroller) + 4 ? "up" : null;
+        const content = scroller.querySelector(body);
+        if (expanding.current && content) {
+          expanding.current = false;
+          const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          bringUp(scroller, header, body, smooth ? "smooth" : "auto");
+        }
+        const more = stillBelow(scroller, content) > 1;
+        // A card's arrow is always there: down while the card is shut or its
+        // content is still under the column's edge, up once it is in view.
+        const way = shut || more ? "down" : hasCard || scroller.scrollTop > restOf(scroller) + 4 ? "up" : null;
         if (way === null) {
           setPlace(null);
           return;
         }
         const s = scroller.getBoundingClientRect();
         const head = scroller.querySelector(header);
-        const seam = head ? head.getBoundingClientRect().top - gap : null;
+        // Half the button, and the seam's place over the card: at the
+        // page's factor, as everything round them is drawn.
+        const half = 14 * scale;
+        const seam = head ? head.getBoundingClientRect().top - gap * scale : null;
         const top =
-          seam !== null && seam - 14 >= s.top - 0.5 && seam + 14 <= s.bottom + 0.5
-            ? Math.round(seam - 14 - frameEl.getBoundingClientRect().top)
+          seam !== null && seam - half >= s.top - 0.5 && seam + half <= s.bottom + 0.5
+            ? Math.round(seam - half - frameEl.getBoundingClientRect().top)
             : null;
         setPlace((cur) => (cur && cur.way === way && cur.top === top ? cur : { way, top }));
       });
@@ -814,7 +871,7 @@ function SeamArrow({
       resize.disconnect();
       mutations.disconnect();
     };
-  }, [shown, getScroller, header, body, gap]);
+  }, [shown, getScroller, header, body, gap, hasCard, shut, scale]);
 
   // The shield: see WHAT A PRESS MUST NEVER DO. One at a time; ended by the
   // timer, by the pointer moving away, or by this button going away.
@@ -842,8 +899,10 @@ function SeamArrow({
   return (
     <button
       type="button"
-      aria-label={way === "down" ? `Show ${what}` : "Back up"}
+      aria-label={way === "down" ? `Show ${what}` : hasCard ? `Hide ${what}` : "Back up"}
+      aria-expanded={hasCard ? card.open : undefined}
       data-seam-arrow={way}
+      data-seam-card={hasCard ? (card.open ? "open" : "shut") : undefined}
       onClick={(e) => {
         // One press per click: the tail of a double click is dropped.
         if (e.detail > 1) return;
@@ -854,28 +913,57 @@ function SeamArrow({
         // A pointer press (a keyboard press reports 0 and moves no pointer).
         if (e.detail === 1) holdColumn(scroller, e.clientX, e.clientY);
         if (way === "up") {
-          scroller.scrollTo({ top: restOf(scroller), behavior });
+          const rest = restOf(scroller);
+          // The middle column goes back and that is all. A card's column
+          // goes back and the card is shut: at once where the column is
+          // already at rest, else when the scroll back has ended (shutting
+          // it first would take its content from under the scroll).
+          if (!hasCard) {
+            scroller.scrollTo({ top: rest, behavior });
+            return;
+          }
+          const shutCard = () => card.setOpen(false);
+          if (!smooth || Math.abs(scroller.scrollTop - rest) < 2) {
+            scroller.scrollTo({ top: rest, behavior: "auto" });
+            shutCard();
+            return;
+          }
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            scroller.removeEventListener("scrollend", finish);
+            window.clearTimeout(timer);
+            shutCard();
+          };
+          const timer = window.setTimeout(finish, SETTLE_MS);
+          scroller.addEventListener("scrollend", finish, { once: true });
+          scroller.scrollTo({ top: rest, behavior });
           return;
         }
-        const below = stillBelow(scroller, scroller.querySelector(body));
-        if (below < 1) return;
-        const head = scroller.querySelector(header);
-        const cap = head ? head.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+        // A shut card: opened here, and brought up by the next read, once
+        // its content is there.
+        if (shut) {
+          expanding.current = true;
+          card.setOpen(true);
+          return;
+        }
         // From rest: no further than brings that card to the column's top.
         // Once it is there: a screen at a time.
-        const by = Math.min(below, cap > 1 ? cap : scroller.clientHeight * CONTINUE_PAGE);
-        scroller.scrollTo({ top: scroller.scrollTop + by, behavior });
+        bringUp(scroller, header, body, behavior);
       }}
       // The wheel over it is the column's.
       onWheel={(e) => getScroller()?.scrollBy({ top: e.deltaY })}
-      style={top !== null ? { top } : { bottom: 12 }}
+      // 28px round, its chevron 15px, 12px off the column's foot where the
+      // seam is not in view: each times the page's factor.
+      style={{ width: 28 * scale, height: 28 * scale, ...(top !== null ? { top } : { bottom: 12 * scale }) }}
       className={cn(
-        "absolute left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
+        "absolute left-1/2 z-20 flex -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
         COLUMN_BUTTON,
         FOCUS_RING
       )}
     >
-      <ChevronDown size={15} aria-hidden className={cn("transition-transform duration-150", way === "up" && "rotate-180")} />
+      <ChevronDown size={15 * scale} aria-hidden className={cn("transition-transform duration-150", way === "up" && "rotate-180")} />
     </button>
   );
 }
@@ -976,15 +1064,20 @@ export function PerpsTab({
       setPerpsBaseline(null);
     };
   }, [inRail]);
-  // HOW TALL THE COLUMNS ARE, for the page's scale factor (pageScale.ts): the
-  // pane's own height. The pane is never zoomed and its height is what the
-  // window leaves under the shell's bars and the strip, whatever the factor
-  // is, so the factor cannot feed itself. Null until measured.
-  const [paneH, setPaneH] = useState<number | null>(null);
+  // WHAT THE SHELL TAKES THAT IS NOT DRAWN AT THE PAGE'S FACTOR, for the
+  // factor's height rule (pageScale.ts): the window's height less the pane's
+  // and less the bars the page knows, at the factor the pane was measured
+  // under (`factorRef`, set with the CSS variable below). The bars and the
+  // page's own rows are all drawn at the factor, so this is 0 as the page is
+  // built; a banner over the page would be counted here. It does not depend
+  // on the factor (what is not scaled stays its size), so the factor cannot
+  // feed itself.
+  const [shellExtra, setShellExtra] = useState(0);
+  const factorRef = useRef(1);
   useLayoutEffect(() => {
     const pane = paneRef.current;
     if (!pane) return;
-    const measure = () => setPaneH(pane.clientHeight);
+    const measure = () => setShellExtra(perpsShellExtra(window.innerHeight, pane.clientHeight, factorRef.current));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(pane);
@@ -995,6 +1088,12 @@ export function PerpsTab({
   // The viewer's demo switch (never the build flag): the Holders tab's
   // sample table is drawn only while it is on.
   const demo = useDemoMode();
+  // THE TOKEN METRICS STRIP's two readouts (ChartLegendStrip.tsx): the candle
+  // under the pointer, written by the chart, and the funding period under
+  // it, written by the funding view. Stores, made once: a pointer move
+  // renders the strip and nothing else in this tab.
+  const chartHover = useMemo(() => createReadoutStore<number | null>(null), []);
+  const fundingReadout = useMemo(() => createReadoutStore<FundingReadout | null>(null), []);
   // The test network's market list: the rail, the chart's market and the
   // ticket's size rules. The strip's figures are NOT read from it (mainnet's,
   // see stripPrice), so its staleness has no tag on the strip.
@@ -1098,8 +1197,9 @@ export function PerpsTab({
   const rightRef = useRef<HTMLDivElement | null>(null);
   const getMiddle = useCallback(() => middleRef.current, [middleRef]);
   const getRight = useCallback(() => rightRef.current, []);
-  // The Account card's open / closed choice, read here for its seam arrow.
-  const [accountOpen] = usePersistedOpen(ACCOUNT_OPEN_KEY, false);
+  // The Account card's open / closed choice, read and set here for its seam
+  // arrow (which opens and shuts the card: SeamArrow's `card`).
+  const [accountOpen, setAccountOpen] = usePersistedOpen(ACCOUNT_OPEN_KEY, false);
 
   // Default to the remembered market, else BTC, else the most traded. Waits
   // for the test network's list (it decides where a market is read from) and
@@ -1176,6 +1276,47 @@ export function PerpsTab({
       absent,
     };
   }, [testnetMarket, universeRow, mainnetCtx]);
+  // THE CHART'S TRADER CLUSTERS (the tags on its left edge: where groups of
+  // traders entered, set stops or would be liquidated; founder, 2026-12-07:
+  // "Restore the side-band entry and stop-loss bubbles from the mockup").
+  // TWO SOURCES, in this order:
+  //   1. the market's most active traders, read from the venue's public data
+  //      through our own route (useTraderClusters; traderClusterData.ts says
+  //      whose they are). Asked for only by a viewer who can see the layer.
+  //   2. the demo switch's sample (traderClustersDemo.ts), when the first has
+  //      nothing and the viewer's switch is on. Marked "Demo data" where it
+  //      is switched.
+  // With neither, the chart is handed nothing and the Liquidations menu's
+  // Trader clusters row cannot be pressed.
+  // The real ones are read on the REAL market's prices and this chart may
+  // draw the test network's: they are placed by the ratio of the two prices,
+  // once for each answer (not on every tick), so the tags stay put while the
+  // price moves. The sample is laid out round the price the market had when
+  // it came on screen, for the same reason.
+  const marketMark = market?.markPx ?? null;
+  const tradersRead = useTraderClusters(coin, maxAiSubscribed);
+  const [placedClusters, setPlacedClusters] = useState<{ key: string; coin: string; list: TraderCluster[] } | null>(null);
+  useEffect(() => {
+    if (!coin || !tradersRead || tradersRead.coin !== coin) {
+      setPlacedClusters((cur) => (cur === null ? cur : null));
+      return;
+    }
+    const { answer } = tradersRead;
+    if (answer.mark == null || marketMark == null || !(marketMark > 0)) return;
+    const key = coin + ":" + String(answer.at);
+    const realMark = answer.mark;
+    setPlacedClusters((cur) => (cur && cur.key === key ? cur : { key, coin, list: placeTraderClusters(answer.clusters, realMark, marketMark) }));
+  }, [coin, tradersRead, marketMark]);
+  const [clusterAnchor, setClusterAnchor] = useState<{ coin: string; px: number } | null>(null);
+  useEffect(() => {
+    if (!demo || !coin || marketMark == null || !(marketMark > 0)) return;
+    setClusterAnchor((cur) => (cur && cur.coin === coin ? cur : { coin, px: marketMark }));
+  }, [demo, coin, marketMark]);
+  const traderClusters = useMemo<ChartTraderClusters | null>(() => {
+    if (placedClusters && placedClusters.coin === coin && placedClusters.list.length > 0) return { clusters: placedClusters.list, sample: false };
+    const sample = demoTraderClusters(demo, clusterAnchor && clusterAnchor.coin === coin ? clusterAnchor.px : null);
+    return sample.length > 0 ? { clusters: sample, sample: true } : null;
+  }, [demo, coin, clusterAnchor, placedClusters]);
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval, CHART_BARS);
   const book = useBook(coin);
   // The live price is NOT read in this body: it ticks up to ten times a
@@ -1306,13 +1447,29 @@ export function PerpsTab({
   // blocks read. On the document's root, because the left column is in the
   // shell's rail and the price strip is the shell's bottom bar; set only
   // while this tab is mounted, so nothing else in the app ever sees it.
-  const pageK = usePerpsScale(paneH);
+  const pageK = usePerpsScale(shellExtra);
+  // Where the chart starts in its stage: under the toolbar row (8px in, 28px
+  // tall, 4px of air: 40px) and then the token metrics strip (its 16px and
+  // the 11px under it: ChartStage's STRIP_ROOM, here CHART_STRIP_ROOM), all
+  // of it at the page's factor: the row and the strip are drawn at it
+  // (ChartStage's `scale`), so the plot starts where it does at full size.
+  // The row's 40px stayed 40 at every size until 2026-12-07.
+  const chartTop = Math.round((40 + CHART_STRIP_ROOM) * pageK);
   useLayoutEffect(() => {
     const root = document.documentElement;
-    if (pageK < 1) root.style.setProperty(PERPS_SCALE_VAR, String(pageK));
-    else root.style.removeProperty(PERPS_SCALE_VAR);
+    // The factor the pane is laid out under from this commit on: what the
+    // shell's extra is measured against (above).
+    factorRef.current = pageK;
+    if (pageK < 1) {
+      root.style.setProperty(PERPS_SCALE_VAR, String(pageK));
+      root.setAttribute(PERPS_SCALED_ATTR, "");
+    } else {
+      root.style.removeProperty(PERPS_SCALE_VAR);
+      root.removeAttribute(PERPS_SCALED_ATTR);
+    }
     return () => {
       root.style.removeProperty(PERPS_SCALE_VAR);
+      root.removeAttribute(PERPS_SCALED_ATTR);
     };
   }, [pageK]);
   // The one factor the strip's row is drawn at, so it is one line at every
@@ -1453,7 +1610,12 @@ export function PerpsTab({
           built above, which keep their identity and are skipped. */}
       <LiveFeed coin={coin}>
         {(live) => (
-      <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4 pt-1 text-white">
+      // The page's own paddings and the gap under the strip are the
+      // design's TIMES the page's factor (pageScale.ts: `--perps-k`, 1
+      // without it): 16px at the sides and the foot, 4px at the top, 12px
+      // between the strip and the columns. Not zoomed: this box holds the
+      // scrollers.
+      <div className="flex min-h-0 flex-1 flex-col gap-[calc(0.75rem*var(--perps-k,1))] px-[calc(1rem*var(--perps-k,1))] pb-[calc(1rem*var(--perps-k,1))] pt-[calc(0.25rem*var(--perps-k,1))] text-white">
         {/* ── Market strip ─────────────────────────────────────────── */}
         {/* One line from the grid's breakpoint up, and one fixed height
             there (the pair's tile is the tallest thing in it). Below it,
@@ -1475,7 +1637,7 @@ export function PerpsTab({
             that never give way fit side by side, and under that the room
             there is over the room they need, so type, gaps and cells shrink
             together and the row still ends on the page's edge. */}
-        <div ref={stripFit.boxRef} data-perps-strip className="flex min-w-0 flex-col lg:h-[33px] lg:flex-row lg:items-center">
+        <div ref={stripFit.boxRef} data-perps-strip className="flex min-w-0 flex-col lg:h-[calc(33px*var(--perps-k,1))] lg:flex-row lg:items-center">
           <div
             data-perps-strip-row
             // 32px between the 24h change and the first cell, and the cells
@@ -1527,10 +1689,11 @@ export function PerpsTab({
           ref={paneRef}
           data-perps-pane
           className={cn(
-            "grid min-h-0 flex-1 grid-cols-1 gap-3 max-lg:relative max-lg:overflow-y-auto max-lg:overflow-x-hidden max-lg:[overflow-anchor:none] max-lg:[scrollbar-gutter:stable]",
+            "grid min-h-0 flex-1 grid-cols-1 gap-[calc(0.75rem*var(--perps-k,1))] max-lg:relative max-lg:overflow-y-auto max-lg:overflow-x-hidden max-lg:[overflow-anchor:none] max-lg:[scrollbar-gutter:stable]",
             // The side tracks are the page's factor times their design
             // width (pageScale.ts): the stacks in them are zoomed by it, and
-            // the chart's track takes what they give up.
+            // the chart's track takes what they give up. The 12px between
+            // the tracks is times the factor too.
             ownLeft
               ? "lg:grid-cols-[calc(272px*var(--perps-k,1))_minmax(0,1fr)_calc(328px*var(--perps-k,1))]"
               : "lg:grid-cols-[minmax(0,1fr)_calc(328px*var(--perps-k,1))]"
@@ -1597,16 +1760,22 @@ export function PerpsTab({
               <div
                 ref={middleRef}
                 data-perps-middle
-                className="relative flex min-w-0 flex-col lg:-mr-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overflow-x-hidden lg:[overflow-anchor:none] lg:[scrollbar-gutter:stable] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
+                // The 12px it reaches into the gap, the same 12px taken back
+                // off its stack's width and the 12px between the chart card
+                // and the tab strip are the gap's own: times the page's
+                // factor, as the gap is.
+                className="relative flex min-w-0 flex-col lg:-mr-[calc(0.75rem*var(--perps-k,1))] lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overflow-x-hidden lg:[overflow-anchor:none] lg:[scrollbar-gutter:stable] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
               >
-              <div className="flex min-w-0 flex-col gap-3 lg:w-[calc(100%-12px+var(--perps-middle-bar,0px))] lg:flex-[1_0_auto]">
+              <div className="flex min-w-0 flex-col gap-[calc(0.75rem*var(--perps-k,1))] lg:w-[calc(100%-12px*var(--perps-k,1)+var(--perps-middle-bar,0px))] lg:flex-[1_0_auto]">
               <section
                 className={cn(
                   CARD,
                   // 4px under the chart: its time axis is the card's last
                   // strip (founder, 2026-12-06; a row of timeframe buttons
                   // used to sit under it).
-                  "flex min-h-[360px] min-w-0 flex-[1_0_360px] flex-col p-3 pb-1 lg:min-h-[304px] lg:basis-[304px]"
+                  // The card's 12px of padding (4px at its foot) is times
+                  // the page's factor.
+                  "flex min-h-[360px] min-w-0 flex-[1_0_360px] flex-col p-[calc(0.75rem*var(--perps-k,1))] pb-[calc(0.25rem*var(--perps-k,1))] lg:min-h-[304px] lg:basis-[304px]"
                 )}
               >
                 <div className="relative min-h-0 flex-1 select-none">
@@ -1626,6 +1795,15 @@ export function PerpsTab({
                     // and no liquidation layer is drawn.
                     liquidations={chartLiquidations}
                     liquidationsLocked={!maxAiSubscribed}
+                    // The tags on the plot's left edge: the market's most
+                    // active traders, the demo switch's sample, or nothing
+                    // (see `traderClusters` above).
+                    traderClusters={traderClusters}
+                    // The newest candle stops short of the price axis, so
+                    // the side bands beside it have room (chartGap.ts).
+                    // The 33px between the newest candle and the price axis,
+                    // at the page's factor.
+                    rightGap={CHART_RIGHT_GAP_PX * pageK}
                     // The chart's timeframe, right after the tools (founder,
                     // 2026-12-06): a 28px box, 4px of gap before it.
                     cornerLead={<ChartTimeframeBox value={timeframe} options={TIMEFRAMES} onPick={pickTimeframe} />}
@@ -1648,7 +1826,28 @@ export function PerpsTab({
                     // The chart starts under the corner row (8px in, 28px
                     // tall, 4px of air), so the row never covers the top
                     // price label (founder, 2026-11-23). The card is unchanged.
-                    chartTop={40}
+                    chartTop={chartTop}
+                    // THE TOKEN METRICS STRIP (the mockup's `.legend`; founder,
+                    // 2026-12-07: "restore the per-token metrics strip from
+                    // the mockup"), between the toolbar row and the plot.
+                    strip={
+                      coin && market ? (
+                        <ChartLegendStrip
+                          ticker={tickerOf(coin)}
+                          timeframe={timeframe}
+                          bars={bars}
+                          szDecimals={market.szDecimals}
+                          hover={chartHover}
+                          funding={fundingReadout}
+                          fundingFrame={fundingFrame}
+                          view={chartView}
+                          scale={pageK}
+                        />
+                      ) : null
+                    }
+                    hover={chartHover}
+                    // The mockup's axis: "48800.00", in 66px.
+                    plainAxis
                     // THE CONFIDENCE SCORE'S CHART LAYER (founder, 2026-11-28):
                     // once the score has run, its patterns are drawn
                     // here (sweep blocks, head and shoulders, double tops, the
@@ -1684,7 +1883,7 @@ export function PerpsTab({
                     scale={pageK}
                   />
                   {chartView === "funding" && (
-                    <FundingView coin={coin} frame={fundingFrame} onFrame={setFundingFrame} top={40} scale={pageK} />
+                    <FundingView coin={coin} frame={fundingFrame} onFrame={setFundingFrame} top={chartTop} scale={pageK} readout={fundingReadout} />
                   )}
                 </div>
               </section>
@@ -1704,6 +1903,7 @@ export function PerpsTab({
                 body="[data-activity-body]"
                 what="the panel under the tabs"
                 gap={6}
+                scale={pageK}
               />
               </div>
 
@@ -1838,14 +2038,16 @@ export function PerpsTab({
               </div>
               </div>
               {/* The seam is 3px over the Account card (half the stack's 6px
-                  gap). Only while the card is open. */}
+                  gap). Always there while the card is, open or shut. */}
               <SeamArrow
                 getScroller={getRight}
-                shown={accountOpen && testnet.state.flagged}
+                shown={testnet.state.flagged}
+                card={{ open: accountOpen, setOpen: setAccountOpen }}
                 header="[data-account-card]"
                 body="[data-account-body]"
                 what="the account figures"
                 gap={3}
+                scale={pageK}
               />
               </div>
         </div>
@@ -2339,6 +2541,9 @@ function TicketStack({
   // The outside map's time × price grid, placed on the chart's price axis
   // like its clusters; null for Sigma's estimate (bands, as before).
   const liqGrid = chosen.grid;
+  // The side bands' levels, one by one: Sigma's own model's, on this chart's
+  // prices (useLiquidationHeat).
+  const liqRail = heatRead?.estimate?.levels ?? null;
   const liqSource = useMemo(
     () => (liqOutside ? { name: "CoinGlass", url: outsideUrl } : null),
     [liqOutside, outsideUrl]
@@ -2383,8 +2588,9 @@ function TicketStack({
       onExchange: liqOnExchange,
       perExchange: liqPerExchange,
       grid: liqGrid,
+      rail: liqRail,
     });
-  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange, liqGrid]);
+  }, [onLiquidations, coinOfRead, liqClusters, liqEstimated, liqRange, liqOnRange, liqUnit, liqSource, liqRecorded, recExchange, liqOnExchange, liqPerExchange, liqGrid, liqRail]);
   // The analysis box's own choices (dismissed; which side levels were asked
   // for) are held HERE, not in the box: the box lives in the Signals card's body,
   // which is unmounted while the Signals card is closed, and would otherwise
@@ -2584,17 +2790,23 @@ function LeftFoot({
 }
 
 /** The arrow on the seam between the Confidence card and Max AI Signals,
- *  in the left column's frame. Only while the card is open, which needs a
- *  subscriber with Max AI switched on. The seam is 3px over the card (half
- *  the foot's 6px gap). */
+ *  in the left column's frame. Always there while the card can be opened,
+ *  open or shut: that needs a subscriber with Max AI switched on (a card
+ *  with nothing to open has no arrow, which would be a press that does
+ *  nothing). The seam is 3px over the card (half the foot's 6px gap). */
 function SignalsSeamArrow({ frame, subscribed }: { frame: HTMLElement; subscribed: boolean }) {
   const { enabled } = useMaxAi();
-  const [open] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
+  const [open, setOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
   const getScroller = useCallback(() => frame.querySelector<HTMLElement>("[data-perps-column]"), [frame]);
+  // The page's factor, from the window as the tab works it out (this arrow
+  // is drawn in the rail's frame, outside the tab's own tree).
+  const scale = usePerpsScale();
   return (
     <SeamArrow
       getScroller={getScroller}
-      shown={subscribed && enabled && open}
+      shown={subscribed && enabled}
+      card={{ open, setOpen }}
+      scale={scale}
       header="[data-signals-card]"
       body="[data-signals-body]"
       what="the Max AI signals"

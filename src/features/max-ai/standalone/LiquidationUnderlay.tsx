@@ -37,6 +37,19 @@
 //    frame, and applied to the label elements directly: no React state per
 //    mouse move. Pinned is the old behaviour exactly.
 //
+//  - THE SIDE BANDS' CARD (founder, 2026-12-07: "hovering a sideband should
+//    show the info bubble ... Fix the hover hit target on each sideband
+//    line"; the perps mockup's `.liq-card`, which is Pump.fun's): the strip is
+//    a canvas under the candles and can take no pointer, so the band under
+//    the pointer is found from the same pointer the labels read (chartGap's
+//    railRowAt: the band's row across the whole strip, not the bar alone).
+//    That band is repainted in its side's colour and a card beside the strip
+//    says its prices, its size, whose liquidations they are and that side's
+//    total from the price out to it. The card is portalled after the
+//    canvases like the labels, takes no pointer, and is filled and placed on
+//    its elements: no React state per band. It names no trader count: the
+//    levels are Sigma's model of the market's open interest, which has none.
+//
 // This file must never: invent a band or a figure (it draws the clusters it is
 // handed; a side the data does not report is "—", never 0), draw a cluster
 // price has already swept, print a sentence (labels, figures and field names
@@ -49,6 +62,7 @@ import type { ChartAdapter } from "../types";
 import type { HeatCluster, LiqExchange, LiqRange } from "../core/analysisTypes";
 import { liquidationTimeframeLabel } from "./LiquidationTools";
 import {
+  compactUsd,
   exactSize,
   heatColor,
   heatGridFits,
@@ -61,6 +75,29 @@ import {
   type LiqSizeUnit,
 } from "./liquidationChart";
 import { useLiquidationLabelsPinned } from "./liquidationLabelPin";
+import {
+  halfCandleSlot,
+  RAIL_BAR_MAX,
+  RAIL_CANDLE_GAP,
+  RAIL_CARD_GAP,
+  RAIL_CARD_W,
+  RAIL_COLOR,
+  RAIL_LIT,
+  RAIL_ROWS,
+  RAIL_STRIP_W,
+  railBarWidth,
+  railCumulative,
+  railPriceRange,
+  railRoom,
+  railRowAt,
+  railRowPrices,
+  railRows,
+  railRowSide,
+  railRowUsd,
+  type RailCandle,
+  type RailLevel,
+  type RailRow,
+} from "./chartGap";
 
 export { compactUsd, exactUsd } from "./liquidationChart";
 
@@ -95,6 +132,10 @@ export interface ChartLiquidations {
    *  (chooseChartClusters). Set: the layer is drawn as cells across time
    *  instead of full-width bands. Absent/null (Sigma's estimate): bands. */
   grid?: ChartHeatGrid | null;
+  /** The liquidation levels one by one, on the chart's price axis, for the
+   *  side bands: a thin bar for each row of prices (chartGap.ts). Absent or
+   *  null: the side bands are one bar for each band, as they were. */
+  rail?: readonly RailLevel[] | null;
 }
 
 /** The dropdown's "Liquidated" row: both sides for one range, and whose. */
@@ -331,9 +372,25 @@ export function LiquidationUnderlay({
   cornerRightWidth = 0,
   grid = null,
   layers = EVERY_LAYER,
+  candles = null,
+  railLevels = null,
+  scale = 1,
 }: {
+  /** The factor the caller's page is drawn at (Perps: pageScale.ts; 1 = as
+   *  designed). The side bands' strip, its bars' most, the gap kept from the
+   *  candles and the card beside the strip are the design's times it, so the
+   *  strip is the same share of a smaller chart. */
+  scale?: number;
+  /** The levels the side bands are drawn from, one by one (ChartLiquidations'
+   *  `rail`). With them the side bands are the mockup's strip of thin bars;
+   *  without, one bar for each band. */
+  railLevels?: readonly RailLevel[] | null;
   adapter: ChartAdapter | null;
   clusters: readonly HeatCluster[] | null;
+  /** The chart's candles, oldest first: a side band stops short of the
+   *  newest one in view that traded through its prices (chartGap.ts). Absent:
+   *  every band keeps its own length. */
+  candles?: readonly RailCandle[] | null;
   /** The clusters are Sigma's own model. Not shown (no "est." on the
    *  heatmap); kept so the caller's read is passed through unchanged. */
   estimated?: boolean;
@@ -395,6 +452,34 @@ export function LiquidationUnderlay({
   const shown = open === null || !showLevels ? null : (bands.find((b) => b.id === open) ?? null);
   const openRef = useRef<string | null>(null);
   const placeRef = useRef<(() => void) | null>(null);
+  // The candles the side bands stop short of: read by the measuring pass,
+  // which runs again when they change (a new candle, or the forming one
+  // reaching a band's prices), without the pass's subscriptions being rebuilt.
+  const candlesRef = useRef(candles);
+  useEffect(() => {
+    candlesRef.current = candles;
+    placeRef.current?.();
+  }, [candles]);
+  // The side bands' strip: its levels and whether it is on, read by the same
+  // pass for the same reason.
+  const stripOn = showRail && railLevels != null && railLevels.length > 0;
+  const railCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // The card for the band under the pointer, and the plot-sized layer it is
+  // placed in.
+  const railLayerRef = useRef<HTMLDivElement | null>(null);
+  const railCardRef = useRef<HTMLDivElement | null>(null);
+  const railRef = useRef<{ levels: readonly RailLevel[] | null; on: boolean }>({ levels: railLevels, on: stripOn });
+  useEffect(() => {
+    railRef.current = { levels: railLevels, on: stripOn };
+    placeRef.current?.();
+  }, [railLevels, stripOn]);
+  // The page's factor, read by the same pass: the strip is drawn again when
+  // it changes (a resized window).
+  const scaleRef = useRef(scale);
+  useEffect(() => {
+    scaleRef.current = scale;
+    placeRef.current?.();
+  }, [scale]);
   // Pinned: every placed label shows. Read by the measuring pass through a
   // ref, so a pin press re-applies visibility without re-measuring anything.
   const pinned = useLiquidationLabelsPinned();
@@ -411,7 +496,11 @@ export function LiquidationUnderlay({
   useEffect(() => {
     const box = boxRef.current;
     const layer = labelLayerRef.current;
-    if (!adapter || !box || bands.length === 0) return;
+    if (!adapter || !box || bands.length === 0) {
+      // Nothing is measured, so no side band can be under the pointer.
+      if (railCardRef.current) railCardRef.current.style.visibility = "hidden";
+      return;
+    }
     const canvas = gridMode ? canvasRef.current : null;
     // The ramp's colour per heat, quantised: thousands of cells, few colours.
     const colours = new Map<number, string>();
@@ -458,6 +547,142 @@ export function LiquidationUnderlay({
       }
       ctx.globalAlpha = 1;
       return true;
+    };
+    // THE SIDE BANDS UNDER THE POINTER. What the last pass drew is kept for
+    // the hover pass: each bar with its row, and the strip's own size.
+    let railBars: { row: RailRow; w: number }[] = [];
+    let railShown: RailRow[] = [];
+    let railBox = { strip: 0, width: 0, height: 0 };
+    let railHover: RailRow | null = null;
+    // A press that has moved is a drag of the chart: no band is picked up
+    // while it lasts (the mockup: "not while the chart is being dragged").
+    let dragging = false;
+    const findRailHover = (): RailRow | null => {
+      const pointer = pointerRef.current;
+      if (!pointer || dragging || railShown.length === 0) return null;
+      const r = box.getBoundingClientRect();
+      return railRowAt(railShown, pointer.x - r.left, pointer.y - r.top, railBox.width, railBox.height, railBox.strip);
+    };
+    /** The strip's bars, the one under the pointer in its side's colour. */
+    const drawRail = () => {
+      const canvas = railCanvasRef.current;
+      const ctx = canvas?.getContext("2d");
+      if (!canvas || !ctx) return;
+      const { strip, height } = railBox;
+      const dpr = window.devicePixelRatio || 1;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, strip, height);
+      // Whole pixels, so every bar has a sharp edge and a pixel of air
+      // under it.
+      const pitch = height / RAIL_ROWS;
+      const thick = Math.max(1, Math.round(pitch) - 1);
+      for (const { row, w } of railBars) {
+        ctx.fillStyle = row === railHover ? RAIL_LIT[railRowSide(row) ?? "none"] : RAIL_COLOR;
+        ctx.fillRect(strip - w, Math.round(row.index * pitch), w, thick);
+      }
+    };
+    /** The card for the band under the pointer: filled, then set beside the
+     *  strip, centred on the band and kept inside the plot. What it shows is
+     *  remembered, so a pass that changes nothing writes and measures
+     *  nothing (a pass runs on every move of the crosshair). */
+    let railCardKey = "";
+    const showRailCard = () => {
+      const card = railCardRef.current;
+      const layer = railLayerRef.current;
+      const row = railHover;
+      if (!card || !layer || !row) {
+        // Asked of the element, not of what this pass remembers: the card
+        // outlives a pass (new clusters start a new one), and one left
+        // showing by the last pass must not stay.
+        if (card && card.style.visibility !== "hidden") card.style.visibility = "hidden";
+        railCardKey = "";
+        return;
+      }
+      const { strip, width, height } = railBox;
+      const side = railRowSide(row);
+      const yToPrice = adapter.yToPrice ? (y: number) => adapter.yToPrice?.(y) ?? null : null;
+      const prices = railRowPrices(row, height, yToPrice);
+      const range = railPriceRange(prices.low, prices.high);
+      const size = compactUsd(railRowUsd(row));
+      const sum = side ? compactUsd(railCumulative(railShown, row, side)) : "";
+      const key = [row.index, range, size, side, sum, strip, width, height].join("|");
+      if (key === railCardKey) return;
+      railCardKey = key;
+      layer.style.width = `${width}px`;
+      layer.style.height = `${height}px`;
+      const part = (name: string) => card.querySelector<HTMLElement>(`[data-rail-${name}]`);
+      const set = (name: string, text: string) => {
+        const el = part(name);
+        if (el) el.textContent = text;
+      };
+      set("range", range);
+      set("size", size);
+      // Whose liquidations, and that side's total out to here: only where
+      // the levels say whose they are.
+      for (const name of ["side-row", "sum"]) {
+        const el = part(name);
+        if (el) el.style.display = side ? "" : "none";
+      }
+      if (side) {
+        const dot = part("dot");
+        if (dot) dot.style.backgroundColor = RAIL_LIT[side];
+        set("side", side === "long" ? "Long liquidations" : "Short liquidations");
+        set("sum-label", side === "long" ? "Cumulative longs" : "Cumulative shorts");
+        set("sum-size", sum);
+      }
+      card.dataset.side = side ?? "";
+      const pitch = height / RAIL_ROWS;
+      const h = card.offsetHeight;
+      const top = Math.max(0, Math.min(height - h, Math.round((row.index + 0.5) * pitch - h / 2)));
+      card.style.right = `${strip}px`;
+      card.style.top = `${top}px`;
+      card.style.visibility = "visible";
+    };
+    // THE SIDE BANDS' STRIP (chartGap.ts): thin grey bars beside the price
+    // axis, a row for every 110th of the plot's height, each as long as its
+    // row's levels are large and never onto a candle. Painted on its own
+    // canvas at the plot's right edge, under the candles like the bands.
+    const paintRail = (width: number, height: number, half: number) => {
+      const canvas = railCanvasRef.current;
+      if (!canvas) return;
+      const { levels, on } = railRef.current;
+      const rows = on ? railRows(levels, (price) => adapter.priceToY(price), height) : [];
+      railBars = [];
+      railShown = [];
+      if (rows.length === 0 || width <= 0 || height <= 0) {
+        canvas.style.display = "none";
+        railHover = null;
+        showRailCard();
+        return;
+      }
+      // The strip's 150px, a bar's 140 and the 29px kept from a candle are
+      // the design's: here at the factor the page is drawn at.
+      const k = scaleRef.current;
+      const strip = Math.min(Math.round(RAIL_STRIP_W * k), width);
+      const dpr = window.devicePixelRatio || 1;
+      const cw = Math.max(1, Math.round(strip * dpr));
+      const ch = Math.max(1, Math.round(height * dpr));
+      if (canvas.width !== cw) canvas.width = cw;
+      if (canvas.height !== ch) canvas.height = ch;
+      canvas.style.display = "block";
+      canvas.style.width = `${strip}px`;
+      canvas.style.height = `${height}px`;
+      const largest = rows.reduce((m, r) => Math.max(m, r.usd), 0);
+      for (const row of rows) {
+        let w = railBarWidth(row.usd, largest, Math.min(strip - 10 * k, RAIL_BAR_MAX * k));
+        const room = railRoom(candlesRef.current, row.low, row.high, (time) => adapter.timeToX(time), width, half, RAIL_CANDLE_GAP * k);
+        if (room != null) w = Math.min(w, Math.floor(room));
+        if (w < 1) continue;
+        railBars.push({ row, w });
+      }
+      // Only a band that is drawn can be pointed at, and only those are
+      // "the bars shown" the card's total is of.
+      railShown = railBars.map((b) => b.row);
+      railBox = { strip, width, height };
+      // The scale moved under a pointer that did not: what it is over now.
+      railHover = findRailHover();
+      drawRail();
+      showRailCard();
     };
     const labelEls = new Map<string, HTMLElement>();
     layer?.querySelectorAll<HTMLElement>("[data-liquidation-label]").forEach((el) => {
@@ -517,6 +742,7 @@ export function LiquidationUnderlay({
         layer.style.height = `${height}px`;
       }
       const inView: { band: LiquidationBand; top: number; bottom: number; centre: number }[] = [];
+      const half = halfCandleSlot(candlesRef.current, (time) => adapter.timeToX(time));
       for (let i = 0; i < bands.length; i += 1) {
         const el = box.children[i] as HTMLElement | undefined;
         if (!el) continue;
@@ -541,6 +767,15 @@ export function LiquidationUnderlay({
         el.style.display = "block";
         el.style.top = `${top}px`;
         el.style.height = `${h}px`;
+        // The side band: as long as its level is large, and never onto a
+        // candle (founder, 2026-12-07: "so the bands have room ... so
+        // nothing collides").
+        const rail = el.querySelector<HTMLElement>("[data-liquidation-rail]");
+        if (rail) {
+          const own = liquidationRailWidth(bands[i].heat);
+          const room = railRoom(candlesRef.current, bands[i].low, bands[i].high, (time) => adapter.timeToX(time), width, half, RAIL_CANDLE_GAP * scaleRef.current);
+          rail.style.width = `${room == null ? own : Math.min(own, Math.round(room))}px`;
+        }
         // The part of the band that is on screen. A band cut by the plot's
         // edge is labelled at the middle of what the reader can see of it, not
         // at the middle of a band that is mostly off the plot.
@@ -550,6 +785,7 @@ export function LiquidationUnderlay({
       }
       rows = inView.map((v) => ({ id: v.band.id, top: v.top, bottom: v.bottom, size: v.band.usd }));
       showFills(!paintGrid(width, height));
+      paintRail(width, height, half);
 
       // ── Labels, in the same pass ──────────────────────────────────────────
       // Largest first: the larger cluster keeps its place on its band's centre
@@ -697,16 +933,26 @@ export function LiquidationUnderlay({
     // sits in the pane beside the chart, so the chart's pointer events pass
     // through it on their way up.
     const paneEl = box.parentElement?.parentElement ?? null;
-    const down = () => {
+    /** How far a held pointer moves before it is a drag and not a press. */
+    const DRAG_PX = 3;
+    let pressedAt: { x: number; y: number } | null = null;
+    const down = (e: PointerEvent) => {
       held = true;
+      pressedAt = { x: e.clientX, y: e.clientY };
       wake();
     };
     // On the window: a drag of the axis may be let go anywhere.
     const up = () => {
       if (!held) return;
       held = false;
+      pressedAt = null;
       until = performance.now() + TAIL_MS;
       wake();
+      // The drag is over: the band under the pointer is picked up again.
+      if (dragging) {
+        dragging = false;
+        hoverSoon();
+      }
     };
     const wheel = () => {
       until = performance.now() + TAIL_MS;
@@ -718,18 +964,29 @@ export function LiquidationUnderlay({
     let hoverRaf = 0;
     const hoverFrame = () => {
       hoverRaf = 0;
+      const rail = findRailHover();
+      if (rail !== railHover) {
+        railHover = rail;
+        drawRail();
+        showRailCard();
+      }
       const next = findHovered();
       if (next === hoveredRef.current) return;
       hoveredRef.current = next;
       apply();
     };
+    const hoverSoon = () => {
+      if (hoverRaf === 0) hoverRaf = requestAnimationFrame(hoverFrame);
+    };
     const move = (e: PointerEvent) => {
       pointerRef.current = e.pointerType === "touch" ? null : { x: e.clientX, y: e.clientY };
-      if (hoverRaf === 0) hoverRaf = requestAnimationFrame(hoverFrame);
+      // Held and moved: the chart is being dragged.
+      if (held && pressedAt && !dragging && Math.hypot(e.clientX - pressedAt.x, e.clientY - pressedAt.y) > DRAG_PX) dragging = true;
+      hoverSoon();
     };
     const leave = () => {
       pointerRef.current = null;
-      if (hoverRaf === 0) hoverRaf = requestAnimationFrame(hoverFrame);
+      hoverSoon();
     };
     paneEl?.addEventListener("pointerdown", down, { passive: true });
     paneEl?.addEventListener("wheel", wheel, { passive: true });
@@ -832,7 +1089,7 @@ export function LiquidationUnderlay({
             )}
             {/* The side band: this level's bar at the plot's right edge. Not
                 a fill: it stays when the cells are painted. */}
-            {showRail && (
+            {showRail && !stripOn && (
               <div
                 data-liquidation-rail
                 className="absolute right-0 top-1/2 max-h-full -translate-y-1/2 rounded-l-[2px]"
@@ -844,6 +1101,9 @@ export function LiquidationUnderlay({
       })}
       {/* After the bands: the measuring pass finds band i at children[i]. */}
       {gridMode && <canvas ref={canvasRef} data-liquidation-grid className="absolute left-0 top-0" />}
+      {/* The side bands' strip, at the plot's right edge. After the bands too:
+          the measuring pass paints it. */}
+      <canvas ref={railCanvasRef} data-liquidation-rail-strip className="absolute right-0 top-0" style={{ display: "none" }} />
       {pane &&
         showLevels &&
         createPortal(
@@ -940,6 +1200,57 @@ export function LiquidationUnderlay({
               </div>
             )}
           </>,
+          pane
+        )}
+      {/* THE SIDE BANDS' CARD: the mockup's `.liq-card`, px for px, less its
+          trader count (the model has none) and its marker buttons. One card,
+          hidden until a band is under the pointer; the measuring pass fills
+          and places it. z-[7], with the popover: over the fill dots, under
+          the dropdowns. It takes no pointer: the chart under it is still
+          the reader's to drag. */}
+      {pane &&
+        stripOn &&
+        createPortal(
+          <div
+            ref={railLayerRef}
+            aria-hidden
+            data-liquidation-rail-hover
+            className="pointer-events-none absolute left-0 top-0 z-[7] overflow-hidden"
+          >
+            {/* The card's box and its air are at the page's factor: the
+                wrapper, which the pass places in the plot's own pixels, is
+                the design's size times it, and the card inside is zoomed. */}
+            <div
+              ref={railCardRef}
+              data-liquidation-rail-card
+              className="absolute box-border"
+              style={{ width: RAIL_CARD_W * scale, paddingRight: RAIL_CARD_GAP * scale, visibility: "hidden" }}
+            >
+              <div
+                className="box-border rounded-[10px] border border-[#2c322c] bg-[#151815] p-3 shadow-[0_18px_48px_-12px_rgba(0,0,0,0.85)]"
+                style={{ zoom: scale }}
+              >
+                <div className="whitespace-nowrap text-[11px] font-semibold leading-[17px] text-[#8b938b]">
+                  Liq. risk · <span data-rail-range className="tabular-nums text-white" />
+                </div>
+                <div data-rail-size className="mt-1 text-[16px] font-extrabold leading-[22px] tabular-nums text-white" />
+                <div
+                  data-rail-side-row
+                  className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[11px] font-semibold leading-[17px] text-[#c9d1c9]"
+                >
+                  <span data-rail-dot className="block h-1.5 w-1.5 flex-none rounded-full" />
+                  <span data-rail-side />
+                </div>
+                <div data-rail-sum>
+                  <div className="mt-2 flex items-baseline justify-between gap-2 border-t border-[#232723] pt-2">
+                    <span data-rail-sum-label className="text-[11px] font-semibold leading-[17px] text-[#8b938b]" />
+                    <span data-rail-sum-size className="text-[12px] font-bold leading-[18px] tabular-nums text-white" />
+                  </div>
+                  <div className="text-[10px] font-medium leading-[14px] text-[#646c64]">Of the bars shown</div>
+                </div>
+              </div>
+            </div>
+          </div>,
           pane
         )}
     </div>

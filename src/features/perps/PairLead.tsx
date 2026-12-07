@@ -3,8 +3,14 @@
 // 8; built 2026-12-06 — the lead read "BTC-PERP" in type before): the
 // market's tile, its ticker with the market's top leverage beside it, and
 // its name under them. It shows the market on the chart and follows it.
-// A static display: it is not a control and opens nothing (the market is
-// picked in the list, in the right-hand column).
+// It opens nothing (the market is picked in the list, in the right-hand
+// column). ITS ONE CONTROL IS THE STAR beside the leverage (founder,
+// 2026-12-07: the list picker's star is "the user's personal watchlist",
+// "your saved perps pairs"): a press saves the pair on the chart to the
+// reader's watchlist, and a second press takes it off (perpsWatchlist.ts).
+// In outline and grey while the pair is not saved, the picker's own grey
+// and green under the pointer; filled, in the app's saved-star yellow, once
+// it is. Not in the mockup, which has no way to save a pair.
 // THE TILE (founder, 2026-12-06: market logos instead of letter tiles).
 //   • Bitcoin has its drawn mark, white on the coin's orange, as the mockup
 //     draws it.
@@ -27,8 +33,11 @@
 // figure the ticket's leverage control ends at. The name is the list's own
 // (the universe's); a market without one shows its ticker alone.
 import { useState } from "react";
+import { Star } from "lucide-react";
 import { cn } from "@/features/max-ai/host";
 import { tickerOf, venueIconUrl } from "./marketNames";
+import { setPerpsWatched, usePerpsWatchlist } from "./perpsWatchlist";
+import { FOCUS_RING } from "./SidebarSection";
 
 /** The Bitcoin mark, as the mockup draws it (a 32-unit square). */
 const BTC_MARK =
@@ -53,6 +62,7 @@ export function PairLead({
 }) {
   const ticker = coin ? tickerOf(coin) : "Perps";
   const btc = coin === "BTC";
+  const watched = usePerpsWatchlist().includes(coin ?? "");
   // The addresses that failed to load: the market's next picture is tried,
   // and with none left it keeps its letter. Kept by address (the last few),
   // so another market's pictures are tried afresh.
@@ -102,6 +112,23 @@ export function PairLead({
             <span className="box-border flex h-4 items-center rounded border border-[#232723] bg-[#1e221e] px-[5px] text-[10px] font-bold leading-[14px] tabular-nums text-[#c9d1c9]">
               {maxLeverage}×
             </span>
+          )}
+          {coin && (
+            <button
+              type="button"
+              data-pair-watch={watched ? "on" : "off"}
+              aria-pressed={watched}
+              aria-label={watched ? `Take ${ticker} off your watchlist` : `Save ${ticker} to your watchlist`}
+              title={watched ? "On your watchlist" : "Save to your watchlist"}
+              onClick={() => setPerpsWatched(coin, !watched)}
+              className={cn(
+                "flex h-4 w-4 items-center justify-center rounded transition-colors duration-150",
+                watched ? "text-yellow-300 hover:text-yellow-200" : "text-[#8b938b] hover:text-[#86efac]",
+                FOCUS_RING
+              )}
+            >
+              <Star size={13} aria-hidden fill={watched ? "currentColor" : "none"} strokeWidth={1.8} />
+            </button>
           )}
         </span>
         {name && <span className="text-[11px] font-medium leading-[14px] text-[#8b938b]">{name}</span>}

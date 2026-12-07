@@ -470,6 +470,8 @@ export function SigmaTopBar({
   onSearchSubmit,
   searchInputRef,
   onBack,
+  backLit = false,
+  backLabel = "Back",
   onWatchlist,
   watchlist,
   onLiveSpaces,
@@ -498,6 +500,11 @@ export function SigmaTopBar({
   onSearchSubmit?: (value: string) => void;
   /** Back square click (e.g. history.back()). */
   onBack?: () => void;
+  /** The back square in green: on the Perps page, while a press leaves the
+   *  order book view for the navigation (TopBarContext). */
+  backLit?: boolean;
+  /** What the back square does, for its name. */
+  backLabel?: string;
   /** Watchlist square click (e.g. open the bottom-bar Watchlist drawer).
    *  Ignored when `watchlist` is provided (the star opens its own panel). */
   onWatchlist?: () => void;
@@ -574,12 +581,24 @@ export function SigmaTopBar({
     // the scroll container can't clip them. `no-scrollbar` is a plain
     // globals.css class (not a Tailwind utility), so it takes no variant —
     // it is inert at >=lg where nothing overflows.
-    <div className="no-scrollbar flex h-[60px] items-center gap-3 bg-[#0e100e] px-4 [scrollbar-width:none] max-lg:overflow-x-auto">
+    // DRAWN AT THE PERPS PAGE'S FACTOR while that page is mounted on a
+    // window narrower than it is designed for (`--perps-k`,
+    // features/perps/pageScale.ts; 1 everywhere else): the whole terminal
+    // is then the same layout shrunk as one, this bar included. Zoom lays
+    // the row out at the design width, so nothing in it has to give way,
+    // and the two labels below stay (`data-perps-scaled` on the root).
+    <div className="no-scrollbar flex h-[60px] items-center gap-3 bg-[#0e100e] px-4 [scrollbar-width:none] [zoom:var(--perps-k,1)] max-lg:overflow-x-auto">
       <button
         type="button"
-        aria-label="Back"
+        aria-label={backLabel}
+        title={backLabel === "Back" ? undefined : backLabel}
+        data-back-lit={backLit || undefined}
         onClick={onBack}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:border-white/20 hover:text-white"
+        className={
+          backLit
+            ? "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#4ade80]/45 bg-[#4ade80]/10 text-[#4ade80] transition hover:border-[#4ade80]/80 hover:text-[#86efac]"
+            : "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:border-white/20 hover:text-white"
+        }
       >
         <ChevronLeft size={18} />
       </button>
@@ -743,7 +762,7 @@ export function SigmaTopBar({
                 breakpoint, not a container tier — the bar can't be an
                 @container (see the root note). Standalone no-nav shells
                 shed the label a little early; acceptable. */}
-            <span className="hidden whitespace-nowrap min-[1360px]:inline">
+            <span className="hidden whitespace-nowrap min-[1360px]:inline [:root[data-perps-scaled]_&]:inline">
               Live Spaces
             </span>
           </button>
@@ -761,7 +780,7 @@ export function SigmaTopBar({
         >
           <Radio size={15} className="text-green-300" />
           {/* Same tier rule as Live Spaces — icon-only below 1240px. */}
-          <span className="hidden min-[1240px]:inline">Go Live</span>
+          <span className="hidden min-[1240px]:inline [:root[data-perps-scaled]_&]:inline">Go Live</span>
         </button>
       </div>
     </div>

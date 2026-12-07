@@ -2373,7 +2373,12 @@ function TerminalHeader({
   return (
     <div
       className={cn(
-        "-mx-4 px-4 pt-2 pb-0.5 bg-ink-900",
+        // `zoom`: drawn at the Perps page's factor while that page is
+        // mounted on a narrower window (`--perps-k`,
+        // features/perps/pageScale.ts; 1 on every other tab), sticky offset
+        // and margins included, so the row shrinks with the rest of the
+        // terminal.
+        "-mx-4 px-4 pt-2 pb-0.5 bg-ink-900 [zoom:var(--perps-k,1)]",
         // On the Predictions tab the embedded experience has its OWN
         // sticky chrome, so keep this header non-sticky there. z-40 keeps
         // the row (and its dropdowns) above the carousels (z-30 / z-20).

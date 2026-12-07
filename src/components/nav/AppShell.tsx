@@ -538,14 +538,20 @@ function MainColumn({
         // every position:fixed descendant (modal backdrops, dropdown scrims)
         // — they'd anchor to the column instead of the viewport. Components
         // that need container tiers declare their own nearer wrapper.
-        "flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pt-4 lg:border-l lg:border-ink-700/60",
+        // The side and top paddings are 1rem, and the lg bottom padding
+        // 1.5rem, TIMES `--perps-k`: the Perps page's one scale factor
+        // (features/perps/pageScale.ts), which is set only while that page
+        // is mounted on a window narrower than it is designed for, and is 1
+        // otherwise. So on every other page these are px-4, lg:pt-4 and
+        // lg:pb-6 exactly, and on Perps the whole terminal shrinks as one.
+        "flex-1 min-w-0 w-full px-[calc(1rem*var(--perps-k,1))] pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pt-[calc(1rem*var(--perps-k,1))] lg:border-l lg:border-ink-700/60",
         // Fixed panes: the column is exactly the row's height and never
         // scrolls itself — the page content's internal region does. The
         // lg bottom padding goes to 0 so the scroll region reaches the
         // viewport edge (its own content keeps breathing room).
         fixedPanes
           ? "lg:h-full lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden lg:pb-0"
-          : "lg:pb-6",
+          : "lg:pb-[calc(1.5rem*var(--perps-k,1))]",
         suppressMobileTopBar ? "" : "pt-[64px]"
       )}
     >
