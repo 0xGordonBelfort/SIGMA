@@ -377,8 +377,12 @@ export function useTesterPerps(active: boolean): PerpsSource {
         agentsFailed,
       };
     };
-    /** The slow list could not be read (its reads fail without throwing). */
-    const slowFailed = () => slow === null || slow.agents === null;
+    /** The slow list could not be read (its reads fail without throwing). A
+     *  failed agents read is null. A failed fills read is [] here, which
+     *  cannot be told from no fills; where it is made null instead (so that a
+     *  failed read is not taken for an empty list), the last test asks for it
+     *  again on the next pass rather than a minute later. */
+    const slowFailed = () => slow === null || slow.agents === null || (slow.fills as unknown) === null;
     // One pass: the balance and positions every time, the open orders and the
     // slow list when they are due (accountReads.ts decides, and says why).
     const readFast = accountReads({

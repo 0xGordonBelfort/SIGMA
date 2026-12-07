@@ -194,7 +194,8 @@ export const killAll = () => sent(() => exec.killAll(ctx()));
 function sharedReader(info: InfoClient, user: `0x${string}`): SharedReader {
   const held: {
     slow: {
-      fills: Awaited<ReturnType<InfoClient["userFills"]>>;
+      /** Null when the list could not be read. */
+      fills: Awaited<ReturnType<InfoClient["userFills"]>> | null;
       agents: Awaited<ReturnType<InfoClient["extraAgents"]>> | null;
       maxFee: number;
     } | null;
@@ -205,7 +206,9 @@ function sharedReader(info: InfoClient, user: `0x${string}`): SharedReader {
     readOrders: () => info.frontendOpenOrders({ user }),
     readSlow: async () => {
       const [fills, agents, maxFee] = await Promise.all([
-        info.userFills({ user }).catch(() => []),
+        // null, not []: a failed read must not look like "no fills" to the
+        // reader, which asks for the list again on the next call.
+        info.userFills({ user }).catch(() => null),
         // null, not []: a failed read must not look like "no agent".
         info.extraAgents({ user }).catch(() => null),
         BUILDER_ADDRESS
@@ -213,7 +216,7 @@ function sharedReader(info: InfoClient, user: `0x${string}`): SharedReader {
           : Promise.resolve(0),
       ]);
       held.slow = { fills, agents, maxFee: Number(maxFee) };
-      return agents !== null;
+      return agents !== null && fills !== null;
     },
     markOf: accountMark,
     now: Date.now,
@@ -226,7 +229,9 @@ function sharedReader(info: InfoClient, user: `0x${string}`): SharedReader {
       // A reader's first pass reads the slow list before it resolves.
       const slow = held.slow;
       if (!slow) throw new Error("The account's lists were not read.");
-      return exec.mapAccount(user, fast.state, fast.orders, slow.fills, slow.agents, slow.maxFee).account;
+      // mapAccount takes a list: fills that could not be read show as none
+      // for the one call, and the next call reads them again.
+      return exec.mapAccount(user, fast.state, fast.orders, slow.fills ?? [], slow.agents, slow.maxFee).account;
     },
   };
 }
