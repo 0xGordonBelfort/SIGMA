@@ -180,7 +180,9 @@ import {
 import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets, usePerpUniverse } from "./hooks";
 import { MarketList, type ListMarket } from "./MarketList";
 import { demoTraderClusters } from "./traderClustersDemo";
-import type { ChartTraderClusters } from "@/features/max-ai/standalone/traderClusters";
+import type { ChartTraderClusters, TraderCluster } from "@/features/max-ai/standalone/traderClusters";
+import { placeTraderClusters } from "./traderClusterData";
+import { useTraderClusters } from "./useTraderClusters";
 import { CHART_RIGHT_GAP_PX } from "@/features/max-ai/standalone/chartGap";
 import { MARKET_BLOCK_MAX_CSS } from "./marketRows";
 import { tickerOf } from "./marketNames";
@@ -1182,22 +1184,44 @@ export function PerpsTab({
   // THE CHART'S TRADER CLUSTERS (the tags on its left edge: where groups of
   // traders entered, set stops or would be liquidated; founder, 2026-12-07:
   // "Restore the side-band entry and stop-loss bubbles from the mockup").
-  // There is NO SOURCE in the app for other traders' positions, the same gap
-  // as the Holders tab's, so what the chart is handed is the demo switch's
-  // sample and nothing without the switch: the Liquidations menu's Trader
-  // clusters row then cannot be pressed (traderClustersDemo.ts).
-  // The sample is laid out round the price the market had when it came on
-  // screen, kept per market, so the tags stay put while the price moves.
+  // TWO SOURCES, in this order:
+  //   1. the market's most active traders, read from the venue's public data
+  //      through our own route (useTraderClusters; traderClusterData.ts says
+  //      whose they are). Asked for only by a viewer who can see the layer.
+  //   2. the demo switch's sample (traderClustersDemo.ts), when the first has
+  //      nothing and the viewer's switch is on. Marked "Demo data" where it
+  //      is switched.
+  // With neither, the chart is handed nothing and the Liquidations menu's
+  // Trader clusters row cannot be pressed.
+  // The real ones are read on the REAL market's prices and this chart may
+  // draw the test network's: they are placed by the ratio of the two prices,
+  // once for each answer (not on every tick), so the tags stay put while the
+  // price moves. The sample is laid out round the price the market had when
+  // it came on screen, for the same reason.
   const marketMark = market?.markPx ?? null;
+  const tradersRead = useTraderClusters(coin, maxAiSubscribed);
+  const [placedClusters, setPlacedClusters] = useState<{ key: string; coin: string; list: TraderCluster[] } | null>(null);
+  useEffect(() => {
+    if (!coin || !tradersRead || tradersRead.coin !== coin) {
+      setPlacedClusters((cur) => (cur === null ? cur : null));
+      return;
+    }
+    const { answer } = tradersRead;
+    if (answer.mark == null || marketMark == null || !(marketMark > 0)) return;
+    const key = coin + ":" + String(answer.at);
+    const realMark = answer.mark;
+    setPlacedClusters((cur) => (cur && cur.key === key ? cur : { key, coin, list: placeTraderClusters(answer.clusters, realMark, marketMark) }));
+  }, [coin, tradersRead, marketMark]);
   const [clusterAnchor, setClusterAnchor] = useState<{ coin: string; px: number } | null>(null);
   useEffect(() => {
     if (!demo || !coin || marketMark == null || !(marketMark > 0)) return;
     setClusterAnchor((cur) => (cur && cur.coin === coin ? cur : { coin, px: marketMark }));
   }, [demo, coin, marketMark]);
   const traderClusters = useMemo<ChartTraderClusters | null>(() => {
-    const list = demoTraderClusters(demo, clusterAnchor && clusterAnchor.coin === coin ? clusterAnchor.px : null);
-    return list.length > 0 ? { clusters: list, sample: true } : null;
-  }, [demo, coin, clusterAnchor]);
+    if (placedClusters && placedClusters.coin === coin && placedClusters.list.length > 0) return { clusters: placedClusters.list, sample: false };
+    const sample = demoTraderClusters(demo, clusterAnchor && clusterAnchor.coin === coin ? clusterAnchor.px : null);
+    return sample.length > 0 ? { clusters: sample, sample: true } : null;
+  }, [demo, coin, clusterAnchor, placedClusters]);
   const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval, CHART_BARS);
   const book = useBook(coin);
   // The live price is NOT read in this body: it ticks up to ten times a
@@ -1648,8 +1672,9 @@ export function PerpsTab({
                     // and no liquidation layer is drawn.
                     liquidations={chartLiquidations}
                     liquidationsLocked={!maxAiSubscribed}
-                    // The tags on the plot's left edge: the demo switch's
-                    // sample, or nothing (see `traderClusters` above).
+                    // The tags on the plot's left edge: the market's most
+                    // active traders, the demo switch's sample, or nothing
+                    // (see `traderClusters` above).
                     traderClusters={traderClusters}
                     // The newest candle stops short of the price axis, so
                     // the side bands beside it have room (chartGap.ts).

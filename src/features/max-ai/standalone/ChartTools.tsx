@@ -93,9 +93,11 @@ export type ChartView = (typeof CHART_VIEWS)[number]["key"];
  *              page hands the chart its trader clusters, or does not
  *              (`needsData`). Without them the row is drawn, says what it
  *              would show, and cannot be switched: a switch that drew
- *              nothing would be a lie. Sigma has no source for other
- *              traders' positions yet, so today the page has them only as
- *              the demo switch's sample (perps/traderClustersDemo.ts).
+ *              nothing would be a lie. On Perps they are the market's
+ *              most active traders, read from the venue's public data
+ *              (perps/traderClusterData.ts), or the demo switch's sample
+ *              (perps/traderClustersDemo.ts). They are never called Sigma's
+ *              traders: they are not Sigma's users.
  *  The flags live in the chart tools' store, as Liquidations' own always
  *  did. What is stored is what the reader switched OFF: with nothing stored
  *  every layer is on. */
@@ -103,7 +105,7 @@ export const LIQUIDATION_LAYERS = [
   {
     key: "clusters",
     label: "Trader clusters",
-    hint: "Dotted lines where groups of traders entered, set stops or would be liquidated, with their count and size.",
+    hint: "Dotted lines where this market's most active traders entered, set stops or would be liquidated, with their count and size.",
     needsData: true,
   },
   { key: "rail", label: "Side bands", hint: "A bar beside the price scale for each liquidation level. Longer holds more.", needsData: false },
