@@ -229,7 +229,7 @@ export interface RailCandle {
 
 /** The room a side band has: from the plot's right edge back to the newest
  *  candle in view that traded anywhere in `low`..`high`, less half a candle
- *  and RAIL_CANDLE_GAP. Null when no candle in view trades there: the band
+ *  and `gap` (RAIL_CANDLE_GAP, or that at the factor the page is drawn at). Null when no candle in view trades there: the band
  *  keeps its own length. Candles are oldest first; `timeToX` answers null for
  *  a time the chart has no place for. */
 export function railRoom(
@@ -238,7 +238,8 @@ export function railRoom(
   high: number,
   timeToX: (time: number) => number | null,
   plotWidth: number,
-  halfCandle = 0
+  halfCandle = 0,
+  gap: number = RAIL_CANDLE_GAP
 ): number | null {
   if (!candles || candles.length === 0 || !(plotWidth > 0)) return null;
   for (let i = candles.length - 1; i >= 0; i -= 1) {
@@ -249,7 +250,7 @@ export function railRoom(
     if (x == null || !Number.isFinite(x) || x > plotWidth) continue;
     // Left of the plot: every older candle is further left still.
     if (x < 0) return null;
-    return Math.max(0, plotWidth - x - halfCandle - RAIL_CANDLE_GAP);
+    return Math.max(0, plotWidth - x - halfCandle - gap);
   }
   return null;
 }

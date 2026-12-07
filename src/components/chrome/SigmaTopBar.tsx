@@ -574,7 +574,13 @@ export function SigmaTopBar({
     // the scroll container can't clip them. `no-scrollbar` is a plain
     // globals.css class (not a Tailwind utility), so it takes no variant —
     // it is inert at >=lg where nothing overflows.
-    <div className="no-scrollbar flex h-[60px] items-center gap-3 bg-[#0e100e] px-4 [scrollbar-width:none] max-lg:overflow-x-auto">
+    // DRAWN AT THE PERPS PAGE'S FACTOR while that page is mounted on a
+    // window narrower than it is designed for (`--perps-k`,
+    // features/perps/pageScale.ts; 1 everywhere else): the whole terminal
+    // is then the same layout shrunk as one, this bar included. Zoom lays
+    // the row out at the design width, so nothing in it has to give way,
+    // and the two labels below stay (`data-perps-scaled` on the root).
+    <div className="no-scrollbar flex h-[60px] items-center gap-3 bg-[#0e100e] px-4 [scrollbar-width:none] [zoom:var(--perps-k,1)] max-lg:overflow-x-auto">
       <button
         type="button"
         aria-label="Back"
@@ -743,7 +749,7 @@ export function SigmaTopBar({
                 breakpoint, not a container tier — the bar can't be an
                 @container (see the root note). Standalone no-nav shells
                 shed the label a little early; acceptable. */}
-            <span className="hidden whitespace-nowrap min-[1360px]:inline">
+            <span className="hidden whitespace-nowrap min-[1360px]:inline [:root[data-perps-scaled]_&]:inline">
               Live Spaces
             </span>
           </button>
@@ -761,7 +767,7 @@ export function SigmaTopBar({
         >
           <Radio size={15} className="text-green-300" />
           {/* Same tier rule as Live Spaces — icon-only below 1240px. */}
-          <span className="hidden min-[1240px]:inline">Go Live</span>
+          <span className="hidden min-[1240px]:inline [:root[data-perps-scaled]_&]:inline">Go Live</span>
         </button>
       </div>
     </div>

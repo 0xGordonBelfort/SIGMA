@@ -207,7 +207,7 @@ import { SIGNALS_OPEN_KEY, SignalsCard } from "./SignalsCard";
 import { ACCOUNT_OPEN_KEY, AccountCard } from "./AccountMenu";
 import { ActivityTabs } from "./ActivityTabs";
 import { PairLead } from "./PairLead";
-import { PERPS_SCALE_VAR, PERPS_ZOOM, usePerpsScale } from "./pageScale";
+import { PERPS_SCALE_VAR, PERPS_SCALED_ATTR, PERPS_ZOOM, perpsShellExtra, usePerpsScale } from "./pageScale";
 import { known, signedUsd, usd } from "./PositionCards";
 import { CHART_POSITION_CHIPS_W, ChartPositionChips } from "./ChartPositionChips";
 import { ChartTimeframeBox } from "./ChartTimeframeBox";
@@ -786,7 +786,12 @@ function SeamArrow({
   what,
   gap,
   card,
+  scale = 1,
 }: {
+  /** The factor the page is drawn at (pageScale.ts): the button's 28px, its
+   *  chevron and the seam's `gap` are the design's times it. The button is
+   *  in a frame that is not zoomed, so it takes the factor here. */
+  scale?: number;
   /** The card the content hangs under, where it can be shut (the two
    *  dropdown cards): whether it is open, and the call that opens or shuts
    *  it. With it the arrow is drawn while the card is shut as well, a press
@@ -843,10 +848,13 @@ function SeamArrow({
         }
         const s = scroller.getBoundingClientRect();
         const head = scroller.querySelector(header);
-        const seam = head ? head.getBoundingClientRect().top - gap : null;
+        // Half the button, and the seam's place over the card: at the
+        // page's factor, as everything round them is drawn.
+        const half = 14 * scale;
+        const seam = head ? head.getBoundingClientRect().top - gap * scale : null;
         const top =
-          seam !== null && seam - 14 >= s.top - 0.5 && seam + 14 <= s.bottom + 0.5
-            ? Math.round(seam - 14 - frameEl.getBoundingClientRect().top)
+          seam !== null && seam - half >= s.top - 0.5 && seam + half <= s.bottom + 0.5
+            ? Math.round(seam - half - frameEl.getBoundingClientRect().top)
             : null;
         setPlace((cur) => (cur && cur.way === way && cur.top === top ? cur : { way, top }));
       });
@@ -863,7 +871,7 @@ function SeamArrow({
       resize.disconnect();
       mutations.disconnect();
     };
-  }, [shown, getScroller, header, body, gap, hasCard, shut]);
+  }, [shown, getScroller, header, body, gap, hasCard, shut, scale]);
 
   // The shield: see WHAT A PRESS MUST NEVER DO. One at a time; ended by the
   // timer, by the pointer moving away, or by this button going away.
@@ -946,14 +954,16 @@ function SeamArrow({
       }}
       // The wheel over it is the column's.
       onWheel={(e) => getScroller()?.scrollBy({ top: e.deltaY })}
-      style={top !== null ? { top } : { bottom: 12 }}
+      // 28px round, its chevron 15px, 12px off the column's foot where the
+      // seam is not in view: each times the page's factor.
+      style={{ width: 28 * scale, height: 28 * scale, ...(top !== null ? { top } : { bottom: 12 * scale }) }}
       className={cn(
-        "absolute left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
+        "absolute left-1/2 z-20 flex -translate-x-1/2 items-center justify-center rounded-full shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] max-lg:hidden",
         COLUMN_BUTTON,
         FOCUS_RING
       )}
     >
-      <ChevronDown size={15} aria-hidden className={cn("transition-transform duration-150", way === "up" && "rotate-180")} />
+      <ChevronDown size={15 * scale} aria-hidden className={cn("transition-transform duration-150", way === "up" && "rotate-180")} />
     </button>
   );
 }
@@ -1054,15 +1064,20 @@ export function PerpsTab({
       setPerpsBaseline(null);
     };
   }, [inRail]);
-  // HOW TALL THE COLUMNS ARE, for the page's scale factor (pageScale.ts): the
-  // pane's own height. The pane is never zoomed and its height is what the
-  // window leaves under the shell's bars and the strip, whatever the factor
-  // is, so the factor cannot feed itself. Null until measured.
-  const [paneH, setPaneH] = useState<number | null>(null);
+  // WHAT THE SHELL TAKES THAT IS NOT DRAWN AT THE PAGE'S FACTOR, for the
+  // factor's height rule (pageScale.ts): the window's height less the pane's
+  // and less the bars the page knows, at the factor the pane was measured
+  // under (`factorRef`, set with the CSS variable below). The bars and the
+  // page's own rows are all drawn at the factor, so this is 0 as the page is
+  // built; a banner over the page would be counted here. It does not depend
+  // on the factor (what is not scaled stays its size), so the factor cannot
+  // feed itself.
+  const [shellExtra, setShellExtra] = useState(0);
+  const factorRef = useRef(1);
   useLayoutEffect(() => {
     const pane = paneRef.current;
     if (!pane) return;
-    const measure = () => setPaneH(pane.clientHeight);
+    const measure = () => setShellExtra(perpsShellExtra(window.innerHeight, pane.clientHeight, factorRef.current));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(pane);
@@ -1432,18 +1447,29 @@ export function PerpsTab({
   // blocks read. On the document's root, because the left column is in the
   // shell's rail and the price strip is the shell's bottom bar; set only
   // while this tab is mounted, so nothing else in the app ever sees it.
-  const pageK = usePerpsScale(paneH);
+  const pageK = usePerpsScale(shellExtra);
   // Where the chart starts in its stage: under the toolbar row (8px in, 28px
-  // tall, 4px of air: 40px at every size, as it always was) and then the
-  // token metrics strip, whose 16px and the 11px under it follow the page's
-  // factor (ChartStage's STRIP_ROOM, here CHART_STRIP_ROOM).
-  const chartTop = 40 + Math.round(CHART_STRIP_ROOM * pageK);
+  // tall, 4px of air: 40px) and then the token metrics strip (its 16px and
+  // the 11px under it: ChartStage's STRIP_ROOM, here CHART_STRIP_ROOM), all
+  // of it at the page's factor: the row and the strip are drawn at it
+  // (ChartStage's `scale`), so the plot starts where it does at full size.
+  // The row's 40px stayed 40 at every size until 2026-12-07.
+  const chartTop = Math.round((40 + CHART_STRIP_ROOM) * pageK);
   useLayoutEffect(() => {
     const root = document.documentElement;
-    if (pageK < 1) root.style.setProperty(PERPS_SCALE_VAR, String(pageK));
-    else root.style.removeProperty(PERPS_SCALE_VAR);
+    // The factor the pane is laid out under from this commit on: what the
+    // shell's extra is measured against (above).
+    factorRef.current = pageK;
+    if (pageK < 1) {
+      root.style.setProperty(PERPS_SCALE_VAR, String(pageK));
+      root.setAttribute(PERPS_SCALED_ATTR, "");
+    } else {
+      root.style.removeProperty(PERPS_SCALE_VAR);
+      root.removeAttribute(PERPS_SCALED_ATTR);
+    }
     return () => {
       root.style.removeProperty(PERPS_SCALE_VAR);
+      root.removeAttribute(PERPS_SCALED_ATTR);
     };
   }, [pageK]);
   // The one factor the strip's row is drawn at, so it is one line at every
@@ -1584,7 +1610,12 @@ export function PerpsTab({
           built above, which keep their identity and are skipped. */}
       <LiveFeed coin={coin}>
         {(live) => (
-      <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4 pt-1 text-white">
+      // The page's own paddings and the gap under the strip are the
+      // design's TIMES the page's factor (pageScale.ts: `--perps-k`, 1
+      // without it): 16px at the sides and the foot, 4px at the top, 12px
+      // between the strip and the columns. Not zoomed: this box holds the
+      // scrollers.
+      <div className="flex min-h-0 flex-1 flex-col gap-[calc(0.75rem*var(--perps-k,1))] px-[calc(1rem*var(--perps-k,1))] pb-[calc(1rem*var(--perps-k,1))] pt-[calc(0.25rem*var(--perps-k,1))] text-white">
         {/* ── Market strip ─────────────────────────────────────────── */}
         {/* One line from the grid's breakpoint up, and one fixed height
             there (the pair's tile is the tallest thing in it). Below it,
@@ -1606,7 +1637,7 @@ export function PerpsTab({
             that never give way fit side by side, and under that the room
             there is over the room they need, so type, gaps and cells shrink
             together and the row still ends on the page's edge. */}
-        <div ref={stripFit.boxRef} data-perps-strip className="flex min-w-0 flex-col lg:h-[33px] lg:flex-row lg:items-center">
+        <div ref={stripFit.boxRef} data-perps-strip className="flex min-w-0 flex-col lg:h-[calc(33px*var(--perps-k,1))] lg:flex-row lg:items-center">
           <div
             data-perps-strip-row
             // 32px between the 24h change and the first cell, and the cells
@@ -1658,10 +1689,11 @@ export function PerpsTab({
           ref={paneRef}
           data-perps-pane
           className={cn(
-            "grid min-h-0 flex-1 grid-cols-1 gap-3 max-lg:relative max-lg:overflow-y-auto max-lg:overflow-x-hidden max-lg:[overflow-anchor:none] max-lg:[scrollbar-gutter:stable]",
+            "grid min-h-0 flex-1 grid-cols-1 gap-[calc(0.75rem*var(--perps-k,1))] max-lg:relative max-lg:overflow-y-auto max-lg:overflow-x-hidden max-lg:[overflow-anchor:none] max-lg:[scrollbar-gutter:stable]",
             // The side tracks are the page's factor times their design
             // width (pageScale.ts): the stacks in them are zoomed by it, and
-            // the chart's track takes what they give up.
+            // the chart's track takes what they give up. The 12px between
+            // the tracks is times the factor too.
             ownLeft
               ? "lg:grid-cols-[calc(272px*var(--perps-k,1))_minmax(0,1fr)_calc(328px*var(--perps-k,1))]"
               : "lg:grid-cols-[minmax(0,1fr)_calc(328px*var(--perps-k,1))]"
@@ -1728,16 +1760,22 @@ export function PerpsTab({
               <div
                 ref={middleRef}
                 data-perps-middle
-                className="relative flex min-w-0 flex-col lg:-mr-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overflow-x-hidden lg:[overflow-anchor:none] lg:[scrollbar-gutter:stable] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
+                // The 12px it reaches into the gap, the same 12px taken back
+                // off its stack's width and the 12px between the chart card
+                // and the tab strip are the gap's own: times the page's
+                // factor, as the gap is.
+                className="relative flex min-w-0 flex-col lg:-mr-[calc(0.75rem*var(--perps-k,1))] lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overflow-x-hidden lg:[overflow-anchor:none] lg:[scrollbar-gutter:stable] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
               >
-              <div className="flex min-w-0 flex-col gap-3 lg:w-[calc(100%-12px+var(--perps-middle-bar,0px))] lg:flex-[1_0_auto]">
+              <div className="flex min-w-0 flex-col gap-[calc(0.75rem*var(--perps-k,1))] lg:w-[calc(100%-12px*var(--perps-k,1)+var(--perps-middle-bar,0px))] lg:flex-[1_0_auto]">
               <section
                 className={cn(
                   CARD,
                   // 4px under the chart: its time axis is the card's last
                   // strip (founder, 2026-12-06; a row of timeframe buttons
                   // used to sit under it).
-                  "flex min-h-[360px] min-w-0 flex-[1_0_360px] flex-col p-3 pb-1 lg:min-h-[304px] lg:basis-[304px]"
+                  // The card's 12px of padding (4px at its foot) is times
+                  // the page's factor.
+                  "flex min-h-[360px] min-w-0 flex-[1_0_360px] flex-col p-[calc(0.75rem*var(--perps-k,1))] pb-[calc(0.25rem*var(--perps-k,1))] lg:min-h-[304px] lg:basis-[304px]"
                 )}
               >
                 <div className="relative min-h-0 flex-1 select-none">
@@ -1763,7 +1801,9 @@ export function PerpsTab({
                     traderClusters={traderClusters}
                     // The newest candle stops short of the price axis, so
                     // the side bands beside it have room (chartGap.ts).
-                    rightGap={CHART_RIGHT_GAP_PX}
+                    // The 33px between the newest candle and the price axis,
+                    // at the page's factor.
+                    rightGap={CHART_RIGHT_GAP_PX * pageK}
                     // The chart's timeframe, right after the tools (founder,
                     // 2026-12-06): a 28px box, 4px of gap before it.
                     cornerLead={<ChartTimeframeBox value={timeframe} options={TIMEFRAMES} onPick={pickTimeframe} />}
@@ -1863,6 +1903,7 @@ export function PerpsTab({
                 body="[data-activity-body]"
                 what="the panel under the tabs"
                 gap={6}
+                scale={pageK}
               />
               </div>
 
@@ -2006,6 +2047,7 @@ export function PerpsTab({
                 body="[data-account-body]"
                 what="the account figures"
                 gap={3}
+                scale={pageK}
               />
               </div>
         </div>
@@ -2756,11 +2798,15 @@ function SignalsSeamArrow({ frame, subscribed }: { frame: HTMLElement; subscribe
   const { enabled } = useMaxAi();
   const [open, setOpen] = usePersistedOpen(SIGNALS_OPEN_KEY, false);
   const getScroller = useCallback(() => frame.querySelector<HTMLElement>("[data-perps-column]"), [frame]);
+  // The page's factor, from the window as the tab works it out (this arrow
+  // is drawn in the rail's frame, outside the tab's own tree).
+  const scale = usePerpsScale();
   return (
     <SeamArrow
       getScroller={getScroller}
       shown={subscribed && enabled}
       card={{ open, setOpen }}
+      scale={scale}
       header="[data-signals-card]"
       body="[data-signals-body]"
       what="the Max AI signals"

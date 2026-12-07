@@ -28,9 +28,15 @@ import {
 export function TraderClusterLayer({
   adapter,
   clusters,
+  scale = 1,
 }: {
   adapter: ChartAdapter | null;
   clusters: readonly TraderCluster[];
+  /** The factor the caller's page is drawn at (Perps: pageScale.ts; 1 = as
+   *  designed). The tags are drawn at it: their type, their 17px, the 8px
+   *  they sit in from the plot's edge and the 9px over their line. The lines
+   *  are where the chart puts their prices, whatever the factor. */
+  scale?: number;
 }) {
   const [, bump] = useReducer((x: number) => x + 1, 0);
 
@@ -73,7 +79,7 @@ export function TraderClusterLayer({
     const y = adapter.priceToY(c.price);
     if (traderClusterInView(y, height)) placed.push({ ...c, y });
   }
-  const shown = spacedTraderClusters(placed);
+  const shown = spacedTraderClusters(placed, scale);
   if (shown.length === 0) return null;
 
   return (
@@ -96,7 +102,16 @@ export function TraderClusterLayer({
           >
             <span
               className="absolute left-2 box-border whitespace-nowrap rounded-[4px] border bg-[#151815] px-1.5 text-[10px] font-bold leading-[15px] tabular-nums"
-              style={{ top: -traderTagRise(y), height: TRADER_TAG_H, borderColor: `rgba(${rgb},0.6)`, color: `rgba(${rgb},0.9)` }}
+              // `zoom`: the tag at the page's factor, its own offsets
+              // included (so the rise, worked out in the plot's pixels, is
+              // handed over in the tag's).
+              style={{
+                zoom: scale,
+                top: -traderTagRise(y, scale) / scale,
+                height: TRADER_TAG_H,
+                borderColor: `rgba(${rgb},0.6)`,
+                color: `rgba(${rgb},0.9)`,
+              }}
             >
               {traderClusterLabel(c)}
             </span>

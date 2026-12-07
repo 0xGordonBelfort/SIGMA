@@ -501,9 +501,10 @@ export function ChartStage({
     // controls, the caller's extra, or any of them. Its kept-clear corner
     // grows with what it holds.
     const extra = (cornerLead ? cornerLeadWidth : 0) + (cornerExtra ? cornerExtraWidth : 0) + (pinShown ? PIN_CHIP_W : 0);
-    // The row is 8px in and 28px tall: a chart starting at or below 36px is
-    // clear of it, and keeps no corner free.
-    const cleared = chartTop >= 36;
+    // The row is 8px in and 28px tall, at the caller's page factor: a chart
+    // starting at or below its foot (36px at full size) is clear of it, and
+    // keeps no corner free.
+    const cleared = chartTop >= Math.floor(36 * pageScale);
     // What the row and the controls are DRAWN at: the caller's page factor
     // (`scale`), or the fit where the chart is too narrow even for that.
     const drawK = Math.min(fitK, pageScale);
@@ -523,7 +524,7 @@ export function ChartStage({
     // that draw nothing (0) take no room and keep no corner.
     const controlsShown = !!analysisControls;
     const controlsDrawnW = controlsShown ? (controlsW ?? analysisControlsWidth) : 0;
-    const controlsInset = cleared ? 8 : ROW_RIGHT_ROOM;
+    const controlsInset = cleared ? 8 * pageScale : ROW_RIGHT_ROOM;
     const rightCorner = cleared || controlsDrawnW <= 0 ? null : { w: Math.ceil(controlsDrawnW * drawK) + 8 + 4, h: 40 };
     // The corner row stops short of the controls (4px of air) as well as of
     // the price scale.
@@ -587,6 +588,8 @@ export function ChartStage({
                 // And the side bands are the mockup's strip of thin bars,
                 // where the page has the levels one by one.
                 railLevels={rightGap > 0 ? (liquidations?.rail ?? null) : null}
+                // The strip and its card at the caller's page factor.
+                scale={pageScale}
               />
             ) : null
           }
@@ -595,7 +598,7 @@ export function ChartStage({
           // here is a direct child of the pane: no wrapper.
           overlay={
             <>
-              {traders && <TraderClusterLayer adapter={adapter} clusters={traders} />}
+              {traders && <TraderClusterLayer adapter={adapter} clusters={traders} scale={pageScale} />}
               {detectionOverlay && <OverlayLayer adapter={adapter} compact={compact} />}
               {analysisOverlay?.(adapter)}
               {dots(corner, rightCorner)}
@@ -620,9 +623,11 @@ export function ChartStage({
             the flow. The analysis controls sit apart, at the far right. Both
             tell their menus the fit they are drawn at. */}
         {/* The caller's line under the corner row: 4px under the row's 28px,
-            which is 8px in. Under the row's menus, which drop over it. */}
+            which is 8px in, all at the caller's page factor (the row is
+            drawn at it, so the line under it starts that much higher).
+            Under the row's menus, which drop over it. */}
         {strip && (
-          <div data-chart-strip className="absolute inset-x-0 z-[9]" style={{ top: STRIP_TOP }}>
+          <div data-chart-strip className="absolute inset-x-0 z-[9]" style={{ top: STRIP_TOP * pageScale }}>
             {strip}
           </div>
         )}
@@ -634,8 +639,10 @@ export function ChartStage({
           // analysis controls, and never past the axis.
           <div
             ref={rowRef}
-            className="absolute left-2 top-2 z-10 flex items-start gap-1"
-            style={{ maxWidth: rowMaxWidth, ...rowFit }}
+            // 8px in from the stage's corner, at the caller's page factor:
+            // the row is drawn at it (rowFit), and so is where it starts.
+            className="absolute z-10 flex items-start gap-1"
+            style={{ left: 8 * pageScale, top: 8 * pageScale, maxWidth: rowMaxWidth, ...rowFit }}
           >
             <ChartTools barCount={bars.length} className="relative left-0 top-0 z-auto shrink-0" />
             {cornerLead}
@@ -679,8 +686,8 @@ export function ChartStage({
           <div
             ref={controlsRef}
             data-chart-corner-analysis
-            className="absolute top-2 z-10 flex items-start empty:hidden"
-            style={{ right: controlsInset, ...controlsFit }}
+            className="absolute z-10 flex items-start empty:hidden"
+            style={{ top: 8 * pageScale, right: controlsInset, ...controlsFit }}
           >
             {analysisControls}
           </div>

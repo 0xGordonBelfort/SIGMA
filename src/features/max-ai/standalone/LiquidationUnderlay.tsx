@@ -77,6 +77,8 @@ import {
 import { useLiquidationLabelsPinned } from "./liquidationLabelPin";
 import {
   halfCandleSlot,
+  RAIL_BAR_MAX,
+  RAIL_CANDLE_GAP,
   RAIL_CARD_GAP,
   RAIL_CARD_W,
   RAIL_COLOR,
@@ -372,7 +374,13 @@ export function LiquidationUnderlay({
   layers = EVERY_LAYER,
   candles = null,
   railLevels = null,
+  scale = 1,
 }: {
+  /** The factor the caller's page is drawn at (Perps: pageScale.ts; 1 = as
+   *  designed). The side bands' strip, its bars' most, the gap kept from the
+   *  candles and the card beside the strip are the design's times it, so the
+   *  strip is the same share of a smaller chart. */
+  scale?: number;
   /** The levels the side bands are drawn from, one by one (ChartLiquidations'
    *  `rail`). With them the side bands are the mockup's strip of thin bars;
    *  without, one bar for each band. */
@@ -465,6 +473,13 @@ export function LiquidationUnderlay({
     railRef.current = { levels: railLevels, on: stripOn };
     placeRef.current?.();
   }, [railLevels, stripOn]);
+  // The page's factor, read by the same pass: the strip is drawn again when
+  // it changes (a resized window).
+  const scaleRef = useRef(scale);
+  useEffect(() => {
+    scaleRef.current = scale;
+    placeRef.current?.();
+  }, [scale]);
   // Pinned: every placed label shows. Read by the measuring pass through a
   // ref, so a pin press re-applies visibility without re-measuring anything.
   const pinned = useLiquidationLabelsPinned();
@@ -640,7 +655,10 @@ export function LiquidationUnderlay({
         showRailCard();
         return;
       }
-      const strip = Math.min(RAIL_STRIP_W, width);
+      // The strip's 150px, a bar's 140 and the 29px kept from a candle are
+      // the design's: here at the factor the page is drawn at.
+      const k = scaleRef.current;
+      const strip = Math.min(Math.round(RAIL_STRIP_W * k), width);
       const dpr = window.devicePixelRatio || 1;
       const cw = Math.max(1, Math.round(strip * dpr));
       const ch = Math.max(1, Math.round(height * dpr));
@@ -651,8 +669,8 @@ export function LiquidationUnderlay({
       canvas.style.height = `${height}px`;
       const largest = rows.reduce((m, r) => Math.max(m, r.usd), 0);
       for (const row of rows) {
-        let w = railBarWidth(row.usd, largest, Math.min(strip - 10, 140));
-        const room = railRoom(candlesRef.current, row.low, row.high, (time) => adapter.timeToX(time), width, half);
+        let w = railBarWidth(row.usd, largest, Math.min(strip - 10 * k, RAIL_BAR_MAX * k));
+        const room = railRoom(candlesRef.current, row.low, row.high, (time) => adapter.timeToX(time), width, half, RAIL_CANDLE_GAP * k);
         if (room != null) w = Math.min(w, Math.floor(room));
         if (w < 1) continue;
         railBars.push({ row, w });
@@ -755,7 +773,7 @@ export function LiquidationUnderlay({
         const rail = el.querySelector<HTMLElement>("[data-liquidation-rail]");
         if (rail) {
           const own = liquidationRailWidth(bands[i].heat);
-          const room = railRoom(candlesRef.current, bands[i].low, bands[i].high, (time) => adapter.timeToX(time), width, half);
+          const room = railRoom(candlesRef.current, bands[i].low, bands[i].high, (time) => adapter.timeToX(time), width, half, RAIL_CANDLE_GAP * scaleRef.current);
           rail.style.width = `${room == null ? own : Math.min(own, Math.round(room))}px`;
         }
         // The part of the band that is on screen. A band cut by the plot's
@@ -1199,13 +1217,19 @@ export function LiquidationUnderlay({
             data-liquidation-rail-hover
             className="pointer-events-none absolute left-0 top-0 z-[7] overflow-hidden"
           >
+            {/* The card's box and its air are at the page's factor: the
+                wrapper, which the pass places in the plot's own pixels, is
+                the design's size times it, and the card inside is zoomed. */}
             <div
               ref={railCardRef}
               data-liquidation-rail-card
               className="absolute box-border"
-              style={{ width: RAIL_CARD_W, paddingRight: RAIL_CARD_GAP, visibility: "hidden" }}
+              style={{ width: RAIL_CARD_W * scale, paddingRight: RAIL_CARD_GAP * scale, visibility: "hidden" }}
             >
-              <div className="box-border rounded-[10px] border border-[#2c322c] bg-[#151815] p-3 shadow-[0_18px_48px_-12px_rgba(0,0,0,0.85)]">
+              <div
+                className="box-border rounded-[10px] border border-[#2c322c] bg-[#151815] p-3 shadow-[0_18px_48px_-12px_rgba(0,0,0,0.85)]"
+                style={{ zoom: scale }}
+              >
                 <div className="whitespace-nowrap text-[11px] font-semibold leading-[17px] text-[#8b938b]">
                   Liq. risk · <span data-rail-range className="tabular-nums text-white" />
                 </div>

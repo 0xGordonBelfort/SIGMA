@@ -84,8 +84,8 @@ export const TRADER_TAG_H = 17;
 
 /** How far above its line the tag of a line at `y` sits: the full rise, less
  *  near the plot's top, so a tag is never cut by it. */
-export function traderTagRise(y: number): number {
-  return Math.min(TRADER_TAG_RISE, Math.max(0, y));
+export function traderTagRise(y: number, scale = 1): number {
+  return Math.min(TRADER_TAG_RISE * scale, Math.max(0, y));
 }
 
 /** The air kept between two tags. */
@@ -95,11 +95,13 @@ export const TRADER_TAG_GAP = 2;
  *  their `y`, the cluster with more traders (then the larger) keeps its
  *  place, and one whose tag would touch a tag already kept is left out, line
  *  and all, as a cluster off the plot is. Returned top to bottom. */
-export function spacedTraderClusters<T extends { y: number; traders: number; usd: number }>(placed: readonly T[]): T[] {
+export function spacedTraderClusters<T extends { y: number; traders: number; usd: number }>(placed: readonly T[], scale = 1): T[] {
   const kept: T[] = [];
   const byWeight = placed.slice().sort((a, b) => b.traders - a.traders || b.usd - a.usd);
+  // A tag and its air, at the factor the tags are drawn at.
+  const apart = (TRADER_TAG_H + TRADER_TAG_GAP) * scale;
   for (const c of byWeight) {
-    if (kept.every((k) => Math.abs(k.y - c.y) >= TRADER_TAG_H + TRADER_TAG_GAP)) kept.push(c);
+    if (kept.every((k) => Math.abs(k.y - c.y) >= apart)) kept.push(c);
   }
   return kept.sort((a, b) => a.y - b.y);
 }

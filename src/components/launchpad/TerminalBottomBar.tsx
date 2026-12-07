@@ -333,7 +333,7 @@ export function TerminalBottomBar({
         // own state class off <body> with :has() instead of duplicating
         // the breakpoint. Pinning the rail open at ≤1440 drops the class
         // and the 288px offset comes straight back.
-        className="hidden lg:flex fixed bottom-0 left-[calc(18rem*var(--perps-rail-k,1))] [body:has(.sigma-nav-collapsed)_&]:left-[76px] right-0 z-30 h-6 items-center justify-between gap-4 border-t border-white/[0.06] bg-ink-900/95 px-2.5 text-[11px] text-ink-400 backdrop-blur-md select-none"
+        className="hidden lg:flex fixed bottom-0 left-[calc(18rem*var(--perps-rail-k,1))] [body:has(.sigma-nav-collapsed)_&]:left-[76px] right-0 z-30 h-[calc(1.5rem*var(--perps-k,1))] items-center justify-between gap-[calc(1rem*var(--perps-k,1))] border-t border-white/[0.06] bg-ink-900/95 px-[calc(0.625rem*var(--perps-k,1))] text-[11px] text-ink-400 backdrop-blur-md select-none"
       >
         {/* LEFT — quick navigation.
             The "● Stable · 75 FPS" pair that used to open this row is GONE
@@ -343,8 +343,9 @@ export function TerminalBottomBar({
             here to replace them with, so they are deleted rather than faked. */}
         {/* Both clusters are drawn at the Perps page's factor while that tab
             is mounted (features/perps/pageScale.ts: `--perps-k`, 1 without
-            it). The bar itself keeps its 24px: the Perps pane is fitted to
-            it. */}
+            it), and so are the bar's own 24px, its padding and its gap (the
+            calc()s on the bar): the Perps pane is fitted to whatever height
+            the bar has (PerpsFitPane measures it). */}
         <div className="flex min-w-0 items-center gap-0.5 [zoom:var(--perps-k,1)]">
           <BarButton icon={<Star size={13} />} label="Watchlist" active={active === "watchlist"} onEnter={() => onIconEnter("watchlist")} onLeave={scheduleClose} onClick={() => onIconClick("watchlist")} />
           <BarButton icon={<Wallet size={13} />} label="Wallets" active={active === "wallets"} onEnter={() => onIconEnter("wallets")} onLeave={scheduleClose} onClick={() => onIconClick("wallets")} />
@@ -507,7 +508,10 @@ function BarButton({
       )}
     >
       {icon}
-      <span className="hidden xl:inline">{label}</span>
+      {/* The label gives way under `xl`, except while the Perps page is
+          drawn smaller (`data-perps-scaled` on the root): the bar is then
+          the design's own, shrunk, labels included. */}
+      <span className="hidden xl:inline [:root[data-perps-scaled]_&]:inline">{label}</span>
     </button>
   );
 }
