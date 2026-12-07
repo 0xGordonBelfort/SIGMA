@@ -7,11 +7,24 @@
 // layout designed separately later.").
 //
 // The app-wide rule (2026-10-08): the SAME design at a smaller size, never a
-// re-flow. The page is designed at a 1440px window; from there up it is drawn
-// as designed (the chart, the order book and the market list take the extra
-// room, as they always did). Under 1440 everything is drawn at
-// k = window width / 1440, down to 1024px, under which the tab is not mounted
-// at all (LaunchpadPageLayout's PERPS_BLOCK_QUERY).
+// re-flow. The page is designed at a 1440 × 840 window; from there up it is
+// drawn as designed (the chart, the order book and the market list take the
+// extra room, as they always did). On a smaller window everything is drawn
+// at ONE factor, the smaller of two:
+//   • by width: window width / 1440, down to 1024px, under which the tab is
+//     not mounted at all (LaunchpadPageLayout's PERPS_BLOCK_QUERY);
+//   • by height: the height the page's columns have / the 619px they have
+//     at that 840px window (founder, 2026-12-07: "everything shrinks
+//     together as one unit, columns keep their ratios, nothing overlaps or
+//     wraps"). Without it a short window kept every card at full size and
+//     squeezed the flexible ones to nothing: at 640px tall the market list
+//     had no rows left and the order book six. The columns' height is
+//     MEASURED (PerpsTab, off the pane, which is never zoomed and whose
+//     height does not depend on the factor), not worked out from the
+//     window's: the shell's bars above and below it are not this page's to
+//     know, and they are not scaled.
+// The perps mockup scales the same two ways (its window width / 1440 and
+// height / 840).
 //
 // HOW IT IS APPLIED. The factor is one CSS variable on the document's root,
 // `--perps-k`, set while the tab is mounted (PerpsTab) and removed when it is
@@ -35,8 +48,9 @@
 // are drawn at the same factor through their own options (ChartStage's
 // `scale`, MaxChart's `fontScale`, FundingView's `scale`).
 //
-// This file must never: read anything but the window's width, or decide
-// what is zoomed (the consumers above do).
+// This file must never: measure anything but the window's width (the
+// columns' height is handed to it), or decide what is zoomed (the consumers
+// above do).
 import { useSyncExternalStore } from "react";
 
 /** The window width the page is designed at. */
@@ -50,12 +64,25 @@ export const PERPS_SCALE_VAR = "--perps-k";
 /** The classes of a block that is drawn at the page's factor, from `lg`. */
 export const PERPS_ZOOM = "lg:[zoom:var(--perps-k,1)]";
 
-/** The factor for a window `width` px wide: 1 at the design width and over
- *  (and under the breakpoint), the width over the design width between. To
- *  three places, so a one-pixel drag is not a new value on every frame. */
-export function perpsScaleFor(width: number): number {
-  if (!Number.isFinite(width) || width >= PERPS_DESIGN_W || width < PERPS_MIN_W) return 1;
-  return Math.round((width / PERPS_DESIGN_W) * 1000) / 1000;
+/** The height the page's columns have at the smallest window the design
+ *  holds at as designed (1440 × 840): the ticket, the Account header and the
+ *  market search over four rows of the list fit it exactly. */
+export const PERPS_PANE_MIN_H = 619;
+/** The smallest the page is ever drawn (the app-wide rule's floor). */
+export const PERPS_SCALE_MIN = 0.5;
+
+/** The factor for a window `width` px wide whose columns are `paneHeight`
+ *  px tall: 1 at the design size and over (and under the breakpoint), and
+ *  otherwise the smaller of the width over the design width and the columns'
+ *  height over the height they need. A height that is not known yet counts
+ *  as enough. To three places, so a one-pixel drag is not a new value on
+ *  every frame. */
+export function perpsScaleFor(width: number, paneHeight?: number | null): number {
+  if (!Number.isFinite(width) || width < PERPS_MIN_W) return 1;
+  const byWidth = width >= PERPS_DESIGN_W ? 1 : width / PERPS_DESIGN_W;
+  const tall = typeof paneHeight === "number" && Number.isFinite(paneHeight) && paneHeight > 0 ? paneHeight : PERPS_PANE_MIN_H;
+  const byHeight = tall >= PERPS_PANE_MIN_H ? 1 : tall / PERPS_PANE_MIN_H;
+  return Math.max(PERPS_SCALE_MIN, Math.round(Math.min(byWidth, byHeight) * 1000) / 1000);
 }
 
 const subscribe = (onChange: () => void) => {
@@ -66,10 +93,13 @@ const subscribe = (onChange: () => void) => {
 // (media queries) go by. The document's client width is that less a
 // scrollbar, and at 1024px it would read under the breakpoint while the
 // `lg` layout is on.
-const read = () => perpsScaleFor(window.innerWidth);
-const onServer = () => 1;
+const readWidth = () => window.innerWidth;
+const widthOnServer = () => PERPS_DESIGN_W;
 
-/** The page's factor for this window, kept current as it is resized. */
-export function usePerpsScale(): number {
-  return useSyncExternalStore(subscribe, read, onServer);
+/** The page's factor for this window, kept current as it is resized.
+ *  `paneHeight` is the measured height of the page's columns (null until
+ *  measured). */
+export function usePerpsScale(paneHeight: number | null): number {
+  const width = useSyncExternalStore(subscribe, readWidth, widthOnServer);
+  return perpsScaleFor(width, paneHeight);
 }

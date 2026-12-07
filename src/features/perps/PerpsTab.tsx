@@ -975,6 +975,22 @@ export function PerpsTab({
       setPerpsBaseline(null);
     };
   }, [inRail]);
+  // HOW TALL THE COLUMNS ARE, for the page's scale factor (pageScale.ts): the
+  // pane's own height. The pane is never zoomed and its height is what the
+  // window leaves under the shell's bars and the strip, whatever the factor
+  // is, so the factor cannot feed itself. Null until measured.
+  const [paneH, setPaneH] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return;
+    const measure = () => setPaneH(pane.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    return () => observer.disconnect();
+    // `inRail`: the pane is mounted again when the tab moves its left column
+    // into or out of the rail.
+  }, [inRail]);
   // The viewer's demo switch (never the build flag): the Holders tab's
   // sample table is drawn only while it is on.
   const demo = useDemoMode();
@@ -1281,7 +1297,7 @@ export function PerpsTab({
   // blocks read. On the document's root, because the left column is in the
   // shell's rail and the price strip is the shell's bottom bar; set only
   // while this tab is mounted, so nothing else in the app ever sees it.
-  const pageK = usePerpsScale();
+  const pageK = usePerpsScale(paneH);
   useLayoutEffect(() => {
     const root = document.documentElement;
     if (pageK < 1) root.style.setProperty(PERPS_SCALE_VAR, String(pageK));

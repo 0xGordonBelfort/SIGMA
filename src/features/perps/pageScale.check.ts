@@ -1,6 +1,6 @@
 // Self-check for the perps page's scale factor (perpsScaleFor). Pure.
 //   npx tsx src/features/perps/pageScale.check.ts
-import { PERPS_DESIGN_W, PERPS_MIN_W, perpsScaleFor } from "./pageScale";
+import { PERPS_DESIGN_W, PERPS_MIN_W, PERPS_PANE_MIN_H, PERPS_SCALE_MIN, perpsScaleFor } from "./pageScale";
 
 let failed = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -19,6 +19,17 @@ eq("under the breakpoint nothing is scaled (the tab is not mounted)", perpsScale
 eq("a phone", perpsScaleFor(390), 1);
 eq("no width yet", perpsScaleFor(0), 1);
 eq("not a number", perpsScaleFor(Number.NaN), 1);
+
+// By height: the columns' measured height against the height they need.
+eq("columns as tall as they need: as designed", perpsScaleFor(1440, PERPS_PANE_MIN_H), 1);
+eq("taller columns: as designed, never larger", perpsScaleFor(1440, 900), 1);
+eq("a 1440 x 790 window (columns 569px): scaled by height", perpsScaleFor(1440, 569), 0.919);
+eq("a 1440 x 640 window (columns 419px)", perpsScaleFor(1440, 419), 0.677);
+eq("the smaller of the two: width wins on a narrow, tall window", perpsScaleFor(1024, 700), 0.711);
+eq("the smaller of the two: height wins on a wide, short one", perpsScaleFor(1280, 499), 0.806);
+eq("a height not measured yet counts as enough", [perpsScaleFor(1280, null), perpsScaleFor(1280, 0), perpsScaleFor(1280)], [0.889, 0.889, 0.889]);
+eq("never under the floor", perpsScaleFor(1440, 120), PERPS_SCALE_MIN);
+eq("under the breakpoint the height is not read either", perpsScaleFor(900, 200), 1);
 
 console.log(failed ? `\n${failed} FAILED` : "\nall pass");
 process.exitCode = failed ? 1 : 0;
