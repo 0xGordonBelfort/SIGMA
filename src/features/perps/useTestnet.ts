@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from "react";
 import { PERPS_TESTNET_EXECUTION } from "./config";
 import { MAX_LEVERAGE } from "./hl/exec";
 import type { ForwardFeeQuote } from "./hl/deposit";
+import { visiblePoll } from "./visiblePoll";
 
 /** The slider's ceiling, whatever a market allows: the execution core's own
  *  MAX_LEVERAGE (hl/exec.ts), which both send paths enforce. */
@@ -255,11 +256,13 @@ export function useTestnet(active: boolean = true): PerpsSource {
         if (alive) setState((s) => ({ ...s, error: "Couldn't reach Sigma. Try again." }));
       }
     };
-    load();
-    const id = setInterval(load, 3000);
+    // Now, then 3 s after each answer, only while the tab is in view
+    // (visiblePoll.ts). Each call makes the dev server read the venue
+    // (server/testnet.ts accountState says how much, and how it is kept down).
+    const stop = visiblePoll(load, 3000);
     return () => {
       alive = false;
-      clearInterval(id);
+      stop();
     };
   }, [tick, active]);
 
