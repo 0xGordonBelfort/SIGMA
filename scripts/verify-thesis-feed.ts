@@ -11,6 +11,7 @@
 //   §G  the perps ticket: still one caller of testnet.place; the popup only after a fill
 //   §H  the profile's Call Outs tab never meets a thesis row
 //   §I  the pure helpers (formats, the fill's average and direction, search order)
+//   §J  the Create menu: Create Token and Create Thesis Market, no callout item
 //
 // Static checks run on comment-stripped source.
 //   npx tsx scripts/verify-thesis-feed.ts
@@ -249,6 +250,25 @@ section("§H  The profile's Call Outs tab");
     /NOT: \{ OR: THESIS_SUBJECT_PREFIXES\.map\(\(p\) => \(\{ subjectId: \{ startsWith: p \} \}\)\) \}/.test(q) && !/contains: ":"/.test(q)
   );
   check("its read names its columns, so it never depends on the thesis columns", /select: \{/.test(q) && /subjectId: true/.test(q) && !/assetClass/.test(q));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§J  The Create menu (founder 2026-12-07: callouts retired, Create Coin is Create Token)");
+{
+  const nav = read("src/components/nav/LeftSidebar.tsx");
+  const at = nav.indexOf("const CREATE_OPTIONS = [");
+  const list = at < 0 ? "" : nav.slice(at, nav.indexOf("] as const;", at));
+  check(
+    "the menu's items are Create Token and Create Thesis Market, nothing else",
+    /\{ key: "token", label: "Create Token", icon: Coins \}/.test(list) &&
+      /\{ key: "thesis", label: "Create Thesis Market", icon: TrendingUp \}/.test(list) &&
+      (list.match(/label:/g) ?? []).length === 2
+  );
+  check("no callout or thesis-post item, and no Create Coin, anywhere in the rail", !/Create Callout|"Create Thesis"|thesisPost|Create Coin/.test(nav));
+  const dash = read("src/components/dashboard/DashboardPanels.tsx");
+  const tools = dash.slice(dash.indexOf("const TOOLS"), dash.indexOf("export function ToolsPanel"));
+  check("the dashboard's creator tools have no Callouts tile and say token", tools.length > 0 && !/title: "Callouts"/.test(tools) && !/create=callout/.test(tools) && /Create a new token/.test(tools) && !/new coin/.test(tools));
+  check("the token form is titled Create a new token", /"Create a new token"/.test(read("src/components/launchpad/LaunchCreateInline.tsx")));
 }
 
 // ─────────────────────────────────────────────────────────────────────────

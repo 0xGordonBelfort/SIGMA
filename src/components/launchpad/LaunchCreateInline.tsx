@@ -2852,7 +2852,7 @@ export function LaunchCreateInline({
           </span>
           <div className="min-w-0 flex-1">
             <h1 className="text-[20px] font-extrabold text-white tracking-tight leading-tight">
-              {isPresale ? "Launch a presale" : "Create a new coin"}
+              {isPresale ? "Launch a presale" : "Create a new token"}
             </h1>
             <p className="text-[12px] text-ink-400 leading-tight mt-0.5">
               Set it up once — these details are permanent.

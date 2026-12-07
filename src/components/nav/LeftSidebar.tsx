@@ -140,7 +140,6 @@ import {
   subscribePerpsSidebar,
 } from "./perpsSidebar";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
-import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
 
 interface LeftSidebarProps {
   username: string;
@@ -1308,7 +1307,8 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
 /* ⚠️ "Create Coin" AND "Create Collection" ARE ONE ROW NOW (founder
    2026-10-13): "Merge create coin and create collection into one center-page
    console." The label went to "Create Token" on 2026-10-13 and was reverted
-   the same day — the nav row says "Create Coin".
+   the same day. The founder renamed it "Create Token" again on 2026-12-07:
+   "Rename Create Coin to Create Token … Apply this globally".
    Both used to be separate entries pointing at surfaces that lived in
    different places and looked nothing alike — /launchpad?create=coin took the
    full width, /diamonds?create=collection opened a phone-width three-step
@@ -1316,24 +1316,22 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
    Hybrids (404).
 
    Pre-sale JOINED them on 2026-10-13 as the console's fourth tab, so this
-   list is two rows: "Create Coin" opens the console (Coins / NFTs / Hybrid
+   list is two rows: "Create Token" opens the console (Coins / NFTs / Hybrid
    "404" / Pre-sale are tabs inside it) and the rest are Terminal composers.
-   A thesis market and a thesis stay separate — neither is a token launch.
 
-   "Create Callout" became "Create Thesis" on 2026-12-07 (the thesis
-   redesign's accepted design 3): it opens Create Thesis in place, through
-   ThesisComposeContext, instead of routing to the launchpad's callout
-   composer. The ?create=callout deep link still works for its other links. */
+   NO CALLOUT ITEM (founder 2026-12-07): "Remove Create Callout — callouts are
+   retired, everything is a thesis market now … Keep Create Thesis Market as
+   is." The item that was "Create Callout" (renamed "Create Thesis" earlier
+   the same day) is gone from this menu. Create Thesis itself still opens
+   after a filled perps order (PerpsTicket → ThesisComposeContext). */
 const CREATE_OPTIONS = [
-  { key: "token", label: "Create Coin", icon: Coins },
+  { key: "token", label: "Create Token", icon: Coins },
   { key: "thesis", label: "Create Thesis Market", icon: TrendingUp },
-  { key: "thesisPost", label: "Create Thesis", icon: Megaphone },
 ] as const;
 
 function CreateMenu({ compact = false }: { compact?: boolean }) {
   const router = useRouter();
   const quote = useQuoteCompose();
-  const thesis = useThesisCompose();
   const [open, setOpen] = useState(false);
   // Liquidity mode flips the Create button's hover drop-shadow glow green → blue.
   // (No constant glow at rest — the glow only appears on hover. The green bg/hover
@@ -1411,12 +1409,6 @@ function CreateMenu({ compact = false }: { compact?: boolean }) {
                   role="menuitem"
                   onClick={() => {
                     setOpen(false);
-                    // Create Thesis opens in place (the app-wide modal), on
-                    // every page and from both of this menu's mounts.
-                    if (opt.key === "thesisPost") {
-                      thesis?.openThesis();
-                      return;
-                    }
                     // Route into the Sigma Terminal's universal create
                     // deep-link. LaunchpadPageLayout reads ?create=<kind>
                     // and takes over the full width with the original

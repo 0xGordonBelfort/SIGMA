@@ -46,7 +46,7 @@ Shipped to beta in this pass: the accepted designs only. Nothing below is built 
 
 Shipped (designs 3, 8 and 9; 13 stays as it is live; 16 only by scaling):
 
-- **Create Thesis** (design 3): one search across perps, stocks, Sigma memes and NFT collections with category tags; Long / Short with no default; an optional Target; the chart square and the market square are indicators only. It opens from the rail's Create menu ("Create Callout" is renamed "Create Thesis") and by itself after a filled perps order on the test network that opens or adds to a position.
+- **Create Thesis** (design 3): one search across perps, stocks, Sigma memes and NFT collections with category tags; Long / Short with no default; an optional Target; the chart square and the market square are indicators only. It opens by itself after a filled perps order on the test network that opens or adds to a position. (It also opened from the rail's Create menu as "Create Thesis", the renamed "Create Callout", until the founder retired that item the same day; see the last section.)
 - **The thesis row** (designs 8 and 9): the post's text, the 136 px bubble (Position and Profit), the metrics card (Entry, Target, Exit, the stance and a perp's leverage) and the blue market icon; ◆ takes the 📣 slot in the action row on thesis posts.
 - **Storage**: a thesis is a Callout row (the callout store, renamed Thesis in the product) linked to its Post; ten nullable columns in `prisma/sql/2026-12-07-thesis-posts.sql`.
 
@@ -59,3 +59,14 @@ Not in this pass (known gaps, each a later decision):
 - **The other Call surfaces** (the token header's Call, the dock's Call $TICKER, the dashboard tile, the profile's Call Outs tab, chart bubbles, the calls leaderboard) still run today's call flow (+100 at posting, the 6-hour cooldown). Folding them into Thesis is the consolidation, not done here.
 - **Trades without a thesis are not posted.** Closing the popup after a fill posts nothing; posting every trade as a plain bubble belongs to the post-trade prompt pass (item 2).
 - **Phone**: the row scales down as one block (about 0.43× in a 375 px window); the popup and the rail entry are desktop-only, like the perps ticket.
+
+## Create menu (founder, 2026-12-07, later the same day)
+
+"Remove Create Callout — callouts are retired, everything is a thesis market now. Rename Create Coin to Create Token. Keep Create Thesis Market as is. Apply this globally, not just in perps."
+
+- The rail's Create menu (one list, mounted on the perps rail and on the main rail) is now Create Post, Create Token and Create Thesis Market. The item that was "Create Callout", renamed "Create Thesis" earlier that day, is removed.
+- The dashboard's Creator tools lose their Callouts tile. "Create a new coin" reads "Create a new token" on the tools tile and on the token form's title. The /create-preview page no longer lists Create Callout.
+- Pinned by `scripts/verify-thesis-feed.ts` §J.
+- **Consequence:** Create Thesis now opens only from a perps fill. Its from-scratch search (design 3) has no menu entry until thesis and thesis market are folded together.
+- **Callouts still exist outside the Create menu.** The token header's Call button, the dock's Call $TICKER, the post action row's 📣, the profile's Call Outs tab, the callout leaderboard and the old callout composer are not part of this change; retiring them is the consolidation.
+
