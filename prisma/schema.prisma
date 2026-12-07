@@ -668,6 +668,9 @@ model Post {
   media     PostMedia[]
   // Set when this Post is the backing post of a Clip (Clip.postId).
   clip      Clip?       @relation("ClipPost")
+  // Set when this Post carries a thesis (Callout.postId). A back-relation
+  // only: no column on Post, and feedPostInclude never loads it.
+  thesis    Callout?    @relation("CalloutPost")
   bookmarks Bookmark[]
   likes     Like[]
   reposts   Repost[]
@@ -3609,6 +3612,25 @@ model Callout {
   /// it exists so the drawer's callout list can render a number without an
   /// aggregate per card.
   heartCount Int @default(0)
+
+  // THESIS rows (2026-12-07, prisma/sql/2026-12-07-thesis-posts.sql): a
+  // thesis from Create Thesis is a Callout row linked one-to-one to the Post
+  // that carries it in the feed. Its subjectId is prefixed by class
+  // ("perp:BTC", "meme:<mint>", "stock:<chain>:<address>", "nft:<id>"), so
+  // no reader that takes a TOKEN subjectId for a bare mint ever meets one.
+  // It is stored RESOLVED with no reward row: R2, a thesis pays only when it
+  // hits a multiple, never at posting. Null on every call and holder thesis.
+  assetClass     String?
+  assetChain     String?
+  assetTicker    String?
+  assetImageUrl  String?
+  stance         String?
+  entryPriceUsd  Decimal? @db.Decimal(20, 12)
+  targetPriceUsd Decimal? @db.Decimal(20, 12)
+  leverage       Int?
+  tradeRef       String?  @unique
+  postId         String?  @unique
+  post           Post?    @relation("CalloutPost", fields: [postId], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   rewards       CalloutReward[]
   hearts        CalloutHeart[]

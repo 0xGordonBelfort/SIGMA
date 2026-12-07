@@ -140,6 +140,7 @@ import {
   subscribePerpsSidebar,
 } from "./perpsSidebar";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
+import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
 
 interface LeftSidebarProps {
   username: string;
@@ -1317,16 +1318,22 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
    Pre-sale JOINED them on 2026-10-13 as the console's fourth tab, so this
    list is two rows: "Create Coin" opens the console (Coins / NFTs / Hybrid
    "404" / Pre-sale are tabs inside it) and the rest are Terminal composers.
-   A thesis market and a callout stay separate — neither is a token launch. */
+   A thesis market and a thesis stay separate — neither is a token launch.
+
+   "Create Callout" became "Create Thesis" on 2026-12-07 (the thesis
+   redesign's accepted design 3): it opens Create Thesis in place, through
+   ThesisComposeContext, instead of routing to the launchpad's callout
+   composer. The ?create=callout deep link still works for its other links. */
 const CREATE_OPTIONS = [
   { key: "token", label: "Create Coin", icon: Coins },
   { key: "thesis", label: "Create Thesis Market", icon: TrendingUp },
-  { key: "callout", label: "Create Callout", icon: Megaphone },
+  { key: "thesisPost", label: "Create Thesis", icon: Megaphone },
 ] as const;
 
 function CreateMenu({ compact = false }: { compact?: boolean }) {
   const router = useRouter();
   const quote = useQuoteCompose();
+  const thesis = useThesisCompose();
   const [open, setOpen] = useState(false);
   // Liquidity mode flips the Create button's hover drop-shadow glow green → blue.
   // (No constant glow at rest — the glow only appears on hover. The green bg/hover
@@ -1404,6 +1411,12 @@ function CreateMenu({ compact = false }: { compact?: boolean }) {
                   role="menuitem"
                   onClick={() => {
                     setOpen(false);
+                    // Create Thesis opens in place (the app-wide modal), on
+                    // every page and from both of this menu's mounts.
+                    if (opt.key === "thesisPost") {
+                      thesis?.openThesis();
+                      return;
+                    }
                     // Route into the Sigma Terminal's universal create
                     // deep-link. LaunchpadPageLayout reads ?create=<kind>
                     // and takes over the full width with the original

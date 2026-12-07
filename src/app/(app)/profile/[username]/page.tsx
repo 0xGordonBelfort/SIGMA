@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { THESIS_SUBJECT_PREFIXES } from "@/lib/thesis/types";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUser, getBadgesForUsers } from "@/lib/badges";
 import Link from "next/link";
@@ -403,9 +404,26 @@ export default async function ProfilePage({
               where: {
                 userId: user.id,
                 ...(fixtureIds.length > 0 ? { id: { notIn: fixtureIds } } : {}),
+                // Theses from Create Thesis are posts (the Posts tab draws
+                // them), stored under a class prefix ("perp:BTC"). Only
+                // those prefixes are left out: a call on an external token
+                // is keyed "chain:address" and stays listed.
+                NOT: { OR: THESIS_SUBJECT_PREFIXES.map((p) => ({ subjectId: { startsWith: p } })) },
               },
               orderBy: { createdAt: "desc" },
               take: 30,
+              // Explicit: the tab reads these columns only, so it never
+              // depends on the thesis columns (prisma/sql/2026-12-07-thesis-posts.sql).
+              select: {
+                id: true,
+                subjectId: true,
+                subjectName: true,
+                subjectKind: true,
+                calledAtMarketCapUsd: true,
+                lastMultipleAwarded: true,
+                status: true,
+                createdAt: true,
+              },
             })
         )
       : [];
