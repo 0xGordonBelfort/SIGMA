@@ -13,10 +13,28 @@
 //          100, Logarithmic; Move scale to left; Labels, Lines, Plus button;
 //          More settings. A tick marks what is in use.
 //
-// WHAT ACTS: Reset (the scale as it loads: Auto on, Regular), Auto and
-// Logarithmic change the chart, and Regular is Logarithmic's other choice.
-// The other rows keep their tick, or do nothing, and the shortcuts are shown,
-// not bound: binding them is a later pass (founder, 2026-12-06).
+// WHAT ACTS (the polish pass, 2026-12-06: "panel row bindings"):
+//   Reset price scale (⌥R)   everything below back to how the chart loads.
+//   Auto                      fits the prices to what is in view.
+//   Scale price chart only    Auto fits the candles alone; without it (the
+//                             default, and how the chart always fitted) it
+//                             fits the indicator lines drawn over them too.
+//   Invert scale (⌥I)         prices run downward.
+//   Regular / Percent (⌥P) / Indexed to 100 / Logarithmic (⌥L)
+//                             one of four. Percent and Indexed read from the
+//                             first candle in view (the chart library's own
+//                             rule). ⌥P and ⌥L switch between their mode and
+//                             Regular.
+//   More settings…            closes this panel and opens the chart's own
+//                             settings, Chart tools.
+// The four shortcuts are bound while a chart with these controls is on the
+// page and the reader is not typing in a field (ChartStage).
+// WHAT DOES NOT ACT YET, and only keeps its tick or does nothing: Lock price
+// to bar ratio, Move scale to left, Labels, Lines and Plus button. Each
+// needs more than one of the chart library's own options (a second scale
+// with every layer drawn over the chart moved to it, labels and lines that
+// are not the library's, a control at the crosshair), so they wait for the
+// mockup's own bindings to be agreed first.
 //
 // The controls belong to the base chart, like the chart tools: they never
 // depend on the analysis layer or on who is looking. The scale itself is not
@@ -28,14 +46,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Hexagon } from "lucide-react";
 import { cn } from "../host";
 import { CHART_TOOLS_FOCUS } from "./ChartTools";
+import { DEFAULT_CHART_SCALE, type ChartScaleMode, type ChartScaleState } from "./chartScaleState";
 
-export interface ChartScaleState {
-  /** The scale fits the candles in view. */
-  auto: boolean;
-  /** The scale is logarithmic. */
-  log: boolean;
-}
-export const DEFAULT_CHART_SCALE: ChartScaleState = Object.freeze({ auto: true, log: false });
+// The scale's state, how it loads and what its shortcuts do live in
+// chartScaleState.ts (no drawing there, so it can be checked on its own).
+export { DEFAULT_CHART_SCALE, chartScaleShortcut, type ChartScaleMode, type ChartScaleState } from "./chartScaleState";
 
 const OPT = (on: boolean) =>
   cn(
@@ -71,11 +86,11 @@ export function ChartScaleCorner({
       </button>
       <button
         type="button"
-        aria-pressed={scale.log}
+        aria-pressed={scale.mode === "log"}
         aria-label="Logarithmic price scale"
         title="Logarithmic"
-        onClick={() => onScale({ ...scale, log: !scale.log })}
-        className={OPT(scale.log)}
+        onClick={() => onScale({ ...scale, mode: scale.mode === "log" ? "regular" : "log" })}
+        className={OPT(scale.mode === "log")}
       >
         L
       </button>
@@ -93,7 +108,7 @@ export function ChartScaleCorner({
   );
 }
 
-type RowKey = "lock" | "only" | "invert" | "plus";
+type RowKey = "lock" | "plus";
 const ROW =
   "flex h-7 w-full items-center gap-2.5 whitespace-nowrap px-2.5 pr-3 text-left text-[12px] font-semibold text-[#c9d1c9] transition hover:bg-[#1e221e] hover:text-white";
 const HINT = "shrink-0 text-[11px] font-medium text-[#8b938b]";
@@ -133,16 +148,20 @@ export function ChartScalePanel({
   scale,
   onScale,
   onClose,
+  onMore,
 }: {
   scale: ChartScaleState;
   onScale: (next: ChartScaleState) => void;
   onClose: () => void;
+  /** "More settings…": the caller closes this panel and opens the chart's
+   *  own settings. Without it the row does nothing. */
+  onMore?: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   // The rows that only keep their tick for now (see the header).
-  const [ticks, setTicks] = useState<Record<RowKey, boolean>>({ lock: false, only: false, invert: false, plus: true });
-  const [mode, setMode] = useState<"regular" | "percent" | "indexed">("regular");
+  const [ticks, setTicks] = useState<Record<RowKey, boolean>>({ lock: false, plus: true });
   const flip = (k: RowKey) => setTicks((t) => ({ ...t, [k]: !t[k] }));
+  const setMode = (mode: ChartScaleMode) => onScale({ ...scale, mode });
 
   useEffect(() => {
     const onPointer = (e: PointerEvent) => {
@@ -174,46 +193,20 @@ export function ChartScalePanel({
         label="Reset price scale"
         hint="⌥ R"
         onClick={() => {
-          setTicks({ lock: false, only: false, invert: false, plus: true });
-          setMode("regular");
+          setTicks({ lock: false, plus: true });
           onScale(DEFAULT_CHART_SCALE);
         }}
       />
       {RULE}
       <Row role="menuitemcheckbox" checked={scale.auto} label="Auto (fits data to screen)" onClick={() => onScale({ ...scale, auto: !scale.auto })} />
       <Row role="menuitemcheckbox" checked={ticks.lock} label="Lock price to bar ratio" onClick={() => flip("lock")} />
-      <Row role="menuitemcheckbox" checked={ticks.only} label="Scale price chart only" onClick={() => flip("only")} />
-      <Row role="menuitemcheckbox" checked={ticks.invert} label="Invert scale" hint="⌥ I" onClick={() => flip("invert")} />
+      <Row role="menuitemcheckbox" checked={scale.only} label="Scale price chart only" onClick={() => onScale({ ...scale, only: !scale.only })} />
+      <Row role="menuitemcheckbox" checked={scale.invert} label="Invert scale" hint="⌥ I" onClick={() => onScale({ ...scale, invert: !scale.invert })} />
       {RULE}
-      <Row
-        role="menuitemradio"
-        checked={!scale.log && mode === "regular"}
-        label="Regular"
-        onClick={() => {
-          setMode("regular");
-          onScale({ ...scale, log: false });
-        }}
-      />
-      <Row
-        role="menuitemradio"
-        checked={!scale.log && mode === "percent"}
-        label="Percent"
-        hint="⌥ P"
-        onClick={() => {
-          setMode("percent");
-          onScale({ ...scale, log: false });
-        }}
-      />
-      <Row
-        role="menuitemradio"
-        checked={!scale.log && mode === "indexed"}
-        label="Indexed to 100"
-        onClick={() => {
-          setMode("indexed");
-          onScale({ ...scale, log: false });
-        }}
-      />
-      <Row role="menuitemradio" checked={scale.log} label="Logarithmic" hint="⌥ L" onClick={() => onScale({ ...scale, log: true })} />
+      <Row role="menuitemradio" checked={scale.mode === "regular"} label="Regular" onClick={() => setMode("regular")} />
+      <Row role="menuitemradio" checked={scale.mode === "percent"} label="Percent" hint="⌥ P" onClick={() => setMode("percent")} />
+      <Row role="menuitemradio" checked={scale.mode === "indexed"} label="Indexed to 100" onClick={() => setMode("indexed")} />
+      <Row role="menuitemradio" checked={scale.mode === "log"} label="Logarithmic" hint="⌥ L" onClick={() => setMode("log")} />
       {RULE}
       <Row label="Move scale to left" />
       {RULE}
@@ -221,7 +214,7 @@ export function ChartScalePanel({
       <Row label="Lines" hint={<ChevronRight size={13} aria-hidden />} />
       <Row role="menuitemcheckbox" checked={ticks.plus} label="Plus button" onClick={() => flip("plus")} />
       {RULE}
-      <Row label="More settings…" icon={<Hexagon size={14} strokeWidth={2} className="text-[#8b938b]" />} />
+      <Row label="More settings…" icon={<Hexagon size={14} strokeWidth={2} className="text-[#8b938b]" />} onClick={onMore} />
     </div>
   );
 }

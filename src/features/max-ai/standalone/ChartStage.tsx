@@ -73,9 +73,9 @@ import { cn } from "../host";
 import { useMaxAi } from "../core/MaxAiProvider";
 import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
-import { CHART_TOOL_MIN_BARS, CHART_TOOLS_FOCUS, ChartTools, useChartTools } from "./ChartTools";
+import { CHART_TOOL_MIN_BARS, CHART_TOOLS_FOCUS, ChartTools, liquidationLayers, setChartToolsExpanded, useChartTools } from "./ChartTools";
 import { ChartFitContext, ChartRowRoomContext } from "./chartRowRoom";
-import { ChartScaleCorner, ChartScalePanel, DEFAULT_CHART_SCALE, type ChartScaleState } from "./ChartScale";
+import { ChartScaleCorner, ChartScalePanel, DEFAULT_CHART_SCALE, chartScaleShortcut, type ChartScaleState } from "./ChartScale";
 import { setLiquidationLabelsPinned, useLiquidationLabelsPinned } from "./liquidationLabelPin";
 import { FillDots, type ChartFill, type ChartOrder, type Rect } from "./FillDots";
 import { LiquidationTools } from "./LiquidationTools";
@@ -161,8 +161,16 @@ export function ChartStage({
   analysisControlsWidth = 0,
   chartTop = 0,
   chartHidden = false,
+  scale: pageScale = 1,
   children,
 }: {
+  /** The factor the caller's whole page is drawn at (Perps: pageScale.ts; 1
+   *  = as designed). The chart is never zoomed — the library reads the
+   *  pointer in the window's own pixels — so this is how it follows the
+   *  page: the corner row and the analysis controls are drawn at this
+   *  factor, or at the fit's where that is smaller, and the chart's own type
+   *  takes it too (MaxChart's `fontScale`). */
+  scale?: number;
   /** With `tools`: false leaves the Max AI detection overlay (OverlayLayer)
    *  off this chart, and its zones out of the price scale, for a caller that
    *  draws its own analysis with `analysisOverlay`. */
@@ -244,6 +252,28 @@ export function ChartStage({
   }, [state]);
   const onScaleAuto = useCallback((auto: boolean) => setScale((s) => (s.auto === auto ? s : { ...s, auto })), []);
   const closeScale = useCallback(() => setScaleOpen(false), []);
+  // "More settings…": this panel gives way to the chart's own settings.
+  const moreSettings = useCallback(() => {
+    setScaleOpen(false);
+    setChartToolsExpanded(true);
+  }, []);
+  // THE SCALE'S SHORTCUTS, the ones its panel shows: Option (Alt) with R, I,
+  // P or L (ChartScale's chartScaleShortcut). Bound while a chart with these
+  // controls is on the page; never while the reader is typing in a field,
+  // and never with Ctrl or Cmd held (those are the browser's).
+  useEffect(() => {
+    if (!tools) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      const at = e.target as HTMLElement | null;
+      if (at && (at.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName))) return;
+      if (chartScaleShortcut(e.code, DEFAULT_CHART_SCALE) === null) return;
+      e.preventDefault();
+      setScale((s) => chartScaleShortcut(e.code, s) ?? s);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [tools]);
   // The corner row's DRAWN width, so the kept-clear corner is what is on
   // screen (a short P&L keeps less clear than a long one, and a row capped by
   // a narrow chart keeps only what it covers). Null until measured: the
@@ -422,9 +452,14 @@ export function ChartStage({
     // of the list MaxChart switches its series on.
     const drawn = toolState.tools.filter((k) => k !== "liquidations" && bars.length >= CHART_TOOL_MIN_BARS[k]);
     const layerOn = toolState.tools.includes("liquidations") && !liquidationsLocked;
-    const clusters = layerOn ? (liquidations?.clusters ?? null) : null;
-    // The pin is drawn only while the layer is on (and there is a layer).
-    const pinShown = !!liquidations && layerOn;
+    // The Liquidations menu's layers (ChartTools' LIQUIDATION_LAYERS): with
+    // every one of them off there is nothing to mount.
+    const liqLayers = liquidationLayers(toolState);
+    const anyLayer = liqLayers.heat || liqLayers.levels || liqLayers.rail;
+    const clusters = layerOn && anyLayer ? (liquidations?.clusters ?? null) : null;
+    // The pin holds the levels' labels on: drawn only while the layer is on
+    // (and there is a layer) and its levels are.
+    const pinShown = !!liquidations && layerOn && liqLayers.levels;
     // The row holds more than the tools trigger: Liquidations, the analysis
     // controls, the caller's extra, or any of them. Its kept-clear corner
     // grows with what it holds.
@@ -432,12 +467,15 @@ export function ChartStage({
     // The row is 8px in and 28px tall: a chart starting at or below 36px is
     // clear of it, and keeps no corner free.
     const cleared = chartTop >= 36;
+    // What the row and the controls are DRAWN at: the caller's page factor
+    // (`scale`), or the fit where the chart is too narrow even for that.
+    const drawK = Math.min(fitK, pageScale);
     // Kept-clear corners are what is drawn: the fit (1 unless the chart is
     // too narrow for the row and the controls side by side) scales both.
     const cornerW = cleared
       ? 0
       : rowW != null
-        ? Math.ceil(rowW * fitK) + 8 + 4
+        ? Math.ceil(rowW * drawK) + 8 + 4
         : (liquidations ? TOOLS_CORNER_WIDE_W : TOOLS_CORNER[0].w) + extra;
     const corner: Rect[] = cleared ? [] : [{ x: 0, y: 0, w: cornerW, h: 40 }];
     // THE ANALYSIS CONTROLS, at the header's far right: 8px in over a header
@@ -449,20 +487,30 @@ export function ChartStage({
     const controlsShown = !!analysisControls;
     const controlsDrawnW = controlsShown ? (controlsW ?? analysisControlsWidth) : 0;
     const controlsInset = cleared ? 8 : ROW_RIGHT_ROOM;
-    const rightCorner = cleared || controlsDrawnW <= 0 ? null : { w: Math.ceil(controlsDrawnW * fitK) + 8 + 4, h: 40 };
+    const rightCorner = cleared || controlsDrawnW <= 0 ? null : { w: Math.ceil(controlsDrawnW * drawK) + 8 + 4, h: 40 };
     // The corner row stops short of the controls (4px of air) as well as of
     // the price scale.
     const rowCap = controlsDrawnW > 0 ? Math.max(ROW_RIGHT_ROOM, controlsInset + controlsDrawnW + 4 + 8) : ROW_RIGHT_ROOM;
+    // On a page drawn smaller the controls take less of the stage than their
+    // laid-out width, and the row, drawn smaller too, may be LAID OUT wider
+    // than the room it is seen in: the cap is worked in drawn pixels and
+    // handed back in the row's own. Only for a caller that scales its page;
+    // without one the cap is what it always was.
+    const rowMaxWidth =
+      pageScale < 1
+        ? `calc((100% - ${controlsDrawnW > 0 ? Math.max(ROW_RIGHT_ROOM, controlsInset + controlsDrawnW * drawK + 4 + 8) : ROW_RIGHT_ROOM}px) / ${drawK})`
+        : `calc(100% - ${rowCap}px)`;
     // What changes the caller's room without the stage resizing: the pin, and
     // the width the cap keeps for the analysis controls (the stand-in until
     // measured, so a measured "nothing" frees the room AND tells the chips).
     // With neither it is the key it always was.
     const roomKey = `${pinShown ? "pin" : ""}${controlsDrawnW > 0 ? `|${controlsDrawnW}` : ""}`;
     // Each drawn smaller from its own corner, so the two meet nowhere.
-    const rowFit = fitK < 1 ? { transform: `scale(${fitK})`, transformOrigin: "left top" } : null;
-    const controlsFit = fitK < 1 ? { transform: `scale(${fitK})`, transformOrigin: "right top" } : null;
+    const rowFit = drawK < 1 ? { transform: `scale(${drawK})`, transformOrigin: "left top" } : null;
+    const controlsFit = drawK < 1 ? { transform: `scale(${drawK})`, transformOrigin: "right top" } : null;
     const chart = (
         <MaxChart
+          fontScale={pageScale}
           bars={bars}
           tools={drawn}
           view={toolState.view}
@@ -474,10 +522,12 @@ export function ChartStage({
           includePrices={detectionOverlay ? zonePrices : undefined}
           onAdapter={setAdapter}
           scaleAuto={scale.auto}
-          scaleLog={scale.log}
+          scaleMode={scale.mode}
+          scaleInvert={scale.invert}
+          scaleCandlesOnly={scale.only}
           onScaleAuto={onScaleAuto}
           corner={<ChartScaleCorner scale={scale} onScale={setScale} open={scaleOpen} onOpen={setScaleOpen} />}
-          cornerPanel={scaleOpen ? <ChartScalePanel scale={scale} onScale={setScale} onClose={closeScale} /> : null}
+          cornerPanel={scaleOpen ? <ChartScalePanel scale={scale} onScale={setScale} onClose={closeScale} onMore={moreSettings} /> : null}
           underlay={
             clusters ? (
               <LiquidationUnderlay
@@ -490,6 +540,7 @@ export function ChartStage({
                 cornerWidth={cornerW}
                 cornerRightWidth={rightCorner?.w ?? 0}
                 grid={liquidations?.grid ?? null}
+                layers={liqLayers}
               />
             ) : null
           }
@@ -521,7 +572,7 @@ export function ChartStage({
             itself when it stands alone, so in the row it is told to stand in
             the flow. The analysis controls sit apart, at the far right. Both
             tell their menus the fit they are drawn at. */}
-        <ChartFitContext.Provider value={fitK}>
+        <ChartFitContext.Provider value={drawK}>
         {liquidations || cornerLead || cornerExtra || analysisControls ? (
           // Capped short of the price scale: on a narrow chart the caller's
           // extra gives way (it is the row's only shrinking item; inside it
@@ -530,7 +581,7 @@ export function ChartStage({
           <div
             ref={rowRef}
             className="absolute left-2 top-2 z-10 flex items-start gap-1"
-            style={{ maxWidth: `calc(100% - ${rowCap}px)`, ...rowFit }}
+            style={{ maxWidth: rowMaxWidth, ...rowFit }}
           >
             <ChartTools barCount={bars.length} className="relative left-0 top-0 z-auto shrink-0" />
             {cornerLead}
@@ -588,6 +639,7 @@ export function ChartStage({
   return (
     <>
       <MaxChart
+        fontScale={pageScale}
         bars={bars}
         indicators={indicators}
         showVolume={!compact}

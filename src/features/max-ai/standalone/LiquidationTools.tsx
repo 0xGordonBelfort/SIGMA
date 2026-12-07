@@ -39,10 +39,13 @@ import { HEAT_GRADIENT, compactUsd, cycleExchange } from "./liquidationChart";
 import {
   CHART_TOOLS_FOCUS,
   CHART_TOOLS_PANEL_CLASS,
+  LIQUIDATION_LAYERS,
   chartToolsPillClass,
   chartToolsRowClass,
   chartToolsTriggerClass,
+  liquidationLayers,
   setChartTool,
+  setLiquidationLayer,
   useChartTools,
 } from "./ChartTools";
 
@@ -115,7 +118,9 @@ export function LiquidationTools({
   perExchange?: boolean;
   className?: string;
 }) {
-  const on = useChartTools().tools.includes("liquidations") && !locked;
+  const toolState = useChartTools();
+  const on = toolState.tools.includes("liquidations") && !locked;
+  const layers = liquidationLayers(toolState);
   const [wanted, setExpanded] = useState(false);
   const expanded = wanted && !locked;
   // Where the open menu sits: inside the chart, whatever its width. It drops
@@ -258,6 +263,64 @@ export function LiquidationTools({
           // row with it.
           style={panelBox ? { left: panelBox.left, width: panelBox.width, maxWidth: panelBox.width } : { width: PANEL_MAX_W }}
         >
+          {/* THE FOUR LAYERS (founder, 2026-12-06), first in the panel, above
+              the exchange row: a switch for each part of the layer, drawn as
+              the tools menu draws its rows. A layer the app has no data for
+              is there, says what it would show, and cannot be switched (it
+              takes no press and reads "Soon"). Each row's bubble says what
+              it does: under the row, inside the menu's width, over whatever
+              is below it, on hover and on keyboard focus. The box on the
+              chip stays the master: off hides every layer and keeps these
+              choices. */}
+          <div
+            role="group"
+            aria-label="Layers"
+            data-liquidation-layers
+            className="mb-0.5 flex flex-col gap-0.5 border-b border-[#232723] pb-1"
+          >
+            {LIQUIDATION_LAYERS.map((l) => {
+              const layerOn = layers[l.key];
+              const hintId = `${groupId}-${l.key}`;
+              return (
+                <div key={l.key} className="group/layer relative">
+                  <button
+                    type="button"
+                    data-liquidation-layer={l.key}
+                    aria-pressed={l.available ? layerOn : undefined}
+                    aria-disabled={l.available ? undefined : true}
+                    aria-describedby={hintId}
+                    onClick={l.available ? () => setLiquidationLayer(l.key, !layerOn) : undefined}
+                    className={cn(
+                      chartToolsRowClass(layerOn),
+                      !l.available && "cursor-default text-[#646c64] hover:bg-transparent hover:text-[#646c64]"
+                    )}
+                  >
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] border-[1.5px]",
+                        layerOn ? "border-[#4ade80] bg-[#4ade80]" : l.available ? "border-[#646c64]" : "border-[#3a403a]"
+                      )}
+                    />
+                    <span className="flex-1 truncate text-left">{l.label}</span>
+                    <span
+                      aria-hidden
+                      className={cn("shrink-0 text-[10px]", layerOn ? "text-[#4ade80]" : l.available ? "text-[#8b938b]" : "text-[#646c64]")}
+                    >
+                      {l.available ? (layerOn ? "On" : "Off") : "Soon"}
+                    </span>
+                  </button>
+                  <span
+                    role="tooltip"
+                    id={hintId}
+                    className="pointer-events-none absolute inset-x-1 top-full z-20 mt-0.5 hidden whitespace-normal rounded-lg border border-[#2c322c] bg-[#1e221e] px-[9px] py-1.5 text-[11px] font-medium leading-[15px] text-[#c9d1c9] shadow-[0_8px_24px_rgba(0,0,0,0.5)] group-focus-within/layer:block group-hover/layer:block"
+                  >
+                    {l.hint}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
           {/* The exchange: the current venue and a small arrow; each press
               steps to the next (Shift+press or ArrowLeft steps back), wrapping
               to All. No list: just cycling (founder, 2026-11-23). It sets

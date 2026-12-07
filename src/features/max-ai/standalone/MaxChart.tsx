@@ -34,9 +34,13 @@
 // transparent, so the grid, the candles and every line are painted over it.
 // The box is measured only while there is something in it.
 //
-// THE PRICE SCALE (`scaleAuto`, `scaleLog`; founder, 2026-12-06): the caller
-// says whether the scale fits the candles in view and whether it is
-// logarithmic, and the library does the rest. A drag on the price axis is the
+// THE PRICE SCALE (`scaleAuto`, `scaleMode`, `scaleInvert`,
+// `scaleCandlesOnly`; founder, 2026-12-06): the caller says whether the scale
+// fits what is in view, how the prices are written and spaced (as they are,
+// in percent or indexed to 100 from the first candle in view, or on a
+// logarithmic scale), whether they run downward, and whether the fit counts
+// the candles alone or the indicator lines over them too; the library does
+// the rest. A drag on the price axis is the
 // library's own way of setting the scale by hand, and it switches the fit off
 // without telling anyone, so after every press, wheel and double-click on the
 // chart the scale's own setting is read back and a change is reported
@@ -78,6 +82,7 @@ import {
 } from "../core/chartLayers";
 import { ema, last as lastDefined, rsi } from "../core/indicators";
 import { CHART_TOOLS, type ChartToolKey, type ChartView } from "./ChartTools";
+import { chartFontSize } from "./chartFont";
 import { chartTickMarkFormatter, chartTimeFormatter } from "./chartTime";
 
 /** The legacy toggle set (EMA 9 / EMA 21 under the chart). Kept as it was for
@@ -114,6 +119,14 @@ const LINE_QUIET = {
 const LEAD_MS = 2000;
 const sameRange = (a: LogicalRange, b: LogicalRange) =>
   Math.abs(a.from - b.from) < 1e-3 && Math.abs(a.to - b.to) < 1e-3;
+
+/** The caller's scale mode as the library's. */
+const SCALE_MODE = {
+  regular: PriceScaleMode.Normal,
+  log: PriceScaleMode.Logarithmic,
+  percent: PriceScaleMode.Percentage,
+  indexed: PriceScaleMode.IndexedTo100,
+} as const;
 
 const paneOptions = (el: HTMLElement) => ({
   width: el.clientWidth || 1,
@@ -162,16 +175,30 @@ export default function MaxChart({
   liveMode = false,
   livePrice,
   scaleAuto = true,
-  scaleLog = false,
+  scaleMode = "regular",
+  scaleInvert = false,
+  scaleCandlesOnly = false,
   onScaleAuto,
   corner,
   cornerPanel,
+  fontScale = 1,
 }: {
+  /** The factor the caller's page is drawn at (ChartStage's `scale`; 1 = as
+   *  designed). The chart is never zoomed, so its own type — the price and
+   *  time scales' labels, the crosshair's — is set to this factor of its
+   *  11px here, no smaller than 8px (chartFont.ts). The scales size themselves
+   *  to their type, so the plot takes what they give up. */
+  fontScale?: number;
   /** The price scale fits the candles in view. False keeps the prices the
    *  reader set. */
   scaleAuto?: boolean;
-  /** The price scale is logarithmic. */
-  scaleLog?: boolean;
+  /** How the prices are written and spaced (ChartScale's ChartScaleMode). */
+  scaleMode?: "regular" | "percent" | "indexed" | "log";
+  /** Prices run downward. */
+  scaleInvert?: boolean;
+  /** The fit counts the candles alone: the indicator lines drawn over them
+   *  (the EMAs) no longer widen it. False is how the chart always fitted. */
+  scaleCandlesOnly?: boolean;
   /** The reader set the scale by hand on the chart itself (a drag on the
    *  price axis switches the fit off; a double-click there switches it on). */
   onScaleAuto?: (auto: boolean) => void;
@@ -980,15 +1007,36 @@ export default function MaxChart({
     priceRef.current?.applyOptions({});
   }, [includeKey]);
 
+  // ── The type's size: the caller's page factor ────────────────────────────
+  // After the charts exist (the effects above), and again whenever the
+  // factor changes or the RSI pane comes or goes: a pane made later starts
+  // at the design size like any other.
+  useEffect(() => {
+    const fontSize = chartFontSize(fontScale);
+    charts.current.main?.applyOptions({ layout: { fontSize } });
+    charts.current.rsi?.applyOptions({ layout: { fontSize } });
+  }, [fontScale, rsiOn]);
+
   // ── The price scale: the caller's setting, and the reader's own hand ─────
   // Declared after the effect above, which fits the scale again: on mount the
   // caller's setting is the one that stands.
   useEffect(() => {
     charts.current.main?.priceScale("right").applyOptions({
       autoScale: scaleAuto,
-      mode: scaleLog ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+      mode: SCALE_MODE[scaleMode],
+      invertScale: scaleInvert,
     });
-  }, [scaleAuto, scaleLog]);
+  }, [scaleAuto, scaleMode, scaleInvert]);
+  // The indicator lines' part in the fit. With `scaleCandlesOnly` each EMA
+  // line tells the scale it has nothing to fit; without it the line's own
+  // values count, as they always did. Declared after the effect that makes
+  // and removes those lines (same `emaKey`), so a line switched on later
+  // takes the setting too.
+  useEffect(() => {
+    for (const s of Object.values(emaRef.current)) {
+      s?.applyOptions({ autoscaleInfoProvider: scaleCandlesOnly ? () => null : undefined });
+    }
+  }, [scaleCandlesOnly, emaKey]);
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;

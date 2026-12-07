@@ -115,6 +115,33 @@ const MIN_OPACITY = 0.14;
 const MAX_OPACITY = 0.34;
 /** The labels' text: neutral, so a label is never read as a candle colour. */
 const LABEL_TEXT = "#c9d1c9";
+
+/** Which parts of the layer are drawn (the Liquidations menu's layers,
+ *  ChartTools' LIQUIDATION_LAYERS): the colour under the candles, what a
+ *  level says (labels, popover, the largest levels' lines), and the bars at
+ *  the plot's right edge. */
+export interface LiquidationLayersShown {
+  heat: boolean;
+  levels: boolean;
+  rail: boolean;
+}
+const EVERY_LAYER: LiquidationLayersShown = Object.freeze({ heat: true, levels: true, rail: true });
+/** THE SIDE BANDS (the perps mockup's rail; founder, 2026-12-06): one bar per
+ *  level at the plot's right edge, beside the price scale, on the middle of
+ *  the level's band and as long as the level is large: RAIL_MIN_W for the
+ *  smallest standing level to RAIL_MAX_W for the largest, linear in the same
+ *  figure the band's colour and label read. RAIL_H thick, or the band's own
+ *  height where the band is thinner: a level is a range of prices here and
+ *  can be a hundred pixels tall, and a bar that tall is a block, not a bar.
+ *  In the band's own colour and denser than its fill, so it reads as a bar
+ *  with the colour on or off. It lies under the candles like the bands, and
+ *  takes no pointer. */
+const RAIL_MIN_W = 14;
+const RAIL_MAX_W = 112;
+const RAIL_H = 10;
+const RAIL_OPACITY = 0.7;
+export const liquidationRailWidth = (heat: number) =>
+  Math.round(RAIL_MIN_W + Math.min(1, Math.max(0, heat)) * (RAIL_MAX_W - RAIL_MIN_W));
 /** A cluster narrower than this on screen is still drawn this thick, centred
  *  on it, or a zoomed-out chart would lose it between two pixel rows. */
 const MIN_BAND_PX = 3;
@@ -303,6 +330,7 @@ export function LiquidationUnderlay({
   cornerWidth = 0,
   cornerRightWidth = 0,
   grid = null,
+  layers = EVERY_LAYER,
 }: {
   adapter: ChartAdapter | null;
   clusters: readonly HeatCluster[] | null;
@@ -325,12 +353,17 @@ export function LiquidationUnderlay({
   /** An outside map's grid on the chart's price axis: drawn as cells across
    *  time in place of the bands' fills. */
   grid?: ChartHeatGrid | null;
+  /** The parts to draw; every one when absent. With the colour off nothing
+   *  is filled (no bands' fills, no cells); with the levels off there are no
+   *  labels, no popover and no lines, and the pointer finds nothing. */
+  layers?: LiquidationLayersShown;
 }) {
+  const { heat: showHeat, levels: showLevels, rail: showRail } = layers;
   const bands = useMemo(() => liquidationBands(clusters), [clusters]);
   // Cells only where the chart can place instants between its bars, and
   // (decided per measuring pass, heatGridFits) only while the grid covers a
   // real width on the chart's timeframe; otherwise the bands are painted.
-  const gridMode = grid !== null && typeof adapter?.timeSpan === "function";
+  const gridMode = showHeat && grid !== null && typeof adapter?.timeSpan === "function";
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // Labels are real buttons in reading order: highest price first, so Tab
   // walks them top to bottom as they lie on the chart.
@@ -359,7 +392,7 @@ export function LiquidationUnderlay({
     setSeen({ range, bands });
     if (open !== null && (seen.range !== range || !bands.some((b) => b.id === open))) setOpen(null);
   }
-  const shown = open === null ? null : (bands.find((b) => b.id === open) ?? null);
+  const shown = open === null || !showLevels ? null : (bands.find((b) => b.id === open) ?? null);
   const openRef = useRef<string | null>(null);
   const placeRef = useRef<(() => void) | null>(null);
   // Pinned: every placed label shows. Read by the measuring pass through a
@@ -397,7 +430,9 @@ export function LiquidationUnderlay({
     const showFills = (on: boolean) => {
       if (fillsShown === on) return;
       fillsShown = on;
-      for (const el of fills) el.style.display = on ? "" : "none";
+      // The fill is the colour's and the edge is the levels': each is shown
+      // only while its own layer is on.
+      for (const el of fills) el.style.display = on && (el.dataset.liquidationFill === "edge" ? showLevels : showHeat) ? "" : "none";
     };
     /** Paints the cells and answers whether it did; false leaves the canvas
      *  clear and the bands painted. */
@@ -720,7 +755,7 @@ export function LiquidationUnderlay({
     // looked up when this effect starts.
     // `unit`: it changes every label's text, and so its width.
     // `grid` / `gridMode`: the cells are painted in this pass.
-  }, [adapter, bands, cornerWidth, cornerRightWidth, pane, unit, grid, gridMode]);
+  }, [adapter, bands, cornerWidth, cornerRightWidth, pane, unit, grid, gridMode, showHeat, showLevels]);
 
   // The popover is placed in the commit that mounts it, beside its label, so
   // it is never seen at the plot's corner first. No frame is started for it.
@@ -781,18 +816,27 @@ export function LiquidationUnderlay({
                 the first measure when a grid may be drawn, so the bands never
                 flash under the cells. */}
             <div
-              data-liquidation-fill
+              data-liquidation-fill="fill"
               className="absolute inset-0"
-              style={{ backgroundColor: color, opacity: b.opacity, display: gridMode ? "none" : undefined }}
+              style={{ backgroundColor: color, opacity: b.opacity, display: gridMode || !showHeat ? "none" : undefined }}
             />
             {/* The edges are their own element: inside the fill they would be
                 dimmed by its opacity, and the largest levels are the ones that
                 must read at a glance. */}
             {b.edged && (
               <div
-                data-liquidation-fill
+                data-liquidation-fill="edge"
                 className="absolute inset-0 border-y"
-                style={{ borderColor: color, opacity: EDGE_OPACITY, display: gridMode ? "none" : undefined }}
+                style={{ borderColor: color, opacity: EDGE_OPACITY, display: gridMode || !showLevels ? "none" : undefined }}
+              />
+            )}
+            {/* The side band: this level's bar at the plot's right edge. Not
+                a fill: it stays when the cells are painted. */}
+            {showRail && (
+              <div
+                data-liquidation-rail
+                className="absolute right-0 top-1/2 max-h-full -translate-y-1/2 rounded-l-[2px]"
+                style={{ width: liquidationRailWidth(b.heat), height: RAIL_H, backgroundColor: color, opacity: RAIL_OPACITY }}
               />
             )}
           </div>
@@ -801,6 +845,7 @@ export function LiquidationUnderlay({
       {/* After the bands: the measuring pass finds band i at children[i]. */}
       {gridMode && <canvas ref={canvasRef} data-liquidation-grid className="absolute left-0 top-0" />}
       {pane &&
+        showLevels &&
         createPortal(
           <>
             {/* z-[4]: over the chart's canvases, under the analysis overlay

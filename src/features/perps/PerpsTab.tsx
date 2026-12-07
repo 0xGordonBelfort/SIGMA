@@ -137,6 +137,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -198,6 +199,7 @@ import { SIGNALS_OPEN_KEY, SignalsCard } from "./SignalsCard";
 import { ACCOUNT_OPEN_KEY, AccountCard } from "./AccountMenu";
 import { ActivityTabs } from "./ActivityTabs";
 import { PairLead } from "./PairLead";
+import { PERPS_SCALE_VAR, PERPS_ZOOM, usePerpsScale } from "./pageScale";
 import { known, signedUsd, usd } from "./PositionCards";
 import { CHART_POSITION_CHIPS_W, ChartPositionChips } from "./ChartPositionChips";
 import { ChartTimeframeBox } from "./ChartTimeframeBox";
@@ -973,6 +975,22 @@ export function PerpsTab({
       setPerpsBaseline(null);
     };
   }, [inRail]);
+  // HOW TALL THE COLUMNS ARE, for the page's scale factor (pageScale.ts): the
+  // pane's own height. The pane is never zoomed and its height is what the
+  // window leaves under the shell's bars and the strip, whatever the factor
+  // is, so the factor cannot feed itself. Null until measured.
+  const [paneH, setPaneH] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return;
+    const measure = () => setPaneH(pane.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    return () => observer.disconnect();
+    // `inRail`: the pane is mounted again when the tab moves its left column
+    // into or out of the rail.
+  }, [inRail]);
   // The viewer's demo switch (never the build flag): the Holders tab's
   // sample table is drawn only while it is on.
   const demo = useDemoMode();
@@ -1254,7 +1272,15 @@ export function PerpsTab({
   const bookCard = (
     <section
       aria-label="Order book"
-      className={cn(COLUMN_CARD, "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-3 py-2 max-lg:h-[340px] max-lg:flex-none")}
+      // THE BOOK HAS A HEIGHT IT NEVER PASSES (founder, 2026-12-07: "Cap the
+      // order book's max height so the profile card, nav toggle, and book
+      // all fit"): 923px, which is every level the feed sends — twenty a
+      // side at their 20px, the 22px spread row between them — under the
+      // card's 101px of head and padding. Up to there it takes the height
+      // that is spare and shows more levels; past it the rows would only be
+      // stretched, so the card stops and what is spare stays under it, over
+      // Create. The profile card over it never gives way to it.
+      className={cn(COLUMN_CARD, "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-3 py-2 max-lg:h-[340px] max-lg:flex-none lg:max-h-[923px]")}
     >
       <OrderBook book={book} coin={coin ?? ""} className="min-h-0 flex-1" />
     </section>
@@ -1274,6 +1300,23 @@ export function PerpsTab({
   const stripName = (
     <PairLead coin={coin} name={pairRow?.name ?? null} logo={pairRow?.logo ?? null} maxLeverage={market?.maxLeverage ?? null} />
   );
+  // THE PAGE'S ONE SCALE FACTOR (pageScale.ts; founder, 2026-12-06: "Dynamic
+  // scaling across the whole perps page"), as the CSS variable the zoomed
+  // blocks read. On the document's root, because the left column is in the
+  // shell's rail and the price strip is the shell's bottom bar; set only
+  // while this tab is mounted, so nothing else in the app ever sees it.
+  const pageK = usePerpsScale(paneH);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (pageK < 1) root.style.setProperty(PERPS_SCALE_VAR, String(pageK));
+    else root.style.removeProperty(PERPS_SCALE_VAR);
+    return () => {
+      root.style.removeProperty(PERPS_SCALE_VAR);
+    };
+  }, [pageK]);
+  // The one factor the strip's row is drawn at, so it is one line at every
+  // width (see the strip): the page's, or less where the row needs less.
+  const stripFit = useStripFit(pageK);
   // The mark and the 24h change are MAINNET's (founder, 2026-11-22),
   // read-only, from the same metaAndAssetCtxs reply as the four cells: no
   // extra request. A coin mainnet does not list or a missing field is "—",
@@ -1409,21 +1452,46 @@ export function PerpsTab({
             depend on what the figures read — a position opening, or a figure
             ticking, must not add or take a line and slide a control under a
             pointer. */}
-        <div className="flex min-w-0 flex-col gap-y-2 lg:h-[33px] lg:flex-row lg:items-center lg:gap-x-6">
-          <div className="flex shrink-0 items-center gap-3.5">
-            {stripName}
-            <div className="flex items-baseline gap-2.5">
-              {stripPrice}
-              {stripChange}
-              {stripLeadTag}
+        {/* ONE LINE, ALWAYS, from `lg` (founder, 2026-12-06: "Keep price,
+            green percentage, dollar change, Oracle, 24h volume, Available,
+            and Position on one single line at all times. As the screen
+            shrinks, scale all five metrics down proportionally in font size
+            and spacing so they still fit on that one line — nothing wraps,
+            nothing stacks, nothing moves to a second row. Everything below
+            the metrics row stays exactly where it is."). The box keeps the
+            strip's 33px whatever the row does. The row inside it is drawn at
+            ONE factor (useStripFit): 1 while the lead and the four cells
+            that never give way fit side by side, and under that the room
+            there is over the room they need, so type, gaps and cells shrink
+            together and the row still ends on the page's edge. */}
+        <div ref={stripFit.boxRef} data-perps-strip className="flex min-w-0 flex-col lg:h-[33px] lg:flex-row lg:items-center">
+          <div
+            data-perps-strip-row
+            // 32px between the 24h change and the first cell, and the cells
+            // packed after it (STRIP_CELLS): the strip reads as ONE group,
+            // lead and figures, at every width (founder, 2026-12-06: "The
+            // gap between Oracle and the green percentage-dollar pair is too
+            // wide. Tighten it to match the spacing between the other
+            // metrics in that row so it reads as one continuous group"). The
+            // figures' own type sits 24 to 51px apart in their 98px tracks.
+            className="flex min-w-0 flex-col gap-y-2 lg:h-[33px] lg:flex-1 lg:flex-row lg:items-center lg:gap-x-8"
+            style={stripFit.style}
+          >
+            <div ref={stripFit.leadRef} className="flex shrink-0 items-center gap-3.5">
+              {stripName}
+              <div className="flex items-baseline gap-2.5">
+                {stripPrice}
+                {stripChange}
+                {stripLeadTag}
+              </div>
             </div>
-          </div>
-          <div className={STRIP_ROOM}>
-            <div className={STRIP_CELLS}>
-              <dl className={MARKET_CELLS}>{marketCells}</dl>
-              <dl className={ACCOUNT_CELLS}>
-                <AccountCells account={testnet.state.account} coin={coin} />
-              </dl>
+            <div className={STRIP_ROOM}>
+              <div className={STRIP_CELLS}>
+                <dl className={MARKET_CELLS}>{marketCells}</dl>
+                <dl className={ACCOUNT_CELLS}>
+                  <AccountCells account={testnet.state.account} coin={coin} />
+                </dl>
+              </div>
             </div>
           </div>
         </div>
@@ -1449,7 +1517,12 @@ export function PerpsTab({
           data-perps-pane
           className={cn(
             "grid min-h-0 flex-1 grid-cols-1 gap-3 max-lg:relative max-lg:overflow-y-auto max-lg:overflow-x-hidden max-lg:[overflow-anchor:none] max-lg:[scrollbar-gutter:stable]",
-            ownLeft ? "lg:grid-cols-[272px_minmax(0,1fr)_328px]" : "lg:grid-cols-[minmax(0,1fr)_328px]"
+            // The side tracks are the page's factor times their design
+            // width (pageScale.ts): the stacks in them are zoomed by it, and
+            // the chart's track takes what they give up.
+            ownLeft
+              ? "lg:grid-cols-[calc(272px*var(--perps-k,1))_minmax(0,1fr)_calc(328px*var(--perps-k,1))]"
+              : "lg:grid-cols-[minmax(0,1fr)_calc(328px*var(--perps-k,1))]"
           )}
         >
           {/* THE TAB'S OWN LEFT COLUMN, where no rail takes it: the rail's
@@ -1465,7 +1538,7 @@ export function PerpsTab({
                 data-perps-column
                 className="relative flex min-w-0 flex-col lg:min-h-0 lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto lg:[overflow-anchor:none] lg:supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]"
               >
-                <div data-perps-stack className="flex min-w-0 flex-col gap-2 lg:w-[272px] lg:flex-[1_0_auto] lg:justify-end">
+                <div data-perps-stack className={cn("flex min-w-0 flex-col gap-2 lg:w-[272px] lg:flex-[1_0_auto] lg:justify-end", PERPS_ZOOM)}>
                   <div ref={setOwnBook} className="flex min-w-0 flex-col lg:min-h-0 lg:flex-[1_1_0px]" />
                   <div ref={setOwnFoot} className="flex min-w-0 shrink-0 flex-col gap-1.5" />
                 </div>
@@ -1595,8 +1668,13 @@ export function PerpsTab({
                     // The funding view is laid over the chart, which stays
                     // mounted under it.
                     chartHidden={chartView === "funding"}
+                    // The chart is never zoomed (pageScale.ts): its type and
+                    // its toolbar row follow the page's factor instead.
+                    scale={pageK}
                   />
-                  {chartView === "funding" && <FundingView coin={coin} frame={fundingFrame} onFrame={setFundingFrame} top={40} />}
+                  {chartView === "funding" && (
+                    <FundingView coin={coin} frame={fundingFrame} onFrame={setFundingFrame} top={40} scale={pageK} />
+                  )}
                 </div>
               </section>
               {/* The selected market's position card follows the live mark
@@ -1679,7 +1757,16 @@ export function PerpsTab({
                   bottom (useHoldPressedStill), so the Account header is
                   still on the baseline and a growing ticket still grows
                   upward. `data-perps-stack` is how that hook finds it. */}
-              <div data-perps-stack className="flex min-w-0 flex-col gap-1.5 max-lg:shrink-0 max-lg:[&>*]:shrink-0 lg:w-[328px] lg:flex-[1_0_auto] lg:justify-end">
+              <div
+                data-perps-stack
+                className={cn(
+                  "flex min-w-0 flex-col gap-1.5 max-lg:shrink-0 max-lg:[&>*]:shrink-0 lg:w-[328px] lg:flex-[1_0_auto] lg:justify-end",
+                  // Drawn at the page's factor (pageScale.ts). The scroller
+                  // around it is not: its scroll offsets and the measured
+                  // boxes the column's hooks compare stay in one space.
+                  PERPS_ZOOM
+                )}
+              >
                 {market ? (
                   // Keyed by market: a switch remounts the ticket (its sending
                   // state and last result line) and the price / liquidation hooks
@@ -1761,16 +1848,14 @@ export function PerpsTab({
 /** The ticket's result line from `lg`, written on the ticket CARD because
  *  the ticket itself is not to change: out of the flow, in the card's own
  *  bottom padding — its top edge on the chips' bottom edge, its one line
- *  exactly as tall as that padding (16px; 12px on a short window, where the
- *  padding is 12px) — so it covers no chip and the card keeps its height.
+ *  exactly as tall as that padding (16px) — so it covers no chip and the
+ *  card keeps its height.
  *  In full while the pointer is on it, on the card's own surface so what it
  *  covers does not show through. */
 const RESULT_LINE_IN_SLOT = [
   "lg:[&>div>p[role=status]]:absolute lg:[&>div>p[role=status]]:inset-x-4 lg:[&>div>p[role=status]]:top-[calc(100%-16px)] lg:[&>div>p[role=status]]:z-20",
   "lg:[&>div>p[role=status]]:!mt-0 lg:[&>div>p[role=status]]:truncate lg:[&>div>p[role=status]]:rounded-sm lg:[&>div>p[role=status]]:bg-[#151815]",
   "lg:[&>div>p[role=status]]:text-[11.5px] lg:[&>div>p[role=status]]:leading-4",
-  "lg:[@media(max-height:860px)]:[&>div>p[role=status]]:inset-x-3 lg:[@media(max-height:860px)]:[&>div>p[role=status]]:top-[calc(100%-12px)]",
-  "lg:[@media(max-height:860px)]:[&>div>p[role=status]]:leading-3",
   "lg:[&>div>p[role=status]:hover]:whitespace-normal",
   "lg:[&>div>p[role=status]:hover]:shadow-[0_0_0_4px_#151815,0_0_0_5px_#232723]",
 ].join(" ");
@@ -1780,14 +1865,16 @@ const RESULT_LINE_IN_SLOT = [
  *  dropped by this room itself — which is what is left after the lead, whose
  *  width follows the market's name and price — and not by the window's. */
 const STRIP_ROOM = "min-w-0 lg:flex-1 lg:[container-type:inline-size]";
-/** From `lg`: one line of 98px cells, 16px apart, PACKED AT THE RIGHT END of
- *  STRIP_ROOM, so the strip ends on the page's edge with the pair beside the
- *  price (the mockup's Round 7; from 2026-11-21 they were equal tracks
- *  across the whole room). The two lists below are `contents` there, so the
+/** From `lg`: one line of 98px cells, 16px apart, PACKED AFTER THE LEAD, at
+ *  the start of STRIP_ROOM, so the price, its change and the figures read as
+ *  one group and whatever room is spare lies after the last cell (founder,
+ *  2026-12-06). They were packed at the room's right end from the mockup's
+ *  Round 7, which left the spare room between the change and Oracle; and
+ *  equal tracks across the whole room from 2026-11-21. The two lists below are `contents` there, so the
  *  cells are this row's own items and a dropped cell takes its place with
  *  it.
  *  Below `lg`: the two lists stacked, as two of the strip's three lines. */
-const STRIP_CELLS = "flex min-w-0 flex-col gap-y-1 lg:flex-row lg:justify-end lg:gap-x-4";
+const STRIP_CELLS = "flex min-w-0 flex-col gap-y-1 lg:flex-row lg:justify-start lg:gap-x-4";
 /** One cell's width from `lg`. Available is money and is never cut: a
  *  six-figure balance is about 90px. The position is the one cell that may
  *  be wider (its own figure), up to twice this, and shortens with an
@@ -1798,6 +1885,64 @@ const STRIP_CELL_W = "lg:w-[98px]";
  *  cell.) */
 const DROP_FIRST = "lg:[@container(max-width:667px)]:hidden";
 const DROP_SECOND = "lg:[@container(max-width:553px)]:hidden";
+/** What the strip's row needs besides its lead: the gap after the lead
+ *  (`lg:gap-x-8`) and the four cells that never give way (4 × 98 + 3 × 16). */
+const STRIP_LEAD_GAP = 32;
+const STRIP_MIN_ROOM = 4 * 98 + 3 * 16;
+/** The smallest the strip's row is drawn (the app-wide scaling rule's floor). */
+const STRIP_FIT_MIN = 0.5;
+
+/** THE STRIP'S FIT (founder, 2026-12-06): the one factor the strip's row is
+ *  drawn at, so that the price, its 24h change and the four cells that never
+ *  give way are one line at every width — the app-wide rule, the same design
+ *  smaller, never a re-flow (as TradeViewV2's `useFitZoom`). 1 while they fit
+ *  side by side; under that, the room there is over the room they need, and
+ *  the row keeps the width it needs and is zoomed by that factor (CSS zoom
+ *  scales the layout box too, so nothing spills). Open interest and Funding
+ *  still come and go with the cells' room, which only grows past the four
+ *  cells once the factor is back at 1.
+ *  `boxRef` goes on the strip's box, which is never zoomed: its width is the
+ *  room there is. `leadRef` goes on the lead, whose own width follows the
+ *  market's name and price. Both are LAYOUT widths (client / offset), which
+ *  the zoom does not change, so the fit cannot feed itself. Under `lg` the
+ *  strip is three lines and is never scaled.
+ *  THE PAGE'S FACTOR (`pageK`, pageScale.ts) comes first: on a window under
+ *  the design width the strip is drawn at it like everything else, and this
+ *  fit only takes over where the row would still not fit. */
+function useStripFit(pageK: number) {
+  // Callback refs held in state: the observer must follow the elements.
+  const [box, boxRef] = useState<HTMLDivElement | null>(null);
+  const [lead, leadRef] = useState<HTMLDivElement | null>(null);
+  const [fit, setFit] = useState<{ k: number; room: number }>({ k: 1, room: 0 });
+  useLayoutEffect(() => {
+    if (!box || !lead) return;
+    const wide = window.matchMedia("(min-width: 1024px)");
+    const measure = () => {
+      const room = box.clientWidth;
+      const need = lead.offsetWidth + STRIP_LEAD_GAP + STRIP_MIN_ROOM;
+      const k =
+        wide.matches && room > 0 && need > room ? Math.max(STRIP_FIT_MIN, Math.floor((room / need) * 1000) / 1000) : 1;
+      setFit((f) => (f.k === k && f.room === room ? f : { k, room }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    observer.observe(lead);
+    wide.addEventListener("change", measure);
+    return () => {
+      observer.disconnect();
+      wide.removeEventListener("change", measure);
+    };
+  }, [box, lead]);
+  // The page's own factor (pageScale.ts), or less where the row needs less
+  // to fit. The row is laid out as wide as the room is at that factor: with
+  // the page's factor alone that is more than the row needs, and the cells
+  // take the rest as they would on a wider window.
+  const z = Math.min(fit.k, pageK);
+  const style: CSSProperties | undefined = z < 1 && fit.room > 0 ? { flex: "none", width: fit.room / z, zoom: z } : undefined;
+  return { boxRef, leadRef, style };
+}
+
 /** The strip's market figures. Below `lg`: one line that scrolls sideways
  *  inside itself when it is too long; the scrollbar is not drawn, so it
  *  cannot add height. The gap is a step tight so the four fit a 390px screen
@@ -2243,15 +2388,24 @@ function TicketStack({
     // `data-settling` (useHoldPressedStill): for the moment after the
     // Account card was closed with the column scrolled, the card takes no
     // pointer input, so a second press cannot land on it as it slides back.
-    // 16px of padding (the mockup's Round 6); 12px on a short window, with
-    // the ticket's own tighter rhythm (PerpsTicket.tsx).
+    // 16px of padding (the mockup's Round 6), at every window size.
+    // NEVER CRUSHED (founder, 2026-12-07: "the order ticket is compressed
+    // against the bottom edge. Give it a fixed minimum height so it doesn't
+    // get crushed when the viewport scales"): from `lg` the card is never
+    // under the 350px a Market ticket is designed at, and it never shrinks.
+    // Until the page scaled by height (pageScale.ts) a window 860px tall or
+    // less also put the card on 12px of padding and the ticket's groups 8px
+    // apart, so that nothing was cut off at 1280 × 720. The scale now keeps
+    // the column as tall as the design needs at every window, and with both
+    // the ticket was drawn smaller AND tighter on most laptops: that
+    // tightening is gone.
     <section
       key="ticket"
       data-ticket-card
       aria-label="Order ticket"
       className={cn(
         COLUMN_CARD,
-        "min-w-0 p-4 lg:relative lg:shrink-0 lg:[@media(max-height:860px)]:p-3 lg:[[data-settling]_&]:pointer-events-none",
+        "min-w-0 p-4 lg:relative lg:min-h-[350px] lg:shrink-0 lg:[[data-settling]_&]:pointer-events-none",
         RESULT_LINE_IN_SLOT
       )}
     >

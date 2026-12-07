@@ -29,6 +29,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CrosshairMode, LineStyle, createChart, type IChartApi, type ISeriesApi, type UTCTimestamp } from "lightweight-charts";
 import { cn } from "@/features/max-ai/host";
+import { chartFontSize } from "@/features/max-ai/standalone/chartFont";
 import { COLOR } from "@/features/max-ai/tokens";
 import { CHART_TOOLS_FOCUS } from "@/features/max-ai/standalone/ChartTools";
 import { chartTickMarkFormatter, chartTimeFormatter } from "@/features/max-ai/standalone/chartTime";
@@ -76,7 +77,12 @@ export function FundingView({
   frame,
   onFrame,
   top = 0,
+  scale = 1,
 }: {
+  /** The factor the page is drawn at (pageScale.ts; 1 = as designed). The
+   *  view is in the chart's stage, which is never zoomed, so its own type
+   *  and its row of buttons take the factor here. */
+  scale?: number;
   /** The market on screen. */
   coin: string | null;
   frame: FundingFrame;
@@ -161,6 +167,11 @@ export function FundingView({
     };
   }, []);
 
+  // The type's size: the page's factor (chartFont.ts).
+  useEffect(() => {
+    chartRef.current?.applyOptions({ layout: { fontSize: chartFontSize(scale) } });
+  }, [scale]);
+
   // The line: the timeframe's periods, all of them in view.
   const dataKey = `${coin}:${frame}:${periods.length}:${periods[0]?.time ?? 0}:${periods[periods.length - 1]?.time ?? 0}:${periods[periods.length - 1]?.rate ?? 0}`;
   const fitKey = `${coin}:${frame}`;
@@ -188,7 +199,10 @@ export function FundingView({
   return (
     <div data-funding-view={frame} className="absolute inset-x-0 bottom-0 bg-[#151815]" style={{ top }}>
       <div ref={wrapRef} role="img" aria-label={`${coin ?? "Market"}, funding rate, ${frame} periods`} className="absolute inset-0" />
-      <div className="pointer-events-none absolute left-2 top-0 z-10 flex items-center gap-2.5">
+      <div
+        className="pointer-events-none absolute left-2 top-0 z-10 flex items-center gap-2.5"
+        style={scale < 1 ? { zoom: scale } : undefined}
+      >
         <div role="group" aria-label="Funding timeframe" className={cn(GROUP, "pointer-events-auto")}>
           {FUNDING_FRAMES.map((f) => (
             <button key={f} type="button" aria-pressed={f === frame} onClick={() => onFrame(f)} className={pill(f === frame)}>
