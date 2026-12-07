@@ -179,6 +179,7 @@ import {
 } from "@/features/max-ai/confidence/timeframes";
 import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets, usePerpUniverse } from "./hooks";
 import { MarketList, type ListMarket } from "./MarketList";
+import { MARKET_BLOCK_MAX_CSS } from "./marketRows";
 import { tickerOf } from "./marketNames";
 import { OrderBook } from "./OrderBook";
 import {
@@ -1386,12 +1387,22 @@ export function PerpsTab({
     </>
   );
   // THE MARKET SEARCH AND LIST, at the top of the right-hand column (the
-  // mockup's Rounds 9 and 13; the list was the rail's from 2026-11-21). It is
-  // that column's ONE flexible block: it takes the height the ticket and the
-  // Account card leave, and a ticket that gets taller (Limit, a take profit,
-  // a stop loss) grows UPWARD into it. Under `lg` it has a fixed height.
+  // mockup's Rounds 9 and 13; the list was the rail's from 2026-11-21). It
+  // has FIRST CALL on the height the ticket and the Account card leave, up
+  // to MARKET_BLOCK_MAX_CSS: its four rows at their most, 60px on screen
+  // (marketRows.ts).
+  // Past that the height is the ticket's (ticketCard, below). The flex
+  // factor is what gives it first call: next to the ticket's 1 it takes all
+  // but a hundred-thousandth of the spare height until it stops at its most.
+  // A ticket that gets taller (Limit, a take profit, a stop loss) takes its
+  // own spare height first and then grows UPWARD into this block. Under
+  // `lg` it has a fixed height, under that most.
   const marketPanel = (
-    <div key="markets" className="flex min-w-0 flex-col max-lg:h-[280px] lg:min-h-0 lg:flex-[1_1_0px] lg:overflow-hidden">
+    <div
+      key="markets"
+      className="flex min-w-0 flex-col max-lg:h-[280px] lg:min-h-0 lg:flex-[100000_1_0px] lg:overflow-hidden"
+      style={{ maxHeight: MARKET_BLOCK_MAX_CSS }}
+    >
       {marketsState === "error" ? (
         <div className={cn(COLUMN_CARD, "p-3")}>
           <p className="text-[12px] font-semibold">Couldn&apos;t reach the test network.</p>
@@ -1844,6 +1855,20 @@ export function PerpsTab({
     </MaxAiProvider>
   );
 }
+
+/** How the ticket lies in a card taller than it, from `lg` (written on the
+ *  ticket CARD, like the result line below, because the ticket itself is not
+ *  to change): the ticket fills the card, its groups keep their places and
+ *  their 16px from the top down, and the two things that send, the action
+ *  button and the chips under it, lie on the card's foot. So the height that
+ *  is spare is ONE band above the action button: where a take profit and a
+ *  stop loss open, without moving the button. With nothing spare the band
+ *  is the 16px every group has (the wrapper's own padding stands in for the
+ *  margin it gives up). */
+const TICKET_FILLS_CARD = [
+  "lg:[&>div]:flex lg:[&>div]:min-h-0 lg:[&>div]:flex-1 lg:[&>div]:flex-col",
+  "lg:[&>div>[data-senders]]:mt-auto lg:[&>div>[data-senders]]:pt-4",
+].join(" ");
 
 /** The ticket's result line from `lg`, written on the ticket CARD because
  *  the ticket itself is not to change: out of the flow, in the card's own
@@ -2399,13 +2424,21 @@ function TicketStack({
     // the column as tall as the design needs at every window, and with both
     // the ticket was drawn smaller AND tighter on most laptops: that
     // tightening is gone.
+    // IT TAKES THE HEIGHT THAT IS SPARE (founder, 2026-12-07, of a tall
+    // window where the list had filled the column with rows: "order ticket
+    // crushed at the bottom, eight token rows instead of four"): once the
+    // market block is at its most (four rows of 60px on screen) the card
+    // grows, so on
+    // a tall window it is the ticket that gets the room and never the list
+    // (TICKET_FILLS_CARD says how its groups lie in it).
     <section
       key="ticket"
       data-ticket-card
       aria-label="Order ticket"
       className={cn(
         COLUMN_CARD,
-        "min-w-0 p-4 lg:relative lg:min-h-[350px] lg:shrink-0 lg:[[data-settling]_&]:pointer-events-none",
+        "min-w-0 p-4 lg:relative lg:flex lg:min-h-[350px] lg:flex-[1_0_auto] lg:flex-col lg:[[data-settling]_&]:pointer-events-none",
+        TICKET_FILLS_CARD,
         RESULT_LINE_IN_SLOT
       )}
     >

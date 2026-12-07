@@ -232,8 +232,9 @@ export const SIGMA_DEX_NAV = {
 // component). Module-level so the subscribe identity is stable across renders
 // — an inline closure would resubscribe the MediaQueryList every render.
 const NAV_WIDE_QUERY = "(min-width: 1441px)";
-/** The rail's two switches on Perps, one look: "Navigation" at the foot of
- *  the Perps page's left column, "Order book" at the foot of the nav. */
+/** The rail's two switches on Perps, one look: "Navigation" at the top
+ *  right of the Perps page's left column, "Order book" at the foot of the
+ *  nav (whose top right corner is its own collapse button's). */
 const RAIL_SWITCH =
   "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 text-[12px] font-semibold text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95";
 function subscribeNavWide(onChange: () => void) {
@@ -579,8 +580,10 @@ export function LeftSidebar({
   // THE PROFILE CARD: the picture, the name with its badges, the handle and
   // the two counts, as one link to the profile. Drawn at the top of the
   // Sigma nav and, the same card, at the top of the Perps page's left column
-  // (`collapsed` is the nav's icon-only rail: the picture alone).
-  const identityTile = (collapsed: boolean) => (
+  // (`collapsed` is the nav's icon-only rail: the picture alone; `beside`
+  // keeps the name's line clear of the Navigation button, which the Perps
+  // column draws in the card's top right corner).
+  const identityTile = (collapsed: boolean, beside = false) => (
     <Link
       href={`/profile/${username}`}
       title={collapsed ? `@${username}` : undefined}
@@ -597,7 +600,7 @@ export function LeftSidebar({
       />
       {!collapsed && (
       <div className="min-w-0">
-        <div className="flex items-center gap-1 text-[15px] font-extrabold text-white">
+        <div className={cn("flex items-center gap-1 text-[15px] font-extrabold text-white", beside && "pr-[100px]")}>
           <span className="truncate">
             {displayName ?? `@${username}`}
           </span>
@@ -694,7 +697,8 @@ export function LeftSidebar({
       {perpsColumn ? (
         // THE PERPS PAGE'S LEFT COLUMN (the perps mockup, Rounds 2 to 9;
         // built 2026-12-06 — it was the market list from 2026-11-29). Top to
-        // bottom: the Navigation button; the order book, which takes the
+        // bottom: the profile card with the Navigation button in its top
+        // right corner; the order book, which takes the
         // height that is spare; the Sigma nav footer's Create button and
         // rank bar, floating in the rail with no bubble around them, each
         // exactly as on the nav; the Confidence card; the Max AI Signals
@@ -711,31 +715,7 @@ export function LeftSidebar({
         // thin bar that shows while the column can scroll is drawn in the
         // cards' own right margin and narrows nothing. The frame around the
         // scroller does not scroll: the tab puts the seam's arrow in it.
-        <div className="relative flex min-h-0 flex-1 flex-col" style={{ paddingBottom: perps.baseline ?? 40 }}>
-        {/* THE NAVIGATION BUTTON, at the foot of the column (founder,
-            2026-12-06: "Keep the nav toggle button at the bottom of that
-            column so users can flip back to the full left-side
-            navigation"; it was the column's first row until the profile
-            card took the top). It lies in the strip under the page's
-            baseline, which the column's cards never reach, so nothing in
-            the column gives it room and it does not scroll with the
-            column. Drawn at the page's factor like the column. */}
-        <div
-          data-perps-rail-foot
-          className="absolute inset-x-0 bottom-0 flex items-center justify-end px-2"
-          style={{ height: perps.baseline ?? 40 }}
-        >
-          <button
-            type="button"
-            onClick={toggleNavPinned}
-            aria-label="Navigation"
-            title="Navigation"
-            className={cn(RAIL_SWITCH, "[zoom:var(--perps-k,1)]")}
-          >
-            <ArrowLeft size={14} />
-            <span>Navigation</span>
-          </button>
-        </div>
+        <div className="flex min-h-0 flex-1 flex-col" style={{ paddingBottom: perps.baseline ?? 40 }}>
         <div ref={setPerpsFrameTarget} data-perps-rail-frame className="relative flex min-h-0 flex-1 flex-col">
           <div
             data-perps-column
@@ -758,9 +738,28 @@ export function LeftSidebar({
                   the Sigma nav — it sat 6px under the window's edge, with
                   the book starting 6px below it. It never shrinks: the book
                   is what gives way, and the book has a height it never
-                  passes (PerpsTab's bookCard). */}
-              <div data-perps-identity className="shrink-0 px-2 pb-1 pt-2.5">
-                {identityTile(false)}
+                  passes (PerpsTab's bookCard).
+                  THE NAVIGATION BUTTON IS IN THE COLUMN'S TOP RIGHT CORNER,
+                  where the mockup has it (Round 9: 101 x 28 at 181, 6) and
+                  where the nav has its own collapse button (founder,
+                  2026-12-07: "Navigation button top right of the left
+                  panel"). It shares the card's row: the card's picture and
+                  counts are clear of it, and the name's line stops short of
+                  it (`beside`). For a few hours on 2026-12-06 it lay at the
+                  column's foot, under the baseline. It scrolls with the
+                  column and is drawn at the page's factor with it. */}
+              <div data-perps-identity className="relative shrink-0 px-2 pb-1 pt-2.5">
+                {identityTile(false, true)}
+                <button
+                  type="button"
+                  onClick={toggleNavPinned}
+                  aria-label="Navigation"
+                  title="Navigation"
+                  className={cn(RAIL_SWITCH, "absolute -right-0.5 top-0 z-10")}
+                >
+                  <ArrowLeft size={14} />
+                  <span>Navigation</span>
+                </button>
               </div>
               <div ref={setPerpsBookTarget} className="mt-1.5 flex min-h-0 flex-1 flex-col" />
               {/* Create's own wrapper carries 4px above and below the button,
@@ -1108,8 +1107,9 @@ export function LeftSidebar({
         {/* THE WAY BACK TO THE ORDER BOOK, on Perps only (founder,
             2026-12-06: "Add a matching toggle to return to the order book
             view from the nav"): the Navigation button's own pill, at the
-            foot of the nav as that one is at the foot of the column. It
-            replaces the round arrow that sat at the nav's top left. */}
+            foot of the nav, since the nav's top right corner is its
+            collapse button's. It replaces the round arrow that sat at the
+            nav's top left. */}
         {perpsNav && (
           <div className="mb-2 flex justify-end">
             <button
