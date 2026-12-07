@@ -88,10 +88,18 @@ export function withMockPosition(state: TestnetState, coin: string): TestnetStat
  *  source itself in a production build. */
 export function withMockSource(source: PerpsSource, coin: string | null): PerpsSource {
   if (process.env.NODE_ENV === "production" || !coin) return source;
-  const refuse = async () => MOCK_REFUSAL;
+  return refusingSource({ ...source, state: withMockPosition(source.state, coin) }, MOCK_REFUSAL);
+}
+
+/** The source with EVERY send answered by `refusal`, and no network call made
+ *  for any of them. Shared by the two dev-only mock doors (this file's and
+ *  devMockFill.ts), so neither can leave a send open. The source itself in a
+ *  production build. */
+export function refusingSource(source: PerpsSource, refusal: PerpsReply & { unknown?: boolean }): PerpsSource {
+  if (process.env.NODE_ENV === "production") return source;
+  const refuse = async () => refusal;
   return {
     ...source,
-    state: withMockPosition(source.state, coin),
     place: refuse,
     closeAll: refuse,
     close: refuse,

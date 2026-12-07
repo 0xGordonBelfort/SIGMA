@@ -148,6 +148,13 @@ export interface HeartReward {
   /* "none": a PURCHASE reward (bolt buys, diamond buys, vault wins) — the
      explosion and both diamond flights run, but no ♥/★ floats up: a heart
      over a buy would claim an action the user did not take. */
+  /** The reward this animation stands for is NOT recorded anywhere: the
+   *  explosion and the flights run, and nothing is claimed. No "+N" pops at
+   *  a counter and `bonus` is left alone, so the footer's total stays the
+   *  recorded one. Absent → credited, as for every caller before it. (A
+   *  perps fill on the test network, until the founder decides what one
+   *  earns: features/perps/FillDiamondFx.tsx.) */
+  uncredited?: boolean;
 }
 
 const DiamondRewardsCtx = createContext<DiamondRewardsValue | null>(null);
@@ -349,6 +356,8 @@ export function DiamondRewardsProvider({
   const rewardFromHeart = useCallback(
     (reward: HeartReward) => {
       const amount = reward.amount ?? 1;
+      // Whether a figure may be shown for it (see HeartReward.uncredited).
+      const credited = reward.uncredited !== true;
       // THE POINT OF ACTION. The floating glyph, the burst and BOTH flying
       // diamonds all originate at the ♥/★ the user actually tapped — nothing
       // spawns at the ◆ pill any more, which is now a DESTINATION.
@@ -396,7 +405,7 @@ export function DiamondRewardsProvider({
         const diamondTo = center(reward.diamondRect);
         spawn(heartFrom, diamondTo, amount, 0);
         const arriveDiamond = amount * FLY_STAGGER + FLY_DURATION;
-        window.setTimeout(() => {
+        if (credited) window.setTimeout(() => {
           seq.current += 1;
           const popId = `pc${seq.current}`;
           setPops((p) => [
@@ -427,7 +436,7 @@ export function DiamondRewardsProvider({
         const to = center(cRect);
         spawn(heartFrom, to, amount, 60);
         const arrive = 60 + amount * FLY_STAGGER + FLY_DURATION;
-        window.setTimeout(() => {
+        if (credited) window.setTimeout(() => {
           setBonus((b) => b + amount);
           seq.current += 1;
           const popId = `p${seq.current}`;
@@ -440,7 +449,7 @@ export function DiamondRewardsProvider({
             2400
           );
         }, arrive);
-      } else {
+      } else if (credited) {
         // No registered counter (e.g. the footer isn't mounted on this
         // surface) — still credit the balance so the tap isn't lost.
         window.setTimeout(() => setBonus((b) => b + amount), 300);

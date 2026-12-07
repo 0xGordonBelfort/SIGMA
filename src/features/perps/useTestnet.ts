@@ -82,6 +82,13 @@ export interface TestnetAccount {
     size: number;
     at: number;
     builderFee: number | null;
+    /** The venue's id of this one trade, its order's id, the venue's wording
+     *  of the direction and the position's signed size before it. Absent from
+     *  a state built before the account read carried them (fillEvents.ts). */
+    tid?: number;
+    oid?: number;
+    dir?: string;
+    startPosition?: number;
   }[];
   agentApproved: boolean;
   builderFeeApproved: number;

@@ -221,6 +221,8 @@ import { readQuickBuy } from "./QuickBuy";
 import { useLivePrice, type LivePriceFeed } from "./useLivePrice";
 import { type Testnet, type TestnetAccount } from "./useTestnet";
 import { useActivePerps } from "./useActivePerps";
+import { FillDiamondFx } from "./FillDiamondFx";
+import { PostTradePrompt } from "./PostTradePrompt";
 
 const COIN_KEY = "sigma:perps:coin";
 /** The timeframe box's menu: the venue's candle intervals, then LIVE. LIVE
@@ -1603,6 +1605,13 @@ export function PerpsTab({
           tab's own). Built above, outside <LiveFeed>, so a price tick does
           not re-render it. */}
       {leftSlots.book && createPortal(bookCard, leftSlots.book)}
+      {/* ON A FILL the venue reports for the account (founder, 2026-12-07):
+          the app's diamond animation into the rank bar, and the post-trade
+          prompt. Two readers of the same fills that share nothing, so each
+          fires whether or not the other does. Outside <LiveFeed>: neither
+          reads the price. */}
+      <FillDiamondFx account={testnet.state.account} />
+      <PostTradePrompt account={testnet.state.account} />
       {/* The top strip's P&L, the chart and the right-hand column are
           the readers of the live price, so the one <LiveFeed> wraps the tab's
           body and only what is written inline below re-renders when it

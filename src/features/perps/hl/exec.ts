@@ -1065,6 +1065,13 @@ export function mapAccount(
       size: Number(f.sz),
       at: f.time,
       builderFee: "builderFee" in f && f.builderFee != null ? Number(f.builderFee) : null,
+      // The venue's own identity of the row and what it did (read-only, for
+      // fillEvents.ts): the trade's id, its order's id, the venue's wording
+      // of the direction, and the position's signed size before it.
+      tid: f.tid,
+      oid: f.oid,
+      dir: f.dir,
+      startPosition: Number(f.startPosition),
     })),
     agentApproved: (agents?.length ?? 0) > 0,
     builderFeeApproved: Number(maxFee),
