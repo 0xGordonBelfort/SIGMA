@@ -182,6 +182,7 @@ import { useBook, useCandles, useMainnetMarketContext, usePerpMarkets, usePerpUn
 import { MarketList, type ListMarket } from "./MarketList";
 import { demoTraderClusters } from "./traderClustersDemo";
 import { ChartLegendStrip, type FundingReadout } from "./ChartLegendStrip";
+import { ChartFailureNote } from "./ChartFailureNote";
 import type { ChartTraderClusters, TraderCluster } from "@/features/max-ai/standalone/traderClusters";
 import { placeTraderClusters } from "./traderClusterData";
 import { useTraderClusters } from "./useTraderClusters";
@@ -1097,7 +1098,7 @@ export function PerpsTab({
   // The test network's market list: the rail, the chart's market and the
   // ticket's size rules. The strip's figures are NOT read from it (mainnet's,
   // see stripPrice), so its staleness has no tag on the strip.
-  const { markets, state: marketsState, retry: retryMarkets } = usePerpMarkets();
+  const { markets, state: marketsState, retry: retryMarkets, failure: marketsFailure } = usePerpMarkets();
   // The market LIST is mainnet's whole universe: every venue, the stocks,
   // indexes, commodities and currencies included (founder, 2026-11-24). A
   // market the test network also lists trades there, as before; any other is
@@ -1317,7 +1318,7 @@ export function PerpsTab({
     const sample = demoTraderClusters(demo, clusterAnchor && clusterAnchor.coin === coin ? clusterAnchor.px : null);
     return sample.length > 0 ? { clusters: sample, sample: true } : null;
   }, [demo, coin, clusterAnchor, placedClusters]);
-  const { bars, state: candleState, retry: retryCandles } = useCandles(coin, interval, CHART_BARS);
+  const { bars, state: candleState, retry: retryCandles, failure: candleFailure } = useCandles(coin, interval, CHART_BARS);
   const book = useBook(coin);
   // The live price is NOT read in this body: it ticks up to ten times a
   // second, and a hook here would re-render the whole tab (market list,
@@ -1395,6 +1396,10 @@ export function PerpsTab({
           ? "empty"
           : "ready";
   const status: MaxAiStatus = chartState;
+  // WHY the chart is in its error state, for its card (ChartFailureNote):
+  // the market list's first load where that is what failed, else the
+  // candles'. The reads keep and log their own reasons (hooks.ts).
+  const chartFailure = marketsState === "error" ? marketsFailure : candleState === "error" ? candleFailure : null;
   const retry = useCallback(() => {
     retryMarkets();
     retryCandles();
@@ -1785,6 +1790,8 @@ export function PerpsTab({
                     state={chartState}
                     tools
                     onRetry={retry}
+                    // The error card says which read failed and how.
+                    errorDetail={chartFailure ? <ChartFailureNote failure={chartFailure} /> : null}
                     liveMode={liveMode}
                     livePrice={live.price.mid ?? live.price.mark}
                     fills={chartFills}

@@ -20,6 +20,15 @@ import {
 import { subscribe } from "./hl/ws";
 import { noteTestnetCoins } from "./hl/readNetwork";
 import type { UniverseMarket } from "./hl/universe";
+import { classifyReadError, type ReadFailure } from "./readFailure";
+
+/** A failed read, written to the console with everything known about it
+ *  (founder, 2026-12-07: the chart's error state must log "the actual
+ *  failure reason ... so we can see what's dying"). One line for each failed
+ *  try; the chart panel prints the same failure (readFailure.ts). */
+function logReadFailure(failure: ReadFailure, err: unknown) {
+  console.error("[perps chart] read failed", { ...failure, at: new Date(failure.at).toISOString() }, err);
+}
 
 export type LoadState = "loading" | "ready" | "error";
 
@@ -56,10 +65,14 @@ export function usePerpMarkets(pollMs = 5000) {
   // the strip's figures are the last good ones in that case, and it says so.
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
+  // Why the FIRST load failed (the only failure that is an error state):
+  // what the chart panel prints. Null once a load has landed.
+  const [failure, setFailure] = useState<ReadFailure | null>(null);
   useEffect(() => {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let first = true;
+    let tries = 0;
     const load = async () => {
       try {
         const m = await fetchMarkets(ctl.signal);
@@ -71,16 +84,28 @@ export function usePerpMarkets(pollMs = 5000) {
         const at = Date.now();
         setFetchedAt(at);
         setFailed(false);
+        setFailure(null);
+        tries = 0;
+        first = false;
         publishContextRead({ fetchedAt: at, failed: false });
-      } catch {
+      } catch (err) {
         if (ctl.signal.aborted) return;
         setFailed(true);
         publishContextRead({ fetchedAt: contextRead.fetchedAt, failed: true });
         // A failed refresh keeps the last good list; only a failed FIRST load
-        // is an error state.
-        if (first) setState("error");
+        // is an error state, and it stays one, with its reason kept current,
+        // until a load lands (the poll below keeps trying).
+        if (first) {
+          tries += 1;
+          const why: ReadFailure = { what: "markets", ...classifyReadError(err), market: null, at: Date.now(), tries };
+          // The poll tries every few seconds: the first three failures are
+          // logged, then one a minute, so a long outage is on record without
+          // burying the console.
+          if (tries <= 3 || tries % 12 === 0) logReadFailure(why, err);
+          setFailure(why);
+          setState("error");
+        }
       }
-      first = false;
       if (!ctl.signal.aborted) timer = setTimeout(load, pollMs);
     };
     load();
@@ -94,9 +119,10 @@ export function usePerpMarkets(pollMs = 5000) {
   }, [pollMs, nonce]);
   const retry = useCallback(() => {
     setState("loading");
+    setFailure(null);
     setNonce((n) => n + 1);
   }, []);
-  return { markets, state, retry, fetchedAt, failed };
+  return { markets, state, retry, fetchedAt, failed, failure };
 }
 
 /** True when the market context on screen is not current: the latest
@@ -307,6 +333,9 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
   // that render would pair the new market with the previous one's candles.
   const [tag, setTag] = useState<string | null>(null);
   const [state, setState] = useState<LoadState>("loading");
+  // Why the read is failing, from the first failed try: what the chart panel
+  // prints once the feed reports "error". Null while it works.
+  const [failure, setFailure] = useState<ReadFailure | null>(null);
   // Bumped by the caller's Retry: a fresh read with a fresh retry budget.
   const [nonce, setNonce] = useState(0);
   const want = coin ? `${coin}:${interval}` : null;
@@ -324,13 +353,17 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
     let off = () => {};
     let quick = CANDLE_RETRIES;
     let slow = 0;
+    let tries = 0;
     setState("loading");
     setBars([]);
     setTag(key);
+    setFailure(null);
     const attempt = () => {
       fetchCandles(coin, interval, count, ctl.signal)
         .then((snapshot) => {
           if (ctl.signal.aborted) return;
+          tries = 0;
+          setFailure(null);
           setBars(snapshot);
           setState("ready");
           off = subscribe({ type: "candle", coin, interval }, (data) => {
@@ -344,8 +377,14 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
             });
           });
         })
-        .catch(() => {
+        .catch((err) => {
           if (ctl.signal.aborted) return;
+          // Every failed try is kept and logged, the quick ones too: when
+          // the feed does report "error", the reason and the count are there.
+          tries += 1;
+          const why: ReadFailure = { what: "candles", ...classifyReadError(err), market: `${coin}, ${interval}`, at: Date.now(), tries };
+          logReadFailure(why, err);
+          setFailure(why);
           if (quick > 0) {
             quick -= 1;
             timer = setTimeout(attempt, CANDLE_RETRY_MS);
@@ -367,7 +406,13 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
   // A switched-off feed is never current: it returns no candles and
   // "loading", never the last activation's candles as if they were live.
   const current = want !== null && tag === want;
-  return { bars: current ? bars : EMPTY_BARS, state: current ? state : ("loading" as LoadState), retry };
+  return {
+    bars: current ? bars : EMPTY_BARS,
+    state: current ? state : ("loading" as LoadState),
+    retry,
+    /** Why the read is failing; only while the feed reports "error". */
+    failure: current && state === "error" ? failure : null,
+  };
 }
 
 export function useBook(coin: string | null) {
