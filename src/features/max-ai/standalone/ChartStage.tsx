@@ -73,9 +73,9 @@ import { cn } from "../host";
 import { useMaxAi } from "../core/MaxAiProvider";
 import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
-import { CHART_TOOL_MIN_BARS, CHART_TOOLS_FOCUS, ChartTools, liquidationLayers, useChartTools } from "./ChartTools";
+import { CHART_TOOL_MIN_BARS, CHART_TOOLS_FOCUS, ChartTools, liquidationLayers, setChartToolsExpanded, useChartTools } from "./ChartTools";
 import { ChartFitContext, ChartRowRoomContext } from "./chartRowRoom";
-import { ChartScaleCorner, ChartScalePanel, DEFAULT_CHART_SCALE, type ChartScaleState } from "./ChartScale";
+import { ChartScaleCorner, ChartScalePanel, DEFAULT_CHART_SCALE, chartScaleShortcut, type ChartScaleState } from "./ChartScale";
 import { setLiquidationLabelsPinned, useLiquidationLabelsPinned } from "./liquidationLabelPin";
 import { FillDots, type ChartFill, type ChartOrder, type Rect } from "./FillDots";
 import { LiquidationTools } from "./LiquidationTools";
@@ -252,6 +252,28 @@ export function ChartStage({
   }, [state]);
   const onScaleAuto = useCallback((auto: boolean) => setScale((s) => (s.auto === auto ? s : { ...s, auto })), []);
   const closeScale = useCallback(() => setScaleOpen(false), []);
+  // "More settings…": this panel gives way to the chart's own settings.
+  const moreSettings = useCallback(() => {
+    setScaleOpen(false);
+    setChartToolsExpanded(true);
+  }, []);
+  // THE SCALE'S SHORTCUTS, the ones its panel shows: Option (Alt) with R, I,
+  // P or L (ChartScale's chartScaleShortcut). Bound while a chart with these
+  // controls is on the page; never while the reader is typing in a field,
+  // and never with Ctrl or Cmd held (those are the browser's).
+  useEffect(() => {
+    if (!tools) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      const at = e.target as HTMLElement | null;
+      if (at && (at.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName))) return;
+      if (chartScaleShortcut(e.code, DEFAULT_CHART_SCALE) === null) return;
+      e.preventDefault();
+      setScale((s) => chartScaleShortcut(e.code, s) ?? s);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [tools]);
   // The corner row's DRAWN width, so the kept-clear corner is what is on
   // screen (a short P&L keeps less clear than a long one, and a row capped by
   // a narrow chart keeps only what it covers). Null until measured: the
@@ -500,10 +522,12 @@ export function ChartStage({
           includePrices={detectionOverlay ? zonePrices : undefined}
           onAdapter={setAdapter}
           scaleAuto={scale.auto}
-          scaleLog={scale.log}
+          scaleMode={scale.mode}
+          scaleInvert={scale.invert}
+          scaleCandlesOnly={scale.only}
           onScaleAuto={onScaleAuto}
           corner={<ChartScaleCorner scale={scale} onScale={setScale} open={scaleOpen} onOpen={setScaleOpen} />}
-          cornerPanel={scaleOpen ? <ChartScalePanel scale={scale} onScale={setScale} onClose={closeScale} /> : null}
+          cornerPanel={scaleOpen ? <ChartScalePanel scale={scale} onScale={setScale} onClose={closeScale} onMore={moreSettings} /> : null}
           underlay={
             clusters ? (
               <LiquidationUnderlay

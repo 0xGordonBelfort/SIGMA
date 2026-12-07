@@ -245,6 +245,13 @@ export function setChartTool(key: ChartToolKey, on: boolean) {
   writeState({ ...cur, tools: CHART_TOOLS.map((t) => t.key).filter((k) => next.has(k)), ...choice });
 }
 
+/** Opens or closes the chart tools' menu from outside it (the price scale's
+ *  "More settings…" opens it); an event handler's call. */
+export function setChartToolsExpanded(expanded: boolean) {
+  const cur = readState();
+  if (cur.expanded !== expanded) writeState({ ...cur, expanded });
+}
+
 /** Which of the Liquidations layers are drawn: every available one the
  *  reader has not switched off. A layer the app has no data for is never on. */
 export function liquidationLayers(state: ChartToolsState): Record<LiquidationLayerKey, boolean> {
