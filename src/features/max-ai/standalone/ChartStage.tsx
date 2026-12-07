@@ -73,7 +73,7 @@ import { cn } from "../host";
 import { useMaxAi } from "../core/MaxAiProvider";
 import { OverlayLayer } from "../core/OverlayLayer";
 import type { IndicatorKey } from "./MaxChart";
-import { CHART_TOOL_MIN_BARS, CHART_TOOLS_FOCUS, ChartTools, useChartTools } from "./ChartTools";
+import { CHART_TOOL_MIN_BARS, CHART_TOOLS_FOCUS, ChartTools, liquidationLayers, useChartTools } from "./ChartTools";
 import { ChartFitContext, ChartRowRoomContext } from "./chartRowRoom";
 import { ChartScaleCorner, ChartScalePanel, DEFAULT_CHART_SCALE, type ChartScaleState } from "./ChartScale";
 import { setLiquidationLabelsPinned, useLiquidationLabelsPinned } from "./liquidationLabelPin";
@@ -422,9 +422,14 @@ export function ChartStage({
     // of the list MaxChart switches its series on.
     const drawn = toolState.tools.filter((k) => k !== "liquidations" && bars.length >= CHART_TOOL_MIN_BARS[k]);
     const layerOn = toolState.tools.includes("liquidations") && !liquidationsLocked;
-    const clusters = layerOn ? (liquidations?.clusters ?? null) : null;
-    // The pin is drawn only while the layer is on (and there is a layer).
-    const pinShown = !!liquidations && layerOn;
+    // The Liquidations menu's layers (ChartTools' LIQUIDATION_LAYERS): with
+    // every one of them off there is nothing to mount.
+    const liqLayers = liquidationLayers(toolState);
+    const anyLayer = liqLayers.heat || liqLayers.levels || liqLayers.rail;
+    const clusters = layerOn && anyLayer ? (liquidations?.clusters ?? null) : null;
+    // The pin holds the levels' labels on: drawn only while the layer is on
+    // (and there is a layer) and its levels are.
+    const pinShown = !!liquidations && layerOn && liqLayers.levels;
     // The row holds more than the tools trigger: Liquidations, the analysis
     // controls, the caller's extra, or any of them. Its kept-clear corner
     // grows with what it holds.
@@ -490,6 +495,7 @@ export function ChartStage({
                 cornerWidth={cornerW}
                 cornerRightWidth={rightCorner?.w ?? 0}
                 grid={liquidations?.grid ?? null}
+                layers={liqLayers}
               />
             ) : null
           }

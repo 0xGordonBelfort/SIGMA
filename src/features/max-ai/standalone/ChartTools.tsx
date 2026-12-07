@@ -76,6 +76,48 @@ export const CHART_VIEWS = [
 ] as const;
 export type ChartView = (typeof CHART_VIEWS)[number]["key"];
 
+/** THE LIQUIDATIONS MENU'S FOUR LAYERS (founder, 2026-12-06: "four toggles —
+ *  trader clusters, side-rail bands, liquidation levels, and heatmap — each
+ *  with a hover bubble showing what it does … all on by default"), in the
+ *  menu's order. Each is one part of the liquidation layer the chart draws
+ *  from the page's ONE liquidation read (LiquidationUnderlay.tsx):
+ *    heat      the colour under the candles: the bands' fill, or an outside
+ *              map's cells across time;
+ *    levels    what a level says: its size and side under the pointer (or
+ *              pinned), and the line on the three largest;
+ *    rail      a bar at the plot's right edge for each level, as long as the
+ *              level is large;
+ *    clusters  other traders' entries, stops and liquidation prices. The app
+ *              has NO DATA for these, so the row is drawn, says what it would
+ *              show, and cannot be switched on (`available: false`): a switch
+ *              that drew nothing would be a lie.
+ *  The flags live in the chart tools' store, as Liquidations' own always
+ *  did. What is stored is what the reader switched OFF: with nothing stored
+ *  every layer is on. */
+export const LIQUIDATION_LAYERS = [
+  {
+    key: "clusters",
+    label: "Trader clusters",
+    hint: "Dotted lines where groups of traders entered, set stops or would be liquidated, with their count and size.",
+    available: false,
+  },
+  { key: "rail", label: "Side bands", hint: "A bar beside the price scale for each liquidation level. Longer holds more.", available: true },
+  {
+    key: "levels",
+    label: "Liquidation levels",
+    hint: "Each level's size and side as you point at it, and a line on the three largest.",
+    available: true,
+  },
+  {
+    key: "heat",
+    label: "Heat map",
+    hint: "Colour under the candles where leveraged positions would be liquidated. Brighter holds more.",
+    available: true,
+  },
+] as const;
+export type LiquidationLayerKey = (typeof LIQUIDATION_LAYERS)[number]["key"];
+const KNOWN_LAYERS = new Set<string>(LIQUIDATION_LAYERS.map((l) => l.key));
+
 export interface ChartToolsState {
   expanded: boolean;
   tools: ChartToolKey[];
@@ -84,6 +126,9 @@ export interface ChartToolsState {
    *  = switched on, false = switched off. Absent: never chosen, and the
    *  default (on) stands. `tools` always agrees with it. */
   liquidationsChosen?: boolean;
+  /** The Liquidations layers the reader switched off. Absent: none, every
+   *  layer is on. In the menu's order, without repeats. */
+  liquidationLayersOff?: LiquidationLayerKey[];
 }
 
 export const CHART_TOOLS_STORAGE_KEY = "sigma:perps:chart-tools:v1";
@@ -121,7 +166,14 @@ export function parseStoredChartTools(raw: string | null | undefined): ChartTool
   const view: ChartView = o.view === "line" ? "line" : DEFAULT_CHART_TOOLS.view;
   const o2 = v as { liquidationsChosen?: unknown };
   const chosen = typeof o2.liquidationsChosen === "boolean" ? o2.liquidationsChosen : undefined;
-  const choice = chosen === undefined ? {} : { liquidationsChosen: chosen };
+  const o3 = v as { liquidationLayersOff?: unknown };
+  const off = Array.isArray(o3.liquidationLayersOff)
+    ? LIQUIDATION_LAYERS.map((l) => l.key).filter((k) => (o3.liquidationLayersOff as unknown[]).includes(k))
+    : [];
+  const choice = {
+    ...(chosen === undefined ? {} : { liquidationsChosen: chosen }),
+    ...(off.length > 0 ? { liquidationLayersOff: off } : {}),
+  };
   /** The list with Liquidations as chosen, or on with no choice; it is the
    *  first key in the row's order. */
   const withLiquidations = (keys: readonly ChartToolKey[]): ChartToolKey[] => {
@@ -191,6 +243,29 @@ export function setChartTool(key: ChartToolKey, on: boolean) {
   if (on) next.add(key);
   else next.delete(key);
   writeState({ ...cur, tools: CHART_TOOLS.map((t) => t.key).filter((k) => next.has(k)), ...choice });
+}
+
+/** Which of the Liquidations layers are drawn: every available one the
+ *  reader has not switched off. A layer the app has no data for is never on. */
+export function liquidationLayers(state: ChartToolsState): Record<LiquidationLayerKey, boolean> {
+  const off = new Set<string>(state.liquidationLayersOff ?? []);
+  const out = {} as Record<LiquidationLayerKey, boolean>;
+  for (const l of LIQUIDATION_LAYERS) out[l.key] = l.available && !off.has(l.key);
+  return out;
+}
+
+/** Switches one Liquidations layer on or off; an event handler's call. */
+export function setLiquidationLayer(key: LiquidationLayerKey, on: boolean) {
+  if (!KNOWN_LAYERS.has(key)) return;
+  const cur = readState();
+  const off = new Set<string>(cur.liquidationLayersOff ?? []);
+  if (off.has(key) !== on) return;
+  if (on) off.delete(key);
+  else off.add(key);
+  const list = LIQUIDATION_LAYERS.map((l) => l.key).filter((k) => off.has(k));
+  const { liquidationLayersOff: _was, ...rest } = cur;
+  void _was;
+  writeState(list.length > 0 ? { ...rest, liquidationLayersOff: list } : rest);
 }
 
 export const CHART_TOOLS_FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
