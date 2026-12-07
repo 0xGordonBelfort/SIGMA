@@ -470,6 +470,8 @@ export function SigmaTopBar({
   onSearchSubmit,
   searchInputRef,
   onBack,
+  backLit = false,
+  backLabel = "Back",
   onWatchlist,
   watchlist,
   onLiveSpaces,
@@ -498,6 +500,11 @@ export function SigmaTopBar({
   onSearchSubmit?: (value: string) => void;
   /** Back square click (e.g. history.back()). */
   onBack?: () => void;
+  /** The back square in green: on the Perps page, while a press leaves the
+   *  order book view for the navigation (TopBarContext). */
+  backLit?: boolean;
+  /** What the back square does, for its name. */
+  backLabel?: string;
   /** Watchlist square click (e.g. open the bottom-bar Watchlist drawer).
    *  Ignored when `watchlist` is provided (the star opens its own panel). */
   onWatchlist?: () => void;
@@ -583,9 +590,15 @@ export function SigmaTopBar({
     <div className="no-scrollbar flex h-[60px] items-center gap-3 bg-[#0e100e] px-4 [scrollbar-width:none] [zoom:var(--perps-k,1)] max-lg:overflow-x-auto">
       <button
         type="button"
-        aria-label="Back"
+        aria-label={backLabel}
+        title={backLabel === "Back" ? undefined : backLabel}
+        data-back-lit={backLit || undefined}
         onClick={onBack}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:border-white/20 hover:text-white"
+        className={
+          backLit
+            ? "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#4ade80]/45 bg-[#4ade80]/10 text-[#4ade80] transition hover:border-[#4ade80]/80 hover:text-[#86efac]"
+            : "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b] transition hover:border-white/20 hover:text-white"
+        }
       >
         <ChevronLeft size={18} />
       </button>

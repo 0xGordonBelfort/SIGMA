@@ -22,10 +22,20 @@
 // column it is opened to change one thing and left.
 //
 // Under the timeframe it can carry one more row: what the outside source
-// RECORDED as liquidated over that timeframe ("Liquidated 1D · Longs $33.3M ·
-// Shorts $99.2M · CoinGlass") — past liquidations, said as such, never where
-// the bands sit. Only when the source answered for that very timeframe; with
-// no answer there is no row and nothing in its place.
+// RECORDED as liquidated over that timeframe — past liquidations, said as
+// such, never where the bands sit. Only when the source answered for that
+// very timeframe; with no answer there is no row and nothing in its place.
+// THE ROW (founder, 2026-12-07: "Drop the one D label since the selected
+// timeframe is already highlighted green. Put Longs and Shorts on a single
+// line with their dollar amounts, not stacked. Make that Longs Shorts text
+// bolder and slightly larger without changing the bubble's width or height.
+// Remove the CoinGlass attribution completely."): "Liquidated" (and the
+// exchange, when one is picked) on its first line, then ONE line, "Longs
+// $108.0M · Shorts $242.7M", at 12px and the heaviest weight. Two lines of
+// 16px, as the row was when it wrapped ("Liquidated 1D · Longs $108.0M ·
+// Shorts" over "$242.7M · CoinGlass"), so the menu is the size it was. The
+// source is not named here any more; the popover a level opens still names
+// whose bands they are.
 //
 // This file must never: hold a range or an exchange of its own, read the liquidation data,
 // draw on the chart, or touch storage during render.
@@ -181,7 +191,6 @@ export function LiquidationTools({
   }, [expanded]);
 
   const done = recorded !== null && range !== undefined && recorded.range === range ? recorded : null;
-  const doneLabel = done ? `Liquidated ${liquidationTimeframeLabel(done.range)}` : "";
   const doneVenue = done ? recordedVenueLabel(done.exchange) : null;
 
   const cycles = exchange !== undefined && onExchange !== undefined;
@@ -410,35 +419,29 @@ export function LiquidationTools({
                 data-liquidation-recorded
                 className={cn(
                   chartToolsRowClass(false),
-                  "h-auto min-h-7 cursor-default flex-wrap gap-x-2 gap-y-0.5 py-1 leading-4 hover:bg-transparent hover:text-[#8b938b]"
+                  "h-auto min-h-7 cursor-default flex-col items-start gap-0 py-1 leading-4 hover:bg-transparent hover:text-[#8b938b]"
                 )}
               >
-                <span>{doneLabel}</span>
-                <span aria-hidden>·</span>
-                {doneVenue !== null && (
-                  <>
-                    <span>{doneVenue}</span>
-                    <span aria-hidden>·</span>
-                  </>
-                )}
-                <span style={{ color: LONG }}>Longs</span>
-                <span className="text-white">{compactUsd(done.longUsd)}</span>
-                <span aria-hidden>·</span>
-                <span style={{ color: SHORT }}>Shorts</span>
-                <span className="text-white">{compactUsd(done.shortUsd)}</span>
-                <span aria-hidden>·</span>
-                {done.source.url ? (
-                  <a
-                    href={done.source.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`text-white underline decoration-[#8b938b] underline-offset-2 hover:text-[#4ade80] ${CHART_TOOLS_FOCUS}`}
-                  >
-                    {done.source.name}
-                  </a>
-                ) : (
-                  <span className="text-white">{done.source.name}</span>
-                )}
+                {/* What the figures are: liquidations already recorded, over
+                    the timeframe lit above (so it is not said again here),
+                    and on which exchange when one is picked. */}
+                <span className="flex items-center gap-2 whitespace-nowrap">
+                  <span>Liquidated</span>
+                  {doneVenue !== null && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span>{doneVenue}</span>
+                    </>
+                  )}
+                </span>
+                {/* Both sides with their dollars, on ONE line. */}
+                <span data-liquidation-recorded-sides className="flex items-center gap-2 whitespace-nowrap text-[12px] font-extrabold">
+                  <span style={{ color: LONG }}>Longs</span>
+                  <span className="text-white">{compactUsd(done.longUsd)}</span>
+                  <span aria-hidden>·</span>
+                  <span style={{ color: SHORT }}>Shorts</span>
+                  <span className="text-white">{compactUsd(done.shortUsd)}</span>
+                </span>
               </p>
             </div>
           )}

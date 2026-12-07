@@ -35,10 +35,17 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type Ref,
 } from "react";
 import { X } from "lucide-react";
+import {
+  getPerpsSidebar,
+  getPerpsSidebarServer,
+  setPerpsRailView,
+  subscribePerpsSidebar,
+} from "@/components/nav/perpsSidebar";
 import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import {
@@ -482,6 +489,19 @@ export function ShellTopBar({
   const slots = ctx?.slots ?? null;
   const router = useRouter();
   const baseWatchlist = useBaseWatchlist();
+  // ── ON THE PERPS PAGE THE BACK SQUARE STAYS IN PERPS ────────────────
+  // Founder, 2026-12-07: "the back arrow left of the search bar steps back
+  // only within the perps section, never out of perps entirely. Highlight
+  // it green when inside perps so traders know it exits the order book view
+  // and returns to navigation." While the Perps tab is on screen with the
+  // rail holding its left column (perpsSidebar.ts), a press is the rail's
+  // own "Navigation" switch: from the order book view to the Sigma nav, and
+  // the square is green while that is what it will do. From the nav (or the
+  // collapsed rail) a press brings the order book view back. It never
+  // leaves the page there: history is not touched.
+  const perpsRail = useSyncExternalStore(subscribePerpsSidebar, getPerpsSidebar, getPerpsSidebarServer);
+  const backInPerps = perpsRail.active && perpsRail.railMounted;
+  const backExitsBook = backInPerps && perpsRail.view === "perps";
   // ── Item 12, completed by item 4: dock when the orb is there, MODAL
   //    when it is not ────────────────────────────────────────────────
   // The founder's rule in full: "loads into the docking station when
@@ -752,15 +772,19 @@ export function ShellTopBar({
         // NOT "/": that is the logged-out signup landing, and this bar only
         // renders inside the signed-in (app) shell.
         onBack={
-          slots?.onBack ??
-          (() => {
-            if (typeof window !== "undefined" && window.history.length > 1) {
-              window.history.back();
-              return;
-            }
-            router.push("/feed");
-          })
+          backInPerps
+            ? () => setPerpsRailView(backExitsBook ? "nav" : "perps")
+            : (slots?.onBack ??
+              (() => {
+                if (typeof window !== "undefined" && window.history.length > 1) {
+                  window.history.back();
+                  return;
+                }
+                router.push("/feed");
+              }))
         }
+        backLit={backExitsBook}
+        backLabel={backInPerps ? (backExitsBook ? "Back to navigation" : "Back to the order book") : undefined}
         watchlist={slots?.watchlist ?? baseWatchlist}
         trendingSlot={slots?.trendingSlot ?? baseTrendingSlot}
         onBoost={
