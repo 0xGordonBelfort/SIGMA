@@ -18,9 +18,11 @@ import {
   type RawCandle,
 } from "./hl/client";
 import { subscribe } from "./hl/ws";
-import { noteTestnetCoins } from "./hl/readNetwork";
+import { rateLimitedMs } from "./hl/readBudget";
+import { noteTestnetCoins, readsFromMainnet } from "./hl/readNetwork";
 import type { UniverseMarket } from "./hl/universe";
 import { classifyReadError, type ReadFailure } from "./readFailure";
+import { visiblePoll } from "./visiblePoll";
 
 /** A failed read, written to the console with everything known about it
  *  (founder, 2026-12-07: the chart's error state must log "the actual
@@ -57,7 +59,18 @@ const subscribeContextRead = (onChange: () => void) => {
 const readContextRead = () => contextRead;
 const contextReadOnServer = () => NO_READ;
 
-export function usePerpMarkets(pollMs = 5000) {
+/** How often the test network's market list is read while the tab is in view.
+ *  It was every 5 s, a third of what one open tab asked the venue for
+ *  (hl/readBudget.ts). Nothing on screen ticks by it: the strip's figures are
+ *  mainnet's, the live price is the socket's, and a send reads its own price
+ *  at the moment it is sent (hl/exec.ts placeOrder). What follows it is the
+ *  ticket's preview of a market order and the score's entry. */
+const MARKETS_POLL_MS = 10_000;
+/** A failed first load is logged for its first three tries, then once in
+ *  this many (about a minute's worth). */
+const MARKETS_LOG_EVERY = 6;
+
+export function usePerpMarkets(pollMs = MARKETS_POLL_MS) {
   const [markets, setMarkets] = useState<PerpMarket[]>([]);
   const [state, setState] = useState<LoadState>("loading");
   const [nonce, setNonce] = useState(0);
@@ -70,7 +83,6 @@ export function usePerpMarkets(pollMs = 5000) {
   const [failure, setFailure] = useState<ReadFailure | null>(null);
   useEffect(() => {
     const ctl = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
     let first = true;
     let tries = 0;
     const load = async () => {
@@ -101,17 +113,19 @@ export function usePerpMarkets(pollMs = 5000) {
           // The poll tries every few seconds: the first three failures are
           // logged, then one a minute, so a long outage is on record without
           // burying the console.
-          if (tries <= 3 || tries % 12 === 0) logReadFailure(why, err);
+          if (tries <= 3 || tries % MARKETS_LOG_EVERY === 0) logReadFailure(why, err);
           setFailure(why);
           setState("error");
         }
       }
-      if (!ctl.signal.aborted) timer = setTimeout(load, pollMs);
     };
-    load();
+    // Now, then `pollMs` after each read ends: only while the tab is in view,
+    // and never while the venue is refusing this network's reads for rate
+    // (visiblePoll.ts).
+    const stop = visiblePoll(load, pollMs, { net: "testnet" });
     return () => {
       ctl.abort();
-      clearTimeout(timer);
+      stop();
       // Nothing is polling any more: a reader mounted later must not find
       // the last tab's read and call it stale.
       publishContextRead(NO_READ);
@@ -194,7 +208,6 @@ function publishMainnetRead(v: VenuePoll, next: MainnetContextRead) {
 }
 function startMainnetPoll(dex: string, v: VenuePoll) {
   const ctl = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const load = async () => {
     // One request, ended by the poll stopping or by the timeout.
     const req = new AbortController();
@@ -219,12 +232,14 @@ function startMainnetPoll(dex: string, v: VenuePoll) {
       if (firstCut !== undefined) clearTimeout(firstCut);
       ctl.signal.removeEventListener("abort", end);
     }
-    if (!ctl.signal.aborted) timer = setTimeout(load, MAINNET_POLL_MS);
   };
-  load();
+  // The same cadence as before while the tab is in view (the strip's big
+  // price is this read); nothing while it is hidden, and nothing while
+  // mainnet is refusing reads for rate (visiblePoll.ts).
+  const stop = visiblePoll(load, MAINNET_POLL_MS, { net: "mainnet" });
   return () => {
     ctl.abort();
-    clearTimeout(timer);
+    stop();
   };
 }
 const subscribeMainnetRead = (dex: string) => (onChange: () => void) => {
@@ -354,6 +369,15 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
     let quick = CANDLE_RETRIES;
     let slow = 0;
     let tries = 0;
+    // A try made while the venue is refusing this network's reads for rate
+    // is a try thrown away: the next one waits for the stand-down to end
+    // (hl/readBudget.ts), a moment longer so the polls it held do not all
+    // land in the same instant.
+    const net = readsFromMainnet(coin) ? "mainnet" : "testnet";
+    const retryIn = (ms: number) => {
+      const held = rateLimitedMs(net);
+      return held > 0 ? Math.max(ms, held + 250) : ms;
+    };
     setState("loading");
     setBars([]);
     setTag(key);
@@ -387,11 +411,11 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
           setFailure(why);
           if (quick > 0) {
             quick -= 1;
-            timer = setTimeout(attempt, CANDLE_RETRY_MS);
+            timer = setTimeout(attempt, retryIn(CANDLE_RETRY_MS));
             return;
           }
           setState("error");
-          timer = setTimeout(attempt, CANDLE_SLOW_RETRY_MS[Math.min(slow, CANDLE_SLOW_RETRY_MS.length - 1)]);
+          timer = setTimeout(attempt, retryIn(CANDLE_SLOW_RETRY_MS[Math.min(slow, CANDLE_SLOW_RETRY_MS.length - 1)]));
           slow += 1;
         });
     };

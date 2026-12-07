@@ -34,8 +34,11 @@ import {
   PERPS_TESTNET_EXECUTION,
   perTesterBlockedReason,
 } from "./config";
+import { accountMark } from "./accountMark";
+import { accountReads } from "./accountReads";
 import type { Eligibility, EligibilityReason } from "./eligibility";
 import * as exec from "./hl/exec";
+import { notingRateLimits } from "./hl/readBudget";
 import { agentExchange, postTestnetApproval, postTestnetWithdraw, testnetInfo } from "./hl/testnetClients";
 import { DEPOSIT_SPONSORED, FUNDS_SAFETY_REFUSAL, fetchForwardFee, fundsRefusalText, readDepositReadiness } from "./hl/deposit";
 import { ONRAMP_NOT_ENABLED, onrampChainId } from "./hl/onramp";
@@ -62,16 +65,18 @@ import type {
   TestnetState,
   TesterStatus,
 } from "./useTestnet";
+import { visiblePoll } from "./visiblePoll";
 
-/** Positions, orders and the balance. */
+/** How often the account is read while the tab is in view (visiblePoll.ts):
+ *  the balance and positions on every pass, the open orders, the fills, the
+ *  agents and the builder approval when they are due (accountReads.ts). */
 const FAST_MS = 5_000;
-/** Fills, agents and the builder approval. */
-const SLOW_MS = 30_000;
 const DAY = 86_400_000;
 
-/** One shared read client (no key; reads public data by address). */
+/** One shared read client (no key; reads public data by address). A read the
+ *  venue refuses for rate is noted on its way back (hl/readBudget.ts). */
 let sharedInfo: ReturnType<typeof testnetInfo> | null = null;
-const info = () => (sharedInfo ??= testnetInfo());
+const info = () => (sharedInfo ??= notingRateLimits(testnetInfo(), "testnet"));
 let sharedUniverse: ReturnType<typeof exec.universeCache> | null = null;
 const universe = () => (sharedUniverse ??= exec.universeCache(info()));
 
@@ -333,7 +338,9 @@ export function useTesterPerps(active: boolean): PerpsSource {
     };
   }, [active, master, tick]);
 
-  // Reads: positions, orders and the balance often; the rest less often.
+  // Reads: the balance and positions often; the open orders and the rest when
+  // the account changes, and at their own longer intervals (the constants at
+  // the top of this file).
   useEffect(() => {
     if (!active || !master || blocked || !PERPS_TESTNET_EXECUTION) {
       setReads(NO_READS);
@@ -370,11 +377,24 @@ export function useTesterPerps(active: boolean): PerpsSource {
         agentsFailed,
       };
     };
-    const readFast = async () => {
-      const i = info();
-      const [state, orders] = await Promise.all([i.clearinghouseState({ user }), i.frontendOpenOrders({ user })]);
-      return { state, orders };
-    };
+    /** The slow list could not be read (its reads fail without throwing). A
+     *  failed agents read is null. A failed fills read is [] here, which
+     *  cannot be told from no fills; where it is made null instead (so that a
+     *  failed read is not taken for an empty list), the last test asks for it
+     *  again on the next pass rather than a minute later. */
+    const slowFailed = () => slow === null || slow.agents === null || (slow.fills as unknown) === null;
+    // One pass: the balance and positions every time, the open orders and the
+    // slow list when they are due (accountReads.ts decides, and says why).
+    const readFast = accountReads({
+      readState: () => info().clearinghouseState({ user }),
+      readOrders: () => info().frontendOpenOrders({ user }),
+      readSlow: async () => {
+        await readSlow();
+        return !slowFailed();
+      },
+      markOf: accountMark,
+      now: Date.now,
+    });
     const publish = (fast: Awaited<ReturnType<typeof readFast>>) => {
       if (!alive || !slow) return;
       const { account } = exec.mapAccount(user, fast.state, fast.orders, slow.fills, slow.agents, slow.maxFee);
@@ -392,29 +412,21 @@ export function useTesterPerps(active: boolean): PerpsSource {
     const fail = () => {
       if (alive) setReads((r) => ({ ...r, user, loaded: true, error: UNREACHABLE }));
     };
-    const fastLoop = async () => {
+    const pass = async () => {
       try {
-        const fast = await readFast();
-        if (!slow) await readSlow();
-        publish(fast);
+        publish(await readFast());
       } catch {
         fail();
       }
     };
-    const slowLoop = async () => {
-      try {
-        await readSlow();
-      } catch {
-        // The fast loop reports a failed read.
-      }
-    };
-    void fastLoop();
-    const f = setInterval(fastLoop, FAST_MS);
-    const s = setInterval(slowLoop, SLOW_MS);
+    // Now, then FAST_MS after each pass ends, while the tab is in view. A tab
+    // that comes back after longer than ORDERS_MS / SLOW_MS finds those reads
+    // due by their own clocks, and anything that traded meanwhile has moved
+    // the mark; nothing needs resetting when it is shown again.
+    const stop = visiblePoll(pass, FAST_MS, { net: "testnet" });
     return () => {
       alive = false;
-      clearInterval(f);
-      clearInterval(s);
+      stop();
     };
   }, [active, master, blocked, tick]);
 
