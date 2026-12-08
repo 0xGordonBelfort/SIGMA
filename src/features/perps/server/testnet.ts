@@ -229,9 +229,13 @@ function sharedReader(info: InfoClient, user: `0x${string}`): SharedReader {
       // A reader's first pass reads the slow list before it resolves.
       const slow = held.slow;
       if (!slow) throw new Error("The account's lists were not read.");
-      // mapAccount takes a list: fills that could not be read show as none
-      // for the one call, and the next call reads them again.
-      return exec.mapAccount(user, fast.state, fast.orders, slow.fills ?? [], slow.agents, slow.maxFee).account;
+      // Fills that could not be read are handed on as null, not as an empty
+      // list: mapAccount then says so (`fillsKnown: false`) and the page's
+      // fill watcher takes no list from this call. An empty one, were it the
+      // first list a page gets, would be taken for the account's history, and
+      // the next call's trades would all be announced as new (fillEvents.ts
+      // watchFills). The next call reads them again.
+      return exec.mapAccount(user, fast.state, fast.orders, slow.fills, slow.agents, slow.maxFee).account;
     },
   };
 }

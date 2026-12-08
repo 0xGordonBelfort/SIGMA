@@ -75,6 +75,10 @@ export function withMockPosition(state: TestnetState, coin: string): TestnetStat
       trigger(900_000_002, "sl", 60),
     ],
     fills: real?.fills ?? [],
+    // Whether that list is known at all: a list that could not be read is
+    // not "no fills" (fillEvents.ts). Absent with no real account, which
+    // counts as known.
+    fillsKnown: real?.fillsKnown,
     agentApproved: real?.agentApproved ?? true,
     builderFeeApproved: real?.builderFeeApproved ?? 0,
   };
