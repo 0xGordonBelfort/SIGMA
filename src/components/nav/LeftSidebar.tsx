@@ -1308,7 +1308,8 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
 /* ⚠️ "Create Coin" AND "Create Collection" ARE ONE ROW NOW (founder
    2026-10-13): "Merge create coin and create collection into one center-page
    console." The label went to "Create Token" on 2026-10-13 and was reverted
-   the same day — the nav row says "Create Coin".
+   the same day. The founder renamed it "Create Token" again on 2026-12-07:
+   "Rename Create Coin to Create Token … Apply this globally".
    Both used to be separate entries pointing at surfaces that lived in
    different places and looked nothing alike — /launchpad?create=coin took the
    full width, /diamonds?create=collection opened a phone-width three-step
@@ -1316,18 +1317,21 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
    Hybrids (404).
 
    Pre-sale JOINED them on 2026-10-13 as the console's fourth tab, so this
-   list is two rows: "Create Coin" opens the console (Coins / NFTs / Hybrid
+   list is two rows: "Create Token" opens the console (Coins / NFTs / Hybrid
    "404" / Pre-sale are tabs inside it) and the rest are Terminal composers.
-   A thesis market and a thesis stay separate — neither is a token launch.
 
-   "Create Callout" became "Create Thesis" on 2026-12-07 (the thesis
-   redesign's accepted design 3): it opens Create Thesis in place, through
-   ThesisComposeContext, instead of routing to the launchpad's callout
-   composer. The ?create=callout deep link still works for its other links. */
+   ONE THESIS ITEM (founder 2026-12-08): "combine Create Thesis and Create
+   Thesis Market into a single Create Thesis menu item — same existing flow
+   … labels and rendering only, no flow changes." It opens Create Thesis in
+   place (the app-wide modal, through ThesisComposeContext), the flow the
+   founder wants a market attached inside of later ("The market attachment
+   becomes a toggle inside that creation flow rather than a separate menu
+   entry"). The separate "Create Thesis Market" entry is gone; thesis markets
+   are still made from the Thesis Markets tab and the dashboard. No callout
+   item (founder 2026-12-07: "callouts are retired"). */
 const CREATE_OPTIONS = [
-  { key: "token", label: "Create Coin", icon: Coins },
-  { key: "thesis", label: "Create Thesis Market", icon: TrendingUp },
-  { key: "thesisPost", label: "Create Thesis", icon: Megaphone },
+  { key: "token", label: "Create Token", icon: Coins },
+  { key: "thesisPost", label: "Create Thesis", icon: TrendingUp },
 ] as const;
 
 function CreateMenu({ compact = false }: { compact?: boolean }) {
@@ -1417,26 +1421,12 @@ function CreateMenu({ compact = false }: { compact?: boolean }) {
                       thesis?.openThesis();
                       return;
                     }
-                    // Route into the Sigma Terminal's universal create
-                    // deep-link. LaunchpadPageLayout reads ?create=<kind>
-                    // and takes over the full width with the original
-                    // composer (LaunchCreateInline — Big Red, Golden Hour
-                    // and every contract option) / the prediction
-                    // suggest drawer. This is the exact surface the old
-                    // top-right Create button opened.
-                    // Collections live on the Diamond Marketplace, not the
-                    // Terminal — route them to their own home so there is one
-                    // mount of the modal rather than two. Every other kind is
-                    // a launchpad composer.
-                    // Tokens (coins + NFTs + hybrids) go to the merged
-                    // console on its own route. The remaining three are
-                    // still Terminal composers, opened by the launchpad's
-                    // ?create=<kind> deep link exactly as before.
-                    router.push(
-                      opt.key === "token"
-                        ? "/create"
-                        : `/launchpad?create=${opt.key}`
-                    );
+                    // Create Token: tokens (coins + NFTs + hybrids) go to
+                    // the merged console on its own route. The Terminal's
+                    // ?create=<kind> deep links (coin, presale, thesis,
+                    // callout) still work for their other links; this menu
+                    // no longer opens any of them.
+                    router.push("/create");
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-semibold text-ink-100 hover:bg-white/[0.08] hover:text-white transition-colors text-left"
                 >

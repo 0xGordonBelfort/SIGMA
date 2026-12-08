@@ -2159,6 +2159,9 @@ function RobinhoodPayoutsCard({ launches }: { launches: CreatorLaunchVM[] }) {
 }
 
 /* ── Tools panel ───────────────────────────────────────────────────── */
+// No Callouts tile (founder 2026-12-07): "Remove Create Callout — callouts
+// are retired, everything is a thesis market now." Coin wording became token
+// the same day ("Rename Create Coin to Create Token … Apply this globally").
 
 const TOOLS: {
   icon: typeof Radio;
@@ -2169,9 +2172,8 @@ const TOOLS: {
 }[] = [
   { icon: Radio, rgb: "251,113,133", title: "Go live", desc: "Start a stream or Space, accept Super Chats", href: "/streams/new" },
   { icon: TrendingUp, rgb: "74,222,128", title: "Thesis markets", desc: "Create and resolve markets on your token", href: "/prediction-markets" },
-  { icon: Megaphone, rgb: "251,191,36", title: "Callouts", desc: "Make a callout on a token", href: "/launchpad?create=callout" },
   { icon: Users, rgb: "167,139,250", title: "Organization", desc: "Manage your org profile and badge", href: "/orgs" },
-  { icon: Plus, rgb: "74,222,128", title: "Launch a token", desc: PRESALES_SURFACED ? "Create a new coin or pre-sale" : "Create a new coin", href: PRESALES_SURFACED ? "/launchpad?create=presale" : "/launchpad?create=coin" },
+  { icon: Plus, rgb: "74,222,128", title: "Launch a token", desc: PRESALES_SURFACED ? "Create a new token or pre-sale" : "Create a new token", href: PRESALES_SURFACED ? "/launchpad?create=presale" : "/launchpad?create=coin" },
 ];
 
 export function ToolsPanel() {
