@@ -6,8 +6,9 @@
 //   npx tsx src/features/perps/hl/clientFallback.check.ts
 import { parseBookQuery } from "../bookQuery";
 import { parseCandleQuery } from "../candleQuery";
+import { parseMarginTiersQuery } from "../marginTiersQuery";
 import { resetReadReportsForCheck } from "../readReport";
-import { fetchBook, fetchCandles, fetchMarkets, resetSigmaFirstForCheck } from "./client";
+import { fetchBook, fetchCandles, fetchMarginTiers, fetchMarginTiersByKey, fetchMarkets, resetSigmaFirstForCheck } from "./client";
 import { rateLimitedMs } from "./readBudget";
 import { noteTestnetCoins, resetTestnetCoinsForCheck } from "./readNetwork";
 
@@ -271,6 +272,81 @@ async function main() {
   eq("reported as an answer that was not data, not recovered", page.reports.map((r) => [r.what, r.market, r.kind, r.recovered, r.via]), [
     ["book", "BTC", "notData", false, "SIGMA_FALLBACK_503"],
   ]);
+
+  // ── A margin table goes the same way (2026-12-08) ─────────────────────────
+  // The venue's `meta` lists the multi-tier tables; a flat one is asked for
+  // by itself. The check's venue answers every request with the same body,
+  // so each case names the one request it is about.
+  const listedMeta = {
+    universe: [],
+    marginTables: [
+      [
+        54,
+        {
+          description: "tiered 40x",
+          marginTiers: [
+            { lowerBound: "10000.0", maxLeverage: 25 },
+            { lowerBound: "0.0", maxLeverage: 40 },
+          ],
+        },
+      ],
+    ],
+  };
+  const table54 = [
+    { lowerBound: 0, maxLeverage: 40 },
+    { lowerBound: 10_000, maxLeverage: 25 },
+  ];
+  reset();
+  page.venue = { body: listedMeta };
+  page.sigma = { status: 500 };
+  eq("with the venue answering, a listed table is the venue's, lowest notional first", await fetchMarginTiers(54), table54);
+  await settle();
+  eq("one request, the server not asked, nothing reported", [page.asked, page.reports.length], [["venue testnet meta"], 0]);
+
+  reset();
+  page.venue = { fail: "Load failed" };
+  page.sigma = { body: { tiers: [...table54].reverse() } };
+  eq("with the venue out of reach, the table is the server's, put in order", await fetchMarginTiers(54), table54);
+  await settle();
+  eq(
+    "the venue first, then the server, asked for a read its route accepts",
+    [page.asked[0], page.asked[1].split("?")[0], parseMarginTiersQuery(new URLSearchParams(page.asked[1].split("?")[1]))],
+    ["venue testnet meta", "sigma /api/perps/margin-tiers", { net: "testnet", dex: "", id: 54 }]
+  );
+  eq("reported as a request that did not get through, recovered", page.reports.map((r) => [r.what, r.market, r.kind, r.recovered, r.via]), [
+    ["tiers", null, "network", true, "ok"],
+  ]);
+
+  // The keyed form the two estimates use: a builder venue's table is mainnet's.
+  reset();
+  page.venue = { status: 403 };
+  page.sigma = { body: { tiers: [{ lowerBound: 0, maxLeverage: 10 }] } };
+  eq(
+    "a builder venue's table is asked of mainnet by the venue's name, then of the server likewise",
+    [await fetchMarginTiersByKey("mainnet|xyz|10"), page.asked[0], parseMarginTiersQuery(new URLSearchParams(page.asked[1].split("?")[1]))],
+    [[{ lowerBound: 0, maxLeverage: 10 }], "venue mainnet meta", { net: "mainnet", dex: "xyz", id: 10 }]
+  );
+
+  // No tiers is no answer: a tier is never assumed.
+  const noTiers: [string, unknown][] = [
+    ["an empty list", { tiers: [] }],
+    ["rows that are not tiers", { tiers: [null, { lowerBound: "x", maxLeverage: 40 }, { lowerBound: 0, maxLeverage: 0 }, { lowerBound: -5, maxLeverage: 10 }] }],
+    ["no list at all", {}],
+  ];
+  for (const [name, body] of noTiers) {
+    reset();
+    page.venue = { status: 502 };
+    page.sigma = { body };
+    eq(`${name} from the server is a failed read, and the venue's error is the one thrown`, await thrown(() => fetchMarginTiers(54)), "HL_INFO_502");
+  }
+  reset();
+  page.venue = { body: { universe: [] } };
+  page.sigma = { status: 503 };
+  eq("a table the venue does not have is said as that", await thrown(() => fetchMarginTiers(54)), "HL_MARGIN_TIERS_MISSING");
+  eq("after its list, the table was asked for by itself", page.asked.slice(0, 2), ["venue testnet meta", "venue testnet marginTable"]);
+  reset();
+  page.venue = { body: null };
+  eq("a venue answering with nothing at all likewise", await thrown(() => fetchMarginTiers(54)), "HL_MARGIN_TIERS_MISSING");
 
   // On the server there is no one to fall back to.
   reset();

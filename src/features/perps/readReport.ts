@@ -33,7 +33,7 @@ export function resetReadReportsForCheck() {
 
 /** `via` is how the fallback went: "ok", or its error's own words. */
 export function reportReadFailure(
-  what: "markets" | "candles" | "book",
+  what: "markets" | "candles" | "book" | "tiers",
   market: string | null,
   err: unknown,
   recovered: boolean,
