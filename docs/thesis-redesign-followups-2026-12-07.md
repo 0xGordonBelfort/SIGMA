@@ -70,3 +70,14 @@ Not in this pass (known gaps, each a later decision):
 - **Consequence:** Create Thesis now opens only from a perps fill. Its from-scratch search (design 3) has no menu entry until thesis and thesis market are folded together.
 - **Callouts still exist outside the Create menu.** The token header's Call button, the dock's Call $TICKER, the post action row's 📣, the profile's Call Outs tab, the callout leaderboard and the old callout composer are not part of this change; retiring them is the consolidation.
 
+### 2026-12-08: one Create Thesis item
+
+The founder, sent three times: "combine Create Thesis and Create Thesis Market into a single Create Thesis menu item — same existing flow. … rename Create Coin to Create Token — same existing flow, label only … labels and rendering only, no flow changes."
+
+- The rail's Create menu is now Create Post, Create Token and **Create Thesis**. Create Thesis opens the Create Thesis modal in place, so the item removed on 2026-12-07 is back as the one thesis entry. The separate Create Thesis Market entry is gone.
+- The reading behind it: the combined item keeps the modal's own name. An earlier insert the same hour, later narrowed, said "The market attachment becomes a toggle inside that creation flow rather than a separate menu entry", and that toggle is the modal's market icon (follow-up items 1 and 6). The toggle itself is not built ("no flow changes").
+- Thesis markets are still made from the Thesis Markets tab and the dashboard.
+- The icon is the thesis market's TrendingUp, not the callout megaphone.
+- Gates: verify-thesis-feed §J and the Create menu entry in verify-thesis-pass's scrub check.
+- Also said in an insert later narrowed to "labels and rendering only": "when you enter the creation flow, add toggles to switch between Create Token, Create NFT, and Create Hybrid 404". Not built (the /create console already has Coins, NFTs, Hybrid 404 and Pre-sale tabs).
+

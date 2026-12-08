@@ -140,6 +140,7 @@ import {
   subscribePerpsSidebar,
 } from "./perpsSidebar";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
+import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
 
 interface LeftSidebarProps {
   username: string;
@@ -1319,19 +1320,24 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
    list is two rows: "Create Token" opens the console (Coins / NFTs / Hybrid
    "404" / Pre-sale are tabs inside it) and the rest are Terminal composers.
 
-   NO CALLOUT ITEM (founder 2026-12-07): "Remove Create Callout — callouts are
-   retired, everything is a thesis market now … Keep Create Thesis Market as
-   is." The item that was "Create Callout" (renamed "Create Thesis" earlier
-   the same day) is gone from this menu. Create Thesis itself still opens
-   after a filled perps order (PerpsTicket → ThesisComposeContext). */
+   ONE THESIS ITEM (founder 2026-12-08): "combine Create Thesis and Create
+   Thesis Market into a single Create Thesis menu item — same existing flow
+   … labels and rendering only, no flow changes." It opens Create Thesis in
+   place (the app-wide modal, through ThesisComposeContext), the flow the
+   founder wants a market attached inside of later ("The market attachment
+   becomes a toggle inside that creation flow rather than a separate menu
+   entry"). The separate "Create Thesis Market" entry is gone; thesis markets
+   are still made from the Thesis Markets tab and the dashboard. No callout
+   item (founder 2026-12-07: "callouts are retired"). */
 const CREATE_OPTIONS = [
   { key: "token", label: "Create Token", icon: Coins },
-  { key: "thesis", label: "Create Thesis Market", icon: TrendingUp },
+  { key: "thesisPost", label: "Create Thesis", icon: TrendingUp },
 ] as const;
 
 function CreateMenu({ compact = false }: { compact?: boolean }) {
   const router = useRouter();
   const quote = useQuoteCompose();
+  const thesis = useThesisCompose();
   const [open, setOpen] = useState(false);
   // Liquidity mode flips the Create button's hover drop-shadow glow green → blue.
   // (No constant glow at rest — the glow only appears on hover. The green bg/hover
@@ -1409,26 +1415,18 @@ function CreateMenu({ compact = false }: { compact?: boolean }) {
                   role="menuitem"
                   onClick={() => {
                     setOpen(false);
-                    // Route into the Sigma Terminal's universal create
-                    // deep-link. LaunchpadPageLayout reads ?create=<kind>
-                    // and takes over the full width with the original
-                    // composer (LaunchCreateInline — Big Red, Golden Hour
-                    // and every contract option) / the prediction
-                    // suggest drawer. This is the exact surface the old
-                    // top-right Create button opened.
-                    // Collections live on the Diamond Marketplace, not the
-                    // Terminal — route them to their own home so there is one
-                    // mount of the modal rather than two. Every other kind is
-                    // a launchpad composer.
-                    // Tokens (coins + NFTs + hybrids) go to the merged
-                    // console on its own route. The remaining three are
-                    // still Terminal composers, opened by the launchpad's
-                    // ?create=<kind> deep link exactly as before.
-                    router.push(
-                      opt.key === "token"
-                        ? "/create"
-                        : `/launchpad?create=${opt.key}`
-                    );
+                    // Create Thesis opens in place (the app-wide modal), on
+                    // every page and from both of this menu's mounts.
+                    if (opt.key === "thesisPost") {
+                      thesis?.openThesis();
+                      return;
+                    }
+                    // Create Token: tokens (coins + NFTs + hybrids) go to
+                    // the merged console on its own route. The Terminal's
+                    // ?create=<kind> deep links (coin, presale, thesis,
+                    // callout) still work for their other links; this menu
+                    // no longer opens any of them.
+                    router.push("/create");
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-semibold text-ink-100 hover:bg-white/[0.08] hover:text-white transition-colors text-left"
                 >

@@ -11,7 +11,7 @@
 //   §G  the perps ticket: still one caller of testnet.place; the popup only after a fill
 //   §H  the profile's Call Outs tab never meets a thesis row
 //   §I  the pure helpers (formats, the fill's average and direction, search order)
-//   §J  the Create menu: Create Token and Create Thesis Market, no callout item
+//   §J  the Create menu: Create Token and one Create Thesis (the modal), no callout item
 //
 // Static checks run on comment-stripped source.
 //   npx tsx scripts/verify-thesis-feed.ts
@@ -253,18 +253,19 @@ section("§H  The profile's Call Outs tab");
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-section("§J  The Create menu (founder 2026-12-07: callouts retired, Create Coin is Create Token)");
+section("§J  The Create menu (founder: callouts retired 2026-12-07; one Create Thesis item and Create Token 2026-12-08)");
 {
   const nav = read("src/components/nav/LeftSidebar.tsx");
   const at = nav.indexOf("const CREATE_OPTIONS = [");
   const list = at < 0 ? "" : nav.slice(at, nav.indexOf("] as const;", at));
   check(
-    "the menu's items are Create Token and Create Thesis Market, nothing else",
+    "the menu's items are Create Token and one Create Thesis, nothing else",
     /\{ key: "token", label: "Create Token", icon: Coins \}/.test(list) &&
-      /\{ key: "thesis", label: "Create Thesis Market", icon: TrendingUp \}/.test(list) &&
+      /\{ key: "thesisPost", label: "Create Thesis", icon: TrendingUp \}/.test(list) &&
       (list.match(/label:/g) ?? []).length === 2
   );
-  check("no callout or thesis-post item, and no Create Coin, anywhere in the rail", !/Create Callout|"Create Thesis"|thesisPost|Create Coin/.test(nav));
+  check("Create Thesis opens the Create Thesis modal in place", /if \(opt\.key === "thesisPost"\) \{\s*thesis\?\.openThesis\(\);\s*return;\s*\}/.test(nav) && /const thesis = useThesisCompose\(\);/.test(nav));
+  check("no Create Thesis Market, Create Callout or Create Coin item in the rail", !/Create Thesis Market|Create Callout|Create Coin/.test(nav));
   const dash = read("src/components/dashboard/DashboardPanels.tsx");
   const tools = dash.slice(dash.indexOf("const TOOLS"), dash.indexOf("export function ToolsPanel"));
   check("the dashboard's creator tools have no Callouts tile and say token", tools.length > 0 && !/title: "Callouts"/.test(tools) && !/create=callout/.test(tools) && /Create a new token/.test(tools) && !/new coin/.test(tools));
