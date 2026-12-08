@@ -139,7 +139,8 @@ section("§G  The launchpad's Thesis Markets tab IS the thesis surface; no settl
     "src/components/stream/MobileLiveLayout.tsx": /setTab\("thesis"\)/,
     "src/components/launchpad/LaunchModalPresaleDrawer.tsx": /\{ id: "thesis", label: "Thesis Markets" \}/,
     "src/components/launchpad/TrendingCueRail.tsx": /id: "thesis",\s*label: "Thesis Markets",/,
-    "src/components/nav/LeftSidebar.tsx": /\{ key: "thesis", label: "Create Thesis Market"/,
+    // Founder 2026-12-08: one "Create Thesis" item in the Create menu (it was "Create Thesis Market").
+    "src/components/nav/LeftSidebar.tsx": /\{ key: "thesisPost", label: "Create Thesis", icon: TrendingUp \}/,
   };
   check("every id, label and deep link tied to this surface says thesis (deck tab, deck target, content slot, mobile live tab, the trading modal's drawer, the trending rail's jump, the Create menu)", Object.entries(scrub).every(([f, re]) => re.test(read(f))) && !/"predictions"/.test(read("src/components/liveroom/decks/DecksDrawer.tsx") + read("src/components/stream/MobileLiveLayout.tsx") + read("src/components/launchpad/LaunchModalPresaleDrawer.tsx")));
   check("the trading modal's drawer lists THIS token's thesis markets, never the prediction feed", /thesisMarketsEndpoint\(mint \?\? null\)/.test(read("src/components/launchpad/LaunchModalPresaleDrawer.tsx")) && !/prediction-markets\/open/.test(read("src/components/launchpad/LaunchModalPresaleDrawer.tsx")) && /mint=\{launch\.mint\}/.test(read("src/components/launchpad/LaunchDetailModal.tsx")));

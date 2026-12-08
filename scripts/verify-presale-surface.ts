@@ -87,7 +87,7 @@ section("§B  Every user-facing entry point reads it");
   site("src/components/liveroom/chrome/LiveActionBar.tsx", "live room action bar: the label", /PRESALES_SURFACED \? "Open presale & predictions" : "Open predictions"/);
   site("src/components/stream/MobileLiveLayout.tsx", "mobile live layout: the label and the drawer's name", /PRESALES_SURFACED \? "Open presale & predictions" : "Open predictions"/, /aria-label=\{PRESALES_SURFACED \? "Presale & Predictions" : "Predictions"\}/);
   site("src/components/launchpad/SharedLaunchRightRail.tsx", "launch right rail: the /presale copy", /PRESALES_SURFACED\s*\? "Casual community fair launches\. Project-grade raises live on \/presale\."/);
-  site("src/components/dashboard/DashboardPanels.tsx", "dashboard tools: the pre-sale link and copy", /href: PRESALES_SURFACED \? "\/launchpad\?create=presale" : "\/launchpad\?create=coin"/, /desc: PRESALES_SURFACED \? "Create a new coin or pre-sale" : "Create a new coin"/);
+  site("src/components/dashboard/DashboardPanels.tsx", "dashboard tools: the pre-sale link and copy", /href: PRESALES_SURFACED \? "\/launchpad\?create=presale" : "\/launchpad\?create=coin"/, /desc: PRESALES_SURFACED \? "Create a new token or pre-sale" : "Create a new token"/);
   site("src/app/(app)/presale/page.tsx", "/presale bookmark: lands on the launchpad, not a hidden tab", /redirect\(PRESALES_SURFACED \? "\/launchpad\?tab=presale" : "\/launchpad"\);/);
   site("src/components/landing/ActivityBubbles.tsx", "landing bubble copy", /PRESALES_SURFACED \? "\$RAKEN presale" : "\$RAKEN launch"/);
   const nav = read("src/components/nav/LeftSidebar.tsx") + read("src/components/nav/MobileNavDrawer.tsx");
