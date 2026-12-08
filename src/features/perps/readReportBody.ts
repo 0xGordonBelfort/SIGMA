@@ -6,8 +6,9 @@
 // write to the server's log. Pure; readReportBody.check.ts runs it.
 
 export interface ReadReport {
-  what: "markets" | "candles";
-  /** "BTC, 5m" for candles; null for the market list. */
+  what: "markets" | "candles" | "book";
+  /** "BTC, 5m" for candles; "BTC" for the order book; null for the market
+   *  list. */
   market: string | null;
   kind: "status" | "network" | "timeout" | "notData" | "other";
   status: number | null;
@@ -24,7 +25,8 @@ export interface ReadReport {
 }
 
 const KINDS = new Set(["status", "network", "timeout", "notData", "other"]);
-const MARKET = /^[A-Za-z0-9:]{1,30}, [A-Za-z0-9]{1,3}$/;
+/** A market, and for candles its timeframe after a comma. */
+const MARKET = /^[A-Za-z0-9:]{1,30}(?:, [A-Za-z0-9]{1,3})?$/;
 
 /** Printable text only, one line, cut to `max`. */
 const text = (v: unknown, max: number): string =>
@@ -35,7 +37,7 @@ const px = (v: unknown): number | null => (typeof v === "number" && Number.isInt
 export function cleanReadReport(body: unknown): ReadReport | null {
   if (body == null || typeof body !== "object" || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
-  if (b.what !== "markets" && b.what !== "candles") return null;
+  if (b.what !== "markets" && b.what !== "candles" && b.what !== "book") return null;
   if (typeof b.kind !== "string" || !KINDS.has(b.kind)) return null;
   const status = typeof b.status === "number" && Number.isInteger(b.status) && b.status >= 100 && b.status <= 599 ? b.status : null;
   const market = typeof b.market === "string" && MARKET.test(b.market) ? b.market : null;

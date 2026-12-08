@@ -48,6 +48,20 @@ eq("no answer in time", readFailureSentence(f({ kind: "timeout", status: null, r
 eq("an answer that is not data", readFailureSentence(f({ kind: "notData", status: null, raw: "SyntaxError: Unexpected token '<'" })), "Candles for BTC, 5m: the answer was not chart data (a sign-in page or a proxy may have answered).");
 eq("anything else, in its own words", readFailureSentence(f({ kind: "other", status: null, raw: "RangeError: Invalid time value" })), "Candles for BTC, 5m: RangeError: Invalid time value.");
 eq("the market list's own failure", readFailureSentence(f({ what: "markets", market: null, status: 500, raw: "status 500" })), "The market list: the venue answered 500, the venue's server failed.");
+// The order book's (2026-12-08; the Book tab prints these).
+eq(
+  "the order book that did not get through",
+  readFailureSentence(f({ what: "book", market: "BTC", kind: "network", status: null, raw: "TypeError: Load failed" })),
+  "The order book for BTC: the request did not get through (no connection, a blocker, or the connection dropped)."
+);
+eq("the order book refused for rate", readFailureSentence(f({ what: "book", market: "xyz:NVDA" })), "The order book for xyz:NVDA: the venue answered 429, too many requests from this network address.");
+eq(
+  "an answer that is not a book is not called chart data",
+  readFailureSentence(f({ what: "book", market: "BTC", kind: "notData", status: null, raw: "HL_BOOK_SHAPE" })),
+  "The order book for BTC: the answer was not an order book (a sign-in page or a proxy may have answered)."
+);
+eq("an order book with no market named", readFailureSentence(f({ what: "book", market: null, kind: "timeout", status: null, raw: "timeout" })), "The order book: no answer in time.");
+eq("a book of the wrong shape is an answer that is not data", classifyReadError(new Error("HL_BOOK_SHAPE")).kind, "notData");
 eq("the facts under it", readFailureFacts(f({ at: 1234 }), (ms) => `t${ms}`), "status 429 · failed 3 times · last at t1234");
 eq("one failure is 'once'", readFailureFacts(f({ tries: 1, at: 5 }), (ms) => `t${ms}`), "status 429 · failed once · last at t5");
 eq(
