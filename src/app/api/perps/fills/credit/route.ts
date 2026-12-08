@@ -76,8 +76,9 @@ const NO_STORE = { "cache-control": "no-store" };
 
 /** A call that gets as far as the credit reads the venue once or a few
  *  times, from the server: out of the allowance the venue gives the server's
- *  network address, which the chart's fallback reads spend too
- *  (features/perps/server/venueReads.ts).
+ *  network address, which the fallback reads for the chart and the order
+ *  book spend too (features/perps/server/venueReads.ts, whose own caps do
+ *  not count these reads).
  *  A page asks when it first has the account's fills and on each read that
  *  brought a fill, one request at a time; one ask is at most four requests
  *  and may be followed by three more asks (FillDiamondFx.tsx). How often a
