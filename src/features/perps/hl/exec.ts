@@ -990,8 +990,9 @@ export async function readAccount(ctx: ExecContext) {
     // so it cannot open a position — but it can close the NEXT one.
     ctx.info.frontendOpenOrders({ user }),
     // null, not []: a failed read must not look like "no fills" (mapAccount
-    // says so in `fillsKnown`; fillEvents.ts would take an empty list for the
-    // account's history and announce its last fills as new on the next read).
+    // says so in `fillsKnown`; fillEvents.ts would take an empty list, were it
+    // the first a page gets, for the account's history and announce its last
+    // fills as new on the next read that got them).
     ctx.info.userFills({ user }).catch(() => null),
     // null, not []: a failed read must not look like "no agent".
     ctx.info.extraAgents({ user }).catch(() => null),
@@ -1073,9 +1074,13 @@ export function mapAccount(
       // reply through unchecked.
       attached: (Array.isArray(o.children) ? o.children : []).map(triggerOf).filter((t) => t != null),
     })),
-    /** False when the venue's list of fills could not be read this time:
-     *  `fills` is then empty because nothing is known, not because there are
-     *  none. */
+    /** False when the venue's list of fills could not be read, and for as
+     *  long as it stays unread: `fills` is then empty because nothing is
+     *  known, not because there are none. The two readers built on
+     *  accountReads.ts (the tester's in useTesterPerps.ts, the shared
+     *  wallet's in server/testnet.ts) ask for it again after a few seconds,
+     *  further apart each time, up to a minute; readAccount above reads once
+     *  and asks for nothing again. */
     fillsKnown: fills !== null,
     fills: (fills ?? []).slice(0, 8).map((f) => ({
       coin: f.coin,

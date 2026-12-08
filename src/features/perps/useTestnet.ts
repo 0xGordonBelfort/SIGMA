@@ -93,7 +93,8 @@ export interface TestnetAccount {
     /** The venue marked the row as this account being liquidated. */
     forced?: boolean;
   }[];
-  /** False when the venue's list of fills could not be read this time, so
+  /** False while the venue's list of fills is unread (its last read failed
+   *  and the next has not come yet: a few seconds, up to a minute), so
    *  `fills` is empty for want of an answer. Absent (a state built before the
    *  read said) counts as known. */
   fillsKnown?: boolean;

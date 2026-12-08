@@ -74,19 +74,31 @@ const WRITES =
 
 const NO_STORE = { "cache-control": "no-store" };
 
-/** Each call reads the venue once or a few times. A page asks when it opens
- *  and on each read that brought a fill, one request at a time; one ask is
- *  at most four requests and may be followed by three more asks
- *  (FillDiamondFx.tsx). How often a read can bring a fill is the account
- *  reader's (accountReads.ts): the fills are read as soon as the account's
- *  mark moves, at most once a pass, so a tester who fills on every pass has
- *  the page ask about twelve times a minute, each ask one request and a
- *  second look when the first wrote nothing. An honest page stays inside
- *  this, with less room than when the fills were read twice a minute. One
- *  that does go over is answered 429 and waits it out; what that ask would
- *  have credited is credited by the next (the server reads the venue from
- *  the account's last recorded trade). It bounds a client that asks in a
- *  loop. */
+/** A call that gets as far as the credit reads the venue once or a few
+ *  times, from the server: out of the allowance the venue gives the server's
+ *  network address, which the chart's fallback reads spend too
+ *  (features/perps/server/venueReads.ts).
+ *  A page asks when it first has the account's fills and on each read that
+ *  brought a fill, one request at a time; one ask is at most four requests
+ *  and may be followed by three more asks (FillDiamondFx.tsx). How often a
+ *  read can bring a fill is the account reader's (accountReads.ts): the
+ *  fills are read at most once a pass, and a pass comes every five seconds
+ *  and at once after anything the tab sends. A tester who fills on every
+ *  five-second pass has the page ask about twelve times a minute, each ask
+ *  one request and a second look when the first wrote nothing: twelve
+ *  requests a minute as a rule, twenty-four at the most. One page stays
+ *  inside the limit at that pace, with less room than when the fills were
+ *  read twice a minute. The limit is counted for the signed-in ACCOUNT, not
+ *  the page, in the memory of the server instance that answers
+ *  (src/lib/rateLimit.ts), so two things can go over it: the same account in
+ *  view on two devices at that pace (each hears every fill, and the page
+ *  that finds one already written looks twice), and a page whose asks are
+ *  being answered 5xx while fills keep arriving (four requests to an ask,
+ *  two seconds apart). A page that
+ *  does go over is answered 429 and waits it out, ten seconds at the most at
+ *  a time; what that ask would have credited is credited by the next (the
+ *  server reads the venue from an hour before the account's last recorded
+ *  trade). It bounds a client that asks in a loop. */
 const CREDIT_LIMIT = { max: 30, windowMs: 60_000 } as const;
 
 const refuse = (status: number, error: string) => NextResponse.json({ ok: false, error }, { status, headers: NO_STORE });

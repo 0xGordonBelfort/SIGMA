@@ -391,8 +391,9 @@ export function useTesterPerps(active: boolean): PerpsSource {
     };
     /** The slow list could not be read (its reads fail without throwing). A
      *  failed agents read is null, and so is a failed fills read (never [],
-     *  which could not be told from no fills): either is asked for again on
-     *  the next pass rather than a minute later. */
+     *  which could not be told from no fills): either is asked for again
+     *  after about five seconds rather than a minute later, then twice as
+     *  long each time it fails again, up to that minute (accountReads.ts). */
     const slowFailed = () => slow === null || slow.agents === null || slow.fills === null;
     // One pass: the balance and positions every time, the open orders and the
     // slow list when they are due (accountReads.ts decides, and says why).

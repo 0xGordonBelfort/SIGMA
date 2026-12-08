@@ -28,13 +28,18 @@
 // ON DELETE CASCADE, as for the account's other diamond rows.)
 //
 // WHAT THIS DOES NOT DO: nothing runs it on a timer. A fill is credited when
-// the account's own Perps page asks (once when it opens, and on each fill it
-// hears of), so a tester who trades from elsewhere and never opens the page
-// is credited when they next do — as long as the venue still lists the
-// trade (it keeps an account's ten thousand most recent). The page hears
-// of nothing while its tab is not in view (the account is not read then:
-// visiblePoll.ts), so a fill made with the tab hidden is credited when the
-// tab is shown again. And only the production deployment's route calls it:
+// the account's own Perps page asks (once when it first has the account's
+// fills, and on each fill it hears of), so a tester who trades from elsewhere
+// and never opens the page is credited when they next do, in a browser that
+// can read the account from the venue (one that cannot never has the fills
+// to ask about) — as long as the venue still lists the trade (it keeps an
+// account's ten thousand most recent). The page hears of a fill only when it
+// reads the account. No pass starts while its tab is not in view, but for
+// the first pass of each start of its reads (visiblePoll.ts), and none while
+// the venue is refusing its network address's reads for rate, when a start's
+// first pass waits too (hl/readBudget.ts); so a fill made then is credited
+// when the page reads again. And only the production deployment's route
+// calls it:
 // a preview deployment, a local production build and a development server
 // credit nothing unless they were told to (api/perps/fills/credit, WHERE IT
 // WRITES).

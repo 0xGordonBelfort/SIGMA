@@ -44,29 +44,47 @@
 // WHEN THE SERVER IS ASKED. A fill is credited by the server looking, and
 // nothing but this page asks it to:
 //   • ONCE WHEN THE ACCOUNT'S FILLS ARE FIRST IN HAND (the page opening, a
-//     switch of account): what filled while no page was open (an order left
-//     resting, a trade made elsewhere) is credited then, without an
-//     animation, and the bar takes the balance.
+//     switch of account; later than that while the list cannot be read):
+//     what filled before then (an order left resting, a trade made
+//     elsewhere, a trade made on this page before its first list could be
+//     read) is credited then, without an animation, and the bar takes the
+//     balance. A browser that cannot read the account at all never has the
+//     fills, and so never asks.
 //   • ON EACH READ THAT BRINGS A FILL. Fills heard of together share one
 //     ask, and so do fills heard of while one is in flight: one ask at a
 //     time. The figure an ask answers with pops on ONE of the fills that
 //     shared it.
 //   • AGAIN, a bounded number of times, when the answer says to: the server
-//     or the venue did not answer (or not in time), the venue listed more
-//     than one request reads, or (after a fill) the venue's list did not
-//     show the fill yet.
+//     or the venue did not answer (or not in time), the server said "too
+//     many requests" (waited out, ten seconds at the most), the venue listed
+//     more than one request reads, or (after a fill) the look wrote nothing:
+//     the venue's list may not have shown the fill yet.
 //   • LATER, up to three more asks, when an ask ended without getting
-//     through: at half a minute, a minute and two minutes after no answer
-//     (its tries used up) or "no perps wallet on record yet"; two seconds
-//     apart when the server only had more to read.
+//     through (no answer with its tries used up, or "no perps wallet on
+//     record yet"): half a minute after it ended, a minute after the next
+//     ended and two minutes after the one after that; two seconds after each
+//     when the server only had more to read.
 // WHAT THE PAGE HEARS OF, AND WHEN, is the account reader's
 // (useTesterPerps.ts, accountReads.ts): the fills are read when the account's
-// mark moves, at once and again soon after this tab sends anything, and
-// otherwise once a minute; and NOTHING is read while the tab is not in view
-// (visiblePoll.ts). So a fill made while the tab is hidden is heard of, drawn
-// and credited when the tab is shown again. And a moved mark gets the fills
-// ONE look: if the venue's list trails its balance at that moment, the fill
-// is heard of at the next minute's read.
+// mark moves and when this tab sends anything, once more about ten seconds
+// after either, and otherwise once a minute (the times are accountReads.ts's
+// ACCOUNT_READ_TIMES). NO PASS STARTS while the tab is not in view (one
+// already under way runs to its end), but for the one pass every start of
+// the reads makes whatever the tab's visibility (the page opening; a send of
+// this tab's answered after the tab was hidden); nor while the venue is
+// refusing this network address's reads for rate (the reads then stand down,
+// five seconds to a minute at a time: visiblePoll.ts, hl/readBudget.ts). So
+// a fill made while the tab is hidden, or during a stand-down, is heard of,
+// drawn and credited when the page reads again.
+// A moved mark gets the fills a SECOND look. The fills are read together
+// with the agents and the builder approval, and the three count as read
+// together. When the read at the move got all three, another follows about
+// ten seconds later, for a fill the venue's list did not show yet (it can
+// trail the balance by a moment). When any of the three could not be read,
+// all are asked for again after about five seconds, then twice as long each
+// time that fails again, up to a minute; the read that gets them is followed
+// a minute later, not ten seconds. A fill the list shows at none of those
+// looks is heard of at the next minute's read.
 //
 // An answer of "not on the list" is believed for a minute: the account's
 // fills are drawn and nothing is asked. When the minute is up the next fill
@@ -282,9 +300,9 @@ function createAsker(): (afterFill: boolean, account: string | null) => Promise<
   };
 }
 
-/** Asks the server to credit the account's fills (when the page opens, and
- *  on each fill) and fires the animation once per fill of `account`. Draws
- *  nothing itself. */
+/** Asks the server to credit the account's fills (once when it first has
+ *  them, and on each fill) and fires the animation once per fill of
+ *  `account`. Draws nothing itself. */
 export function FillDiamondFx({ account }: { account: TestnetAccount | null }) {
   const rewards = useDiamondRewards();
   const balanceSeen = useKeptDiamonds()?.balanceSeen;
@@ -387,8 +405,8 @@ export function FillDiamondFx({ account }: { account: TestnetAccount | null }) {
       if (recheck.current !== null) clearTimeout(recheck.current);
       recheck.current = null;
       void askServer(false, forUser).then((credit) => {
-        // No animation for what filled while no page was open: the bar just
-        // takes the balance.
+        // No animation for what filled before the fills were first in hand:
+        // the bar just takes the balance.
         if (credit.balance !== null) balanceSeen?.(credit.balance);
         settle(credit, forUser);
       });
