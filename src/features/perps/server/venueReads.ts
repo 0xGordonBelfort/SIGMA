@@ -46,10 +46,12 @@ const markets = fallbackCache<PerpMarket[]>({ ttlMs: 5_000, staleMs: 60_000, per
  *  it, so one a few seconds old draws the same chart. */
 const CANDLES = { ttlMs: 10_000, staleMs: 120_000, maxKeys: 300, now: Date.now };
 const candles = {
-  // 24 × about 24 = 576 a minute at the most (it was 30 until the order book
-  // and the margin tables took their share of the same 1,200; a page load
-  // asks for six, and an answer serves every browser for ten seconds).
-  testnet: fallbackCache<Bar[]>({ ...CANDLES, perMinute: 24 }),
+  // 15 × about 24 = 360 a minute at the most (it was 30 until the order
+  // book, the margin tables and a tester's own account took their shares of
+  // the same 1,200; a page load asks for five different ones, an answer
+  // serves every browser for ten seconds, and one up to two minutes old is
+  // handed out when no read may start).
+  testnet: fallbackCache<Bar[]>({ ...CANDLES, perMinute: 15 }),
   // Mainnet's allowance is also what the universe and the trader clusters
   // are read from (server/traderClusterSource.ts, api/perps/universe).
   mainnet: fallbackCache<Bar[]>({ ...CANDLES, perMinute: 12 }),
@@ -70,8 +72,9 @@ export const candlesForBrowser = (q: CandleQuery): Promise<Bar[]> =>
  *  failed and its Book tab says so (bookFeed.ts BOOK_OLD_MS). */
 const BOOK = { ttlMs: 1_500, staleMs: 4_000, maxKeys: 60, now: Date.now };
 const books = {
-  // 80 × 2 = 160 a minute at the most. With the list's 240, the candles' 576
-  // and the margin tables' 160 that is 1,136 of one address's 1,200. One
+  // 80 × 2 = 160 a minute at the most. With the list's 240, the candles'
+  // 360, the margin tables' 160 and a tester's own account's 240
+  // (server/venueAccount.ts) that is 1,160 of one address's 1,200. One
   // market read without a pause is 40 a minute; a third market at once is
   // where answers start to be the few-seconds-old ones.
   testnet: fallbackCache<Book>({ ...BOOK, perMinute: 80 }),
