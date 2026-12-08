@@ -4,6 +4,7 @@ import type { Bar } from "@/features/max-ai/types";
 import { bookQueryString } from "../bookQuery";
 import { candleQueryString } from "../candleQuery";
 import { HL_ENDPOINTS, HL_MAINNET_INFO_URL } from "../config";
+import { marginTiersQueryString } from "../marginTiersQuery";
 import { reportReadFailure } from "../readReport";
 import { noteRateLimited, type VenueNet } from "./readBudget";
 import { readsFromMainnet } from "./readNetwork";
@@ -198,7 +199,7 @@ const words = (err: unknown) => (err instanceof Error ? err.message : String(err
  *  signal aborted) is never answered from the other source. */
 async function withSigmaFallback<T>(o: {
   net: VenueNet;
-  what: "markets" | "candles" | "book";
+  what: "markets" | "candles" | "book" | "tiers";
   market: string | null;
   signal?: AbortSignal;
   direct: () => Promise<T>;
@@ -427,29 +428,88 @@ export async function fetchMainnetMarketContext(
 }
 
 const parseTiers = (t: RawMarginTable | null | undefined) =>
-  (t?.marginTiers ?? [])
+  (Array.isArray(t?.marginTiers) ? t.marginTiers : [])
     .map((x) => ({ lowerBound: Number(x.lowerBound), maxLeverage: Number(x.maxLeverage) }))
     .filter((x) => Number.isFinite(x.lowerBound) && Number.isFinite(x.maxLeverage) && x.maxLeverage > 0)
     .sort((a, b) => a.lowerBound - b.lowerBound);
 
-/** The margin tiers for one table, lowest notional first. `meta.marginTables`
- *  lists only the multi-tier tables (ids 50 and up on testnet); most markets
- *  point at a flat single-tier id that is not in that list, so those are read
- *  with the `marginTable` request instead. Throws when the venue returns no
- *  tiers — the caller shows "unavailable", it never assumes a tier. */
-export async function fetchMarginTiers(
+/** How long one read of a margin table may take before it counts as failed
+ *  (each of its two requests). Without a limit a request that never answers
+ *  never fails either, and the side bands that wait on the table would wait
+ *  for ever with nothing said. */
+export const MARGIN_TIERS_READ_TIMEOUT_MS = 10_000;
+
+/** The margin tiers for one table, lowest notional first: from the venue,
+ *  and in a browser from this app's own server when the venue fails (see
+ *  "When this browser cannot read the venue" above). The liquidation
+ *  estimate is built on them, so with no tiers there are no side bands, no
+ *  liquidation levels and no heat: on the laptop the fallback was built for,
+ *  the chart and the book then drew and those stayed away (founder,
+ *  2026-12-08: "the side bands … do not appear on the MacBook with the
+ *  toggle on … They must draw on every machine"). Throws when the venue
+ *  returns no tiers — the caller shows "unavailable", it never assumes a
+ *  tier. */
+export function fetchMarginTiers(
   marginTableId: number,
   signal?: AbortSignal,
   where: { url?: string; dex?: string } = {}
-): Promise<{ lowerBound: number; maxLeverage: number }[]> {
-  const url = where.url ?? `${HL_ENDPOINTS.http}/info`;
+): Promise<MarginTierRow[]> {
+  const net: VenueNet = where.url === HL_MAINNET_INFO_URL ? "mainnet" : "testnet";
+  const dex = where.dex ?? "";
+  return withSigmaFallback({
+    net,
+    what: "tiers",
+    market: null,
+    signal,
+    direct: () => fetchMarginTiersFrom(net, marginTableId, dex, signal),
+    viaSigma: async () => {
+      const body = await sigmaGet<{ tiers?: unknown }>(`/api/perps/margin-tiers?${marginTiersQueryString({ net, dex, id: marginTableId })}`, signal);
+      const tiers = Array.isArray(body?.tiers)
+        ? (body.tiers as ({ lowerBound?: unknown; maxLeverage?: unknown } | null)[])
+            .map((t) => ({ lowerBound: Number(t?.lowerBound), maxLeverage: Number(t?.maxLeverage) }))
+            .filter((t) => Number.isFinite(t.lowerBound) && t.lowerBound >= 0 && Number.isFinite(t.maxLeverage) && t.maxLeverage > 0)
+            .sort((a, b) => a.lowerBound - b.lowerBound)
+        : [];
+      // No tiers is no answer: a tier is never assumed.
+      if (tiers.length === 0) throw new Error("SIGMA_FALLBACK_SHAPE");
+      return tiers;
+    },
+  });
+}
+
+export type MarginTierRow = { lowerBound: number; maxLeverage: number };
+
+const infoUrlOf = (net: VenueNet) => (net === "mainnet" ? HL_MAINNET_INFO_URL : `${HL_ENDPOINTS.http}/info`);
+
+/** The margin tables the venue's `meta` LISTS on `net` (a builder venue's
+ *  own list when `dex` names one), each with its tiers. That is only the
+ *  multi-tier tables (ids 50 and up on testnet); see fetchMarginTable for the
+ *  rest. One request, whichever table is wanted. */
+export async function fetchListedMarginTables(net: VenueNet, dex = "", signal?: AbortSignal): Promise<[number, MarginTierRow[]][]> {
   // A builder venue keeps its own table list: its `meta` is asked by name.
-  const meta = await info<RawMeta>(where.dex ? { type: "meta", dex: where.dex } : { type: "meta" }, signal, url);
-  const listed = meta.marginTables?.find(([id]) => id === marginTableId)?.[1];
-  let tiers = parseTiers(listed);
-  if (tiers.length === 0) {
-    tiers = parseTiers(await info<RawMarginTable | null>({ type: "marginTable", id: marginTableId }, signal, url));
+  const meta = await info<RawMeta | null>(dex ? { type: "meta", dex } : { type: "meta" }, signal, infoUrlOf(net), MARGIN_TIERS_READ_TIMEOUT_MS);
+  const tables: unknown[] = Array.isArray(meta?.marginTables) ? meta.marginTables : [];
+  const out: [number, MarginTierRow[]][] = [];
+  for (const row of tables) {
+    if (Array.isArray(row) && typeof row[0] === "number") out.push([row[0], parseTiers(row[1] as RawMarginTable | null)]);
   }
+  return out;
+}
+
+/** One table by its id, with the `marginTable` request: how a flat
+ *  single-tier table, which `meta` does not list and most markets point at,
+ *  is read. Empty when the venue has no tiers for it. */
+export async function fetchMarginTable(net: VenueNet, marginTableId: number, signal?: AbortSignal): Promise<MarginTierRow[]> {
+  return parseTiers(
+    await info<RawMarginTable | null>({ type: "marginTable", id: marginTableId }, signal, infoUrlOf(net), MARGIN_TIERS_READ_TIMEOUT_MS)
+  );
+}
+
+/** The same tiers, from the venue's `net` and nowhere else: the listed table
+ *  where `meta` lists it, the `marginTable` request where it does not. */
+export async function fetchMarginTiersFrom(net: VenueNet, marginTableId: number, dex = "", signal?: AbortSignal): Promise<MarginTierRow[]> {
+  const listed = (await fetchListedMarginTables(net, dex, signal)).find(([id]) => id === marginTableId)?.[1] ?? [];
+  const tiers = listed.length > 0 ? listed : await fetchMarginTable(net, marginTableId, signal);
   if (tiers.length === 0) throw new Error("HL_MARGIN_TIERS_MISSING");
   return tiers;
 }

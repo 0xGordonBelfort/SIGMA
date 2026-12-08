@@ -6,9 +6,10 @@
 // write to the server's log. Pure; readReportBody.check.ts runs it.
 
 export interface ReadReport {
-  what: "markets" | "candles" | "book";
+  /** "tiers": a margin table, which the side bands are built on. */
+  what: "markets" | "candles" | "book" | "tiers";
   /** "BTC, 5m" for candles; "BTC" for the order book; null for the market
-   *  list. */
+   *  list and for a margin table. */
   market: string | null;
   kind: "status" | "network" | "timeout" | "notData" | "other";
   status: number | null;
@@ -37,7 +38,7 @@ const px = (v: unknown): number | null => (typeof v === "number" && Number.isInt
 export function cleanReadReport(body: unknown): ReadReport | null {
   if (body == null || typeof body !== "object" || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
-  if (b.what !== "markets" && b.what !== "candles" && b.what !== "book") return null;
+  if (b.what !== "markets" && b.what !== "candles" && b.what !== "book" && b.what !== "tiers") return null;
   if (typeof b.kind !== "string" || !KINDS.has(b.kind)) return null;
   const status = typeof b.status === "number" && Number.isInteger(b.status) && b.status >= 100 && b.status <= 599 ? b.status : null;
   const market = typeof b.market === "string" && MARKET.test(b.market) ? b.market : null;
