@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Bar } from "@/features/max-ai/types";
 import {
+  asksSigmaFirst,
   candleToBar,
   fetchBook,
   fetchCandles,
@@ -121,8 +122,10 @@ export function usePerpMarkets(pollMs = MARKETS_POLL_MS) {
     };
     // Now, then `pollMs` after each read ends: only while the tab is in view,
     // and never while the venue is refusing this network's reads for rate
-    // (visiblePoll.ts).
-    const stop = visiblePoll(load, pollMs, { net: "testnet" });
+    // (visiblePoll.ts), unless the list is coming from this app's own server
+    // for now (hl/client.ts): then the venue is not being asked at all, and
+    // there is nothing to wait out.
+    const stop = visiblePoll(load, pollMs, { hold: () => (asksSigmaFirst("testnet") ? 0 : rateLimitedMs("testnet")) });
     return () => {
       ctl.abort();
       stop();
