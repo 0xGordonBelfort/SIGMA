@@ -24,6 +24,8 @@ eq("the order book's report is kept whole", cleanReadReport({ ...sent, what: "bo
   raw: "TypeError: Load failed",
 });
 eq("a builder venue's book", cleanReadReport({ ...sent, what: "book", market: "xyz:NVDA" })?.market, "xyz:NVDA");
+// A margin table's report (the side bands are built on it): no market.
+eq("a margin table's report is kept", [cleanReadReport({ ...sent, what: "tiers", market: null })?.what, cleanReadReport({ ...sent, what: "tiers", market: null })?.market], ["tiers", null]);
 eq("a market with more after it is still not one", [cleanReadReport({ ...sent, market: "BTC, 5m, more" })?.market, cleanReadReport({ ...sent, market: "BTC," })?.market, cleanReadReport({ ...sent, market: "BTC 5m" })?.market], [null, null, null]);
 eq("a failure with no status", cleanReadReport({ ...sent, kind: "network", status: null, raw: "TypeError: Failed to fetch" }), {
   ...sent,

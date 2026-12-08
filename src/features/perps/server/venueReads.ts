@@ -19,11 +19,23 @@
 // reach the venue has no live feed either, so it asks for the book again
 // every second or two (bookFeed.ts), and the book's cap is what keeps that
 // inside the same allowance.
+// A MARGIN TABLE is the fourth (the same day): what the liquidation estimate
+// and so the chart's side bands are built on.
 import "server-only";
 import type { Bar } from "@/features/max-ai/types";
 import type { BookQuery } from "../bookQuery";
 import type { CandleQuery } from "../candleQuery";
-import { fetchBookFrom, fetchCandlesFrom, fetchMarketsDirect, type Book, type PerpMarket } from "../hl/client";
+import {
+  fetchBookFrom,
+  fetchCandlesFrom,
+  fetchListedMarginTables,
+  fetchMarginTable,
+  fetchMarketsDirect,
+  type Book,
+  type MarginTierRow,
+  type PerpMarket,
+} from "../hl/client";
+import type { MarginTiersQuery } from "../marginTiersQuery";
 import { fallbackCache } from "../venueFallbackCache";
 
 /** The market list moves with the price: a few seconds old is as good as the
@@ -34,8 +46,10 @@ const markets = fallbackCache<PerpMarket[]>({ ttlMs: 5_000, staleMs: 60_000, per
  *  it, so one a few seconds old draws the same chart. */
 const CANDLES = { ttlMs: 10_000, staleMs: 120_000, maxKeys: 300, now: Date.now };
 const candles = {
-  // 30 × about 24 = 720 a minute at the most, with the market list's 240.
-  testnet: fallbackCache<Bar[]>({ ...CANDLES, perMinute: 30 }),
+  // 24 × about 24 = 576 a minute at the most (it was 30 until the order book
+  // and the margin tables took their share of the same 1,200; a page load
+  // asks for six, and an answer serves every browser for ten seconds).
+  testnet: fallbackCache<Bar[]>({ ...CANDLES, perMinute: 24 }),
   // Mainnet's allowance is also what the universe and the trader clusters
   // are read from (server/traderClusterSource.ts, api/perps/universe).
   mainnet: fallbackCache<Bar[]>({ ...CANDLES, perMinute: 12 }),
@@ -56,14 +70,49 @@ export const candlesForBrowser = (q: CandleQuery): Promise<Bar[]> =>
  *  failed and its Book tab says so (bookFeed.ts BOOK_OLD_MS). */
 const BOOK = { ttlMs: 1_500, staleMs: 4_000, maxKeys: 60, now: Date.now };
 const books = {
-  // 100 × 2 = 200 a minute at the most: with the list's 240 and the candles'
-  // 720, still under one address's 1,200. One market read without a pause
-  // is 40 a minute; a third market at once is where answers start to be the
-  // few-seconds-old ones.
-  testnet: fallbackCache<Book>({ ...BOOK, perMinute: 100 }),
+  // 80 × 2 = 160 a minute at the most. With the list's 240, the candles' 576
+  // and the margin tables' 160 that is 1,136 of one address's 1,200. One
+  // market read without a pause is 40 a minute; a third market at once is
+  // where answers start to be the few-seconds-old ones.
+  testnet: fallbackCache<Book>({ ...BOOK, perMinute: 80 }),
   // 40 × 2 = 80: one market's worth, beside what else reads mainnet.
   mainnet: fallbackCache<Book>({ ...BOOK, perMinute: 40 }),
 };
 
 /** One market's order book, for a browser. Throws likewise. */
 export const bookForBrowser = (q: BookQuery): Promise<Book> => books[q.net].get(q.coin, () => fetchBookFrom(q.net, q.coin));
+
+/** A margin table is the venue's configuration, not market data: it changes
+ *  when the venue changes a market's leverage, which is rare. So what is
+ *  read is kept for half an hour, and an answer up to a day old is handed
+ *  out when no read may start or one fails (a table a day old is right far
+ *  more often than no side bands at all).
+ *  TWO READS, kept apart so that switching markets cannot use the allowance
+ *  up: the venue's LIST of tables (one request, 20, which holds every
+ *  multi-tier table: BTC's and ETH's are there) and, for a flat table the
+ *  list does not hold, that ONE table (20). At most 2 lists and 6 tables
+ *  start in a minute on the test network: 160. There are only a handful of
+ *  tables, so a server that has been up a few minutes has them all. */
+const TABLES = { ttlMs: 30 * 60_000, staleMs: 24 * 60 * 60_000, now: Date.now };
+const listedTables = {
+  testnet: fallbackCache<[number, MarginTierRow[]][]>({ ...TABLES, perMinute: 2, maxKeys: 8 }),
+  mainnet: fallbackCache<[number, MarginTierRow[]][]>({ ...TABLES, perMinute: 2, maxKeys: 8 }),
+};
+const flatTables = {
+  testnet: fallbackCache<MarginTierRow[]>({ ...TABLES, perMinute: 6, maxKeys: 200 }),
+  mainnet: fallbackCache<MarginTierRow[]>({ ...TABLES, perMinute: 3, maxKeys: 200 }),
+};
+
+/** One margin table, for a browser. Throws likewise, or
+ *  HL_MARGIN_TIERS_MISSING for a table the venue does not have. */
+export async function marginTiersForBrowser(q: MarginTiersQuery): Promise<MarginTierRow[]> {
+  const listed = await listedTables[q.net].get(q.dex, () => fetchListedMarginTables(q.net, q.dex));
+  const found = listed.find(([id]) => id === q.id)?.[1];
+  if (found && found.length > 0) return found;
+  return flatTables[q.net].get(String(q.id), async () => {
+    const tiers = await fetchMarginTable(q.net, q.id);
+    // No tiers is no answer, and is not kept as one.
+    if (tiers.length === 0) throw new Error("HL_MARGIN_TIERS_MISSING");
+    return tiers;
+  });
+}

@@ -1,6 +1,6 @@
 // What the fallback routes (api/perps/markets, api/perps/candles,
-// api/perps/book) answer when their read fails: the same for each, in one
-// place. The body says only
+// api/perps/book, api/perps/margin-tiers) answer when their read fails: the
+// same for each, in one place. The body says only
 // that the read failed and how; it never echoes a parameter and never names
 // an address.
 import "server-only";
