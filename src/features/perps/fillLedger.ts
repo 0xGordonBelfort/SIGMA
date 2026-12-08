@@ -112,8 +112,15 @@ export const PERPS_FILL_REWARDS_FROM_MS = Date.UTC(2026, 11, 7);
  *  reading the venue again. The venue lists trades oldest first, two
  *  thousand to a page, so reading from the start instant every time would
  *  cost a busy account a page more with every two thousand fills, for ever.
- *  An hour's overlap costs nothing (what is already written is skipped by
- *  its key) and covers a trade the venue's list showed late. */
+ *  An hour's overlap writes nothing to the database (what is already written
+ *  is looked up under the account's lock, a transaction to every thousand
+ *  rows, and skipped by its key) and covers a trade the venue's list showed
+ *  late. It is not free at the venue: this read weighs 20 there and more
+ *  for every twenty rows it returns (the venue's page on its rate limits,
+ *  read 2026-12-08), and on every ordinary run that hour's trades come back
+ *  again, with every later row the rule left out (the read starts an hour
+ *  before the last row WRITTEN). A full run, and a run for an account with
+ *  nothing written yet, reads from the start instant instead. */
 export const RECHECK_MS = 60 * 60 * 1000;
 
 /** Reads of the venue one run makes when its list goes on past a read. The

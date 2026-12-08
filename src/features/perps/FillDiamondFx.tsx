@@ -48,8 +48,10 @@
 //     what filled before then (an order left resting, a trade made
 //     elsewhere, a trade made on this page before its first list could be
 //     read) is credited then, without an animation, and the bar takes the
-//     balance. A browser that cannot read the account at all never has the
-//     fills, and so never asks.
+//     balance. A browser that cannot reach the venue never has the fills
+//     (its balance, positions and open orders come through this app's
+//     server; the fills have no way round: hl/accountFallback.ts), and so
+//     never asks.
 //   • ON EACH READ THAT BRINGS A FILL. Fills heard of together share one
 //     ask, and so do fills heard of while one is in flight: one ask at a
 //     time. The figure an ask answers with pops on ONE of the fills that
@@ -68,23 +70,38 @@
 // (useTesterPerps.ts, accountReads.ts): the fills are read when the account's
 // mark moves and when this tab sends anything, once more about ten seconds
 // after either, and otherwise once a minute (the times are accountReads.ts's
-// ACCOUNT_READ_TIMES). NO PASS STARTS while the tab is not in view (one
-// already under way runs to its end), but for the one pass every start of
-// the reads makes whatever the tab's visibility (the page opening; a send of
-// this tab's answered after the tab was hidden); nor while the venue is
-// refusing this network address's reads for rate (the reads then stand down,
-// five seconds to a minute at a time: visiblePoll.ts, hl/readBudget.ts). So
-// a fill made while the tab is hidden, or during a stand-down, is heard of,
-// drawn and credited when the page reads again.
+// ACCOUNT_READ_TIMES). A signed-in tester's are always this browser's own
+// read of the venue (in a development build with nobody signed in, the
+// shared wallet's are the dev server's: useTestnet.ts).
+// NO PASS STARTS while the tab is not in view (one already under way runs to
+// its end), but for the one pass every start of the reads makes whatever the
+// tab's visibility (the page opening; a send of this tab's answered after
+// the tab was hidden). And the fills are not asked for while the reads stand
+// down because the venue refused this network address one for rate, five
+// seconds to a minute at a time (hl/readBudget.ts): no pass starts then
+// (visiblePoll.ts); or, while the test network's reads are asking this app's
+// server first (hl/client.ts asksSigmaFirst: for a minute after the venue
+// failed one and the server answered it), the passes go on, ten seconds
+// apart, without the fills, but for a start's first read (useTesterPerps.ts,
+// hl/accountFallback.ts). So a fill made while the tab is hidden is heard
+// of, drawn and credited when the page reads again; one made while the venue
+// is failing or refusing this browser, when a read of the fills next gets
+// through: up to about a minute after the venue answers again when it was
+// failing; when it was refusing for rate, up to about a minute after the
+// stand-down is over, which is itself up to a minute (a turn at the fills
+// that falls in a stand-down is not sent and still counts as a failed one,
+// so the wait before the next goes on doubling: accountReads.ts).
 // A moved mark gets the fills a SECOND look. The fills are read together
 // with the agents and the builder approval, and the three count as read
 // together. When the read at the move got all three, another follows about
 // ten seconds later, for a fill the venue's list did not show yet (it can
 // trail the balance by a moment). When any of the three could not be read,
-// all are asked for again after about five seconds, then twice as long each
-// time that fails again, up to a minute; the read that gets them is followed
-// a minute later, not ten seconds. A fill the list shows at none of those
-// looks is heard of at the next minute's read.
+// all are asked for again on the first pass five seconds or more later (the
+// next pass: five seconds on, ten while the reads ask this app's server
+// first), then twice as long each time that fails again, up to a minute; the
+// read that gets them is followed a minute later, not ten seconds. A fill
+// the list shows at none of those looks is heard of at the next minute's
+// read.
 //
 // An answer of "not on the list" is believed for a minute: the account's
 // fills are drawn and nothing is asked. When the minute is up the next fill

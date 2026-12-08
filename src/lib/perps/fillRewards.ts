@@ -31,15 +31,20 @@
 // the account's own Perps page asks (once when it first has the account's
 // fills, and on each fill it hears of), so a tester who trades from elsewhere
 // and never opens the page is credited when they next do, in a browser that
-// can read the account from the venue (one that cannot never has the fills
-// to ask about) — as long as the venue still lists the trade (it keeps an
-// account's ten thousand most recent). The page hears of a fill only when it
-// reads the account. No pass starts while its tab is not in view, but for
-// the first pass of each start of its reads (visiblePoll.ts), and none while
-// the venue is refusing its network address's reads for rate, when a start's
-// first pass waits too (hl/readBudget.ts); so a fill made then is credited
-// when the page reads again. And only the production deployment's route
-// calls it:
+// can read the account's fills from the venue (one that cannot reach the
+// venue shows the balance, the positions and the open orders through this
+// app's server, and never has the fills to ask about) — as long as the venue
+// still lists the trade (it keeps an account's ten thousand most recent).
+// The page hears of a fill only when it reads the account's fills, always
+// from the venue itself. No pass starts while its tab is not in view, but
+// for the first pass of each start of its reads (visiblePoll.ts). And the
+// fills are not asked for while the reads stand down because the venue
+// refused its network address one for rate (hl/readBudget.ts): no pass
+// starts, or, while the test network's reads are asking this app's server
+// first, the passes go on without the fills but for a start's first read
+// (useTesterPerps.ts, hl/accountFallback.ts). So a fill made then is
+// credited when a read of the fills next gets through. And only the
+// production deployment's route calls it:
 // a preview deployment, a local production build and a development server
 // credit nothing unless they were told to (api/perps/fills/credit, WHERE IT
 // WRITES).
