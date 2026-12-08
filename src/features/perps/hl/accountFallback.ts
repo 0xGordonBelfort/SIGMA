@@ -16,9 +16,11 @@
 // WHAT THIS IS NOT. It is not a way to trade from a browser that cannot
 // reach the venue: an order is signed here and sent from here straight to
 // the venue, and so are the approvals that activate trading. The fills, the
-// agents and the builder approval are still the browser's own reads too, so
+// agents and the builder approval are still the browser's own reads too. So
 // on such a machine the page shows the balance, the positions and the open
-// orders, and says the venue could not be reached for the rest.
+// orders; the ticket says the test network could not be reached; and the
+// fills list says it could not be read, never "No fills yet."
+// (useTesterPerps.ts `listsUnread`, TestnetOrders.tsx FillsList).
 //
 // The server answers for the caller's own account only and says whose it
 // read; an answer for any other address than the one asked about is not

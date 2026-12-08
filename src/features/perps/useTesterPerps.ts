@@ -407,6 +407,13 @@ export function useTesterPerps(active: boolean): PerpsSource {
       readState: () => accountStateWithFallback(user, () => info().clearinghouseState({ user })),
       readOrders: () => openOrdersWithFallback(user, () => info().frontendOpenOrders({ user })),
       readSlow: async () => {
+        // The slow list has no way round the venue: its three reads go
+        // straight there. While the venue is refusing this network's reads
+        // for rate, they are not sent (hl/readBudget.ts: asking again is what
+        // keeps a refusal going), even though the pass itself carries on
+        // through this app's server. The one exception is the first read of a
+        // start, without which nothing of the account could be published.
+        if (slow !== null && rateLimitedMs("testnet") > 0) return false;
         await readSlow();
         // Unread, the builder approval included: asked for again before the
         // interval, further apart each time (accountReads.ts).
@@ -545,6 +552,10 @@ export function useTesterPerps(active: boolean): PerpsSource {
         ? { ...reads.account, agentApproved: agentState === "live" }
         : null,
     error: reads.user === master ? reads.error : null,
+    // The agents and the fills are read together, and a failed agents read
+    // is the one of the two that can be told from an empty list: with the
+    // account on screen and no agents read, its fills are not known.
+    listsUnread: reads.user === master && reads.account != null && reads.agents === null,
   };
 
   // ── sends ─────────────────────────────────────────────────────────────────
