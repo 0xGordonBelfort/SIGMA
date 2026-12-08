@@ -101,6 +101,12 @@ export interface TestnetState {
   builder: string | null;
   account: TestnetAccount | null;
   error: string | null;
+  /** The account is on screen but its fills (read with its agents) could
+   *  not be read on the latest try: an empty fills list is then "not known",
+   *  never "no fills". Only a tester's own account sets it: a browser that
+   *  cannot reach the venue gets its balance, positions and open orders
+   *  through this app's server (hl/accountFallback.ts) and nothing else. */
+  listsUnread?: boolean;
 }
 
 const OFF: TestnetState = {

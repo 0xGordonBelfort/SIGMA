@@ -33,7 +33,7 @@ export function resetReadReportsForCheck() {
 
 /** `via` is how the fallback went: "ok", or its error's own words. */
 export function reportReadFailure(
-  what: "markets" | "candles" | "book" | "tiers",
+  what: "markets" | "candles" | "book" | "tiers" | "account" | "orders",
   market: string | null,
   err: unknown,
   recovered: boolean,
@@ -52,7 +52,9 @@ export function reportReadFailure(
       market,
       kind: f.kind,
       status: f.status,
-      raw: f.raw.slice(0, 200),
+      // Never an account's address: an error's own words can quote the
+      // request that failed (the server takes it out as well).
+      raw: f.raw.replace(/0x[0-9a-fA-F]{40}/g, "0x[address]").slice(0, 200),
       recovered,
       via: via.slice(0, 60),
       vw: window.innerWidth,

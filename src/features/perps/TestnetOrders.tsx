@@ -307,7 +307,10 @@ export function FillsList({ testnet, className }: { testnet: Testnet; className?
   return (
     <div className={cn("min-w-0", className)}>
       {a.fills.length === 0 ? (
-        <p className="text-[12px] text-[#8b938b]">No fills yet.</p>
+        // An empty list is "no fills" only when the list was read.
+        <p data-fills-empty={testnet.state.listsUnread ? "unread" : "none"} className="text-[12px] text-[#8b938b]">
+          {testnet.state.listsUnread ? "The fills could not be read." : "No fills yet."}
+        </p>
       ) : (
         <>
           {fills.map((f, i) => {
