@@ -4,8 +4,10 @@
 // the venue read's own error. `fetch` and the clock are replaced, a `window`
 // is put in place for the time of the check, and nothing is sent anywhere.
 //   npx tsx src/features/perps/hl/clientFallback.check.ts
+import { parseBookQuery } from "../bookQuery";
 import { parseCandleQuery } from "../candleQuery";
-import { fetchCandles, fetchMarkets, resetSigmaFirstForCheck } from "./client";
+import { resetReadReportsForCheck } from "../readReport";
+import { fetchBook, fetchCandles, fetchMarkets, resetSigmaFirstForCheck } from "./client";
 import { rateLimitedMs } from "./readBudget";
 import { noteTestnetCoins, resetTestnetCoinsForCheck } from "./readNetwork";
 
@@ -56,6 +58,8 @@ const reset = () => {
   page.asked = [];
   page.reports = [];
   resetSigmaFirstForCheck();
+  // One page reports only so many failures; each case here is a page of its own.
+  resetReadReportsForCheck();
   // Past every stand-down and every "not the same report again" of the case before.
   clock += 600_000;
 };
@@ -186,6 +190,87 @@ async function main() {
   page.venue = { status: 500 };
   page.sigma = { body: { markets: [] } };
   eq("an empty list from the server is not a list", await thrown(() => fetchMarkets()), "HL_INFO_500");
+
+  // ── The order book goes the same way (2026-12-08) ─────────────────────────
+  const venueBook = {
+    coin: "BTC",
+    time: 1,
+    levels: [
+      [
+        { px: "50000", sz: "0.5", n: 2 },
+        { px: "49990", sz: "1", n: 1 },
+      ],
+      [{ px: "50010", sz: "0.25", n: 1 }],
+    ],
+  };
+  const book = {
+    coin: "BTC",
+    bids: [
+      { px: 50_000, sz: 0.5 },
+      { px: 49_990, sz: 1 },
+    ],
+    asks: [{ px: 50_010, sz: 0.25 }],
+  };
+  reset();
+  page.venue = { body: venueBook };
+  page.sigma = { status: 500 };
+  eq("with the venue answering, the book is the venue's", await fetchBook("BTC"), book);
+  await settle();
+  eq("the server is not asked for it and nothing is reported", [page.asked, page.reports.length], [["venue testnet l2Book"], 0]);
+
+  reset();
+  page.venue = { fail: "Load failed" };
+  page.sigma = { body: { book } };
+  eq("with the venue out of reach, the book is the server's", await fetchBook("BTC"), book);
+  await settle();
+  eq(
+    "the venue first, then the server, asked for a read its route accepts",
+    [page.asked[0], page.asked[1].split("?")[0], parseBookQuery(new URLSearchParams(page.asked[1].split("?")[1]))],
+    ["venue testnet l2Book", "sigma /api/perps/book", { net: "testnet", coin: "BTC" }]
+  );
+  eq("reported as a request that did not get through, recovered, by its market alone", page.reports.map((r) => [r.what, r.market, r.kind, r.recovered, r.via]), [
+    ["book", "BTC", "network", true, "ok"],
+  ]);
+  page.asked = [];
+  clock += 1_500;
+  eq("the next read, a moment later, asks the server and not the venue", [(await fetchBook("BTC")).bids.length, page.asked.map((a) => a.split("?")[0])], [2, ["sigma /api/perps/book"]]);
+
+  // A market the test network does not list is read from mainnet.
+  reset();
+  page.venue = { status: 429 };
+  page.sigma = { body: { book: { ...book, coin: "xyz:NVDA" } } };
+  eq(
+    "a builder venue's book is asked of mainnet, then of the server by that name",
+    [(await fetchBook("xyz:NVDA")).coin, page.asked[0], parseBookQuery(new URLSearchParams(page.asked[1].split("?")[1]))],
+    ["xyz:NVDA", "venue mainnet l2Book", { net: "mainnet", coin: "xyz:NVDA" }]
+  );
+
+  // What the server sends that is not the book asked for is not a book.
+  const notTheBook: [string, unknown][] = [
+    ["another market's book", { book: { ...book, coin: "ETH" } }],
+    ["a book with a level that is not one", { book: { ...book, asks: [{ px: 50_010, sz: 0.25 }, { px: "x", sz: 1 }] } }],
+    ["a book with a side missing", { book: { coin: "BTC", bids: book.bids } }],
+    ["no book at all", {}],
+  ];
+  for (const [name, body] of notTheBook) {
+    reset();
+    page.venue = { status: 502 };
+    page.sigma = { body };
+    eq(`${name} from the server is a failed read, and the venue's error is the one thrown`, await thrown(() => fetchBook("BTC")), "HL_INFO_502");
+  }
+
+  // The venue's own answer that is not a book.
+  reset();
+  page.venue = { body: null };
+  page.sigma = { status: 503 };
+  eq("the venue answering with no book is a failed read, said as that", await thrown(() => fetchBook("BTC")), "HL_BOOK_SHAPE");
+  reset();
+  page.venue = { body: { coin: "BTC", levels: [[]] } };
+  eq("a book with one side only likewise", await thrown(() => fetchBook("BTC")), "HL_BOOK_SHAPE");
+  await settle();
+  eq("reported as an answer that was not data, not recovered", page.reports.map((r) => [r.what, r.market, r.kind, r.recovered, r.via]), [
+    ["book", "BTC", "notData", false, "SIGMA_FALLBACK_503"],
+  ]);
 
   // On the server there is no one to fall back to.
   reset();

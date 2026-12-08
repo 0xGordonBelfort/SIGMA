@@ -29,8 +29,10 @@ export interface CandleQuery {
 /** The most candles one request may ask for. The page asks for 240 at most. */
 export const CANDLE_QUERY_MAX = 1_000;
 
-/** A main-venue coin ("BTC", "kPEPE"), or a builder venue's ("xyz:NVDA"). */
-const COIN = /^(?:[a-z0-9]{1,12}:)?[A-Za-z0-9]{1,16}$/;
+/** A main-venue coin ("BTC", "kPEPE"), or a builder venue's ("xyz:NVDA").
+ *  The one rule for a coin in any query this app's server reads the venue
+ *  for (bookQuery.ts uses it too). */
+export const VENUE_COIN = /^(?:[a-z0-9]{1,12}:)?[A-Za-z0-9]{1,16}$/;
 const COUNT = /^[1-9][0-9]{0,3}$/;
 
 /** The query as a read, or null when any part of it is not one this route
@@ -42,7 +44,7 @@ export function parseCandleQuery(params: URLSearchParams): CandleQuery | null {
   const interval = params.get("interval");
   const count = params.get("count");
   if (net !== "testnet" && net !== "mainnet") return null;
-  if (coin == null || !COIN.test(coin)) return null;
+  if (coin == null || !VENUE_COIN.test(coin)) return null;
   // A builder venue's markets exist on mainnet only (hl/readNetwork.ts).
   if (coin.includes(":") && net !== "mainnet") return null;
   // Case matters: "1m" is a minute and "1M" a month.

@@ -33,14 +33,16 @@ export type ReadFailureKind =
   | "other";
 
 export interface ReadFailure {
-  /** Which read: the market list's first load, or the chart's candles. */
-  what: "markets" | "candles";
+  /** Which read: the market list's first load, the chart's candles, or the
+   *  order book (the Book tab prints that one: OrderBook.tsx). */
+  what: "markets" | "candles" | "book";
   kind: ReadFailureKind;
   /** The status the venue answered with; null where there was no answer. */
   status: number | null;
   /** The error's own name and message, with the venue's name taken out. */
   raw: string;
-  /** For candles: the market and the timeframe, "BTC, 5m". */
+  /** For candles: the market and the timeframe, "BTC, 5m". For the order
+   *  book: the market, "BTC". */
   market: string | null;
   /** When the latest try failed, in ms, and how many have failed in a row. */
   at: number;
@@ -94,7 +96,16 @@ function statusMeaning(status: number): string {
  *  what happened. "Candles for BTC, 5m: the venue answered 429, too many
  *  requests from this network address." */
 export function readFailureSentence(f: ReadFailure): string {
-  const subject = f.what === "candles" ? (f.market ? `Candles for ${f.market}` : "Candles") : "The market list";
+  const subject =
+    f.what === "candles"
+      ? f.market
+        ? `Candles for ${f.market}`
+        : "Candles"
+      : f.what === "book"
+        ? f.market
+          ? `The order book for ${f.market}`
+          : "The order book"
+        : "The market list";
   switch (f.kind) {
     case "status":
       return `${subject}: the venue answered ${f.status}, ${statusMeaning(f.status ?? 0)}.`;
@@ -103,7 +114,7 @@ export function readFailureSentence(f: ReadFailure): string {
     case "timeout":
       return `${subject}: no answer in time.`;
     case "notData":
-      return `${subject}: the answer was not chart data (a sign-in page or a proxy may have answered).`;
+      return `${subject}: the answer was not ${f.what === "book" ? "an order book" : "chart data"} (a sign-in page or a proxy may have answered).`;
     default:
       return `${subject}: ${f.raw}.`;
   }

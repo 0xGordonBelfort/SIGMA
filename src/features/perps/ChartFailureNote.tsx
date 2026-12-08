@@ -13,13 +13,23 @@ import { readFailureFacts, readFailureSentence, type ReadFailure } from "./readF
 /** A time of day as the reader's own clock has it, to the second. */
 const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour12: false });
 
+/** The two lines a failed read prints, wherever it is printed: the chart's
+ *  card (below) and the Book tab (OrderBook.tsx) draw the same ones. */
+export function ReadFailureLines({ failure }: { failure: ReadFailure }) {
+  return (
+    <>
+      <p className="text-[12px] font-medium leading-[17px] text-[#c9d1c9]">{readFailureSentence(failure)}</p>
+      <p className="mt-1 break-words font-mono text-[10px] leading-[15px] tabular-nums text-[#8b938b]">
+        {readFailureFacts(failure, clock)} · still trying
+      </p>
+    </>
+  );
+}
+
 export function ChartFailureNote({ failure }: { failure: ReadFailure }) {
   return (
     <div data-chart-failure={failure.kind} data-chart-failure-status={failure.status ?? undefined} className="mt-1.5 max-w-[440px] px-4">
-      <p className="text-[12px] font-medium leading-[17px] text-[#c9d1c9]">{readFailureSentence(failure)}</p>
-      <p className="mt-1 font-mono text-[10px] leading-[15px] tabular-nums text-[#8b938b]">
-        {readFailureFacts(failure, clock)} · still trying
-      </p>
+      <ReadFailureLines failure={failure} />
     </div>
   );
 }

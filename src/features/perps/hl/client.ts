@@ -1,6 +1,7 @@
 // Hyperliquid public market data (the `info` endpoint). READ-ONLY: no wallet,
 // no key, no signature. Nothing in this file can place or cancel an order.
 import type { Bar } from "@/features/max-ai/types";
+import { bookQueryString } from "../bookQuery";
 import { candleQueryString } from "../candleQuery";
 import { HL_ENDPOINTS, HL_MAINNET_INFO_URL } from "../config";
 import { reportReadFailure } from "../readReport";
@@ -131,9 +132,13 @@ export const CANDLE_READ_TIMEOUT_MS = 15_000;
 // (server/venueReads.ts), tried when the venue fails and before the failure
 // is shown. The failure is reported either way (readReport.ts), so what was
 // wrong on a machine nobody can look at is in the server's log.
+// THE ORDER BOOK goes the same way since 2026-12-08 (GET /api/perps/book):
+// on the laptop this was built for the chart then drew and the book stayed
+// empty, because the book's one read and its live feed both went to the
+// venue that browser cannot reach (bookFeed.ts is how the page uses it).
 //
 // Only in a browser. On the server these functions are the direct read, and
-// they are what those two routes call.
+// they are what those routes call.
 //
 // Nothing an order needs comes this way: a send reads its own price from the
 // venue through its own client (exec.ts), and is refused by the venue itself
@@ -160,13 +165,13 @@ export function resetSigmaFirstForCheck() {
 /** One GET of this app's own server, with a time limit and the caller's
  *  abort. Throws `SIGMA_FALLBACK_<status>` for an answer that is not a
  *  success and `SIGMA_FALLBACK_TIMEOUT` for none in time. */
-async function sigmaGet<T>(path: string, signal?: AbortSignal): Promise<T> {
+async function sigmaGet<T>(path: string, signal?: AbortSignal, timeoutMs = SIGMA_READ_TIMEOUT_MS): Promise<T> {
   const limit = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     limit.abort();
-  }, SIGMA_READ_TIMEOUT_MS);
+  }, timeoutMs);
   const onAbort = () => limit.abort();
   if (signal) {
     if (signal.aborted) limit.abort();
@@ -193,7 +198,7 @@ const words = (err: unknown) => (err instanceof Error ? err.message : String(err
  *  signal aborted) is never answered from the other source. */
 async function withSigmaFallback<T>(o: {
   net: VenueNet;
-  what: "markets" | "candles";
+  what: "markets" | "candles" | "book";
   market: string | null;
   signal?: AbortSignal;
   direct: () => Promise<T>;
@@ -271,11 +276,6 @@ function metaAndCtxs(raw: unknown, code: string): [RawMeta, RawCtx[]] {
   if (!meta || typeof meta !== "object" || !Array.isArray(meta.universe) || !Array.isArray(ctxs)) throw new Error(code);
   return [meta, ctxs as RawCtx[]];
 }
-
-/** Where `coin`'s read-only data (candles, book) is read: mainnet's public
- *  endpoint for a market the test network does not list (readNetwork.ts),
- *  the test network otherwise. */
-const readUrlFor = (coin: string) => (readsFromMainnet(coin) ? HL_MAINNET_INFO_URL : `${HL_ENDPOINTS.http}/info`);
 
 /** A venue string as a number, or null when it is absent or not a number. */
 const numOrNull = (v: string | null | undefined): number | null => {
@@ -583,6 +583,76 @@ export const parseBook = (raw: RawBook): Book => ({
   asks: raw.levels[1].map((l) => ({ px: Number(l.px), sz: Number(l.sz) })),
 });
 
-export async function fetchBook(coin: string, signal?: AbortSignal): Promise<Book> {
-  return parseBook(await info<RawBook>({ type: "l2Book", coin }, signal, readUrlFor(coin)));
+/** How long one read of the book may take before it counts as failed. The
+ *  answer is a few kilobytes; the book is asked for again every second or
+ *  two while the live feed is silent (bookFeed.ts), so a read that hangs
+ *  must not hold the next one for long. */
+export const BOOK_READ_TIMEOUT_MS = 5_000;
+/** And how long this app's server is given for the same read. */
+const SIGMA_BOOK_TIMEOUT_MS = 6_000;
+
+/** A level as this app holds it, or null when it is not one. */
+const asLevel = (l: unknown): BookLevel | null => {
+  const v = l as { px?: unknown; sz?: unknown } | null;
+  return v != null && typeof v === "object" && typeof v.px === "number" && Number.isFinite(v.px) && typeof v.sz === "number" && Number.isFinite(v.sz)
+    ? { px: v.px, sz: v.sz }
+    : null;
+};
+/** One side of a book that crossed JSON: every level, or null when any
+ *  entry is not a level (a book with a hole in it is not the book). */
+function asSide(side: unknown): BookLevel[] | null {
+  if (!Array.isArray(side)) return null;
+  const out: BookLevel[] = [];
+  for (const l of side) {
+    const level = asLevel(l);
+    if (!level) return null;
+    out.push(level);
+  }
+  return out;
+}
+
+/** A market's order book as it stands: from the venue, on the network its
+ *  read-only data comes from (readNetwork.ts), and in a browser from this
+ *  app's own server when the venue fails (see "When this browser cannot read
+ *  the venue" above). */
+export function fetchBook(coin: string, signal?: AbortSignal): Promise<Book> {
+  const net: VenueNet = readsFromMainnet(coin) ? "mainnet" : "testnet";
+  return withSigmaFallback({
+    net,
+    what: "book",
+    market: coin,
+    signal,
+    direct: () => fetchBookFrom(net, coin, signal),
+    viaSigma: async () => {
+      const body = await sigmaGet<{ book?: { coin?: unknown; bids?: unknown; asks?: unknown } | null }>(
+        `/api/perps/book?${bookQueryString({ net, coin })}`,
+        signal,
+        SIGMA_BOOK_TIMEOUT_MS
+      );
+      const bids = asSide(body?.book?.bids);
+      const asks = asSide(body?.book?.asks);
+      // The book asked for, whole, or the read has failed.
+      if (body?.book?.coin !== coin || !bids || !asks) throw new Error("SIGMA_FALLBACK_SHAPE");
+      return { coin, bids, asks };
+    },
+  });
+}
+
+/** The same book, from the venue's `net` and nowhere else. */
+export async function fetchBookFrom(net: VenueNet, coin: string, signal?: AbortSignal): Promise<Book> {
+  const raw = await info<unknown>(
+    { type: "l2Book", coin },
+    signal,
+    net === "mainnet" ? HL_MAINNET_INFO_URL : `${HL_ENDPOINTS.http}/info`,
+    BOOK_READ_TIMEOUT_MS
+  );
+  // An answer that is not a book (null for a market the venue does not
+  // list, an error object, a proxy's page) is a failed read, said as such:
+  // taking it apart would throw a TypeError, which reads as "the request
+  // did not get through" (readFailure.ts).
+  const levels = (raw as { levels?: unknown } | null)?.levels;
+  if (raw == null || typeof raw !== "object" || !Array.isArray(levels) || !Array.isArray(levels[0]) || !Array.isArray(levels[1])) {
+    throw new Error("HL_BOOK_SHAPE");
+  }
+  return parseBook(raw as RawBook);
 }

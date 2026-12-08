@@ -1,7 +1,7 @@
-// THE TWO PUBLIC READS THE SERVER MAKES FOR A BROWSER THAT COULD NOT MAKE
-// THEM ITSELF: the test network's market list and a market's candles
-// (hl/client.ts, "When this browser cannot read the venue", says when a
-// browser asks, and why some cannot read the venue themselves).
+// THE PUBLIC READS THE SERVER MAKES FOR A BROWSER THAT COULD NOT MAKE THEM
+// ITSELF: the test network's market list, a market's candles and a market's
+// order book (hl/client.ts, "When this browser cannot read the venue", says
+// when a browser asks, and why some cannot read the venue themselves).
 //
 // READ-ONLY public data, the same requests the browser makes, from the
 // server's own network address. Nothing here reads a cookie, a header or an
@@ -15,10 +15,15 @@
 // every browser for a few seconds, and only so many reads start in a minute.
 // The caps below are a part of one address's 1,200 a minute, not all of it:
 // the market list costs 20, a candle read 20 plus one for each 60 candles.
+// THE ORDER BOOK is the third (2026-12-08): 2 a read. A browser that cannot
+// reach the venue has no live feed either, so it asks for the book again
+// every second or two (bookFeed.ts), and the book's cap is what keeps that
+// inside the same allowance.
 import "server-only";
 import type { Bar } from "@/features/max-ai/types";
+import type { BookQuery } from "../bookQuery";
 import type { CandleQuery } from "../candleQuery";
-import { fetchCandlesFrom, fetchMarketsDirect, type PerpMarket } from "../hl/client";
+import { fetchBookFrom, fetchCandlesFrom, fetchMarketsDirect, type Book, type PerpMarket } from "../hl/client";
 import { fallbackCache } from "../venueFallbackCache";
 
 /** The market list moves with the price: a few seconds old is as good as the
@@ -43,3 +48,22 @@ export const marketsForBrowser = (): Promise<PerpMarket[]> => markets.get("marke
 /** One candle read, for a browser. Throws likewise. */
 export const candlesForBrowser = (q: CandleQuery): Promise<Bar[]> =>
   candles[q.net].get(`${q.coin}|${q.interval}|${q.count}`, () => fetchCandlesFrom(q.net, q.coin, q.interval, q.count));
+
+/** A book is only worth showing while it is current: one answer serves every
+ *  browser asking for that market for a second and a half (the page asks
+ *  that often), and one a few seconds old is handed out only when no read
+ *  may start or one fails. Older than that, the browser is told the read
+ *  failed and its Book tab says so (bookFeed.ts BOOK_OLD_MS). */
+const BOOK = { ttlMs: 1_500, staleMs: 4_000, maxKeys: 60, now: Date.now };
+const books = {
+  // 100 × 2 = 200 a minute at the most: with the list's 240 and the candles'
+  // 720, still under one address's 1,200. One market read without a pause
+  // is 40 a minute; a third market at once is where answers start to be the
+  // few-seconds-old ones.
+  testnet: fallbackCache<Book>({ ...BOOK, perMinute: 100 }),
+  // 40 × 2 = 80: one market's worth, beside what else reads mainnet.
+  mainnet: fallbackCache<Book>({ ...BOOK, perMinute: 40 }),
+};
+
+/** One market's order book, for a browser. Throws likewise. */
+export const bookForBrowser = (q: BookQuery): Promise<Book> => books[q.net].get(q.coin, () => fetchBookFrom(q.net, q.coin));
