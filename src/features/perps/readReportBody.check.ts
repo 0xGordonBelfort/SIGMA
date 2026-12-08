@@ -14,6 +14,17 @@ const sent = { what: "candles", market: "BTC, 5m", kind: "status", status: 429, 
 eq("a report as the page sends it is kept whole", cleanReadReport(sent), sent);
 eq("the market list's report has no market", cleanReadReport({ ...sent, what: "markets", market: null })?.market, null);
 eq("a builder venue's market", cleanReadReport({ ...sent, market: "xyz:NVDA, 1h" })?.market, "xyz:NVDA, 1h");
+// The order book's report (2026-12-08): its market has no timeframe.
+eq("the order book's report is kept whole", cleanReadReport({ ...sent, what: "book", market: "BTC", kind: "network", status: null, raw: "TypeError: Load failed" }), {
+  ...sent,
+  what: "book",
+  market: "BTC",
+  kind: "network",
+  status: null,
+  raw: "TypeError: Load failed",
+});
+eq("a builder venue's book", cleanReadReport({ ...sent, what: "book", market: "xyz:NVDA" })?.market, "xyz:NVDA");
+eq("a market with more after it is still not one", [cleanReadReport({ ...sent, market: "BTC, 5m, more" })?.market, cleanReadReport({ ...sent, market: "BTC," })?.market, cleanReadReport({ ...sent, market: "BTC 5m" })?.market], [null, null, null]);
 eq("a failure with no status", cleanReadReport({ ...sent, kind: "network", status: null, raw: "TypeError: Failed to fetch" }), {
   ...sent,
   kind: "network",

@@ -217,6 +217,7 @@ import { fundingFrameFor, type FundingFrame } from "./funding";
 import { setPerpsTicker } from "@/components/nav/perpsTicker";
 import { change24hText, headerPnl } from "./headerPnl";
 import { COLUMN_CARD } from "./columnTheme";
+import { visualRect } from "./visualRect";
 import { MaxAiChecksLine, MaxAiSections, MaxAiTopRow } from "./MaxAiAdvanced";
 import { readQuickBuy } from "./QuickBuy";
 import { useLivePrice, type LivePriceFeed } from "./useLivePrice";
@@ -393,7 +394,10 @@ function useHoldPressedStill(marks: { header: string; body: string }) {
      *  where the column scrolls from its top. */
     const over = () => {
       if (inPaneFlow()) return 0;
-      const by = stack.getBoundingClientRect().height - scroller.getBoundingClientRect().height;
+      // The stack is a zoomed block and the column is not: both as they are
+      // on screen (visualRect.ts), or Safari reads the stack 3% taller than
+      // it is drawn at 0.97 and calls a column that fits one that overflows.
+      const by = visualRect(stack).height - visualRect(scroller).height;
       return by > 0.5 ? by : 0;
     };
     /** Follow a change in that overflow nothing here was told about (the
@@ -407,7 +411,10 @@ function useHoldPressedStill(marks: { header: string; body: string }) {
       lastOver = now;
       if (delta !== 0 && !inPaneFlow()) scroller.scrollTop += delta;
     };
-    const headerTop = () => scroller.querySelector(header)?.getBoundingClientRect().top ?? null;
+    const headerTop = () => {
+      const head = scroller.querySelector(header);
+      return head ? visualRect(head).top : null;
+    };
 
     const endShield = () => {
       window.clearTimeout(shield);
@@ -748,7 +755,9 @@ const CONTINUE_PAGE = 0.8;
 function stillBelow(scroller: HTMLElement, last: Element | null): number {
   if (!last) return 0;
   const room = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-  return Math.max(0, Math.min(last.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom, room));
+  // `last` is inside a zoomed block and the scroller is not: both as they
+  // are on screen (visualRect.ts).
+  return Math.max(0, Math.min(visualRect(last).bottom - visualRect(scroller).bottom, room));
 }
 /** Where a column rests: its top, or — where its stack is taller than the
  *  column (a short window) — scrolled by exactly that overflow
@@ -756,7 +765,7 @@ function stillBelow(scroller: HTMLElement, last: Element | null): number {
 function restOf(scroller: HTMLElement): number {
   const stack = scroller.querySelector<HTMLElement>("[data-perps-stack]");
   if (!stack) return 0;
-  const by = stack.getBoundingClientRect().height - scroller.getBoundingClientRect().height;
+  const by = visualRect(stack).height - visualRect(scroller).height;
   return by > 0.5 ? by : 0;
 }
 
@@ -774,7 +783,7 @@ function bringUp(scroller: HTMLElement, header: string, body: string, behavior: 
   const below = stillBelow(scroller, scroller.querySelector(body));
   if (below < 1) return;
   const head = scroller.querySelector(header);
-  const cap = head ? head.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+  const cap = head ? visualRect(head).top - visualRect(scroller).top : 0;
   const by = Math.min(below, cap > 1 ? cap : scroller.clientHeight * CONTINUE_PAGE);
   scroller.scrollTo({ top: scroller.scrollTop + by, behavior });
 }
@@ -847,15 +856,20 @@ function SeamArrow({
           setPlace(null);
           return;
         }
-        const s = scroller.getBoundingClientRect();
+        // Every box as it is on screen (visualRect.ts): the card is inside a
+        // zoomed block, the scroller and the frame are not, and Safari
+        // reports the card's in its own units. Read plainly, the arrow sat
+        // about 20px under its seam there on a page drawn at 0.97, inside
+        // the card below (founder, 2026-12-08, a MacBook 13-inch).
+        const s = visualRect(scroller);
         const head = scroller.querySelector(header);
         // Half the button, and the seam's place over the card: at the
         // page's factor, as everything round them is drawn.
         const half = 14 * scale;
-        const seam = head ? head.getBoundingClientRect().top - gap * scale : null;
+        const seam = head ? visualRect(head).top - gap * scale : null;
         const top =
           seam !== null && seam - half >= s.top - 0.5 && seam + half <= s.bottom + 0.5
-            ? Math.round(seam - half - frameEl.getBoundingClientRect().top)
+            ? Math.round(seam - half - visualRect(frameEl).top)
             : null;
         setPlace((cur) => (cur && cur.way === way && cur.top === top ? cur : { way, top }));
       });
@@ -1319,7 +1333,7 @@ export function PerpsTab({
     return sample.length > 0 ? { clusters: sample, sample: true } : null;
   }, [demo, coin, clusterAnchor, placedClusters]);
   const { bars, state: candleState, retry: retryCandles, failure: candleFailure } = useCandles(coin, interval, CHART_BARS);
-  const book = useBook(coin);
+  const { book, failure: bookFailure } = useBook(coin);
   // The live price is NOT read in this body: it ticks up to ten times a
   // second, and a hook here would re-render the whole tab (market list,
   // header, order book) on every tick. <LiveFeed> below mounts it once and
@@ -1429,7 +1443,7 @@ export function PerpsTab({
       // Create. The profile card over it never gives way to it.
       className={cn(COLUMN_CARD, "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-3 py-2 max-lg:h-[340px] max-lg:flex-none lg:max-h-[923px]")}
     >
-      <OrderBook book={book} coin={coin ?? ""} className="min-h-0 flex-1" />
+      <OrderBook book={book} failure={bookFailure} coin={coin ?? ""} className="min-h-0 flex-1" />
     </section>
   );
   // The strip's market figures and the market list are built HERE, outside
