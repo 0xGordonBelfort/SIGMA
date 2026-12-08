@@ -356,6 +356,9 @@ export function useTesterPerps(active: boolean): PerpsSource {
       agentsFailed: number;
     } | null = null;
     let agentsFailed = 0;
+    /** The builder approval's latest read failed; and the last one read. */
+    let feeUnread = false;
+    let lastFee = 0;
     const readSlow = async () => {
       const i = info();
       // Stamped BEFORE the requests go out: a list that comes back after an
@@ -365,14 +368,21 @@ export function useTesterPerps(active: boolean): PerpsSource {
         i.userFills({ user }).catch(() => []),
         i.extraAgents({ user }).catch(() => null),
         BUILDER_ADDRESS
-          ? i.maxBuilderFee({ user, builder: BUILDER_ADDRESS as `0x${string}` }).catch(() => 0)
+          ? // null, not 0: a failed read must not look like "not approved".
+            i.maxBuilderFee({ user, builder: BUILDER_ADDRESS as `0x${string}` }).catch(() => null)
           : Promise.resolve(0),
       ]);
+      // A builder approval that could not be read keeps the last one that
+      // was: a tester who has activated is not shown "Activate Trading" for
+      // one failed read. It still counts as unread (the reader's readSlow
+      // below), so it is asked for again before the interval.
+      feeUnread = maxFee === null;
+      if (maxFee !== null) lastFee = Number(maxFee);
       agentsFailed = agents ? 0 : agentsFailed + 1;
       slow = {
         fills,
         agents: agents ? agents.map((a) => ({ address: a.address.toLowerCase(), name: a.name, validUntil: a.validUntil })) : null,
-        maxFee: Number(maxFee),
+        maxFee: lastFee,
         at,
         agentsFailed,
       };
@@ -390,7 +400,9 @@ export function useTesterPerps(active: boolean): PerpsSource {
       readOrders: () => info().frontendOpenOrders({ user }),
       readSlow: async () => {
         await readSlow();
-        return !slowFailed();
+        // Unread, the builder approval included: asked for again before the
+        // interval, further apart each time (accountReads.ts).
+        return !slowFailed() && !feeUnread;
       },
       markOf: accountMark,
       now: Date.now,

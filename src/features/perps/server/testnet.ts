@@ -89,8 +89,15 @@ export const userAddress = () =>
 /** The shared wallet's account as the routes return it. */
 type SharedAccount = ReturnType<typeof exec.mapAccount>["account"];
 
+/** This build of this file. A reader is kept on globalThis, where a hot
+ *  reload leaves it: one made by an older build would go on answering with
+ *  the old rules until the server restarted or sent something. It carries
+ *  the build that made it, and is made again when that is not this one. */
+const READER_BUILD = Symbol("perps shared reader");
+
 /** One reader of the shared wallet's account (see accountState below). */
 interface SharedReader {
+  build: symbol;
   user: `0x${string}`;
   /** One pass: the balance and positions, the lists when they are due. */
   pass: () => Promise<SharedAccount>;
@@ -207,21 +214,26 @@ function sharedReader(info: InfoClient, user: `0x${string}`): SharedReader {
     readSlow: async () => {
       const [fills, agents, maxFee] = await Promise.all([
         // null, not []: a failed read must not look like "no fills" to the
-        // reader, which asks for the list again on the next call.
+        // reader, which asks for the list again shortly.
         info.userFills({ user }).catch(() => null),
         // null, not []: a failed read must not look like "no agent".
         info.extraAgents({ user }).catch(() => null),
         BUILDER_ADDRESS
-          ? info.maxBuilderFee({ user, builder: BUILDER_ADDRESS as `0x${string}` }).catch(() => 0)
+          ? // null, not 0: a failed read must not look like "not approved".
+            info.maxBuilderFee({ user, builder: BUILDER_ADDRESS as `0x${string}` }).catch(() => null)
           : Promise.resolve(0),
       ]);
-      held.slow = { fills, agents, maxFee: Number(maxFee) };
-      return agents !== null && fills !== null;
+      // A builder approval that could not be read keeps the last one that was.
+      held.slow = { fills, agents, maxFee: maxFee === null ? (held.slow?.maxFee ?? 0) : Number(maxFee) };
+      // Any of the three unread: the reader asks again before its interval,
+      // further apart each time (accountReads.ts).
+      return agents !== null && fills !== null && maxFee !== null;
     },
     markOf: accountMark,
     now: Date.now,
   });
   return {
+    build: READER_BUILD,
     user,
     pending: null,
     pass: async () => {
@@ -241,7 +253,7 @@ export function accountState(): Promise<SharedAccount | null> {
   const rt = runtime();
   const user = userAddress();
   if (!user) return Promise.resolve(null);
-  if (!rt.reader || rt.reader.user !== user) rt.reader = sharedReader(rt.info, user);
+  if (!rt.reader || rt.reader.user !== user || rt.reader.build !== READER_BUILD) rt.reader = sharedReader(rt.info, user);
   const reader = rt.reader;
   reader.pending ??= reader.pass().finally(() => {
     reader.pending = null;
