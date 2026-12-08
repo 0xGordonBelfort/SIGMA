@@ -18,8 +18,17 @@ import {
   type RawBook,
   type RawCandle,
 } from "./hl/client";
-import { subscribe } from "./hl/ws";
+import { onConnection, subscribe } from "./hl/ws";
 import { rateLimitedMs } from "./hl/readBudget";
+import {
+  BOOK_FEED_START,
+  BOOK_POLL_MS,
+  bookFeedStep,
+  bookNeedsRead,
+  bookReadWait,
+  bookShowsFailure,
+  type BookFeedState,
+} from "./bookFeed";
 import { noteTestnetCoins, readsFromMainnet } from "./hl/readNetwork";
 import type { UniverseMarket } from "./hl/universe";
 import { classifyReadError, type ReadFailure } from "./readFailure";
@@ -28,9 +37,11 @@ import { visiblePoll } from "./visiblePoll";
 /** A failed read, written to the console with everything known about it
  *  (founder, 2026-12-07: the chart's error state must log "the actual
  *  failure reason ... so we can see what's dying"). One line for each failed
- *  try; the chart panel prints the same failure (readFailure.ts). */
+ *  try; the chart panel, or the Book tab for the order book, prints the same
+ *  failure (readFailure.ts). */
 function logReadFailure(failure: ReadFailure, err: unknown) {
-  console.error("[perps chart] read failed", { ...failure, at: new Date(failure.at).toISOString() }, err);
+  const where = failure.what === "book" ? "[perps book]" : "[perps chart]";
+  console.error(`${where} read failed`, { ...failure, at: new Date(failure.at).toISOString() }, err);
 }
 
 export type LoadState = "loading" | "ready" | "error";
@@ -442,20 +453,88 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
   };
 }
 
-export function useBook(coin: string | null) {
+/** A failed book read is logged for its first three tries in a row, then one
+ *  in this many: a browser that cannot reach the venue fails every read. */
+const BOOK_LOG_EVERY = 20;
+
+/** A market's order book, kept current, and why it cannot be read while it
+ *  cannot (bookFeed.ts has the rules). The live feed is the book while it
+ *  speaks. While it does not, the book is read every second or two: from the
+ *  venue, and where this browser cannot reach the venue, from this app's own
+ *  server (hl/client.ts fetchBook). `failure` is set only while there is no
+ *  current book to show and reads keep failing; the Book tab prints it
+ *  (OrderBook.tsx), and the reads carry on behind it, further apart.
+ *  Until 2026-12-08 this was one read and the feed, both failing silently:
+ *  a browser that reached neither showed an empty panel and nothing else. */
+export function useBook(coin: string | null): { book: Book | null; failure: ReadFailure | null } {
   const [book, setBook] = useState<Book | null>(null);
+  const [failure, setFailure] = useState<ReadFailure | null>(null);
   useEffect(() => {
+    setBook(null);
+    setFailure(null);
     if (!coin) return;
     const ctl = new AbortController();
-    setBook(null);
-    fetchBook(coin, ctl.signal)
-      .then(setBook)
-      .catch(() => {});
-    const off = subscribe({ type: "l2Book", coin }, (data) => setBook(parseBook(data as RawBook)));
+    const net = readsFromMainnet(coin) ? "mainnet" : "testnet";
+    let feed: BookFeedState = BOOK_FEED_START;
+    // Why the latest read failed; shown only once bookFeed says so.
+    let why: ReadFailure | null = null;
+    // The state's say goes on screen: a new book, a book dropped for its
+    // age, and the failure while there is one to show.
+    const show = (next: BookFeedState, arrived?: Book) => {
+      const had = feed.hasBook;
+      feed = next;
+      if (arrived) setBook(arrived);
+      else if (had && !next.hasBook) setBook(null);
+      setFailure(bookShowsFailure(next) ? why : null);
+    };
+    const offFeed = subscribe({ type: "l2Book", coin }, (data) => {
+      let arrived: Book;
+      try {
+        arrived = parseBook(data as RawBook);
+      } catch {
+        // Not a book: the feed has not spoken.
+        return;
+      }
+      why = null;
+      show(bookFeedStep(feed, { type: "book", from: "feed", at: Date.now() }), arrived);
+    });
+    // The socket closing is the feed going quiet for good: from then the
+    // book is read. Its opening says nothing yet; its first book does.
+    const offConnection = onConnection((open) => {
+      if (!open) show(bookFeedStep(feed, { type: "feed-closed", at: Date.now() }));
+    }, coin);
+    const read = async () => {
+      // A book that grew old while nothing ran (a hidden tab) goes first.
+      show(bookFeedStep(feed, { type: "tick", at: Date.now() }));
+      if (!bookNeedsRead(feed)) return;
+      try {
+        const arrived = await fetchBook(coin, ctl.signal);
+        if (ctl.signal.aborted) return;
+        // The feed spoke while this read was on its way: its book is newer.
+        if (!bookNeedsRead(feed)) return;
+        why = null;
+        show(bookFeedStep(feed, { type: "book", from: "read", at: Date.now() }), arrived);
+      } catch (err) {
+        if (ctl.signal.aborted) return;
+        const at = Date.now();
+        const next = bookFeedStep(feed, { type: "read-failed", at });
+        why = { what: "book", ...classifyReadError(err), market: coin, at, tries: next.fails };
+        if (next.fails <= 3 || next.fails % BOOK_LOG_EVERY === 0) logReadFailure(why, err);
+        show(next);
+      }
+    };
+    // Only while the tab is in view; after a failure not before its back-off
+    // is over; and not while the venue is refusing this network's reads for
+    // rate, unless the book is coming from this app's server for now.
+    const stop = visiblePoll(read, BOOK_POLL_MS, {
+      hold: () => Math.max(bookReadWait(feed, Date.now()), asksSigmaFirst(net) ? 0 : rateLimitedMs(net)),
+    });
     return () => {
       ctl.abort();
-      off();
+      stop();
+      offFeed();
+      offConnection();
     };
   }, [coin]);
-  return book;
+  return { book, failure };
 }

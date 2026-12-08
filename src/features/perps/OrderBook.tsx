@@ -40,8 +40,11 @@ import { MICRO } from "@/features/max-ai/tokens";
 import { COLUMN_CARD } from "./columnTheme";
 import { FOCUS_RING, SECTION_TITLE, keepTabInside } from "./SidebarSection";
 import { fmtPrice } from "@/features/max-ai/format";
+import { ReadFailureLines } from "./ChartFailureNote";
 import type { Book, BookLevel } from "./hl/client";
 import { tickerOf } from "./marketNames";
+import type { ReadFailure } from "./readFailure";
+import { visualRect } from "./visualRect";
 
 /** Skeleton rows a side, and the modal's while it has no book. */
 const DEPTH = 5;
@@ -132,7 +135,9 @@ function Side({
           key={l.px}
           data-book-level={side}
           onMouseEnter={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
+            // The row is inside the column's zoomed block and the card is
+            // fixed to the window: the row as it is on screen (visualRect.ts).
+            const r = visualRect(e.currentTarget);
             onTip({ side, px: l.px, x: r.right + 8, y: r.top + r.height / 2 });
           }}
           onMouseLeave={() => onTip(null)}
@@ -166,8 +171,9 @@ function HalfSide({ rows, side, max, onTip }: { rows: Row[]; side: "bid" | "ask"
           key={l.px}
           data-book-level={side}
           onMouseEnter={(e) => {
-            const r = e.currentTarget.closest("[data-book-body]")?.getBoundingClientRect() ?? e.currentTarget.getBoundingClientRect();
-            const row = e.currentTarget.getBoundingClientRect();
+            const row = visualRect(e.currentTarget);
+            const body = e.currentTarget.closest("[data-book-body]");
+            const r = body ? visualRect(body) : row;
             onTip({ side, px: l.px, x: r.right + 8, y: row.top + row.height / 2 });
           }}
           onMouseLeave={() => onTip(null)}
@@ -199,12 +205,29 @@ function SkeletonSide() {
   );
 }
 
+/** WHY THERE IS NO BOOK (founder, 2026-12-08, of a laptop whose book stayed
+ *  empty: "show the real error in the Book tab instead of a blank panel").
+ *  The chart card's own two lines (ChartFailureNote): what was being read
+ *  and what happened, then the facts in small type. It stands where the
+ *  levels would, only while there is no current book and its reads keep
+ *  failing (hooks.ts useBook); they carry on behind it, and the line says so. */
+function BookFailureNote({ failure, className }: { failure: ReadFailure; className?: string }) {
+  return (
+    <div data-book-failure={failure.kind} data-book-failure-status={failure.status ?? undefined} className={className}>
+      <ReadFailureLines failure={failure} />
+    </div>
+  );
+}
+
 export function OrderBook({
   book,
+  failure = null,
   coin,
   className,
 }: {
   book: Book | null;
+  /** Why the book cannot be read, while it cannot (hooks.ts useBook). */
+  failure?: ReadFailure | null;
   coin: string;
   /** The caller gives this component its height (a flex child with
    *  `min-h-0 flex-1` in a card that clips). */
@@ -256,7 +279,7 @@ export function OrderBook({
             </span>
           ))}
         </div>
-        <ExpandBookButton book={book} coin={coin} />
+        <ExpandBookButton book={book} failure={failure} coin={coin} />
       </div>
       <div role="group" aria-label="Book layout" className="mt-1.5 flex h-6 shrink-0 items-center gap-1">
         {LAYOUTS.map((l) => (
@@ -293,7 +316,9 @@ export function OrderBook({
       {/* The levels. A zero basis and no floor, clipped: its height is what
           the column leaves and its content never sets it. */}
       <div data-book-body onMouseLeave={() => setTip(null)} className="mt-0.5 flex min-h-0 flex-[1_1_0px] flex-col overflow-hidden">
-        {!book ? (
+        {!book && failure ? (
+          <BookFailureNote failure={failure} className="px-1.5 py-1" />
+        ) : !book ? (
           // The loaded book's own structure, so nothing changes size when
           // the book arrives.
           <>
@@ -358,10 +383,12 @@ function SpreadRow({ spread, spreadPct }: { spread: number | null; spreadPct: nu
  *  30px, in the card's own frame. */
 export function ExpandBookButton({
   book,
+  failure = null,
   coin,
   className,
 }: {
   book: Book | null;
+  failure?: ReadFailure | null;
   coin: string;
   className?: string;
 }) {
@@ -389,7 +416,7 @@ export function ExpandBookButton({
       >
         <Maximize2 size={14} aria-hidden />
       </button>
-      {expanded && <BookModal book={book} coin={coin} onClose={close} />}
+      {expanded && <BookModal book={book} failure={failure} coin={coin} onClose={close} />}
     </>
   );
 }
@@ -435,7 +462,17 @@ function ModalSide({ levels, side, max }: { levels: BookLevel[]; side: "bid" | "
  *  on the scrim closes it — ON CLICK, never on pointerdown (QuickBuy's rule:
  *  the scrim covers what is behind it, and a touch's click must land
  *  on the scrim, not on what was under it). Tab stays inside it. */
-function BookModal({ book, coin, onClose }: { book: Book | null; coin: string; onClose: () => void }) {
+function BookModal({
+  book,
+  failure,
+  coin,
+  onClose,
+}: {
+  book: Book | null;
+  failure: ReadFailure | null;
+  coin: string;
+  onClose: () => void;
+}) {
   const panelRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const spreadRef = useRef<HTMLDivElement>(null);
@@ -520,7 +557,9 @@ function BookModal({ book, coin, onClose }: { book: Book | null; coin: string; o
           <span className="text-right">Total</span>
         </div>
         <div ref={bodyRef} data-book-modal-body className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-          {!book ? (
+          {!book && failure ? (
+            <BookFailureNote failure={failure} className="px-2 py-1" />
+          ) : !book ? (
             <div className="flex flex-col gap-px">
               {Array.from({ length: 2 * DEPTH + 1 }, (_, i) => (
                 <div key={i} className="h-[20px] animate-pulse rounded bg-[#1e221e] motion-reduce:animate-none" />

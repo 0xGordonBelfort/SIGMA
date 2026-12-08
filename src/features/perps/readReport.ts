@@ -24,8 +24,21 @@ const SAME_AGAIN_MS = 30_000;
 let sent = 0;
 const lastAt = new Map<string, number>();
 
+/** For checks only: forget what this page has reported so far (a check
+ *  makes more failures than one page load's worth). */
+export function resetReadReportsForCheck() {
+  sent = 0;
+  lastAt.clear();
+}
+
 /** `via` is how the fallback went: "ok", or its error's own words. */
-export function reportReadFailure(what: "markets" | "candles", market: string | null, err: unknown, recovered: boolean, via: string): void {
+export function reportReadFailure(
+  what: "markets" | "candles" | "book",
+  market: string | null,
+  err: unknown,
+  recovered: boolean,
+  via: string
+): void {
   try {
     if (typeof window === "undefined" || typeof fetch !== "function") return;
     const key = `${what}|${market ?? ""}|${recovered ? 1 : 0}`;
