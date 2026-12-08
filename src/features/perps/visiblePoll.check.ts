@@ -206,6 +206,39 @@ async function main() {
     stop();
   }
 
+  // A poll that says for itself how long to hold.
+  {
+    const p = page();
+    const starts: number[] = [];
+    let viaServer = false;
+    p.coolTo(40_000);
+    // The market list's rule: no hold while it comes from this app's server.
+    const stop = visiblePoll(p.job(starts, 300), 5_000, { env: p.env, net: "testnet", hold: () => (viaServer ? 0 : p.env.coolingMs("testnet")) });
+    await p.advance(12_000);
+    eq("a poll with a hold of its own waits while its hold says so", starts, []);
+    viaServer = true;
+    await p.advance(28_000);
+    eq("and is not held by the network's stand-down once its hold is over (the hold is read when a run is due)", starts, [40_000]);
+    p.coolTo(90_000);
+    await p.advance(12_000);
+    eq("a later stand-down of the network does not hold it either", starts, [40_000, 45_300, 50_600]);
+    stop();
+  }
+  {
+    const p = page();
+    const starts: number[] = [];
+    // What is left of a hold that ends at `until` on the page's clock; below
+    // zero once it is over, as a careless caller might hand it back.
+    let until = -50;
+    const stop = visiblePoll(p.job(starts), 5_000, { env: p.env, hold: () => until - p.at() });
+    await p.advance(1);
+    eq("a hold below zero is no hold", starts, [0]);
+    until = 7_000;
+    await p.advance(11_000);
+    eq("a hold that outlasts the interval is waited to its end, and no longer", starts, [0, 7_000]);
+    stop();
+  }
+
   // A run that fails.
   {
     const p = page();

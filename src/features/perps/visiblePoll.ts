@@ -9,7 +9,8 @@
 //     whatever the browser says about its visibility.
 //   • After that a hidden page runs nothing. When it is shown again, a run
 //     that came due meanwhile starts at once.
-//   • With a network named, no run starts while reads to it stand down.
+//   • With a network named, no run starts while reads to it stand down. A
+//     poll that is not always the venue's says for itself how long to hold.
 //
 // A run reports its own failures; whatever it throws is dropped here, and the
 // next run is planned all the same.
@@ -57,10 +58,18 @@ export function nextRunIn(o: { now: number; lastEnd: number | null; everyMs: num
 export function visiblePoll(
   run: () => Promise<unknown> | unknown,
   everyMs: number,
-  opts: { net?: VenueNet; env?: PollEnv } = {}
+  opts: {
+    net?: VenueNet;
+    /** In place of `net`: how long this poll must still wait, in ms, asked
+     *  each time a run is due. For a poll that is not always the venue's (the
+     *  market list, which comes from this app's server while the venue is
+     *  failing this browser: hl/client.ts). */
+    hold?: () => number;
+    env?: PollEnv;
+  } = {}
 ): () => void {
   const env = opts.env ?? browserEnv;
-  const cooling = () => (opts.net ? env.coolingMs(opts.net) : 0);
+  const cooling = () => (opts.hold ? Math.max(0, opts.hold()) : opts.net ? env.coolingMs(opts.net) : 0);
   let stopped = false;
   let running = false;
   /** The first run has started: from then on a hidden page runs nothing. */

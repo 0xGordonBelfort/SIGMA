@@ -7,17 +7,26 @@
 //   • the balance and positions (weight 2): on EVERY pass. They are what the
 //     Account card and the position cards show, and their mark
 //     (accountMark.ts) is what says whether anything else can have changed.
-//   • the open orders (weight 20): when the mark moves, on every pass for a
-//     short while after the reads start, and at an interval of their own.
+//   • the open orders (weight 20): on every pass for a short while after the
+//     reads start and after the mark moves, and at an interval of their own.
 //   • the slow list (fills, agents and the builder approval: weight 60
-//     together): when the mark moves, once more soon after the reads start,
-//     and at a longer interval of its own.
+//     together): when the reads start and when the mark moves, once more soon
+//     after either, and at a longer interval of its own.
 //
-// "After the reads start" is what covers this tab's own actions: the hook
-// restarts its reads whenever the tab places, cancels or changes anything, so
-// the lists are read at once and again over the next seconds, as they were
-// when everything was read every 5 s. The venue's lists can trail its answer
-// to a send by a moment, and a resting order can fill a moment later.
+// "For a short while after" and "once more soon after" are there because the
+// venue's lists can trail its balance by a moment: a fill can show in the
+// balance one pass before it shows in the fills, and an order that has filled
+// can still be listed as open. One look at the moment the mark moves would
+// miss that, and the next look would be an interval away.
+//
+// "After the reads start" is also what covers this tab's own actions: the
+// hook restarts its reads whenever the tab places, cancels or changes
+// anything, so the lists are read at once and again over the next seconds, as
+// they were when everything was read every 5 s.
+//
+// A slow list that cannot be read is asked for again after a few seconds,
+// then after twice as long each time it fails again, up to its own interval:
+// a venue that is failing is not asked for three lists on every pass.
 //
 // What waits for the interval: an order placed or cancelled with no trade
 // somewhere other than this tab, and an agent approved or removed somewhere
@@ -29,12 +38,17 @@
 export interface AccountReadTimes {
   /** The open orders are read at least this often. */
   ordersMs: number;
-  /** After the reads start, the open orders are read on every pass for this long. */
+  /** After the reads start, and after the mark moves, the open orders are
+   *  read on every pass for this long. */
   ordersHotMs: number;
   /** The slow list is read at least this often. */
   slowMs: number;
-  /** Its second read after the reads start comes this soon. */
+  /** After its read at the start, and after a read made because the mark
+   *  moved, the slow list is read once more this soon. */
   slowSoonMs: number;
+  /** A slow list that could not be read is asked for again after this long,
+   *  then twice as long each time it fails again, up to `slowMs`. */
+  slowRetryMs: number;
 }
 
 /** The times in use. Before 2026-12-07 everything but the slow list was read
@@ -44,6 +58,7 @@ export const ACCOUNT_READ_TIMES: AccountReadTimes = {
   ordersHotMs: 12_000,
   slowMs: 60_000,
   slowSoonMs: 10_000,
+  slowRetryMs: 5_000,
 };
 
 export interface AccountReadsDeps<State, Orders> {
@@ -66,14 +81,15 @@ export function accountReads<State, Orders>(
   deps: AccountReadsDeps<State, Orders>
 ): () => Promise<{ state: State; orders: Orders }> {
   const t = deps.times ?? ACCOUNT_READ_TIMES;
-  const startedAt = deps.now();
   /** The open orders as last read, and when; null before the first read. */
   let orders: { list: Orders; at: number } | null = null;
-  let slowTried = false;
-  /** When the slow list's interval last started; null when it is due on the
-   *  next pass whatever the clock says (before the first read, and after one
-   *  that failed). */
-  let slowAt: number | null = null;
+  /** Until then the open orders are read on every pass. */
+  let hotUntil = deps.now() + t.ordersHotMs;
+  /** When the slow list is next due; null before its first read (due on the
+   *  first pass, whatever the clock says). */
+  let slowDue: number | null = null;
+  /** How many slow reads in a row could not be read. */
+  let slowFailures = 0;
   /** The account as the last complete pass saw it. */
   let seen: string | null = null;
   return async () => {
@@ -82,16 +98,23 @@ export function accountReads<State, Orders>(
     const mark = deps.markOf(state);
     // A fill, a deposit or funding moves the mark; the price alone never does.
     const moved = mark !== seen;
-    if (orders === null || moved || now - orders.at >= t.ordersMs || now - startedAt < t.ordersHotMs) {
+    // A move the reader did not start with: the lists may trail it.
+    if (moved && seen !== null) hotUntil = Math.max(hotUntil, now + t.ordersHotMs);
+    if (orders === null || moved || now - orders.at >= t.ordersMs || now < hotUntil) {
       orders = { list: await deps.readOrders(), at: now };
     }
-    if (slowAt === null || moved || now - slowAt >= t.slowMs) {
-      const first = !slowTried;
-      slowTried = true;
-      const ok = await deps.readSlow();
-      // A list that could not be read is asked for again on the next pass;
-      // the first one of a start, again soon after.
-      slowAt = !ok ? null : first ? now - t.slowMs + t.slowSoonMs : now;
+    if (slowDue === null || moved || now >= slowDue) {
+      // The first read of a start, or one made because the mark moved: the
+      // list may not have caught up yet, so one more follows soon. That
+      // follow-up, and a read at the interval, are followed at the interval.
+      const followedSoon = slowDue === null || moved;
+      if (await deps.readSlow()) {
+        slowFailures = 0;
+        slowDue = now + (followedSoon ? t.slowSoonMs : t.slowMs);
+      } else {
+        slowFailures += 1;
+        slowDue = now + Math.min(t.slowMs, t.slowRetryMs * 2 ** (slowFailures - 1));
+      }
     }
     // Only now: a pass that failed part-way sees the same move again.
     seen = mark;

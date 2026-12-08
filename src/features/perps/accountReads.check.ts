@@ -65,7 +65,7 @@ function account() {
 
 async function main() {
   const T = ACCOUNT_READ_TIMES;
-  eq("the times in use", T, { ordersMs: 30_000, ordersHotMs: 12_000, slowMs: 60_000, slowSoonMs: 10_000 });
+  eq("the times in use", T, { ordersMs: 30_000, ordersHotMs: 12_000, slowMs: 60_000, slowSoonMs: 10_000, slowRetryMs: 5_000 });
 
   // A start: everything at once, the lists again over the next seconds.
   {
@@ -103,10 +103,23 @@ async function main() {
     const orders = a.made.orders.length;
     const slow = a.made.slow.length;
     a.trade();
-    await a.read();
-    eq("the pass that sees the account's mark move reads the open orders and the slow list", [a.made.orders.length - orders, a.made.slow.length - slow, a.made.orders.at(-1), a.made.slow.at(-1)], [1, 1, 120_000, 120_000]);
-    await a.run(25_000);
-    eq("and the passes after it, with the mark at rest, do not", [a.made.orders.length - orders, a.made.slow.length - slow], [1, 1]);
+    await a.run(30_000);
+    eq("the pass that sees the account's mark move reads the open orders and the slow list", [a.made.orders[orders], a.made.slow[slow]], [120_000, 120_000]);
+    eq("the open orders are read on every pass for a short while after it (they can trail the balance)", a.made.orders.slice(orders), [120_000, 125_000, 130_000]);
+    eq("and the slow list once more soon after (so can the fills)", a.made.slow.slice(slow), [120_000, 130_000]);
+    await a.run(60_000);
+    eq("then both are back at their intervals", [a.made.orders.slice(orders), a.made.slow.slice(slow)], [
+      [120_000, 125_000, 130_000, 160_000, 190_000],
+      [120_000, 130_000, 190_000],
+    ]);
+  }
+  {
+    const a = account();
+    await a.run(5_000);
+    a.trade();
+    await a.run(20_000);
+    eq("a move soon after the start does not cancel the read the start still owed: one follows the move", a.made.slow, [0, 5_000, 15_000]);
+    eq("and it keeps the open orders on every pass a while longer", a.made.orders, [0, 5_000, 10_000, 15_000]);
   }
 
   // Failures.
@@ -121,18 +134,32 @@ async function main() {
     eq("before it reached the slow list", a.made.slow.length - slow, 0);
     a.fail.orders = false;
     eq("the next pass sees the same move", await a.run(5_000), 0);
-    eq("and reads both", [a.made.orders.length - orders, a.made.slow.length - slow], [2, 1]);
-    await a.run(20_000);
-    eq("once", [a.made.orders.length - orders, a.made.slow.length - slow], [2, 1]);
+    eq("and reads both", [a.made.orders.slice(orders), a.made.slow.slice(slow)], [[120_000, 125_000], [125_000]]);
+    await a.run(30_000);
+    eq("and then goes on as after any move", [a.made.orders.slice(orders), a.made.slow.slice(slow)], [
+      [120_000, 125_000, 130_000, 135_000],
+      [125_000, 135_000],
+    ]);
   }
   {
     const a = account();
     a.fail.slow = true;
-    await a.run(20_000);
-    eq("a slow list that cannot be read is asked for on every pass", a.made.slow, [0, 5_000, 10_000, 15_000]);
+    await a.run(80_000);
+    eq("a slow list that cannot be read is asked for again after 5 s, then 10, 20 and 40", a.made.slow, [0, 5_000, 15_000, 35_000, 75_000]);
+    await a.run(130_000);
+    eq("and then once a minute, never on every pass", a.made.slow.slice(5), [135_000, 195_000]);
+    eq("which, failing all the while, is under a fifth of what asking on every pass would be", [a.made.slow.length, a.made.state.length], [7, 42]);
     a.fail.slow = false;
-    await a.run(70_000);
-    eq("until it can, and then at its interval", a.made.slow, [0, 5_000, 10_000, 15_000, 20_000, 80_000]);
+    await a.run(120_000);
+    eq("once it can be read it is back at its interval", a.made.slow.slice(7), [255_000, 315_000]);
+  }
+  {
+    const a = account();
+    a.fail.slow = true;
+    await a.run(5_000);
+    a.fail.slow = false;
+    await a.run(80_000);
+    eq("a slow list that fails once and then reads is not asked for again until its interval", a.made.slow, [0, 5_000, 65_000]);
   }
   {
     const a = account();

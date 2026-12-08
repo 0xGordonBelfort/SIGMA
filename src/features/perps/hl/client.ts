@@ -1,8 +1,10 @@
 // Hyperliquid public market data (the `info` endpoint). READ-ONLY: no wallet,
 // no key, no signature. Nothing in this file can place or cancel an order.
 import type { Bar } from "@/features/max-ai/types";
+import { candleQueryString } from "../candleQuery";
 import { HL_ENDPOINTS, HL_MAINNET_INFO_URL } from "../config";
-import { noteRateLimited } from "./readBudget";
+import { reportReadFailure } from "../readReport";
+import { noteRateLimited, type VenueNet } from "./readBudget";
 import { readsFromMainnet } from "./readNetwork";
 
 /** The chart's timeframe row. */
@@ -118,6 +120,117 @@ async function info<T>(
  *  is tens of kilobytes and comes in under a second on a working line. */
 export const CANDLE_READ_TIMEOUT_MS = 15_000;
 
+// ── When this browser cannot read the venue ─────────────────────────────────
+// The two reads the chart waits on (the market list and the candles) go from
+// the viewer's browser straight to the venue, and some browsers cannot make
+// them: the venue counts reads per network address (readBudget.ts), so an
+// address shared with strangers (a VPN's, a relay's, an office's) can be
+// refused whatever this page does, and some networks do not reach the venue
+// at all. Both are public data, so the page's own server can read them
+// instead: GET /api/perps/markets and /api/perps/candles
+// (server/venueReads.ts), tried when the venue fails and before the failure
+// is shown. The failure is reported either way (readReport.ts), so what was
+// wrong on a machine nobody can look at is in the server's log.
+//
+// Only in a browser. On the server these functions are the direct read, and
+// they are what those two routes call.
+//
+// Nothing an order needs comes this way: a send reads its own price from the
+// venue through its own client (exec.ts), and is refused by the venue itself
+// when the venue cannot be reached.
+
+/** After the venue failed this browser and the server did not, reads to that
+ *  network ask the server FIRST for this long, so a venue that takes its
+ *  whole time limit to fail is not waited on again for every read. */
+const SIGMA_FIRST_MS = 60_000;
+/** How long the server's answer is waited for. */
+const SIGMA_READ_TIMEOUT_MS = 20_000;
+const sigmaFirstUntil: Record<VenueNet, number> = { testnet: 0, mainnet: 0 };
+
+/** True while reads to `net` ask this app's server first: the venue is not
+ *  being asked, so a poll that goes this way has no stand-down to wait out. */
+export const asksSigmaFirst = (net: VenueNet): boolean => typeof window !== "undefined" && Date.now() < sigmaFirstUntil[net];
+
+/** For checks only: forget which network's reads ask the server first. */
+export function resetSigmaFirstForCheck() {
+  sigmaFirstUntil.testnet = 0;
+  sigmaFirstUntil.mainnet = 0;
+}
+
+/** One GET of this app's own server, with a time limit and the caller's
+ *  abort. Throws `SIGMA_FALLBACK_<status>` for an answer that is not a
+ *  success and `SIGMA_FALLBACK_TIMEOUT` for none in time. */
+async function sigmaGet<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const limit = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    limit.abort();
+  }, SIGMA_READ_TIMEOUT_MS);
+  const onAbort = () => limit.abort();
+  if (signal) {
+    if (signal.aborted) limit.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    const res = await fetch(path, { signal: limit.signal, cache: "no-store" });
+    if (!res.ok) throw new Error(`SIGMA_FALLBACK_${res.status}`);
+    return (await res.json()) as T;
+  } catch (err) {
+    if (timedOut) throw new Error("SIGMA_FALLBACK_TIMEOUT");
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+const words = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** `direct`, and when that fails, `viaSigma`. What is thrown is always the
+ *  DIRECT read's error: the chart's card says why this browser could not read
+ *  the venue, not what the server said about it. A caller that gave up (its
+ *  signal aborted) is never answered from the other source. */
+async function withSigmaFallback<T>(o: {
+  net: VenueNet;
+  what: "markets" | "candles";
+  market: string | null;
+  signal?: AbortSignal;
+  direct: () => Promise<T>;
+  viaSigma: () => Promise<T>;
+}): Promise<T> {
+  if (typeof window === "undefined") return o.direct();
+  const sigmaFirst = Date.now() < sigmaFirstUntil[o.net];
+  let via = "";
+  if (sigmaFirst) {
+    try {
+      return await o.viaSigma();
+    } catch (err) {
+      if (o.signal?.aborted) throw err;
+      // The server could not either: the venue is asked, as it always was.
+      via = words(err);
+    }
+  }
+  try {
+    return await o.direct();
+  } catch (direct) {
+    if (o.signal?.aborted) throw direct;
+    if (sigmaFirst) {
+      reportReadFailure(o.what, o.market, direct, false, via);
+      throw direct;
+    }
+    try {
+      const value = await o.viaSigma();
+      sigmaFirstUntil[o.net] = Date.now() + SIGMA_FIRST_MS;
+      reportReadFailure(o.what, o.market, direct, true, "ok");
+      return value;
+    } catch (err) {
+      if (!o.signal?.aborted) reportReadFailure(o.what, o.market, direct, false, words(err));
+      throw direct;
+    }
+  }
+}
+
 interface RawMeta {
   universe: {
     name: string;
@@ -171,7 +284,33 @@ const numOrNull = (v: string | null | undefined): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
-export async function fetchMarkets(signal?: AbortSignal): Promise<PerpMarket[]> {
+/** The test network's market list: from the venue, and in a browser from
+ *  this app's own server when the venue fails (see "When this browser cannot
+ *  read the venue" above). */
+export function fetchMarkets(signal?: AbortSignal): Promise<PerpMarket[]> {
+  return withSigmaFallback({
+    net: "testnet",
+    what: "markets",
+    market: null,
+    signal,
+    direct: () => fetchMarketsDirect(signal),
+    viaSigma: async () => {
+      const body = await sigmaGet<{ markets?: unknown }>("/api/perps/markets", signal);
+      const list = Array.isArray(body?.markets) ? (body.markets as (PerpMarket | null)[]) : null;
+      const markets = list?.filter(
+        (m): m is PerpMarket => m != null && typeof m.coin === "string" && Number.isFinite(m.markPx) && m.markPx > 0 && Array.isArray(m.absent)
+      );
+      if (!markets || markets.length === 0) throw new Error("SIGMA_FALLBACK_SHAPE");
+      // The one figure that can be "not a number" in the venue's own reply
+      // (an oracle price it did not send; `absent` says so) crosses JSON as
+      // null: put back what the direct read would have held.
+      return markets.map((m) => (typeof m.oraclePx === "number" ? m : { ...m, oraclePx: NaN }));
+    },
+  });
+}
+
+/** The same list, from the venue and nowhere else. */
+export async function fetchMarketsDirect(signal?: AbortSignal): Promise<PerpMarket[]> {
   const [meta, ctxs] = metaAndCtxs(await info<unknown>({ type: "metaAndAssetCtxs" }, signal), "HL_MARKETS_SHAPE");
   const out: PerpMarket[] = [];
   meta.universe.forEach((u, i) => {
@@ -356,7 +495,34 @@ export const candleToBar = (c: RawCandle): Bar => ({
   volume: Number(c.v),
 });
 
-export async function fetchCandles(
+/** A market's latest `count` candles: from the venue, on the network its
+ *  read-only data comes from (readNetwork.ts), and in a browser from this
+ *  app's own server when the venue fails (see "When this browser cannot read
+ *  the venue" above). */
+export function fetchCandles(
+  coin: string,
+  interval: CandleInterval,
+  count = 240,
+  signal?: AbortSignal
+): Promise<Bar[]> {
+  const net: VenueNet = readsFromMainnet(coin) ? "mainnet" : "testnet";
+  return withSigmaFallback({
+    net,
+    what: "candles",
+    market: `${coin}, ${interval}`,
+    signal,
+    direct: () => fetchCandlesFrom(net, coin, interval, count, signal),
+    viaSigma: async () => {
+      const body = await sigmaGet<{ bars?: unknown }>(`/api/perps/candles?${candleQueryString({ net, coin, interval, count })}`, signal);
+      if (!Array.isArray(body?.bars)) throw new Error("SIGMA_FALLBACK_SHAPE");
+      return (body.bars as (Bar | null)[]).filter((b): b is Bar => b != null && Number.isFinite(b.time) && Number.isFinite(b.close));
+    },
+  });
+}
+
+/** The same candles, from the venue's `net` and nowhere else. */
+export async function fetchCandlesFrom(
+  net: VenueNet,
   coin: string,
   interval: CandleInterval,
   count = 240,
@@ -367,7 +533,7 @@ export async function fetchCandles(
   const raw = await info<RawCandle[]>(
     { type: "candleSnapshot", req: { coin, interval, startTime, endTime } },
     signal,
-    readUrlFor(coin),
+    net === "mainnet" ? HL_MAINNET_INFO_URL : `${HL_ENDPOINTS.http}/info`,
     CANDLE_READ_TIMEOUT_MS
   );
   // An answer that is not a list of candles (an error object, a proxy's
