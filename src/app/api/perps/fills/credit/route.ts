@@ -77,8 +77,16 @@ const NO_STORE = { "cache-control": "no-store" };
 /** Each call reads the venue once or a few times. A page asks when it opens
  *  and on each read that brought a fill, one request at a time; one ask is
  *  at most four requests and may be followed by three more asks
- *  (FillDiamondFx.tsx), so an honest page stays well inside this. It bounds
- *  a client that asks in a loop. */
+ *  (FillDiamondFx.tsx). How often a read can bring a fill is the account
+ *  reader's (accountReads.ts): the fills are read as soon as the account's
+ *  mark moves, at most once a pass, so a tester who fills on every pass has
+ *  the page ask about twelve times a minute, each ask one request and a
+ *  second look when the first wrote nothing. An honest page stays inside
+ *  this, with less room than when the fills were read twice a minute. One
+ *  that does go over is answered 429 and waits it out; what that ask would
+ *  have credited is credited by the next (the server reads the venue from
+ *  the account's last recorded trade). It bounds a client that asks in a
+ *  loop. */
 const CREDIT_LIMIT = { max: 30, windowMs: 60_000 } as const;
 
 const refuse = (status: number, error: string) => NextResponse.json({ ok: false, error }, { status, headers: NO_STORE });

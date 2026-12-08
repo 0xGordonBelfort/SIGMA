@@ -59,6 +59,15 @@
 //     through: at half a minute, a minute and two minutes after no answer
 //     (its tries used up) or "no perps wallet on record yet"; two seconds
 //     apart when the server only had more to read.
+// WHAT THE PAGE HEARS OF, AND WHEN, is the account reader's
+// (useTesterPerps.ts, accountReads.ts): the fills are read when the account's
+// mark moves, at once and again soon after this tab sends anything, and
+// otherwise once a minute; and NOTHING is read while the tab is not in view
+// (visiblePoll.ts). So a fill made while the tab is hidden is heard of, drawn
+// and credited when the tab is shown again. And a moved mark gets the fills
+// ONE look: if the venue's list trails its balance at that moment, the fill
+// is heard of at the next minute's read.
+//
 // An answer of "not on the list" is believed for a minute: the account's
 // fills are drawn and nothing is asked. When the minute is up the next fill
 // asks again; and if a fill was drawn unasked during the minute, one ask is

@@ -31,10 +31,13 @@
 // the account's own Perps page asks (once when it opens, and on each fill it
 // hears of), so a tester who trades from elsewhere and never opens the page
 // is credited when they next do — as long as the venue still lists the
-// trade (it keeps an account's ten thousand most recent). And only the
-// production deployment's route calls it: a preview deployment, a local
-// production build and a development server credit nothing unless they were
-// told to (api/perps/fills/credit, WHERE IT WRITES).
+// trade (it keeps an account's ten thousand most recent). The page hears
+// of nothing while its tab is not in view (the account is not read then:
+// visiblePoll.ts), so a fill made with the tab hidden is credited when the
+// tab is shown again. And only the production deployment's route calls it:
+// a preview deployment, a local production build and a development server
+// credit nothing unless they were told to (api/perps/fills/credit, WHERE IT
+// WRITES).
 //
 // THE SWEEP. Before anything reads this ledger as final (a snapshot, a move
 // to mainnet, taking an account off the list), and after any change that
