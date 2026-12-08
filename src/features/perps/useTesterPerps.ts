@@ -37,8 +37,10 @@ import {
 import { accountMark } from "./accountMark";
 import { accountReads } from "./accountReads";
 import type { Eligibility, EligibilityReason } from "./eligibility";
+import { accountStateWithFallback, openOrdersWithFallback } from "./hl/accountFallback";
+import { asksSigmaFirst } from "./hl/client";
 import * as exec from "./hl/exec";
-import { notingRateLimits } from "./hl/readBudget";
+import { notingRateLimits, rateLimitedMs } from "./hl/readBudget";
 import { agentExchange, postTestnetApproval, postTestnetWithdraw, testnetInfo } from "./hl/testnetClients";
 import { DEPOSIT_SPONSORED, FUNDS_SAFETY_REFUSAL, fetchForwardFee, fundsRefusalText, readDepositReadiness } from "./hl/deposit";
 import { ONRAMP_NOT_ENABLED, onrampChainId } from "./hl/onramp";
@@ -71,6 +73,9 @@ import { visiblePoll } from "./visiblePoll";
  *  the balance and positions on every pass, the open orders, the fills, the
  *  agents and the builder approval when they are due (accountReads.ts). */
 const FAST_MS = 5_000;
+/** And how often while the account's reads come from this app's server,
+ *  because this browser cannot reach the venue (hl/accountFallback.ts). */
+const VIA_SIGMA_MS = 10_000;
 const DAY = 86_400_000;
 
 /** One shared read client (no key; reads public data by address). A read the
@@ -396,8 +401,11 @@ export function useTesterPerps(active: boolean): PerpsSource {
     // One pass: the balance and positions every time, the open orders and the
     // slow list when they are due (accountReads.ts decides, and says why).
     const readFast = accountReads({
-      readState: () => info().clearinghouseState({ user }),
-      readOrders: () => info().frontendOpenOrders({ user }),
+      // The venue, and this app's server where this browser cannot reach it
+      // (hl/accountFallback.ts): the balance, the positions and the open
+      // orders then show; the rest of the account and every send do not.
+      readState: () => accountStateWithFallback(user, () => info().clearinghouseState({ user })),
+      readOrders: () => openOrdersWithFallback(user, () => info().frontendOpenOrders({ user })),
       readSlow: async () => {
         await readSlow();
         // Unread, the builder approval included: asked for again before the
@@ -424,18 +432,28 @@ export function useTesterPerps(active: boolean): PerpsSource {
     const fail = () => {
       if (alive) setReads((r) => ({ ...r, user, loaded: true, error: UNREACHABLE }));
     };
+    /** When the last pass ended (0 before the first). */
+    let passEnded = 0;
     const pass = async () => {
       try {
         publish(await readFast());
       } catch {
         fail();
+      } finally {
+        passEnded = Date.now();
       }
     };
     // Now, then FAST_MS after each pass ends, while the tab is in view. A tab
     // that comes back after longer than ORDERS_MS / SLOW_MS finds those reads
     // due by their own clocks, and anything that traded meanwhile has moved
     // the mark; nothing needs resetting when it is shown again.
-    const stop = visiblePoll(pass, FAST_MS, { net: "testnet" });
+    // While the reads come from this app's server (the venue is failing this
+    // browser), the venue's stand-down is nothing to wait out, and a pass
+    // starts VIA_SIGMA_MS after the last: each one is a signed-in request to
+    // this app and a read from the server's own allowance.
+    const stop = visiblePoll(pass, FAST_MS, {
+      hold: () => (asksSigmaFirst("testnet") ? Math.max(0, passEnded + VIA_SIGMA_MS - Date.now()) : rateLimitedMs("testnet")),
+    });
     return () => {
       alive = false;
       stop();

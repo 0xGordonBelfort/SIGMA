@@ -6,8 +6,11 @@
 // write to the server's log. Pure; readReportBody.check.ts runs it.
 
 export interface ReadReport {
-  /** "tiers": a margin table, which the side bands are built on. */
-  what: "markets" | "candles" | "book" | "tiers";
+  /** "tiers": a margin table, which the side bands are built on. "account"
+   *  and "orders": a signed-in tester's own balance and positions, and their
+   *  open orders. The report says only that the read failed and how: no
+   *  address, no balance, nothing of the account. */
+  what: "markets" | "candles" | "book" | "tiers" | "account" | "orders";
   /** "BTC, 5m" for candles; "BTC" for the order book; null for the market
    *  list and for a margin table. */
   market: string | null;
@@ -25,6 +28,9 @@ export interface ReadReport {
   vh: number | null;
 }
 
+const WHATS = new Set<unknown>(["markets", "candles", "book", "tiers", "account", "orders"]);
+/** An account address, wherever it stands in a line of text. */
+const ADDRESS = /0x[0-9a-fA-F]{40}/g;
 const KINDS = new Set(["status", "network", "timeout", "notData", "other"]);
 /** A market, and for candles its timeframe after a comma. */
 const MARKET = /^[A-Za-z0-9:]{1,30}(?:, [A-Za-z0-9]{1,3})?$/;
@@ -38,16 +44,17 @@ const px = (v: unknown): number | null => (typeof v === "number" && Number.isInt
 export function cleanReadReport(body: unknown): ReadReport | null {
   if (body == null || typeof body !== "object" || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
-  if (b.what !== "markets" && b.what !== "candles" && b.what !== "book" && b.what !== "tiers") return null;
+  if (!WHATS.has(b.what as string)) return null;
   if (typeof b.kind !== "string" || !KINDS.has(b.kind)) return null;
   const status = typeof b.status === "number" && Number.isInteger(b.status) && b.status >= 100 && b.status <= 599 ? b.status : null;
   const market = typeof b.market === "string" && MARKET.test(b.market) ? b.market : null;
   return {
-    what: b.what,
+    what: b.what as ReadReport["what"],
     market,
     kind: b.kind as ReadReport["kind"],
     status,
-    raw: text(b.raw, 200),
+    // An account address has no business in a log line, whoever sent it.
+    raw: text(b.raw, 200).replace(ADDRESS, "0x[address]"),
     recovered: b.recovered === true,
     via: text(b.via, 60),
     vw: px(b.vw),

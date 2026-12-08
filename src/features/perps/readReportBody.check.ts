@@ -26,6 +26,14 @@ eq("the order book's report is kept whole", cleanReadReport({ ...sent, what: "bo
 eq("a builder venue's book", cleanReadReport({ ...sent, what: "book", market: "xyz:NVDA" })?.market, "xyz:NVDA");
 // A margin table's report (the side bands are built on it): no market.
 eq("a margin table's report is kept", [cleanReadReport({ ...sent, what: "tiers", market: null })?.what, cleanReadReport({ ...sent, what: "tiers", market: null })?.market], ["tiers", null]);
+// A tester's own account reads (2026-12-08): that they failed, and nothing
+// of the account.
+eq("an account read's report is kept", [cleanReadReport({ ...sent, what: "account", market: null })?.what, cleanReadReport({ ...sent, what: "orders", market: null })?.what], ["account", "orders"]);
+eq(
+  "an address in the error's words never reaches the log",
+  cleanReadReport({ ...sent, what: "account", market: null, raw: 'failed for {"user":"0xAbCdEf0123456789abcdef0123456789ABCDEF01"} and 0x1111111111111111111111111111111111111111' })?.raw,
+  'failed for {"user":"0x[address]"} and 0x[address]'
+);
 eq("a market with more after it is still not one", [cleanReadReport({ ...sent, market: "BTC, 5m, more" })?.market, cleanReadReport({ ...sent, market: "BTC," })?.market, cleanReadReport({ ...sent, market: "BTC 5m" })?.market], [null, null, null]);
 eq("a failure with no status", cleanReadReport({ ...sent, kind: "network", status: null, raw: "TypeError: Failed to fetch" }), {
   ...sent,
@@ -37,7 +45,9 @@ eq("a failure with no status", cleanReadReport({ ...sent, kind: "network", statu
 // What is not a report.
 eq(
   "a body that is not a report is dropped",
-  [null, undefined, "text", 5, [], [sent], {}, { ...sent, what: "orders" }, { ...sent, kind: "panic" }, { ...sent, kind: 3 }, { ...sent, what: undefined }].map(cleanReadReport),
+  // "fills": a read nothing reports ("orders" stood here until the open
+  // orders became one that is, 2026-12-08).
+  [null, undefined, "text", 5, [], [sent], {}, { ...sent, what: "fills" }, { ...sent, kind: "panic" }, { ...sent, kind: 3 }, { ...sent, what: undefined }].map(cleanReadReport),
   Array(11).fill(null)
 );
 

@@ -199,7 +199,7 @@ const words = (err: unknown) => (err instanceof Error ? err.message : String(err
  *  signal aborted) is never answered from the other source. */
 async function withSigmaFallback<T>(o: {
   net: VenueNet;
-  what: "markets" | "candles" | "book" | "tiers";
+  what: "markets" | "candles" | "book" | "tiers" | "account" | "orders";
   market: string | null;
   signal?: AbortSignal;
   direct: () => Promise<T>;
@@ -236,6 +236,10 @@ async function withSigmaFallback<T>(o: {
     }
   }
 }
+
+/** The same rule and the same GET, for a read this file does not make: a
+ *  signed-in tester's own account (accountFallback.ts). */
+export { withSigmaFallback as readWithSigmaFallback, sigmaGet };
 
 interface RawMeta {
   universe: {
