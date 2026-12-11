@@ -72,7 +72,10 @@ contract SigmaThesisEscrowTest is Test {
             minDistanceBps: 50,
             minSeed: 100e6,
             maxSeed: 0,
-            minTrade: 1e6
+            minTrade: 1e6,
+            sideCap: 64,
+            fillCap: 8,
+            sells: true
         });
     }
 
@@ -113,7 +116,7 @@ contract SigmaThesisEscrowTest is Test {
             resolvesAt,
             _closureFor(resolvesAt),
             author,
-            seed
+            seed, 50
         );
     }
 
@@ -149,7 +152,7 @@ contract SigmaThesisEscrowTest is Test {
             resolvesAt,
             _closureFor(resolvesAt),
             AUTHOR,
-            seed
+            seed, 50
         );
     }
 
@@ -220,6 +223,79 @@ contract SigmaThesisEscrowTest is Test {
         new ThesisEscrowHarness(
             AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), _limits(), wrong
         );
+    }
+
+    // ── The order book's additions to the foundation ────────────────────────
+
+    function test_limits_bookBounds() public {
+        SigmaThesisEscrow.FeedInit[] memory none = new SigmaThesisEscrow.FeedInit[](0);
+        uint16[2] memory badSide = [uint16(0), uint16(257)];
+        for (uint256 i; i < 2; ++i) {
+            SigmaThesisEscrow.Limits memory l = _limits();
+            l.sideCap = badSide[i];
+            vm.expectRevert(SigmaThesisEscrow.InvalidLimits.selector);
+            new ThesisEscrowHarness(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), l, none);
+        }
+        uint8[2] memory badFill = [uint8(0), uint8(33)];
+        for (uint256 i; i < 2; ++i) {
+            SigmaThesisEscrow.Limits memory l = _limits();
+            l.fillCap = badFill[i];
+            vm.expectRevert(SigmaThesisEscrow.InvalidLimits.selector);
+            new ThesisEscrowHarness(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), l, none);
+        }
+        SigmaThesisEscrow.Limits memory edge = _limits();
+        edge.sideCap = 256;
+        edge.fillCap = 32;
+        new ThesisEscrowHarness(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), edge, none);
+    }
+
+    function test_cancelMarket_rules() public {
+        uint256 id = _create();
+        vm.expectRevert(SigmaThesisEscrow.NotCreator.selector);
+        vm.prank(AUTHOR);
+        esc.cancelMarket(id);
+        esc.setTraded(id, true);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.MarketTraded.selector, id));
+        vm.prank(CREATOR);
+        esc.cancelMarket(id);
+        esc.setTraded(id, false);
+        // Never paused: it only ends a market and returns money.
+        vm.prank(AUTHORITY);
+        esc.setPaused(true);
+        vm.prank(CREATOR);
+        esc.cancelMarket(id);
+        SigmaThesisEscrow.Market memory m = esc.getMarket(id);
+        assertEq(uint8(m.status), uint8(SigmaThesisEscrow.Status.Voided));
+        assertEq(m.voidReason, esc.VOID_BY_CANCEL());
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.MarketNotOpen.selector, id));
+        vm.prank(CREATOR);
+        esc.cancelMarket(id);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.MarketNotFound.selector, 99));
+        esc.cancelMarket(99);
+    }
+
+    function test_payOut_onlyTheMarketsOwnMoney() public {
+        esc.setPullSeed(true);
+        uint256 id = _create();
+        uint256 other = _create();
+        vm.prank(BOB);
+        esc.trade(id, 100e6, 100e6); // held 200, legs 5
+        assertEq(esc.getMarket(id).held, 200e6);
+        // Never the held legs: 195 is free, 196 is not.
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.MarketUnderfunded.selector, id));
+        esc.payOut(id, BOB, 195e6 + 1);
+        uint256 before = usdc.balanceOf(BOB);
+        esc.payOut(id, BOB, 195e6);
+        assertEq(usdc.balanceOf(BOB) - before, 195e6);
+        assertEq(esc.getMarket(other).held, 100e6, "another market's money is untouched");
+        vm.expectRevert(SigmaThesisEscrow.LockNotHeld.selector);
+        esc.payOutUnlocked(other, BOB, 1);
+        vm.expectRevert(SigmaThesisEscrow.ZeroAddress.selector);
+        esc.payOut(other, address(0), 1);
+        vm.expectRevert(SigmaThesisEscrow.OwnerIsEscrow.selector);
+        esc.payOut(other, address(esc), 1);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.MarketNotFound.selector, 99));
+        esc.payOut(99, BOB, 1);
     }
 
     // ── Create: the structured condition, the limits, the snapshot ──────────
@@ -409,11 +485,11 @@ contract SigmaThesisEscrowTest is Test {
             abi.encodeWithSelector(SigmaThesisEscrow.FeedNotEnabled.selector, address(0xBEEF))
         );
         vm.prank(CREATOR);
-        esc.createMarket(address(0xBEEF), true, ABOVE, CLOSE, T, 0, AUTHOR, SEED);
+        esc.createMarket(address(0xBEEF), true, ABOVE, CLOSE, T, 0, AUTHOR, SEED, 50);
 
         vm.expectRevert(SigmaThesisEscrow.ZeroAddress.selector);
         vm.prank(CREATOR);
-        esc.createMarket(address(feed), true, ABOVE, CLOSE, T, 0, address(0), SEED);
+        esc.createMarket(address(feed), true, ABOVE, CLOSE, T, 0, address(0), SEED, 50);
 
         feed.setDecimals(18);
         _expectCreateRevert(
@@ -732,7 +808,7 @@ contract SigmaThesisEscrowTest is Test {
         uint64 thursday = uint64(MONDAY + 3 days + 19 hours);
         vm.prank(CREATOR);
         uint256 id = esc.createMarket(
-            address(feed), true, ABOVE, thursday - 1 hours, thursday, 72 hours, AUTHOR, SEED
+            address(feed), true, ABOVE, thursday - 1 hours, thursday, 72 hours, AUTHOR, SEED, 50
         );
         assertEq(esc.getMarket(id).evidenceEnd, uint256(thursday) + 96 hours);
         uint80 r = feed.push(101.4e8, uint256(thursday) + 78 hours + 5 minutes); // Mon 01:05 UTC
@@ -774,24 +850,24 @@ contract SigmaThesisEscrowTest is Test {
             vm.expectRevert(fridayErr[i]);
             vm.prank(CREATOR);
             esc.createMarket(
-                address(feed), true, ABOVE, friday - 1 hours, friday, fridayBad[i], AUTHOR, SEED
+                address(feed), true, ABOVE, friday - 1 hours, friday, fridayBad[i], AUTHOR, SEED, 50
             );
         }
         vm.expectRevert(abi.encodeWithSelector(tooLong, 96 hours + 1, 96 hours));
         vm.prank(CREATOR);
-        esc.createMarket(address(feed), true, ABOVE, CLOSE, tuesday, 96 hours + 1, AUTHOR, SEED);
+        esc.createMarket(address(feed), true, ABOVE, CLOSE, tuesday, 96 hours + 1, AUTHOR, SEED, 50);
         uint256[2] memory fridayOk = [uint256(48 hours), 96 hours];
         for (uint256 i; i < 2; ++i) {
             vm.prank(CREATOR);
             uint256 id = esc.createMarket(
-                address(feed), true, ABOVE, friday - 1 hours, friday, fridayOk[i], AUTHOR, SEED
+                address(feed), true, ABOVE, friday - 1 hours, friday, fridayOk[i], AUTHOR, SEED, 50
             );
             assertEq(esc.getMarket(id).evidenceEnd, uint256(friday) + 24 hours + fridayOk[i]);
         }
         // A weekday holiday eve: any closure up to the cap, none required.
         vm.prank(CREATOR);
         uint256 eve =
-            esc.createMarket(address(feed), true, ABOVE, CLOSE, tuesday, 24 hours, AUTHOR, SEED);
+            esc.createMarket(address(feed), true, ABOVE, CLOSE, tuesday, 24 hours, AUTHOR, SEED, 50);
         assertEq(esc.getMarket(eve).evidenceEnd, uint256(tuesday) + 48 hours);
     }
 
@@ -1480,7 +1556,7 @@ contract SigmaThesisEscrowTest is Test {
 
         vm.expectRevert(SigmaThesisEscrow.Paused.selector);
         vm.prank(CREATOR);
-        esc.createMarket(address(feed), true, ABOVE, CLOSE, T, 0, AUTHOR, SEED);
+        esc.createMarket(address(feed), true, ABOVE, CLOSE, T, 0, AUTHOR, SEED, 50);
         vm.expectRevert(SigmaThesisEscrow.Paused.selector);
         vm.prank(BOB);
         esc.trade(settles, 10e6, 0);
@@ -1890,7 +1966,7 @@ contract SigmaThesisEscrowTest is Test {
     function test_gas_createAndResolve() public {
         vm.prank(CREATOR);
         uint256 g = gasleft();
-        uint256 id = esc.createMarket(address(feed), true, ABOVE, CLOSE, T, 0, AUTHOR, SEED);
+        uint256 id = esc.createMarket(address(feed), true, ABOVE, CLOSE, T, 0, AUTHOR, SEED, 50);
         g -= gasleft();
         console2.log("createMarket (seed stored, not moved)       %d", g);
 
