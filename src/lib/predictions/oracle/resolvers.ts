@@ -111,12 +111,16 @@ function normaliseFeedId(feedId: string): string {
  * Enabling it is an ops step: set PYTH_HERMES_URL, confirm one real response
  * parses, and only then rely on it. Until then price markets resolve through
  * the APPROXIMATE source, which keeps its dispute window — the safe direction.
+ *
+ * Hermes has refused keyless calls since 2026-08-26, so PYTH_HERMES_API_KEY,
+ * when set, rides as `Authorization: Bearer`. Unset, the request is unchanged.
+ * Exported for the thesis price layer (src/lib/thesis/oracle/sources.ts).
  */
-type PriceRead =
+export type PriceRead =
   | { ok: true; priceUsd: number }
   | { ok: false; code: string; detail: string };
 
-async function pythHistorical(args: {
+export async function pythHistorical(args: {
   feedId: string;
   atMs: number;
 }): Promise<PriceRead> {
@@ -131,7 +135,12 @@ async function pythHistorical(args: {
   try {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 8_000);
-    const res = await fetch(url, { signal: ac.signal, cache: "no-store" });
+    const apiKey = process.env.PYTH_HERMES_API_KEY?.trim();
+    const res = await fetch(url, {
+      signal: ac.signal,
+      cache: "no-store",
+      ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+    });
     clearTimeout(timer);
     if (!res.ok) {
       return { ok: false, code: "SOURCE_HTTP", detail: `Hermes returned ${res.status}.` };
