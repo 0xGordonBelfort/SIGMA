@@ -25,7 +25,6 @@ use anchor_lang::prelude::*;
 use anchor_lang::system_program;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer as SplTransfer};
 
-pub mod amm;
 pub mod constants;
 pub mod errors;
 pub mod events;
@@ -1076,3 +1075,9 @@ mod void_tests {
         assert_eq!(EscrowError::NotUsdcMarket as u32, 29);
     }
 }
+
+// The thesis AMM's pure math (docs/platform-audit-2026-12-08/THESIS-AMM-SPEC.md),
+// not yet called by any instruction. Declared last so that no line above it
+// moves: Anchor's error origins carry source line numbers, and declaring it with
+// the other modules changed 45 bytes of the deployed binary.
+pub mod amm;
