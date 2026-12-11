@@ -81,25 +81,23 @@ contract SigmaThesisBook {
     error PriceOutOfRange();
     error BadQuantity();
     error SellsClosed();
-    error AuthorNoSide();
     error BelowMinimum();
     error NotEnoughShares();
     error SelfTrade();
     error NotResting();
     error NotOrderOwner();
-    error SeedLocked();
 
     // ── Storage ─────────────────────────────────────────────────────────────
 
     /// One order: two slots. `price` is cents of its own outcome. For a buy,
     /// `lock` is the USDC still held for its remainder (R7) and
     /// `valueFilled` the value its fills have bought (the cumulative rake's
-    /// base). A sell's shares are its `rem`. `rem` == 0: not resting.
+    /// base). A sell's shares are its `rem`. `rem` == 0: not resting. The
+    /// seed (order #1) is an order like any other (founder, 2026-12-11).
     struct Order {
         address owner;
         uint8 kind;
         uint8 price;
-        bool seed;
         uint64 prev;
         uint64 next;
         uint64 rem;
@@ -155,31 +153,33 @@ contract SigmaThesisBook {
     // ── Escrow entry points ─────────────────────────────────────────────────
 
     /// Open market `id`'s book with the seed: order #1, a BUY_YES at `price`
-    /// for as many whole lots as `seed` USDC buys, owned by the creator who
-    /// pays it. It pays no rake, is never evicted, and cannot be cancelled.
-    /// Returns its size and its lock, the USDC the escrow pulls (the rest of
-    /// `seed`, under one lot, is never taken).
+    /// owned by the creator who pays it, and from then on an order like any
+    /// other: raked, cancellable, evictable ("just the first YES position on
+    /// the book", 2026-12-11). The amount includes the fee: the seed is the
+    /// largest number of whole lots whose lock, value + Rk(value), fits
+    /// `seed`. Returns its size and its lock, the USDC the escrow pulls (the
+    /// rest, under one lot's lock, is never taken).
     function open(uint256 id, address owner, uint8 price, uint256 seed, uint16 sideCap, uint8 fillCap)
         external
         onlyEscrow
         returns (uint64 qty, uint64 lock)
     {
         if (price < 1 || price > 99) revert PriceOutOfRange();
-        uint256 lots = seed / _value(LOT, price);
+        uint256 lots = (seed * BPS) / ((BPS + RAKE_BPS) * 100 * price);
+        while (lots != 0 && _lockOf(lots, price) > seed) --lots;
         if (lots == 0 || lots > MAX_QTY / LOT) revert BadQuantity();
         qty = uint64(lots) * LOT;
+        lock = uint64(_lockOf(lots, price));
         Book storage b = _books[id];
         if (b.exists) revert BookExists(id);
         b.exists = true;
         b.sideCap = sideCap;
         b.fillCap = fillCap;
         b.nextId = 2;
-        lock = _value(qty, price);
         Order storage o = _orders[id][1];
         o.owner = owner;
         o.kind = BUY_YES;
         o.price = price;
-        o.seed = true;
         o.rem = qty;
         o.lock = lock;
         _push(b, id, BID, price, 1);
@@ -199,16 +199,16 @@ contract SigmaThesisBook {
     }
 
     /// What R3 needs from the escrow: the market's `sells` limit and
-    /// `minTrade`, whether `owner` is the market's author or creator, and its
-    /// free shares of the side a sell would give.
+    /// `minTrade`, and the owner's free shares of the side a sell would give.
+    /// No key is treated differently: the author's and creator's keys pass
+    /// the same checks (no carve-out, founder 2026-12-11).
     struct Terms {
         bool sells;
-        bool authorKey;
         uint128 minTrade;
         uint64 free;
     }
 
-    /// Run R3's checks 2–7 in order, then match an arriving order (R4–R6).
+    /// Run R3's checks 2–6 in order, then match an arriving order (R4–R6).
     /// Reverts SelfTrade if the match reaches one of `owner`'s own orders.
     /// Returns the summary word, the evicted order's two words (zero: none)
     /// and two words per fill (see "THE PACKED INTERFACE").
@@ -229,7 +229,6 @@ contract SigmaThesisBook {
         if (price < 1 || price > 99) revert PriceOutOfRange();
         if (qty == 0 || qty % LOT != 0 || qty > MAX_QTY) revert BadQuantity();
         if (kind >= SELL_YES && !terms.sells) revert SellsClosed();
-        if (terms.authorKey && (kind == BUY_NO || kind == SELL_NO)) revert AuthorNoSide();
         if (_value(qty, price) < terms.minTrade) revert BelowMinimum();
         if (kind >= SELL_YES && terms.free < qty) revert NotEnoughShares();
         Book storage b = _books[id];
@@ -303,7 +302,7 @@ contract SigmaThesisBook {
         uint64 tv = _value(f, _own(t.kind, mx));
         uint64 mr;
         if (m.kind <= BUY_NO) {
-            if (!m.seed) mr = _rk(m.valueFilled + mv) - _rk(m.valueFilled);
+            mr = _rk(m.valueFilled + mv) - _rk(m.valueFilled);
             m.lock -= mv + mr;
         }
         m.valueFilled += mv;
@@ -339,9 +338,9 @@ contract SigmaThesisBook {
         _push(b, id, t.side, t.x, t.id);
     }
 
-    /// R8: the owner takes a resting order back. The escrow has checked that
-    /// trading is open. Errors in R8's order: NotResting, NotOrderOwner,
-    /// SeedLocked.
+    /// R8: the owner takes a resting order back, the seed included. The
+    /// escrow has checked that trading is open. Errors in R8's order:
+    /// NotResting (an id that never existed included), NotOrderOwner.
     function cancel(uint256 id, address owner, uint64 orderId)
         external
         onlyEscrow
@@ -350,7 +349,6 @@ contract SigmaThesisBook {
         Order storage o = _orders[id][orderId];
         if (o.rem == 0) revert NotResting();
         if (o.owner != owner) revert NotOrderOwner();
-        if (o.seed) revert SeedLocked();
         return _pack(_release(_books[id], id, orderId));
     }
 
@@ -413,6 +411,13 @@ contract SigmaThesisBook {
         return uint64((uint256(v) * RAKE_BPS + BPS - 1) / BPS);
     }
 
+    /// The lock of `lots` whole lots bought at `price` from nothing:
+    /// value + Rk(value), in 256 bits (the seed's sizing tests candidates).
+    function _lockOf(uint256 lots, uint8 price) private pure returns (uint256) {
+        uint256 v = (lots * LOT * price) / 100;
+        return v + (v * RAKE_BPS + BPS - 1) / BPS;
+    }
+
     function _sideOf(uint8 kind) private pure returns (uint8) {
         return (kind == BUY_YES || kind == SELL_NO) ? BID : ASK;
     }
@@ -437,22 +442,17 @@ contract SigmaThesisBook {
         return (true, uint8(side == BID ? Math.log2(map) : Math.log2(map & (~map + 1))));
     }
 
-    /// R6's victim on `side`: the newest order that is not the seed, at the
-    /// worst level holding one (the lowest bid, the highest ask).
+    /// R6's victim on `side`: the newest order at the worst level (the
+    /// lowest bid, the highest ask). The seed is an order like any other.
     function _victim(Book storage b, uint256 id, uint8 side)
         private
         view
         returns (bool, uint64, uint8)
     {
         uint256 map = side == BID ? b.bidMap : b.askMap;
-        while (map != 0) {
-            uint8 x = uint8(side == BID ? Math.log2(map & (~map + 1)) : Math.log2(map));
-            for (uint64 o = _levels[id][_key(side, x)].tail; o != 0; o = _orders[id][o].prev) {
-                if (!_orders[id][o].seed) return (true, o, x);
-            }
-            map &= ~(uint256(1) << x);
-        }
-        return (false, 0, 0);
+        if (map == 0) return (false, 0, 0);
+        uint8 x = uint8(side == BID ? Math.log2(map & (~map + 1)) : Math.log2(map));
+        return (true, _levels[id][_key(side, x)].tail, x);
     }
 
     function _push(Book storage b, uint256 id, uint8 side, uint8 x, uint64 oid) private {

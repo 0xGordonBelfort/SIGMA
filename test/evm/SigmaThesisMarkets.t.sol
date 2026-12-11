@@ -180,10 +180,11 @@ contract SigmaThesisMarketsTest is Test {
     }
 
     /// The spec's worked example, up to the close (toast case: A authors and
-    /// creates, so the rake is Sigma 3% and A 2%).
+    /// creates, so the rake is Sigma 3% and A 2%). A $1,050 seed at 50c is
+    /// 2,000 shares exactly: $1,000 of value plus its $50 fee.
     function _workedExample() internal returns (uint256 id) {
-        id = _open(A, A, 1_000e6, 50);
-        assertEq(_bal(A), 1_000_000e6 - 1_000e6, "seed pulled");
+        id = _open(A, A, 1_050e6, 50);
+        assertEq(_bal(A), 1_000_000e6 - 1_050e6, "seed pulled, fee included");
         _place(T1, id, BUY_YES, 55, 400e6);
         _place(T2, id, BUY_NO, 50, 600e6);
         _place(T3, id, BUY_YES, 60, 500e6);
@@ -194,12 +195,11 @@ contract SigmaThesisMarketsTest is Test {
     // ── The worked example (THESIS-BOOK-SPEC.md) ────────────────────────────
 
     function test_workedExample_fillsAndPulls() public {
-        uint256 id = _open(A, A, 1_000e6, 50);
+        uint256 id = _open(A, A, 1_050e6, 50);
         SigmaThesisBook.Order memory seed = book.orderOf(id, 1);
         assertEq(seed.owner, A);
-        assertTrue(seed.seed);
         assertEq(seed.rem, 2_000e6);
-        assertEq(seed.lock, 1_000e6);
+        assertEq(seed.lock, 1_050e6, "an ordinary buy's lock: value + rake");
 
         // T1 rests: nothing offers NO at the open.
         assertEq(_place(T1, id, BUY_YES, 55, 400e6), 2);
@@ -209,7 +209,7 @@ contract SigmaThesisMarketsTest is Test {
         vm.expectEmit(true, true, true, true, address(esc));
         emit SigmaThesisMarkets.Filled(id, 2, 3, 55, 400e6, 220e6, 11e6, 180e6, 9e6);
         vm.expectEmit(true, true, true, true, address(esc));
-        emit SigmaThesisMarkets.Filled(id, 1, 3, 50, 200e6, 100e6, 0, 100e6, 5e6);
+        emit SigmaThesisMarkets.Filled(id, 1, 3, 50, 200e6, 100e6, 5e6, 100e6, 5e6);
         _place(T2, id, BUY_NO, 50, 600e6);
         assertEq(1_000_000e6 - _bal(T2), 294e6, "T2 pays 280 + 14");
 
@@ -235,10 +235,10 @@ contract SigmaThesisMarketsTest is Test {
         assertTrue(pl.anyFill);
         assertFalse(pl.anyTransfer);
         (uint256 s, uint256 a, uint256 c) = _legs(id);
-        assertEq(s, 39e6);
-        assertEq(a, 26e6);
+        assertEq(s, 42e6);
+        assertEq(a, 28e6);
         assertEq(c, 0);
-        assertEq(_held(id), 2_459_500_000, "sets 1,400 + legs 65 + locks 994.50");
+        assertEq(_held(id), 2_509_500_000, "sets 1,400 + legs 70 + locks 1,039.50");
         (bool bidFound, uint8 bid) = book.bestLevel(id, 0);
         (bool askFound, uint8 ask) = book.bestLevel(id, 1);
         assertTrue(bidFound && askFound);
@@ -251,30 +251,31 @@ contract SigmaThesisMarketsTest is Test {
         _close(id);
         (, uint256 credA) = _pos(id, A);
         (, uint256 credT4) = _pos(id, T4);
-        assertEq(credA, 900e6, "the seed's unfilled 1,800 shares");
+        assertEq(credA, 945e6, "the seed's unfilled 1,800 shares and their unused fee");
         assertEq(credT4, 94_500_000);
         _settleYes(id);
-        assertEq(esc.claimFor(id, A), 1_100e6);
+        assertEq(esc.claimFor(id, A), 1_145e6);
         assertEq(esc.claimFor(id, T1), 400e6);
         assertEq(esc.claimFor(id, T3), 500e6);
         assertEq(esc.claimFor(id, T5), 300e6);
         assertEq(esc.claimFor(id, T4), 94_500_000);
         vm.expectRevert(SigmaThesisEscrow.NothingToClaim.selector);
         esc.claimFor(id, T2);
-        assertEq(esc.feesOwed(TREASURY), 39e6);
-        assertEq(esc.feesOwed(A), 26e6);
+        assertEq(esc.feesOwed(TREASURY), 42e6);
+        assertEq(esc.feesOwed(A), 28e6);
         assertEq(_held(id), 0, "paid out to the unit");
-        // A: +$100 on the seed's 200 filled shares, +$26 of legs.
+        // A: +$95 on the seed's 200 filled shares (after its $5 fee), +$28 of
+        // legs.
         vm.prank(A);
         esc.withdrawFees(A);
-        assertEq(_bal(A), 1_000_000e6 + 126e6);
+        assertEq(_bal(A), 1_000_000e6 + 123e6);
     }
 
     function test_workedExample_settleNo() public {
         uint256 id = _workedExample();
         _close(id);
         _settleNo(id);
-        assertEq(esc.claimFor(id, A), 900e6);
+        assertEq(esc.claimFor(id, A), 945e6);
         assertEq(esc.claimFor(id, T2), 600e6);
         assertEq(esc.claimFor(id, T4), 894_500_000);
         assertEq(_held(id), 0);
@@ -306,11 +307,11 @@ contract SigmaThesisMarketsTest is Test {
         (, uint256 cred) = _pos(id, T1);
         assertEq(cred, 54e6);
         (uint256 s, uint256 a,) = _legs(id);
-        assertEq(s + a, 67_700_000);
+        assertEq(s + a, 72_700_000);
         _close(id);
         _void(id);
         // 50c a share plus the rake back, plus credit: the spec's figures.
-        assertEq(esc.refundFor(id, A), 1_000e6);
+        assertEq(esc.refundFor(id, A), 1_050e6);
         assertEq(esc.refundFor(id, T1), 215e6);
         assertEq(esc.refundFor(id, T2), 314e6);
         assertEq(esc.refundFor(id, T3), 265e6);
@@ -335,13 +336,13 @@ contract SigmaThesisMarketsTest is Test {
         _place(T1, id, BUY_YES, 50, 10e6 + 1);
         vm.expectRevert(SigmaThesisBook.BadQuantity.selector);
         _place(T1, id, BUY_YES, 50, 1e15 + 10_000);
-        // 5 before 6: the author's tiny NO reports AuthorNoSide.
-        vm.expectRevert(SigmaThesisBook.AuthorNoSide.selector);
+        // No carve-out: the author's tiny NO fails like anyone's, on size.
+        vm.expectRevert(SigmaThesisBook.BelowMinimum.selector);
         _place(A, id, BUY_NO, 50, 10_000);
-        // 6: $0.99 of value.
+        // 5: $0.99 of value.
         vm.expectRevert(SigmaThesisBook.BelowMinimum.selector);
         _place(T1, id, BUY_YES, 99, 1e6);
-        // 7: a sell of shares not held.
+        // 6: a sell of shares not held.
         vm.expectRevert(SigmaThesisBook.NotEnoughShares.selector);
         _place(T1, id, SELL_YES, 50, 10e6);
         vm.expectRevert(SigmaThesisBook.BadKind.selector);
@@ -359,14 +360,23 @@ contract SigmaThesisMarketsTest is Test {
         _place(T1, id, SELL_YES, 50, 10e6);
     }
 
-    function test_r3_creatorNeverTakesNo() public {
-        uint256 id = _open(C, A, 100e6, 50);
+    /// "No never-short carve-out ... both sides open to everyone": the
+    /// author's and creator's keys buy and sell NO like anyone's.
+    function test_noCarveOut_authorAndCreatorTradeNo() public {
+        uint256 id = _open(C, A, 105e6, 50);
         assertEq(book.orderOf(id, 1).owner, C, "the seed is the creator's");
-        vm.expectRevert(SigmaThesisBook.AuthorNoSide.selector);
-        _place(C, id, BUY_NO, 50, 10e6);
-        vm.expectRevert(SigmaThesisBook.AuthorNoSide.selector);
+        // The author takes NO from the creator's seed.
         _place(A, id, BUY_NO, 50, 10e6);
-        _place(T1, id, BUY_NO, 50, 10e6);
+        (SigmaThesisMarkets.Position memory pa,) = _pos(id, A);
+        assertEq(pa.no, 10e6);
+        // The author sells it back out as a resting NO ask.
+        _place(A, id, SELL_NO, 60, 10e6);
+        // The creator bids NO below its own seed's price: it rests.
+        _place(C, id, BUY_NO, 45, 10e6);
+        // A NO bid at 55 is a YES ask at 45: it would cross the creator's own
+        // 50c seed, so it is refused as a self-trade, like anyone's.
+        vm.expectRevert(SigmaThesisBook.SelfTrade.selector);
+        _place(C, id, BUY_NO, 55, 10e6);
     }
 
     function test_selfTrade_revertsWholeOrder() public {
@@ -402,7 +412,7 @@ contract SigmaThesisMarketsTest is Test {
     }
 
     function test_ioc_neverRests() public {
-        uint256 id = _open(A, A, 100e6, 50);
+        uint256 id = _open(A, A, 105e6, 50); // 200 shares, fee included
         uint256 before = _bal(T1);
         _ioc(T1, id, BUY_YES, 60, 10e6);
         assertEq(_bal(T1), before, "nothing filled, nothing taken");
@@ -441,26 +451,57 @@ contract SigmaThesisMarketsTest is Test {
         assertEq(before - _bal(T2), 115_500_000, "55 + 2.75 filled, 55 + 2.75 locked");
     }
 
-    function test_eviction_newestWorstNeverSeed() public {
+    function test_eviction_newestWorst_seedIncluded() public {
         (esc, book) = _deploy(3, 8, true);
-        uint256 id = _open(A, A, 100e6, 20); // the seed bids 20c
+        uint256 beforeOpen = _bal(A);
+        uint256 id = _open(A, A, 105e6, 20); // the seed bids 20c
+        uint256 seedLock = beforeOpen - _bal(A);
         uint256 start2 = _bal(T2);
         _place(T1, id, BUY_YES, 30, 10e6);
         _place(T2, id, BUY_YES, 30, 10e6);
-        // The bid side is full (seed, T1, T2). A 25c bid is better than no
-        // non-seed order (the worst non-seed is 30): book full, nothing taken.
+        // The bid side is full (seed, T1, T2). A 19c bid is not better than
+        // the worst order (the seed's 20c): book full, nothing taken.
         uint256 before = _bal(T3);
-        _place(T3, id, BUY_YES, 25, 10e6);
+        _place(T3, id, BUY_YES, 19, 10e6);
         assertEq(_bal(T3), before);
-        // A 31c bid evicts the newest order at the worst non-seed level: T2.
-        _place(T3, id, BUY_YES, 31, 10e6);
-        (, uint256 cred2) = _pos(id, T2);
-        assertEq(cred2, 3_150_000, "T2's lock comes back as a credit");
-        assertEq(book.orderOf(id, 3).rem, 0);
-        assertEq(book.orderOf(id, 1).rem, 500e6, "the seed stays");
-        vm.prank(T2);
-        esc.withdrawCredit(id, T2);
-        assertEq(_bal(T2), start2);
+        // A 25c bid is better than the seed's 20c: the seed, the newest order
+        // at the worst level, is evicted like any other.
+        _place(T3, id, BUY_YES, 25, 10e6);
+        (, uint256 credA) = _pos(id, A);
+        assertEq(credA, seedLock, "the seed's whole lock comes back as a credit");
+        assertEq(book.orderOf(id, 1).rem, 0);
+        // Now T3's 25c is the worst; at 30c, T2 is newer than T1 but 25c is
+        // worse, so a 26c bid evicts T3, not T2.
+        _place(T4, id, BUY_YES, 26, 10e6);
+        assertEq(book.orderOf(id, 5).rem, 0, "T3's order is gone");
+        assertEq(book.orderOf(id, 3).rem, 10e6, "T2 stays");
+        esc.withdrawCredit(id, A);
+        assertEq(_bal(A), beforeOpen);
+        assertEq(_bal(T2), start2 - 3_150_000, "T2 still rests, 3 + 0.15 locked");
+    }
+
+    function test_seed_isAnOrdinaryOrder() public {
+        uint256 id = _open(A, A, 1_000e6, 50);
+        // Fee included: $1,000 at 50c is 1,904.76 shares, $999.999 pulled.
+        assertEq(book.orderOf(id, 1).rem, 1_904_760_000);
+        assertEq(1_000_000e6 - _bal(A), 999_999_000);
+        // It pays its rake: 100 shares at 50c from T1's NO.
+        _place(T1, id, BUY_NO, 50, 100e6);
+        (SigmaThesisMarkets.Position memory pa,) = _pos(id, A);
+        assertEq(pa.rakePaid, 2_500_000);
+        // Its owner can cancel it; anyone else cannot.
+        vm.expectRevert(SigmaThesisBook.NotOrderOwner.selector);
+        vm.prank(T1);
+        esc.cancelOrder(id, 1);
+        uint256 before = _bal(A);
+        vm.prank(A);
+        esc.cancelOrder(id, 1);
+        // 1,804.76 shares left: value 902.38 + fee 45.119 back.
+        assertEq(_bal(A) - before, 902_380_000 + 45_119_000);
+        // At an odd price: $100 at 33c is 288.60 shares, $99.9999 pulled.
+        uint256 odd = _open(C, A, 100e6, 33);
+        assertEq(book.orderOf(odd, 1).rem, 288_600_000);
+        assertEq(book.orderOf(odd, 1).lock, 99_999_900);
     }
 
     // ── Fill types ──────────────────────────────────────────────────────────
@@ -496,9 +537,6 @@ contract SigmaThesisMarketsTest is Test {
         vm.expectRevert(SigmaThesisBook.NotOrderOwner.selector);
         vm.prank(T2);
         esc.cancelOrder(id, o);
-        vm.expectRevert(SigmaThesisBook.SeedLocked.selector);
-        vm.prank(A);
-        esc.cancelOrder(id, 1);
         vm.expectRevert(SigmaThesisBook.NotResting.selector);
         vm.prank(T1);
         esc.cancelOrder(id, 99);
@@ -523,7 +561,7 @@ contract SigmaThesisMarketsTest is Test {
         esc.cancelOrder(id, 1);
         assertEq(esc.closeOrders(id, 10), 1);
         (, uint256 cred) = _pos(id, A);
-        assertEq(cred, 100e6);
+        assertEq(cred, 99_996_750, "$100 at 50c: 190.47 shares, fee included");
         esc.withdrawCredit(id, A); // anyone may return it
         assertEq(_bal(A), 1_000_000e6);
     }
@@ -538,7 +576,7 @@ contract SigmaThesisMarketsTest is Test {
         assertEq(uint8(esc.getMarket(id).status), uint8(SigmaThesisEscrow.Status.Voided));
         assertEq(esc.getMarket(id).voidReason, 3);
         esc.closeOrders(id, 10);
-        assertEq(esc.refundFor(id, A), 100e6);
+        assertEq(esc.refundFor(id, A), 99_996_750);
         assertEq(_bal(A), 1_000_000e6);
 
         uint256 traded = _open(A, A, 100e6, 50);
@@ -553,7 +591,7 @@ contract SigmaThesisMarketsTest is Test {
         _settleYes(id); // resting orders not yet closed
         assertEq(esc.claimFor(id, A), 200e6);
         esc.closeOrders(id, 10);
-        assertEq(esc.claimFor(id, A), 900e6, "the closed seed's credit is claimable after");
+        assertEq(esc.claimFor(id, A), 945e6, "the closed seed's credit is claimable after");
     }
 
     // ── Gas ─────────────────────────────────────────────────────────────────
@@ -671,8 +709,7 @@ contract SigmaThesisMarketsTest is Test {
                 catch (bytes memory err) {
                     bytes4 sel = bytes4(err);
                     assertTrue(
-                        sel == SigmaThesisBook.AuthorNoSide.selector
-                            || sel == SigmaThesisBook.NotEnoughShares.selector
+                        sel == SigmaThesisBook.NotEnoughShares.selector
                             || sel == SigmaThesisBook.SelfTrade.selector
                             || sel == SigmaThesisBook.BelowMinimum.selector,
                         "only rule refusals"
@@ -712,9 +749,6 @@ contract SigmaThesisMarketsTest is Test {
             credits += c;
         }
         SigmaThesisEscrow.Market memory m = esc.getMarket(id);
-        (SigmaThesisMarkets.Position memory pa,) = esc.positionOf(id, m.author);
-        (SigmaThesisMarkets.Position memory pc,) = esc.positionOf(id, m.creator);
-        assertEq(pa.no + pc.no, 0, "R11.5: the author's and creator's keys never hold NO");
         uint256 locks;
         uint64 next = book.bookOf(id).nextId;
         for (uint64 o = 1; o < next; ++o) {
@@ -724,7 +758,7 @@ contract SigmaThesisMarketsTest is Test {
             else if (od.kind == SELL_NO) no += od.rem;
             else {
                 uint256 v = uint256(od.rem) * od.price / 100;
-                uint256 want = od.seed ? v : v + _rkT(od.valueFilled + v) - _rkT(od.valueFilled);
+                uint256 want = v + _rkT(od.valueFilled + v) - _rkT(od.valueFilled);
                 assertEq(od.lock, want, "R11.4: a resting buy's lock");
                 locks += od.lock;
             }
@@ -738,8 +772,8 @@ contract SigmaThesisMarketsTest is Test {
         (bool ha, uint8 ba) = book.bestLevel(id, 1);
         if (hb && ha) assertLt(bb, ba, "R11.3: the book never crosses");
         SigmaThesisBook.Book memory b = book.bookOf(id);
-        assertLe(b.bids, b.sideCap, "R11.6");
-        assertLe(b.asks, b.sideCap, "R11.6");
+        assertLe(b.bids, b.sideCap, "R11.5");
+        assertLe(b.asks, b.sideCap, "R11.5");
     }
 
     function _rkT(uint256 v) private pure returns (uint256) {
