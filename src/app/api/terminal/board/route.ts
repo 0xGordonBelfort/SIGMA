@@ -153,6 +153,10 @@ function serializeBoardToken(
     change24hPct: row.change24hPct ? Number(row.change24hPct) : 0,
     tradeCount: row._count.trades,
     holderCount: row.holderCount,
+    // Robinhood holders are not counted anywhere yet (janitor.ts: no ERC-20
+    // Transfer indexer for chain 4663), so the column's default 0 is not a
+    // measurement there.
+    holdersUnmeasured: row.chain === "robinhood",
     createdAt: (row.liveAt ?? row.createdAt).toISOString(),
 
     lifecycle,
@@ -168,6 +172,8 @@ function serializeBoardToken(
       followers: row.createdBy?._count.followers ?? 0,
       following: row.createdBy?._count.following ?? 0,
       twitterUrl: row.twitterUrl,
+      telegramUrl: row.telegramUrl,
+      websiteUrl: row.websiteUrl,
     },
 
     dev: {
@@ -177,9 +183,12 @@ function serializeBoardToken(
       lastActionAgoMinutes: null,
     },
 
-    // Concentration is fetched lazily via /api/terminal/holders.
+    // Concentration is fetched lazily via /api/terminal/holders (the row's
+    // safety popover asks when it opens). These zeros are placeholders for an
+    // unmeasured field, and the mapper marks the row `riskUnmeasured` so no
+    // surface prints them as measurements.
     holders: { top10Pct: 0, breakdown: [], proTraders: 0 },
-    // No risk indexer yet — zeros, never fabricated.
+    // No risk indexer yet — zeros, never fabricated, never shown as values.
     risk: { insiderPct: 0, snipers: 0, bundlePct: 0 },
     engagement: { hearts: 0, diamonds: 0, views: 0, retweets: 0, comments: 0 },
 

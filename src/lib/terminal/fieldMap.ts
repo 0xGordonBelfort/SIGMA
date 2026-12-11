@@ -113,7 +113,7 @@ export const TERMINAL_FIELD_MAP: TerminalFieldMapping[] = [
   { entryField: "launch.creator", bubble: "@handle (large blue) + avatar seed", service: "sigma-db", endpoint: "board", responsePath: "creator.handle", transform: "verbatim" },
   { entryField: "creatorFollowers", bubble: "Followers (users) bubble", service: "sigma-db", endpoint: "board", responsePath: "creator.followers", transform: "verbatim → fmtCompact()" },
   { entryField: "creatorFollowing", bubble: "Following (user-plus) bubble", service: "sigma-db", endpoint: "board", responsePath: "creator.following", transform: "verbatim → fmtCompact()" },
-  { entryField: "twitterUrl", bubble: "X / Twitter link (popover)", service: "sigma-db", endpoint: "board", responsePath: "creator.twitterUrl", transform: "fallback https://x.com/<handle>" },
+  { entryField: "twitterUrl", bubble: "X / Twitter link (popover)", service: "sigma-db", endpoint: "board", responsePath: "creator.twitterUrl", transform: "stored link only — absent hides the icon" },
 
   // ── Product features (glowing icon row) ──────────────────────────
   // RAW facts off TokenLaunch — never hashed. The badge resolver

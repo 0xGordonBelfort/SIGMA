@@ -23,7 +23,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { Connection, PublicKey } from "@solana/web3.js";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
 import { decodeMarketAccount } from "@/lib/solana/marketDecode";
 import {
@@ -288,7 +288,8 @@ async function refreshHolderCounts(
 }
 
 /** Count distinct owner wallets holding a non-zero balance of a mint
- *  by calling getProgramAccounts(TOKEN_PROGRAM, filters: mint == this).
+ *  by calling getProgramAccounts(filters: mint == this) on BOTH token
+ *  programs (classic SPL Token and Token-2022 — see the read below).
  *
  *  Layout reminder (SPL token account, 165 bytes):
  *    bytes  0..32 = mint pubkey
@@ -309,20 +310,55 @@ async function countHolders(
   mint: string
 ): Promise<number> {
   const mintPubkey = new PublicKey(mint);
-  const accounts = await connection.getProgramAccounts(TOKEN_PROGRAM_ID, {
-    commitment: "confirmed",
-    // dataSize 165 = SPL token account exact size. Filters out
-    // mint accounts (82 bytes) and any other program-owned data.
-    filters: [
-      { dataSize: 165 },
-      {
-        memcmp: {
-          offset: 0,
-          bytes: mintPubkey.toBase58(),
+  // ⚠️ BOTH TOKEN PROGRAMS (D10, 2026-12-11). This read only the classic SPL
+  // Token program with `dataSize: 165`, and post-pivot launches are
+  // Token-2022 mints (the fee-split hook rides a Token-2022 transfer hook).
+  // Their holders' accounts are owned by TOKEN_2022_PROGRAM_ID and are LONGER
+  // than 165 bytes (an ATA carries ImmutableOwner, a hooked mint's accounts
+  // carry TransferHookAccount), so the old query matched none of them and
+  // every Token-2022 launch was written holderCount 0 on every tick — a
+  // measured-looking zero on the board and the cue cards.
+  //
+  // The Token-2022 read filters on the mint alone (an account's size varies
+  // with its extensions); the base layout is the classic one, so the owner
+  // (32..64) and amount (64..72) offsets below hold for both programs. Only
+  // ACCOUNTS are kept: 165 bytes exactly is a base account, and anything
+  // longer carries its AccountType at byte 165 (2 = Account, 1 = Mint).
+  const [classicAccounts, t22Accounts] = await Promise.all([
+    connection.getProgramAccounts(TOKEN_PROGRAM_ID, {
+      commitment: "confirmed",
+      // dataSize 165 = SPL token account exact size. Filters out
+      // mint accounts (82 bytes) and any other program-owned data.
+      filters: [
+        { dataSize: 165 },
+        {
+          memcmp: {
+            offset: 0,
+            bytes: mintPubkey.toBase58(),
+          },
         },
-      },
-    ],
-  });
+      ],
+    }),
+    connection.getProgramAccounts(TOKEN_2022_PROGRAM_ID, {
+      commitment: "confirmed",
+      filters: [
+        {
+          memcmp: {
+            offset: 0,
+            bytes: mintPubkey.toBase58(),
+          },
+        },
+      ],
+    }),
+  ]);
+  const accounts = [
+    ...classicAccounts,
+    ...t22Accounts.filter(
+      (acc) =>
+        acc.account.data.length === 165 ||
+        (acc.account.data.length > 165 && acc.account.data[165] === 2)
+    ),
+  ];
   // Filter to non-zero balances. Amount sits at offset 64 as a
   // little-endian u64.
   //

@@ -156,6 +156,17 @@ export interface TerminalEntry {
    *  surface renders "—" or hides the slot rather than printing it. Absent on
    *  the fixture board and on live-board rows (mapApiTokenToEntry). */
   unindexed?: boolean;
+  /** True on a live-board row (mapApiTokenToEntry): the board API has no
+   *  holder / risk / dev indexer behind it and sends zeros for the top-10
+   *  split, snipers, insiders, bundle share, pro holders, views and dev
+   *  timing. Those are NOT measurements, so a surface prints "—" for them
+   *  (founder 2026-11-15: a dash or hidden, never a zero). Narrower than
+   *  `unindexed`: the row's price, volume and creator follower counts are
+   *  real and still shown. */
+  riskUnmeasured?: boolean;
+  /** True when the row's holder COUNT has no measurement behind it (a
+   *  Robinhood row: no ERC-20 holder indexer yet). The count prints "—". */
+  holdersUnmeasured?: boolean;
 }
 
 /** Rough SOL/USD used only to render a token's price in SOL on the dense

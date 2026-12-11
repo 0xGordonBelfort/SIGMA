@@ -30,6 +30,7 @@ import {
 } from "@/components/launchpad/terminalData";
 import { TERMINAL_ENDPOINTS } from "./fieldMap";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
+import { CHAINS } from "@/lib/wallets/chains";
 import { communityTokenDecimals, rawToTokenAmount } from "@/lib/communities/format";
 
 export type TerminalDataSourceMode = "mock" | "live";
@@ -72,6 +73,15 @@ export const terminalLinks = {
    *  "not found" mainnet page. */
   solscanToken: (mint: string) =>
     `https://solscan.io/token/${mint}${EXPLORER_CLUSTER_PARAM}`,
+  /** The token's page on ITS chain's explorer: Solscan (with the app's
+   *  cluster) for a Solana mint, the Robinhood Chain explorer for a Robinhood
+   *  contract — the same `/address/` page DashboardPanels links. A Robinhood
+   *  row used to get a Solscan link for an 0x address, a page that cannot
+   *  exist (launchpad-board-13). */
+  explorerToken: (mint: string, chain?: string | null) =>
+    chain === "robinhood"
+      ? `${CHAINS.robinhood.explorerTxUrl.replace(/\/tx\/$/, "")}/address/${mint}`
+      : `https://solscan.io/token/${mint}${EXPLORER_CLUSTER_PARAM}`,
   /** Solscan account page — keyed by a wallet address (dev/creator). */
   solscanAccount: (wallet: string) =>
     `https://solscan.io/account/${wallet}${EXPLORER_CLUSTER_PARAM}`,
@@ -119,6 +129,10 @@ export interface TerminalApiToken {
   change24hPct: number;
   tradeCount?: number | null;
   holderCount: number;
+  /** True when nothing measures `holderCount` for this row's chain (no
+   *  ERC-20 holder indexer for Robinhood yet — janitor.ts), so the 0 the
+   *  column defaults to is not a count. The row prints "—". */
+  holdersUnmeasured?: boolean;
   createdAt: string; // ISO 8601
 
   // lifecycle / bonding curve
@@ -137,6 +151,11 @@ export interface TerminalApiToken {
     followers: number;
     following: number;
     twitterUrl?: string | null;
+    /** The token's STORED Telegram / website links (TokenLaunch.telegramUrl /
+     *  websiteUrl). Absent or null = none was set; a row then shows no icon
+     *  rather than a link built from the creator's handle. */
+    telegramUrl?: string | null;
+    websiteUrl?: string | null;
   };
 
   // dev wallet status
@@ -303,7 +322,12 @@ export function mapApiTokenToEntry(
     graduationSol: api.graduationSol ?? 85,
     chartSeries: [],
     launchedAt: api.createdAt,
-    socials: { twitter: terminalLinks.twitter(api.creator.handle, api.creator.twitterUrl) },
+    // STORED links only (launchpad-board-13). This built X as
+    // x.com/<creator handle> when no link was stored, and the row built
+    // Telegram as t.me/<creator handle> always — and the "handle" is the
+    // creator's Sigma username, or their wallet, or "unknown", so whoever owns
+    // that name on X or Telegram received the board's traffic for the token.
+    socials: storedSocials(api.creator),
   };
 
   const devWalletAddress = api.dev.wallet || api.creator.wallet || api.mintAddress;
@@ -323,6 +347,13 @@ export function mapApiTokenToEntry(
     trades: api.tradeCount ?? 0,
     diamonds: api.engagement.diamonds,
     hearts: api.engagement.hearts,
+    // The board route has no holder / risk / dev indexer behind it and sends
+    // zeros for those fields. Flag them so the row prints "—" instead of a
+    // "safe" 0 (founder 2026-11-15: a dash or hidden, never a zero; ported
+    // from 1fe19496). Top-10 concentration IS measurable — the row reads it
+    // from /api/terminal/holders when its safety popover opens.
+    riskUnmeasured: true,
+    holdersUnmeasured: api.holdersUnmeasured === true,
     insiderPct: api.risk.insiderPct,
     devWallet: truncWallet(devWalletAddress),
     devWalletAddress,
@@ -380,8 +411,20 @@ export function mapApiTokenToEntry(
     // the same data path as every other surface (spec §6.1); null stays null —
     // a row that predates the column displays as the chain's native coin.
     features: { ...api.features, quoteAssetKey: api.quoteAssetKey ?? null },
-    twitterUrl: terminalLinks.twitter(api.creator.handle, api.creator.twitterUrl),
+    twitterUrl: api.creator.twitterUrl ?? undefined,
   };
+}
+
+/** The token's stored social links, and nothing else — an unset link is
+ *  absent, never derived from the creator's handle. */
+function storedSocials(
+  c: TerminalApiToken["creator"]
+): { twitter?: string; telegram?: string; website?: string } | undefined {
+  const out: { twitter?: string; telegram?: string; website?: string } = {};
+  if (c.twitterUrl) out.twitter = c.twitterUrl;
+  if (c.telegramUrl) out.telegram = c.telegramUrl;
+  if (c.websiteUrl) out.website = c.websiteUrl;
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function truncWallet(addr: string): string {

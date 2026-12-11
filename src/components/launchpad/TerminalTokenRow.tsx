@@ -32,6 +32,7 @@
 import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Bookmark,
   CircleDollarSign,
@@ -110,6 +111,11 @@ import { getTerminalEntryByMint, type TerminalEntry } from "./terminalData";
 // function references, never touched at module-eval time.
 import { Tv2ProfileHoverCard } from "./tradeViewV2/TradeViewV2";
 import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
+import {
+  useCommunityMembership,
+  useTopHolders,
+  useViewerLpPosition,
+} from "./terminalRowReads";
 
 function fmtCompact(n: number): string {
   if (!Number.isFinite(n)) return "—";
@@ -450,8 +456,10 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   const { launch, features } = entry;
   const up = launch.change24h >= 0;
   // A real launch with nothing indexed behind it (terminalEntryFromLaunch with
-  // the switch off): its holder / risk metrics are placeholders, shown as "—".
-  const unmeasured = entry.unindexed === true;
+  // the switch off), or a live-board row whose holder / risk / dev fields the
+  // board API does not measure (riskUnmeasured): those metrics are
+  // placeholders, shown as "—" — never a "safe" 0 (founder 2026-11-15).
+  const unmeasured = entry.unindexed === true || entry.riskUnmeasured === true;
   // The viewer's demo switch — the follow toggle's local-only mock leg and
   // the creator hover's badges follow it.
   const demo = useDemoMode();
@@ -552,12 +560,86 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const [isFollowing, setIsFollowing] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
-  // The user's LP position in this token (USD). Seeded from the data layer;
-  // the "Add Liquidity" CTA in the badge hover card is a PRESENTATIONAL
-  // placeholder (like Fast Buy) — it simulates adding a position locally and
-  // never moves real funds. Real LP changes happen in the user's wallet.
-  const [liquidityUsd, setLiquidityUsd] = useState(entry.userLiquidityUsd);
-  const hasLiquidity = liquidityUsd > 0;
+  const router = useRouter();
+  // A REAL row came through the live board mapper (riskUnmeasured) or the
+  // real-launch entry builder with the switch off (unindexed). Anything else
+  // is a fixture — the demo board, or a real launch dressed in the demo
+  // switch's seeded metrics — and keeps its fixture behaviour; every real row
+  // reads the backend below.
+  const fixtureRow = !(entry.riskUnmeasured === true || entry.unindexed === true);
+
+  // ── Liquidity (D10) ────────────────────────────────────────────────
+  // The droplet's card used to invent a $250 position on a tap ("Presentational
+  // only — simulate opening a position"), on every row, with no demo gate.
+  // Now: the position is the viewer's REAL stake in this pool (one shared
+  // /api/portfolio/lp read, made the first time any droplet opens), and the
+  // button opens the app's real Add Liquidity flow — the same
+  // ?liquidityPool=<mint> deep link the DEX screener's teardrop and the token
+  // view use, which opens the Liquidity view and its Add modal (useSigmaDex's
+  // addLiquidity), or says why it cannot: a coin still on its curve, a
+  // Robinhood token (the Sigma DEX is Solana-only).
+  const [liquidityOpen, setLiquidityOpen] = useState(false);
+  const lp = useViewerLpPosition(fixtureRow ? null : launch.mint, liquidityOpen);
+  const liquidityUsd: number | null = fixtureRow
+    ? entry.userLiquidityUsd
+    : lp.status === "position"
+      ? lp.valueUsd
+      : 0;
+  const hasLiquidity = fixtureRow
+    ? entry.userLiquidityUsd > 0
+    : lp.status === "position";
+  // Real rows only say "you have none" once the read has said so.
+  const liquidityKnownNone = fixtureRow
+    ? entry.userLiquidityUsd <= 0
+    : lp.status === "none";
+  const openAddLiquidity = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    // On /launchpad keep the viewer's tab; anywhere else (a dock row) go to
+    // the launchpad, whose ?liquidityPool= effect opens the Add modal.
+    const here =
+      typeof window !== "undefined" && window.location.pathname === "/launchpad"
+        ? new URL(window.location.href)
+        : null;
+    if (here) {
+      here.searchParams.set("liquidityPool", launch.mint);
+      router.push(`${here.pathname}${here.search}`, { scroll: false });
+    } else {
+      router.push(`/launchpad?liquidityPool=${encodeURIComponent(launch.mint)}`);
+    }
+  };
+
+  // ── Safety pill (D10) ─────────────────────────────────────────────
+  // Top-10 concentration is MEASURABLE: /api/terminal/holders reads the
+  // chain (largest accounts against supply, the curve vault left out). Read
+  // when the popover opens; until it answers, and for every metric nothing
+  // measures (snipers, insiders, bundles, pro traders, views, dev timing),
+  // the row prints "—".
+  const [holdersOpen, setHoldersOpen] = useState(false);
+  // Every REAL Solana row — the live board's and the dock's (a real launch
+  // built with the switch off) — can be measured; a Robinhood contract is
+  // not a Solana mint.
+  const measuredHolders = useTopHolders(
+    !fixtureRow && toFeeChain(launch.chain) === "solana" ? launch.mint : null,
+    holdersOpen
+  );
+  const top10Pct: number | null = measuredHolders
+    ? measuredHolders.top10Pct
+    : unmeasured
+      ? null
+      : entry.top10Pct;
+  const topHolders = measuredHolders ? measuredHolders.breakdown : unmeasured ? [] : entry.topHolders;
+
+  // ── Community membership (D10) ────────────────────────────────────
+  // "Join Community" used to flip a local boolean to "Joined" under a card
+  // that states the token gate. It now posts the real join (the server
+  // re-runs the gate against the viewer's wallet), and only the server's
+  // answer moves the button; membership is read when the card opens.
+  const [communityOpen, setCommunityOpen] = useState(false);
+  const membership = useCommunityMembership(
+    !fixtureRow && entry.hasCommunity ? launch.mint : null,
+    launch.ticker,
+    communityOpen
+  );
 
   // ── 3-dot menu backends ──────────────────────────────────────────
   // Watchlist shares the SAME localStorage favorites the DEX star uses;
@@ -588,8 +670,10 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // Bumped on each heart tap to re-trigger the green "+1" pop over the
   // card's diamond chip (keyed remount → replays the sigma-bond-reward fly).
   const [rewardPulse, setRewardPulse] = useState(0);
-  // Coin-community "Join" toggle (Communities-icon hover card).
-  const [joinedCommunity, setJoinedCommunity] = useState(false);
+  // Coin-community "Join" — fixture rows keep a local toggle (the demo
+  // board's communities are fixtures); real rows use `membership` above.
+  const [demoJoinedCommunity, setDemoJoinedCommunity] = useState(false);
+  const joinedCommunity = fixtureRow ? demoJoinedCommunity : membership.joined === true;
 
   // ── Heart rate limiting ─────────────────────────────────────────────
   // A user may heart a given token at most ONCE PER HOUR. The timestamp of
@@ -788,9 +872,13 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
     <>
               {/* Liquidity — a water-droplet badge styled like the Community
                   badge (green rounded square, blue border). Hovering reveals
-                  the user's LP position, or an "Add Liquidity" CTA when they
-                  have none. The CTA is a presentational placeholder. */}
-              <span className="group/liquidity relative">
+                  the viewer's REAL LP position (read on first open), and the
+                  CTA opens the app's real Add Liquidity flow. */}
+              <span
+                className="group/liquidity relative"
+                onMouseEnter={() => setLiquidityOpen(true)}
+                onFocus={() => setLiquidityOpen(true)}
+              >
                 <span
                   aria-label={`${launch.ticker} liquidity`}
                   onClick={(e) => e.stopPropagation()}
@@ -826,7 +914,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                           Position
                         </div>
                         <div className="mt-0.5 text-[18px] font-extrabold tabular-nums text-sky-300 leading-none">
-                          {fmtUsd(liquidityUsd)}
+                          {liquidityUsd == null ? "—" : fmtUsd(liquidityUsd)}
                         </div>
                         <div className="mt-1 text-[10px] text-ink-400">
                           Providing liquidity to the ${launch.ticker} pool.
@@ -834,11 +922,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                       </div>
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          // Presentational only — simulate adding to the position.
-                          setLiquidityUsd((v) => v + 250);
-                        }}
+                        onClick={openAddLiquidity}
                         className="relative z-10 mt-3 w-full rounded-lg bg-sky-500 px-3.5 py-1.5 text-[11px] font-bold text-black transition-all duration-150 hover:bg-sky-400 active:scale-[0.98] shadow-[0_4px_14px_-4px_rgba(56,189,248,0.7)]"
                       >
                         Add More Liquidity
@@ -846,18 +930,17 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                     </>
                   ) : (
                     <>
-                      {/* No position yet */}
-                      <div className="mt-3 text-[10.5px] leading-snug text-ink-300">
-                        You haven’t added any liquidity to ${launch.ticker} yet.
-                        Provide liquidity to earn a share of trading fees.
-                      </div>
+                      {/* No position — said only once the read has said so;
+                          while it is unknown the card offers the button alone. */}
+                      {liquidityKnownNone && (
+                        <div className="mt-3 text-[10.5px] leading-snug text-ink-300">
+                          You haven’t added any liquidity to ${launch.ticker} yet.
+                          Provide liquidity to earn a share of trading fees.
+                        </div>
+                      )}
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          // Presentational only — simulate opening a position.
-                          setLiquidityUsd(250);
-                        }}
+                        onClick={openAddLiquidity}
                         className="relative z-10 mt-3 w-full rounded-lg bg-sky-500 px-3.5 py-2 text-[12px] font-extrabold text-black transition-all duration-150 hover:bg-sky-400 active:scale-[0.98] shadow-[0_4px_14px_-4px_rgba(56,189,248,0.7)]"
                       >
                         Add Liquidity
@@ -885,7 +968,11 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   by mint so it always resolves to the right token. Styled to
                   match the diamond bubble (green rounded square). Hovering
                   reveals a coin-community card (members + token gating). */}
-              <span className="group/community relative">
+              <span
+                className="group/community relative"
+                onMouseEnter={() => setCommunityOpen(true)}
+                onFocus={() => setCommunityOpen(true)}
+              >
                 {entry.hasCommunity ? (
                   <Link
                     href={terminalLinks.community(launch.mint)}
@@ -1015,9 +1102,20 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   <button
                     type="button"
                     aria-pressed={joinedCommunity}
+                    aria-busy={membership.busy || undefined}
+                    // Unknown membership (still reading, or the read failed)
+                    // still offers Join: the POST is idempotent and its
+                    // answer, not a guess, says whether the viewer is in.
+                    disabled={!fixtureRow && membership.busy}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setJoinedCommunity((v) => !v);
+                      if (fixtureRow) {
+                        setDemoJoinedCommunity((v) => !v);
+                        return;
+                      }
+                      void membership.toggle().then((r) => {
+                        if (!r.ok) flashItemToast(r.message);
+                      });
                     }}
                     className={cn(
                       "relative z-10 mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98]",
@@ -1388,8 +1486,14 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
               <Stat label="Vol" value={fmtUsd(launch.volumeUsd24h)} />
               <Stat
                 label="Holders"
-                value={fmtCompact(launch.holders)}
-                title={`${launch.holders.toLocaleString()} holders`}
+                // A count nothing measures (a Robinhood row: no holder
+                // indexer yet) prints "—", not the column's default 0.
+                value={entry.holdersUnmeasured ? "—" : fmtCompact(launch.holders)}
+                title={
+                  entry.holdersUnmeasured
+                    ? undefined
+                    : `${launch.holders.toLocaleString()} holders`
+                }
               />
             </div>
             {/* Round 38 (item 3b): in dock density this is the launch-
@@ -1468,34 +1572,39 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
               ONE hover popover so the surface stays light. */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="group/holders relative">
-                {/* An unindexed entry's holder / risk metrics are unmeasured
-                    placeholders → "—" in a neutral tone, never a "safe" 0. */}
+              <span
+                className="group/holders relative"
+                onMouseEnter={() => setHoldersOpen(true)}
+                onFocus={() => setHoldersOpen(true)}
+              >
+                {/* Unmeasured holder / risk metrics → "—" in a neutral tone,
+                    never a "safe" 0. Top-10 is the one the chain can answer:
+                    it is read when this popover first opens. */}
                 <Pill
                   icon={<Shield size={11} />}
-                  value={unmeasured ? "—" : `${entry.top10Pct}%`}
-                  tone={unmeasured ? "neutral" : entry.top10Pct > 55 ? "amber" : entry.top10Pct < 35 ? "green" : "blue"}
+                  value={top10Pct == null ? "—" : `${top10Pct}%`}
+                  tone={top10Pct == null ? "neutral" : top10Pct > 55 ? "amber" : top10Pct < 35 ? "green" : "blue"}
                   title={
-                    unmeasured
+                    top10Pct == null
                       ? "Top 10 holders: not indexed yet"
-                      : `Top 10 holders: ${entry.top10Pct}% — hover for the full breakdown`
+                      : `Top 10 holders: ${top10Pct}% — hover for the full breakdown`
                   }
                 />
                 <Popover className="left-0 top-[calc(100%+6px)] w-60">
                   <div className="mb-1.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">
-                    Top 10 holders · {unmeasured ? "—" : `${entry.top10Pct}%`}
+                    Top 10 holders · {top10Pct == null ? "—" : `${top10Pct}%`}
                   </div>
                   <div className="space-y-1">
-                    {unmeasured && (
+                    {top10Pct == null && (
                       <div className="text-[10px] text-ink-500">Holder data not indexed yet</div>
                     )}
-                    {!unmeasured && entry.topHolders.map((h) => (
+                    {top10Pct != null && topHolders.map((h) => (
                       <div key={h.label} className="flex items-center gap-2">
                         <span className="w-9 shrink-0 text-[10px] text-ink-400">{h.label}</span>
                         <div className="h-1 flex-1 rounded-full bg-ink-800 overflow-hidden">
                           <div
                             className={cn("h-full rounded-full", h.label === "Dev" ? "bg-rose-400/80" : "bg-sky-400/80")}
-                            style={{ width: `${Math.min(100, (h.pct / Math.max(0.001, entry.topHolders[0].pct)) * 100)}%` }}
+                            style={{ width: `${Math.min(100, (h.pct / Math.max(0.001, topHolders[0]?.pct ?? 0)) * 100)}%` }}
                           />
                         </div>
                         <span className="w-9 shrink-0 text-right text-[10px] tabular-nums text-ink-300">{h.pct}%</span>
@@ -1561,12 +1670,18 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
               {/* divider */}
               <span className="mx-0.5 h-4 w-px shrink-0 bg-white/10" />
 
-              {/* Social icons — clean, Pump.fun-style row. */}
-              <SocialIcon
-                icon={<XLogo size={11} />}
-                label="X / Twitter"
-                href={terminalLinks.twitter(launch.creator, entry.twitterUrl)}
-              />
+              {/* Social icons — clean, Pump.fun-style row. STORED links
+                  only (launchpad-board-13): X and Telegram used to be built
+                  from the creator's handle — their Sigma username, wallet or
+                  "unknown" — so a stranger holding that name received the
+                  board's traffic. An unset link shows no icon. */}
+              {entry.twitterUrl && (
+                <SocialIcon
+                  icon={<XLogo size={11} />}
+                  label="X / Twitter"
+                  href={entry.twitterUrl}
+                />
+              )}
               {/* Website — the project's actual site (launch.socials.website,
                   protocol-normalized like TradeViewV2's webHref). This used to
                   send every row to pump.fun/<mint>: semantically wrong for
@@ -1583,15 +1698,29 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   }
                 />
               )}
-              <SocialIcon
-                icon={<Send size={12} />}
-                label="Telegram"
-                href={`https://t.me/${launch.creator}`}
-              />
+              {launch.socials?.telegram && (
+                <SocialIcon
+                  icon={<Send size={12} />}
+                  label="Telegram"
+                  // The token page's rule (HeaderActionRow): a stored URL as
+                  // is, a stored @handle as that Telegram handle's link.
+                  href={
+                    /^https?:\/\//i.test(launch.socials.telegram)
+                      ? launch.socials.telegram
+                      : `https://t.me/${launch.socials.telegram.replace(/^@/, "")}`
+                  }
+                />
+              )}
+              {/* The token on ITS chain's explorer — Solscan for a Solana
+                  mint, the Robinhood Chain explorer for an 0x contract (a
+                  Solscan link for a Robinhood token cannot exist). */}
               <SocialIcon
                 icon={<ExternalLink size={12} />}
-                label="Solscan"
-                href={terminalLinks.solscanToken(launch.mint)}
+                label={toFeeChain(launch.chain) === "robinhood" ? "Explorer" : "Solscan"}
+                href={terminalLinks.explorerToken(
+                  launch.mint,
+                  toFeeChain(launch.chain) === "robinhood" ? "robinhood" : "solana"
+                )}
               />
             </div>
 
