@@ -112,6 +112,35 @@ if (!forge) {
     console.error("  Restore the binding, or write its replacement, under test/evm.\n");
     process.exit(1);
   }
+
+  // ── THE THESIS ESCROW BINDING GUARD (EVM-STOCK-ESCROW-SPEC, "Gates") ───────
+  // contracts/evm/SigmaThesisEscrow.sol is ABSTRACT until the pool module is
+  // written: forge cannot deploy it, so its custody, settlement and override
+  // rules run only through a concrete `contract … is SigmaThesisEscrow` under
+  // test/evm (ThesisEscrowHarness, test/evm/SigmaThesisEscrowMocks.sol), driven
+  // by an offline suite (test/evm/SigmaThesisEscrow.t.sol). Delete either and
+  // forge test stays green while the escrow runs nowhere. The fork suite does
+  // not count: it skips itself unless SIGMA_OP_FORK_RPC is set.
+  const thesisContracts = walk("contracts/evm").filter(({ src }) => /\babstract\s+contract\s+SigmaThesisEscrow\b/.test(src));
+  const thesisBindings = walk("test/evm").flatMap(({ src }) =>
+    [...src.matchAll(/\bcontract\s+(\w+)\s+is\s+[^{]*\bSigmaThesisEscrow\b/g)].map((m) => m[1]),
+  );
+  const thesisSuites = walk("test/evm").filter(
+    ({ src }) =>
+      /\bcontract\s+\w+\s+is\s+[^{]*\bTest\b/.test(src) &&
+      !/\bcreate(?:Select)?Fork\b/.test(src) &&
+      thesisBindings.some((name) => new RegExp(`\\b${name}\\b`).test(src)),
+  );
+  if (thesisContracts.length > 0 && (thesisBindings.length === 0 || thesisSuites.length === 0)) {
+    console.error("\n✗ SigmaThesisEscrow exists but no offline Foundry suite binds and drives it.\n");
+    console.error(`  contract(s): ${thesisContracts.map((c) => c.file).join(", ")}`);
+    console.error(`  bindings found: ${thesisBindings.length ? thesisBindings.join(", ") : "none"}`);
+    console.error("  The escrow is ABSTRACT: it runs only through a concrete `contract … is");
+    console.error("  SigmaThesisEscrow` (test/evm/SigmaThesisEscrowMocks.sol) and a suite that");
+    console.error("  uses it without forking (test/evm/SigmaThesisEscrow.t.sol). Restore them, or");
+    console.error("  write their replacements, under test/evm.\n");
+    process.exit(1);
+  }
 }
 
 // foundry.toml lives at the repo root and its `src`/`test`/`remappings` are all

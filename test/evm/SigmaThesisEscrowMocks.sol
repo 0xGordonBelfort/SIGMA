@@ -237,13 +237,41 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
         pullSeed = v;
     }
 
-    /// A trade as the AMM will make one: gated, pulled exactly, raked per trade.
-    function trade(uint256 id, uint256 amount, uint256 rakeBase) external returns (uint256 rake) {
-        Market storage m = _tradableMarket(id);
+    /// A trade as the AMM will make one: under the lock, gated, pulled
+    /// exactly, raked per trade.
+    function trade(uint256 id, uint256 amount, uint256 rakeBase)
+        external
+        nonReentrant
+        returns (uint256 rake)
+    {
+        Market memory m = _tradableMarket(id);
         require(amount >= m.minTrade, "harness: below minTrade");
         _pullStake(id, msg.sender, amount);
         stakeOf[id][msg.sender] += amount;
         rake = _accrueRake(id, rakeBase, type(uint256).max);
+    }
+
+    /// A pool path that forgets `_tradableMarket`: the core's own gate in
+    /// `_pullStake` must still refuse it while paused, after closeAt, or once
+    /// the market is no longer Open.
+    function pullUngated(uint256 id, uint256 amount) external nonReentrant {
+        _pullStake(id, msg.sender, amount);
+        stakeOf[id][msg.sender] += amount;
+    }
+
+    /// A pool entry point that forgets `nonReentrant`: both money paths of the
+    /// seam must refuse to run.
+    function pullUnlocked(uint256 id, uint256 amount) external {
+        _pullStake(id, msg.sender, amount);
+    }
+
+    function accrueUnlocked(uint256 id, uint256 base) external returns (uint256) {
+        return _accrueRake(id, base, type(uint256).max);
+    }
+
+    /// What the pool sees of a market: a copy, never a storage handle.
+    function marketCopy(uint256 id) external view returns (Market memory) {
+        return _market(id);
     }
 
     function setSettlementRake(uint256 id, uint256 base, uint256 cap) external {
@@ -259,6 +287,7 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
 /// The settlement rule on its own, for the property test and the fork proof:
 /// the same internal library function the escrow's resolve calls.
 contract ThesisRoundHarness {
+    /// The rule with a plain 24-hour evidence window (no exchange closure).
     function firstUsableRound(
         address feed,
         uint16 phaseId,
@@ -268,7 +297,28 @@ contract ThesisRoundHarness {
         uint80 uptimeRoundId
     ) external view returns (SigmaChainlinkRound.Evidence memory) {
         return SigmaChainlinkRound.firstUsableRound(
-            feed, phaseId, deadline, uptimeFeed, roundId, uptimeRoundId
+            feed,
+            phaseId,
+            deadline,
+            deadline + SigmaChainlinkRound.EVIDENCE_WINDOW,
+            uptimeFeed,
+            roundId,
+            uptimeRoundId
+        );
+    }
+
+    /// The rule with an explicit evidence end (a closure-extended window).
+    function firstUsableRoundUntil(
+        address feed,
+        uint16 phaseId,
+        uint256 deadline,
+        uint256 evidenceEnd,
+        address uptimeFeed,
+        uint80 roundId,
+        uint80 uptimeRoundId
+    ) external view returns (SigmaChainlinkRound.Evidence memory) {
+        return SigmaChainlinkRound.firstUsableRound(
+            feed, phaseId, deadline, evidenceEnd, uptimeFeed, roundId, uptimeRoundId
         );
     }
 

@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {SigmaQuoteTransfer} from "./SigmaQuoteTransfer.sol";
 import {SigmaChainlinkRound, ISigmaChainlinkFeed} from "./SigmaChainlinkRound.sol";
@@ -26,13 +27,15 @@ import {SigmaTradingHours} from "./SigmaTradingHours.sol";
 /// deployed alone.
 ///
 /// ── WHAT THIS CONTRACT OWNS ──
-///   · the market terms, frozen at creation, rates and minimum trade included;
+///   · the market terms, frozen at creation, rates, minimum trade and
+///     evidence end included;
 ///   · the lifecycle: Open -> Resolved, or Open -> Voided, never back;
 ///   · settlement: SigmaChainlinkRound.firstUsableRound picks the round, and
 ///     no one, admin included, ever names an outcome or a price;
-///   · the override: void-and-refund only, only an Open market, only from
-///     resolvesAt + 24 h, only by the override key; a valid round still
-///     settles until it executes;
+///   · the override: void-and-refund only, only an Open market, only by the
+///     override key, and only once every round the market's evidence window
+///     admits is provable (resolvesAt + 24 h at the earliest); a valid round
+///     still settles until it executes;
 ///   · USDC custody: every stake in and every payout, refund and fee out moves
 ///     through here, per market (`held`), so one market's money can never pay
 ///     another market's claims;
@@ -41,7 +44,10 @@ import {SigmaTradingHours} from "./SigmaTradingHours.sol";
 ///     payee can block a resolve);
 ///   · admin: pause (new markets and new trades only), the feed allowlist and
 ///     the limits (new markets only), the 48-hour house timelock, the
-///     two-step authority and override-key transfers.
+///     two-step authority and override-key transfers;
+///   · all of its state: every variable is private, so the pool module, which
+///     inherits this contract, reads a market only as a memory copy and can
+///     write no term, status, custody figure, fee credit or key.
 ///
 /// ── WHAT THE AUTHORITY CAN NEVER DO ──
 /// Move stakes, pick an outcome or a price, change a live market's terms or
@@ -57,12 +63,16 @@ abstract contract SigmaThesisEscrow {
 
     error Paused();
     error Reentrancy();
+    /// A money path of the pool seam ran outside a nonReentrant entry point.
+    error LockNotHeld();
     error NotAuthority();
     error NotOverrideKey();
     error NotTimelock();
     error NotPendingAuthority();
     error NotPendingOverrideKey();
     error ZeroAddress();
+    /// The escrow itself can never own a position.
+    error OwnerIsEscrow();
     error TimelockOpNotAllowed();
     error TimelockAlreadyQueued();
     error TimelockNotQueued();
@@ -82,6 +92,8 @@ abstract contract SigmaThesisEscrow {
     error WindowTooLong(uint256 window, uint256 maxWindow);
     error CloseInvalid(uint256 closeAt);
     error DeadlineOutsideSession(uint256 resolvesAt);
+    error ClosureTooShort(uint256 closureSeconds, uint256 minClosure);
+    error ClosureTooLong(uint256 closureSeconds, uint256 maxClosure);
     error SeedOutOfRange(uint256 seed);
     error MarketNotFound(uint256 id);
     error MarketNotOpen(uint256 id);
@@ -104,7 +116,10 @@ abstract contract SigmaThesisEscrow {
     uint16 public constant SIGMA_RAKE_BPS = 300;
     uint16 public constant AUTHOR_RAKE_BPS = 100;
     uint16 public constant CREATOR_RAKE_BPS = 100;
-    /// The override opens this long after resolvesAt (the stale-price rule).
+    /// The founder's floor: the override never opens before resolvesAt + this
+    /// (the stale-price rule's 24 hours). It opens at `overrideOpensAt`, which
+    /// also waits out the market's exchange closure and, on an L2, the last
+    /// evidence round's sequencer finality.
     uint256 public constant OVERRIDE_DELAY = 24 hours;
     uint256 public constant TIMELOCK_DELAY = 48 hours;
     uint256 public constant TIMELOCK_GRACE_PERIOD = 14 days;
@@ -118,8 +133,17 @@ abstract contract SigmaThesisEscrow {
     uint32 public constant MAX_HEARTBEAT = 7 days;
     uint8 public constant MAX_FEED_DECIMALS = 18;
     uint8 public constant USDC_DECIMALS = 6;
-    /// MarketVoided reasons.
-    uint8 public constant VOID_BY_OVERRIDE = 1;
+    /// The 24/5 feeds' weekly closure, Friday 20:00 ET to Sunday 20:00 ET. A
+    /// Friday deadline's evidence window must span at least this much closure.
+    uint256 public constant WEEKEND_CLOSURE = 48 hours;
+    /// The most exchange closure one market's evidence window may span. A
+    /// holiday Monday after a Friday deadline, or Good Friday after a Thursday
+    /// one, is 72 hours; this leaves a day of room.
+    uint256 public constant MAX_CLOSURE = 96 hours;
+    /// MarketVoided reasons. 1 is the spec's one-sided refund, which is not
+    /// built (under the AMM the author's liquidity is always the counterparty);
+    /// 2 is the override.
+    uint8 public constant VOID_BY_OVERRIDE = 2;
     /// The settlement rule's constants, re-exported from the library (one source).
     uint256 public constant EVIDENCE_WINDOW = SigmaChainlinkRound.EVIDENCE_WINDOW;
     uint256 public constant SEQUENCER_GRACE = SigmaChainlinkRound.SEQUENCER_GRACE;
@@ -144,8 +168,8 @@ abstract contract SigmaThesisEscrow {
 
     /// THE ONE CONFIG SURFACE for market limits. Changed only through the
     /// timelock, and read only by createMarket: a live market keeps the terms
-    /// it was created with (its close and deadline, and `minTrade`, are stored
-    /// on it), so a change applies to new markets only.
+    /// it was created with (its close, deadline, evidence end and `minTrade`
+    /// are stored on it), so a change applies to new markets only.
     struct Limits {
         /// resolvesAt - now, at creation: [minWindow, maxWindow].
         uint32 minWindow;
@@ -155,7 +179,8 @@ abstract contract SigmaThesisEscrow {
         /// The feed's latest round may be at most heartbeat + this old at
         /// creation (markets can still open over weekends and holidays).
         uint32 createExtraAge;
-        /// resolvesAt must fall on a `sessionDays` weekday (bit 0 = Monday),
+        /// resolvesAt must fall on a `sessionDays` weekday (bit 0 = Monday ...
+        /// bit 4 = Friday; weekends are refused, the 24/5 feeds are closed),
         /// at or after `sessionOpen` and before `sessionClose`, seconds UTC.
         uint32 sessionOpen;
         uint32 sessionClose;
@@ -206,10 +231,11 @@ abstract contract SigmaThesisEscrow {
         uint64 createdAt;
         uint64 closeAt;
         uint64 resolvesAt;
+        /// Evidence must be written before this: resolvesAt + EVIDENCE_WINDOW
+        /// plus the exchange closure that window spans.
+        uint64 evidenceEnd;
         /// When the market became Resolved or Voided.
         uint64 settledAt;
-        /// `updatedAt` of the settling round.
-        uint64 settleRoundUpdatedAt;
         /// Feed units (the USD exit price x 10^decimals).
         uint128 threshold;
         /// The author-chosen seed, stored at creation; moving it is the pool's.
@@ -222,30 +248,35 @@ abstract contract SigmaThesisEscrow {
         uint128 heldAuthor;
         uint128 heldCreator;
         uint80 settleRoundId;
+        /// `updatedAt` of the settling round.
+        uint64 settleRoundUpdatedAt;
     }
 
     // ── State ───────────────────────────────────────────────────────────────
+    // Private, every variable: the pool module inherits this contract, and a
+    // public or internal variable is one it could assign. Each keeps its old
+    // name as an external getter below, so the ABI is unchanged.
 
     IERC20 public immutable usdc;
     /// The L2 sequencer-uptime feed; zero on an L1.
     address public immutable sequencerUptimeFeed;
 
-    address public authority;
-    address public pendingAuthority;
+    address private _authority;
+    address private _pendingAuthority;
     /// The only key that can void, and only through overrideVoid.
-    address public overrideKey;
-    address public pendingOverrideKey;
-    address public treasury;
-    bool public paused;
-    uint256 public marketCount;
+    address private _overrideKey;
+    address private _pendingOverrideKey;
+    address private _treasury;
+    bool private _paused;
+    uint256 private _marketCount;
     /// Every USDC unit this contract owes: the markets' `held` plus every
-    /// unwithdrawn `feesOwed`. The USDC balance never falls below it.
-    uint256 public totalHeld;
-    mapping(bytes32 => uint256) public timelockEta;
-    mapping(address => uint256) public feesOwed;
-    mapping(address => FeedConfig) public feeds;
-    Limits internal _limits;
-    mapping(uint256 => Market) internal _markets;
+    /// unwithdrawn fee credit. The USDC balance never falls below it.
+    uint256 private _totalHeld;
+    mapping(bytes32 => uint256) private _timelockEta;
+    mapping(address => uint256) private _feesOwed;
+    mapping(address => FeedConfig) private _feeds;
+    Limits private _limits;
+    mapping(uint256 => Market) private _markets;
     uint256 private _lock = 1;
 
     // ── Events ──────────────────────────────────────────────────────────────
@@ -262,6 +293,7 @@ abstract contract SigmaThesisEscrow {
         uint256 refPrice,
         uint64 closeAt,
         uint64 resolvesAt,
+        uint64 evidenceEnd,
         uint16 sigmaBps,
         uint16 authorBps,
         uint16 creatorBps,
@@ -311,6 +343,9 @@ abstract contract SigmaThesisEscrow {
 
     // ── Modifiers ───────────────────────────────────────────────────────────
 
+    /// Every entry point that moves money, the pool module's included, runs
+    /// under this lock: the seam's `_pullStake` and `_accrueRake` refuse to
+    /// run outside it.
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
         _lock = 2;
@@ -319,7 +354,7 @@ abstract contract SigmaThesisEscrow {
     }
 
     modifier onlyAuthority() {
-        if (msg.sender != authority) revert NotAuthority();
+        if (msg.sender != _authority) revert NotAuthority();
         _;
     }
 
@@ -353,9 +388,9 @@ abstract contract SigmaThesisEscrow {
         _checkLimits(limits_);
         usdc = IERC20(usdc_);
         sequencerUptimeFeed = sequencerUptimeFeed_;
-        authority = authority_;
-        overrideKey = overrideKey_;
-        treasury = treasury_;
+        _authority = authority_;
+        _overrideKey = overrideKey_;
+        _treasury = treasury_;
         _limits = limits_;
         emit AuthorityTransferred(address(0), authority_);
         emit OverrideKeyTransferred(address(0), overrideKey_);
@@ -377,6 +412,15 @@ abstract contract SigmaThesisEscrow {
     /// @param closeAt    Trading stops at this second.
     /// @param resolvesAt The deadline T. The first usable round written at or
     ///                   after it settles the market.
+    /// @param closureSeconds The exchange closure inside the 24-hour evidence
+    ///                   window, from the create route's NYSE calendar: the
+    ///                   evidence end is resolvesAt + 24 h + this, so the
+    ///                   window holds 24 hours of the feed's session
+    ///                   (THESIS-RESOLUTION-SPEC decision 5). 0 on a plain
+    ///                   Monday to Thursday; at least WEEKEND_CLOSURE on a
+    ///                   Friday; plus any holiday; at most MAX_CLOSURE. It never
+    ///                   changes which round settles, only how long the
+    ///                   override waits.
     /// @param author     The thesis author, credited the author leg. Equal to
     ///                   msg.sender in the toast flow; that one address then
     ///                   takes both 1% legs.
@@ -389,15 +433,16 @@ abstract contract SigmaThesisEscrow {
         uint256 threshold,
         uint64 closeAt,
         uint64 resolvesAt,
+        uint256 closureSeconds,
         address author,
         uint256 seed
     ) external nonReentrant returns (uint256 id) {
-        if (paused) revert Paused();
+        if (_paused) revert Paused();
         if (author == address(0)) revert ZeroAddress();
-        FeedConfig memory fc = feeds[feed];
+        FeedConfig memory fc = _feeds[feed];
         if (!fc.enabled) revert FeedNotEnabled(feed);
         Limits memory l = _limits;
-        _checkTerms(l, threshold, closeAt, resolvesAt, seed);
+        _checkTerms(l, threshold, closeAt, resolvesAt, closureSeconds, seed);
         if (sequencerUptimeFeed != address(0)) {
             SigmaChainlinkRound.requireSequencerUp(sequencerUptimeFeed);
         }
@@ -407,7 +452,7 @@ abstract contract SigmaThesisEscrow {
             revert ThresholdTooClose(threshold, refPrice);
         }
 
-        id = ++marketCount;
+        id = ++_marketCount;
         Market storage m = _markets[id];
         m.feed = feed;
         m.phaseId = SigmaChainlinkRound.phaseOf(refRoundId);
@@ -420,6 +465,8 @@ abstract contract SigmaThesisEscrow {
         m.createdAt = uint64(block.timestamp);
         m.closeAt = closeAt;
         m.resolvesAt = resolvesAt;
+        // closureSeconds <= MAX_CLOSURE, so this fits easily.
+        m.evidenceEnd = uint64(uint256(resolvesAt) + EVIDENCE_WINDOW + closureSeconds);
         m.threshold = uint128(threshold);
         m.seed = uint128(seed);
         m.minTrade = l.minTrade;
@@ -443,8 +490,10 @@ abstract contract SigmaThesisEscrow {
         Outcome outcome = _outcomeOf(m, ev.answer);
 
         // The pool's settlement-time rake base. A pool that rakes per trade
-        // returns zero. The cap never exceeds what the market holds, so a pool
-        // bug cannot make a provable market unresolvable.
+        // returns zero. The cap is clamped to what the market holds and the
+        // rake is computed without intermediate overflow, so no base the pool
+        // returns can make a provable market unresolvable. The hook itself
+        // must never revert (a seam rule).
         (uint256 base, uint256 cap) = _poolSettlementRake(id, outcome);
         if (base != 0) {
             uint256 room = uint256(m.held) - m.heldSigma - m.heldAuthor - m.heldCreator;
@@ -485,19 +534,29 @@ abstract contract SigmaThesisEscrow {
     // ── The override ────────────────────────────────────────────────────────
 
     /// @notice Void an Open market and open its refunds. The override key
-    ///         only, from resolvesAt + 24 hours (exactly then included). It
+    ///         only, from `overrideOpensAt(id)` (exactly then included). It
     ///         names no outcome and no price, moves no funds, and cannot touch
     ///         a Resolved market. Never paused.
     function overrideVoid(uint256 id) external nonReentrant {
-        if (msg.sender != overrideKey) revert NotOverrideKey();
+        if (msg.sender != _overrideKey) revert NotOverrideKey();
         Market storage m = _openMarket(id);
-        uint256 opensAt = uint256(m.resolvesAt) + OVERRIDE_DELAY;
+        uint256 opensAt = _overrideOpensAt(m);
         if (block.timestamp < opensAt) revert OverrideTooEarly(opensAt);
         m.status = Status.Voided;
         m.voidReason = VOID_BY_OVERRIDE;
         m.settledAt = uint64(block.timestamp);
         emit MarketVoided(id, VOID_BY_OVERRIDE, block.timestamp);
         _dropRake(id, m);
+    }
+
+    /// @notice When the override opens for market `id`: its evidence end, plus
+    ///         SEQUENCER_FINALITY on an L2, so every round the evidence window
+    ///         admits is provable before the void can run. Never before
+    ///         resolvesAt + OVERRIDE_DELAY. The keeper escalates from here.
+    function overrideOpensAt(uint256 id) external view returns (uint256) {
+        Market storage m = _markets[id];
+        if (m.status == Status.None) revert MarketNotFound(id);
+        return _overrideOpensAt(m);
     }
 
     // ── Claims, refunds, fees (pull, never paused) ──────────────────────────
@@ -509,7 +568,7 @@ abstract contract SigmaThesisEscrow {
     /// @notice Pay `owner` what the pool says its position won. Anyone may
     ///         call it (a keeper can return winnings); only `owner` is paid.
     function claimFor(uint256 id, address owner) public nonReentrant returns (uint256 amount) {
-        if (owner == address(0)) revert ZeroAddress();
+        _checkOwner(owner);
         Market storage m = _markets[id];
         if (m.status != Status.Resolved) revert MarketNotResolved(id);
         amount = _poolPayout(id, owner, m.outcome);
@@ -525,7 +584,7 @@ abstract contract SigmaThesisEscrow {
     /// @notice Pay `owner` its refund from a Voided market. Anyone may call
     ///         it; only `owner` is paid.
     function refundFor(uint256 id, address owner) public nonReentrant returns (uint256 amount) {
-        if (owner == address(0)) revert ZeroAddress();
+        _checkOwner(owner);
         Market storage m = _markets[id];
         if (m.status != Status.Voided) revert MarketNotVoided(id);
         amount = _poolRefund(id, owner);
@@ -538,10 +597,10 @@ abstract contract SigmaThesisEscrow {
     ///         authors and creators all use this.
     function withdrawFees(address to) external nonReentrant returns (uint256 amount) {
         if (to == address(0)) revert ZeroAddress();
-        amount = feesOwed[msg.sender];
+        amount = _feesOwed[msg.sender];
         if (amount == 0) revert NothingToWithdraw();
-        feesOwed[msg.sender] = 0;
-        totalHeld -= amount;
+        _feesOwed[msg.sender] = 0;
+        _totalHeld -= amount;
         SigmaQuoteTransfer.push(address(usdc), to, amount);
         emit FeesWithdrawn(msg.sender, to, amount);
     }
@@ -550,11 +609,11 @@ abstract contract SigmaThesisEscrow {
     ///         totalHeld) to the treasury's fee balance. Anyone may call it.
     function sweepExcess() external nonReentrant returns (uint256 excess) {
         uint256 balance = usdc.balanceOf(address(this));
-        if (balance <= totalHeld) revert NothingToSweep();
-        excess = balance - totalHeld;
-        totalHeld = balance;
-        address t = treasury;
-        feesOwed[t] += excess;
+        if (balance <= _totalHeld) revert NothingToSweep();
+        excess = balance - _totalHeld;
+        _totalHeld = balance;
+        address t = _treasury;
+        _feesOwed[t] += excess;
         emit ExcessSwept(t, excess);
     }
 
@@ -566,6 +625,57 @@ abstract contract SigmaThesisEscrow {
 
     function getLimits() external view returns (Limits memory) {
         return _limits;
+    }
+
+    function authority() external view returns (address) {
+        return _authority;
+    }
+
+    function pendingAuthority() external view returns (address) {
+        return _pendingAuthority;
+    }
+
+    function overrideKey() external view returns (address) {
+        return _overrideKey;
+    }
+
+    function pendingOverrideKey() external view returns (address) {
+        return _pendingOverrideKey;
+    }
+
+    function treasury() external view returns (address) {
+        return _treasury;
+    }
+
+    function paused() external view returns (bool) {
+        return _paused;
+    }
+
+    function marketCount() external view returns (uint256) {
+        return _marketCount;
+    }
+
+    /// @notice Every USDC unit this contract owes: the markets' `held` plus
+    ///         every unwithdrawn fee credit.
+    function totalHeld() external view returns (uint256) {
+        return _totalHeld;
+    }
+
+    function timelockEta(bytes32 opId) external view returns (uint256) {
+        return _timelockEta[opId];
+    }
+
+    function feesOwed(address account) external view returns (uint256) {
+        return _feesOwed[account];
+    }
+
+    function feeds(address feed)
+        external
+        view
+        returns (bool enabled, uint8 decimals, uint32 heartbeat)
+    {
+        FeedConfig memory f = _feeds[feed];
+        return (f.enabled, f.decimals, f.heartbeat);
     }
 
     /// @notice The rates a market snapshots. An author who creates their own
@@ -585,15 +695,15 @@ abstract contract SigmaThesisEscrow {
     /// @notice Stop new markets and new trades. Never stops resolve, claims,
     ///         refunds, fee withdrawals or the override.
     function setPaused(bool paused_) external onlyAuthority {
-        paused = paused_;
+        _paused = paused_;
         emit PausedSet(paused_);
     }
 
     /// @notice Stop new markets on `feed` (a Chainlink deprecation notice, say).
     ///         Live markets on it are untouched. Re-enabling is setFeed.
     function disableFeed(address feed) external onlyAuthority {
-        if (!feeds[feed].enabled) revert FeedNotEnabled(feed);
-        feeds[feed].enabled = false;
+        if (!_feeds[feed].enabled) revert FeedNotEnabled(feed);
+        _feeds[feed].enabled = false;
         emit FeedDisabled(feed);
     }
 
@@ -608,22 +718,22 @@ abstract contract SigmaThesisEscrow {
                 && sel != this.proposeOverrideKey.selector
         ) revert TimelockOpNotAllowed();
         opId = keccak256(data);
-        uint256 queued = timelockEta[opId];
+        uint256 queued = _timelockEta[opId];
         if (queued != 0 && block.timestamp <= queued + TIMELOCK_GRACE_PERIOD) {
             revert TimelockAlreadyQueued();
         }
         uint256 eta = block.timestamp + TIMELOCK_DELAY;
-        timelockEta[opId] = eta;
+        _timelockEta[opId] = eta;
         emit AdminScheduled(opId, data, eta);
     }
 
     function executeAdmin(bytes calldata data) external onlyAuthority {
         bytes32 opId = keccak256(data);
-        uint256 eta = timelockEta[opId];
+        uint256 eta = _timelockEta[opId];
         if (eta == 0) revert TimelockNotQueued();
         if (block.timestamp < eta) revert TimelockNotReady();
         if (block.timestamp > eta + TIMELOCK_GRACE_PERIOD) revert TimelockExpired();
-        delete timelockEta[opId];
+        delete _timelockEta[opId];
         (bool ok, bytes memory ret) = address(this).call(data);
         if (!ok) {
             assembly ("memory-safe") {
@@ -634,8 +744,8 @@ abstract contract SigmaThesisEscrow {
     }
 
     function cancelAdmin(bytes32 opId) external onlyAuthority {
-        if (timelockEta[opId] == 0) revert TimelockNotQueued();
-        delete timelockEta[opId];
+        if (_timelockEta[opId] == 0) revert TimelockNotQueued();
+        delete _timelockEta[opId];
         emit AdminCancelled(opId);
     }
 
@@ -657,42 +767,42 @@ abstract contract SigmaThesisEscrow {
     ///         already credited stay with the address they were credited to.
     function setTreasury(address treasury_) external onlyTimelock {
         if (treasury_ == address(0)) revert ZeroAddress();
-        treasury = treasury_;
+        _treasury = treasury_;
         emit TreasurySet(treasury_);
     }
 
     /// @notice Step one of two: propose the next authority. TIMELOCKED.
     function transferAuthority(address next) external onlyTimelock {
         if (next == address(0)) revert ZeroAddress();
-        pendingAuthority = next;
+        _pendingAuthority = next;
         emit AuthorityProposed(next);
     }
 
     /// @notice Step two: the proposed authority accepts.
     function acceptAuthority() external {
-        if (msg.sender != pendingAuthority || msg.sender == address(0)) {
+        if (msg.sender != _pendingAuthority || msg.sender == address(0)) {
             revert NotPendingAuthority();
         }
-        emit AuthorityTransferred(authority, msg.sender);
-        authority = msg.sender;
-        pendingAuthority = address(0);
+        emit AuthorityTransferred(_authority, msg.sender);
+        _authority = msg.sender;
+        _pendingAuthority = address(0);
     }
 
     /// @notice Step one of two: propose the next override key. TIMELOCKED.
     function proposeOverrideKey(address next) external onlyTimelock {
         if (next == address(0)) revert ZeroAddress();
-        pendingOverrideKey = next;
+        _pendingOverrideKey = next;
         emit OverrideKeyProposed(next);
     }
 
     /// @notice Step two: the proposed override key accepts.
     function acceptOverrideKey() external {
-        if (msg.sender != pendingOverrideKey || msg.sender == address(0)) {
+        if (msg.sender != _pendingOverrideKey || msg.sender == address(0)) {
             revert NotPendingOverrideKey();
         }
-        emit OverrideKeyTransferred(overrideKey, msg.sender);
-        overrideKey = msg.sender;
-        pendingOverrideKey = address(0);
+        emit OverrideKeyTransferred(_overrideKey, msg.sender);
+        _overrideKey = msg.sender;
+        _pendingOverrideKey = address(0);
     }
 
     // ── THE POOL SEAM ───────────────────────────────────────────────────────
@@ -700,28 +810,42 @@ abstract contract SigmaThesisEscrow {
     // The pool module (the 50/50 AMM, THESIS-AMM-SPEC.md) is a contract that
     // inherits this one and implements the four hooks below. It owns positions,
     // prices and the payout and refund math; this contract owns the lifecycle,
-    // the custody and the rake. The rules a pool must keep:
-    //   · Every trade calls `_tradableMarket(id)` first (not paused, Open,
-    //     before closeAt), pulls money only through `_pullStake`, and charges
-    //     any per-trade rake only through `_accrueRake`.
-    //   · It moves no USDC out itself: claims, refunds and fee withdrawals are
+    // the custody and the rake. What the core enforces, whatever the pool does:
+    //   · The pool cannot write core state: every variable above is private,
+    //     and it reads a market only as a memory copy (`_market`,
+    //     `_tradableMarket`). Every Market write is the core's.
+    //   · `_pullStake`, the only way money comes in, applies the trading gate
+    //     itself (not paused, Open, before closeAt), and `_pullStake` and
+    //     `_accrueRake` refuse to run outside a `nonReentrant` entry point.
+    //   · Every payout comes from the market's own `held`, so a pool that
+    //     over-promises reverts on its own market only.
+    // The rules the pool must keep (its review gate, verify:thesis-escrow when
+    // it is written, pins them):
+    //   · Every entry point that moves money is `nonReentrant`. A trade calls
+    //     `_tradableMarket(id)` for its terms (`minTrade`, which the pool
+    //     enforces), pulls only through `_pullStake`, and charges any
+    //     per-trade rake only through `_accrueRake`.
+    //   · It moves no USDC out itself (no transfer, safeTransfer or
+    //     SigmaQuoteTransfer.push): claims, refunds and fee withdrawals are
     //     this contract's, and they are never paused.
     //   · `_poolPayout` and `_poolRefund` return an owner's amount once and
-    //     mark it paid. This contract pays it from the market's own `held`,
-    //     so a pool that over-promises reverts on its own market only.
+    //     mark it paid.
+    //   · `_poolSettlementRake` never reverts: resolve calls it, and a revert
+    //     there would hold a provable market until the override.
     //   · On Voided, the held rake legs are dropped back into the market:
     //     refunds return stakes gross, rake included. On Resolved, they are
     //     credited to the payees and leave `held`.
     // The seed is stored at creation (Market.seed) and not moved here: the
     // pool's `_poolOpen` pulls it, with `_pullStake`, as the opening liquidity.
 
-    /// Called at the end of createMarket, with the market stored and Open.
+    /// Called at the end of createMarket, with the market stored and Open,
+    /// under the lock.
     function _poolOpen(uint256 id, address creator, uint256 seed) internal virtual;
 
     /// Called by resolve once the outcome is known, before the rake is
     /// credited. Returns the base the 5% is charged on at settlement and a cap
     /// on the rake (the accepted default: the losing side, legs scaled pro
-    /// rata). A pool that rakes per trade returns (0, 0).
+    /// rata). A pool that rakes per trade returns (0, 0). Must never revert.
     function _poolSettlementRake(uint256 id, Outcome outcome)
         internal
         view
@@ -739,55 +863,65 @@ abstract contract SigmaThesisEscrow {
     /// marks it paid; zero when nothing is owed.
     function _poolRefund(uint256 id, address owner) internal virtual returns (uint256 amount);
 
-    /// @dev For the pool's trade paths: the market, or a revert if it is not
-    ///      tradable now.
-    function _tradableMarket(uint256 id) internal view returns (Market storage m) {
-        if (paused) revert Paused();
-        m = _openMarket(id);
-        if (block.timestamp >= m.closeAt) revert TradingClosed(id);
+    /// @dev For the pool's trade paths: a copy of the market, or a revert if
+    ///      it is not tradable now (paused, not Open, or at or after closeAt).
+    function _tradableMarket(uint256 id) internal view returns (Market memory) {
+        return _tradable(id);
     }
 
-    /// @dev Pull exactly `amount` USDC from `from` into market `id`. Fee-on-
-    ///      transfer and short deliveries revert (SigmaQuoteTransfer.pullExact).
+    /// @dev A copy of market `id` (all zeros, status None, if it does not
+    ///      exist). Read-only by construction.
+    function _market(uint256 id) internal view returns (Market memory) {
+        return _markets[id];
+    }
+
+    /// @dev Pull exactly `amount` USDC from `from` into market `id`, inside
+    ///      the trading gate and the lock. Fee-on-transfer and short
+    ///      deliveries revert (SigmaQuoteTransfer.pullExact).
     function _pullStake(uint256 id, address from, uint256 amount) internal {
-        Market storage m = _markets[id];
-        if (m.status != Status.Open) revert MarketNotOpen(id);
+        _requireLock();
+        Market storage m = _tradable(id);
         SigmaQuoteTransfer.pullExact(address(usdc), from, amount);
         m.held = (uint256(m.held) + amount).toUint128();
-        totalHeld += amount;
+        _totalHeld += amount;
         emit StakeReceived(id, from, amount);
     }
 
     /// @dev Charge the market's snapshotted rake on `base`, capped at `cap`, and
     ///      hold the legs on the market until it settles. The total rounds up
-    ///      (house rule: no charge is fee-free); the author and creator legs
-    ///      round down and Sigma's takes the dust. Open markets only, and the
-    ///      legs can never exceed what the market holds.
+    ///      (house rule: no charge is fee-free) with no intermediate overflow;
+    ///      the author and creator legs round down and Sigma's takes the dust.
+    ///      Open markets only, inside the lock, and the legs can never exceed
+    ///      what the market holds.
     function _accrueRake(uint256 id, uint256 base, uint256 cap) internal returns (uint256 rake) {
-        Market storage m = _markets[id];
-        if (m.status != Status.Open) revert MarketNotOpen(id);
+        _requireLock();
+        Market storage m = _openMarket(id);
         uint256 totalBps = uint256(m.sigmaBps) + m.authorBps + m.creatorBps;
-        rake = (base * totalBps + BPS - 1) / BPS;
+        rake = Math.mulDiv(base, totalBps, BPS, Math.Rounding.Ceil);
         if (rake > cap) rake = cap;
         if (rake == 0) return 0;
+        uint256 room = uint256(m.held) - m.heldSigma - m.heldAuthor - m.heldCreator;
+        if (rake > room) revert RakeExceedsHeld(id);
+        // rake <= room <= held < 2^128 from here, so nothing below overflows.
         uint256 authorLeg = (rake * m.authorBps) / totalBps;
         uint256 creatorLeg = (rake * m.creatorBps) / totalBps;
         uint256 sigmaLeg = rake - authorLeg - creatorLeg;
-        uint256 heldSigma = m.heldSigma + sigmaLeg;
-        uint256 heldAuthor = m.heldAuthor + authorLeg;
-        uint256 heldCreator = m.heldCreator + creatorLeg;
-        if (heldSigma + heldAuthor + heldCreator > m.held) revert RakeExceedsHeld(id);
-        m.heldSigma = uint128(heldSigma);
-        m.heldAuthor = uint128(heldAuthor);
-        m.heldCreator = uint128(heldCreator);
+        m.heldSigma = uint128(m.heldSigma + sigmaLeg);
+        m.heldAuthor = uint128(m.heldAuthor + authorLeg);
+        m.heldCreator = uint128(m.heldCreator + creatorLeg);
         emit RakeAccrued(id, base, sigmaLeg, authorLeg, creatorLeg);
     }
 
-    function _market(uint256 id) internal view returns (Market storage) {
-        return _markets[id];
+    // ── Internals ───────────────────────────────────────────────────────────
+
+    function _requireLock() private view {
+        if (_lock != 2) revert LockNotHeld();
     }
 
-    // ── Internals ───────────────────────────────────────────────────────────
+    function _checkOwner(address owner) private view {
+        if (owner == address(0)) revert ZeroAddress();
+        if (owner == address(this)) revert OwnerIsEscrow();
+    }
 
     function _openMarket(uint256 id) private view returns (Market storage m) {
         m = _markets[id];
@@ -797,18 +931,42 @@ abstract contract SigmaThesisEscrow {
         }
     }
 
+    function _tradable(uint256 id) private view returns (Market storage m) {
+        if (_paused) revert Paused();
+        m = _openMarket(id);
+        if (block.timestamp >= m.closeAt) revert TradingClosed(id);
+    }
+
+    /// The evidence end, plus SEQUENCER_FINALITY on an L2: a round written in
+    /// the last second of the window is provable only that long after it
+    /// landed, and the override must not beat it. evidenceEnd is at least
+    /// resolvesAt + EVIDENCE_WINDOW by construction; the floor below states the
+    /// founder's rule in code all the same.
+    function _overrideOpensAt(Market storage m) private view returns (uint256 opensAt) {
+        opensAt = m.evidenceEnd;
+        if (sequencerUptimeFeed != address(0)) opensAt += SEQUENCER_FINALITY;
+        uint256 floor = uint256(m.resolvesAt) + OVERRIDE_DELAY;
+        if (opensAt < floor) opensAt = floor;
+    }
+
     /// The one place resolve and previewResolve get their round: not before
-    /// the deadline; on an L2 the sequencer up now; then the rule itself.
+    /// the deadline, then the rule itself. On an L2 the rule reads the
+    /// sequencer where the round landed; the current status is never read
+    /// here (SigmaChainlinkRound's docs say why).
     function _settlementEvidence(Market storage m, uint80 roundId, uint80 uptimeRoundId)
         private
         view
         returns (SigmaChainlinkRound.Evidence memory)
     {
         if (block.timestamp < m.resolvesAt) revert TooEarlyToResolve(m.resolvesAt);
-        address uptime = sequencerUptimeFeed;
-        if (uptime != address(0)) SigmaChainlinkRound.requireSequencerUp(uptime);
         return SigmaChainlinkRound.firstUsableRound(
-            m.feed, m.phaseId, m.resolvesAt, uptime, roundId, uptimeRoundId
+            m.feed,
+            m.phaseId,
+            m.resolvesAt,
+            m.evidenceEnd,
+            sequencerUptimeFeed,
+            roundId,
+            uptimeRoundId
         );
     }
 
@@ -823,6 +981,7 @@ abstract contract SigmaThesisEscrow {
         uint256 threshold,
         uint64 closeAt,
         uint64 resolvesAt,
+        uint256 closureSeconds,
         uint256 seed
     ) private view {
         if (threshold == 0 || threshold > type(uint128).max) {
@@ -841,6 +1000,13 @@ abstract contract SigmaThesisEscrow {
         {
             revert DeadlineOutsideSession(resolvesAt);
         }
+        // A Friday deadline's 24 hours run into the weekly closure; the create
+        // route adds any holiday on top, from the exchange calendar.
+        uint256 minClosure = SigmaTradingHours.weekdayUtc(resolvesAt) == SigmaTradingHours.FRIDAY
+            ? WEEKEND_CLOSURE
+            : 0;
+        if (closureSeconds < minClosure) revert ClosureTooShort(closureSeconds, minClosure);
+        if (closureSeconds > MAX_CLOSURE) revert ClosureTooLong(closureSeconds, MAX_CLOSURE);
     }
 
     /// The feed's latest round at creation: the reference answer A0, and the
@@ -885,7 +1051,7 @@ abstract contract SigmaThesisEscrow {
         if (dec != decimals_) revert FeedDecimalsMismatch(feed, decimals_, dec);
         (bool ok,, SigmaChainlinkRound.Round memory r) = SigmaChainlinkRound.readLatest(feed);
         if (!ok || r.answer <= 0) revert FeedUnreadable(feed);
-        feeds[feed] = FeedConfig({enabled: true, decimals: decimals_, heartbeat: heartbeat});
+        _feeds[feed] = FeedConfig({enabled: true, decimals: decimals_, heartbeat: heartbeat});
         emit FeedSet(feed, decimals_, heartbeat);
     }
 
@@ -901,7 +1067,9 @@ abstract contract SigmaThesisEscrow {
         if (l.sessionOpen >= l.sessionClose || l.sessionClose > SigmaTradingHours.DAY) {
             revert InvalidLimits();
         }
-        if (l.sessionDays == 0 || l.sessionDays > SigmaTradingHours.ALL_WEEK) {
+        // Monday to Friday only: the 24/5 feeds publish nothing at weekends,
+        // and the evidence window's closure rule assumes their week.
+        if (l.sessionDays == 0 || (l.sessionDays & ~SigmaTradingHours.MONDAY_TO_FRIDAY) != 0) {
             revert InvalidLimits();
         }
         if (l.minDistanceBps > MAX_DISTANCE_BPS) revert InvalidLimits();
@@ -913,7 +1081,7 @@ abstract contract SigmaThesisEscrow {
         uint256 free = uint256(m.held) - m.heldSigma - m.heldAuthor - m.heldCreator;
         if (amount > free) revert MarketUnderfunded(id);
         m.held = uint128(uint256(m.held) - amount);
-        totalHeld -= amount;
+        _totalHeld -= amount;
         SigmaQuoteTransfer.push(address(usdc), to, amount);
     }
 
@@ -925,14 +1093,14 @@ abstract contract SigmaThesisEscrow {
         uint256 a = m.heldAuthor;
         uint256 c = m.heldCreator;
         if (s + a + c == 0) return;
-        address t = treasury;
+        address t = _treasury;
         m.held = uint128(uint256(m.held) - s - a - c);
         m.heldSigma = 0;
         m.heldAuthor = 0;
         m.heldCreator = 0;
-        if (s != 0) feesOwed[t] += s;
-        if (a != 0) feesOwed[m.author] += a;
-        if (c != 0) feesOwed[m.creator] += c;
+        if (s != 0) _feesOwed[t] += s;
+        if (a != 0) _feesOwed[m.author] += a;
+        if (c != 0) _feesOwed[m.creator] += c;
         emit RakeReleased(id, t, s, a, c);
     }
 
@@ -964,6 +1132,7 @@ abstract contract SigmaThesisEscrow {
             refPrice,
             m.closeAt,
             m.resolvesAt,
+            m.evidenceEnd,
             m.sigmaBps,
             m.authorBps,
             m.creatorBps,

@@ -28,7 +28,7 @@ interface IThesisForkTypeAndVersion {
 /// GATED: these run only when SIGMA_OP_FORK_RPC names an OP Mainnet RPC
 /// (read-only JSON-RPC; https://mainnet.optimism.io serves the archive state
 /// they need). Without it every test here is skipped, so plain `forge test`
-/// stays offline. The public endpoint answers HTTP 429 when the eight tests
+/// stays offline. The public endpoint answers HTTP 429 when the ten tests
 /// fork in parallel, so run them on one thread with forge's rate limit:
 ///   SIGMA_OP_FORK_RPC=https://mainnet.optimism.io forge test \
 ///     --match-contract SigmaThesisEscrowForkTest -vv -j 1 \
@@ -345,7 +345,76 @@ contract SigmaThesisEscrowForkTest is Test {
         rounds.firstUsableRound(SPY, 2, deadline, SEQUENCER, _id(1, 84), up);
     }
 
-    // ── 5. The escrow end to end on real history ────────────────────────────
+    // ── 5. The evidence end and the override, on real history ──────────────
+
+    /// Friday 2026-11-13 19:00 UTC (14:00 EST). SPY wrote its last round
+    /// before it at 17:38:21 UTC and nothing more until the Sunday-evening
+    /// reopen, Monday 01:00:31 UTC, 54 hours later. Under a flat 24-hour
+    /// evidence window a market due then could only have been voided after its
+    /// trades; with the Friday evidence end (24 h plus the 48 h weekend) that
+    /// reopen round settles it (review findings ORACLE-2, R1, C1).
+    /// The market itself cannot be opened on a fork of 2026-11-11: forge 1.8.3
+    /// panics on OP blocks that old ("Missing operator fee scalar for isthmus
+    /// L1 Block"), so this proves the rule at the pinned block, and the unit
+    /// suite proves createMarket's Friday evidence end.
+    function test_fork_fridayDeadlineSettlesAtTheSundayReopen_SPY() public {
+        if (!_forkOrSkip(FORK_BLOCK)) return;
+        uint256 deadline = 1_794_596_400; // Fri 2026-11-13 19:00:00 UTC
+        assertEq(SigmaTradingHours.weekdayUtc(deadline), SigmaTradingHours.FRIDAY);
+        assertTrue(SigmaTradingHours.inSession(deadline, 0x1F, 52_200, 72_000));
+        (uint80 latest,,,,) = ISigmaChainlinkFeed(SPY).latestRoundData();
+        uint16 phase = SigmaChainlinkRound.phaseOf(latest);
+        uint64 k =
+            _firstAtOrAfter(SPY, phase, SigmaChainlinkRound.aggregatorRoundOf(latest), deadline);
+        SigmaChainlinkRound.Round memory r = _read(SPY, _id(phase, k));
+        assertEq(_read(SPY, _id(phase, k - 1)).updatedAt, 1_794_591_501, "Fri 17:38:21 UTC");
+        assertEq(r.updatedAt, 1_794_790_831, "Mon 01:00:31 UTC = Sun 20:00:31 EST, the reopen");
+        uint80 up = _uptimeAt(r.updatedAt);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                SigmaChainlinkRound.RoundAfterEvidenceWindow.selector, _id(phase, k), r.updatedAt
+            )
+        );
+        rounds.firstUsableRound(SPY, phase, deadline, SEQUENCER, _id(phase, k), up);
+        SigmaChainlinkRound.Evidence memory ev = rounds.firstUsableRoundUntil(
+            SPY, phase, deadline, deadline + 72 hours, SEQUENCER, _id(phase, k), up
+        );
+        assertEq(ev.roundId, _id(phase, k));
+        assertEq(ev.prevRoundId, _id(phase, k - 1));
+        assertEq(ev.skipped, 0);
+        console2.log("SPY Friday settles on aggregator round", k);
+        console2.log("  hours after T", (r.updatedAt - deadline) / 3600);
+    }
+
+    /// Thursday 2026-09-03 15:15 UTC. SPY's first round at or after it is its
+    /// 24-hour heartbeat, Friday 15:11:55 UTC: inside the 24-hour window by
+    /// 185 s, but on OP provable only SEQUENCER_FINALITY after it landed, at
+    /// 16:11:55. The override used to open at 15:15, before that round could be
+    /// delivered; it now opens at 16:15 (review findings ORACLE-1, R2, C2).
+    function test_fork_lastHourRoundIsProvableBeforeTheOverrideOpens_SPY() public {
+        if (!_forkOrSkip(FORK_BLOCK)) return;
+        uint256 deadline = 1_788_448_500; // Thu 2026-09-03 15:15:00 UTC
+        uint80 id = _id(2, 80);
+        SigmaChainlinkRound.Round memory r = _read(SPY, id);
+        assertEq(_read(SPY, _id(2, 79)).updatedAt, 1_788_448_311, "Thu 15:11:51 UTC, before T");
+        assertEq(r.updatedAt, 1_788_534_715, "Fri 15:11:55 UTC, the heartbeat");
+        SigmaChainlinkRound.Evidence memory ev =
+            rounds.firstUsableRound(SPY, 2, deadline, SEQUENCER, id, _uptimeAt(r.updatedAt));
+        assertEq(ev.roundId, id, "inside the 24-hour window: this round settles the market");
+        assertGt(
+            r.updatedAt + SigmaChainlinkRound.SEQUENCER_FINALITY,
+            deadline + 24 hours,
+            "not yet provable when the override opened at T + 24 h"
+        );
+        assertLe(
+            r.updatedAt + SigmaChainlinkRound.SEQUENCER_FINALITY,
+            deadline + 24 hours + SigmaChainlinkRound.SEQUENCER_FINALITY,
+            "provable before the override opens at T + 25 h"
+        );
+    }
+
+    // ── 6. The escrow end to end on real history ────────────────────────────
 
     /// Open a real market on NVDA on Tuesday 2026-12-01 at 15:00 UTC, due
     /// Wednesday 16:00 UTC, then move the fork to 2026-12-11 and settle it on
@@ -370,13 +439,19 @@ contract SigmaThesisEscrowForkTest is Test {
                 SigmaThesisEscrow.ThresholdTooClose.selector, uint256(a0) + 1, uint256(a0)
             )
         );
-        esc.createMarket(NVDA, true, uint256(a0) + 1, deadline - 1 hours, deadline, AUTHOR, 100e6);
+        esc.createMarket(
+            NVDA, true, uint256(a0) + 1, deadline - 1 hours, deadline, 0, AUTHOR, 100e6
+        );
         uint256 g = gasleft();
         uint256 id =
-            esc.createMarket(NVDA, true, threshold, deadline - 1 hours, deadline, AUTHOR, 100e6);
+            esc.createMarket(NVDA, true, threshold, deadline - 1 hours, deadline, 0, AUTHOR, 100e6);
         g -= gasleft();
         console2.log("createMarket on the real NVDA feed, gas", g);
         assertEq(esc.getMarket(id).phaseId, SigmaChainlinkRound.phaseOf(a0Id));
+        // A Wednesday deadline spans no closure; on OP the override waits out
+        // the last evidence round's sequencer finality too.
+        assertEq(esc.getMarket(id).evidenceEnd, uint256(deadline) + 24 hours);
+        assertEq(esc.overrideOpensAt(id), uint256(deadline) + 25 hours);
 
         vm.rollFork(FORK_BLOCK);
         (uint80 latest,,,,) = ISigmaChainlinkFeed(NVDA).latestRoundData();
