@@ -223,6 +223,9 @@ export type SigmaLaunchFacts = {
   mint: string;
   chain?: string | null;
   quoteAssetKey?: string | null;
+  /** The launch creator's Sigma username (/api/launchpad/live carries it as
+   *  `creatorUsername`); null when no account owns the creator wallet. */
+  creatorUsername?: string | null;
   features?: {
     teamBps?: number;
     devBps?: number;
@@ -337,6 +340,7 @@ export function marketTokenToDexRow(
     // buy routes through Sigma's program and its fee popover prices the
     // platform tier (isPlatformLaunch reads this). No row → external pair.
     isSigma: sigma != null,
+    creatorHandle: sigma?.creatorUsername ?? null,
     chain,
     // "graduated" is a SIGMA lifecycle state and cannot describe an
     // external pair. Age is the only honest split available — and an
@@ -409,6 +413,10 @@ export interface DexRow {
   /** Synthesized launch — drives the social hooks + the token-view opener. */
   launch: FakeSigmaLaunch;
   isSigma: boolean;
+  /** The Sigma creator's REAL username, for the creator card's Follow.
+   *  null on external pairs and on launches no account owns. Fixture rows
+   *  leave it absent (their personas are not accounts). */
+  creatorHandle?: string | null;
   /** Where this pair trades. Sigma-launched rows are Solana or Robinhood
    *  (the two chains that run a Sigma curve); non-Sigma external pairs carry
    *  the vendor's chain — any of the six. */

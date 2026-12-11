@@ -41,6 +41,8 @@
 //   • The seeded generators survive ONLY behind the viewer's demo switch so
 //     demo surfaces keep reading as populated profiles. With it off they
 //     never run.
+//   • Follow is the real follow API (D10, 2026-12-11) — it used to be a
+//     local toggle that followed nobody. See Tv2ProfileHoverCard.
 //
 // The card is portalled to <body> with fixed positioning so the cue-card frame
 // / feed row can't clip it.
@@ -429,7 +431,16 @@ export function CreatorProfileHoverBubble({
             onClick={onActivate ? (e) => e.stopPropagation() : undefined}
           >
             <div className="relative">
-              <Tv2ProfileHoverCard p={profile} diamonds={diamondPoints} />
+              {/* Follow is REAL (D10): the shared card follows the handle
+                  through the follow API once it is a resolved username. Only
+                  a demo persona (switch on, no real profile behind the
+                  handle) keeps a local flip — a fixture handle may belong to
+                  a real stranger, so it never reaches the network. */}
+              <Tv2ProfileHoverCard
+                p={profile}
+                diamonds={diamondPoints}
+                followFixture={demo && !real}
+              />
               {loading && (
                 <>
                   {/* Indeterminate loading bar across the top of the card. The

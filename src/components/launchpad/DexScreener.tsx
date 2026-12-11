@@ -61,6 +61,7 @@ import {
   flashItemToast,
   standardItemActions,
 } from "./standardItemActions";
+import { useHostFollow } from "@/components/liveroom/host/useHostFollow";
 import { onCooldown, stamp } from "./CueCardAvatar";
 import {
   CreatorPfp,
@@ -610,11 +611,19 @@ function creatorProfile(handle: string): { name: string; bio: string } {
  *  the TOKEN CREATOR's profile, not the platform. */
 function SigmaProfileCard({
   launch,
+  creatorHandle,
+  open,
   holders,
   graduated,
   demo,
 }: {
   launch: FakeSigmaLaunch;
+  /** The creator's REAL Sigma username (DexRow.creatorHandle) — what Follow
+   *  follows. null: nobody to follow. Absent on fixture rows. */
+  creatorHandle?: string | null;
+  /** The card is showing: Follow reads the viewer's edge only then (the
+   *  popover is always mounted, one per row). */
+  open: boolean;
   /** Null when the source does not report holder counts — DexScreener does
    *  not. Renders an em dash rather than a 0 that would read as "nobody
    *  holds this" when the truth is "we do not know". */
@@ -624,9 +633,28 @@ function SigmaProfileCard({
    *  handle's own display form, and "—" where a count would be. */
   demo: boolean;
 }) {
-  const [following, setFollowing] = useState(false);
-  const { h1, h2 } = handleHues(launch.creator);
-  const profile = demo ? creatorProfile(launch.creator) : { name: displayFromHandle(launch.creator), bio: null };
+  // ── Follow (D10) ──────────────────────────────────────────────────
+  // It used to be `useState(false)` — "Following" with nobody followed. Now
+  // the follow API through useHostFollow: a real row follows its creator's
+  // username (read when the card opens, moved only by the server's answer,
+  // refusals in a toast); a fixture row keeps the hook's local flip and
+  // never reaches the network; a row with no account behind it shows no
+  // Follow at all.
+  const fixtureCard = creatorHandle === undefined;
+  const follow = useHostFollow({
+    handle: fixtureCard ? (demo ? launch.creator || null : null) : creatorHandle,
+    active: open,
+    demo: fixtureCard,
+  });
+  useEffect(() => {
+    if (follow.error) flashItemToast(follow.error);
+  }, [follow.error]);
+  const following = follow.following;
+  // A real row's shim carries no creator (`launch.creator` is ""), so the
+  // card names the account Follow follows; a fixture names its persona.
+  const shown = launch.creator || creatorHandle || "";
+  const { h1, h2 } = handleHues(shown);
+  const profile = demo ? creatorProfile(shown) : { name: displayFromHandle(shown), bio: null };
   const followers = demo ? seedNum(launch.mint + "cf", 2_400, 540_000) : null;
   const followingCount = demo ? seedNum(launch.mint + "cg", 40, 1_400) : null;
   return (
@@ -644,7 +672,7 @@ function SigmaProfileCard({
         {/* avatar + identity (creator name + @handle) */}
         <div className="relative -mt-7 flex items-end gap-2.5">
           <CreatorPfp
-            handle={launch.creator}
+            handle={shown}
             size={48}
             rounded="rounded-xl"
             className="ring-2 ring-ink-950"
@@ -654,8 +682,8 @@ function SigmaProfileCard({
               {profile.name}
             </div>
             <div className="flex items-center text-[11px] font-bold leading-tight text-sky-400">
-              <span className="truncate">@{launch.creator}</span>
-              <CreatorBadges handle={launch.creator} size={12} />
+              <span className="truncate">@{shown}</span>
+              <CreatorBadges handle={shown} size={12} />
             </div>
           </div>
         </div>
@@ -686,23 +714,34 @@ function SigmaProfileCard({
           <span className="truncate font-bold text-ink-200">{launch.name}</span>
           <span className="shrink-0 font-bold text-ink-500">${launch.ticker}</span>
         </div>
-        {/* Follow */}
-        <button
-          type="button"
-          aria-pressed={following}
-          onClick={(e) => {
-            e.stopPropagation();
-            setFollowing((v) => !v);
-          }}
-          className={cn(
-            "mt-2.5 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98]",
-            following
-              ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
-              : "bg-green-500 text-black shadow-[0_4px_14px_-4px_rgba(74,222,128,0.7)] hover:bg-green-400"
-          )}
-        >
-          {following ? "Following" : "Follow"}
-        </button>
+        {/* Follow — the real follow API; no button when there is nobody to
+            follow. Until the server answers it is a disabled spinner, never
+            a guessed "Follow". */}
+        {follow.toggle && (
+          <button
+            type="button"
+            aria-pressed={following === true}
+            aria-busy={following === null || follow.busy || undefined}
+            disabled={following === null || follow.busy}
+            onClick={(e) => {
+              e.stopPropagation();
+              follow.toggle?.();
+            }}
+            className={cn(
+              "mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98] disabled:opacity-70",
+              following === null
+                ? "bg-white/[0.06] text-ink-400 ring-1 ring-inset ring-white/10"
+                : following
+                  ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
+                  : "bg-green-500 text-black shadow-[0_4px_14px_-4px_rgba(74,222,128,0.7)] hover:bg-green-400"
+            )}
+          >
+            {(following === null || follow.busy) && (
+              <Loader2 size={12} className="animate-spin" />
+            )}
+            {following === null ? null : following ? "Following" : "Follow"}
+          </button>
+        )}
         {/* stats */}
         <div className="mt-3 grid grid-cols-2 gap-2 border-t border-ink-800 pt-3 text-[10.5px]">
           <div>
@@ -795,6 +834,8 @@ function RowIconGrid({
   // is hovered (never per row on load); the popover then says so instead.
   const [contractHovered, setContractHovered] = useState(false);
   const handedOver = useHandedOver(contractHovered && contract && row.isSigma ? launch.mint : null);
+  // The creator card's Follow reads the viewer's edge only once it is opened.
+  const [creatorHovered, setCreatorHovered] = useState(false);
   // The orthogonal badges ride the contract tile's popover — the grid has
   // one contract square by design (clean fixed shape), and these are not a
   // second destination, they are facts ABOUT the launch beside it.
@@ -1025,6 +1066,8 @@ function RowIconGrid({
         <span
           className="group/sigma relative inline-flex cursor-pointer"
           aria-label={`@${launch.creator} — token creator`}
+          onMouseEnter={() => setCreatorHovered(true)}
+          onFocus={() => setCreatorHovered(true)}
         >
           <CreatorPfp
             handle={launch.creator}
@@ -1038,6 +1081,8 @@ function RowIconGrid({
           <DexPopover className="right-0 top-[calc(100%+8px)]">
             <SigmaProfileCard
               launch={launch}
+              creatorHandle={row.creatorHandle}
+              open={creatorHovered}
               holders={row.holders}
               graduated={row.bucket === "graduated"}
               demo={demo}

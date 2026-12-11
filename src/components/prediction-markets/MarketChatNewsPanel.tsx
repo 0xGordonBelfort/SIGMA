@@ -22,6 +22,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Heart, MessageCircle, Repeat2, SendHorizontal } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { useRoomThread } from "@/lib/chat/useRoomThread";
+import type { ServerRoomMessage } from "@/lib/chat/serverSync";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 import {
   type LivePredictionCardData,
 } from "./LivePredictionCard";
@@ -167,7 +170,9 @@ export function MarketChatNewsPanel({ market }: MarketChatNewsPanelProps) {
       </div>
 
       {mode === "chat" ? (
-        <LiveChatBody market={market} />
+        // The market's comments room — the one the dock ticket's market chat
+        // (MarketChatAccess) reads and writes, so the two are one thread.
+        <LiveChatBody market={market} roomKey={`m-${market.id}`} />
       ) : (
         <div className="flex-1 min-h-0 overflow-y-auto p-3">
           <PredictionNewsFeed category={market.category} />
@@ -179,12 +184,76 @@ export function MarketChatNewsPanel({ market }: MarketChatNewsPanelProps) {
 
 /* ── Live chat body ─────────────────────────────────────────── */
 
+/** Server rows → the body's thread shape: replies nest one level under the
+ *  top-level row they answer (a reply to a reply joins its parent's thread,
+ *  as the local model did); like / repost flags carry over by id. */
+function threadFromRoom(
+  rows: ServerRoomMessage[],
+  viewer: string | null,
+  prev: ChatMessage[]
+): ChatMessage[] {
+  const flags = new Map<string, ChatMessage>();
+  const walk = (list: ChatMessage[]) =>
+    list.forEach((m) => {
+      flags.set(m.id, m);
+      walk(m.replies);
+    });
+  walk(prev);
+  const toMsg = (r: ServerRoomMessage): ChatMessage => {
+    const old = flags.get(r.id);
+    return {
+      id: r.id,
+      username: r.sender.handle,
+      avatarUrl: r.sender.avatarUrl,
+      text: r.body,
+      kind: viewer && r.sender.handle.toLowerCase() === viewer ? "you" : "comment",
+      tone: "neutral",
+      createdAt: Date.parse(r.createdAt) || Date.now(),
+      likes: old?.likes ?? 0,
+      reposts: old?.reposts ?? 0,
+      liked: old?.liked ?? false,
+      reposted: old?.reposted ?? false,
+      replies: [],
+    };
+  };
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const topOf = (r: ServerRoomMessage): string => {
+    let cur = r;
+    for (let i = 0; i < 8 && cur.replyToId && byId.has(cur.replyToId); i++) {
+      cur = byId.get(cur.replyToId)!;
+    }
+    return cur.id;
+  };
+  const top: ChatMessage[] = [];
+  const index = new Map<string, ChatMessage>();
+  for (const r of rows) {
+    const root = topOf(r);
+    if (root === r.id) {
+      const m = toMsg(r);
+      index.set(r.id, m);
+      top.push(m);
+    } else {
+      index.get(root)?.replies.push(toMsg(r));
+    }
+  }
+  return top;
+}
+
 export function LiveChatBody({
   market,
   hideEngagement = false,
   renderItemMenu,
+  roomKey = null,
 }: {
   market: LivePredictionCardData;
+  /** The REAL room this chat reads and writes (D10, founder 2026-12-11:
+   *  "wire everything now"): `m-<marketId>` for a prediction market, the
+   *  token's room for a token surface. The composer used to append to local
+   *  state only — a message nobody else saw, gone on reload
+   *  (sweep-dead-clicks-06). With a room and the viewer's demo switch off,
+   *  the thread is the server's and a send is a real post (refusals in a
+   *  toast); the demo switch keeps its seeded simulator. */
+  roomKey?: string | null;
   /** Suppress the bottom-anchored engagement row. Used by surfaces
    *  (e.g. TokenChatHoldersPanel) that render their own engagement
    *  footer at the wrapper level so it stays visible across every
@@ -265,6 +334,21 @@ export function LiveChatBody({
     setMessages(initial);
   }, [initial]);
 
+  // ── The real room ─────────────────────────────────────────────────
+  const serverMode = !!roomKey && !demo;
+  const thread = useRoomThread(serverMode ? roomKey : null);
+  useEffect(() => {
+    if (!serverMode) return;
+    // The room's messages, interleaved with the market's REAL bet rows
+    // (recentActivity — real with the switch off, see the seed above).
+    setMessages((prev) =>
+      [
+        ...initial.filter((m) => m.kind === "bet"),
+        ...threadFromRoom(thread.rows, thread.viewer, prev),
+      ].sort((a, b) => a.createdAt - b.createdAt)
+    );
+  }, [serverMode, thread.rows, thread.viewer, initial]);
+
   const [draft, setDraft] = useState("");
   const [replyTarget, setReplyTarget] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -331,6 +415,25 @@ export function LiveChatBody({
   function send() {
     const t = draft.trim();
     if (!t) return;
+    if (serverMode) {
+      if (thread.sending) return;
+      // A room this viewer cannot post in says why; nothing is shown as sent.
+      if (thread.status === "blocked" && thread.blocked) {
+        flashItemToast(thread.blocked);
+        return;
+      }
+      const replyTo = replyTarget;
+      void thread.send(t, replyTo).then((r) => {
+        if (!r.ok) {
+          flashItemToast(r.message);
+          return;
+        }
+        stickToBottomRef.current = true;
+        setDraft("");
+        setReplyTarget(null);
+      });
+      return;
+    }
     const newMsg: ChatMessage = {
       id: `you-${Date.now()}`,
       username: "you",
@@ -453,7 +556,7 @@ export function LiveChatBody({
           <button
             type="submit"
             aria-label="Send message"
-            disabled={!draft.trim()}
+            disabled={!draft.trim() || (serverMode && thread.sending)}
             className={cn(
               "h-9 w-9 rounded-full inline-flex items-center justify-center transition border",
               draft.trim()

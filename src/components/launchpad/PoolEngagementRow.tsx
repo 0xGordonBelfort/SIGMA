@@ -162,10 +162,14 @@ export function PoolEngagementRow({
  *  overlay stubs there too). */
 export function PoolItemMenu({
   poolId,
+  mint,
   label,
   buildRepost,
 }: {
   poolId: string;
+  /** The pool's TOKEN mint — what a real post quotes (POST /api/posts
+   *  quotedLaunchMint), so the feed card is the token's own Q-card. */
+  mint: string;
   /** Describes the pool for a11y, e.g. "$BONK-SOL pool". */
   label: string;
   buildRepost: (kind: "repost" | "quote", note?: string) => RepostPayload;
@@ -182,26 +186,110 @@ export function PoolItemMenu({
     null
   );
 
-  const doPost = () => {
-    // Round 37: with the row's ⇄ toggle gone, Post is the ONLY repost
-    // affordance — so it toggles: already posted → undo.
-    if (reposted) {
-      const id = clearRepost(poolId);
-      if (id) removeLiquidityRepost(id);
-      flashItemToast("Repost removed");
-      return;
+  // ── Post / Quote Post (D10) ─────────────────────────────────────────
+  // These said "Posted to the feed" after writing a localStorage record
+  // nothing in the feed reads (sweep-dead-clicks-07). A REAL pool now posts
+  // for real: POST /api/posts quoting the pool's token (quotedLaunchMint — the
+  // token's Q-card, the same card the board rows' Post creates), with the
+  // pool named in the body, and only a created post says so. The created
+  // post's id is what the undo removes (the post route's DELETE). Demo pools
+  // (fixtures, switch on) keep the local record — their mints are not
+  // launches and the feed could never quote them.
+  const [postBusy, setPostBusy] = useState(false);
+  const p0 = buildRepost("repost");
+  const poolName = `$${p0.ticker}-${p0.quote}`;
+
+  const postReal = async (body: string): Promise<boolean> => {
+    try {
+      const res = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ body, media: [], quotedLaunchMint: mint }),
+      });
+      if (!res.ok) {
+        const code = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error;
+        flashItemToast(
+          res.status === 401
+            ? "Sign in to post."
+            : code === "LAUNCH_NOT_FOUND"
+              ? "Only Sigma launches can be posted."
+              : "Couldn't post — try again."
+        );
+        return false;
+      }
+      const data = (await res.json().catch(() => null)) as { post?: { id?: unknown } } | null;
+      const id = typeof data?.post?.id === "string" ? data.post.id : null;
+      // The id is remembered on this device so Post can undo it.
+      if (id) setRepost(poolId, id);
+      flashItemToast("Posted to the feed");
+      return true;
+    } catch {
+      flashItemToast("Couldn't post — check your connection.");
+      return false;
     }
-    const id = addLiquidityRepost(buildRepost("repost"));
-    if (setRepost(poolId, id)) flashItemToast("Posted to the feed");
   };
 
-  const submitQuote = () => {
-    if (!reposted) {
-      const id = addLiquidityRepost(buildRepost("quote", quoteText));
-      setRepost(poolId, id);
+  const doPost = async () => {
+    // Round 37: with the row's ⇄ toggle gone, Post is the ONLY repost
+    // affordance — so it toggles: already posted → undo.
+    if (demo) {
+      if (reposted) {
+        const id = clearRepost(poolId);
+        if (id) removeLiquidityRepost(id);
+        flashItemToast("Repost removed");
+        return;
+      }
+      const id = addLiquidityRepost(buildRepost("repost"));
+      if (setRepost(poolId, id)) flashItemToast("Posted to the feed");
+      return;
     }
-    setQuoteOpen(false);
-    setQuoteText("");
+    if (postBusy) return;
+    setPostBusy(true);
+    try {
+      if (reposted) {
+        const id = clearRepost(poolId);
+        // A demo-era local record has no server post behind it.
+        if (!id || id.startsWith("lqr_")) {
+          flashItemToast("Repost removed");
+          return;
+        }
+        const res = await fetch(`/api/posts/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+        }).catch(() => null);
+        if (res && (res.ok || res.status === 404)) {
+          flashItemToast("Repost removed");
+        } else {
+          // Not removed: remember it again so the next tap can retry.
+          setRepost(poolId, id);
+          flashItemToast("Couldn't remove the post — try again.");
+        }
+        return;
+      }
+      await postReal(`${poolName} pool`);
+    } finally {
+      setPostBusy(false);
+    }
+  };
+
+  const submitQuote = async () => {
+    if (demo) {
+      if (!reposted) {
+        const id = addLiquidityRepost(buildRepost("quote", quoteText));
+        setRepost(poolId, id);
+      }
+      setQuoteOpen(false);
+      setQuoteText("");
+      return;
+    }
+    if (postBusy) return;
+    setPostBusy(true);
+    const note = buildRepost("quote", quoteText).note ?? `${poolName} pool`;
+    const ok = await postReal(note);
+    setPostBusy(false);
+    if (ok) {
+      setQuoteOpen(false);
+      setQuoteText("");
+    }
   };
 
   const doReact = () => {
@@ -227,7 +315,7 @@ export function PoolItemMenu({
       <ItemActionsMenu
         label={label}
         actions={standardItemActions({
-          onPost: doPost,
+          onPost: () => void doPost(),
           onQuotePost: () => setQuoteOpen(true),
           onSendDM: () => flashItemToast("Send via DM — coming to pools"),
           onPinLiveRoom: () =>
@@ -283,7 +371,8 @@ export function PoolItemMenu({
                 </button>
                 <button
                   type="button"
-                  onClick={submitQuote}
+                  onClick={() => void submitQuote()}
+                  disabled={postBusy}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#22c55e] px-4 py-2 text-[13px] font-extrabold text-white transition hover:bg-[#4ade80] active:scale-95"
                 >
                   <Quote size={14} /> Quote Post

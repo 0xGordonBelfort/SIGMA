@@ -4442,6 +4442,8 @@ export function NewLiveRoomPreview({
               onToggleMute={toggleMute}
               onRemoveFromStage={removeFromStage}
               onSendMessage={moderationLive ? roomChat.send : undefined}
+              // A real space's Stage Chat talks to the real Max stage route.
+              stageStreamId={moderationLive && roomId ? roomId : null}
               onKick={kickFromRoom}
               onBan={banFromRoom}
               // Ban is creator-only on the server (moderation route's

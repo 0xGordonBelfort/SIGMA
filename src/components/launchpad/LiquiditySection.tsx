@@ -1203,6 +1203,7 @@ function PoolsTable({
                     replaces the repost mini-menu. */}
                 <PoolItemMenu
                   poolId={p.id}
+                  mint={p.mint}
                   label={`$${p.ticker}-${p.quote} pool`}
                   buildRepost={(kind, note) => poolRepostPayload(p, kind, note)}
                 />
@@ -1351,6 +1352,7 @@ function PoolCueCard({
         </GreenButton>
         <PoolItemMenu
           poolId={pool.id}
+          mint={pool.mint}
           label={`$${pool.ticker}-${pool.quote} pool`}
           buildRepost={(kind, note) => poolRepostPayload(pool, kind, note)}
         />

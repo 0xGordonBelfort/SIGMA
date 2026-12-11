@@ -80,6 +80,7 @@ import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
 import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
 import { postCallout } from "@/lib/launchpad/postCallout";
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { useHostFollow } from "@/components/liveroom/host/useHostFollow";
 import { useTokenQuote } from "@/components/launchpad/useTokenQuote";
 import {
   useShareDM,
@@ -131,6 +132,7 @@ import {
   Crosshair,
   Heart,
   Info,
+  Loader2,
   Megaphone,
   MonitorPlay,
   MoreVertical,
@@ -335,33 +337,100 @@ export interface Tv2Profile {
 // seeded follower counts for holder rows. Holder profiles are now built from the
 // real resolved identity, with "—" where nothing backs a value.)
 
-/** Green Follow / Following toggle (matches the app pill). Uncontrolled by
- *  default (local demo state); a host surface with its own follow state —
- *  the Quick Trade board rows (round 26) — passes `follow` to drive it. */
+/** The follow state a host surface hands FollowToggle when it drives the
+ *  button itself (the Quick Trade board rows, the DEX screener card).
+ *  `following` null = the server has not answered yet. */
+export type Tv2FollowControl = {
+  following: boolean | null;
+  busy?: boolean;
+  onToggle: (e: React.MouseEvent) => void;
+};
+
+/** Green Follow / Following toggle (matches the app pill).
+ *
+ *  ⚠️ NO LOCAL FLIP (D10, founder 2026-12-11: "wire everything now"). With no
+ *  `follow` prop this used to be `useState(false)`: a tap showed "Following"
+ *  and nobody was followed — on the token page's creator card, its holder
+ *  modal and every cue-card creator bubble. It now follows for real through
+ *  useHostFollow (the room's Host Info hook): the viewer's edge is read when
+ *  the button mounts, a tap POSTs / DELETEs /api/users/<handle>/follow, and
+ *  only the server's answer moves it; a refusal is said in a toast.
+ *  `handle` must be a REAL Sigma username. No handle, the viewer's own card,
+ *  or a handle that is no account → no button (nothing to follow). `fixture`
+ *  (demo personas only) keeps the hook's local flip — a fixture handle may
+ *  belong to a real stranger, so it never reaches the network. A host surface
+ *  with its own follow state passes `follow` to drive the button. */
 function FollowToggle({
   className,
   follow,
+  handle,
+  fixture = false,
 }: {
   className?: string;
-  follow?: { following: boolean; onToggle: (e: React.MouseEvent) => void };
+  /** Host-driven state; `null` = the host has nothing to follow (render no
+   *  button, and read nothing). */
+  follow?: Tv2FollowControl | null;
+  handle?: string | null;
+  fixture?: boolean;
 }) {
-  const [localFollowing, setLocalFollowing] = useState(false);
-  const following = follow ? follow.following : localFollowing;
+  const own = useHostFollow({
+    handle: follow !== undefined ? null : handle ?? null,
+    active: true,
+    demo: fixture,
+  });
+  // A refusal (blocked, private, rate-limited, signed out) or a network
+  // failure — said once, in the app's toast, never as a caption.
+  useEffect(() => {
+    if (own.error) flashItemToast(own.error);
+  }, [own.error]);
+  const control: Tv2FollowControl | null = follow
+    ? follow
+    : own.toggle
+      ? {
+          following: own.following,
+          busy: own.busy,
+          onToggle: (e) => {
+            e.stopPropagation();
+            own.toggle?.();
+          },
+        }
+      : null;
+  if (!control) return null;
+  if (control.following === null) {
+    // Until the server says whether the viewer already follows: a disabled
+    // spinner, never a guessed "Follow" (HostInfoModal's loading state).
+    return (
+      <button
+        type="button"
+        disabled
+        aria-busy
+        aria-label="Loading follow status"
+        className={cx(
+          "inline-flex h-9 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-[#8b938b]",
+          className
+        )}
+      >
+        <Loader2 size={14} className="animate-spin" />
+      </button>
+    );
+  }
+  const following = control.following;
   return (
     <button
       type="button"
       aria-pressed={following}
-      onClick={(e) =>
-        follow ? follow.onToggle(e) : setLocalFollowing((f) => !f)
-      }
+      aria-busy={control.busy || undefined}
+      disabled={control.busy}
+      onClick={(e) => control.onToggle(e)}
       className={cx(
-        "h-9 rounded-lg text-[12.5px] font-bold transition",
+        "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg text-[12.5px] font-bold transition disabled:opacity-70",
         following
           ? "border border-[#232723] bg-[#161916] text-white hover:border-white/20"
           : "bg-green-500 text-black hover:bg-green-400",
         className
       )}
     >
+      {control.busy && <Loader2 size={13} className="animate-spin" />}
       {following ? "Following" : "Follow"}
     </button>
   );
@@ -509,15 +578,22 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
  *  surfaces' own hover triggers (the Quick Trade board rows swap their old
  *  dev popover content for this exact component). Pure presentation: banner
  *  header + framed avatar + name/@handle/badges + counts + wallet chip +
- *  Follow. `follow` lets the host drive the toggle with its own state. */
+ *  Follow. `follow` lets the host drive the toggle with its own state;
+ *  without it the card follows `p.handle` for real (FollowToggle) whenever
+ *  the handle is a resolved Sigma username. */
 export function Tv2ProfileHoverCard({
   p,
   follow,
+  followFixture = false,
   diamonds,
   className,
 }: {
   p: Tv2Profile;
-  follow?: { following: boolean; onToggle: (e: React.MouseEvent) => void };
+  /** Host-driven follow state; `null` = no Follow on this card. */
+  follow?: Tv2FollowControl | null;
+  /** The profile is demo furniture (a fixture persona): Follow flips locally
+   *  and never reaches the network. */
+  followFixture?: boolean;
   /** Optional Diamond Points row (◆ N) shown above the Follow button. Omitted
    *  on the token-page creator hover; the cue-card creator hover passes it. */
   diamonds?: number;
@@ -542,7 +618,12 @@ export function Tv2ProfileHoverCard({
             <span className="text-[#8b938b]">Diamond Points</span>
           </div>
         )}
-        <FollowToggle className="w-full" follow={follow} />
+        <FollowToggle
+          className="w-full"
+          follow={follow}
+          handle={p.handleIsResolved === false ? null : p.handle}
+          fixture={followFixture}
+        />
       </div>
     </div>
   );
@@ -2968,7 +3049,9 @@ function HolderModal({
               View wallet
             </button>
           )}
-          <FollowToggle />
+          {/* A holder with a Sigma account is followed for real; a bare
+              wallet has nobody to follow, so no button. */}
+          <FollowToggle handle={holder.handle} />
         </div>
       </div>
     </div>,

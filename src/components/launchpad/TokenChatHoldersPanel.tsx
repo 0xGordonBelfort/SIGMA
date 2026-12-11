@@ -22,6 +22,7 @@ import {
 } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import { tokenChatRoomKey } from "@/lib/chat/useRoomThread";
 import { CalloutsList } from "./CalloutsList";
 import { RepostEntryMenu } from "./RepostEntryMenu";
 import { ItemActionsMenu } from "./ItemActionsMenu";
@@ -149,6 +150,9 @@ export function TokenChatHoldersPanel({
 
       {mode === "chat" ? (
         <LiveChatBody
+          // The token's REAL chat room (D10) — the dock ticket's and
+          // /c/[mint]'s thread, not a local-only composer.
+          roomKey={tokenChatRoomKey(launch.mint, launch.kind === "max")}
           market={market}
           hideEngagement
           renderItemMenu={(msg) => {

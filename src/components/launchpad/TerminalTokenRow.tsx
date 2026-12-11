@@ -109,7 +109,8 @@ import { getTerminalEntryByMint, type TerminalEntry } from "./terminalData";
 // of the old bespoke dev card. Benign import cycle: TradeViewV2 already
 // imports CreatorBadges from this file; both bindings are render-time
 // function references, never touched at module-eval time.
-import { Tv2ProfileHoverCard } from "./tradeViewV2/TradeViewV2";
+import { Tv2ProfileHoverCard, type Tv2FollowControl } from "./tradeViewV2/TradeViewV2";
+import { useHostFollow } from "@/components/liveroom/host/useHostFollow";
 import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
 import {
   useCommunityMembership,
@@ -558,8 +559,9 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
     ? contractAddress(launch.mint)
     : launch.mint;
   const [menuOpen, setMenuOpen] = useState(false);
-  const [isFollowing, setIsFollowing] = useState(false);
-  const [followBusy, setFollowBusy] = useState(false);
+  // The creator card's open state: its Follow reads the viewer's edge only
+  // once the card is opened (a board mounts ~30 always-mounted cards).
+  const [devCardOpen, setDevCardOpen] = useState(false);
   const router = useRouter();
   // A REAL row came through the live board mapper (riskUnmeasured) or the
   // real-launch entry builder with the switch off (unindexed). Anything else
@@ -781,34 +783,43 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
     toggleFavoriteMint(launch.mint);
   };
 
-  // ── Creator Follow ───────────────────────────────────────────────
-  // Live-sourced entries carry a real Sigma username (creator.handle from
-  // the social graph), so the toggle hits the real follow API with the
-  // same optimistic flip-then-revert ProfileHeader uses. Mock handles —
-  // and DB rows whose `creator` is only a wallet string — have no User
-  // row behind them, so those keep the local-only toggle.
-  const onFollowToggle = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    // The mock data source only serves fixtures to a switch-on viewer
-    // (useTerminalColumns' `!isLiveTerminal && demo`); anyone else is on
-    // the live board, whose handles are real.
-    if ((!isLiveTerminal && demo) || isMockEntry) {
-      setIsFollowing((v) => !v);
-      return;
-    }
-    if (followBusy) return;
-    const next = !isFollowing;
-    setIsFollowing(next);
-    setFollowBusy(true);
-    void fetch(`/api/users/${encodeURIComponent(launch.creator)}/follow`, {
-      method: next ? "POST" : "DELETE",
-    })
-      .then((res) => {
-        if (!res.ok) throw new Error(`follow ${res.status}`);
-      })
-      .catch(() => setIsFollowing(!next))
-      .finally(() => setFollowBusy(false));
-  };
+  // ── Creator Follow (D10) ─────────────────────────────────────────
+  // The real follow API through useHostFollow — the hook the room's Host
+  // Info and every profile card now share. It used to be an optimistic flip:
+  // the card always opened at "Follow" (even over an existing follow), and a
+  // refused write reverted with no word (launchpad-board-14). Now the edge is
+  // read when the card opens, a tap moves the button only on the server's
+  // answer, and a refusal is said in a toast.
+  // Followable = a real username: the board sends the creator's username,
+  // else their wallet (devWalletAddress), else "unknown" — neither fallback
+  // is an account, and a user who happens to be NAMED "unknown" is a
+  // stranger. Fixture rows (the mock source, served only to a switch-on
+  // viewer) keep the hook's local flip and never reach the network.
+  const followFixture = (!isLiveTerminal && demo) || isMockEntry;
+  const followHandle =
+    launch.creator &&
+    launch.creator !== "unknown" &&
+    launch.creator !== entry.devWalletAddress
+      ? launch.creator
+      : null;
+  const creatorFollow = useHostFollow({
+    handle: followHandle,
+    active: devCardOpen,
+    demo: followFixture,
+  });
+  useEffect(() => {
+    if (creatorFollow.error) flashItemToast(creatorFollow.error);
+  }, [creatorFollow.error]);
+  const creatorFollowControl: Tv2FollowControl | null = creatorFollow.toggle
+    ? {
+        following: creatorFollow.following,
+        busy: creatorFollow.busy,
+        onToggle: (e) => {
+          e.stopPropagation();
+          creatorFollow.toggle?.();
+        },
+      }
+    : null;
 
   // Round 16 (user): the corner shows ONE launch-contract icon — which
   // smart contract the token launched on — instead of the old every-flag
@@ -1374,7 +1385,11 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
 
           {/* Tier 2 — creator + age + 24h move + feature glyphs */}
           <div className="flex items-center gap-1.5 text-[11px] leading-none">
-            <span className="group/dev relative shrink-0 inline-flex items-center gap-1.5">
+            <span
+              className="group/dev relative shrink-0 inline-flex items-center gap-1.5"
+              onMouseEnter={() => setDevCardOpen(true)}
+              onFocus={() => setDevCardOpen(true)}
+            >
               <span ref={creatorRef} className="inline-flex">
                 <CreatorPfp handle={launch.creator} size={16} />
               </span>
@@ -1431,7 +1446,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                     wallet: entry.devWallet,
                     badges: hoverBadges,
                   }}
-                  follow={{ following: isFollowing, onToggle: onFollowToggle }}
+                  follow={creatorFollowControl}
                 />
               </Popover>
             </span>

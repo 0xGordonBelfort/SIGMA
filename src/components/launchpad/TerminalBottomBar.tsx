@@ -43,6 +43,7 @@ import {
   Newspaper,
   PictureInPicture2,
   PieChart,
+  Loader2,
   Plus,
   Quote,
   Repeat2,
@@ -83,6 +84,15 @@ import { Avatar } from "@/components/ui/Avatar";
 import { useRouter } from "next/navigation";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { usePerpsTicker } from "@/components/nav/perpsTicker";
+import {
+  createAlert,
+  deleteAlert,
+  updateAlert,
+  useAlerts,
+} from "@/components/alerts/useAlerts";
+import { formatAlertCondition } from "@/lib/alerts/format";
+import { flashItemToast } from "./standardItemActions";
+import { parseAlertCondition, resolveAlertSubject } from "./alertDrawerInput";
 
 type DrawerKey = "watchlist" | "wallets" | "pnl" | "alerts" | "feed" | "news";
 
@@ -2448,121 +2458,118 @@ function PnlStat({
 
 /* ── Alerts ──────────────────────────────────────────────────────── */
 
-// localStorage-backed price alerts — the drawer used to render a fixed
-// fixture list ("GIGA crossed $2M…") as if it were the user's own alerts,
-// with a dead "+ New" button. Storage grammar mirrors useLocalFavorites
-// (read/write + in-tab sync event + cross-tab "storage" listener), keyed
-// "sigma:price-alerts". Nothing evaluates these yet — creating one only
-// stores it — so the drawer says so instead of inventing notifications.
-interface PriceAlert {
-  id: string;
-  ticker: string;
-  cond: string;
-  armed: boolean;
-}
-const ALERTS_STORAGE_KEY = "sigma:price-alerts";
-const ALERTS_SYNC_EVENT = "sigma:price-alerts:sync";
-const MAX_ALERTS = 50;
+// THE APP'S ALERT ENGINE (D10, founder 2026-12-11: "wire everything now").
+// This drawer kept its own localStorage list ("sigma:price-alerts") that
+// nothing evaluated, and showed every row "Armed" (launchpad-board-11). It is
+// now one more view of the ONE alert store (src/lib/alerts.ts): the list is
+// the viewer's real alerts (useAlerts → GET /api/alerts), "+ New" arms through
+// POST /api/alerts, Armed / Paused is PATCH, delete is DELETE, and "Recent"
+// is the alerts that actually fired. Alerts armed here are swept every five
+// minutes, write a PRICE_ALERT notification when they trip, and appear in
+// every other alert bell and Alerts panel. The old localStorage rows were
+// never evaluated, so there is nothing to migrate (alerts.ts says the same).
+// The form keeps its two text fields; alertDrawerInput reads them into the
+// engine's subject / metric / direction / threshold and refuses (in a toast)
+// whatever it cannot read.
 
-function readPriceAlerts(): PriceAlert[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(ALERTS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    // Defensive: enforce shape + length cap on read so a tampered
-    // localStorage value can't blow up the drawer.
-    return parsed
-      .filter(
-        (x): x is PriceAlert =>
-          !!x &&
-          typeof x === "object" &&
-          typeof (x as PriceAlert).id === "string" &&
-          typeof (x as PriceAlert).ticker === "string" &&
-          typeof (x as PriceAlert).cond === "string" &&
-          typeof (x as PriceAlert).armed === "boolean"
-      )
-      .slice(0, MAX_ALERTS);
-  } catch {
-    return [];
-  }
-}
-
-function writePriceAlerts(alerts: PriceAlert[]): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(
-      ALERTS_STORAGE_KEY,
-      JSON.stringify(alerts.slice(0, MAX_ALERTS))
-    );
-    // Microtask, not synchronous — same reasoning as useLocalFavorites'
-    // sync event (never setState other mounts mid-click-handler).
-    queueMicrotask(() =>
-      window.dispatchEvent(new CustomEvent(ALERTS_SYNC_EVENT))
-    );
-  } catch {
-    /* quota / private mode — alerts just don't persist */
-  }
-}
-
-function usePriceAlerts() {
-  const [alerts, setAlerts] = useState<PriceAlert[]>(() => readPriceAlerts());
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const refresh = () => setAlerts(readPriceAlerts());
-    window.addEventListener("storage", refresh);
-    window.addEventListener(ALERTS_SYNC_EVENT, refresh);
-    return () => {
-      window.removeEventListener("storage", refresh);
-      window.removeEventListener(ALERTS_SYNC_EVENT, refresh);
-    };
-  }, []);
-  const add = (ticker: string, cond: string) =>
-    setAlerts((prev) => {
-      const next = [
-        {
-          id: `pa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          ticker,
-          cond,
-          armed: true,
-        },
-        ...prev,
-      ].slice(0, MAX_ALERTS);
-      writePriceAlerts(next);
-      return next;
-    });
-  const toggleArmed = (id: string) =>
-    setAlerts((prev) => {
-      const next = prev.map((a) =>
-        a.id === id ? { ...a, armed: !a.armed } : a
-      );
-      writePriceAlerts(next);
-      return next;
-    });
-  const remove = (id: string) =>
-    setAlerts((prev) => {
-      const next = prev.filter((a) => a.id !== id);
-      writePriceAlerts(next);
-      return next;
-    });
-  return { alerts, add, toggleArmed, remove };
+function fmtFiredAgo(iso: string | null): string {
+  if (!iso) return "";
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "";
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
 }
 
 function AlertsDrawer() {
-  const { alerts, add, toggleArmed, remove } = usePriceAlerts();
+  const { alerts, unauthorized } = useAlerts();
   const [creating, setCreating] = useState(false);
   const [ticker, setTicker] = useState("");
   const [cond, setCond] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [rowBusy, setRowBusy] = useState<string | null>(null);
 
-  const submit = () => {
-    const t = ticker.trim().replace(/^\$/, "").toUpperCase();
-    const c = cond.trim();
-    if (!t || !c) return;
-    add(t, c);
-    setTicker("");
-    setCond("");
-    setCreating(false);
+  // The working list: what is watching (or paused). Tripped alerts live in
+  // Recent below — a one-shot TRIGGERED alert is no longer watching.
+  const watching = alerts.filter((a) => a.status !== "TRIGGERED");
+  const fired = alerts
+    .filter((a) => a.triggeredAt !== null)
+    .sort((a, b) => (b.triggeredAt ?? "").localeCompare(a.triggeredAt ?? ""))
+    .slice(0, 6);
+
+  const submit = async () => {
+    if (busy) return;
+    if (unauthorized) {
+      flashItemToast("Sign in to set alerts.");
+      return;
+    }
+    const parsed = parseAlertCondition(cond);
+    if (!parsed) {
+      flashItemToast("Couldn't read that condition — try ≥ $3.50, mc ≤ 2M or ≥ 20%.");
+      return;
+    }
+    if (parsed.metric !== "CHANGE_24H" && parsed.threshold <= 0) {
+      flashItemToast("Enter a number greater than zero.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const resolved = await resolveAlertSubject(ticker);
+      if (!resolved.ok) {
+        flashItemToast(resolved.message);
+        return;
+      }
+      const { subject } = resolved;
+      // A condition with no ≥ / ≤ reads as "when it gets there": above the
+      // current figure if it is higher, below if lower. With no current
+      // figure to compare, ask for the direction rather than guess it.
+      let direction = parsed.direction;
+      if (!direction) {
+        const now =
+          parsed.metric === "PRICE"
+            ? subject.priceUsd
+            : parsed.metric === "MARKET_CAP"
+              ? subject.marketCapUsd
+              : subject.change24hPct;
+        if (now == null) {
+          flashItemToast("Add ≥ or ≤ to the condition.");
+          return;
+        }
+        direction = parsed.threshold >= now ? "ABOVE" : "BELOW";
+      }
+      const id = await createAlert({
+        subjectId: subject.subjectId,
+        subjectLabel: subject.label,
+        metric: parsed.metric,
+        direction,
+        threshold: parsed.threshold,
+      });
+      if (!id) {
+        flashItemToast(`Couldn't save that alert on ${subject.label}.`);
+        return;
+      }
+      setTicker("");
+      setCond("");
+      setCreating(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleArmed = async (id: string, armed: boolean) => {
+    setRowBusy(id);
+    const ok = await updateAlert(id, { status: armed ? "DISABLED" : "ARMED" });
+    setRowBusy(null);
+    if (!ok) flashItemToast("Couldn't update that alert. Try again.");
+  };
+
+  const remove = async (id: string) => {
+    setRowBusy(id);
+    const ok = await deleteAlert(id);
+    setRowBusy(null);
+    if (!ok) flashItemToast("Couldn't delete that alert. Try again.");
   };
 
   return (
@@ -2584,7 +2591,7 @@ function AlertsDrawer() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              submit();
+              void submit();
             }}
             className="mb-1.5 space-y-1.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2"
           >
@@ -2615,19 +2622,20 @@ function AlertsDrawer() {
             </div>
             <button
               type="submit"
-              disabled={!ticker.trim() || !cond.trim()}
+              disabled={!ticker.trim() || !cond.trim() || busy}
+              aria-busy={busy || undefined}
               className={cn(
                 "flex h-8 w-full items-center justify-center gap-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider transition",
-                ticker.trim() && cond.trim()
+                ticker.trim() && cond.trim() && !busy
                   ? "bg-green-500 text-black hover:bg-green-400"
                   : "cursor-not-allowed bg-ink-800 text-ink-500"
               )}
             >
-              <BellRing size={12} /> Add alert
+              {busy ? <Loader2 size={12} className="animate-spin" /> : <BellRing size={12} />} Add alert
             </button>
           </form>
         )}
-        {alerts.length === 0 ? (
+        {watching.length === 0 ? (
           !creating && (
             <div className="rounded-lg border border-dashed border-white/10 px-3 py-8 text-center">
               <BellRing className="mx-auto mb-2 text-green-400/70" size={20} />
@@ -2639,50 +2647,68 @@ function AlertsDrawer() {
           )
         ) : (
           <div className="space-y-1">
-            {alerts.map((a) => (
-              <div key={a.id} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
-                  <BellRing size={13} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <span className="text-[12px] font-extrabold text-white">${a.ticker}</span>
-                  <div className="text-[10px] text-ink-500">{a.cond}</div>
+            {watching.map((a) => {
+              const armed = a.status === "ARMED";
+              return (
+                <div key={a.id} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
+                    <BellRing size={13} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <span className="text-[12px] font-extrabold text-white">{a.subjectLabel}</span>
+                    <div className="text-[10px] text-ink-500">{formatAlertCondition(a)}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void toggleArmed(a.id, armed)}
+                    disabled={rowBusy === a.id}
+                    aria-pressed={armed}
+                    title={armed ? "Pause alert" : "Arm alert"}
+                    className={cn("shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold transition disabled:opacity-60", armed ? "bg-green-500/15 text-green-300" : "bg-white/[0.06] text-ink-400")}
+                  >
+                    {armed ? "Armed" : "Paused"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void remove(a.id)}
+                    disabled={rowBusy === a.id}
+                    aria-label={`Delete alert for ${a.subjectLabel}`}
+                    title="Delete alert"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white disabled:opacity-60"
+                  >
+                    <Trash2 size={13} />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => toggleArmed(a.id)}
-                  aria-pressed={a.armed}
-                  title={a.armed ? "Pause alert" : "Arm alert"}
-                  className={cn("shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold transition", a.armed ? "bg-green-500/15 text-green-300" : "bg-white/[0.06] text-ink-400")}
-                >
-                  {a.armed ? "Armed" : "Paused"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => remove(a.id)}
-                  aria-label={`Delete alert for $${a.ticker}`}
-                  title="Delete alert"
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white"
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
       <div>
         <div className="mb-1.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">Recent</div>
-        {/* Honest empty state — there's no alert-evaluation engine yet, so
-            nothing can trigger. No invented notifications. */}
-        <div className="rounded-lg border border-dashed border-white/10 px-3 py-6 text-center">
-          <Bell className="mx-auto mb-2 text-ink-500" size={18} />
-          <div className="text-[12px] font-bold text-ink-300">No alert activity yet</div>
-          <div className="mt-1 text-[11px] text-ink-500">
-            Saved alerts don&apos;t fire notifications yet — that engine is
-            still being built.
+        {fired.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-white/10 px-3 py-6 text-center">
+            <Bell className="mx-auto mb-2 text-ink-500" size={18} />
+            <div className="text-[12px] font-bold text-ink-300">No alert activity yet</div>
           </div>
-        </div>
+        ) : (
+          <div className="space-y-1">
+            {fired.map((a) => (
+              <div key={`fired-${a.id}`} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/[0.06] text-ink-300 ring-1 ring-inset ring-white/10">
+                  <Bell size={13} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <span className="text-[12px] font-extrabold text-white">{a.subjectLabel}</span>
+                  <div className="text-[10px] text-ink-500">{formatAlertCondition(a)}</div>
+                </div>
+                <span className="shrink-0 text-[10px] tabular-nums text-ink-500">
+                  {fmtFiredAgo(a.triggeredAt)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

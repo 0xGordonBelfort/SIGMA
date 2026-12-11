@@ -8,6 +8,8 @@
 // follow the viewer's demo switch (useDemoMode); with it off the room starts
 // empty and only lines sent here appear.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { tokenChatRoomKey, useRoomThread } from "@/lib/chat/useRoomThread";
+import { flashItemToast } from "./standardItemActions";
 import {
   lazy,
   memo,
@@ -367,6 +369,29 @@ export function KickStyleChatBody({
     return () => window.clearInterval(id);
   }, [launchMint, hostUsername, hostAvatarUrl, demo]);
 
+  // ── The real room (D10, founder 2026-12-11) ─────────────────────────
+  // The composer appended "you" to local state and nothing else
+  // (sweep-dead-clicks-06). With the viewer's demo switch off this is now
+  // the token's REAL chat — the same room the dock ticket and /c/[mint] use
+  // (tokenChatRoomKey), shared with this modal's Live Chat view — and a send
+  // is a real post; a refusal (join first, gated, chat off) says so.
+  const serverMode = !demo;
+  const thread = useRoomThread(serverMode ? tokenChatRoomKey(launchMint) : null);
+  useEffect(() => {
+    if (!serverMode) return;
+    setMessages(
+      thread.rows.slice(-BACKLOG_CAP).map((r) => ({
+        id: r.id,
+        username: r.sender.handle,
+        text: r.body,
+        color: colorForUsername(r.sender.handle, hostUsername),
+        avatarUrl:
+          r.sender.avatarUrl ??
+          avatarForFastChat(r.sender.handle, hostUsername, hostAvatarUrl, demo),
+      }))
+    );
+  }, [serverMode, thread.rows, hostUsername, hostAvatarUrl, demo, BACKLOG_CAP]);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Auto-scroll to bottom on every new message (Kick / Twitch UX —
   // always pinned to the latest unless the user has scrolled up).
@@ -395,6 +420,18 @@ export function KickStyleChatBody({
   function send() {
     const t = draft.trim();
     if (!t) return;
+    if (serverMode) {
+      if (thread.sending) return;
+      if (thread.status === "blocked" && thread.blocked) {
+        flashItemToast(thread.blocked);
+        return;
+      }
+      void thread.send(t).then((r) => {
+        if (r.ok) setDraft("");
+        else flashItemToast(r.message);
+      });
+      return;
+    }
     setMessages((prev) => [
       ...prev,
       {

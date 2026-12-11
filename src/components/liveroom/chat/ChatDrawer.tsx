@@ -225,6 +225,7 @@ export function ChatDrawer({
   onBan,
   canBan = false,
   onSendMessage,
+  stageStreamId = null,
   fastChatOn = false,
   onToggleFastChat,
 }: {
@@ -267,6 +268,10 @@ export function ChatDrawer({
   /** REAL chat send (useRoomChat). Omitted in demo spaces → the composer
    *  keeps its local-only append. See LiveChatTab's note. */
   onSendMessage?: (body: string) => void | Promise<void>;
+  /** The REAL stream behind this room (D10). Set, the host's Stage Chat
+   *  posts to /api/streams/[id]/max-stage-chat and shows Max's real reply;
+   *  null (demo furniture, a demo room) keeps the local demo exchange. */
+  stageStreamId?: string | null;
   /** Creator-only, mirroring the server. See RequestsTab's note. */
   canBan?: boolean;
 }) {
@@ -552,6 +557,7 @@ export function ChatDrawer({
                 canPost={isHost}
                 open={open}
                 bag={bag}
+                streamId={stageStreamId}
               />
             )}
             {tab === "requests" && isHost && (
@@ -921,10 +927,13 @@ export function StageChatTab({
   canPost,
   open,
   bag,
+  streamId = null,
 }: {
   currentUser: CurrentUser;
   canPost: boolean;
   open: boolean;
+  /** The real stream id — see ChatDrawer's `stageStreamId`. */
+  streamId?: string | null;
   /** The drawer shell's checkpoint — see LiveChatTab. Unlike the live chat,
    *  THIS log is component state, so without the bag closing the drawer would
    *  throw the whole stage conversation away. */
@@ -1027,12 +1036,98 @@ export function StageChatTab({
     setMsgMenu({ id, style });
   };
 
+  // ── Send (D10, founder 2026-12-11: "wire everything now") ─────────────
+  // This appended the host's line and then a CANNED Max line ("Got it —
+  // every stage member can see this…") that no model wrote
+  // (sweep-dead-clicks-10). In a real space (`streamId`) the line now goes to
+  // POST /api/streams/[id]/max-stage-chat — the route the Max stage drawer
+  // uses — and what shows is what the server answered: the host's message as
+  // it was broadcast to the stage, and Max's REAL reply (none for a private
+  // note, which Max never answers). Both come from this authenticated
+  // response, never from the public broadcast channel, so nothing anyone else
+  // can publish on that channel is rendered here (authz-social-routes-03 is
+  // about that receiver). A refusal is said in a toast and nothing is shown
+  // as sent. Demo furniture (no stream) keeps its local exchange.
+  const [sending, setSending] = useState(false);
   const send = () => {
     const body = draft.trim();
     if (!body) return;
-    const base = messages.length;
     const priv = isPrivate;
     const viaSTT = listening;
+    if (streamId) {
+      if (sending) return;
+      setSending(true);
+      void (async () => {
+        try {
+          const res = await fetch(
+            `/api/streams/${encodeURIComponent(streamId)}/max-stage-chat`,
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ body, private: priv, viaSTT }),
+            }
+          );
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            dedupeSkipped?: boolean;
+            message?: string;
+            error?: string;
+            userMessage?: {
+              id?: string;
+              body?: string;
+              senderUsername?: string;
+              senderDisplayName?: string | null;
+              role?: StageMsg["role"];
+              viaSTT?: boolean;
+              private?: boolean;
+            };
+            reply?: { id?: string; body?: string } | null;
+          } | null;
+          if (!res.ok || !data?.ok) {
+            flashItemToast(
+              res.status === 429 && data?.message
+                ? data.message
+                : res.status === 401
+                  ? "Sign in to use Stage Chat."
+                  : res.status === 403
+                    ? "Only people on stage can use Stage Chat."
+                    : "Couldn't send to the stage — try again."
+            );
+            return;
+          }
+          setDraft("");
+          // The same line sent twice in a row is dropped by the route.
+          if (data.dedupeSkipped) return;
+          const u = data.userMessage;
+          const next: StageMsg[] = [];
+          if (u?.id && typeof u.body === "string") {
+            next.push({
+              id: u.id,
+              kind: "user",
+              body: u.body,
+              senderUsername: u.senderUsername ?? currentUser.username,
+              senderDisplayName: u.senderDisplayName ?? null,
+              senderAvatarUrl: currentUser.avatarUrl,
+              role: u.role ?? "host",
+              badges: currentUser.badges,
+              private: !!u.private,
+              viaSTT: !!u.viaSTT,
+            });
+          }
+          const r = data.reply;
+          if (r?.id && typeof r.body === "string" && r.body) {
+            next.push({ id: r.id, kind: "max", body: r.body });
+          }
+          if (next.length) setMessages((m) => [...m, ...next]);
+        } catch {
+          flashItemToast("Couldn't reach Sigma. Check your connection and try again.");
+        } finally {
+          setSending(false);
+        }
+      })();
+      return;
+    }
+    const base = messages.length;
     setMessages((m) => [
       ...m,
       {
@@ -1049,8 +1144,9 @@ export function StageChatTab({
       },
     ]);
     setDraft("");
-    // Max replies ONLY to public messages — private notes stay stage-only
-    // (in the real room this is the /max-stage-chat LLM + speakText TTS).
+    // Demo furniture only: Max replies ONLY to public messages — private
+    // notes stay stage-only (in a real space this is the /max-stage-chat
+    // LLM + speakText TTS, above).
     if (!priv) {
       setMessages((m) => [
         ...m,
@@ -1299,7 +1395,8 @@ export function StageChatTab({
             <button
               type="button"
               aria-label="Send message"
-              disabled={!draft.trim()}
+              disabled={!draft.trim() || sending}
+              aria-busy={sending || undefined}
               onClick={send}
               className="h-11 w-11 shrink-0 rounded-full bg-white text-black inline-flex items-center justify-center hover:bg-zinc-100 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
             >
