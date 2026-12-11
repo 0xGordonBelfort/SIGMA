@@ -11,7 +11,7 @@ import {
   majorForPerpsCoin,
   type SigmaLaunchLookup,
 } from "./identity";
-import { ROUND_STALE_S, roundInEffectAt, type FeedRound } from "./chainlinkAt";
+import { firstRoundAtOrAfter, type FeedRound } from "./chainlinkAt";
 import { MIN_POOL_QUOTE_USD, poolPriceUsd } from "./poolPrice";
 import { nearestPricePoint } from "./coingeckoAt";
 import { pithStatus, pithStockPairQuote } from "./pith";
@@ -84,24 +84,28 @@ async function chainlinkChecks() {
     return rounds.get(id) ?? null;
   };
 
-  const after = await roundInEffectAt({ latest, atS: latest.updatedAt + 60, readRound });
-  check("after the latest round, the latest is in effect", after.ok && after.round.roundId === latest.roundId);
+  const pending = await firstRoundAtOrAfter({ latest, atS: latest.updatedAt + 60, readRound });
+  check("no round at or after the deadline yet: not published, retry later", !pending.ok && pending.code === "NOT_YET_PUBLISHED");
 
   reads = 0;
-  const mid = await roundInEffectAt({ latest, atS: t0 + 41 * 3600 + 1800, readRound });
-  check("between rounds 42 and 43, round 42 is in effect", mid.ok && mid.round.roundId === (phase | BigInt(42)), JSON.stringify(mid, (_, v) => (typeof v === "bigint" ? String(v) : v)));
+  const mid = await firstRoundAtOrAfter({ latest, atS: t0 + 41 * 3600 + 1800, readRound });
+  check(
+    "between rounds 42 and 43, round 43 settles — never one published before the deadline",
+    mid.ok && mid.round.roundId === (phase | BigInt(43)),
+    JSON.stringify(mid, (_, v) => (typeof v === "bigint" ? String(v) : v))
+  );
   check("the search stays logarithmic", reads <= 10, `${reads} reads`);
 
-  const exact = await roundInEffectAt({ latest, atS: t0 + 9 * 3600, readRound });
+  const exact = await firstRoundAtOrAfter({ latest, atS: t0 + 9 * 3600, readRound });
   check("a deadline on an update instant takes that round", exact.ok && exact.round.roundId === (phase | BigInt(10)));
 
-  const before = await roundInEffectAt({ latest, atS: t0 - 1, readRound });
+  const last = await firstRoundAtOrAfter({ latest, atS: latest.updatedAt, readRound });
+  check("a deadline on the latest round's instant takes the latest", last.ok && last.round.roundId === latest.roundId);
+
+  const before = await firstRoundAtOrAfter({ latest, atS: t0 - 1, readRound });
   check("a deadline before the phase refuses", !before.ok && before.code === "BEFORE_PHASE");
 
-  const stale = await roundInEffectAt({ latest, atS: latest.updatedAt + ROUND_STALE_S + 1, readRound });
-  check("a feed silent past the stale bound refuses", !stale.ok && stale.code === "FEED_STALE");
-
-  const holey = await roundInEffectAt({ latest, atS: t0 + 20 * 3600, readRound: async () => null });
+  const holey = await firstRoundAtOrAfter({ latest, atS: t0 + 20 * 3600 + 1, readRound: async () => null });
   check("an unreadable round refuses", !holey.ok && holey.code === "ROUND_UNREADABLE");
 }
 

@@ -25,7 +25,7 @@ import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { readMarket } from "@/lib/evm/evmTradeCore";
 import { confirmPoolProvenanceCached } from "@/lib/evm/poolEvents";
-import { roundInEffectAt, type FeedRound } from "./chainlinkAt";
+import { firstRoundAtOrAfter, type FeedRound } from "./chainlinkAt";
 import { nearestPricePoint } from "./coingeckoAt";
 import { poolPriceUsd, type PoolReserves } from "./poolPrice";
 import { THESIS_APPROXIMATE_TOLERANCE_MS, type ThesisPriceDeps } from "./router";
@@ -80,9 +80,9 @@ async function chainlinkPriceAt(underlying: string, atMs: number): Promise<Price
   if (!feed) return { ok: false, code: "STOCK_NO_FEED", detail: `No EVM oracle feed prices ${underlying}.` };
   const latest = await readFeedRound(feed.address, null);
   if (!latest) return { ok: false, code: "SOURCE_UNREACHABLE", detail: "The EVM oracle feed could not be read." };
-  const found = await roundInEffectAt({
+  const found = await firstRoundAtOrAfter({
     latest,
-    atS: Math.floor(atMs / 1000),
+    atS: Math.ceil(atMs / 1000),
     readRound: (id) => readFeedRound(feed.address, id),
   });
   if (!found.ok) return found;
@@ -96,7 +96,7 @@ async function chainlinkPriceAt(underlying: string, atMs: number): Promise<Price
       priceUsd: price,
       observedAtMs: found.round.updatedAt * 1000,
       exactness: "EXACT",
-      source: `Chainlink ${feed.label} (${feed.address}, Ethereum) round ${found.round.roundId}, in effect at ${new Date(atMs).toISOString()}`,
+      source: `Chainlink ${feed.label} (${feed.address}, Ethereum) round ${found.round.roundId}, the first at or after ${new Date(atMs).toISOString()}`,
       evidence: `answer=${found.round.answer} decimals=${feed.decimals} updatedAt=${new Date(found.round.updatedAt * 1000).toISOString()}`,
     },
   };

@@ -5,9 +5,9 @@
 //   MAJOR  Pyth, EXACT, or refuse. No fallback: a major's real-money market
 //          settles on chain from Pyth itself (prediction-escrow PRICE_PYTH), so
 //          an off-chain substitute could only disagree with it.
-//   STOCK  the EVM oracle (the Chainlink round in effect at the deadline),
-//          EXACT, cross-checked against Pyth's US-equity feed for the same
-//          instant (./stockCrossCheck). A divergence refuses; a share with no
+//   STOCK  the EVM oracle (the first Chainlink round at or after the deadline,
+//          the rule both escrows settle by), EXACT, cross-checked against
+//          Pyth's US-equity feed for the deadline (./stockCrossCheck). A divergence refuses; a share with no
 //          verified Pyth feed, or a Pyth read that fails, skips the check and
 //          says so.
 //   SIGMA  the token's own pool, read live: APPROXIMATE, and only within the
