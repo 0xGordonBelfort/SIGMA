@@ -14,6 +14,7 @@
 // JS number.
 
 import type { SigmaChain } from "@/lib/wallets/chains";
+import type { FeeLegRecord, FeeLegRequest } from "@/lib/execution/feeLeg";
 
 /** One side of a trade. */
 export type Asset = {
@@ -120,6 +121,14 @@ export type BuiltRoute = {
    * `prependOperatingExpenses=true` the two can differ if gas moves between
    * the calls — and the ledger must lock and settle what is actually SPENT,
    * or custody drifts by the delta on every trade.
+   *
+   * ⚠️ THE ROUTE'S SPEND ONLY — NEVER SIGMA'S FEE LEG. When `feeLeg` below is
+   * "embedded", the same bytes also move the fee to the treasury. The lock
+   * already reserves the fee ON TOP of this figure (settlement.ts
+   * reservedMicroUsd), and settle books THIS figure to EXTERNAL_WORLD — plus
+   * the fee, for a row whose leg was embedded (releaseLegsFor), because that
+   * fee left custody too. Folding the leg in here would reserve it twice and
+   * book it out of custody twice.
    */
   actualInRaw: bigint;
   /**
@@ -127,6 +136,20 @@ export type BuiltRoute = {
    * Gates releasing the lock — see CrossChainIntent.lastValidBlockHeight.
    */
   lastValidBlockHeight: bigint | null;
+  /**
+   * What the build did with a requested fee leg (feeLeg.ts): "embedded" means
+   * these exact bytes carry the fee's TransferChecked to the treasury, so
+   * landing them collects the fee; "booked" says why they do not. Absent or
+   * null when no leg was requested — the case for every caller that passes no
+   * BuildOptions, whose bytes are unchanged.
+   */
+  feeLeg?: FeeLegRecord | null;
+};
+
+/** Per-build options. Absent means "build exactly as before this existed". */
+export type BuildOptions = {
+  /** Collect Sigma's fee inside the same transaction (feeLeg.ts). */
+  feeLeg?: FeeLegRequest | null;
 };
 
 export type IntentStatus = {
@@ -155,7 +178,9 @@ export interface RouteProvider {
   readonly id: ProviderId;
   supports(from: SigmaChain, to: SigmaChain): boolean;
   quote(intent: TradeIntent): Promise<RouteQuote | null>;
-  build(intent: TradeIntent, quote: RouteQuote): Promise<BuiltRoute>;
+  /** A provider whose bytes cannot carry a paired instruction may ignore
+   *  `opts`; it then returns no `feeLeg`, and the caller books the fee. */
+  build(intent: TradeIntent, quote: RouteQuote, opts?: BuildOptions): Promise<BuiltRoute>;
   status(providerOrderId: string, sourceTxId: string): Promise<IntentStatus>;
 }
 

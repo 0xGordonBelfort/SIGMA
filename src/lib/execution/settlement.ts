@@ -48,12 +48,24 @@ import {
 import { rawToMicroUsd } from "@/lib/ledger/assets";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
+import { embeddedFeeMicroUsd, feeLegRecordOf } from "@/lib/execution/feeLeg";
 
 type Db = PrismaClient | typeof sharedPrisma;
 
 export type IntentRow = {
   /** Sigma's cross-chain fee for this order, micro-USD. 0 on legacy rows. */
   feeMicroUsd?: bigint | null;
+  /**
+   * The row's `quote` JSON. Read for ONE thing: its `feeLeg` record
+   * (feeLeg.ts), which says whether the signed bytes also moved the fee to
+   * the fee treasury. Optional because rows predating the leg — and callers
+   * that only abandon — have none; absent reads as "booked, not collected",
+   * which settles exactly as before. Every caller that settles passes the
+   * full row (intent-watcher.ts: a bare findMany, no select).
+   */
+  quote?: unknown;
+  /** The landed source transaction, recorded on a collected fee's posting. */
+  sourceTxId?: string | null;
   id: string;
   userId: string;
   state: IntentState;
@@ -209,7 +221,7 @@ export type ResolveOutcome =
    */
   | { ok: false; reason: "STILL_LANDABLE" };
 
-type ReleaseKind =
+export type ReleaseKind =
   /** The stablecoin left custody — the trade executed. */
   | "INTENT_SETTLE"
   /** The stablecoin left custody but the user holds the wrong asset. */
@@ -261,6 +273,88 @@ export function leftCustody(kind: ReleaseKind): boolean {
     kind === "INTENT_STRAND" ||
     kind === "INTENT_REFUND"
   );
+}
+
+export type ReleaseLeg = {
+  accountId: string;
+  direction: "DEBIT" | "CREDIT";
+  amountMicroUsd: bigint;
+};
+
+/**
+ * The legs of ONE release, by outcome. Pure — resolveIntent resolves the
+ * account ids and posts these; the CI gate executes every branch
+ * (scripts/verify-stock-spot-buy.ts). In this ledger a DEBIT raises a
+ * balance and a CREDIT lowers it; believed custody on a chain is minus that
+ * chain's EXTERNAL_WORLD balance (prisma/sql/003-ledger.sql).
+ *
+ * ── A FEE COLLECTED ON CHAIN LEFT CUSTODY TOO (feeLeg.ts) ──
+ * When the landed bytes also moved the fee to the fee treasury, the buyer's
+ * wallet is lower by spent + fee, and the treasury is not a deposit wallet
+ * reconcile counts. So EXTERNAL_WORLD takes spent + fee — otherwise every
+ * collected fee would read as a CRITICAL custody shortfall. The fee is still
+ * BOOKED (PLATFORM_FEE DEBIT, as always) and its collection is journalled as
+ * the matching PLATFORM_FEE CREDIT in the same transfer: the shard nets to
+ * zero, so PLATFORM_FEE's balance keeps meaning "booked fees whose USDC still
+ * sits in users' wallets", and the pair is the permanent record of a fee
+ * earned and collected (platformFeeCollectedTotal sums those CREDITs).
+ *
+ * ⚠️ REFUND WITH A COLLECTED FEE KEEPS THE FEE. Unreachable today — the leg is
+ * requested only for same-chain stock buys, which settle from their own
+ * landed transaction and never reach a rail refund — but the books must
+ * follow the chain if it ever happens: the fee is in the treasury, and
+ * returning it would need the treasury's key. Whether a cross-chain order
+ * whose fill failed should be refunded its fee is the founder's call when a
+ * cross-chain leg is switched on.
+ */
+export function releaseLegsFor(
+  kind: ReleaseKind,
+  amounts: { reserved: bigint; spent: bigint; fee: bigint; feeCollected: boolean },
+  acct: { locked: string; available: string; external?: string; platformFee?: string }
+): ReleaseLeg[] {
+  const { reserved, spent, fee, feeCollected } = amounts;
+  const need = (id: string | undefined, what: string): string => {
+    if (!id) throw new Error(`settlement: a ${kind} release needs the ${what} account`);
+    return id;
+  };
+  const fromLocked: ReleaseLeg = { accountId: acct.locked, direction: "CREDIT", amountMicroUsd: reserved };
+  const outOfCustody = (amount: bigint): ReleaseLeg => ({
+    accountId: need(acct.external, "EXTERNAL_WORLD"),
+    direction: "DEBIT",
+    amountMicroUsd: amount,
+  });
+  const booked = (): ReleaseLeg => ({
+    accountId: need(acct.platformFee, "PLATFORM_FEE"),
+    direction: "DEBIT",
+    amountMicroUsd: fee,
+  });
+  const collected = (): ReleaseLeg => ({
+    accountId: need(acct.platformFee, "PLATFORM_FEE"),
+    direction: "CREDIT",
+    amountMicroUsd: fee,
+  });
+
+  if (kind === "INTENT_SETTLE" || kind === "INTENT_STRAND") {
+    // Money left AND we performed the service: the fee becomes revenue.
+    // Note `reserved - fee === spent`, so external is debited exactly what
+    // moved on chain — the refund branch below mirrors that deliberately.
+    if (fee === 0n) return [fromLocked, outOfCustody(spent)];
+    if (!feeCollected) return [fromLocked, outOfCustody(spent), booked()];
+    return [fromLocked, outOfCustody(spent + fee), booked(), collected()];
+  }
+  if (kind === "INTENT_REFUND") {
+    // Money left, service NOT performed: the notional is booked out of custody
+    // (the watcher's inbound credit is its matching half) and the fee returns —
+    // unless the landed bytes already paid it to the treasury (see above).
+    if (fee === 0n) return [fromLocked, outOfCustody(spent)];
+    if (!feeCollected) {
+      return [fromLocked, outOfCustody(spent), { accountId: acct.available, direction: "DEBIT", amountMicroUsd: fee }];
+    }
+    return [fromLocked, outOfCustody(spent + fee), booked(), collected()];
+  }
+  // INTENT_ABANDON — never reached the chain. Nothing left custody; the whole
+  // reservation, fee included, returns to spendable.
+  return [fromLocked, { accountId: acct.available, direction: "DEBIT", amountMicroUsd: reserved }];
 }
 
 /**
@@ -347,59 +441,59 @@ export async function resolveIntent(
   // and worse failure. Check any new provider against this before shipping it.
   const spent = spentMicroUsd(intent); // what actually moved on chain
   const availableAcct = await userAccount(intent.userId, "USER_AVAILABLE");
-  const CREDIT = "CREDIT" as const;
-  const DEBIT = "DEBIT" as const;
-  const fromLocked = {
-    accountId: locked,
-    direction: CREDIT,
-    amountMicroUsd: reserved,
-  };
 
-  let legs: Array<{ accountId: string; direction: typeof CREDIT | typeof DEBIT; amountMicroUsd: bigint }>;
-  if (args.kind === "INTENT_SETTLE" || args.kind === "INTENT_STRAND") {
-    // Money left AND we performed the service: the fee becomes revenue.
-    // Note `reserved - fee === spent`, so external is debited exactly what
-    // moved on chain — the refund branch below mirrors that deliberately.
-    const external = await externalWorldAccount(sellChainOf(intent));
-    legs =
-      fee > 0n
-        ? [
-            fromLocked,
-            { accountId: external, direction: DEBIT, amountMicroUsd: spent },
-            {
-              accountId: await platformFeeAccount(intent.id),
-              direction: DEBIT,
-              amountMicroUsd: fee,
-            },
-          ]
-        : [fromLocked, { accountId: external, direction: DEBIT, amountMicroUsd: spent }];
-  } else if (args.kind === "INTENT_REFUND") {
-    // Money left, service NOT performed: the notional is booked out of custody
-    // (the watcher's inbound credit is its matching half) and the fee returns.
-    const external = await externalWorldAccount(sellChainOf(intent));
-    legs =
-      fee > 0n
-        ? [
-            fromLocked,
-            { accountId: external, direction: DEBIT, amountMicroUsd: spent },
-            { accountId: availableAcct, direction: DEBIT, amountMicroUsd: fee },
-          ]
-        : [fromLocked, { accountId: external, direction: DEBIT, amountMicroUsd: spent }];
-  } else {
-    // INTENT_ABANDON — never reached the chain. Nothing left custody; the whole
-    // reservation, fee included, returns to spendable.
-    legs = [
-      fromLocked,
-      { accountId: availableAcct, direction: DEBIT, amountMicroUsd: reserved },
-    ];
-  }
+  // ── WAS THE FEE COLLECTED ON CHAIN, IN THE SAME TRANSACTION? (feeLeg.ts) ──
+  // Only the row's own record can say so — written at quote time beside the
+  // hash of the very bytes that landed — never the environment, which is the
+  // watcher's, not the quote route's. Every settling caller has proven those
+  // bytes landed and succeeded (the watcher's message-hash binding), and a
+  // successful transaction ran every instruction in it, the leg included: so
+  // an embedded record on a landed row IS a collected fee. The watcher also
+  // reads the treasury's gain from the landed meta, but only as an alarm — a
+  // measurement artifact must never re-book money the chain provably moved.
+  // An ABANDON never landed, so nothing it carried moved, the leg included.
+  const record = feeLegRecordOf(intent.quote);
+  const feeCollected = args.kind !== "INTENT_ABANDON" && embeddedFeeMicroUsd(intent.quote, fee) !== null;
+
+  const usesExternal = args.kind !== "INTENT_ABANDON";
+  const usesPlatformFee =
+    fee > 0n &&
+    (args.kind === "INTENT_SETTLE" || args.kind === "INTENT_STRAND" || feeCollected);
+  const legs = releaseLegsFor(
+    args.kind,
+    { reserved, spent, fee, feeCollected },
+    {
+      locked,
+      available: availableAcct,
+      external: usesExternal ? await externalWorldAccount(sellChainOf(intent)) : undefined,
+      platformFee: usesPlatformFee ? await platformFeeAccount(intent.id) : undefined,
+    }
+  );
 
   const res = await postTransfer({
     kind: args.kind,
     naturalKey: `intent:${intent.id}`,
     // ONE key for all four outcomes. See the header.
     idempotencyKey: unlockKey(intent.id),
-    metadata: { intentId: intent.id, outcome: args.kind, feeMicroUsd: fee.toString() },
+    metadata: {
+      intentId: intent.id,
+      outcome: args.kind,
+      feeMicroUsd: fee.toString(),
+      // "embedded" / "booked" from the row's record; "none" before the leg existed.
+      ...(record ? { feeLeg: record.status } : {}),
+      // The evidence of collection, with no schema change: the treasury
+      // account it reached and the landed transaction that moved it.
+      ...(feeCollected && record?.status === "embedded"
+        ? {
+            feeCollected: {
+              raw: record.raw,
+              mint: record.mint,
+              treasuryAta: record.treasuryAta,
+              signature: intent.sourceTxId ?? null,
+            },
+          }
+        : {}),
+    },
     legs,
   });
 

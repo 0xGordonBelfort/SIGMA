@@ -29,8 +29,19 @@
 // Relay exposes an `app` fee slot in its quote (fees.app, currently 0), which
 // could collect Sigma's cut inside the same transfer. That is left alone on
 // purpose: the platform fee belongs in ONE place, decided by the fee tier and
-// posted to the ledger, not split across a rail-specific mechanism where it
-// would arrive on the destination chain outside the ledger's accounting.
+// posted to the ledger, not split across a rail-specific mechanism. Relay's
+// app fees accrue to a balance on Relay's side, claimed later, outside the
+// ledger's accounting and outside the transaction the user signs.
+//
+// ── HOW THE FEE IS COLLECTED INSTEAD (2026-12-11) ──
+// When the caller asks (BuildOptions.feeLeg — today only POST
+// /api/intents/quote, for a Solana same-chain stock buy), Sigma's OWN
+// instruction is appended last to the Solana bytes compiled here: one USDC
+// TransferChecked of exactly the booked fee, buyer → fee treasury (feeLeg.ts).
+// It is therefore simulated and spend-bounded below, hash-bound at /submit,
+// by the watcher and by the sweeper, and lands atomically with the swap. A leg
+// that cannot ride an order is dropped and the fee is booked, as it always
+// was; this function never refuses a buy because of the fee.
 
 import {
   AddressLookupTableAccount,
@@ -49,10 +60,25 @@ import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { readJupiterRouteArgs } from "@/lib/execution/solana/jupiterRoute";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
 import {
+  FeeLegInputError,
+  bookedFeeLegRecord,
+  buildSolanaFeeLeg,
+  embeddedFeeLegRecord,
+  feeLegMint,
+  solanaFeeLegProblem,
+  treasuryTokenAccountProblem,
+  type FeeLegBookedReason,
+  type FeeLegRecord,
+  type FeeLegRequest,
+  type SolanaFeeLeg,
+} from "@/lib/execution/feeLeg";
+import { PACKET_DATA_SIZE_BYTES, wireSize } from "@/lib/solana/txSize";
+import {
   InsufficientSellBalanceError,
   NoRouteError,
   RoutePreflightUnavailableError,
   UnsafeRouteError,
+  type BuildOptions,
   type BuiltRoute,
   type IntentStatus,
   type RouteProvider,
@@ -223,6 +249,32 @@ function authorityDrift(pre: Buffer, post: Buffer): string | null {
   return null;
 }
 
+/** The Solana reads a build makes: a Connection in production, a recorded
+ *  stand-in in the gate (scripts/verify-stock-spot-buy.ts). */
+export type SolanaBuildReads = Pick<
+  Connection,
+  | "getAccountInfo"
+  | "getMultipleAccountsInfo"
+  | "simulateTransaction"
+  | "getAddressLookupTable"
+  | "getLatestBlockhash"
+>;
+
+/**
+ * The fee leg cannot ride THIS order — book the fee instead. Thrown only by
+ * the spend bound and only when a leg is present: for a cause that exists only
+ * with the leg (its account, its amount, its treasury), and for ANY simulation
+ * failure of the leg-carrying bytes. build() catches it, recompiles Relay's
+ * exact bytes without the leg and re-runs the whole bound — so a failure that
+ * is Relay's own is still refused there. Never a refusal of the buy itself.
+ */
+class FeeLegUnavailable extends Error {
+  constructor(readonly reason: FeeLegBookedReason) {
+    super(`fee leg unavailable: ${reason}`);
+    this.name = "FeeLegUnavailable";
+  }
+}
+
 /**
  * Refuse a Relay-built Solana transaction that moves, or hands control of,
  * anything of the user's beyond what the order spends.
@@ -249,9 +301,33 @@ function authorityDrift(pre: Buffer, post: Buffer): string | null {
  * a claim about Relay's response, and the response is exactly what this
  * function exists to distrust — so every Solana-source build now gets the
  * whole check.
+ *
+ * ── WITH SIGMA'S FEE LEG (feeLeg.ts) ──
+ * The leg is the LAST instruction and moves exactly `feeRaw` of the same USDC
+ * account, so the sell-account bound becomes inRaw + feeRaw — raised ONLY
+ * when the leg is present, so a Relay response can never use the headroom.
+ * The leg is TransferChecked of a fixed amount, so if the bytes land it took
+ * exactly feeRaw and Relay's instructions together took at most inRaw. Four
+ * causes throw FeeLegUnavailable (book the fee, never refuse the buy): the
+ * leg would spend from an account other than the one bounded here
+ * (unsupported_sell_token); the wallet covers inRaw but not inRaw + feeRaw
+ * plus what the payer's other open orders can still spend (reserveRaw); the
+ * treasury's USDC account is missing or not a live USDC account of the
+ * treasury; the leg-carrying bytes failed simulation AT ALL — inside the leg,
+ * or at the transaction level (the leg adds an account, so it can tip a route
+ * over the runtime's account-lock or loaded-data limits, which come back as a
+ * bare TransactionError string, not an InstructionError). build() then
+ * re-runs this whole bound on Relay's exact bytes without the leg, so a
+ * failure that is Relay's own is still refused there, exactly as before.
+ *
+ * Deliberately NOT checked: the treasury account's simulated post-balance.
+ * Its pre-balance comes from a separate RPC read and every buyer writes the
+ * same account, so an exact equality would refuse good buys under load. The
+ * leg's bytes are checked exactly instead (build()), and the landed
+ * transaction's own meta is checked after landing (intent-watcher.ts).
  */
 async function assertRelaySpendBounded(
-  connection: Connection,
+  connection: SolanaBuildReads,
   tx: VersionedTransaction,
   intent: TradeIntent,
   inRaw: bigint,
@@ -259,7 +335,10 @@ async function assertRelaySpendBounded(
    *  touches can be resolved. */
   lookupTables: AddressLookupTableAccount[],
   /** Same-chain swaps: the least the user must receive of the bought token. */
-  sameChain: { floorOutRaw: bigint } | null
+  sameChain: { floorOutRaw: bigint } | null,
+  /** Sigma's fee leg, when the message carries one (always its last
+   *  instruction), and what the payer's other open orders can still spend. */
+  fee: { leg: SolanaFeeLeg; reserveRaw: bigint } | null = null
 ): Promise<void> {
   const sender = new PublicKey(intent.sender);
   const mint = new PublicKey(intent.sell.token);
@@ -301,6 +380,20 @@ async function assertRelaySpendBounded(
     ataAcct && ataAcct.data.length >= 72 ? ataAcct.data.readBigUInt64LE(64) : 0n;
   if (pre < inRaw) {
     throw new InsufficientSellBalanceError(pre, inRaw);
+  }
+  if (fee) {
+    // The leg must spend from the very account bounded below, in its mint —
+    // anything else would move money this function does not watch.
+    if (!fee.leg.payerAta.equals(ata) || !fee.leg.mint.equals(mint)) {
+      throw new FeeLegUnavailable("unsupported_sell_token");
+    }
+    // Enough for the order but not the fee — the rest of the user's USD
+    // balance is backed on another chain, or their other open orders will
+    // spend it first (reserveRaw). Book the fee (today's behaviour) rather
+    // than hand over bytes that could fail at landing.
+    if (pre < inRaw + fee.leg.feeRaw + fee.reserveRaw) {
+      throw new FeeLegUnavailable("payer_short_of_fee");
+    }
   }
 
   // ── EVERYTHING OF THE USER'S THAT THE BYTES TOUCH ──
@@ -368,6 +461,18 @@ async function assertRelaySpendBounded(
   } catch (e) {
     return unavailable("could not read the accounts the route touches", e);
   }
+  // ── THE TREASURY ACCOUNT MUST ALREADY BE A LIVE USDC ACCOUNT ──
+  // The leg never creates it (that would charge this buyer the rent): a
+  // missing, wrong-mint, foreign-owned, uninitialized or frozen account books
+  // the fee instead of failing every stock buy at simulation. Read from the
+  // batch above, not by a request of its own: the leg's destination is
+  // writable, so it is already one of `keys` — and a read only the leg needs
+  // must never be the one that turns a buy into a 503.
+  if (fee) {
+    const at = keys.findIndex((k) => k.equals(fee.leg.treasuryAta));
+    const problem = treasuryTokenAccountProblem(at >= 0 ? (infos[at] ?? null) : null, fee.leg);
+    if (problem) throw new FeeLegUnavailable(problem);
+  }
   const senderLamportsPre = BigInt(senderInfo?.lamports ?? 0);
   infos.forEach((info, i) => {
     // Created inside the transaction (an intermediate wSOL / stock account):
@@ -409,6 +514,15 @@ async function assertRelaySpendBounded(
     return unavailable("could not simulate the Relay transaction", e);
   }
   if (sim.value.err) {
+    // With Sigma's leg in the bytes, ANY failure books the fee instead: the
+    // leg can fail inside itself (a compute limit the route sized for its own
+    // instructions) or at the transaction level (its extra account can tip
+    // the route past the account-lock or loaded-data limits — a bare string
+    // error, not an InstructionError). build() re-runs this bound on Relay's
+    // exact bytes without the leg, and a failure that is Relay's own is
+    // refused THERE, as it always was. Cost: one extra simulation on a route
+    // that was going to be refused anyway.
+    if (fee) throw new FeeLegUnavailable("leg_failed_simulation");
     throw new UnsafeRouteError(
       `Relay transaction failed simulation: ${JSON.stringify(sim.value.err)}`
     );
@@ -505,9 +619,15 @@ async function assertRelaySpendBounded(
   }
   const post = after.readBigUInt64LE(64);
   const spent = pre > post ? pre - post : 0n;
-  if (spent > inRaw) {
+  // inRaw is the route; feeRaw is Sigma's leg, counted ONLY when the leg is in
+  // these bytes. The leg moves exactly feeRaw, so Relay's own instructions are
+  // still held to inRaw.
+  const bound = inRaw + (fee ? fee.leg.feeRaw : 0n);
+  if (spent > bound) {
     throw new UnsafeRouteError(
-      `Relay transaction spends ${spent} of the sell token, more than the ${inRaw} quoted`
+      fee
+        ? `Relay transaction spends ${spent} of the sell token, more than the ${inRaw} quoted plus the ${fee.leg.feeRaw} fee`
+        : `Relay transaction spends ${spent} of the sell token, more than the ${inRaw} quoted`
     );
   }
   if (ataAcct && ataAcct.data.length >= 165) {
@@ -816,7 +936,7 @@ export class RelayProvider implements RouteProvider {
     };
   }
 
-  async build(intent: TradeIntent, quote: RouteQuote): Promise<BuiltRoute> {
+  async build(intent: TradeIntent, quote: RouteQuote, opts?: BuildOptions): Promise<BuiltRoute> {
     // Re-quote rather than reuse the scoring quote's steps. A solver's offer is
     // live, and the bytes the user signs must come from the same response that
     // produced the amounts we lock against — the deBridge path learned this as
@@ -860,6 +980,7 @@ export class RelayProvider implements RouteProvider {
       (outRaw * (slippageDen - BigInt(intent.slippageBps))) / slippageDen;
 
     const isSolanaSource = CHAINS[intent.sell.chain].chainType === "SOLANA";
+    const feeRequest = opts?.feeLeg ?? null;
 
     if (!isSolanaSource) {
       if (!data.to) throw new UnsafeRouteError("Relay EVM step has no `to`");
@@ -871,112 +992,23 @@ export class RelayProvider implements RouteProvider {
         minReceiveRaw,
         actualInRaw: inRaw,
         lastValidBlockHeight: null,
+        // An EOA sends one call per transaction: no paired leg on this path.
+        ...(feeRequest
+          ? { feeLeg: bookedFeeLegRecord("provider_cannot_pair", feeRequest.feeRaw) }
+          : {}),
       };
     }
 
-    // ── SVM: Relay hands back INSTRUCTIONS, not a transaction ──
-    // So the message is compiled here, against a blockhash fetched now. The
-    // deBridge path had the mirror-image problem (a placeholder blockhash that
-    // had to be replaced); here there is simply none to begin with, which is
-    // the more honest shape.
-    const connection = new Connection(solanaRpcUrl(), "confirmed");
-    const instructions = (data.instructions ?? []).map(
-      (ix) =>
-        new TransactionInstruction({
-          programId: new PublicKey(ix.programId),
-          keys: ix.keys.map((k) => ({
-            pubkey: new PublicKey(k.pubkey),
-            isSigner: k.isSigner,
-            isWritable: k.isWritable,
-          })),
-          // Relay encodes instruction data as HEX with no 0x prefix.
-          //
-          // VALIDATED, not assumed. Buffer.from(x, "hex") decodes the leading
-          // valid pairs and silently stops — it never throws. So if Relay ever
-          // changed encoding, added a 0x prefix, or returned an odd-length
-          // string, this would quietly build an instruction with TRUNCATED OR
-          // EMPTY data, compile it into a transaction, and hand it to the user
-          // to sign. Truncated instruction data usually just fails on chain,
-          // but "usually" is not a property to rely on for bytes someone signs
-          // with their own key. The sibling bug — this provider emitting
-          // base64 where every decoder expected hex — went unnoticed for
-          // exactly this reason.
-          data: relayHexToBytes(ix.data),
-        })
-    );
-    if (instructions.length === 0) {
-      throw new UnsafeRouteError("Relay returned an empty instruction set");
-    }
-
-    const lookupTables: AddressLookupTableAccount[] = [];
-    for (const addr of data.addressLookupTableAddresses ?? []) {
-      const acc = await connection.getAddressLookupTable(new PublicKey(addr));
-      // A missing table means the compiled message would reference accounts it
-      // cannot resolve. Refuse rather than emit bytes that fail at broadcast.
-      if (!acc.value) {
-        throw new UnsafeRouteError(`Relay lookup table ${addr} not found on chain`);
-      }
-      lookupTables.push(acc.value);
-    }
-
-    const { blockhash, lastValidBlockHeight } =
-      await connection.getLatestBlockhash("confirmed");
-    const message = new TransactionMessage({
-      payerKey: new PublicKey(intent.sender),
-      recentBlockhash: blockhash,
-      instructions,
-    }).compileToV0Message(lookupTables);
-    const tx = new VersionedTransaction(message);
-
-    // The user signs these bytes as their Quick Buy, and the ledger debits
-    // `inRaw`. Relay's instructions were never inspected, so a bad or
-    // compromised response could move more of the user's funds than the
-    // lock covers — or hand control of them away. Simulate and bound
-    // everything of the user's the bytes touch before handing them over
-    // (assertRelaySpendBounded); a same-chain swap (a Solana stock buy) is
-    // also held to the instruction shape Relay is measured to build, and must
-    // deliver the stock.
-    const sameChain = intent.sell.chain === intent.buy.chain;
-    // The floor the user was SHOWN — from the scored quote, never the
-    // re-quote a response could shade down.
-    const floorOutRaw =
-      (quote.estimatedOutRaw * (10_000n - BigInt(intent.slippageBps))) / 10_000n;
-    if (sameChain) assertSameChainSwapShape(instructions, intent, floorOutRaw);
-    await assertRelaySpendBounded(
-      connection,
-      tx,
+    return assembleSolanaRelayBuild({
       intent,
+      quote,
+      data,
       inRaw,
-      lookupTables,
-      sameChain ? { floorOutRaw } : null
-    );
-
-    return {
-      provider: this.id,
-      kind: "solana-tx",
-      // 0x-HEX, NOT base64.
-      //
-      // Every consumer of this field parses hex: the quote route
-      // (quote/route.ts strips an optional 0x then Buffer.from(_, "hex")),
-      // the client (useSignAndSubmit's hexToBytes), and the submit route
-      // (same helper). deBridge already emits `0x${hex}` (debridge.ts:377).
-      // This provider was the lone outlier emitting base64, and nothing
-      // caught it because BOTH decoders fail silently rather than throwing:
-      // Buffer.from(<base64>, "hex") truncates at the first non-hex character,
-      // and hexToBytes' parseInt returns NaN which a Uint8Array stores as 0.
-      // So a Relay-built Solana transaction became a short or zero-filled
-      // buffer and died at deserialize with no hint of the real cause.
-      //
-      // types.ts used to document base64 for this field; the docstring was
-      // wrong about its own pipeline and has been corrected rather than
-      // preserved. Do not "restore" base64 here without changing all three
-      // decoders in the same commit.
-      payload: `0x${Buffer.from(tx.serialize()).toString("hex")}`,
-      providerOrderId: body.requestId ?? null,
       minReceiveRaw,
-      actualInRaw: inRaw,
-      lastValidBlockHeight: BigInt(lastValidBlockHeight),
-    };
+      requestId: body.requestId ?? null,
+      connection: new Connection(solanaRpcUrl(), "confirmed"),
+      feeLeg: feeRequest,
+    });
   }
 
   /**
@@ -1136,5 +1168,207 @@ export class RelayProvider implements RouteProvider {
       // Could not ask. Not an answer, and specifically not a failure.
       return { state: "BRIDGE_PENDING" };
     }
+  }
+}
+
+/**
+ * The Solana half of RelayProvider.build(): Relay's instructions, compiled
+ * into the message the user signs, guarded, and — when asked — carrying
+ * Sigma's fee leg. Exported so the CI gate can drive it against a RECORDED
+ * Relay response and recorded chain reads (scripts/fixtures/), with no
+ * network; production passes a live Connection.
+ */
+export async function assembleSolanaRelayBuild(args: {
+  intent: TradeIntent;
+  quote: RouteQuote;
+  data: RelayStepData;
+  /** Relay's echoed input, already refused if above the order. */
+  inRaw: bigint;
+  minReceiveRaw: bigint;
+  requestId: string | null;
+  connection: SolanaBuildReads;
+  feeLeg: FeeLegRequest | null;
+}): Promise<BuiltRoute> {
+  const { intent, quote, data, inRaw, minReceiveRaw, requestId, connection } = args;
+  {
+    // ── SVM: Relay hands back INSTRUCTIONS, not a transaction ──
+    // So the message is compiled here, against a blockhash fetched now. The
+    // deBridge path had the mirror-image problem (a placeholder blockhash that
+    // had to be replaced); here there is simply none to begin with, which is
+    // the more honest shape.
+    const instructions = (data.instructions ?? []).map(
+      (ix) =>
+        new TransactionInstruction({
+          programId: new PublicKey(ix.programId),
+          keys: ix.keys.map((k) => ({
+            pubkey: new PublicKey(k.pubkey),
+            isSigner: k.isSigner,
+            isWritable: k.isWritable,
+          })),
+          // Relay encodes instruction data as HEX with no 0x prefix.
+          //
+          // VALIDATED, not assumed. Buffer.from(x, "hex") decodes the leading
+          // valid pairs and silently stops — it never throws. So if Relay ever
+          // changed encoding, added a 0x prefix, or returned an odd-length
+          // string, this would quietly build an instruction with TRUNCATED OR
+          // EMPTY data, compile it into a transaction, and hand it to the user
+          // to sign. Truncated instruction data usually just fails on chain,
+          // but "usually" is not a property to rely on for bytes someone signs
+          // with their own key. The sibling bug — this provider emitting
+          // base64 where every decoder expected hex — went unnoticed for
+          // exactly this reason.
+          data: relayHexToBytes(ix.data),
+        })
+    );
+    if (instructions.length === 0) {
+      throw new UnsafeRouteError("Relay returned an empty instruction set");
+    }
+
+    const lookupTables: AddressLookupTableAccount[] = [];
+    for (const addr of data.addressLookupTableAddresses ?? []) {
+      const acc = await connection.getAddressLookupTable(new PublicKey(addr));
+      // A missing table means the compiled message would reference accounts it
+      // cannot resolve. Refuse rather than emit bytes that fail at broadcast.
+      if (!acc.value) {
+        throw new UnsafeRouteError(`Relay lookup table ${addr} not found on chain`);
+      }
+      lookupTables.push(acc.value);
+    }
+
+    const { blockhash, lastValidBlockHeight } =
+      await connection.getLatestBlockhash("confirmed");
+    const payer = new PublicKey(intent.sender);
+    const compile = (withLeg: SolanaFeeLeg | null) =>
+      new VersionedTransaction(
+        new TransactionMessage({
+          payerKey: payer,
+          recentBlockhash: blockhash,
+          instructions: withLeg ? [...instructions, withLeg.instruction] : instructions,
+        }).compileToV0Message(lookupTables)
+      );
+
+    // The user signs these bytes as their Quick Buy, and the ledger debits
+    // `inRaw`. Relay's instructions were never inspected, so a bad or
+    // compromised response could move more of the user's funds than the
+    // lock covers — or hand control of them away. Simulate and bound
+    // everything of the user's the bytes touch before handing them over
+    // (assertRelaySpendBounded); a same-chain swap (a Solana stock buy) is
+    // also held to the instruction shape Relay is measured to build, and must
+    // deliver the stock.
+    const sameChain = intent.sell.chain === intent.buy.chain;
+    // The floor the user was SHOWN — from the scored quote, never the
+    // re-quote a response could shade down.
+    const floorOutRaw =
+      (quote.estimatedOutRaw * (10_000n - BigInt(intent.slippageBps))) / 10_000n;
+    // RELAY'S instructions only. The allowlist judges what Relay built — it
+    // admits token transfers because Relay's own fee is one — and Sigma's leg
+    // is held to its exact bytes separately, below. Neither loosened nor
+    // narrowed by the leg.
+    if (sameChain) assertSameChainSwapShape(instructions, intent, floorOutRaw);
+
+    // ── SIGMA'S FEE LEG, WHEN ASKED (feeLeg.ts) ──
+    // Appended LAST, so Relay's instruction indexes are untouched and a
+    // simulation failure inside the leg is attributable to it. Every reason it
+    // cannot ride this order books the fee instead; none refuses the buy.
+    let leg: SolanaFeeLeg | null = null;
+    let feeLegRecord: FeeLegRecord | null = null;
+    if (args.feeLeg) {
+      const req = args.feeLeg;
+      const usdc = feeLegMint();
+      if (intent.sell.token !== usdc.mint.toBase58() || intent.sell.decimals !== usdc.decimals) {
+        feeLegRecord = bookedFeeLegRecord("unsupported_sell_token", req.feeRaw);
+      } else {
+        try {
+          leg = buildSolanaFeeLeg({ payer, treasuryOwner: req.treasuryOwner, feeRaw: req.feeRaw });
+        } catch (e) {
+          if (!(e instanceof FeeLegInputError)) throw e;
+          feeLegRecord = bookedFeeLegRecord(e.reason, req.feeRaw);
+        }
+      }
+      // Measured on recorded routes: a $5 NVDAX swap is 658 bytes and 707
+      // with the leg; the cap is the packet, checked exactly before compiling
+      // (web3's serialize would throw past it, and that surfaced as a
+      // misleading "try again" 503).
+      if (leg && wireSize(payer, [...instructions, leg.instruction], lookupTables) > PACKET_DATA_SIZE_BYTES) {
+        feeLegRecord = bookedFeeLegRecord("tx_too_large", req.feeRaw);
+        leg = null;
+      }
+    }
+
+    let tx = compile(leg);
+    try {
+      await assertRelaySpendBounded(
+        connection,
+        tx,
+        intent,
+        inRaw,
+        lookupTables,
+        sameChain ? { floorOutRaw } : null,
+        leg ? { leg, reserveRaw: args.feeLeg?.reserveRaw ?? 0n } : null
+      );
+    } catch (e) {
+      if (!(e instanceof FeeLegUnavailable) || !leg) throw e;
+      // The leg cannot ride THIS order: the exact bytes Relay built, with no
+      // leg, guarded exactly as they always were. The fee is booked.
+      feeLegRecord = bookedFeeLegRecord(e.reason, leg.feeRaw);
+      leg = null;
+      tx = compile(null);
+      await assertRelaySpendBounded(
+        connection,
+        tx,
+        intent,
+        inRaw,
+        lookupTables,
+        sameChain ? { floorOutRaw } : null
+      );
+    }
+
+    if (leg) {
+      // ── THE SIGNED BYTES CARRY EXACTLY THE LEG, LAST ──
+      // Read back from the COMPILED message (what the user signs and what
+      // every hash binding covers), not from the instruction we handed in.
+      const compiled = TransactionMessage.decompile(tx.message, {
+        addressLookupTableAccounts: lookupTables,
+      }).instructions;
+      const last = compiled[compiled.length - 1];
+      const problem =
+        compiled.length !== instructions.length + 1
+          ? `the compiled message has ${compiled.length} instructions, not ${instructions.length + 1}`
+          : solanaFeeLegProblem(last, leg);
+      if (problem) {
+        throw new UnsafeRouteError(`fee leg did not compile as built: ${problem}`);
+      }
+      feeLegRecord = embeddedFeeLegRecord(leg);
+    }
+
+    return {
+      provider: "RELAY",
+      kind: "solana-tx",
+      // 0x-HEX, NOT base64.
+      //
+      // Every consumer of this field parses hex: the quote route
+      // (quote/route.ts strips an optional 0x then Buffer.from(_, "hex")),
+      // the client (useSignAndSubmit's hexToBytes), and the submit route
+      // (same helper). deBridge already emits `0x${hex}` (debridge.ts:377).
+      // This provider was the lone outlier emitting base64, and nothing
+      // caught it because BOTH decoders fail silently rather than throwing:
+      // Buffer.from(<base64>, "hex") truncates at the first non-hex character,
+      // and hexToBytes' parseInt returns NaN which a Uint8Array stores as 0.
+      // So a Relay-built Solana transaction became a short or zero-filled
+      // buffer and died at deserialize with no hint of the real cause.
+      //
+      // types.ts used to document base64 for this field; the docstring was
+      // wrong about its own pipeline and has been corrected rather than
+      // preserved. Do not "restore" base64 here without changing all three
+      // decoders in the same commit.
+      payload: `0x${Buffer.from(tx.serialize()).toString("hex")}`,
+      providerOrderId: requestId,
+      minReceiveRaw,
+      // The route's spend only — the leg is reserved on top of it by the lock
+      // (see BuiltRoute.actualInRaw).
+      actualInRaw: inRaw,
+      lastValidBlockHeight: BigInt(lastValidBlockHeight),
+      ...(args.feeLeg ? { feeLeg: feeLegRecord } : {}),
+    };
   }
 }

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { platformFeeTotal } from "@/lib/ledger/accounts";
+import { platformFeeCollectedTotal, platformFeeTotal } from "@/lib/ledger/accounts";
 import { nativeSpotToMicroUsd } from "@/lib/gas/usdQuote";
 import { CHAINS } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
@@ -16,8 +16,17 @@ import { ROBINHOOD_ROWS_OF_THIS_NETWORK } from "@/lib/launchpad/evmNetwork";
  * Sigma's treasury income arrives in three different states and conflating them
  * would overstate what is actually spendable:
  *
- *   BOOKED    — already in the USD ledger (LedgerAccount PLATFORM_FEE). This is
- *               the cross-chain intent fee, posted by settlement.ts.
+ *   BOOKED    — in the USD ledger (LedgerAccount PLATFORM_FEE) but NOT
+ *               collected: rail fees whose USDC still sits in the buyer's own
+ *               wallet. It keeps growing: every cross-chain fee (non-stock
+ *               Quick Buys and Base / Robinhood stocks — no leg exists for
+ *               them yet), every Solana stock fee while RAIL_FEE_TREASURY_SOLANA
+ *               is unset or its leg fell back, and every rail fee before
+ *               2026-12-11. Posted by settlement.ts.
+ *   COLLECTED — rail fees the buy transaction itself paid to the fee treasury
+ *               (src/lib/execution/feeLeg.ts). Ledger-derived
+ *               (platformFeeCollectedTotal), and disjoint from BOOKED by
+ *               construction: a collected fee nets out of PLATFORM_FEE.
  *   UNCLAIMED — earned on chain and sitting in a contract's `claimable` mapping
  *               or a Solana treasury wallet, not yet swept. Real, but it has
  *               not moved.
@@ -103,10 +112,13 @@ export type TreasuryLeg = {
 const HELD_SCAN_LIMIT = 100;
 
 export type TreasuryReport = {
+  /** Booked, not collected — see the header. */
   bookedMicroUsd: bigint;
+  /** Collected on chain by the buy's own fee leg — see the header. */
+  collectedMicroUsd: bigint;
   legs: TreasuryLeg[];
-  /** booked + every priceable leg. null when ANY leg failed — a partial total
-   *  presented as a total is the same lie as a zero. */
+  /** booked + collected + every priceable leg. null when ANY leg failed — a
+   *  partial total presented as a total is the same lie as a zero. */
   totalMicroUsd: bigint | null;
   degraded: boolean;
 };
@@ -456,7 +468,7 @@ async function solanaHeldLamports(): Promise<{
 }
 
 export async function treasuryReport(): Promise<TreasuryReport> {
-  const booked = await platformFeeTotal();
+  const [booked, collected] = await Promise.all([platformFeeTotal(), platformFeeCollectedTotal()]);
   const legs: TreasuryLeg[] = [];
 
   // ── Robinhood ──
@@ -665,7 +677,8 @@ export async function treasuryReport(): Promise<TreasuryReport> {
   const totalMicroUsd = degraded
     ? null
     : booked +
+      collected +
       legs.reduce((a, l) => a + (l.unclaimedMicroUsd ?? 0n) + (l.heldMicroUsd ?? 0n), 0n);
 
-  return { bookedMicroUsd: booked, legs, totalMicroUsd, degraded };
+  return { bookedMicroUsd: booked, collectedMicroUsd: collected, legs, totalMicroUsd, degraded };
 }

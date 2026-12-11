@@ -20,7 +20,7 @@
 
 import { createHash } from "node:crypto";
 import bs58 from "bs58";
-import { PrismaClient, type IntentState } from "@prisma/client";
+import { PrismaClient, type IntentState, type Prisma } from "@prisma/client";
 import { Connection } from "@solana/web3.js";
 import { createPublicClient, http } from "viem";
 import { evmRpcUrl } from "../src/lib/wallets/evmRpc";
@@ -47,6 +47,12 @@ import { watcherSolanaRpcUrl } from "../src/lib/solana/mainnetRpc";
 import { runReconciliation } from "../src/lib/ledger/reconcile";
 import { readOnChainCustody } from "../src/lib/ledger/custodyReader";
 import type { ProviderId } from "../src/lib/execution/types";
+import {
+  INTENT_WATCHER_LEASE_NAME,
+  feeLegRecordOf,
+  feeLegWatcherHolder,
+  treasuryGainFromMeta,
+} from "../src/lib/execution/feeLeg";
 
 const prisma = new PrismaClient();
 
@@ -98,9 +104,13 @@ function intFromEnv(name: string, fallback: number): number {
 
 /* ─────────────────────────── single writer ─────────────────────────────── */
 
-const LEASE_NAME = "sigma-intent-watcher";
+const LEASE_NAME = INTENT_WATCHER_LEASE_NAME;
 const LEASE_TTL_MS = 90_000;
-const LEASE_HOLDER = `${process.pid}-${Date.now().toString(36)}`;
+// ⚠️ THE "feeleg1:" PREFIX IS A PROMISE (feeLeg.ts watcherSettlesFeeLegs).
+// The quote route embeds Sigma's fee leg in a buy only while the lease holder
+// carries it, because this watcher books a collected fee out of custody and an
+// older one would not. Only a watcher that settles fee legs may write it.
+const LEASE_HOLDER = feeLegWatcherHolder(`${process.pid}-${Date.now().toString(36)}`);
 
 /**
  * Two instances would both drive the same intent and could double-settle. The
@@ -1499,6 +1509,14 @@ async function advance(
     lockTransferId: string | null;
     settleTransferId: string | null;
     createdAt: Date;
+    /** Sigma's fee on this order, micro-USD (settlement reserves and books it). */
+    feeMicroUsd: bigint | null;
+    /** Carries the row's `feeLeg` record — whether the signed bytes also paid
+     *  the fee to the fee treasury (src/lib/execution/feeLeg.ts). Listed so a
+     *  future `select` on tick()'s findMany cannot silently drop it: without
+     *  it a collected fee would be booked as uncollected and reconcile would
+     *  read every such buy as a custody shortfall. */
+    quote: Prisma.JsonValue;
   },
   connection: Connection
 ) {
@@ -1829,6 +1847,24 @@ async function advance(
               0n
             );
           const delivered = sumFor(meta.postTokenBalances) - sumFor(meta.preTokenBalances);
+          // ── AN ALARM, NOT A DECISION: DID THE TREASURY RECEIVE SIGMA'S FEE? ──
+          // These bytes are hash-bound to the built ones and the transaction
+          // succeeded, so a leg the row records as embedded RAN — settlement
+          // books it as collected from that record (settlement.ts). This reads
+          // the treasury's gain from the transaction's own token-balance meta
+          // (atomic, the same technique as `delivered` above) only to shout if
+          // the "impossible" happens; it never re-books money the chain moved.
+          const feeRecord = feeLegRecordOf(intent.quote);
+          if (feeRecord?.status === "embedded") {
+            const gained = treasuryGainFromMeta(meta, feeRecord);
+            if (gained < BigInt(feeRecord.raw)) {
+              console.error(
+                `[intents] ${intent.id} ALARM: the landed transaction carries the fee leg but the ` +
+                  `treasury's USDC rose by ${gained}, not ${feeRecord.raw}. Booked as collected from ` +
+                  `the row's record; an operator should compare the transaction with the books.`
+              );
+            }
+          }
           if (delivered < intent.buyMinRaw) {
             // The guard at build time and Jupiter's on-chain floor both stand
             // between the user and this — reaching it means one of them failed.
@@ -2092,7 +2128,7 @@ async function main() {
     process.exit(0);
   }
   console.log(
-    `[intents] watcher started (lease ${LEASE_HOLDER.slice(0, 8)}, ttl ${LEASE_TTL_MS / 1000}s)`
+    `[intents] watcher started (lease ${LEASE_HOLDER}, ttl ${LEASE_TTL_MS / 1000}s)`
   );
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {

@@ -33,6 +33,100 @@ import { MAX_COST_BPS, solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 import { MAX_SLIPPAGE_BPS as PLATFORM_MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
 import { spotEquityForMint, stockTokenFor } from "@/lib/stocks/spotEquities";
+import {
+  FEE_TREASURY_SOLANA_ENV,
+  INTENT_WATCHER_LEASE_NAME,
+  bookedFeeLegRecord,
+  embeddedFeeMicroUsd,
+  feeLegMint,
+  forbiddenTreasuryReason,
+  readSolanaFeeTreasury,
+  treasuryTokenAccountProblem,
+  treasuryUsdcAccount,
+  watcherSettlesFeeLegs,
+  type FeeLegBookedReason,
+  type FeeLegRecord,
+  type FeeLegRequest,
+} from "@/lib/execution/feeLeg";
+
+/* ── MAY A FEE LEG BE EMBEDDED RIGHT NOW? (feeLeg.ts) ──────────────────────
+   The checks that need the database, kept out of the pure feeLeg module.
+   Never throws: a check that cannot be answered books the fee (the founder's
+   rule — fee configuration never refuses a buy). Cached per instance so a
+   stock buy costs at most these two indexed reads every half minute. */
+const FEE_LEG_WATCHER_TTL_MS = 30_000;
+const FEE_LEG_WALLET_TTL_MS = 5 * 60_000;
+const FEE_LEG_ACCOUNT_TTL_MS = 60_000;
+// The LEASE is cached, not a yes/no: its expiry is re-tested on every request,
+// so a cached answer can never outlive the lease it was read from.
+let feeLegLeaseCache: { at: number; lease: { holder: string; expiresAt: Date } | null } | null = null;
+const feeLegLinkedCache = new Map<string, { at: number; linked: boolean }>();
+const feeLegAccountCache = new Map<string, { at: number; problem: FeeLegBookedReason | null }>();
+
+async function feeLegReadiness(
+  treasury: PublicKey
+): Promise<{ ok: true } | { ok: false; reason: FeeLegBookedReason }> {
+  // Another money flow's address: SOLANA_TREASURY_ADDRESS would let a stock
+  // buy's leg pass for a USDC purchase (src/lib/solana.ts verifyUsdcPayment).
+  const collides = forbiddenTreasuryReason(treasury);
+  if (collides) {
+    console.error(
+      `[intents/quote] ${FEE_TREASURY_SOLANA_ENV} equals ${collides}; refusing to collect fees there — booking instead`
+    );
+    return { ok: false, reason: "treasury_forbidden" };
+  }
+  try {
+    const now = Date.now();
+    const address = treasury.toBase58();
+    // A wallet linked to ANY account — the founder's own included: the deposit
+    // watcher would credit every collected fee to that user as a deposit.
+    let linked = feeLegLinkedCache.get(address);
+    if (!linked || now - linked.at > FEE_LEG_WALLET_TTL_MS) {
+      const row = await prisma.wallet.findFirst({ where: { address }, select: { id: true } });
+      linked = { at: now, linked: !!row };
+      feeLegLinkedCache.set(address, linked);
+    }
+    if (linked.linked) {
+      console.error(
+        `[intents/quote] ${FEE_TREASURY_SOLANA_ENV} is a wallet linked to a Sigma account; booking instead`
+      );
+      return { ok: false, reason: "treasury_forbidden" };
+    }
+    // Only a watcher that books a collected fee out of custody may settle a
+    // leg-carrying buy; an older one would book it as never collected.
+    if (!feeLegLeaseCache || now - feeLegLeaseCache.at > FEE_LEG_WATCHER_TTL_MS) {
+      const lease = await prisma.watcherLease.findUnique({
+        where: { name: INTENT_WATCHER_LEASE_NAME },
+        select: { holder: true, expiresAt: true },
+      });
+      feeLegLeaseCache = { at: now, lease };
+    }
+    if (!watcherSettlesFeeLegs(feeLegLeaseCache.lease, new Date(now))) {
+      return { ok: false, reason: "watcher_not_ready" };
+    }
+    // The treasury's USDC account, once a minute: while it is missing (the
+    // ops step not done) every stock buy books WITHOUT asking build() for a
+    // leg it would only drop — no second pass of the route's chain reads.
+    // build() still checks it in its own batch on every order.
+    let account = feeLegAccountCache.get(address);
+    if (!account || now - account.at > FEE_LEG_ACCOUNT_TTL_MS) {
+      const info = await new Connection(solanaRpcUrl(), "confirmed").getAccountInfo(
+        treasuryUsdcAccount(treasury),
+        "confirmed"
+      );
+      account = {
+        at: now,
+        problem: treasuryTokenAccountProblem(info, { mint: feeLegMint().mint, treasuryOwner: treasury }),
+      };
+      feeLegAccountCache.set(address, account);
+    }
+    if (account.problem) return { ok: false, reason: account.problem };
+    return { ok: true };
+  } catch (e) {
+    console.warn("[intents/quote] fee-leg readiness could not be checked; booking the fee", e);
+    return { ok: false, reason: "fee_checks_unavailable" };
+  }
+}
 
 // POST /api/intents/quote — price a cross-chain Quick Buy and build the tx.
 //
@@ -426,6 +520,12 @@ export async function POST(req: Request) {
   // ⚠️ The tier's 20 bps referral leg has no payout leg on the rail: the
   // whole fee books to PLATFORM_FEE at settle (settlement.ts), as the bridge
   // fee does. Paying referrers on rail buys is a separate decision.
+  //
+  // ── AND, WITH A FEE TREASURY SET, THE WHOLE FEE IS COLLECTED ON CHAIN ──
+  // (founder 2026-12-11) Inside the buy transaction itself: see the build()
+  // call below and src/lib/execution/feeLeg.ts. The RATE is untouched — the
+  // leg moves exactly this feeMicroUsd, referral slice included, so the books
+  // and the chain agree on one number.
   const stockTier = spotEquity
     ? resolveFeeTier({ isPlatformLaunch: false, chain: "solana" })
     : null;
@@ -783,6 +883,66 @@ export async function POST(req: Request) {
     });
   }
 
+  // ── SIGMA'S FEE, COLLECTED IN THE SAME TRANSACTION (feeLeg.ts) ──
+  // Founder 2026-12-11: "Keep booking the stock fee. … a paired fee transfer
+  // that fires with every buy." Asked for a Solana same-chain stock buy only:
+  // that is the order whose bytes Sigma compiles AND whose settlement books
+  // the collected fee out of custody in one transfer. A Base or Robinhood
+  // stock is a cross-chain deposit — Relay's solver must still fill a deposit
+  // carrying the leg, and a rail refund would return the notional while the
+  // fee sits in the treasury — so those stay booked-only until that is proven
+  // and decided. Non-stock cross-chain buys share build() and are never asked.
+  //
+  // FAIL-SAFE: the treasury variable unset → no request, bytes byte-identical
+  // to before. Set but malformed → booked, logged, never refused. Every
+  // per-order reason the leg cannot ride is decided inside build() and comes
+  // back on built.feeLeg; none of them refuses the buy.
+  const feeTreasury =
+    spotEquity && feeMicroUsd > 0n ? readSolanaFeeTreasury() : ({ status: "unset" } as const);
+  const feeRawForLeg = microUsdToRaw(feeMicroUsd, sellAsset.decimals);
+  /** Why this order books instead of asking build() for a leg, when decided
+   *  before build: a malformed variable, a forbidden treasury, no ready watcher. */
+  let feeLegPreBooked: FeeLegBookedReason | null = null;
+  let feeLegAsk: FeeLegRequest | null = null;
+  if (feeTreasury.status === "invalid") {
+    console.warn(
+      `[intents/quote] ${FEE_TREASURY_SOLANA_ENV} is set but is not a Solana public key; ` +
+        `booking this order's fee without collecting it`
+    );
+    feeLegPreBooked = "treasury_invalid";
+  } else if (feeTreasury.status === "set") {
+    const ready = await feeLegReadiness(feeTreasury.value);
+    if (!ready.ok) {
+      feeLegPreBooked = ready.reason;
+    } else {
+      // What this user's OTHER open orders can still spend from the same
+      // wallet: two quick buys must not each see the same balance, embed a
+      // leg, and leave the second short of its fee when it lands (before the
+      // leg it would have landed with the fee booked). Conservative on
+      // purpose — an abandoned or already-landed row only makes this book.
+      try {
+        const open = await prisma.crossChainIntent.findMany({
+          where: {
+            userId: user.id,
+            sellCaip2: caip2For(sellChain),
+            state: { in: ["SIGNING", "SOURCE_SUBMITTED"] },
+          },
+          select: { sellRaw: true, feeMicroUsd: true, quote: true },
+          take: 50,
+        });
+        const reserveRaw = open.reduce((sum, r) => {
+          const fee = r.feeMicroUsd ?? 0n;
+          const legFee = embeddedFeeMicroUsd(r.quote, fee) !== null ? microUsdToRaw(fee, sellAsset.decimals) : 0n;
+          return sum + r.sellRaw + legFee;
+        }, 0n);
+        feeLegAsk = { feeRaw: feeRawForLeg, treasuryOwner: feeTreasury.value, reserveRaw };
+      } catch (e) {
+        console.warn("[intents/quote] could not read the user's open orders; booking the fee", e);
+        feeLegPreBooked = "fee_checks_unavailable";
+      }
+    }
+  }
+
   // ── A PROVIDER'S BUILD-TIME REFUSAL IS A STRUCTURED ANSWER, NOT A 500 ──
   // build() runs chain reads of its own (Relay simulates the bytes and bounds
   // the sender's spend). No row and no lock exist yet, so every refusal here
@@ -790,7 +950,11 @@ export async function POST(req: Request) {
   // anything else is a real bug and still propagates.
   let built: Awaited<ReturnType<ReturnType<typeof providerFor>["build"]>>;
   try {
-    built = await providerFor(decision.best.provider).build(intent, decision.best);
+    built = await providerFor(decision.best.provider).build(
+      intent,
+      decision.best,
+      feeLegAsk ? { feeLeg: feeLegAsk } : undefined
+    );
   } catch (e) {
     if (e instanceof InsufficientSellBalanceError) {
       const haveMicroUsd = rawToMicroUsd(e.haveRaw, sellAsset.decimals);
@@ -873,6 +1037,19 @@ export async function POST(req: Request) {
       .update(Buffer.from(tx.message.serialize()))
       .digest("hex");
   }
+
+  // ── WHAT THESE BYTES DO WITH THE FEE, RECORDED ON THE ROW ──
+  // Settlement runs in the watcher process with its own environment, so it
+  // must never decide "collected or booked" from the variable: it reads this
+  // record, written beside the hash of the very bytes it describes. A
+  // provider that ignored the request (no `feeLeg` back) collected nothing.
+  const feeLegRecord: FeeLegRecord | null = feeLegPreBooked
+    ? bookedFeeLegRecord(feeLegPreBooked, feeRawForLeg)
+    : feeLegAsk
+      ? (built.feeLeg ?? bookedFeeLegRecord("provider_cannot_pair", feeLegAsk.feeRaw))
+      : null;
+  /** The fee these bytes move on chain, micro-USD — 0 when it is only booked. */
+  const feeOnChainMicroUsd = feeLegRecord?.status === "embedded" ? feeMicroUsd : 0n;
 
   // ── TWO TAPS, ONE KEY: THE LOSER MUST NOT 500 ──
   // The replay check at the top of this route is a findUnique and this is the
@@ -986,6 +1163,9 @@ export async function POST(req: Request) {
           netMicroUsd: c.netMicroUsd?.toString() ?? null,
           rejected: c.rejected ?? null,
         })),
+        // Read by settlement (feeLeg.ts feeLegRecordOf). Absent on every row
+        // whose order never asked for a leg — those settle exactly as before.
+        ...(feeLegRecord ? { feeLeg: feeLegRecord } : {}),
       },
       quoteExpiresAt: expiresAt,
       builtMessageHash,
@@ -1025,7 +1205,30 @@ export async function POST(req: Request) {
   // smaller figure is exactly the one that would pass and then fail.
   try {
     const custodyMicroUsd = await readOnChainCustody(sellChain, [sender.address]);
-    const needMicroUsd = rawToMicroUsd(built.actualInRaw, sellAsset.decimals);
+    // Plus the fee when these bytes also move it on chain (build() embedded
+    // the leg only after seeing the wallet cover both; this is the same rule,
+    // re-read).
+    const routeMicroUsd = rawToMicroUsd(built.actualInRaw, sellAsset.decimals);
+    const needMicroUsd = routeMicroUsd + feeOnChainMicroUsd;
+    // ── THE WALLET MOVED BETWEEN build() AND HERE, AND ONLY THE FEE IS SHORT ──
+    // build() embedded the leg after seeing the wallet cover route + fee (and
+    // the user's other open orders); a spend that landed since leaves enough
+    // for the route but not the fee. These bytes would fail at landing, so
+    // they are refused — but honestly, as a moved balance: a retry is quoted
+    // fresh and books the fee instead. Never "the money is on another chain".
+    if (feeOnChainMicroUsd > 0n && custodyMicroUsd < needMicroUsd && custodyMicroUsd >= routeMicroUsd) {
+      await prisma.crossChainIntent.updateMany({
+        where: { id: row.id, state: "SIGNING" },
+        data: { state: "FAILED", failureCode: "CUSTODY_MOVED_RETRY", terminalAt: new Date() },
+      });
+      return NextResponse.json(
+        {
+          error: "QUOTE_STALE_RETRY",
+          detail: `Your ${CHAINS[sellChain].label} balance changed while this order was being prepared. Nothing was charged — try again.`,
+        },
+        { status: 409 }
+      );
+    }
     if (custodyMicroUsd < needMicroUsd) {
       if (!dryRun) {
         await prisma.crossChainIntent.updateMany({
