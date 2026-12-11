@@ -513,14 +513,17 @@ pub fn yes_holds(price: i64, expo: i32, comparator: Comparator, threshold_e18: u
 
 /* ── handlers ─────────────────────────────────────────────────────────── */
 
+/// The config's bounds: the rake within the fee cap and above 0 (the leg
+/// split divides by it), the caps within their compiled bounds, and a seed
+/// range of at least 1 unit (max_seed 0 means no cap).
 fn check_config(c: &ThesisConfig) -> Result<()> {
+    let rake = c.sigma_bps as u32 + c.author_bps as u32 + c.creator_bps as u32;
+    require!(rake <= MAX_TOTAL_FEE_BPS as u32, EscrowError::FeeTooHigh);
     require!(
-        c.sigma_bps as u32 + c.author_bps as u32 + c.creator_bps as u32 <= MAX_TOTAL_FEE_BPS as u32,
-        EscrowError::FeeTooHigh
-    );
-    require!(
-        (book::SIDE_CAP_MIN..=THESIS_SIDE_CAP_MAX).contains(&c.side_cap)
+        rake > 0
+            && (book::SIDE_CAP_MIN..=THESIS_SIDE_CAP_MAX).contains(&c.side_cap)
             && (book::FILL_CAP_MIN..=book::FILL_CAP_MAX).contains(&c.fill_cap)
+            && c.min_seed >= 1
             && (c.max_seed == 0 || c.min_seed <= c.max_seed),
         EscrowError::BadThesisConfig
     );
@@ -1327,6 +1330,44 @@ mod tests {
         assert!(!yes_holds(5, -20, Comparator::Gte, 1).unwrap());
         assert!(yes_holds(5, -20, Comparator::Lte, 1).unwrap());
         assert!(yes_holds(i64::MAX, 2, Comparator::Gte, u128::MAX).is_err());
+    }
+
+    #[test]
+    fn config_checks() {
+        let base = ThesisConfig {
+            authority: Pubkey::default(),
+            pending_authority: Pubkey::default(),
+            override_authority: Pubkey::default(),
+            pending_override: Pubkey::default(),
+            treasury: Pubkey::default(),
+            usdc_mint: Pubkey::default(),
+            sigma_bps: 300,
+            author_bps: 100,
+            creator_bps: 100,
+            min_seed: 100_000_000,
+            max_seed: 10_000_000_000,
+            min_trade: 1_000_000,
+            side_cap: 64,
+            fill_cap: 8,
+            sells: true,
+            paused: false,
+            market_count: 0,
+            bump: 0,
+        };
+        let code = |c: ThesisConfig| match check_config(&c) {
+            Ok(()) => 0,
+            Err(anchor_lang::error::Error::AnchorError(e)) => e.error_code_number,
+            Err(e) => panic!("{e:?}"),
+        };
+        let bad = 6000 + EscrowError::BadThesisConfig as u32;
+        assert_eq!(code(base.clone()), 0);
+        assert_eq!(code(ThesisConfig { sigma_bps: 0, author_bps: 0, creator_bps: 0, ..base.clone() }), bad);
+        assert_eq!(code(ThesisConfig { sigma_bps: 900, ..base.clone() }), 6000 + EscrowError::FeeTooHigh as u32);
+        assert_eq!(code(ThesisConfig { side_cap: 65, ..base.clone() }), bad);
+        assert_eq!(code(ThesisConfig { fill_cap: 0, ..base.clone() }), bad);
+        assert_eq!(code(ThesisConfig { min_seed: 0, max_seed: 0, ..base.clone() }), bad);
+        assert_eq!(code(ThesisConfig { min_seed: 1, max_seed: 0, ..base.clone() }), 0);
+        assert_eq!(code(ThesisConfig { min_seed: 200, max_seed: 100, ..base }), bad);
     }
 
     #[test]

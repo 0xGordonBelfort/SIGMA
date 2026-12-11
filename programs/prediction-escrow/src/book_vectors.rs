@@ -265,13 +265,13 @@ fn seed_vectors() -> J {
         (100 * D, 0, 100 * D, 10_000 * D),
         (100 * D, 100, 100 * D, 10_000 * D),
         (99 * D, 0, 100 * D, 10_000 * D),
-        (10_394, 99, 0, 0),
-        (10_395, 99, 0, 0),
-        (104, 1, 0, 0),
-        (105, 1, 0, 0),
-        (MAX_QTY / 100 * 105 / 100, 1, 0, 0),
-        (MAX_QTY / 100 * 105 / 100 + 105, 1, 0, 0),
-        (u64::MAX, 1, 0, 0),
+        (10_394, 99, 1, 0),
+        (10_395, 99, 1, 0),
+        (104, 1, 1, 0),
+        (105, 1, 1, 0),
+        (MAX_QTY / 100 * 105 / 100, 1, 1, 0),
+        (MAX_QTY / 100 * 105 / 100 + 105, 1, 1, 0),
+        (u64::MAX, 1, 1, 0),
     ];
     // One unit either side of L lots' lock, at odd prices.
     let mut g = Mix(0x5EED);
@@ -279,7 +279,7 @@ fn seed_vectors() -> J {
         let lots = 1 + g.below(2_000_000);
         let lock = lock_for(lots * LOT, p, 0, rates).unwrap();
         for amount in [lock - 1, lock, lock + 1] {
-            cases.push((amount, p, 0, 0));
+            cases.push((amount, p, 1, 0));
         }
     }
     J::A(
@@ -317,6 +317,10 @@ struct Tally {
     evictions: u64,
     refusals: std::collections::BTreeMap<String, u64>,
     voids: [u64; 2],
+    seed_cancels: u64,
+    seed_evictions: u64,
+    party_no_orders: u64,
+    creators_not_author: u64,
 }
 
 struct Scenario<'t> {
@@ -499,13 +503,21 @@ impl<'t> Scenario<'t> {
                         lock = p.lock;
                         outcome = p.outcome.name();
                         self.tally.outcomes[p.outcome as usize] += 1;
+                        if let Some(o) = o.filter(|o| !o.kind.is_yes()) {
+                            let me = key(k.unwrap_or(0));
+                            if o.qty > 0 && (me == self.sim.m.author || me == self.sim.m.creator) {
+                                self.tally.party_no_orders += 1;
+                            }
+                        }
                         if let Some(e) = &p.evicted {
                             self.tally.evictions += 1;
+                            self.tally.seed_evictions += u64::from(e.id == SEED_ID);
                             ended.push(self.ended_j(e, EndReason::Evicted));
                         }
                     }
                     Done::Cancelled(r, amount) => {
                         paid = *amount;
+                        self.tally.seed_cancels += u64::from(r.id == SEED_ID);
                         ended.push(self.ended_j(r, EndReason::Cancelled));
                     }
                     Done::Withdrew(amount) => paid = *amount,
@@ -617,9 +629,13 @@ fn worked_example(t: &mut Tally, sells: bool) -> J {
     sc.ok(3, order(BuyYes, 60, 500, Gtc));
     sc.ok(4, order(BuyNo, 45, 1_000, Gtc));
     sc.ok(5, order(BuyYes, 56, 300, Gtc));
+    assert_eq!(sc.sim.book.slots[0].left, 1_800 * SH, "the seed was 2,000 shares");
     if sells {
         sc.ok(1, order(SellYes, 54, 100, Gtc));
         sc.ok(6, order(BuyYes, 54, 100, Gtc));
+        assert_eq!(sc.sim.vault, 2_566_200_000, "the sells continuation's vault before the close");
+    } else {
+        assert_eq!(sc.sim.vault, 2_509_500_000, "the worked example's vault before the close");
     }
     sc.finish()
 }
@@ -775,13 +791,55 @@ fn named(t: &mut Tally) -> Vec<J> {
     sc.refused(Op::CancelMarket(0), BookError::NotCreator);
     sc.op(Op::CancelMarket(1)).unwrap();
     sc.refused(Op::CancelMarket(1), BookError::MarketNotOpen);
+    sc.refused(Op::CancelMarket(0), BookError::MarketNotOpen);
     sc.refused(Op::Place(2, order(BuyYes, 50, 10, Gtc)), BookError::TradingClosed);
     sc.refused(Op::Cancel(2, 2), BookError::TradingClosed);
     out.push(sc.finish());
 
-    let mut sc = Scenario::new(t, "cancel_market_after_a_fill", "Once anything has filled, cancel_market is MarketTraded.", on, &keys5, 1, 105 * D, 50);
+    let mut sc = Scenario::new(t, "cancel_market_after_a_fill", "Once anything has filled, cancel_market is MarketTraded for the creator; a key other than the creator gets NotCreator first.", on, &keys5, 1, 105 * D, 50);
     sc.ok(2, order(BuyNo, 50, 10, Gtc));
+    sc.refused(Op::CancelMarket(0), BookError::NotCreator);
     sc.refused(Op::CancelMarket(1), BookError::MarketTraded);
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "cancel_market_after_the_close", "An untraded market: the close returns every resting order as credit, the creator then cancels the market (the trading close does not end cancel_market), and the void refunds the credit.", on, &keys5, 1, 105 * D, 50);
+    sc.ok(2, order(BuyYes, 45, 10, Gtc));
+    sc.ok(3, order(BuyNo, 40, 10, Gtc));
+    sc.op(Op::Close).unwrap();
+    sc.op(Op::CancelMarket(1)).unwrap();
+    sc.op(Op::Close).unwrap();
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "creator_buys_no_author_sells_no", "A market someone else opened (legs 3/1/1): the creator's key buys NO, the author's key buys NO and then sells it (NORMAL_NO).", on, &keys5, 1, 105 * D, 50);
+    sc.ok(1, order(BuyNo, 45, 20, Gtc));
+    let f = sc.ok(2, order(BuyYes, 55, 20, Gtc)).fills[0];
+    assert_eq!((f.maker, f.fill_type), (key(1), FillType::Mint));
+    sc.ok(0, order(BuyNo, 40, 10, Gtc));
+    sc.ok(3, order(BuyYes, 60, 10, Gtc));
+    sc.ok(4, order(BuyNo, 42, 10, Gtc));
+    let p = sc.ok(0, order(SellNo, 42, 10, Gtc));
+    assert_eq!(p.fills[0].fill_type, FillType::NormalNo);
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "seed_and_a_newer_order_at_the_worst_level", "side_cap 2: the seed and a newer bid share the worst level, 50¢. A better bid evicts the newer one; the seed goes only when it is alone at its level.", Cfg { side_cap: 2, ..on }, &keys4, 0, 105 * D, 50);
+    sc.ok(1, order(BuyYes, 50, 10, Gtc));
+    assert_eq!(sc.ok(2, order(BuyYes, 51, 10, Gtc)).evicted.map(|e| e.id), Some(2));
+    assert_eq!(sc.ok(3, order(BuyYes, 52, 10, Gtc)).evicted.map(|e| e.id), Some(SEED_ID));
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "self_trade_behind_another_key", "T2's own ask rests behind T1's at the crossing level, 55. A YES buy that T1's order fills whole never reaches T2's own; one that would reach it fails SelfTrade, changing nothing; a third key fills both.", on, &keys4, 0, 105 * D, 50);
+    sc.ok(1, order(BuyNo, 45, 10, Gtc));
+    sc.ok(2, order(BuyNo, 45, 10, Gtc));
+    assert_eq!(sc.ok(2, order(BuyYes, 55, 5, Gtc)).outcome, Outcome::Filled);
+    sc.refused(Op::Place(2, order(BuyYes, 55, 10, Gtc)), BookError::SelfTrade);
+    assert_eq!(sc.ok(3, order(BuyYes, 55, 10, Gtc)).fills.len(), 2);
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "cancel_ended_order", "An order that has ended (filled by a taker) is NotResting for any key: its owner, and another key, which does not get NotOrderOwner.", on, &keys4, 0, 105 * D, 50);
+    let m = sc.ok(1, order(BuyNo, 45, 10, Gtc));
+    sc.ok(2, order(BuyYes, 55, 10, Gtc));
+    sc.refused(Op::Cancel(3, m.id), BookError::NotResting);
+    sc.refused(Op::Cancel(1, m.id), BookError::NotResting);
     out.push(sc.finish());
 
     let mut sc = Scenario::new(t, "four_fill_types", "Sells on, creator not the author (legs 3/1/1): MINT, then NORMAL_YES, NORMAL_NO and MERGE, with each seller paid or credited.", on, &keys5, 1, 105 * D, 50);
@@ -820,6 +878,7 @@ fn random_scenarios(t: &mut Tally) -> Vec<J> {
         let amount = 100 * D + g.below(900 * D);
         let price = 40 + g.below(21) as u8;
         let name: &'static str = Box::leak(format!("random_{i:03}").into_boxed_str());
+        t.creators_not_author += u64::from(creator != 0);
         let mut sc = Scenario::new(t, name, "Random: about 40 steps from a seeded generator, then the close.", cfg, names, creator, amount, price);
         for _ in 0..40 {
             let op = random_op(&mut g, &sc.sim);
@@ -833,7 +892,16 @@ fn random_scenarios(t: &mut Tally) -> Vec<J> {
 fn generate() -> String {
     let mut t = Tally::default();
     let mut scenarios = named(&mut t);
+    let before = (t.seed_cancels, t.seed_evictions, t.party_no_orders);
     scenarios.extend(random_scenarios(&mut t));
+    // The random scenarios themselves include creators other than the author,
+    // NO orders from the author's and creator's keys, and the seed being
+    // cancelled and evicted.
+    assert!(
+        t.creators_not_author > 0 && t.seed_cancels > before.0 && t.seed_evictions > before.1 && t.party_no_orders > before.2,
+        "random coverage: creators {}, seed cancels {}→{}, seed evictions {}→{}, author/creator NO orders {}→{}",
+        t.creators_not_author, before.0, t.seed_cancels, before.1, t.seed_evictions, before.2, t.party_no_orders
+    );
     let defaults = Cfg::DEFAULT;
     let count = |xs: &[u64], names: &[&str]| J::O(names.iter().zip(xs).map(|(n, x)| (leak(n), s(x))).collect());
     let doc = J::O(vec![
@@ -871,6 +939,10 @@ fn generate() -> String {
                         ("evictions", s(t.evictions)),
                         ("refusals", J::O(t.refusals.iter().map(|(k, v)| (leak(k), s(v))).collect())),
                         ("voids", count(&t.voids, &["refund", "half"])),
+                        ("seed_cancels", s(t.seed_cancels)),
+                        ("seed_evictions", s(t.seed_evictions)),
+                        ("author_or_creator_no_orders", s(t.party_no_orders)),
+                        ("random_creators_not_author", s(t.creators_not_author)),
                     ]),
                 ),
             ]),
