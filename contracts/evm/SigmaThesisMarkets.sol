@@ -13,23 +13,27 @@ import {SigmaThesisBook} from "./SigmaThesisBook.sol";
 ///
 /// ── HOW A MARKET TRADES ──
 ///   · The creator's seed is order #1: a YES bid at the seed price (50¢ from
-///     the app), pulled at creation, rake-free, never evicted, never
-///     cancelled; what does not fill comes back after the close.
-///   · Anyone posts BUY_YES or BUY_NO at 1–99¢, and, when the market's `sells`
-///     limit is on, SELL_YES or SELL_NO of shares they hold. A NO bid at q is
-///     a YES ask at 100 - q, so believers and doubters meet on one book.
+///     the app), its amount including the fee, pulled at creation. After
+///     that it is an order like any other: raked, cancellable, evictable
+///     ("just the first YES position on the book", founder 2026-12-11).
+///   · Anyone posts BUY_YES or BUY_NO at 1–99¢, and, while the market's
+///     `sells` limit is on (the default), SELL_YES or SELL_NO of shares they
+///     hold. A NO bid at q is a YES ask at 100 - q, so believers and doubters
+///     meet on one book. No key is carved out: the author's and creator's
+///     keys trade both sides like anyone's.
 ///   · An arriving order matches in its own transaction (SigmaThesisBook), at
 ///     most `fillCap` fills; the rest rests (GTC) or is never taken (IOC).
-///   · Every buy pays 5% of its value on top, cumulatively per order, split
-///     3/1/1 (or 3/2 when the author creates) by the core's `_accrueRake`
-///     and held until settlement. Sells pay none.
-///   · The author's and creator's keys never take the NO side.
+///   · Every buy, the seed included, pays 5% of its value on top,
+///     cumulatively per order, split 3/1/1 (or 3/2 when the author creates)
+///     by the core's `_accrueRake` and held until settlement. Sells pay none.
 ///   · Settlement: one unit per winning share; a void refunds what each key
 ///     paid when no share ever changed hands, else 50¢ a share plus its rake.
 ///
 /// ── WHAT IT NEVER DOES ──
-/// Sigma never trades, nobody is ever made short, and there is no price cap
-/// beyond 1–99¢. Gas policy is not here and must never be (CLAUDE.md).
+/// Sigma never trades, nobody is ever made short (every fill is between two
+/// orders their owners placed), no one's loss is capped, and there is no
+/// price cap beyond 1–99¢. Gas policy is not here and must never be
+/// (CLAUDE.md).
 contract SigmaThesisMarkets is SigmaThesisEscrow {
     // ── Constants (R1; shared with the Solana engine) ───────────────────────
 
@@ -51,10 +55,10 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
     uint8 internal constant ENDED_EVICTED = 8;
 
     // ── Errors ──────────────────────────────────────────────────────────────
-    // R3's order checks 2–7 and R8's order errors are SigmaThesisBook's
-    // (BadKind, PriceOutOfRange, BadQuantity, SellsClosed, AuthorNoSide,
-    // BelowMinimum, NotEnoughShares, SelfTrade, NotResting, NotOrderOwner,
-    // SeedLocked); they bubble up unchanged.
+    // R3's order checks 2–6 and R8's order errors are SigmaThesisBook's
+    // (BadKind, PriceOutOfRange, BadQuantity, SellsClosed, BelowMinimum,
+    // NotEnoughShares, SelfTrade, NotResting, NotOrderOwner); they bubble up
+    // unchanged.
 
     error TradingOpen(uint256 id);
 
@@ -165,12 +169,7 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
             price,
             qty,
             ioc,
-            SigmaThesisBook.Terms({
-                sells: pl.sells,
-                authorKey: msg.sender == m.author || msg.sender == m.creator,
-                minTrade: m.minTrade,
-                free: kind == SELL_NO ? p.no : p.yes
-            })
+            SigmaThesisBook.Terms({sells: pl.sells, minTrade: m.minTrade, free: kind == SELL_NO ? p.no : p.yes})
         );
         orderId = uint64(summary);
         uint64 rested = uint64(summary >> 72);
@@ -292,8 +291,8 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
 
     // ── The seam ────────────────────────────────────────────────────────────
 
-    /// The seed: the book sizes it (whole lots at `seedPrice`, checked 1–99¢)
-    /// and only their value is pulled.
+    /// The seed: the book sizes it (whole lots at `seedPrice`, checked 1–99¢,
+    /// the fee included) and only its lock is pulled.
     function _poolOpen(uint256 id, address creator, uint256 seed, uint8 seedPrice, Limits memory l)
         internal
         override
