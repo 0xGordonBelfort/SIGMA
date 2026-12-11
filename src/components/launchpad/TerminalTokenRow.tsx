@@ -1447,6 +1447,12 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                     badges: hoverBadges,
                   }}
                   follow={creatorFollowControl}
+                  // A fixture row's persona is not an account: no referral
+                  // address is read for it.
+                  followFixture={followFixture}
+                  // This popover is always mounted: read the referral
+                  // address only once the card is opened.
+                  referralActive={devCardOpen}
                 />
               </Popover>
             </span>

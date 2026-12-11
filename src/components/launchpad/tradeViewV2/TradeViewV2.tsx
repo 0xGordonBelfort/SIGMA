@@ -81,6 +81,7 @@ import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown"
 import { postCallout } from "@/lib/launchpad/postCallout";
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
 import { useHostFollow } from "@/components/liveroom/host/useHostFollow";
+import { useReferralLink } from "@/lib/referrals/useReferralLink";
 import { useTokenQuote } from "@/components/launchpad/useTokenQuote";
 import {
   useShareDM,
@@ -436,15 +437,44 @@ function FollowToggle({
   );
 }
 
+/** The referral link as the chip shows it: no protocol (the chip truncates
+ *  the rest; the title and the copy carry the whole link). */
+function referralChipText(url: string): string {
+  return url.replace(/^https?:\/\//, "");
+}
+
 /** X-style profile header — banner, square-rounded framed avatar, name + BLUE
- *  @handle + badges, follower/following counts, and the wallet address. Shared by
- *  the creator hover popover (#2) and the holder modal (#4). */
-function ProfileCardHeader({ p }: { p: Tv2Profile }) {
+ *  @handle + badges, follower/following counts, the wallet address and — for a
+ *  user who has one — their referral address. Shared by the creator hover
+ *  popover (#2) and the holder modal (#4). */
+function ProfileCardHeader({
+  p,
+  referralUrl,
+}: {
+  p: Tv2Profile;
+  /** The user's REFERRAL ADDRESS (D10, founder 2026-12-11: "Referral address
+   *  must appear in the profile hover card") — their referral link, the same
+   *  `/signup?ref=<code>` the nav and the wallet panel's referral pill hand
+   *  out (useReferralLink). Shown only when the user has one: the link is
+   *  issued to Matrix / Δ holders alone, because only they are paid on it. */
+  referralUrl?: string | null;
+}) {
   // Copies the FULL wallet (the chip only displays the truncated form). A
   // base58 pubkey is 32–44 chars; anything shorter here is the "—" placeholder
   // or an already-truncated address, neither of which is worth copying.
   const walletCopyable = p.wallet.length > 13;
   const [walletCopied, setWalletCopied] = useState(false);
+  const [referralCopied, setReferralCopied] = useState(false);
+  async function copyReferral() {
+    if (!referralUrl) return;
+    try {
+      await navigator.clipboard.writeText(referralUrl);
+      setReferralCopied(true);
+      window.setTimeout(() => setReferralCopied(false), 1600);
+    } catch {
+      /* clipboard unavailable */
+    }
+  }
   async function copyWallet() {
     try {
       await navigator.clipboard.writeText(p.wallet);
@@ -553,22 +583,45 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
             callers pass "—" when no wallet resolved, and the holder modal falls
             back to the already-truncated form — copying either would hand the
             user a string they can't paste anywhere. */}
+        {/* Wallet chip (left) and the referral address (right) on ONE line —
+            the wallet panel's pairing (PortfolioPanel: "wallet address (left)
+            on the SAME horizontal line as the referral link (right)"), in
+            this card's own chip style. */}
+        <div className="mt-2.5 flex min-w-0 items-center gap-1.5">
         {walletCopyable ? (
           <button
             type="button"
             title={`Copy ${p.wallet}`}
             onClick={() => void copyWallet()}
-            className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b] transition hover:border-white/20 hover:text-white"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b] transition hover:border-white/20 hover:text-white"
           >
             {`${p.wallet.slice(0, 4)}…${p.wallet.slice(-4)}`}{" "}
             <Copy size={11} className="text-[#5f665f]" />
             {walletCopied ? <span className="text-green-300">copied</span> : null}
           </button>
         ) : (
-          <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b]">
+          <div className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b]">
             {p.wallet}
           </div>
         )}
+        {referralUrl ? (
+          <button
+            type="button"
+            title={`Copy ${referralUrl}`}
+            aria-label="Copy referral link"
+            data-testid="profile-referral-link"
+            onClick={(e) => {
+              e.stopPropagation();
+              void copyReferral();
+            }}
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b] transition hover:border-white/20 hover:text-white"
+          >
+            <span className="min-w-0 truncate">{referralChipText(referralUrl)}</span>
+            <Copy size={11} className="shrink-0 text-[#5f665f]" />
+            {referralCopied ? <span className="shrink-0 text-green-300">copied</span> : null}
+          </button>
+        ) : null}
+        </div>
       </div>
     </div>
   );
@@ -585,10 +638,15 @@ export function Tv2ProfileHoverCard({
   p,
   follow,
   followFixture = false,
+  referralActive = true,
   diamonds,
   className,
 }: {
   p: Tv2Profile;
+  /** Read the user's referral address now. A host whose card is always
+   *  mounted (a board row's CSS-hover popover) passes its open state, so
+   *  a board of rows reads nothing until one is opened. */
+  referralActive?: boolean;
   /** Host-driven follow state; `null` = no Follow on this card. */
   follow?: Tv2FollowControl | null;
   /** The profile is demo furniture (a fixture persona): Follow flips locally
@@ -599,6 +657,11 @@ export function Tv2ProfileHoverCard({
   diamonds?: number;
   className?: string;
 }) {
+  // A demo persona is not an account, so it has no referral address.
+  const referralUrl = useReferralLink(
+    followFixture || p.handleIsResolved === false ? null : p.handle,
+    referralActive
+  );
   return (
     <div
       data-testid="tv2-profile-card"
@@ -607,7 +670,7 @@ export function Tv2ProfileHoverCard({
         className
       )}
     >
-      <ProfileCardHeader p={p} />
+      <ProfileCardHeader p={p} referralUrl={referralUrl} />
       <div className="space-y-2 px-3 pb-3 pt-1.5">
         {diamonds != null && (
           <div className="flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 text-[12.5px]">
@@ -2959,6 +3022,8 @@ function HolderModal({
   // but populated from the REAL resolved identity. An unlinked wallet has no
   // handle, avatar, banner or follower counts — all render empty/"—" rather than
   // the seeded pravatar + invented follower numbers the fixture used.
+  // The holder's referral address, when they have a Sigma account and a link.
+  const holderReferralUrl = useReferralLink(holder.handle, true);
   const p: Tv2Profile = {
     name: holder.displayName ?? holder.handle ?? holder.wallet,
     handle: holder.handle ?? holder.wallet,
@@ -2997,8 +3062,8 @@ function HolderModal({
         </button>
 
         {/* Banner + square-rounded pfp + BLUE @handle + followers/following +
-            wallet address (shared X-style header) */}
-        <ProfileCardHeader p={p} />
+            wallet address + referral address (shared X-style header) */}
+        <ProfileCardHeader p={p} referralUrl={holderReferralUrl} />
 
         {/* Token position stats */}
         <div className="space-y-1 px-3 pb-1 pt-2">
