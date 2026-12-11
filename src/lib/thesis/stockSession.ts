@@ -1,5 +1,5 @@
 // When a stock market may end (thesis resolution spec, decision 5, a default
-// the founder has not confirmed yet): "Stock deadlines only inside the
+// the founder accepted on 2026-12-11): "Stock deadlines only inside the
 // settlement feed's trading hours, from an exchange calendar with half-days
 // and holidays: at least 15 minutes after the open, before the close."
 //

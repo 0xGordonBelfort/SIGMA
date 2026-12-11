@@ -12,11 +12,12 @@
 // asset is picked) → the footer: the chart square, Post Thesis, the market
 // square (44 px each; Post Thesis takes the rest of the row).
 //
-// BUILT NOW: what design 3 accepts, and the market section (follow-up items 1
-// and 6, applied by the founder 2026-12-11; below). DEFERRED (the founder's
-// "refine" list, docs/thesis-redesign-followups-2026-12-07.md): the $100
-// author seed (not confirmed), leverage of any kind, Exit, the words/stance
-// mismatch warning, a stance locked by a fill, the post-trade prompt, the
+// BUILT NOW: what design 3 accepts, the market section with its exit price
+// and the author's seed (follow-up items 1 and 6, applied by the founder
+// 2026-12-11; below), a side locked by a perp trade, and the post-trade
+// prompt. DEFERRED (the founder's "refine" list,
+// docs/thesis-redesign-followups-2026-12-07.md): leverage as a control (a perp
+// trade's leverage shows as text only), the words/stance mismatch warning, the
 // chart's hover card and the phone layout. The chart square is an indicator
 // in this pass (white, then green once an asset is picked), never a button
 // that does nothing.
@@ -29,7 +30,9 @@
 // green once clicked, grey for an asset no oracle prices (an NFT, a perp with
 // no Pyth feed, a stock no feed prices; a click toasts why). Green grows the
 // same modal downward: under Target, the resolution section — the asset the
-// market settles on (read-only: "BTC", "$GRAIN", "NVDA"), the Exit price (the
+// market settles on (read-only: "BTC", "$GRAIN", "NVDA"; "Play money" beside
+// it when the market cannot take real money, exitCondition.ts
+// THESIS_MARKET_MONEY, as the server reports it), the Exit price (the
 // resolution target), the deadline (24h, 7d, 30d or a custom date and time,
 // inside the category's window, exitCondition.ts THESIS_MARKET_WINDOW), the
 // author's Seed (at least $100, USD), the opening odds (YES 50% · NO 50%),
@@ -124,6 +127,7 @@ import {
   fmtLevelUsd,
   levelProblem,
   levelProblemCopy,
+  moneyModeFor,
   normalizeLevel,
   presetsFor,
   seedProblem,
@@ -134,6 +138,8 @@ import {
   windowProblemCopy,
   type ThesisExpiry,
   type ThesisExpiryPreset,
+  type ThesisMarketCategory,
+  type ThesisMoneyMode,
 } from "@/lib/thesis/exitCondition";
 import { CLASS_TAG, MAX_TARGET_USD, MINUS, fmtUsd, leverageLabel, parseUsdInput, rankResults, stanceWord } from "@/lib/thesis/math";
 import { exitFromPrefill, type ThesisTradePrefill } from "@/lib/thesis/prefill";
@@ -198,6 +204,21 @@ const CHOICE =
 /** How often the market section re-reads the clock: the presets' deadlines in
  *  the headline, and the custom picker's range, move with it. */
 const CLOCK_TICK_MS = 15_000;
+
+type MoneyModes = Record<ThesisMarketCategory, ThesisMoneyMode>;
+
+/** Which markets take real money (GET /api/theses/market-modes), asked once
+ *  per page and kept across opens. Until the server answers, a market reads
+ *  as the config's mode with no Pyth plan (moneyModeFor(category, false)), so
+ *  the label never promises real money the server would not take. */
+let moneyModesCache: MoneyModes | null = null;
+
+function moneyModesFrom(body: unknown): MoneyModes | null {
+  const m = (body as { modes?: Record<string, unknown> } | null)?.modes;
+  if (!m) return null;
+  const ok = (v: unknown): v is ThesisMoneyMode => v === "REAL" || v === "PLAY";
+  return ok(m.MAJOR) && ok(m.SIGMA) && ok(m.STOCK) ? { MAJOR: m.MAJOR, SIGMA: m.SIGMA, STOCK: m.STOCK } : null;
+}
 
 /** The house two-tap (LiveTopBar's END_ARM_MS / END_GRACE_MS): an armed side
  *  falls back after this long… */
@@ -610,6 +631,23 @@ export function CreateThesisModal({
   // ── The market's exit condition (exitCondition.ts) ──
   const source = useMemo(() => (asset ? thesisMarketSource(asset) : null), [asset]);
   const priced = source?.ok ? source.source : null;
+  // Real money or play money: the server's word, asked when the section opens.
+  const [moneyModes, setMoneyModes] = useState<MoneyModes | null>(moneyModesCache);
+  useEffect(() => {
+    if (!marketOn || moneyModes) return;
+    const ctl = new AbortController();
+    fetch("/api/theses/market-modes", { signal: ctl.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: unknown) => {
+        const modes = moneyModesFrom(body);
+        if (ctl.signal.aborted || !modes) return;
+        moneyModesCache = modes;
+        setMoneyModes(modes);
+      })
+      .catch(() => {});
+    return () => ctl.abort();
+  }, [marketOn, moneyModes]);
+  const moneyMode = priced ? (moneyModes?.[priced.category] ?? moneyModeFor(priced.category, false)) : null;
   // Blue while a market can be attached: nothing picked yet, or a priced asset.
   const marketable = asset == null || priced != null;
   const levelText = normalizeLevel(level);
@@ -1351,6 +1389,9 @@ export function CreateThesisModal({
                     <span className="min-w-0 flex-1 truncate text-right text-[15px] font-bold leading-5 text-white">
                       {priced ? priced.label : ""}
                     </span>
+                    {moneyMode === "PLAY" && (
+                      <span className="flex-none text-[13px] font-semibold leading-[18px] text-[#8b938b]">Play money</span>
+                    )}
                   </div>
 
                   {/* Exit: the price the oracle compares at the deadline, in

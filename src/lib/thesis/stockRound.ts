@@ -1,7 +1,7 @@
 import "server-only";
 // The last round of the Chainlink feed a stock market settles on, for the
 // thesis resolution spec's "thresholds at least 0.5% from the last round"
-// (decision 5, a default the founder has not confirmed yet): POST
+// (decision 5, a default the founder accepted on 2026-12-11): POST
 // /api/theses refuses a stock market whose exit price sits closer than
 // STOCK_EXIT_MIN_DISTANCE to it, and refuses one when it cannot be read.
 //

@@ -100,7 +100,7 @@ section("§B  The thesis-markets reader and routes");
   const theses = read("src/app/api/theses/route.ts");
   check(
     "…a thesis market is created only with its thesis, through POST /api/theses and its structured exit condition (checked, then written in the thesis's own transaction)",
-    /market: Market\.nullish\(\),/.test(theses) && /checkExitCondition\(\{/.test(theses) && /await createThesisMarket\(tx, \{ condition, thesisId: thesis\.id, subjectId, userId: user\.id \}\)/.test(theses)
+    /market: Market\.nullish\(\),/.test(theses) && /checkExitCondition\(\{/.test(theses) && /await createThesisMarket\(tx, \{\s*condition,\s*moneyMode: thesisMoneyMode\(condition\.source\.category\),\s*thesisId: thesis\.id,\s*subjectId,\s*userId: user\.id,\s*\}\)/.test(theses)
   );
   check("the bet route's hourly paper cap stays one shared counter", /export const BET_LIMIT_PER_HOUR = 30;/.test(lib) && /export async function recentPaperBetCount/.test(lib) && /recentPaperBetCount\(user\.id\)/.test(bet) && !/const BET_LIMIT_PER_HOUR/.test(bet));
   const feeds = ["src/app/api/prediction-markets/open/route.ts", "src/lib/predictions/getOpenMarkets.ts"].map(read);

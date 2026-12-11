@@ -1,6 +1,6 @@
 -- 2026-12-11-thesis-market-exit-condition.sql: a thesis market's exit
--- condition and its author's seed in structured columns, and the market's
--- link to its thesis
+-- condition, its author's seed and whether it takes real money, in structured
+-- columns, and the market's link to its thesis
 -- (founder 2026-12-11: "Every thesis market needs a target price field — the
 -- asset, above or below, the exact level, and the deadline. That exit is what
 -- the oracle checks at resolution … the condition has to be machine-readable
@@ -14,19 +14,19 @@
 --
 --   npx prisma db execute --file ./prisma/sql/2026-12-11-thesis-market-exit-condition.sql --schema ./prisma/schema.prisma
 --
--- Read-only check, before and after (after: five rows: text, text, text,
--- numeric 20/12, numeric 20/6 — if a column already existed with another
--- type, IF NOT EXISTS skipped it and this shows it):
+-- Read-only check, before and after (after: six rows: text, text, text,
+-- numeric 20/12, numeric 20/6, text — if a column already existed with
+-- another type, IF NOT EXISTS skipped it and this shows it):
 --   SELECT column_name, data_type, numeric_precision, numeric_scale
 --     FROM information_schema.columns
 --    WHERE table_name = 'PredictionMarket'
---      AND column_name IN ('thesisId', 'priceSource', 'priceSourceRef', 'exitLevelUsd', 'authorSeedUsdc');
+--      AND column_name IN ('thesisId', 'priceSource', 'priceSourceRef', 'exitLevelUsd', 'authorSeedUsdc', 'moneyMode');
 --   SELECT indexname FROM pg_indexes
 --    WHERE tablename = 'PredictionMarket' AND indexname = 'PredictionMarket_thesisId_key';
 --   SELECT conname FROM pg_constraint
 --    WHERE conrelid = '"PredictionMarket"'::regclass AND conname = 'PredictionMarket_thesisId_fkey';
 --
--- ADDITIVE ONLY: five NULLABLE columns on an existing table (metadata-only,
+-- ADDITIVE ONLY: six NULLABLE columns on an existing table (metadata-only,
 -- no rewrite; every existing row reads NULL), one unique index, and one
 -- foreign key that validates instantly because every existing thesisId is
 -- NULL. Nothing existing is altered, dropped, truncated or rewritten.
@@ -37,9 +37,10 @@
 -- PredictionMarket already has: comparator (the author's side: Bullish/Long
 -- → GTE, at or above the exit price; Bearish/Short → LTE),
 -- thresholdUsd (the level, when it fits DECIMAL(20,6)), resolvesAt (the
--- deadline), pythFeedId (a major's feed), durationSeconds, and tokenMint (the
--- thesis's subject key, which keeps the market off the site-wide feed and out
--- of the paper resolve cron).
+-- deadline), closesAt (when betting stops: 60 s before the deadline on a
+-- 5-minute market, at most an hour), pythFeedId (a major's feed),
+-- durationSeconds, and tokenMint (the thesis's subject key, which keeps the
+-- market off the site-wide feed and out of the paper resolve cron).
 --
 -- The columns:
 --   thesisId        the thesis (Callout.id) this market is attached to.
@@ -66,10 +67,17 @@
 --                   is the market's opening YES liquidity at 50/50 (the YES /
 --                   NO outcomes are written at 0.5). Recorded at creation;
 --                   the deposit itself is the escrow's, when it lands.
+--   moneyMode       REAL | PLAY: whether the market may take real money
+--                   (founder 2026-12-11, with the resolution spec's defaults:
+--                   majors only while the Pyth plan is active, Sigma pool
+--                   tokens play money until the price history exists, stocks
+--                   real). Decided by the server at creation. Only a REAL row
+--                   may ever be opened with real money; NULL on every market
+--                   that is not a thesis market.
 --
 -- THE PRISMA MODEL CHANGE THAT GOES WITH IT (proposed, not applied here:
 -- schema.prisma is being edited on another branch). Until it lands, the app
--- writes and reads these five columns with raw SQL only.
+-- writes and reads these six columns with raw SQL only.
 --
 --   model PredictionMarket {
 --     …
@@ -81,6 +89,7 @@
 --     priceSourceRef String?
 --     exitLevelUsd   Decimal?  @db.Decimal(20, 12)
 --     authorSeedUsdc Decimal?  @db.Decimal(20, 6)
+--     moneyMode      String?
 --   }
 --
 --   model Callout {
@@ -94,7 +103,8 @@ ALTER TABLE "PredictionMarket"
   ADD COLUMN IF NOT EXISTS "priceSource" TEXT,
   ADD COLUMN IF NOT EXISTS "priceSourceRef" TEXT,
   ADD COLUMN IF NOT EXISTS "exitLevelUsd" DECIMAL(20,12),
-  ADD COLUMN IF NOT EXISTS "authorSeedUsdc" DECIMAL(20,6);
+  ADD COLUMN IF NOT EXISTS "authorSeedUsdc" DECIMAL(20,6),
+  ADD COLUMN IF NOT EXISTS "moneyMode" TEXT;
 
 CREATE UNIQUE INDEX IF NOT EXISTS "PredictionMarket_thesisId_key" ON "PredictionMarket"("thesisId");
 

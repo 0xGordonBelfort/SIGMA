@@ -37,7 +37,10 @@
 // the modal showed, a positive exit price within its bounds and decimals, a
 // deadline inside the category's window, a seed of at least $100. The market
 // row is written in the same transaction as the thesis
-// (src/lib/thesis/market.ts), so one never exists without the other.
+// (src/lib/thesis/market.ts), so one never exists without the other. The
+// server alone decides whether the market takes real money or play money
+// (src/lib/thesis/moneyMode.ts: majors only while the Pyth plan is active,
+// Sigma pool tokens play money, stocks real), and when its betting stops.
 //
 // A THESIS FROM A TRADE (the post-trade prompt, src/lib/thesis/prefill.ts)
 // names its trade and nothing it is made of: a perp `fill` by order id, a
@@ -66,6 +69,7 @@ import {
   type ThesisExpiryPreset,
 } from "@/lib/thesis/exitCondition";
 import { createThesisMarket, isMissingMarketColumns, type CreatedThesisMarket } from "@/lib/thesis/market";
+import { thesisMoneyMode } from "@/lib/thesis/moneyMode";
 import { lastStockRoundUsd } from "@/lib/thesis/stockRound";
 import { readSpotBuy, readStockBuy } from "@/lib/thesis/tradeEntry";
 import { MAX_TARGET_USD } from "@/lib/thesis/math";
@@ -288,7 +292,15 @@ export async function POST(req: Request) {
         select: { id: true },
       });
       const market = condition
-        ? await createThesisMarket(tx, { condition, thesisId: thesis.id, subjectId, userId: user.id })
+        ? await createThesisMarket(tx, {
+            condition,
+            // Real money or play money, decided here and never by the client
+            // (exitCondition.ts THESIS_MARKET_MONEY).
+            moneyMode: thesisMoneyMode(condition.source.category),
+            thesisId: thesis.id,
+            subjectId,
+            userId: user.id,
+          })
         : null;
       return { postId: post.id, market };
     });

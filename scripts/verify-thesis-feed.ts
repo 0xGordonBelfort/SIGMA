@@ -41,15 +41,19 @@ import { THESIS_SUBJECT_PREFIXES, thesisSubjectId, thesisTradeRef } from "../src
 import {
   MAJOR_PYTH_FEEDS,
   STOCK_FEEDS_BY_TOKEN,
+  THESIS_BETTING_CLOSE,
   THESIS_EXPIRY_PRESETS,
+  THESIS_MARKET_MONEY,
   THESIS_MARKET_OPENING_YES,
   THESIS_MARKET_WINDOW,
   THESIS_SEED_MAX_USD,
   THESIS_SEED_MIN_USD,
   THESIS_SEED_SUGGESTED_USD,
+  bettingCloseLeadSec,
   checkExitCondition,
   deadlineFor,
   directionForStance,
+  moneyModeFor,
   seedProblem,
   STOCK_EXIT_MIN_DISTANCE,
   stockExitProblem,
@@ -211,7 +215,7 @@ section("§B  POST /api/theses");
   );
   check(
     "the market is written in the thesis's own transaction (never one without the other); before its SQL, MARKETS_NOT_READY with nothing written",
-    /await createThesisMarket\(tx, \{ condition, thesisId: thesis\.id, subjectId, userId: user\.id \}\)/.test(r) &&
+    /await createThesisMarket\(tx, \{\s*condition,\s*moneyMode: thesisMoneyMode\(condition\.source\.category\),\s*thesisId: thesis\.id,\s*subjectId,\s*userId: user\.id,\s*\}\)/.test(r) &&
       /condition && isMissingMarketColumns\(e\)/.test(r) &&
       /fail\(503, "MARKETS_NOT_READY"/.test(r)
   );
@@ -389,9 +393,23 @@ section("§G  The perps ticket");
 {
   const t = read("src/features/perps/PerpsTicket.tsx");
   check("trade() is still the only caller of testnet.place", (t.match(/testnet\.place\(/g) ?? []).length === 1);
+  // Two shapes pass, each pinned where its fill rule lives. Before the perps
+  // ticket hands its fills to the post-trade prompt, the popup opens inside
+  // the ticket's own filled-order guard. After, the ticket calls the prompt
+  // once, with what fillThesisPrompt() returns, and that function refuses
+  // anything but a filled order with a fill price.
+  const f = read("src/features/perps/fillThesisPrompt.ts");
+  const popup = /or\.status === "filled" &&[\s\S]{0,1200}thesis\?\.openFromFill\(\{/.test(t);
+  const prompt =
+    f !== "" &&
+    /const prompt = fillThesisPrompt\(/.test(t) &&
+    (t.match(/promptThesisFromTrade\(/g) ?? []).length === 1 &&
+    /if \(prompt\) \{[\s\S]{0,900}promptThesisFromTrade\(\{ \.\.\.prompt, leverage \}\)/.test(t) &&
+    !/openFromFill\(/.test(t) &&
+    /if \(!i\.ok \|\| !o \|\| o\.status !== "filled" \|\| !o\.avgPx\) return null;/.test(f);
   check(
-    "Create Thesis is offered only after a fill: the post-trade prompt (promptThesisFromTrade, once the perps ticket hands it its fill) or, before that, the popup (openFromFill)",
-    (/promptThesisFromTrade\(/.test(t) || /openFromFill\(/.test(t)) && /status !== "filled"|status === "filled"/.test(t)
+    "Create Thesis is offered only after a fill: the popup inside the ticket's filled-order guard, or the post-trade prompt fed only by fillThesisPrompt(), which refuses anything but a filled order with a fill price",
+    popup || prompt
   );
 }
 
@@ -672,6 +690,15 @@ section("§K  The exit condition: what the oracle checks (founder 2026-12-11)");
       nvdaOk.ok && nvdaOk.condition.deadlineMs === Date.UTC(2026, 11, 21, 14, 45) &&
       code(nvdaRun("200", 180, { at: new Date(Date.UTC(2026, 11, 20, 18, 0)).toISOString() })) === "DEADLINE_OUTSIDE_SESSION"
   );
+  const fiveMin = run({ expiry: { at: new Date(Date.UTC(2026, 11, 11, 10, 6)).toISOString() } });
+  check(
+    "betting stops the window over ten before the deadline, at least 60 s and at most an hour: 60 s on a 5-minute market (the accepted default), an hour on a 7-day one; the condition carries it",
+    THESIS_BETTING_CLOSE.windowDivisor === 10 && THESIS_BETTING_CLOSE.minSec === 60 && THESIS_BETTING_CLOSE.maxSec === 3_600 &&
+      bettingCloseLeadSec(300) === 60 && bettingCloseLeadSec(900) === 90 && bettingCloseLeadSec(3_600) === 360 &&
+      bettingCloseLeadSec(86_400) === 3_600 && bettingCloseLeadSec(30 * 86_400) === 3_600 &&
+      fiveMin.ok && fiveMin.condition.closesAtMs === Date.UTC(2026, 11, 11, 10, 5) &&
+      ok.ok && ok.condition.closesAtMs === ok.condition.deadlineMs - 3_600_000
+  );
   check(
     "the side's words: Long / Short with leverage, Bullish / Bearish without",
     stanceWord("LONG", true) === "Long" && stanceWord("SHORT", true) === "Short" && stanceWord("LONG", false) === "Bullish" && stanceWord("SHORT", false) === "Bearish"
@@ -699,16 +726,17 @@ section("§L  The market row, and its SQL (additive only)");
       !/CASCADE/i.test(sql)
   );
   check(
-    "five nullable ADD COLUMNs on PredictionMarket, every one IF NOT EXISTS",
-    (sql.match(/ADD COLUMN/g) ?? []).length === 5 &&
-      (sql.match(/ADD COLUMN IF NOT EXISTS/g) ?? []).length === 5 &&
+    "six nullable ADD COLUMNs on PredictionMarket, every one IF NOT EXISTS",
+    (sql.match(/ADD COLUMN/g) ?? []).length === 6 &&
+      (sql.match(/ADD COLUMN IF NOT EXISTS/g) ?? []).length === 6 &&
       !/NOT NULL/i.test(sql) &&
       /ALTER TABLE "PredictionMarket"/.test(sql) &&
       /"thesisId" TEXT,/.test(sql) &&
       /"priceSource" TEXT,/.test(sql) &&
       /"priceSourceRef" TEXT,/.test(sql) &&
       /"exitLevelUsd" DECIMAL\(20,12\),/.test(sql) &&
-      /"authorSeedUsdc" DECIMAL\(20,6\);/.test(sql)
+      /"authorSeedUsdc" DECIMAL\(20,6\),/.test(sql) &&
+      /"moneyMode" TEXT;/.test(sql)
   );
   check(
     "one market per thesis (a unique index, IF NOT EXISTS) and a guarded link to the thesis that never deletes a market (ON DELETE SET NULL)",
@@ -720,7 +748,8 @@ section("§L  The market row, and its SQL (additive only)");
   check(
     "the Prisma model change is written out in the file, for when schema.prisma takes it",
     /thesisId\s+String\?\s+@unique/.test(file) && /exitLevelUsd\s+Decimal\?\s+@db\.Decimal\(20, 12\)/.test(file) &&
-      /authorSeedUsdc\s+Decimal\?\s+@db\.Decimal\(20, 6\)/.test(file) && /market PredictionMarket\? @relation\("CalloutMarket"\)/.test(file)
+      /authorSeedUsdc\s+Decimal\?\s+@db\.Decimal\(20, 6\)/.test(file) && /moneyMode\s+String\?/.test(file) &&
+      /market PredictionMarket\? @relation\("CalloutMarket"\)/.test(file)
   );
   const w = read("src/lib/thesis/market.ts");
   check(
@@ -735,21 +764,23 @@ section("§L  The market row, and its SQL (additive only)");
       /tokenMint: args\.subjectId,/.test(w)
   );
   check(
-    "the condition in the columns that exist: comparator, the deadline as resolvesAt, a major's feed, thresholdUsd only when the level fits its six decimals",
+    "the condition in the columns that exist: comparator, the deadline as resolvesAt, betting's close as closesAt, a major's feed, thresholdUsd only when the level fits its six decimals",
     /comparator: c\.comparator,/.test(w) &&
       /resolvesAt: deadline,/.test(w) &&
+      /closesAt: new Date\(c\.closesAtMs\),/.test(w) &&
       /pythFeedId: c\.source\.pythFeedId,/.test(w) &&
       /thresholdUsd: fitsThreshold \? new Prisma\.Decimal\(c\.level\) : null,/.test(w) &&
       /const THRESHOLD_DECIMALS = 6;/.test(w)
   );
   check(
-    "…and in the five new ones, by one raw UPDATE inside the same transaction; the market opens at 50/50",
+    "…and in the six new ones, by one raw UPDATE inside the same transaction; the market opens at 50/50",
     /tx\.\$executeRaw`UPDATE "PredictionMarket"/.test(w) &&
       /"thesisId" = \$\{args\.thesisId\}/.test(w) &&
       /"priceSource" = \$\{c\.source\.category\}/.test(w) &&
       /"priceSourceRef" = \$\{c\.source\.ref\}/.test(w) &&
       /"exitLevelUsd" = \$\{c\.level\}::numeric,/.test(w) &&
-      /"authorSeedUsdc" = \$\{c\.seedUsd\}::numeric/.test(w) &&
+      /"authorSeedUsdc" = \$\{c\.seedUsd\}::numeric,/.test(w) &&
+      /"moneyMode" = \$\{args\.moneyMode\}/.test(w) &&
       /currentPrice: new Prisma\.Decimal\(THESIS_MARKET_OPENING_YES\)/.test(w) &&
       /currentPrice: new Prisma\.Decimal\(1 - THESIS_MARKET_OPENING_YES\)/.test(w)
   );
@@ -859,6 +890,47 @@ section("§M  The post-trade prompt (founder 2026-12-11): one entry point, route
       /await requireUser\(\)/.test(tr) &&
       /readSpotBuy\(user\.id, mint, signature\)/.test(tr) &&
       !/req\.json\(/.test(tr)
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§N  Real money or play money (founder 2026-12-11: majors display-only until the Pyth plan is active)");
+{
+  check(
+    "one config: majors take real money only with the Pyth plan, Sigma pool tokens are play money, stocks are real",
+    THESIS_MARKET_MONEY.MAJOR === "WITH_PYTH_PLAN" && THESIS_MARKET_MONEY.SIGMA === "PLAY" && THESIS_MARKET_MONEY.STOCK === "REAL" &&
+      moneyModeFor("MAJOR", false) === "PLAY" && moneyModeFor("MAJOR", true) === "REAL" &&
+      moneyModeFor("SIGMA", false) === "PLAY" && moneyModeFor("SIGMA", true) === "PLAY" &&
+      moneyModeFor("STOCK", false) === "REAL" && moneyModeFor("STOCK", true) === "REAL"
+  );
+  const mm = read("src/lib/thesis/moneyMode.ts");
+  check(
+    "the switch is the key's presence: PYTH_API_KEY, read on the server only and never handed out",
+    /import "server-only"/.test(raw("src/lib/thesis/moneyMode.ts")) &&
+      /return \(process\.env\.PYTH_API_KEY \?\? ""\)\.trim\(\) !== "";/.test(mm) &&
+      (mm.match(/process\.env\./g) ?? []).length === 1 &&
+      !/NEXT_PUBLIC_/.test(mm)
+  );
+  const route = read("src/app/api/theses/route.ts");
+  const schemas = route.slice(route.indexOf("const Market = z"), route.indexOf("export async function POST"));
+  check(
+    "the create route decides the mode (the body has no such field) and the row records it",
+    schemas.length > 0 && !/moneyMode/.test(schemas) &&
+      /moneyMode: thesisMoneyMode\(condition\.source\.category\),/.test(route) &&
+      /"moneyMode" = \$\{args\.moneyMode\}/.test(read("src/lib/thesis/market.ts"))
+  );
+  const modesRoute = read("src/app/api/theses/market-modes/route.ts");
+  check(
+    "GET /api/theses/market-modes answers the modes and nothing else",
+    /NextResponse\.json\(\{ modes: thesisMoneyModes\(\) \}/.test(modesRoute) && !/process\.env/.test(modesRoute)
+  );
+  const modal = read("src/components/thesis/CreateThesisModal.tsx");
+  check(
+    "Create Thesis labels a play-money market beside its asset, and assumes no Pyth plan until the server answers",
+    /fetch\("\/api\/theses\/market-modes"/.test(modal) &&
+      /moneyModes\?\.\[priced\.category\] \?\? moneyModeFor\(priced\.category, false\)/.test(modal) &&
+      /\{moneyMode === "PLAY" && \([\s\S]{0,200}>Play money<\/span>/.test(modal) &&
+      !/PYTH_API_KEY/.test(modal)
   );
 }
 

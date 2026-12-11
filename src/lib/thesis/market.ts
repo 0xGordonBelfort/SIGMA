@@ -11,8 +11,11 @@ import "server-only";
 //                   major and stock does; a Sigma level finer than $0.000001
 //                   does not, and is left null rather than rounded)
 //   resolvesAt      the deadline: the oracle reads the price at this instant
-//   closesAt        the deadline too; the escrow, when it creates the market
-//                   on chain, records its own close and the mirror follows it
+//   closesAt        when betting stops: the deadline less the accepted lead
+//                   (exitCondition.ts bettingCloseLeadSec: 60 s on a 5-minute
+//                   market, at most an hour). The escrow, when it creates the
+//                   market on chain, records its own close and the mirror
+//                   follows it
 //   pythFeedId      a major's Pyth feed id (null for the other categories)
 //   durationSeconds the window, creation to deadline, in seconds
 //   tokenMint       the thesis's own subject key ("perp:BTC", "meme:<mint>",
@@ -28,6 +31,10 @@ import "server-only";
 //   exitLevelUsd    the exact exit price, at twelve decimals
 //   authorSeedUsdc  the author's seed: the opening YES liquidity, in USD (the
 //                   escrow holds it as USDC). Recorded, not yet deposited.
+//   moneyMode       REAL or PLAY (exitCondition.ts THESIS_MARKET_MONEY, decided
+//                   by the route through ./moneyMode.ts). Only a REAL row may
+//                   ever be opened with real money; a PLAY row is shown and
+//                   labelled play money.
 // The market opens at fifty-fifty (THESIS_MARKET_OPENING_YES on both outcomes).
 //
 // Before that file is applied the UPDATE fails, the transaction rolls back and
@@ -45,7 +52,7 @@ import "server-only";
 
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { THESIS_MARKET_OPENING_YES, type ThesisExitCondition } from "./exitCondition";
+import { THESIS_MARKET_OPENING_YES, type ThesisExitCondition, type ThesisMoneyMode } from "./exitCondition";
 
 /** thresholdUsd is DECIMAL(20,6). */
 const THRESHOLD_DECIMALS = 6;
@@ -66,11 +73,12 @@ export interface CreatedThesisMarket {
   id: string;
   slug: string;
   question: string;
+  moneyMode: ThesisMoneyMode;
 }
 
 export async function createThesisMarket(
   tx: Prisma.TransactionClient,
-  args: { condition: ThesisExitCondition; thesisId: string; subjectId: string; userId: string }
+  args: { condition: ThesisExitCondition; moneyMode: ThesisMoneyMode; thesisId: string; subjectId: string; userId: string }
 ): Promise<CreatedThesisMarket> {
   const { condition: c } = args;
   const deadline = new Date(c.deadlineMs);
@@ -91,7 +99,7 @@ export async function createThesisMarket(
       comparator: c.comparator,
       thresholdUsd: fitsThreshold ? new Prisma.Decimal(c.level) : null,
       durationSeconds: c.windowSec,
-      closesAt: deadline,
+      closesAt: new Date(c.closesAtMs),
       resolvesAt: deadline,
       tokenMint: args.subjectId,
       createdById: args.userId,
@@ -109,9 +117,10 @@ export async function createThesisMarket(
         "priceSource" = ${c.source.category},
         "priceSourceRef" = ${c.source.ref},
         "exitLevelUsd" = ${c.level}::numeric,
-        "authorSeedUsdc" = ${c.seedUsd}::numeric
+        "authorSeedUsdc" = ${c.seedUsd}::numeric,
+        "moneyMode" = ${args.moneyMode}
     WHERE "id" = ${market.id}`;
-  return market;
+  return { ...market, moneyMode: args.moneyMode };
 }
 
 /** True when a write failed because the exit-condition columns are not in the
@@ -119,7 +128,7 @@ export async function createThesisMarket(
 export function isMissingMarketColumns(e: unknown): boolean {
   if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== "P2010") return false;
   const meta = e.meta as { code?: unknown; message?: unknown } | undefined;
-  return meta?.code === "42703" || /column "(thesisId|priceSource|priceSourceRef|exitLevelUsd|authorSeedUsdc)"/.test(e.message);
+  return meta?.code === "42703" || /column "(thesisId|priceSource|priceSourceRef|exitLevelUsd|authorSeedUsdc|moneyMode)"/.test(e.message);
 }
 
 /** The theses among `calloutIds` that have a market attached. Never throws: a

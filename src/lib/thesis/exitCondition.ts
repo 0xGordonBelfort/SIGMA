@@ -56,9 +56,10 @@ const DAY_SEC = 86_400;
 /**
  * How long a market may run, from creation to its deadline. D1 sets five
  * minutes to thirty days; the thesis resolution spec narrows the floor per
- * price source (its decisions 4 and 5: defaults the founder has not
- * confirmed yet, so if he overrides one, this table is the whole change: the
- * presets, the custom picker's range and the server's check all read it):
+ * price source (its decisions 4 and 5, accepted by the founder with the
+ * spec's other defaults on 2026-12-11). If he overrides one, this table is
+ * the whole change: the presets, the custom picker's range and the server's
+ * check all read it:
  *
  *   MAJOR  5 minutes. Pyth prints every few hundred milliseconds.
  *   SIGMA  1 hour. A spot read of pool reserves can be sandwiched; the spec's
@@ -80,6 +81,62 @@ export const THESIS_MARKET_WINDOW: Readonly<Record<ThesisMarketCategory, { minSe
  *  round, either way (0.5%, the feeds' deviation threshold): a closer one can
  *  settle on a print that missed a real crossing. */
 export const STOCK_EXIT_MIN_DISTANCE = 0.005;
+
+/**
+ * When betting stops, before the deadline: the window over ten, at least 60
+ * seconds and at most an hour. The accepted default (resolution spec,
+ * decision 11, 2026-12-11) is "60 seconds before the deadline on 5-minute
+ * markets, growing with duration"; the divisor and the one-hour cap are the
+ * AMM spec's trading cutoff (its decision 3), which the founder has not
+ * confirmed. A change to any of the three is a change here only.
+ *
+ *   5 minutes → 60 s · 1 hour → 6 minutes · 24 hours to 30 days → 1 hour
+ */
+export const THESIS_BETTING_CLOSE = { windowDivisor: 10, minSec: 60, maxSec: 60 * 60 } as const;
+
+/** Seconds before the deadline that betting stops, for a market whose window
+ *  (creation to deadline) is `windowSec`. */
+export function bettingCloseLeadSec(windowSec: number): number {
+  const { windowDivisor, minSec, maxSec } = THESIS_BETTING_CLOSE;
+  return Math.min(maxSec, Math.max(minSec, Math.floor(windowSec / windowDivisor)));
+}
+
+/* ── Real money or play money: ONE config, per category ──────────────────── */
+
+/**
+ * Which markets may take real money (resolution spec, accepted 2026-12-11:
+ * "Real money only on allowlisted on-chain sources. Everything else is
+ * labelled play-money."):
+ *
+ *   MAJOR  only while the Pyth plan is active. The founder deferred the paid
+ *          plan the same day: "majors stay display-only until that
+ *          subscription is active, no code changes needed when it flips on".
+ *          The server reads whether PYTH_API_KEY is set (the spec's one name
+ *          for the key; ./moneyMode.ts), so setting it is the whole switch.
+ *   SIGMA  play money until the DEX and the launchpad record a price history
+ *          the escrow can read (decision 4). EVM Sigma tokens have no
+ *          on-chain path yet either.
+ *   STOCK  real money: Chainlink, read by the EVM stock escrow (decision 5).
+ *
+ * A play-money market is created and shown like any other and recorded with
+ * moneyMode PLAY; Create Thesis labels it. Only a REAL row may ever be opened
+ * with real money.
+ */
+export type ThesisMoneyMode = "REAL" | "PLAY";
+export const THESIS_MARKET_MONEY: Readonly<Record<ThesisMarketCategory, ThesisMoneyMode | "WITH_PYTH_PLAN">> = {
+  MAJOR: "WITH_PYTH_PLAN",
+  SIGMA: "PLAY",
+  STOCK: "REAL",
+};
+
+/** A category's money mode, given whether the Pyth plan is active (a server
+ *  fact, ./moneyMode.ts; a page that has not heard from the server passes
+ *  false, so it never promises real money the server would not take). */
+export function moneyModeFor(category: ThesisMarketCategory, pythPlanActive: boolean): ThesisMoneyMode {
+  const rule = THESIS_MARKET_MONEY[category];
+  if (rule === "WITH_PYTH_PLAN") return pythPlanActive ? "REAL" : "PLAY";
+  return rule;
+}
 
 /** The expiry presets the boards draw (24 hours, 7 days, 30 days). A custom
  *  date and time is the fourth choice. */
@@ -433,6 +490,8 @@ export interface ThesisExitCondition {
   level: string;
   deadlineMs: number;
   windowSec: number;
+  /** When betting stops: the deadline less bettingCloseLeadSec(windowSec). */
+  closesAtMs: number;
   /** The author's seed in USD, normalized (dollars and cents). */
   seedUsd: string;
   headline: string;
@@ -543,6 +602,7 @@ export function checkExitCondition(args: {
   const sp = seedProblem(seed);
   if (sp || seed == null) return { ok: false, code: sp ?? "SEED_FORMAT", detail: seedProblemCopy(sp ?? "SEED_FORMAT") };
   const direction = directionForStance(stance);
+  const windowSec = Math.round((deadlineMs - nowMs) / 1000);
   return {
     ok: true,
     condition: {
@@ -552,7 +612,8 @@ export function checkExitCondition(args: {
       comparator: direction === "ABOVE" ? "GTE" : "LTE",
       level,
       deadlineMs,
-      windowSec: Math.round((deadlineMs - nowMs) / 1000),
+      windowSec,
+      closesAtMs: deadlineMs - bettingCloseLeadSec(windowSec) * 1000,
       seedUsd: seed,
       headline: thesisMarketHeadline({ label: source.label, direction, level, deadlineMs }),
     },
