@@ -4,8 +4,16 @@ import "server-only";
 //
 //   pyth          Pyth Hermes history (src/lib/predictions/oracle/resolvers.ts).
 //                 Needs PYTH_HERMES_URL and, since 2026-08-26, PYTH_HERMES_API_KEY.
-//   chainlink     the EVM oracle: Chainlink equity feeds on Ethereum, the same
-//                 keyless eth_call reads and feed table as the Max AI macro panel.
+//   hyperliquidMarkNow
+//                 a share's equity-perp mark on mainnet's xyz venue, through the
+//                 perps feature's own read (hl/client.ts). One read answers the
+//                 whole venue; it is kept 15 s and at most 4 start a minute,
+//                 because the venue's 1,200-a-minute allowance is shared by
+//                 everything on this address (hl/readBudget.ts). On demand only:
+//                 nothing here polls.
+//   chainlink     the EVM oracle, as the STOCK cross-check: Chainlink equity feeds
+//                 on Ethereum, the same keyless eth_call reads and feed table as
+//                 the Max AI macro panel.
 //   sigmaPoolNow  the Sigma market's own reserves: the Solana curve or DEX pool
 //                 over the app's Solana RPC, the Robinhood curve or pool over its
 //                 EVM endpoint.
@@ -25,11 +33,14 @@ import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { readMarket } from "@/lib/evm/evmTradeCore";
 import { confirmPoolProvenanceCached } from "@/lib/evm/poolEvents";
+import { fetchMainnetMarketContext, type MainnetMarketContext } from "@/features/perps/hl/client";
+import { rateLimitedMs } from "@/features/perps/hl/readBudget";
+import { fallbackCache } from "@/features/perps/venueFallbackCache";
 import { roundInEffectAt, type FeedRound } from "./chainlinkAt";
 import { nearestPricePoint } from "./coingeckoAt";
 import { poolPriceUsd, type PoolReserves } from "./poolPrice";
 import { THESIS_APPROXIMATE_TOLERANCE_MS, type ThesisPriceDeps } from "./router";
-import type { PriceResult, SigmaAsset } from "./types";
+import type { PriceResult, SigmaAsset, StockAsset } from "./types";
 
 const TIMEOUT_MS = 8_000;
 /** latestRoundData() */
@@ -49,7 +60,54 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   }
 }
 
-/* ── STOCK: the EVM oracle ─────────────────────────────────────────────── */
+/* ── STOCK: Hyperliquid equity-perp marks ──────────────────────────────── */
+
+type MarkSnapshot = { at: number; marks: ReadonlyMap<string, MainnetMarketContext> };
+
+const markReads = fallbackCache<MarkSnapshot>({
+  ttlMs: 15_000,
+  staleMs: 60_000,
+  perMinute: 4,
+  maxKeys: 4,
+  now: () => Date.now(),
+});
+
+async function hyperliquidMarkNow(asset: StockAsset): Promise<PriceResult> {
+  const cooling = rateLimitedMs("mainnet");
+  if (cooling > 0) {
+    return {
+      ok: false,
+      code: "SOURCE_RATE_LIMITED",
+      detail: `Hyperliquid's shared read allowance is cooling for ${Math.ceil(cooling / 1000)}s.`,
+    };
+  }
+  const dex = asset.hlCoin.split(":")[0] ?? "";
+  let snap: MarkSnapshot;
+  try {
+    snap = await markReads.get(dex, async () => ({
+      at: Date.now(),
+      marks: await fetchMainnetMarketContext(AbortSignal.timeout(TIMEOUT_MS), dex),
+    }));
+  } catch (e) {
+    return { ok: false, code: "SOURCE_UNREACHABLE", detail: message(e, "Hyperliquid mainnet unreachable") };
+  }
+  const ctx = snap.marks.get(asset.hlCoin);
+  if (!ctx || ctx.markPx === null) {
+    return { ok: false, code: "MARK_ABSENT", detail: `Mainnet sent no mark for ${asset.hlCoin}.` };
+  }
+  return {
+    ok: true,
+    reading: {
+      priceUsd: ctx.markPx,
+      observedAtMs: snap.at,
+      exactness: "APPROXIMATE",
+      source: `Hyperliquid ${asset.hlCoin} mark (mainnet), read ${new Date(snap.at).toISOString()}`,
+      evidence: `mark=${ctx.markPx} oracle=${ctx.oraclePx}`,
+    },
+  };
+}
+
+/* ── STOCK cross-check: the EVM oracle ─────────────────────────────────── */
 
 /** One read-only eth_call against the macro panel's keyless RPCs, in order. */
 async function ethCall(to: string, data: string): Promise<string | null> {
@@ -258,6 +316,7 @@ async function coingeckoAt(asset: SigmaAsset, atMs: number): Promise<PriceResult
 /** The production wiring for ./router's thesisPriceAt. */
 export const thesisPriceSources: ThesisPriceDeps = {
   pyth: (feedId, atMs) => pythHistorical({ feedId, atMs }),
+  hyperliquidMarkNow,
   chainlink: chainlinkPriceAt,
   sigmaPoolNow: (asset, nowMs) =>
     asset.chain === "solana" ? solanaPoolNow(asset.mint, nowMs) : evmPoolNow(asset.token, nowMs),
