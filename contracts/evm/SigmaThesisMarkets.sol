@@ -13,11 +13,13 @@ import {SigmaThesisBook} from "./SigmaThesisBook.sol";
 ///
 /// ── HOW A MARKET TRADES ──
 ///   · The creator's seed is order #1: a YES bid at the seed price (50¢ from
-///     the app), its amount including the fee, pulled at creation. After
-///     that it is an order like any other: raked, cancellable, evictable
-///     ("just the first YES position on the book", founder 2026-12-11).
+///     the app), sized from the amount asked with the fee included (the
+///     largest whole lots whose lock fits), and only that lock is pulled.
+///     After that it is an order like any other: raked, cancellable,
+///     evictable ("just the first YES position on the book", 2026-12-11).
 ///   · Anyone posts BUY_YES or BUY_NO at 1–99¢, and, while the market's
-///     `sells` limit is on (the default), SELL_YES or SELL_NO of shares they
+///     `sells` flag is on (copied from Limits at creation; the deploy sets it
+///     on, as decided 2026-12-11), SELL_YES or SELL_NO of shares they
 ///     hold. A NO bid at q is a YES ask at 100 - q, so believers and doubters
 ///     meet on one book. No key is carved out: the author's and creator's
 ///     keys trade both sides like anyone's.
@@ -41,9 +43,7 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
     uint8 internal constant BUY_NO = 1;
     uint8 internal constant SELL_YES = 2;
     uint8 internal constant SELL_NO = 3;
-    uint64 internal constant LOT = 10_000;
-    uint64 internal constant MAX_QTY = 1e15;
-    uint256 internal constant RAKE_BPS = 500;
+
 
     /// Order outcomes and OrderEnded reasons, SigmaThesisBook's codes: 1
     /// filled, 2 rest, 3 ioc, 4 fill cap, 5 book full, 6 cancelled, 7 closed,
@@ -75,12 +75,14 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
     }
 
     /// Per market. `sets` is the number of $1 sets in the vault (YES held =
-    /// NO held = sets). `sells` is the limit copied at creation.
+    /// NO held = sets). `sells` is the Limits flag copied at creation.
     struct Pool {
         uint128 sets;
         bool sells;
         bool anyFill;
         bool anyTransfer;
+        /// The market's total rake in bps, from its snapshotted rates (R1).
+        uint16 rakeBps;
     }
 
     SigmaThesisBook public immutable book;
@@ -106,8 +108,11 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
         uint8 outcome,
         uint64 rested
     );
-    /// One fill at the maker's axis price `x` (R5). `makerRake` and
-    /// `takerRake` are zero on a sell side and on the seed.
+    /// One fill at the maker's axis price `x` (R5). `makerRake` is a buy
+    /// maker's cumulative rake increment on this fill, the seed's included;
+    /// `takerRake` is the same for a buy taker; both are zero on a sell side.
+    /// A maker that this fill empties gets its OrderEnded(filled) right
+    /// after; the taker's OrderPlaced comes first in the instruction.
     event Filled(
         uint256 indexed id,
         uint64 indexed makerId,
@@ -174,6 +179,7 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
         orderId = uint64(summary);
         uint64 rested = uint64(summary >> 72);
         uint256 nFills = fills.length / 2;
+        emit OrderPlaced(id, orderId, msg.sender, kind, price, qty, ioc, uint8(summary >> 64), rested);
 
         // A buy pays first, so every rake below is charged on money the
         // market already holds: what its fills cost, plus the lock for what
@@ -184,7 +190,7 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
             uint256 v;
             for (uint256 i; i < nFills; ++i) {
                 uint256 tv = fills[2 * i + 1] >> 192;
-                pulled += tv + _rk(v + tv) - _rk(v);
+                pulled += tv + _rk(v + tv, pl.rakeBps) - _rk(v, pl.rakeBps);
                 v += tv;
             }
             if (pulled != 0) _pullStake(id, msg.sender, pulled);
@@ -200,7 +206,7 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
             uint64 tv = uint64(w >> 192);
             uint64 tr;
             if (buy) {
-                tr = uint64(_rk(value + tv) - _rk(value));
+                tr = uint64(_rk(value + tv, pl.rakeBps) - _rk(value, pl.rakeBps));
                 if (tr != 0) _accrueRake(id, tv, tr);
                 rake += tr;
             }
@@ -219,6 +225,7 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
             emit Filled(
                 id, uint64(a >> 160), orderId, uint8(a >> 232), f, uint64(w >> 64), uint64(w >> 128), tv, tr
             );
+            if ((a >> 240) & 1 == 1) _ended(id, a, ENDED_FILLED, 0);
         }
         if (nFills != 0) pl.anyFill = true;
 
@@ -235,7 +242,6 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
         }
 
         if (evA != 0) _returnToOwner(id, evA, evB, ENDED_EVICTED);
-        emit OrderPlaced(id, orderId, msg.sender, kind, price, qty, ioc, uint8(summary >> 64), rested);
     }
 
     /// @notice Take a resting order back while trading is open (R8). A buy's
@@ -297,8 +303,11 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
         internal
         override
     {
+        Market memory m = _market(id);
+        uint16 rakeBps = m.sigmaBps + m.authorBps + m.creatorBps;
         _pools[id].sells = l.sells;
-        (uint64 qty, uint64 lock) = book.open(id, creator, seedPrice, seed, l.sideCap, l.fillCap);
+        _pools[id].rakeBps = rakeBps;
+        (uint64 qty, uint64 lock) = book.open(id, creator, seedPrice, seed, l.sideCap, l.fillCap, rakeBps);
         _pullStake(id, creator, lock);
         emit OrderPlaced(id, 1, creator, BUY_YES, seedPrice, qty, false, OUTCOME_REST, qty);
     }
@@ -343,9 +352,10 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
 
     // ── Internals ───────────────────────────────────────────────────────────
 
-    /// R1: Rk(V) = ceil(V * 500 / 10,000), the rake buys of total value V pay.
-    function _rk(uint256 v) private pure returns (uint256) {
-        return (v * RAKE_BPS + 9_999) / 10_000;
+    /// R1: Rk(V) = ceil(V * rake / 10,000), at the market's own rake total
+    /// (its snapshotted rates; the core's _accrueRake splits each r by them).
+    function _rk(uint256 v, uint256 rakeBps) private pure returns (uint256) {
+        return (v * rakeBps + 9_999) / 10_000;
     }
 
     /// The maker's side of a fill (words A and B of the book's packed fill):
@@ -366,7 +376,6 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
         } else {
             _credits[id][maker] += mv;
         }
-        if ((a >> 240) & 1 == 1) _ended(id, a, ENDED_FILLED, 0);
     }
 
     /// An order left the book without its owner in the transaction (words A
