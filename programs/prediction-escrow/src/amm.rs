@@ -431,6 +431,95 @@ pub fn closes_at(created_at: i64, resolves_at: i64) -> Option<i64> {
     resolves_at.checked_sub((window / 10).clamp(CLOSE_LEAD_MIN_SECS, CLOSE_LEAD_MAX_SECS))
 }
 
+/// Test-only helpers shared by the unit tests here and the vectors file
+/// (`amm_vectors`): a deterministic generator, and a stand-in for the program's
+/// YES queue.
+#[cfg(test)]
+pub(crate) mod testkit {
+    use super::*;
+
+    /// $1: the spec's minimum piece.
+    pub const MIN_PIECE: u64 = 1_000_000;
+
+    /// splitmix64: a small deterministic generator, so the property tests and the
+    /// vectors need no crates and always produce the same numbers.
+    pub struct Mix(pub u64);
+    impl Mix {
+        pub fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        pub fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// One YES order in the stand-in queue.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Order {
+        pub left: u64,
+        pub filled: u64,
+        pub yes: u64,
+    }
+
+    /// One filled piece: its order, what that order had filled before, its gross, the fill.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Piece {
+        pub order: usize,
+        pub filled_before: u64,
+        pub gross: u64,
+        pub buy: Buy,
+    }
+
+    /// A test-only stand-in for the program's queue, enough to drive the spec's
+    /// "process the queue" over this module's functions: oldest order first,
+    /// pieces of at least $1, at most `cap` pieces per call. Orders are never
+    /// removed, only passed; `resting` counts every dollar not yet filled.
+    #[derive(Default)]
+    pub struct Book {
+        pub orders: Vec<Order>,
+        pub head: usize,
+        pub resting: u64,
+    }
+    impl Book {
+        pub fn place(&mut self, gross: u64) -> usize {
+            self.orders.push(Order { left: gross, filled: 0, yes: 0 });
+            self.resting += gross;
+            self.orders.len() - 1
+        }
+        pub fn process(&mut self, p: &mut Pool, h: &mut HeldRake, rates: Rates, cap: usize) -> Vec<Piece> {
+            let mut pieces = Vec::new();
+            while self.head < self.orders.len() && pieces.len() < cap {
+                let room = yes_room(p);
+                if room == 0 {
+                    break;
+                }
+                let o = self.orders[self.head];
+                let g = o.left.min(gross_room(o.filled, room, rates).unwrap());
+                if g < MIN_PIECE {
+                    break; // a room under $1 waits for the next NO buy
+                }
+                let b = yes_piece(*p, *h, o.filled, g, rates).unwrap();
+                *p = b.pool;
+                *h = b.held;
+                self.resting -= g;
+                pieces.push(Piece { order: self.head, filled_before: o.filled, gross: g, buy: b });
+                let o = &mut self.orders[self.head];
+                o.left -= g;
+                o.filled += g;
+                o.yes += b.out;
+                if o.left < MIN_PIECE {
+                    self.head += 1; // filled, or a remainder under $1 that waits to be paid back
+                }
+            }
+            pieces
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,72 +536,7 @@ mod tests {
         (create(SEED, MIN_SEED, MAX_SEED).unwrap(), HeldRake::default())
     }
 
-    /// splitmix64: a small deterministic generator, so the property tests need
-    /// no crates and always run the same vectors.
-    struct Mix(u64);
-    impl Mix {
-        fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        }
-        fn below(&mut self, n: u64) -> u64 {
-            self.next() % n
-        }
-    }
-
-    /// A test-only stand-in for the program's queue, enough to drive the spec's
-    /// "process the queue" over this module's functions: oldest order first,
-    /// pieces of at least $1, at most `cap` pieces per call. Orders are never
-    /// removed, only passed; `resting` counts every dollar not yet filled.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct Order {
-        left: u64,
-        filled: u64,
-        yes: u64,
-    }
-    #[derive(Default)]
-    struct Book {
-        orders: Vec<Order>,
-        head: usize,
-        resting: u64,
-    }
-    impl Book {
-        fn place(&mut self, gross: u64) -> usize {
-            self.orders.push(Order { left: gross, filled: 0, yes: 0 });
-            self.resting += gross;
-            self.orders.len() - 1
-        }
-        fn process(&mut self, p: &mut Pool, h: &mut HeldRake, rates: Rates, cap: usize) -> Vec<(usize, Buy)> {
-            let mut pieces = Vec::new();
-            while self.head < self.orders.len() && pieces.len() < cap {
-                let room = yes_room(p);
-                if room == 0 {
-                    break;
-                }
-                let o = self.orders[self.head];
-                let g = o.left.min(gross_room(o.filled, room, rates).unwrap());
-                if g < USD {
-                    break; // a room under $1 waits for the next NO buy
-                }
-                let b = yes_piece(*p, *h, o.filled, g, rates).unwrap();
-                *p = b.pool;
-                *h = b.held;
-                self.resting -= g;
-                let o = &mut self.orders[self.head];
-                o.left -= g;
-                o.filled += g;
-                o.yes += b.out;
-                pieces.push((self.head, b));
-                if o.left < USD {
-                    self.head += 1; // filled, or a remainder under $1 that waits to be paid back
-                }
-            }
-            pieces
-        }
-    }
+    use super::testkit::*;
 
     #[test]
     fn create_opens_at_fifty_fifty() {
@@ -654,9 +678,9 @@ mod tests {
         assert_eq!((p.y, p.n, t2.out, yes_room(&p)), (1_095_000_000, 913_242_010, 181_757_990, 86_757_990));
         let s2 = book.process(&mut p, &mut h, SELF, 8);
         assert_eq!(s2.len(), 1);
-        let (o, a) = s2[0];
-        assert_eq!(o, t1);
-        assert_eq!((a.rake.total, a.rake.sigma, a.rake.author, a.rake.net, a.out), (4_566_211, 2_739_727, 1_826_484, 86_757_990, 181_757_989));
+        let a = s2[0];
+        assert_eq!((a.order, a.filled_before, a.gross), (t1, 0, 91_324_201));
+        assert_eq!((a.buy.rake.total, a.buy.rake.sigma, a.buy.rake.author, a.buy.rake.net, a.buy.out), (4_566_211, 2_739_727, 1_826_484, 86_757_990, 181_757_989));
         assert_eq!((p.y, p.n, book.orders[t1].left), (1_000_000_001, 1_000_000_000, 108_675_799));
         assert_eq!(vault(&p, &h).unwrap() + book.resting, 1_300 * USD);
         // 3. T3 YES $300: k − r² = r, so the room is 0 and it rests behind T1.
@@ -668,11 +692,12 @@ mod tests {
         assert_eq!((p.y, p.n, t4.out, yes_room(&p)), (1_475_000_001, 677_966_102, 797_033_898, 322_033_899));
         let s4 = book.process(&mut p, &mut h, SELF, 8);
         assert_eq!(s4.len(), 2);
-        let ((o1, b), (o3, c)) = (s4[0], s4[1]);
-        assert_eq!((o1, o3), (t1, t3));
-        assert_eq!((b.rake.total, b.rake.sigma, b.rake.author, b.rake.net, b.out), (5_433_789, 3_260_274, 2_173_515, 103_242_010, 298_173_376));
-        assert_eq!((b.pool.y, b.pool.n), (1_280_068_635, 781_208_112));
-        assert_eq!((c.rake.total, c.rake.sigma, c.rake.author, c.rake.net, c.out), (11_515_363, 6_909_218, 4_606_145, 218_791_889, 498_860_523));
+        let (b, c) = (s4[0], s4[1]);
+        assert_eq!((b.order, b.filled_before, b.gross), (t1, 91_324_201, 108_675_799));
+        assert_eq!((c.order, c.filled_before, c.gross), (t3, 0, 230_307_252));
+        assert_eq!((b.buy.rake.total, b.buy.rake.sigma, b.buy.rake.author, b.buy.rake.net, b.buy.out), (5_433_789, 3_260_274, 2_173_515, 103_242_010, 298_173_376));
+        assert_eq!((b.buy.pool.y, b.buy.pool.n), (1_280_068_635, 781_208_112));
+        assert_eq!((c.buy.rake.total, c.buy.rake.sigma, c.buy.rake.author, c.buy.rake.net, c.buy.out), (11_515_363, 6_909_218, 4_606_145, 218_791_889, 498_860_523));
         assert_eq!((p.y, p.n), (1_000_000_001, 1_000_000_001));
         assert_eq!((book.orders[t1].left, book.orders[t1].yes, book.orders[t3].left, book.orders[t3].yes), (0, 479_931_365, 69_692_748, 498_860_523));
         assert_eq!(vault(&p, &h).unwrap() + book.resting, 2_100 * USD);
