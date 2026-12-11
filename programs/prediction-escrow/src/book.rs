@@ -1,7 +1,10 @@
 //! The thesis market's order book (docs/platform-audit-2026-12-08/THESIS-BOOK-SPEC.md,
 //! rules R1–R11). It replaces the constant-product pool: on 2026-12-11 the
 //! founder chose a central limit order book for binary YES/NO markets, as on
-//! Polymarket, for both escrows.
+//! Polymarket, for both escrows. His second decision the same day made the
+//! seed an ordinary order (raked, cancellable, evictable, its amount including
+//! the fee), turned sells on, and carved out no key: the author's and the
+//! creator's keys trade both sides like any other.
 //!
 //! Pure integer code over a fixed-layout book, with no accounts, clock or
 //! transfers. The program runs it over its zero-copy `ThesisBook` account; the
@@ -21,8 +24,8 @@
 //! - Positions belong to the caller: `apply` returns what each party gets, and
 //!   `Position`'s methods book it.
 
-use anchor_lang::prelude::Pubkey;
-use bytemuck::{Pod, Zeroable};
+use anchor_lang::prelude::{zero_copy, Pubkey};
+use bytemuck::Zeroable;
 
 /// R1: every quantity is a whole number of lots of 10,000 share units (0.01 share).
 pub const LOT: u64 = 10_000;
@@ -56,7 +59,6 @@ pub enum BookError {
     PriceOutOfRange,
     BadQuantity,
     SellsClosed,
-    AuthorNoSide,
     BelowMinimum,
     NotEnoughShares,
     // R4.
@@ -64,7 +66,6 @@ pub enum BookError {
     // R8, cancel(id), after TradingClosed.
     NotResting,
     NotOrderOwner,
-    SeedLocked,
     // R8, cancel_market.
     MarketNotOpen,
     NotCreator,
@@ -381,13 +382,10 @@ pub fn split(r: u64, rates: Rates) -> Legs {
 }
 
 /// R7 and R11.4: what a resting buy holds for its remainder `left` at its limit
-/// p, having filled `v_before` so far: value(left, p) and that value's rake. The
-/// seed holds the value alone.
-pub fn lock_for(left: u64, p: u8, v_before: u64, seed: bool, rates: Rates) -> Result<u64, BookError> {
+/// p, having filled `v_before` so far: value(left, p) and that value's rake.
+/// The seed's is the same.
+pub fn lock_for(left: u64, p: u8, v_before: u64, rates: Rates) -> Result<u64, BookError> {
     let v = value(left, p)?;
-    if seed {
-        return Ok(v);
-    }
     let (r, _) = fill_rake(v_before, v, rates)?;
     v.checked_add(r).ok_or(Overflow)
 }
@@ -403,8 +401,8 @@ pub fn closes_at(created_at: i64, resolves_at: i64) -> Option<i64> {
 
 /// One order slot. Links are slot index + 1, so 0 is "none" and a zeroed
 /// account is an empty book.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
+#[zero_copy]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Slot {
     pub owner: Pubkey,
     pub id: u64,
@@ -425,8 +423,8 @@ pub struct Slot {
 
 /// The book's fixed part: its cap, the resting count per side, and each price
 /// level's first-in, first-out list (head and tail, as slot index + 1).
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
+#[zero_copy]
+#[derive(Debug, PartialEq, Eq)]
 pub struct BookHead {
     pub side_cap: u16,
     pub count: [u16; 2],
@@ -548,16 +546,12 @@ impl<'a> Book<'a> {
         Ok(out)
     }
 
-    /// R6: the newest order that is not the seed, at the worst level that has one.
+    /// R6: the newest order at the worst level, the seed like any other.
     pub fn victim(&self, side: Side) -> Result<Option<u16>, BookError> {
         for rank in (0..99).rev() {
-            let mut cur = self.head.tail[side.ix()][side.level(rank)];
-            while cur != 0 {
-                let s = self.slot(cur - 1)?;
-                if s.id != SEED_ID {
-                    return Ok(Some(cur - 1));
-                }
-                cur = s.prev;
+            let t = self.head.tail[side.ix()][side.level(rank)];
+            if t != 0 {
+                return Ok(Some(t - 1));
             }
         }
         Ok(None)
@@ -809,33 +803,44 @@ pub struct Placed {
     pub evicted: Option<Returned>,
 }
 
-/// The seed's size: as many whole lots at `price` as `amount` buys.
+/// The seed's size: the most whole lots at `price` whose lock fits `amount`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seeded {
     pub qty: u64,
-    /// value(qty, price): all that is taken. The rest of the amount, under one
-    /// lot's value (at most 9,899 units), is never taken.
+    /// The lock, value + Rk(value): all that is taken. The rest of the amount,
+    /// under one lot's lock (at most 10,394 units at 500 bps), is never taken.
     pub pulled: u64,
 }
 
 /// The seed's checks, in order: the amount within [min_seed, max_seed] (0 means
-/// no cap), the price, then one whole lot up to MAX_QTY.
-pub fn seed_size(amount: u64, price: u8, min_seed: u64, max_seed: u64) -> Result<Seeded, BookError> {
+/// no cap), the price, then one whole lot up to MAX_QTY. The amount includes the
+/// fee: L = floor(amount × 10,000 ÷ ((10,000 + rake) × 100 × p)), one less while
+/// L lots' lock exceeds the amount; at 500 bps, exactly floor(amount ÷ 105p).
+pub fn seed_size(amount: u64, price: u8, min_seed: u64, max_seed: u64, rates: Rates) -> Result<Seeded, BookError> {
     if amount < min_seed || (max_seed != 0 && amount > max_seed) {
         return Err(SeedOutOfRange);
     }
     if !(PRICE_MIN..=PRICE_MAX).contains(&price) {
         return Err(PriceOutOfRange);
     }
-    let lots = amount / value(LOT, price)?;
-    let qty = lots.saturating_mul(LOT);
-    if !(LOT..=MAX_QTY).contains(&qty) {
+    let per_lot = (BPS as u128 + rates.rake_bps as u128) * 100 * price as u128;
+    let mut lots = amount as u128 * BPS as u128 / per_lot;
+    let lock = |lots: u128| -> Option<u128> {
+        let q = u64::try_from(lots.checked_mul(LOT as u128)?).ok()?;
+        lock_for(q, price, 0, rates).ok().map(u128::from)
+    };
+    while lots > 0 && lock(lots).is_some_and(|l| l > amount as u128) {
+        lots -= 1;
+    }
+    let qty = lots.saturating_mul(LOT as u128);
+    if qty < LOT as u128 || qty > MAX_QTY as u128 {
         return Err(BadQuantity);
     }
-    Ok(Seeded { qty, pulled: value(qty, price)? })
+    let qty = qty as u64;
+    Ok(Seeded { qty, pulled: lock_for(qty, price, 0, rates)? })
 }
 
-/// Post the seed: order #1, a rake-free YES bid owned by the creator.
+/// Post the seed: order #1, an ordinary YES bid owned by the creator.
 pub fn open(m: &mut Market, book: &mut Book, seed: Seeded, price: u8) -> Result<(), BookError> {
     if m.next_id != SEED_ID || book.count(Side::Bid) != 0 || book.count(Side::Ask) != 0 {
         return Err(Corrupt);
@@ -870,9 +875,6 @@ pub fn plan(m: &Market, book: &Book, owner: Pubkey, free: &Position, o: NewOrder
     }
     if !o.kind.is_buy() && !m.sells {
         return Err(SellsClosed);
-    }
-    if !o.kind.is_yes() && (owner == m.author || owner == m.creator) {
-        return Err(AuthorNoSide);
     }
     if value(o.qty, o.price)? < m.min_trade {
         return Err(BelowMinimum);
@@ -963,7 +965,7 @@ pub fn apply(m: &mut Market, book: &mut Book, plan: &Plan) -> Result<Placed, Boo
         let fill_type = FillType::of(bid, ask)?;
         let maker_value = value(f, s.price)?;
         let taker_value = value(f, o.kind.axis(x))?;
-        let (maker_rake, maker_legs) = if mk.is_buy() && s.id != SEED_ID {
+        let (maker_rake, maker_legs) = if mk.is_buy() {
             fill_rake(s.value_filled, maker_value, m.rates)?
         } else {
             (0, Legs::default())
@@ -1031,7 +1033,7 @@ pub fn apply(m: &mut Market, book: &mut Book, plan: &Plan) -> Result<Placed, Boo
         if let Some(v) = plan.victim {
             placed.evicted = Some(book.unlink(v)?);
         }
-        let lock = if o.kind.is_buy() { lock_for(plan.left, o.price, v_taker, false, m.rates)? } else { 0 };
+        let lock = if o.kind.is_buy() { lock_for(plan.left, o.price, v_taker, m.rates)? } else { 0 };
         book.rest(Slot {
             owner: plan.owner,
             id,
@@ -1061,7 +1063,8 @@ pub fn place(m: &mut Market, book: &mut Book, owner: Pubkey, free: &Position, o:
     apply(m, book, &p)
 }
 
-/// R8: cancel(id) by its owner while trading is open. Fills already made stand.
+/// R8: cancel(id) by its owner while trading is open, the seed's included.
+/// Fills already made stand.
 pub fn cancel(m: &Market, book: &mut Book, owner: Pubkey, id: u64, before_close: bool) -> Result<Returned, BookError> {
     if !m.trading(before_close) {
         return Err(TradingClosed);
@@ -1069,9 +1072,6 @@ pub fn cancel(m: &Market, book: &mut Book, owner: Pubkey, id: u64, before_close:
     let i = book.find(id).ok_or(NotResting)?;
     if book.slot(i)?.owner != owner {
         return Err(NotOrderOwner);
-    }
-    if id == SEED_ID {
-        return Err(SeedLocked);
     }
     book.unlink(i)
 }
@@ -1203,7 +1203,7 @@ pub(crate) mod testkit {
             min_trade: USD,
             side_cap: 64,
             fill_cap: 8,
-            sells: false,
+            sells: true,
             min_seed: 100 * USD,
             max_seed: 10_000 * USD,
         };
@@ -1273,7 +1273,7 @@ pub(crate) mod testkit {
         pub fn create(cfg: Cfg, keys: usize, author: usize, creator: usize, amount: u64, price: u8) -> Result<(Sim, Seeded), BookError> {
             let rates = Rates::for_market(cfg.sigma_bps, cfg.author_bps, cfg.creator_bps, author == creator)?;
             let mut m = Market::new(key(author), key(creator), rates, cfg.min_trade, cfg.side_cap, cfg.fill_cap, cfg.sells)?;
-            let seeded = seed_size(amount, price, cfg.min_seed, cfg.max_seed)?;
+            let seeded = seed_size(amount, price, cfg.min_seed, cfg.max_seed, rates)?;
             let mut book = OwnedBook::new(cfg.side_cap);
             open(&mut m, &mut book.view(), seeded, price)?;
             let mut money_in = vec![0; keys];
@@ -1358,7 +1358,7 @@ pub(crate) mod testkit {
             Ok(Settlement { ending, rule, payouts, legs, total })
         }
 
-        /// R11, after any step. Settlement (7) is checked by the callers.
+        /// R11, after any step. Settlement (6) is checked by the callers.
         pub fn check(&self) -> Result<(), String> {
             let mut copy = self.book.clone();
             let b = copy.view();
@@ -1370,7 +1370,7 @@ pub(crate) mod testkit {
             for side in [Side::Bid, Side::Ask] {
                 let orders = b.orders(side).map_err(|e| format!("{e:?}"))?;
                 if orders.len() != b.count(side) as usize || orders.len() > m.side_cap as usize {
-                    return Err(format!("R11.6: {side:?} lists {} with count {}", orders.len(), b.count(side)));
+                    return Err(format!("R11.5: {side:?} lists {} with count {}", orders.len(), b.count(side)));
                 }
                 listed += orders.len();
                 let mut prev: Option<(u8, u64)> = None;
@@ -1388,7 +1388,7 @@ pub(crate) mod testkit {
                         Kind::SellYes => yes += s.left,
                         Kind::SellNo => no += s.left,
                         _ => {
-                            let want = lock_for(s.left, s.price, s.value_filled, s.id == SEED_ID, m.rates).unwrap();
+                            let want = lock_for(s.left, s.price, s.value_filled, m.rates).unwrap();
                             if s.lock != want {
                                 return Err(format!("R11.4: order {} locks {} not {want}", s.id, s.lock));
                             }
@@ -1417,11 +1417,6 @@ pub(crate) mod testkit {
             if let (Some(bb), Some(ba)) = (b.best(Side::Bid).unwrap(), b.best(Side::Ask).unwrap()) {
                 if b.x(bb).unwrap() >= b.x(ba).unwrap() {
                     return Err("R11.3: the book crosses".into());
-                }
-            }
-            for k in [m.author, m.creator] {
-                if self.pos[ix(&k)].no != 0 {
-                    return Err("R11.5: the author or creator holds NO".into());
                 }
             }
             Ok(())
@@ -1469,13 +1464,11 @@ pub(crate) mod testkit {
     }
 
     pub fn random_order(g: &mut Mix, sim: &Sim, k: usize) -> NewOrder {
-        let me = key(k);
-        let party = me == sim.m.author || me == sim.m.creator;
         let pos = sim.pos[k];
         let holds = pos.yes >= LOT || pos.no >= LOT;
         // Holders sell what they hold, often, when sells are on; now and then
         // anyone tries to sell (NotEnoughShares, or SellsClosed when off).
-        let mut kind = if sim.m.sells && holds && g.pct(45) {
+        let kind = if sim.m.sells && holds && g.pct(45) {
             if pos.yes >= LOT && (pos.no < LOT || g.pct(50)) { Kind::SellYes } else { Kind::SellNo }
         } else if g.pct(if sim.m.sells { 6 } else { 3 }) {
             if g.pct(50) { Kind::SellYes } else { Kind::SellNo }
@@ -1484,9 +1477,6 @@ pub(crate) mod testkit {
         } else {
             Kind::BuyNo
         };
-        if party && !kind.is_yes() && g.pct(85) {
-            kind = if kind.is_buy() { Kind::BuyYes } else { Kind::SellYes };
-        }
         let price = match g.below(100) {
             0..=84 => 35 + g.below(31) as u8,
             85..=97 => 1 + g.below(99) as u8,
@@ -1534,8 +1524,8 @@ mod tests {
     /// Keys: 0 the author (who creates), 1–5 T1–T5, 6 T6.
     fn worked_example(sells: bool) -> Sim {
         let cfg = Cfg { sells, ..Cfg::DEFAULT };
-        let (mut s, seeded) = Sim::create(cfg, 7, 0, 0, 1_000 * USD, 50).unwrap();
-        assert_eq!(seeded, Seeded { qty: 2_000 * SHARE, pulled: 1_000 * USD });
+        let (mut s, seeded) = Sim::create(cfg, 7, 0, 0, 1_050 * USD, 50).unwrap();
+        assert_eq!(seeded, Seeded { qty: 2_000 * SHARE, pulled: 1_050 * USD });
         assert_eq!(s.m.rates, Rates::CREATOR_IS_AUTHOR);
         let pulled = |p: &Placed| p.pulled;
 
@@ -1548,7 +1538,8 @@ mod tests {
         assert_eq!((a.maker_id, a.fill_type, a.x, a.qty), (2, FillType::Mint, 55, 400 * SHARE));
         assert_eq!((a.taker_value, a.taker_rake, a.maker_value, a.maker_rake), (180 * USD, 9 * USD, 220 * USD, 11 * USD));
         assert_eq!((b.maker_id, b.x, b.qty), (SEED_ID, 50, 200 * SHARE));
-        assert_eq!((b.taker_value, b.taker_rake, b.maker_value, b.maker_rake), (100 * USD, 5 * USD, 100 * USD, 0));
+        // The seed pays its rake like any buy.
+        assert_eq!((b.taker_value, b.taker_rake, b.maker_value, b.maker_rake), (100 * USD, 5 * USD, 100 * USD, 5 * USD));
         assert_eq!((t2.outcome, pulled(&t2)), (Outcome::Filled, 294 * USD));
 
         let t3 = s.place(3, buy_yes(500, 60)).unwrap();
@@ -1573,11 +1564,12 @@ mod tests {
     fn the_worked_example_to_the_unit() {
         let mut s = worked_example(false);
         let Done::Closed(back) = s.run(Op::Close).unwrap() else { panic!() };
-        assert_eq!(back.iter().map(|r| (r.id, r.lock)).collect::<Vec<_>>(), vec![(SEED_ID, 900 * USD), (5, cents(9_450))]);
+        // The seed's 1,800 come back with their unused fee: $900 + $45.
+        assert_eq!(back.iter().map(|r| (r.id, r.lock)).collect::<Vec<_>>(), vec![(SEED_ID, 945 * USD), (5, cents(9_450))]);
         s.check().unwrap();
         assert_eq!(s.m.sets, 1_400 * SHARE);
-        assert_eq!(s.m.legs, Legs { sigma: 39 * USD, author: 26 * USD, creator: 0 });
-        assert_eq!(s.vault, cents(245_950));
+        assert_eq!(s.m.legs, Legs { sigma: 42 * USD, author: 28 * USD, creator: 0 });
+        assert_eq!(s.vault, cents(250_950));
         // Net for each key (YES, NO, void), as the spec's table has it.
         let nets = |e| {
             let st = s.settle(e).unwrap();
@@ -1587,8 +1579,8 @@ mod tests {
             out
         };
         let usd = |v: &[i64]| v.iter().map(|x| *x as f64 / USD as f64).collect::<Vec<f64>>();
-        assert_eq!(usd(&nets(Ending::Yes)), vec![126.0, 169.0, -294.0, 185.0, -351.75, 126.75]);
-        assert_eq!(usd(&nets(Ending::No)), vec![-74.0, -231.0, 306.0, -315.0, 448.25, -173.25]);
+        assert_eq!(usd(&nets(Ending::Yes)), vec![123.0, 169.0, -294.0, 185.0, -351.75, 126.75]);
+        assert_eq!(usd(&nets(Ending::No)), vec![-77.0, -231.0, 306.0, -315.0, 448.25, -173.25]);
         assert_eq!(usd(&nets(Ending::Void)), vec![0.0; 6]);
         assert_eq!(s.settle(Ending::Void).unwrap().rule, "refund");
     }
@@ -1601,8 +1593,8 @@ mod tests {
         let t6 = s.place(6, buy_yes(100, 54)).unwrap();
         let f = t6.fills[0];
         assert_eq!((f.fill_type, f.taker_value, f.taker_rake, f.maker_value), (FillType::NormalYes, 54 * USD, cents(270), 54 * USD));
-        assert_eq!(s.m.legs, Legs { sigma: cents(4_062), author: cents(2_708), creator: 0 });
-        assert_eq!(s.vault, cents(251_620));
+        assert_eq!(s.m.legs, Legs { sigma: cents(4_362), author: cents(2_908), creator: 0 });
+        assert_eq!(s.vault, cents(256_620));
         s.run(Op::Close).unwrap();
         s.check().unwrap();
         let nets = |e| {
@@ -1613,8 +1605,8 @@ mod tests {
             out.iter().map(|x| *x as f64 / USD as f64).collect::<Vec<f64>>()
         };
         let (yes, no, void) = (nets(Ending::Yes), nets(Ending::No), nets(Ending::Void));
-        assert_eq!((yes[6], yes[1], yes[0]), (43.30, 123.0, 127.08));
-        assert_eq!((no[6], no[1], no[0]), (-56.70, -177.0, -72.92));
+        assert_eq!((yes[6], yes[1], yes[0]), (43.30, 123.0, 124.08));
+        assert_eq!((no[6], no[1], no[0]), (-56.70, -177.0, -75.92));
         assert_eq!(void, vec![0.0, -16.0, 20.0, -50.0, 65.0, -15.0, -4.0]);
         assert_eq!(s.settle(Ending::Void).unwrap().rule, "half");
     }
@@ -1661,16 +1653,30 @@ mod tests {
     }
 
     #[test]
-    fn the_seed_takes_whole_lots_only() {
-        assert_eq!(seed_size(100 * USD, 50, 100 * USD, 0), Ok(Seeded { qty: 200 * SHARE, pulled: 100 * USD }));
-        // 10,102 lots at 99¢ cost 100,009,800 units; the 9,899 over is kept.
-        assert_eq!(seed_size(100_019_699, 99, 100 * USD, 0), Ok(Seeded { qty: 10_102 * LOT, pulled: 100_009_800 }));
-        assert_eq!(seed_size(99 * USD, 50, 100 * USD, 0), Err(BookError::SeedOutOfRange));
-        assert_eq!(seed_size(10_001 * USD, 50, 100 * USD, 10_000 * USD), Err(BookError::SeedOutOfRange));
-        assert_eq!(seed_size(100 * USD, 0, 100 * USD, 0), Err(BookError::PriceOutOfRange));
-        assert_eq!(seed_size(9_899, 99, 0, 0), Err(BookError::BadQuantity));
-        assert_eq!(seed_size(u64::MAX, 1, 0, 0), Err(BookError::BadQuantity));
-        assert_eq!(seed_size(9_900, 99, 0, 0), Ok(Seeded { qty: LOT, pulled: 9_900 }));
+    fn the_seed_amount_includes_the_fee() {
+        let r = Rates::CREATOR_IS_AUTHOR;
+        // The spec's examples: $1,050 at 50¢ is 2,000 shares exactly; $1,000 is
+        // 1,904.76 shares for $999.999; $100 at 33¢ is 288.60 shares.
+        assert_eq!(seed_size(1_050 * USD, 50, 100 * USD, 0, r), Ok(Seeded { qty: 2_000 * SHARE, pulled: 1_050 * USD }));
+        assert_eq!(seed_size(1_000 * USD, 50, 100 * USD, 0, r), Ok(Seeded { qty: 190_476 * LOT, pulled: 999_999_000 }));
+        assert_eq!(seed_size(100 * USD, 33, 100 * USD, 0, r), Ok(Seeded { qty: 28_860 * LOT, pulled: 99_999_900 }));
+        // One lot at 99¢ locks 10,395; a unit less buys nothing (the most ever kept is 10,394).
+        assert_eq!(seed_size(10_395, 99, 0, 0, r), Ok(Seeded { qty: LOT, pulled: 10_395 }));
+        assert_eq!(seed_size(10_394, 99, 0, 0, r), Err(BookError::BadQuantity));
+        assert_eq!(seed_size(99 * USD, 50, 100 * USD, 0, r), Err(BookError::SeedOutOfRange));
+        assert_eq!(seed_size(10_001 * USD, 50, 100 * USD, 10_000 * USD, r), Err(BookError::SeedOutOfRange));
+        assert_eq!(seed_size(99 * USD, 0, 100 * USD, 0, r), Err(BookError::SeedOutOfRange));
+        assert_eq!(seed_size(100 * USD, 0, 100 * USD, 0, r), Err(BookError::PriceOutOfRange));
+        assert_eq!(seed_size(u64::MAX, 1, 0, 0, r), Err(BookError::BadQuantity));
+        // At any rate the lock fits the amount, and one more lot would not.
+        let mut g = Mix(55);
+        for _ in 0..20_000 {
+            let rates = Rates { rake_bps: g.below(1_001) as u16, author_bps: 0, creator_bps: 0 };
+            let (amount, p) = (10_000 + g.below(20_000 * USD), 1 + g.below(99) as u8);
+            let sd = seed_size(amount, p, 0, 0, rates).unwrap();
+            assert!(sd.pulled <= amount);
+            assert!(lock_for(sd.qty + LOT, p, 0, rates).unwrap() > amount);
+        }
     }
 
     #[test]
@@ -1682,9 +1688,10 @@ mod tests {
         assert_eq!(s.place(1, bad), Err(BookError::PriceOutOfRange));
         assert_eq!(s.place(1, NewOrder { price: 50, ..bad }), Err(BookError::BadQuantity));
         assert_eq!(s.place(1, NewOrder { price: 50, qty: LOT, ..bad }), Err(BookError::SellsClosed));
+        // No key is carved out: the author and the creator pass the same checks.
         let no = NewOrder { kind: Kind::BuyNo, price: 50, qty: LOT, tif: Tif::Gtc };
-        assert_eq!(s.place(0, no), Err(BookError::AuthorNoSide));
-        assert_eq!(s.place(1, no), Err(BookError::AuthorNoSide));
+        assert_eq!(s.place(0, no), Err(BookError::BelowMinimum));
+        assert_eq!(s.place(1, no), Err(BookError::BelowMinimum));
         assert_eq!(s.place(2, no), Err(BookError::BelowMinimum));
         s.m.sells = true;
         let sell = NewOrder { kind: Kind::SellYes, price: 50, qty: 2 * SHARE, tif: Tif::Gtc };
@@ -1711,52 +1718,52 @@ mod tests {
     }
 
     #[test]
-    fn eviction_spares_the_seed_and_compares_the_victims_price() {
+    fn eviction_takes_the_newest_at_the_worst_level_the_seed_included() {
         let cfg = Cfg { side_cap: 2, ..Cfg::DEFAULT };
-        let (mut s, _) = Sim::create(cfg, 4, 0, 0, 100 * USD, 50).unwrap();
-        // A side that holds only the seed (side_cap 1) never evicts it.
-        let (mut lone, _) = Sim::create(Cfg { side_cap: 1, ..Cfg::DEFAULT }, 2, 0, 0, 100 * USD, 50).unwrap();
-        assert_eq!(lone.place(1, buy_yes(10, 90)).unwrap().outcome, Outcome::BookFull);
-        lone.check().unwrap();
-
+        let (mut s, _) = Sim::create(cfg, 4, 0, 0, 105 * USD, 50).unwrap();
         let a = s.place(1, buy_yes(10, 52)).unwrap();
-        // The side's worst level is the seed's 50, but the victim is the 52 bid.
-        let p = s.place(2, buy_yes(10, 51)).unwrap();
+        // Full: the worst level is the seed's 50, and an equal price is not better.
+        let p = s.place(2, buy_yes(10, 50)).unwrap();
         assert_eq!((p.outcome, p.pulled, p.id), (Outcome::BookFull, 0, 3));
+        // 51 is better: the seed is evicted, its lock credited to its owner.
+        let p = s.place(2, buy_yes(10, 51)).unwrap();
+        assert_eq!(p.evicted.map(|e| (e.id, e.lock)), Some((SEED_ID, 105 * USD)));
+        assert_eq!(s.pos[0].credit, 105 * USD);
+        // A key may evict its own older order: the worst level is now its 51.
         let p = s.place(2, buy_yes(10, 53)).unwrap();
-        assert_eq!(p.outcome, Outcome::Rest);
-        let e = p.evicted.unwrap();
-        assert_eq!((e.id, e.lock), (a.id, a.lock));
-        assert_eq!(s.pos[1].credit, a.lock);
-        // A key may evict its own older order.
-        let p = s.place(2, buy_yes(10, 54)).unwrap();
         assert_eq!(p.evicted.map(|e| e.owner), Some(key(2)));
+        // Then key 1's 52 is the victim.
+        let p = s.place(3, buy_yes(10, 54)).unwrap();
+        assert_eq!(p.evicted.map(|e| (e.id, e.lock)), Some((a.id, a.lock)));
         s.check().unwrap();
     }
 
     #[test]
     fn cancels_refuse_in_order() {
-        let (mut s, _) = Sim::create(Cfg::DEFAULT, 3, 0, 1, 100 * USD, 50).unwrap();
+        let (mut s, _) = Sim::create(Cfg::DEFAULT, 3, 0, 1, 105 * USD, 50).unwrap();
         let p = s.place(2, buy_yes(10, 40)).unwrap();
         assert_eq!(s.run(Op::Cancel(2, 99)), Err(BookError::NotResting));
         assert_eq!(s.run(Op::Cancel(0, p.id)), Err(BookError::NotOrderOwner));
         assert_eq!(s.run(Op::Cancel(0, SEED_ID)), Err(BookError::NotOrderOwner));
-        assert_eq!(s.run(Op::Cancel(1, SEED_ID)), Err(BookError::SeedLocked));
         let back = Returned { id: p.id, owner: key(2), kind: Kind::BuyYes, price: 40, left: 10 * SHARE, lock: p.lock };
         assert_eq!(s.run(Op::Cancel(2, p.id)), Ok(Done::Cancelled(back, p.lock)));
         assert_eq!(s.money_out[2], p.lock);
         assert_eq!(s.run(Op::Cancel(2, p.id)), Err(BookError::NotResting));
         assert_eq!(s.run(Op::CancelMarket(0)), Err(BookError::NotCreator));
-        s.place(2, buy_no(10, 50)).unwrap();
+        let f = s.place(2, buy_no(10, 50)).unwrap().fills[0];
+        assert_eq!((f.maker_id, f.maker_rake), (SEED_ID, cents(25)));
         assert_eq!(s.run(Op::CancelMarket(1)), Err(BookError::MarketTraded));
+        // The seed's owner cancels it like any order: the rest of its lock comes back.
+        let Done::Cancelled(seed, paid) = s.run(Op::Cancel(1, SEED_ID)).unwrap() else { panic!() };
+        assert_eq!((seed.left, paid), (190 * SHARE, cents(9_975)));
         s.check().unwrap();
 
-        let (mut c, _) = Sim::create(Cfg::DEFAULT, 3, 0, 1, 100 * USD, 50).unwrap();
+        let (mut c, _) = Sim::create(Cfg::DEFAULT, 3, 0, 1, 105 * USD, 50).unwrap();
         assert_eq!(c.run(Op::CancelMarket(1)), Ok(Done::MarketCancelled));
         assert_eq!(c.run(Op::CancelMarket(1)), Err(BookError::MarketNotOpen));
         assert_eq!(c.place(2, buy_yes(10, 50)), Err(BookError::TradingClosed));
         c.run(Op::Close).unwrap();
-        assert_eq!(c.settle(Ending::Void).unwrap().payouts, vec![0, 100 * USD, 0]);
+        assert_eq!(c.settle(Ending::Void).unwrap().payouts, vec![0, 105 * USD, 0]);
     }
 
     #[test]
@@ -1809,7 +1816,7 @@ mod tests {
             s.check().unwrap();
             for e in [Ending::Yes, Ending::No, Ending::Void] {
                 match s.settle(e) {
-                    Ok(st) => assert_eq!(st.total, s.vault, "R11.7"),
+                    Ok(st) => assert_eq!(st.total, s.vault, "R11.6"),
                     Err(err) => assert!(s.m.status == Status::Voided && e != Ending::Void, "{err:?}"),
                 }
             }
@@ -1818,7 +1825,7 @@ mod tests {
         assert!(fills > 10_000 && evictions > 100, "{fills} fills, {evictions} evictions");
         assert!(types.iter().all(|t| *t > 100), "{types:?}");
         assert!(outcomes.iter().all(|o| *o > 100), "{outcomes:?}");
-        for e in ["TradingClosed", "PriceOutOfRange", "BadQuantity", "SellsClosed", "AuthorNoSide", "BelowMinimum", "NotEnoughShares", "SelfTrade", "NotResting", "NotOrderOwner", "SeedLocked", "NotCreator", "MarketTraded"] {
+        for e in ["TradingClosed", "PriceOutOfRange", "BadQuantity", "SellsClosed", "BelowMinimum", "NotEnoughShares", "SelfTrade", "NotResting", "NotOrderOwner", "NotCreator", "MarketTraded"] {
             assert!(refusals.contains(e), "never refused with {e}: {refusals:?}");
         }
     }
