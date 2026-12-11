@@ -25,6 +25,7 @@ use anchor_lang::prelude::*;
 use anchor_lang::system_program;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer as SplTransfer};
 
+pub mod amm;
 pub mod constants;
 pub mod errors;
 pub mod events;
