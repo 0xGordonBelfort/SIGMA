@@ -8,6 +8,8 @@ OUT_DIR=$PWD/out/shipped npx tsx --env-file=../.env bot/run.ts --passes 6
 OUT_DIR=$PWD/out/shipped npx tsx bot/report.ts      # → out/shipped/REPORT.md
 ```
 
+Type-check the bot with `npx tsc -p .` from `e2e/`. The app's root type check excludes `e2e/`, because Playwright is an e2e-only dependency.
+
 Flags:
 - `--passes N` caps the loop. It also stops early once the failing set is unchanged for 2 passes.
 - `--only a,b` runs only the named surfaces.
