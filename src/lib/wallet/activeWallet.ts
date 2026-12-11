@@ -20,10 +20,13 @@
 //   • perps;
 //   • everything that pays or proves identity (subscriptions, badges, super
 //     chats, Bag Work, diamonds, payouts).
-// Not yet built: linked-wallet stock buys, cross-chain buys and withdrawals.
-// Those wait on the founder's money choice (docs/external-wallets-2026-12-11.md).
-// Until then they run from the USD balance and the Sigma wallet, exactly as
-// before.
+// Decided, not built yet: linked-wallet stock buys, cross-chain buys and
+// withdrawals. The founder's ruling: own funds, the wallet's own USDC and gas,
+// outside the USD balance, with Sigma's fee on chain in the same transaction.
+// They come after the fee collection module (src/lib/execution/feeLeg.ts,
+// another session), in a route beside the intents rail
+// (docs/external-wallets-2026-12-11.md). Until then they run from the USD
+// balance and the Sigma wallet, exactly as before.
 //
 // ── WHERE IT LIVES ──
 // localStorage under the `sigma:` prefix, so clearUserLocalState() wipes it on

@@ -68,8 +68,8 @@ These are left alone, and why:
 | Solana launchpad buys and sells, including a presale's contribute, claim and refund | the active Solana wallet | built (`useSigma` trade calls, `SigmaWalletBridge`) |
 | DEX swaps, and adding and removing liquidity | the active Solana wallet | built (`useSigmaDex`). Liquidity is not named in the decision; it follows the active wallet as a DEX action |
 | EVM token trades (Robinhood launchpad tokens) | the active EVM wallet; MetaMask pays its own gas | built (`useEvmTrade`) |
-| Stock buys, cross-chain buys | a linked wallet, per the decision | **waiting on the money choice below.** Until then they run from the USD balance and the Sigma wallet, as before |
-| Withdrawals | a linked wallet, per the decision | **waiting on the money choice below.** Until then a withdrawal moves the USD balance out of the Sigma wallet, as before |
+| Stock buys, cross-chain buys | the active linked wallet, from its own USDC and gas, with Sigma's fee on chain in the same transaction | **decided, not built.** Waits for the fee collection module (`src/lib/execution/feeLeg.ts`). Until then they run from the USD balance and the Sigma wallet, as before |
+| Withdrawals | the active linked wallet, sending its own funds | **decided, not built** (with the buy route). Until then a withdrawal moves the USD balance out of the Sigma wallet, as before |
 | Token launches (creator fee stream fixed forever) | the Sigma wallet | unchanged; `walletAddress` stays the launch creator |
 | Perps | the Sigma EVM wallet | unchanged; nothing under perps reads the active wallet |
 | Fee vaults, Big Red, fee sharing, marketing writes, EVM creator-fee claims | the Sigma wallet | unchanged |
@@ -90,10 +90,23 @@ These are left alone, and why:
 
 **Diamonds.** Trading diamonds count `embeddedWalletAddress` and `walletAddress` only (`src/lib/points.ts`, not touched here). A trade signed by a linked wallet earns diamonds only when that wallet is paired as the payout address.
 
-## Open: how a linked wallet's stock buys, cross-chain buys and withdrawals are funded (sent to the founder 2026-12-11)
+## Decided: a linked wallet's stock buys, cross-chain buys and withdrawals use its own funds (founder, 2026-12-11)
 
-A linked wallet has no ledger behind it: Sigma cannot see money leave it, so its balance can never count as USD balance. The choice:
+> "own funds, external wallet pays its own USDC and gas, fee collected on-chain in the same transaction. Build the fee collection module first, then the external-wallet buy route."
 
-- **(a, recommended)** Its own funds. The wallet pays with its own USDC and gas, the stock or token lands in that wallet, and Withdraw sends that wallet's own funds. Nothing is locked or booked in the USD balance. Sigma's fee can then only be collected on chain, in the same transaction, so these go live with the stock-buy fee leg (or with no fee until it lands, if the founder says so). This needs a new quote and build path with no ledger lock, beside the intents rail, not inside it.
-- **(b)** Top-up. The linked wallet first sends USDC into the Sigma wallet's USD balance, and the buy or withdrawal then runs from the USD balance, signed by the Sigma wallet.
-- **(c)** Not recommended: count a linked wallet's USDC as USD balance. Balances would inflate.
+What that means:
+- **Outside the USD balance.** A linked wallet's stock buy, cross-chain buy or withdrawal never touches the ledger: nothing is locked, debited or booked.
+- **Own funds.** The wallet pays with its own USDC and its own gas, and the stock or token lands in that wallet.
+- **Fee on chain.** Sigma's fee is collected inside the same transaction, using the fee collection module `src/lib/execution/feeLeg.ts`. The stock-buy session is building that module, for the ledger rail first.
+
+**Order of work.**
+1. The fee module lands (another session).
+2. Then a linked-wallet quote-and-build route, beside the intents rail rather than inside it. It builds the buy with the linked wallet as sender, appends the fee leg with the linked wallet as payer, and is signed in that wallet's own extension (`signSolanaWithLinkedWallet`, `sendEvmWithLinkedWallet`).
+3. Until then, these flows keep running from the USD balance and the Sigma wallet.
+
+**Withdrawals** carry no Sigma fee today: a ledger withdrawal charges only the network fee. A linked-wallet withdrawal is therefore planned as a plain send of that wallet's own funds, with no fee leg, unless the founder sets one.
+
+The options as put to him, for the record:
+- (a) own funds, the fee on chain: chosen;
+- (b) top up the USD balance first;
+- (c) count a linked wallet's USDC as USD balance.

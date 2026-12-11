@@ -480,8 +480,10 @@ async function main() {
     { cwd: root, encoding: "utf8" }
   ).trim();
   check("perps never reach the active wallet", perpsHits === "", perpsHits);
-  // Linked-wallet stock buys, cross-chain buys and withdrawals wait on the
-  // founder's money choice: the ledger rail does not know the active wallet.
+  // Linked-wallet stock buys, cross-chain buys and withdrawals are decided
+  // (own funds, the fee on chain) but come after the fee collection module, in
+  // a route BESIDE the ledger rail. The ledger rail itself must never learn
+  // the active wallet.
   const railHits = execSync(
     `grep -rlE "activeWallet|externalWallets" src/lib/stocks src/lib/execution src/app/api/intents src/app/api/withdrawals src/components/wallet/WithdrawModal.tsx || true`,
     { cwd: root, encoding: "utf8" }
