@@ -178,6 +178,9 @@ pub fn curated_from_mode(marketing_mode: u8) -> Result<bool> {
 /// calls repoint it. The publisher can move no tokens, so a hot keeper key
 /// here is the same exposure the retired program's `Config.authority` was.
 pub fn set_marketing_authority(ctx: Context<SetMarketingAuthority>, new_authority: Pubkey) -> Result<()> {
+    // Audit #20: a zero publisher can sign nothing — every farmed allocation
+    // would sit unpublished until Config.authority repoints it.
+    require_keys_neq!(new_authority, Pubkey::default(), LaunchpadError::AdminKeyIsDefault);
     let m = &mut ctx.accounts.marketing_authority;
     m.authority = new_authority;
     m.bump = ctx.bumps.marketing_authority;

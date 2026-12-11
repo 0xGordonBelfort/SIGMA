@@ -53,6 +53,7 @@ use anchor_spl::token::{self, CloseAccount, Mint, Token, TokenAccount, Transfer 
 pub mod constants;
 pub mod errors;
 pub mod events;
+pub mod math;
 pub mod state;
 
 use constants::*;
@@ -102,8 +103,10 @@ pub mod bounty_escrow {
     /// account owned by the Bounty PDA.
     ///
     /// `winners` fixes the slot count; each winner's share is
-    /// floor(amount / winners), snapshotted here. `refund_after` (unix time,
-    /// 0 = disabled) is when `refund` turns permissionless.
+    /// floor(amount / winners), snapshotted here. For native SOL that share
+    /// must be at least `Rent::minimum_balance(0)` (`ShareBelowRentFloor`), or
+    /// a fresh claimer wallet could never receive it. `refund_after` (unix
+    /// time, required, ≤ 1 year out) is when `refund` turns permissionless.
     pub fn create_bounty(
         ctx: Context<CreateBounty>,
         bounty_id: String,
@@ -116,24 +119,23 @@ pub mod bounty_escrow {
             !bounty_id.is_empty() && bounty_id.len() <= MAX_BOUNTY_ID_LEN,
             BountyError::InvalidBountyId
         );
-        require!(amount > 0, BountyError::InvalidAmount);
-        require!(
-            (1..=MAX_WINNERS).contains(&winners),
-            BountyError::InvalidWinners
-        );
-        let share = amount
-            .checked_div(winners as u64)
-            .ok_or(BountyError::MathOverflow)?;
-        require!(share > 0, BountyError::ShareTooSmall);
+        // amount > 0, winners in 1..=50, share = floor(amount/winners) > 0.
+        let share = math::share_for(amount, winners)?;
         // A real deadline is REQUIRED (≤ 1 year out): it's the escape hatch
         // (permissionless refund) AND the trust boundary (authority may only
         // arbitrate after it) — no bounty can ever strand.
         let now = Clock::get()?.unix_timestamp;
         require!(
-            refund_after > now
-                && refund_after <= now.saturating_add(MAX_REFUND_DEADLINE_SECS),
+            math::refund_deadline_ok(now, refund_after),
             BountyError::InvalidDeadline
         );
+        // Checked after the deadline so the older guards keep their
+        // precedence. A native-SOL share lands on the claimer's wallet; below the
+        // rent-exempt minimum for an empty account it can never be credited
+        // to a fresh wallet, so `redeem` would fail for ever (audit #23).
+        if ctx.accounts.mint.is_none() {
+            math::check_sol_share_rent_floor(share, Rent::get()?.minimum_balance(0))?;
+        }
 
         // Move the pool into custody — inside this instruction, so a Bounty
         // account can never exist unfunded.
@@ -242,7 +244,7 @@ pub mod bounty_escrow {
         let now = Clock::get()?.unix_timestamp;
         if signer != b.poster {
             require!(signer == authority, BountyError::Unauthorized);
-            require!(now >= b.refund_after, BountyError::AuthorityTooEarly);
+            require!(math::deadline_passed(now, b.refund_after), BountyError::AuthorityTooEarly);
         }
         let claimer = ctx.accounts.claimer.key();
         require!(claimer != b.poster, BountyError::SelfAward);
@@ -283,14 +285,10 @@ pub mod bounty_escrow {
                 signer == ctx.accounts.config.authority,
                 BountyError::Unauthorized
             );
-            require!(now >= b.refund_after, BountyError::AuthorityTooEarly);
+            require!(math::deadline_passed(now, b.refund_after), BountyError::AuthorityTooEarly);
         }
         require!(
-            now >= ctx
-                .accounts
-                .ticket
-                .approved_at
-                .saturating_add(REVOKE_GRACE_SECS),
+            math::revoke_unlocked(now, ctx.accounts.ticket.approved_at),
             BountyError::RevokeTooSoon
         );
 
@@ -401,7 +399,7 @@ pub mod bounty_escrow {
             if caller != b.poster {
                 // Deadline is guaranteed nonzero at create — a permissionless
                 // escape hatch always eventually exists.
-                require!(now >= b.refund_after, BountyError::RefundLocked);
+                require!(math::deadline_passed(now, b.refund_after), BountyError::RefundLocked);
             }
         }
 
@@ -412,10 +410,8 @@ pub mod bounty_escrow {
                     BountyError::WrongCurrencyAccounts
                 );
                 let b_ai = ctx.accounts.bounty.to_account_info();
-                let remaining = b_ai
-                    .lamports()
-                    .checked_sub(ctx.accounts.bounty.rent_reserve)
-                    .ok_or(BountyError::MathOverflow)?;
+                let remaining =
+                    math::refundable_lamports(b_ai.lamports(), ctx.accounts.bounty.rent_reserve)?;
                 debit_bounty_lamports(
                     &ctx.accounts.bounty,
                     &ctx.accounts.poster.to_account_info(),
@@ -572,9 +568,7 @@ fn debit_bounty_lamports<'info>(
         return Ok(());
     }
     let bounty_ai = bounty.to_account_info();
-    let cur = bounty_ai.lamports();
-    let after = cur.checked_sub(amount).ok_or(BountyError::MathOverflow)?;
-    require!(after >= bounty.rent_reserve, BountyError::MathOverflow);
+    let after = math::lamports_after_debit(bounty_ai.lamports(), amount, bounty.rent_reserve)?;
     **bounty_ai.try_borrow_mut_lamports()? = after;
     **dest.try_borrow_mut_lamports()? = dest
         .lamports()

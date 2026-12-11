@@ -15,6 +15,10 @@ no-entrypoint = []
 no-idl = []
 no-log-ix-name = []
 idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+# Localnet-only: drops MIN_UNLOCK_WINDOW_SECONDS from 3_600 to 2 so the
+# localnet suites can sleep through an unlock window. scripts/test-localnet.sh
+# rebuilds sigma_zerocap with it; never enable it for a deployable build.
+localnet = []
 
 [dependencies]
 # `init-if-needed` for the claim's destination ATA: the creator may never have

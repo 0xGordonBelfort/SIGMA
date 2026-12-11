@@ -1641,12 +1641,18 @@ function main() {
     // one more append after ZeroCapAccountsMissing (6115), never a renumbering.
     // §4e below pins what these four GUARD; this pins their names and order.
     const SHARING_ERRORS = ["CreatorFeesHandedOver", "HandoffBigRedEnabled", "HandoffQuoteMarket", "HandoffAccountsMissing"];
+    // 6120 — audit #20 (2026-11-12): AdminKeyIsDefault, the refusal of the
+    // all-zero pubkey by initialize_config / update_config (platform_treasury)
+    // and set_marketing_authority. MOVED BY DESIGN on 2026-12-11 (decision D5) —
+    // one more append after fee sharing's deployed HandoffAccountsMissing (6119),
+    // never a renumbering.
+    const AUDIT_2026_11_12_ERRORS = ["AdminKeyIsDefault"];
     const tailAt = lpErrors.indexOf("BagworkAccumulatorShort");
     const lpTail = tailAt < 0 ? [] : lpErrors.slice(tailAt + 1);
     check(
       tailAt === 61 &&
-        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS, ...SHARING_ERRORS]),
-      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115), then fee sharing's four (CreatorFeesHandedOver 6116 · HandoffBigRedEnabled 6117 · HandoffQuoteMarket 6118 · HandoffAccountsMissing 6119) — in §6.5's, the 2026-10-17, the 2026-11-01 review's, the 2026-11-06 and the 2026-11-15 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
+        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS, ...SHARING_ERRORS, ...AUDIT_2026_11_12_ERRORS]),
+      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115), then fee sharing's four (CreatorFeesHandedOver 6116 · HandoffBigRedEnabled 6117 · HandoffQuoteMarket 6118 · HandoffAccountsMissing 6119), then audit #20's one (AdminKeyIsDefault 6120) — in §6.5's, the 2026-10-17, the 2026-11-01 review's, the 2026-11-06, the 2026-11-15 design's and the 2026-11-12 audit's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
       `appended: ${lpTail.join(", ")}`
     );
     // ── The launchpad's INSTRUCTION roster, exact (as verify-gold pins gold's) ──

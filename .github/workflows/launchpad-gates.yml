@@ -131,8 +131,8 @@ jobs:
       # distributable) are executed; verify-fee-invariants §4e pins the source
       # they test. It links the launchpad and the DEX with `cpi`, so this one
       # invocation also proves the three crates still compile together.
-      - name: cargo test (launchpad, DEX, Gold, NFT auction, fee sharing, prediction escrow)
-        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold -p sigma-nft-auction -p sigma-fee-sharing -p prediction-escrow
+      - name: cargo test (launchpad, DEX, Gold, NFT auction, fee sharing, Zero Capital, both escrows, royalty)
+        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold -p sigma-nft-auction -p sigma-fee-sharing -p sigma-zerocap -p prediction-escrow -p bounty-escrow -p sigma-nft-royalty
 
       # verify-client-ordinals checks every client builder against the IDLs.
       # The root programs' IDLs are committed under target/idl; the diamonds

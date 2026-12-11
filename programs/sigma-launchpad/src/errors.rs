@@ -337,4 +337,26 @@ pub enum LaunchpadError {
     /// 6119.
     #[msg("this market's creator fees were handed over: the trade needs its creator_handoff record on the wire")]
     HandoffAccountsMissing,
+    // ── 6120 — audit #20 (2026-11-12): an admin setter handed the default
+    // pubkey (an uninitialised client field) would point the treasury or the
+    // snapshot publisher at the System Program's address — fees burned, the
+    // publisher unrecoverable. Appended after fee sharing's deployed 6116–6119.
+    // APPEND ONLY below `AdminKeyIsDefault`. ──
+    /// 6120.
+    #[msg("an authority or treasury cannot be set to the default (all-zero) pubkey")]
+    AdminKeyIsDefault,
+}
+
+#[cfg(test)]
+mod audit_2026_11_12_tests {
+    use super::LaunchpadError;
+
+    /// Audit #20: the appended refusal sits at 6120, right after fee sharing's
+    /// HandoffAccountsMissing (6119), which is deployed — an append, never a
+    /// renumbering.
+    #[test]
+    fn admin_key_is_default_is_appended_at_6120() {
+        assert_eq!(u32::from(LaunchpadError::HandoffAccountsMissing), 6119);
+        assert_eq!(u32::from(LaunchpadError::AdminKeyIsDefault), 6120);
+    }
 }
