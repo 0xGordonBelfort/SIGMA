@@ -43,6 +43,7 @@ import {
 import { createPortal } from "react-dom";
 import { Heart, Star } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { visualRect } from "@/features/perps/visualRect";
 
 export interface Pt {
   x: number;
@@ -223,7 +224,7 @@ export function useDiamondRewards(): DiamondRewardsValue | null {
   return useContext(DiamondRewardsCtx);
 }
 
-const center = (r: DOMRect): Pt => ({
+const center = (r: { left: number; top: number; width: number; height: number }): Pt => ({
   x: r.left + r.width / 2,
   y: r.top + r.height / 2,
 });
@@ -383,12 +384,24 @@ export function DiamondRewardsProvider({
   // a 0×0 / off-screen rect, so we skip it and choose the one actually on
   // screen. This is what stops diamonds from flying to the top-left corner
   // (0,0) when the hidden footer would otherwise be the target.
+  //
+  // THE COUNTER'S BOX IS READ WITH visualRect(), here and where the flight
+  // is aimed: on the Perps page the rank bar sits in the rail's zoomed stack
+  // (LeftSidebar `data-perps-stack`, drawn at the page's factor on a window
+  // under the design size), and Safari reports the box of an element inside
+  // a zoomed block in that block's units, not the screen's. This layer is
+  // drawn in the window's own pixels (it hangs off the body), so there the
+  // diamond was aimed past the bar and the "+N" popped beside it, further
+  // out the smaller the page was drawn; and far enough out the bar read as
+  // off the screen, and no diamond flew at all. visualRect() is the box on
+  // screen in every browser, and plain getBoundingClientRect() wherever
+  // nothing is zoomed.
   const pickVisibleCounter = useCallback((): HTMLElement | null => {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     let best: HTMLElement | null = null;
     countersRef.current.forEach((el) => {
-      const r = el.getBoundingClientRect();
+      const r = visualRect(el);
       const onScreen =
         r.width > 0 &&
         r.height > 0 &&
@@ -520,7 +533,7 @@ export function DiamondRewardsProvider({
       //     + pops a "+N" once it lands.
       const counterEl = pickVisibleCounter();
       if (counterEl) {
-        const cRect = counterEl.getBoundingClientRect();
+        const cRect = visualRect(counterEl);
         const to = center(cRect);
         spawn(heartFrom, to, amount, 60);
         const arrive = 60 + amount * FLY_STAGGER + FLY_DURATION;

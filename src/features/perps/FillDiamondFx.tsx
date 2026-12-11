@@ -5,18 +5,35 @@
 //
 // It is the app's ONE diamond animation, the rewards bus every heart and
 // every buy already fires (components/rewards/DiamondRewards.tsx
-// `rewardFromHeart`, glyph "none": a trade, not a like). Nothing is drawn
-// here: this file only says when, from where, to whom and with what figure.
+// `rewardFromHeart`, glyph "none": a trade, not a like). Nothing of the
+// animation is drawn here: this file says when, from where, to whom and with
+// what figure, and draws one thing, the small tile the explosion starts from.
 //   • WHEN: on a fill the venue reports for the account (useFillEvents), never
 //     on a button press or a send's reply. AND NOT UNDERNEATH CREATE THESIS:
 //     a fill that opened a position opens that popup at once (PerpsTicket),
 //     a moment before the fill is heard of here, and the burst's layer sits
 //     under every modal. So the animation waits for the popup to be closed
 //     and plays then (ThesisComposeContext `whenClosed`).
-//   • FROM: the order button, the point of action. With the ticket scrolled
-//     out of view, the pair of senders, then the middle of the page.
+//   • FROM: the diamond tile after Position on the header strip (founder,
+//     2026-12-11: "Burst anchor: perps and tokenized stock trading modals
+//     get a diamond icon with a square green border on the right side after
+//     Position, explosion originates from that icon, counter stays in the
+//     left nav").
+//     The tile is FillDiamondAnchor, below; PerpsTab's strip carries it on
+//     the Position label's line, whatever market is on screen and whether or
+//     not there is a ticket. The order button, the pair of senders and the
+//     middle of the page stay in the list after it as a guard only: the
+//     strip is in no scroller and the tile is always there, so as the page
+//     is laid out they are not reached.
+//     "TOKENIZED STOCK TRADING MODALS" is taken here as far as this page
+//     goes: a market from its Stocks list shows the same strip and so the
+//     same tile (its ticket is closed on the test network, so no fill is
+//     heard of there today). The docking station's ticket for a tokenized
+//     stock is another surface, has no Position to stand after, and gets no
+//     tile from this file: where one goes there is the founder's to say.
 //   • TO THE TRADER: the bus's own counter, which on this page is the rank
-//     bar under Create (AccountSwitcherFooter registers it).
+//     bar under Create (AccountSwitcherFooter registers it). The tile shows
+//     no figure of its own: the counter stays in the nav.
 //   • TO THE CREATOR: nobody. A perps market is the venue's; none has a
 //     Sigma-side creator, so there is no avatar to fly to and no leg is
 //     drawn. The DEX rocket's rule ("the animation always runs, the creator
@@ -113,21 +130,79 @@
 // and never show a figure the server did not give it.
 import { useCallback, useEffect, useRef } from "react";
 import { useDiamondRewards, useKeptDiamonds, type KeptCredit } from "@/components/rewards/DiamondRewards";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
 import { devMockFillCredited, isDevMockFill } from "./devMockFill";
 import { useFillEvents } from "./useFillEvents";
 import type { TestnetAccount } from "./useTestnet";
+import { visualRect } from "./visualRect";
 
-/** The places the explosion may start from, first one on screen wins. */
-const ORIGINS = ["[data-order-button]", "[data-senders]", "[data-perps-pane]"] as const;
+/** THE DIAMOND TILE after Position on the header strip (founder, 2026-12-11,
+ *  quoted at the top): where a fill's explosion starts. PerpsTab hands it to
+ *  the Position cell as its label's tag, so it stands right after the word,
+ *  on the label's line.
+ *  WHY THERE AND WHY 14PX: on the label's line it costs the strip nothing.
+ *  The label and the tile are under the cell's 98px whatever the figure
+ *  reads, so the cell is as wide as it was without the tile: no cell gives
+ *  way for it, and a position's figure is cut no sooner for it (the cell's
+ *  own rule still shortens a long one, as before).
+ *  As an item of the row at the page's chip size (28px, and the row's 16px
+ *  before it) it took 44px from the cells, and Open interest gave way for it
+ *  wherever the cells had less than 712px: by the rooms the perps session
+ *  measured on the real page that day, for ETH (680) and HYPE (710) on a
+ *  1440 x 900 window, and for BTC on 1440 x 820 (691) and on 1366 x 768
+ *  (708), where all six figures show without it. That version is the
+ *  founder's to ask for; it is not this one.
+ *  The page's lit chip in small (ChartStage's pin when it is on: its border
+ *  and its green), holding the app's diamond, the glyph the rank bar it
+ *  flies to wears; unglowing, as DiamondGlyph asks of one that sits among
+ *  text.
+ *  The outer span is a box of NO height on the label's middle line and the
+ *  tile is hung on it (a pixel up, which centres it on the label's capitals
+ *  and keeps it inside the label's line), so the label's line is as tall as
+ *  it was (15px) and the strip's height cannot change.
+ *  Given no name, and hidden from a screen reader: inside the term a name
+ *  would be read as part of it ("Position Diamonds").
+ *  Inert: not a control, nothing to press, no figure (the counter stays in
+ *  the nav) and no line of text. It is on the strip for every reader,
+ *  whether or not their fills earn, so the strip is the same strip for
+ *  everybody. */
+export function FillDiamondAnchor() {
+  return (
+    <span aria-hidden className="relative ml-1.5 inline-block h-0 w-[14px] align-middle">
+      <span
+        data-fill-diamond
+        className="absolute left-0 top-1/2 flex h-[14px] w-[14px] -translate-y-[calc(50%+1px)] items-center justify-center rounded border border-[#4ade80]/60 text-[#4ade80]"
+      >
+        <DiamondGlyph size={10} glow={false} />
+      </span>
+    </span>
+  );
+}
 
+/** The places the explosion may start from, first one on screen wins: the
+ *  diamond tile; after it, as a guard for a page on which the tile is not on
+ *  screen, the order button, the pair of senders, the middle of the page. */
+const ORIGINS = ["[data-fill-diamond]", "[data-order-button]", "[data-senders]", "[data-perps-pane]"] as const;
+
+/** The box the explosion starts from, IN THE WINDOW'S OWN PIXELS: what the
+ *  animation's layer is drawn in (it hangs off the body, outside every zoomed
+ *  block). The strip's row and the stacks of the two side columns (the
+ *  ticket's among them) are drawn with CSS zoom on a window under the design
+ *  size (pageScale.ts, and the strip's own fit; the chart, the scrollers and
+ *  the columns' grid are not), and Safari reports the box of an element
+ *  inside a zoomed block in that block's units, not the screen's.
+ *  visualRect() is the box on screen in every browser (visualRect.ts):
+ *  without it the explosion starts, there, at the tile's place DIVIDED by
+ *  the zoom, which on a page drawn smaller is below and to the right of the
+ *  tile. */
 function originRect(): DOMRect | null {
   for (const selector of ORIGINS) {
     for (const el of document.querySelectorAll<HTMLElement>(selector)) {
-      const r = el.getBoundingClientRect();
+      const r = visualRect(el);
       const onScreen =
         r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
-      if (onScreen) return r;
+      if (onScreen) return new DOMRect(r.left, r.top, r.width, r.height);
     }
   }
   return null;

@@ -6,6 +6,18 @@
 // The founder, 2026-12-07: "Opening a long or short earns the same as closing
 // it. No penalty for selling. Diamond amounts scale with notional dollar
 // size, matching the meme token formula but with equal buy and sell rates."
+// And 2026-12-11, locking it: "meme token buy rate equals the perps and stock
+// buy-and-sell rate, equal per-dollar on both sides. Only meme token sells
+// get the lighter rate."
+//
+// A STOCK TRADE has that rate by the same sentence, and nothing prices one
+// yet. A market from the page's Stocks list is on a board somebody else
+// deployed: its ticket is closed on the test network, and the ledger leaves
+// such a row out (fillLedger.ts WHAT COUNTS: price × size there is not
+// dollars). A tokenized stock bought in the docking station is not a perps
+// fill at all, and no points term reads those buys. Which record a stock
+// trade's diamonds come from is the founder's to say; when he has, it takes
+// PERPS_FILL_DIAMONDS_PER_USD, not a number of its own.
 //
 // THE MEME FORMULA IT MATCHES (src/lib/points.ts): a buy earns
 // floor(dollars × TRADE_DIAMONDS_PER_USD), 0.2 a dollar, one diamond per $5;

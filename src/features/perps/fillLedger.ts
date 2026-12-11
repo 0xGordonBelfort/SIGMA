@@ -93,7 +93,8 @@
 //     tightened later but never loosened. (The market is left out on
 //     purpose: a market the venue renamed would read as new.)
 //
-// NO CAP is applied: none was asked for.
+// NO CAP is applied (founder, 2026-12-11: "No cap on perps fills, carry-over
+// at mainnet per the December seventh rule").
 //
 // Pure, with everything that touches a database, the venue or the clock
 // handed in (FillLedgerDeps): fillLedger.check.ts runs the whole credit

@@ -63,7 +63,9 @@ export const TRADE_DIAMONDS_PER_USD = 0.2;
 /** Sells earn 25% of the buy rate — 0.05 diamonds per $1 of SELL volume, i.e.
  *  1 diamond per $20 sold. Derived, never hardcoded, so the two rates cannot
  *  drift apart; the founder's "1 per $5" was specified for BUYS and this is
- *  what the existing 25% derivation makes of it. */
+ *  what the existing 25% derivation makes of it. The founder, 2026-12-11:
+ *  "Only meme token sells get the lighter rate": a perps fill earns the BUY
+ *  rate on both sides (features/perps/fillDiamonds.ts). */
 export const SELL_DIAMONDS_PER_USD = TRADE_DIAMONDS_PER_USD * 0.25;
 // SOL→USD fallback rate for converting raw lamport trade volume to dollars,
 // used only when the live oracle is unreachable. Mirrors the terminal source
