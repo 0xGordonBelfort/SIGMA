@@ -480,7 +480,10 @@ import {
 // module, so the two halves of the surface say the same thing about the same
 // order. Detection is the registry's exact-address lookup, never a guess.
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
-import { useStockBuy, type StockPreview } from "@/lib/stocks/useStockBuy";
+import { type StockPreview } from "@/lib/stocks/useStockBuy";
+// The trading wallet picks the engine: the USD balance, or a linked wallet's
+// own USDC with Sigma's fee in the same transaction (lib/wallet/linkedStockBuy.ts).
+import { useStockBuyEngine } from "@/lib/wallet/linkedStockBuy";
 import {
   STOCK_ARM_MS,
   armSentence,
@@ -5891,7 +5894,7 @@ function DockTokenSemiRedesign({
     : l.mint;
   const stock = useMemo(() => stockTokenFor(l.chain, bareMint), [l.chain, bareMint]);
   // The rail engine both triggers share. Inert until preview() / buy() runs.
-  const stockBuy = useStockBuy();
+  const stockBuy = useStockBuyEngine();
   // Pre-sale callout rows (founder 2026-08-23): demo-seeded — the raise
   // level at call time, the SOL raised since, and the caller's escrowed
   // position's worth (contribution × live SOL/USD; "—" with no oracle).

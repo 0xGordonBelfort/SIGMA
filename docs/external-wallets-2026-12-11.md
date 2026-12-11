@@ -68,8 +68,9 @@ These are left alone, and why:
 | Solana launchpad buys and sells, including a presale's contribute, claim and refund | the active Solana wallet | built (`useSigma` trade calls, `SigmaWalletBridge`) |
 | DEX swaps, and adding and removing liquidity | the active Solana wallet | built (`useSigmaDex`). Liquidity is not named in the decision; it follows the active wallet as a DEX action |
 | EVM token trades (Robinhood launchpad tokens) | the active EVM wallet; MetaMask pays its own gas | built (`useEvmTrade`) |
-| Stock buys, cross-chain buys | the active linked wallet, from its own USDC and gas, with Sigma's fee on chain in the same transaction | **decided, not built.** Waits for the fee collection module (`src/lib/execution/feeLeg.ts`). Until then they run from the USD balance and the Sigma wallet, as before |
-| Withdrawals | the active linked wallet, sending its own funds | **decided, not built** (with the buy route). Until then a withdrawal moves the USD balance out of the Sigma wallet, as before |
+| Solana stock buys | the active linked Phantom or Backpack, from its own USDC and SOL, with Sigma's fee in the same transaction | **built** (`/api/wallets/linked-buy`, below). Refused, never fee-free, when the fee cannot ride. Closed until `RAIL_FEE_TREASURY_SOLANA` names a ready fee treasury |
+| Cross-chain buys: Base and Robinhood stock tokens, EVM tokens | — | **refused from a linked wallet for now** (below). The Sigma wallet still buys them from the USD balance |
+| Withdrawals | the active linked wallet, sending its own funds | **decided, not built.** Planned as a plain send with no fee leg (below). A withdrawal still moves the USD balance out of the Sigma wallet, as before |
 | Token launches (creator fee stream fixed forever) | the Sigma wallet | unchanged; `walletAddress` stays the launch creator |
 | Perps | the Sigma EVM wallet | unchanged; nothing under perps reads the active wallet |
 | Fee vaults, Big Red, fee sharing, marketing writes, EVM creator-fee claims | the Sigma wallet | unchanged |
@@ -86,7 +87,7 @@ These are left alone, and why:
 - `npm run verify:wallet-link` pins:
   - which `useSigma` calls use the trading wallet and which stay on the Sigma wallet;
   - that launches, claims, Big Red and perps never reach the active wallet;
-  - that the USD-ledger rail does not read the active wallet yet.
+  - that the USD-ledger rail does not read the active wallet: the linked-wallet buy is a separate route beside it.
 
 **Diamonds.** Trading diamonds count `embeddedWalletAddress` and `walletAddress` only (`src/lib/points.ts`, not touched here). A trade signed by a linked wallet earns diamonds only when that wallet is paired as the payout address.
 
@@ -99,12 +100,76 @@ What that means:
 - **Own funds.** The wallet pays with its own USDC and its own gas, and the stock or token lands in that wallet.
 - **Fee on chain.** Sigma's fee is collected inside the same transaction, using the fee collection module `src/lib/execution/feeLeg.ts`. The stock-buy session is building that module, for the ledger rail first.
 
-**Order of work.**
-1. The fee module lands (another session).
-2. Then a linked-wallet quote-and-build route, beside the intents rail rather than inside it. It builds the buy with the linked wallet as sender, appends the fee leg with the linked wallet as payer, and is signed in that wallet's own extension (`signSolanaWithLinkedWallet`, `sendEvmWithLinkedWallet`).
-3. Until then, these flows keep running from the USD balance and the Sigma wallet.
+**Order of work.** The fee collection module landed first: `src/lib/execution/feeLeg.ts`, commit 79f5b817 on `feat/stock-fee-leg`, by the stocks session. The linked-wallet buy route is stacked on it.
 
-**Withdrawals** carry no Sigma fee today: a ledger withdrawal charges only the network fee. A linked-wallet withdrawal is therefore planned as a plain send of that wallet's own funds, with no fee leg, unless the founder sets one.
+### Built: a linked wallet's own Solana stock buy
+
+**Routes** (`src/app/api/wallets/linked-buy/`). None of them touches the USD ledger or writes to the database.
+- `GET ?address=` returns the linked wallet's own mainnet USDC and SOL. The ticket's Balance and MAX use it.
+- `POST` prices the order with `dryRun`; without it, builds the order.
+- `POST ./submit` relays the signed bytes.
+- `GET ./status` reports filled, failed (only the network fee was spent), expired (never landed) or pending.
+
+**The build refuses unless every one of these holds:**
+- The wallet is the caller's own EXTERNAL Solana row.
+- The token is a registry Solana stock.
+- The fee treasury is ready. `RAIL_FEE_TREASURY_SOLANA` must be set, valid, not another Sigma treasury and not any Wallet row, and its USDC account must be live. These are the intents quote route's checks less the watcher lease, because nothing settles a linked buy.
+- The route is Relay.
+- The wallet holds the notional plus the fee in USDC.
+- The wallet holds about 0.005 SOL.
+
+The fee is the non-platform Solana tier (0.70%), charged on top, as on the ledger rail. The order goes to `RelayProvider.build({ feeLeg })` with the linked wallet as sender, recipient and payer, and `reserveRaw: 0`.
+
+**The founder's rule as a gate.** `linkedBuyFeeRefusal` (`src/lib/wallets/linkedBuy.ts`):
+- The bytes carry the fee leg ("embedded"), or no binding is issued.
+- On the ledger rail, a leg that cannot ride (short of the fee, too large, a failed simulation, the treasury account) is booked instead. Here it is a refusal, `FEE_LEG_UNAVAILABLE`, that names the reason and the way back (the Sigma wallet).
+
+**Its own binding, nothing stored.** The quote returns a MAC'd token naming:
+- the user and the wallet;
+- the mint, the notional and the fee;
+- the SHA-256 of the exact message built, fee leg included;
+- a 120-second expiry.
+
+The key is a purpose-bound subkey of `PRIVY_APP_SECRET`, the same pattern as the creator-subscription quote. Before broadcasting, `/submit` checks:
+- the MAC, the user and the expiry;
+- the message hash, so a stripped or edited leg is refused;
+- that exactly one signature is required, that it is the wallet's own as fee payer, and that it verifies (ed25519);
+- that the wallet is still linked.
+
+It broadcasts to mainnet only.
+
+**Why nothing is booked.**
+- The wallet's USDC was never custody: the fence keeps EXTERNAL rows out of reconcile and the deposit watcher. So spending it changes no balance Sigma tracks, and reconcile is unaffected.
+- The fee moves from the person's wallet straight to the treasury.
+
+**Limit, stated.** The linked wallet is the only signer, because it pays its own gas. So the owner of that key can always rebuild the swap without the leg and send it elsewhere, just as they could use the venue directly. Sigma guarantees two things:
+- every buy it builds carries the leg;
+- its relay broadcasts only those bytes.
+
+**Client.**
+- `src/lib/wallet/linkedStockOrder.ts` is the order: build, check the confirmed total, sign in the extension for `solana:mainnet`, relay, watch.
+- A lost relay answer is "couldn't confirm" and the signature is still watched; it is never "nothing was sent".
+- `src/lib/wallet/linkedStockBuy.ts` picks the engine and the balance from the trading wallet. The dock's bolt and the ticket each swap one hook.
+- The ledger rail (`src/lib/stocks`, `src/lib/execution`, the intents routes) is unchanged and still never reads the active wallet.
+
+**Pinned.** `npm run verify:wallet-link` covers:
+- the binding and the signature checks;
+- the refusal for every booked reason;
+- one whole order, offline, against fake routes and a throwaway key: filled, total changed, rejected in the wallet, refused at relay, lost answer, failed, expired, cross-chain, one order per stock, closed treasury, preview;
+- source pins on the route and the screens.
+
+### Not built, and why
+
+- **Cross-chain buys from a linked wallet** (Base and Robinhood stock tokens, EVM tokens) are refused by name. The ledger rail keeps the fee leg off cross-chain deposits until a live test proves Relay fills one that carries it, and until a refund policy for the fee is decided (the stocks session's open items). A linked wallet cannot book the fee instead.
+- **A linked MetaMask's own buys** (paying with its EVM USDC) need an atomic batch to keep the fee in the same transaction: EIP-5792 `wallet_sendCalls` with atomicity required, or EIP-7702. A second plain transaction is not atomic. `buildEvmFeeTransfer` exists but is unwired.
+- **Withdrawals** carry no Sigma fee today: a ledger withdrawal charges only the network fee. A linked-wallet withdrawal is therefore planned as a plain send of that wallet's own funds, with no fee leg, unless the founder sets one.
+- **Portfolio.** A stock bought by a linked wallet lands in that wallet. `/api/positions` reads ledger wallets only (the fence), so the Sigma portfolio does not list it.
+- **Revenue report.** The admin treasury report's COLLECTED counts `PLATFORM_FEE` ledger entries. Fees from linked-wallet buys appear on chain in the treasury's USDC account and in the server log (`[linked-buy] sent …`), not in that report.
+
+### Open for the founder
+
+1. When the fee leg cannot ride a linked-wallet buy: **refuse the buy (built)**, or let it go fee-free.
+2. Name the fee treasury (`RAIL_FEE_TREASURY_SOLANA`, shared with the stocks session's ledger rail). Until then every linked-wallet stock buy is refused before it is priced.
 
 The options as put to him, for the record:
 - (a) own funds, the fee on chain: chosen;

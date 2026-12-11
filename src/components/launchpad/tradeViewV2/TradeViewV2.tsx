@@ -60,7 +60,8 @@ import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useEvmTrade } from "@/lib/evm/useEvmTrade";
 import { venueRefusal } from "@/lib/evm/evmTradeCore";
 import type { StockToken } from "@/lib/stocks/spotEquities";
-import { STOCK_LEDGER_MOVED, useStockBuy, type StockPreview } from "@/lib/stocks/useStockBuy";
+import { STOCK_LEDGER_MOVED, type StockPreview } from "@/lib/stocks/useStockBuy";
+import { useStockBalance, useStockBuyEngine } from "@/lib/wallet/linkedStockBuy";
 import {
   STOCK_ARM_MS,
   armSentence,
@@ -74,7 +75,7 @@ import {
   stockUnconfirmedSentence,
   ticketRefusal,
 } from "@/lib/stocks/stockBuyCopy";
-import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
+import { microUsdToDisplay } from "@/lib/ledger/useLedgerBalance";
 import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
@@ -3141,8 +3142,12 @@ export function TradePanel({
   // read is `enabled: false`, so every other mount pays nothing for it.
   const isStock = !!stock;
   const stockKey = stock ? `${stock.chain}:${stock.address}` : "";
-  const stockEngine = useStockBuy();
-  const stockLedger = useLedgerBalance({ enabled: isStock });
+  // The trading wallet picks the engine and the balance together
+  // (lib/wallet/linkedStockBuy.ts): a Sigma wallet buys from the USD balance;
+  // a linked Phantom or Backpack buys with its own USDC, Sigma's fee in the
+  // same transaction.
+  const stockEngine = useStockBuyEngine();
+  const stockLedger = useStockBalance({ enabled: isStock });
   // The bolt buys through the same engine while this ticket stays mounted in
   // its drawer: re-read the USD balance whenever an order moves it, so
   // Balance and MAX never show the pre-buy figure.
@@ -3652,8 +3657,9 @@ export function TradePanel({
               })}`
             : ""
         }`;
-  // A registry stock spends the USD balance (the ledger), never SOL or ETH:
-  // its available dollars — "—" while the read is outstanding, after a failed
+  // A registry stock spends the USD balance (the ledger) — or, with a linked
+  // wallet trading, that wallet's own USDC — never SOL or ETH: its available
+  // dollars — "—" while the read is outstanding, after a failed
   // read, or signed out, never a confident $0.00 for an unknown. There is no
   // Sell from Sigma for a stock, so no position read: the Sell side is "—".
   const stockBalanceLabel =
