@@ -16,6 +16,16 @@ import { MIN_POOL_QUOTE_USD, poolPriceUsd } from "./poolPrice";
 import { nearestPricePoint } from "./coingeckoAt";
 import { pithStatus, pithStockPairQuote } from "./pith";
 import { THESIS_APPROXIMATE_TOLERANCE_MS, thesisOutcome, thesisPriceAt, type ThesisPriceDeps } from "./router";
+import { THESIS_RESOLUTION_POLICY, type ThesisResolutionPolicy } from "./resolutionPolicy";
+import {
+  FRESH_RESOLUTION_STATE,
+  nextAttemptAtMs,
+  resolutionDue,
+  resolveThesisMarket,
+  retryDelaysFor,
+  type ResolutionState,
+} from "./resolution";
+import { PYTH_EQUITY_FEEDS } from "./stockCrossCheck";
 import type { PriceReading, PriceResult, SigmaAsset, ThesisAsset } from "./types";
 
 const failures: string[] = [];
@@ -164,8 +174,50 @@ async function routerChecks() {
   const pFail = await thesisPriceAt(major, at, at + 5, deps({ pyth: async () => ({ ok: false, code: "SOURCE_DISABLED", detail: "" }) }));
   check("a major has no fallback", !pFail.ok && pFail.code === "SOURCE_DISABLED" && pFail.tried.join() === "pyth");
 
-  const s = await thesisPriceAt(stock, at, at + 5, deps({ chainlink: async () => reading(180, "EXACT") }));
-  check("a stock reads the EVM oracle", s.ok && s.reading.priceUsd === 180 && s.tried.join() === "chainlink");
+  const nvdaFeed = PYTH_EQUITY_FEEDS.NVDA!;
+  const s = await thesisPriceAt(stock, at, at + 5, deps({
+    chainlink: async () => reading(180, "EXACT"),
+    pyth: async (feed) => (feed === nvdaFeed ? { ok: true, priceUsd: 181 } : { ok: false, code: "WRONG_FEED", detail: "" }),
+  }));
+  check(
+    "a stock settles on the EVM oracle, Pyth-checked",
+    s.ok && s.reading.priceUsd === 180 && s.reading.exactness === "EXACT" && s.reading.evidence.includes("passed") &&
+      s.tried.join() === "chainlink,pyth-equity"
+  );
+  const apart = await thesisPriceAt(stock, at, at + 5, deps({
+    chainlink: async () => reading(180, "EXACT"),
+    pyth: async () => ({ ok: true, priceUsd: 150 }),
+  }));
+  check("an oracle price far from Pyth refuses", !apart.ok && apart.code === "CROSS_CHECK_DIVERGED");
+  const googl: ThesisAsset = { category: "STOCK", underlying: "GOOGL", label: "GOOGL" };
+  let pythAsked = false;
+  const noPyth = await thesisPriceAt(googl, at, at + 5, deps({
+    chainlink: async () => reading(268, "EXACT"),
+    pyth: async () => { pythAsked = true; return { ok: true, priceUsd: 1 }; },
+  }));
+  check(
+    "a share with no verified Pyth feed skips the check, says so",
+    noPyth.ok && !pythAsked && noPyth.reading.evidence.includes("no verified equity feed") && noPyth.tried.join() === "chainlink"
+  );
+  const pythDown = await thesisPriceAt(stock, at, at + 5, deps({
+    chainlink: async () => reading(180, "EXACT"),
+    pyth: async () => ({ ok: false, code: "SOURCE_DISABLED", detail: "" }),
+  }));
+  check("a failed Pyth read skips the check, never fails the price", pythDown.ok && pythDown.reading.evidence.includes("SOURCE_DISABLED"));
+  const noOracle = await thesisPriceAt(stock, at, at + 5, deps({ chainlink: async () => refuse("FEED_STALE") }));
+  check("no EVM oracle answer refuses", !noOracle.ok && noOracle.code === "FEED_STALE" && noOracle.tried.join() === "chainlink");
+
+  const lateHistory = await thesisPriceAt(sigma, at, at + THESIS_APPROXIMATE_TOLERANCE_MS + 1, deps({
+    coingecko: async () => ({
+      ok: true,
+      reading: { priceUsd: 1, observedAtMs: at + 30 * 60_000, exactness: "APPROXIMATE", source: "", evidence: "" },
+    }),
+  }));
+  check("an APPROXIMATE reading outside the window refuses", !lateHistory.ok && lateHistory.code === "READING_OUT_OF_WINDOW");
+  const wide = await thesisPriceAt(sigma, at, at + 3_600_000, deps({
+    sigmaPoolNow: async (_a, now) => ({ ok: true, reading: { priceUsd: 0.7, observedAtMs: now, exactness: "APPROXIMATE", source: "", evidence: "" } }),
+  }), { liveReadToleranceMs: 2 * 3_600_000 });
+  check("a wider policy window lets a later pool read answer", wide.ok && wide.reading.priceUsd === 0.7 && wide.tried.join() === "pool");
 
   const live = await thesisPriceAt(sigma, at, at + 60_000, deps({ sigmaPoolNow: async () => reading(0.5) }));
   check("a Sigma token reads its pool inside the window", live.ok && live.tried.join() === "pool");
@@ -202,6 +254,80 @@ async function routerChecks() {
   check("a non-price threshold decides nothing", thesisOutcome({ comparator: "GTE", thresholdUsd: 0 }, r) === null);
 }
 
+async function resolutionChecks() {
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+  const T = 1_765_000_000_000;
+  const day = { opensAtMs: T - 24 * HOUR, deadlineMs: T };
+  const fiveMin = { opensAtMs: T - 5 * MIN, deadlineMs: T };
+  const P = THESIS_RESOLUTION_POLICY;
+
+  check("a day-long market takes the standard ladder", retryDelaysFor(P, day) === P.retryDelaysMs);
+  check("a five-minute market takes the tight ladder", retryDelaysFor(P, fiveMin) === P.fastRetryDelaysMs);
+
+  const failedAt = (attempts: number, at: number): ResolutionState => ({ attempts, lastAttemptAtMs: at, lastFailure: { code: "X", detail: "" } });
+  check("the first attempt is at the deadline", nextAttemptAtMs(P, day, FRESH_RESOLUTION_STATE) === T);
+  check("after one failure: 5 minutes", nextAttemptAtMs(P, day, failedAt(1, T)) === T + 5 * MIN);
+  check("a five-minute market retries after 30 seconds", nextAttemptAtMs(P, fiveMin, failedAt(1, T)) === T + 30_000);
+  check("after two failures: 15 minutes", nextAttemptAtMs(P, day, failedAt(2, T)) === T + 15 * MIN);
+  check("after three failures: an hour", nextAttemptAtMs(P, day, failedAt(3, T)) === T + HOUR);
+  check("the last wait repeats", nextAttemptAtMs(P, day, failedAt(9, T)) === T + HOUR);
+
+  check("before the deadline nothing is due", resolutionDue(P, day, FRESH_RESOLUTION_STATE, T - 1).kind === "NOT_YET");
+  check("at the deadline an attempt is due", resolutionDue(P, day, FRESH_RESOLUTION_STATE, T).kind === "ATTEMPT");
+  const waiting = resolutionDue(P, day, failedAt(1, T), T + MIN);
+  check("between attempts it waits for the next", waiting.kind === "WAIT" && waiting.nextAttemptAtMs === T + 5 * MIN);
+  const late = resolutionDue(P, day, failedAt(5, T + 23.5 * HOUR), T + 23.6 * HOUR);
+  check("a wait never runs past the escalation", late.kind === "WAIT" && late.nextAttemptAtMs === T + 24 * HOUR);
+  const escalated = resolutionDue(P, day, failedAt(12, T + 23 * HOUR), T + 24 * HOUR);
+  check(
+    "24 hours with no usable price escalates to the admin path",
+    escalated.kind === "ESCALATE" && escalated.escalation.reason === "NO_USABLE_PRICE" && escalated.escalation.attempts === 12
+  );
+
+  // A whole run: the price fails until 80 minutes after the deadline, then
+  // arrives. Every tick is a 1-minute cron; nothing ever voids.
+  const stock: ThesisAsset = { category: "STOCK", underlying: "GOOGL", label: "GOOGL" };
+  let reads = 0;
+  const deps: ThesisPriceDeps = {
+    pyth: async () => ({ ok: false, code: "UNUSED", detail: "" }),
+    chainlink: async (_u, atMs) => {
+      reads++;
+      return reads < 4
+        ? { ok: false, code: "SOURCE_UNREACHABLE", detail: "down" }
+        : { ok: true, reading: { priceUsd: 300, observedAtMs: atMs, exactness: "EXACT", source: "", evidence: "" } };
+    },
+    sigmaPoolNow: async () => ({ ok: false, code: "UNUSED", detail: "" }),
+    coingecko: async () => ({ ok: false, code: "UNUSED", detail: "" }),
+  };
+  const market = { asset: stock, clock: day, condition: { comparator: "GTE" as const, thresholdUsd: 250 } };
+  let state = FRESH_RESOLUTION_STATE;
+  let settledAt: number | null = null;
+  let side: string | null = null;
+  for (let now = T; now <= T + 3 * HOUR && settledAt === null; now += MIN) {
+    const step = await resolveThesisMarket(market, state, now, deps);
+    if (step.kind === "RETRY") state = step.state;
+    if (step.kind === "SETTLE") {
+      settledAt = now;
+      side = step.side;
+    }
+    check(`no void or escalation at +${(now - T) / MIN}m`, step.kind !== "ESCALATE");
+  }
+  check("four reads: at the deadline, +5m, +20m, +80m", reads === 4, `${reads} reads`);
+  check("it settles on the first usable price, 80 minutes in", settledAt === T + 80 * MIN && side === "YES", `${settledAt === null ? "never" : (settledAt - T) / MIN}m ${side}`);
+
+  const bad = await resolveThesisMarket(
+    { asset: stock, clock: day, condition: { comparator: "GTE", thresholdUsd: 0 } },
+    FRESH_RESOLUTION_STATE,
+    T,
+    { ...deps, chainlink: async (_u, atMs) => ({ ok: true, reading: { priceUsd: 1, observedAtMs: atMs, exactness: "EXACT", source: "", evidence: "" } }) }
+  );
+  check("a threshold that is not a price escalates at once", bad.kind === "ESCALATE" && bad.escalation.reason === "BAD_CONDITION");
+
+  const quick: ThesisResolutionPolicy = { ...P, retryDelaysMs: [MIN] };
+  check("one policy object retunes the ladder", nextAttemptAtMs(quick, day, failedAt(3, T)) === T + MIN);
+}
+
 async function pithChecks() {
   check("no key: Pith is not live", !pithStatus({}).live);
   const req = {
@@ -224,6 +350,7 @@ async function main() {
   poolChecks();
   coingeckoChecks();
   await routerChecks();
+  await resolutionChecks();
   await pithChecks();
   if (failures.length) {
     console.error(failures.join("\n"));

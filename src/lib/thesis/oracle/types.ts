@@ -8,8 +8,10 @@
 //          markets on (SOL, BTC).
 //   SIGMA  a token launched on Sigma — its own pool reserves, read over the
 //          Solana RPC or the EVM endpoint. CoinGecko fills gaps.
-//   STOCK  the EVM oracle (Chainlink) — ONE canonical price per underlying
-//          share, whichever chain the token settles on.
+//   STOCK  the EVM oracle (Chainlink, through the Max AI reader) — ONE
+//          canonical price per underlying share, whichever chain the token
+//          settles on — cross-checked against Pyth's US-equity feeds.
+//          (Hyperliquid's marks serve the perps frontend only.)
 //
 // Pith is not a price source. It is the future stock-pair LIQUIDITY layer,
 // stubbed in ./pith.
