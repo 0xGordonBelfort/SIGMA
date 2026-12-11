@@ -146,7 +146,8 @@ import { PLACE_ORDER_GREEN } from "./columnTheme";
 import { tickerOf } from "./marketNames";
 import { QuickBuyButton, useQuickBuy } from "./QuickBuy";
 import type { OrderResult } from "./hl/exec";
-import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
+import { fillLeverage, fillThesisPrompt } from "./fillThesisPrompt";
+import { promptThesisFromTrade } from "@/lib/thesis/prefill";
 
 export interface TicketFields {
   side: "buy" | "sell";
@@ -876,9 +877,6 @@ export function PerpsTicket({
   // Max AI output exists only for a subscriber with the switch on.
   const maxAiLive = maxAiSubscribed && maxAiOn;
   const quickBuy = useQuickBuy().settings;
-  // Create Thesis's door for a fill (null outside the app shell, e.g. the
-  // perps preview route: then a fill opens nothing).
-  const thesis = useThesisCompose();
   const [sending, setSending] = useState(false);
   // One click, one order. State updates too late to stop a double click (both
   // clicks can run before the re-render that disables the button), so the
@@ -1037,9 +1035,10 @@ export function PerpsTicket({
       sizeUsd = sizeOverride;
     }
     // This market's position BEFORE the order (signed, in coin: negative is
-    // a short), read before the send. A fill opens Create Thesis only when
+    // a short), read before the send. A fill prompts for a thesis only when
     // the order opened a position or added to one — never when it reduced,
-    // closed or flipped one. No account read yet: unknown, so it opens nothing.
+    // closed or flipped one. No account read yet: unknown, so it prompts
+    // nothing (fillThesisPrompt.ts).
     const account = testnet.state.account;
     const priorSize = account ? (account.positions.find((p) => p.coin === market.coin)?.size ?? 0) : null;
     sendLock.current = true;
@@ -1063,46 +1062,40 @@ export function PerpsTicket({
           ? placedResult(o, market.coin)
           : { ok: false, text: `Order not placed — ${withoutVenueName(r.error ?? "no reason given")}` }
       );
-      // CREATE THESIS FROM THE FILL: a market or limit order the venue FILLED
-      // (a resting order opens nothing), sent by the action button (an
-      // instant-buy chip never opens it), on the signed-in tester's own
-      // account (never the shared test wallet), that opened or added to a
-      // position. The popup is pre-filled from the venue's own answer; the
-      // server re-reads the fill by its order id before anything is posted.
+      // THE POST-TRADE PROMPT (founder, 2026-12-11: every trade gets a toast
+      // that opens Create Thesis pre-filled from it; before, a fill opened
+      // the popup itself). Which fills prompt, and which of the order's
+      // Take Profit and Stop Loss the position really carries, are
+      // fillThesisPrompt.ts's to say: a market or limit order the venue
+      // FILLED, sent by the action button, on the signed-in tester's own
+      // account, that opened or added to a position. The figures are the
+      // venue's own answer and for display; the server re-reads the fill by
+      // its order id before anything is posted.
       // (`buy` is this render's ticket.side, the side the order was sent with.)
-      const or = r.order as OrderResult | undefined;
-      if (
-        r.ok &&
-        or &&
-        or.status === "filled" &&
-        or.avgPx &&
-        sizeOverride === undefined &&
-        testnet.tester != null &&
-        priorSize != null &&
-        (priorSize === 0 || (buy ? priorSize > 0 : priorSize < 0))
-      ) {
-        // What filled, in coin: all of it, or the part the venue reported.
-        const filled =
-          or.partFilled === undefined ? Number(or.size) : or.partFilled == null ? null : Number(or.partFilled);
-        const entryUsd = Number(or.avgPx);
-        if (
-          filled != null &&
-          Number.isFinite(filled) &&
-          filled > 0 &&
-          Number.isFinite(entryUsd) &&
-          entryUsd > 0 &&
-          Number.isSafeInteger(or.oid) &&
-          or.oid > 0
-        ) {
-          thesis?.openFromFill({
-            venue: "hl-testnet",
-            oid: or.oid,
-            coin: market.coin,
-            side: buy ? "LONG" : "SHORT",
-            entryUsd,
-            sizeUsd: entryUsd * filled,
-          });
-        }
+      const prompt = fillThesisPrompt({
+        ok: r.ok,
+        order: r.order as OrderResult | undefined,
+        coin: market.coin,
+        buy,
+        fromActionButton: sizeOverride === undefined,
+        ownAccount: testnet.tester != null,
+        priorSize,
+        takeProfit: draft.target ?? null,
+        stopLoss: draft.stop ?? null,
+      });
+      if (prompt) {
+        // The leverage is the venue's figure or nothing: the open position's
+        // when the order added to one, else the account's setting for this
+        // market, asked for now. It is asked for OFF the send's path: the
+        // result line above is already set, the cool-down below does not wait
+        // for it, and nothing in it can reach the catch below, which would
+        // call a filled order "not known".
+        const coin = market.coin;
+        const held = account?.positions.find((p) => p.coin === coin)?.leverage.value;
+        const readLeverage = testnet.readLeverage;
+        void fillLeverage(held, () => readLeverage(coin)).then((leverage) =>
+          promptThesisFromTrade({ ...prompt, leverage })
+        );
       }
     } catch {
       // The request itself failed, so there is no answer either way. Saying
