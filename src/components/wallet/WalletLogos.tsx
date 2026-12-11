@@ -79,6 +79,32 @@ export function MetaMaskLogo({ size = 24, className }: LogoProps) {
   );
 }
 
+export function BackpackLogo({ size = 24, className }: LogoProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-label="Backpack"
+      role="img"
+    >
+      {/* Rounded square dark background, like the MetaMask mark */}
+      <rect width="64" height="64" rx="14" fill="#1A1A1A" />
+      {/* Carry handle */}
+      <path
+        d="M25 17 a7 7 0 0 1 14 0 v3 h-4 v-3 a3 3 0 0 0 -6 0 v3 h-4 Z"
+        fill="#E33E3F"
+      />
+      {/* Pack body */}
+      <rect x="16" y="20" width="32" height="32" rx="9" fill="#E33E3F" />
+      {/* Front pocket */}
+      <rect x="22" y="36" width="20" height="10" rx="3" fill="#1A1A1A" opacity="0.35" />
+    </svg>
+  );
+}
+
 // Chain logos (Solana / Ethereum / Bitcoin / Dogecoin) live in
 // `./ChainLogos.tsx` — that's the canonical source for the wallet
 // dropdown + anywhere else the app needs a chain mark. This file

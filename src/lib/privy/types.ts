@@ -62,12 +62,12 @@ export interface SigmaWalletSnapshot {
 export interface SigmaWalletActions {
   /** Open Privy's Apple Pay / on-ramp funding flow. */
   fundWallet: () => Promise<void>;
-  /** Trigger Privy's "import existing wallet" UX (private key /
-   *  mnemonic / WalletConnect handoff). */
+  /** Open Sigma's wallet modal (the account's wallets; Phantom, Backpack
+   *  and MetaMask to link with a signature the server checks). Nothing is
+   *  imported: the name predates the modal. Resolves when it closes. */
   importExternalWallet: () => Promise<void>;
-  /** Connect to an external wallet via WalletConnect. Different
-   *  from `importExternalWallet` — this one keeps custody with
-   *  the original wallet, we just read its address for display. */
+  /** The same wallet modal. Kept as a second name so existing callers
+   *  (Settings → Wallet "Connect") need no change. */
   connectViaWalletConnect: () => Promise<void>;
   /** Refresh balances from RPC. UI calls this after a payment fires
    *  so the new balance reflects immediately. */

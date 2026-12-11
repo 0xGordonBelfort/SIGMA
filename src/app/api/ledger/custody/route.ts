@@ -5,6 +5,7 @@ import { userBalances } from "@/lib/ledger/accounts";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 import { assetFor } from "@/lib/ledger/assets";
 import { CHAINS, MONEY_CHAINS, caip2For, type SigmaChain } from "@/lib/wallets/chains";
+import { LEDGER_WALLET_WHERE } from "@/lib/wallets/custody";
 
 // GET /api/ledger/custody — WHERE the caller's USD balance actually sits.
 //
@@ -37,8 +38,11 @@ export async function GET() {
 
   const [balances, wallets] = await Promise.all([
     userBalances(user.id),
+    // LEDGER_WALLET_WHERE: this list feeds the withdraw picker, and a linked
+    // wallet's own balance is not withdrawable through Sigma. See
+    // src/lib/wallets/custody.ts.
     prisma.wallet.findMany({
-      where: { userId: user.id },
+      where: { ...LEDGER_WALLET_WHERE, userId: user.id },
       select: { caip2: true, address: true },
     }),
   ]);

@@ -98,6 +98,7 @@
     "verify:square-branding": "tsx scripts/verify-square-branding.ts",
     "verify:client-ordinals": "tsx scripts/verify-client-ordinals.ts",
     "verify:wallet-bridge": "tsx scripts/verify-wallet-bridge.ts",
+    "verify:wallet-link": "tsx scripts/verify-wallet-link.ts",
     "test:anchor": "bash scripts/test-localnet.sh",
     "test:anchor:firing": "BIGRED_FIRING=1 bash scripts/test-localnet.sh",
     "test:anchor:marketing-graduation": "MARKETING_GRADUATION=1 bash scripts/test-localnet.sh tests/marketing-bolt-on.ts",

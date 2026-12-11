@@ -82,6 +82,11 @@ import {
   type SigmaChain,
 } from "../src/lib/wallets/chains";
 import { evmRpcUrl } from "../src/lib/wallets/evmRpc";
+import {
+  DEPOSIT_WATCHER_FENCE_MARK,
+  DEPOSIT_WATCHER_LEASE_NAME,
+  LEDGER_WALLET_WHERE,
+} from "../src/lib/wallets/custody";
 import { watcherSolanaRpcUrl } from "../src/lib/solana/mainnetRpc";
 
 const prisma = new PrismaClient();
@@ -89,9 +94,12 @@ const prisma = new PrismaClient();
 /** Single-writer lease. See acquireChainLocks() for why this is not an
  *  advisory lock. TTL must exceed the poll interval comfortably, or a slow
  *  tick lets a second instance steal the lease mid-write. */
-const LEASE_NAME = "usdc-deposit-watcher";
+const LEASE_NAME = DEPOSIT_WATCHER_LEASE_NAME;
 const LEASE_TTL_MS = 90_000;
-const LEASE_HOLDER = `${process.pid}-${Date.now().toString(36)}`;
+// The mark says "this watcher skips linked (EXTERNAL) wallets". The link route
+// reads it from the live lease and refuses to link a wallet while an older
+// watcher, one that would credit it, holds the lease (src/lib/wallets/custody.ts).
+const LEASE_HOLDER = `${DEPOSIT_WATCHER_FENCE_MARK}${process.pid}-${Date.now().toString(36)}`;
 
 /** Thrown ONLY when another instance genuinely holds the lease. Distinct from
  *  a transport error so the retry loop cannot mistake one for the other. */
@@ -411,7 +419,7 @@ async function acquireChainLocks(chains: SigmaChain[]): Promise<void> {
   }
 
   console.log(
-    `[watcher] lease acquired (${LEASE_HOLDER.slice(0, 8)}, ttl ${LEASE_TTL_MS / 1000}s) ` +
+    `[watcher] lease acquired (${LEASE_HOLDER.slice(0, 12)}, ttl ${LEASE_TTL_MS / 1000}s) ` +
       `for: ${chains.join(", ")}`
   );
 }
@@ -730,8 +738,11 @@ async function advanceCursorCas(
 async function watchedEvmAddresses(
   chain: SigmaChain
 ): Promise<Map<string, string>> {
+  // LEDGER_WALLET_WHERE: a wallet the user linked from outside (Phantom,
+  // MetaMask) is not custody, so a transfer into it is not a deposit. See
+  // src/lib/wallets/custody.ts.
   const rows = await prisma.wallet.findMany({
-    where: { caip2: caip2For(chain) },
+    where: { ...LEDGER_WALLET_WHERE, caip2: caip2For(chain) },
     select: { address: true, userId: true },
   });
   const out = new Map<string, string>();
@@ -1693,8 +1704,10 @@ async function pollSolana(connection: Connection) {
   // Stable order. findMany without orderBy can return rows in a different
   // sequence between polls, which mattered enormously when a single global
   // cursor belonged to "whichever wallet came back first".
+  // LEDGER_WALLET_WHERE: linked (EXTERNAL) wallets are never polled for
+  // deposits. See watchedEvmAddresses and src/lib/wallets/custody.ts.
   const watched = await prisma.wallet.findMany({
-    where: { caip2: caip2For(chain) },
+    where: { ...LEDGER_WALLET_WHERE, caip2: caip2For(chain) },
     select: { address: true, userId: true },
     orderBy: { createdAt: "asc" },
   });

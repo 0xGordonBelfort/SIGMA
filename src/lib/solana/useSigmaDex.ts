@@ -21,6 +21,7 @@ import {
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { connectWalletForTrade } from "@/components/wallet/walletConnect";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import {
   NoWalletError,
@@ -711,9 +712,9 @@ export function useSigmaDex(): UseSigmaDexApi {
     configured,
     missingEnvKeys,
     walletAddress: wallet.address,
-    connect: async () => {
-      await wallet.importExternalWallet();
-    },
+    // Same wallet modal as useSigma's connect; rejects unless a signer is
+    // published when it closes (see connectWalletForTrade).
+    connect: () => connectWalletForTrade(() => readWindowSigner() !== null),
     fetchPool,
     fetchPoolState,
     quoteBuy,

@@ -55,6 +55,7 @@ import type { PrivyChainType, SigmaChain } from "@/lib/wallets/chains";
 import { isValidAddressFor } from "@/lib/wallets/chains";
 import { findDisplayWallet } from "@/lib/privy/selectWallet";
 import { toast } from "@/lib/ui/toast";
+import { openWalletConnect } from "@/components/wallet/walletConnect";
 
 /**
  * Addresses the PATCH /api/me embedded-wallet backfill has already been sent
@@ -82,6 +83,18 @@ function releaseBackfillOnce(address: string) {
  */
 const INERT_FUND_WALLET = async () => {};
 
+/**
+ * Both "connect" actions open Sigma's wallet modal (Phantom, Backpack,
+ * MetaMask, and the account's own wallets). They used to call Privy's
+ * importWallet() with no key and its bare connectWallet(): the first threw
+ * inside Privy once the SDK had loaded (e2e F5) and resolved as a stub before
+ * it had, and the second connected a wallet nothing recorded. Linking in the
+ * modal needs no Privy chunk, so these work before Privy is ready too.
+ */
+const OPEN_WALLET_MODAL = async () => {
+  await openWalletConnect();
+};
+
 const NOT_READY: SigmaWallet = {
   ready: false,
   hasEmbeddedWallet: false,
@@ -91,8 +104,8 @@ const NOT_READY: SigmaWallet = {
   usdcBalance: null,
   solBalance: null,
   fundWallet: INERT_FUND_WALLET,
-  importExternalWallet: async () => {},
-  connectViaWalletConnect: async () => {},
+  importExternalWallet: OPEN_WALLET_MODAL,
+  connectViaWalletConnect: OPEN_WALLET_MODAL,
   refresh: async () => {},
 };
 
@@ -125,8 +138,6 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
     wallets,
     linkedWallets,
     fundWallet: privyFundWallet,
-    importWallet: privyImportWallet,
-    connectWallet: privyConnectWallet,
   } = usePrivySnapshot();
 
   // Resolve the live Privy wallet for THIS chain.
@@ -370,12 +381,8 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
       await privyFundWallet(address);
       await loadBalances();
     },
-    importExternalWallet: async () => {
-      await privyImportWallet();
-    },
-    connectViaWalletConnect: async () => {
-      await privyConnectWallet();
-    },
+    importExternalWallet: OPEN_WALLET_MODAL,
+    connectViaWalletConnect: OPEN_WALLET_MODAL,
     refresh: loadBalances,
   };
 }

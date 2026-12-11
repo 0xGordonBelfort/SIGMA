@@ -56,6 +56,7 @@ import { PrismaClient } from "@prisma/client";
 import { prisma as sharedPrisma } from "@/lib/prisma";
 import { assetFor } from "@/lib/ledger/assets";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
+import { LEDGER_WALLET_WHERE } from "@/lib/wallets/custody";
 import { spentMicroUsd } from "@/lib/execution/settlement";
 
 type Db = PrismaClient | typeof sharedPrisma;
@@ -221,7 +222,13 @@ export async function checkCustody(
     // "custody is fine".
     return [unreadable("custody", "LedgerChainCustody", e)];
   }
-  const wallets = await db.wallet.findMany({ select: { caip2: true, address: true } });
+  // LEDGER_WALLET_WHERE: a wallet linked from outside (Phantom, MetaMask) is
+  // not custody, and the deposit watcher never credits it, so its balance is
+  // not what the ledger leans on. See src/lib/wallets/custody.ts.
+  const wallets = await db.wallet.findMany({
+    where: LEDGER_WALLET_WHERE,
+    select: { caip2: true, address: true },
+  });
 
   // ══════════════════════════════════════════════════════════════════════════
   //  VALUE IN THE RAIL'S ESCROW IS NEITHER IN THE WALLET NOR BOOKED OUT YET.

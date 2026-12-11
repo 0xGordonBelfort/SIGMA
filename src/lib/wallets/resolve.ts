@@ -20,6 +20,7 @@ import {
   chainForCaip2,
   type SigmaChain,
 } from "@/lib/wallets/chains";
+import { LEDGER_WALLET_WHERE } from "@/lib/wallets/custody";
 
 /** Ordering used when a user somehow holds several wallets on one chain.
  *
@@ -49,8 +50,12 @@ export async function resolveWallet(
   userId: string,
   chain: SigmaChain
 ): Promise<ResolvedWallet | null> {
+  // LEDGER_WALLET_WHERE: every caller is a money path (the withdrawal source,
+  // the intent sender and recipient, the referral wallet), and a wallet the
+  // user linked from outside is never one. Without it a linked MetaMask would
+  // win whenever the chain had no primary yet. See src/lib/wallets/custody.ts.
   const rows = await prisma.wallet.findMany({
-    where: { userId, caip2: caip2For(chain) },
+    where: { ...LEDGER_WALLET_WHERE, userId, caip2: caip2For(chain) },
   });
 
   if (rows.length > 0) {
@@ -78,13 +83,32 @@ export async function resolveWallet(
     where: { id: userId },
     select: { embeddedWalletAddress: true, walletAddress: true },
   });
-  const legacyAddress = user?.embeddedWalletAddress || user?.walletAddress;
+  // A legacy column can hold a LINKED wallet: Change wallet address may pair
+  // a proven Phantom as the payout address, and /api/me mirrors it into
+  // embeddedWalletAddress. That pairing redirects payouts; it must not make
+  // the linked wallet a money-path sender through this fallback, so a column
+  // that names one of the user's EXTERNAL rows is skipped.
+  const linked = new Set(
+    (
+      await prisma.wallet.findMany({
+        where: { userId, caip2: caip2For(chain), provider: "EXTERNAL" },
+        select: { address: true },
+      })
+    ).map((w) => w.address)
+  );
+  const embedded =
+    user?.embeddedWalletAddress && !linked.has(user.embeddedWalletAddress)
+      ? user.embeddedWalletAddress
+      : null;
+  const external =
+    user?.walletAddress && !linked.has(user.walletAddress) ? user.walletAddress : null;
+  const legacyAddress = embedded || external;
   if (!legacyAddress) return null;
 
   return {
     address: legacyAddress,
     chain: "solana",
-    provider: user?.embeddedWalletAddress ? "PRIVY_EMBEDDED" : "EXTERNAL",
+    provider: embedded ? "PRIVY_EMBEDDED" : "EXTERNAL",
     isPrimary: true,
     legacy: true,
   };

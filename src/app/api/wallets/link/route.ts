@@ -1,22 +1,47 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { getAddress } from "viem";
 import { Prisma } from "@prisma/client";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import {
   caip2For,
   canonicalAddress,
+  chainForCaip2,
   chainTypeFor,
   chainsForPrivyChainType,
   isValidAddressFor,
   type SigmaChain,
 } from "@/lib/wallets/chains";
 import {
+  buildLinkMessage,
+  isLinkChainId,
+  isLinkNonce,
+  linkWindow,
+  normalizeLinkAddress,
+  verifyLinkSignature,
+  type LinkChainType,
+} from "@/lib/wallets/externalLink";
+import {
+  DEPOSIT_WATCHER_LEASE_NAME,
+  unfencedWatcherIsLive,
+} from "@/lib/wallets/custody";
+import {
   embeddedWalletsForIdentityToken,
   PrivyTransportError,
 } from "@/lib/privy/server";
 
-// POST /api/wallets/link — persist the caller's Privy wallets as Wallet rows.
+// POST /api/wallets/link — persist the caller's wallets as Wallet rows.
+//
+// Two bodies, two kinds of proof:
+//   { identityToken }  the caller's Privy EMBEDDED wallets, read from Privy
+//                      (below, unchanged).
+//   { external }       ONE wallet the caller connected from outside (Phantom,
+//                      Backpack, MetaMask), proven by its signature over the
+//                      message /api/wallets/link/challenge issued. See
+//                      linkExternal() at the bottom of this file.
+// GET lists the caller's linked wallets for the wallet modal.
 //
 // ── THE CLIENT DOES NOT GET TO SAY WHICH ADDRESSES ARE ITS OWN ──
 // An earlier version of this route accepted an address array from the browser
@@ -39,6 +64,20 @@ import {
 const BodySchema = z.object({
   /** Privy identity token, from useIdentityToken() on the client. */
   identityToken: z.string().min(16).max(8192),
+});
+
+/** An external wallet's proof. Only the fields the server cannot know: which
+ *  wallet, which challenge (nonce + issuedAt) and the signature. The message
+ *  itself is rebuilt here, never read from the body. */
+const ExternalBodySchema = z.object({
+  external: z.object({
+    chainType: z.enum(["solana", "ethereum"]),
+    address: z.string().min(32).max(64),
+    chainId: z.number().optional(),
+    nonce: z.string().max(64),
+    issuedAt: z.string().max(40),
+    signature: z.string().min(16).max(256),
+  }),
 });
 
 /** True only for a unique violation naming the given index/column.
@@ -84,12 +123,23 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
   }
 
-  let parsed: z.infer<typeof BodySchema>;
+  let raw: unknown;
   try {
-    parsed = BodySchema.parse(await req.json());
+    raw = await req.json();
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+
+  const external = ExternalBodySchema.safeParse(raw);
+  if (external.success) {
+    return linkExternal(req, { id: user.id, username: user.username }, external.data.external);
+  }
+
+  const identity = BodySchema.safeParse(raw);
+  if (!identity.success) {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+  const parsed = identity.data;
 
   // ── Ask Privy who this is. The body's token is the ONLY input. ──
   let privyWallets;
@@ -238,4 +288,240 @@ export async function POST(req: Request) {
   }
 
   return NextResponse.json({ linked, conflicted });
+}
+
+/* ─────────── External wallets: Phantom, Backpack (Solana), MetaMask (EVM) ─────────── */
+
+/** Distinct external addresses one account may link. An EVM link writes one
+ *  row per EVM chain, so this also bounds the rows a single account can add. */
+const MAX_LINKED_EXTERNAL = 10;
+
+type ExternalProof = z.infer<typeof ExternalBodySchema>["external"];
+
+function fail(status: number, error: string): Response {
+  return NextResponse.json({ error }, { status });
+}
+
+/**
+ * Link ONE external wallet to the caller on the strength of its own signature.
+ *
+ * Nothing is read from or written to the Wallet table until a signature over a
+ * message THIS server rebuilt, from THIS session and THIS request's origin,
+ * verifies against the address (src/lib/wallets/externalLink.ts). The body
+ * names the wallet and the challenge; it never supplies the text that was
+ * signed.
+ *
+ * What a row written here is, and is not:
+ *   • provider EXTERNAL, isPrimary FALSE, always. The step-2 promotion the
+ *     embedded path runs above is never run here, so a linked wallet can never
+ *     take the primary slot that withdrawals, intents and payouts read.
+ *   • Fenced out of every money path by LEDGER_WALLET_WHERE
+ *     (src/lib/wallets/custody.ts): the deposit watcher never credits it,
+ *     reconcile and custody never count it, resolveWallet never picks it.
+ *   • And it is refused outright (503 LINKING_PAUSED) while the live deposit
+ *     watcher is a build WITHOUT that fence, because that watcher credits
+ *     every Wallet row it sees.
+ */
+async function linkExternal(
+  req: Request,
+  user: { id: string; username: string },
+  proof: ExternalProof
+): Promise<Response> {
+  const limited = rateLimit(`wallet-link-external:${user.id}`, {
+    max: 10,
+    windowMs: 60_000,
+  });
+  if (!limited.ok) return rateLimited(limited.retryAfterMs);
+
+  const chainType: LinkChainType = proof.chainType;
+  const address = normalizeLinkAddress(chainType, proof.address);
+  if (!address) return fail(400, "INVALID_ADDRESS");
+  if (!isLinkNonce(proof.nonce)) return fail(400, "INVALID_CHALLENGE");
+  const chainId = chainType === "ethereum" ? proof.chainId : 1;
+  if (!isLinkChainId(chainId)) return fail(400, "INVALID_CHAIN_ID");
+  const window = linkWindow(proof.issuedAt, Date.now());
+  if (window === "expired") return fail(400, "CHALLENGE_EXPIRED");
+  if (window !== "ok") return fail(400, "INVALID_CHALLENGE");
+
+  // The same inputs /api/wallets/link/challenge used: this session's user id
+  // and handle, this request's origin, and the challenge's own nonce and time.
+  const origin = new URL(req.url);
+  const message = buildLinkMessage({
+    chainType,
+    address,
+    chainId,
+    domain: origin.host,
+    uri: origin.origin,
+    userId: user.id,
+    handle: user.username,
+    nonce: proof.nonce,
+    issuedAt: proof.issuedAt,
+  });
+  const signed = await verifyLinkSignature({
+    chainType,
+    address,
+    message,
+    signature: proof.signature,
+  });
+  if (!signed) return fail(400, "SIGNATURE_INVALID");
+
+  // ── The deposit-watcher fence (src/lib/wallets/custody.ts) ──
+  const lease = await prisma.watcherLease.findUnique({
+    where: { name: DEPOSIT_WATCHER_LEASE_NAME },
+    select: { holder: true, expiresAt: true },
+  });
+  if (unfencedWatcherIsLive(lease, new Date())) {
+    console.warn(
+      "[wallets/link] external link refused: the live deposit watcher has no " +
+        "EXTERNAL fence; restart it from a build that has one",
+      { holder: lease?.holder }
+    );
+    return fail(503, "LINKING_PAUSED");
+  }
+
+  const chains: SigmaChain[] = chainsForPrivyChainType(chainType);
+  const caip2s = chains.map(caip2For);
+
+  // Somebody else's already? Never steal: the address stays where it is.
+  const existing = await prisma.wallet.findMany({
+    where: { address, caip2: { in: caip2s } },
+    select: { userId: true, caip2: true, provider: true },
+  });
+  if (existing.some((r) => r.userId !== user.id)) return fail(409, "WALLET_TAKEN");
+  if (chainType === "solana") {
+    // The legacy columns still resolve a person by address (payouts, gates),
+    // so an address another account holds there is taken too.
+    const legacyOwner = await prisma.user.findFirst({
+      where: {
+        id: { not: user.id },
+        OR: [{ embeddedWalletAddress: address }, { walletAddress: address }],
+      },
+      select: { id: true },
+    });
+    if (legacyOwner) return fail(409, "WALLET_TAKEN");
+  }
+
+  if (existing.length === 0) {
+    const linkedAddresses = await prisma.wallet.findMany({
+      where: { userId: user.id, provider: "EXTERNAL" },
+      select: { address: true },
+      distinct: ["address"],
+    });
+    if (linkedAddresses.length >= MAX_LINKED_EXTERNAL) return fail(409, "LINK_LIMIT");
+  }
+
+  // One row per chain this address serves, all or nothing. A row this user
+  // already has (an earlier link, or their own embedded wallet imported into
+  // an extension) is left exactly as it is.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const rows = await prisma.wallet.findMany({
+      where: { address, caip2: { in: caip2s } },
+      select: { userId: true, caip2: true },
+    });
+    if (rows.some((r) => r.userId !== user.id)) return fail(409, "WALLET_TAKEN");
+    const have = new Set(rows.map((r) => r.caip2));
+    const missing = chains.filter((c) => !have.has(caip2For(c)));
+    if (missing.length === 0) break;
+    try {
+      await prisma.$transaction(
+        missing.map((chain) =>
+          prisma.wallet.create({
+            data: {
+              userId: user.id,
+              caip2: caip2For(chain),
+              chainType: chainTypeFor(chain),
+              address,
+              provider: "EXTERNAL",
+              privyWalletId: null,
+              isPrimary: false,
+            },
+          })
+        )
+      );
+      break;
+    } catch (err) {
+      // A concurrent link of the same address (two tabs) created a row
+      // between the read and the write; the batch rolled back. Re-read once:
+      // the loop's own ownership check decides whose it is.
+      if (
+        attempt === 0 &&
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === "P2002"
+      ) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  const provider = existing.find((r) => r.provider !== "EXTERNAL")?.provider ?? "EXTERNAL";
+  return NextResponse.json({
+    linked: {
+      chainType,
+      address: chainType === "ethereum" ? getAddress(address) : address,
+      provider,
+      chains,
+    },
+  });
+}
+
+/** One entry per wallet, however many chains it serves. */
+type LinkedWalletEntry = {
+  chainType: LinkChainType;
+  /** Display form: EIP-55 for EVM, base58 for Solana. */
+  address: string;
+  provider: string;
+  isPrimary: boolean;
+  chains: SigmaChain[];
+  linkedAt: string;
+};
+
+/** GET /api/wallets/link — the caller's wallets, for the wallet modal. Reads
+ *  only; the switch between them is a client preference. */
+export async function GET() {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+  }
+  const rows = await prisma.wallet.findMany({
+    where: { userId: user.id },
+    select: { caip2: true, chainType: true, address: true, provider: true, isPrimary: true, createdAt: true },
+    orderBy: { createdAt: "asc" },
+  });
+
+  const byWallet = new Map<string, LinkedWalletEntry>();
+  for (const r of rows) {
+    const chain = chainForCaip2(r.caip2);
+    if (!chain) continue;
+    const chainType: LinkChainType = r.chainType === "EVM" ? "ethereum" : "solana";
+    const key = `${chainType}:${r.address}`;
+    const prev = byWallet.get(key);
+    if (prev) {
+      prev.chains.push(chain);
+      prev.isPrimary ||= r.isPrimary;
+      if (r.provider !== "EXTERNAL") prev.provider = r.provider;
+      continue;
+    }
+    let display = r.address;
+    if (chainType === "ethereum") {
+      try {
+        display = getAddress(r.address);
+      } catch {
+        /* keep the stored form */
+      }
+    }
+    byWallet.set(key, {
+      chainType,
+      address: display,
+      provider: r.provider,
+      isPrimary: r.isPrimary,
+      chains: [chain],
+      linkedAt: r.createdAt.toISOString(),
+    });
+  }
+
+  return NextResponse.json(
+    { wallets: [...byWallet.values()] },
+    { headers: { "cache-control": "no-store" } }
+  );
 }

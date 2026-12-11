@@ -10,9 +10,12 @@
 // wallet, or wanted their payouts somewhere else, had no route at all.
 //
 // Two ways in, matching how the address got there in the first place:
-//   • CONNECT — hand it to Privy's import/connect flow and use whatever
-//     address that returns. This is the path for "I have a wallet in an
-//     extension / on another device".
+//   • CONNECT — Sigma's wallet modal (WalletConnectModal), Solana only. The
+//     person picks one of the account's wallets, or links Phantom / Backpack
+//     by signing this account's challenge, which the server checks before it
+//     records the wallet. Whatever is picked or linked comes back here as the
+//     candidate. (This used to call Privy's importWallet() with no key, which
+//     always threw.)
 //   • PASTE — type a Solana address directly. This is the path for a
 //     hardware wallet, an exchange-managed address, or anything Privy cannot
 //     itself connect to.
@@ -29,10 +32,10 @@
 // full, un-truncated, for the user to read against their own wallet before the
 // write happens. A truncated 4-and-4 preview would defeat the entire point of
 // the check — the middle is exactly where a lookalike address differs.
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, TriangleAlert, Wallet, X } from "lucide-react";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { openWalletConnect } from "@/components/wallet/walletConnect";
 import { apiErrorMessage, type ApiErrorBody } from "@/lib/ui/toast";
 
 /** Solana base58 — same shape the server's isValidSolana() enforces. */
@@ -45,14 +48,12 @@ type Field = "embeddedWalletAddress" | "walletAddress";
  *  sentence talks about "the wallet linker" and "the provider", and the
  *  person most likely to hit it here just PASTED an address — the server only
  *  accepts addresses a wallet has confirmed for this account, so the fix we
- *  can actually offer is "use Connect a wallet" (EmbeddedWalletLinker then
- *  attests it via /api/wallets/link a moment later, hence "a few seconds").
- *  The paste path itself stays
- *  (founder decision); this only makes its refusal readable. */
+ *  can actually offer is "use Connect a wallet", whose signature links the
+ *  wallet on the spot. The paste path itself stays (founder decision); this
+ *  only makes its refusal readable. */
 const NOT_ATTESTED_MESSAGE =
   "Sigma can only pair an address your wallet has confirmed for this account, and this one " +
-  "hasn't been. Go Back, use \u201cConnect a wallet\u201d and approve it in your wallet app, " +
-  "then try again in a few seconds.";
+  "hasn't been. Go Back, use \u201cConnect a wallet\u201d and approve the request in your wallet.";
 const SAVE_ERRORS: Record<string, string> = {
   UNAUTHORIZED: "You've been signed out. Sign in again, then retry.",
   INVALID_BODY: "That doesn't look like a Solana address. Check it and try again.",
@@ -65,7 +66,6 @@ export function ChangeWalletModal({
   currentAddress: string | null;
   onClose: () => void;
 }) {
-  const wallet = useSigmaWallet();
   const router = useRouter();
   const [pending, setPending] = useState<string | null>(null);
   const [input, setInput] = useState("");
@@ -75,34 +75,16 @@ export function ChangeWalletModal({
   const looksValid = SOLANA_RE.test(input.trim());
   const isSame = pending !== null && pending === currentAddress;
 
-  // `useSigmaWallet()` builds a NEW object on every render and publishes the
-  // newly connected address on a LATER one, so the snapshot a running
-  // callback captured is stale BY CONSTRUCTION — reading `wallet.address`
-  // after the await returned the address the user already had (or null).
-  // This ref is re-pointed each render, so reading it after the await sees
-  // what Privy actually published.
-  const walletRef = useRef(wallet);
-  walletRef.current = wallet;
-
+  // The wallet modal stacks above this one. It hands back the wallet the
+  // person picked or just linked (already attested, so the PATCH below will
+  // accept it), and the person still reads it back and confirms here: the
+  // write never happens behind their back.
   const connect = useCallback(async () => {
     setError(null);
     setBusy(true);
-    const before = walletRef.current.address;
     try {
-      await walletRef.current.importExternalWallet();
-      await walletRef.current.refresh();
-      // Give the hook a moment to republish, then take the active address as
-      // the candidate so the user still confirms rather than it being written
-      // behind their back.
-      let next = walletRef.current.address;
-      for (let i = 0; i < 30 && (!next || next === before); i++) {
-        await new Promise((r) => setTimeout(r, 100));
-        next = walletRef.current.address;
-      }
-      if (next) setPending(next);
-      else setError("No wallet was connected. Try again, or paste an address.");
-    } catch {
-      setError("Couldn't connect that wallet. Try again, or paste an address.");
+      const { picked } = await openWalletConnect({ intent: "pair", chainTypes: ["solana"] });
+      if (picked) setPending(picked.address);
     } finally {
       setBusy(false);
     }

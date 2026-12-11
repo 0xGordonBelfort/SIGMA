@@ -57,6 +57,7 @@ import {
   getMintLen,
 } from "@solana/spl-token";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { connectWalletForTrade } from "@/components/wallet/walletConnect";
 // Zero Capital's "is the program here?" gate and its refusal copy — the
 // create names the program and derives three PDAs under it.
 import { isZerocapProgramConfigured } from "@/lib/zerocap/pda";
@@ -3531,16 +3532,12 @@ export function useSigma(): UseSigmaApi {
     configured,
     missingEnvKeys,
     walletAddress: wallet.address,
-    connect: async () => {
-      // Privy exposes two affordances:
-      //   • importExternalWallet — for users who want to bring their
-      //     own Phantom/etc. We prefer this since the embedded wallet
-      //     should already exist for signed-in users.
-      //   • connectViaWalletConnect — for cross-device users.
-      // We try import first (most common path), the calling UI can
-      // expose a "more options" link to walletConnect later.
-      await wallet.importExternalWallet();
-    },
+    // The wallet modal (Sigma wallet, and Phantom / Backpack / MetaMask to
+    // link). This used to call Privy's importWallet() with no key, which
+    // resolved as a stub before the SDK loaded and threw after, so Fast Buy
+    // could say "Wallet connected" with nothing connected. Now it rejects
+    // unless a signer is published when the modal closes.
+    connect: () => connectWalletForTrade(() => readWindowSigner() !== null),
     createPumpMax,
     createFairLaunch,
     createSplitLaunch,

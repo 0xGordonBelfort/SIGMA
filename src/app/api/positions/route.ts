@@ -11,6 +11,7 @@ import {
   isNativeEvmToken,
   type SigmaChain,
 } from "@/lib/wallets/chains";
+import { LEDGER_WALLET_WHERE } from "@/lib/wallets/custody";
 import { UNISWAP } from "@/lib/execution/sameChainSwap";
 import { stockLegReads } from "@/lib/stocks/stockHoldings";
 
@@ -120,8 +121,11 @@ export async function GET() {
       },
       orderBy: { createdAt: "desc" },
     }),
+    // LEDGER_WALLET_WHERE: fills land in the ledger wallet, never in a wallet
+    // linked from outside, so the `?? onChain[0]` fallback below must not
+    // pick one. See src/lib/wallets/custody.ts.
     prisma.wallet.findMany({
-      where: { userId: user.id },
+      where: { ...LEDGER_WALLET_WHERE, userId: user.id },
       select: { caip2: true, address: true, isPrimary: true },
     }),
   ]);

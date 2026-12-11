@@ -37,6 +37,8 @@ jobs:
         run: npm run verify:first-buy
       - name: Solana wallet signer (legacy + v0 through signSolanaTransaction)
         run: npm run verify:wallet-bridge
+      - name: external wallet link (signature proof + the money-path fence)
+        run: npm run verify:wallet-link
       - name: fee invariants
         run: npm run verify:fees
       - name: Gold

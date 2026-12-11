@@ -3,6 +3,7 @@ import "./globals.css";
 import { PrivyAppProvider } from "@/lib/privy/PrivyAppProvider";
 import { SigmaWalletBridge } from "@/lib/solana/SigmaWalletBridge";
 import { EmbeddedWalletLinker } from "@/lib/privy/EmbeddedWalletLinker";
+import { WalletConnectHost } from "@/components/wallet/WalletConnectHost";
 
 export const metadata: Metadata = {
   title: "Sigma — The Social Σxchange",
@@ -56,6 +57,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               often submits before an address exists and the account is created
               without one; this is what eventually links it. Renders nothing. */}
           <EmbeddedWalletLinker />
+          {/* The wallet modal (Phantom / Backpack / MetaMask, and the
+              account's own wallets). Renders nothing until a surface calls
+              openWalletConnect(). Here rather than in the (app) layout so the
+              trade panels on every route reach it. */}
+          <WalletConnectHost />
           {children}
         </PrivyAppProvider>
       </body>
