@@ -67,4 +67,54 @@ pub enum EscrowError {
     VoidTooEarly,
     #[msg("Not a USDC market")]
     NotUsdcMarket,
+    // ── APPENDED: thesis markets' order book (THESIS-BOOK-SPEC.md). R3's and
+    // R8's refusals keep the spec's names; the shared vectors record them by
+    // name, because the OP escrow numbers its errors differently. R8's
+    // MarketNotOpen is the existing ordinal 5. No key is carved out and the
+    // seed is an ordinary order, so the first version's AuthorNoSide and
+    // SeedLocked do not exist. ──
+    #[msg("Trading has closed for this market")]
+    TradingClosed,
+    #[msg("Price must be a whole number of cents from 1 to 99")]
+    PriceOutOfRange,
+    #[msg("Quantity must be a positive whole number of lots, at most the maximum")]
+    BadQuantity,
+    #[msg("This market does not take sell orders")]
+    SellsClosed,
+    #[msg("Order value is below the minimum trade")]
+    BelowMinimum,
+    #[msg("Not enough free shares to sell")]
+    NotEnoughShares,
+    #[msg("The order would fill against its own owner's order")]
+    SelfTrade,
+    #[msg("No resting order has that id")]
+    NotResting,
+    #[msg("Only the order's owner may cancel it")]
+    NotOrderOwner,
+    #[msg("Only the market's creator may do this")]
+    NotCreator,
+    #[msg("The market has traded: it can no longer be cancelled")]
+    MarketTraded,
+    #[msg("Seed amount is outside the configured range")]
+    SeedOutOfRange,
+    #[msg("A maker or owner account does not match the book: re-read the book and retry")]
+    MakerAccountMismatch,
+    #[msg("The order book account fails its own checks")]
+    BookCorrupt,
+    #[msg("Thesis config value is outside its compiled bounds")]
+    BadThesisConfig,
+    #[msg("Trading is still open: the close crank runs from closes_at")]
+    TradingOpen,
+    #[msg("The settlement print is unusable: show it to advance_thesis_anchor")]
+    PriceUnreliable,
+    #[msg("The settlement print is usable: resolve with it")]
+    PriceUsable,
+    #[msg("No retry rung is left: the market waits for the override")]
+    NoRungLeft,
+    #[msg("Only the pending key may accept this role")]
+    NotPendingAuthority,
+    #[msg("This fee leg has already been paid")]
+    LegAlreadyPaid,
+    #[msg("The book still holds resting orders")]
+    BookNotEmpty,
 }

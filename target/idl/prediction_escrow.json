@@ -8,6 +8,434 @@
   },
   "instructions": [
     {
+      "name": "accept_thesis_authority",
+      "discriminator": [
+        166,
+        121,
+        103,
+        75,
+        108,
+        232,
+        65,
+        139
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "signer",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "accept_thesis_override",
+      "discriminator": [
+        36,
+        34,
+        140,
+        161,
+        56,
+        50,
+        92,
+        184
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "signer",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "admin_void_thesis",
+      "discriminator": [
+        71,
+        178,
+        43,
+        131,
+        36,
+        42,
+        58,
+        8
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "override_authority",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "advance_thesis_anchor",
+      "discriminator": [
+        251,
+        23,
+        209,
+        47,
+        81,
+        185,
+        78,
+        39
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "price_update",
+          "docs": [
+            "verification, feed and the anchor pin are checked in the handler."
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "cancel_order",
+      "discriminator": [
+        95,
+        129,
+        237,
+        240,
+        8,
+        49,
+        223,
+        132
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "book",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  98,
+                  111,
+                  111,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "owner",
+          "signer": true
+        },
+        {
+          "name": "owner_token",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "cancel_thesis_market",
+      "discriminator": [
+        34,
+        125,
+        252,
+        20,
+        31,
+        101,
+        54,
+        185
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "claim",
       "docs": [
         "Winner pulls their pro-rata payout. One tx per winner (no unbounded loop)."
@@ -266,6 +694,132 @@
       ]
     },
     {
+      "name": "claim_thesis",
+      "discriminator": [
+        127,
+        246,
+        248,
+        244,
+        116,
+        17,
+        0,
+        205
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          },
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "position.owner",
+                "account": "ThesisPosition"
+              }
+            ]
+          }
+        },
+        {
+          "name": "to",
+          "docs": [
+            "The owner's USDC account: only the position's owner is ever paid."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "close_market",
       "docs": [
         "Authority-only janitor: after the long claim grace, sweep whatever SOL is",
@@ -475,6 +1029,166 @@
       "args": []
     },
     {
+      "name": "close_orders",
+      "docs": [
+        "Remaining accounts: each returned order's owner position, in crank order."
+      ],
+      "discriminator": [
+        109,
+        157,
+        58,
+        113,
+        188,
+        114,
+        165,
+        104
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "book",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  98,
+                  111,
+                  111,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "max",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "close_thesis_book",
+      "discriminator": [
+        31,
+        192,
+        211,
+        131,
+        102,
+        92,
+        155,
+        98
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "book",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  98,
+                  111,
+                  111,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "rent_payer",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "create_market",
       "docs": [
         "Create a market. `duration_secs` in [MIN_DURATION_SECS, MAX_DURATION_SECS]",
@@ -597,6 +1311,473 @@
         {
           "name": "duration_secs",
           "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "create_thesis_market",
+      "discriminator": [
+        173,
+        249,
+        177,
+        127,
+        217,
+        104,
+        62,
+        45
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.market_count",
+                "account": "ThesisConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "book",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  98,
+                  111,
+                  111,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator_position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "creator"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "docs": [
+            "Opens the market and pays the seed."
+          ],
+          "signer": true
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "Pays the rent."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "creator_token",
+          "writable": true
+        },
+        {
+          "name": "usdc_mint"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "CreateThesisArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "distribute_thesis_fee",
+      "discriminator": [
+        0,
+        104,
+        25,
+        205,
+        46,
+        111,
+        119,
+        145
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "to",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "leg",
+          "type": {
+            "defined": {
+              "name": "FeeLeg"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "init_thesis_config",
+      "discriminator": [
+        70,
+        85,
+        57,
+        157,
+        97,
+        99,
+        128,
+        42
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "program_data",
+          "docs": [
+            "Only the upgrade authority may claim the config, as for `initialize_config`."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  10,
+                  199,
+                  105,
+                  170,
+                  234,
+                  210,
+                  177,
+                  244,
+                  85,
+                  39,
+                  202,
+                  152,
+                  217,
+                  168,
+                  63,
+                  17,
+                  111,
+                  127,
+                  24,
+                  59,
+                  35,
+                  117,
+                  196,
+                  52,
+                  250,
+                  155,
+                  234,
+                  146,
+                  239,
+                  234,
+                  111,
+                  173
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                2,
+                168,
+                246,
+                145,
+                78,
+                136,
+                161,
+                176,
+                226,
+                16,
+                21,
+                62,
+                247,
+                99,
+                174,
+                43,
+                0,
+                194,
+                185,
+                61,
+                22,
+                193,
+                36,
+                210,
+                192,
+                83,
+                122,
+                16,
+                4,
+                128,
+                0,
+                0
+              ]
+            }
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "ThesisConfigArgs"
+            }
+          }
         }
       ]
     },
@@ -920,6 +2101,332 @@
       ]
     },
     {
+      "name": "place_order",
+      "docs": [
+        "Remaining accounts: each fill's maker position in fill order, then the",
+        "eviction victim's (MakerAccountMismatch if the book has moved)."
+      ],
+      "discriminator": [
+        51,
+        194,
+        155,
+        175,
+        109,
+        130,
+        96,
+        106
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "book",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  98,
+                  111,
+                  111,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "owner",
+          "signer": true
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "Pays the position's rent the first time."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "owner_token",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "kind",
+          "type": {
+            "defined": {
+              "name": "OrderKind"
+            }
+          }
+        },
+        {
+          "name": "price",
+          "type": "u8"
+        },
+        {
+          "name": "qty",
+          "type": "u64"
+        },
+        {
+          "name": "tif",
+          "type": {
+            "defined": {
+              "name": "OrderTif"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "propose_thesis_authority",
+      "discriminator": [
+        2,
+        102,
+        19,
+        72,
+        174,
+        32,
+        229,
+        41
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "new_authority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "propose_thesis_override",
+      "discriminator": [
+        3,
+        24,
+        75,
+        127,
+        38,
+        242,
+        96,
+        82
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "new_override",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "resolve",
       "docs": [
         "Resolve after `resolves_at`. PRICE_PYTH is permissionless (reads the",
@@ -1057,6 +2564,59 @@
       ]
     },
     {
+      "name": "resolve_thesis",
+      "discriminator": [
+        114,
+        66,
+        11,
+        82,
+        246,
+        21,
+        21,
+        38
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "price_update",
+          "docs": [
+            "verification, feed and the anchor pin are checked in the handler."
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "update_config",
       "docs": [
         "Authority-only param updates (partial). Can NEVER touch markets/funds."
@@ -1145,6 +2705,64 @@
       ]
     },
     {
+      "name": "update_thesis_config",
+      "discriminator": [
+        255,
+        29,
+        126,
+        126,
+        108,
+        106,
+        168,
+        16
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "ThesisConfigUpdate"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "void_expired",
       "docs": [
         "APPENDED (audit #4 + #5a). Permissionless liveness valve: void an Open",
@@ -1193,6 +2811,132 @@
         }
       ],
       "args": []
+    },
+    {
+      "name": "withdraw_credit",
+      "discriminator": [
+        8,
+        173,
+        134,
+        129,
+        40,
+        255,
+        134,
+        30
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          },
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "position.owner",
+                "account": "ThesisPosition"
+              }
+            ]
+          }
+        },
+        {
+          "name": "to",
+          "docs": [
+            "The owner's USDC account: only the position's owner is ever paid."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
     }
   ],
   "accounts": [
@@ -1234,9 +2978,74 @@
         247,
         208
       ]
+    },
+    {
+      "name": "ThesisBook",
+      "discriminator": [
+        152,
+        34,
+        82,
+        138,
+        44,
+        93,
+        52,
+        113
+      ]
+    },
+    {
+      "name": "ThesisConfig",
+      "discriminator": [
+        220,
+        82,
+        145,
+        228,
+        106,
+        239,
+        165,
+        188
+      ]
+    },
+    {
+      "name": "ThesisMarket",
+      "discriminator": [
+        196,
+        114,
+        0,
+        24,
+        128,
+        67,
+        122,
+        44
+      ]
+    },
+    {
+      "name": "ThesisPosition",
+      "discriminator": [
+        89,
+        194,
+        253,
+        183,
+        247,
+        248,
+        190,
+        98
+      ]
     }
   ],
   "events": [
+    {
+      "name": "AnchorAdvanced",
+      "discriminator": [
+        176,
+        177,
+        41,
+        38,
+        212,
+        120,
+        76,
+        172
+      ]
+    },
     {
       "name": "BetPlaced",
       "discriminator": [
@@ -1261,6 +3070,19 @@
         19,
         198,
         194
+      ]
+    },
+    {
+      "name": "Filled",
+      "discriminator": [
+        134,
+        4,
+        17,
+        63,
+        221,
+        45,
+        177,
+        173
       ]
     },
     {
@@ -1303,6 +3125,32 @@
       ]
     },
     {
+      "name": "OrderEnded",
+      "discriminator": [
+        48,
+        249,
+        166,
+        192,
+        151,
+        210,
+        166,
+        12
+      ]
+    },
+    {
+      "name": "OrderPlaced",
+      "discriminator": [
+        96,
+        130,
+        204,
+        234,
+        169,
+        219,
+        216,
+        227
+      ]
+    },
+    {
       "name": "PayoutClaimed",
       "discriminator": [
         200,
@@ -1326,6 +3174,84 @@
         244,
         208,
         130
+      ]
+    },
+    {
+      "name": "ThesisConfigUpdated",
+      "discriminator": [
+        141,
+        163,
+        111,
+        62,
+        173,
+        255,
+        186,
+        183
+      ]
+    },
+    {
+      "name": "ThesisFeePaid",
+      "discriminator": [
+        141,
+        2,
+        41,
+        254,
+        253,
+        46,
+        123,
+        203
+      ]
+    },
+    {
+      "name": "ThesisMarketCreated",
+      "discriminator": [
+        79,
+        192,
+        184,
+        21,
+        82,
+        219,
+        85,
+        165
+      ]
+    },
+    {
+      "name": "ThesisPaid",
+      "discriminator": [
+        148,
+        107,
+        126,
+        53,
+        52,
+        207,
+        113,
+        112
+      ]
+    },
+    {
+      "name": "ThesisResolved",
+      "discriminator": [
+        182,
+        53,
+        85,
+        63,
+        0,
+        87,
+        190,
+        12
+      ]
+    },
+    {
+      "name": "ThesisVoided",
+      "discriminator": [
+        144,
+        20,
+        95,
+        4,
+        172,
+        54,
+        70,
+        131
       ]
     }
   ],
@@ -1479,9 +3405,143 @@
       "code": 6029,
       "name": "NotUsdcMarket",
       "msg": "Not a USDC market"
+    },
+    {
+      "code": 6030,
+      "name": "TradingClosed",
+      "msg": "Trading has closed for this market"
+    },
+    {
+      "code": 6031,
+      "name": "PriceOutOfRange",
+      "msg": "Price must be a whole number of cents from 1 to 99"
+    },
+    {
+      "code": 6032,
+      "name": "BadQuantity",
+      "msg": "Quantity must be a positive whole number of lots, at most the maximum"
+    },
+    {
+      "code": 6033,
+      "name": "SellsClosed",
+      "msg": "This market does not take sell orders"
+    },
+    {
+      "code": 6034,
+      "name": "BelowMinimum",
+      "msg": "Order value is below the minimum trade"
+    },
+    {
+      "code": 6035,
+      "name": "NotEnoughShares",
+      "msg": "Not enough free shares to sell"
+    },
+    {
+      "code": 6036,
+      "name": "SelfTrade",
+      "msg": "The order would fill against its own owner's order"
+    },
+    {
+      "code": 6037,
+      "name": "NotResting",
+      "msg": "No resting order has that id"
+    },
+    {
+      "code": 6038,
+      "name": "NotOrderOwner",
+      "msg": "Only the order's owner may cancel it"
+    },
+    {
+      "code": 6039,
+      "name": "NotCreator",
+      "msg": "Only the market's creator may do this"
+    },
+    {
+      "code": 6040,
+      "name": "MarketTraded",
+      "msg": "The market has traded: it can no longer be cancelled"
+    },
+    {
+      "code": 6041,
+      "name": "SeedOutOfRange",
+      "msg": "Seed amount is outside the configured range"
+    },
+    {
+      "code": 6042,
+      "name": "MakerAccountMismatch",
+      "msg": "A maker or owner account does not match the book: re-read the book and retry"
+    },
+    {
+      "code": 6043,
+      "name": "BookCorrupt",
+      "msg": "The order book account fails its own checks"
+    },
+    {
+      "code": 6044,
+      "name": "BadThesisConfig",
+      "msg": "Thesis config value is outside its compiled bounds"
+    },
+    {
+      "code": 6045,
+      "name": "TradingOpen",
+      "msg": "Trading is still open: the close crank runs from closes_at"
+    },
+    {
+      "code": 6046,
+      "name": "PriceUnreliable",
+      "msg": "The settlement print is unusable: show it to advance_thesis_anchor"
+    },
+    {
+      "code": 6047,
+      "name": "PriceUsable",
+      "msg": "The settlement print is usable: resolve with it"
+    },
+    {
+      "code": 6048,
+      "name": "NoRungLeft",
+      "msg": "No retry rung is left: the market waits for the override"
+    },
+    {
+      "code": 6049,
+      "name": "NotPendingAuthority",
+      "msg": "Only the pending key may accept this role"
+    },
+    {
+      "code": 6050,
+      "name": "LegAlreadyPaid",
+      "msg": "This fee leg has already been paid"
+    },
+    {
+      "code": 6051,
+      "name": "BookNotEmpty",
+      "msg": "The book still holds resting orders"
     }
   ],
   "types": [
+    {
+      "name": "AnchorAdvanced",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "anchor_index",
+            "type": "u8"
+          },
+          {
+            "name": "anchor",
+            "type": "i64"
+          },
+          {
+            "name": "unusable_publish_time",
+            "type": "i64"
+          }
+        ]
+      }
+    },
     {
       "name": "BetPlaced",
       "type": {
@@ -1514,6 +3574,67 @@
           {
             "name": "pool_no",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "BookHead",
+      "docs": [
+        "The book's fixed part: its cap, the resting count per side, and each price",
+        "level's first-in, first-out list (head and tail, as slot index + 1)."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "side_cap",
+            "type": "u16"
+          },
+          {
+            "name": "count",
+            "type": {
+              "array": [
+                "u16",
+                2
+              ]
+            }
+          },
+          {
+            "name": "_pad",
+            "type": "u16"
+          },
+          {
+            "name": "head",
+            "type": {
+              "array": [
+                {
+                  "array": [
+                    "u16",
+                    100
+                  ]
+                },
+                2
+              ]
+            }
+          },
+          {
+            "name": "tail",
+            "type": {
+              "array": [
+                {
+                  "array": [
+                    "u16",
+                    100
+                  ]
+                },
+                2
+              ]
+            }
           }
         ]
       }
@@ -1634,6 +3755,59 @@
       }
     },
     {
+      "name": "CreateThesisArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "author",
+            "type": "pubkey"
+          },
+          {
+            "name": "feed_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "comparator",
+            "type": {
+              "defined": {
+                "name": "Comparator"
+              }
+            }
+          },
+          {
+            "name": "threshold_e18",
+            "type": "u128"
+          },
+          {
+            "name": "entry_e18",
+            "type": "u128"
+          },
+          {
+            "name": "window_secs",
+            "type": "i64"
+          },
+          {
+            "name": "seed_amount",
+            "docs": [
+              "The seed asked for, in USDC base units, fee included: the most whole lots",
+              "at `seed_price` whose lock fits it are posted."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "seed_price",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
       "name": "Currency",
       "docs": [
         "Bet currency. Raw amounts are base units: lamports (SOL) / 1e6 (USDC)."
@@ -1646,6 +3820,79 @@
           },
           {
             "name": "Usdc"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeeLeg",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Sigma"
+          },
+          {
+            "name": "Author"
+          },
+          {
+            "name": "Creator"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Filled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "maker_id",
+            "type": "u64"
+          },
+          {
+            "name": "maker",
+            "type": "pubkey"
+          },
+          {
+            "name": "taker_id",
+            "type": "u64"
+          },
+          {
+            "name": "taker",
+            "type": "pubkey"
+          },
+          {
+            "name": "fill_type",
+            "type": "u8"
+          },
+          {
+            "name": "x",
+            "type": "u8"
+          },
+          {
+            "name": "qty",
+            "type": "u64"
+          },
+          {
+            "name": "maker_value",
+            "type": "u64"
+          },
+          {
+            "name": "maker_rake",
+            "type": "u64"
+          },
+          {
+            "name": "taker_value",
+            "type": "u64"
+          },
+          {
+            "name": "taker_rake",
+            "type": "u64"
           }
         ]
       }
@@ -1914,6 +4161,135 @@
       }
     },
     {
+      "name": "OrderEnded",
+      "docs": [
+        "What came back: a buy's lock (credited, or paid on a cancel) or a sell's shares."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "reason",
+            "type": "u8"
+          },
+          {
+            "name": "left",
+            "type": "u64"
+          },
+          {
+            "name": "lock",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderKind",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "BuyYes"
+          },
+          {
+            "name": "BuyNo"
+          },
+          {
+            "name": "SellYes"
+          },
+          {
+            "name": "SellNo"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderPlaced",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "price",
+            "type": "u8"
+          },
+          {
+            "name": "qty",
+            "type": "u64"
+          },
+          {
+            "name": "ioc",
+            "type": "bool"
+          },
+          {
+            "name": "pulled",
+            "type": "u64"
+          },
+          {
+            "name": "proceeds",
+            "type": "u64"
+          },
+          {
+            "name": "rested",
+            "type": "u64"
+          },
+          {
+            "name": "lock",
+            "type": "u64"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "fills",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderTif",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Gtc"
+          },
+          {
+            "name": "Ioc"
+          }
+        ]
+      }
+    },
+    {
       "name": "PayoutClaimed",
       "type": {
         "kind": "struct",
@@ -2023,6 +4399,742 @@
           },
           {
             "name": "No"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisBook",
+      "docs": [
+        "The book's fixed part; 2 × side_cap `book::Slot`s follow it in the account."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "head",
+            "type": {
+              "defined": {
+                "name": "BookHead"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisConfig",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "pending_authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "override_authority",
+            "docs": [
+              "The only key that can void, from 24 hours after the deadline."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "pending_override",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "docs": [
+              "Sigma's USDC token account."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "usdc_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "sigma_bps",
+            "type": "u16"
+          },
+          {
+            "name": "author_bps",
+            "type": "u16"
+          },
+          {
+            "name": "creator_bps",
+            "type": "u16"
+          },
+          {
+            "name": "min_seed",
+            "type": "u64"
+          },
+          {
+            "name": "max_seed",
+            "docs": [
+              "0 means no cap."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "min_trade",
+            "type": "u64"
+          },
+          {
+            "name": "side_cap",
+            "type": "u16"
+          },
+          {
+            "name": "fill_cap",
+            "type": "u8"
+          },
+          {
+            "name": "sells",
+            "type": "bool"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "market_count",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisConfigArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "override_authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "type": "pubkey"
+          },
+          {
+            "name": "usdc_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "sigma_bps",
+            "type": "u16"
+          },
+          {
+            "name": "author_bps",
+            "type": "u16"
+          },
+          {
+            "name": "creator_bps",
+            "type": "u16"
+          },
+          {
+            "name": "min_seed",
+            "type": "u64"
+          },
+          {
+            "name": "max_seed",
+            "type": "u64"
+          },
+          {
+            "name": "min_trade",
+            "type": "u64"
+          },
+          {
+            "name": "side_cap",
+            "type": "u16"
+          },
+          {
+            "name": "fill_cap",
+            "type": "u8"
+          },
+          {
+            "name": "sells",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisConfigUpdate",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "treasury",
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "sigma_bps",
+            "type": {
+              "option": "u16"
+            }
+          },
+          {
+            "name": "author_bps",
+            "type": {
+              "option": "u16"
+            }
+          },
+          {
+            "name": "creator_bps",
+            "type": {
+              "option": "u16"
+            }
+          },
+          {
+            "name": "min_seed",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "max_seed",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "min_trade",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "side_cap",
+            "type": {
+              "option": "u16"
+            }
+          },
+          {
+            "name": "fill_cap",
+            "type": {
+              "option": "u8"
+            }
+          },
+          {
+            "name": "sells",
+            "type": {
+              "option": "bool"
+            }
+          },
+          {
+            "name": "paused",
+            "type": {
+              "option": "bool"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisConfigUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "override_authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "type": "pubkey"
+          },
+          {
+            "name": "sigma_bps",
+            "type": "u16"
+          },
+          {
+            "name": "author_bps",
+            "type": "u16"
+          },
+          {
+            "name": "creator_bps",
+            "type": "u16"
+          },
+          {
+            "name": "min_seed",
+            "type": "u64"
+          },
+          {
+            "name": "max_seed",
+            "type": "u64"
+          },
+          {
+            "name": "min_trade",
+            "type": "u64"
+          },
+          {
+            "name": "side_cap",
+            "type": "u16"
+          },
+          {
+            "name": "fill_cap",
+            "type": "u8"
+          },
+          {
+            "name": "sells",
+            "type": "bool"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisFeePaid",
+      "docs": [
+        "leg 0 = Sigma, 1 = author, 2 = creator."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "leg",
+            "type": "u8"
+          },
+          {
+            "name": "to",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisMarket",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "author",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "Paid the rent for the book; gets it back when the book closes."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "feed_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "comparator",
+            "docs": [
+              "YES holds when the price is at or above (Gte) or at or below (Lte) the threshold."
+            ],
+            "type": {
+              "defined": {
+                "name": "Comparator"
+              }
+            }
+          },
+          {
+            "name": "threshold_e18",
+            "type": "u128"
+          },
+          {
+            "name": "entry_e18",
+            "docs": [
+              "The trade's entry, for display only."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "created_at",
+            "type": "i64"
+          },
+          {
+            "name": "closes_at",
+            "type": "i64"
+          },
+          {
+            "name": "resolves_at",
+            "type": "i64"
+          },
+          {
+            "name": "resolved_at",
+            "type": "i64"
+          },
+          {
+            "name": "status",
+            "type": {
+              "defined": {
+                "name": "MarketStatus"
+              }
+            }
+          },
+          {
+            "name": "winning_side",
+            "type": {
+              "defined": {
+                "name": "WinningSide"
+              }
+            }
+          },
+          {
+            "name": "void_reason",
+            "type": "u8"
+          },
+          {
+            "name": "anchor_index",
+            "docs": [
+              "The retry rung whose crossing print settles the market."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "rake_bps",
+            "type": "u16"
+          },
+          {
+            "name": "author_bps",
+            "type": "u16"
+          },
+          {
+            "name": "creator_bps",
+            "type": "u16"
+          },
+          {
+            "name": "min_trade",
+            "type": "u64"
+          },
+          {
+            "name": "side_cap",
+            "type": "u16"
+          },
+          {
+            "name": "fill_cap",
+            "type": "u8"
+          },
+          {
+            "name": "sells",
+            "type": "bool"
+          },
+          {
+            "name": "sets",
+            "type": "u64"
+          },
+          {
+            "name": "leg_sigma",
+            "type": "u64"
+          },
+          {
+            "name": "leg_author",
+            "type": "u64"
+          },
+          {
+            "name": "leg_creator",
+            "type": "u64"
+          },
+          {
+            "name": "any_fill",
+            "type": "bool"
+          },
+          {
+            "name": "any_transfer",
+            "type": "bool"
+          },
+          {
+            "name": "next_id",
+            "type": "u64"
+          },
+          {
+            "name": "paid_sigma",
+            "type": "bool"
+          },
+          {
+            "name": "paid_author",
+            "type": "bool"
+          },
+          {
+            "name": "paid_creator",
+            "type": "bool"
+          },
+          {
+            "name": "settle_price",
+            "type": "i64"
+          },
+          {
+            "name": "settle_expo",
+            "type": "i32"
+          },
+          {
+            "name": "settle_publish_time",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "book_bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisMarketCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "author",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "feed_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "comparator",
+            "type": {
+              "defined": {
+                "name": "Comparator"
+              }
+            }
+          },
+          {
+            "name": "threshold_e18",
+            "type": "u128"
+          },
+          {
+            "name": "entry_e18",
+            "type": "u128"
+          },
+          {
+            "name": "created_at",
+            "type": "i64"
+          },
+          {
+            "name": "closes_at",
+            "type": "i64"
+          },
+          {
+            "name": "resolves_at",
+            "type": "i64"
+          },
+          {
+            "name": "seed_qty",
+            "type": "u64"
+          },
+          {
+            "name": "seed_price",
+            "type": "u8"
+          },
+          {
+            "name": "seed_pulled",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisPaid",
+      "docs": [
+        "kind 0 = credit withdrawn, 1 = claim (resolved), 2 = refund (voided)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisPosition",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "yes",
+            "docs": [
+              "Free shares: a resting sell holds its own in the book."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "no",
+            "type": "u64"
+          },
+          {
+            "name": "paid_value",
+            "type": "u64"
+          },
+          {
+            "name": "rake_paid",
+            "type": "u64"
+          },
+          {
+            "name": "credit",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisResolved",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "winning_side",
+            "type": {
+              "defined": {
+                "name": "WinningSide"
+              }
+            }
+          },
+          {
+            "name": "price",
+            "type": "i64"
+          },
+          {
+            "name": "expo",
+            "type": "i32"
+          },
+          {
+            "name": "publish_time",
+            "type": "i64"
+          },
+          {
+            "name": "anchor_index",
+            "type": "u8"
+          },
+          {
+            "name": "resolved_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisVoided",
+      "docs": [
+        "reason 2 = the override after 24 h; 3 = cancelled before any fill."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "reason",
+            "type": "u8"
+          },
+          {
+            "name": "voided_at",
+            "type": "i64"
           }
         ]
       }
