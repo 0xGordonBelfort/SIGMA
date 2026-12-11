@@ -18,9 +18,11 @@
 // the venue, and so are the approvals that activate trading. The fills, the
 // agents and the builder approval are still the browser's own reads too. So
 // on such a machine the page shows the balance, the positions and the open
-// orders; the ticket says the test network could not be reached; and the
-// fills list says it could not be read, never "No fills yet."
-// (useTesterPerps.ts `listsUnread`, TestnetOrders.tsx FillsList).
+// orders; the Account card says the test network could not be reached, and
+// the ticket does not offer "Activate Trading", which could only fail there
+// (activationStatus.ts); and the fills list says it could not be read, never
+// "No fills yet." (useTesterPerps.ts `listsUnread`, TestnetOrders.tsx
+// FillsList).
 //
 // The server answers for the caller's own account only and says whose it
 // read; an answer for any other address than the one asked about is not

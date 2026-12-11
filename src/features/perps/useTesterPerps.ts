@@ -36,6 +36,7 @@ import {
 } from "./config";
 import { accountMark } from "./accountMark";
 import { accountReads } from "./accountReads";
+import { AGENT_READ_FAILURES, activationStatus, type AgentState } from "./activationStatus";
 import type { Eligibility, EligibilityReason } from "./eligibility";
 import { accountStateWithFallback, openOrdersWithFallback } from "./hl/accountFallback";
 import { asksSigmaFirst } from "./hl/client";
@@ -85,8 +86,6 @@ const info = () => (sharedInfo ??= notingRateLimits(testnetInfo(), "testnet"));
 let sharedUniverse: ReturnType<typeof exec.universeCache> | null = null;
 const universe = () => (sharedUniverse ??= exec.universeCache(info()));
 
-type AgentState = "unknown" | "none" | "live" | "expired";
-
 interface Reads {
   /** Which address these reads are for. */
   user: string | null;
@@ -112,9 +111,9 @@ const NO_READS: Reads = {
   agentsFailed: 0,
 };
 
-/** After this many failed agent-list reads in a row, "checking" becomes an
- *  error the tester can see, rather than waiting forever. */
-const AGENT_READ_FAILURES = 2;
+/** What the tester is told once the venue's agent list could not be read
+ *  AGENT_READ_FAILURES times in a row (activationStatus.ts), and after a pass
+ *  that failed. */
 const UNREACHABLE = "Couldn't reach the test network. Try again.";
 
 // ── Eligibility (the region fence + the Beta Whitelist) ─────────────────────
@@ -436,8 +435,13 @@ export function useTesterPerps(active: boolean): PerpsSource {
         agentsFailed: slow.agentsFailed,
       });
     };
+    // A pass that failed keeps what the reads hold only when it is THIS
+    // account's. The reads are not cleared when the signed-in address changes
+    // from one account straight to another, and stamping this account's
+    // address on the last one's balance would draw that balance as this
+    // account's until a pass got through.
     const fail = () => {
-      if (alive) setReads((r) => ({ ...r, user, loaded: true, error: UNREACHABLE }));
+      if (alive) setReads((r) => ({ ...(r.user === user ? r : NO_READS), user, loaded: true, error: UNREACHABLE }));
     };
     /** When the last pass ended (0 before the first). */
     let passEnded = 0;
@@ -507,11 +511,16 @@ export function useTesterPerps(active: boolean): PerpsSource {
   else if (!reads.loaded || reads.user !== master) status = "checking";
   else if (!reads.account) status = "error";
   else if (!funded) status = "needs-funding";
-  else if (agentState === "unknown" && reads.agentsFailed >= AGENT_READ_FAILURES) status = "error";
-  else if (agentState === "unknown") status = "checking";
-  else if (agentState === "live" && builderOk) status = "enabled";
-  else if (agentState === "expired") status = "expired";
-  else status = "needs-enable";
+  // The agent, and whether the venue's list of them could be read at all: a
+  // browser that cannot read it is never offered "Activate Trading"
+  // (activationStatus.ts says why).
+  else
+    status = activationStatus({
+      agentState,
+      agentsRead: reads.agents !== null,
+      agentsFailed: reads.agentsFailed,
+      builderOk,
+    });
 
   const reason =
     blocked ??

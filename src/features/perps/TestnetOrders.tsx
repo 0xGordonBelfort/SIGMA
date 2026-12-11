@@ -307,7 +307,9 @@ export function FillsList({ testnet, className }: { testnet: Testnet; className?
   return (
     <div className={cn("min-w-0", className)}>
       {a.fills.length === 0 ? (
-        // An empty list is "no fills" only when the list was read.
+        // A tester's own account says when its fills could not be read
+        // (`listsUnread`): its empty list is then "not known", never "no
+        // fills". The development build's shared wallet does not say.
         <p data-fills-empty={testnet.state.listsUnread ? "unread" : "none"} className="text-[12px] text-[#8b938b]">
           {testnet.state.listsUnread ? "The fills could not be read." : "No fills yet."}
         </p>
