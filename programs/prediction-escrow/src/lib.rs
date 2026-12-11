@@ -758,6 +758,90 @@ pub mod prediction_escrow {
         // The Market PDA itself closes via `close = platform_wallet`.
         Ok(())
     }
+
+    // ── APPENDED: thesis markets (THESIS-BOOK-SPEC.md), one USDC order book per
+    // market. The accounts and handlers are in thesis.rs; the rules are book.rs.
+
+    pub fn init_thesis_config(ctx: Context<InitThesisConfig>, args: ThesisConfigArgs) -> Result<()> {
+        thesis::run_init_config(ctx, args)
+    }
+
+    pub fn update_thesis_config(ctx: Context<UpdateThesisConfig>, args: ThesisConfigUpdate) -> Result<()> {
+        thesis::run_update_config(ctx, args)
+    }
+
+    pub fn propose_thesis_authority(ctx: Context<UpdateThesisConfig>, new_authority: Pubkey) -> Result<()> {
+        thesis::run_propose_authority(ctx, new_authority)
+    }
+
+    pub fn accept_thesis_authority(ctx: Context<AcceptThesisRole>) -> Result<()> {
+        thesis::run_accept_authority(ctx)
+    }
+
+    pub fn propose_thesis_override(ctx: Context<UpdateThesisConfig>, new_override: Pubkey) -> Result<()> {
+        thesis::run_propose_override(ctx, new_override)
+    }
+
+    pub fn accept_thesis_override(ctx: Context<AcceptThesisRole>) -> Result<()> {
+        thesis::run_accept_override(ctx)
+    }
+
+    pub fn create_thesis_market(ctx: Context<CreateThesisMarket>, args: CreateThesisArgs) -> Result<()> {
+        thesis::run_create(ctx, args)
+    }
+
+    /// Remaining accounts: each fill's maker position in fill order, then the
+    /// eviction victim's (MakerAccountMismatch if the book has moved).
+    pub fn place_order<'info>(
+        ctx: Context<'_, '_, 'info, 'info, PlaceOrder<'info>>,
+        kind: OrderKind,
+        price: u8,
+        qty: u64,
+        tif: OrderTif,
+    ) -> Result<()> {
+        thesis::run_place_order(ctx, kind, price, qty, tif)
+    }
+
+    pub fn cancel_order(ctx: Context<CancelOrder>, id: u64) -> Result<()> {
+        thesis::run_cancel_order(ctx, id)
+    }
+
+    pub fn cancel_thesis_market(ctx: Context<CancelThesisMarket>) -> Result<()> {
+        thesis::run_cancel_market(ctx)
+    }
+
+    /// Remaining accounts: each returned order's owner position, in crank order.
+    pub fn close_orders<'info>(ctx: Context<'_, '_, 'info, 'info, CloseOrders<'info>>, max: u8) -> Result<()> {
+        thesis::run_close_orders(ctx, max)
+    }
+
+    pub fn resolve_thesis(ctx: Context<ResolveThesis>) -> Result<()> {
+        thesis::run_resolve(ctx)
+    }
+
+    pub fn advance_thesis_anchor(ctx: Context<ResolveThesis>) -> Result<()> {
+        thesis::run_advance_anchor(ctx)
+    }
+
+    pub fn admin_void_thesis(ctx: Context<AdminVoidThesis>) -> Result<()> {
+        thesis::run_admin_void(ctx)
+    }
+
+    pub fn withdraw_credit(ctx: Context<PayPosition>) -> Result<()> {
+        thesis::run_withdraw_credit(ctx)
+    }
+
+    pub fn claim_thesis(ctx: Context<PayPosition>) -> Result<()> {
+        thesis::run_claim(ctx)
+    }
+
+    pub fn distribute_thesis_fee(ctx: Context<DistributeThesisFee>, leg: FeeLeg) -> Result<()> {
+        thesis::run_distribute_fee(ctx, leg)
+    }
+
+    pub fn close_thesis_book(ctx: Context<CloseThesisBook>) -> Result<()> {
+        thesis::run_close_book(ctx)
+    }
 }
 
 /// When may an Open market be voided without being resolved?
@@ -1084,3 +1168,7 @@ pub mod book;
 // The shared vectors file, regenerated from `book` and byte-compared (tests only).
 #[cfg(test)]
 mod book_vectors;
+
+// The thesis markets' accounts and handlers, over `book`.
+pub mod thesis;
+pub use thesis::*;

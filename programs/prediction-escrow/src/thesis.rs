@@ -1,0 +1,1339 @@
+//! Thesis markets on Solana (docs/platform-audit-2026-12-08/THESIS-BOOK-SPEC.md,
+//! "Solana prediction-escrow"): a USDC order book per market, run by `book`,
+//! beside the parimutuel markets, which are untouched. Every account here is
+//! new, so no existing account is ever read with a new layout.
+//!
+//! - ThesisConfig ["thesis_config"]: the rates, limits and caps each market
+//!   copies at creation; the authority and the override key, each rotated in
+//!   two steps; Sigma's treasury.
+//! - ThesisMarket ["thesis_market", id]: the terms, the book's market state and
+//!   the settlement.
+//! - ThesisBook ["thesis_book", market]: zero-copy, `book::BookHead` followed by
+//!   2 × side_cap `book::Slot`s. It is created by the program, so it must fit
+//!   one 10,240-byte allocation: 64 a side does (10,064 bytes).
+//! - ThesisVault ["thesis_vault", market]: the market's USDC, owned by the
+//!   market PDA.
+//! - ThesisPosition ["thesis_position", market, owner]: free YES and NO,
+//!   paid_value, rake_paid and credit.
+//!
+//! A fill credits its maker at once (R5). The app runs the same engine on the
+//! book it read and passes the makers' positions as remaining accounts in fill
+//! order, then the eviction victim's. If the book has moved, the call fails
+//! with MakerAccountMismatch and the app retries; SelfTrade is decided first,
+//! because it belongs to the book. The close crank takes its owners' positions
+//! the same way, in the order it gives orders back.
+//!
+//! Resolution follows THESIS-RESOLUTION-SPEC.md's accepted defaults: the Pyth
+//! crossing print for the market's current anchor, an unusable print moving the
+//! anchor up the retry ladder, and only the override key voiding, from 24 hours
+//! after the deadline. Gas and rent are the payer's, never compiled in.
+
+use anchor_lang::prelude::*;
+use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer as SplTransfer};
+use std::cmp::Ordering;
+use std::mem::size_of;
+
+use crate::book::{self, BookError, BookHead, Kind, NewOrder, Slot, Tif};
+use crate::constants::{BPS_DENOMINATOR, MAX_CONF_BPS, MAX_TOTAL_FEE_BPS};
+use crate::errors::EscrowError;
+use crate::events::*;
+use crate::pyth::{self, FeedId, VerificationLevel};
+use crate::state::{Comparator, MarketStatus, WinningSide};
+
+pub const THESIS_CONFIG_SEED: &[u8] = b"thesis_config";
+pub const THESIS_MARKET_SEED: &[u8] = b"thesis_market";
+pub const THESIS_BOOK_SEED: &[u8] = b"thesis_book";
+pub const THESIS_VAULT_SEED: &[u8] = b"thesis_vault";
+pub const THESIS_POSITION_SEED: &[u8] = b"thesis_position";
+
+/// Windows from 5 minutes to 30 days.
+pub const THESIS_MIN_WINDOW_SECS: i64 = 300;
+pub const THESIS_MAX_WINDOW_SECS: i64 = 2_592_000;
+/// A market of 15 minutes or less is short: its retry ladder adds a 30 s rung.
+pub const THESIS_SHORT_WINDOW_SECS: i64 = 900;
+/// From 24 hours after the deadline the override may void, and prints
+/// published from then on are no longer evidence.
+pub const THESIS_OVERRIDE_AFTER_SECS: i64 = 86_400;
+/// The most data an account created by this program can hold: the runtime
+/// lets an instruction grow an account by 10,240 bytes.
+pub const MAX_CREATED_ACCOUNT_BYTES: usize = 10_240;
+/// The most resting orders per side a book of one allocation can hold. The
+/// spec's compiled bounds are 1–256; Solana's are 1–64, which keeps the book
+/// within one allocation (the spec's default is 64).
+pub const THESIS_SIDE_CAP_MAX: u16 = 64;
+const _: () = assert!(ThesisBook::space(THESIS_SIDE_CAP_MAX) <= MAX_CREATED_ACCOUNT_BYTES);
+
+/// Void reasons, as on the OP escrow: 2 the override, 3 cancelled before any fill.
+pub const VOID_REASON_OVERRIDE: u8 = 2;
+pub const VOID_REASON_CANCELLED: u8 = 3;
+
+/* ── accounts ─────────────────────────────────────────────────────────── */
+
+#[account]
+#[derive(InitSpace)]
+pub struct ThesisConfig {
+    pub authority: Pubkey,
+    pub pending_authority: Pubkey,
+    /// The only key that can void, from 24 hours after the deadline.
+    pub override_authority: Pubkey,
+    pub pending_override: Pubkey,
+    /// Sigma's USDC token account.
+    pub treasury: Pubkey,
+    pub usdc_mint: Pubkey,
+    pub sigma_bps: u16,
+    pub author_bps: u16,
+    pub creator_bps: u16,
+    pub min_seed: u64,
+    /// 0 means no cap.
+    pub max_seed: u64,
+    pub min_trade: u64,
+    pub side_cap: u16,
+    pub fill_cap: u8,
+    pub sells: bool,
+    pub paused: bool,
+    pub market_count: u64,
+    pub bump: u8,
+}
+
+#[account]
+#[derive(InitSpace)]
+pub struct ThesisMarket {
+    pub id: u64,
+    pub author: Pubkey,
+    pub creator: Pubkey,
+    /// Paid the rent for the book; gets it back when the book closes.
+    pub rent_payer: Pubkey,
+    pub feed_id: [u8; 32],
+    /// YES holds when the price is at or above (Gte) or at or below (Lte) the threshold.
+    pub comparator: Comparator,
+    pub threshold_e18: u128,
+    /// The trade's entry, for display only.
+    pub entry_e18: u128,
+    pub created_at: i64,
+    pub closes_at: i64,
+    pub resolves_at: i64,
+    pub resolved_at: i64,
+    pub status: MarketStatus,
+    pub winning_side: WinningSide,
+    pub void_reason: u8,
+    /// The retry rung whose crossing print settles the market.
+    pub anchor_index: u8,
+    // Copied from config at creation.
+    pub rake_bps: u16,
+    pub author_bps: u16,
+    pub creator_bps: u16,
+    pub min_trade: u64,
+    pub side_cap: u16,
+    pub fill_cap: u8,
+    pub sells: bool,
+    // The book's market state (R5, R11).
+    pub sets: u64,
+    pub leg_sigma: u64,
+    pub leg_author: u64,
+    pub leg_creator: u64,
+    pub any_fill: bool,
+    pub any_transfer: bool,
+    pub next_id: u64,
+    // Settlement.
+    pub paid_sigma: bool,
+    pub paid_author: bool,
+    pub paid_creator: bool,
+    pub settle_price: i64,
+    pub settle_expo: i32,
+    pub settle_publish_time: i64,
+    pub bump: u8,
+    pub book_bump: u8,
+    pub vault_bump: u8,
+}
+
+#[account]
+#[derive(InitSpace)]
+pub struct ThesisPosition {
+    pub market: Pubkey,
+    pub owner: Pubkey,
+    /// Free shares: a resting sell holds its own in the book.
+    pub yes: u64,
+    pub no: u64,
+    pub paid_value: u64,
+    pub rake_paid: u64,
+    pub credit: u64,
+    pub bump: u8,
+}
+
+/// The book's fixed part; 2 × side_cap `book::Slot`s follow it in the account.
+#[account(zero_copy)]
+pub struct ThesisBook {
+    pub market: Pubkey,
+    pub head: BookHead,
+}
+
+impl ThesisBook {
+    pub const fn space(side_cap: u16) -> usize {
+        8 + size_of::<ThesisBook>() + 2 * side_cap as usize * size_of::<Slot>()
+    }
+}
+
+/* ── arguments ────────────────────────────────────────────────────────── */
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OrderKind {
+    BuyYes,
+    BuyNo,
+    SellYes,
+    SellNo,
+}
+
+impl OrderKind {
+    fn engine(self) -> Kind {
+        match self {
+            OrderKind::BuyYes => Kind::BuyYes,
+            OrderKind::BuyNo => Kind::BuyNo,
+            OrderKind::SellYes => Kind::SellYes,
+            OrderKind::SellNo => Kind::SellNo,
+        }
+    }
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OrderTif {
+    Gtc,
+    Ioc,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FeeLeg {
+    Sigma,
+    Author,
+    Creator,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone)]
+pub struct ThesisConfigArgs {
+    pub authority: Pubkey,
+    pub override_authority: Pubkey,
+    pub treasury: Pubkey,
+    pub usdc_mint: Pubkey,
+    pub sigma_bps: u16,
+    pub author_bps: u16,
+    pub creator_bps: u16,
+    pub min_seed: u64,
+    pub max_seed: u64,
+    pub min_trade: u64,
+    pub side_cap: u16,
+    pub fill_cap: u8,
+    pub sells: bool,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Default)]
+pub struct ThesisConfigUpdate {
+    pub treasury: Option<Pubkey>,
+    pub sigma_bps: Option<u16>,
+    pub author_bps: Option<u16>,
+    pub creator_bps: Option<u16>,
+    pub min_seed: Option<u64>,
+    pub max_seed: Option<u64>,
+    pub min_trade: Option<u64>,
+    pub side_cap: Option<u16>,
+    pub fill_cap: Option<u8>,
+    pub sells: Option<bool>,
+    pub paused: Option<bool>,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone)]
+pub struct CreateThesisArgs {
+    pub author: Pubkey,
+    pub feed_id: [u8; 32],
+    pub comparator: Comparator,
+    pub threshold_e18: u128,
+    pub entry_e18: u128,
+    pub window_secs: i64,
+    /// The seed asked for, in USDC base units, fee included: the most whole lots
+    /// at `seed_price` whose lock fits it are posted.
+    pub seed_amount: u64,
+    pub seed_price: u8,
+}
+
+/* ── the engine's state, in and out ───────────────────────────────────── */
+
+impl From<BookError> for EscrowError {
+    fn from(e: BookError) -> EscrowError {
+        match e {
+            BookError::TradingClosed => EscrowError::TradingClosed,
+            BookError::PriceOutOfRange => EscrowError::PriceOutOfRange,
+            BookError::BadQuantity => EscrowError::BadQuantity,
+            BookError::SellsClosed => EscrowError::SellsClosed,
+            BookError::BelowMinimum => EscrowError::BelowMinimum,
+            BookError::NotEnoughShares => EscrowError::NotEnoughShares,
+            BookError::SelfTrade => EscrowError::SelfTrade,
+            BookError::NotResting => EscrowError::NotResting,
+            BookError::NotOrderOwner => EscrowError::NotOrderOwner,
+            BookError::MarketNotOpen => EscrowError::MarketNotOpen,
+            BookError::NotCreator => EscrowError::NotCreator,
+            BookError::MarketTraded => EscrowError::MarketTraded,
+            BookError::SeedOutOfRange => EscrowError::SeedOutOfRange,
+            BookError::BadConfig => EscrowError::BadThesisConfig,
+            BookError::TradingOpen => EscrowError::TradingOpen,
+            BookError::NotSettled => EscrowError::NotResolved,
+            BookError::Overflow => EscrowError::MathOverflow,
+            BookError::Corrupt => EscrowError::BookCorrupt,
+        }
+    }
+}
+
+fn eng<T>(r: core::result::Result<T, BookError>) -> Result<T> {
+    r.map_err(|e| EscrowError::from(e).into())
+}
+
+impl ThesisMarket {
+    pub fn engine(&self) -> book::Market {
+        book::Market {
+            author: self.author,
+            creator: self.creator,
+            rates: book::Rates { rake_bps: self.rake_bps, author_bps: self.author_bps, creator_bps: self.creator_bps },
+            min_trade: self.min_trade,
+            side_cap: self.side_cap,
+            fill_cap: self.fill_cap,
+            sells: self.sells,
+            status: match (self.status, self.winning_side) {
+                (MarketStatus::Open, _) => book::Status::Open,
+                (MarketStatus::Resolved, WinningSide::Yes) => book::Status::ResolvedYes,
+                (MarketStatus::Resolved, _) => book::Status::ResolvedNo,
+                (MarketStatus::Voided, _) => book::Status::Voided,
+            },
+            sets: self.sets,
+            legs: book::Legs { sigma: self.leg_sigma, author: self.leg_author, creator: self.leg_creator },
+            any_fill: self.any_fill,
+            any_transfer: self.any_transfer,
+            next_id: self.next_id,
+        }
+    }
+
+    fn store(&mut self, m: &book::Market) {
+        self.sets = m.sets;
+        self.leg_sigma = m.legs.sigma;
+        self.leg_author = m.legs.author;
+        self.leg_creator = m.legs.creator;
+        self.any_fill = m.any_fill;
+        self.any_transfer = m.any_transfer;
+        self.next_id = m.next_id;
+    }
+
+    pub fn short(&self) -> bool {
+        self.resolves_at - self.created_at <= THESIS_SHORT_WINDOW_SECS
+    }
+
+    /// The time whose crossing print settles the market now.
+    pub fn anchor(&self) -> Option<i64> {
+        rung_offset(self.short(), self.anchor_index).and_then(|o| self.resolves_at.checked_add(o))
+    }
+}
+
+impl ThesisPosition {
+    fn engine(&self) -> book::Position {
+        book::Position {
+            yes: self.yes,
+            no: self.no,
+            paid_value: self.paid_value,
+            rake_paid: self.rake_paid,
+            credit: self.credit,
+        }
+    }
+
+    fn store(&mut self, p: &book::Position) {
+        self.yes = p.yes;
+        self.no = p.no;
+        self.paid_value = p.paid_value;
+        self.rake_paid = p.rake_paid;
+        self.credit = p.credit;
+    }
+}
+
+/// Run `f` over the book in `loader`'s account: its fixed part and its slots.
+fn with_book<'info, R>(loader: &AccountLoader<'info, ThesisBook>, f: impl FnOnce(&mut book::Book) -> Result<R>) -> Result<R> {
+    let ai = loader.to_account_info();
+    let mut data = ai.try_borrow_mut_data()?;
+    let head_len = size_of::<ThesisBook>();
+    require!(data.len() >= 8 + head_len, EscrowError::BookCorrupt);
+    let (head, rest) = data[8..].split_at_mut(head_len);
+    let tb: &mut ThesisBook = bytemuck::try_from_bytes_mut(head).map_err(|_| error!(EscrowError::BookCorrupt))?;
+    let n = 2 * tb.head.side_cap as usize * size_of::<Slot>();
+    let bytes = rest.get_mut(..n).ok_or(error!(EscrowError::BookCorrupt))?;
+    let slots: &mut [Slot] = bytemuck::try_cast_slice_mut(bytes).map_err(|_| error!(EscrowError::BookCorrupt))?;
+    let mut b = eng(book::Book::new(&mut tb.head, slots))?;
+    f(&mut b)
+}
+
+/// A position named in the remaining accounts: written by this program, for
+/// this market and the owner the book says. Anything else means the book has
+/// moved since the app read it.
+fn load_position(ai: &AccountInfo, market: &Pubkey, owner: &Pubkey) -> Result<ThesisPosition> {
+    require!(ai.owner == &crate::ID && ai.is_writable, EscrowError::MakerAccountMismatch);
+    let data = ai.try_borrow_data()?;
+    let p = ThesisPosition::try_deserialize(&mut &data[..]).map_err(|_| error!(EscrowError::MakerAccountMismatch))?;
+    require!(p.market == *market && p.owner == *owner, EscrowError::MakerAccountMismatch);
+    Ok(p)
+}
+
+fn save_position(ai: &AccountInfo, p: &ThesisPosition) -> Result<()> {
+    let mut data = ai.try_borrow_mut_data()?;
+    let mut w: &mut [u8] = &mut data;
+    p.try_serialize(&mut w)
+}
+
+/// Apply `f` to the position in a remaining account, checked as above.
+fn update_position(ai: &AccountInfo, market: &Pubkey, owner: &Pubkey, f: impl FnOnce(&mut book::Position) -> core::result::Result<(), BookError>) -> Result<()> {
+    let mut p = load_position(ai, market, owner)?;
+    let mut e = p.engine();
+    eng(f(&mut e))?;
+    p.store(&e);
+    save_position(ai, &p)
+}
+
+/* ── money ────────────────────────────────────────────────────────────── */
+
+fn pull<'info>(
+    token_program: &Program<'info, Token>,
+    from: &Account<'info, TokenAccount>,
+    vault: &Account<'info, TokenAccount>,
+    authority: &Signer<'info>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    token::transfer(
+        CpiContext::new(
+            token_program.to_account_info(),
+            SplTransfer { from: from.to_account_info(), to: vault.to_account_info(), authority: authority.to_account_info() },
+        ),
+        amount,
+    )
+}
+
+fn push<'info>(
+    token_program: &Program<'info, Token>,
+    vault: &Account<'info, TokenAccount>,
+    to: &Account<'info, TokenAccount>,
+    market: &Account<'info, ThesisMarket>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    let id = market.id.to_le_bytes();
+    let seeds: &[&[u8]] = &[THESIS_MARKET_SEED, &id, &[market.bump]];
+    token::transfer(
+        CpiContext::new_with_signer(
+            token_program.to_account_info(),
+            SplTransfer { from: vault.to_account_info(), to: to.to_account_info(), authority: market.to_account_info() },
+            &[seeds],
+        ),
+        amount,
+    )
+}
+
+/* ── resolution (THESIS-RESOLUTION-SPEC.md, accepted defaults) ────────── */
+
+/// The retry rungs, in seconds after the deadline: the deadline itself, 30 s
+/// (short markets only), 5 min, 15 min, then every hour to 23 h.
+pub fn rung_offset(short: bool, index: u8) -> Option<i64> {
+    let early: &[i64] = if short { &[0, 30, 300, 900] } else { &[0, 300, 900] };
+    let i = index as usize;
+    if i < early.len() {
+        return Some(early[i]);
+    }
+    let hours = (i - early.len() + 1) as i64;
+    (hours <= 23).then_some(hours * 3_600)
+}
+
+/// The first rung strictly after `t`.
+pub fn rung_after(short: bool, resolves_at: i64, t: i64) -> Option<u8> {
+    (0..=u8::MAX)
+        .map_while(|i| rung_offset(short, i).map(|o| (i, resolves_at.saturating_add(o))))
+        .find(|&(_, at)| at > t)
+        .map(|(i, _)| i)
+}
+
+/// A crossing print, read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Evidence {
+    pub price: i64,
+    pub expo: i32,
+    pub publish_time: i64,
+    pub usable: bool,
+}
+
+/// Checks 2–6 on a parsed print (check 1 is the parse): fully verified, the
+/// market's feed, the crossing print for `anchor`, published before the 24-hour
+/// mark and not after the clock. A failure is the caller's mistake and reverts.
+/// Check 7, usable (price > 0 and conf within 50 bps), is reported, not enforced.
+pub fn evidence(update: &pyth::PriceUpdateV2, feed_id: &FeedId, anchor: i64, resolves_at: i64, now: i64) -> Result<Evidence> {
+    require!(update.verification_level == VerificationLevel::Full, EscrowError::PartialVerification);
+    let msg = &update.price_message;
+    require!(msg.feed_id == *feed_id, EscrowError::WrongPythFeed);
+    let mark = resolves_at.checked_add(THESIS_OVERRIDE_AFTER_SECS).ok_or(EscrowError::MathOverflow)?;
+    require!(
+        msg.prev_publish_time < anchor && anchor <= msg.publish_time && msg.publish_time < mark,
+        EscrowError::PriceNotPinned
+    );
+    require!(msg.publish_time <= now, EscrowError::StalePrice);
+    let usable = msg.price > 0 && (msg.conf as u128) * BPS_DENOMINATOR / (msg.price as u128) <= MAX_CONF_BPS;
+    Ok(Evidence { price: msg.price, expo: msg.exponent, publish_time: msg.publish_time, usable })
+}
+
+fn read_evidence(ai: &AccountInfo, feed_id: &FeedId, anchor: i64, resolves_at: i64, now: i64) -> Result<Evidence> {
+    let update = {
+        let data = ai.try_borrow_data()?;
+        pyth::parse_price_update(ai.owner, &data)?
+    };
+    evidence(&update, feed_id, anchor, resolves_at, now)
+}
+
+/// Does YES hold? The price at 18 decimals against the threshold, exactly.
+pub fn yes_holds(price: i64, expo: i32, comparator: Comparator, threshold_e18: u128) -> Result<bool> {
+    require!(price > 0, EscrowError::PriceUnreliable);
+    let p = price as u128;
+    let shift = expo.checked_add(18).ok_or(EscrowError::MathOverflow)?;
+    let ord = if shift >= 0 {
+        let f = 10u128.checked_pow(shift as u32).ok_or(EscrowError::MathOverflow)?;
+        p.checked_mul(f).ok_or(EscrowError::MathOverflow)?.cmp(&threshold_e18)
+    } else {
+        // price × 10^shift against t  ⇔  price against t × 10^−shift.
+        let f = 10u128.checked_pow(shift.unsigned_abs()).ok_or(EscrowError::MathOverflow)?;
+        match threshold_e18.checked_mul(f) {
+            Some(t) => p.cmp(&t),
+            None => Ordering::Less,
+        }
+    };
+    Ok(match comparator {
+        Comparator::Gte => ord != Ordering::Less,
+        Comparator::Lte => ord != Ordering::Greater,
+    })
+}
+
+/* ── handlers ─────────────────────────────────────────────────────────── */
+
+fn check_config(c: &ThesisConfig) -> Result<()> {
+    require!(
+        c.sigma_bps as u32 + c.author_bps as u32 + c.creator_bps as u32 <= MAX_TOTAL_FEE_BPS as u32,
+        EscrowError::FeeTooHigh
+    );
+    require!(
+        (book::SIDE_CAP_MIN..=THESIS_SIDE_CAP_MAX).contains(&c.side_cap)
+            && (book::FILL_CAP_MIN..=book::FILL_CAP_MAX).contains(&c.fill_cap)
+            && (c.max_seed == 0 || c.min_seed <= c.max_seed),
+        EscrowError::BadThesisConfig
+    );
+    Ok(())
+}
+
+fn config_event(c: &ThesisConfig) {
+    emit!(ThesisConfigUpdated {
+        authority: c.authority,
+        override_authority: c.override_authority,
+        treasury: c.treasury,
+        sigma_bps: c.sigma_bps,
+        author_bps: c.author_bps,
+        creator_bps: c.creator_bps,
+        min_seed: c.min_seed,
+        max_seed: c.max_seed,
+        min_trade: c.min_trade,
+        side_cap: c.side_cap,
+        fill_cap: c.fill_cap,
+        sells: c.sells,
+        paused: c.paused,
+    });
+}
+
+pub fn run_init_config(ctx: Context<InitThesisConfig>, a: ThesisConfigArgs) -> Result<()> {
+    let c = &mut ctx.accounts.config;
+    c.authority = a.authority;
+    c.pending_authority = Pubkey::default();
+    c.override_authority = a.override_authority;
+    c.pending_override = Pubkey::default();
+    c.treasury = a.treasury;
+    c.usdc_mint = a.usdc_mint;
+    c.sigma_bps = a.sigma_bps;
+    c.author_bps = a.author_bps;
+    c.creator_bps = a.creator_bps;
+    c.min_seed = a.min_seed;
+    c.max_seed = a.max_seed;
+    c.min_trade = a.min_trade;
+    c.side_cap = a.side_cap;
+    c.fill_cap = a.fill_cap;
+    c.sells = a.sells;
+    c.paused = false;
+    c.market_count = 0;
+    c.bump = ctx.bumps.config;
+    check_config(c)?;
+    config_event(c);
+    Ok(())
+}
+
+/// Changes apply to markets created afterwards: each market copies its own.
+pub fn run_update_config(ctx: Context<UpdateThesisConfig>, u: ThesisConfigUpdate) -> Result<()> {
+    let c = &mut ctx.accounts.config;
+    if let Some(v) = u.treasury {
+        c.treasury = v;
+    }
+    if let Some(v) = u.sigma_bps {
+        c.sigma_bps = v;
+    }
+    if let Some(v) = u.author_bps {
+        c.author_bps = v;
+    }
+    if let Some(v) = u.creator_bps {
+        c.creator_bps = v;
+    }
+    if let Some(v) = u.min_seed {
+        c.min_seed = v;
+    }
+    if let Some(v) = u.max_seed {
+        c.max_seed = v;
+    }
+    if let Some(v) = u.min_trade {
+        c.min_trade = v;
+    }
+    if let Some(v) = u.side_cap {
+        c.side_cap = v;
+    }
+    if let Some(v) = u.fill_cap {
+        c.fill_cap = v;
+    }
+    if let Some(v) = u.sells {
+        c.sells = v;
+    }
+    if let Some(v) = u.paused {
+        c.paused = v;
+    }
+    check_config(c)?;
+    config_event(c);
+    Ok(())
+}
+
+pub fn run_propose_authority(ctx: Context<UpdateThesisConfig>, new_authority: Pubkey) -> Result<()> {
+    ctx.accounts.config.pending_authority = new_authority;
+    Ok(())
+}
+
+pub fn run_accept_authority(ctx: Context<AcceptThesisRole>) -> Result<()> {
+    let c = &mut ctx.accounts.config;
+    require!(c.pending_authority != Pubkey::default(), EscrowError::NotPendingAuthority);
+    require_keys_eq!(ctx.accounts.signer.key(), c.pending_authority, EscrowError::NotPendingAuthority);
+    c.authority = c.pending_authority;
+    c.pending_authority = Pubkey::default();
+    config_event(c);
+    Ok(())
+}
+
+pub fn run_propose_override(ctx: Context<UpdateThesisConfig>, new_override: Pubkey) -> Result<()> {
+    ctx.accounts.config.pending_override = new_override;
+    Ok(())
+}
+
+pub fn run_accept_override(ctx: Context<AcceptThesisRole>) -> Result<()> {
+    let c = &mut ctx.accounts.config;
+    require!(c.pending_override != Pubkey::default(), EscrowError::NotPendingAuthority);
+    require_keys_eq!(ctx.accounts.signer.key(), c.pending_override, EscrowError::NotPendingAuthority);
+    c.override_authority = c.pending_override;
+    c.pending_override = Pubkey::default();
+    config_event(c);
+    Ok(())
+}
+
+/// Open a market and post the seed as order #1: an ordinary BUY_YES owned by
+/// the creator, who pays it. Its amount includes the fee: the most whole lots
+/// whose lock fits it are posted, and only that lock is pulled. The payer pays
+/// every account's rent.
+pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Result<()> {
+    let cfg: ThesisConfig = (**ctx.accounts.config).clone();
+    require!(!cfg.paused, EscrowError::Paused);
+    require!(
+        (THESIS_MIN_WINDOW_SECS..=THESIS_MAX_WINDOW_SECS).contains(&a.window_secs),
+        EscrowError::InvalidDuration
+    );
+    require!(a.feed_id != [0u8; 32] && a.threshold_e18 > 0, EscrowError::InvalidPriceConfig);
+    let now = Clock::get()?.unix_timestamp;
+    let resolves_at = now.checked_add(a.window_secs).ok_or(EscrowError::MathOverflow)?;
+    let closes_at = book::closes_at(now, resolves_at).ok_or(EscrowError::InvalidWindow)?;
+    let creator = ctx.accounts.creator.key();
+    let rates = eng(book::Rates::for_market(cfg.sigma_bps, cfg.author_bps, cfg.creator_bps, a.author == creator))?;
+    let mut m = eng(book::Market::new(a.author, creator, rates, cfg.min_trade, cfg.side_cap, cfg.fill_cap, cfg.sells))?;
+    let seeded = eng(book::seed_size(a.seed_amount, a.seed_price, cfg.min_seed, cfg.max_seed, rates))?;
+
+    let market_key = ctx.accounts.market.key();
+    {
+        let mut tb = ctx.accounts.book.load_init()?;
+        tb.market = market_key;
+        tb.head.side_cap = cfg.side_cap;
+    }
+    with_book(&ctx.accounts.book, |b| eng(book::open(&mut m, b, seeded, a.seed_price)))?;
+    pull(&ctx.accounts.token_program, &ctx.accounts.creator_token, &ctx.accounts.vault, &ctx.accounts.creator, seeded.pulled)?;
+
+    let mk = &mut ctx.accounts.market;
+    mk.id = cfg.market_count;
+    mk.author = a.author;
+    mk.creator = creator;
+    mk.rent_payer = ctx.accounts.payer.key();
+    mk.feed_id = a.feed_id;
+    mk.comparator = a.comparator;
+    mk.threshold_e18 = a.threshold_e18;
+    mk.entry_e18 = a.entry_e18;
+    mk.created_at = now;
+    mk.closes_at = closes_at;
+    mk.resolves_at = resolves_at;
+    mk.resolved_at = 0;
+    mk.status = MarketStatus::Open;
+    mk.winning_side = WinningSide::None;
+    mk.void_reason = 0;
+    mk.anchor_index = 0;
+    mk.rake_bps = rates.rake_bps;
+    mk.author_bps = rates.author_bps;
+    mk.creator_bps = rates.creator_bps;
+    mk.min_trade = cfg.min_trade;
+    mk.side_cap = cfg.side_cap;
+    mk.fill_cap = cfg.fill_cap;
+    mk.sells = cfg.sells;
+    mk.store(&m);
+    mk.paid_sigma = false;
+    mk.paid_author = false;
+    mk.paid_creator = false;
+    mk.bump = ctx.bumps.market;
+    mk.book_bump = ctx.bumps.book;
+    mk.vault_bump = ctx.bumps.vault;
+
+    let p = &mut ctx.accounts.creator_position;
+    p.market = market_key;
+    p.owner = creator;
+    p.bump = ctx.bumps.creator_position;
+
+    let c = &mut ctx.accounts.config;
+    c.market_count = c.market_count.checked_add(1).ok_or(EscrowError::MathOverflow)?;
+
+    emit!(ThesisMarketCreated {
+        market: market_key,
+        id: cfg.market_count,
+        author: a.author,
+        creator,
+        feed_id: a.feed_id,
+        comparator: a.comparator,
+        threshold_e18: a.threshold_e18,
+        entry_e18: a.entry_e18,
+        created_at: now,
+        closes_at,
+        resolves_at,
+        seed_qty: seeded.qty,
+        seed_price: a.seed_price,
+        seed_pulled: seeded.pulled,
+    });
+    Ok(())
+}
+
+/// R3–R7. Remaining accounts: each fill's maker position in fill order, then
+/// the eviction victim's.
+pub fn run_place_order<'info>(
+    ctx: Context<'_, '_, 'info, 'info, PlaceOrder<'info>>,
+    kind: OrderKind,
+    price: u8,
+    qty: u64,
+    tif: OrderTif,
+) -> Result<()> {
+    require!(!ctx.accounts.config.paused, EscrowError::Paused);
+    let now = Clock::get()?.unix_timestamp;
+    let market_key = ctx.accounts.market.key();
+    let owner = ctx.accounts.owner.key();
+    let before_close = now < ctx.accounts.market.closes_at;
+    let mut m = ctx.accounts.market.engine();
+    {
+        let p = &mut ctx.accounts.position;
+        if p.owner == Pubkey::default() {
+            p.market = market_key;
+            p.owner = owner;
+            p.bump = ctx.bumps.position;
+        }
+    }
+    let mut taker = ctx.accounts.position.engine();
+    let position_key = ctx.accounts.position.key();
+    let order = NewOrder {
+        kind: kind.engine(),
+        price,
+        qty,
+        tif: if tif == OrderTif::Ioc { Tif::Ioc } else { Tif::Gtc },
+    };
+    let rem = ctx.remaining_accounts;
+
+    let placed = with_book(&ctx.accounts.book, |b| {
+        let plan = eng(book::plan(&m, b, owner, &taker, order, before_close))?;
+        // The accounts the plan needs, checked before anything changes.
+        let need = plan.fills.len() + usize::from(plan.victim.is_some());
+        require!(rem.len() >= need, EscrowError::MakerAccountMismatch);
+        for (k, &(i, _)) in plan.fills.iter().enumerate() {
+            load_position(&rem[k], &market_key, &eng(b.slot(i))?.owner)?;
+        }
+        if let Some(v) = plan.victim {
+            load_position(&rem[plan.fills.len()], &market_key, &eng(b.slot(v))?.owner)?;
+        }
+        eng(book::apply(&mut m, b, &plan))
+    })?;
+
+    eng(taker.take(order.kind, &placed))?;
+    for (k, f) in placed.fills.iter().enumerate() {
+        update_position(&rem[k], &market_key, &f.maker, |p| p.make(f))?;
+    }
+    if let Some(e) = &placed.evicted {
+        let ai = &rem[placed.fills.len()];
+        if ai.key() == position_key {
+            // A key evicting its own older order: the taker's position is in memory.
+            eng(taker.credit_back(e))?;
+        } else {
+            update_position(ai, &market_key, &e.owner, |p| p.credit_back(e))?;
+        }
+    }
+    ctx.accounts.position.store(&taker);
+    ctx.accounts.market.store(&m);
+
+    pull(&ctx.accounts.token_program, &ctx.accounts.owner_token, &ctx.accounts.vault, &ctx.accounts.owner, placed.pulled)?;
+    push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.owner_token, &ctx.accounts.market, placed.proceeds)?;
+
+    for f in &placed.fills {
+        emit!(Filled {
+            market: market_key,
+            maker_id: f.maker_id,
+            maker: f.maker,
+            taker_id: placed.id,
+            taker: owner,
+            fill_type: f.fill_type as u8,
+            x: f.x,
+            qty: f.qty,
+            maker_value: f.maker_value,
+            maker_rake: f.maker_rake,
+            taker_value: f.taker_value,
+            taker_rake: f.taker_rake,
+        });
+        if f.maker_left == 0 {
+            emit!(OrderEnded { market: market_key, id: f.maker_id, owner: f.maker, reason: book::EndReason::Filled as u8, left: 0, lock: 0 });
+        }
+    }
+    if let Some(e) = &placed.evicted {
+        emit!(OrderEnded { market: market_key, id: e.id, owner: e.owner, reason: book::EndReason::Evicted as u8, left: e.left, lock: e.lock });
+    }
+    emit!(OrderPlaced {
+        market: market_key,
+        id: placed.id,
+        owner,
+        kind: order.kind.code() - 1,
+        price,
+        qty,
+        ioc: tif == OrderTif::Ioc,
+        pulled: placed.pulled,
+        proceeds: placed.proceeds,
+        rested: placed.rested,
+        lock: placed.lock,
+        outcome: placed.outcome as u8,
+        fills: placed.fills.len() as u8,
+    });
+    Ok(())
+}
+
+/// R8: the owner cancels a resting order. A buy's lock is paid back now; a
+/// sell's shares come back to the position.
+pub fn run_cancel_order(ctx: Context<CancelOrder>, id: u64) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    let before_close = now < ctx.accounts.market.closes_at;
+    let m = ctx.accounts.market.engine();
+    let owner = ctx.accounts.owner.key();
+    let r = with_book(&ctx.accounts.book, |b| eng(book::cancel(&m, b, owner, id, before_close)))?;
+    let mut p = ctx.accounts.position.engine();
+    let pay = eng(p.cancelled(&r))?;
+    ctx.accounts.position.store(&p);
+    push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.owner_token, &ctx.accounts.market, pay)?;
+    emit!(OrderEnded {
+        market: ctx.accounts.market.key(),
+        id: r.id,
+        owner: r.owner,
+        reason: book::EndReason::Cancelled as u8,
+        left: r.left,
+        lock: r.lock,
+    });
+    Ok(())
+}
+
+/// R8: the creator cancels the market before any fill. It ends voided (reason
+/// 3); the close crank gives its orders back, the seed included.
+pub fn run_cancel_market(ctx: Context<CancelThesisMarket>) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    let mk = &mut ctx.accounts.market;
+    let mut m = mk.engine();
+    eng(book::cancel_market(&mut m, ctx.accounts.creator.key()))?;
+    mk.status = MarketStatus::Voided;
+    mk.void_reason = VOID_REASON_CANCELLED;
+    mk.resolved_at = now;
+    emit!(ThesisVoided { market: mk.key(), reason: VOID_REASON_CANCELLED, voided_at: now });
+    Ok(())
+}
+
+/// R9: the permissionless close crank, from closes_at (or once the market is
+/// no longer open). Gives back up to `max` orders: the bids first, best level
+/// first, oldest first; then the asks. Remaining accounts: each order's
+/// owner's position, in that order.
+pub fn run_close_orders<'info>(ctx: Context<'_, '_, 'info, 'info, CloseOrders<'info>>, max: u8) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    let before_close = now < ctx.accounts.market.closes_at;
+    let m = ctx.accounts.market.engine();
+    require!(!m.trading(before_close), EscrowError::TradingOpen);
+    let market_key = ctx.accounts.market.key();
+    let rem = ctx.remaining_accounts;
+    let back = with_book(&ctx.accounts.book, |b| {
+        let mut out = Vec::with_capacity(max as usize);
+        while out.len() < max as usize {
+            match eng(book::close_next(&m, b, before_close))? {
+                Some(r) => out.push(r),
+                None => break,
+            }
+        }
+        Ok(out)
+    })?;
+    require!(rem.len() >= back.len(), EscrowError::MakerAccountMismatch);
+    for (k, r) in back.iter().enumerate() {
+        update_position(&rem[k], &market_key, &r.owner, |p| p.credit_back(r))?;
+        emit!(OrderEnded { market: market_key, id: r.id, owner: r.owner, reason: book::EndReason::Closed as u8, left: r.left, lock: r.lock });
+    }
+    Ok(())
+}
+
+/// Permissionless from resolves_at: settle on the usable crossing print for the
+/// current anchor. An unusable one reverts; show it to advance_thesis_anchor.
+pub fn run_resolve(ctx: Context<ResolveThesis>) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    let mk = &mut ctx.accounts.market;
+    require!(mk.status == MarketStatus::Open, EscrowError::AlreadyResolved);
+    require!(now >= mk.resolves_at, EscrowError::NotResolvable);
+    let anchor = mk.anchor().ok_or(EscrowError::NoRungLeft)?;
+    let ev = read_evidence(&ctx.accounts.price_update, &mk.feed_id, anchor, mk.resolves_at, now)?;
+    require!(ev.usable, EscrowError::PriceUnreliable);
+    let yes = yes_holds(ev.price, ev.expo, mk.comparator, mk.threshold_e18)?;
+    let mut m = mk.engine();
+    eng(book::resolve(&mut m, yes))?;
+    mk.status = MarketStatus::Resolved;
+    mk.winning_side = if yes { WinningSide::Yes } else { WinningSide::No };
+    mk.resolved_at = now;
+    mk.settle_price = ev.price;
+    mk.settle_expo = ev.expo;
+    mk.settle_publish_time = ev.publish_time;
+    emit!(ThesisResolved {
+        market: mk.key(),
+        winning_side: mk.winning_side,
+        price: ev.price,
+        expo: ev.expo,
+        publish_time: ev.publish_time,
+        anchor_index: mk.anchor_index,
+        resolved_at: now,
+    });
+    Ok(())
+}
+
+/// Permissionless: an unusable crossing print for the current anchor moves the
+/// anchor to the first rung strictly after that print.
+pub fn run_advance_anchor(ctx: Context<ResolveThesis>) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    let mk = &mut ctx.accounts.market;
+    require!(mk.status == MarketStatus::Open, EscrowError::AlreadyResolved);
+    require!(now >= mk.resolves_at, EscrowError::NotResolvable);
+    let anchor = mk.anchor().ok_or(EscrowError::NoRungLeft)?;
+    let ev = read_evidence(&ctx.accounts.price_update, &mk.feed_id, anchor, mk.resolves_at, now)?;
+    require!(!ev.usable, EscrowError::PriceUsable);
+    let next = rung_after(mk.short(), mk.resolves_at, ev.publish_time).ok_or(EscrowError::NoRungLeft)?;
+    mk.anchor_index = next;
+    emit!(AnchorAdvanced {
+        market: mk.key(),
+        anchor_index: next,
+        anchor: mk.anchor().ok_or(EscrowError::NoRungLeft)?,
+        unusable_publish_time: ev.publish_time,
+    });
+    Ok(())
+}
+
+/// The override key only, from 24 hours after the deadline, on an open market.
+/// It names no side and moves no funds: refunds follow R10.
+pub fn run_admin_void(ctx: Context<AdminVoidThesis>) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    let mk = &mut ctx.accounts.market;
+    require!(mk.status == MarketStatus::Open, EscrowError::AlreadyResolved);
+    let from = mk.resolves_at.checked_add(THESIS_OVERRIDE_AFTER_SECS).ok_or(EscrowError::MathOverflow)?;
+    require!(now >= from, EscrowError::VoidTooEarly);
+    mk.status = MarketStatus::Voided;
+    mk.void_reason = VOID_REASON_OVERRIDE;
+    mk.resolved_at = now;
+    emit!(ThesisVoided { market: mk.key(), reason: VOID_REASON_OVERRIDE, voided_at: now });
+    Ok(())
+}
+
+/// Any time, by anyone: pays a position's credit to its owner's account.
+pub fn run_withdraw_credit(ctx: Context<PayPosition>) -> Result<()> {
+    let amount = std::mem::take(&mut ctx.accounts.position.credit);
+    push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.to, &ctx.accounts.market, amount)?;
+    emit!(ThesisPaid { market: ctx.accounts.market.key(), owner: ctx.accounts.position.owner, kind: 0, amount });
+    Ok(())
+}
+
+/// After settlement, by anyone: R10's payout to the owner's account, credit
+/// included, and the position empties. Whatever the crank gives back later is
+/// paid by a second call.
+pub fn run_claim(ctx: Context<PayPosition>) -> Result<()> {
+    let mk = &ctx.accounts.market;
+    require!(mk.status != MarketStatus::Open, EscrowError::NotResolved);
+    let amount = eng(book::payout(&mk.engine(), &ctx.accounts.position.engine()))?;
+    ctx.accounts.position.store(&book::Position::default());
+    push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.to, &ctx.accounts.market, amount)?;
+    let kind = if ctx.accounts.market.status == MarketStatus::Resolved { 1 } else { 2 };
+    emit!(ThesisPaid { market: ctx.accounts.market.key(), owner: ctx.accounts.position.owner, kind, amount });
+    Ok(())
+}
+
+/// After a resolution, by anyone: pays one held leg to its payee, once. Each
+/// leg goes on its own, so a payee that cannot receive holds up no other leg.
+pub fn run_distribute_fee(ctx: Context<DistributeThesisFee>, leg: FeeLeg) -> Result<()> {
+    let mk = &mut ctx.accounts.market;
+    require!(mk.status == MarketStatus::Resolved, EscrowError::NotResolved);
+    let to = &ctx.accounts.to;
+    let (amount, payee_ok, paid) = match leg {
+        FeeLeg::Sigma => (mk.leg_sigma, to.key() == ctx.accounts.config.treasury, &mut mk.paid_sigma),
+        FeeLeg::Author => (mk.leg_author, to.owner == mk.author, &mut mk.paid_author),
+        FeeLeg::Creator => (mk.leg_creator, to.owner == mk.creator, &mut mk.paid_creator),
+    };
+    require!(payee_ok, EscrowError::WrongFeeRecipient);
+    require!(!*paid, EscrowError::LegAlreadyPaid);
+    *paid = true;
+    push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.to, &ctx.accounts.market, amount)?;
+    emit!(ThesisFeePaid { market: ctx.accounts.market.key(), leg: leg as u8, to: ctx.accounts.to.key(), amount });
+    Ok(())
+}
+
+/// By anyone, once the market is settled and the crank has emptied the book:
+/// the book's rent goes back to whoever paid it.
+pub fn run_close_book(ctx: Context<CloseThesisBook>) -> Result<()> {
+    require!(ctx.accounts.market.status != MarketStatus::Open, EscrowError::NotResolved);
+    let empty = with_book(&ctx.accounts.book, |b| Ok(b.count(book::Side::Bid) == 0 && b.count(book::Side::Ask) == 0))?;
+    require!(empty, EscrowError::BookNotEmpty);
+    Ok(())
+}
+
+/* ── account contexts ─────────────────────────────────────────────────── */
+
+#[derive(Accounts)]
+pub struct InitThesisConfig<'info> {
+    #[account(init, payer = payer, space = 8 + ThesisConfig::INIT_SPACE, seeds = [THESIS_CONFIG_SEED], bump)]
+    pub config: Box<Account<'info, ThesisConfig>>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    /// Only the upgrade authority may claim the config, as for `initialize_config`.
+    #[account(
+        seeds = [crate::ID.as_ref()],
+        seeds::program = anchor_lang::solana_program::bpf_loader_upgradeable::ID,
+        bump,
+        constraint = program_data.upgrade_authority_address == Some(payer.key()) @ EscrowError::Unauthorized,
+    )]
+    pub program_data: Account<'info, ProgramData>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct UpdateThesisConfig<'info> {
+    #[account(mut, seeds = [THESIS_CONFIG_SEED], bump = config.bump, has_one = authority @ EscrowError::Unauthorized)]
+    pub config: Box<Account<'info, ThesisConfig>>,
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct AcceptThesisRole<'info> {
+    #[account(mut, seeds = [THESIS_CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, ThesisConfig>>,
+    pub signer: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct CreateThesisMarket<'info> {
+    #[account(mut, seeds = [THESIS_CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, ThesisConfig>>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + ThesisMarket::INIT_SPACE,
+        seeds = [THESIS_MARKET_SEED, &config.market_count.to_le_bytes()],
+        bump
+    )]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    #[account(init, payer = payer, space = ThesisBook::space(config.side_cap), seeds = [THESIS_BOOK_SEED, market.key().as_ref()], bump)]
+    pub book: AccountLoader<'info, ThesisBook>,
+    #[account(
+        init,
+        payer = payer,
+        seeds = [THESIS_VAULT_SEED, market.key().as_ref()],
+        bump,
+        token::mint = usdc_mint,
+        token::authority = market
+    )]
+    pub vault: Box<Account<'info, TokenAccount>>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + ThesisPosition::INIT_SPACE,
+        seeds = [THESIS_POSITION_SEED, market.key().as_ref(), creator.key().as_ref()],
+        bump
+    )]
+    pub creator_position: Box<Account<'info, ThesisPosition>>,
+    /// Opens the market and pays the seed.
+    pub creator: Signer<'info>,
+    /// Pays the rent.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(
+        mut,
+        constraint = creator_token.owner == creator.key() @ EscrowError::WrongTokenAccounts,
+        constraint = creator_token.mint == config.usdc_mint @ EscrowError::InvalidMint,
+    )]
+    pub creator_token: Box<Account<'info, TokenAccount>>,
+    #[account(address = config.usdc_mint @ EscrowError::InvalidMint)]
+    pub usdc_mint: Box<Account<'info, Mint>>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct PlaceOrder<'info> {
+    #[account(seeds = [THESIS_CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, ThesisConfig>>,
+    #[account(mut, seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    #[account(mut, seeds = [THESIS_BOOK_SEED, market.key().as_ref()], bump = market.book_bump)]
+    pub book: AccountLoader<'info, ThesisBook>,
+    #[account(mut, seeds = [THESIS_VAULT_SEED, market.key().as_ref()], bump = market.vault_bump)]
+    pub vault: Box<Account<'info, TokenAccount>>,
+    #[account(
+        init_if_needed,
+        payer = payer,
+        space = 8 + ThesisPosition::INIT_SPACE,
+        seeds = [THESIS_POSITION_SEED, market.key().as_ref(), owner.key().as_ref()],
+        bump
+    )]
+    pub position: Box<Account<'info, ThesisPosition>>,
+    pub owner: Signer<'info>,
+    /// Pays the position's rent the first time.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(
+        mut,
+        constraint = owner_token.owner == owner.key() @ EscrowError::WrongTokenAccounts,
+        constraint = owner_token.mint == vault.mint @ EscrowError::InvalidMint,
+    )]
+    pub owner_token: Box<Account<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct CancelOrder<'info> {
+    #[account(seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    #[account(mut, seeds = [THESIS_BOOK_SEED, market.key().as_ref()], bump = market.book_bump)]
+    pub book: AccountLoader<'info, ThesisBook>,
+    #[account(mut, seeds = [THESIS_VAULT_SEED, market.key().as_ref()], bump = market.vault_bump)]
+    pub vault: Box<Account<'info, TokenAccount>>,
+    #[account(mut, seeds = [THESIS_POSITION_SEED, market.key().as_ref(), owner.key().as_ref()], bump = position.bump)]
+    pub position: Box<Account<'info, ThesisPosition>>,
+    pub owner: Signer<'info>,
+    #[account(
+        mut,
+        constraint = owner_token.owner == owner.key() @ EscrowError::WrongTokenAccounts,
+        constraint = owner_token.mint == vault.mint @ EscrowError::InvalidMint,
+    )]
+    pub owner_token: Box<Account<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct CancelThesisMarket<'info> {
+    #[account(mut, seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    pub creator: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct CloseOrders<'info> {
+    #[account(seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    #[account(mut, seeds = [THESIS_BOOK_SEED, market.key().as_ref()], bump = market.book_bump)]
+    pub book: AccountLoader<'info, ThesisBook>,
+}
+
+#[derive(Accounts)]
+pub struct ResolveThesis<'info> {
+    #[account(mut, seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    /// CHECK: a Pyth receiver PriceUpdateV2. Owner, discriminator, layout,
+    /// verification, feed and the anchor pin are checked in the handler.
+    pub price_update: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct AdminVoidThesis<'info> {
+    #[account(seeds = [THESIS_CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, ThesisConfig>>,
+    #[account(mut, seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    #[account(address = config.override_authority @ EscrowError::Unauthorized)]
+    pub override_authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct PayPosition<'info> {
+    #[account(seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    #[account(mut, seeds = [THESIS_VAULT_SEED, market.key().as_ref()], bump = market.vault_bump)]
+    pub vault: Box<Account<'info, TokenAccount>>,
+    #[account(
+        mut,
+        seeds = [THESIS_POSITION_SEED, market.key().as_ref(), position.owner.as_ref()],
+        bump = position.bump,
+        has_one = market,
+    )]
+    pub position: Box<Account<'info, ThesisPosition>>,
+    /// The owner's USDC account: only the position's owner is ever paid.
+    #[account(
+        mut,
+        constraint = to.owner == position.owner @ EscrowError::WrongTokenAccounts,
+        constraint = to.mint == vault.mint @ EscrowError::InvalidMint,
+    )]
+    pub to: Box<Account<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct DistributeThesisFee<'info> {
+    #[account(seeds = [THESIS_CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, ThesisConfig>>,
+    #[account(mut, seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    #[account(mut, seeds = [THESIS_VAULT_SEED, market.key().as_ref()], bump = market.vault_bump)]
+    pub vault: Box<Account<'info, TokenAccount>>,
+    #[account(mut, constraint = to.mint == vault.mint @ EscrowError::InvalidMint)]
+    pub to: Box<Account<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct CloseThesisBook<'info> {
+    #[account(seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    #[account(mut, seeds = [THESIS_BOOK_SEED, market.key().as_ref()], bump = market.book_bump, close = rent_payer)]
+    pub book: AccountLoader<'info, ThesisBook>,
+    /// CHECK: receives the book's rent; must be the market's recorded payer.
+    #[account(mut, address = market.rent_payer @ EscrowError::Unauthorized)]
+    pub rent_payer: UncheckedAccount<'info>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pyth::{PriceFeedMessage, PriceUpdateV2};
+
+    #[test]
+    fn the_book_fits_one_allocation() {
+        assert_eq!(size_of::<ThesisBook>(), 840);
+        assert_eq!(size_of::<Slot>(), 72);
+        assert_eq!(ThesisBook::space(64), 10_064);
+        assert!(ThesisBook::space(65) <= MAX_CREATED_ACCOUNT_BYTES);
+        assert!(ThesisBook::space(66) > MAX_CREATED_ACCOUNT_BYTES);
+    }
+
+    #[test]
+    fn the_retry_ladder() {
+        let short: Vec<i64> = (0..30).filter_map(|i| rung_offset(true, i)).collect();
+        let std: Vec<i64> = (0..30).filter_map(|i| rung_offset(false, i)).collect();
+        assert_eq!(&short[..6], &[0, 30, 300, 900, 3_600, 7_200]);
+        assert_eq!(&std[..5], &[0, 300, 900, 3_600, 7_200]);
+        assert_eq!((short.len(), *short.last().unwrap()), (27, 82_800));
+        assert_eq!((std.len(), *std.last().unwrap()), (26, 82_800));
+        let r = 1_000_000;
+        // The first rung strictly after an unusable print.
+        assert_eq!(rung_after(false, r, r), Some(1));
+        assert_eq!(rung_after(false, r, r + 299), Some(1));
+        assert_eq!(rung_after(false, r, r + 300), Some(2));
+        assert_eq!(rung_after(true, r, r + 5), Some(1));
+        assert_eq!(rung_after(true, r, r + 82_799), Some(26));
+        assert_eq!(rung_after(true, r, r + 82_800), None);
+    }
+
+    fn update(price: i64, conf: u64, prev: i64, publish: i64, full: bool) -> PriceUpdateV2 {
+        PriceUpdateV2 {
+            write_authority: Pubkey::default(),
+            verification_level: if full { VerificationLevel::Full } else { VerificationLevel::Partial { num_signatures: 5 } },
+            price_message: PriceFeedMessage {
+                feed_id: [7; 32],
+                price,
+                conf,
+                exponent: -8,
+                publish_time: publish,
+                prev_publish_time: prev,
+                ema_price: price,
+                ema_conf: conf,
+            },
+            posted_slot: 1,
+        }
+    }
+
+    fn code(r: Result<Evidence>) -> u32 {
+        match r.unwrap_err() {
+            anchor_lang::error::Error::AnchorError(e) => e.error_code_number,
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn evidence_is_the_crossing_print_before_the_mark() {
+        let (r, feed) = (2_000_000_000, [7u8; 32]);
+        let ok = evidence(&update(150_00000000, 1_000_000, r - 1, r, true), &feed, r, r, r + 5).unwrap();
+        assert!(ok.usable);
+        // conf over 50 bps, or a non-positive price: evidence, but unusable.
+        assert!(!evidence(&update(100, 1, r - 1, r, true), &feed, r, r, r).unwrap().usable);
+        assert!(!evidence(&update(0, 0, r - 1, r, true), &feed, r, r, r).unwrap().usable);
+        let e = |u, anchor, now| code(evidence(&u, &feed, anchor, r, now));
+        let base = 6000;
+        assert_eq!(e(update(1, 0, r - 1, r, false), r, r), base + EscrowError::PartialVerification as u32);
+        assert_eq!(code(evidence(&update(1, 0, r - 1, r, true), &[8; 32], r, r, r)), base + EscrowError::WrongPythFeed as u32);
+        // Not the crossing print: it starts at or after the anchor, or ends before it.
+        assert_eq!(e(update(1, 0, r, r + 1, true), r, r + 1), base + EscrowError::PriceNotPinned as u32);
+        assert_eq!(e(update(1, 0, r - 2, r - 1, true), r, r), base + EscrowError::PriceNotPinned as u32);
+        // Published at the 24-hour mark: no longer evidence.
+        let mark = r + THESIS_OVERRIDE_AFTER_SECS;
+        assert_eq!(e(update(1, 0, r - 1, mark, true), r, mark), base + EscrowError::PriceNotPinned as u32);
+        assert!(evidence(&update(1, 0, r - 1, mark - 1, true), &feed, r, r, mark).is_ok());
+        // Dated after the clock.
+        assert_eq!(e(update(1, 0, r - 1, r + 9, true), r, r + 8), base + EscrowError::StalePrice as u32);
+    }
+
+    #[test]
+    fn the_threshold_compares_exactly() {
+        let t = 150 * 10u128.pow(18); // $150
+        assert!(yes_holds(150_00000000, -8, Comparator::Gte, t).unwrap());
+        assert!(!yes_holds(149_99999999, -8, Comparator::Gte, t).unwrap());
+        assert!(yes_holds(150_00000000, -8, Comparator::Lte, t).unwrap());
+        assert!(!yes_holds(150_00000001, -8, Comparator::Lte, t).unwrap());
+        // The codebase's meme price, $0.0000002886, compares exactly; micro-USD floored it to 0.
+        let meme = 288_600_000_000u128;
+        assert!(yes_holds(2_886, -10, Comparator::Gte, meme).unwrap());
+        assert!(!yes_holds(2_885, -10, Comparator::Gte, meme).unwrap());
+        // Below 10^-18 USD the threshold side scales instead.
+        assert!(!yes_holds(5, -20, Comparator::Gte, 1).unwrap());
+        assert!(yes_holds(5, -20, Comparator::Lte, 1).unwrap());
+        assert!(yes_holds(i64::MAX, 2, Comparator::Gte, u128::MAX).is_err());
+    }
+
+    #[test]
+    fn appended_error_ordinals() {
+        assert_eq!(EscrowError::NotUsdcMarket as u32, 29);
+        assert_eq!(EscrowError::TradingClosed as u32, 30);
+        assert_eq!(EscrowError::MakerAccountMismatch as u32, 42);
+        assert_eq!(EscrowError::BookNotEmpty as u32, 51);
+    }
+}

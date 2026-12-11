@@ -69,3 +69,133 @@ pub struct RefundClaimed {
     pub user: Pubkey,
     pub amount: u64,
 }
+
+// ── APPENDED: thesis markets' order book (THESIS-BOOK-SPEC.md). Codes, in the
+// shared vectors' order: outcome 0 filled, 1 fill_cap, 2 ioc, 3 rest,
+// 4 book_full; fill type 0 MINT, 1 NORMAL_YES, 2 NORMAL_NO, 3 MERGE; end reason
+// 0 filled, 1 cancelled, 2 closed, 3 evicted; order kind 0 BUY_YES, 1 BUY_NO,
+// 2 SELL_YES, 3 SELL_NO. ──
+
+#[event]
+pub struct ThesisMarketCreated {
+    pub market: Pubkey,
+    pub id: u64,
+    pub author: Pubkey,
+    pub creator: Pubkey,
+    pub feed_id: [u8; 32],
+    pub comparator: Comparator,
+    pub threshold_e18: u128,
+    pub entry_e18: u128,
+    pub created_at: i64,
+    pub closes_at: i64,
+    pub resolves_at: i64,
+    pub seed_qty: u64,
+    pub seed_price: u8,
+    pub seed_pulled: u64,
+}
+
+#[event]
+pub struct OrderPlaced {
+    pub market: Pubkey,
+    pub id: u64,
+    pub owner: Pubkey,
+    pub kind: u8,
+    pub price: u8,
+    pub qty: u64,
+    pub ioc: bool,
+    pub pulled: u64,
+    pub proceeds: u64,
+    pub rested: u64,
+    pub lock: u64,
+    pub outcome: u8,
+    pub fills: u8,
+}
+
+#[event]
+pub struct Filled {
+    pub market: Pubkey,
+    pub maker_id: u64,
+    pub maker: Pubkey,
+    pub taker_id: u64,
+    pub taker: Pubkey,
+    pub fill_type: u8,
+    pub x: u8,
+    pub qty: u64,
+    pub maker_value: u64,
+    pub maker_rake: u64,
+    pub taker_value: u64,
+    pub taker_rake: u64,
+}
+
+/// What came back: a buy's lock (credited, or paid on a cancel) or a sell's shares.
+#[event]
+pub struct OrderEnded {
+    pub market: Pubkey,
+    pub id: u64,
+    pub owner: Pubkey,
+    pub reason: u8,
+    pub left: u64,
+    pub lock: u64,
+}
+
+#[event]
+pub struct ThesisResolved {
+    pub market: Pubkey,
+    pub winning_side: WinningSide,
+    pub price: i64,
+    pub expo: i32,
+    pub publish_time: i64,
+    pub anchor_index: u8,
+    pub resolved_at: i64,
+}
+
+/// reason 2 = the override after 24 h; 3 = cancelled before any fill.
+#[event]
+pub struct ThesisVoided {
+    pub market: Pubkey,
+    pub reason: u8,
+    pub voided_at: i64,
+}
+
+#[event]
+pub struct AnchorAdvanced {
+    pub market: Pubkey,
+    pub anchor_index: u8,
+    pub anchor: i64,
+    pub unusable_publish_time: i64,
+}
+
+/// kind 0 = credit withdrawn, 1 = claim (resolved), 2 = refund (voided).
+#[event]
+pub struct ThesisPaid {
+    pub market: Pubkey,
+    pub owner: Pubkey,
+    pub kind: u8,
+    pub amount: u64,
+}
+
+/// leg 0 = Sigma, 1 = author, 2 = creator.
+#[event]
+pub struct ThesisFeePaid {
+    pub market: Pubkey,
+    pub leg: u8,
+    pub to: Pubkey,
+    pub amount: u64,
+}
+
+#[event]
+pub struct ThesisConfigUpdated {
+    pub authority: Pubkey,
+    pub override_authority: Pubkey,
+    pub treasury: Pubkey,
+    pub sigma_bps: u16,
+    pub author_bps: u16,
+    pub creator_bps: u16,
+    pub min_seed: u64,
+    pub max_seed: u64,
+    pub min_trade: u64,
+    pub side_cap: u16,
+    pub fill_cap: u8,
+    pub sells: bool,
+    pub paused: bool,
+}
