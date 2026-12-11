@@ -324,8 +324,11 @@ impl Rates {
         self.rake_bps - self.author_bps - self.creator_bps
     }
 
+    /// The total must be above 0: the leg split divides by it.
     fn valid(self) -> bool {
-        self.rake_bps as u64 <= BPS && self.author_bps as u32 + self.creator_bps as u32 <= self.rake_bps as u32
+        self.rake_bps > 0
+            && self.rake_bps as u64 <= BPS
+            && self.author_bps as u32 + self.creator_bps as u32 <= self.rake_bps as u32
     }
 }
 
@@ -1764,6 +1767,19 @@ mod tests {
         assert_eq!(c.place(2, buy_yes(10, 50)), Err(BookError::TradingClosed));
         c.run(Op::Close).unwrap();
         assert_eq!(c.settle(Ending::Void).unwrap().payouts, vec![0, 105 * USD, 0]);
+    }
+
+    #[test]
+    fn config_bounds() {
+        let k = key(0);
+        let ok = |rates, side_cap, fill_cap| Market::new(k, k, rates, USD, side_cap, fill_cap, true).map(|_| ());
+        assert_eq!(ok(Rates::THREE_ONE_ONE, 64, 8), Ok(()));
+        assert_eq!(ok(Rates { rake_bps: 0, author_bps: 0, creator_bps: 0 }, 64, 8), Err(BookError::BadConfig));
+        assert_eq!(ok(Rates { rake_bps: 100, author_bps: 80, creator_bps: 30 }, 64, 8), Err(BookError::BadConfig));
+        assert_eq!(ok(Rates::THREE_ONE_ONE, 0, 8), Err(BookError::BadConfig));
+        assert_eq!(ok(Rates::THREE_ONE_ONE, 257, 8), Err(BookError::BadConfig));
+        assert_eq!(ok(Rates::THREE_ONE_ONE, 64, 0), Err(BookError::BadConfig));
+        assert_eq!(ok(Rates::THREE_ONE_ONE, 64, 33), Err(BookError::BadConfig));
     }
 
     #[test]
