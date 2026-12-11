@@ -2994,15 +2994,21 @@ function main() {
     // program grew (the quote lock, 2026-11-15) while the check stayed green.
     const lpSoPath = join(ROOT, "target/deploy/sigma_launchpad.so");
     const lpSoBytes = existsSync(lpSoPath) ? statSync(lpSoPath).size : null;
+    // Devnet's launchpad programdata, so the quoted overshoot is the extend the
+    // NEXT upgrade needs. 1,814,368 B until the 2026-11-17 fee-sharing deploy
+    // extended it by 58,040 B; 1,872,408 B since (verify-deployed-idl-parity's
+    // PROGRAMDATA table). Moved deliberately on 2026-12-11 with the held fixes
+    // (D5), whose build is the first launchpad to outgrow it again.
+    const LP_PROGRAMDATA = 1_872_408;
     check(
       ORDER.test(deploySection) &&
         ordered(stepAt(/^1\. \*\*Clients first\*\*/m), stepAt(/^2\. \*\*DEX\*\*/m), stepAt(/^3\. \*\*Launchpad — after the DEX, and `solana program extend` FIRST\.\*\*/m), stepAt(/^4\. \*\*Fee program, LAST\*\*/m)) &&
         !/^\d\. \*\*Fee program[^\n]*\n(?:(?!^#### )[\s\S])*^\d\. \*\*Launchpad/m.test(deploySection) &&
-        lpSoBytes !== null && deploySection.includes(`${lpSoBytes.toLocaleString("en-US")} B against 1,814,368 B of programdata`) &&
-        deploySection.includes(`${(lpSoBytes - 1_814_368).toLocaleString("en-US")} B over`) &&
+        lpSoBytes !== null && deploySection.includes(`${lpSoBytes.toLocaleString("en-US")} B against ${LP_PROGRAMDATA.toLocaleString("en-US")} B of programdata`) &&
+        deploySection.includes(`${(lpSoBytes - LP_PROGRAMDATA).toLocaleString("en-US")} B over`) &&
         /Never upgrade the launchpad while the DEX on chain lacks\s+`set_pool_creator`/.test(deploySection) &&
         ORDER.test(lpRaw) && ORDER.test(dexRaw),
-      "the deploy order is ONE order wherever it is written — docs §6.9.8's four steps, the launchpad's note on the handover's DEX CPI and the DEX's note on SeedPool all say clients → DEX → launchpad (after `solana program extend`: the built sigma_launchpad.so's real byte size against 1,814,368 B of programdata, and the overshoot, both exactly as the doc quotes them) → fee program LAST, and the doc says never to upgrade the launchpad while the deployed DEX lacks set_pool_creator",
+      "the deploy order is ONE order wherever it is written — docs §6.9.8's four steps, the launchpad's note on the handover's DEX CPI and the DEX's note on SeedPool all say clients → DEX → launchpad (after `solana program extend`: the built sigma_launchpad.so's real byte size against devnet's 1,872,408 B of programdata, and the overshoot, both exactly as the doc quotes them) → fee program LAST, and the doc says never to upgrade the launchpad while the deployed DEX lacks set_pool_creator",
       `target/deploy/sigma_launchpad.so: ${lpSoBytes ?? "missing"} B; docs §6.9.8 states the order: ${ORDER.test(deploySection)}; its steps are in that order: ${ordered(stepAt(/^1\. \*\*Clients first\*\*/m), stepAt(/^2\. \*\*DEX\*\*/m), stepAt(/^3\. \*\*Launchpad — after the DEX, and `solana program extend` FIRST\.\*\*/m), stepAt(/^4\. \*\*Fee program, LAST\*\*/m))}; launchpad source: ${ORDER.test(lpRaw)}; DEX source: ${ORDER.test(dexRaw)}`
     );
   }
