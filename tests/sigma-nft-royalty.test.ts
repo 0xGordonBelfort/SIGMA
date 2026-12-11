@@ -116,8 +116,19 @@ async function rentReserve(): Promise<number> {
 // tests/fixtures/mpl_core.so (a devnet dump, added for the auction suite).
 // Without it the specs below FAIL loudly (they do not skip — a skipped suite
 // has hidden specs here before).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const nftCore = require("../src/lib/solana/nftCore");
+//
+// Loaded on first use, NEVER at file load: nftCore imports
+// src/lib/solana/programs, which reads its program ids from env once, and mocha
+// loads every file under tests/ before any hook runs. A top-level require here
+// fixed the app client's launchpad id before big-red.ts's CLIENT PATH hook could
+// set it — on the 2026-12-11 localnet run that suite's "before all" failed on
+// exactly this.
+type NftCore = { buildCreateCollectionTx(args: object): Promise<unknown> };
+let nftCoreModule: NftCore | undefined;
+function nftCore(): NftCore {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return (nftCoreModule ??= require("../src/lib/solana/nftCore") as NftCore);
+}
 const MPL_CORE = new PublicKey("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
 
 async function requireMplCore() {
@@ -133,7 +144,7 @@ async function requireMplCore() {
 /** The app's create transaction, split so a caller can send only the mpl-core half. */
 async function buildAppCreate(creator: PublicKey, treasury: PublicKey, royaltyBps: number) {
   await requireMplCore();
-  return nftCore.buildCreateCollectionTx({
+  return nftCore().buildCreateCollectionTx({
     connection,
     creator,
     name: "Sigma test",
@@ -157,7 +168,11 @@ async function fixture(royaltyBps: number) {
   await airdrop(treasury.publicKey, 1);
   const b = await buildAppCreate(creator.publicKey, treasury.publicKey, royaltyBps);
   assert.equal(b.royaltyConfig.toBase58(), configPda(b.collection).toBase58(), "app and test derive the same PDA");
-  await provider.sendAndConfirm(b.tx, [creator, b.collectionKeypair]);
+  // The app's transaction is the creator's own: the creator pays and signs
+  // (nftCore sets feePayer = creator). provider.sendAndConfirm always adds the
+  // provider wallet's signature, which this transaction never asks for
+  // ("unknown signer"), so it goes out exactly as the app would send it.
+  await anchor.web3.sendAndConfirmTransaction(connection, b.tx, [creator, b.collectionKeypair], provider.opts);
   return { creator, treasury, collection: b.collection, config: b.royaltyConfig };
 }
 
