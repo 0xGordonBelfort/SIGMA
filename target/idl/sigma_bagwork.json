@@ -92,7 +92,10 @@
           "name": "owner_token",
           "docs": [
             "The wallet's token account for the mint, if it already holds: its",
-            "balance joins the eligible supply from now on."
+            "balance joins the eligible supply from now on. Audit #7: it must be the",
+            "wallet's CANONICAL ATA — a raw constraint rather than `associated_token::`",
+            "so the account list and the IDL stay as they were (this struct carries",
+            "no token program to name)."
           ],
           "optional": true
         },
@@ -1184,6 +1187,11 @@
       "code": 6016,
       "name": "MathOverflow",
       "msg": "math overflow"
+    },
+    {
+      "code": 6017,
+      "name": "ReassignableTokenAccount",
+      "msg": "this wallet's token account can change owners without a transfer: use the wallet's associated token account (ImmutableOwner) for this mint"
     }
   ],
   "types": [

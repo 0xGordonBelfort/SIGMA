@@ -11983,6 +11983,11 @@
       "code": 6119,
       "name": "HandoffAccountsMissing",
       "msg": "this market's creator fees were handed over: the trade needs its creator_handoff record on the wire"
+    },
+    {
+      "code": 6120,
+      "name": "AdminKeyIsDefault",
+      "msg": "an authority or treasury cannot be set to the default (all-zero) pubkey"
     }
   ],
   "types": [
