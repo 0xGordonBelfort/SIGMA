@@ -8,9 +8,8 @@
 //          markets on (SOL, BTC).
 //   SIGMA  a token launched on Sigma — its own pool reserves, read over the
 //          Solana RPC or the EVM endpoint. CoinGecko fills gaps.
-//   STOCK  Hyperliquid equity-perp marks (mainnet's xyz venue), ONE canonical
-//          price per share whichever chain the token settles on, with the
-//          EVM oracle (Chainlink) as the cross-check (./stocks).
+//   STOCK  the EVM oracle (Chainlink) — ONE canonical price per underlying
+//          share, whichever chain the token settles on.
 //
 // Pith is not a price source. It is the future stock-pair LIQUIDITY layer,
 // stubbed in ./pith.
@@ -20,23 +19,20 @@
 // refuses with a code. It never guesses, and it never identifies an asset by
 // ticker symbol.
 
-import type { StockUnderlying } from "./stocks";
-
 export type ThesisPriceCategory = "MAJOR" | "SIGMA" | "STOCK";
+
+/** The shares a verified EVM oracle feed prices today (Chainlink, Ethereum
+ *  mainnet: src/features/max-ai/macro/chainlink.ts FEEDS). */
+export type StockUnderlying = "SPY" | "QQQ" | "NVDA" | "GOOGL" | "TSLA";
 
 export type SigmaAsset =
   | { category: "SIGMA"; chain: "solana"; mint: string; label: string }
   | { category: "SIGMA"; chain: "robinhood"; token: `0x${string}`; label: string };
 
-export type StockAsset = {
-  category: "STOCK";
-  underlying: StockUnderlying;
-  /** The equity perp that prices it, e.g. "xyz:NVDA" (./stocks HL_EQUITY_COINS). */
-  hlCoin: string;
-  label: string;
-};
-
-export type ThesisAsset = { category: "MAJOR"; pythFeedId: string; label: string } | SigmaAsset | StockAsset;
+export type ThesisAsset =
+  | { category: "MAJOR"; pythFeedId: string; label: string }
+  | SigmaAsset
+  | { category: "STOCK"; underlying: StockUnderlying; label: string };
 
 export type Exactness = "EXACT" | "APPROXIMATE";
 

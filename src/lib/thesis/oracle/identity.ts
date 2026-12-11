@@ -5,8 +5,7 @@
 // Solana — see src/lib/predictions/oracle/resolvers.ts.)
 
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
-import { HL_EQUITY_COINS, STOCK_UNDERLYING_BY_TOKEN } from "./stocks";
-import type { Refusal, SigmaAsset, ThesisAsset } from "./types";
+import type { Refusal, SigmaAsset, StockUnderlying, ThesisAsset } from "./types";
 
 /** The Pyth feeds the prediction escrow's price markets settle on — the same
  *  two ids the perps theses route links (src/app/api/perps/theses/route.ts). */
@@ -17,6 +16,26 @@ export const MAJOR_PYTH_FEEDS: Readonly<Record<string, string>> = {
 
 /** Wrapped SOL — the one token identity that IS a major. */
 export const WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112";
+
+/**
+ * Registry stock token → the share whose EVM oracle feed prices it. One
+ * canonical price per share, whichever chain the token settles on (founder
+ * 2026-12-11), so NVDAX on Solana and NVDAc on Base read the same NVDA feed.
+ *
+ * Keys are exact `chain:address` identities from spotEquities' registries
+ * (Solana base58 verbatim, EVM lowercased) — never a ticker with its issuer
+ * suffix stripped. Only shares with a verified feed appear; every other
+ * registry stock refuses with STOCK_NO_FEED until one exists.
+ */
+export const STOCK_UNDERLYING_BY_TOKEN: Readonly<Record<string, StockUnderlying>> = {
+  "solana:XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W": "SPY", // SPYX · xStocks
+  "solana:Xs8S1uUs1zvS2p7iwtsG3b6fkhpvmwz4GYU3gWAmWHZ": "QQQ", // QQQX · xStocks
+  "solana:Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh": "NVDA", // NVDAX · xStocks
+  "solana:XsCPL9dNWBMvFtTmwcCA5v3xWPSMEBCszbQdiLLq6aN": "GOOGL", // GOOGLX · xStocks
+  "solana:XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB": "TSLA", // TSLAX · xStocks
+  "base:0xb20000000000000000000078ee7ce2fe4908108c": "NVDA", // NVDAc · Coinbase
+  "base:0xb2000000000000000000002d0ba3164cc74f58b7": "GOOGL", // GOOGLc · Coinbase
+};
 
 /** The registry key form: Solana case-significant, EVM lowercased. */
 export function tokenKey(chain: string, address: string): string {
@@ -44,17 +63,14 @@ export async function classifyThesisToken(
 
   const underlying = STOCK_UNDERLYING_BY_TOKEN[tokenKey(chain, address)];
   if (underlying) {
-    return {
-      ok: true,
-      asset: { category: "STOCK", underlying, hlCoin: HL_EQUITY_COINS[underlying], label: underlying },
-    };
+    return { ok: true, asset: { category: "STOCK", underlying, label: underlying } };
   }
   const stock = stockTokenFor(chain, address);
   if (stock) {
     return {
       ok: false,
-      code: "STOCK_NO_MARKET",
-      detail: `${stock.symbol} is a registry stock, but no verified Hyperliquid equity market prices its share.`,
+      code: "STOCK_NO_FEED",
+      detail: `${stock.symbol} is a registry stock, but no EVM oracle feed prices its share yet.`,
     };
   }
 
@@ -64,7 +80,7 @@ export async function classifyThesisToken(
   return {
     ok: false,
     code: "UNSUPPORTED_ASSET",
-    detail: "Real-money thesis markets cover Pyth majors, Sigma-launched tokens and stocks with a Hyperliquid equity market.",
+    detail: "Real-money thesis markets cover Pyth majors, Sigma-launched tokens and oracle-priced stocks.",
   };
 }
 

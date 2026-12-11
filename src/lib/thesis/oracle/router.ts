@@ -5,10 +5,7 @@
 //   MAJOR  Pyth, EXACT, or refuse. No fallback: a major's real-money market
 //          settles on chain from Pyth itself (prediction-escrow PRICE_PYTH), so
 //          an off-chain substitute could only disagree with it.
-//   STOCK  the share's Hyperliquid equity-perp mark, read live: APPROXIMATE,
-//          and only within tolerance of the deadline (a mark has no history).
-//          The EVM oracle cross-checks it (./stocks): a divergence refuses; a
-//          missing or market-closed oracle round skips the check and says so.
+//   STOCK  the EVM oracle, EXACT, or refuse.
 //   SIGMA  the token's own pool, read live: APPROXIMATE, and only within
 //          tolerance of the deadline, because a pool read cannot look back in
 //          time. A GAP (the pool could not be read) falls back to CoinGecko's
@@ -16,8 +13,7 @@
 //          off that same pool, so falling back would launder the very price
 //          the liquidity floor refused.
 
-import { crossCheckStock } from "./stocks";
-import type { PriceReading, PriceResult, SigmaAsset, StockAsset, ThesisAsset } from "./types";
+import type { PriceReading, PriceResult, SigmaAsset, ThesisAsset } from "./types";
 
 /** Same bound as the prediction resolvers' APPROXIMATE_TOLERANCE_MS: two
  *  5-minute cron cycles. */
@@ -34,7 +30,6 @@ export const POOL_GAP_CODES: ReadonlySet<string> = new Set([
 
 export interface ThesisPriceDeps {
   pyth(feedId: string, atMs: number): Promise<{ ok: true; priceUsd: number } | { ok: false; code: string; detail: string }>;
-  hyperliquidMarkNow(asset: StockAsset): Promise<PriceResult>;
   chainlink(underlying: string, atMs: number): Promise<PriceResult>;
   sigmaPoolNow(asset: SigmaAsset, nowMs: number): Promise<PriceResult>;
   coingecko(asset: SigmaAsset, atMs: number): Promise<PriceResult>;
@@ -51,25 +46,6 @@ export async function thesisPriceAt(
   if (!Number.isFinite(atMs) || atMs > nowMs) {
     return { ok: false, code: "NOT_YET", detail: "The deadline has not passed.", tried: [] };
   }
-  const result = await route(asset, atMs, nowMs, deps);
-  // Whatever answered APPROXIMATE, a cached or late reading included, must have
-  // been observed near the deadline to be an answer to it.
-  if (
-    result.ok &&
-    result.reading.exactness === "APPROXIMATE" &&
-    Math.abs(result.reading.observedAtMs - atMs) > THESIS_APPROXIMATE_TOLERANCE_MS
-  ) {
-    return {
-      ok: false,
-      code: "READING_OUT_OF_WINDOW",
-      detail: `The reading was taken ${Math.round(Math.abs(result.reading.observedAtMs - atMs) / 60_000)} min from the deadline.`,
-      tried: result.tried,
-    };
-  }
-  return result;
-}
-
-async function route(asset: ThesisAsset, atMs: number, nowMs: number, deps: ThesisPriceDeps): Promise<ThesisPrice> {
   switch (asset.category) {
     case "MAJOR": {
       const r = await deps.pyth(asset.pythFeedId, atMs);
@@ -86,23 +62,8 @@ async function route(asset: ThesisAsset, atMs: number, nowMs: number, deps: Thes
         tried: ["pyth"],
       };
     }
-    case "STOCK": {
-      const tried = ["hyperliquid"];
-      if (nowMs - atMs > THESIS_APPROXIMATE_TOLERANCE_MS) {
-        return {
-          ok: false,
-          code: "READING_OUT_OF_WINDOW",
-          detail: "A Hyperliquid mark has no history: it settles a market only when read within 10 minutes of the deadline.",
-          tried,
-        };
-      }
-      const mark = await deps.hyperliquidMarkNow(asset);
-      if (!mark.ok) return { ...mark, tried };
-      tried.push("chainlink");
-      const check = crossCheckStock(mark.reading, await deps.chainlink(asset.underlying, atMs), atMs);
-      if (check.kind === "DIVERGED") return { ok: false, code: "CROSS_CHECK_DIVERGED", detail: check.detail, tried };
-      return { ok: true, reading: { ...mark.reading, evidence: `${mark.reading.evidence}; ${check.note}` }, tried };
-    }
+    case "STOCK":
+      return { ...(await deps.chainlink(asset.underlying, atMs)), tried: ["chainlink"] };
     case "SIGMA": {
       const tried: string[] = [];
       let poolCode: string | null = null;

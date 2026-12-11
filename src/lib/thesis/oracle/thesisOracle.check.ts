@@ -5,18 +5,18 @@
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import {
   MAJOR_PYTH_FEEDS,
+  STOCK_UNDERLYING_BY_TOKEN,
   WRAPPED_SOL_MINT,
   classifyThesisToken,
   majorForPerpsCoin,
   type SigmaLaunchLookup,
 } from "./identity";
-import { CROSS_CHECK_BAND, HL_EQUITY_COINS, STOCK_UNDERLYING_BY_TOKEN, crossCheckStock } from "./stocks";
 import { ROUND_STALE_S, roundInEffectAt, type FeedRound } from "./chainlinkAt";
 import { MIN_POOL_QUOTE_USD, poolPriceUsd } from "./poolPrice";
 import { nearestPricePoint } from "./coingeckoAt";
 import { pithStatus, pithStockPairQuote } from "./pith";
 import { THESIS_APPROXIMATE_TOLERANCE_MS, thesisOutcome, thesisPriceAt, type ThesisPriceDeps } from "./router";
-import type { PriceReading, PriceResult, SigmaAsset, StockAsset, ThesisAsset } from "./types";
+import type { PriceReading, PriceResult, SigmaAsset, ThesisAsset } from "./types";
 
 const failures: string[] = [];
 function check(name: string, ok: boolean, detail = ""): void {
@@ -29,10 +29,9 @@ async function identityChecks() {
   const sol = await classifyThesisToken({ chain: "solana", address: WRAPPED_SOL_MINT }, noLaunch);
   check("wrapped SOL is the SOL major", sol.ok && sol.asset.category === "MAJOR" && sol.asset.pythFeedId === MAJOR_PYTH_FEEDS.SOL);
 
-  for (const [key, underlying] of Object.entries(STOCK_UNDERLYING_BY_TOKEN)) {
+  for (const key of Object.keys(STOCK_UNDERLYING_BY_TOKEN)) {
     const [chain, address] = key.split(":") as [string, string];
     check(`stock key ${key} is a registry stock`, stockTokenFor(chain, address) !== null);
-    check(`stock key ${key} has an equity market`, HL_EQUITY_COINS[underlying] === `xyz:${underlying}`);
   }
 
   const nvdax = await classifyThesisToken({ chain: "solana", address: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh" }, noLaunch);
@@ -41,14 +40,11 @@ async function identityChecks() {
   check(
     "NVDAX (Solana) and NVDAc (Base) share one canonical NVDA price",
     nvdax.ok && nvdac.ok && nvdax.asset.category === "STOCK" && nvdac.asset.category === "STOCK" &&
-      nvdax.asset.hlCoin === "xyz:NVDA" && nvdac.asset.hlCoin === "xyz:NVDA"
+      nvdax.asset.underlying === "NVDA" && nvdac.asset.underlying === "NVDA"
   );
-  const metac = await classifyThesisToken({ chain: "base", address: "0xb2000000000000000000008bC8786B856E61707C" }, noLaunch);
-  check("METAc reads the xyz:META mark", metac.ok && metac.asset.category === "STOCK" && metac.asset.hlCoin === "xyz:META");
 
-  // BOT (RoboStrategy) is a registry stock, but nothing proves it is xyz:BOT.
-  const bot = await classifyThesisToken({ chain: "solana", address: "BoTx8y9ynfdxf5ZjWtCoBVkff52qKA82ysaLU8ZM6d8T" }, noLaunch);
-  check("a registry stock with no verified market refuses", !bot.ok && bot.code === "STOCK_NO_MARKET");
+  const aaplc = await classifyThesisToken({ chain: "base", address: "0xb200000000000000000000C2e324d24d7eEcd1fb" }, noLaunch);
+  check("a registry stock with no feed refuses", !aaplc.ok && aaplc.code === "STOCK_NO_FEED");
 
   const launch: SigmaAsset = { category: "SIGMA", chain: "solana", mint: "Fake1111111111111111111111111111sigma", label: "FAKE" };
   const sigma = await classifyThesisToken({ chain: "solana", address: launch.mint }, async () => launch);
@@ -151,18 +147,13 @@ async function routerChecks() {
   const refuse = (code: string): PriceResult => ({ ok: false, code, detail: code });
   const deps = (over: Partial<ThesisPriceDeps>): ThesisPriceDeps => ({
     pyth: async () => ({ ok: false, code: "UNUSED", detail: "" }),
-    hyperliquidMarkNow: async () => refuse("UNUSED"),
     chainlink: async () => refuse("UNUSED"),
     sigmaPoolNow: async () => refuse("UNUSED"),
     coingecko: async () => refuse("UNUSED"),
     ...over,
   });
   const major: ThesisAsset = { category: "MAJOR", pythFeedId: MAJOR_PYTH_FEEDS.BTC!, label: "BTC" };
-  const stock: StockAsset = { category: "STOCK", underlying: "NVDA", hlCoin: "xyz:NVDA", label: "NVDA" };
-  const readingAt = (priceUsd: number, observedAtMs: number, exactness: PriceReading["exactness"]): PriceResult => ({
-    ok: true,
-    reading: { priceUsd, observedAtMs, exactness, source: "fake", evidence: "fake" },
-  });
+  const stock: ThesisAsset = { category: "STOCK", underlying: "NVDA", label: "NVDA" };
   const sigma: ThesisAsset = { category: "SIGMA", chain: "robinhood", token: "0x0000000000000000000000000000000000000001", label: "X" };
 
   const notYet = await thesisPriceAt(major, at + 1, at, deps({}));
@@ -173,39 +164,8 @@ async function routerChecks() {
   const pFail = await thesisPriceAt(major, at, at + 5, deps({ pyth: async () => ({ ok: false, code: "SOURCE_DISABLED", detail: "" }) }));
   check("a major has no fallback", !pFail.ok && pFail.code === "SOURCE_DISABLED" && pFail.tried.join() === "pyth");
 
-  const markDeps = (oracle: PriceResult) =>
-    deps({ hyperliquidMarkNow: async () => readingAt(125, at + 30_000, "APPROXIMATE"), chainlink: async () => oracle });
-  const pass = await thesisPriceAt(stock, at, at + 60_000, markDeps(readingAt(124.9, at - 600_000, "EXACT")));
-  check(
-    "a stock settles on its Hyperliquid mark, cross-checked",
-    pass.ok && pass.reading.priceUsd === 125 && pass.reading.evidence.includes("passed") && pass.tried.join() === "hyperliquid,chainlink"
-  );
-  const diverged = await thesisPriceAt(stock, at, at + 60_000, markDeps(readingAt(110, at - 600_000, "EXACT")));
-  check("a mark far from the EVM oracle refuses", !diverged.ok && diverged.code === "CROSS_CHECK_DIVERGED");
-  const noFeed = await thesisPriceAt(stock, at, at + 60_000, markDeps(refuse("STOCK_NO_FEED")));
-  check("no oracle feed skips the cross-check, says so", noFeed.ok && noFeed.reading.evidence.includes("skipped (STOCK_NO_FEED)"));
-  const closed = await thesisPriceAt(stock, at, at + 60_000, markDeps(readingAt(90, at - 5 * 3_600_000, "EXACT")));
-  check("a market-closed oracle round skips the check", closed.ok && closed.reading.evidence.includes("h old"));
-
-  let markCalled = false;
-  const lateStock = await thesisPriceAt(stock, at, at + THESIS_APPROXIMATE_TOLERANCE_MS + 1, deps({
-    hyperliquidMarkNow: async () => { markCalled = true; return readingAt(125, at, "APPROXIMATE"); },
-  }));
-  check("a mark read past the window refuses unread", !lateStock.ok && lateStock.code === "READING_OUT_OF_WINDOW" && !markCalled);
-  const limited = await thesisPriceAt(stock, at, at + 60_000, deps({ hyperliquidMarkNow: async () => refuse("SOURCE_RATE_LIMITED") }));
-  check("a rate-limited mark refuses", !limited.ok && limited.code === "SOURCE_RATE_LIMITED" && limited.tried.join() === "hyperliquid");
-  const cachedOld = await thesisPriceAt(stock, at, at + 60_000, deps({
-    hyperliquidMarkNow: async () => readingAt(125, at - THESIS_APPROXIMATE_TOLERANCE_MS - 60_000, "APPROXIMATE"),
-    chainlink: async () => refuse("STOCK_NO_FEED"),
-  }));
-  check("a cached mark taken too long before the deadline refuses", !cachedOld.ok && cachedOld.code === "READING_OUT_OF_WINDOW");
-
-  const edge = crossCheckStock(
-    { priceUsd: 100 + 100 * CROSS_CHECK_BAND, observedAtMs: at, exactness: "APPROXIMATE", source: "", evidence: "" },
-    readingAt(100, at, "EXACT"),
-    at
-  );
-  check("a gap exactly at the band passes", edge.kind === "PASS");
+  const s = await thesisPriceAt(stock, at, at + 5, deps({ chainlink: async () => reading(180, "EXACT") }));
+  check("a stock reads the EVM oracle", s.ok && s.reading.priceUsd === 180 && s.tried.join() === "chainlink");
 
   const live = await thesisPriceAt(sigma, at, at + 60_000, deps({ sigmaPoolNow: async () => reading(0.5) }));
   check("a Sigma token reads its pool inside the window", live.ok && live.tried.join() === "pool");
