@@ -39,6 +39,7 @@
 // how a creator finds out the real terms after they have launched.
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Coins,
@@ -128,6 +129,12 @@ const TABS: { key: CreateKind; label: string; icon: typeof Coins }[] = [
   // one thing — the token-and-NFT-pegged hybrid — not a category of several.
   { key: "hybrids", label: 'Hybrid "404"', icon: Layers },
 ];
+
+/** The tab a route's ?tab= names. Anything else, including a tab this build
+ *  does not surface (Pre-sale while PRESALES_SURFACED is off), is Coins. */
+function kindFromParam(param: string | null): CreateKind {
+  return TABS.find((t) => t.key === param)?.key ?? "coins";
+}
 
 const CHAIN_LABEL: Record<Chain, string> = {
   SOLANA: "Solana",
@@ -266,10 +273,16 @@ export function CreateConsole({
    *  it. The console owns its own column either way; this only suppresses the
    *  page ground so the harness can paint its own. */
   embedded = false,
+  /** The /create route's ?tab=, read by its page (null: none). Harnesses
+   *  leave it undefined: they have no address of their own, so the console
+   *  neither follows nor writes one there. */
+  tab,
 }: {
   embedded?: boolean;
+  tab?: string | null;
 }) {
-  const [kind, setKind] = useState<CreateKind>("coins");
+  const router = useRouter();
+  const [kind, setKind] = useState<CreateKind>(() => kindFromParam(tab ?? null));
   const [chain, setChain] = useState<Chain | null>(DEFAULT_CHAIN);
 
   // Shared fields — "the contracts are close enough that the fields are the
@@ -494,6 +507,33 @@ export function CreateConsole({
     setContract(null);
     setSplit({ dev: 0, team: 0, holders: 0 });
     setError(null);
+  }
+
+  /* THE ROUTE'S ?tab= PICKS THE TAB (founder 2026-12-11: the left nav's
+     Create Collection opens this console on NFTs, /create?tab=nfts). The
+     route keeps this component mounted when only ?tab= changes (Create Token
+     from /create?tab=nfts lands on the bare /create), so the tab follows the
+     prop here, through pickKind, exactly as a hand-picked tab switches. */
+  useEffect(() => {
+    if (tab === undefined) return;
+    pickKind(kindFromParam(tab));
+    // Only a new ?tab= moves the tab; pickKind is a fresh closure each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  /* A tab picked by hand is written back to ?tab= (Coins is the bare
+     address), the way the marketplace writes its tabs: without it, a Create
+     menu item whose address is already in the bar would do nothing, and a
+     refresh would drop the tab. Not in a harness (no `tab` prop). */
+  function selectKind(next: CreateKind) {
+    if (next === kind) return;
+    pickKind(next);
+    if (tab === undefined) return;
+    const params = new URLSearchParams(window.location.search);
+    if (next === "coins") params.delete("tab");
+    else params.set("tab", next);
+    const qs = params.toString();
+    router.replace(`${window.location.pathname}${qs ? `?${qs}` : ""}`, { scroll: false });
   }
 
   /* A coin's split opens on the shape a legacy market pays — the whole leg
@@ -1191,7 +1231,7 @@ export function CreateConsole({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => pickKind(t.key)}
+                onClick={() => selectKind(t.key)}
                 className={cn(
                   "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",

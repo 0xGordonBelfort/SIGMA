@@ -104,6 +104,7 @@ import {
   // wears the real MaxOrb now (founder 2026-10-09). Do not re-add it.
   Plus,
   Coins,
+  Images,
   TrendingUp,
   Megaphone,
   Wallet,
@@ -1328,10 +1329,19 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
    becomes a toggle inside that creation flow rather than a separate menu
    entry"). The separate "Create Thesis Market" entry is gone; thesis markets
    are still made from the Thesis Markets tab and the dashboard. No callout
-   item (founder 2026-12-07: "callouts are retired"). */
+   item (founder 2026-12-07: "callouts are retired").
+
+   CREATE COLLECTION IS BACK AS ITS OWN ROW (founder 2026-12-11: "Create menu
+   updated to Create Post, Create Token, Create Thesis, Create Collection").
+   It does not undo the 2026-10-13 merge: it opens the same console, on its
+   NFTs tab (/create?tab=nfts, read by app/(app)/create/page.tsx), so the
+   console stays the one place both are made. Its icon is that tab's own,
+   as Create Token's is the Coins tab's. The marketplace's "+" menu still
+   opens its own three-step modal; this row does not. */
 const CREATE_OPTIONS = [
   { key: "token", label: "Create Token", icon: Coins },
   { key: "thesisPost", label: "Create Thesis", icon: TrendingUp },
+  { key: "collection", label: "Create Collection", icon: Images },
 ] as const;
 
 function CreateMenu({ compact = false }: { compact?: boolean }) {
@@ -1421,12 +1431,13 @@ function CreateMenu({ compact = false }: { compact?: boolean }) {
                       thesis?.openThesis();
                       return;
                     }
-                    // Create Token: tokens (coins + NFTs + hybrids) go to
-                    // the merged console on its own route. The Terminal's
-                    // ?create=<kind> deep links (coin, presale, thesis,
-                    // callout) still work for their other links; this menu
-                    // no longer opens any of them.
-                    router.push("/create");
+                    // Create Token and Create Collection: the merged console
+                    // on its own route, Create Collection on its NFTs tab
+                    // (Create Token's bare /create is the Coins tab). The
+                    // Terminal's ?create=<kind> deep links (coin, presale,
+                    // thesis, callout) still work for their other links;
+                    // this menu no longer opens any of them.
+                    router.push(opt.key === "collection" ? "/create?tab=nfts" : "/create");
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-semibold text-ink-100 hover:bg-white/[0.08] hover:text-white transition-colors text-left"
                 >

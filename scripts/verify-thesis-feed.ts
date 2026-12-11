@@ -11,7 +11,8 @@
 //   §G  the perps ticket: still one caller of testnet.place; the popup only after a fill
 //   §H  the profile's Call Outs tab never meets a thesis row
 //   §I  the pure helpers (formats, the fill's average and direction, search order)
-//   §J  the Create menu: Create Token and one Create Thesis (the modal), no callout item
+//   §J  the Create menu: Create Token, one Create Thesis (the modal) and Create
+//       Collection (the console's NFTs tab), no callout item
 //
 // Static checks run on comment-stripped source.
 //   npx tsx scripts/verify-thesis-feed.ts
@@ -253,18 +254,30 @@ section("§H  The profile's Call Outs tab");
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-section("§J  The Create menu (founder: callouts retired 2026-12-07; one Create Thesis item and Create Token 2026-12-08)");
+section("§J  The Create menu (founder: callouts retired 2026-12-07; one Create Thesis item and Create Token 2026-12-08; Create Collection 2026-12-11)");
 {
   const nav = read("src/components/nav/LeftSidebar.tsx");
   const at = nav.indexOf("const CREATE_OPTIONS = [");
   const list = at < 0 ? "" : nav.slice(at, nav.indexOf("] as const;", at));
   check(
-    "the menu's items are Create Token and one Create Thesis, nothing else",
-    /\{ key: "token", label: "Create Token", icon: Coins \}/.test(list) &&
-      /\{ key: "thesisPost", label: "Create Thesis", icon: TrendingUp \}/.test(list) &&
-      (list.match(/label:/g) ?? []).length === 2
+    "the menu's items are Create Token, one Create Thesis and Create Collection, in that order, nothing else",
+    /\{ key: "token", label: "Create Token", icon: Coins \},\s*\{ key: "thesisPost", label: "Create Thesis", icon: TrendingUp \},\s*\{ key: "collection", label: "Create Collection", icon: Images \},?\s*$/.test(list) &&
+      (list.match(/label:/g) ?? []).length === 3
   );
   check("Create Thesis opens the Create Thesis modal in place", /if \(opt\.key === "thesisPost"\) \{\s*thesis\?\.openThesis\(\);\s*return;\s*\}/.test(nav) && /const thesis = useThesisCompose\(\);/.test(nav));
+  {
+    const page = read("src/app/(app)/create/page.tsx");
+    const con = read("src/components/create/CreateConsole.tsx");
+    check(
+      "Create Collection opens the create console on its NFTs tab: the page hands ?tab= in, the console follows it and writes hand-picked tabs back",
+      /router\.push\(opt\.key === "collection" \? "\/create\?tab=nfts" : "\/create"\)/.test(nav) &&
+        /<CreateConsole tab=\{typeof tab === "string" \? tab : null\} \/>/.test(page) &&
+        /\{ key: "nfts", label: "NFTs", icon: Images \}/.test(con) &&
+        /useState<CreateKind>\(\(\) => kindFromParam\(tab \?\? null\)\)/.test(con) &&
+        /if \(tab === undefined\) return;\s*pickKind\(kindFromParam\(tab\)\);/.test(con) &&
+        /onClick=\{\(\) => selectKind\(t\.key\)\}/.test(con)
+    );
+  }
   check("no Create Thesis Market, Create Callout or Create Coin item in the rail", !/Create Thesis Market|Create Callout|Create Coin/.test(nav));
   const dash = read("src/components/dashboard/DashboardPanels.tsx");
   const tools = dash.slice(dash.indexOf("const TOOLS"), dash.indexOf("export function ToolsPanel"));

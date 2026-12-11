@@ -15,6 +15,14 @@ export const metadata = {
   title: "Create · Sigma",
 };
 
-export default function CreatePage() {
-  return <CreateConsole />;
+// ?tab= opens the console on that tab: the left nav's Create Collection is
+// /create?tab=nfts, its Create Token the bare /create (Coins). An unknown or
+// unsurfaced value falls back to Coins inside the console.
+export default async function CreatePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string | string[] }>;
+}) {
+  const { tab } = await searchParams;
+  return <CreateConsole tab={typeof tab === "string" ? tab : null} />;
 }
