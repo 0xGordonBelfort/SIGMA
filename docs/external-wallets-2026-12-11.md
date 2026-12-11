@@ -18,7 +18,7 @@ It refuses:
 
 The proof is in `src/lib/wallets/externalLink.ts`, and `scripts/verify-wallet-link.ts` pins it (`npm run verify:wallet-link`).
 
-**The modal.** `WalletConnectModal` lists the account's wallets: its Sigma (Privy embedded) wallets, marked Active, and the wallets it has linked, marked Linked. Below them it offers Phantom, Backpack and MetaMask to connect. Each option reads Connect, or Install / Open when the wallet is missing; on a phone, Open sends the person to the wallet's in-app browser. It reuses the footer picker's card, rows, logos and error box. Its helper line and disclaimer box are left out, per the founder's rule against helper or disclaimer text under controls. Backpack's logo is new.
+**The modal.** `WalletConnectModal` lists the account's wallets: its Sigma (Privy embedded) wallets and the wallets it has linked. The wallet trades are built for is marked Active. Any other wallet that can sign right now offers Switch: a Privy wallet Privy lists, or a linked wallet whose app is known in this browser. Switching never changes the account. Below the list it offers Phantom, Backpack and MetaMask to connect. Each option reads Connect, or Install / Open when the wallet is missing; on a phone, Open sends the person to the wallet's in-app browser. It reuses the footer picker's card, rows, logos and error box. Its helper line and disclaimer box are left out, per the founder's rule against helper or disclaimer text under controls. Backpack's logo is new.
 
 **Entry points.**
 - Settings → Wallet "Connect" opens the modal.
@@ -38,6 +38,7 @@ Every money path read every `Wallet` row whatever its provider. The deposit watc
 | Withdraw picker custody | `src/app/api/ledger/custody/route.ts` |
 | Withdrawal source, intent sender and recipient, referral wallet; the legacy fallback skips a column that names a linked wallet | `src/lib/wallets/resolve.ts` `resolveWallet()` |
 | Positions owner | `src/app/api/positions/route.ts` |
+| The signer check when a ledger intent or withdrawal is submitted | `src/app/api/intents/[id]/submit/route.ts`, `src/app/api/withdrawals/[id]/submit/route.ts` |
 
 These keep reading every row on purpose, because a proven wallet is the user's for identity:
 - token gates;
@@ -49,7 +50,6 @@ These keep reading every row on purpose, because a proven wallet is the user's f
 - marketing payout lists.
 
 These are left alone, and why:
-- **The intent and withdrawal submit signer checks.** The server-built message hash already pins the signer, and `resolveWallet` never names a linked wallet as sender.
 - **The intent watcher's sender sets.** A wider set only waits longer or finds the same transaction.
 - **"Withdraw to your own linked wallet" is still refused.** Lift that only after the fenced watcher has run in production.
 
@@ -57,28 +57,43 @@ These are left alone, and why:
 
 **Pre-existing.** `prisma/sql/002-wallet-backfill.sql` inserts `EXTERNAL` rows from the legacy `User.walletAddress`, an address that was never proven. The fence also stops crediting those rows. To check whether any exist (read-only): `SELECT provider, "isPrimary", count(*) FROM "Wallet" GROUP BY 1,2;`
 
-## What each wallet may sign: founder decision pending
+## What each wallet may sign (founder, 2026-12-11)
 
-"Sigma wallet" is the Privy embedded wallet. A linked wallet signs nothing today: the modal lists it as Linked and offers no switch.
+> "D4 wallet connect signing — option A, only its own token trades: launchpad and DEX buys and sells, EVM token trades, stock and cross-chain buys and withdrawals. Perps and launches stay on the Sigma wallet. D5 wallet connect switching — option A, switch among the Privy wallets that already exist. No creating extra Sigma wallets from the modal."
 
-| Flow | Signs today | Option (a), recommended | Option (b) | Option (c) |
-|---|---|---|---|---|
-| USD balance: deposits credited | Sigma wallet only | never a linked wallet | never | never |
-| Stock buys, cross-chain buys (intents) | Sigma wallet | never | never | never |
-| USDC withdrawals | Sigma wallet | never | never | never |
-| SOL withdrawals | Sigma wallet | never | never | never |
-| Perps | Sigma EVM wallet only | never | never | never |
-| Solana launchpad and DEX buys and sells | Sigma wallet | the active Phantom or Backpack | never | the active wallet |
-| EVM token trades (Robinhood, Base) | Sigma EVM wallet | the active MetaMask | never | the active wallet |
-| Token launches (creator fee stream fixed forever) | Sigma wallet | never | never | the active wallet |
-| NFT mints | Sigma wallet | never | never | the active wallet |
-| Super chats | Sigma wallet, or Phantom directly (pre-existing) | unchanged | unchanged | the active wallet |
-| Payout address | Change wallet address may pair any of the account's proven Solana wallets | same | same | same |
+"Sigma wallet" is the account's Privy embedded wallet. The **active** wallet is the one picked in the modal: another of the account's Privy wallets, or a linked Phantom, Backpack or MetaMask. It is stored per browser under `sigma:`, so sign-out and account switch reset it (`clearUserLocalState`). It is set only from wallets the server recorded for the account.
 
-Two things are worth knowing under every option:
-- **Diamonds.** Trading diamonds count `embeddedWalletAddress` and `walletAddress` only (`src/lib/points.ts`, not touched here). A trade signed by a linked wallet earns diamonds only when that wallet is paired.
-- **Pairing a linked wallet as the payout address** writes it into `embeddedWalletAddress`, which is the existing behaviour of Change wallet address. Payouts then go there, and the Sigma wallet's own trades stop counting toward diamonds unless `walletAddress` holds it.
+| Flow | Signed by | Status |
+|---|---|---|
+| Solana launchpad buys and sells, including a presale's contribute, claim and refund | the active Solana wallet | built (`useSigma` trade calls, `SigmaWalletBridge`) |
+| DEX swaps, and adding and removing liquidity | the active Solana wallet | built (`useSigmaDex`). Liquidity is not named in the decision; it follows the active wallet as a DEX action |
+| EVM token trades (Robinhood launchpad tokens) | the active EVM wallet; MetaMask pays its own gas | built (`useEvmTrade`) |
+| Stock buys, cross-chain buys | a linked wallet, per the decision | **waiting on the money choice below.** Until then they run from the USD balance and the Sigma wallet, as before |
+| Withdrawals | a linked wallet, per the decision | **waiting on the money choice below.** Until then a withdrawal moves the USD balance out of the Sigma wallet, as before |
+| Token launches (creator fee stream fixed forever) | the Sigma wallet | unchanged; `walletAddress` stays the launch creator |
+| Perps | the Sigma EVM wallet | unchanged; nothing under perps reads the active wallet |
+| Fee vaults, Big Red, fee sharing, marketing writes, EVM creator-fee claims | the Sigma wallet | unchanged |
+| Payments and identity: subscriptions, badges, super chats, escrow, Bag Work, diamonds settlement | the Sigma wallet | unchanged (they read `useSigmaWallet()` and the bridge's `.address`, both still the Sigma wallet) |
+| USD balance: deposits credited | the Sigma wallet only | the fence above; a linked wallet is never credited |
 
-What "switching between Privy wallets" means is also open:
-- **(a) Recommended:** switch among the wallets the account already has, its Sigma wallets plus the linked ones.
-- **(b)** Also let an account create extra Sigma (Privy) wallets. That overlaps the two multi-wallet designs (`docs/multi-wallet-trading-design-2026-10-25.md`, `-10-26.md`), which the founder has not chosen between.
+**How it is enforced.**
+- One signer, `SigmaWalletBridge`, signs only for the transaction's fee payer:
+  - the active linked wallet signs in its own extension (Wallet Standard `solana:signTransaction`);
+  - every Privy wallet signs through Privy;
+  - any other payer is refused.
+- Each linked-wallet signature re-checks that the extension is on the picked account.
+- MetaMask switches to, or adds, Robinhood Chain before it sends.
+- `npm run verify:wallet-link` pins:
+  - which `useSigma` calls use the trading wallet and which stay on the Sigma wallet;
+  - that launches, claims, Big Red and perps never reach the active wallet;
+  - that the USD-ledger rail does not read the active wallet yet.
+
+**Diamonds.** Trading diamonds count `embeddedWalletAddress` and `walletAddress` only (`src/lib/points.ts`, not touched here). A trade signed by a linked wallet earns diamonds only when that wallet is paired as the payout address.
+
+## Open: how a linked wallet's stock buys, cross-chain buys and withdrawals are funded (sent to the founder 2026-12-11)
+
+A linked wallet has no ledger behind it: Sigma cannot see money leave it, so its balance can never count as USD balance. The choice:
+
+- **(a, recommended)** Its own funds. The wallet pays with its own USDC and gas, the stock or token lands in that wallet, and Withdraw sends that wallet's own funds. Nothing is locked or booked in the USD balance. Sigma's fee can then only be collected on chain, in the same transaction, so these go live with the stock-buy fee leg (or with no fee until it lands, if the founder says so). This needs a new quote and build path with no ledger lock, beside the intents rail, not inside it.
+- **(b)** Top-up. The linked wallet first sends USDC into the Sigma wallet's USD balance, and the buy or withdrawal then runs from the USD balance, signed by the Sigma wallet.
+- **(c)** Not recommended: count a linked wallet's USDC as USD balance. Balances would inflate.

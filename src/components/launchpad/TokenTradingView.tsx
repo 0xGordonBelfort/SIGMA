@@ -86,7 +86,7 @@ import {
 } from "@/lib/launchpad/badges";
 import { ChainPill } from "./ChainPill";
 import { StockPairChip } from "./StockPairChip";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useTradingSolanaWallet } from "@/lib/wallet/activeWallet";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
@@ -2381,9 +2381,9 @@ function TradeRail({
   // historical non-executing ticket (the CTA click is a no-op).
   // Routes curve ↔ AMM by launch.phase — graduated tokens trade on the DEX.
   const trade = useTokenTrade(launch);
-  // Real embedded-wallet SOL balance for the wallet row (null while
-  // loading / signed out) — replaces the old hardcoded "◎12.40".
-  const wallet = useSigmaWallet();
+  // The TRADING wallet's SOL balance for the wallet row (lib/wallet/
+  // activeWallet.ts; null while loading / signed out).
+  const wallet = useTradingSolanaWallet();
   // Balance in dollars; withheld ("—") until the oracle answers — never
   // a guessed rate, never a false zero.
   const walletUsdLabel =

@@ -10,6 +10,8 @@ import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { CHAINS } from "@/lib/wallets/chains";
 import { EVM_LAUNCHPAD_CHAIN_ID, launchpadAddress } from "@/lib/evm/launchpadConfig";
+import { useTradingEvmAddress } from "@/lib/wallet/activeWallet";
+import { sendEvmWithLinkedWallet, type EvmChainParams } from "@/lib/wallet/externalWallets";
 import {
   EvmTradeError,
   decodeTradeError,
@@ -33,10 +35,15 @@ import {
  * wallet, paying native ETH. The React half; the logic is in evmTradeCore.ts
  * (proven against a fork of testnet 46630 by scripts/evm/trade-fork-proof.ts).
  *
- * ── THE EMBEDDED WALLET ONLY ──
+ * ── THE EMBEDDED WALLET, OR THE ONE THE PERSON PICKED ──
  * Same rule as useEvmLaunch: `findEmbeddedWallet(linkedWallets, "ethereum")`,
  * never "the first ethereum wallet" (Privy orders most-recently-connected
  * first, so that would be whichever external wallet was linked last).
+ * The one exception is deliberate (founder, 2026-12-11: a linked wallet signs
+ * its own EVM token trades): a linked MetaMask the person made active in the
+ * wallet modal (lib/wallet/activeWallet.ts). It sends from MetaMask itself,
+ * switching or adding the chain first, and pays its own gas. Launches,
+ * creator-fee claims and Big Red keep their own embedded-only hooks.
  *
  * ── PHASE 2: CURVE OR POOL ──
  * A migrated token resolves to `{ kind: "pool" }` and trades on its SigmaPool
@@ -102,6 +109,16 @@ export interface EvmTrade {
 const POLL_MS = 15_000;
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
+/** Robinhood Chain as MetaMask needs it to switch to (or add) the chain a
+ *  linked-wallet trade is sent on. */
+const LAUNCHPAD_CHAIN_PARAMS: EvmChainParams = {
+  id: EVM_LAUNCHPAD_CHAIN_ID,
+  name: robinhoodChain.name,
+  nativeCurrency: robinhoodChain.nativeCurrency,
+  rpcUrl: robinhoodChain.rpcUrls.default.http[0],
+  explorerUrl: robinhoodChain.blockExplorers?.default.url,
+};
+
 /** One public client for the app, on the registry's Robinhood RPC. */
 let sharedClient: PublicClient | null = null;
 function publicClient(): PublicClient {
@@ -123,10 +140,16 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
   const mint = token.mint;
   const tokenAddress = ADDRESS_RE.test(mint) ? (mint as `0x${string}`) : null;
 
+  // The embedded EVM wallet, or a linked MetaMask the person made active.
+  const trading = useTradingEvmAddress();
+  const linkedMetaMask = trading.external === "metamask";
   const walletAddress = useMemo(() => {
-    const addr = findEmbeddedWallet(linkedWallets, "ethereum")?.address;
+    const addr = trading.address ?? findEmbeddedWallet(linkedWallets, "ethereum")?.address;
     return addr && ADDRESS_RE.test(addr) ? (addr as `0x${string}`) : null;
-  }, [linkedWallets]);
+  }, [trading.address, linkedWallets]);
+  // A linked MetaMask pays its own gas: sponsorship never reaches a wallet
+  // Sigma does not hold.
+  const sponsored = linkedMetaMask ? false : evmSponsorshipEnabled();
 
   const walletStatus: EvmWalletStatus = walletAddress
     ? "ready"
@@ -311,6 +334,14 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
               ? "curve"
               : "pool";
         const gas = await estimateTradeGas(publicClient(), from, tx, kind);
+        if (linkedMetaMask && walletAddress && from.toLowerCase() === walletAddress.toLowerCase()) {
+          return sendEvmWithLinkedWallet(from, LAUNCHPAD_CHAIN_PARAMS, {
+            to: tx.to,
+            data: tx.data,
+            value: tx.value,
+            gas,
+          });
+        }
         return sendEvmEoaTransaction({
           evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
           address: from,
@@ -323,7 +354,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
           sponsor: evmSponsorshipEnabled(),
         });
       },
-    [sendEvmEoaTransaction, tokenAddress, curve]
+    [sendEvmEoaTransaction, tokenAddress, curve, linkedMetaMask, walletAddress]
   );
 
   const buy = useCallback(
@@ -336,7 +367,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
       if (pre) throw pre;
       try {
         const r = await executeBuy(
-          { client: publicClient(), curve: c, token: t, account: from, send: send(from), sponsored: evmSponsorshipEnabled() },
+          { client: publicClient(), curve: c, token: t, account: from, send: send(from), sponsored },
           weiIn,
           slippagePct
         );
@@ -345,7 +376,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
         refresh();
       }
     },
-    [requireCurveToken, requireWallet, venue, send, refresh]
+    [requireCurveToken, requireWallet, venue, send, refresh, sponsored]
   );
 
   const sell = useCallback(
@@ -356,7 +387,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
       if (pre) throw pre;
       try {
         const r = await executeSell(
-          { client: publicClient(), curve: c, token: t, account: from, send: send(from), sponsored: evmSponsorshipEnabled() },
+          { client: publicClient(), curve: c, token: t, account: from, send: send(from), sponsored },
           tokensRaw,
           slippagePct
         );
@@ -365,7 +396,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
         refresh();
       }
     },
-    [requireCurveToken, requireWallet, venue, send, refresh]
+    [requireCurveToken, requireWallet, venue, send, refresh, sponsored]
   );
 
   return {

@@ -38,13 +38,25 @@
 //    (solanaWindowSigner.ts), pure so scripts/verify-wallet-bridge.ts can run it.
 //
 // The EVM path below is unchanged; it only runs when no Solana wallet is linked.
+//
+// ── AN ACTIVE LINKED WALLET (2026-12-11) ──
+// When the person has made a linked Phantom or Backpack their trading wallet
+// (lib/wallet/activeWallet.ts), its address joins `allowed`, and a
+// transaction whose fee payer is that address is signed in that wallet's own
+// extension (signSolanaWithLinkedWallet) instead of through Privy. Same bytes
+// in, same checks out (fee payer, unchanged message). Only trades are built
+// with it as payer (useSigma's trade calls, useSigmaDex). Everything else
+// still names the Sigma wallet as payer, so this signer keeps signing those
+// with Privy, and `.address` stays the Sigma wallet.
 
 import { useEffect } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import { usePrivyMounted, usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { findDisplayWallet } from "@/lib/privy/selectWallet";
+import { useActiveWallets } from "@/lib/wallet/activeWallet";
+import { signSolanaWithLinkedWallet } from "@/lib/wallet/externalWallets";
 import { publishWindowSigner } from "./useSigma";
-import { buildSolanaWindowSigner } from "./solanaWindowSigner";
+import { buildSolanaWindowSigner, routeSolanaSigning } from "./solanaWindowSigner";
 import { SOLANA_NETWORK } from "@/lib/solanaConfig";
 
 /** The Privy chain id for the app's Solana cluster. Privy's confirmation
@@ -56,6 +68,12 @@ const PRIVY_SOLANA_CHAIN =
 export function SigmaWalletBridge() {
   const mounted = usePrivyMounted();
   const { wallets, linkedWallets, signSolanaTransaction } = usePrivySnapshot();
+  const activeSolana = useActiveWallets().solana;
+  const linkedKind =
+    activeSolana && (activeSolana.kind === "phantom" || activeSolana.kind === "backpack")
+      ? activeSolana.kind
+      : null;
+  const linkedAddress = linkedKind ? activeSolana!.address : null;
 
   useEffect(() => {
     // t35u: VERSION-0 signing for the one-transaction launch (shared lookup
@@ -79,9 +97,17 @@ export function SigmaWalletBridge() {
       const allowed = new Set(
         linkedWallets.filter((w) => w.chainType === "solana").map((w) => w.address)
       );
+      if (linkedAddress) allowed.add(linkedAddress);
       publishWindowSigner(
-        buildSolanaWindowSigner(sigmaWallet.address, allowed, (args) =>
-          signSolanaTransaction({ ...args, chain: PRIVY_SOLANA_CHAIN })
+        buildSolanaWindowSigner(
+          sigmaWallet.address,
+          allowed,
+          routeSolanaSigning(
+            linkedKind && linkedAddress ? { address: linkedAddress } : null,
+            (args) => signSolanaTransaction({ ...args, chain: PRIVY_SOLANA_CHAIN }),
+            (args) =>
+              signSolanaWithLinkedWallet(linkedKind!, args.address, args.transaction, PRIVY_SOLANA_CHAIN)
+          )
         )
       );
       return () => {
@@ -122,7 +148,7 @@ export function SigmaWalletBridge() {
     return () => {
       publishWindowSigner(null);
     };
-  }, [mounted, wallets, linkedWallets, signSolanaTransaction]);
+  }, [mounted, wallets, linkedWallets, signSolanaTransaction, linkedKind, linkedAddress]);
 
   return null;
 }

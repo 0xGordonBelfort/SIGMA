@@ -12,9 +12,12 @@
 //
 // Linking is real: the wallet signs this account's challenge and the server
 // checks the signature before it records anything (lib/wallet/externalWallets).
-// What a linked wallet may then SIGN is the founder's call
-// (docs/external-wallets-2026-12-11.md). Until a flow is built for it, a linked
-// wallet is listed as Linked, never offered as a switch that changes nothing.
+// Switch makes a wallet the one TRADES are built for (lib/wallet/
+// activeWallet.ts), without touching the account: another of the account's
+// Privy wallets, or a linked Phantom, Backpack or MetaMask. A row is offered
+// as Switch only when that wallet can sign right now. What the active wallet
+// signs, and what stays on the Sigma wallet, is the founder's 2026-12-11
+// answer (docs/external-wallets-2026-12-11.md).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Wallet, X } from "lucide-react";
@@ -24,6 +27,13 @@ import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { shortenWalletAddress } from "@/lib/wallet/connectWallet";
+import {
+  resolveTradingSolana,
+  setActiveWallet,
+  useActiveWallets,
+  useTradingEvmAddress,
+  type ActiveWalletKind,
+} from "@/lib/wallet/activeWallet";
 import {
   EXTERNAL_WALLETS,
   WalletLinkError,
@@ -181,25 +191,93 @@ export function WalletConnectModal({
     return out;
   }, [server, chainTypes, solanaWallet.address, linkedWallets]);
 
-  // Which Sigma wallet is the one in use, per chain. An account can hold more
-  // than one Privy wallet on a chain (some do, from provisioning), and only
-  // the one the app signs with is Active: the Solana wallet useSigmaWallet()
-  // resolves (the same one SigmaWalletBridge publishes), and the embedded EVM
-  // wallet. With neither live yet, the primary row stands in.
+  // ── Switching (founder 2026-12-11: "switch among the Privy wallets that
+  // already exist. No creating extra Sigma wallets from the modal.") ──
+  // Active is the wallet TRADES are built for, resolved exactly as the trade
+  // hooks resolve it (lib/wallet/activeWallet.ts), so this label never
+  // disagrees with the wallet that signs. An account can hold more than one
+  // Privy wallet on a chain; with nothing live yet, the primary row stands in.
+  const picks = useActiveWallets();
+  const tradingEvm = useTradingEvmAddress();
+  const privySolana = useMemo(
+    () => new Set(linkedWallets.filter((w) => w.chainType === "solana").map((w) => w.address)),
+    [linkedWallets]
+  );
+  const privyEvm = useMemo(
+    () =>
+      new Set(
+        linkedWallets.filter((w) => w.chainType === "ethereum").map((w) => w.address.toLowerCase())
+      ),
+    [linkedWallets]
+  );
   const activeAddress = useMemo(() => {
     const primary = (chainType: WalletChainType) =>
       rows.find((r) => r.sigma && r.wallet.chainType === chainType && r.wallet.isPrimary)?.wallet.address ??
       rows.find((r) => r.sigma && r.wallet.chainType === chainType)?.wallet.address ??
       null;
     return {
-      solana: solanaWallet.address ?? primary("solana"),
-      ethereum: findEmbeddedWallet(linkedWallets, "ethereum")?.address ?? primary("ethereum"),
+      solana: resolveTradingSolana(picks.solana, solanaWallet.address, privySolana) ?? primary("solana"),
+      ethereum: tradingEvm.address ?? primary("ethereum"),
     } as Record<WalletChainType, string | null>;
-  }, [rows, solanaWallet.address, linkedWallets]);
+  }, [rows, picks.solana, solanaWallet.address, privySolana, tradingEvm.address]);
 
-  const isActive = (row: WalletRow) => {
-    const active = activeAddress[row.wallet.chainType];
-    return row.sigma && !!active && active.toLowerCase() === row.wallet.address.toLowerCase();
+  const same = (a: string | null | undefined, b: string | null | undefined) =>
+    !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+  const isActive = (row: WalletRow) => same(activeAddress[row.wallet.chainType], row.wallet.address);
+
+  // A pick of a LINKED wallet this account no longer lists is dropped once the
+  // list has loaded, so trades never stay pointed at a wallet the modal cannot
+  // show. A Privy pick needs no such check: resolveTradingSolana and
+  // useTradingEvmAddress already ignore one Privy does not list.
+  useEffect(() => {
+    if (server === null) return;
+    for (const chainType of ["solana", "ethereum"] as const) {
+      const pick = picks[chainType];
+      if (!pick || pick.kind === "sigma") continue;
+      const listed = server.some(
+        (w) => w.chainType === chainType && w.provider === "EXTERNAL" && same(w.address, pick.address)
+      );
+      if (!listed) setActiveWallet(chainType, null);
+    }
+  }, [server, picks]);
+
+  /** The app that would sign for a linked row: the one remembered for it, or
+   *  MetaMask for an EVM row (the only EVM wallet offered). A Solana row
+   *  linked on another device has no known app until it is connected here. */
+  const signerKind = (row: WalletRow): ActiveWalletKind | null => {
+    if (row.sigma) return "sigma";
+    if (row.kind === "phantom" || row.kind === "backpack" || row.kind === "metamask") return row.kind;
+    return row.wallet.chainType === "ethereum" ? "metamask" : null;
+  };
+
+  /** The account's default Sigma wallet per chain: what trading falls back to
+   *  when nothing is picked. */
+  const sigmaDefault = (chainType: WalletChainType) =>
+    chainType === "solana" ? solanaWallet.address : findEmbeddedWallet(linkedWallets, "ethereum")?.address;
+
+  /** Only a wallet that can sign may become active: a Privy wallet Privy
+   *  lists right now, or a linked wallet whose app is known. The default
+   *  Sigma wallet is always offered: choosing it only forgets the pick, so
+   *  the way back never depends on Privy having loaded. */
+  const canSwitch = (row: WalletRow) => {
+    if (row.sigma) {
+      if (same(row.wallet.address, sigmaDefault(row.wallet.chainType))) return true;
+      return row.wallet.chainType === "solana"
+        ? privySolana.has(row.wallet.address)
+        : privyEvm.has(row.wallet.address.toLowerCase());
+    }
+    return signerKind(row) !== null;
+  };
+
+  const switchTo = (row: WalletRow) => {
+    const kind = signerKind(row);
+    if (!kind) return;
+    const chainType = row.wallet.chainType;
+    // Back on the account's default Sigma wallet: forget the pick.
+    if (kind === "sigma" && same(row.wallet.address, sigmaDefault(chainType))) setActiveWallet(chainType, null);
+    else setActiveWallet(chainType, { address: row.wallet.address, kind });
+    setError(null);
   };
 
   const options = EXTERNAL_WALLETS.filter((w) => chainTypes.includes(w.chainType));
@@ -274,8 +352,17 @@ export function WalletConnectModal({
                     justLinked !== null &&
                     justLinked.address.toLowerCase() === row.wallet.address.toLowerCase();
                   const active = !pickable && isActive(row);
-                  const highlighted = active || fresh;
-                  const label = pickable ? "Use" : active ? "Active" : row.sigma ? "" : "Linked";
+                  const switchable = !pickable && !active && canSwitch(row);
+                  const highlighted = active || (fresh && !switchable);
+                  const label = pickable
+                    ? "Use"
+                    : active
+                      ? "Active"
+                      : switchable
+                        ? "Switch"
+                        : row.sigma
+                          ? ""
+                          : "Linked";
                   const body = (
                     <>
                       <div className="shrink-0">
@@ -302,12 +389,12 @@ export function WalletConnectModal({
                     (highlighted
                       ? "border-green-400/60 bg-green-400/5"
                       : "border-ink-700");
-                  return pickable ? (
+                  return pickable || switchable ? (
                     <button
                       key={row.key}
                       type="button"
                       disabled={busy !== null}
-                      onClick={() => onClose({ picked: row.wallet })}
+                      onClick={() => (pickable ? onClose({ picked: row.wallet }) : switchTo(row))}
                       className={cls + " hover:border-white hover:bg-ink-900/60 disabled:cursor-not-allowed disabled:opacity-50"}
                     >
                       {body}

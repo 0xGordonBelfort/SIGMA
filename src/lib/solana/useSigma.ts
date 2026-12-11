@@ -58,6 +58,7 @@ import {
 } from "@solana/spl-token";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { connectWalletForTrade } from "@/components/wallet/walletConnect";
+import { useTradingSolanaAddress } from "@/lib/wallet/activeWallet";
 // Zero Capital's "is the program here?" gate and its refusal copy — the
 // create names the program and derives three PDAs under it.
 import { isZerocapProgramConfigured } from "@/lib/zerocap/pda";
@@ -1004,11 +1005,20 @@ export interface UseSigmaApi {
    *  `configured` is true. Lets the UI render a "set these vars"
    *  helper without re-checking the program IDs itself. */
   missingEnvKeys: string[];
-  /** Connected wallet address (or null when not ready). */
+  /** The SIGMA wallet's address (or null when not ready): the creator of
+   *  every launch, and the payer of everything that is not a trade. */
   walletAddress: string | null;
-  /** Open the wallet connect flow. Surfaces Privy's import / connect
-   *  modal — callers (e.g. FairLaunchCreateForm) invoke this before
-   *  submit when ready is false. */
+  /** The wallet trades are built for and signed by: the one picked in the
+   *  wallet modal (another Privy wallet, or a linked Phantom / Backpack),
+   *  else the Sigma wallet. buy, sell, quoteBuy, claimPresale,
+   *  refundPresale and fetchContribution use it (lib/wallet/activeWallet.ts). */
+  tradeWalletAddress: string | null;
+  /** `ready`, for trading: the trading wallet is known and the Sigma wallet
+   *  is loaded (SigmaWalletBridge, which signs for both, needs it). */
+  tradeReady: boolean;
+  /** Open the wallet modal (walletConnect.ts). Rejects unless a signer is
+   *  published when it closes. Callers (e.g. FairLaunchCreateForm) invoke
+   *  this before submit when ready is false. */
   connect: () => Promise<void>;
 
   /** Sigma Presale creation — create_launch(PresaleFixed). The mint
@@ -1280,6 +1290,11 @@ export { describeBigRedBlocker } from "./programs";
 
 export function useSigma(): UseSigmaApi {
   const wallet = useSigmaWallet();
+  // TRADES (buy, sell, a presale's contribute / claim / refund) are built for
+  // the wallet picked in the wallet modal; everything else, launches first,
+  // stays on `wallet` (founder, 2026-12-11: "Perps and launches stay on the
+  // Sigma wallet"). See lib/wallet/activeWallet.ts.
+  const { address: tradeAddress } = useTradingSolanaAddress(wallet.address);
 
   // One connection per hook instance, memoized. RPC comes from the centralized
   // solanaConfig (devnet-defaulting, env-overridable). `confirmed` matches the
@@ -2103,8 +2118,8 @@ export function useSigma(): UseSigmaApi {
       opts: BuyOpts = {}
     ): Promise<SigmaTxResult> => {
       requireConfigured();
-      if (!wallet.address) throw new NoWalletError();
-      const user = new PublicKey(wallet.address);
+      if (!tradeAddress) throw new NoWalletError();
+      const user = new PublicKey(tradeAddress);
       let lamports = BigInt(Math.round(solIn * LAMPORTS_PER_SOL));
       // min_tokens_out = 0 is refused on chain for curve buys (MinTokensOutZero,
       // review 2026-11-01). A curve caller that names no floor gets a fresh
@@ -2156,7 +2171,7 @@ export function useSigma(): UseSigmaApi {
           }
           if (minTokensOut <= 0n) {
             minTokensOut = applySlippage(
-              quoteBuyTokensOut(market, lamports, feeBps, buyQuoteOpts(market, wallet.address)),
+              quoteBuyTokensOut(market, lamports, feeBps, buyQuoteOpts(market, tradeAddress)),
               getActivePreset().slippagePct
             );
           }
@@ -2261,13 +2276,13 @@ export function useSigma(): UseSigmaApi {
       }
       const signature = await sendInstructions(
         [...setupIxs, ix],
-        wallet.address,
+        tradeAddress,
         [],
         opts.execution
       );
       return { signature, mint: mint.toBase58() };
     },
-    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+    [tradeAddress, sendInstructions, ensureUserTokenAccount, connection]
   );
 
   const sell = useCallback(
@@ -2277,8 +2292,8 @@ export function useSigma(): UseSigmaApi {
       opts: SellOpts = {}
     ): Promise<SigmaTxResult> => {
       requireConfigured();
-      if (!wallet.address) throw new NoWalletError();
-      const user = new PublicKey(wallet.address);
+      if (!tradeAddress) throw new NoWalletError();
+      const user = new PublicKey(tradeAddress);
       const [treasury, marketCreator, referralWallet, split, creatorLeg] = await Promise.all([
         requireTreasury(connection),
         requireCreator(connection, mint),
@@ -2356,7 +2371,7 @@ export function useSigma(): UseSigmaApi {
       instructions.push(ix);
       const signature = await sendInstructions(
         instructions,
-        wallet.address,
+        tradeAddress,
         [],
         opts.execution
       );
@@ -2366,14 +2381,14 @@ export function useSigma(): UseSigmaApi {
         ...(paperHandsTax ? { paperHandsTax } : {}),
       };
     },
-    [wallet.address, sendInstructions, connection]
+    [tradeAddress, sendInstructions, connection]
   );
 
   const claimPresale = useCallback(
     async (mint: PublicKey): Promise<SigmaTxResult> => {
       requireConfigured();
-      if (!wallet.address) throw new NoWalletError();
-      const user = new PublicKey(wallet.address);
+      if (!tradeAddress) throw new NoWalletError();
+      const user = new PublicKey(tradeAddress);
       // Presale contributors paid SOL only — their token ATA usually
       // doesn't exist yet when they come to claim.
       const mintInfo = await readMintInfoOrLegacy(connection, mint);
@@ -2404,18 +2419,18 @@ export function useSigma(): UseSigmaApi {
       }
       const signature = await sendInstructions(
         [...setupIxs, ix],
-        wallet.address
+        tradeAddress
       );
       return { signature, mint: mint.toBase58() };
     },
-    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+    [tradeAddress, sendInstructions, ensureUserTokenAccount, connection]
   );
 
   const refundPresale = useCallback(
     async (mint: PublicKey): Promise<SigmaTxResult> => {
       requireConfigured();
-      if (!wallet.address) throw new NoWalletError();
-      const user = new PublicKey(wallet.address);
+      if (!tradeAddress) throw new NoWalletError();
+      const user = new PublicKey(tradeAddress);
       const [marketPda] = deriveSigmaMarket(mint);
       const [contributionPda] = deriveSigmaContribution(marketPda, user);
       let accts: (AccountInfo<Buffer> | null)[];
@@ -2441,10 +2456,10 @@ export function useSigma(): UseSigmaApi {
         });
       }
       const ix = buildRefundPresaleInstruction({ mint, user });
-      const signature = await sendInstructions([ix], wallet.address);
+      const signature = await sendInstructions([ix], tradeAddress);
       return { signature, mint: mint.toBase58() };
     },
-    [wallet.address, sendInstructions, connection]
+    [tradeAddress, sendInstructions, connection]
   );
 
   /* ── Fee vaults (review H-1/M-1) ─────────────────────────── */
@@ -3435,11 +3450,11 @@ export function useSigma(): UseSigmaApi {
 
   const fetchContribution = useCallback(
     async (mint: PublicKey): Promise<SigmaContributionSnapshot | null> => {
-      if (!wallet.address) return null;
+      if (!tradeAddress) return null;
       const [market] = deriveSigmaMarket(mint);
       const [contribution] = deriveSigmaContribution(
         market,
-        new PublicKey(wallet.address)
+        new PublicKey(tradeAddress)
       );
       const account = await connection.getAccountInfo(
         contribution,
@@ -3448,7 +3463,7 @@ export function useSigma(): UseSigmaApi {
       if (!account) return null;
       return decodeContributionAccount(account.data);
     },
-    [connection, wallet.address]
+    [connection, tradeAddress]
   );
 
   /** Market + fee read shared by both quotes. */
@@ -3480,9 +3495,9 @@ export function useSigma(): UseSigmaApi {
       const { market, feeBps } = await readQuoteInputs(mint);
       // Snipe fee by elapsed seconds, waived for the creator — the same fill
       // the program's buy settles (curve::quote_buy).
-      return quoteBuyTokensOut(market, lamports, feeBps, buyQuoteOpts(market, wallet.address));
+      return quoteBuyTokensOut(market, lamports, feeBps, buyQuoteOpts(market, tradeAddress));
     },
-    [readQuoteInputs, wallet.address]
+    [readQuoteInputs, tradeAddress]
   );
 
   const quoteSell = useCallback(
@@ -3532,6 +3547,10 @@ export function useSigma(): UseSigmaApi {
     configured,
     missingEnvKeys,
     walletAddress: wallet.address,
+    tradeWalletAddress: tradeAddress,
+    // The same readiness as the Sigma wallet's: even a linked wallet signs
+    // through SigmaWalletBridge, which needs the Sigma wallet loaded.
+    tradeReady: configured && wallet.ready && !!tradeAddress,
     // The wallet modal (Sigma wallet, and Phantom / Backpack / MetaMask to
     // link). This used to call Privy's importWallet() with no key, which
     // resolved as a stub before the SDK loaded and threw after, so Fast Buy

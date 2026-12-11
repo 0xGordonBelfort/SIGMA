@@ -22,6 +22,7 @@ import {
 } from "@solana/spl-token";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { connectWalletForTrade } from "@/components/wallet/walletConnect";
+import { useTradingSolanaAddress } from "@/lib/wallet/activeWallet";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import {
   NoWalletError,
@@ -261,6 +262,10 @@ export interface UseSigmaDexApi {
 
 export function useSigmaDex(): UseSigmaDexApi {
   const wallet = useSigmaWallet();
+  // Every DEX action (swaps and liquidity) is built for the wallet picked in
+  // the wallet modal, else the Sigma wallet (lib/wallet/activeWallet.ts;
+  // founder 2026-12-11: a linked wallet signs its own DEX trades).
+  const { address: tradeAddress } = useTradingSolanaAddress(wallet.address);
   const connection = useMemo(() => new Connection(SOLANA_RPC_URL, "confirmed"), []);
 
   const configured = isDexConfigured();
@@ -268,9 +273,9 @@ export function useSigmaDex(): UseSigmaDexApi {
 
   const requirePayer = useCallback((): string => {
     if (!configured) throw new NotConfiguredError(missingDexEnvKeys());
-    if (!wallet.address) throw new NoWalletError();
-    return wallet.address;
-  }, [configured, wallet.address]);
+    if (!tradeAddress) throw new NoWalletError();
+    return tradeAddress;
+  }, [configured, tradeAddress]);
 
   const fetchPool = useCallback(
     async (mint: PublicKey): Promise<DexPoolSnapshot | null> => {
@@ -685,7 +690,7 @@ export function useSigmaDex(): UseSigmaDexApi {
 
   const fetchLpBalance = useCallback(
     async (mint: PublicKey): Promise<bigint> => {
-      if (!wallet.address) return 0n;
+      if (!tradeAddress) return 0n;
       const [lpMint] = deriveDexLpMint(mint);
       // The LP mint lives under the POOL's token program (init_pool creates
       // it there), so its ATA address follows the launch mint's owner.
@@ -693,7 +698,7 @@ export function useSigmaDex(): UseSigmaDexApi {
       if (!mintInfo) return 0n; // no such mint → no pool → no position
       const userLp = getAssociatedTokenAddressSync(
         lpMint,
-        new PublicKey(wallet.address),
+        new PublicKey(tradeAddress),
         false,
         mintInfo.tokenProgram
       );
@@ -704,14 +709,16 @@ export function useSigmaDex(): UseSigmaDexApi {
         return 0n; // LP ATA doesn't exist → no position
       }
     },
-    [connection, wallet.address]
+    [connection, tradeAddress]
   );
 
   return {
-    ready: configured && wallet.ready && !!wallet.address,
+    // Same readiness as before: the bridge that signs for the trading wallet
+    // needs the Sigma wallet loaded.
+    ready: configured && wallet.ready && !!tradeAddress,
     configured,
     missingEnvKeys,
-    walletAddress: wallet.address,
+    walletAddress: tradeAddress,
     // Same wallet modal as useSigma's connect; rejects unless a signer is
     // published when it closes (see connectWalletForTrade).
     connect: () => connectWalletForTrade(() => readWindowSigner() !== null),

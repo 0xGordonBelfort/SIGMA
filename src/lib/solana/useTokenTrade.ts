@@ -163,10 +163,13 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
     isAmm,
     // Config/readiness differ per venue (different program-id env keys).
     configured: isAmm ? dex.configured : sigma.configured,
-    ready: isAmm ? dex.ready : sigma.ready,
+    // TRADE readiness and the TRADING wallet (lib/wallet/activeWallet.ts): the
+    // one picked in the wallet modal, else the Sigma wallet. Same wallet on
+    // both venues; sigma.walletAddress stays the launch creator, which a
+    // trade panel never needs.
+    ready: isAmm ? dex.ready : sigma.tradeReady,
     missingEnvKeys: isAmm ? dex.missingEnvKeys : sigma.missingEnvKeys,
-    // The wallet is shared across both venues.
-    walletAddress: sigma.walletAddress,
+    walletAddress: sigma.tradeWalletAddress,
     connect: sigma.connect,
     buy,
     sell,

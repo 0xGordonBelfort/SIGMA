@@ -316,6 +316,155 @@ async function connectMetaMask(): Promise<Connected> {
   };
 }
 
+/* ───────────────────────────── signing trades with an active linked wallet ───────────────────────────── */
+// Only for the flows the founder moved to a linked wallet (lib/wallet/
+// activeWallet.ts): its own Solana launchpad / DEX trades and EVM token
+// trades. Each call re-checks that the extension is on the SAME account the
+// person picked; a wallet switched to another account in its own app is
+// refused rather than asked to sign for a payer it is not.
+
+type StandardSignTransactionFeature = {
+  signTransaction: (
+    ...inputs: { account: StandardAccount; transaction: Uint8Array; chain?: string }[]
+  ) => Promise<readonly { signedTransaction: Uint8Array }[]>;
+};
+
+/**
+ * Sign serialized Solana transaction bytes (legacy or v0) as `address` with a
+ * linked Phantom or Backpack. Bytes in, signed bytes out, like Privy's
+ * signSolanaTransaction, so SigmaWalletBridge's checks (fee payer, unchanged
+ * message) apply to both alike.
+ */
+export async function signSolanaWithLinkedWallet(
+  kind: "phantom" | "backpack",
+  address: string,
+  transaction: Uint8Array,
+  chain: string
+): Promise<Uint8Array> {
+  const name = walletMeta(kind).name;
+  const std = standardWalletFor(kind);
+  const feature = std?.features["solana:signTransaction"] as StandardSignTransactionFeature | undefined;
+  if (!std || !feature) {
+    throw new WalletLinkError(
+      `${name} isn't available in this browser. Switch back to your Sigma wallet, or open Sigma where ${name} is installed.`,
+      "NOT_INSTALLED"
+    );
+  }
+  const connect = std.features["standard:connect"] as StandardConnectFeature;
+  let account = std.accounts.find((a) => a.address === address);
+  if (!account) {
+    try {
+      // A wallet that trusts this site reconnects without a prompt.
+      await connect.connect({ silent: true });
+    } catch {
+      /* fall through to the prompt */
+    }
+    account = std.accounts.find((a) => a.address === address);
+  }
+  if (!account) {
+    try {
+      const { accounts } = await connect.connect();
+      account = accounts.find((a) => a.address === address);
+    } catch (e) {
+      if (isUserRejection(e)) throw new WalletLinkError(`Cancelled in ${name}.`, "REJECTED");
+      throw e;
+    }
+  }
+  if (!account) {
+    throw new WalletLinkError(
+      `${name} is on a different account. Switch ${name} to ${address.slice(0, 4)}…${address.slice(-4)}, or switch back to your Sigma wallet.`,
+      "WRONG_ACCOUNT"
+    );
+  }
+  try {
+    const [out] = await feature.signTransaction({ account, transaction, chain });
+    if (!out?.signedTransaction) throw new WalletLinkError(`${name} returned no signature.`, "NO_SIGNATURE");
+    return out.signedTransaction;
+  } catch (e) {
+    if (e instanceof WalletLinkError) throw e;
+    if (isUserRejection(e)) throw new WalletLinkError(`Cancelled in ${name}.`, "REJECTED");
+    throw e;
+  }
+}
+
+/** What MetaMask needs to add a chain it does not know (Robinhood Chain). */
+export type EvmChainParams = {
+  id: number;
+  name: string;
+  nativeCurrency: { name: string; symbol: string; decimals: number };
+  rpcUrl: string;
+  explorerUrl?: string;
+};
+
+/**
+ * Send an EVM transaction from a linked MetaMask as `from`, on `chain`,
+ * switching (or adding) the chain first. The person pays their own gas: no
+ * sponsorship reaches a wallet Sigma does not hold.
+ */
+export async function sendEvmWithLinkedWallet(
+  from: string,
+  chain: EvmChainParams,
+  tx: { to: string; data: string; value: bigint; gas?: bigint }
+): Promise<`0x${string}`> {
+  const provider = metaMaskProvider();
+  if (!provider) {
+    throw new WalletLinkError(
+      "MetaMask isn't available in this browser. Switch back to your Sigma wallet, or open Sigma where MetaMask is installed.",
+      "NOT_INSTALLED"
+    );
+  }
+  const call = async <T,>(method: string, params?: unknown[]): Promise<T> => {
+    try {
+      return (await provider.request({ method, params })) as T;
+    } catch (e) {
+      if (isUserRejection(e)) throw new WalletLinkError("Cancelled in MetaMask.", "REJECTED");
+      throw e;
+    }
+  };
+  const accounts = await call<string[]>("eth_requestAccounts");
+  if (!accounts?.some((a) => a.toLowerCase() === from.toLowerCase())) {
+    throw new WalletLinkError(
+      `MetaMask is on a different account. Switch MetaMask to ${from.slice(0, 6)}…${from.slice(-4)}, or switch back to your Sigma wallet.`,
+      "WRONG_ACCOUNT"
+    );
+  }
+  const chainHex = `0x${chain.id.toString(16)}`;
+  const current = String(await call<string>("eth_chainId")).toLowerCase();
+  if (current !== chainHex) {
+    try {
+      await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: chainHex }] });
+    } catch (e) {
+      if (isUserRejection(e)) throw new WalletLinkError("Cancelled in MetaMask.", "REJECTED");
+      const code = (e as { code?: unknown } | null)?.code;
+      if (code !== 4902 && !/unrecognized|unknown chain|not added/i.test(String((e as Error)?.message ?? ""))) {
+        throw e;
+      }
+      await call("wallet_addEthereumChain", [
+        {
+          chainId: chainHex,
+          chainName: chain.name,
+          nativeCurrency: chain.nativeCurrency,
+          rpcUrls: [chain.rpcUrl],
+          ...(chain.explorerUrl ? { blockExplorerUrls: [chain.explorerUrl] } : {}),
+        },
+      ]);
+    }
+  }
+  const hash = await call<string>("eth_sendTransaction", [
+    {
+      from,
+      to: tx.to,
+      data: tx.data,
+      value: `0x${tx.value.toString(16)}`,
+      ...(tx.gas !== undefined ? { gas: `0x${tx.gas.toString(16)}` } : {}),
+    },
+  ]);
+  if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) {
+    throw new WalletLinkError("MetaMask returned no transaction hash.", "NO_HASH");
+  }
+  return hash as `0x${string}`;
+}
+
 /* ───────────────────────────── the server round trip ───────────────────────────── */
 
 export type LinkedWallet = {

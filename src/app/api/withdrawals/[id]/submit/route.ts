@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { Connection, VersionedTransaction } from "@solana/web3.js";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { LEDGER_WALLET_WHERE } from "@/lib/wallets/custody";
 import { releaseWithdrawal } from "@/lib/execution/withdrawalSettlement";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
@@ -185,8 +186,11 @@ export async function POST(
   // (4c) The signer must be a wallet WE know belongs to this user. Without
   // this, a caller could submit a validly-signed transaction from someone
   // else's wallet and have it settle against their own ledger balance.
+  // LEDGER_WALLET_WHERE: a ledger withdrawal is signed by a ledger wallet,
+  // never one linked from outside (src/lib/wallets/custody.ts).
   const owned = await prisma.wallet.findFirst({
     where: {
+      ...LEDGER_WALLET_WHERE,
       userId: user.id,
       caip2: w.caip2,
       address: { in: signerKeys.map((k) => k.toBase58()) },

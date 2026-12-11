@@ -50,7 +50,8 @@ import { CreatorBadges } from "@/components/launchpad/TerminalTokenRow";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { getActiveWallets, useTradingSolanaWallet } from "@/lib/wallet/activeWallet";
+import { openWalletConnect } from "@/components/wallet/walletConnect";
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
 import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
@@ -3100,9 +3101,11 @@ export function TradePanel({
   // (same surface LaunchpadPageLayout's Gauge button opens; the saved
   // config rides every Sigma on-chain tx via a ComputeBudget ix).
   const [feeModalOpen, setFeeModalOpen] = useState(false);
-  // Real embedded-wallet balance (Privy) — the provider is mounted app-wide, so
-  // this is safe on the preview; it returns null while loading / when signed out.
-  const wallet = useSigmaWallet();
+  // The TRADING wallet's balance and position (Privy or a linked wallet the
+  // person picked in the wallet modal; lib/wallet/activeWallet.ts), so the
+  // figures beside Buy belong to the wallet that signs. The provider is
+  // mounted app-wide; null while loading / when signed out.
+  const wallet = useTradingSolanaWallet();
   // Signed-out vs still-provisioning, for the walletless Buy CTA below.
   const session = useSigmaSessionWallet();
   const TOKEN = useTv2Display();
@@ -3499,7 +3502,12 @@ export function TradePanel({
       return;
     }
     if (side === "buy" && !hasSol) {
-      openFundingSheet();
+      // The funding sheet deposits into the SIGMA wallet. When another wallet
+      // is the one trading (lib/wallet/activeWallet.ts), that would not fund
+      // the wallet that pays, so show the wallet modal instead: switch back,
+      // or add SOL to that wallet in its own app.
+      if (getActiveWallets().solana) void openWalletConnect();
+      else openFundingSheet();
       return;
     }
     if (!trade.ready) {

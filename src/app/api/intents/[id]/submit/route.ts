@@ -8,6 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { abandonIntent, lockExists } from "@/lib/execution/settlement";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 import { chainForCaip2 } from "@/lib/wallets/chains";
+import { LEDGER_WALLET_WHERE } from "@/lib/wallets/custody";
 
 // POST /api/intents/[id]/submit — BROADCAST ONLY. This route never signs.
 //
@@ -297,9 +298,12 @@ export async function POST(
   // (4c) The signer must be a wallet WE know belongs to this user. Without
   // this a caller could submit a validly-signed transaction from someone
   // else's wallet and have it settle against their own ledger balance.
+  // LEDGER_WALLET_WHERE: this intent spends the USD ledger, so its signer is a
+  // ledger wallet, never one linked from outside (src/lib/wallets/custody.ts).
   const signerAddresses = signerKeys.map((k) => k.toBase58());
   const owned = await prisma.wallet.findFirst({
     where: {
+      ...LEDGER_WALLET_WHERE,
       userId: user.id,
       caip2: intent.sellCaip2,
       address: { in: signerAddresses },

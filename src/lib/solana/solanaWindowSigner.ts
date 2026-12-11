@@ -24,6 +24,22 @@ export interface SolanaWindowSigner {
   signVersionedTransaction: (tx: VersionedTransaction) => Promise<VersionedTransaction>;
 }
 
+/**
+ * Route each signature to the wallet that holds the key: the linked wallet
+ * the person made active (Phantom or Backpack, signed in its own extension)
+ * when the transaction's payer is that wallet, Privy for every other address.
+ * buildSolanaWindowSigner has already refused any payer outside `allowed`, so
+ * this only chooses between two signers that are both the user's.
+ */
+export function routeSolanaSigning(
+  linked: { address: string } | null,
+  privySign: SignSolanaBytes,
+  linkedSign: SignSolanaBytes
+): SignSolanaBytes {
+  return (args) =>
+    linked && args.address === linked.address ? linkedSign(args) : privySign(args);
+}
+
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
