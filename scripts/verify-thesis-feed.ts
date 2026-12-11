@@ -51,6 +51,8 @@ import {
   deadlineFor,
   directionForStance,
   seedProblem,
+  STOCK_EXIT_MIN_DISTANCE,
+  stockExitProblem,
   fmtLevelUsd,
   levelBandProblem,
   levelProblem,
@@ -64,6 +66,7 @@ import {
 } from "../src/lib/thesis/exitCondition";
 import { stockTokenFor } from "../src/lib/stocks/spotEquities";
 import { exitFromPrefill, sanitizeTradePrefill, THESIS_PROMPT_EVENT } from "../src/lib/thesis/prefill";
+import { inStockSession, NYSE_CALENDAR_LAST_DAY, sessionMinutes } from "../src/lib/thesis/stockSession";
 import { stanceWord } from "../src/lib/thesis/math";
 
 const ROOT = join(__dirname, "..");
@@ -195,7 +198,10 @@ section("§B  POST /api/theses");
   );
   check(
     "the condition is checked against the server's own asset: its subject key and chain, its Entry as the current price",
-    /checkExitCondition\(\{\s*input: body\.market,\s*stance: body\.stance,\s*source: thesisMarketSource\(\{ assetClass: asset\.assetClass, key, chain: asset\.chain, ticker: asset\.ticker \}\),\s*nowMs: Date\.now\(\),\s*priceUsd: entryUsd,\s*\}\)/.test(r)
+    /const source = thesisMarketSource\(\{ assetClass: asset\.assetClass, key, chain: asset\.chain, ticker: asset\.ticker \}\);/.test(r) &&
+      /source\.ok && source\.source\.category === "STOCK" \? await lastStockRoundUsd\(source\.source\.ref\) : null;/.test(r) &&
+      /checkExitCondition\(\{\s*input: body\.market,\s*stance: body\.stance,\s*source,\s*nowMs: Date\.now\(\),\s*priceUsd: entryUsd \?\? lastRoundUsd,\s*lastRoundUsd,\s*\}\)/.test(r) &&
+      /if \(code === "STOCK_PRICE_UNAVAILABLE"\) return 503;/.test(r)
   );
   check(
     "…and a refusal answers its own code and sentence before anything is written",
@@ -361,7 +367,8 @@ section("§F  Create Thesis");
       /type="datetime-local"/.test(m) &&
       /min=\{customMin\}/.test(m) &&
       /max=\{customMax\}/.test(m) &&
-      /THESIS_MARKET_WINDOW\[priced\?\.category \?\? "MAJOR"\]/.test(m)
+      /THESIS_MARKET_WINDOW\[priced\?\.category \?\? "MAJOR"\]/.test(m) &&
+      /deadlineFor\(expiryValue, clock, priced\?\.category\)/.test(m)
   );
   check("the button becomes Create Market Thesis", /\{marketOn \? "Create Market Thesis" : "Post Thesis"\}/.test(m));
   check(
@@ -473,6 +480,11 @@ section("§I  Pure helpers");
 section("§K  The exit condition: what the oracle checks (founder 2026-12-11)");
 {
   check(
+    "the floors per price source (the resolution spec's decisions 4 and 5): majors 5 minutes, Sigma pool tokens 1 hour, stocks 24 hours; thirty days for all",
+    THESIS_MARKET_WINDOW.MAJOR.minSec === 300 && THESIS_MARKET_WINDOW.SIGMA.minSec === 3_600 && THESIS_MARKET_WINDOW.STOCK.minSec === 86_400 &&
+      (["MAJOR", "SIGMA", "STOCK"] as const).every((c) => THESIS_MARKET_WINDOW[c].maxSec === 30 * 86_400) && STOCK_EXIT_MIN_DISTANCE === 0.005
+  );
+  check(
     "one window config, per category, every window inside D1's five minutes to thirty days",
     (["MAJOR", "SIGMA", "STOCK"] as const).every(
       (c) => THESIS_MARKET_WINDOW[c].minSec >= 300 && THESIS_MARKET_WINDOW[c].maxSec <= 30 * 86_400 && THESIS_MARKET_WINDOW[c].minSec < THESIS_MARKET_WINDOW[c].maxSec
@@ -553,6 +565,40 @@ section("§K  The exit condition: what the oracle checks (founder 2026-12-11)");
       fmtLevelUsd("105000.5") === "$105,000.50" && fmtLevelUsd("1234567") === "$1,234,567"
   );
 
+  const t0 = Date.UTC(2026, 11, 11, 15, 0, 30); // Fri 10:00:30 New York
+  const t1 = Date.UTC(2026, 11, 10, 15, 0, 30); // Thu 10:00:30 New York
+  check(
+    "a floor is met on the minute grid: the 24h preset meets a 24-hour floor; a Sigma market shorter than an hour is refused, a major's 5 minutes is not",
+    windowProblem(deadlineFor({ preset: "24h" }, t1, "STOCK")!, t1, "STOCK") === null && deadlineFor({ preset: "24h" }, t1, "STOCK") === Date.UTC(2026, 11, 11, 15, 0) &&
+      windowProblem(t0 + 30 * 60_000, t0, "SIGMA") === "DEADLINE_TOO_SOON" && windowProblem(t0 + 61 * 60_000, t0, "SIGMA") === null &&
+      windowProblem(t0 + 5 * 60_000, t0, "MAJOR") === null && windowProblem(t0 + 23 * 3_600_000, t0, "STOCK") === "DEADLINE_TOO_SOON"
+  );
+  const friEve = Date.UTC(2026, 11, 12, 1, 30); // Fri 2026-12-11 20:30 New York
+  check(
+    "a stock preset lands inside the US session: the next open's 09:45 New York, past a half day's 13:00 close and Christmas, or back to the last session minute when the next would pass thirty days",
+    deadlineFor({ preset: "24h" }, friEve, "STOCK") === Date.UTC(2026, 11, 14, 14, 45) &&
+      deadlineFor({ preset: "24h" }, Date.UTC(2026, 11, 23, 15, 0), "STOCK") === Date.UTC(2026, 11, 24, 15, 0) &&
+      deadlineFor({ preset: "24h" }, Date.UTC(2026, 11, 23, 19, 0), "STOCK") === Date.UTC(2026, 11, 28, 14, 45) &&
+      deadlineFor({ preset: "30d" }, friEve, "STOCK") === Date.UTC(2027, 0, 8, 20, 59) &&
+      deadlineFor({ preset: "24h" }, friEve, "MAJOR") === Date.UTC(2026, 11, 13, 1, 30)
+  );
+  check(
+    "the session: 15 minutes after the open to the close, New York time, weekdays off NYSE's holidays, 13:00 on its half days, daylight saving by the zone; a custom stock time outside it is refused; past the calendar's last day, refused",
+    inStockSession(Date.UTC(2026, 11, 14, 14, 44)) === false && inStockSession(Date.UTC(2026, 11, 14, 14, 45)) &&
+      inStockSession(Date.UTC(2026, 11, 14, 20, 59)) && inStockSession(Date.UTC(2026, 11, 14, 21, 0)) === false &&
+      inStockSession(Date.UTC(2027, 2, 15, 13, 45)) && inStockSession(Date.UTC(2027, 2, 15, 13, 44)) === false &&
+      sessionMinutes("2026-12-25") === null && sessionMinutes("2026-12-24")?.end === 13 * 60 && sessionMinutes("2026-12-26") === null &&
+      sessionMinutes("2027-01-01") === null && sessionMinutes("2027-01-04")?.start === 9 * 60 + 45 && sessionMinutes("2028-01-03") === null &&
+      NYSE_CALENDAR_LAST_DAY === "2027-12-31" &&
+      windowProblem(Date.UTC(2026, 11, 19, 15, 0), t0, "STOCK") === "DEADLINE_OUTSIDE_SESSION" &&
+      windowProblem(Date.UTC(2026, 11, 14, 15, 0), t0, "STOCK") === null
+  );
+  check(
+    "a stock exit price sits at least 0.5% from the feed's last round, and no round is no stock market",
+    stockExitProblem("200", 199.5) === "EXIT_TOO_CLOSE" && stockExitProblem("201", 200) === null && stockExitProblem("199", 200) === null &&
+      stockExitProblem("199.5", 200) === "EXIT_TOO_CLOSE" && stockExitProblem("201", null) === "STOCK_PRICE_UNAVAILABLE"
+  );
+
   const input = (o: Partial<ThesisMarketInput> = {}): ThesisMarketInput => ({
     exitUsd: "105000",
     expiry: { preset: "7d" },
@@ -607,6 +653,22 @@ section("§K  The exit condition: what the oracle checks (founder 2026-12-11)");
     priceUsd: 0.0000056,
   });
   check("a Sigma token's exit price keeps its twelve decimals", grain.ok && grain.condition.level === "0.000005612345" && grain.condition.source.category === "SIGMA");
+  const nvdaRun = (exitUsd: string, lastRoundUsd: number | null, expiry: ThesisMarketInput["expiry"] = { preset: "7d" }) =>
+    checkExitCondition({
+      input: input({ exitUsd, expiry, source: { category: "STOCK", ref: "ethereum:0x2c47b8cd75c818969b398911b70c633e280552d4" } }),
+      stance: "LONG",
+      source: nvdax,
+      nowMs: friEve,
+      priceUsd: lastRoundUsd,
+      lastRoundUsd,
+    });
+  const nvdaOk = nvdaRun("200", 180);
+  check(
+    "a stock market: the feed's last round is required and the exit price 0.5% away from it; its preset deadline lands in the session; a custom time outside it is refused",
+    code(nvdaRun("200", null)) === "STOCK_PRICE_UNAVAILABLE" && code(nvdaRun("180.5", 180)) === "EXIT_TOO_CLOSE" &&
+      nvdaOk.ok && nvdaOk.condition.deadlineMs === Date.UTC(2026, 11, 21, 14, 45) &&
+      code(nvdaRun("200", 180, { at: new Date(Date.UTC(2026, 11, 20, 18, 0)).toISOString() })) === "DEADLINE_OUTSIDE_SESSION"
+  );
   check(
     "the side's words: Long / Short with leverage, Bullish / Bearish without",
     stanceWord("LONG", true) === "Long" && stanceWord("SHORT", true) === "Short" && stanceWord("LONG", false) === "Bullish" && stanceWord("SHORT", false) === "Bearish"
@@ -740,7 +802,8 @@ section("§M  The post-trade prompt (founder 2026-12-11): one entry point, route
     /const PROMPT_MS = 6_000;/.test(host) &&
       /window\.addEventListener\(THESIS_PROMPT_EVENT, onPrompt\)/.test(host) &&
       /sanitizeTradePrefill\(/.test(host) &&
-      /fixed inset-x-3 top-3 z-\[305\]/.test(host) &&
+      /fixed inset-x-3 top-3 z-\[295\]/.test(host) &&
+      /pointer-events-none fixed inset-0 z-\[300\]/.test(read("src/components/rewards/DiamondRewards.tsx")) &&
       /sm:right-4 sm:top-\[72px\]/.test(host) &&
       /if \(!held\.current\) dismiss\(\);/.test(host) &&
       /<CreateThesisModal fill=\{null\} prefill=\{modal\.prefill\} onClose=/.test(host) &&
@@ -772,6 +835,14 @@ section("§M  The post-trade prompt (founder 2026-12-11): one entry point, route
       /if \(final\?\.phase === "filled"\) \{\s*announceFill\(\);\s*promptStockThesis\(stock, intentId, amountUsd\);/.test(stock) &&
       (stock.match(/watchLate\(intentId, stock\.symbol, opts\?\.onLate, \(\) => promptStockThesis\(stock, intentId, amountUsd\)\);/g) ?? []).length === 2 &&
       /if \(late\.phase === "filled"\) onFilled\?\.\(\);/.test(stock)
+  );
+  const sr = read("src/lib/thesis/stockRound.ts");
+  check(
+    "a stock market's last round is read on the server, only from a feed in the Max AI table, by a keyless eth_call",
+    /import "server-only"/.test(raw("src/lib/thesis/stockRound.ts")) &&
+      /const feed = FEEDS\.find\(\(f\) => f\.address\.toLowerCase\(\) === address\);/.test(sr) &&
+      /if \(!feed\) return null;/.test(sr) &&
+      /method: "eth_call", params: \[\{ to: feed\.address, data: SEL_LATEST \}, "latest"\]/.test(sr)
   );
   const te = read("src/lib/thesis/tradeEntry.ts");
   const tr = read("src/app/api/theses/trade/route.ts");

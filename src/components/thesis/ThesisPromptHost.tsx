@@ -24,6 +24,13 @@
 // Mounted once in the shell (LeftSidebar, which is inside the shell's
 // providers, so a post's diamond burst plays). Its cards and the modal are
 // portalled to <body>, so the rail being hidden on a phone hides nothing.
+//
+// The card is z-[295]: under the diamond rewards layer (z-[300], pointer-
+// events-none), so a fill's burst, which rises into this corner of the Perps
+// page, plays over the card while the card stays clickable; above the
+// trading modal (z-[200]) and the dock; under Create Thesis (z-[310]). The
+// founder, 2026-12-07: the prompt fires "independent of the diamond
+// animation".
 
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -270,7 +277,7 @@ export function ThesisPromptHost() {
             role="status"
             aria-live="polite"
             className={cn(
-              "fixed inset-x-3 top-3 z-[305] font-sans text-white antialiased sm:inset-x-auto sm:right-4 sm:top-[72px] sm:w-[440px]",
+              "fixed inset-x-3 top-3 z-[295] font-sans text-white antialiased sm:inset-x-auto sm:right-4 sm:top-[72px] sm:w-[440px]",
               "transition-[transform,opacity] duration-300 ease-out",
               entered && !leaving
                 ? "translate-x-0 translate-y-0 opacity-100"

@@ -42,6 +42,7 @@
 // one of the two should import the other's tables; the thesis gate pins these
 // rows until then.
 
+import { inStockSession, nextStockSessionMinute, prevStockSessionMinute } from "./stockSession";
 import type { ThesisAssetClass, ThesisStance } from "./types";
 
 export type ThesisMarketCategory = "MAJOR" | "SIGMA" | "STOCK";
@@ -53,19 +54,32 @@ const MINUTE_MS = 60_000;
 const DAY_SEC = 86_400;
 
 /**
- * How long a market may run, from creation to its deadline (D1: five minutes
- * to thirty days). Per category because stocks will get a stricter minimum
- * from the EVM stock escrow spec: their Chainlink feeds update on a 0.5% move
- * or every 24 hours, during US-equity hours only, so a short window can
- * settle on a print that missed a real crossing. Raising STOCK.minSec here is
- * the whole change: the presets, the custom picker's range and the server's
- * check all read this table.
+ * How long a market may run, from creation to its deadline. D1 sets five
+ * minutes to thirty days; the thesis resolution spec narrows the floor per
+ * price source (its decisions 4 and 5: defaults the founder has not
+ * confirmed yet, so if he overrides one, this table is the whole change: the
+ * presets, the custom picker's range and the server's check all read it):
+ *
+ *   MAJOR  5 minutes. Pyth prints every few hundred milliseconds.
+ *   SIGMA  1 hour. A spot read of pool reserves can be sandwiched; the spec's
+ *          evidence is an average over a window, and no pool-priced market is
+ *          shorter than about an hour.
+ *   STOCK  24 hours. The Chainlink Data Feeds write on a 0.5% move or every
+ *          24 hours, so a shorter window can pass with no new round at all
+ *          (shorter ones need Chainlink Data Streams). A stock deadline also
+ *          falls inside the US session (./stockSession.ts), and its exit price
+ *          sits at least STOCK_EXIT_MIN_DISTANCE from the last round.
  */
 export const THESIS_MARKET_WINDOW: Readonly<Record<ThesisMarketCategory, { minSec: number; maxSec: number }>> = {
   MAJOR: { minSec: 5 * 60, maxSec: 30 * DAY_SEC },
-  SIGMA: { minSec: 5 * 60, maxSec: 30 * DAY_SEC },
-  STOCK: { minSec: 5 * 60, maxSec: 30 * DAY_SEC },
+  SIGMA: { minSec: 60 * 60, maxSec: 30 * DAY_SEC },
+  STOCK: { minSec: DAY_SEC, maxSec: 30 * DAY_SEC },
 };
+
+/** A stock market's exit price is at least this far from the feed's last
+ *  round, either way (0.5%, the feeds' deviation threshold): a closer one can
+ *  settle on a print that missed a real crossing. */
+export const STOCK_EXIT_MIN_DISTANCE = 0.005;
 
 /** The expiry presets the boards draw (24 hours, 7 days, 30 days). A custom
  *  date and time is the fourth choice. */
@@ -239,39 +253,66 @@ export function levelBandProblem(level: string, priceUsd: number | null): "LEVEL
   return ratio > LEVEL_PRICE_BAND || ratio < 1 / LEVEL_PRICE_BAND ? "LEVEL_FAR_FROM_PRICE" : null;
 }
 
-/** The deadline an expiry names, floored to the whole minute (the headline
- *  prints minutes, so the stored time is exactly the one it shows). Null when
- *  it names none. */
-export function deadlineFor(expiry: ThesisExpiry, nowMs: number): number | null {
+const floorMinute = (ms: number) => Math.floor(ms / MINUTE_MS) * MINUTE_MS;
+
+/**
+ * The deadline an expiry names, on the whole minute (the headline prints
+ * minutes, so the stored time is exactly the one it shows). Null when it
+ * names none. A preset is dated from `nowMs`; for a STOCK it then moves to
+ * the first minute of the US session at or after that moment, or, when that
+ * would pass the window's end, the last session minute before it. A custom
+ * time is taken as given (windowProblem says when it is outside the session).
+ */
+export function deadlineFor(expiry: ThesisExpiry, nowMs: number, category?: ThesisMarketCategory): number | null {
   let at: number;
   if ("preset" in expiry) {
     const p = THESIS_EXPIRY_PRESETS.find((x) => x.key === expiry.preset);
     if (!p) return null;
-    at = nowMs + p.sec * 1000;
-  } else {
-    if (typeof expiry.at !== "string" || expiry.at.length > 40) return null;
-    at = Date.parse(expiry.at);
+    at = floorMinute(nowMs + p.sec * 1000);
+    if (category === "STOCK") {
+      const end = nowMs + THESIS_MARKET_WINDOW.STOCK.maxSec * 1000;
+      const next = nextStockSessionMinute(at);
+      return next != null && next <= end ? next : prevStockSessionMinute(Math.min(at, end));
+    }
+    return at;
   }
-  if (!Number.isFinite(at)) return null;
-  return Math.floor(at / MINUTE_MS) * MINUTE_MS;
+  if (typeof expiry.at !== "string" || expiry.at.length > 40) return null;
+  at = Date.parse(expiry.at);
+  return Number.isFinite(at) ? floorMinute(at) : null;
 }
 
-export type WindowProblem = "DEADLINE_TOO_SOON" | "DEADLINE_TOO_FAR";
+export type WindowProblem = "DEADLINE_TOO_SOON" | "DEADLINE_TOO_FAR" | "DEADLINE_OUTSIDE_SESSION";
 
-/** Why a deadline is outside its category's window, or null. */
+/**
+ * Why a deadline is outside its category's window, or null. The window is
+ * measured on the minute grid deadlines live on: a deadline meets the floor
+ * when it is no earlier than the floor's own minute, so the 24h preset meets
+ * a 24-hour floor. A stock deadline must also fall inside the US session.
+ */
 export function windowProblem(deadlineMs: number, nowMs: number, category: ThesisMarketCategory): WindowProblem | null {
   const w = THESIS_MARKET_WINDOW[category];
-  const sec = (deadlineMs - nowMs) / 1000;
-  if (sec < w.minSec) return "DEADLINE_TOO_SOON";
-  if (sec > w.maxSec) return "DEADLINE_TOO_FAR";
+  if (deadlineMs < floorMinute(nowMs + w.minSec * 1000)) return "DEADLINE_TOO_SOON";
+  if (deadlineMs > nowMs + w.maxSec * 1000) return "DEADLINE_TOO_FAR";
+  if (category === "STOCK" && !inStockSession(deadlineMs)) return "DEADLINE_OUTSIDE_SESSION";
   return null;
 }
 
-/** The presets a category's window allows, at this moment. */
+/** The presets a category's window allows: 24h, 7d and 30d in every
+ *  category today; a preset shorter than a raised floor drops out. */
 export function presetsFor(category: ThesisMarketCategory): readonly (typeof THESIS_EXPIRY_PRESETS)[number][] {
   const w = THESIS_MARKET_WINDOW[category];
-  // A preset is floored to the minute, so it may land up to 59 s short.
-  return THESIS_EXPIRY_PRESETS.filter((p) => p.sec - 60 >= w.minSec && p.sec <= w.maxSec);
+  return THESIS_EXPIRY_PRESETS.filter((p) => p.sec >= w.minSec && p.sec <= w.maxSec);
+}
+
+/** A stock exit price closer than STOCK_EXIT_MIN_DISTANCE to the last round,
+ *  or the last round unknown (it is read on the server; no round, no stock
+ *  market). Null when it is far enough. */
+export function stockExitProblem(level: string, lastRoundUsd: number | null): "STOCK_PRICE_UNAVAILABLE" | "EXIT_TOO_CLOSE" | null {
+  if (lastRoundUsd == null || !Number.isFinite(lastRoundUsd) || lastRoundUsd <= 0) return "STOCK_PRICE_UNAVAILABLE";
+  // "At least" 0.5%: exactly 0.5% away passes, whatever the float rounding
+  // of the division (201 / 200 − 1 is 0.004999…).
+  const distance = Math.abs(Number(level) - lastRoundUsd) / lastRoundUsd;
+  return distance < STOCK_EXIT_MIN_DISTANCE - 1e-12 ? "EXIT_TOO_CLOSE" : null;
 }
 
 /* ── The headline ─────────────────────────────────────────────────────── */
@@ -404,9 +445,12 @@ export type ExitConditionResult =
 const WINDOW_COPY: Record<WindowProblem, (c: ThesisMarketCategory) => string> = {
   DEADLINE_TOO_SOON: (c) => `A market runs at least ${minutesLabel(THESIS_MARKET_WINDOW[c].minSec)}.`,
   DEADLINE_TOO_FAR: (c) => `A market runs at most ${daysLabel(THESIS_MARKET_WINDOW[c].maxSec)}.`,
+  DEADLINE_OUTSIDE_SESSION: () =>
+    "A stock market ends during US market hours: 9:45 a.m. to 4 p.m. New York time on trading days (1 p.m. on half days).",
 };
 
 function minutesLabel(sec: number): string {
+  if (sec === DAY_SEC) return "24 hours";
   if (sec % DAY_SEC === 0) return daysLabel(sec);
   if (sec % 3600 === 0) return `${sec / 3600} ${sec === 3600 ? "hour" : "hours"}`;
   return `${Math.round(sec / 60)} minutes`;
@@ -449,6 +493,8 @@ export function checkExitCondition(args: {
   source: ThesisMarketSourceResult;
   nowMs: number;
   priceUsd: number | null;
+  /** STOCK only: the settlement feed's last round, read on the server. */
+  lastRoundUsd?: number | null;
 }): ExitConditionResult {
   const { input, nowMs, stance } = args;
   if (!args.source.ok) {
@@ -476,7 +522,20 @@ export function checkExitCondition(args: {
   }
   const band = levelBandProblem(level, args.priceUsd);
   if (band) return { ok: false, code: band, detail: levelProblemCopy(band, source.category) };
-  const deadlineMs = deadlineFor(input.expiry, nowMs);
+  if (source.category === "STOCK") {
+    const sp = stockExitProblem(level, args.lastRoundUsd ?? null);
+    if (sp === "STOCK_PRICE_UNAVAILABLE") {
+      return { ok: false, code: sp, detail: `The ${source.label} price could not be read. Try again in a moment.` };
+    }
+    if (sp === "EXIT_TOO_CLOSE") {
+      return {
+        ok: false,
+        code: sp,
+        detail: `A ${source.label} exit price must be at least ${STOCK_EXIT_MIN_DISTANCE * 100}% from its current price.`,
+      };
+    }
+  }
+  const deadlineMs = deadlineFor(input.expiry, nowMs, source.category);
   if (deadlineMs == null) return { ok: false, code: "DEADLINE_REQUIRED", detail: "Pick when the market ends." };
   const wp = windowProblem(deadlineMs, nowMs, source.category);
   if (wp) return { ok: false, code: wp, detail: windowProblemCopy(wp, source.category) };

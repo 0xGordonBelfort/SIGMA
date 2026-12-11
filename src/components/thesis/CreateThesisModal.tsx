@@ -624,7 +624,8 @@ export function CreateThesisModal({
           ? { at: new Date(customMs).toISOString() }
           : null
         : { preset: expiry };
-  const deadlineMs = expiryValue ? deadlineFor(expiryValue, clock) : null;
+  // A stock's presets land inside the US session (exitCondition.ts deadlineFor).
+  const deadlineMs = expiryValue ? deadlineFor(expiryValue, clock, priced?.category) : null;
   const windowIssue = priced && deadlineMs != null ? windowProblem(deadlineMs, clock, priced.category) : null;
   const seedText = normalizeLevel(seed);
   const seedIssue = seed.trim() !== "" ? seedProblem(seedText) : null;

@@ -66,6 +66,7 @@ import {
   type ThesisExpiryPreset,
 } from "@/lib/thesis/exitCondition";
 import { createThesisMarket, isMissingMarketColumns, type CreatedThesisMarket } from "@/lib/thesis/market";
+import { lastStockRoundUsd } from "@/lib/thesis/stockRound";
 import { readSpotBuy, readStockBuy } from "@/lib/thesis/tradeEntry";
 import { MAX_TARGET_USD } from "@/lib/thesis/math";
 import { refreshAuthorPositions, verifyPerpsFill } from "@/lib/thesis/perpsFill";
@@ -122,9 +123,12 @@ const SLUG_ATTEMPTS = 3;
 
 /** The answer a refused condition gets: a missing price source is the asset's
  *  problem (422), a source that changed under the modal is a conflict (409),
- *  everything else is the condition's own (422). */
+ *  a stock feed that could not be read is ours (503), everything else is the
+ *  condition's own (422). */
 function conditionStatus(code: string): number {
-  return code === "PRICE_SOURCE_MISMATCH" ? 409 : 422;
+  if (code === "PRICE_SOURCE_MISMATCH") return 409;
+  if (code === "STOCK_PRICE_UNAVAILABLE") return 503;
+  return 422;
 }
 
 function fail(status: number, error: string, detail?: string) {
@@ -230,12 +234,18 @@ export async function POST(req: Request) {
   if (body.market) {
     const prefix = `${asset.assetClass.toLowerCase()}:`;
     const key = asset.subjectId.startsWith(prefix) ? asset.subjectId.slice(prefix.length) : asset.subjectId;
+    const source = thesisMarketSource({ assetClass: asset.assetClass, key, chain: asset.chain, ticker: asset.ticker });
+    // A stock market's exit price is checked against its feed's last round
+    // (at least 0.5% away), read here; no round, no stock market.
+    const lastRoundUsd =
+      source.ok && source.source.category === "STOCK" ? await lastStockRoundUsd(source.source.ref) : null;
     const checked = checkExitCondition({
       input: body.market,
       stance: body.stance,
-      source: thesisMarketSource({ assetClass: asset.assetClass, key, chain: asset.chain, ticker: asset.ticker }),
+      source,
       nowMs: Date.now(),
-      priceUsd: entryUsd,
+      priceUsd: entryUsd ?? lastRoundUsd,
+      lastRoundUsd,
     });
     if (!checked.ok) return fail(conditionStatus(checked.code), checked.code, checked.detail);
     condition = checked.condition;
