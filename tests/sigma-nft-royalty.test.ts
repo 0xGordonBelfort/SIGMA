@@ -111,12 +111,12 @@ async function rentReserve(): Promise<number> {
 // createCollectionV1 (updateAuthority = creator) then `initialize`, one
 // transaction — so this suite also proves the guard passes on the app's path.
 //
-// ⚠️ That needs the mpl-core program (CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d)
-// loaded on the validator. scripts/test-localnet.sh does not load it yet; add
-// it there (e.g. `solana program dump -u devnet CoREENx… mpl_core.so` once,
-// then `--bpf-program CoREENx… mpl_core.so`). Without it the specs below FAIL
-// loudly (they do not skip — a skipped suite has hidden specs here before).
-// eslint-disable-next-line @typescript-eslint/no-var-requires
+// That needs the mpl-core program (CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d)
+// loaded on the validator: scripts/test-localnet.sh loads it from
+// tests/fixtures/mpl_core.so (a devnet dump, added for the auction suite).
+// Without it the specs below FAIL loudly (they do not skip — a skipped suite
+// has hidden specs here before).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const nftCore = require("../src/lib/solana/nftCore");
 const MPL_CORE = new PublicKey("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
 
