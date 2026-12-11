@@ -13,7 +13,7 @@
 // The bubble is pure (no icon inside it). Entry, Target, Exit, the stance and
 // a perp's leverage live in the metrics card under it; the market icon sits at
 // the card's right, under the bubble's bottom-right corner. Blue = a thesis
-// with no market; green = a market is live (attaching one is a later pass).
+// with no market; green = a market is attached (in Create Thesis, for now).
 //
 // Every surface is the one flat charcoal #151815 with a #232723 hairline, in
 // literal hex (TwoToneTheme repaints the ink scale on (app) routes).
@@ -228,7 +228,8 @@ export function ThesisMetricsCard({
 
 /** The market icon: the hollow dollar in a tinted 44 px square. Blue until a
  *  market is attached, then green. It is an indicator in this pass, not a
- *  control: attaching a market is the follow-up pass. */
+ *  control: a market is attached in Create Thesis; attaching one to a posted
+ *  thesis from here is a later pass. */
 export function ThesisMarketIcon({ live }: { live: boolean }) {
   const look = live
     ? { border: "1px solid #328550", background: "#1a2c20", color: GREEN }
@@ -236,7 +237,7 @@ export function ThesisMarketIcon({ live }: { live: boolean }) {
   return (
     <span
       role="img"
-      aria-label={live ? "Market live on this thesis" : "Add a market to this thesis"}
+      aria-label={live ? "Market attached to this thesis" : "No market on this thesis"}
       className="box-border inline-flex h-11 w-11 flex-none items-center justify-center rounded-[8px]"
       style={look}
       data-testid="thesis-market-icon"

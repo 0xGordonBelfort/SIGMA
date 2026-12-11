@@ -12,6 +12,10 @@
 //   §H  the profile's Call Outs tab never meets a thesis row
 //   §I  the pure helpers (formats, the fill's average and direction, search order)
 //   §J  the Create menu: Create Token and one Create Thesis (the modal), no callout item
+//   §K  the thesis market's exit condition (founder 2026-12-11): the asset by
+//       identity, above or below, the exact level, the deadline in its
+//       category's window; the headline generated, never typed
+//   §L  the market row and its SQL file (additive only)
 //
 // Static checks run on comment-stripped source.
 //   npx tsx scripts/verify-thesis-feed.ts
@@ -31,6 +35,25 @@ import {
   vwap,
 } from "../src/lib/thesis/math";
 import { THESIS_SUBJECT_PREFIXES, thesisSubjectId, thesisTradeRef } from "../src/lib/thesis/types";
+import {
+  MAJOR_PYTH_FEEDS,
+  STOCK_FEEDS_BY_TOKEN,
+  THESIS_EXPIRY_PRESETS,
+  THESIS_MARKET_WINDOW,
+  checkExitCondition,
+  deadlineFor,
+  fmtLevelUsd,
+  levelBandProblem,
+  levelProblem,
+  normalizeLevel,
+  presetsFor,
+  thesisMarketHeadline,
+  thesisMarketSource,
+  windowProblem,
+  type ExitConditionResult,
+  type ThesisMarketInput,
+} from "../src/lib/thesis/exitCondition";
+import { stockTokenFor } from "../src/lib/stocks/spotEquities";
 
 const ROOT = join(__dirname, "..");
 
@@ -125,7 +148,7 @@ section("§A  The SQL is additive only; the schema matches it");
 section("§B  POST /api/theses");
 {
   const r = read("src/app/api/theses/route.ts");
-  const body = r.slice(r.indexOf("const Body = z.object("), r.indexOf("function fail("));
+  const body = r.slice(r.indexOf("const Body = z"), r.indexOf("function fail("));
   check("the route exists and requires a signed-in user", r.length > 0 && /await requireUser\(\)/.test(r) && /fail\(401, "UNAUTHORIZED"\)/.test(r));
   check("the post route's own rate-limit bucket", /rateLimit\(`post:create:\$\{user\.id\}`, SOCIAL_LIMITS\.postCreate\)/.test(r));
   check("the text is 1–280 characters", /text: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(280\)/.test(body));
@@ -148,6 +171,33 @@ section("§B  POST /api/theses");
     /diamonds: POINTS\.CREATE_POST \* multiplier/.test(r) && /getDiamondMultiplier\(authorId\)/.test(r)
   );
   check("no demo seam in the route", !/DEMO_MODE/.test(r) && !/FAKE_|fixture/i.test(r));
+  const marketSchema = r.slice(r.indexOf("const Market = z"), r.indexOf("function fail("));
+  check(
+    "a market is its exit condition and nothing else: a strict body (a free-text question is refused, not ignored), the level a decimal string, the expiry a preset or a time, the source the modal showed",
+    /const Market = z\s*\.object\(\{\s*direction: z\.enum\(\["ABOVE", "BELOW"\]\),/.test(r) &&
+      /levelUsd: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(40\),/.test(r) &&
+      /z\.object\(\{ preset: z\.enum\(PRESET_KEYS\) \}\)\.strict\(\)/.test(r) &&
+      /z\.object\(\{ at: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(40\) \}\)\.strict\(\)/.test(r) &&
+      /market: Market\.nullish\(\),\s*\}\)\s*\.strict\(\);/.test(r) &&
+      /const PRESET_KEYS = THESIS_EXPIRY_PRESETS\.map\(/.test(r) &&
+      !/question/i.test(marketSchema)
+  );
+  check(
+    "the condition is checked against the server's own asset: its subject key and chain, its Entry as the current price",
+    /checkExitCondition\(\{\s*input: body\.market,\s*source: thesisMarketSource\(\{ assetClass: asset\.assetClass, key, chain: asset\.chain, ticker: asset\.ticker \}\),\s*nowMs: Date\.now\(\),\s*priceUsd: entryUsd,\s*\}\)/.test(r)
+  );
+  check(
+    "…and a refusal answers its own code and sentence before anything is written",
+    /if \(!checked\.ok\) return fail\(conditionStatus\(checked\.code\), checked\.code, checked\.detail\);/.test(r) &&
+      r.indexOf("checkExitCondition(") > 0 &&
+      r.indexOf("checkExitCondition(") < r.indexOf("prisma.$transaction(")
+  );
+  check(
+    "the market is written in the thesis's own transaction (never one without the other); before its SQL, MARKETS_NOT_READY with nothing written",
+    /await createThesisMarket\(tx, \{ condition, thesisId: thesis\.id, subjectId, userId: user\.id \}\)/.test(r) &&
+      /condition && isMissingMarketColumns\(e\)/.test(r) &&
+      /fail\(503, "MARKETS_NOT_READY"/.test(r)
+  );
   const assets = read("src/lib/thesis/assets.ts");
   check(
     "the resolver reads Sigma's own rows; a stock or NFT entry is null, never a guess",
@@ -184,7 +234,13 @@ section("§C  The feed shaper");
     "Position and Profit are the venue's own figures for the author's live position on the thesis's side, else none",
     /held\.long === \(stance === "LONG"\)/.test(shape) && /positionUsd = held\.positionUsd;/.test(shape) && /profitUsd = held\.profitUsd;/.test(shape)
   );
-  check("Exit is always empty in this pass, and the market icon is blue", /exitUsd: null,/.test(shape) && /market: "none",/.test(shape));
+  check(
+    "Exit is always empty in this pass; the market icon is green only for a thesis with a market attached, read beside the positions by a lookup that never throws",
+    /exitUsd: null,/.test(shape) &&
+      /market: withMarket\.has\(r\.id\) \? "live" : "none",/.test(shape) &&
+      /thesesWithMarkets\(rows\.map\(\(r\) => r\.id\)\)/.test(shape) &&
+      /catch \(e\) \{[\s\S]*?return new Set\(\);/.test(read("src/lib/thesis/market.ts"))
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -228,6 +284,43 @@ section("§F  Create Thesis");
   check("Enter or an arrow never acts on rows ranked for an older query", /query\.trim\(\) !== debounced\) \{\s*e\.preventDefault\(\);\s*setDebounced\(query\.trim\(\)\);/.test(m));
   check("the picked bubble spans the modal's 598 px column", /const MODAL_COLUMN = 598;/.test(m) && /<FitWidth base=\{MODAL_COLUMN\}>/.test(m));
   check("Long and Short, never Bullish or Bearish", /Long/.test(m) && /Short/.test(m) && !/Bullish|Bearish/.test(m));
+  check(
+    "the market toggle: blue (the row's own blue) with an Add market tooltip, green once on (the boards' pressed look), grey for an asset no oracle prices, aria-pressed",
+    /add: "border-\[#3e6693\] bg-\[#1c262c\] text-\[#60a5fa\]/.test(m) &&
+      /on: "border-\[#328550\] bg-\[#20402a\] text-\[#4ade80\]/.test(m) &&
+      /none: "cursor-not-allowed border-\[#232723\] bg-transparent text-\[#646c64\]"/.test(m) &&
+      /role="tooltip"/.test(m) &&
+      />\s*Add market\s*</.test(m) &&
+      /aria-pressed=\{marketable \? marketOn : undefined\}/.test(m) &&
+      /const marketable = asset == null \|\| priced != null;/.test(m)
+  );
+  const sectionAt = m.indexOf("ref={marketRef}");
+  check(
+    "green grows the same modal: the resolution section mounts under Target, above the footer, only while the market is on",
+    /\{marketOn && \(\s*<div ref=\{marketRef\} role="group" aria-label="Market"/.test(m) &&
+      m.indexOf('aria-label="Target"') < sectionAt &&
+      sectionAt < m.indexOf("pb-5 pt-4")
+  );
+  check(
+    "the section: the asset read-only, Above / Below with no default, the Level in USD, the presets and a custom date and time inside the category's window",
+    /const \[direction, setDirection\] = useState<ThesisMarketDirection \| null>\(null\);/.test(m) &&
+      /aria-label="Above or below"/.test(m) &&
+      /aria-label="Level"/.test(m) &&
+      /presetsFor\(/.test(m) &&
+      /type="datetime-local"/.test(m) &&
+      /min=\{customMin\}/.test(m) &&
+      /max=\{customMax\}/.test(m) &&
+      /THESIS_MARKET_WINDOW\[priced\?\.category \?\? "MAJOR"\]/.test(m)
+  );
+  check("the button becomes Create Market Thesis", /\{marketOn \? "Create Market Thesis" : "Post Thesis"\}/.test(m));
+  check(
+    "the headline is generated from the condition, never typed; the request carries the condition and the source the modal showed, nothing free-text",
+    /thesisMarketHeadline\(\{ label: priced\.label, direction, level: levelText, deadlineMs \}\)/.test(m) &&
+      /source: \{ category: priced\.category, ref: priced\.ref \}/.test(m) &&
+      (m.match(/<textarea/g) ?? []).length === 1 &&
+      !/question/i.test(m)
+  );
+  check("no caption under any control: a market problem is toasted", /toast\(marketProblem\(\) \?\? POST_FAILED\)/.test(m) && /toast\(NO_PRICE_SOURCE\(asset\.ticker\)\)/.test(m));
   check("no web-font loader", !/next\/font/.test(raw("src/components/thesis/CreateThesisModal.tsx")));
 }
 
@@ -321,6 +414,211 @@ section("§I  Pure helpers");
       CHAIN_SLUGS.every((c) => !THESIS_SUBJECT_PREFIXES.some((p) => `${c}:0xabc`.startsWith(p)))
   );
   check("subject keys are class-prefixed, so no mint reader ever meets one", thesisSubjectId("PERP", "BTC") === "perp:BTC" && thesisSubjectId("MEME", "abc") === "meme:abc" && thesisTradeRef({ venue: "hl-testnet", oid: 7 }) === "hl-testnet:7");
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§K  The exit condition: what the oracle checks (founder 2026-12-11)");
+{
+  check(
+    "one window config, per category, every window inside D1's five minutes to thirty days",
+    (["MAJOR", "SIGMA", "STOCK"] as const).every(
+      (c) => THESIS_MARKET_WINDOW[c].minSec >= 300 && THESIS_MARKET_WINDOW[c].maxSec <= 30 * 86_400 && THESIS_MARKET_WINDOW[c].minSec < THESIS_MARKET_WINDOW[c].maxSec
+    ) && THESIS_MARKET_WINDOW.MAJOR.minSec === 300 && THESIS_MARKET_WINDOW.MAJOR.maxSec === 30 * 86_400
+  );
+  check(
+    "the presets are the boards' 24 h, 7 d and 30 d, each inside every window",
+    JSON.stringify(THESIS_EXPIRY_PRESETS.map((p) => [p.key, p.sec])) === JSON.stringify([["24h", 86_400], ["7d", 604_800], ["30d", 2_592_000]]) &&
+      (["MAJOR", "SIGMA", "STOCK"] as const).every((c) => presetsFor(c).length === 3)
+  );
+
+  const btc = thesisMarketSource({ assetClass: "PERP", key: "BTC", chain: "hyperevm", ticker: "BTC-PERP" });
+  check(
+    "a perp with a Pyth feed is a MAJOR, carried by its feed id (the perps theses route's own two ids)",
+    btc.ok && btc.source.category === "MAJOR" && btc.source.ref === MAJOR_PYTH_FEEDS.BTC && btc.source.pythFeedId === MAJOR_PYTH_FEEDS.BTC && btc.source.label === "BTC" &&
+      Object.values(MAJOR_PYTH_FEEDS).every((id) => raw("src/app/api/perps/theses/route.ts").includes(`"${id}"`))
+  );
+  check(
+    "no market on an asset no oracle prices: a perp with no Pyth feed, an NFT, a stock no feed prices",
+    !thesisMarketSource({ assetClass: "PERP", key: "ETH", chain: "hyperevm", ticker: "ETH-PERP" }).ok &&
+      !thesisMarketSource({ assetClass: "NFT", key: "col_1", chain: "solana", ticker: "VKEYS" }).ok &&
+      !thesisMarketSource({ assetClass: "STOCK", key: "base:0xb200000000000000000000C2e324d24d7eEcd1fb", chain: "base", ticker: "AAPLc" }).ok
+  );
+  const nvdax = thesisMarketSource({ assetClass: "STOCK", key: "solana:Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", chain: "solana", ticker: "NVDAX" });
+  const nvdac = thesisMarketSource({ assetClass: "STOCK", key: "base:0xb20000000000000000000078ee7ce2fE4908108C", chain: "base", ticker: "NVDAc" });
+  check(
+    "NVDAX (Solana) and NVDAc (Base) settle on ONE NVDA feed, carried by the feed's address, never the ticker",
+    nvdax.ok && nvdac.ok && nvdax.source.ref === nvdac.source.ref && nvdax.source.ref === "ethereum:0x2c47b8cd75c818969b398911b70c633e280552d4" && nvdax.source.label === "NVDA"
+  );
+  const chainlink = raw("src/features/max-ai/macro/chainlink.ts");
+  check(
+    "every stock row is a registry stock token, and its feed is one of Max AI's verified Chainlink equity feeds",
+    Object.entries(STOCK_FEEDS_BY_TOKEN).every(([key, row]) => {
+      const [chain, address] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+      const at = chainlink.toLowerCase().indexOf(row.feed);
+      return stockTokenFor(chain, address) !== null && at > 0 && chainlink.slice(chainlink.lastIndexOf("{", at), at).includes(`chainlink:${row.share}`);
+    })
+  );
+  const sol = thesisMarketSource({ assetClass: "MEME", key: "GrainMint1111111111111111111111111111111", chain: "solana", ticker: "$GRAIN" });
+  const rh = thesisMarketSource({ assetClass: "MEME", key: "0xAbCdEf0000000000000000000000000000000001", chain: "robinhood", ticker: "$RH" });
+  check(
+    "a Sigma launch is SIGMA, carried by its mint or its lowercased contract address",
+    sol.ok && sol.source.ref === "solana:GrainMint1111111111111111111111111111111" && sol.source.label === "$GRAIN" &&
+      rh.ok && rh.source.ref === "robinhood:0xabcdef0000000000000000000000000000000001"
+  );
+
+  check(
+    "a typed level is normalized, never rounded",
+    normalizeLevel("$105,000") === "105000" && normalizeLevel("0.000012") === "0.000012" && normalizeLevel("105000.50") === "105000.5" &&
+      normalizeLevel("1e5") === null && normalizeLevel("-3") === null && normalizeLevel("") === null
+  );
+  check(
+    "a level is a positive price under its cap, with its category's decimals (six for majors and stocks, twelve for Sigma tokens)",
+    levelProblem("0", "MAJOR") === "LEVEL_NOT_POSITIVE" && levelProblem("100000000", "MAJOR") === "LEVEL_TOO_LARGE" &&
+      levelProblem("1.1234567", "STOCK") === "LEVEL_TOO_PRECISE" && levelProblem("105000.123456", "MAJOR") === null &&
+      levelProblem("0.000005612345", "SIGMA") === null && levelProblem("0.0000056123456", "SIGMA") === "LEVEL_TOO_PRECISE" && levelProblem(null, "SIGMA") === "LEVEL_FORMAT"
+  );
+  check(
+    "a level ten thousand times off the server's price is a slip (a market cap typed for a price); with no price there is no such check",
+    levelBandProblem("6000", 0.0000056) === "LEVEL_FAR_FROM_PRICE" && levelBandProblem("0.00005", 0.0000056) === null && levelBandProblem("6000", null) === null
+  );
+
+  const now = Date.UTC(2026, 11, 11, 10, 0, 30);
+  check(
+    "a preset is dated by the server's clock and floored to the minute; a custom time is parsed, and nonsense is none",
+    deadlineFor({ preset: "24h" }, now) === Date.UTC(2026, 11, 12, 10, 0) && deadlineFor({ preset: "30d" }, now) === Date.UTC(2027, 0, 10, 10, 0) &&
+      deadlineFor({ at: "2026-12-18T14:00:59.000Z" }, now) === Date.UTC(2026, 11, 18, 14, 0) && deadlineFor({ at: "soon" }, now) === null
+  );
+  check(
+    "the window: five minutes is the floor, thirty days the ceiling, and the 30 d preset always fits",
+    windowProblem(now + 4 * 60_000, now, "MAJOR") === "DEADLINE_TOO_SOON" && windowProblem(now + 5 * 60_000, now, "MAJOR") === null &&
+      windowProblem(now + 30 * 86_400_000 + 60_000, now, "STOCK") === "DEADLINE_TOO_FAR" && windowProblem(deadlineFor({ preset: "30d" }, now)!, now, "SIGMA") === null
+  );
+  check(
+    "the headline is generated from the condition: the level exact, the deadline in UTC",
+    thesisMarketHeadline({ label: "NVDA", direction: "ABOVE", level: "200", deadlineMs: Date.UTC(2026, 11, 18, 14, 0) }) === "NVDA above $200 by Dec 18, 2026, 14:00 UTC" &&
+      thesisMarketHeadline({ label: "$GRAIN", direction: "BELOW", level: "0.000005612345", deadlineMs: Date.UTC(2027, 0, 2, 9, 5) }) === "$GRAIN below $0.000005612345 by Jan 2, 2027, 09:05 UTC" &&
+      fmtLevelUsd("105000.5") === "$105,000.50" && fmtLevelUsd("1234567") === "$1,234,567"
+  );
+
+  const input = (o: Partial<ThesisMarketInput> = {}): ThesisMarketInput => ({
+    direction: "ABOVE",
+    levelUsd: "105000",
+    expiry: { preset: "7d" },
+    source: { category: "MAJOR", ref: MAJOR_PYTH_FEEDS.BTC },
+    ...o,
+  });
+  const run = (o: Partial<ThesisMarketInput> = {}, priceUsd: number | null = 95_000, source = btc): ExitConditionResult =>
+    checkExitCondition({ input: input(o), source, nowMs: now, priceUsd });
+  const code = (r: ExitConditionResult) => (r.ok ? "OK" : r.code);
+  const ok = run();
+  check(
+    "a whole condition passes as the stored shape: ABOVE → GTE, the exact level, the window, the headline",
+    ok.ok && ok.condition.comparator === "GTE" && ok.condition.level === "105000" && ok.condition.windowSec === 7 * 86_400 - 30 &&
+      ok.condition.headline === "BTC above $105,000 by Dec 18, 2026, 10:00 UTC" && code(run({ direction: "BELOW" })) === "OK" &&
+      (run({ direction: "BELOW" }) as { condition: { comparator: string } }).condition.comparator === "LTE"
+  );
+  check(
+    "each way a condition can fail answers its own code",
+    code(run({}, null, thesisMarketSource({ assetClass: "NFT", key: "col_1", chain: "solana", ticker: "VKEYS" }))) === "NO_PRICE_SOURCE" &&
+      code(run({ source: { category: "MAJOR", ref: MAJOR_PYTH_FEEDS.SOL } })) === "PRICE_SOURCE_MISMATCH" &&
+      code(run({ source: { category: "STOCK", ref: MAJOR_PYTH_FEEDS.BTC } })) === "PRICE_SOURCE_MISMATCH" &&
+      code(run({ direction: "SIDEWAYS" as never })) === "DIRECTION_REQUIRED" &&
+      code(run({ levelUsd: "about 100k" })) === "LEVEL_FORMAT" &&
+      code(run({ levelUsd: "0" })) === "LEVEL_NOT_POSITIVE" &&
+      code(run({ levelUsd: "105000.1234567" })) === "LEVEL_TOO_PRECISE" &&
+      code(run({ levelUsd: "100000001" })) === "LEVEL_TOO_LARGE" &&
+      code(run({}, 1)) === "LEVEL_FAR_FROM_PRICE" &&
+      code(run({ expiry: { at: new Date(now + 60_000).toISOString() } })) === "DEADLINE_TOO_SOON" &&
+      code(run({ expiry: { at: new Date(now + 31 * 86_400_000).toISOString() } })) === "DEADLINE_TOO_FAR" &&
+      code(run({ expiry: { at: "next week" } })) === "DEADLINE_REQUIRED"
+  );
+  const grain = checkExitCondition({
+    input: input({ levelUsd: "0.000005612345", source: { category: "SIGMA", ref: "solana:GrainMint1111111111111111111111111111111" } }),
+    source: sol,
+    nowMs: now,
+    priceUsd: 0.0000056,
+  });
+  check("a Sigma token's level keeps its twelve decimals", grain.ok && grain.condition.level === "0.000005612345" && grain.condition.source.category === "SIGMA");
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§L  The market row, and its SQL (additive only)");
+{
+  const file = raw("prisma/sql/2026-12-11-thesis-market-exit-condition.sql");
+  const sql = file
+    .split("\n")
+    .filter((l) => !l.trim().startsWith("--"))
+    .join("\n");
+  check("the file exists", file.length > 0);
+  check(
+    "no DROP, TRUNCATE, DELETE FROM, UPDATE … SET, RENAME, ALTER COLUMN, CHECK or CASCADE",
+    !/\bDROP\b/i.test(sql) &&
+      !/\bTRUNCATE\b/i.test(sql) &&
+      !/\bDELETE\s+FROM\b/i.test(sql) &&
+      !/\bUPDATE\s+"?\w+"?\s+SET\b/i.test(sql) &&
+      !/\bRENAME\b/i.test(sql) &&
+      !/\bALTER\s+COLUMN\b/i.test(sql) &&
+      !/\bCHECK\s*\(/i.test(sql) &&
+      !/CASCADE/i.test(sql)
+  );
+  check(
+    "four nullable ADD COLUMNs on PredictionMarket, every one IF NOT EXISTS",
+    (sql.match(/ADD COLUMN/g) ?? []).length === 4 &&
+      (sql.match(/ADD COLUMN IF NOT EXISTS/g) ?? []).length === 4 &&
+      !/NOT NULL/i.test(sql) &&
+      /ALTER TABLE "PredictionMarket"/.test(sql) &&
+      /"thesisId" TEXT,/.test(sql) &&
+      /"priceSource" TEXT,/.test(sql) &&
+      /"priceSourceRef" TEXT,/.test(sql) &&
+      /"exitLevelUsd" DECIMAL\(20,12\);/.test(sql)
+  );
+  check(
+    "one market per thesis (a unique index, IF NOT EXISTS) and a guarded link to the thesis that never deletes a market (ON DELETE SET NULL)",
+    (sql.match(/CREATE (UNIQUE )?INDEX/g) ?? []).length === 1 &&
+      /CREATE UNIQUE INDEX IF NOT EXISTS "PredictionMarket_thesisId_key" ON "PredictionMarket"\("thesisId"\)/.test(sql) &&
+      /IF NOT EXISTS \(SELECT 1 FROM pg_constraint WHERE conname = 'PredictionMarket_thesisId_fkey'\)/.test(sql) &&
+      /FOREIGN KEY \("thesisId"\) REFERENCES "Callout"\("id"\) ON DELETE SET NULL/.test(sql)
+  );
+  check(
+    "the Prisma model change is written out in the file, for when schema.prisma takes it",
+    /thesisId\s+String\?\s+@unique/.test(file) && /exitLevelUsd\s+Decimal\?\s+@db\.Decimal\(20, 12\)/.test(file) && /market PredictionMarket\? @relation\("CalloutMarket"\)/.test(file)
+  );
+  const w = read("src/lib/thesis/market.ts");
+  check(
+    "the row: OPEN, PARIMUTUEL, USDC, AUTOMATED, no escrow yet, the headline its question, the thesis's subject key its tokenMint",
+    /import "server-only"/.test(raw("src/lib/thesis/market.ts")) &&
+      /status: "OPEN",/.test(w) &&
+      /engine: "PARIMUTUEL",/.test(w) &&
+      /currency: "USDC",/.test(w) &&
+      /oracleSource: "AUTOMATED",/.test(w) &&
+      !/escrowAddress/.test(w) &&
+      /question: c\.headline,/.test(w) &&
+      /tokenMint: args\.subjectId,/.test(w)
+  );
+  check(
+    "the condition in the columns that exist: comparator, the deadline as resolvesAt, a major's feed, thresholdUsd only when the level fits its six decimals",
+    /comparator: c\.comparator,/.test(w) &&
+      /resolvesAt: deadline,/.test(w) &&
+      /pythFeedId: c\.source\.pythFeedId,/.test(w) &&
+      /thresholdUsd: fitsThreshold \? new Prisma\.Decimal\(c\.level\) : null,/.test(w) &&
+      /const THRESHOLD_DECIMALS = 6;/.test(w)
+  );
+  check(
+    "…and in the four new ones, by one raw UPDATE inside the same transaction",
+    /tx\.\$executeRaw`UPDATE "PredictionMarket"/.test(w) &&
+      /"thesisId" = \$\{args\.thesisId\}/.test(w) &&
+      /"priceSource" = \$\{c\.source\.category\}/.test(w) &&
+      /"priceSourceRef" = \$\{c\.source\.ref\}/.test(w) &&
+      /"exitLevelUsd" = \$\{c\.level\}::numeric/.test(w)
+  );
+  check(
+    "nothing can trade it before its escrow: the thesis boards read engine AMM, the site-wide feed and the paper resolve cron skip a tokenMint, the paper bet refuses PARIMUTUEL",
+    /engine: "AMM",\s*escrowAddress: null,/.test(read("src/lib/predictions/getOpenMarkets.ts")) &&
+      /where: \{ status: "OPEN", engine: "AMM", escrowAddress: null, tokenMint: \{ not: null \} \}/.test(read("src/lib/feed/scoring.ts")) &&
+      /where: \{ status: "OPEN", tokenMint: null, \.\.\.stillOpen\(new Date\(\)\) \}/.test(read("src/lib/predictions/getOpenMarkets.ts")) &&
+      /tokenMint: null,/.test(read("src/app/api/predictions/cron/resolve/route.ts")) &&
+      /if \(market\.escrowAddress !== null \|\| market\.engine === "PARIMUTUEL"\)/.test(read("src/lib/prediction-markets/paperBet.ts"))
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────

@@ -9,6 +9,7 @@ import "server-only";
 
 import { prisma } from "@/lib/prisma";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
+import { thesesWithMarkets } from "./market";
 import { livePerpPositions } from "./perpsFill";
 import type { ShapedThesis, ThesisAssetClass, ThesisStance } from "./types";
 
@@ -28,6 +29,7 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
     const rows = await prisma.callout.findMany({
       where: { postId: { in: [...postIds] }, assetClass: { not: null } },
       select: {
+        id: true,
         postId: true,
         userId: true,
         subjectId: true,
@@ -46,9 +48,14 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
     if (rows.length === 0) return out;
 
     // "Position is what they hold": a perp thesis shows its author's live
-    // position in that coin on the side the thesis takes, else "—".
+    // position in that coin on the side the thesis takes, else "—". Read
+    // beside it: which theses have a market attached (the green icon).
+    // Neither read can throw.
     const perpAuthors = rows.filter((r) => r.assetClass === "PERP").map((r) => r.userId);
-    const positions = perpAuthors.length > 0 ? await livePerpPositions(perpAuthors).catch(() => new Map()) : new Map();
+    const [positions, withMarket] = await Promise.all([
+      perpAuthors.length > 0 ? livePerpPositions(perpAuthors).catch(() => new Map()) : new Map(),
+      thesesWithMarkets(rows.map((r) => r.id)),
+    ]);
 
     for (const r of rows) {
       if (!r.postId || !CLASSES.has(r.assetClass as ThesisAssetClass)) continue;
@@ -77,7 +84,7 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
         positionUsd,
         profitUsd,
         diamonds: r.rewards.reduce((s, x) => s + x.amount, 0),
-        market: "none",
+        market: withMarket.has(r.id) ? "live" : "none",
       });
     }
   } catch (e) {

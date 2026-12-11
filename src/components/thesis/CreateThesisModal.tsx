@@ -12,13 +12,31 @@
 // asset is picked) → the footer: the chart square, Post Thesis, the market
 // square (44 px each; Post Thesis takes the rest of the row).
 //
-// BUILT NOW: what design 3 accepts. DEFERRED (the founder's "refine" list,
-// docs/thesis-redesign-followups-2026-12-07.md): attaching a market (the
-// market square stays inert), the market icon's states and tooltips, leverage
-// of any kind, Exit, the words/stance mismatch warning, a stance locked by a
-// fill, the post-trade prompt, the chart's hover card and the phone layout.
-// The chart square is an indicator in this pass (white, then green once an
-// asset is picked), never a button that does nothing.
+// BUILT NOW: what design 3 accepts, and the market section (follow-up items 1
+// and 6, applied by the founder 2026-12-11; below). DEFERRED (the founder's
+// "refine" list, docs/thesis-redesign-followups-2026-12-07.md): the $100
+// author seed (not confirmed), leverage of any kind, Exit, the words/stance
+// mismatch warning, a stance locked by a fill, the post-trade prompt, the
+// chart's hover card and the phone layout. The chart square is an indicator
+// in this pass (white, then green once an asset is picked), never a button
+// that does nothing.
+//
+// THE MARKET (founder 2026-12-11: "Every thesis market needs a target price
+// field — the asset, above or below, the exact level, and the deadline …
+// No free-text questions for real-money markets"). The square right of the
+// button is the market toggle: blue with an "Add market" tooltip while a
+// market can be attached (no asset picked yet, or one with a price source),
+// green once clicked, grey for an asset no oracle prices (an NFT, a perp with
+// no Pyth feed, a stock no feed prices; a click toasts why). Green grows the
+// same modal downward: under Target, the resolution section — the asset the
+// market settles on (read-only: "BTC", "$GRAIN", "NVDA"), Above / Below (no
+// default, like the stance), the exact Level in USD, the deadline (24h, 7d,
+// 30d or a custom date and time, inside the category's window,
+// exitCondition.ts THESIS_MARKET_WINDOW), and, once all of it is set, the
+// market's headline, generated from the condition. The button becomes
+// "Create Market Thesis" and posts the thesis with `market` in one request;
+// the card, the search, Long / Short and Target stay where they are. The
+// rules are exitCondition.ts's, the same file the server checks with.
 //
 // No caption, helper or hint text under or beside any control (founder rule):
 // errors go to a toast. Every colour is a literal hex: TwoToneTheme repaints
@@ -71,6 +89,23 @@ import type { UniverseMarket } from "@/features/perps/hl/universe";
 import { describeCoin, tickerOf, venueIconUrl } from "@/features/perps/marketNames";
 import { formatCompactUsd } from "@/lib/portfolio/format";
 import { allSpotEquities, EVM_STOCK_TOKENS } from "@/lib/stocks/spotEquities";
+import {
+  LEVEL_DECIMALS,
+  MAX_LEVEL_USD,
+  THESIS_MARKET_WINDOW,
+  deadlineFor,
+  levelProblem,
+  levelProblemCopy,
+  normalizeLevel,
+  presetsFor,
+  thesisMarketHeadline,
+  thesisMarketSource,
+  windowProblem,
+  windowProblemCopy,
+  type ThesisExpiry,
+  type ThesisExpiryPreset,
+  type ThesisMarketDirection,
+} from "@/lib/thesis/exitCondition";
 import { CLASS_TAG, MAX_TARGET_USD, MINUS, fmtUsd, parseUsdInput, rankResults } from "@/lib/thesis/math";
 import type { CreateThesisBody, ThesisAsset, ThesisFill, ThesisStance } from "@/lib/thesis/types";
 import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
@@ -108,6 +143,48 @@ const ERROR_COPY: Record<string, string> = {
   RATE_LIMITED: "You're posting quickly. Try again in a moment.",
 };
 const POST_FAILED = "The thesis was not posted. Try again.";
+
+/** Why a market cannot be attached to the picked asset (the toggle's toast). */
+const NO_PRICE_SOURCE = (ticker: string) =>
+  `${ticker} can't carry a market: no price feed settles it. Markets cover BTC, SOL, tokens launched on Sigma and stocks an oracle feed prices.`;
+
+/** The market toggle's three looks: blue (a market can be added), green (it
+ *  is on), grey (the picked asset has no price source). Blue is the thesis
+ *  row's market icon; green, the boards' pressed "Market attached". */
+const MARKET_LOOK = {
+  add: "border-[#3e6693] bg-[#1c262c] text-[#60a5fa] hover:brightness-110",
+  on: "border-[#328550] bg-[#20402a] text-[#4ade80] hover:brightness-110",
+  none: "cursor-not-allowed border-[#232723] bg-transparent text-[#646c64]",
+} as const;
+
+/** A radio button's look in this modal: the stance pair's, unpicked. */
+const CHOICE_OFF = "border border-[#232723] bg-[#1e221e] text-[#8b938b] hover:text-[#c9d1c9]";
+/** A picked choice with no direction of its own (an expiry): the chart
+ *  square's green. */
+const CHOICE_ON = "border border-[#328550] bg-[#1a2c20] text-[#4ade80]";
+const CHOICE =
+  "box-border inline-flex h-11 items-center justify-center gap-1.5 rounded-[8px] px-3 text-[13px] font-extrabold uppercase leading-4 tracking-[0.025em] transition-colors";
+
+/** How often the market section re-reads the clock: the presets' deadlines in
+ *  the headline, and the custom picker's range, move with it. */
+const CLOCK_TICK_MS = 15_000;
+
+/** "2026-12-18T14:00" in the viewer's own zone, what a datetime-local input
+ *  holds. */
+function localInputValue(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** Arrow keys move a radio group's choice, as the stance pair's do. */
+function radioKey<T>(e: ReactKeyboardEvent<HTMLButtonElement>, options: readonly T[], current: T, choose: (next: T) => void) {
+  const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+  if (step === 0 || options.length === 0) return;
+  e.preventDefault();
+  const at = Math.max(0, options.indexOf(current));
+  choose(options[(at + step + options.length) % options.length]);
+}
 
 /** A keyboard focus ring for the modal's buttons (none of the board's states
  *  is focused, so it adds nothing to them). */
@@ -319,6 +396,19 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   const [memeRows, setMemeRows] = useState<SearchRow[]>([]);
   const [nftRows, setNftRows] = useState<SearchRow[]>([]);
   const [listMax, setListMax] = useState<number | null>(null);
+  // The market: off until the toggle is clicked; then above or below (no
+  // default), the level as typed, the expiry (a preset or "custom") and the
+  // custom datetime-local value.
+  const [marketOn, setMarketOn] = useState(false);
+  const [direction, setDirection] = useState<ThesisMarketDirection | null>(null);
+  const [level, setLevel] = useState("");
+  const [expiry, setExpiry] = useState<ThesisExpiryPreset | "custom" | null>(null);
+  const [customAt, setCustomAt] = useState("");
+  const [clock, setClock] = useState(() => Date.now());
+  // The dialog's top, held once the market is first toggled, so the modal
+  // grows (and shrinks) downward only: the card, the search, Long / Short and
+  // Target stay exactly where they were. Null: centred, as it opens.
+  const [pinTop, setPinTop] = useState<number | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -327,7 +417,11 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const postRef = useRef<HTMLButtonElement>(null);
+  const marketRef = useRef<HTMLDivElement>(null);
+  const tipId = useId();
   const stanceRefs = useRef<Record<ThesisStance, HTMLButtonElement | null>>({ LONG: null, SHORT: null });
+  const directionRefs = useRef<Record<ThesisMarketDirection, HTMLButtonElement | null>>({ ABOVE: null, BELOW: null });
+  const expiryRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   // One press, one post: state updates too late to stop a double click.
   const submitLock = useRef(false);
   // Where the last press on the overlay started, for the backdrop's close.
@@ -404,8 +498,39 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   );
   const asset = fill ? fillAsset : picked;
   const thesisText = text.trim();
-  const ready = thesisText.length > 0 && thesisText.length <= MAX_TEXT && asset != null && stance != null;
+  const thesisReady = thesisText.length > 0 && thesisText.length <= MAX_TEXT && asset != null && stance != null;
+
+  // ── The market's exit condition (exitCondition.ts) ──
+  const source = useMemo(() => (asset ? thesisMarketSource(asset) : null), [asset]);
+  const priced = source?.ok ? source.source : null;
+  // Blue while a market can be attached: nothing picked yet, or a priced asset.
+  const marketable = asset == null || priced != null;
+  const levelText = normalizeLevel(level);
+  const levelIssue = priced && level.trim() !== "" ? levelProblem(levelText, priced.category) : null;
+  const presets = priced ? presetsFor(priced.category) : presetsFor("MAJOR");
+  const customMs = customAt ? new Date(customAt).getTime() : Number.NaN;
+  const expiryValue: ThesisExpiry | null =
+    expiry == null
+      ? null
+      : expiry === "custom"
+        ? Number.isFinite(customMs)
+          ? { at: new Date(customMs).toISOString() }
+          : null
+        : { preset: expiry };
+  const deadlineMs = expiryValue ? deadlineFor(expiryValue, clock) : null;
+  const windowIssue = priced && deadlineMs != null ? windowProblem(deadlineMs, clock, priced.category) : null;
+  const marketReady =
+    priced != null && direction != null && levelText != null && level.trim() !== "" && levelIssue == null && deadlineMs != null && windowIssue == null;
+  const headline =
+    marketOn && marketReady && priced && direction && levelText && deadlineMs != null
+      ? thesisMarketHeadline({ label: priced.label, direction, level: levelText, deadlineMs })
+      : null;
+  const ready = thesisReady && (!marketOn || marketReady);
   const postLive = ready && !submitting;
+  // The custom picker's range: the window, from now, to the minute.
+  const marketWindow = THESIS_MARKET_WINDOW[priced?.category ?? "MAJOR"];
+  const customMin = localInputValue(Math.ceil((clock + marketWindow.minSec * 1000) / 60_000) * 60_000);
+  const customMax = localInputValue(Math.floor((clock + marketWindow.maxSec * 1000) / 60_000) * 60_000);
 
   // ── Window-level behaviour: scroll lock, Escape, Tab, the fill guard ──
   useEffect(() => {
@@ -481,6 +606,37 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     el.style.height = `${Math.max(102, el.scrollHeight)}px`;
   }, [text]);
 
+  // ── The market: its clock runs while the section is open; an asset no
+  // oracle prices turns it off (with the reason); opening it brings the
+  // section into view ──
+  useEffect(() => {
+    if (!marketOn) return;
+    setClock(Date.now());
+    const t = window.setInterval(() => setClock(Date.now()), CLOCK_TICK_MS);
+    return () => window.clearInterval(t);
+  }, [marketOn]);
+
+  useEffect(() => {
+    if (!marketOn || !asset || priced) return;
+    setMarketOn(false);
+    toast(NO_PRICE_SOURCE(asset.ticker));
+  }, [marketOn, asset, priced]);
+
+  // The section (or the custom row, or the headline) can push the button
+  // under the window's edge: keep it in view. Nothing moves when it fits.
+  const customShown = marketOn && expiry === "custom";
+  const headlineShown = headline != null;
+  useEffect(() => {
+    if (marketOn) postRef.current?.scrollIntoView({ block: "nearest" });
+  }, [marketOn, customShown, headlineShown]);
+
+  useEffect(() => {
+    if (pinTop == null) return;
+    const recentre = () => setPinTop(null);
+    window.addEventListener("resize", recentre);
+    return () => window.removeEventListener("resize", recentre);
+  }, [pinTop]);
+
   // ── Search handlers ──
   const pick = (row: SearchRow) => {
     setPicked(toAsset(row));
@@ -488,10 +644,12 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     setActiveKey(null);
   };
 
-  /** Clear the pick and search for `next` (what the bar holds now). */
+  /** Clear the pick and search for `next` (what the bar holds now). The
+   *  Target and the market's Level were prices of the old asset: both go. */
   const unpick = (next: string) => {
     setPicked(null);
     setTarget("");
+    setLevel("");
     setQuery(next);
     setDebounced(next.trim());
     setActiveKey(null);
@@ -572,9 +730,62 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     setTarget(raw);
   };
 
+  // ── Level: the Target field's rules, with the category's own decimals
+  // (exitCondition.ts LEVEL_DECIMALS) and cap; a keystroke that would break
+  // them is not taken ──
+  const onLevel = (raw: string) => {
+    if (!priced || !/^[\d.,$\s]*$/.test(raw)) return;
+    const bare = raw.replace(/[$,\s]/g, "");
+    const parts = bare.split(".");
+    if (parts.length > 2 || (parts[1]?.length ?? 0) > LEVEL_DECIMALS[priced.category]) return;
+    const n = parseUsdInput(raw);
+    if (n != null && n > MAX_LEVEL_USD) return;
+    setLevel(raw);
+  };
+
+  // ── The market toggle: blue → green (the section opens) → blue ──
+  /** Hold the dialog's top where it is now (see pinTop). */
+  const pinDialog = () => {
+    const d = dialogRef.current;
+    const sc = scrollRef.current;
+    if (!d || !sc || pinTop != null) return;
+    setPinTop(Math.max(0, d.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop));
+  };
+
+  const onMarketToggle = () => {
+    if (submitting) return;
+    pinDialog();
+    if (marketOn) {
+      setMarketOn(false);
+      return;
+    }
+    if (asset && !priced) {
+      toast(NO_PRICE_SOURCE(asset.ticker));
+      return;
+    }
+    setMarketOn(true);
+  };
+
+  /** The first part of the market still missing or out of bounds, as a toast
+   *  says it (no caption sits under any control). Null when it is ready. */
+  const marketProblem = (): string | null => {
+    if (!asset) return null;
+    if (!priced) return NO_PRICE_SOURCE(asset.ticker);
+    if (!direction) return "Pick Above or Below.";
+    if (level.trim() === "") return "Set the market's level in USD.";
+    if (levelIssue) return levelProblemCopy(levelIssue, priced.category);
+    if (deadlineMs == null) return "Pick when the market ends.";
+    if (windowIssue) return windowProblemCopy(windowIssue, priced.category);
+    return null;
+  };
+
   // ── Post ──
   const submit = async () => {
-    if (!asset || !stance || !ready || submitLock.current) return;
+    if (!asset || !stance || !thesisReady || submitLock.current) return;
+    if (marketOn && !marketReady) {
+      toast(marketProblem() ?? POST_FAILED);
+      return;
+    }
     const targetText = target.trim();
     const targetPriceUsd = targetText === "" ? null : parseUsdInput(targetText);
     if (targetText !== "" && targetPriceUsd == null) {
@@ -587,6 +798,15 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
       stance,
       targetPriceUsd,
       fill: fill ? { venue: fill.venue, oid: fill.oid } : null,
+      market:
+        marketOn && priced && direction && levelText && expiryValue
+          ? {
+              direction,
+              levelUsd: levelText,
+              expiry: expiryValue,
+              source: { category: priced.category, ref: priced.ref },
+            }
+          : null,
     };
     submitLock.current = true;
     setSubmitting(true);
@@ -666,7 +886,10 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     >
       <div aria-hidden className="absolute inset-0 bg-black/65 backdrop-blur-md" />
       <div ref={scrollRef} className="absolute inset-0 overflow-y-auto overscroll-contain">
-        <div className="flex min-h-full items-center justify-center p-4">
+        <div
+          className={cn("flex min-h-full justify-center p-4", pinTop == null ? "items-center" : "items-start")}
+          style={pinTop == null ? undefined : { paddingTop: pinTop }}
+        >
           <div
             ref={dialogRef}
             role="dialog"
@@ -904,6 +1127,155 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                   )}
                 </label>
               </div>
+
+              {/* The market's resolution section: the exit condition the
+                  oracle checks, under everything the thesis already has. */}
+              {marketOn && (
+                <div ref={marketRef} role="group" aria-label="Market" className="flex flex-col gap-4">
+                  {/* The asset the market settles on: the thesis's own, read-only. */}
+                  <div className="box-border flex h-11 items-center gap-[10px] rounded-[8px] border border-[#232723] bg-[#151815] px-3">
+                    <span
+                      className="flex-none text-[13px] font-semibold leading-[18px]"
+                      style={{ color: priced ? MUTED : "#646c64" }}
+                    >
+                      Asset
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-right text-[15px] font-bold leading-5 text-white">
+                      {priced ? priced.label : ""}
+                    </span>
+                  </div>
+
+                  {/* Above / Below: neither is picked until the trader picks one. */}
+                  <div role="radiogroup" aria-label="Above or below" aria-required="true" className="grid grid-cols-2 gap-3">
+                    {(["ABOVE", "BELOW"] as const).map((d) => {
+                      const on = direction === d;
+                      const Icon = d === "ABOVE" ? ArrowUp : ArrowDown;
+                      return (
+                        <button
+                          key={d}
+                          ref={(el) => {
+                            directionRefs.current[d] = el;
+                          }}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          tabIndex={direction ? (on ? 0 : -1) : d === "ABOVE" ? 0 : -1}
+                          onClick={() => setDirection(d)}
+                          onKeyDown={(e) =>
+                            radioKey(e, ["ABOVE", "BELOW"] as const, direction ?? "ABOVE", (next) => {
+                              setDirection(next);
+                              directionRefs.current[next]?.focus();
+                            })
+                          }
+                          className={cn(
+                            CHOICE,
+                            FOCUS,
+                            on
+                              ? d === "ABOVE"
+                                ? "border-0 bg-[#4ade80] text-[#052e16]"
+                                : "border-0 bg-[#fb7185] text-[#4c0519]"
+                              : CHOICE_OFF
+                          )}
+                        >
+                          <Icon size={13} strokeWidth={2} aria-hidden />
+                          {d === "ABOVE" ? "Above" : "Below"}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Level: the exact price the oracle compares, in USD. */}
+                  <label
+                    className={cn(
+                      "box-border flex h-11 min-w-0 items-center gap-[10px] rounded-[8px] border border-[#232723] bg-[#151815] px-3",
+                      priced ? FIELD_FOCUS : "cursor-not-allowed"
+                    )}
+                  >
+                    <span
+                      className="flex-none text-[13px] font-semibold leading-[18px]"
+                      style={{ color: priced ? MUTED : "#646c64" }}
+                    >
+                      Level
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      aria-label="Level"
+                      aria-invalid={levelIssue != null || undefined}
+                      autoComplete="off"
+                      disabled={!priced}
+                      value={level}
+                      onChange={(e) => onLevel(e.target.value)}
+                      className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-right text-[15px] font-bold leading-5 tabular-nums text-white outline-none disabled:cursor-not-allowed"
+                    />
+                    {priced && (
+                      <span className="flex-none text-[13px] font-semibold leading-[18px] text-[#8b938b]">USD</span>
+                    )}
+                  </label>
+
+                  {/* The deadline: a preset, or a custom date and time. */}
+                  <div
+                    role="radiogroup"
+                    aria-label="Market ends"
+                    aria-required="true"
+                    className="grid gap-3"
+                    style={{ gridTemplateColumns: `repeat(${presets.length + 1}, minmax(0, 1fr))` }}
+                  >
+                    {[...presets.map((p) => ({ key: p.key as ThesisExpiryPreset | "custom", label: p.label })), { key: "custom" as const, label: "Custom" }].map(
+                      (opt, i, all) => {
+                        const on = expiry === opt.key;
+                        return (
+                          <button
+                            key={opt.key}
+                            ref={(el) => {
+                              expiryRefs.current[opt.key] = el;
+                            }}
+                            type="button"
+                            role="radio"
+                            aria-checked={on}
+                            tabIndex={expiry ? (on ? 0 : -1) : i === 0 ? 0 : -1}
+                            onClick={() => setExpiry(opt.key)}
+                            onKeyDown={(e) =>
+                              radioKey(e, all.map((o) => o.key), expiry ?? all[0].key, (next) => {
+                                setExpiry(next);
+                                expiryRefs.current[next]?.focus();
+                              })
+                            }
+                            className={cn(CHOICE, FOCUS, on ? CHOICE_ON : CHOICE_OFF)}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+                  {expiry === "custom" && (
+                    <label className={cn("box-border flex h-11 min-w-0 items-center gap-[10px] rounded-[8px] border border-[#232723] bg-[#151815] px-3", FIELD_FOCUS)}>
+                      <span className="flex-none text-[13px] font-semibold leading-[18px] text-[#8b938b]">Ends</span>
+                      <input
+                        type="datetime-local"
+                        aria-label="Market ends at"
+                        aria-invalid={windowIssue != null || undefined}
+                        step={60}
+                        min={customMin}
+                        max={customMax}
+                        value={customAt}
+                        onChange={(e) => setCustomAt(e.target.value)}
+                        className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-right text-[15px] font-bold leading-5 tabular-nums text-white outline-none [color-scheme:dark]"
+                      />
+                    </label>
+                  )}
+
+                  {/* The market's headline, generated from the condition once
+                      it is whole: the one line the market is known by. */}
+                  {headline && (
+                    <div className="box-border flex min-h-11 items-center rounded-[10px] border border-[#232723] bg-[#151815] px-[23px] py-3 text-[14px] font-bold leading-5 tabular-nums text-white"
+                    >
+                      {headline}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* The footer: the chart square, Post Thesis, the market square. */}
@@ -925,27 +1297,47 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                 aria-busy={submitting || undefined}
                 onClick={() => void submit()}
                 className={cn(
-                  "box-border inline-flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-[8px] border-0 px-4 text-[15px] font-extrabold leading-5 tracking-[-0.025em]",
+                  // scroll-mb: kept in view with the footer's 20 px and the
+                  // dialog's border under it (the market section's scroll).
+                  "box-border inline-flex h-11 min-w-0 flex-1 scroll-mb-[21px] items-center justify-center gap-2 rounded-[8px] border-0 px-4 text-[15px] font-extrabold leading-5 tracking-[-0.025em]",
                   FOCUS,
                   ready ? "bg-[#22c55e] text-black" : "bg-[#232723] text-[#8b938b]",
                   postLive ? "cursor-pointer hover:brightness-110" : submitting ? "cursor-progress" : "cursor-not-allowed"
                 )}
               >
                 {submitting && <Loader2 size={16} strokeWidth={2.5} aria-hidden className="animate-spin" />}
-                Post Thesis
+                {marketOn ? "Create Market Thesis" : "Post Thesis"}
               </button>
-              {/* Attaching a market is the follow-up pass: inert here. */}
-              <button
-                type="button"
-                aria-label="Add a market"
-                aria-disabled="true"
-                className={cn(
-                  "box-border inline-flex h-11 w-11 flex-none cursor-not-allowed items-center justify-center rounded-[8px] border border-[#232723] bg-transparent p-0 text-[#646c64]",
-                  FOCUS
+              {/* The market toggle: blue (add), green (on), grey (this asset
+                  has no price source). Its tooltip shows on hover and on
+                  keyboard focus, above the square. */}
+              <span className="group relative inline-flex flex-none">
+                <button
+                  type="button"
+                  aria-label={marketOn ? "Remove the market" : "Add a market"}
+                  aria-pressed={marketable ? marketOn : undefined}
+                  aria-disabled={!marketable || submitting || undefined}
+                  aria-describedby={!marketOn && marketable ? tipId : undefined}
+                  onClick={onMarketToggle}
+                  className={cn(
+                    "box-border inline-flex h-11 w-11 flex-none items-center justify-center rounded-[8px] border p-0 transition",
+                    FOCUS,
+                    marketOn ? MARKET_LOOK.on : marketable ? MARKET_LOOK.add : MARKET_LOOK.none,
+                    marketable && !submitting && "cursor-pointer"
+                  )}
+                >
+                  <HollowDollarIcon size={30} />
+                </button>
+                {!marketOn && marketable && (
+                  <span
+                    id={tipId}
+                    role="tooltip"
+                    className="pointer-events-none absolute bottom-[calc(100%+8px)] right-0 z-20 hidden whitespace-nowrap rounded-[10px] border border-[#2c322c] bg-[#151815] px-[14px] py-[10px] text-[12px] font-semibold leading-4 text-white shadow-[0_12px_32px_rgba(0,0,0,0.6)] group-hover:block group-has-[:focus-visible]:block"
+                  >
+                    Add market
+                  </span>
                 )}
-              >
-                <HollowDollarIcon size={30} />
-              </button>
+              </span>
             </div>
           </div>
         </div>

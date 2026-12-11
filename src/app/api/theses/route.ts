@@ -22,6 +22,20 @@
 // The `diamonds` this answers with are the Diamond Points every top-level
 // post already earns (points.ts CREATE_POST × the subscriber multiplier),
 // which Create Thesis animates. They are not a thesis reward.
+//
+// A THESIS MARKET (Create Thesis's market icon, founder 2026-12-11) is the
+// thesis plus `market`: the exit condition the oracle settles on, and nothing
+// else. The asset is the thesis's own; the request carries above or below,
+// the exact level, the deadline, and the price source the modal showed. There
+// is no question field anywhere in the body (it is strict: a free-text
+// question is refused, not ignored); the market's question is the headline
+// the condition generates. Every rule is checkExitCondition's
+// (src/lib/thesis/exitCondition.ts), run against the server's own reading of
+// the asset: a known price source (a Pyth major, a token launched on Sigma, a
+// stock an oracle feed prices), the same source the modal showed, a side, a
+// positive level within its bounds and decimals, a deadline inside the
+// category's window. The market row is written in the same transaction as the
+// thesis (src/lib/thesis/market.ts), so one never exists without the other.
 
 import { Prisma } from "@prisma/client";
 import { after, NextResponse } from "next/server";
@@ -35,25 +49,64 @@ import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { getDiamondMultiplier } from "@/lib/subscriptionPerks";
 import { perpAssetFromCoin, resolveThesisAsset } from "@/lib/thesis/assets";
+import {
+  checkExitCondition,
+  THESIS_EXPIRY_PRESETS,
+  thesisMarketSource,
+  type ThesisExitCondition,
+  type ThesisExpiryPreset,
+} from "@/lib/thesis/exitCondition";
+import { createThesisMarket, isMissingMarketColumns, type CreatedThesisMarket } from "@/lib/thesis/market";
 import { MAX_TARGET_USD } from "@/lib/thesis/math";
 import { refreshAuthorPositions, verifyPerpsFill } from "@/lib/thesis/perpsFill";
 import { thesisTradeRef } from "@/lib/thesis/types";
 
 export const dynamic = "force-dynamic";
 
-const Body = z.object({
-  text: z.string().trim().min(1).max(280),
-  asset: z.object({
-    assetClass: z.enum(["MEME", "STOCK", "PERP", "NFT"]),
-    key: z.string().trim().min(1).max(120),
-  }),
-  stance: z.enum(["LONG", "SHORT"]),
-  targetPriceUsd: z.number().positive().max(MAX_TARGET_USD).nullish(),
-  // Only an order id: the server re-reads everything else from the venue.
-  fill: z
-    .object({ venue: z.literal("hl-testnet"), oid: z.number().int().positive() })
-    .nullish(),
-});
+const PRESET_KEYS = THESIS_EXPIRY_PRESETS.map((p) => p.key) as [ThesisExpiryPreset, ...ThesisExpiryPreset[]];
+
+/** The exit condition, and only that: no question, no free text. */
+const Market = z
+  .object({
+    direction: z.enum(["ABOVE", "BELOW"]),
+    // A decimal string, so the level is stored exactly as typed.
+    levelUsd: z.string().trim().min(1).max(40),
+    expiry: z.union([
+      z.object({ preset: z.enum(PRESET_KEYS) }).strict(),
+      z.object({ at: z.string().trim().min(1).max(40) }).strict(),
+    ]),
+    source: z
+      .object({ category: z.enum(["MAJOR", "SIGMA", "STOCK"]), ref: z.string().trim().min(1).max(120) })
+      .strict(),
+  })
+  .strict();
+
+const Body = z
+  .object({
+    text: z.string().trim().min(1).max(280),
+    asset: z.object({
+      assetClass: z.enum(["MEME", "STOCK", "PERP", "NFT"]),
+      key: z.string().trim().min(1).max(120),
+    }),
+    stance: z.enum(["LONG", "SHORT"]),
+    targetPriceUsd: z.number().positive().max(MAX_TARGET_USD).nullish(),
+    // Only an order id: the server re-reads everything else from the venue.
+    fill: z
+      .object({ venue: z.literal("hl-testnet"), oid: z.number().int().positive() })
+      .nullish(),
+    market: Market.nullish(),
+  })
+  .strict();
+
+/** A market's slug ends in six random characters; a collision is replayed. */
+const SLUG_ATTEMPTS = 3;
+
+/** The answer a refused condition gets: a missing price source is the asset's
+ *  problem (422), a source that changed under the modal is a conflict (409),
+ *  everything else is the condition's own (422). */
+function conditionStatus(code: string): number {
+  return code === "PRICE_SOURCE_MISMATCH" ? 409 : 422;
+}
 
 function fail(status: number, error: string, detail?: string) {
   return NextResponse.json(detail ? { error, detail } : { error }, { status });
@@ -71,15 +124,20 @@ export async function POST(req: Request) {
   {
     const parsed = Body.safeParse(await req.json().catch(() => null));
     if (!parsed.success) {
-      const field = parsed.error.issues[0]?.path[0];
+      const issue = parsed.error.issues[0];
+      const field = issue?.path[0];
       return fail(
         400,
-        "INVALID_BODY",
-        field === "targetPriceUsd"
-          ? "Target must be a positive price below $100,000,000."
-          : field === "text"
-            ? "A thesis is 1 to 280 characters."
-            : "Write your thesis, pick an asset and choose Long or Short."
+        issue?.code === "unrecognized_keys" ? "UNKNOWN_FIELD" : field === "market" ? "INVALID_MARKET" : "INVALID_BODY",
+        issue?.code === "unrecognized_keys"
+          ? "A thesis market takes its exit condition only: above or below, the level and the deadline. It has no free-text question."
+          : field === "targetPriceUsd"
+            ? "Target must be a positive price below $100,000,000."
+            : field === "text"
+              ? "A thesis is 1 to 280 characters."
+              : field === "market"
+                ? "A market needs above or below, a level in USD and a deadline."
+                : "Write your thesis, pick an asset and choose Long or Short."
       );
     }
     body = parsed.data;
@@ -88,6 +146,12 @@ export async function POST(req: Request) {
   // The post route's own bucket: a thesis is a post.
   const gate = rateLimit(`post:create:${user.id}`, SOCIAL_LIMITS.postCreate);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
+  // A market draws on its own bucket as well, the one the token page's
+  // thesis-market composer used.
+  if (body.market) {
+    const marketGate = rateLimit(`thesis-market:${user.id}`, SOCIAL_LIMITS.postCreate);
+    if (!marketGate.ok) return rateLimited(marketGate.retryAfterMs);
+  }
 
   // ── The asset, and Entry ──
   let asset: Awaited<ReturnType<typeof resolveThesisAsset>>;
@@ -124,15 +188,35 @@ export async function POST(req: Request) {
     entryUsd = asset.entryUsd;
   }
 
-  // ── The write: the Post and its thesis row, together or not at all ──
-  let postId: string;
-  try {
-    postId = await prisma.$transaction(async (tx) => {
+  // ── The market's exit condition, checked against the server's own asset:
+  // its identity is the resolved subject key (a Sigma launch's mint, a
+  // registry stock's chain:address, a perp's venue coin), its current price
+  // the server's Entry ──
+  let condition: ThesisExitCondition | null = null;
+  if (body.market) {
+    const prefix = `${asset.assetClass.toLowerCase()}:`;
+    const key = asset.subjectId.startsWith(prefix) ? asset.subjectId.slice(prefix.length) : asset.subjectId;
+    const checked = checkExitCondition({
+      input: body.market,
+      source: thesisMarketSource({ assetClass: asset.assetClass, key, chain: asset.chain, ticker: asset.ticker }),
+      nowMs: Date.now(),
+      priceUsd: entryUsd,
+    });
+    if (!checked.ok) return fail(conditionStatus(checked.code), checked.code, checked.detail);
+    condition = checked.condition;
+  }
+
+  // ── The write: the Post, its thesis row and its market, together or not
+  // at all. A slug that collides (six random characters) is replayed with a
+  // fresh one, like the thesis-market route always did. ──
+  const subjectId = asset.subjectId;
+  const write = () =>
+    prisma.$transaction(async (tx) => {
       const post = await tx.post.create({
         data: { authorId: user.id, body: body.text, type: "TEXT" },
         select: { id: true },
       });
-      await tx.callout.create({
+      const thesis = await tx.callout.create({
         data: {
           userId: user.id,
           subjectKind: "TOKEN",
@@ -158,15 +242,34 @@ export async function POST(req: Request) {
         },
         select: { id: true },
       });
-      return post.id;
+      const market = condition
+        ? await createThesisMarket(tx, { condition, thesisId: thesis.id, subjectId, userId: user.id })
+        : null;
+      return { postId: post.id, market };
     });
-  } catch (e) {
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
-      return fail(409, "TRADE_ALREADY_POSTED", "This trade is already on your timeline.");
+
+  let written: { postId: string; market: CreatedThesisMarket | null } | null = null;
+  for (let attempt = 1; written === null; attempt++) {
+    try {
+      written = await write();
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+        const target = String((e.meta as { target?: unknown } | undefined)?.target ?? "");
+        if (/slug/.test(target) && attempt < SLUG_ATTEMPTS) continue;
+        if (/tradeRef/.test(target) || !condition) {
+          return fail(409, "TRADE_ALREADY_POSTED", "This trade is already on your timeline.");
+        }
+      }
+      if (condition && isMissingMarketColumns(e)) {
+        // prisma/sql/2026-12-11-thesis-market-exit-condition.sql is not applied
+        // yet: nothing was written, the thesis included.
+        return fail(503, "MARKETS_NOT_READY", "Thesis markets aren't open yet. Remove the market to post the thesis.");
+      }
+      console.error("[theses] write failed:", e instanceof Error ? e.message : e);
+      return fail(500, "WRITE_FAILED", "The thesis was not posted. Try again.");
     }
-    console.error("[theses] write failed:", e instanceof Error ? e.message : e);
-    return fail(500, "WRITE_FAILED", "The thesis was not posted. Try again.");
   }
+  const { postId, market } = written;
 
   // ── Bells: @mentions, and followers who opted into this author's posts ──
   const authorId = user.id;
@@ -176,10 +279,11 @@ export async function POST(req: Request) {
     await fanoutNewPost({ authorId, postId, isReply: false }).catch(() => {});
   });
 
-  // ── The answer: the shaped post (so the feed can prepend it) and the
-  // Diamond Points the post earned. A perp thesis reads its author's
-  // positions fresh first, so it is drawn with the position it was posted
-  // from, never a cached read from before the trade. ──
+  // ── The answer: the shaped post (so the feed can prepend it), the
+  // Diamond Points the post earned, and the market when one was attached. A
+  // perp thesis reads its author's positions fresh first, so it is drawn with
+  // the position it was posted from, never a cached read from before the
+  // trade. ──
   if (asset.assetClass === "PERP") await refreshAuthorPositions(authorId);
   const [row, multiplier, demo] = await Promise.all([
     prisma.post.findUnique({ where: { id: postId }, include: feedPostInclude(authorId) }),
@@ -187,5 +291,5 @@ export async function POST(req: Request) {
     getDemoMode(),
   ]);
   const [post] = row ? await shapePosts([row], { id: authorId }, demo) : [];
-  return NextResponse.json({ post: post ?? null, diamonds: POINTS.CREATE_POST * multiplier });
+  return NextResponse.json({ post: post ?? null, diamonds: POINTS.CREATE_POST * multiplier, market });
 }

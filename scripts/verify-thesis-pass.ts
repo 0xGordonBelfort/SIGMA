@@ -19,8 +19,11 @@
 //       thesis-market create route both run (no second AMM); the schema and
 //       SQL carry PredictionMarket.tokenMint
 //   §B  the thesis-markets route: OPEN paper markets about the mint with
-//       poster, opening side + size, odds, pool depth; create seeds the
-//       pool with the poster's own position in one serializable transaction
+//       poster, opening side + size, odds, pool depth. Its create is
+//       REFUSED since 2026-12-11 (founder: "No free-text questions for
+//       real-money markets"): a thesis market is made with its thesis in
+//       Create Thesis, from a structured exit condition (POST /api/theses;
+//       pinned in verify-thesis-feed §B, §F and §K)
 //   §C  the card: mounted under Recent callouts; hover preps; quick-trade on
 //       fires the bet route, off opens the compact confirm; honest states
 //   §D  the thesis route is holders-only on a LIVE holding read; the Holders
@@ -86,11 +89,20 @@ section("§B  The thesis-markets reader and routes");
   const bet = read("src/app/api/prediction-markets/bet/route.ts");
   check("REBRAND, NOT REBUILD: thesis markets are read by the prediction feed's own loader (one loadMarketCards, two readers) in the prediction card's shape, with `thesis` naming the token", /export async function getThesisMarketCards/.test(loader) && /tokenMint: opts\.mint \? opts\.mint : \{ not: null \},/.test(loader) && /async function loadMarketCards\(/.test(loader) && /return loadMarketCards\(/.test(loader.slice(loader.indexOf("export async function getOpenPredictionMarkets"))) && /thesis,\s*createdBy: m\.createdBy \?\? null,\s*createdAt: m\.createdAt\.toISOString\(\),\s*\};\s*\}/.test(loader) && /resolveThesisTokens\(/.test(loader));
   check("the per-token route and the global route (/api/thesis-markets) both read it", /getThesisMarketCards\(\{ mint, demo: await getDemoMode\(\) \}\)/.test(r) && /getThesisMarketCards\(\{ demo, limit \}\)/.test(read("src/app/api/thesis-markets/route.ts")));
-  check("POST: signed-in, rate-limited, a 15–200 char question, a side, a $1–$10,000 stake; the market opens AMM/OPEN/CRYPTO with Yes/No at 0.5 and tokenMint set", /requireUser\(\)/.test(r) && /SOCIAL_LIMITS\.postCreate/.test(r) && /z\.string\(\)\.trim\(\)\.min\(QUESTION_MIN\)\.max\(QUESTION_MAX\)/.test(r) && /z\.enum\(\["YES", "NO"\]\)/.test(r) && /z\.number\(\)\.min\(MIN_STAKE_USDC\)\.max\(MAX_STAKE_USDC\)/.test(r) && /status: "OPEN",\s*engine: "AMM",/.test(r) && /tokenMint: mint,/.test(r));
-  check("…and seeds the pool with the poster's own position through the shared step, inside the create's serializable transaction", /serializableTransaction\(async \(tx\) => \{[\s\S]*?predictionMarket\.create\([\s\S]*?placePaperBet\(tx, \{\s*marketId: market\.id,[\s\S]*?userId: user\.id,\s*stake,/.test(r));
-  check("POST names a token Sigma knows (a launch or an indexed pair) — 404 TOKEN_NOT_FOUND otherwise, so a fixture mint never seeds a real market", /async function knownToken\(mint: string\)/.test(r) && /resolveExternalToken\(mint\)/.test(r) && /if \(!\(await knownToken\(mint\)\)\)[\s\S]*?TOKEN_NOT_FOUND[\s\S]*?status: 404/.test(r));
-  check("…and the opening position counts against the bet route's hourly paper cap (one shared counter)", /recentPaperBetCount\(user\.id\)\) >= BET_LIMIT_PER_HOUR/.test(r) && /export const BET_LIMIT_PER_HOUR = 30;/.test(lib) && /export async function recentPaperBetCount/.test(lib) && /recentPaperBetCount\(user\.id\)/.test(bet) && !/const BET_LIMIT_PER_HOUR/.test(bet));
-  check("a slug collision is replayed, not a 500", /err\.code === "P2002"/.test(r) && /attempt >= SLUG_ATTEMPTS/.test(r));
+  check(
+    "POST creates nothing (founder 2026-12-11: no free-text questions): every create answers 410 THESIS_MARKET_NEEDS_CONDITION and names Create Thesis; no schema, no market row, no paper seed",
+    /export async function POST\(\) \{/.test(r) &&
+      /error: "THESIS_MARKET_NEEDS_CONDITION"/.test(r) &&
+      /status: 410/.test(r) &&
+      /Create Thesis/.test(r) &&
+      !/z\.object|predictionMarket\.create|placePaperBet|serializableTransaction|requireUser/.test(r)
+  );
+  const theses = read("src/app/api/theses/route.ts");
+  check(
+    "…a thesis market is created only with its thesis, through POST /api/theses and its structured exit condition (checked, then written in the thesis's own transaction)",
+    /market: Market\.nullish\(\),/.test(theses) && /checkExitCondition\(\{/.test(theses) && /await createThesisMarket\(tx, \{ condition, thesisId: thesis\.id, subjectId, userId: user\.id \}\)/.test(theses)
+  );
+  check("the bet route's hourly paper cap stays one shared counter", /export const BET_LIMIT_PER_HOUR = 30;/.test(lib) && /export async function recentPaperBetCount/.test(lib) && /recentPaperBetCount\(user\.id\)/.test(bet) && !/const BET_LIMIT_PER_HOUR/.test(bet));
   const feeds = ["src/app/api/prediction-markets/open/route.ts", "src/lib/predictions/getOpenMarkets.ts"].map(read);
   check("thesis markets are NOT prediction markets: the site-wide prediction feed and the live cards exclude rows with a tokenMint", feeds.every((f) => /where: \{ status: "OPEN", tokenMint: null(, \.\.\.stillOpen\(new Date\(\)\))? \}/.test(f)));
   const scoring = read("src/lib/feed/scoring.ts");
@@ -112,7 +124,19 @@ section("§C  The prediction card and flow, rebranded");
   check("THE CARD THAT WAS LIVE BEFORE THE RENAME (founder 2026-10-24): the board IS the embed in thesis mode — the locked PredictionMarketCueCard grid, click → the semi ticket, Bet Yes / Bet No → the ticket; the narrow list is the same cue card; the rebuilt card is gone", /<PredictionMarketsPageLayout markets=\{markets\} thesis wide \/>/.test(board) && /export function ThesisMarketList/.test(board) && /<PredictionMarketCueCard\s*vm=\{vm\}/.test(board) && !existsSync(join(ROOT, "src/components/thesis/ThesisMarketCard.tsx")) && /<PredictionMarketCueCard/.test(embed) && /DockMarketSemiRedesign/.test(embed));
   check("the embed's thesis mode changes words only: no suggest-a-market composer, the token-conviction empty state, the create hint", /thesis\?: boolean;/.test(embed) && /\{!thesis && \(\s*<CreatePredictionComposer/.test(embed) && /"No thesis markets yet"/.test(embed) && /No settlement; the market is the position\./.test(embed) && /data-testid="thesis-create-hint"/.test(embed) && /label="Thesis market"/.test(embed));
   check("one hook reads the per-token or the global list; the board draws the global list", /mint \? `\/api\/launchpad\/\$\{encodeURIComponent\(mint\)\}\/thesis-markets` : "\/api\/thesis-markets"/.test(hook) && /useThesisMarkets\(null\)/.test(board));
-  check("the trading modal: ThesisMarketsCard under Recent callouts lists the shared cards and keeps its composer (question + side + stake → the route; honest states)", /<CalloutsCard \/>\s*<ThesisMarketsCard \/>/.test(tv2) && /<ThesisMarketList markets=\{markets\} testIdPrefix="tv2-thesis" \/>/.test(tv2) && /useThesisMarkets\(TOKEN\.mint\)/.test(tv2) && /data-testid="tv2-thesis-market-composer"/.test(tv2) && /body: JSON\.stringify\(\{ question: question\.trim\(\), side, stakeUsdc: stake \}\)/.test(tv2) && /No thesis markets on \$\{TOKEN\.ticker\} yet/.test(tv2) && /Thesis markets unavailable\./.test(tv2));
+  const card2 = tv2.slice(tv2.indexOf("function ThesisMarketsCard()"), tv2.indexOf("function CalloutsCard()"));
+  check(
+    "the trading modal: ThesisMarketsCard under Recent callouts lists the shared cards; its button opens Create Thesis, where a market is made from its exit condition (no free-text composer, nothing posted to the thesis-markets route; honest states)",
+    /<CalloutsCard \/>\s*<ThesisMarketsCard \/>/.test(tv2) &&
+      /<ThesisMarketList markets=\{markets\} testIdPrefix="tv2-thesis" \/>/.test(card2) &&
+      /useThesisMarkets\(TOKEN\.mint\)/.test(card2) &&
+      /const thesis = useThesisCompose\(\);/.test(card2) &&
+      /onClick=\{\(\) => thesis\.openThesis\(\)\}/.test(card2) &&
+      /Create Thesis/.test(card2) &&
+      !/tv2-thesis-market-composer|method: "POST"|question/.test(card2) &&
+      /No thesis markets on \$\{TOKEN\.ticker\} yet/.test(card2) &&
+      /Thesis markets unavailable\./.test(card2)
+  );
   const dexData = read("src/components/launchpad/dexScreenerData.ts");
   const dex = read("src/components/launchpad/DexScreener.tsx");
   check("Thesis Markets lives in the TOP nav only (founder 2026-10-24): no DEX sub-tab, no board mount in the screener", !/"thesis"/.test(dexData) && !/ThesisMarketsBoard/.test(dex) && /label="Thesis Markets"/.test(read("src/components/launchpad/LaunchpadPageLayout.tsx")));

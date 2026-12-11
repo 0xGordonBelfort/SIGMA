@@ -786,7 +786,7 @@ export function PredictionMarketsPageLayout({
           role="status"
           data-testid="thesis-create-hint"
         >
-          A thesis market is posted from a token&apos;s trading view — open any token on the DEX and use &ldquo;Post a thesis market&rdquo; under Recent callouts.
+          A thesis market is made with its thesis — open Create Thesis from the Create menu and add a market.
           <button type="button" onClick={() => setThesisHint(false)} className="ml-3 font-bold text-white">OK</button>
         </div>
       )}

@@ -9,6 +9,7 @@
 // See prisma/sql/2026-12-07-thesis-posts.sql for the columns.
 
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
+import type { ThesisMarketInput } from "./exitCondition";
 
 export type ThesisAssetClass = "MEME" | "STOCK" | "PERP" | "NFT";
 export type ThesisStance = "LONG" | "SHORT";
@@ -55,7 +56,9 @@ export interface ShapedThesis {
   /** Diamonds the thesis has earned (its CalloutReward rows). Zero until a
    *  multiple pays. */
   diamonds: number;
-  /** "none" draws the blue market icon. Attaching a market is a later pass. */
+  /** "none" draws the blue market icon; "live", the green one: a market is
+   *  attached (Create Thesis's market section), whether or not its escrow
+   *  has opened it to trading yet. */
   market: "none" | "live";
 }
 
@@ -80,6 +83,9 @@ export interface CreateThesisBody {
   stance: ThesisStance;
   targetPriceUsd?: number | null;
   fill?: { venue: "hl-testnet"; oid: number } | null;
+  /** A thesis market: its exit condition on the thesis's own asset
+   *  (src/lib/thesis/exitCondition.ts). Absent for a plain thesis. */
+  market?: ThesisMarketInput | null;
 }
 
 /** The subject key a thesis row is stored under. Every class is prefixed, so

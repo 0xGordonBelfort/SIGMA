@@ -105,7 +105,7 @@ import {
 } from "./tokenContext";
 import { useTv2Series } from "./useTv2Series";
 import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
-import { PaperBadge, PaperExplainerLine } from "@/components/prediction-markets/PaperBadge";
+import { PaperBadge } from "@/components/prediction-markets/PaperBadge";
 import { EvmGoldRewardsBlock } from "@/components/gold/EvmGoldRewardsBlock";
 import { splitFromFeatures } from "@/lib/launchpad/badges";
 import {
@@ -146,9 +146,9 @@ import {
   X,
 } from "lucide-react";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
-import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import { ThesisMarketList } from "@/components/thesis/ThesisMarketsBoard";
-import { thesisMarketsEndpoint, useThesisMarkets } from "@/components/thesis/useThesisMarkets";
+import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
+import { useThesisMarkets } from "@/components/thesis/useThesisMarkets";
 
 /* ── tiny local class combiner (kept local so the file has zero app imports) ── */
 function cx(...parts: Array<string | false | null | undefined>): string {
@@ -4604,52 +4604,24 @@ function calloutToSelected(c: Tv2CalloutRow, fallbackMc: number): SelectedCallou
 }
 
 /* ── Thesis markets (founder 2026-10-23, beta item 26) ────────────────────────
-   Below Recent callouts. A regular thesis is text; a thesis MARKET is a
-   binary yes/no conviction bet: the poster seeds the pool with an opening
-   position, others buy yes or no. Each card: the question, the poster's
-   opening side and size, the current odds, the pool depth. Hovering Yes or
-   No preps the buy (the Quick Buy amount at the live price); with
-   quick-trade ON a tap fires it, OFF a tap opens the compact confirm. */
+   Below Recent callouts: the thesis markets on this token. Each card: the
+   question, the poster's opening side and size, the current odds, the pool
+   depth. Hovering Yes or No preps the buy (the Quick Buy amount at the live
+   price); with quick-trade ON a tap fires it, OFF a tap opens the compact
+   confirm.
+   A new thesis market is made with its thesis, in Create Thesis (founder
+   2026-12-11): from an exit condition (the asset, above or below, the exact
+   level, the deadline), never a free-text question. So the card's button
+   opens Create Thesis; the free-text composer that posted here is gone, and
+   its route refuses. */
 function ThesisMarketsCard() {
   const TOKEN = useTv2Display();
   // The prediction market's OWN card and bet flow, rebranded (founder
   // correction 2026-10-23) — the same card the DEX tab, the live-room deck
   // and the timeline's discovery slots draw.
-  const { markets, error, setMarkets } = useThesisMarkets(TOKEN.mint);
-  const [note, setNote] = useState<string | null>(null);
-  const [composerOpen, setComposerOpen] = useState(false);
-  const [question, setQuestion] = useState("");
-  const [side, setSide] = useState<"YES" | "NO">("YES");
-  const [stake, setStake] = useState(25);
-  const [posting, setPosting] = useState(false);
-  const endpoint = thesisMarketsEndpoint(TOKEN.mint);
-  const say = (msg: string) => setNote(msg);
-
-  async function post() {
-    if (posting || question.trim().length < 15) return;
-    setPosting(true);
-    setNote(null);
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ question: question.trim(), side, stakeUsdc: stake }),
-      });
-      const j = (await res.json().catch(() => ({}))) as { error?: string; markets?: LivePredictionCardData[] };
-      if (!res.ok) {
-        say(res.status === 401 ? "Sign in to post a thesis market." : res.status === 429 ? "Slow down — try again in a moment." : j.error === "VALIDATION" ? "A question needs 15–200 characters and a stake of $1–$10,000." : j.error === "TOKEN_NOT_FOUND" ? "Sigma doesn't know this token yet." : "Couldn't open the market. Try again.");
-        return;
-      }
-      if (j.markets) setMarkets(j.markets);
-      setQuestion("");
-      setComposerOpen(false);
-      say(`Market open — you seeded ${side} with $${stake} in paper (play money). It leads the timeline's discovery cards now.`);
-    } catch {
-      say("Couldn't reach Sigma. Try again.");
-    } finally {
-      setPosting(false);
-    }
-  }
+  const { markets, error } = useThesisMarkets(TOKEN.mint);
+  // Null outside the app shell (a preview route): no button then.
+  const thesis = useThesisCompose();
 
   return (
     <div className={cx(CARD, "flex flex-col p-4")} data-testid="tv2-thesis-markets">
@@ -4664,83 +4636,18 @@ function ThesisMarketsCard() {
         {/* Thesis markets run on the PAPER ledger — every $ here is play
             money, said on a real-money trading surface where it matters. */}
         <PaperBadge />
-        <button
-          type="button"
-          onClick={() => setComposerOpen((v) => !v)}
-          className="ml-auto inline-flex h-7 items-center gap-1.5 rounded-lg border border-[#2b4a36] bg-[#12281a] px-2.5 text-[11.5px] font-bold text-[#4ade80] transition hover:bg-[#16331f]"
-          data-testid="tv2-thesis-market-new"
-        >
-          <PenSquare size={12} /> Post a thesis market
-        </button>
+        {thesis && (
+          <button
+            type="button"
+            onClick={() => thesis.openThesis()}
+            className="ml-auto inline-flex h-7 items-center gap-1.5 rounded-lg border border-[#2b4a36] bg-[#12281a] px-2.5 text-[11.5px] font-bold text-[#4ade80] transition hover:bg-[#16331f]"
+            data-testid="tv2-thesis-market-new"
+          >
+            <PenSquare size={12} /> Create Thesis
+          </button>
+        )}
       </div>
-      <p className="mt-1 text-[11.5px] text-[#8b938b]">
-        Yes / no conviction bets on {TOKEN.ticker}. The poster seeds the pool; everyone else buys a side. A new market leads the timeline.
-      </p>
-
-      {composerOpen && (
-        <div className="mt-3 space-y-2 rounded-xl border border-[#232723] bg-[#0f120f] p-3" data-testid="tv2-thesis-market-composer">
-          <textarea
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            maxLength={200}
-            rows={2}
-            placeholder={`Will ${TOKEN.ticker} …? (a yes / no question, 15–200 characters)`}
-            className="w-full resize-none rounded-lg border border-[#232723] bg-[#151815] px-3 py-2 text-[13px] text-white placeholder:text-[#5b635b] focus:border-[#4ade80]/50 focus:outline-none"
-          />
-          <PaperExplainerLine />
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11.5px] font-bold uppercase tracking-wide text-[#8b938b]">Your side</span>
-            {(["YES", "NO"] as const).map((sd) => (
-              <button
-                key={sd}
-                type="button"
-                onClick={() => setSide(sd)}
-                className={cx(
-                  "h-8 rounded-lg px-3 text-[12px] font-extrabold transition",
-                  side === sd
-                    ? sd === "YES"
-                      ? "bg-[#4ade80] text-[#052e16]"
-                      : "bg-[#fb7185] text-[#4c0519]"
-                    : "border border-[#2a2f2a] text-[#c9d1c9] hover:bg-white/[0.06]"
-                )}
-              >
-                {sd}
-              </button>
-            ))}
-            <span className="ml-2 text-[11.5px] font-bold uppercase tracking-wide text-[#8b938b]">Opening stake</span>
-            <div className="flex items-center gap-1">
-              {[10, 25, 100, 500].map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => setStake(v)}
-                  className={cx(
-                    "h-8 rounded-lg px-2.5 text-[12px] font-extrabold tabular-nums transition",
-                    stake === v ? "bg-green-500/[0.24] text-green-200" : "bg-green-500/[0.10] text-green-300 hover:bg-green-500/[0.18]"
-                  )}
-                >
-                  ${v}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={post}
-              disabled={posting || question.trim().length < 15}
-              className="ml-auto h-8 rounded-lg bg-[#4ade80] px-3.5 text-[12px] font-bold text-[#052e16] transition hover:bg-[#86efac] disabled:opacity-50"
-              data-testid="tv2-thesis-market-post"
-            >
-              {posting ? "Opening…" : `Open market · seed ${side} $${stake} paper`}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {note && (
-        <p role="status" className="mt-2 text-[12px] text-[#c9d1c9]">
-          {note}
-        </p>
-      )}
+      <p className="mt-1 text-[11.5px] text-[#8b938b]">Yes / no conviction bets on {TOKEN.ticker}.</p>
 
       <div className="mt-3 space-y-2">
         {markets === null ? (
