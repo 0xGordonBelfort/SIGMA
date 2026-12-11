@@ -36,10 +36,30 @@ interface ISigmaChainlinkFeed {
 ///
 /// ── THE RULE (founder, 2026-12-11; THESIS-RESOLUTION-SPEC decision 5) ──
 /// A market settles on the FIRST USABLE round written AT OR AFTER its deadline
-/// T, in the phase it pinned at creation, and written before T + 24 hours. It
-/// never settles on a round written before T, so never on one published while
-/// betting was open (betting closes before T). `firstUsableRound` is that rule,
-/// in one function, and nothing else in the escrow picks a round.
+/// T, in the phase it pinned at creation, and written before the market's
+/// evidence end. It never settles on a round written before T, so never on one
+/// published while betting was open (betting closes before T).
+/// `firstUsableRound` is that rule, in one function, and nothing else in the
+/// escrow picks a round.
+///
+/// ── THE EVIDENCE END ──
+/// T + EVIDENCE_WINDOW (24 hours), plus the exchange closure that window spans
+/// (a Friday deadline's weekend, a holiday), fixed per market at creation:
+/// decision 5 counts the 24 hours from the feed's next session. The 24/5 feeds
+/// write nothing from Friday 20:00 ET to Sunday 20:00 ET or on exchange
+/// holidays, so a flat 24 hours after a Friday deadline usually holds no round
+/// at all. The end never changes WHICH round settles (history fixes the first
+/// usable round at or after T); it only bounds how late that round may have
+/// been written before the market escalates to the override.
+///
+/// ── WHEN THE SETTLING ROUND LANDS ──
+/// Creation gates T to US regular hours (SigmaTradingHours), not the settling
+/// round. That round is whatever the feed writes next: on these sparse feeds (a
+/// write on a 0.5% move, or the 24-hour heartbeat) it can land hours after T,
+/// after the close, in the overnight session (an EMA that can print transients
+/// that revert), or at Sunday evening's reopen. That is the founder's rule, so
+/// the market terms must say "settles on the first Chainlink <SYM>-USD (24/5)
+/// value published at or after <deadline>", never "the value in effect at it".
 ///
 /// ── ROUND IDS ARE PHASE-ENCODED ──
 /// A proxy numbers rounds `(phaseId << 64) | aggregatorRoundId`. Every phase is
@@ -76,6 +96,14 @@ interface ISigmaChainlinkFeed {
 /// that spans T, which kills the market on one bad moment: the founder's rule
 /// says to settle on the first fresh price instead.
 ///
+/// This is the only sequencer read at resolve. The CURRENT status is never
+/// read there: once a round is SEQUENCER_FINALITY old the history around it is
+/// final whatever the sequencer does now, and a restart after the round must
+/// not hold a valid round back while the override can act (the founder's "a
+/// valid round still settles until the override executes"). The current status
+/// is read at creation only (`requireSequencerUp`), where the latest answer is
+/// the reference price.
+///
 /// ── WHY A ROUND WAITS SEQUENCER_FINALITY BEFORE IT IS EVIDENCE (L2 ONLY) ──
 /// The uptime feed is written by L1 -> L2 messages stamped with the L1 time of
 /// the change, and such a message can land on L2 up to the sequencer drift
@@ -89,10 +117,20 @@ interface ISigmaChainlinkFeed {
 /// (enforced here: RoundsOutOfOrder). R passes only if every round between the
 /// last round before T and R is unusable, so the first usable round at or
 /// after T is the only one that can pass, and history alone fixes it.
+///
+/// ── AN UPTIME-FEED MIGRATION ──
+/// The uptime feed is a phase-encoded proxy too. When Chainlink points it at a
+/// new aggregator, the old phase's final status stays provable for any time
+/// before the new phase's first status (`_statusInEffect`). The proof never
+/// walks a status back ACROSS that boundary: a skipped round that landed before
+/// it, behind a settling round that landed after it, reverts
+/// UptimeHistoryIncomplete and the market waits for the override.
 library SigmaChainlinkRound {
-    /// Evidence must be written before T + this (the evidence set closes when
-    /// the override opens; THESIS-RESOLUTION-SPEC check 5). Delivery may come
-    /// later, until the market is Voided.
+    /// The evidence window: the 24 hours of the stale-price rule. A market's
+    /// evidence end is T + this, plus the exchange closure the window spans,
+    /// fixed at creation (THESIS-RESOLUTION-SPEC check 5 and decision 5). The
+    /// override opens only once every round before that end is provable.
+    /// Delivery may come later, until the market is Voided.
     uint256 internal constant EVIDENCE_WINDOW = 24 hours;
     /// Chainlink's example grace period after a sequencer restart.
     uint256 internal constant SEQUENCER_GRACE = 1 hours;
@@ -104,9 +142,13 @@ library SigmaChainlinkRound {
     /// goes to the override. NVDA wrote a round every 2-6 minutes in regular
     /// hours on 2026-11-05, so a grace hour can hold about 30 of them.
     uint256 internal constant MAX_SKIPPED_ROUNDS = 64;
-    /// Uptime-feed status changes the proof steps back through for the rounds
-    /// it skips. Each outage is two of them.
-    uint256 internal constant MAX_UPTIME_STEPS = 8;
+    /// Uptime-feed status changes the proof may step back through between two
+    /// rounds it skips (or between the settling round and the last one it
+    /// skips). Each outage is two of them, so this covers 32 outages in one
+    /// gap; OP's uptime feed recorded six outages within two hours on
+    /// 2024-02-15. Each step is one staticcall to the uptime proxy, and a
+    /// longer run still fails closed (UptimeHistoryIncomplete).
+    uint256 internal constant MAX_UPTIME_STEPS = 64;
     /// The uptime feed answers 0 while the sequencer is up and 1 while down.
     int256 internal constant SEQUENCER_UP = 0;
 
@@ -218,7 +260,9 @@ library SigmaChainlinkRound {
 
     /// @notice The sequencer is up now and has been for at least
     ///         SEQUENCER_GRACE (3,599 s refused, 3,600 s accepted). Used at
-    ///         create and at resolve. Reverts are "retry later".
+    ///         create, where the latest answer is the reference price. Resolve
+    ///         reads the sequencer where the round landed instead (see the
+    ///         library docs). Reverts are "retry later".
     function requireSequencerUp(address uptimeFeed) internal view {
         (bool ok,, Round memory s) = readLatest(uptimeFeed);
         if (!ok) revert SequencerFeedUnreadable();
@@ -234,9 +278,13 @@ library SigmaChainlinkRound {
     // ── THE RULE ────────────────────────────────────────────────────────────
 
     /// @notice Prove that `roundId` is the first usable round written at or
-    ///         after `deadline` in phase `phaseId`, or revert with the reason.
-    ///         A revert never changes anything: an unusable round means "retry
-    ///         with a later round", a wrong id or hint is the caller's mistake.
+    ///         after `deadline` in phase `phaseId`, and before `evidenceEnd`,
+    ///         or revert with the reason. A revert never changes anything: an
+    ///         unusable round means "retry with a later round", a wrong id or
+    ///         hint is the caller's mistake.
+    /// @param evidenceEnd  The market's evidence end: deadline +
+    ///         EVIDENCE_WINDOW, plus the exchange closure that window spans,
+    ///         fixed at creation (see the library docs).
     /// @param uptimeFeed   The L2 sequencer-uptime feed; zero on an L1.
     /// @param uptimeRoundId The uptime round in effect when `roundId` landed
     ///         (ignored when `uptimeFeed` is zero).
@@ -244,19 +292,18 @@ library SigmaChainlinkRound {
         address feed,
         uint16 phaseId,
         uint256 deadline,
+        uint256 evidenceEnd,
         address uptimeFeed,
         uint80 roundId,
         uint80 uptimeRoundId
     ) internal view returns (Evidence memory ev) {
-        // 1. The round itself: pinned phase, at or after T, inside the evidence
-        //    window, a positive answer.
+        // 1. The round itself: pinned phase, at or after T, before the
+        //    evidence end, a positive answer.
         if (phaseOf(roundId) != phaseId) revert RoundWrongPhase(roundId, phaseId);
         Round memory r = readRound(feed, roundId);
         if (!r.exists) revert RoundMissing(roundId);
         if (r.updatedAt < deadline) revert RoundBeforeDeadline(roundId, r.updatedAt);
-        if (r.updatedAt >= deadline + EVIDENCE_WINDOW) {
-            revert RoundAfterEvidenceWindow(roundId, r.updatedAt);
-        }
+        if (r.updatedAt >= evidenceEnd) revert RoundAfterEvidenceWindow(roundId, r.updatedAt);
         if (r.answer <= 0) revert RoundInvalid(roundId, r.answer);
 
         // 2. L2: the sequencer had been up for the grace period when it landed,
@@ -305,8 +352,12 @@ library SigmaChainlinkRound {
     // ── Sequencer history ───────────────────────────────────────────────────
 
     /// The caller's hint must be the status in effect at `t`: it started at or
-    /// before `t`, and the next status either started after `t` or does not
-    /// exist and the hint is the feed's latest round.
+    /// before `t`, and the next status either started after `t`, or does not
+    /// exist and either
+    ///   · the hint is the feed's latest round, or
+    ///   · the hint is its phase's final status, the proxy has since moved to
+    ///     a later phase, and the next phase's first status started after `t`
+    ///     (an uptime-feed migration: the old aggregator was the feed at `t`).
     function _statusInEffect(address uptimeFeed, uint80 hint, uint256 t)
         private
         view
@@ -316,29 +367,36 @@ library SigmaChainlinkRound {
         if (!u.exists || u.startedAt == 0 || u.startedAt > t) {
             revert UptimeRoundNotInEffect(hint, t);
         }
-        Round memory next =
-            readRound(uptimeFeed, roundIdOf(phaseOf(hint), aggregatorRoundOf(hint) + 1));
+        uint16 phase = phaseOf(hint);
+        Round memory next = readRound(uptimeFeed, roundIdOf(phase, aggregatorRoundOf(hint) + 1));
         if (next.exists) {
             if (next.startedAt <= t) revert UptimeRoundNotInEffect(hint, t);
         } else {
             (bool ok, uint80 latestId,) = readLatest(uptimeFeed);
-            if (!ok || latestId != hint) revert UptimeRoundNotInEffect(hint, t);
+            if (!ok) revert UptimeRoundNotInEffect(hint, t);
+            if (latestId != hint) {
+                // phaseOf(latestId) > phase also keeps phase + 1 from overflowing.
+                if (phaseOf(latestId) <= phase) revert UptimeRoundNotInEffect(hint, t);
+                Round memory first = readRound(uptimeFeed, roundIdOf(phase + 1, 1));
+                if (!first.exists || first.startedAt <= t) revert UptimeRoundNotInEffect(hint, t);
+            }
         }
         return SequencerStatus({roundId: hint, answer: u.answer, startedAt: u.startedAt});
     }
 
     /// Step `s` back through the uptime feed, inside its phase, until it is the
     /// status in effect at `t` (t is never later than the time `s` was proven
-    /// for, so the cursor only ever moves back).
+    /// for, so the cursor only ever moves back). At most MAX_UPTIME_STEPS steps;
+    /// it never steps across a phase boundary (see the library docs).
     function _statusAt(address uptimeFeed, SequencerStatus memory s, uint256 t)
         private
         view
         returns (SequencerStatus memory)
     {
-        for (uint256 i; i <= MAX_UPTIME_STEPS; ++i) {
+        for (uint256 steps = 0;; ++steps) {
             if (s.startedAt <= t) return s;
             uint64 agg = aggregatorRoundOf(s.roundId);
-            if (agg <= 1) break;
+            if (steps == MAX_UPTIME_STEPS || agg <= 1) break;
             uint80 prevId = roundIdOf(phaseOf(s.roundId), agg - 1);
             Round memory u = readRound(uptimeFeed, prevId);
             if (!u.exists || u.startedAt == 0 || u.startedAt > s.startedAt) break;
