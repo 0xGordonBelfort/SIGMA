@@ -629,6 +629,64 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
 }
 
 /**
+ * A buy whose signed bytes carried Sigma's fee leg (feeLeg.ts) but whose
+ * settlement did not post the collection.
+ *
+ * EXACT, by construction: settlement posts a collected fee as a PLATFORM_FEE
+ * DEBIT and a matching PLATFORM_FEE CREDIT inside the one `unlock:<id>`
+ * transfer (settlement.ts releaseLegsFor). A terminal row whose record says
+ * "embedded" while its posted unlock transfer has no PLATFORM_FEE CREDIT was
+ * settled by code that does not know the leg — an intent watcher older than
+ * this change took the settlement lease (a rollback, or a second install). On
+ * chain the buyer paid route + fee; the books moved route only. Custody then
+ * reads short by exactly those fees, and this check names the rows instead of
+ * leaving an unexplained shortfall.
+ *
+ * WARN, never CRITICAL: a CRITICAL here would halt withdrawals over a
+ * bookkeeping repair that moves no user money (haltsWithdrawals). Not
+ * auto-repaired: the unlock key is spent, and the fix — post the fee out of
+ * custody as a collected pair — is an operator's, row by row. A read failure
+ * is also a WARN, for the same reason.
+ */
+export async function checkFeeLegBooking(db: Db = sharedPrisma): Promise<Finding> {
+  try {
+    const rows = await db.$queryRawUnsafe<Array<{ id: string }>>(`
+      select i.id
+        from "CrossChainIntent" i
+        join "LedgerTransfer" t
+          on t."idempotencyKey" = 'unlock:' || i.id and t.status = 'POSTED'
+       where i.state in ('FILLED', 'PARTIAL', 'REFUNDED')
+         and i.quote -> 'feeLeg' ->> 'status' = 'embedded'
+         and not exists (
+           select 1
+             from "LedgerEntry" e
+             join "LedgerAccount" a on a.id = e."accountId"
+            where e."transferId" = t.id
+              and e.direction = 'CREDIT'
+              and a.kind = 'PLATFORM_FEE'
+         )
+       limit 20
+    `);
+    if (rows.length === 0) return { severity: "OK", check: "fee_leg_booking", detail: "none" };
+    return {
+      severity: "WARN",
+      check: "fee_leg_booking",
+      detail:
+        `${rows.length}${rows.length === 20 ? "+" : ""} buy(s) paid Sigma's fee to the fee treasury on chain ` +
+        `but were settled without the collection (an intent watcher older than the fee leg settled them). ` +
+        `Custody reads short by those fees. Repair by hand: post each fee out of custody as a collected pair.`,
+      data: { count: rows.length, first: rows[0].id },
+    };
+  } catch (e) {
+    return {
+      severity: "WARN",
+      check: "fee_leg_booking",
+      detail: `could not read: ${String(e).slice(0, 120)}`,
+    };
+  }
+}
+
+/**
  * The fast, LOCAL solvency gate, for the money paths to call inline.
  *
  * Deliberately only the two pure-SQL invariants. The custody check needs an
@@ -684,6 +742,7 @@ export async function runReconciliation(
     await checkBalanceDrift(db),
     ...(await checkCustody(read, db)),
     ...(await checkStuckOperations(db)),
+    await checkFeeLegBooking(db),
   ];
   const worst = findings.reduce<Severity>(
     (acc, f) => (RANK[f.severity] > RANK[acc] ? f.severity : acc),

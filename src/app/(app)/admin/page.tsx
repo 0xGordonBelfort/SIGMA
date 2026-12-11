@@ -461,7 +461,7 @@ export default async function FounderDashboard() {
           mounts (and the chain scan only runs) when opened. */}
       <CollapsibleCard
         title="Treasury"
-        subtitle="Platform earnings across both chains — booked, unclaimed and held, in USD."
+        subtitle="Platform earnings across both chains — booked, collected, unclaimed and held, in USD."
         accent="brand"
       >
         <TreasuryPanel />

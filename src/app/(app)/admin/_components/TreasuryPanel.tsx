@@ -25,6 +25,7 @@ interface Leg {
 
 interface Summary {
   booked: string | null;
+  collected: string | null;
   total: string | null;
   degraded: boolean;
   legs: Leg[];
@@ -71,7 +72,7 @@ export function TreasuryPanel() {
         <p className="text-[11.5px] text-ink-400">
           {data?.degraded
             ? "Some legs couldn't be fully read — totals below are withheld or partial."
-            : "Booked fees plus on-chain unclaimed and held balances, priced in USD."}
+            : "Booked and collected fees plus on-chain unclaimed and held balances, priced in USD."}
         </p>
         <button
           type="button"
@@ -92,9 +93,10 @@ export function TreasuryPanel() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Stat label="Total earned" value={data.total} hint={data.total === null ? "Withheld — a leg couldn't be priced" : undefined} />
             <Stat label="Booked" value={data.booked} />
+            <Stat label="Collected" value={data.collected} />
           </div>
           <div className="overflow-hidden rounded-xl border border-ink-700">
             <table className="w-full text-left text-[12px]">

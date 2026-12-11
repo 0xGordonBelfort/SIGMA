@@ -36,7 +36,10 @@ export async function GET() {
   const r = await treasuryReport();
   return NextResponse.json(
     {
+      // Booked = in the ledger, its USDC still in buyers' wallets; collected =
+      // paid to the fee treasury by the buy itself (treasury/report.ts).
       booked: usd(r.bookedMicroUsd),
+      collected: usd(r.collectedMicroUsd),
       total: usd(r.totalMicroUsd),
       degraded: r.degraded,
       legs: r.legs.map((l) => ({

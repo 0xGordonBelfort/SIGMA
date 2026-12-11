@@ -253,17 +253,21 @@ export async function userBalances(userId: string): Promise<UserBalances> {
 
 /**
  * Summed across shards — never read a single PLATFORM_FEE row and call it the
- * total.
+ * total. FEE_SHARDS is 16, so reading one PLATFORM_FEE row under-reports by up
+ * to 16x and looks plausible while doing it. Import this; do not re-derive it.
  *
- * ⚠️ NO CALLERS TODAY (verified 2026-08-29). Fees ARE written —
- * src/lib/execution/settlement.ts posts them via platformFeeAccount() — but
- * nothing in the app reads the total back, so this function is currently the
- * rule for a read that does not exist yet.
+ * Its caller is the treasury report (src/lib/treasury/report.ts, the BOOKED
+ * line). This said "NO CALLERS TODAY" long after the report started calling it.
  *
- * It is kept rather than deleted because the first revenue dashboard is exactly
- * where the single-row mistake gets made, and there is no live caller to copy:
- * FEE_SHARDS is 16, so reading one PLATFORM_FEE row under-reports by up to 16x
- * and looks plausible while doing it. Import this; do not re-derive it.
+ * ⚠️ SINCE THE FEE LEG (2026-12-11) THIS IS "BOOKED, NOT COLLECTED". A fee the
+ * buy transaction also paid to the fee treasury is posted to PLATFORM_FEE as a
+ * DEBIT and a matching CREDIT in the same transfer (settlement.ts
+ * releaseLegsFor), so it nets out of this balance. What remains — and keeps
+ * growing — is every fee whose USDC still sits in a buyer's own wallet: every
+ * cross-chain fee (no leg exists for those yet), every Solana stock fee while
+ * the treasury variable is unset or the leg fell back, and all rail fees from
+ * before the leg. Collected fees are platformFeeCollectedTotal(), below; the
+ * two never overlap.
  */
 export async function platformFeeTotal(): Promise<bigint> {
   const rows = await prisma.ledgerAccount.findMany({
@@ -271,4 +275,31 @@ export async function platformFeeTotal(): Promise<bigint> {
     select: { balanceMicroUsd: true },
   });
   return rows.reduce((a, r) => a + r.balanceMicroUsd, 0n);
+}
+
+/**
+ * Rail fees COLLECTED ON CHAIN by their own buy transaction (feeLeg.ts):
+ * the sum of the PLATFORM_FEE CREDIT legs that settlement posts beside the
+ * booking DEBIT when a fee leg landed. Ledger-derived on purpose — an on-chain
+ * read of the treasury would move with every sweep and with any unrelated
+ * inflow, and would go null whenever the variable is unset.
+ *
+ * Only the intent releases that write such a leg are counted, and only while
+ * POSTED: a reversed settle's credit is not a collection. Nothing else credits
+ * PLATFORM_FEE today; a future write-off or sweep that does must not be
+ * mistaken for a collection, which is why the kinds are named here.
+ */
+export async function platformFeeCollectedTotal(): Promise<bigint> {
+  const agg = await prisma.ledgerEntry.aggregate({
+    _sum: { amountMicroUsd: true },
+    where: {
+      direction: "CREDIT",
+      account: { ownerType: "PLATFORM", kind: "PLATFORM_FEE", currency: "USD" },
+      transfer: {
+        status: "POSTED",
+        kind: { in: ["INTENT_SETTLE", "INTENT_STRAND", "INTENT_REFUND"] },
+      },
+    },
+  });
+  return agg._sum.amountMicroUsd ?? 0n;
 }
