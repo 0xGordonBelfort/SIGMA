@@ -126,7 +126,7 @@ contract ThesisEscrowHandler is CommonBase, StdUtils {
             uint64(t),
             closure,
             _actors[authorSeed % 4],
-            bound(seedAmount, 100e6, 1_000e6)
+            bound(seedAmount, 100e6, 1_000e6), 50
         );
         _ids.push(id);
         _lastStatus[id] = uint8(SigmaThesisEscrow.Status.Open);
@@ -329,7 +329,10 @@ contract SigmaThesisEscrowInvariantTest is Test {
                 minDistanceBps: 50,
                 minSeed: 100e6,
                 maxSeed: 0,
-                minTrade: 1e6
+                minTrade: 1e6,
+                sideCap: 64,
+                fillCap: 8,
+                sells: true
             }),
             fs
         );

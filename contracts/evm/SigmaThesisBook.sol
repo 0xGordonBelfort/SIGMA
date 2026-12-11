@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
+/// @title SigmaThesisBook
+/// @notice The thesis markets' central limit order book: one book per market,
+///         YES and NO on one price axis, best price first and oldest first at
+///         a price (THESIS-BOOK-SPEC.md, R4–R9). The rules are shared with the
+///         Solana escrow and pinned by test/vectors/thesis-book.json.
+///
+/// ── WHAT IT IS ──
+/// Bookkeeping only. It holds resting orders, matches an arriving order
+/// against them, and returns every fill with each side's value and rake. It
+/// holds no money and no positions, and moves nothing: its escrow (the
+/// contract that deployed it, SigmaThesisMarkets) pulls, credits, rakes and
+/// pays from what it returns. Only that escrow can change it.
+///
+/// ── WHY A SEPARATE CONTRACT ──
+/// The escrow and the matching engine together pass the 24 KB code limit. The
+/// repo forbids DELEGATECALL in these contracts (no linked library, no
+/// proxy), so the engine is its own contract, created by the escrow's
+/// constructor and called with a plain CALL. Its escrow address is immutable.
+///
+/// ── THE PACKED INTERFACE ──
+/// The escrow sits close to the 24 KB limit, and decoding nested structs costs
+/// it code, so the escrow-facing functions return words (bit offsets, low
+/// first):
+///   summary  id 0-63 | outcome 64-71 | rested 72-135 | restLock 136-199
+///   order    word A: owner 0-159 | id 160-223 | kind 224-231
+///            word B: usdc 0-63 | shares 64-127          (a released order)
+///   fill     word A: maker 0-159 | makerId 160-223 | makerKind 224-231 |
+///                    x 232-239 | makerDone 240
+///            word B: qty 0-63 | makerValue 64-127 | makerRake 128-191 |
+///                    takerValue 192-255
+/// A taker's rake is not in the fill: it is the cumulative increment on the
+/// taker's own values, in fill order from zero (R5), and the escrow computes
+/// it. The views below return plain structs for everyone else.
+///
+/// ── THE AXIS ──
+/// A price is whole cents of the order's own outcome, 1–99. On the YES axis:
+///   BUY_YES at p and SELL_NO at p are bids at p and 100 - p;
+///   SELL_YES at p and BUY_NO at p are asks at p and 100 - p.
+/// A bid crosses an ask when bid x >= ask x. A fill trades at the maker's x;
+/// the taker keeps any improvement.
+contract SigmaThesisBook {
+    // ── Kinds, sides, outcomes (shared names with the Solana engine) ────────
+
+    uint8 internal constant BUY_YES = 0;
+    uint8 internal constant BUY_NO = 1;
+    uint8 internal constant SELL_YES = 2;
+    uint8 internal constant SELL_NO = 3;
+
+    uint8 internal constant BID = 0;
+    uint8 internal constant ASK = 1;
+
+    /// How an order's instruction ended (R6), and how a resting order left
+    /// the book later (R8, R9).
+    uint8 internal constant FILLED = 1;
+    uint8 internal constant REST = 2;
+    uint8 internal constant IOC = 3;
+    uint8 internal constant FILL_CAP = 4;
+    uint8 internal constant BOOK_FULL = 5;
+    uint8 internal constant CANCELLED = 6;
+    uint8 internal constant CLOSED = 7;
+    uint8 internal constant EVICTED = 8;
+
+    /// R1: 0.01 share; the largest order; the rake one buy of V pays.
+    uint64 internal constant LOT = 10_000;
+    uint64 internal constant MAX_QTY = 1e15;
+    uint256 internal constant RAKE_BPS = 500;
+    uint256 internal constant BPS = 10_000;
+
+    // ── Errors ──────────────────────────────────────────────────────────────
+
+    error NotEscrow();
+    error BookExists(uint256 id);
+    // R3's order checks, run here for the escrow (the escrow runs check 1,
+    // the trading gate, before it calls).
+    error BadKind();
+    error PriceOutOfRange();
+    error BadQuantity();
+    error SellsClosed();
+    error AuthorNoSide();
+    error BelowMinimum();
+    error NotEnoughShares();
+    error SelfTrade();
+    error NotResting();
+    error NotOrderOwner();
+    error SeedLocked();
+
+    // ── Storage ─────────────────────────────────────────────────────────────
+
+    /// One order: two slots. `price` is cents of its own outcome. For a buy,
+    /// `lock` is the USDC still held for its remainder (R7) and
+    /// `valueFilled` the value its fills have bought (the cumulative rake's
+    /// base). A sell's shares are its `rem`. `rem` == 0: not resting.
+    struct Order {
+        address owner;
+        uint8 kind;
+        uint8 price;
+        bool seed;
+        uint64 prev;
+        uint64 next;
+        uint64 rem;
+        uint64 valueFilled;
+        uint64 lock;
+    }
+
+    struct Level {
+        uint64 head;
+        uint64 tail;
+    }
+
+    /// Per market. `bidMap` / `askMap`: bit x is set while level x (1–99) of
+    /// that side holds an order, so the best and the worst level are a bit
+    /// scan, not a loop over prices.
+    struct Book {
+        bool exists;
+        uint16 sideCap;
+        uint8 fillCap;
+        uint16 bids;
+        uint16 asks;
+        uint64 nextId;
+        uint128 bidMap;
+        uint128 askMap;
+    }
+
+    /// What an order still held when it left the book: a buy's lock in USDC,
+    /// or a sell's shares.
+    struct Released {
+        uint64 id;
+        address owner;
+        uint8 kind;
+        uint64 usdc;
+        uint64 shares;
+    }
+
+    address public immutable escrow;
+
+    mapping(uint256 => Book) private _books;
+    mapping(uint256 => mapping(uint64 => Order)) private _orders;
+    /// key: side * 128 + x
+    mapping(uint256 => mapping(uint256 => Level)) private _levels;
+
+    modifier onlyEscrow() {
+        if (msg.sender != escrow) revert NotEscrow();
+        _;
+    }
+
+    constructor() {
+        escrow = msg.sender;
+    }
+
+    // ── Escrow entry points ─────────────────────────────────────────────────
+
+    /// Open market `id`'s book with the seed: order #1, a BUY_YES at `price`
+    /// for as many whole lots as `seed` USDC buys, owned by the creator who
+    /// pays it. It pays no rake, is never evicted, and cannot be cancelled.
+    /// Returns its size and its lock, the USDC the escrow pulls (the rest of
+    /// `seed`, under one lot, is never taken).
+    function open(uint256 id, address owner, uint8 price, uint256 seed, uint16 sideCap, uint8 fillCap)
+        external
+        onlyEscrow
+        returns (uint64 qty, uint64 lock)
+    {
+        if (price < 1 || price > 99) revert PriceOutOfRange();
+        uint256 lots = seed / _value(LOT, price);
+        if (lots == 0 || lots > MAX_QTY / LOT) revert BadQuantity();
+        qty = uint64(lots) * LOT;
+        Book storage b = _books[id];
+        if (b.exists) revert BookExists(id);
+        b.exists = true;
+        b.sideCap = sideCap;
+        b.fillCap = fillCap;
+        b.nextId = 2;
+        lock = _value(qty, price);
+        Order storage o = _orders[id][1];
+        o.owner = owner;
+        o.kind = BUY_YES;
+        o.price = price;
+        o.seed = true;
+        o.rem = qty;
+        o.lock = lock;
+        _push(b, id, BID, price, 1);
+    }
+
+    /// The arriving order while it matches.
+    struct Taker {
+        address owner;
+        uint64 id;
+        uint8 kind;
+        uint8 side;
+        uint8 x;
+        uint64 rem;
+        /// The value its fills have bought or sold so far (R5's V).
+        uint64 vf;
+        uint256 n;
+    }
+
+    /// What R3 needs from the escrow: the market's `sells` limit and
+    /// `minTrade`, whether `owner` is the market's author or creator, and its
+    /// free shares of the side a sell would give.
+    struct Terms {
+        bool sells;
+        bool authorKey;
+        uint128 minTrade;
+        uint64 free;
+    }
+
+    /// Run R3's checks 2–7 in order, then match an arriving order (R4–R6).
+    /// Reverts SelfTrade if the match reaches one of `owner`'s own orders.
+    /// Returns the summary word, the evicted order's two words (zero: none)
+    /// and two words per fill (see "THE PACKED INTERFACE").
+    function place(
+        uint256 id,
+        address owner,
+        uint8 kind,
+        uint8 price,
+        uint64 qty,
+        bool ioc,
+        Terms calldata terms
+    )
+        external
+        onlyEscrow
+        returns (uint256 summary, uint256 evictedA, uint256 evictedB, uint256[] memory fills)
+    {
+        if (kind > SELL_NO) revert BadKind();
+        if (price < 1 || price > 99) revert PriceOutOfRange();
+        if (qty == 0 || qty % LOT != 0 || qty > MAX_QTY) revert BadQuantity();
+        if (kind >= SELL_YES && !terms.sells) revert SellsClosed();
+        if (terms.authorKey && (kind == BUY_NO || kind == SELL_NO)) revert AuthorNoSide();
+        if (_value(qty, price) < terms.minTrade) revert BelowMinimum();
+        if (kind >= SELL_YES && terms.free < qty) revert NotEnoughShares();
+        Book storage b = _books[id];
+        Taker memory t = Taker({
+            owner: owner,
+            id: b.nextId++,
+            kind: kind,
+            side: _sideOf(kind),
+            x: _axis(kind, price),
+            rem: qty,
+            vf: 0,
+            n: 0
+        });
+        fills = new uint256[](uint256(b.fillCap) * 2);
+        uint8 outcome;
+
+        while (true) {
+            if (t.rem == 0) {
+                outcome = FILLED;
+                break;
+            }
+            (bool found, uint8 mx) = _bestLevel(b, t.side ^ 1);
+            if (!found || (t.side == BID ? t.x < mx : t.x > mx)) break;
+            if (t.n == b.fillCap) {
+                outcome = FILL_CAP;
+                break;
+            }
+            _fill(b, id, t, mx, fills);
+        }
+
+        if (outcome == 0) {
+            if (ioc) {
+                outcome = IOC;
+            } else if ((t.side == BID ? b.bids : b.asks) < b.sideCap) {
+                outcome = REST;
+            } else {
+                (bool has, uint64 vid, uint8 vx) = _victim(b, id, t.side);
+                if (has && (t.side == BID ? t.x > vx : t.x < vx)) {
+                    (evictedA, evictedB) = _pack(_release(b, id, vid));
+                    outcome = REST;
+                } else {
+                    outcome = BOOK_FULL;
+                }
+            }
+        }
+
+        uint64 restLock;
+        uint64 rested;
+        if (outcome == REST) {
+            restLock = _rest(b, id, t, price);
+            rested = t.rem;
+        }
+        summary = uint256(t.id) | (uint256(outcome) << 64) | (uint256(rested) << 72)
+            | (uint256(restLock) << 136);
+        uint256 len = t.n * 2;
+        assembly ("memory-safe") {
+            mstore(fills, len)
+        }
+    }
+
+    /// One fill against the oldest order at the best opposite level `mx`.
+    function _fill(Book storage b, uint256 id, Taker memory t, uint8 mx, uint256[] memory fills)
+        private
+    {
+        uint8 opp = t.side ^ 1;
+        uint64 mid = _levels[id][_key(opp, mx)].head;
+        Order storage m = _orders[id][mid];
+        if (m.owner == t.owner) revert SelfTrade();
+        uint64 f = t.rem < m.rem ? t.rem : m.rem;
+        uint64 mv = _value(f, _own(m.kind, mx));
+        uint64 tv = _value(f, _own(t.kind, mx));
+        uint64 mr;
+        if (m.kind <= BUY_NO) {
+            if (!m.seed) mr = _rk(m.valueFilled + mv) - _rk(m.valueFilled);
+            m.lock -= mv + mr;
+        }
+        m.valueFilled += mv;
+        t.vf += tv;
+        m.rem -= f;
+        t.rem -= f;
+        uint256 a = uint256(uint160(m.owner)) | (uint256(mid) << 160) | (uint256(m.kind) << 224)
+            | (uint256(mx) << 232);
+        if (m.rem == 0) {
+            a |= uint256(1) << 240;
+            _unlink(b, id, opp, mx, mid);
+        }
+        fills[2 * t.n] = a;
+        fills[2 * t.n + 1] =
+            uint256(f) | (uint256(mv) << 64) | (uint256(mr) << 128) | (uint256(tv) << 192);
+        ++t.n;
+    }
+
+    /// Rest the taker's remainder at the back of its level; returns its lock
+    /// (R7: a buy's lock covers its remainder at its limit, rake included).
+    function _rest(Book storage b, uint256 id, Taker memory t, uint8 price) private returns (uint64 lock) {
+        Order storage o = _orders[id][t.id];
+        o.owner = t.owner;
+        o.kind = t.kind;
+        o.price = price;
+        o.rem = t.rem;
+        o.valueFilled = t.vf;
+        if (t.kind <= BUY_NO) {
+            uint64 v = _value(t.rem, price);
+            lock = v + _rk(t.vf + v) - _rk(t.vf);
+            o.lock = lock;
+        }
+        _push(b, id, t.side, t.x, t.id);
+    }
+
+    /// R8: the owner takes a resting order back. The escrow has checked that
+    /// trading is open. Errors in R8's order: NotResting, NotOrderOwner,
+    /// SeedLocked.
+    function cancel(uint256 id, address owner, uint64 orderId)
+        external
+        onlyEscrow
+        returns (uint256, uint256)
+    {
+        Order storage o = _orders[id][orderId];
+        if (o.rem == 0) revert NotResting();
+        if (o.owner != owner) revert NotOrderOwner();
+        if (o.seed) revert SeedLocked();
+        return _pack(_release(_books[id], id, orderId));
+    }
+
+    /// R9 (and the cancelled market's close): take up to `max` resting orders
+    /// off the book, the seed included, best bid level first, then the best
+    /// ask level, oldest first. Returns two words per order released.
+    function closeOrders(uint256 id, uint256 max)
+        external
+        onlyEscrow
+        returns (uint256[] memory out)
+    {
+        Book storage b = _books[id];
+        uint256 total = uint256(b.bids) + b.asks;
+        if (max > total) max = total;
+        out = new uint256[](max * 2);
+        for (uint256 i; i < max; ++i) {
+            (bool found, uint8 x) = _bestLevel(b, BID);
+            uint8 side = BID;
+            if (!found) {
+                (, x) = _bestLevel(b, ASK);
+                side = ASK;
+            }
+            (out[2 * i], out[2 * i + 1]) = _pack(_release(b, id, _levels[id][_key(side, x)].head));
+        }
+    }
+
+    // ── Views ───────────────────────────────────────────────────────────────
+
+    function orderOf(uint256 id, uint64 orderId) external view returns (Order memory) {
+        return _orders[id][orderId];
+    }
+
+    function bookOf(uint256 id) external view returns (Book memory) {
+        return _books[id];
+    }
+
+    /// The best level on `side` (0 bid, 1 ask), or found = false.
+    function bestLevel(uint256 id, uint8 side) external view returns (bool found, uint8 x) {
+        return _bestLevel(_books[id], side);
+    }
+
+    /// The order ids resting at level `x` of `side`, oldest first.
+    function levelOrders(uint256 id, uint8 side, uint8 x) external view returns (uint64[] memory ids) {
+        uint256 n;
+        for (uint64 o = _levels[id][_key(side, x)].head; o != 0; o = _orders[id][o].next) ++n;
+        ids = new uint64[](n);
+        n = 0;
+        for (uint64 o = _levels[id][_key(side, x)].head; o != 0; o = _orders[id][o].next) ids[n++] = o;
+    }
+
+    // ── Internals ───────────────────────────────────────────────────────────
+
+    /// R1: value(q, p) = q * p / 100, exact because q is a multiple of LOT.
+    function _value(uint64 q, uint8 c) private pure returns (uint64) {
+        return uint64((uint256(q) * c) / 100);
+    }
+
+    /// R1: Rk(V) = ceil(V * 500 / 10,000).
+    function _rk(uint64 v) private pure returns (uint64) {
+        return uint64((uint256(v) * RAKE_BPS + BPS - 1) / BPS);
+    }
+
+    function _sideOf(uint8 kind) private pure returns (uint8) {
+        return (kind == BUY_YES || kind == SELL_NO) ? BID : ASK;
+    }
+
+    function _axis(uint8 kind, uint8 price) private pure returns (uint8) {
+        return (kind == BUY_YES || kind == SELL_YES) ? price : 100 - price;
+    }
+
+    /// The order's own-outcome price at axis x.
+    function _own(uint8 kind, uint8 x) private pure returns (uint8) {
+        return (kind == BUY_YES || kind == SELL_YES) ? x : 100 - x;
+    }
+
+    function _key(uint8 side, uint8 x) private pure returns (uint256) {
+        return uint256(side) * 128 + x;
+    }
+
+    /// Best level: the highest bid, the lowest ask.
+    function _bestLevel(Book storage b, uint8 side) private view returns (bool, uint8) {
+        uint256 map = side == BID ? b.bidMap : b.askMap;
+        if (map == 0) return (false, 0);
+        return (true, uint8(side == BID ? Math.log2(map) : Math.log2(map & (~map + 1))));
+    }
+
+    /// R6's victim on `side`: the newest order that is not the seed, at the
+    /// worst level holding one (the lowest bid, the highest ask).
+    function _victim(Book storage b, uint256 id, uint8 side)
+        private
+        view
+        returns (bool, uint64, uint8)
+    {
+        uint256 map = side == BID ? b.bidMap : b.askMap;
+        while (map != 0) {
+            uint8 x = uint8(side == BID ? Math.log2(map & (~map + 1)) : Math.log2(map));
+            for (uint64 o = _levels[id][_key(side, x)].tail; o != 0; o = _orders[id][o].prev) {
+                if (!_orders[id][o].seed) return (true, o, x);
+            }
+            map &= ~(uint256(1) << x);
+        }
+        return (false, 0, 0);
+    }
+
+    function _push(Book storage b, uint256 id, uint8 side, uint8 x, uint64 oid) private {
+        Level storage l = _levels[id][_key(side, x)];
+        if (l.tail == 0) {
+            l.head = oid;
+            if (side == BID) b.bidMap |= uint128(1) << x;
+            else b.askMap |= uint128(1) << x;
+        } else {
+            _orders[id][l.tail].next = oid;
+            _orders[id][oid].prev = l.tail;
+        }
+        l.tail = oid;
+        if (side == BID) ++b.bids;
+        else ++b.asks;
+    }
+
+    function _unlink(Book storage b, uint256 id, uint8 side, uint8 x, uint64 oid) private {
+        Order storage o = _orders[id][oid];
+        Level storage l = _levels[id][_key(side, x)];
+        if (o.prev == 0) l.head = o.next;
+        else _orders[id][o.prev].next = o.next;
+        if (o.next == 0) l.tail = o.prev;
+        else _orders[id][o.next].prev = o.prev;
+        o.prev = 0;
+        o.next = 0;
+        if (l.head == 0) {
+            if (side == BID) b.bidMap &= ~(uint128(1) << x);
+            else b.askMap &= ~(uint128(1) << x);
+        }
+        if (side == BID) --b.bids;
+        else --b.asks;
+    }
+
+    function _pack(Released memory rel) private pure returns (uint256, uint256) {
+        return (
+            uint256(uint160(rel.owner)) | (uint256(rel.id) << 160) | (uint256(rel.kind) << 224),
+            uint256(rel.usdc) | (uint256(rel.shares) << 64)
+        );
+    }
+
+    /// Take a resting order off the book and report what it still held.
+    function _release(Book storage b, uint256 id, uint64 oid) private returns (Released memory rel) {
+        Order storage o = _orders[id][oid];
+        uint8 side = _sideOf(o.kind);
+        _unlink(b, id, side, _axis(o.kind, o.price), oid);
+        rel.id = oid;
+        rel.owner = o.owner;
+        rel.kind = o.kind;
+        if (o.kind <= BUY_NO) rel.usdc = o.lock;
+        else rel.shares = o.rem;
+        o.rem = 0;
+        o.lock = 0;
+    }
+}

@@ -182,6 +182,7 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
     mapping(uint256 => mapping(address => uint256)) public stakeOf;
     mapping(uint256 => mapping(address => uint256)) public winningsOf;
     bool public pullSeed;
+    mapping(uint256 => bool) public traded;
 
     constructor(
         address authority_,
@@ -199,13 +200,20 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
 
     // ── The four hooks ──
 
-    function _poolOpen(uint256 id, address creator, uint256 seed) internal override {
+    function _poolOpen(uint256 id, address creator, uint256 seed, uint8, Limits memory)
+        internal
+        override
+    {
         openedSeed[id] = seed;
         openedBy[id] = creator;
         if (pullSeed) {
             _pullStake(id, creator, seed);
             stakeOf[id][creator] += seed;
         }
+    }
+
+    function _poolCancellable(uint256 id) internal view override returns (bool) {
+        return !traded[id];
     }
 
     function _poolSettlementRake(uint256 id, Outcome)
@@ -232,6 +240,19 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
     }
 
     // ── Test drivers ──
+
+    /// A module paying out of an Open market (a cancel, a seller, a credit).
+    function payOut(uint256 id, address to, uint256 amount) external nonReentrant {
+        _payOut(id, to, amount);
+    }
+
+    function payOutUnlocked(uint256 id, address to, uint256 amount) external {
+        _payOut(id, to, amount);
+    }
+
+    function setTraded(uint256 id, bool v) external {
+        traded[id] = v;
+    }
 
     function setPullSeed(bool v) external {
         pullSeed = v;

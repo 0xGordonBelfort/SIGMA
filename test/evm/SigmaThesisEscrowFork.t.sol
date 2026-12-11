@@ -440,11 +440,11 @@ contract SigmaThesisEscrowForkTest is Test {
             )
         );
         esc.createMarket(
-            NVDA, true, uint256(a0) + 1, deadline - 1 hours, deadline, 0, AUTHOR, 100e6
+            NVDA, true, uint256(a0) + 1, deadline - 1 hours, deadline, 0, AUTHOR, 100e6, 50
         );
         uint256 g = gasleft();
         uint256 id =
-            esc.createMarket(NVDA, true, threshold, deadline - 1 hours, deadline, 0, AUTHOR, 100e6);
+            esc.createMarket(NVDA, true, threshold, deadline - 1 hours, deadline, 0, AUTHOR, 100e6, 50);
         g -= gasleft();
         console2.log("createMarket on the real NVDA feed, gas", g);
         assertEq(esc.getMarket(id).phaseId, SigmaChainlinkRound.phaseOf(a0Id));
@@ -504,7 +504,10 @@ contract SigmaThesisEscrowForkTest is Test {
             minDistanceBps: 50,
             minSeed: 100e6,
             maxSeed: 0,
-            minTrade: 1e6
+            minTrade: 1e6,
+            sideCap: 64,
+            fillCap: 8,
+            sells: true
         });
     }
 }

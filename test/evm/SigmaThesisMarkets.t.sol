@@ -1,0 +1,748 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Test, Vm, console2} from "forge-std/Test.sol";
+import {SigmaThesisEscrow} from "../../contracts/evm/SigmaThesisEscrow.sol";
+import {SigmaThesisMarkets} from "../../contracts/evm/SigmaThesisMarkets.sol";
+import {SigmaThesisBook} from "../../contracts/evm/SigmaThesisBook.sol";
+import {SigmaTradingHours} from "../../contracts/evm/SigmaTradingHours.sol";
+import {MockThesisFeed, MockThesisUSDC, ThesisRoundHarness} from "./SigmaThesisEscrowMocks.sol";
+
+/// The order-book thesis escrow (THESIS-BOOK-SPEC.md) against the foundation's
+/// mocks. Every figure in the worked-example tests is the spec's, computed by
+/// the spec's independent integer model, to the unit.
+///
+/// Clock as in SigmaThesisEscrow.t.sol: Monday 2026-12-14 15:00 UTC, deadline
+/// T Tuesday 16:00 UTC, trading closes an hour before. Use `_now()` after a
+/// warp (foundry-via-ir-warp-gotcha).
+contract SigmaThesisMarketsTest is Test {
+    uint256 internal constant MONDAY = 1_797_206_400;
+    uint256 internal constant NOW0 = MONDAY + 15 hours;
+    uint64 internal constant T = uint64(MONDAY + 1 days + 16 hours);
+    uint64 internal constant CLOSE = T - 1 hours;
+    int256 internal constant A0 = 100e8;
+    uint256 internal constant ABOVE = 101e8;
+
+    uint8 internal constant BUY_YES = 0;
+    uint8 internal constant BUY_NO = 1;
+    uint8 internal constant SELL_YES = 2;
+    uint8 internal constant SELL_NO = 3;
+    uint8 internal constant FILLED = 1;
+    uint8 internal constant REST = 2;
+    uint8 internal constant IOC = 3;
+    uint8 internal constant FILL_CAP = 4;
+    uint8 internal constant BOOK_FULL = 5;
+
+    address internal constant AUTHORITY = address(0xA11CE);
+    address internal constant OVERRIDE = address(0x0FE4);
+    address internal constant TREASURY = address(0x7EEA);
+    /// The worked example's author, who also creates (the toast flow).
+    address internal constant A = address(0xA07);
+    address internal constant C = address(0xC0FFEE);
+    address internal constant T1 = address(0x7001);
+    address internal constant T2 = address(0x7002);
+    address internal constant T3 = address(0x7003);
+    address internal constant T4 = address(0x7004);
+    address internal constant T5 = address(0x7005);
+    address internal constant T6 = address(0x7006);
+
+    MockThesisFeed internal feed;
+    MockThesisFeed internal uptime;
+    MockThesisUSDC internal usdc;
+    ThesisRoundHarness internal rounds;
+    SigmaThesisMarkets internal esc;
+    SigmaThesisBook internal book;
+    uint80 internal upRound;
+
+    function setUp() public {
+        vm.warp(NOW0);
+        feed = new MockThesisFeed(8, "NVDA-USD (24/5)");
+        feed.push(A0, NOW0 - 10 minutes);
+        uptime = new MockThesisFeed(0, "L2 Sequencer Uptime Status Feed");
+        uptime.setMissingReverts(true);
+        upRound = uptime.pushTo(1, 0, NOW0 - 30 days, NOW0 - 30 days);
+        usdc = new MockThesisUSDC();
+        rounds = new ThesisRoundHarness();
+        (esc, book) = _deploy(64, 8, true);
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────────────────
+
+    function _limits(uint16 sideCap, uint8 fillCap, bool sells)
+        internal
+        pure
+        returns (SigmaThesisEscrow.Limits memory)
+    {
+        return SigmaThesisEscrow.Limits({
+            minWindow: 24 hours,
+            maxWindow: 30 days,
+            closeBuffer: 1 hours,
+            createExtraAge: 3 days,
+            sessionOpen: 14 hours + 30 minutes,
+            sessionClose: 20 hours,
+            sessionDays: SigmaTradingHours.MONDAY_TO_FRIDAY,
+            minDistanceBps: 50,
+            minSeed: 100e6,
+            maxSeed: 10_000e6,
+            minTrade: 1e6,
+            sideCap: sideCap,
+            fillCap: fillCap,
+            sells: sells
+        });
+    }
+
+    function _deploy(uint16 sideCap, uint8 fillCap, bool sells)
+        internal
+        returns (SigmaThesisMarkets e, SigmaThesisBook b)
+    {
+        SigmaThesisEscrow.FeedInit[] memory fs = new SigmaThesisEscrow.FeedInit[](1);
+        fs[0] = SigmaThesisEscrow.FeedInit({feed: address(feed), decimals: 8, heartbeat: 86_400});
+        e = new SigmaThesisMarkets(
+            AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(uptime), _limits(sideCap, fillCap, sells), fs
+        );
+        b = e.book();
+        address[8] memory who = [A, C, T1, T2, T3, T4, T5, T6];
+        for (uint256 i; i < who.length; ++i) {
+            usdc.mint(who[i], 1_000_000e6);
+            vm.prank(who[i]);
+            usdc.approve(address(e), type(uint256).max);
+        }
+    }
+
+    function _fund(address who) internal {
+        usdc.mint(who, 1_000e6);
+        vm.prank(who);
+        usdc.approve(address(esc), type(uint256).max);
+    }
+
+    function _now() internal view returns (uint256) {
+        return vm.getBlockTimestamp();
+    }
+
+    function _warpTo(uint256 t) internal {
+        if (_now() < t) vm.warp(t);
+    }
+
+    /// A market whose author is `author`, created (and seeded) by `creator`.
+    function _open(address creator, address author, uint256 seed, uint8 seedPrice) internal returns (uint256) {
+        vm.prank(creator);
+        return esc.createMarket(address(feed), true, ABOVE, CLOSE, T, 0, author, seed, seedPrice);
+    }
+
+    function _place(address who, uint256 id, uint8 kind, uint8 price, uint64 qty) internal returns (uint64) {
+        vm.prank(who);
+        return esc.placeOrder(id, kind, price, qty, false);
+    }
+
+    function _ioc(address who, uint256 id, uint8 kind, uint8 price, uint64 qty) internal returns (uint64) {
+        vm.prank(who);
+        return esc.placeOrder(id, kind, price, qty, true);
+    }
+
+    function _bal(address who) internal view returns (uint256) {
+        return usdc.balanceOf(who);
+    }
+
+    function _pos(uint256 id, address who) internal view returns (SigmaThesisMarkets.Position memory p, uint256 credit) {
+        return esc.positionOf(id, who);
+    }
+
+    function _held(uint256 id) internal view returns (uint256) {
+        return esc.getMarket(id).held;
+    }
+
+    function _legs(uint256 id) internal view returns (uint256 s, uint256 a, uint256 c) {
+        SigmaThesisEscrow.Market memory m = esc.getMarket(id);
+        return (m.heldSigma, m.heldAuthor, m.heldCreator);
+    }
+
+    function _settleYes(uint256 id) internal {
+        uint80 r = feed.push(102e8, uint256(T) + 60);
+        _warpTo(uint256(T) + 2 hours);
+        esc.resolve(id, r, upRound);
+    }
+
+    function _settleNo(uint256 id) internal {
+        uint80 r = feed.push(100e8, uint256(T) + 60);
+        _warpTo(uint256(T) + 2 hours);
+        esc.resolve(id, r, upRound);
+    }
+
+    function _void(uint256 id) internal {
+        _warpTo(esc.overrideOpensAt(id));
+        vm.prank(OVERRIDE);
+        esc.overrideVoid(id);
+    }
+
+    function _close(uint256 id) internal {
+        _warpTo(CLOSE);
+        esc.closeOrders(id, 1_000);
+    }
+
+    /// The spec's worked example, up to the close (toast case: A authors and
+    /// creates, so the rake is Sigma 3% and A 2%).
+    function _workedExample() internal returns (uint256 id) {
+        id = _open(A, A, 1_000e6, 50);
+        assertEq(_bal(A), 1_000_000e6 - 1_000e6, "seed pulled");
+        _place(T1, id, BUY_YES, 55, 400e6);
+        _place(T2, id, BUY_NO, 50, 600e6);
+        _place(T3, id, BUY_YES, 60, 500e6);
+        _place(T4, id, BUY_NO, 45, 1_000e6);
+        _place(T5, id, BUY_YES, 56, 300e6);
+    }
+
+    // ── The worked example (THESIS-BOOK-SPEC.md) ────────────────────────────
+
+    function test_workedExample_fillsAndPulls() public {
+        uint256 id = _open(A, A, 1_000e6, 50);
+        SigmaThesisBook.Order memory seed = book.orderOf(id, 1);
+        assertEq(seed.owner, A);
+        assertTrue(seed.seed);
+        assertEq(seed.rem, 2_000e6);
+        assertEq(seed.lock, 1_000e6);
+
+        // T1 rests: nothing offers NO at the open.
+        assertEq(_place(T1, id, BUY_YES, 55, 400e6), 2);
+        assertEq(1_000_000e6 - _bal(T1), 231e6, "T1 lock 220 + 11");
+
+        // T2's NO takes T1 first (the better price), then the seed.
+        vm.expectEmit(true, true, true, true, address(esc));
+        emit SigmaThesisMarkets.Filled(id, 2, 3, 55, 400e6, 220e6, 11e6, 180e6, 9e6);
+        vm.expectEmit(true, true, true, true, address(esc));
+        emit SigmaThesisMarkets.Filled(id, 1, 3, 50, 200e6, 100e6, 0, 100e6, 5e6);
+        _place(T2, id, BUY_NO, 50, 600e6);
+        assertEq(1_000_000e6 - _bal(T2), 294e6, "T2 pays 280 + 14");
+
+        _place(T3, id, BUY_YES, 60, 500e6);
+        assertEq(1_000_000e6 - _bal(T3), 315e6);
+
+        // T4: 500 fill at YES 60 (NO 40), 500 rest at YES 55 (NO 45).
+        vm.expectEmit(true, true, true, true, address(esc));
+        emit SigmaThesisMarkets.Filled(id, 4, 5, 60, 500e6, 300e6, 15e6, 200e6, 10e6);
+        _place(T4, id, BUY_NO, 45, 1_000e6);
+        assertEq(1_000_000e6 - _bal(T4), 446_250_000, "210 + lock 225 + 11.25");
+        assertEq(book.orderOf(id, 5).lock, 236_250_000);
+
+        // T5 takes T4's rest at T4's price: 1¢ a share of improvement.
+        vm.expectEmit(true, true, true, true, address(esc));
+        emit SigmaThesisMarkets.Filled(id, 5, 6, 55, 300e6, 135e6, 6_750_000, 165e6, 8_250_000);
+        _place(T5, id, BUY_YES, 56, 300e6);
+        assertEq(1_000_000e6 - _bal(T5), 173_250_000);
+        assertEq(book.orderOf(id, 5).lock, 94_500_000, "200 left at 45c + 4.50");
+
+        SigmaThesisMarkets.Pool memory pl = esc.poolOf(id);
+        assertEq(pl.sets, 1_400e6);
+        assertTrue(pl.anyFill);
+        assertFalse(pl.anyTransfer);
+        (uint256 s, uint256 a, uint256 c) = _legs(id);
+        assertEq(s, 39e6);
+        assertEq(a, 26e6);
+        assertEq(c, 0);
+        assertEq(_held(id), 2_459_500_000, "sets 1,400 + legs 65 + locks 994.50");
+        (bool bidFound, uint8 bid) = book.bestLevel(id, 0);
+        (bool askFound, uint8 ask) = book.bestLevel(id, 1);
+        assertTrue(bidFound && askFound);
+        assertEq(bid, 50);
+        assertEq(ask, 55);
+    }
+
+    function test_workedExample_settleYes() public {
+        uint256 id = _workedExample();
+        _close(id);
+        (, uint256 credA) = _pos(id, A);
+        (, uint256 credT4) = _pos(id, T4);
+        assertEq(credA, 900e6, "the seed's unfilled 1,800 shares");
+        assertEq(credT4, 94_500_000);
+        _settleYes(id);
+        assertEq(esc.claimFor(id, A), 1_100e6);
+        assertEq(esc.claimFor(id, T1), 400e6);
+        assertEq(esc.claimFor(id, T3), 500e6);
+        assertEq(esc.claimFor(id, T5), 300e6);
+        assertEq(esc.claimFor(id, T4), 94_500_000);
+        vm.expectRevert(SigmaThesisEscrow.NothingToClaim.selector);
+        esc.claimFor(id, T2);
+        assertEq(esc.feesOwed(TREASURY), 39e6);
+        assertEq(esc.feesOwed(A), 26e6);
+        assertEq(_held(id), 0, "paid out to the unit");
+        // A: +$100 on the seed's 200 filled shares, +$26 of legs.
+        vm.prank(A);
+        esc.withdrawFees(A);
+        assertEq(_bal(A), 1_000_000e6 + 126e6);
+    }
+
+    function test_workedExample_settleNo() public {
+        uint256 id = _workedExample();
+        _close(id);
+        _settleNo(id);
+        assertEq(esc.claimFor(id, A), 900e6);
+        assertEq(esc.claimFor(id, T2), 600e6);
+        assertEq(esc.claimFor(id, T4), 894_500_000);
+        assertEq(_held(id), 0);
+        assertEq(_bal(T2), 1_000_000e6 + 306e6);
+        assertEq(_bal(T4), 1_000_000e6 + 448_250_000);
+    }
+
+    function test_workedExample_voidRefundsWhatEachPaid() public {
+        uint256 id = _workedExample();
+        _close(id);
+        _void(id);
+        address[6] memory who = [A, T1, T2, T3, T4, T5];
+        for (uint256 i; i < who.length; ++i) {
+            esc.refundFor(id, who[i]);
+            assertEq(_bal(who[i]), 1_000_000e6, "everyone gets back exactly what they paid");
+        }
+        assertEq(_held(id), 0);
+    }
+
+    function test_sells_voidPaysFiftyFifty() public {
+        uint256 id = _workedExample();
+        // T1 lists 100 YES at 54c; it rests (the best bid is the seed's 50).
+        assertEq(_place(T1, id, SELL_YES, 54, 100e6), 7);
+        // T6 buys them: NORMAL_YES at 54, T6 pays 54 + 2.70, T1 is owed 54.
+        vm.expectEmit(true, true, true, true, address(esc));
+        emit SigmaThesisMarkets.Filled(id, 7, 8, 54, 100e6, 54e6, 0, 54e6, 2_700_000);
+        _place(T6, id, BUY_YES, 54, 100e6);
+        assertTrue(esc.poolOf(id).anyTransfer);
+        (, uint256 cred) = _pos(id, T1);
+        assertEq(cred, 54e6);
+        (uint256 s, uint256 a,) = _legs(id);
+        assertEq(s + a, 67_700_000);
+        _close(id);
+        _void(id);
+        // 50c a share plus the rake back, plus credit: the spec's figures.
+        assertEq(esc.refundFor(id, A), 1_000e6);
+        assertEq(esc.refundFor(id, T1), 215e6);
+        assertEq(esc.refundFor(id, T2), 314e6);
+        assertEq(esc.refundFor(id, T3), 265e6);
+        assertEq(esc.refundFor(id, T4), 511_250_000);
+        assertEq(esc.refundFor(id, T5), 158_250_000);
+        assertEq(esc.refundFor(id, T6), 52_700_000);
+        assertEq(_held(id), 0);
+    }
+
+    // ── R3: the checks, in order ────────────────────────────────────────────
+
+    function test_r3_errorsInOrder() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        // 2 before 3: a bad price and a bad quantity report the price.
+        vm.expectRevert(SigmaThesisBook.PriceOutOfRange.selector);
+        _place(T1, id, BUY_YES, 0, 0);
+        vm.expectRevert(SigmaThesisBook.PriceOutOfRange.selector);
+        _place(T1, id, BUY_YES, 100, 10e6);
+        vm.expectRevert(SigmaThesisBook.BadQuantity.selector);
+        _place(T1, id, BUY_YES, 50, 0);
+        vm.expectRevert(SigmaThesisBook.BadQuantity.selector);
+        _place(T1, id, BUY_YES, 50, 10e6 + 1);
+        vm.expectRevert(SigmaThesisBook.BadQuantity.selector);
+        _place(T1, id, BUY_YES, 50, 1e15 + 10_000);
+        // 5 before 6: the author's tiny NO reports AuthorNoSide.
+        vm.expectRevert(SigmaThesisBook.AuthorNoSide.selector);
+        _place(A, id, BUY_NO, 50, 10_000);
+        // 6: $0.99 of value.
+        vm.expectRevert(SigmaThesisBook.BelowMinimum.selector);
+        _place(T1, id, BUY_YES, 99, 1e6);
+        // 7: a sell of shares not held.
+        vm.expectRevert(SigmaThesisBook.NotEnoughShares.selector);
+        _place(T1, id, SELL_YES, 50, 10e6);
+        vm.expectRevert(SigmaThesisBook.BadKind.selector);
+        _place(T1, id, 4, 50, 10e6);
+        // 1: after the close every order is refused, whatever else is wrong.
+        _warpTo(CLOSE);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.TradingClosed.selector, id));
+        _place(T1, id, BUY_YES, 0, 0);
+    }
+
+    function test_r3_sellsClosedBeforeShares() public {
+        (esc, book) = _deploy(64, 8, false);
+        uint256 id = _open(A, A, 100e6, 50);
+        vm.expectRevert(SigmaThesisBook.SellsClosed.selector);
+        _place(T1, id, SELL_YES, 50, 10e6);
+    }
+
+    function test_r3_creatorNeverTakesNo() public {
+        uint256 id = _open(C, A, 100e6, 50);
+        assertEq(book.orderOf(id, 1).owner, C, "the seed is the creator's");
+        vm.expectRevert(SigmaThesisBook.AuthorNoSide.selector);
+        _place(C, id, BUY_NO, 50, 10e6);
+        vm.expectRevert(SigmaThesisBook.AuthorNoSide.selector);
+        _place(A, id, BUY_NO, 50, 10e6);
+        _place(T1, id, BUY_NO, 50, 10e6);
+    }
+
+    function test_selfTrade_revertsWholeOrder() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        _place(T1, id, BUY_NO, 40, 10e6); // ask at YES 60
+        uint256 before = _bal(T1);
+        vm.expectRevert(SigmaThesisBook.SelfTrade.selector);
+        _place(T1, id, BUY_YES, 60, 10e6);
+        assertEq(_bal(T1), before);
+        assertEq(book.bookOf(id).nextId, 3, "a failed order uses no id");
+    }
+
+    // ── R4–R6: priority, improvement, caps ──────────────────────────────────
+
+    function test_timePriority_seedFirstAtItsPrice() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        _place(T1, id, BUY_YES, 50, 100e6); // behind the seed
+        _place(T2, id, BUY_NO, 50, 150e6);
+        (SigmaThesisMarkets.Position memory pa,) = _pos(id, A);
+        (SigmaThesisMarkets.Position memory p1,) = _pos(id, T1);
+        assertEq(pa.yes, 150e6, "the older order fills first");
+        assertEq(p1.yes, 0);
+    }
+
+    function test_believerAboveFifty_fillsFirst() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        _place(T1, id, BUY_YES, 70, 50e6);
+        _place(T2, id, BUY_NO, 50, 50e6);
+        (SigmaThesisMarkets.Position memory p1,) = _pos(id, T1);
+        assertEq(p1.yes, 50e6);
+        // T2 got NO at 30c: 15 + 0.75.
+        assertEq(1_000_000e6 - _bal(T2), 15_750_000);
+    }
+
+    function test_ioc_neverRests() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        uint256 before = _bal(T1);
+        _ioc(T1, id, BUY_YES, 60, 10e6);
+        assertEq(_bal(T1), before, "nothing filled, nothing taken");
+        _ioc(T2, id, BUY_NO, 50, 300e6); // 200 fill from the seed, 100 dropped
+        assertEq(1_000_000e6 - _bal(T2), 105e6);
+        (bool found,) = book.bestLevel(id, 1);
+        assertFalse(found);
+    }
+
+    function test_fillCap_dropsTheRest() public {
+        (esc, book) = _deploy(64, 2, true);
+        uint256 id = _open(A, A, 100e6, 50);
+        _place(T1, id, BUY_YES, 55, 10e6);
+        _place(T2, id, BUY_YES, 54, 10e6);
+        _place(T3, id, BUY_YES, 53, 10e6);
+        uint256 before = _bal(T4);
+        // NO up to 60c is a YES ask at 40: it crosses all four bids.
+        _place(T4, id, BUY_NO, 60, 100e6);
+        (SigmaThesisMarkets.Position memory p4,) = _pos(id, T4);
+        assertEq(p4.no, 20e6, "two fills, then the cap");
+        (bool askFound,) = book.bestLevel(id, 1);
+        assertFalse(askFound, "the rest would cross, so it never rests");
+        // T4 paid only for its two fills: NO at 45 and 46, rake cumulative.
+        assertEq(before - _bal(T4), 4_500_000 + 225_000 + 4_600_000 + 230_000);
+        assertEq(book.orderOf(id, 4).rem, 10e6, "T3 still rests");
+    }
+
+    function test_fillCap_reachedWithNothingElseCrossing_rests() public {
+        (esc, book) = _deploy(64, 1, true);
+        uint256 id = _open(A, A, 100e6, 50);
+        _place(T1, id, BUY_NO, 45, 100e6); // a YES ask at 55
+        uint256 before = _bal(T2);
+        _place(T2, id, BUY_YES, 55, 200e6);
+        // One fill, the cap reached, nothing else crosses: 100 rest (R4).
+        assertEq(book.orderOf(id, 3).rem, 100e6);
+        assertEq(before - _bal(T2), 115_500_000, "55 + 2.75 filled, 55 + 2.75 locked");
+    }
+
+    function test_eviction_newestWorstNeverSeed() public {
+        (esc, book) = _deploy(3, 8, true);
+        uint256 id = _open(A, A, 100e6, 20); // the seed bids 20c
+        uint256 start2 = _bal(T2);
+        _place(T1, id, BUY_YES, 30, 10e6);
+        _place(T2, id, BUY_YES, 30, 10e6);
+        // The bid side is full (seed, T1, T2). A 25c bid is better than no
+        // non-seed order (the worst non-seed is 30): book full, nothing taken.
+        uint256 before = _bal(T3);
+        _place(T3, id, BUY_YES, 25, 10e6);
+        assertEq(_bal(T3), before);
+        // A 31c bid evicts the newest order at the worst non-seed level: T2.
+        _place(T3, id, BUY_YES, 31, 10e6);
+        (, uint256 cred2) = _pos(id, T2);
+        assertEq(cred2, 3_150_000, "T2's lock comes back as a credit");
+        assertEq(book.orderOf(id, 3).rem, 0);
+        assertEq(book.orderOf(id, 1).rem, 500e6, "the seed stays");
+        vm.prank(T2);
+        esc.withdrawCredit(id, T2);
+        assertEq(_bal(T2), start2);
+    }
+
+    // ── Fill types ──────────────────────────────────────────────────────────
+
+    function test_mergeAndNormalNo() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        _place(T1, id, BUY_NO, 50, 100e6); // NO from the seed
+        _place(T2, id, BUY_YES, 60, 100e6); // rests at 60
+        _place(T3, id, BUY_NO, 40, 100e6); // MINT at YES 60: T2 YES, T3 NO at 40
+        // NORMAL_NO: T1 sells 50 NO at 45 to a NO buyer.
+        _place(T1, id, SELL_NO, 45, 50e6); // bid at YES 55
+        uint256 b4 = _bal(T4);
+        _place(T4, id, BUY_NO, 45, 50e6); // ask at YES 55: crosses T1
+        assertEq(b4 - _bal(T4), 22_500_000 + 1_125_000);
+        (, uint256 cred1) = _pos(id, T1);
+        assertEq(cred1, 22_500_000);
+        // MERGE: T2 sells 100 YES at 58; T3 sells 100 NO at 40 (bid YES 60).
+        uint256 setsBefore = esc.poolOf(id).sets;
+        _place(T2, id, SELL_YES, 58, 100e6);
+        uint256 b3 = _bal(T3);
+        _place(T3, id, SELL_NO, 40, 100e6);
+        assertEq(esc.poolOf(id).sets, setsBefore - 100e6, "a merge destroys sets");
+        assertEq(_bal(T3) - b3, 42e6, "the taker NO seller gets 100 - 58");
+        (, uint256 cred2) = _pos(id, T2);
+        assertEq(cred2, 58e6);
+    }
+
+    // ── R8, R9: cancel, the close, cancelMarket ─────────────────────────────
+
+    function test_cancel_rules() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        uint64 o = _place(T1, id, BUY_YES, 45, 100e6);
+        vm.expectRevert(SigmaThesisBook.NotOrderOwner.selector);
+        vm.prank(T2);
+        esc.cancelOrder(id, o);
+        vm.expectRevert(SigmaThesisBook.SeedLocked.selector);
+        vm.prank(A);
+        esc.cancelOrder(id, 1);
+        vm.expectRevert(SigmaThesisBook.NotResting.selector);
+        vm.prank(T1);
+        esc.cancelOrder(id, 99);
+        // Cancel works while paused: it only returns money.
+        vm.prank(AUTHORITY);
+        esc.setPaused(true);
+        vm.prank(T1);
+        esc.cancelOrder(id, o);
+        assertEq(_bal(T1), 1_000_000e6);
+        vm.expectRevert(SigmaThesisBook.NotResting.selector);
+        vm.prank(T1);
+        esc.cancelOrder(id, o);
+    }
+
+    function test_close_onlyAfterCloseAt() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisMarkets.TradingOpen.selector, id));
+        esc.closeOrders(id, 10);
+        _warpTo(CLOSE);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.TradingClosed.selector, id));
+        vm.prank(T1);
+        esc.cancelOrder(id, 1);
+        assertEq(esc.closeOrders(id, 10), 1);
+        (, uint256 cred) = _pos(id, A);
+        assertEq(cred, 100e6);
+        esc.withdrawCredit(id, A); // anyone may return it
+        assertEq(_bal(A), 1_000_000e6);
+    }
+
+    function test_cancelMarket() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        vm.expectRevert(SigmaThesisEscrow.NotCreator.selector);
+        vm.prank(T1);
+        esc.cancelMarket(id);
+        vm.prank(A);
+        esc.cancelMarket(id);
+        assertEq(uint8(esc.getMarket(id).status), uint8(SigmaThesisEscrow.Status.Voided));
+        assertEq(esc.getMarket(id).voidReason, 3);
+        esc.closeOrders(id, 10);
+        assertEq(esc.refundFor(id, A), 100e6);
+        assertEq(_bal(A), 1_000_000e6);
+
+        uint256 traded = _open(A, A, 100e6, 50);
+        _place(T1, traded, BUY_NO, 50, 10e6);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.MarketTraded.selector, traded));
+        vm.prank(A);
+        esc.cancelMarket(traded);
+    }
+
+    function test_claimAgainAfterLateClose() public {
+        uint256 id = _workedExample();
+        _settleYes(id); // resting orders not yet closed
+        assertEq(esc.claimFor(id, A), 200e6);
+        esc.closeOrders(id, 10);
+        assertEq(esc.claimFor(id, A), 900e6, "the closed seed's credit is claimable after");
+    }
+
+    // ── Gas ─────────────────────────────────────────────────────────────────
+
+    function test_gas_placeOrder() public {
+        uint256 id = _open(A, A, 1_000e6, 50);
+        uint256 g = gasleft();
+        _place(T1, id, BUY_YES, 49, 10e6);
+        console2.log("placeOrder, rests, 0 fills  %d", g - gasleft());
+        g = gasleft();
+        _place(T2, id, BUY_NO, 50, 10e6);
+        console2.log("placeOrder, 1 fill          %d", g - gasleft());
+        for (uint256 i; i < 4; ++i) {
+            address mk = address(uint160(0x9000 + i));
+            _fund(mk);
+            _place(mk, id, BUY_YES, uint8(60 + i), 2e6);
+        }
+        g = gasleft();
+        _place(T3, id, BUY_NO, 40, 8e6);
+        console2.log("placeOrder, 4 fills         %d", g - gasleft());
+        for (uint256 i; i < 8; ++i) {
+            address mk = address(uint160(0x9100 + i));
+            _fund(mk);
+            _place(mk, id, BUY_YES, uint8(60 + i), 2e6);
+        }
+        g = gasleft();
+        _place(T4, id, BUY_NO, 40, 16e6);
+        console2.log("placeOrder, 8 fills         %d", g - gasleft());
+        (SigmaThesisMarkets.Position memory p4,) = _pos(id, T4);
+        assertEq(p4.no, 16e6);
+    }
+
+    // ── Property: R11 after every instruction, then settlement to zero ──────
+
+    uint256 private _rng;
+
+    function _r(uint256 n) private returns (uint256) {
+        _rng ^= _rng << 13;
+        _rng ^= _rng >> 7;
+        _rng ^= _rng << 17;
+        return _rng % n;
+    }
+
+    /// Random markets: tiny books, small caps, sells on or off, a creator
+    /// other than the author half the time. Every accepted instruction is
+    /// followed by R11's checks; every refusal must be one of the rule errors.
+    function testFuzz_r11Invariants(uint256 seed, uint8 sideCap, uint8 fillCap, bool sells, uint8 how)
+        public
+    {
+        _randomMarket(seed, sideCap, fillCap, sells, how);
+    }
+
+    /// What the property test reaches, over 12 fixed seeds: every fill
+    /// type, every outcome and every way an order ends must occur.
+    function test_r11_coverage() public {
+        uint256[9] memory outcomes;
+        uint256[9] memory ended;
+        uint256 fills;
+        uint256 transfers;
+        for (uint256 seed = 1; seed <= 12; ++seed) {
+            uint256 snap = vm.snapshotState();
+            vm.recordLogs();
+            uint256 id = _randomMarket(seed, uint8(1 + seed % 3), uint8(1 + seed % 2), seed % 3 != 0, uint8(seed));
+            if (esc.poolOf(id).anyTransfer) ++transfers;
+            address e = address(esc);
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            vm.revertToState(snap);
+            for (uint256 i; i < logs.length; ++i) {
+                if (logs[i].emitter != e) continue;
+                bytes32 t0 = logs[i].topics[0];
+                if (t0 == SigmaThesisMarkets.Filled.selector) {
+                    ++fills;
+                } else if (t0 == SigmaThesisMarkets.OrderPlaced.selector) {
+                    (,,,, uint8 outcome,) = abi.decode(logs[i].data, (uint8, uint8, uint64, bool, uint8, uint64));
+                    ++outcomes[outcome];
+                } else if (t0 == SigmaThesisMarkets.OrderEnded.selector) {
+                    (uint8 reason,,) = abi.decode(logs[i].data, (uint8, uint64, uint64));
+                    ++ended[reason];
+                }
+            }
+        }
+        console2.log("fills %d, markets with a transfer %d / 12", fills, transfers);
+        console2.log("outcomes: filled %d, rest %d, ioc %d", outcomes[1], outcomes[2], outcomes[3]);
+        console2.log("outcomes: fill_cap %d, book_full %d", outcomes[4], outcomes[5]);
+        console2.log("ended: filled %d, cancelled %d", ended[1], ended[6]);
+        console2.log("ended: closed %d, evicted %d", ended[7], ended[8]);
+        for (uint256 k = 1; k <= 5; ++k) assertGt(outcomes[k], 0, "every outcome occurs");
+        assertGt(ended[1] * ended[6] * ended[7] * ended[8], 0, "every end occurs");
+        assertGt(transfers, 0, "sales happen");
+    }
+
+    function _randomMarket(uint256 seed, uint8 sideCap, uint8 fillCap, bool sells, uint8 how)
+        private
+        returns (uint256 id)
+    {
+        _rng = uint256(keccak256(abi.encode(seed))) | 1;
+        (esc, book) = _deploy(uint16(bound(sideCap, 1, 5)), uint8(bound(fillCap, 1, 4)), sells);
+        address creator = _r(2) == 0 ? A : C;
+        id = _open(creator, A, 100e6 + _r(900) * 1e6, uint8(1 + _r(99)));
+        address[6] memory who = [A, C, T1, T2, T3, T4];
+        for (uint256 step; step < 60; ++step) {
+            address u = who[_r(6)];
+            if (_r(8) == 0) {
+                uint64 o = uint64(1 + _r(book.bookOf(id).nextId));
+                vm.prank(u);
+                try esc.cancelOrder(id, o) {} catch {}
+            } else {
+                uint8 kind = uint8(_r(sells ? 4 : 2));
+                uint64 qty = uint64((1 + _r(400)) * 10_000 * (1 + _r(30)));
+                (SigmaThesisMarkets.Position memory p,) = esc.positionOf(id, u);
+                if (kind == SELL_YES && p.yes != 0 && _r(2) == 0) qty = p.yes;
+                if (kind == SELL_NO && p.no != 0 && _r(2) == 0) qty = p.no;
+                vm.prank(u);
+                try esc.placeOrder(id, kind, uint8(1 + _r(99)), qty, _r(5) == 0) {}
+                catch (bytes memory err) {
+                    bytes4 sel = bytes4(err);
+                    assertTrue(
+                        sel == SigmaThesisBook.AuthorNoSide.selector
+                            || sel == SigmaThesisBook.NotEnoughShares.selector
+                            || sel == SigmaThesisBook.SelfTrade.selector
+                            || sel == SigmaThesisBook.BelowMinimum.selector,
+                        "only rule refusals"
+                    );
+                }
+            }
+            _checkR11(id, who);
+        }
+        _warpTo(CLOSE);
+        esc.closeOrders(id, 1_000);
+        _checkR11(id, who);
+        uint256 h = how % 3;
+        if (h == 0) _settleYes(id);
+        else if (h == 1) _settleNo(id);
+        else _void(id);
+        for (uint256 i; i < who.length; ++i) {
+            if (h == 2) {
+                try esc.refundFor(id, who[i]) {} catch {}
+            } else {
+                try esc.claimFor(id, who[i]) {} catch {}
+            }
+        }
+        assertEq(_held(id), 0, "settlement pays out the vault to the unit");
+        assertEq(usdc.balanceOf(address(esc)), esc.totalHeld(), "custody");
+    }
+
+    function _checkR11(uint256 id, address[6] memory who) private view {
+        SigmaThesisMarkets.Pool memory pl = esc.poolOf(id);
+        uint256 yes;
+        uint256 no;
+        uint256 credits;
+        for (uint256 i; i < who.length; ++i) {
+            if (i == 1 && who[0] == who[1]) continue;
+            (SigmaThesisMarkets.Position memory p, uint256 c) = esc.positionOf(id, who[i]);
+            yes += p.yes;
+            no += p.no;
+            credits += c;
+        }
+        SigmaThesisEscrow.Market memory m = esc.getMarket(id);
+        (SigmaThesisMarkets.Position memory pa,) = esc.positionOf(id, m.author);
+        (SigmaThesisMarkets.Position memory pc,) = esc.positionOf(id, m.creator);
+        assertEq(pa.no + pc.no, 0, "R11.5: the author's and creator's keys never hold NO");
+        uint256 locks;
+        uint64 next = book.bookOf(id).nextId;
+        for (uint64 o = 1; o < next; ++o) {
+            SigmaThesisBook.Order memory od = book.orderOf(id, o);
+            if (od.rem == 0) continue;
+            if (od.kind == SELL_YES) yes += od.rem;
+            else if (od.kind == SELL_NO) no += od.rem;
+            else {
+                uint256 v = uint256(od.rem) * od.price / 100;
+                uint256 want = od.seed ? v : v + _rkT(od.valueFilled + v) - _rkT(od.valueFilled);
+                assertEq(od.lock, want, "R11.4: a resting buy's lock");
+                locks += od.lock;
+            }
+        }
+        assertEq(yes, pl.sets, "R11.1: YES held = sets");
+        assertEq(no, pl.sets, "R11.1: NO held = sets");
+        assertEq(
+            m.held, uint256(pl.sets) + m.heldSigma + m.heldAuthor + m.heldCreator + locks + credits, "R11.2: vault"
+        );
+        (bool hb, uint8 bb) = book.bestLevel(id, 0);
+        (bool ha, uint8 ba) = book.bestLevel(id, 1);
+        if (hb && ha) assertLt(bb, ba, "R11.3: the book never crosses");
+        SigmaThesisBook.Book memory b = book.bookOf(id);
+        assertLe(b.bids, b.sideCap, "R11.6");
+        assertLe(b.asks, b.sideCap, "R11.6");
+    }
+
+    function _rkT(uint256 v) private pure returns (uint256) {
+        return (v * 500 + 9_999) / 10_000;
+    }
+}

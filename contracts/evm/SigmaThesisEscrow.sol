@@ -18,13 +18,13 @@ import {SigmaTradingHours} from "./SigmaTradingHours.sol";
 ///         EVM-STOCK-ESCROW-SPEC.md is the spec; THESIS-RESOLUTION-SPEC.md's
 ///         accepted defaults (2026-12-11) override it where they differ.
 ///
-/// ── ABSTRACT ON PURPOSE: THE POOL IS NOT BUILT ──
-/// The founder chose a 50/50 AMM (the author's seed is the opening YES
-/// liquidity, NO is bought through the AMM); THESIS-AMM-SPEC.md is still being
-/// written. This contract has no pool and no pot. The pool is a module that
-/// inherits this contract and implements the four hooks in "THE POOL SEAM"
-/// below; the deployable escrow is that concrete contract. Nothing here can be
-/// deployed alone.
+/// ── ABSTRACT ON PURPOSE: THE MARKET MODEL IS A MODULE ──
+/// The founder replaced the planned 50/50 AMM with a central limit order book
+/// (2026-12-11; THESIS-BOOK-SPEC.md). This contract has no book, no pool and
+/// no pot. The model is a module that inherits this contract and implements
+/// the hooks in "THE POOL SEAM" below (SigmaThesisMarkets, with its matching
+/// engine in the separate SigmaThesisBook); the deployable escrow is that
+/// concrete contract. Nothing here can be deployed alone.
 ///
 /// ── WHAT THIS CONTRACT OWNS ──
 ///   · the market terms, frozen at creation, rates, minimum trade and
@@ -36,6 +36,8 @@ import {SigmaTradingHours} from "./SigmaTradingHours.sol";
 ///     override key, and only once every round the market's evidence window
 ///     admits is provable (resolvesAt + 24 h at the earliest); a valid round
 ///     still settles until it executes;
+///   · the creator's cancel: an Open market with no fill can be voided by its
+///     creator (cancelMarket, reason 3), with no oracle read;
 ///   · USDC custody: every stake in and every payout, refund and fee out moves
 ///     through here, per market (`held`), so one market's money can never pay
 ///     another market's claims;
@@ -107,6 +109,8 @@ abstract contract SigmaThesisEscrow {
     error NothingToClaim();
     error NothingToWithdraw();
     error NothingToSweep();
+    error NotCreator();
+    error MarketTraded(uint256 id);
 
     // ── Constants (fixed forever) ───────────────────────────────────────────
 
@@ -140,10 +144,15 @@ abstract contract SigmaThesisEscrow {
     /// holiday Monday after a Friday deadline, or Good Friday after a Thursday
     /// one, is 72 hours; this leaves a day of room.
     uint256 public constant MAX_CLOSURE = 96 hours;
-    /// MarketVoided reasons. 1 is the spec's one-sided refund, which is not
-    /// built (under the AMM the author's liquidity is always the counterparty);
-    /// 2 is the override.
+    /// MarketVoided reasons. 1 is the parimutuel spec's one-sided refund, which
+    /// is not built (on the order book nothing is one-sided: an unfilled order
+    /// comes back at the close); 2 is the override.
     uint8 public constant VOID_BY_OVERRIDE = 2;
+    /// 3: the creator cancelled before any fill (cancelMarket).
+    uint8 public constant VOID_BY_CANCEL = 3;
+    /// Compiled bounds on the order book's limits (the limits are config).
+    uint16 internal constant MAX_SIDE_CAP = 256;
+    uint8 internal constant MAX_FILL_CAP = 32;
     /// The settlement rule's constants, re-exported from the library (one source).
     uint256 public constant EVIDENCE_WINDOW = SigmaChainlinkRound.EVIDENCE_WINDOW;
     uint256 public constant SEQUENCER_GRACE = SigmaChainlinkRound.SEQUENCER_GRACE;
@@ -194,6 +203,13 @@ abstract contract SigmaThesisEscrow {
         uint128 maxSeed;
         /// The smallest trade, snapshotted per market for the pool to enforce.
         uint128 minTrade;
+        /// The order book's limits (THESIS-BOOK-SPEC.md "Config"), copied onto
+        /// each market by the module at creation: resting orders per book side,
+        /// fills per instruction, and whether holders may sell before the
+        /// deadline (decision B1; a void after any sale pays 50/50).
+        uint16 sideCap;
+        uint8 fillCap;
+        bool sells;
     }
 
     /// An allowlisted feed proxy. Read by createMarket only.
@@ -326,6 +342,9 @@ abstract contract SigmaThesisEscrow {
     );
     event PayoutClaimed(uint256 indexed id, address indexed owner, address caller, uint256 amount);
     event RefundClaimed(uint256 indexed id, address indexed owner, address caller, uint256 amount);
+    /// Money a module pays out of a market outside claim and refund: a
+    /// cancelled order's lock, a seller's proceeds, a withdrawn credit.
+    event PaidOut(uint256 indexed id, address indexed to, uint256 amount);
     event FeesWithdrawn(address indexed account, address indexed to, uint256 amount);
     event ExcessSwept(address indexed treasury, uint256 amount);
     event PausedSet(bool paused);
@@ -424,9 +443,12 @@ abstract contract SigmaThesisEscrow {
     /// @param author     The thesis author, credited the author leg. Equal to
     ///                   msg.sender in the toast flow; that one address then
     ///                   takes both 1% legs.
-    /// @param seed       The author-chosen seed (at least the limit's minimum).
-    ///                   Recorded here and handed to the pool module, which
-    ///                   moves it.
+    /// @param seed       The author-chosen seed in USDC (at least the limit's
+    ///                   minimum). Recorded here and handed to the module, which
+    ///                   pulls it from msg.sender as the opening YES bid.
+    /// @param seedPrice  The seed's price in whole cents (1-99); the app sends
+    ///                   50 ("the market opens at fifty-fifty"). The module
+    ///                   checks the range.
     function createMarket(
         address feed,
         bool above,
@@ -435,7 +457,8 @@ abstract contract SigmaThesisEscrow {
         uint64 resolvesAt,
         uint256 closureSeconds,
         address author,
-        uint256 seed
+        uint256 seed,
+        uint8 seedPrice
     ) external nonReentrant returns (uint256 id) {
         if (_paused) revert Paused();
         if (author == address(0)) revert ZeroAddress();
@@ -472,7 +495,7 @@ abstract contract SigmaThesisEscrow {
         m.minTrade = l.minTrade;
         _emitCreated(id, m, refRoundId, refPrice);
 
-        _poolOpen(id, msg.sender, seed);
+        _poolOpen(id, msg.sender, seed, seedPrice, l);
     }
 
     // ── Resolve ─────────────────────────────────────────────────────────────
@@ -557,6 +580,21 @@ abstract contract SigmaThesisEscrow {
         Market storage m = _markets[id];
         if (m.status == Status.None) revert MarketNotFound(id);
         return _overrideOpensAt(m);
+    }
+
+    /// @notice The creator ends an Open market that has had no fill
+    ///         (THESIS-BOOK-SPEC.md R8): it becomes Voided (reason 3), no
+    ///         oracle is read, and the module's close and refund paths return
+    ///         every resting order, the seed included. Never paused.
+    function cancelMarket(uint256 id) external nonReentrant {
+        Market storage m = _openMarket(id);
+        if (msg.sender != m.creator) revert NotCreator();
+        if (!_poolCancellable(id)) revert MarketTraded(id);
+        m.status = Status.Voided;
+        m.voidReason = VOID_BY_CANCEL;
+        m.settledAt = uint64(block.timestamp);
+        emit MarketVoided(id, VOID_BY_CANCEL, block.timestamp);
+        _dropRake(id, m);
     }
 
     // ── Claims, refunds, fees (pull, never paused) ──────────────────────────
@@ -807,8 +845,8 @@ abstract contract SigmaThesisEscrow {
 
     // ── THE POOL SEAM ───────────────────────────────────────────────────────
     //
-    // The pool module (the 50/50 AMM, THESIS-AMM-SPEC.md) is a contract that
-    // inherits this one and implements the four hooks below. It owns positions,
+    // The module (the order book, THESIS-BOOK-SPEC.md) is a contract that
+    // inherits this one and implements the hooks below. It owns positions,
     // prices and the payout and refund math; this contract owns the lifecycle,
     // the custody and the rake. What the core enforces, whatever the pool does:
     //   · The pool cannot write core state: every variable above is private,
@@ -827,7 +865,10 @@ abstract contract SigmaThesisEscrow {
     //     per-trade rake only through `_accrueRake`.
     //   · It moves no USDC out itself (no transfer, safeTransfer or
     //     SigmaQuoteTransfer.push): claims, refunds and fee withdrawals are
-    //     this contract's, and they are never paused.
+    //     this contract's, and they are never paused. Money it owes outside
+    //     claim and refund (a cancelled order's lock, a seller's proceeds, a
+    //     withdrawn credit) leaves only through `_payOut`, from that market's
+    //     own `held`, never its held rake.
     //   · `_poolPayout` and `_poolRefund` return an owner's amount once and
     //     mark it paid.
     //   · `_poolSettlementRake` never reverts: resolve calls it, and a revert
@@ -836,11 +877,18 @@ abstract contract SigmaThesisEscrow {
     //     refunds return stakes gross, rake included. On Resolved, they are
     //     credited to the payees and leave `held`.
     // The seed is stored at creation (Market.seed) and not moved here: the
-    // pool's `_poolOpen` pulls it, with `_pullStake`, as the opening liquidity.
+    // module's `_poolOpen` pulls it, with `_pullStake`, as the opening YES bid.
 
     /// Called at the end of createMarket, with the market stored and Open,
-    /// under the lock.
-    function _poolOpen(uint256 id, address creator, uint256 seed) internal virtual;
+    /// under the lock. `l` is the limits createMarket checked the terms
+    /// against, for the module to copy what it needs onto the market.
+    function _poolOpen(uint256 id, address creator, uint256 seed, uint8 seedPrice, Limits memory l)
+        internal
+        virtual;
+
+    /// Called by cancelMarket: true while the market has had no fill, so the
+    /// creator may still end it. Must never revert.
+    function _poolCancellable(uint256 id) internal view virtual returns (bool);
 
     /// Called by resolve once the outcome is known, before the rake is
     /// credited. Returns the base the 5% is charged on at settlement and a cap
@@ -885,6 +933,20 @@ abstract contract SigmaThesisEscrow {
         m.held = (uint256(m.held) + amount).toUint128();
         _totalHeld += amount;
         emit StakeReceived(id, from, amount);
+    }
+
+    /// @dev Pay `amount` of market `id`'s own money to `to`, in any status,
+    ///      inside the lock and never paused: a module's way to return a
+    ///      cancelled order's lock, pay a seller, or pay out a credit. It can
+    ///      never touch the held rake legs, so it can never pay one market's
+    ///      fees or another market's money.
+    function _payOut(uint256 id, address to, uint256 amount) internal {
+        _requireLock();
+        _checkOwner(to);
+        Market storage m = _markets[id];
+        if (m.status == Status.None) revert MarketNotFound(id);
+        _payFromMarket(id, m, to, amount);
+        emit PaidOut(id, to, amount);
     }
 
     /// @dev Charge the market's snapshotted rake on `base`, capped at `cap`, and
@@ -1075,6 +1137,8 @@ abstract contract SigmaThesisEscrow {
         if (l.minDistanceBps > MAX_DISTANCE_BPS) revert InvalidLimits();
         if (l.minSeed == 0 || (l.maxSeed != 0 && l.maxSeed < l.minSeed)) revert InvalidLimits();
         if (l.minTrade == 0) revert InvalidLimits();
+        if (l.sideCap == 0 || l.sideCap > MAX_SIDE_CAP) revert InvalidLimits();
+        if (l.fillCap == 0 || l.fillCap > MAX_FILL_CAP) revert InvalidLimits();
     }
 
     function _payFromMarket(uint256 id, Market storage m, address to, uint256 amount) private {
