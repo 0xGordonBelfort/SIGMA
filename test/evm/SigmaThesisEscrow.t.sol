@@ -229,7 +229,7 @@ contract SigmaThesisEscrowTest is Test {
 
     function test_limits_bookBounds() public {
         SigmaThesisEscrow.FeedInit[] memory none = new SigmaThesisEscrow.FeedInit[](0);
-        uint16[2] memory badSide = [uint16(0), uint16(257)];
+        uint16[2] memory badSide = [uint16(0), uint16(65)];
         for (uint256 i; i < 2; ++i) {
             SigmaThesisEscrow.Limits memory l = _limits();
             l.sideCap = badSide[i];
@@ -244,7 +244,7 @@ contract SigmaThesisEscrowTest is Test {
             new ThesisEscrowHarness(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), l, none);
         }
         SigmaThesisEscrow.Limits memory edge = _limits();
-        edge.sideCap = 256;
+        edge.sideCap = 64;
         edge.fillCap = 32;
         new ThesisEscrowHarness(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), edge, none);
     }
