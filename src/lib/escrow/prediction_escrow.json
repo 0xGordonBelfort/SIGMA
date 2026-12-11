@@ -359,6 +359,122 @@
       "args": []
     },
     {
+      "name": "close_market_usdc",
+      "docs": [
+        "APPENDED (audit #5b). The USDC twin of `close_market`: after the same",
+        "CLAIM_GRACE_SECS, sweep the vault's remaining USDC to the platform",
+        "wallet's USDC account, close the vault (rent → platform wallet) signed",
+        "by the market seeds, then close the Market PDA. Same authority gate and",
+        "the same forfeiture semantics as the SOL path (unclaimed winnings after",
+        "90 days go to the platform). A USDC market that never took a bet has no",
+        "vault; the vault slot is still bound to its PDA address, so passing",
+        "\"no vault\" for a market that HAS one is impossible."
+      ],
+      "discriminator": [
+        131,
+        45,
+        153,
+        161,
+        98,
+        244,
+        252,
+        71
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "platform_wallet",
+          "writable": true
+        },
+        {
+          "name": "vault_token",
+          "docs": [
+            "(a USDC market that never took a bet); the handler deserializes it as a",
+            "TokenAccount when it does and checks mint + authority."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "platform_token",
+          "docs": [
+            "The platform wallet's USDC account — receives the swept balance."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "create_market",
       "docs": [
         "Create a market. `duration_secs` in [MIN_DURATION_SECS, MAX_DURATION_SECS]",
@@ -806,9 +922,10 @@
     {
       "name": "resolve",
       "docs": [
-        "Resolve after `resolves_at`. PRICE_PYTH is permissionless (reads Pyth);",
-        "HOST/COMMUNITY must be signed by the market `resolver`. One-sided pools or",
-        "stale/uncertain oracle → VOID (full refunds, no fee)."
+        "Resolve after `resolves_at`. PRICE_PYTH is permissionless (reads the",
+        "uniquely pinned Pyth print; a bad price account REVERTS);",
+        "HOST/COMMUNITY must be signed by the market `resolver`. One-sided pools",
+        "or an unreliable pinned print → VOID (full refunds, no fee)."
       ],
       "discriminator": [
         246,
@@ -1026,6 +1143,56 @@
           }
         }
       ]
+    },
+    {
+      "name": "void_expired",
+      "docs": [
+        "APPENDED (audit #4 + #5a). Permissionless liveness valve: void an Open",
+        "market nobody resolved, so its stakes refund instead of locking forever.",
+        "PRICE_PYTH       — after resolves_at + PYTH_VOID_GRACE_SECS (24h).",
+        "The ONLY way a Pyth market voids without a price;",
+        "`resolve` with a bad account reverts.",
+        "HOST/COMMUNITY   — after resolves_at + RESOLVE_DEADLINE_SECS (7d),",
+        "covering a resolver who vanished.",
+        "Moves no funds; refunds go through `claim_refund` as for any void."
+      ],
+      "discriminator": [
+        179,
+        175,
+        239,
+        30,
+        9,
+        24,
+        238,
+        223
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "Market"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
     }
   ],
   "accounts": [
@@ -1287,6 +1454,31 @@
       "code": 6024,
       "name": "UsdcVaultWouldStrand",
       "msg": "USDC markets cannot be closed until the vault is drained by a vault-aware close instruction"
+    },
+    {
+      "code": 6025,
+      "name": "NotPythPriceUpdate",
+      "msg": "Account is not a Pyth receiver PriceUpdateV2"
+    },
+    {
+      "code": 6026,
+      "name": "PartialVerification",
+      "msg": "Pyth price update is not fully verified"
+    },
+    {
+      "code": 6027,
+      "name": "PriceNotPinned",
+      "msg": "Pyth update is not the first print at/after resolves_at (within the max age)"
+    },
+    {
+      "code": 6028,
+      "name": "VoidTooEarly",
+      "msg": "Market cannot be voided yet: its resolve deadline has not passed"
+    },
+    {
+      "code": 6029,
+      "name": "NotUsdcMarket",
+      "msg": "Not a USDC market"
     }
   ],
   "types": [
@@ -1709,7 +1901,8 @@
           {
             "name": "reason",
             "docs": [
-              "0 = oracle stale/uncertain, 1 = one-sided pool."
+              "0 = the pinned Pyth settlement print was unreliable (wide conf /",
+              "non-positive), 1 = one-sided pool, 2 = expired unresolved (void_expired)."
             ],
             "type": "u8"
           },

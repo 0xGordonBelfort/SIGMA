@@ -154,6 +154,12 @@ const LAUNCHPAD: Record<number, [name: string, sentence: string]> = {
     "HandoffAccountsMissing",
     "This launch's creator fees are shared, and the trade did not carry the accounts that say so. Retry — the client appends them; nothing moved.",
   ],
+  // ── Audit #20 (appended after fee sharing's 6119): a config setter refused
+  // the all-zero key. Only the config authority's own tooling can raise it. ──
+  6120: [
+    "AdminKeyIsDefault",
+    "That authority or treasury address is the all-zero key, which nothing can sign for. Use a real address; nothing changed.",
+  ],
 };
 
 /** sigma-fee-sharing — the whole roster (programs/sigma-fee-sharing/src/

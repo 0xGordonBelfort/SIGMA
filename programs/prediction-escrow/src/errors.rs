@@ -56,4 +56,15 @@ pub enum EscrowError {
     NotCloseable,
     #[msg("USDC markets cannot be closed until the vault is drained by a vault-aware close instruction")]
     UsdcVaultWouldStrand,
+    // ── APPENDED (audit #4/#5). Ordinals above are deployed; append only. ──
+    #[msg("Account is not a Pyth receiver PriceUpdateV2")]
+    NotPythPriceUpdate,
+    #[msg("Pyth price update is not fully verified")]
+    PartialVerification,
+    #[msg("Pyth update is not the first print at/after resolves_at (within the max age)")]
+    PriceNotPinned,
+    #[msg("Market cannot be voided yet: its resolve deadline has not passed")]
+    VoidTooEarly,
+    #[msg("Not a USDC market")]
+    NotUsdcMarket,
 }

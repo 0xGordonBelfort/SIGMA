@@ -39,7 +39,10 @@
  * permissionless `split`; split at 0 and at 500 bps (the §10.5 pair — same
  * lamports, different division, so a compiled denominator fails one of them);
  * claim pays only the recorded treasury or creator and refuses a stranger;
- * claim never takes the PDA below rent exemption; a second split finds nothing.
+ * claim never takes the PDA below rent exemption; a second split finds nothing;
+ * and (audit #9) initialize refuses a non-mpl-core collection and a signer who
+ * is not the collection's update authority. Needs mpl-core loaded on the
+ * validator — see the note above `requireMplCore`.
  */
 import * as anchor from "@coral-xyz/anchor";
 import { BN } from "@coral-xyz/anchor";
@@ -101,26 +104,61 @@ async function rentReserve(): Promise<number> {
   return connection.getMinimumBalanceForRentExemption(size);
 }
 
-/** One collection with its own creator and treasury, initialised at `royaltyBps`. */
+// Audit #9: `initialize` now requires a live mpl-core CollectionV1 whose update
+// authority is the signing creator, so a random keypair's address can no
+// longer stand in for the collection. The fixture builds the collection the
+// way the APP does — src/lib/solana/nftCore.ts `buildCreateCollectionTx`:
+// createCollectionV1 (updateAuthority = creator) then `initialize`, one
+// transaction — so this suite also proves the guard passes on the app's path.
+//
+// ⚠️ That needs the mpl-core program (CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d)
+// loaded on the validator. scripts/test-localnet.sh does not load it yet; add
+// it there (e.g. `solana program dump -u devnet CoREENx… mpl_core.so` once,
+// then `--bpf-program CoREENx… mpl_core.so`). Without it the specs below FAIL
+// loudly (they do not skip — a skipped suite has hidden specs here before).
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const nftCore = require("../src/lib/solana/nftCore");
+const MPL_CORE = new PublicKey("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
+
+async function requireMplCore() {
+  const info = await connection.getAccountInfo(MPL_CORE);
+  if (!info?.executable) {
+    throw new Error(
+      "mpl-core is not loaded on this validator — initialize now requires a real CollectionV1 " +
+        "(audit #9). Load CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d in scripts/test-localnet.sh.",
+    );
+  }
+}
+
+/** The app's create transaction, split so a caller can send only the mpl-core half. */
+async function buildAppCreate(creator: PublicKey, treasury: PublicKey, royaltyBps: number) {
+  await requireMplCore();
+  return nftCore.buildCreateCollectionTx({
+    connection,
+    creator,
+    name: "Sigma test",
+    uri: "https://example.invalid/collection.json",
+    royaltyBps,
+    treasury,
+  }) as Promise<{
+    tx: anchor.web3.Transaction;
+    collectionKeypair: Keypair;
+    collection: PublicKey;
+    royaltyConfig: PublicKey;
+  }>;
+}
+
+/** One collection with its own creator and treasury, initialised at `royaltyBps`
+ *  through the app's own one-transaction create. */
 async function fixture(royaltyBps: number) {
   const creator = Keypair.generate();
   const treasury = Keypair.generate();
-  const collection = Keypair.generate().publicKey; // only used as a seed
   await airdrop(creator.publicKey, 2);
   await airdrop(treasury.publicKey, 1);
-  const config = configPda(collection);
-  await program.methods
-    .initialize(royaltyBps)
-    .accounts({
-      creator: creator.publicKey,
-      collection,
-      treasury: treasury.publicKey,
-      config,
-      systemProgram: SystemProgram.programId,
-    })
-    .signers([creator])
-    .rpc();
-  return { creator, treasury, collection, config };
+  const b = await buildAppCreate(creator.publicKey, treasury.publicKey, royaltyBps);
+  assert.equal(b.royaltyConfig.toBase58(), configPda(b.collection).toBase58(), "app and test derive the same PDA");
+  await provider.sendAndConfirm(b.tx, [creator, b.collectionKeypair]);
+  return { creator, treasury, collection: b.collection, config: b.royaltyConfig };
 }
 
 /** Pay royalty into the PDA the way a marketplace would: a plain transfer. */
@@ -148,7 +186,11 @@ async function payRoyalty(config: PublicKey, lamports: number) {
   it("initialize refuses a royalty above the 500 bps ceiling, by name", async () => {
     const creator = Keypair.generate();
     await airdrop(creator.publicKey, 1);
-    const collection = Keypair.generate().publicKey;
+    // A real collection, so the ceiling (checked first) is what refuses.
+    const b = await buildAppCreate(creator.publicKey, Keypair.generate().publicKey, 0);
+    const createOnly = new anchor.web3.Transaction().add(...b.tx.instructions.slice(0, -1));
+    await provider.sendAndConfirm(createOnly, [creator, b.collectionKeypair]);
+    const collection = b.collection;
     try {
       await program.methods
         .initialize(MAX_ROYALTY_BPS + 1)
@@ -165,6 +207,68 @@ async function payRoyalty(config: PublicKey, lamports: number) {
     } catch (e: any) {
       assert.include(String(e), "RoyaltyTooHigh");
     }
+  });
+
+  it("initialize refuses a collection that is not an mpl-core account (audit #9)", async () => {
+    const squatter = Keypair.generate();
+    await airdrop(squatter.publicKey, 1);
+    const collection = Keypair.generate().publicKey; // what the old fixture passed
+    try {
+      await program.methods
+        .initialize(0)
+        .accounts({
+          creator: squatter.publicKey,
+          collection,
+          treasury: squatter.publicKey,
+          config: configPda(collection),
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([squatter])
+        .rpc();
+      assert.fail("a non-mpl-core collection must be refused");
+    } catch (e: any) {
+      assert.include(String(e), "CollectionNotMplCore");
+    }
+  });
+
+  it("initialize refuses a squatter on someone else's collection (audit #9)", async () => {
+    const creator = Keypair.generate();
+    const squatter = Keypair.generate();
+    await airdrop(creator.publicKey, 1);
+    await airdrop(squatter.publicKey, 1);
+    const b = await buildAppCreate(creator.publicKey, Keypair.generate().publicKey, 250);
+    const createOnly = new anchor.web3.Transaction().add(...b.tx.instructions.slice(0, -1));
+    await provider.sendAndConfirm(createOnly, [creator, b.collectionKeypair]);
+    try {
+      await program.methods
+        .initialize(0)
+        .accounts({
+          creator: squatter.publicKey,
+          collection: b.collection,
+          treasury: squatter.publicKey,
+          config: configPda(b.collection),
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([squatter])
+        .rpc();
+      assert.fail("only the collection's update authority may initialize");
+    } catch (e: any) {
+      assert.include(String(e), "NotCollectionUpdateAuthority");
+    }
+    // ...and the real creator still can, afterwards.
+    await program.methods
+      .initialize(250)
+      .accounts({
+        creator: creator.publicKey,
+        collection: b.collection,
+        treasury: Keypair.generate().publicKey,
+        config: configPda(b.collection),
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+    const c = await accounts.royaltyConfig.fetch(configPda(b.collection));
+    assert.equal(c.creator.toBase58(), creator.publicKey.toBase58());
   });
 
   it("lamports sent to the PDA sit unattributed until split", async () => {

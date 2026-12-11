@@ -509,6 +509,15 @@ describe("bounty-escrow", () => {
       await createBountyIx({ ...base, id: "g7", amount: new BN(LAMPORTS_PER_SOL) }).rpc();
       await expectFail(createBountyIx({ ...base, id: "g7", amount: new BN(LAMPORTS_PER_SOL) }).rpc(), "already in use");
     });
+    it("refuses a SOL share below the rent-exempt minimum for an empty wallet (ShareBelowRentFloor)", async () => {
+      const floor = await connection.getMinimumBalanceForRentExemption(0);
+      // 0.01 SOL across 50 winners is 200_000 lamports each — below the floor,
+      // so a fresh claimer wallet could never be credited and redeem would fail.
+      await expectFail(createBountyIx({ ...base, id: "g8", amount: new BN(10_000_000), winners: 50 }).rpc(), "ShareBelowRentFloor");
+      await expectFail(createBountyIx({ ...base, id: "g9", amount: new BN(floor - 1) }).rpc(), "ShareBelowRentFloor");
+      // Exactly the floor is accepted.
+      await createBountyIx({ ...base, id: "g10", amount: new BN(floor) }).rpc();
+    });
   });
 
   /* ── Option-account safety (the spec's "#1 thing to unit-test") ─────── */

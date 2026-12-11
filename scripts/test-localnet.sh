@@ -182,6 +182,17 @@ else
      saves nothing. Full log: $BUILD_LOG"
   fi
   say "   ✓ no BPF frame overflow in the build output"
+
+  # sigma_zerocap's unlock-window floor is 3_600 s in every deployable build
+  # (audit #10); the localnet suites need the 2 s floor, which only
+  # `--features localnet` compiles. Built into .anchor/localnet-deploy — NEVER
+  # target/deploy, whose .so is committed, fingerprinted and deployed.
+  cargo build-sbf --manifest-path "$REPO/programs/sigma-zerocap/Cargo.toml" \
+    --features localnet --sbf-out-dir "$REPO/.anchor/localnet-deploy" >>"$BUILD_LOG" 2>&1 || {
+    tail -40 "$BUILD_LOG" >&2
+    die "sigma_zerocap localnet build failed (log: $BUILD_LOG)"
+  }
+  say "   ✓ sigma_zerocap rebuilt with --features localnet (2 s window floor) → .anchor/localnet-deploy"
 fi
 
 # ⚠️ AFTER the build, never before: these ids are read out of the IDLs the
@@ -216,7 +227,15 @@ for NAME in "${PROGRAM_NAMES[@]}"; do
   [ -f "$IDL" ] || die "missing $IDL — run \`anchor build\` first"
   PID="$(node -e "process.stdout.write(require('./$IDL').address || '')")"
   [ -n "$PID" ] || die "$IDL has no \`address\` field — cannot derive the program id"
-  PROGRAMS+=("${PID}|target/deploy/${NAME}.so")
+  SO_PATH="target/deploy/${NAME}.so"
+  if [ "$NAME" = "sigma_zerocap" ]; then
+    if [ -f ".anchor/localnet-deploy/${NAME}.so" ]; then
+      SO_PATH=".anchor/localnet-deploy/${NAME}.so"
+    else
+      say "   ⚠ no .anchor/localnet-deploy/${NAME}.so (SKIP_BUILD?) — loading target/deploy's; a default build floors the unlock window at 3_600 s and the zerocap suites' 2 s windows will be refused"
+    fi
+  fi
+  PROGRAMS+=("${PID}|${SO_PATH}")
 done
 
 ARGS=(--reset --quiet --ledger "$REPO/.anchor/test-ledger" --rpc-port "$RPC_PORT")

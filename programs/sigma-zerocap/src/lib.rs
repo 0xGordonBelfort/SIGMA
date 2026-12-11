@@ -592,13 +592,32 @@ mod tests {
     fn rule_range() {
         assert!(math::rule_in_range(MIN_UNLOCK_WINDOW_SECONDS, 0));
         assert!(math::rule_in_range(MAX_UNLOCK_WINDOW_SECONDS, MAX_CHALLENGE_BAND_BPS));
-        assert!(math::rule_in_range(3_600, 1_000)); // the production recommendation
+        assert!(math::rule_in_range(3_600, 1_000)); // the production floor
         assert!(!math::rule_in_range(MIN_UNLOCK_WINDOW_SECONDS - 1, 0));
         assert!(!math::rule_in_range(MAX_UNLOCK_WINDOW_SECONDS + 1, 0));
         assert!(!math::rule_in_range(0, 0));
         assert!(!math::rule_in_range(-1, 0));
         assert!(!math::rule_in_range(3_600, MAX_CHALLENGE_BAND_BPS + 1));
-        assert_eq!((MIN_UNLOCK_WINDOW_SECONDS, MAX_UNLOCK_WINDOW_SECONDS, MAX_CHALLENGE_BAND_BPS), (2, 2_592_000, 5_000));
+        assert_eq!((MAX_UNLOCK_WINDOW_SECONDS, MAX_CHALLENGE_BAND_BPS), (2_592_000, 5_000));
+    }
+
+    /// Audit #10: a default (deployable) build floors the window at an hour;
+    /// only `--features localnet` gets the seconds-long floor.
+    #[cfg(not(feature = "localnet"))]
+    #[test]
+    fn min_window_default_is_an_hour() {
+        assert_eq!(MIN_UNLOCK_WINDOW_SECONDS, 3_600);
+        assert_eq!(MIN_UNLOCK_WINDOW_SECONDS, DEFAULT_MIN_UNLOCK_WINDOW_SECONDS);
+        assert!(!math::rule_in_range(2, 0), "the localnet floor is refused by a default build");
+        assert!(!math::rule_in_range(3_599, 0));
+        assert!(math::rule_in_range(3_600, 0));
+    }
+
+    #[cfg(feature = "localnet")]
+    #[test]
+    fn min_window_localnet_is_seconds() {
+        assert_eq!(MIN_UNLOCK_WINDOW_SECONDS, 2);
+        assert_eq!(MIN_UNLOCK_WINDOW_SECONDS, LOCALNET_MIN_UNLOCK_WINDOW_SECONDS);
     }
 
     #[test]
