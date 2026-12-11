@@ -651,7 +651,10 @@ export function LeftSidebar({
           providers, because AppShell and the (app) layout are being edited
           on another branch; it renders nothing in place (its card and its
           modal are portalled to <body>), so the rail being hidden on a phone
-          hides nothing. Move it beside ThesisComposeProvider when that lands. */}
+          hides nothing. If it moves once that lands, it stays INSIDE
+          ThesisComposeProvider: the hold that keeps a fill's diamond burst
+          waiting for its Create Thesis (holdOpen, the diamonds branch)
+          needs the context. */}
       <ThesisPromptHost />
       {perpsColumn && (
         // THE RAIL'S OWN FACTOR, for whatever is pinned to the window beside

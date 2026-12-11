@@ -852,6 +852,19 @@ section("§M  The post-trade prompt (founder 2026-12-11): one entry point, route
     /<ThesisPromptHost \/>/.test(read("src/components/nav/LeftSidebar.tsx")) &&
       !/ThesisPromptHost/.test(read("src/components/nav/AppShell.tsx") + read("src/app/(app)/layout.tsx") + read("src/components/thesis/ThesisComposeContext.tsx"))
   );
+  // A fill's diamond burst waits while a Create Thesis is open. The compose
+  // context sees only its own modal; for one another host mounts, it offers
+  // holdOpen (the diamonds branch). Once it does, this host must hold it while
+  // its modal is open, or the burst plays under that modal and nothing else
+  // goes red. Until the context offers it, there is nothing to pin.
+  const composeContext = read("src/components/thesis/ThesisComposeContext.tsx");
+  check(
+    "once the compose context offers holdOpen, the prompt's own Create Thesis holds it while open, so a fill's diamond burst waits for it",
+    !/\bholdOpen\b/.test(composeContext) ||
+      (/const thesis = useThesisCompose\(\);/.test(host) &&
+        /const modalOpen = modal != null;/.test(host) &&
+        /useEffect\(\(\) => \{\s*if \(!modalOpen\) return;\s*return thesis\?\.holdOpen\(\);\s*\}, \[modalOpen, thesis\]\);/.test(host))
+  );
   const trade = read("src/lib/solana/useTokenTrade.ts");
   check(
     "every meme and DEX buy offers it once filled, by its signature only; a presale contribution offers none",
