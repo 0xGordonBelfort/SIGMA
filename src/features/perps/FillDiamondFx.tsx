@@ -13,7 +13,10 @@
 //     a fill that opened a position opens that popup at once (PerpsTicket),
 //     a moment before the fill is heard of here, and the burst's layer sits
 //     under every modal. So the animation waits for the popup to be closed
-//     and plays then (ThesisComposeContext `whenClosed`).
+//     and plays then (ThesisComposeContext `whenClosed`). The same for a
+//     Create Thesis that another host has on screen, once that host says so
+//     (`holdOpen`; no such host is in this tree yet): the animation waits
+//     for the last of them to close.
 //   • FROM: the diamond tile after Position on the header strip (founder,
 //     2026-12-11: "Burst anchor: perps and tokenized stock trading modals
 //     get a diamond icon with a square green border on the right side after

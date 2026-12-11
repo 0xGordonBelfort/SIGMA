@@ -8,20 +8,40 @@
 //                             (PerpsTicket's trade(), after the venue filled
 //                             an order that opened or added to a position).
 // And one way to wait for it:
-//   • whenClosed(fn)        — runs fn once the modal is not on screen: now
-//                             when it is closed, otherwise when it next
-//                             closes. For an effect that would otherwise
-//                             play UNDERNEATH it: the diamond burst's layer
-//                             sits under every modal, and a fill's burst
+//   • whenClosed(fn)        — runs fn once this provider's modal is off the
+//                             screen and nothing is held open (holdOpen,
+//                             next): now when that is so, otherwise as soon
+//                             as it becomes so. For an effect that would
+//                             otherwise play UNDERNEATH Create Thesis: the
+//                             diamond burst's layer sits under every modal,
+//                             and a fill's burst
 //                             (features/perps/FillDiamondFx.tsx) comes a
 //                             moment after the fill has opened this one.
+// And one way to be waited for:
+//   • holdOpen()            — for a Create Thesis this provider did NOT
+//                             open. The modal is a component, and a host
+//                             other than this provider can mount an instance
+//                             of its own. NO SUCH HOST IS IN THIS TREE, and
+//                             nothing here calls holdOpen yet: it is the
+//                             door for the post-trade prompt being built on
+//                             another branch (2026-12-11), which keeps its
+//                             own instance because it goes on updating what
+//                             its modal was opened with. Such a host is to
+//                             call holdOpen() when its modal mounts, and the
+//                             function it gets back when the modal is gone;
+//                             whenClosed then waits for that modal exactly
+//                             as it waits for this provider's own. A host
+//                             that mounts a Create Thesis and does NOT call
+//                             it is not waited for: a burst that comes while
+//                             its modal is open plays underneath it and is
+//                             never seen.
 //
 // THE OPEN STATE LIVES HERE, NOT IN AppShell. The shell re-renders the whole
 // feed whenever its own state changes (see the context-identity note in
 // AppShell.tsx), so the modal's open/close must not be shell state. Here a
 // change re-renders this provider alone: its `children` element is the same
 // object between those renders, so React bails out of the subtree, and the
-// context value below never changes identity (both callbacks are stable), so
+// context value below never changes identity (every callback is stable), so
 // no consumer re-renders either.
 //
 // The modal module is loaded only once the modal is first opened (mount-gated,
@@ -70,9 +90,15 @@ export interface ThesisCompose {
   openThesis: () => void;
   /** Open Create Thesis about a fill. Ignored while it is already open. */
   openFromFill: (fill: ThesisFill) => void;
-  /** Run `fn` once Create Thesis is not on screen: at once when it is
-   *  closed, otherwise after it next closes. Opens and changes nothing. */
+  /** Run `fn` once this provider's Create Thesis is closed and no other is
+   *  held open (`holdOpen`): at once when that is so, otherwise as soon as
+   *  it becomes so. Opens and changes nothing. */
   whenClosed: (fn: () => void) => void;
+  /** Say that a Create Thesis this provider did not open is on screen: call
+   *  it when that modal mounts, and call what it returns when the modal is
+   *  gone, not before (calling that twice does nothing more). Until then
+   *  `whenClosed` waits. Opens and changes nothing. */
+  holdOpen: () => () => void;
 }
 
 const Ctx = createContext<ThesisCompose | null>(null);
@@ -124,17 +150,17 @@ export function ThesisComposeProvider({ children }: { children: ReactNode }) {
     toast("Couldn't open Create Thesis. Reload the page and try again.");
   }, [close]);
 
-  // What is waiting for the modal to be gone (whenClosed). Held in a ref and
-  // run from an effect after the render that removed the modal, so nothing
-  // here re-renders a consumer and the waiting work starts with the modal
-  // already off the screen, however it closed (X, Escape, Post, a failure).
+  // What is waiting (whenClosed). Held in a ref and run only once this
+  // provider's modal is off the screen and no other instance is held open,
+  // so nothing here re-renders a consumer and the waiting work starts with
+  // no Create Thesis this provider knows of covering it, however the last
+  // one closed (X, Escape, Post, a failure).
   const waiting = useRef<Array<() => void>>([]);
-  const whenClosed = useCallback((fn: () => void) => {
-    if (openRef.current) waiting.current.push(fn);
-    else fn();
-  }, []);
-  useEffect(() => {
-    if (session || waiting.current.length === 0) return;
+  // How many Create Thesis modals other hosts have said are on screen
+  // (holdOpen). A count, not a flag: two hosts are two modals.
+  const held = useRef(0);
+  const runWaiting = useCallback(() => {
+    if (openRef.current || held.current > 0 || waiting.current.length === 0) return;
     const run = waiting.current;
     waiting.current = [];
     for (const fn of run) {
@@ -144,9 +170,35 @@ export function ThesisComposeProvider({ children }: { children: ReactNode }) {
         // One waiter failing must not keep the others from running.
       }
     }
-  }, [session]);
+  }, []);
+  const whenClosed = useCallback((fn: () => void) => {
+    if (openRef.current || held.current > 0) waiting.current.push(fn);
+    else fn();
+  }, []);
+  // This provider's own modal: after the render that removed it.
+  useEffect(() => {
+    if (!session) runWaiting();
+  }, [session, runWaiting]);
+  const holdOpen = useCallback(() => {
+    held.current += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      held.current -= 1;
+      // On a later turn of the event loop, not inside the caller's unmount:
+      // by then the other host's modal is out of the document whatever kind
+      // of effect released it, as this provider's own is when its effect
+      // runs. Whether to run is decided then, so a modal opened in between
+      // is waited for too.
+      setTimeout(runWaiting, 0);
+    };
+  }, [runWaiting]);
 
-  const value = useMemo<ThesisCompose>(() => ({ openThesis, openFromFill, whenClosed }), [openThesis, openFromFill, whenClosed]);
+  const value = useMemo<ThesisCompose>(
+    () => ({ openThesis, openFromFill, whenClosed, holdOpen }),
+    [openThesis, openFromFill, whenClosed, holdOpen]
+  );
 
   return (
     <Ctx.Provider value={value}>
