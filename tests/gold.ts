@@ -81,11 +81,13 @@ import {
 } from "@solana/web3.js";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  AuthorityType,
   ExtensionType,
   MINT_SIZE,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   addExtraAccountMetasForExecute,
+  createAccount,
   createAssociatedTokenAccountIdempotent,
   createInitializeMintInstruction,
   createInitializeTransferHookInstruction,
@@ -94,6 +96,7 @@ import {
   getAssociatedTokenAddressSync,
   getMint,
   getMintLen,
+  setAuthority,
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
@@ -247,6 +250,27 @@ async function send(ixs: TransactionInstruction[], signers: Keypair[]): Promise<
   }
   assert.ok(fee !== null, "the transaction's fee is readable");
   return { sig, fee: fee!, logs };
+}
+
+/** The compute units a program's top-level instruction consumed (its CPIs
+ *  included), from the transaction's logs. Audit gap-02-03: #6 adds two ATA
+ *  derivations to every hooked transfer, and its cost had only been estimated. */
+function cuOf(logs: string[], programId: PublicKey): number | null {
+  const re = new RegExp(`^Program ${programId.toBase58()} consumed (\\d+) of (\\d+) compute units$`);
+  let units: number | null = null;
+  for (const line of logs) {
+    const m = re.exec(line);
+    if (m) units = Number(m[1]);
+  }
+  return units;
+}
+
+/** One reading for the D5 report; the localnet log is grepped for CU-READING.
+ *  The app's own buy, sell and swap set no compute-unit limit, so a reading
+ *  over the 200,000 per-instruction default is a finding, not a pass. */
+function cuReading(what: string, logs: string[], programId: PublicKey) {
+  const units = cuOf(logs, programId);
+  console.log(`CU-READING ${JSON.stringify({ what, units, overDefault200k: units !== null && units > 200_000 })}`);
 }
 
 async function errText(e: any): Promise<string> {
@@ -1029,6 +1053,67 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
       assert.isTrue(r2b.trackedBalance > r1b.trackedBalance, "h2's share is now the larger one");
     });
 
+    it("audit #6: a side account re-owned in a loop cannot inflate tracked balance — every enrolled row stays its owner's ATA balance", async () => {
+      // On main before #6 the first move below fails this check: the hook
+      // credited any account an enrolled owner held, so tokens moved ATA →
+      // side account stayed tracked, and re-owning the side account (no hook
+      // runs on SetAuthority) let the same tokens be credited again.
+      const rowsMatchAtas = async (when: string) => {
+        for (const w of [h1, h2]) {
+          const r = await fetchHolder(mint, w.publicKey);
+          assert.equal(r.trackedBalance, await bal(ata(mint, w.publicKey)), `${when}: tracked == the ATA balance`);
+        }
+        const tracked = async (w: Keypair) => (await fetchHolder(mint, w.publicKey)).trackedBalance;
+        assert.equal(
+          (await fetchCfg(mint)).eligibleSupply,
+          (await tracked(h1)) + (await tracked(h2)) + (await tracked(empty)),
+          `${when}: eligible supply is Σ tracked`
+        );
+      };
+      await rowsMatchAtas("before the loop");
+      const start1 = (await fetchHolder(mint, h1.publicKey)).trackedBalance;
+      const start2 = (await fetchHolder(mint, h2.publicKey)).trackedBalance;
+      const eligible0 = (await fetchCfg(mint)).eligibleSupply;
+
+      const side = Keypair.generate();
+      await createAccount(connection, h1, mint, h1.publicKey, side, { commitment: "confirmed" }, TOKEN_2022_PROGRAM_ID);
+      const reown = (from: Keypair, to: Keypair) =>
+        setAuthority(connection, from, side.publicKey, from, AuthorityType.AccountOwner, to.publicKey, [], { commitment: "confirmed" }, TOKEN_2022_PROGRAM_ID);
+      const x = start1 / 4n;
+      assert.isTrue(x > 0n, "h1 holds enough to loop");
+
+      for (let i = 1; i <= 3; i++) {
+        await plainTransfer(mint, h1, ata(mint, h1.publicKey), side.publicKey, x);
+        await rowsMatchAtas(`loop ${i}: h1 ATA → side`);
+        await reown(h1, h2);
+        await plainTransfer(mint, h2, side.publicKey, ata(mint, h2.publicKey), x);
+        await rowsMatchAtas(`loop ${i}: side (now h2's) → h2 ATA`);
+        await plainTransfer(mint, h2, ata(mint, h2.publicKey), ata(mint, h1.publicKey), x);
+        await rowsMatchAtas(`loop ${i}: h2 ATA → h1 ATA`);
+        await reown(h2, h1);
+      }
+
+      assert.equal((await fetchHolder(mint, h1.publicKey)).trackedBalance, start1, "three loops later h1 tracks what it started with");
+      assert.equal((await fetchHolder(mint, h2.publicKey)).trackedBalance, start2, "and h2 the same");
+      assert.equal((await fetchCfg(mint)).eligibleSupply, eligible0, "no balance was created");
+      assert.equal(await bal(side.publicKey), 0n, "the side account ends empty");
+    });
+
+    it("compute units under #6: a hooked curve buy, curve sell and plain transfer (D5 readings)", async () => {
+      const buy = await curveBuy(rando, mint, BUY_LAMPORTS);
+      legs += creatorLegOf(feeOf(BigInt(BUY_LAMPORTS)));
+      cuReading("curve buy, Gold-hooked split, outside the hour", buy.logs, LAUNCHPAD_ID);
+      const held = await bal(ata(mint, rando.publicKey));
+      const m0 = await lpAccount.market.fetch(marketPda(mint));
+      const sell = await curveSell(rando, mint, held / 4n);
+      const m1 = await lpAccount.market.fetch(marketPda(mint));
+      legs += creatorLegOf(feeOf(big(m0.realSolReserves) - big(m1.realSolReserves)));
+      cuReading("curve sell, Gold-hooked split, outside the hour", sell.logs, LAUNCHPAD_ID);
+      const moved = await plainTransfer(mint, h1, ata(mint, h1.publicKey), ata(mint, h2.publicKey), 1n);
+      cuReading("plain hooked transfer between enrolled ATAs", moved.logs, TOKEN_2022_PROGRAM_ID);
+      assert.isNotNull(cuOf(buy.logs, LAUNCHPAD_ID), "the buy's launchpad line was in its logs");
+    });
+
     it("claim pays exactly what the mirror quoted and the vault debits exactly that; a second claim is NothingToClaim", async () => {
       const c0 = await fetchCfg(mint);
       const r1 = await fetchHolder(mint, h1.publicKey);
@@ -1353,6 +1438,7 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
       const creator0 = await lamports(creator.publicKey);
       const p0 = await dexAccount.pool.fetch(poolPda(mint));
       const { logs } = await ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true);
+      cuReading("AMM buy (DEX swap), Gold-hooked split pool, outside the hour", logs, DEX_ID);
       const p1 = await dexAccount.pool.fetch(poolPda(mint));
       const amountIn = BigInt(AMM_BUY_LAMPORTS);
       const gross = dexGrossLegOf(amountIn);
@@ -1489,6 +1575,7 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
       const vault0 = await lamports(goldVaultPda(mint));
       const seller0 = await lamports(rando.publicKey);
       const { fee: txFee, logs } = await ammSwap(rando, tokens, false);
+      cuReading("AMM sell (DEX swap), Gold-hooked split pool, outside the hour", logs, DEX_ID);
       assert.equal((await lamports(goldVaultPda(mint))) - vault0, gross, "the whole gross leg, nothing waived outside the hour");
       const ev = swapEventOf(logs);
       assert.equal(ev.creatorFee, 0n);
