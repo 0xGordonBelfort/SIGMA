@@ -197,8 +197,10 @@ abstract contract SigmaThesisEscrow {
         /// |threshold - latest answer| must be at least this share of the
         /// latest answer.
         uint16 minDistanceBps;
-        /// The author's seed, USDC base units: at least minSeed, at most
-        /// maxSeed (0 = no cap). Stored at creation; the pool moves it.
+        /// The seed amount the creator asks for, USDC base units, fee
+        /// included: at least minSeed, at most maxSeed (0 = no cap). Stored
+        /// as asked; the module pulls only the lock of the opening bid it
+        /// buys.
         uint128 minSeed;
         uint128 maxSeed;
         /// The smallest trade, snapshotted per market for the pool to enforce.
@@ -254,7 +256,11 @@ abstract contract SigmaThesisEscrow {
         uint64 settledAt;
         /// Feed units (the USD exit price x 10^decimals).
         uint128 threshold;
-        /// The author-chosen seed, stored at creation; moving it is the pool's.
+        /// The seed amount the creator asked for, stored at creation: the
+        /// limits apply to it. The module sizes the seed order from it (whole
+        /// lots, fee included) and pulls only that order's lock; the size and
+        /// the USDC pulled are in the module's OrderPlaced and the core's
+        /// StakeReceived.
         uint128 seed;
         uint128 minTrade;
         uint128 settlePrice;
@@ -279,7 +285,9 @@ abstract contract SigmaThesisEscrow {
 
     address private _authority;
     address private _pendingAuthority;
-    /// The only key that can void, and only through overrideVoid.
+    /// The only key that can void a market that has traded, and only
+    /// through overrideVoid (the creator's cancelMarket voids only a market
+    /// with no fill).
     address private _overrideKey;
     address private _pendingOverrideKey;
     address private _treasury;
@@ -443,9 +451,12 @@ abstract contract SigmaThesisEscrow {
     /// @param author     The thesis author, credited the author leg. Equal to
     ///                   msg.sender in the toast flow; that one address then
     ///                   takes both 1% legs.
-    /// @param seed       The author-chosen seed in USDC (at least the limit's
-    ///                   minimum). Recorded here and handed to the module, which
-    ///                   pulls it from msg.sender as the opening YES bid.
+    /// @param seed       The seed amount the creator asks for, in USDC: the
+    ///                   limits apply to it, and it is recorded as asked. The
+    ///                   module sizes the opening YES bid from it (whole lots,
+    ///                   fee included) and pulls only that order's lock from
+    ///                   msg.sender; StakeReceived and the module's OrderPlaced
+    ///                   carry what was taken.
     /// @param seedPrice  The seed's price in whole cents (1-99); the app sends
     ///                   50 ("the market opens at fifty-fifty"). The module
     ///                   checks the range.
@@ -877,7 +888,8 @@ abstract contract SigmaThesisEscrow {
     //     refunds return stakes gross, rake included. On Resolved, they are
     //     credited to the payees and leave `held`.
     // The seed is stored at creation (Market.seed) and not moved here: the
-    // module's `_poolOpen` pulls it, with `_pullStake`, as the opening YES bid.
+    // module's `_poolOpen` sizes the opening YES bid from it and pulls that
+    // order's lock (never more than the amount asked), with `_pullStake`.
 
     /// Called at the end of createMarket, with the market stored and Open,
     /// under the lock. `l` is the limits createMarket checked the terms

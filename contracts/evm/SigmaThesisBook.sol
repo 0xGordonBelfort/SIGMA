@@ -65,10 +65,10 @@ contract SigmaThesisBook {
     uint8 internal constant CLOSED = 7;
     uint8 internal constant EVICTED = 8;
 
-    /// R1: 0.01 share; the largest order; the rake one buy of V pays.
+    /// R1: 0.01 share; the largest order. The rake total is each market's
+    /// own (Book.rakeBps), copied from its rates at creation.
     uint64 internal constant LOT = 10_000;
     uint64 internal constant MAX_QTY = 1e15;
-    uint256 internal constant RAKE_BPS = 500;
     uint256 internal constant BPS = 10_000;
 
     // ── Errors ──────────────────────────────────────────────────────────────
@@ -117,6 +117,8 @@ contract SigmaThesisBook {
         bool exists;
         uint16 sideCap;
         uint8 fillCap;
+        /// The market's total rake in bps (R1's `rake`), from its rates.
+        uint16 rakeBps;
         uint16 bids;
         uint16 asks;
         uint64 nextId;
@@ -159,22 +161,27 @@ contract SigmaThesisBook {
     /// largest number of whole lots whose lock, value + Rk(value), fits
     /// `seed`. Returns its size and its lock, the USDC the escrow pulls (the
     /// rest, under one lot's lock, is never taken).
-    function open(uint256 id, address owner, uint8 price, uint256 seed, uint16 sideCap, uint8 fillCap)
-        external
-        onlyEscrow
-        returns (uint64 qty, uint64 lock)
-    {
+    function open(
+        uint256 id,
+        address owner,
+        uint8 price,
+        uint256 seed,
+        uint16 sideCap,
+        uint8 fillCap,
+        uint16 rakeBps
+    ) external onlyEscrow returns (uint64 qty, uint64 lock) {
         if (price < 1 || price > 99) revert PriceOutOfRange();
-        uint256 lots = (seed * BPS) / ((BPS + RAKE_BPS) * 100 * price);
-        while (lots != 0 && _lockOf(lots, price) > seed) --lots;
+        uint256 lots = (seed * BPS) / ((BPS + rakeBps) * 100 * price);
+        while (lots != 0 && _lockOf(lots, price, rakeBps) > seed) --lots;
         if (lots == 0 || lots > MAX_QTY / LOT) revert BadQuantity();
         qty = uint64(lots) * LOT;
-        lock = uint64(_lockOf(lots, price));
+        lock = uint64(_lockOf(lots, price, rakeBps));
         Book storage b = _books[id];
         if (b.exists) revert BookExists(id);
         b.exists = true;
         b.sideCap = sideCap;
         b.fillCap = fillCap;
+        b.rakeBps = rakeBps;
         b.nextId = 2;
         Order storage o = _orders[id][1];
         o.owner = owner;
@@ -302,7 +309,7 @@ contract SigmaThesisBook {
         uint64 tv = _value(f, _own(t.kind, mx));
         uint64 mr;
         if (m.kind <= BUY_NO) {
-            mr = _rk(m.valueFilled + mv) - _rk(m.valueFilled);
+            mr = _rk(m.valueFilled + mv, b.rakeBps) - _rk(m.valueFilled, b.rakeBps);
             m.lock -= mv + mr;
         }
         m.valueFilled += mv;
@@ -332,7 +339,7 @@ contract SigmaThesisBook {
         o.valueFilled = t.vf;
         if (t.kind <= BUY_NO) {
             uint64 v = _value(t.rem, price);
-            lock = v + _rk(t.vf + v) - _rk(t.vf);
+            lock = v + _rk(t.vf + v, b.rakeBps) - _rk(t.vf, b.rakeBps);
             o.lock = lock;
         }
         _push(b, id, t.side, t.x, t.id);
@@ -406,16 +413,16 @@ contract SigmaThesisBook {
         return uint64((uint256(q) * c) / 100);
     }
 
-    /// R1: Rk(V) = ceil(V * 500 / 10,000).
-    function _rk(uint64 v) private pure returns (uint64) {
-        return uint64((uint256(v) * RAKE_BPS + BPS - 1) / BPS);
+    /// R1: Rk(V) = ceil(V * rake / 10,000), at the market's own rake.
+    function _rk(uint64 v, uint16 rakeBps) private pure returns (uint64) {
+        return uint64((uint256(v) * rakeBps + BPS - 1) / BPS);
     }
 
     /// The lock of `lots` whole lots bought at `price` from nothing:
     /// value + Rk(value), in 256 bits (the seed's sizing tests candidates).
-    function _lockOf(uint256 lots, uint8 price) private pure returns (uint256) {
+    function _lockOf(uint256 lots, uint8 price, uint16 rakeBps) private pure returns (uint256) {
         uint256 v = (lots * LOT * price) / 100;
-        return v + (v * RAKE_BPS + BPS - 1) / BPS;
+        return v + (v * rakeBps + BPS - 1) / BPS;
     }
 
     function _sideOf(uint8 kind) private pure returns (uint8) {

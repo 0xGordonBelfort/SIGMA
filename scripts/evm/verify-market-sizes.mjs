@@ -15,16 +15,25 @@
 // Stage 4 adds the quote-generic SigmaPool / SigmaBigRed and their factories
 // to the table (each factory's runtime carries its child's creation code).
 //
+// The thesis escrow (THESIS-BOOK-SPEC.md) adds SigmaThesisMarkets, the
+// deployable escrow, which sits near EIP-170 by design, and SigmaThesisBook,
+// its matching engine. The book is a separate contract precisely because of
+// the DELEGATECALL ban below: a linked library would have been the usual way
+// to split a contract that size. The escrow creates the book in its
+// constructor, so the book's code rides in the escrow's initcode, never its
+// runtime.
+//
 // ── WHAT IS CHECKED ──
 //   · EIP-170: every runtime ≤ 24,576 B.  EIP-3860: every initcode ≤ 49,152 B.
 //   · The design's margins (docs: per-token design §2): the deployer keeps at
 //     least DEPLOYER_MARGIN bytes free under EIP-170, so the ERC-20 stage has
 //     room; SigmaMarket's initcode stays ≤ 23,552 B (the bound that keeps the
 //     deployer legal).
-//   · The disassembly of SigmaMarket, SigmaLaunchFactory and SigmaMarketLens
-//     contains no SELFDESTRUCT, DELEGATECALL or CALLCODE: no market can be
-//     destroyed or have its code swapped, and nothing runs foreign code in its
-//     storage context.
+//   · The disassembly of SigmaMarket, SigmaLaunchFactory, SigmaMarketLens,
+//     SigmaPool, SigmaBigRed, SigmaThesisMarkets and SigmaThesisBook contains
+//     no SELFDESTRUCT, DELEGATECALL or CALLCODE: no market can be destroyed
+//     or have its code swapped, and nothing runs foreign code in its storage
+//     context.
 //
 // Reads build/evm/*.json, so it runs after `npm run compile:evm`; it compiles
 // first itself when the artifacts are missing.
@@ -91,6 +100,9 @@ const TABLE = [
   "SigmaPoolFactory",
   "SigmaBigRed",
   "SigmaBigRedFactory",
+  // The thesis escrow and its matching engine (THESIS-BOOK-SPEC.md).
+  "SigmaThesisMarkets",
+  "SigmaThesisBook",
 ];
 const S = {};
 for (const name of TABLE) {
@@ -150,7 +162,15 @@ function forbiddenOps(hex) {
     `scanner self-test: finds DELEGATECALL, skips PUSH data (${JSON.stringify(probe)})`
   );
 }
-for (const name of ["SigmaMarket", "SigmaLaunchFactory", "SigmaMarketLens", "SigmaPool", "SigmaBigRed"]) {
+for (const name of [
+  "SigmaMarket",
+  "SigmaLaunchFactory",
+  "SigmaMarketLens",
+  "SigmaPool",
+  "SigmaBigRed",
+  "SigmaThesisMarkets",
+  "SigmaThesisBook",
+]) {
   const bad = forbiddenOps(S[name].deployedBytecode);
   ok(bad.length === 0, `${name}: ${bad.length === 0 ? "none" : bad.join(", ")}`);
 }

@@ -353,6 +353,20 @@ contract SigmaThesisMarketsTest is Test {
         _place(T1, id, BUY_YES, 0, 0);
     }
 
+    /// R3 checks 4, 5 and 6 on a sell: SellsClosed before BelowMinimum, and
+    /// BelowMinimum before NotEnoughShares.
+    function test_r3_sellChecksInOrder() public {
+        uint256 id = _open(A, A, 105e6, 50);
+        // Sells on, nothing held, $0.005 of value: size first (5 before 6).
+        vm.expectRevert(SigmaThesisBook.BelowMinimum.selector);
+        _place(T1, id, SELL_YES, 50, 10_000);
+        (esc, book) = _deploy(64, 8, false);
+        uint256 off = _open(A, A, 105e6, 50);
+        // Sells off: the same order reports SellsClosed (4 before 5).
+        vm.expectRevert(SigmaThesisBook.SellsClosed.selector);
+        _place(T1, off, SELL_YES, 50, 10_000);
+    }
+
     function test_r3_sellsClosedBeforeShares() public {
         (esc, book) = _deploy(64, 8, false);
         uint256 id = _open(A, A, 100e6, 50);
@@ -644,13 +658,15 @@ contract SigmaThesisMarketsTest is Test {
         _randomMarket(seed, sideCap, fillCap, sells, how);
     }
 
-    /// What the property test reaches, over 12 fixed seeds: every fill
-    /// type, every outcome and every way an order ends must occur.
+    /// What the property test reaches, over 12 fixed seeds: every outcome
+    /// and every way an order ends must occur, sales must happen, and the
+    /// seed must pay its rake, be cancelled by its owner and be evicted.
     function test_r11_coverage() public {
         uint256[9] memory outcomes;
         uint256[9] memory ended;
         uint256 fills;
         uint256 transfers;
+        uint256[3] memory seedSeen; // the seed: raked fills, cancels, evictions
         for (uint256 seed = 1; seed <= 12; ++seed) {
             uint256 snap = vm.snapshotState();
             vm.recordLogs();
@@ -664,12 +680,16 @@ contract SigmaThesisMarketsTest is Test {
                 bytes32 t0 = logs[i].topics[0];
                 if (t0 == SigmaThesisMarkets.Filled.selector) {
                     ++fills;
+                    (,,, uint64 mr,,) = abi.decode(logs[i].data, (uint8, uint64, uint64, uint64, uint64, uint64));
+                    if (uint256(logs[i].topics[2]) == 1 && mr != 0) ++seedSeen[0];
                 } else if (t0 == SigmaThesisMarkets.OrderPlaced.selector) {
                     (,,,, uint8 outcome,) = abi.decode(logs[i].data, (uint8, uint8, uint64, bool, uint8, uint64));
                     ++outcomes[outcome];
                 } else if (t0 == SigmaThesisMarkets.OrderEnded.selector) {
                     (uint8 reason,,) = abi.decode(logs[i].data, (uint8, uint64, uint64));
                     ++ended[reason];
+                    if (uint256(logs[i].topics[2]) == 1 && reason == 6) ++seedSeen[1];
+                    if (uint256(logs[i].topics[2]) == 1 && reason == 8) ++seedSeen[2];
                 }
             }
         }
@@ -681,6 +701,10 @@ contract SigmaThesisMarketsTest is Test {
         for (uint256 k = 1; k <= 5; ++k) assertGt(outcomes[k], 0, "every outcome occurs");
         assertGt(ended[1] * ended[6] * ended[7] * ended[8], 0, "every end occurs");
         assertGt(transfers, 0, "sales happen");
+        console2.log("seed: raked fills %d, cancels %d, evictions %d", seedSeen[0], seedSeen[1], seedSeen[2]);
+        assertGt(seedSeen[0], 0, "the seed pays its rake");
+        assertGt(seedSeen[1], 0, "the seed's owner cancels it");
+        assertGt(seedSeen[2], 0, "the seed is evicted");
     }
 
     function _randomMarket(uint256 seed, uint8 sideCap, uint8 fillCap, bool sells, uint8 how)
@@ -694,10 +718,30 @@ contract SigmaThesisMarketsTest is Test {
         address[6] memory who = [A, C, T1, T2, T3, T4];
         for (uint256 step; step < 60; ++step) {
             address u = who[_r(6)];
-            if (_r(8) == 0) {
+            uint256 act = _r(40);
+            if (act == 0) {
+                // The creator ends an untraded market at a random moment.
+                vm.prank(creator);
+                try esc.cancelMarket(id) {} catch {}
+            } else if (act == 1) {
+                // The seed is an ordinary order: its owner may cancel it.
+                vm.prank(creator);
+                try esc.cancelOrder(id, 1) {} catch {}
+            } else if (act <= 3) {
+                // Credit can be taken out while the market is open.
+                try esc.withdrawCredit(id, u) {} catch {}
+            } else if (act <= 8) {
                 uint64 o = uint64(1 + _r(book.bookOf(id).nextId));
                 vm.prank(u);
-                try esc.cancelOrder(id, o) {} catch {}
+                try esc.cancelOrder(id, o) {}
+                catch (bytes memory err) {
+                    bytes4 sel = bytes4(err);
+                    assertTrue(
+                        sel == SigmaThesisBook.NotResting.selector || sel == SigmaThesisBook.NotOrderOwner.selector
+                            || sel == SigmaThesisEscrow.TradingClosed.selector,
+                        "only R8 refusals on a cancel"
+                    );
+                }
             } else {
                 uint8 kind = uint8(_r(sells ? 4 : 2));
                 uint64 qty = uint64((1 + _r(400)) * 10_000 * (1 + _r(30)));
@@ -711,7 +755,8 @@ contract SigmaThesisMarketsTest is Test {
                     assertTrue(
                         sel == SigmaThesisBook.NotEnoughShares.selector
                             || sel == SigmaThesisBook.SelfTrade.selector
-                            || sel == SigmaThesisBook.BelowMinimum.selector,
+                            || sel == SigmaThesisBook.BelowMinimum.selector
+                            || sel == SigmaThesisEscrow.MarketNotOpen.selector,
                         "only rule refusals"
                     );
                 }
@@ -719,21 +764,36 @@ contract SigmaThesisMarketsTest is Test {
             _checkR11(id, who);
         }
         _warpTo(CLOSE);
-        esc.closeOrders(id, 1_000);
+        // A partial crank first: settlement does not wait for the rest (R9).
+        esc.closeOrders(id, _r(3));
         _checkR11(id, who);
-        uint256 h = how % 3;
-        if (h == 0) _settleYes(id);
-        else if (h == 1) _settleNo(id);
-        else _void(id);
+        bool cancelled = esc.getMarket(id).status == SigmaThesisEscrow.Status.Voided;
+        uint256 h = cancelled ? 2 : how % 3;
+        if (!cancelled) {
+            if (h == 0) _settleYes(id);
+            else if (h == 1) _settleNo(id);
+            else _void(id);
+        }
+        // Claims and refunds before the crank has finished, then after it:
+        // whatever the crank returns late is claimable then.
+        _payAll(id, who, h == 2);
+        esc.closeOrders(id, 1_000);
+        _payAll(id, who, h == 2);
         for (uint256 i; i < who.length; ++i) {
-            if (h == 2) {
+            try esc.withdrawCredit(id, who[i]) {} catch {}
+        }
+        assertEq(_held(id), 0, "settlement pays out the vault to the unit");
+        assertEq(usdc.balanceOf(address(esc)), esc.totalHeld(), "custody");
+    }
+
+    function _payAll(uint256 id, address[6] memory who, bool refund) private {
+        for (uint256 i; i < who.length; ++i) {
+            if (refund) {
                 try esc.refundFor(id, who[i]) {} catch {}
             } else {
                 try esc.claimFor(id, who[i]) {} catch {}
             }
         }
-        assertEq(_held(id), 0, "settlement pays out the vault to the unit");
-        assertEq(usdc.balanceOf(address(esc)), esc.totalHeld(), "custody");
     }
 
     function _checkR11(uint256 id, address[6] memory who) private view {

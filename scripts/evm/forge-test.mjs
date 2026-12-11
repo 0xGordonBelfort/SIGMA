@@ -114,13 +114,15 @@ if (!forge) {
   }
 
   // ── THE THESIS ESCROW BINDING GUARD (EVM-STOCK-ESCROW-SPEC, "Gates") ───────
-  // contracts/evm/SigmaThesisEscrow.sol is ABSTRACT until the pool module is
-  // written: forge cannot deploy it, so its custody, settlement and override
-  // rules run only through a concrete `contract … is SigmaThesisEscrow` under
-  // test/evm (ThesisEscrowHarness, test/evm/SigmaThesisEscrowMocks.sol), driven
-  // by an offline suite (test/evm/SigmaThesisEscrow.t.sol). Delete either and
-  // forge test stays green while the escrow runs nowhere. The fork suite does
-  // not count: it skips itself unless SIGMA_OP_FORK_RPC is set.
+  // contracts/evm/SigmaThesisEscrow.sol is ABSTRACT: forge cannot deploy it, so
+  // the foundation's own rules (custody, settlement, the override) run through
+  // a concrete `contract … is SigmaThesisEscrow` under test/evm
+  // (ThesisEscrowHarness, test/evm/SigmaThesisEscrowMocks.sol), driven by an
+  // offline suite (test/evm/SigmaThesisEscrow.t.sol). The deployable escrow,
+  // SigmaThesisMarkets (the order book, THESIS-BOOK-SPEC.md), is guarded below
+  // too. Delete a suite and forge test stays green while the code runs nowhere.
+  // The fork suite does not count: it skips itself unless SIGMA_OP_FORK_RPC is
+  // set.
   const thesisContracts = walk("contracts/evm").filter(({ src }) => /\babstract\s+contract\s+SigmaThesisEscrow\b/.test(src));
   const thesisBindings = walk("test/evm").flatMap(({ src }) =>
     [...src.matchAll(/\bcontract\s+(\w+)\s+is\s+[^{]*\bSigmaThesisEscrow\b/g)].map((m) => m[1]),
@@ -139,6 +141,26 @@ if (!forge) {
     console.error("  SigmaThesisEscrow` (test/evm/SigmaThesisEscrowMocks.sol) and a suite that");
     console.error("  uses it without forking (test/evm/SigmaThesisEscrow.t.sol). Restore them, or");
     console.error("  write their replacements, under test/evm.\n");
+    process.exit(1);
+  }
+
+  // The deployable thesis escrow needs an offline suite that deploys IT, not
+  // only the foundation's stand-in: the harness above satisfies the binding
+  // guard on its own, so deleting the order book's suite would otherwise
+  // leave CI green with the book running nowhere.
+  const bookContracts = walk("contracts/evm").filter(({ src }) => /\bcontract\s+SigmaThesisMarkets\b/.test(src));
+  const bookSuites = walk("test/evm").filter(
+    ({ src }) =>
+      /\bcontract\s+\w+\s+is\s+[^{]*\bTest\b/.test(src) &&
+      !/\bcreate(?:Select)?Fork\b/.test(src) &&
+      /\bnew\s+SigmaThesisMarkets\s*\(/.test(src),
+  );
+  if (bookContracts.length > 0 && bookSuites.length === 0) {
+    console.error("\n✗ SigmaThesisMarkets exists but no offline Foundry suite deploys it.\n");
+    console.error(`  contract(s): ${bookContracts.map((c) => c.file).join(", ")}`);
+    console.error("  The order book's rules (THESIS-BOOK-SPEC.md R1–R11) run only through a suite");
+    console.error("  that deploys the escrow without forking (test/evm/SigmaThesisMarkets.t.sol).");
+    console.error("  Restore it, or write its replacement, under test/evm.\n");
     process.exit(1);
   }
 }
