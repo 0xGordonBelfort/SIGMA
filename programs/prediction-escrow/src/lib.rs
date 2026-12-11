@@ -1076,12 +1076,11 @@ mod void_tests {
     }
 }
 
-// The thesis AMM's pure math (docs/platform-audit-2026-12-08/THESIS-AMM-SPEC.md),
+// The thesis order book (docs/platform-audit-2026-12-08/THESIS-BOOK-SPEC.md),
 // not yet called by any instruction. Declared last so that no line above it
-// moves: Anchor's error origins carry source line numbers, and declaring it with
-// the other modules changed 45 bytes of the deployed binary.
-pub mod amm;
+// moves: Anchor's error origins carry source line numbers.
+pub mod book;
 
-// The shared vectors file, regenerated from `amm` and byte-compared (tests only).
+// The shared vectors file, regenerated from `book` and byte-compared (tests only).
 #[cfg(test)]
-mod amm_vectors;
+mod book_vectors;
