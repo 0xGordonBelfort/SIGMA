@@ -112,9 +112,12 @@ function normaliseFeedId(feedId: string): string {
  * parses, and only then rely on it. Until then price markets resolve through
  * the APPROXIMATE source, which keeps its dispute window — the safe direction.
  *
- * Hermes has refused keyless calls since 2026-08-26, so PYTH_HERMES_API_KEY,
- * when set, rides as `Authorization: Bearer`. Unset, the request is unchanged.
- * Exported for the thesis price layer (src/lib/thesis/oracle/sources.ts).
+ * Hermes has refused keyless calls since 2026-08-26, so this reads nothing
+ * without PYTH_API_KEY (the one env name main's scripts and the crank scope
+ * use), and sends it as `Authorization: Bearer`. Founder 2026-12-11: the paid
+ * plan is deferred and the Pyth reads simply do not run until the key is set.
+ * Settlement evidence comes from ./pythCrossing, which also checks the
+ * crossing rule; this reader serves the paper markets' resolver.
  */
 export type PriceRead =
   | { ok: true; priceUsd: number }
@@ -125,8 +128,9 @@ export async function pythHistorical(args: {
   atMs: number;
 }): Promise<PriceRead> {
   const base = process.env.PYTH_HERMES_URL;
-  if (!base) {
-    return { ok: false, code: "SOURCE_DISABLED", detail: "PYTH_HERMES_URL is not configured." };
+  const apiKey = process.env.PYTH_API_KEY?.trim();
+  if (!base || !apiKey) {
+    return { ok: false, code: "SOURCE_DISABLED", detail: "PYTH_HERMES_URL or PYTH_API_KEY is not configured." };
   }
   const publishTime = Math.floor(args.atMs / 1000);
   const url = `${base.replace(/\/$/, "")}/v2/updates/price/${publishTime}?ids%5B%5D=${normaliseFeedId(args.feedId)}&parsed=true&encoding=hex`;
@@ -135,11 +139,10 @@ export async function pythHistorical(args: {
   try {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 8_000);
-    const apiKey = process.env.PYTH_HERMES_API_KEY?.trim();
     const res = await fetch(url, {
       signal: ac.signal,
       cache: "no-store",
-      ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+      headers: { Authorization: `Bearer ${apiKey}` },
     });
     clearTimeout(timer);
     if (!res.ok) {

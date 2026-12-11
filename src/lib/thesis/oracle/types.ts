@@ -49,5 +49,6 @@ export interface PriceReading {
   evidence: string;
 }
 
-export type Refusal = { ok: false; code: string; detail: string };
+/** `publishTimeS` rides on UNUSABLE_PRINT: the anchor moves past it. */
+export type Refusal = { ok: false; code: string; detail: string; publishTimeS?: number };
 export type PriceResult = { ok: true; reading: PriceReading } | Refusal;
