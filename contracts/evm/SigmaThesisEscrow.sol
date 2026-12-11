@@ -151,7 +151,10 @@ abstract contract SigmaThesisEscrow {
     /// 3: the creator cancelled before any fill (cancelMarket).
     uint8 public constant VOID_BY_CANCEL = 3;
     /// Compiled bounds on the order book's limits (the limits are config).
-    uint16 internal constant MAX_SIDE_CAP = 256;
+    /// 64 a side matches the Solana escrow, whose book account is created in
+    /// one allocation of at most 10,240 bytes (10,064 at 64), so both chains
+    /// accept the same configs (THESIS-BOOK-SPEC.md, "Config").
+    uint16 internal constant MAX_SIDE_CAP = 64;
     uint8 internal constant MAX_FILL_CAP = 32;
     /// The settlement rule's constants, re-exported from the library (one source).
     uint256 public constant EVIDENCE_WINDOW = SigmaChainlinkRound.EVIDENCE_WINDOW;
