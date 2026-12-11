@@ -14,6 +14,7 @@ import { useSigma, type SigmaTxResult } from "./useSigma";
 import { useSigmaDex } from "./useSigmaDex";
 import { applySlippage } from "./dexPoolDecode";
 import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
+import { promptThesisFromTrade } from "@/lib/thesis/prefill";
 
 export interface TokenTradeInput {
   mint: string;
@@ -93,6 +94,19 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
     ): Promise<SigmaTxResult> => {
       if (!mint) throw new Error(chainBlock?.message ?? "Invalid token mint");
       const lamports = BigInt(Math.round(amountSol * LAMPORTS_PER_SOL));
+      // A filled buy offers a thesis (the post-trade prompt, lib/thesis/
+      // prefill.ts). Only the trade's name travels: the server reads its
+      // price from the indexed buy. A presale contribution (an explicit
+      // minTokensOut) is not a trade with a fill, so it offers none.
+      const promptBuy = (res: SigmaTxResult) => {
+        if (opts?.minTokensOut !== undefined || !res.signature) return;
+        const t = token.ticker?.trim();
+        promptThesisFromTrade({
+          source: "spot",
+          asset: { assetClass: "MEME", key: mint.toBase58(), chain: "solana", ticker: t ? (t.startsWith("$") ? t : `$${t}`) : null },
+          trade: { chain: "solana", signature: res.signature },
+        });
+      };
 
       if (isAmm) {
         // A graduated token is always a real AMM swap, always slippage-
@@ -104,10 +118,12 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
             "minTokensOut override is curve-only; AMM swaps are guarded by slippagePct"
           );
         }
-        return dex.swap(mint, lamports, true, {
+        const swapped = await dex.swap(mint, lamports, true, {
           slippagePct,
           referrer: opts?.referrer ?? null,
         });
+        promptBuy(swapped);
+        return swapped;
       }
 
       // Bonding curve. A PRESALE_FIXED contribution has no tokens-out leg, so
@@ -116,9 +132,11 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
       const minTokensOut =
         opts?.minTokensOut ??
         applySlippage(await sigma.quoteBuy(mint, amountSol), slippagePct);
-      return sigma.buy(mint, amountSol, { minTokensOut });
+      const bought = await sigma.buy(mint, amountSol, { minTokensOut });
+      promptBuy(bought);
+      return bought;
     },
-    [isAmm, mint, chainBlock, dex, sigma]
+    [isAmm, mint, chainBlock, dex, sigma, token.ticker]
   );
 
   const sell = useCallback(

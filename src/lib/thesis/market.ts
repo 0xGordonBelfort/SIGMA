@@ -5,8 +5,9 @@ import "server-only";
 // headline the condition generates.
 //
 // WHERE EACH PART OF THE CONDITION LIVES
-//   comparator      ABOVE → GTE, BELOW → LTE (existing column)
-//   thresholdUsd    the level, when it fits the column's six decimals (every
+//   comparator      the author's side: Bullish/Long → GTE (at or above the
+//                   exit price), Bearish/Short → LTE (existing column)
+//   thresholdUsd    the exit price, when it fits the column's six decimals (every
 //                   major and stock does; a Sigma level finer than $0.000001
 //                   does not, and is left null rather than rounded)
 //   resolvesAt      the deadline: the oracle reads the price at this instant
@@ -24,7 +25,10 @@ import "server-only";
 //   thesisId        the thesis (Callout.id) the market is attached to
 //   priceSource     MAJOR | SIGMA | STOCK
 //   priceSourceRef  what the oracle reads (exitCondition.ts ThesisMarketSource)
-//   exitLevelUsd    the exact level, at twelve decimals
+//   exitLevelUsd    the exact exit price, at twelve decimals
+//   authorSeedUsdc  the author's seed: the opening YES liquidity, in USD (the
+//                   escrow holds it as USDC). Recorded, not yet deposited.
+// The market opens at fifty-fifty (THESIS_MARKET_OPENING_YES on both outcomes).
 //
 // Before that file is applied the UPDATE fails, the transaction rolls back and
 // POST /api/theses answers MARKETS_NOT_READY: a thesis with a market is never
@@ -41,7 +45,7 @@ import "server-only";
 
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import type { ThesisExitCondition } from "./exitCondition";
+import { THESIS_MARKET_OPENING_YES, type ThesisExitCondition } from "./exitCondition";
 
 /** thresholdUsd is DECIMAL(20,6). */
 const THRESHOLD_DECIMALS = 6;
@@ -93,8 +97,8 @@ export async function createThesisMarket(
       createdById: args.userId,
       outcomes: {
         create: [
-          { label: "Yes", order: 0, currentPrice: new Prisma.Decimal(0.5) },
-          { label: "No", order: 1, currentPrice: new Prisma.Decimal(0.5) },
+          { label: "Yes", order: 0, currentPrice: new Prisma.Decimal(THESIS_MARKET_OPENING_YES) },
+          { label: "No", order: 1, currentPrice: new Prisma.Decimal(1 - THESIS_MARKET_OPENING_YES) },
         ],
       },
     },
@@ -104,7 +108,8 @@ export async function createThesisMarket(
     SET "thesisId" = ${args.thesisId},
         "priceSource" = ${c.source.category},
         "priceSourceRef" = ${c.source.ref},
-        "exitLevelUsd" = ${c.level}::numeric
+        "exitLevelUsd" = ${c.level}::numeric,
+        "authorSeedUsdc" = ${c.seedUsd}::numeric
     WHERE "id" = ${market.id}`;
   return market;
 }
@@ -114,7 +119,7 @@ export async function createThesisMarket(
 export function isMissingMarketColumns(e: unknown): boolean {
   if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== "P2010") return false;
   const meta = e.meta as { code?: unknown; message?: unknown } | undefined;
-  return meta?.code === "42703" || /column "(thesisId|priceSource|priceSourceRef|exitLevelUsd)"/.test(e.message);
+  return meta?.code === "42703" || /column "(thesisId|priceSource|priceSourceRef|exitLevelUsd|authorSeedUsdc)"/.test(e.message);
 }
 
 /** The theses among `calloutIds` that have a market attached. Never throws: a

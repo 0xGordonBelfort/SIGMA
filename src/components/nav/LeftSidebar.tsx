@@ -141,6 +141,7 @@ import {
 } from "./perpsSidebar";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
 import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
+import { ThesisPromptHost } from "@/components/thesis/ThesisPromptHost";
 
 interface LeftSidebarProps {
   username: string;
@@ -646,6 +647,12 @@ export function LeftSidebar({
       )}
       aria-label="Primary navigation"
     >
+      {/* The post-trade prompt (founder 2026-12-11). Here, inside the shell's
+          providers, because AppShell and the (app) layout are being edited
+          on another branch; it renders nothing in place (its card and its
+          modal are portalled to <body>), so the rail being hidden on a phone
+          hides nothing. Move it beside ThesisComposeProvider when that lands. */}
+      <ThesisPromptHost />
       {perpsColumn && (
         // THE RAIL'S OWN FACTOR, for whatever is pinned to the window beside
         // the rail (TerminalBottomBar and its two panels read it for their

@@ -59,6 +59,7 @@ import { invalidateLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { invalidatePositions } from "@/lib/execution/usePositions";
 import { notifyPortfolioChanged } from "@/lib/portfolio/refresh";
 import type { StockToken } from "@/lib/stocks/spotEquities";
+import { promptThesisFromTrade } from "@/lib/thesis/prefill";
 import {
   stockBridgeRefusal,
   stockInFlightRefusal,
@@ -221,16 +222,31 @@ async function watch(intentId: string, untilMs: number): Promise<IntentStatus | 
   return null;
 }
 
+/** A filled stock buy offers a thesis (the post-trade prompt, lib/thesis/
+ *  prefill.ts). Only the order's name travels: the server reads its price and
+ *  size from the intent and the swap itself. */
+function promptStockThesis(stock: StockToken, intentId: string, amountUsd: number) {
+  promptThesisFromTrade({
+    source: "stock",
+    asset: { assetClass: "STOCK", key: `${stock.chain}:${stock.address}`, chain: stock.chain, ticker: stock.symbol, name: stock.name },
+    sizeUsd: Number.isFinite(amountUsd) && amountUsd > 0 ? amountUsd : null,
+    trade: { intentId },
+  });
+}
+
 /** Keep watching an order the trigger stopped waiting on, and report its
- *  outcome once — the portfolio is told only when there is something to show. */
+ *  outcome once — the portfolio is told only when there is something to show.
+ *  A late fill offers its thesis then (`onFilled`). */
 function watchLate(
   intentId: string,
   symbol: string,
-  onLate?: (outcome: StockLateOutcome) => void
+  onLate?: (outcome: StockLateOutcome) => void,
+  onFilled?: () => void
 ) {
   void watch(intentId, Date.now() + BACKGROUND_WINDOW_MS).then((late) => {
     if (!late) return; // still unresolved after 5 minutes — say nothing new
     announceFill();
+    if (late.phase === "filled") onFilled?.();
     onLate?.(
       late.phase === "filled"
         ? { ok: true }
@@ -433,7 +449,7 @@ export function useStockBuy() {
           // whose answer was lost, or a sponsored send whose record failed).
           // Never "nothing was sent": say only that it couldn't be confirmed,
           // keep watching, and report the outcome when it comes.
-          watchLate(intentId, stock.symbol, opts?.onLate);
+          watchLate(intentId, stock.symbol, opts?.onLate, () => promptStockThesis(stock, intentId, amountUsd));
           ledgerMoved();
           return {
             ok: false,
@@ -501,6 +517,7 @@ export function useStockBuy() {
         const final = await watch(intentId, Date.now() + CONFIRM_WINDOW_MS);
         if (final?.phase === "filled") {
           announceFill();
+          promptStockThesis(stock, intentId, amountUsd);
           return { ok: true, state: "filled", txId };
         }
         if (final?.terminal) {
@@ -521,7 +538,7 @@ export function useStockBuy() {
         // Broadcast, not confirmed inside the trigger's window. Release the
         // trigger, keep watching in the background, and tell the portfolio only
         // once there is a fill (or a final answer) to show.
-        watchLate(intentId, stock.symbol, opts?.onLate);
+        watchLate(intentId, stock.symbol, opts?.onLate, () => promptStockThesis(stock, intentId, amountUsd));
         ledgerMoved();
         return { ok: true, state: "pending", txId };
       } finally {

@@ -27,7 +27,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
-import { fmtSignedUsd, fmtUsd, leverageLabel } from "@/lib/thesis/math";
+import { fmtSignedUsd, fmtUsd, leverageLabel, stanceWord } from "@/lib/thesis/math";
 import type { ShapedThesis, ThesisStance } from "@/lib/thesis/types";
 
 const GREEN = "#4ade80";
@@ -184,19 +184,23 @@ function MetricPair({ k, v }: { k: string; v: string }) {
 }
 
 /** The 44 px card under the bubble: Entry, Target, Exit at its left; the
- *  stance and a perp's leverage, in the stance's colour, at its right. */
+ *  side and a perp's leverage, in the side's colour, at its right. The side
+ *  reads LONG / SHORT for a thesis from a perp trade, BULLISH / BEARISH for
+ *  every other (founder 2026-12-11). */
 export function ThesisMetricsCard({
   entryUsd,
   targetUsd,
   exitUsd,
   stance,
   leverage,
+  leveraged = false,
 }: {
   entryUsd: number | null;
   targetUsd: number | null;
   exitUsd: number | null;
   stance: ThesisStance | null;
   leverage: number | null;
+  leveraged?: boolean;
 }) {
   const tint = stance === "LONG" ? GREEN : stance === "SHORT" ? ROSE : MUTED;
   const lev = leverageLabel(leverage);
@@ -213,7 +217,7 @@ export function ThesisMetricsCard({
       <span className="flex items-center gap-3">
         {stance && (
           <span className="text-[13px] font-extrabold leading-[18px] tracking-[0.04em]" style={{ color: tint }}>
-            {stance}
+            {stanceWord(stance, leveraged).toUpperCase()}
           </span>
         )}
         {lev && (
@@ -267,6 +271,7 @@ export function ThesisPair({ thesis }: { thesis: ShapedThesis }) {
           exitUsd={thesis.exitUsd}
           stance={thesis.stance}
           leverage={thesis.leverage}
+          leveraged={thesis.leveraged ?? false}
         />
         <ThesisMarketIcon live={thesis.market === "live"} />
       </div>

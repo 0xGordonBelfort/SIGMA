@@ -48,6 +48,10 @@ export interface ShapedThesis {
   /** A perp's leverage, read from the author's position when the thesis was
    *  posted from a fill. Null otherwise. */
   leverage: number | null;
+  /** True for a thesis posted from a perp trade: its side reads Long / Short.
+   *  Every other thesis reads Bullish / Bearish (founder 2026-12-11: "Plain
+   *  thesis with no leverage uses bullish or bearish"). */
+  leveraged?: boolean;
   /** What the author holds in this asset now and its unrealised profit, the
    *  venue's own figures. Null when nothing is held or nothing could be read:
    *  the row draws "—", never a derived or zero figure. */
@@ -83,8 +87,12 @@ export interface CreateThesisBody {
   stance: ThesisStance;
   targetPriceUsd?: number | null;
   fill?: { venue: "hl-testnet"; oid: number } | null;
-  /** A thesis market: its exit condition on the thesis's own asset
-   *  (src/lib/thesis/exitCondition.ts). Absent for a plain thesis. */
+  /** The spot or stock trade the thesis was opened from, by what names it
+   *  (src/lib/thesis/prefill.ts). A perp fill is `fill`. */
+  trade?: { source: "spot"; signature: string } | { source: "stock"; intentId: string } | null;
+  /** A thesis market: its exit condition and the author's seed, on the
+   *  thesis's own asset and side (src/lib/thesis/exitCondition.ts). Absent
+   *  for a plain thesis. */
   market?: ThesisMarketInput | null;
 }
 

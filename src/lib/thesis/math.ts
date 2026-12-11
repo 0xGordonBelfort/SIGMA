@@ -39,6 +39,14 @@ export function fmtSignedUsd(n: number | null | undefined): string {
   return n > 0 ? `+${fmtUsd(n)}` : fmtUsd(n);
 }
 
+/** The side's word (founder 2026-12-11): "Plain thesis with no leverage uses
+ *  bullish or bearish. Leveraged positions use long or short." Leverage only
+ *  comes from a perp trade. The stored value stays LONG / SHORT. */
+export function stanceWord(stance: ThesisStance, leveraged: boolean): "Long" | "Short" | "Bullish" | "Bearish" {
+  if (leveraged) return stance === "LONG" ? "Long" : "Short";
+  return stance === "LONG" ? "Bullish" : "Bearish";
+}
+
 /** A perp's leverage as the app writes it: "3×" (U+00D7), never a plain x. */
 export function leverageLabel(n: number | null | undefined): string | null {
   if (n == null || !Number.isFinite(n) || n <= 0) return null;

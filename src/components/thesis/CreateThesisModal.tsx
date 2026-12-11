@@ -29,14 +29,36 @@
 // green once clicked, grey for an asset no oracle prices (an NFT, a perp with
 // no Pyth feed, a stock no feed prices; a click toasts why). Green grows the
 // same modal downward: under Target, the resolution section — the asset the
-// market settles on (read-only: "BTC", "$GRAIN", "NVDA"), Above / Below (no
-// default, like the stance), the exact Level in USD, the deadline (24h, 7d,
-// 30d or a custom date and time, inside the category's window,
-// exitCondition.ts THESIS_MARKET_WINDOW), and, once all of it is set, the
-// market's headline, generated from the condition. The button becomes
-// "Create Market Thesis" and posts the thesis with `market` in one request;
-// the card, the search, Long / Short and Target stay where they are. The
-// rules are exitCondition.ts's, the same file the server checks with.
+// market settles on (read-only: "BTC", "$GRAIN", "NVDA"), the Exit price (the
+// resolution target), the deadline (24h, 7d, 30d or a custom date and time,
+// inside the category's window, exitCondition.ts THESIS_MARKET_WINDOW), the
+// author's Seed (at least $100, USD), the opening odds (YES 50% · NO 50%),
+// and, once all of it is set, the market's headline, generated from the
+// condition. There is no above / below choice: the author's side IS the
+// direction (Bullish/Long above the exit price, Bearish/Short below), and the
+// seed backs that side as YES. The button becomes "Create Market Thesis" and
+// posts the thesis with `market` in one request; the card, the search, the
+// side and Target stay where they are. The rules are exitCondition.ts's, the
+// same file the server checks with.
+//
+// THE SIDE (founder 2026-12-11): "Plain thesis with no leverage uses bullish
+// or bearish. Leveraged positions use long or short." Leverage only comes
+// from a perp trade, so the two buttons read Bullish / Bearish unless the
+// modal was opened from a perp trade. Picking is deliberate: no default, two
+// separate buttons, arrows move focus without picking, and once an exit price
+// or a seed is set, switching sides takes a second tap (the house two-tap,
+// LiveTopBar's End: the first tap arms, an armed button falls back after 4 s,
+// a second tap within 400 ms of arming is ignored).
+//
+// OPENED FROM A TRADE (src/lib/thesis/prefill.ts: the post-trade prompt, or a
+// perps fill through ThesisComposeContext): the asset is the trade's and the
+// search bar is read-only; Entry shows the trade's fill price, read-only; the
+// bubble shows the trade's size as Position and $0.00 as Profit. A perp
+// trade pre-selects Long / Short from the position side and locks it (the
+// other side greys out), shows the leverage as text, and pre-fills the exit
+// price from the take-profit, else the stop-loss. A spot or stock trade
+// leaves Bullish / Bearish for the author. From the prompt, the market starts
+// on when the asset can carry one.
 //
 // No caption, helper or hint text under or beside any control (founder rule):
 // errors go to a toast. Every colour is a literal hex: TwoToneTheme repaints
@@ -52,12 +74,12 @@
 // closes it. Picked, the bar shows the ticker and a green check; clicking the
 // bar (or typing in it) clears the pick and searches again.
 //
-// OPENED FROM A FILL (PerpsTicket → useThesisCompose().openFromFill): the
-// fill's perp is already picked and the bar is read-only; the bubble shows
-// the fill's notional as Position and $0.00 as Profit; the stance still
-// starts unpicked. For 800 ms it ignores pointer input, so the click that
-// placed the trade (or a second one right behind it) can't land on it; only
-// X or Escape close it, never the backdrop. Closing it posts nothing.
+// OPENED FROM A FILL (PerpsTicket → useThesisCompose().openFromFill), or from
+// the post-trade prompt: the trade's asset is already picked and the bar is
+// read-only (see OPENED FROM A TRADE above). For 800 ms it ignores pointer
+// input, so the click that placed the trade (or a second one right behind
+// it) can't land on it; only X or Escape close it, never the backdrop.
+// Closing it posts nothing.
 //
 // POST: POST /api/theses (CreateThesisBody). On success, in this order: the
 // Post Thesis button is measured, the modal closes (unmounts), and on the
@@ -92,21 +114,29 @@ import { allSpotEquities, EVM_STOCK_TOKENS } from "@/lib/stocks/spotEquities";
 import {
   LEVEL_DECIMALS,
   MAX_LEVEL_USD,
+  SEED_DECIMALS,
+  THESIS_MARKET_OPENING_YES,
   THESIS_MARKET_WINDOW,
+  THESIS_SEED_MAX_USD,
+  THESIS_SEED_SUGGESTED_USD,
   deadlineFor,
+  directionForStance,
+  fmtLevelUsd,
   levelProblem,
   levelProblemCopy,
   normalizeLevel,
   presetsFor,
+  seedProblem,
+  seedProblemCopy,
   thesisMarketHeadline,
   thesisMarketSource,
   windowProblem,
   windowProblemCopy,
   type ThesisExpiry,
   type ThesisExpiryPreset,
-  type ThesisMarketDirection,
 } from "@/lib/thesis/exitCondition";
-import { CLASS_TAG, MAX_TARGET_USD, MINUS, fmtUsd, parseUsdInput, rankResults } from "@/lib/thesis/math";
+import { CLASS_TAG, MAX_TARGET_USD, MINUS, fmtUsd, leverageLabel, parseUsdInput, rankResults, stanceWord } from "@/lib/thesis/math";
+import { exitFromPrefill, type ThesisTradePrefill } from "@/lib/thesis/prefill";
 import type { CreateThesisBody, ThesisAsset, ThesisFill, ThesisStance } from "@/lib/thesis/types";
 import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
@@ -168,6 +198,54 @@ const CHOICE =
 /** How often the market section re-reads the clock: the presets' deadlines in
  *  the headline, and the custom picker's range, move with it. */
 const CLOCK_TICK_MS = 15_000;
+
+/** The house two-tap (LiveTopBar's END_ARM_MS / END_GRACE_MS): an armed side
+ *  falls back after this long… */
+const SIDE_ARM_MS = 4_000;
+/** …and a second tap this soon after arming is a double-tap's tail, never a
+ *  decision made after seeing the warning. */
+const SIDE_GRACE_MS = 400;
+
+/** A side armed for switching: its own colour as an outline and a glow, the
+ *  End button's warning. The colour change IS the warning. */
+const SIDE_ARMED = {
+  LONG: "border border-[#4ade80] bg-[#1e221e] text-[#4ade80] shadow-[0_0_10px_rgba(74,222,128,0.45)]",
+  SHORT: "border border-[#fb7185] bg-[#1e221e] text-[#fb7185] shadow-[0_0_10px_rgba(251,113,133,0.45)]",
+} as const;
+
+/** A perps fill (ThesisComposeContext) as a trade prefill: no leverage, no
+ *  take-profit or stop-loss (the fill does not carry them). */
+function fillPrefill(fill: ThesisFill): ThesisTradePrefill {
+  return {
+    source: "perp",
+    asset: { assetClass: "PERP", key: fill.coin },
+    entryUsd: fill.entryUsd,
+    sizeUsd: fill.sizeUsd,
+    side: fill.side,
+    leverage: null,
+    takeProfitUsd: null,
+    stopLossUsd: null,
+    trade: { venue: fill.venue, oid: fill.oid },
+  };
+}
+
+/** A price as a plain decimal string for a field: "105000.5", never "1e-7". */
+function plainDecimal(n: number, decimals: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const fixed = n.toFixed(decimals);
+  return fixed.includes(".") ? fixed.replace(/0+$/, "").replace(/\.$/, "") : fixed;
+}
+
+/** Can this prefill's asset carry a market (the prompt opens with it on)? */
+function prefillPriced(p: ThesisTradePrefill | null): boolean {
+  if (!p) return false;
+  return thesisMarketSource({
+    assetClass: p.asset.assetClass,
+    key: p.asset.key,
+    chain: p.asset.chain ?? null,
+    ticker: p.asset.ticker ?? "",
+  }).ok;
+}
 
 /** "2026-12-18T14:00" in the viewer's own zone, what a datetime-local input
  *  holds. */
@@ -370,11 +448,27 @@ function keepTabInside(e: KeyboardEvent, root: HTMLElement | null) {
   }
 }
 
-export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; onClose: () => void }) {
+export function CreateThesisModal({
+  fill,
+  prefill = null,
+  onClose,
+}: {
+  /** A perps fill, through ThesisComposeContext. */
+  fill: ThesisFill | null;
+  /** A trade, through the post-trade prompt (src/lib/thesis/prefill.ts). Its
+   *  figures may arrive late (the server's read of a spot or stock trade). */
+  prefill?: ThesisTradePrefill | null;
+  onClose: () => void;
+}) {
   const titleId = useId();
   const listId = useId();
   const optId = (i: number) => `${listId}-opt-${i}`;
-  const fromFill = fill != null;
+  const trade = useMemo(() => prefill ?? (fill ? fillPrefill(fill) : null), [prefill, fill]);
+  const fromTrade = trade != null;
+  // Leverage only comes from a perp trade: Long / Short there, Bullish /
+  // Bearish everywhere else.
+  const leveraged = trade?.source === "perp";
+  const sideLocked = trade?.source === "perp" && trade.side != null;
   const rewards = useDiamondRewards();
   const universe = usePerpUniverse();
 
@@ -388,20 +482,29 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   // late do not move it under a keyboard user. Null: the first row.
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [picked, setPicked] = useState<ThesisAsset | null>(null);
-  const [stance, setStance] = useState<ThesisStance | null>(null);
+  // No default side, ever, except a perp trade's own: locked to it.
+  const [stance, setStance] = useState<ThesisStance | null>(() =>
+    trade?.source === "perp" ? (trade.side ?? null) : null
+  );
+  // A side armed for switching (the two-tap), and when it was armed.
+  const [armedSide, setArmedSide] = useState<ThesisStance | null>(null);
   const [target, setTarget] = useState("");
   const [submitting, setSubmitting] = useState(false);
   // From a fill, pointer input is ignored until this flips.
-  const [armed, setArmed] = useState(!fromFill);
+  const [armed, setArmed] = useState(!fromTrade);
   const [memeRows, setMemeRows] = useState<SearchRow[]>([]);
   const [nftRows, setNftRows] = useState<SearchRow[]>([]);
   const [listMax, setListMax] = useState<number | null>(null);
-  // The market: off until the toggle is clicked; then above or below (no
-  // default), the level as typed, the expiry (a preset or "custom") and the
-  // custom datetime-local value.
-  const [marketOn, setMarketOn] = useState(false);
-  const [direction, setDirection] = useState<ThesisMarketDirection | null>(null);
-  const [level, setLevel] = useState("");
+  // The market: off until the toggle is clicked (on from the prompt when the
+  // asset can carry one); then the exit price as typed (a perp trade's
+  // take-profit or stop-loss to start with), the expiry (a preset or
+  // "custom"), the custom datetime-local value and the seed as typed.
+  const [marketOn, setMarketOn] = useState(() => prefill != null && prefillPriced(prefill));
+  const [level, setLevel] = useState(() => {
+    const exit = trade ? exitFromPrefill(trade) : null;
+    return exit != null ? plainDecimal(exit, LEVEL_DECIMALS.MAJOR) : "";
+  });
+  const [seed, setSeed] = useState("");
   const [expiry, setExpiry] = useState<ThesisExpiryPreset | "custom" | null>(null);
   const [customAt, setCustomAt] = useState("");
   const [clock, setClock] = useState(() => Date.now());
@@ -420,7 +523,7 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   const marketRef = useRef<HTMLDivElement>(null);
   const tipId = useId();
   const stanceRefs = useRef<Record<ThesisStance, HTMLButtonElement | null>>({ LONG: null, SHORT: null });
-  const directionRefs = useRef<Record<ThesisMarketDirection, HTMLButtonElement | null>>({ ABOVE: null, BELOW: null });
+  const armedAt = useRef(0);
   const expiryRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   // One press, one post: state updates too late to stop a double click.
   const submitLock = useRef(false);
@@ -439,7 +542,7 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   }, [query, debounced]);
 
   useEffect(() => {
-    if (fromFill) return;
+    if (fromTrade) return;
     const q = serverQuery(debounced);
     if (!q) {
       setMemeRows([]);
@@ -472,12 +575,12 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
       }
     );
     return () => ctl.abort();
-  }, [debounced, fromFill]);
+  }, [debounced, fromTrade]);
 
   const perps = useMemo(() => perpRows(universe.markets), [universe.markets]);
   const stocks = useMemo(() => stockRows(), []);
   const rows = useMemo(() => {
-    if (fromFill || !debounced) return [];
+    if (fromTrade || !debounced) return [];
     const seen = new Set<string>();
     const all: SearchRow[] = [];
     for (const r of [...perps, ...stocks, ...memeRows, ...nftRows]) {
@@ -487,16 +590,20 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
       all.push(r);
     }
     return rankResults(debounced, all, RESULT_LIMIT);
-  }, [fromFill, debounced, perps, stocks, memeRows, nftRows]);
+  }, [fromTrade, debounced, perps, stocks, memeRows, nftRows]);
   const activeIdx = rows.length === 0 ? -1 : Math.max(0, rows.findIndex((r) => rowKey(r) === activeKey));
-  const listShown = !fromFill && picked == null && listOpen && query.trim() !== "" && rows.length > 0;
+  const listShown = !fromTrade && picked == null && listOpen && query.trim() !== "" && rows.length > 0;
 
-  // ── The asset ──
-  const fillAsset = useMemo(
-    () => (fill ? perpAsset(fill.coin, universe.markets.find((m) => m.coin === fill.coin)?.name ?? null) : null),
-    [fill, universe.markets]
-  );
-  const asset = fill ? fillAsset : picked;
+  // ── The asset: the trade's, when it opened the modal ──
+  const tradeAsset = useMemo<ThesisAsset | null>(() => {
+    if (!trade) return null;
+    const a = trade.asset;
+    if (trade.source === "perp") return perpAsset(a.key, universe.markets.find((m) => m.coin === a.key)?.name ?? null);
+    const short = a.key.length > 10 ? `${a.key.slice(a.key.indexOf(":") + 1, a.key.indexOf(":") + 5)}…` : a.key;
+    const ticker = a.ticker ?? short;
+    return { assetClass: a.assetClass, key: a.key, name: a.name ?? ticker, ticker, imageUrl: a.imageUrl ?? null, chain: a.chain ?? null };
+  }, [trade, universe.markets]);
+  const asset = trade ? tradeAsset : picked;
   const thesisText = text.trim();
   const thesisReady = thesisText.length > 0 && thesisText.length <= MAX_TEXT && asset != null && stance != null;
 
@@ -519,8 +626,21 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
         : { preset: expiry };
   const deadlineMs = expiryValue ? deadlineFor(expiryValue, clock) : null;
   const windowIssue = priced && deadlineMs != null ? windowProblem(deadlineMs, clock, priced.category) : null;
+  const seedText = normalizeLevel(seed);
+  const seedIssue = seed.trim() !== "" ? seedProblem(seedText) : null;
+  // The side IS the direction (exitCondition.ts directionForStance).
+  const direction = stance ? directionForStance(stance) : null;
   const marketReady =
-    priced != null && direction != null && levelText != null && level.trim() !== "" && levelIssue == null && deadlineMs != null && windowIssue == null;
+    priced != null &&
+    direction != null &&
+    levelText != null &&
+    level.trim() !== "" &&
+    levelIssue == null &&
+    deadlineMs != null &&
+    windowIssue == null &&
+    seedText != null &&
+    seed.trim() !== "" &&
+    seedIssue == null;
   const headline =
     marketOn && marketReady && priced && direction && levelText && deadlineMs != null
       ? thesisMarketHeadline({ label: priced.label, direction, level: levelText, deadlineMs })
@@ -623,10 +743,17 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   }, [marketOn, asset, priced]);
 
   // The section (or the custom row, or the headline) can push the button
-  // under the window's edge: keep it in view. Nothing moves when it fits.
+  // under the window's edge: keep it in view. Nothing moves when it fits,
+  // and nothing moves as the modal opens (opened from the prompt with the
+  // market on, the text box the author types into first stays in view).
   const customShown = marketOn && expiry === "custom";
   const headlineShown = headline != null;
+  const shownKey = useRef<string | null>(null);
   useEffect(() => {
+    const key = `${marketOn}|${customShown}|${headlineShown}`;
+    const before = shownKey.current;
+    shownKey.current = key;
+    if (before == null || before === key) return;
     if (marketOn) postRef.current?.scrollIntoView({ block: "nearest" });
   }, [marketOn, customShown, headlineShown]);
 
@@ -636,6 +763,13 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     window.addEventListener("resize", recentre);
     return () => window.removeEventListener("resize", recentre);
   }, [pinTop]);
+
+  // An armed side falls back by itself (the house two-tap).
+  useEffect(() => {
+    if (!armedSide) return;
+    const t = window.setTimeout(() => setArmedSide(null), SIDE_ARM_MS);
+    return () => window.clearTimeout(t);
+  }, [armedSide]);
 
   // ── Search handlers ──
   const pick = (row: SearchRow) => {
@@ -657,7 +791,7 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   };
 
   const onSearchChange = (value: string) => {
-    if (fromFill) return;
+    if (fromTrade) return;
     if (picked) {
       unpick(value);
       return;
@@ -667,7 +801,7 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   };
 
   const onBarClick = () => {
-    if (fromFill) return;
+    if (fromTrade) return;
     if (picked) unpick(picked.ticker);
     else if (query.trim()) setListOpen(true);
     inputRef.current?.focus();
@@ -680,7 +814,7 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   };
 
   const onSearchKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (fromFill || e.nativeEvent.isComposing) return;
+    if (fromTrade || e.nativeEvent.isComposing) return;
     // The list still shows the rows of an older query (the debounce has not
     // run yet): rank for what is typed now and ignore this press, so Enter or
     // an arrow never acts on a row the trader did not search for.
@@ -709,13 +843,41 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     }
   };
 
-  // ── Stance: a radio pair, arrows move between the two ──
+  // ── The side: two separate buttons, picked deliberately. Arrows move
+  // focus only (Enter or Space picks); a held key's repeats are dropped, so
+  // one press is one pick ──
   const onStanceKey = (e: ReactKeyboardEvent<HTMLButtonElement>, s: ThesisStance) => {
+    if (e.repeat && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      return;
+    }
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
     e.preventDefault();
-    const next: ThesisStance = s === "LONG" ? "SHORT" : "LONG";
-    setStance(next);
-    stanceRefs.current[next]?.focus();
+    stanceRefs.current[s === "LONG" ? "SHORT" : "LONG"]?.focus();
+  };
+
+  /** Once an exit price or a seed is set, the side is part of a market. */
+  const sideCommitted = marketOn && (level.trim() !== "" || seed.trim() !== "");
+
+  const onSidePress = (s: ThesisStance) => {
+    if (sideLocked || stance === s) {
+      setArmedSide(null);
+      return;
+    }
+    if (stance == null || !sideCommitted) {
+      setStance(s);
+      setArmedSide(null);
+      return;
+    }
+    // Switching a committed side: the first tap arms, the second switches.
+    if (armedSide !== s) {
+      armedAt.current = performance.now();
+      setArmedSide(s);
+      return;
+    }
+    if (performance.now() - armedAt.current < SIDE_GRACE_MS) return;
+    setStance(s);
+    setArmedSide(null);
   };
 
   // ── Target: a positive price, at most MAX_TARGET_USD and twelve decimals;
@@ -730,9 +892,9 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     setTarget(raw);
   };
 
-  // ── Level: the Target field's rules, with the category's own decimals
-  // (exitCondition.ts LEVEL_DECIMALS) and cap; a keystroke that would break
-  // them is not taken ──
+  // ── Exit price (the level): the Target field's rules, with the category's
+  // own decimals (exitCondition.ts LEVEL_DECIMALS) and cap; a keystroke that
+  // would break them is not taken ──
   const onLevel = (raw: string) => {
     if (!priced || !/^[\d.,$\s]*$/.test(raw)) return;
     const bare = raw.replace(/[$,\s]/g, "");
@@ -741,6 +903,17 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     const n = parseUsdInput(raw);
     if (n != null && n > MAX_LEVEL_USD) return;
     setLevel(raw);
+  };
+
+  // ── Seed: dollars and cents, at most THESIS_SEED_MAX_USD ──
+  const onSeed = (raw: string) => {
+    if (!/^[\d.,$\s]*$/.test(raw)) return;
+    const bare = raw.replace(/[$,\s]/g, "");
+    const parts = bare.split(".");
+    if (parts.length > 2 || (parts[1]?.length ?? 0) > SEED_DECIMALS) return;
+    const n = parseUsdInput(raw);
+    if (n != null && n > THESIS_SEED_MAX_USD) return;
+    setSeed(raw);
   };
 
   // ── The market toggle: blue → green (the section opens) → blue ──
@@ -771,11 +944,12 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   const marketProblem = (): string | null => {
     if (!asset) return null;
     if (!priced) return NO_PRICE_SOURCE(asset.ticker);
-    if (!direction) return "Pick Above or Below.";
-    if (level.trim() === "") return "Set the market's level in USD.";
+    if (level.trim() === "") return "Set the market's exit price in USD.";
     if (levelIssue) return levelProblemCopy(levelIssue, priced.category);
     if (deadlineMs == null) return "Pick when the market ends.";
     if (windowIssue) return windowProblemCopy(windowIssue, priced.category);
+    if (seed.trim() === "") return seedProblemCopy("SEED_TOO_SMALL");
+    if (seedIssue) return seedProblemCopy(seedIssue);
     return null;
   };
 
@@ -797,13 +971,20 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
       asset: { assetClass: asset.assetClass, key: asset.key },
       stance,
       targetPriceUsd,
-      fill: fill ? { venue: fill.venue, oid: fill.oid } : null,
+      // The trade, by what names it: never its figures (the server re-reads it).
+      fill: trade && "oid" in trade.trade ? { venue: trade.trade.venue, oid: trade.trade.oid } : null,
+      trade:
+        trade && "signature" in trade.trade
+          ? { source: "spot", signature: trade.trade.signature }
+          : trade && "intentId" in trade.trade
+            ? { source: "stock", intentId: trade.trade.intentId }
+            : null,
       market:
-        marketOn && priced && direction && levelText && expiryValue
+        marketOn && priced && levelText && seedText && expiryValue
           ? {
-              direction,
-              levelUsd: levelText,
+              exitUsd: levelText,
               expiry: expiryValue,
+              seedUsd: seedText,
               source: { category: priced.category, ref: priced.ref },
             }
           : null,
@@ -862,12 +1043,12 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     downRef.current = null;
     if (!down?.outside || down.listWasOpen) return;
     if (dialogRef.current?.contains(e.target as Node)) return;
-    if (fromFill || submitting) return;
+    if (fromTrade || submitting) return;
     onClose();
   };
 
   const liveText =
-    !fromFill && picked == null && debounced
+    !fromTrade && picked == null && debounced
       ? `${rows.length} ${rows.length === 1 ? "result" : "results"} for ${debounced}`
       : "";
 
@@ -946,7 +1127,7 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                   className={cn(
                     "box-border flex h-11 items-center gap-[10px] rounded-[8px] border border-[#232723] bg-[#151815] px-3",
                     FIELD_FOCUS,
-                    !fromFill && "cursor-text"
+                    !fromTrade && "cursor-text"
                   )}
                 >
                   <Search size={16} strokeWidth={2} aria-hidden className="flex-none text-[#8b938b]" />
@@ -959,8 +1140,8 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                     aria-expanded={listShown}
                     aria-controls={listShown ? listId : undefined}
                     aria-activedescendant={listShown && activeIdx >= 0 ? optId(activeIdx) : undefined}
-                    aria-readonly={fromFill || undefined}
-                    readOnly={fromFill}
+                    aria-readonly={fromTrade || undefined}
+                    readOnly={fromTrade}
                     autoComplete="off"
                     spellCheck={false}
                     placeholder="Search memes, stocks, NFTs and perps"
@@ -974,7 +1155,7 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                     className={cn(
                       "h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-[15px] leading-5 text-white outline-none placeholder:font-medium placeholder:text-[#8b938b]",
                       asset ? "font-semibold" : "font-medium",
-                      fromFill && "cursor-default"
+                      fromTrade && "cursor-default"
                     )}
                   />
                   {asset && (
@@ -1058,17 +1239,23 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                     ticker={asset.ticker}
                     imageUrl={asset.imageUrl}
                     chain={asset.chain}
-                    positionUsd={fill ? fill.sizeUsd : null}
-                    profitUsd={fill ? 0 : null}
+                    positionUsd={trade?.sizeUsd ?? null}
+                    profitUsd={trade?.sizeUsd != null ? 0 : null}
                   />
                 </FitWidth>
               )}
 
-              {/* Long / Short: neither is picked until the trader picks one. */}
-              <div role="radiogroup" aria-label="Stance" aria-required="true" className="grid grid-cols-2 gap-3">
+              {/* The side: Bullish / Bearish, or Long / Short from a perp
+                  trade (locked to it). Neither is picked until the author
+                  picks one; a committed side switches on a second tap. */}
+              <div role="radiogroup" aria-label="Side" aria-required="true" className="grid grid-cols-2 gap-3">
                 {(["LONG", "SHORT"] as const).map((s) => {
                   const on = stance === s;
                   const Icon = s === "LONG" ? ArrowUp : ArrowDown;
+                  const word = stanceWord(s, leveraged);
+                  const lockedOut = sideLocked && !on;
+                  const isArmed = armedSide === s;
+                  const lev = on && leveraged ? leverageLabel(trade?.leverage) : null;
                   return (
                     <button
                       key={s}
@@ -1078,8 +1265,11 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                       type="button"
                       role="radio"
                       aria-checked={on}
+                      aria-disabled={lockedOut || undefined}
+                      aria-label={isArmed ? `${word}: tap again to switch` : undefined}
+                      data-armed={isArmed ? "true" : undefined}
                       tabIndex={stance ? (on ? 0 : -1) : s === "LONG" ? 0 : -1}
-                      onClick={() => setStance(s)}
+                      onClick={() => onSidePress(s)}
                       onKeyDown={(e) => onStanceKey(e, s)}
                       className={cn(
                         "box-border inline-flex h-11 items-center justify-center gap-1.5 rounded-[8px] px-3 text-[13px] font-extrabold uppercase leading-4 tracking-[0.025em] transition-colors",
@@ -1088,15 +1278,32 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                           ? s === "LONG"
                             ? "border-0 bg-[#4ade80] text-[#052e16]"
                             : "border-0 bg-[#fb7185] text-[#4c0519]"
-                          : "border border-[#232723] bg-[#1e221e] text-[#8b938b] hover:text-[#c9d1c9]"
+                          : isArmed
+                            ? SIDE_ARMED[s]
+                            : lockedOut
+                              ? "cursor-not-allowed border border-[#232723] bg-[#1e221e] text-[#646c64]"
+                              : "border border-[#232723] bg-[#1e221e] text-[#8b938b] hover:text-[#c9d1c9]"
                       )}
                     >
                       <Icon size={13} strokeWidth={2} aria-hidden />
-                      {s === "LONG" ? "Long" : "Short"}
+                      {word}
+                      {lev && <span className="tabular-nums">{lev}</span>}
                     </button>
                   );
                 })}
               </div>
+
+              {/* Entry: the trade's own fill price, read-only. */}
+              {trade && (
+                <div className="box-border flex h-11 items-center gap-[10px] rounded-[8px] border border-[#232723] bg-[#151815] px-3">
+                  <span className="flex-none text-[13px] font-semibold leading-[18px]" style={{ color: MUTED }}>
+                    Entry
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-right text-[15px] font-bold leading-5 tabular-nums text-white">
+                    {fmtUsd(trade.entryUsd ?? null)}
+                  </span>
+                </div>
+              )}
 
               {/* Target: greyed until an asset is picked. */}
               <div className="flex items-center gap-3">
@@ -1145,46 +1352,8 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                     </span>
                   </div>
 
-                  {/* Above / Below: neither is picked until the trader picks one. */}
-                  <div role="radiogroup" aria-label="Above or below" aria-required="true" className="grid grid-cols-2 gap-3">
-                    {(["ABOVE", "BELOW"] as const).map((d) => {
-                      const on = direction === d;
-                      const Icon = d === "ABOVE" ? ArrowUp : ArrowDown;
-                      return (
-                        <button
-                          key={d}
-                          ref={(el) => {
-                            directionRefs.current[d] = el;
-                          }}
-                          type="button"
-                          role="radio"
-                          aria-checked={on}
-                          tabIndex={direction ? (on ? 0 : -1) : d === "ABOVE" ? 0 : -1}
-                          onClick={() => setDirection(d)}
-                          onKeyDown={(e) =>
-                            radioKey(e, ["ABOVE", "BELOW"] as const, direction ?? "ABOVE", (next) => {
-                              setDirection(next);
-                              directionRefs.current[next]?.focus();
-                            })
-                          }
-                          className={cn(
-                            CHOICE,
-                            FOCUS,
-                            on
-                              ? d === "ABOVE"
-                                ? "border-0 bg-[#4ade80] text-[#052e16]"
-                                : "border-0 bg-[#fb7185] text-[#4c0519]"
-                              : CHOICE_OFF
-                          )}
-                        >
-                          <Icon size={13} strokeWidth={2} aria-hidden />
-                          {d === "ABOVE" ? "Above" : "Below"}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Level: the exact price the oracle compares, in USD. */}
+                  {/* Exit: the price the oracle compares at the deadline, in
+                      USD, the author's resolution target. */}
                   <label
                     className={cn(
                       "box-border flex h-11 min-w-0 items-center gap-[10px] rounded-[8px] border border-[#232723] bg-[#151815] px-3",
@@ -1195,12 +1364,12 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                       className="flex-none text-[13px] font-semibold leading-[18px]"
                       style={{ color: priced ? MUTED : "#646c64" }}
                     >
-                      Level
+                      Exit
                     </span>
                     <input
                       type="text"
                       inputMode="decimal"
-                      aria-label="Level"
+                      aria-label="Exit price"
                       aria-invalid={levelIssue != null || undefined}
                       autoComplete="off"
                       disabled={!priced}
@@ -1265,6 +1434,44 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
                       />
                     </label>
                   )}
+
+                  {/* Seed: the author's opening YES liquidity, in USD. */}
+                  <label
+                    className={cn(
+                      "box-border flex h-11 min-w-0 items-center gap-[10px] rounded-[8px] border border-[#232723] bg-[#151815] px-3",
+                      FIELD_FOCUS
+                    )}
+                  >
+                    <span className="flex-none text-[13px] font-semibold leading-[18px]" style={{ color: MUTED }}>
+                      Seed
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      aria-label="Seed"
+                      aria-invalid={seedIssue != null || undefined}
+                      autoComplete="off"
+                      placeholder={THESIS_SEED_SUGGESTED_USD.toLocaleString("en-US")}
+                      value={seed}
+                      onChange={(e) => onSeed(e.target.value)}
+                      className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-right text-[15px] font-bold leading-5 tabular-nums text-white outline-none placeholder:font-medium placeholder:text-[#8b938b]"
+                    />
+                    <span className="flex-none text-[13px] font-semibold leading-[18px] text-[#8b938b]">USD</span>
+                  </label>
+
+                  {/* The opening odds: fifty-fifty, the seed on YES. */}
+                  <div className="box-border flex h-11 items-center gap-[10px] rounded-[8px] border border-[#232723] bg-[#151815] px-3">
+                    <span className="flex-none text-[13px] font-semibold leading-[18px]" style={{ color: MUTED }}>
+                      Opens
+                    </span>
+                    <span className="flex min-w-0 flex-1 items-center justify-end gap-4 text-[15px] font-bold leading-5 tabular-nums">
+                      <span style={{ color: GREEN }}>
+                        YES {Math.round(THESIS_MARKET_OPENING_YES * 100)}%
+                        {seedText && !seedIssue && seed.trim() !== "" && ` · ${fmtLevelUsd(seedText)}`}
+                      </span>
+                      <span style={{ color: ROSE }}>NO {Math.round((1 - THESIS_MARKET_OPENING_YES) * 100)}%</span>
+                    </span>
+                  </div>
 
                   {/* The market's headline, generated from the condition once
                       it is whole: the one line the market is known by. */}

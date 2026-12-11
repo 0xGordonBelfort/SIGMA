@@ -24,18 +24,27 @@
 // which Create Thesis animates. They are not a thesis reward.
 //
 // A THESIS MARKET (Create Thesis's market icon, founder 2026-12-11) is the
-// thesis plus `market`: the exit condition the oracle settles on, and nothing
-// else. The asset is the thesis's own; the request carries above or below,
-// the exact level, the deadline, and the price source the modal showed. There
-// is no question field anywhere in the body (it is strict: a free-text
-// question is refused, not ignored); the market's question is the headline
-// the condition generates. Every rule is checkExitCondition's
-// (src/lib/thesis/exitCondition.ts), run against the server's own reading of
-// the asset: a known price source (a Pyth major, a token launched on Sigma, a
-// stock an oracle feed prices), the same source the modal showed, a side, a
-// positive level within its bounds and decimals, a deadline inside the
-// category's window. The market row is written in the same transaction as the
-// thesis (src/lib/thesis/market.ts), so one never exists without the other.
+// thesis plus `market`: the exit condition the oracle settles on and the
+// author's seed, nothing else. The asset and the side are the thesis's own
+// (the side IS the direction: Bullish/Long above the exit price, Bearish/Short
+// below); the request carries the exit price, the deadline, the seed and the
+// price source the modal showed. There is no question field anywhere in the
+// body (it is strict: a free-text question is refused, not ignored); the
+// market's question is the headline the condition generates. Every rule is
+// checkExitCondition's (src/lib/thesis/exitCondition.ts), run against the
+// server's own reading of the asset: a known price source (a Pyth major, a
+// token launched on Sigma, a stock an oracle feed prices), the same source
+// the modal showed, a positive exit price within its bounds and decimals, a
+// deadline inside the category's window, a seed of at least $100. The market
+// row is written in the same transaction as the thesis
+// (src/lib/thesis/market.ts), so one never exists without the other.
+//
+// A THESIS FROM A TRADE (the post-trade prompt, src/lib/thesis/prefill.ts)
+// names its trade and nothing it is made of: a perp `fill` by order id, a
+// spot or stock `trade` by signature or intent id. The server re-reads it
+// (./perpsFill.ts, ./tradeEntry.ts) for Entry and for tradeRef, one thesis
+// per trade. A spot buy the indexer has not recorded yet posts with the
+// server's own price and no tradeRef, as a thesis without a trade does.
 
 import { Prisma } from "@prisma/client";
 import { after, NextResponse } from "next/server";
@@ -57,6 +66,7 @@ import {
   type ThesisExpiryPreset,
 } from "@/lib/thesis/exitCondition";
 import { createThesisMarket, isMissingMarketColumns, type CreatedThesisMarket } from "@/lib/thesis/market";
+import { readSpotBuy, readStockBuy } from "@/lib/thesis/tradeEntry";
 import { MAX_TARGET_USD } from "@/lib/thesis/math";
 import { refreshAuthorPositions, verifyPerpsFill } from "@/lib/thesis/perpsFill";
 import { thesisTradeRef } from "@/lib/thesis/types";
@@ -65,12 +75,13 @@ export const dynamic = "force-dynamic";
 
 const PRESET_KEYS = THESIS_EXPIRY_PRESETS.map((p) => p.key) as [ThesisExpiryPreset, ...ThesisExpiryPreset[]];
 
-/** The exit condition, and only that: no question, no free text. */
+/** The exit condition and the seed, and only those: no question, no free
+ *  text, no side (the thesis's stance is the side). */
 const Market = z
   .object({
-    direction: z.enum(["ABOVE", "BELOW"]),
-    // A decimal string, so the level is stored exactly as typed.
-    levelUsd: z.string().trim().min(1).max(40),
+    // Decimal strings, so both are stored exactly as typed.
+    exitUsd: z.string().trim().min(1).max(40),
+    seedUsd: z.string().trim().min(1).max(40),
     expiry: z.union([
       z.object({ preset: z.enum(PRESET_KEYS) }).strict(),
       z.object({ at: z.string().trim().min(1).max(40) }).strict(),
@@ -80,6 +91,13 @@ const Market = z
       .strict(),
   })
   .strict();
+
+/** The spot or stock trade a thesis was opened from: what names it, never
+ *  what it cost. (A perp fill is `fill`.) */
+const Trade = z.discriminatedUnion("source", [
+  z.object({ source: z.literal("spot"), signature: z.string().trim().min(1).max(128) }).strict(),
+  z.object({ source: z.literal("stock"), intentId: z.string().trim().min(1).max(64) }).strict(),
+]);
 
 const Body = z
   .object({
@@ -94,6 +112,7 @@ const Body = z
     fill: z
       .object({ venue: z.literal("hl-testnet"), oid: z.number().int().positive() })
       .nullish(),
+    trade: Trade.nullish(),
     market: Market.nullish(),
   })
   .strict();
@@ -130,14 +149,14 @@ export async function POST(req: Request) {
         400,
         issue?.code === "unrecognized_keys" ? "UNKNOWN_FIELD" : field === "market" ? "INVALID_MARKET" : "INVALID_BODY",
         issue?.code === "unrecognized_keys"
-          ? "A thesis market takes its exit condition only: above or below, the level and the deadline. It has no free-text question."
+          ? "A thesis market takes its exit condition and seed only: the exit price, the deadline and the seed. It has no free-text question."
           : field === "targetPriceUsd"
             ? "Target must be a positive price below $100,000,000."
             : field === "text"
               ? "A thesis is 1 to 280 characters."
               : field === "market"
-                ? "A market needs above or below, a level in USD and a deadline."
-                : "Write your thesis, pick an asset and choose Long or Short."
+                ? "A market needs an exit price in USD, a deadline and a seed."
+                : "Write your thesis, pick an asset and pick your side."
       );
     }
     body = parsed.data;
@@ -152,6 +171,8 @@ export async function POST(req: Request) {
     const marketGate = rateLimit(`thesis-market:${user.id}`, SOCIAL_LIMITS.postCreate);
     if (!marketGate.ok) return rateLimited(marketGate.retryAfterMs);
   }
+
+  if (body.fill && body.trade) return fail(400, "INVALID_BODY", "A thesis comes from one trade.");
 
   // ── The asset, and Entry ──
   let asset: Awaited<ReturnType<typeof resolveThesisAsset>>;
@@ -186,6 +207,19 @@ export async function POST(req: Request) {
     asset = await resolveThesisAsset(body.asset.assetClass, body.asset.key);
     if (!asset) return fail(404, "ASSET_NOT_FOUND", "That asset could not be found.");
     entryUsd = asset.entryUsd;
+    // A spot or stock trade: its own entry, re-read here (tradeEntry.ts).
+    if (body.trade) {
+      const wanted = body.trade.source === "spot" ? "MEME" : "STOCK";
+      if (asset.assetClass !== wanted) return fail(409, "TRADE_ASSET_MISMATCH", "That trade is not on this asset.");
+      const key = asset.subjectId.slice(asset.subjectId.indexOf(":") + 1);
+      const read =
+        body.trade.source === "spot"
+          ? await readSpotBuy(user.id, key, body.trade.signature)
+          : await readStockBuy(user.id, key, body.trade.intentId);
+      if (!read.ok) return fail(404, read.code, read.detail);
+      if (read.entryUsd != null) entryUsd = read.entryUsd;
+      tradeRef = read.tradeRef;
+    }
   }
 
   // ── The market's exit condition, checked against the server's own asset:
@@ -198,6 +232,7 @@ export async function POST(req: Request) {
     const key = asset.subjectId.startsWith(prefix) ? asset.subjectId.slice(prefix.length) : asset.subjectId;
     const checked = checkExitCondition({
       input: body.market,
+      stance: body.stance,
       source: thesisMarketSource({ assetClass: asset.assetClass, key, chain: asset.chain, ticker: asset.ticker }),
       nowMs: Date.now(),
       priceUsd: entryUsd,

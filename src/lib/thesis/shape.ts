@@ -42,6 +42,7 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
         entryPriceUsd: true,
         targetPriceUsd: true,
         leverage: true,
+        tradeRef: true,
         rewards: { select: { amount: true } },
       },
     });
@@ -81,6 +82,8 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
         targetUsd: num(r.targetPriceUsd),
         exitUsd: null,
         leverage: r.leverage,
+        // A perp trade's thesis (its fill is "hl-testnet:<oid>") is leveraged.
+        leveraged: r.assetClass === "PERP" && (r.leverage != null || (r.tradeRef?.startsWith("hl-testnet:") ?? false)),
         positionUsd,
         profitUsd,
         diamonds: r.rewards.reduce((s, x) => s + x.amount, 0),

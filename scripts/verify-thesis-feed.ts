@@ -13,9 +13,12 @@
 //   §I  the pure helpers (formats, the fill's average and direction, search order)
 //   §J  the Create menu: Create Token and one Create Thesis (the modal), no callout item
 //   §K  the thesis market's exit condition (founder 2026-12-11): the asset by
-//       identity, above or below, the exact level, the deadline in its
-//       category's window; the headline generated, never typed
+//       identity, the author's side as the direction, the exact exit price,
+//       the deadline in its category's window, the author's seed (at least
+//       $100), opening at 50/50; the headline generated, never typed
 //   §L  the market row and its SQL file (additive only)
+//   §M  the post-trade prompt: one prefill entry point every trade path
+//       calls, routed by source; the server re-reads every trade
 //
 // Static checks run on comment-stripped source.
 //   npx tsx scripts/verify-thesis-feed.ts
@@ -39,9 +42,15 @@ import {
   MAJOR_PYTH_FEEDS,
   STOCK_FEEDS_BY_TOKEN,
   THESIS_EXPIRY_PRESETS,
+  THESIS_MARKET_OPENING_YES,
   THESIS_MARKET_WINDOW,
+  THESIS_SEED_MAX_USD,
+  THESIS_SEED_MIN_USD,
+  THESIS_SEED_SUGGESTED_USD,
   checkExitCondition,
   deadlineFor,
+  directionForStance,
+  seedProblem,
   fmtLevelUsd,
   levelBandProblem,
   levelProblem,
@@ -54,6 +63,8 @@ import {
   type ThesisMarketInput,
 } from "../src/lib/thesis/exitCondition";
 import { stockTokenFor } from "../src/lib/stocks/spotEquities";
+import { exitFromPrefill, sanitizeTradePrefill, THESIS_PROMPT_EVENT } from "../src/lib/thesis/prefill";
+import { stanceWord } from "../src/lib/thesis/math";
 
 const ROOT = join(__dirname, "..");
 
@@ -173,18 +184,18 @@ section("§B  POST /api/theses");
   check("no demo seam in the route", !/DEMO_MODE/.test(r) && !/FAKE_|fixture/i.test(r));
   const marketSchema = r.slice(r.indexOf("const Market = z"), r.indexOf("function fail("));
   check(
-    "a market is its exit condition and nothing else: a strict body (a free-text question is refused, not ignored), the level a decimal string, the expiry a preset or a time, the source the modal showed",
-    /const Market = z\s*\.object\(\{\s*direction: z\.enum\(\["ABOVE", "BELOW"\]\),/.test(r) &&
-      /levelUsd: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(40\),/.test(r) &&
+    "a market is its exit condition and seed, nothing else: a strict body (a free-text question is refused, not ignored; no side of its own, the thesis's stance is the side), the exit price and the seed decimal strings, the expiry a preset or a time, the source the modal showed",
+    /const Market = z\s*\.object\(\{\s*exitUsd: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(40\),\s*seedUsd: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(40\),/.test(r) &&
+      !/direction/.test(marketSchema) &&
       /z\.object\(\{ preset: z\.enum\(PRESET_KEYS\) \}\)\.strict\(\)/.test(r) &&
       /z\.object\(\{ at: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(40\) \}\)\.strict\(\)/.test(r) &&
-      /market: Market\.nullish\(\),\s*\}\)\s*\.strict\(\);/.test(r) &&
+      /trade: Trade\.nullish\(\),\s*market: Market\.nullish\(\),\s*\}\)\s*\.strict\(\);/.test(r) &&
       /const PRESET_KEYS = THESIS_EXPIRY_PRESETS\.map\(/.test(r) &&
       !/question/i.test(marketSchema)
   );
   check(
     "the condition is checked against the server's own asset: its subject key and chain, its Entry as the current price",
-    /checkExitCondition\(\{\s*input: body\.market,\s*source: thesisMarketSource\(\{ assetClass: asset\.assetClass, key, chain: asset\.chain, ticker: asset\.ticker \}\),\s*nowMs: Date\.now\(\),\s*priceUsd: entryUsd,\s*\}\)/.test(r)
+    /checkExitCondition\(\{\s*input: body\.market,\s*stance: body\.stance,\s*source: thesisMarketSource\(\{ assetClass: asset\.assetClass, key, chain: asset\.chain, ticker: asset\.ticker \}\),\s*nowMs: Date\.now\(\),\s*priceUsd: entryUsd,\s*\}\)/.test(r)
   );
   check(
     "…and a refusal answers its own code and sentence before anything is written",
@@ -197,6 +208,16 @@ section("§B  POST /api/theses");
     /await createThesisMarket\(tx, \{ condition, thesisId: thesis\.id, subjectId, userId: user\.id \}\)/.test(r) &&
       /condition && isMissingMarketColumns\(e\)/.test(r) &&
       /fail\(503, "MARKETS_NOT_READY"/.test(r)
+  );
+  check(
+    "a spot or stock trade is named, never priced: a signature or an intent id, re-read on the server for Entry and tradeRef; one trade per thesis",
+    /const Trade = z\.discriminatedUnion\("source", \[\s*z\.object\(\{ source: z\.literal\("spot"\), signature: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(128\) \}\)\.strict\(\),\s*z\.object\(\{ source: z\.literal\("stock"\), intentId: z\.string\(\)\.trim\(\)\.min\(1\)\.max\(64\) \}\)\.strict\(\),\s*\]\);/.test(r) &&
+      /if \(body\.fill && body\.trade\) return fail\(400/.test(r) &&
+      /await readSpotBuy\(user\.id, key, body\.trade\.signature\)/.test(r) &&
+      /await readStockBuy\(user\.id, key, body\.trade\.intentId\)/.test(r) &&
+      /if \(read\.entryUsd != null\) entryUsd = read\.entryUsd;/.test(r) &&
+      /tradeRef = read\.tradeRef;/.test(r) &&
+      !/entryUsd|sizeUsd|priceUsd/.test(r.slice(r.indexOf("const Trade = z"), r.indexOf("const Body = z")))
   );
   const assets = read("src/lib/thesis/assets.ts");
   check(
@@ -239,6 +260,7 @@ section("§C  The feed shaper");
     /exitUsd: null,/.test(shape) &&
       /market: withMarket\.has\(r\.id\) \? "live" : "none",/.test(shape) &&
       /thesesWithMarkets\(rows\.map\(\(r\) => r\.id\)\)/.test(shape) &&
+      /leveraged: r\.assetClass === "PERP" && \(r\.leverage != null \|\| \(r\.tradeRef\?\.startsWith\("hl-testnet:"\) \?\? false\)\),/.test(shape) &&
       /catch \(e\) \{[\s\S]*?return new Set\(\);/.test(read("src/lib/thesis/market.ts"))
   );
 }
@@ -269,6 +291,10 @@ section("§E  The row's pieces");
   check("literal radii (this app's rounded-lg is 5 px): 10 px surfaces, an 8 px market icon", /rounded-\[10px\]/.test(b) && /h-11 w-11 flex-none items-center justify-center rounded-\[8px\]/.test(b) && !/rounded-(sm|md|lg|xl|2xl)\b/.test(b));
   check("the market icon is an indicator in this pass, not a control", /role="img"/.test(b) && !/<button/.test(b) && /#3e6693/.test(b) && /#1c262c/.test(b) && /#60a5fa/.test(b));
   check("one scale factor below 592 px, never a breakpoint", /THESIS_ROW_WIDTH = 592/.test(b) && /transform: `scale\(\$\{fit\.k\}\)`/.test(b) && !/\b(sm|md|lg|xl):/.test(b));
+  check(
+    "the row's side reads LONG / SHORT for a perp trade's thesis, BULLISH / BEARISH for every other (founder 2026-12-11)",
+    /\{stanceWord\(stance, leveraged\)\.toUpperCase\(\)\}/.test(b) && /leveraged=\{thesis\.leveraged \?\? false\}/.test(b)
+  );
   check("no web-font loader", !/next\/font/.test(raw("src/components/thesis/ThesisBubble.tsx")));
 }
 
@@ -283,7 +309,29 @@ section("§F  Create Thesis");
   check("the burst carries the server's figure", /rewardFromHeart\(/.test(m) && /diamonds/.test(m));
   check("Enter or an arrow never acts on rows ranked for an older query", /query\.trim\(\) !== debounced\) \{\s*e\.preventDefault\(\);\s*setDebounced\(query\.trim\(\)\);/.test(m));
   check("the picked bubble spans the modal's 598 px column", /const MODAL_COLUMN = 598;/.test(m) && /<FitWidth base=\{MODAL_COLUMN\}>/.test(m));
-  check("Long and Short, never Bullish or Bearish", /Long/.test(m) && /Short/.test(m) && !/Bullish|Bearish/.test(m));
+  check(
+    "the side's words follow leverage (founder 2026-12-11): Long / Short only from a perp trade, Bullish / Bearish otherwise",
+    /const leveraged = trade\?\.source === "perp";/.test(m) && /const word = stanceWord\(s, leveraged\);/.test(m) && /aria-label="Side"/.test(m)
+  );
+  check(
+    "the side is deliberate: no default except a perp trade's own, locked to it; arrows move focus without picking; a committed side switches on a second tap (the house two-tap: 4 s, 400 ms)",
+    /useState<ThesisStance \| null>\(\(\) =>\s*trade\?\.source === "perp" \? \(trade\.side \?\? null\) : null\s*\)/.test(m) &&
+      /const sideLocked = trade\?\.source === "perp" && trade\.side != null;/.test(m) &&
+      /const SIDE_ARM_MS = 4_000;/.test(m) &&
+      /const SIDE_GRACE_MS = 400;/.test(m) &&
+      /const sideCommitted = marketOn && \(level\.trim\(\) !== "" \|\| seed\.trim\(\) !== ""\);/.test(m) &&
+      /if \(armedSide !== s\) \{\s*armedAt\.current = performance\.now\(\);\s*setArmedSide\(s\);\s*return;\s*\}/.test(m) &&
+      /if \(performance\.now\(\) - armedAt\.current < SIDE_GRACE_MS\) return;/.test(m) &&
+      /stanceRefs\.current\[s === "LONG" \? "SHORT" : "LONG"\]\?\.focus\(\);/.test(m) &&
+      !/setStance\(next\)/.test(m)
+  );
+  check(
+    "from a trade: Entry read-only from the trade, the bubble's Position the trade's size, a perp's leverage as text, its exit price from the take-profit else the stop-loss",
+    /\{fmtUsd\(trade\.entryUsd \?\? null\)\}/.test(m) &&
+      /positionUsd=\{trade\?\.sizeUsd \?\? null\}/.test(m) &&
+      /leverageLabel\(trade\?\.leverage\)/.test(m) &&
+      /const exit = trade \? exitFromPrefill\(trade\) : null;/.test(m)
+  );
   check(
     "the market toggle: blue (the row's own blue) with an Add market tooltip, green once on (the boards' pressed look), grey for an asset no oracle prices, aria-pressed",
     /add: "border-\[#3e6693\] bg-\[#1c262c\] text-\[#60a5fa\]/.test(m) &&
@@ -302,10 +350,13 @@ section("§F  Create Thesis");
       sectionAt < m.indexOf("pb-5 pt-4")
   );
   check(
-    "the section: the asset read-only, Above / Below with no default, the Level in USD, the presets and a custom date and time inside the category's window",
-    /const \[direction, setDirection\] = useState<ThesisMarketDirection \| null>\(null\);/.test(m) &&
-      /aria-label="Above or below"/.test(m) &&
-      /aria-label="Level"/.test(m) &&
+    "the section: the asset read-only, the Exit price, the presets and a custom date and time inside the category's window, the Seed (the suggested amount as its placeholder), the 50/50 opening; no above / below of its own (the side is the direction)",
+    /const direction = stance \? directionForStance\(stance\) : null;/.test(m) &&
+      !/Above or below|setDirection/.test(m) &&
+      /aria-label="Exit price"/.test(m) &&
+      /aria-label="Seed"/.test(m) &&
+      /placeholder=\{THESIS_SEED_SUGGESTED_USD\.toLocaleString\("en-US"\)\}/.test(m) &&
+      /YES \{Math\.round\(THESIS_MARKET_OPENING_YES \* 100\)\}%/.test(m) &&
       /presetsFor\(/.test(m) &&
       /type="datetime-local"/.test(m) &&
       /min=\{customMin\}/.test(m) &&
@@ -317,6 +368,8 @@ section("§F  Create Thesis");
     "the headline is generated from the condition, never typed; the request carries the condition and the source the modal showed, nothing free-text",
     /thesisMarketHeadline\(\{ label: priced\.label, direction, level: levelText, deadlineMs \}\)/.test(m) &&
       /source: \{ category: priced\.category, ref: priced\.ref \}/.test(m) &&
+      /exitUsd: levelText,/.test(m) &&
+      /seedUsd: seedText,/.test(m) &&
       (m.match(/<textarea/g) ?? []).length === 1 &&
       !/question/i.test(m)
   );
@@ -501,44 +554,63 @@ section("§K  The exit condition: what the oracle checks (founder 2026-12-11)");
   );
 
   const input = (o: Partial<ThesisMarketInput> = {}): ThesisMarketInput => ({
-    direction: "ABOVE",
-    levelUsd: "105000",
+    exitUsd: "105000",
     expiry: { preset: "7d" },
+    seedUsd: "1000",
     source: { category: "MAJOR", ref: MAJOR_PYTH_FEEDS.BTC },
     ...o,
   });
-  const run = (o: Partial<ThesisMarketInput> = {}, priceUsd: number | null = 95_000, source = btc): ExitConditionResult =>
-    checkExitCondition({ input: input(o), source, nowMs: now, priceUsd });
+  const run = (
+    o: Partial<ThesisMarketInput> = {},
+    priceUsd: number | null = 95_000,
+    source = btc,
+    stance: "LONG" | "SHORT" = "LONG"
+  ): ExitConditionResult => checkExitCondition({ input: input(o), stance, source, nowMs: now, priceUsd });
   const code = (r: ExitConditionResult) => (r.ok ? "OK" : r.code);
   const ok = run();
+  const short = run({}, 95_000, btc, "SHORT");
   check(
-    "a whole condition passes as the stored shape: ABOVE → GTE, the exact level, the window, the headline",
-    ok.ok && ok.condition.comparator === "GTE" && ok.condition.level === "105000" && ok.condition.windowSec === 7 * 86_400 - 30 &&
-      ok.condition.headline === "BTC above $105,000 by Dec 18, 2026, 10:00 UTC" && code(run({ direction: "BELOW" })) === "OK" &&
-      (run({ direction: "BELOW" }) as { condition: { comparator: string } }).condition.comparator === "LTE"
+    "a whole market passes as the stored shape: the side is the direction (Long/Bullish → GTE, Short/Bearish → LTE), the exact exit price, the window, the seed, the headline",
+    ok.ok && ok.condition.comparator === "GTE" && ok.condition.direction === "ABOVE" && ok.condition.level === "105000" &&
+      ok.condition.windowSec === 7 * 86_400 - 30 && ok.condition.seedUsd === "1000" && ok.condition.stance === "LONG" &&
+      ok.condition.headline === "BTC above $105,000 by Dec 18, 2026, 10:00 UTC" &&
+      short.ok && short.condition.comparator === "LTE" && short.condition.headline === "BTC below $105,000 by Dec 18, 2026, 10:00 UTC" &&
+      directionForStance("LONG") === "ABOVE" && directionForStance("SHORT") === "BELOW"
+  );
+  check(
+    "the seed: an amount the author chooses, at least $100, the $1,000 example, dollars and cents, a slip guard at the top; the market opens at 50/50",
+    THESIS_SEED_MIN_USD === 100 && THESIS_SEED_SUGGESTED_USD === 1_000 && THESIS_SEED_MAX_USD === 1_000_000 && THESIS_MARKET_OPENING_YES === 0.5 &&
+      seedProblem("100") === null && seedProblem("1000.5") === null && seedProblem("99.99") === "SEED_TOO_SMALL" &&
+      seedProblem("100.001") === "SEED_TOO_PRECISE" && seedProblem("1000001") === "SEED_TOO_LARGE" && seedProblem(null) === "SEED_FORMAT" &&
+      code(run({ seedUsd: "50" })) === "SEED_TOO_SMALL" && code(run({ seedUsd: "" })) === "SEED_FORMAT"
   );
   check(
     "each way a condition can fail answers its own code",
     code(run({}, null, thesisMarketSource({ assetClass: "NFT", key: "col_1", chain: "solana", ticker: "VKEYS" }))) === "NO_PRICE_SOURCE" &&
       code(run({ source: { category: "MAJOR", ref: MAJOR_PYTH_FEEDS.SOL } })) === "PRICE_SOURCE_MISMATCH" &&
       code(run({ source: { category: "STOCK", ref: MAJOR_PYTH_FEEDS.BTC } })) === "PRICE_SOURCE_MISMATCH" &&
-      code(run({ direction: "SIDEWAYS" as never })) === "DIRECTION_REQUIRED" &&
-      code(run({ levelUsd: "about 100k" })) === "LEVEL_FORMAT" &&
-      code(run({ levelUsd: "0" })) === "LEVEL_NOT_POSITIVE" &&
-      code(run({ levelUsd: "105000.1234567" })) === "LEVEL_TOO_PRECISE" &&
-      code(run({ levelUsd: "100000001" })) === "LEVEL_TOO_LARGE" &&
+      code(run({}, 95_000, btc, "SIDEWAYS" as never)) === "SIDE_REQUIRED" &&
+      code(run({ exitUsd: "about 100k" })) === "LEVEL_FORMAT" &&
+      code(run({ exitUsd: "0" })) === "LEVEL_NOT_POSITIVE" &&
+      code(run({ exitUsd: "105000.1234567" })) === "LEVEL_TOO_PRECISE" &&
+      code(run({ exitUsd: "100000001" })) === "LEVEL_TOO_LARGE" &&
       code(run({}, 1)) === "LEVEL_FAR_FROM_PRICE" &&
       code(run({ expiry: { at: new Date(now + 60_000).toISOString() } })) === "DEADLINE_TOO_SOON" &&
       code(run({ expiry: { at: new Date(now + 31 * 86_400_000).toISOString() } })) === "DEADLINE_TOO_FAR" &&
       code(run({ expiry: { at: "next week" } })) === "DEADLINE_REQUIRED"
   );
   const grain = checkExitCondition({
-    input: input({ levelUsd: "0.000005612345", source: { category: "SIGMA", ref: "solana:GrainMint1111111111111111111111111111111" } }),
+    input: input({ exitUsd: "0.000005612345", source: { category: "SIGMA", ref: "solana:GrainMint1111111111111111111111111111111" } }),
+    stance: "SHORT",
     source: sol,
     nowMs: now,
     priceUsd: 0.0000056,
   });
-  check("a Sigma token's level keeps its twelve decimals", grain.ok && grain.condition.level === "0.000005612345" && grain.condition.source.category === "SIGMA");
+  check("a Sigma token's exit price keeps its twelve decimals", grain.ok && grain.condition.level === "0.000005612345" && grain.condition.source.category === "SIGMA");
+  check(
+    "the side's words: Long / Short with leverage, Bullish / Bearish without",
+    stanceWord("LONG", true) === "Long" && stanceWord("SHORT", true) === "Short" && stanceWord("LONG", false) === "Bullish" && stanceWord("SHORT", false) === "Bearish"
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -562,15 +634,16 @@ section("§L  The market row, and its SQL (additive only)");
       !/CASCADE/i.test(sql)
   );
   check(
-    "four nullable ADD COLUMNs on PredictionMarket, every one IF NOT EXISTS",
-    (sql.match(/ADD COLUMN/g) ?? []).length === 4 &&
-      (sql.match(/ADD COLUMN IF NOT EXISTS/g) ?? []).length === 4 &&
+    "five nullable ADD COLUMNs on PredictionMarket, every one IF NOT EXISTS",
+    (sql.match(/ADD COLUMN/g) ?? []).length === 5 &&
+      (sql.match(/ADD COLUMN IF NOT EXISTS/g) ?? []).length === 5 &&
       !/NOT NULL/i.test(sql) &&
       /ALTER TABLE "PredictionMarket"/.test(sql) &&
       /"thesisId" TEXT,/.test(sql) &&
       /"priceSource" TEXT,/.test(sql) &&
       /"priceSourceRef" TEXT,/.test(sql) &&
-      /"exitLevelUsd" DECIMAL\(20,12\);/.test(sql)
+      /"exitLevelUsd" DECIMAL\(20,12\),/.test(sql) &&
+      /"authorSeedUsdc" DECIMAL\(20,6\);/.test(sql)
   );
   check(
     "one market per thesis (a unique index, IF NOT EXISTS) and a guarded link to the thesis that never deletes a market (ON DELETE SET NULL)",
@@ -581,7 +654,8 @@ section("§L  The market row, and its SQL (additive only)");
   );
   check(
     "the Prisma model change is written out in the file, for when schema.prisma takes it",
-    /thesisId\s+String\?\s+@unique/.test(file) && /exitLevelUsd\s+Decimal\?\s+@db\.Decimal\(20, 12\)/.test(file) && /market PredictionMarket\? @relation\("CalloutMarket"\)/.test(file)
+    /thesisId\s+String\?\s+@unique/.test(file) && /exitLevelUsd\s+Decimal\?\s+@db\.Decimal\(20, 12\)/.test(file) &&
+      /authorSeedUsdc\s+Decimal\?\s+@db\.Decimal\(20, 6\)/.test(file) && /market PredictionMarket\? @relation\("CalloutMarket"\)/.test(file)
   );
   const w = read("src/lib/thesis/market.ts");
   check(
@@ -604,12 +678,15 @@ section("§L  The market row, and its SQL (additive only)");
       /const THRESHOLD_DECIMALS = 6;/.test(w)
   );
   check(
-    "…and in the four new ones, by one raw UPDATE inside the same transaction",
+    "…and in the five new ones, by one raw UPDATE inside the same transaction; the market opens at 50/50",
     /tx\.\$executeRaw`UPDATE "PredictionMarket"/.test(w) &&
       /"thesisId" = \$\{args\.thesisId\}/.test(w) &&
       /"priceSource" = \$\{c\.source\.category\}/.test(w) &&
       /"priceSourceRef" = \$\{c\.source\.ref\}/.test(w) &&
-      /"exitLevelUsd" = \$\{c\.level\}::numeric/.test(w)
+      /"exitLevelUsd" = \$\{c\.level\}::numeric,/.test(w) &&
+      /"authorSeedUsdc" = \$\{c\.seedUsd\}::numeric/.test(w) &&
+      /currentPrice: new Prisma\.Decimal\(THESIS_MARKET_OPENING_YES\)/.test(w) &&
+      /currentPrice: new Prisma\.Decimal\(1 - THESIS_MARKET_OPENING_YES\)/.test(w)
   );
   check(
     "nothing can trade it before its escrow: the thesis boards read engine AMM, the site-wide feed and the paper resolve cron skip a tokenMint, the paper bet refuses PARIMUTUEL",
@@ -618,6 +695,96 @@ section("§L  The market row, and its SQL (additive only)");
       /where: \{ status: "OPEN", tokenMint: null, \.\.\.stillOpen\(new Date\(\)\) \}/.test(read("src/lib/predictions/getOpenMarkets.ts")) &&
       /tokenMint: null,/.test(read("src/app/api/predictions/cron/resolve/route.ts")) &&
       /if \(market\.escrowAddress !== null \|\| market\.engine === "PARIMUTUEL"\)/.test(read("src/lib/prediction-markets/paperBet.ts"))
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§M  The post-trade prompt (founder 2026-12-11): one entry point, routed by source");
+{
+  const perp = sanitizeTradePrefill({
+    source: "perp",
+    asset: { assetClass: "PERP", key: "BTC" },
+    entryUsd: 95_000,
+    sizeUsd: 1_250,
+    side: "LONG",
+    leverage: 3,
+    takeProfitUsd: 105_000,
+    stopLossUsd: 90_000,
+    trade: { venue: "hl-testnet", oid: 7 },
+  });
+  const slOnly = sanitizeTradePrefill({
+    source: "perp",
+    asset: { assetClass: "PERP", key: "SOL" },
+    side: "SHORT",
+    stopLossUsd: 210,
+    trade: { venue: "hl-testnet", oid: 8 },
+  });
+  check(
+    "a perp prefill keeps its side, leverage, take-profit and stop-loss; the exit price is the take-profit, else the stop-loss",
+    perp?.source === "perp" && perp.side === "LONG" && perp.leverage === 3 && exitFromPrefill(perp) === 105_000 &&
+      slOnly != null && exitFromPrefill(slOnly) === 210
+  );
+  check(
+    "routed by source, never guessed from the asset: each source takes one asset class and one trade reference, anything else is dropped",
+    sanitizeTradePrefill({ source: "spot", asset: { assetClass: "MEME", key: "Mint1" }, trade: { chain: "solana", signature: "Sig1" } })?.source === "spot" &&
+      sanitizeTradePrefill({ source: "stock", asset: { assetClass: "STOCK", key: "solana:Xs1" }, trade: { intentId: "int_1" } })?.source === "stock" &&
+      sanitizeTradePrefill({ source: "spot", asset: { assetClass: "PERP", key: "BTC" }, trade: { chain: "solana", signature: "Sig1" } }) === null &&
+      sanitizeTradePrefill({ source: "perp", asset: { assetClass: "PERP", key: "BTC" }, trade: { venue: "hl-testnet", oid: 7 } }) === null &&
+      sanitizeTradePrefill({ source: "stock", asset: { assetClass: "STOCK", key: "solana:Xs1" }, trade: { chain: "solana", signature: "S" } }) === null &&
+      sanitizeTradePrefill({ source: "nft", asset: { assetClass: "NFT", key: "c" }, trade: {} }) === null &&
+      THESIS_PROMPT_EVENT === "sigma:thesis-prompt"
+  );
+  const host = read("src/components/thesis/ThesisPromptHost.tsx");
+  check(
+    "the prompt: one host owns the event, a phone gets it at the top and a desktop in the corner, it fades after about six seconds unless held, a click opens Create Thesis pre-filled",
+    /const PROMPT_MS = 6_000;/.test(host) &&
+      /window\.addEventListener\(THESIS_PROMPT_EVENT, onPrompt\)/.test(host) &&
+      /sanitizeTradePrefill\(/.test(host) &&
+      /fixed inset-x-3 top-3 z-\[305\]/.test(host) &&
+      /sm:right-4 sm:top-\[72px\]/.test(host) &&
+      /if \(!held\.current\) dismiss\(\);/.test(host) &&
+      /<CreateThesisModal fill=\{null\} prefill=\{modal\.prefill\} onClose=/.test(host) &&
+      /createPortal\(/.test(host)
+  );
+  check(
+    "a spot or stock prompt shows the server's own figures (GET /api/theses/trade), asked again while pending; a trade that is not the user's is dropped",
+    /\/api\/theses\/trade\?\$\{qs\}/.test(host) && /if \(res\.status === 401 \|\| res\.status === 404\) return \{ kind: "gone" \};/.test(host) && /if \(!r\.pending\) return;/.test(host)
+  );
+  check(
+    "mounted once, inside the shell's providers (the rail), never in a file another branch owns",
+    /<ThesisPromptHost \/>/.test(read("src/components/nav/LeftSidebar.tsx")) &&
+      !/ThesisPromptHost/.test(read("src/components/nav/AppShell.tsx") + read("src/app/(app)/layout.tsx") + read("src/components/thesis/ThesisComposeContext.tsx"))
+  );
+  const trade = read("src/lib/solana/useTokenTrade.ts");
+  check(
+    "every meme and DEX buy offers it once filled, by its signature only; a presale contribution offers none",
+    /if \(opts\?\.minTokensOut !== undefined \|\| !res\.signature\) return;/.test(trade) &&
+      /source: "spot",/.test(trade) &&
+      /trade: \{ chain: "solana", signature: res\.signature \}/.test(trade) &&
+      (trade.match(/promptBuy\((swapped|bought)\);/g) ?? []).length === 2 &&
+      !/entryUsd|sizeUsd/.test(trade)
+  );
+  const stock = read("src/lib/stocks/useStockBuy.ts");
+  check(
+    "every stock buy offers it once filled, by its intent only, on the trigger's fill and on a late one",
+    /source: "stock",/.test(stock) &&
+      /trade: \{ intentId \}/.test(stock) &&
+      /if \(final\?\.phase === "filled"\) \{\s*announceFill\(\);\s*promptStockThesis\(stock, intentId, amountUsd\);/.test(stock) &&
+      (stock.match(/watchLate\(intentId, stock\.symbol, opts\?\.onLate, \(\) => promptStockThesis\(stock, intentId, amountUsd\)\);/g) ?? []).length === 2 &&
+      /if \(late\.phase === "filled"\) onFilled\?\.\(\);/.test(stock)
+  );
+  const te = read("src/lib/thesis/tradeEntry.ts");
+  const tr = read("src/app/api/theses/trade/route.ts");
+  check(
+    "the server's read: the user's own indexed buy by signature and wallets, the user's own intent by id, never a client figure",
+    /import "server-only"/.test(raw("src/lib/thesis/tradeEntry.ts")) &&
+      /where: \{ txHash: signature, mint, side: "BUY", traderAddress: \{ in: wallets \} \}/.test(te) &&
+      /where: \{ txSig: signature, mint, solToToken: true, traderAddress: \{ in: wallets \} \}/.test(te) &&
+      /where: \{ id: intentId, userId \}/.test(te) &&
+      /const LAUNCH_TOKEN_DECIMALS = 6; \/\/ mirrors sigma-launchpad::TOKEN_DECIMALS/.test(raw("src/lib/thesis/tradeEntry.ts")) &&
+      /await requireUser\(\)/.test(tr) &&
+      /readSpotBuy\(user\.id, mint, signature\)/.test(tr) &&
+      !/req\.json\(/.test(tr)
   );
 }
 

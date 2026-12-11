@@ -10,9 +10,18 @@
 // draw the market section) and by POST /api/theses (to refuse a market that
 // breaks one). Pure: no server import, no React, no network.
 //
+// THE MARKET (founder, later the same day): the author picks a side
+// deliberately, and the side IS the direction ("Bullish or long means above
+// the exit price; bearish or short means below"). The entry price comes from
+// the trade that opened the flow; the exit price is the author's choice and
+// the resolution target. The author's seed (an amount they choose, at least
+// $100) is the opening YES liquidity, and the market opens at 50/50. So the
+// market's YES is the author's thesis: the price at the deadline is at or
+// past the exit price on the author's side.
+//
 // WHAT THE ORACLE READS. A market settles on the USD price of its asset at its
-// deadline, compared with its level: at or above it (ABOVE, stored GTE), or at
-// or below it (BELOW, stored LTE). Where that price comes from depends on the
+// deadline, compared with its exit price (the level): at or above it (ABOVE,
+// stored GTE), or at or below it (BELOW, stored LTE). Where that price comes from depends on the
 // asset, by IDENTITY, never by ticker (the scheme of the thesis price layer,
 // src/lib/thesis/oracle on the local branch claude/thesis-oracle):
 //
@@ -33,7 +42,7 @@
 // one of the two should import the other's tables; the thesis gate pins these
 // rows until then.
 
-import type { ThesisAssetClass } from "./types";
+import type { ThesisAssetClass, ThesisStance } from "./types";
 
 export type ThesisMarketCategory = "MAJOR" | "SIGMA" | "STOCK";
 export type ThesisMarketDirection = "ABOVE" | "BELOW";
@@ -298,14 +307,74 @@ export function thesisMarketHeadline(c: {
   return `${c.label} ${c.direction === "ABOVE" ? "above" : "below"} ${fmtLevelUsd(c.level)} by ${fmtDeadlineUtc(c.deadlineMs)}`;
 }
 
+/* ── The side, the seed and the opening odds (founder, 2026-12-11) ────── */
+
+/**
+ * The author's side IS the market's direction: "Bullish or long means above
+ * the exit price; bearish or short means below." There is no separate above /
+ * below choice, so the two can never disagree. The author's side is the
+ * market's YES.
+ */
+export function directionForStance(stance: ThesisStance): ThesisMarketDirection {
+  return stance === "LONG" ? "ABOVE" : "BELOW";
+}
+
+/**
+ * The author's seed, in USD (the display; the escrow holds USDC): an amount
+ * the author chooses, at least THESIS_SEED_MIN_USD ("Approve the
+ * hundred-dollar author seed"), with THESIS_SEED_SUGGESTED_USD the example
+ * the field shows ("seeded with their chosen amount like a thousand
+ * dollars"). It is the market's opening YES liquidity: the market opens at
+ * THESIS_MARKET_OPENING_YES and other traders buy NO against it. The deposit,
+ * and how the escrow prices shares against it, belong to the escrow.
+ */
+export const THESIS_SEED_MIN_USD = 100;
+export const THESIS_SEED_SUGGESTED_USD = 1_000;
+/** A slip guard, not a policy: a seed above this is refused as a typo. */
+export const THESIS_SEED_MAX_USD = 1_000_000;
+/** Dollars and cents. */
+export const SEED_DECIMALS = 2;
+/** The YES price a market opens at: fifty-fifty. */
+export const THESIS_MARKET_OPENING_YES = 0.5;
+
+export type SeedProblem = "SEED_FORMAT" | "SEED_TOO_SMALL" | "SEED_TOO_LARGE" | "SEED_TOO_PRECISE";
+
+/** Why a normalized seed cannot open a market, or null. */
+export function seedProblem(seed: string | null): SeedProblem | null {
+  if (seed == null || !/^\d+(\.\d+)?$/.test(seed)) return "SEED_FORMAT";
+  if ((seed.split(".")[1]?.length ?? 0) > SEED_DECIMALS) return "SEED_TOO_PRECISE";
+  const n = Number(seed);
+  if (!Number.isFinite(n) || n < THESIS_SEED_MIN_USD) return "SEED_TOO_SMALL";
+  if (n > THESIS_SEED_MAX_USD) return "SEED_TOO_LARGE";
+  return null;
+}
+
+/** "$100", "$1,000", "$1,000,000": a whole-dollar config figure in copy. */
+const dollars = (n: number) => `$${n.toLocaleString("en-US")}`;
+
+export function seedProblemCopy(p: SeedProblem): string {
+  switch (p) {
+    case "SEED_FORMAT":
+    case "SEED_TOO_SMALL":
+      return `The seed is at least ${dollars(THESIS_SEED_MIN_USD)}.`;
+    case "SEED_TOO_LARGE":
+      return `The seed can be at most ${dollars(THESIS_SEED_MAX_USD)}.`;
+    case "SEED_TOO_PRECISE":
+      return "The seed is in dollars and cents.";
+  }
+}
+
 /* ── The whole check, as the server runs it ───────────────────────────── */
 
-/** What POST /api/theses is sent for a market. The asset is the thesis's own. */
+/** What POST /api/theses is sent for a market. The asset and the side are
+ *  the thesis's own (its `asset` and its `stance`). */
 export interface ThesisMarketInput {
-  direction: ThesisMarketDirection;
-  /** The level in USD as a decimal string, so it is stored exactly as typed. */
-  levelUsd: string;
+  /** The exit price in USD, the resolution target, as a decimal string so
+   *  it is stored exactly as typed. */
+  exitUsd: string;
   expiry: ThesisExpiry;
+  /** The author's seed in USD, a decimal string (dollars and cents). */
+  seedUsd: string;
   /** The source the modal showed. The server derives its own and refuses a
    *  market whose two differ, so what was shown is what settles. */
   source: { category: ThesisMarketCategory; ref: string };
@@ -314,12 +383,17 @@ export interface ThesisMarketInput {
 /** A condition that passed every check: what the market row stores. */
 export interface ThesisExitCondition {
   source: ThesisMarketSource;
+  /** The author's side; the market's YES. */
+  stance: ThesisStance;
   direction: ThesisMarketDirection;
   comparator: "GTE" | "LTE";
-  /** Normalized decimal string, at most LEVEL_DECIMALS[category] decimals. */
+  /** The exit price: a normalized decimal string, at most
+   *  LEVEL_DECIMALS[category] decimals. */
   level: string;
   deadlineMs: number;
   windowSec: number;
+  /** The author's seed in USD, normalized (dollars and cents). */
+  seedUsd: string;
   headline: string;
 }
 
@@ -343,18 +417,18 @@ function daysLabel(sec: number): string {
   return `${d} ${d === 1 ? "day" : "days"}`;
 }
 
-/** The detail each level problem answers with (the modal toasts it). */
+/** The detail each exit-price problem answers with (the modal toasts it). */
 export function levelProblemCopy(p: LevelProblem | "LEVEL_FAR_FROM_PRICE", category: ThesisMarketCategory): string {
   switch (p) {
     case "LEVEL_FORMAT":
     case "LEVEL_NOT_POSITIVE":
-      return "The level must be a price above $0.";
+      return "The exit price must be above $0.";
     case "LEVEL_TOO_LARGE":
-      return "The level can be at most $99,999,999.";
+      return "The exit price can be at most $99,999,999.";
     case "LEVEL_TOO_PRECISE":
-      return `This level takes at most ${LEVEL_DECIMALS[category]} decimals.`;
+      return `This exit price takes at most ${LEVEL_DECIMALS[category]} decimals.`;
     case "LEVEL_FAR_FROM_PRICE":
-      return "That level is too far from the current price.";
+      return "That exit price is too far from the current price.";
   }
 }
 
@@ -363,18 +437,20 @@ export function windowProblemCopy(p: WindowProblem, category: ThesisMarketCatego
 }
 
 /**
- * Every check a market's condition must pass, in order: the asset has a
- * price source (and it is the one the modal showed), above or below is set,
- * the level is a positive price inside its bounds, the deadline is inside the
- * category's window. `priceUsd` is the server's own current price, or null.
+ * Every check a market must pass, in order: the asset has a price source (and
+ * it is the one the modal showed), the side is set, the exit price is a
+ * positive price inside its bounds, the deadline is inside the category's
+ * window, the seed is at least the minimum. The side is the thesis's own
+ * stance. `priceUsd` is the server's own current price, or null.
  */
 export function checkExitCondition(args: {
   input: ThesisMarketInput;
+  stance: ThesisStance;
   source: ThesisMarketSourceResult;
   nowMs: number;
   priceUsd: number | null;
 }): ExitConditionResult {
-  const { input, nowMs } = args;
+  const { input, nowMs, stance } = args;
   if (!args.source.ok) {
     return {
       ok: false,
@@ -390,10 +466,10 @@ export function checkExitCondition(args: {
       detail: "This market's price source has changed. Close Create Thesis and try again.",
     };
   }
-  if (input.direction !== "ABOVE" && input.direction !== "BELOW") {
-    return { ok: false, code: "DIRECTION_REQUIRED", detail: "Pick Above or Below." };
+  if (stance !== "LONG" && stance !== "SHORT") {
+    return { ok: false, code: "SIDE_REQUIRED", detail: "Pick your side." };
   }
-  const level = normalizeLevel(typeof input.levelUsd === "string" ? input.levelUsd : "");
+  const level = normalizeLevel(typeof input.exitUsd === "string" ? input.exitUsd : "");
   const lp = levelProblem(level, source.category);
   if (lp || level == null) {
     return { ok: false, code: lp ?? "LEVEL_FORMAT", detail: levelProblemCopy(lp ?? "LEVEL_FORMAT", source.category) };
@@ -404,16 +480,22 @@ export function checkExitCondition(args: {
   if (deadlineMs == null) return { ok: false, code: "DEADLINE_REQUIRED", detail: "Pick when the market ends." };
   const wp = windowProblem(deadlineMs, nowMs, source.category);
   if (wp) return { ok: false, code: wp, detail: windowProblemCopy(wp, source.category) };
+  const seed = normalizeLevel(typeof input.seedUsd === "string" ? input.seedUsd : "");
+  const sp = seedProblem(seed);
+  if (sp || seed == null) return { ok: false, code: sp ?? "SEED_FORMAT", detail: seedProblemCopy(sp ?? "SEED_FORMAT") };
+  const direction = directionForStance(stance);
   return {
     ok: true,
     condition: {
       source,
-      direction: input.direction,
-      comparator: input.direction === "ABOVE" ? "GTE" : "LTE",
+      stance,
+      direction,
+      comparator: direction === "ABOVE" ? "GTE" : "LTE",
       level,
       deadlineMs,
       windowSec: Math.round((deadlineMs - nowMs) / 1000),
-      headline: thesisMarketHeadline({ label: source.label, direction: input.direction, level, deadlineMs }),
+      seedUsd: seed,
+      headline: thesisMarketHeadline({ label: source.label, direction, level, deadlineMs }),
     },
   };
 }
