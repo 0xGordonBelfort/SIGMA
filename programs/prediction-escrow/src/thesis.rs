@@ -839,16 +839,21 @@ pub fn run_place_order<'info>(
 }
 
 /// R8: the owner cancels a resting order. A buy's lock is paid back now; a
-/// sell's shares come back to the position.
+/// sell's shares come back to the position. R8's refusals come first, for
+/// every key: the position is read only once the book has taken the cancel.
 pub fn run_cancel_order(ctx: Context<CancelOrder>, id: u64) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let before_close = now < ctx.accounts.market.closes_at;
     let m = ctx.accounts.market.engine();
     let owner = ctx.accounts.owner.key();
     let r = with_book(&ctx.accounts.book, |b| eng(book::cancel(&m, b, owner, id, before_close)))?;
-    let mut p = ctx.accounts.position.engine();
+    // Only the order's owner gets here, and its position exists.
+    let ai = ctx.accounts.position.to_account_info();
+    let mut pos = load_position(&ai, &ctx.accounts.market.key(), &owner)?;
+    let mut p = pos.engine();
     let pay = eng(p.cancelled(&r))?;
-    ctx.accounts.position.store(&p);
+    pos.store(&p);
+    save_position(&ai, &pos)?;
     push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.owner_token, &ctx.accounts.market, pay)?;
     emit!(OrderEnded {
         market: ctx.accounts.market.key(),
@@ -1142,8 +1147,12 @@ pub struct CancelOrder<'info> {
     pub book: AccountLoader<'info, ThesisBook>,
     #[account(mut, seeds = [THESIS_VAULT_SEED, market.key().as_ref()], bump = market.vault_bump)]
     pub vault: Box<Account<'info, TokenAccount>>,
-    #[account(mut, seeds = [THESIS_POSITION_SEED, market.key().as_ref(), owner.key().as_ref()], bump = position.bump)]
-    pub position: Box<Account<'info, ThesisPosition>>,
+    /// CHECK: the owner's position, read in the handler only once the book has
+    /// taken the cancel, so R8's refusals come first for every key, one with no
+    /// position included. An order's owner always has one: create and
+    /// place_order make it, and nothing closes it.
+    #[account(mut, seeds = [THESIS_POSITION_SEED, market.key().as_ref(), owner.key().as_ref()], bump)]
+    pub position: UncheckedAccount<'info>,
     pub owner: Signer<'info>,
     #[account(
         mut,
