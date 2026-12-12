@@ -324,6 +324,22 @@ struct Tally {
     full_exits: u64,
     full_exits_under_min: u64,
     halts: u64,
+    // The second build round (2026-12-12).
+    /// A sell of exactly the key's free balance of a side, under min_trade,
+    /// refused BelowMinimum because a sell of that side of the key's rests
+    /// (R3.6, tightened).
+    exits_refused_resting: u64,
+    /// A sell under min_trade of less than the key's free balance of that
+    /// side: BelowMinimum.
+    partials_refused: u64,
+    /// A step after the halt that set any_transfer on a market still in
+    /// refund mode: its void switches to 50/50 ("No, keep exits").
+    halt_switches: u64,
+    /// An accepted placement or cancel that opened a new R12 window over an
+    /// earlier one: at the action's own t, never on a grid.
+    window_restarts: u64,
+    /// Steps other than the create and the close at t > 0.
+    clocked_steps: u64,
 }
 
 struct Scenario<'t> {
@@ -488,13 +504,34 @@ impl<'t> Scenario<'t> {
             ("target", s(target)),
         ];
         let (mut id, mut fills, mut pulled, mut paid, mut rested, mut lock, mut outcome, mut ended) = (0, vec![], 0, 0, 0, 0, "", vec![]);
+        if opname != "close" && self.sim.now > 0 {
+            self.tally.clocked_steps += 1;
+        }
         let result = match &res {
             Err(e) => {
                 assert!(self.sim == before, "{}: {e:?} changed the market", self.name);
                 *self.tally.refusals.entry(err_name(*e)).or_default() += 1;
+                if let (Some(o), Some(k), BookError::BelowMinimum) = (o, k, e) {
+                    let free = before.pos[k].shares(o.kind.is_yes());
+                    if !o.kind.is_buy() && o.qty == free {
+                        // R3.6, tightened: the whole free balance is a part
+                        // of the side while a sell of that side rests.
+                        assert!(before.rests(k, o.kind), "{}: a whole free balance refused with no sell of its side resting", self.name);
+                        self.tally.exits_refused_resting += 1;
+                    } else if !o.kind.is_buy() && o.qty < free {
+                        self.tally.partials_refused += 1;
+                    }
+                }
                 err_name(*e)
             }
             Ok(done) => {
+                if before.m.halted && !before.m.any_transfer && self.sim.m.any_transfer {
+                    self.tally.halt_switches += 1;
+                }
+                if let (Some(k), Done::Placed(_) | Done::Cancelled(..)) = (k, done) {
+                    let (was, now) = (before.pos[k].window, self.sim.pos[k].window);
+                    self.tally.window_restarts += u64::from(was.count > 0 && now.start != was.start);
+                }
                 match done {
                     Done::Placed(p) => {
                         id = p.id;
@@ -960,6 +997,9 @@ fn generate() -> String {
         "random coverage: creators {}, seed cancels {}→{}, seed evictions {}→{}, author/creator NO orders {}→{}",
         t.creators_not_author, before.0, t.seed_cancels, before.1, t.seed_evictions, before.2, t.party_no_orders
     );
+    // The second build round (2026-12-12): its hand-written cases, after the
+    // first 200 random scenarios, so that none of them moves.
+    scenarios.extend(second_round(&mut t));
     let defaults = Cfg::DEFAULT;
     let count = |xs: &[u64], names: &[&str]| J::O(names.iter().zip(xs).map(|(n, x)| (leak(n), s(x))).collect());
     let doc = J::O(vec![
@@ -968,13 +1008,13 @@ fn generate() -> String {
             J::O(vec![
                 ("generated_by", s("programs/prediction-escrow/src/book_vectors.rs, from book.rs (the Solana escrow's engine)")),
                 ("regenerate", s("THESIS_BOOK_VECTORS=write cargo test -p prediction-escrow --lib book_vectors")),
-                ("spec", s("THESIS-BOOK-SPEC.md (2026-12-11, revised for the founder's second decision: sells on, the seed an ordinary order, no key carved out; and his third: rate limits, full exits, the feed halt, the void's rake): rules R1-R12, \"The feed halt\" and \"The shared file\"")),
+                ("spec", s("THESIS-BOOK-SPEC.md (2026-12-11, revised for the founder's second decision: sells on, the seed an ordinary order, no key carved out; his third: rate limits, full exits, the feed halt, the void's rake; and the second build round of 2026-12-12, after his fourth, \"No, keep exits\": a full exit is the whole balance of its side, and the file pins the halt's switch): rules R1-R12, \"The feed halt\" and \"The shared file\"")),
                 ("units", s("USDC base units, $1 = 1000000; share units, one share = 1000000, LOT = 10000. Every integer is a decimal string.")),
                 ("keys", s("Keys are names. \"author\" always; \"creator\" when someone else opens the market, otherwise the author is the creator.")),
                 ("errors", s("Refusals by name: TradingClosed, FeedHalted, PriceOutOfRange, BadQuantity, SellsClosed, BelowMinimum, NotEnoughShares, RateLimited (R3's order), SelfTrade, NotResting, NotOrderOwner (and RateLimited: R8's order), MarketNotOpen, NotCreator, MarketTraded, SeedOutOfRange. A refusal changes nothing, uses no order id and is not counted by R12. No key is treated differently: the author and the creator trade both sides, and the seed is an ordinary order.")),
-                ("time", s("Every step carries t, whole seconds since the market's creation; the replays set the chain's clock to creation + t before the step, and t never decreases. Every market closes at closes_at (a scenario term, 86400 in all of them): the replays create theirs so (OP: a deadline 25 hours after creation with the close an hour before it; Solana: window_secs 90000, whose close lead is one hour). Trading steps are before closes_at; the close step of a market still open runs at closes_at itself (its t), and the steps after it keep that t. A market cancelled by cancel_market closes at once, at its own t. R12's windows run on t. The scenarios that do not test R12 run with rate_max 1000, so it never binds, and all of them but feed_halt run every trading step at t 0.")),
+                ("time", s("Every step carries t, whole seconds since the market's creation; the replays set the chain's clock to creation + t before the step, and t never decreases. Every market closes at closes_at (a scenario term, 86400 in all of them): the replays create theirs so (OP: a deadline 25 hours after creation with the close an hour before it; Solana: window_secs 90000, whose close lead is one hour). Trading steps are before closes_at; the close step of a market still open runs at closes_at itself (its t), and the steps after it keep that t. A market cancelled by cancel_market closes at once, at its own t. R12's windows run on t. The scenarios that do not test R12 run with rate_max 1000, so it never binds, and all of them but those that halt the feed run every trading step at t 0.")),
                 ("close", s("The close step runs the R9 crank to the end: every bid first (best level first, oldest first at a level), then every ask the same way. A buy's lock becomes credit; a sell's shares go back to its owner.")),
-                ("halt", s("The halt step halts the scenario market's settlement feed from that step on (OP: disableFeed; Solana: the feed registry's flag). It is one-way. From it on every buy is FeedHalted; sells, full exits, cancels, resting orders, withdrawals, the close and every settlement go on.")),
+                ("halt", s("The halt step halts the scenario market's settlement feed from that step on (OP: disableFeed; Solana: the feed registry's flag). It is one-way. From it on every buy is FeedHalted; sells, full exits, cancels, resting orders, withdrawals, the close and every settlement go on. On a market still in refund mode, the first sale or MERGE after it sets any_transfer, so the void pays 50¢ a share (the founder, 2026-12-12: \"No, keep exits\").")),
                 (
                     "schema",
                     J::O(vec![
@@ -1006,6 +1046,11 @@ fn generate() -> String {
                         ("full_exits", s(t.full_exits)),
                         ("full_exits_under_min_trade", s(t.full_exits_under_min)),
                         ("halts", s(t.halts)),
+                        ("full_exits_refused_while_a_sell_rests", s(t.exits_refused_resting)),
+                        ("partial_sells_under_min_trade_refused", s(t.partials_refused)),
+                        ("halt_switches", s(t.halt_switches)),
+                        ("window_restarts", s(t.window_restarts)),
+                        ("steps_after_t0", s(t.clocked_steps)),
                     ]),
                 ),
             ]),
@@ -1431,6 +1476,279 @@ fn third(t: &mut Tally) -> Vec<J> {
     assert_eq!((p.fills.len(), p.fills[0].fill_type), (1, FillType::Merge));
     assert!(sc.sim.m.any_transfer);
     sc.op(Op::Close).unwrap();
+    assert_eq!(sc.sim.settle(Ending::Void).unwrap().rule, "half");
+    out.push(sc.finish());
+
+    out
+}
+
+/* ── the second build round (2026-12-12): the halt's switch, R3.6 tightened,
+   R12's window, three more check orders, and the random second set ── */
+
+/// A key's stored R12 window, as (start, count).
+fn window(sc: &Scenario, k: usize) -> (i64, u16) {
+    (sc.sim.pos[k].window.start, sc.sim.pos[k].window.count)
+}
+
+/// The cases the spec's "second round (2026-12-12)" list asks for: the halt's
+/// switch (the founder: "No, keep exits"), the tightened full exit, R12's
+/// window restarting from an action and not on a grid, and R3's order in
+/// three more places.
+fn second_round(t: &mut Tally) -> Vec<J> {
+    const K4: [&str; 4] = ["author", "t1", "t2", "t3"];
+    const K5: [&str; 5] = ["author", "t1", "t2", "t3", "t4"];
+    const K6: [&str; 6] = ["author", "t1", "t2", "t3", "t4", "t5"];
+    let raw = |kind, price, qty, tif| NewOrder { kind, price, qty, tif };
+    let lots = |kind, price, n: u64, tif| NewOrder { kind, price, qty: n * LOT, tif };
+    let mut out = Vec::new();
+
+    // ── The halt's switch: on a market still in refund mode, an exit after
+    // the halt is a two-party trade or a merge, and the void pays 50/50.
+
+    let mut sc = Scenario::new(t, "halt_switch_worked_example", "The halt's switch on the spec's worked example (the founder, 2026-12-12: \"No, keep exits\"). After T1-T5 as in the table no share has changed hands, so a void would refund: T2 -$14.00, T3 -$15.00, T4 -$16.75, T5 -$8.25. At t 30 the feed halts, and a buy is FeedHalted. At t 31 T1 sells $1 of YES, 2 shares at 50¢, into the seed, a bid resting from before the halt (NORMAL_YES at 50). That sets any_transfer, and the void pays 50¢ a share, as the spec prints: T2 +$6.00, T3 -$65.00, T4 +$48.25, T5 -$23.25.", ON, &K6, 0, 1_050 * D, 50);
+    sc.ok(1, order(BuyYes, 55, 400, Gtc));
+    sc.ok(2, order(BuyNo, 50, 600, Gtc));
+    sc.ok(3, order(BuyYes, 60, 500, Gtc));
+    sc.ok(4, order(BuyNo, 45, 1_000, Gtc));
+    sc.ok(5, order(BuyYes, 56, 300, Gtc));
+    assert_eq!(sc.sim.vault, 2_509_500_000, "the worked example's vault before the close");
+    let mut probe = sc.sim.clone();
+    probe.run(Op::Close).unwrap();
+    let refund = nets(&probe, Ending::Void);
+    assert_eq!([refund[2], refund[3], refund[4], refund[5]], cents([-1_400, -1_500, -1_675, -825]), "the worked example's void before the halt");
+    sc.at(30);
+    sc.op(Op::Halt).unwrap();
+    sc.refused(Op::Place(5, order(BuyYes, 60, 10, Gtc)), BookError::FeedHalted);
+    sc.at(31);
+    assert!(!sc.sim.m.any_transfer, "still in refund mode at the halt");
+    let p = sc.ok(1, order(SellYes, 50, 2, Gtc));
+    assert_eq!((p.fills[0].maker_id, p.fills[0].fill_type, p.fills[0].x, p.proceeds), (SEED_ID, FillType::NormalYes, 50, D));
+    assert!(sc.sim.m.any_transfer, "an exit after the halt switches the void");
+    sc.op(Op::Close).unwrap();
+    let half = nets(&sc.sim, Ending::Void);
+    assert_eq!([half[2], half[3], half[4], half[5]], cents([600, -6_500, 4_825, -2_325]), "the spec's printed switch (\"An honest exit does it\")");
+    assert_eq!(sc.sim.settle(Ending::Void).unwrap().rule, "half");
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "halt_switch_by_a_rested_no_bid", "The halt's switch, timed from two wallets (Risk 12). T1 buys 20 YES at 90¢ against T2's NO at 10¢ (MINT at x 90), and T3, which could be T2's second wallet, rests a $1 NO bid before the halt: 10 at 10¢, $1.05 with its fee. No share has changed hands, so a void would give T1 back the $18.00 its YES cost. At t 30 the feed halts, and a buy is FeedHalted. At t 31 T2 sells 10 NO into T3's bid (NORMAL_NO at x 90, $1.00). That sets any_transfer, and the void pays 50¢ a share: T1 gets $10.00 for its 20 YES.", ON, &K4, 0, 105 * D, 50);
+    sc.ok(1, order(BuyYes, 90, 20, Gtc));
+    let mint = sc.ok(2, order(BuyNo, 10, 20, Gtc));
+    assert_eq!((mint.fills[0].fill_type, mint.fills[0].x), (FillType::Mint, 90));
+    let bid = sc.ok(3, order(BuyNo, 10, 10, Gtc));
+    assert_eq!((bid.outcome, bid.pulled), (Outcome::Rest, 1_050_000));
+    let refund = sc.sim.settle(Ending::Void).unwrap();
+    assert_eq!((refund.rule, refund.payouts[1]), ("refund", 18 * D));
+    sc.at(30);
+    sc.op(Op::Halt).unwrap();
+    sc.refused(Op::Place(3, order(BuyNo, 10, 10, Gtc)), BookError::FeedHalted);
+    sc.at(31);
+    let p = sc.ok(2, order(SellNo, 10, 10, Gtc));
+    assert_eq!((p.fills[0].maker_id, p.fills[0].fill_type, p.fills[0].x, p.proceeds), (bid.id, FillType::NormalNo, 90, D));
+    assert!(sc.sim.m.any_transfer);
+    sc.op(Op::Close).unwrap();
+    let half = sc.sim.settle(Ending::Void).unwrap();
+    assert_eq!((half.rule, half.payouts[1], half.payouts[2], half.payouts[3]), ("half", 10 * D, 5 * D, 5 * D));
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "halt_switch_by_a_merge", "The halt's switch by a MERGE of two sells by two keys, which needs no buy and pays no new rake (Risk 12). T1 buys 20 YES at 90¢ against T2's NO at 10¢, and T3 buys 3 YES at 55¢ against T2's 45¢ NO bid (both MINTs): no share has changed hands. At t 30 the feed halts. At t 31 T3 rests its 3 YES at 55¢ and T2 sells 3 NO at 45¢ into them (MERGE at x 55): both accepted, no rake, any_transfer set, and the void pays 50¢ a share.", ON, &K4, 0, 105 * D, 50);
+    sc.ok(1, order(BuyYes, 90, 20, Gtc));
+    sc.ok(2, order(BuyNo, 10, 20, Gtc));
+    sc.ok(2, order(BuyNo, 45, 3, Gtc));
+    let p = sc.ok(3, order(BuyYes, 55, 3, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].x), (FillType::Mint, 55));
+    assert!(!sc.sim.m.any_transfer);
+    sc.at(30);
+    sc.op(Op::Halt).unwrap();
+    sc.at(31);
+    assert_eq!(sc.ok(3, order(SellYes, 55, 3, Gtc)).outcome, Outcome::Rest);
+    let legs = sc.sim.m.legs;
+    let p = sc.ok(2, order(SellNo, 45, 3, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].x, p.fills[0].maker_rake, p.fills[0].taker_rake), (FillType::Merge, 55, 0, 0));
+    assert!(sc.sim.m.any_transfer && sc.sim.m.legs == legs, "a merge switches the void and pays no rake");
+    sc.op(Op::Close).unwrap();
+    assert_eq!(sc.sim.settle(Ending::Void).unwrap().rule, "half");
+    out.push(sc.finish());
+
+    // ── R3.6, tightened: a full exit is the whole balance of that side, with
+    // no other sell of it resting.
+
+    let mut sc = Scenario::new(t, "full_exit_while_a_sell_rests", "R3.6 as tightened 2026-12-12: a sell under $1 of a key's whole free balance of a side is BelowMinimum while another sell of that side of its rests, and a full exit once that sell has ended. T1 and T2 MINT 4 at YES 60¢. T1 lists 2.5 YES at 70¢, and its free 1.5 at 30¢ ($0.45) are BelowMinimum. T1 cancels the listing: its whole 4 YES at 20¢ ($0.80) is then a full exit, which fills the seed at 50¢. T2 lists 2.5 NO at 40¢ ($1.00), and its free 1.5 at 40¢ ($0.60) are BelowMinimum, still after T3 fills 1.7 of the listing (NORMAL_NO); once T4 fills the rest, the same order is a full exit, and it rests.", ON, &K5, 0, 105 * D, 50);
+    sc.ok(1, order(BuyYes, 60, 4, Gtc));
+    sc.ok(2, order(BuyNo, 40, 4, Gtc));
+    let listed = sc.ok(1, lots(SellYes, 70, 250, Gtc));
+    assert_eq!(listed.outcome, Outcome::Rest);
+    sc.refused(Op::Place(1, lots(SellYes, 30, 150, Gtc)), BookError::BelowMinimum);
+    sc.op(Op::Cancel(1, listed.id)).unwrap();
+    let p = sc.ok(1, order(SellYes, 20, 4, Gtc));
+    assert_eq!((p.outcome, p.fills[0].maker_id, p.proceeds), (Outcome::Filled, SEED_ID, 2 * D));
+    let listed = sc.ok(2, lots(SellNo, 40, 250, Gtc));
+    assert_eq!(listed.outcome, Outcome::Rest);
+    let exit = lots(SellNo, 40, 150, Gtc);
+    sc.refused(Op::Place(2, exit), BookError::BelowMinimum);
+    let p = sc.ok(3, lots(BuyNo, 60, 170, Gtc));
+    assert_eq!((p.fills[0].maker_id, p.fills[0].fill_type, p.fills[0].maker_left), (listed.id, FillType::NormalNo, 80 * LOT));
+    sc.refused(Op::Place(2, exit), BookError::BelowMinimum);
+    let p = sc.ok(4, order(BuyNo, 50, 2, Gtc));
+    assert_eq!((p.fills[0].maker_id, p.fills[0].maker_left), (listed.id, 0));
+    assert_eq!(sc.ok(2, exit).outcome, Outcome::Rest);
+    assert_eq!(sc.sim.pos[2].no, 0);
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "full_exit_beside_other_orders", "R3.6 asks only about a sell of the same side: a full exit of YES goes through while the key's SELL_NO rests, one of NO while its SELL_YES rests, and the key's own buys on either side of the book do not matter. T1 holds 2 NO (from the seed) and 2.5 YES (from T2's NO bid) and lists 1.5 NO at 80¢: its whole YES at 30¢ ($0.75) is a full exit that fills the seed, and its free 0.5 NO at 60¢ is BelowMinimum beside its own SELL_NO. T3 holds 2 NO and 2.5 YES and lists 2 YES at 70¢: its whole NO at 48¢ ($0.96) is a full exit that rests. T1 buys 2.5 YES again and rests a NO bid (an ask at x 80) and a YES bid (x 10): its whole YES at 30¢ is a full exit, which merges with T3's exit and fills the seed. T4 rests a YES bid, and its whole 2.5 NO at 35¢ ($0.875) is a full exit that rests.", ON, &K5, 0, 105 * D, 50);
+    sc.ok(1, order(BuyNo, 50, 2, Gtc));
+    sc.ok(2, lots(BuyNo, 40, 250, Gtc));
+    sc.ok(1, lots(BuyYes, 60, 250, Gtc));
+    assert_eq!(sc.ok(1, lots(SellNo, 80, 150, Gtc)).outcome, Outcome::Rest);
+    let p = sc.ok(1, lots(SellYes, 30, 250, Gtc));
+    assert_eq!((p.outcome, p.fills[0].maker_id), (Outcome::Filled, SEED_ID));
+    sc.refused(Op::Place(1, lots(SellNo, 60, 50, Gtc)), BookError::BelowMinimum);
+    sc.ok(3, order(BuyNo, 50, 2, Gtc));
+    sc.ok(4, lots(BuyNo, 40, 250, Gtc));
+    sc.ok(3, lots(BuyYes, 60, 250, Gtc));
+    assert_eq!(sc.ok(3, order(SellYes, 70, 2, Gtc)).outcome, Outcome::Rest);
+    let p = sc.ok(3, order(SellNo, 48, 2, Gtc));
+    assert_eq!((p.outcome, sc.sim.pos[3].no), (Outcome::Rest, 0));
+    sc.ok(2, lots(BuyNo, 40, 250, Gtc));
+    sc.ok(1, lots(BuyYes, 60, 250, Gtc));
+    assert_eq!(sc.ok(1, order(BuyNo, 20, 5, Gtc)).outcome, Outcome::Rest);
+    assert_eq!(sc.ok(1, order(BuyYes, 10, 10, Gtc)).outcome, Outcome::Rest);
+    assert!(sc.sim.rests(1, BuyNo) && sc.sim.rests(1, BuyYes) && sc.sim.rests(1, SellNo) && !sc.sim.rests(1, SellYes));
+    let p = sc.ok(1, lots(SellYes, 30, 250, Gtc));
+    assert_eq!((p.outcome, p.fills[0].fill_type, p.fills[1].maker_id), (Outcome::Filled, FillType::Merge, SEED_ID));
+    assert_eq!(sc.ok(4, order(BuyYes, 10, 10, Gtc)).outcome, Outcome::Rest);
+    assert_eq!(sc.ok(4, lots(SellNo, 35, 250, Gtc)).outcome, Outcome::Rest);
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "full_exit_dust_cycle", "The dust cycle, closed (R3.6 as tightened 2026-12-12). T1 holds 2 NO (from the seed) and T2 2 YES (from T3's NO bid). Each lists all but one lot at 99¢ ($1.9701), then sells its last lot, at 60¢ GTC and at 1¢ IOC: that is its whole free balance but not the whole balance of the side, so each is BelowMinimum, and no key can stack sells under $1 by listing the rest first. T1 cancels its listing; its whole 2 NO at 46¢ ($0.92) is then one full exit, which rests, and a lot more is BelowMinimum.", ON, &K4, 0, 105 * D, 50);
+    sc.ok(1, order(BuyNo, 50, 2, Gtc));
+    sc.ok(3, order(BuyNo, 45, 3, Gtc));
+    sc.ok(2, order(BuyYes, 55, 2, Gtc));
+    let no = sc.ok(1, lots(SellNo, 99, 199, Gtc));
+    let yes = sc.ok(2, lots(SellYes, 99, 199, Gtc));
+    assert_eq!((no.outcome, yes.outcome, sc.sim.pos[1].no, sc.sim.pos[2].yes), (Outcome::Rest, Outcome::Rest, LOT, LOT));
+    for (price, tif) in [(60, Gtc), (1, Ioc)] {
+        sc.refused(Op::Place(1, raw(SellNo, price, LOT, tif)), BookError::BelowMinimum);
+        sc.refused(Op::Place(2, raw(SellYes, price, LOT, tif)), BookError::BelowMinimum);
+    }
+    sc.op(Op::Cancel(1, no.id)).unwrap();
+    let p = sc.ok(1, order(SellNo, 46, 2, Gtc));
+    assert_eq!((p.outcome, p.fills.len(), sc.sim.pos[1].no), (Outcome::Rest, 0, 0));
+    sc.refused(Op::Place(1, raw(SellNo, 46, LOT, Gtc)), BookError::BelowMinimum);
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "full_exit_resting_then_more_shares", "One sell under $1 per side (R3.6 as tightened 2026-12-12). T1 buys 1.5 YES at 70¢ from T2's NO bid and rests its whole YES at 60¢ ($0.90), a full exit. It buys 2 more YES at 55¢ from T3's NO bid: while the exit rests, a YES sell under $1 is BelowMinimum, all 2 at 45¢ ($0.90) or 1, and a sell of $1 or more (2 at 56¢) needs no exemption and rests. NO has its own: T1 buys 2 NO from the seed, and its whole NO at 48¢ ($0.96) rests as a full exit beside the YES one.", ON, &K4, 0, 105 * D, 50);
+    sc.ok(2, order(BuyNo, 30, 4, Gtc));
+    sc.ok(1, lots(BuyYes, 70, 150, Gtc));
+    let exit = sc.ok(1, lots(SellYes, 60, 150, Gtc));
+    assert_eq!((exit.outcome, sc.sim.pos[1].yes), (Outcome::Rest, 0));
+    sc.ok(3, order(BuyNo, 45, 3, Gtc));
+    sc.ok(1, order(BuyYes, 55, 2, Gtc));
+    assert_eq!(sc.sim.pos[1].yes, 2 * SH);
+    sc.refused(Op::Place(1, order(SellYes, 45, 2, Gtc)), BookError::BelowMinimum);
+    sc.refused(Op::Place(1, order(SellYes, 45, 1, Gtc)), BookError::BelowMinimum);
+    assert_eq!(sc.ok(1, order(SellYes, 56, 2, Gtc)).outcome, Outcome::Rest);
+    sc.ok(1, order(BuyNo, 50, 2, Gtc));
+    let p = sc.ok(1, order(SellNo, 48, 2, Gtc));
+    assert_eq!((p.outcome, sc.sim.pos[1].no), (Outcome::Rest, 0));
+    out.push(sc.finish());
+
+    // ── R12's window: it starts at a key's counted action, never on a grid.
+
+    let r = Cfg { rate_max: 3, rate_window: 10, ..Cfg::DEFAULT };
+    let mut sc = Scenario::new(t, "rate_window_restarts_at_the_next_action", "R12's window restarts at the key's next counted action, not on a clock grid: rate_max 3, rate_window 10. T1 acts at t 2, a window from 2 that runs out at 12, and next at t 15: the new window opens at 15, not at 12 and not at 10 or 20. Its actions at t 16 (a cancel) and 17 fill it, so at t 22 a placement and a cancel are RateLimited, where a window on a grid of 10 would have opened at 20. At t 25, exactly 15 + 10, a new window opens.", r, &K4, 0, 105 * D, 50);
+    sc.at(2);
+    let a = sc.ok(1, order(BuyYes, 40, 10, Gtc));
+    assert_eq!(window(&sc, 1), (2, 1));
+    sc.at(15);
+    let b = sc.ok(1, order(BuyYes, 41, 10, Gtc));
+    assert_eq!(window(&sc, 1), (15, 1));
+    sc.at(16);
+    sc.op(Op::Cancel(1, a.id)).unwrap();
+    sc.at(17);
+    sc.ok(1, order(BuyYes, 42, 10, Gtc));
+    assert_eq!(window(&sc, 1), (15, 3));
+    sc.at(22);
+    sc.refused(Op::Place(1, order(BuyYes, 43, 10, Gtc)), BookError::RateLimited);
+    sc.refused(Op::Cancel(1, b.id), BookError::RateLimited);
+    sc.at(25);
+    sc.ok(1, order(BuyYes, 43, 10, Gtc));
+    assert_eq!(window(&sc, 1), (25, 1));
+    out.push(sc.finish());
+
+    let r = Cfg { rate_max: 2, rate_window: 60, ..Cfg::DEFAULT };
+    let mut sc = Scenario::new(t, "rate_window_starts_at_the_first_action", "R12's window starts at the key's first counted action, not at 0: rate_max 2, rate_window 60. T1 acts at t 5 and t 6, so its window runs from 5 until 65: a placement at t 60 and a cancel at t 64 are RateLimited, where a window on a grid of 60 would have opened at 60. At t 65 its cancel is accepted, in a new window.", r, &K4, 0, 105 * D, 50);
+    sc.at(5);
+    sc.ok(1, order(BuyYes, 40, 10, Gtc));
+    sc.at(6);
+    let b = sc.ok(1, order(BuyYes, 41, 10, Gtc));
+    assert_eq!(window(&sc, 1), (5, 2));
+    sc.at(60);
+    sc.refused(Op::Place(1, order(BuyYes, 42, 10, Gtc)), BookError::RateLimited);
+    sc.at(64);
+    sc.refused(Op::Cancel(1, b.id), BookError::RateLimited);
+    sc.at(65);
+    sc.op(Op::Cancel(1, b.id)).unwrap();
+    assert_eq!(window(&sc, 1), (65, 1));
+    out.push(sc.finish());
+
+    let r = Cfg { rate_max: 2, rate_window: 10, ..Cfg::DEFAULT };
+    let mut sc = Scenario::new(t, "rate_window_refusals_at_its_end", "A refusal at exactly w + rate_window moves no window, SelfTrade included: rate_max 2, rate_window 10. T1's actions at t 3 and t 4 fill its window from 3. At t 13, when it has run out, T1's YES bid that would fill its own NO bid passes R12 and fails SelfTrade, and a BelowMinimum buy and a NotResting cancel fail before R12: none is counted, and the stored window stays (3, 2). The next window opens at T1's next accepted action, t 14, not 13: at t 23 its second action is accepted and its third is RateLimited, and at t 24 a new window opens.", r, &K4, 0, 105 * D, 50);
+    sc.at(3);
+    sc.ok(1, order(BuyNo, 45, 10, Gtc));
+    sc.at(4);
+    sc.ok(1, order(BuyYes, 40, 10, Gtc));
+    assert_eq!(window(&sc, 1), (3, 2));
+    sc.at(13);
+    sc.refused(Op::Place(1, order(BuyYes, 60, 10, Gtc)), BookError::SelfTrade);
+    sc.refused(Op::Place(1, order(BuyYes, 50, 1, Gtc)), BookError::BelowMinimum);
+    sc.refused(Op::Cancel(1, 99), BookError::NotResting);
+    assert_eq!(window(&sc, 1), (3, 2), "refusals move no window");
+    sc.at(14);
+    sc.ok(1, order(BuyYes, 41, 10, Gtc));
+    assert_eq!(window(&sc, 1), (14, 1));
+    sc.at(23);
+    sc.ok(1, order(BuyYes, 42, 10, Gtc));
+    sc.refused(Op::Place(1, order(BuyYes, 43, 10, Gtc)), BookError::RateLimited);
+    sc.at(24);
+    sc.ok(1, order(BuyYes, 43, 10, Gtc));
+    assert_eq!(window(&sc, 1), (24, 1));
+    out.push(sc.finish());
+
+    // ── R3's order, three more.
+
+    let r = Cfg { rate_max: 1, rate_window: 10, ..Cfg::DEFAULT };
+    let mut sc = Scenario::new(t, "rate_limited_before_self_trade", "R3's order: RateLimited (R3.8) comes before matching, so before SelfTrade. rate_max 1, rate_window 10. At t 1 T1 rests a NO bid at 45¢ (x 55), its one action. At t 2 its YES bid at 60¢, which would fill its own NO bid, is RateLimited. At t 11, in a new window, the same order passes R12 and fails SelfTrade, and T2's same order fills T1's bid (MINT).", r, &K4, 0, 105 * D, 50);
+    sc.at(1);
+    let own = sc.ok(1, order(BuyNo, 45, 10, Gtc));
+    sc.at(2);
+    sc.refused(Op::Place(1, order(BuyYes, 60, 10, Gtc)), BookError::RateLimited);
+    sc.at(11);
+    sc.refused(Op::Place(1, order(BuyYes, 60, 10, Gtc)), BookError::SelfTrade);
+    let p = sc.ok(2, order(BuyYes, 60, 10, Gtc));
+    assert_eq!((p.fills[0].maker_id, p.fills[0].fill_type), (own.id, FillType::Mint));
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "sells_closed_before_the_full_exit", "R3's order: SellsClosed (R3.5) comes before the full-exit exemption (R3.6). On a market created with sells off, T1 and T2 MINT 2.5 at YES 60¢. T1's whole YES at 30¢ ($0.75) and at 60¢ ($1.50, IOC), 1 YES of it at 30¢, and T2's whole NO at 30¢ ($0.75) are all SellsClosed: a sells-off market has no exit.", Cfg { sells: false, ..ON }, &K4, 0, 105 * D, 50);
+    sc.ok(1, lots(BuyYes, 60, 250, Gtc));
+    sc.ok(2, lots(BuyNo, 40, 250, Gtc));
+    assert_eq!((sc.sim.pos[1].yes, sc.sim.pos[2].no), (250 * LOT, 250 * LOT));
+    sc.refused(Op::Place(1, lots(SellYes, 30, 250, Gtc)), BookError::SellsClosed);
+    sc.refused(Op::Place(1, lots(SellYes, 60, 250, Ioc)), BookError::SellsClosed);
+    sc.refused(Op::Place(1, order(SellYes, 30, 1, Gtc)), BookError::SellsClosed);
+    sc.refused(Op::Place(2, lots(SellNo, 30, 250, Gtc)), BookError::SellsClosed);
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "feed_halted_before_below_minimum", "R3's order: FeedHalted (R3.2) comes before BelowMinimum (R3.6) for a buy. Before the halt, T1's buy of 1 YES at 50¢ ($0.50) is BelowMinimum. T1 and T2 MINT 2.5 at YES 60¢. At t 30 the feed halts: the same small buy, and T3's one-lot NO buy, are FeedHalted. Sells pass the halt and meet R3.6: T1's 1 YES at 30¢ ($0.30) is BelowMinimum, and its whole 2.5 YES at 30¢ ($0.75) is a full exit that fills the seed at 50¢, which switches the void to 50/50.", ON, &K4, 0, 105 * D, 50);
+    sc.refused(Op::Place(1, order(BuyYes, 50, 1, Gtc)), BookError::BelowMinimum);
+    sc.ok(1, lots(BuyYes, 60, 250, Gtc));
+    sc.ok(2, lots(BuyNo, 40, 250, Gtc));
+    sc.at(30);
+    sc.op(Op::Halt).unwrap();
+    sc.refused(Op::Place(1, order(BuyYes, 50, 1, Gtc)), BookError::FeedHalted);
+    sc.refused(Op::Place(3, raw(BuyNo, 50, LOT, Ioc)), BookError::FeedHalted);
+    sc.refused(Op::Place(1, order(SellYes, 30, 1, Gtc)), BookError::BelowMinimum);
+    let p = sc.ok(1, lots(SellYes, 30, 250, Gtc));
+    assert_eq!((p.outcome, p.fills[0].maker_id, p.fills[0].x), (Outcome::Filled, SEED_ID, 50));
     assert_eq!(sc.sim.settle(Ending::Void).unwrap().rule, "half");
     out.push(sc.finish());
 
