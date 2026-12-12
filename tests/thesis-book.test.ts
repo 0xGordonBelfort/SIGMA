@@ -15,13 +15,23 @@
  * author buys NO); SelfTrade; cancel and R8's refusals, for a key with no
  * position too; eviction crediting the victim, the seed included; the feed
  * halt (every buy FeedHalted; a sell, a full exit, a cancel and the crank go
- * on); R3.6's full exits under $1; R12 (RateLimited for a placement and for a
- * cancel, after the other refusals, and the window's reset); cancel_market
- * (void reason 3), the close crank, refunds that empty the vault, payees paid
- * only at their associated accounts, the void's legs distributed; rent back
- * from the book, every position and the market and vault, and a stray
- * transfer swept to the treasury; compute for place_order with 0, 1, 4 and 8
- * fills and for the new instructions (printed as CU-READING lines).
+ * on); R3.6's full exits under $1, tightened (2026-12-12) to the whole balance
+ * of a side; R12 (RateLimited for a placement and for a cancel, after the other
+ * refusals, and the window's reset); cancel_market (void reason 3), the close
+ * crank, refunds that empty the vault, payees paid only at their associated
+ * accounts, the void's legs distributed; rent back from the book, every
+ * position and the market and vault, and a stray transfer swept to the
+ * treasury; compute for place_order with 0, 1, 4, 8 and 32 fills and for the
+ * new instructions (printed as CU-READING lines).
+ *
+ * The second round (Solana items 5 and 9): the order events decoded from each
+ * transaction's log (OrderPlaced first, one Filled per fill naming only the
+ * maker and its left, no OrderEnded for a maker a fill empties, OrderEnded for
+ * an eviction, a cancel and the crank); the worst cases' logs under Solana's
+ * 10,000-byte limit, place_order at fill_cap 32 with an eviction and
+ * close_orders at its 32-order batch, which a max of 255 is clamped to
+ * (printed as LOG-BYTES lines); a position owed credit closes only once
+ * claimed, and only once.
  *
  * NOT covered here: resolve and advance_anchor need a Pyth receiver-owned
  * PriceUpdateV2 whose publish times follow this run's deadline, which a shared
@@ -29,8 +39,13 @@
  * (evidence, the retry ladder, the exact threshold compare). admin_void needs
  * 24 hours, so a void WITH legs (any void after a fill) cannot happen here:
  * the void below is cancel_market's, whose legs are 0, and distribute runs on
- * it. The close crank on an OPEN market needs its closes_at to pass
- * (4 minutes): set THESIS_SLOW=1 to run that spec.
+ * it. For the same reason no position here can hold losing shares (every
+ * settled market here had no fill), so close_thesis_position's close of a
+ * position owed nothing but holding shares, with no claim and no token
+ * account, is host-tested in thesis.rs (a_position_closes_once_r10_owes_it_nothing);
+ * only the LiteSVM replay (tools/thesis-replay) can settle a traded market and
+ * run it through the program. The close crank on an OPEN market needs its
+ * closes_at to pass (4 minutes): set THESIS_SLOW=1 to run that spec.
  */
 import * as anchor from "@coral-xyz/anchor";
 import { BN } from "@coral-xyz/anchor";
@@ -135,6 +150,59 @@ async function cuOf(sig: string): Promise<number> {
   return -1;
 }
 
+/* ── events and the log budget (Solana item 5) ── */
+// Solana drops any log message that would take a transaction's log to
+// 10,000 bytes or more, so an indexer would miss the events after it.
+const LOG_LIMIT = 10_000;
+const eventParser = new anchor.EventParser(PROGRAM_ID, program.coder);
+type Ev = { name: string; data: Record<string, unknown> };
+const num = (v: unknown) => (BN.isBN(v) ? (v as BN).toNumber() : Number(v));
+const key = (v: unknown) => (v as PublicKey).toBase58();
+const logBytes: Record<string, number> = {};
+
+/** One confirmed transaction's log: the program's events in order (names
+ *  camelCased by the client: orderPlaced, filled, orderEnded), the log's size
+ *  in bytes, and its compute. Fails if the log was truncated. */
+async function txLog(sig: string): Promise<{ events: Ev[]; names: string[]; bytes: number; cu: number }> {
+  await connection.confirmTransaction(sig, "confirmed");
+  for (let i = 0; i < 20; i++) {
+    const tx = await connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    const logs = tx?.meta?.logMessages;
+    if (tx?.meta && logs) {
+      assert.notInclude(logs, "Log truncated", `${sig}: its log was truncated`);
+      // Not strict: the parser would also try "Program log: Instruction: …"
+      // as an event. Instead every "Program data:" line must decode (only
+      // this program emits them in these transactions).
+      const events = [...eventParser.parseLogs(logs)].map((e) => ({ name: e.name, data: e.data as Record<string, unknown> }));
+      assert.equal(events.length, logs.filter((l) => l.startsWith("Program data: ")).length, `${sig}: an event that did not decode`);
+      const bytes = logs.reduce((n, l) => n + Buffer.byteLength(l, "utf8"), 0);
+      return { events, names: events.map((e) => e.name), bytes, cu: tx.meta.computeUnitsConsumed ?? -1 };
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`no logs for ${sig}`);
+}
+
+/** A Filled event's figures, in its field order. It names no taker. */
+const filledRow = (d: Record<string, unknown>) => {
+  assert.notProperty(d, "takerId");
+  assert.notProperty(d, "taker");
+  return [
+    num(d.makerId),
+    key(d.maker),
+    num(d.fillType),
+    num(d.x),
+    num(d.qty),
+    num(d.makerLeft),
+    num(d.makerValue),
+    num(d.makerRake),
+    num(d.takerValue),
+    num(d.takerRake),
+  ];
+};
+/** An OrderEnded event's id, owner, reason (1 cancelled, 2 closed, 3 evicted), left and lock. */
+const endedRow = (d: Record<string, unknown>) => [num(d.id), key(d.owner), num(d.reason), num(d.left), num(d.lock)];
+
 /** Send a built instruction with another key paying the fee, so the rent a
  *  close returns to the provider wallet is all the wallet's change. */
 async function sendAs(builder: { transaction(): Promise<Transaction> }, feePayer: Keypair): Promise<string> {
@@ -232,6 +300,7 @@ function setFeedIx(id: Buffer, enabled: boolean, authority: Keypair = wallet) {
 
 type ConfigUpdate = {
   sideCap?: number;
+  fillCap?: number;
   rateMax?: number;
   rateWindow?: number;
 };
@@ -246,7 +315,7 @@ function updateConfig(u: ConfigUpdate) {
       maxSeed: null,
       minTrade: null,
       sideCap: u.sideCap ?? null,
-      fillCap: null,
+      fillCap: u.fillCap ?? null,
       sells: null,
       paused: null,
       rateMax: u.rateMax ?? null,
@@ -330,7 +399,7 @@ function placeIx(
     .signers(payer === wallet ? [owner] : [owner, payer]);
 }
 
-/** Place an order; returns what it pulled from (or, negative, paid to) the owner, and the CU it used. */
+/** Place an order; returns what it pulled from (or, negative, paid to) the owner, the CU it used, and its signature. */
 async function place(
   market: PublicKey,
   owner: Keypair,
@@ -346,7 +415,7 @@ async function place(
     .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 })])
     .rpc();
   const after = await balance(tokenOf(owner.publicKey));
-  return { pulled: before - after, cu: await cuOf(sig) };
+  return { pulled: before - after, cu: await cuOf(sig), sig };
 }
 
 function cancelIx(market: PublicKey, who: Keypair, id: number) {
@@ -422,18 +491,24 @@ function closeMarketIx(market: PublicKey, treasury: PublicKey, rentPayer = walle
   });
 }
 
-async function crank(market: PublicKey, max: number) {
-  // The crank's order: bids (BUY_YES, SELL_NO) best x first, oldest first; then asks.
+/** The crank's order: bids (BUY_YES, SELL_NO) best x first, oldest first; then asks. */
+async function crankOrder(market: PublicKey): Promise<Order[]> {
   const orders = await readBook(market);
   const axis = (o: Order) => (o.kind === 1 || o.kind === 3 ? o.price : 100 - o.price);
   const bid = (o: Order) => o.kind === 1 || o.kind === 4;
   const bids = orders.filter(bid).sort((a, b) => axis(b) - axis(a) || a.id - b.id);
   const asks = orders.filter((o) => !bid(o)).sort((a, b) => axis(a) - axis(b) || a.id - b.id);
-  const owners = [...bids, ...asks].slice(0, max).map((o) => new PublicKey(o.owner));
-  await program.methods
+  return [...bids, ...asks];
+}
+
+/** close_orders(max), naming the owners of the first `max` orders in the crank's order; returns its signature. */
+async function crank(market: PublicKey, max: number): Promise<string> {
+  const owners = (await crankOrder(market)).slice(0, max).map((o) => new PublicKey(o.owner));
+  return program.methods
     .closeOrders(max)
     .accountsPartial({ market, book: bookPda(market) })
     .remainingAccounts(owners.map((k) => ({ pubkey: positionPda(market, k), isSigner: false, isWritable: true })))
+    .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 })])
     .rpc();
 }
 
@@ -454,12 +529,14 @@ const takers = Array.from({ length: 3 }, () => Keypair.generate());
 const halters = Array.from({ length: 3 }, () => Keypair.generate());
 const exiters = Array.from({ length: 5 }, () => Keypair.generate());
 const limited = Array.from({ length: 2 }, () => Keypair.generate());
+const deep = Array.from({ length: 3 }, () => Keypair.generate()); // the 32-fill placement: bidder, maker, taker
+const crankers = Array.from({ length: 2 }, () => Keypair.generate()); // the 32-order crank batch
 const cu: Record<string, number> = {};
 
 describe("thesis book (prediction-escrow)", () => {
   before(async () => {
     usdcMint = await createMint(connection, wallet, wallet.publicKey, null, 6);
-    for (const k of [author, creator, ...t, ...makers, ...takers, ...halters, ...exiters, ...limited]) await fund(k, 5_000);
+    for (const k of [author, creator, ...t, ...makers, ...takers, ...halters, ...exiters, ...limited, ...deep, ...crankers]) await fund(k, 5_000);
     for (const k of [sigma, stranger, feeKey, sponsor]) await fund(k);
     const existing = await connection.getAccountInfo(configPda);
     if (existing) {
@@ -471,6 +548,7 @@ describe("thesis book (prediction-escrow)", () => {
 
   after(() => {
     for (const [k, v] of Object.entries(cu)) console.log(`      CU-READING ${k}: ${v}`);
+    for (const [k, v] of Object.entries(logBytes)) console.log(`      LOG-BYTES ${k}: ${v} (limit ${LOG_LIMIT})`);
   });
 
   it("init_thesis_config: only the upgrade authority, within the bounds ($1 min_trade floor and R12's included)", async () => {
@@ -561,7 +639,22 @@ describe("thesis book (prediction-escrow)", () => {
     // The seed's owner missing from the remaining accounts: the book moved.
     await expectFail(place(A, t2, "BUY_NO", 50, 600, [t1]), "MakerAccountMismatch");
     // Found by owner, in any order: here the reverse of the fill order.
-    assert.equal((await place(A, t2, "BUY_NO", 50, 600, [author, t1])).pulled, usd(294));
+    const r2 = await place(A, t2, "BUY_NO", 50, 600, [author, t1]);
+    assert.equal(r2.pulled, usd(294));
+    // Its events (Solana item 5): OrderPlaced first, for the taker; then a
+    // Filled per fill, naming the maker and its left after the fill, never
+    // the taker again. T1's emptied bid ends there (left 0), with no
+    // OrderEnded of its own.
+    const log2 = await txLog(r2.sig);
+    assert.deepEqual(log2.names, ["orderPlaced", "filled", "filled"]);
+    const placed2 = log2.events[0].data;
+    assert.deepEqual(
+      [num(placed2.id), key(placed2.owner), num(placed2.kind), num(placed2.pulled), num(placed2.outcome), num(placed2.fills)],
+      [3, t2.publicKey.toBase58(), 1, usd(294), 0, 2]
+    );
+    // MINTs: T1's 400 at YES 55¢ (T2 pays 45¢), then 200 of the seed's 2,000 at 50¢.
+    assert.deepEqual(filledRow(log2.events[1].data), [2, t1.publicKey.toBase58(), 0, 55, 400 * SHARE, 0, usd(220), usd(11), usd(180), usd(9)]);
+    assert.deepEqual(filledRow(log2.events[2].data), [1, author.publicKey.toBase58(), 0, 50, 200 * SHARE, 1_800 * SHARE, usd(100), usd(5), usd(100), usd(5)]);
     assert.equal((await place(A, t3, "BUY_YES", 60, 500)).pulled, usd(315));
     assert.equal((await place(A, t4, "BUY_NO", 45, 1_000, [t3])).pulled, usd(446.25));
     assert.equal((await place(A, t5, "BUY_YES", 56, 300, [t4])).pulled, usd(173.25));
@@ -629,6 +722,11 @@ describe("thesis book (prediction-escrow)", () => {
     const sig = await cancelIx(A, m1, mine.id).rpc();
     cu["cancel_order (R12 counted)"] = await cuOf(sig);
     assert.equal((await balance(tokenOf(m1.publicKey))) - before, mine.lock);
+    // Its OrderEnded: reason 1 (cancelled), and what came back.
+    const logC = await txLog(sig);
+    assert.deepEqual(logC.names, ["orderEnded"]);
+    assert.deepEqual(endedRow(logC.events[0].data), [mine.id, m1.publicKey.toBase58(), 1, mine.left, mine.lock]);
+    logBytes["cancel_order"] = logC.bytes;
     await expectFail(cancelIx(A, m1, mine.id).rpc(), "NotResting");
     // R12: its placement and its cancel; the refused tries counted nothing.
     assert.equal((await windowOf(A, m1.publicKey))[1], 2);
@@ -666,6 +764,53 @@ describe("thesis book (prediction-escrow)", () => {
     cu["place_order 8 fills"] = r8.cu;
     assert.equal(r8.pulled, usd(44) + usd(2.2));
     assert.isBelow(r8.cu, 1_400_000);
+    // OrderPlaced, then 8 Filled, each emptying its maker (left 0): no OrderEnded.
+    const log8 = await txLog(r8.sig);
+    assert.deepEqual(log8.names, ["orderPlaced", ...Array(8).fill("filled")]);
+    assert.deepEqual(
+      log8.events.slice(1).map((e) => num(e.data.makerLeft)),
+      Array(8).fill(0)
+    );
+    assert.isBelow(log8.bytes, LOG_LIMIT);
+    logBytes["place_order 8 fills"] = log8.bytes;
+  });
+
+  it("LOG-BYTES: place_order's worst case, 32 fills and an eviction, logs OrderPlaced, 32 Filled and the victim's OrderEnded under 10,000 bytes", async () => {
+    // fill_cap 32 (its compiled bound) and side_cap 32 for this market, and
+    // R12 out of the way; the config goes back at once.
+    await updateConfig({ fillCap: 32, sideCap: 32, rateMax: 1_000 });
+    const W = await createMarket({ creator: author, author: author.publicKey, seed: 105 });
+    await updateConfig({ fillCap: 8, sideCap: 64, rateMax: 30 });
+    const [bidder, maker, taker] = deep;
+    // The bid side full: the seed at 50, then 31 YES bids at 10¢–40¢ (ids 2–32).
+    for (let p = 10; p <= 40; p++) await place(W, bidder, "BUY_YES", p, 10);
+    // 32 asks from one maker, so one position takes every fill: NO bids for 3
+    // at 49¢ down to 45¢, x = 51 to 55 (ids 33–64).
+    for (let i = 0; i < 32; i++) await place(W, maker, "BUY_NO", 49 - (i % 5), 3);
+    assert.lengthOf(await readBook(W), 64);
+    // A YES bid at 55¢ for 100 takes all 96 shares in 32 fills; nothing else
+    // crosses, so its 4 left rest, evicting the newest order at the worst bid
+    // level: the bidder's 10¢ (id 2).
+    const r = await place(W, taker, "BUY_YES", 55, 100, [maker, bidder]);
+    const log = await txLog(r.sig);
+    assert.deepEqual(log.names, ["orderPlaced", ...Array(32).fill("filled"), "orderEnded"]);
+    const placed = log.events[0].data;
+    assert.deepEqual(
+      [num(placed.id), key(placed.owner), num(placed.outcome), num(placed.fills), num(placed.rested)],
+      [65, taker.publicKey.toBase58(), 3, 32, 4 * SHARE]
+    );
+    // Best ask first, oldest first at a level: x 51 (ids 33, 38, …), then 52, and on.
+    const asks = Array.from({ length: 32 }, (_, i) => ({ id: 33 + i, x: 51 + (i % 5) })).sort((a, b) => a.x - b.x || a.id - b.id);
+    assert.deepEqual(
+      log.events.slice(1, 33).map((e) => [num(e.data.makerId), key(e.data.maker), num(e.data.x), num(e.data.qty), num(e.data.makerLeft)]),
+      asks.map((a) => [a.id, maker.publicKey.toBase58(), a.x, 3 * SHARE, 0])
+    );
+    assert.deepEqual(endedRow(log.events[33].data), [2, bidder.publicKey.toBase58(), 3, 10 * SHARE, usd(1.05)]);
+    // $50.79 of fills and their 5%, then the 4 left's lock at 55¢ with its fee.
+    assert.equal(r.pulled, usd(50.79) + usd(2.5395) + usd(2.31));
+    assert.isBelow(log.bytes, LOG_LIMIT);
+    logBytes["place_order 32 fills + eviction"] = log.bytes;
+    cu["place_order 32 fills + eviction"] = log.cu;
   });
 
   it("eviction takes the newest order at the worst level, the seed included (side_cap 2)", async () => {
@@ -678,8 +823,12 @@ describe("thesis book (prediction-escrow)", () => {
     assert.equal((await place(D, t2, "BUY_YES", 50, 10)).pulled, 0);
     // 51 is: the seed is evicted and its $105 credited; its owner's position is named.
     await expectFail(place(D, t2, "BUY_YES", 51, 10), "MakerAccountMismatch");
-    await place(D, t2, "BUY_YES", 51, 10, [author]);
+    const ev = await place(D, t2, "BUY_YES", 51, 10, [author]);
     assert.equal((await fetchPosition(D, author.publicKey)).credit.toNumber(), usd(105));
+    // The victim's OrderEnded (reason 3) comes after the placement's OrderPlaced.
+    const logEv = await txLog(ev.sig);
+    assert.deepEqual(logEv.names, ["orderPlaced", "orderEnded"]);
+    assert.deepEqual(endedRow(logEv.events[1].data), [1, author.publicKey.toBase58(), 3, 200 * SHARE, usd(105)]);
     // Then T2 evicts its own 51 with 53, and T1's 52 is next for 54.
     await place(D, t2, "BUY_YES", 53, 10, [t2]);
     await place(D, t[3], "BUY_YES", 54, 10, [t1]);
@@ -746,7 +895,7 @@ describe("thesis book (prediction-escrow)", () => {
     assert.equal((await windowOf(H2, h3.publicKey))[1], 1);
   });
 
-  it("R3.6: a full exit sells a whole free balance under $1, IOC filling or GTC resting; a part of it is BelowMinimum", async () => {
+  it("R3.6: a full exit sells a whole balance under $1, IOC filling or GTC resting; a part of it, or the free part beside a resting sell of that side, is BelowMinimum", async () => {
     // The seed is a YES bid at 10¢, below every exit here.
     const F = await createMarket({ creator: author, author: author.publicKey, seed: 105, seedPrice: 10 });
     const [x1, x2, x3, x4, x5] = exiters;
@@ -761,18 +910,35 @@ describe("thesis book (prediction-escrow)", () => {
     assert.deepEqual([rest.kind, rest.price, rest.left], [3, 45, 2 * SHARE]);
     // It fills later like any order: x4 buys the 2 at 45¢ (NORMAL_YES).
     assert.equal((await place(F, x4, "BUY_YES", 50, 2, [x2])).pulled, usd(0.9) + usd(0.045));
-    // Only the free part counts: x3 rests 2 of its 4 YES at 60¢ ($1.20), and
-    // its other 2 are then a full exit. IOC, it fills against x5's 50¢ bid.
+    // A full exit is the whole balance of its side (tightened 2026-12-12): x3
+    // rests 2 of its 4 YES at 60¢ ($1.20), so its other 2 at 45¢ ($0.90) are
+    // its free YES but not its whole YES. BelowMinimum, IOC or GTC: a key never
+    // holds two sells under $1 on one side.
     await place(F, x3, "SELL_YES", 60, 2);
     await place(F, x5, "BUY_YES", 50, 4); // rests: a bid at x = 50
     await expectFail(place(F, x3, "SELL_YES", 45, 1, [x5], true), "BelowMinimum");
-    assert.equal((await place(F, x3, "SELL_YES", 45, 2, [x5], true)).pulled, -usd(1));
-    assert.equal((await fetchPosition(F, x3.publicKey)).yes.toNumber(), 0);
+    await expectFail(place(F, x3, "SELL_YES", 45, 2, [x5], true), "BelowMinimum");
+    await expectFail(place(F, x3, "SELL_YES", 45, 2), "BelowMinimum");
     // A SELL_NO full exit: x1's 6 NO at 15¢ ($0.90), IOC, merges with x3's
     // resting 60¢ YES (x1 gets 40¢ a share), once x1 has cancelled its own bid.
     await cancelIx(F, x1, 2).rpc();
     assert.equal((await place(F, x1, "SELL_NO", 15, 6, [x3], true)).pulled, -usd(0.8));
     assert.equal((await fetchPosition(F, x1.publicKey)).no.toNumber(), 4 * SHARE);
+    // That filled x3's resting sell, so the same order is now its whole YES:
+    // a full exit. IOC, it fills against x5's 50¢ bid.
+    assert.equal((await place(F, x3, "SELL_YES", 45, 2, [x5], true)).pulled, -usd(1));
+    assert.equal((await fetchPosition(F, x3.publicKey)).yes.toNumber(), 0);
+    // A resting sell of the OTHER side does not matter. x4 (2 YES) buys 2 NO
+    // from x5's bid (a MINT) and lists them at 90¢ ($1.80, a bid at x = 10);
+    // its whole YES at 30¢ ($0.60) is still a full exit, and rests.
+    await place(F, x4, "BUY_NO", 50, 2, [x5]);
+    await place(F, x4, "SELL_NO", 90, 2);
+    assert.equal((await place(F, x4, "SELL_YES", 30, 2)).pulled, 0);
+    const mine = (await readBook(F)).filter((o) => o.owner === x4.publicKey.toBase58()).map((o) => [o.kind, o.price, o.left]);
+    assert.deepEqual(mine, [[4, 90, 2 * SHARE], [3, 30, 2 * SHARE]]);
+    // With that exit resting, any other YES sell under $1 is BelowMinimum
+    // (before NotEnoughShares: its free YES is 0).
+    await expectFail(place(F, x4, "SELL_YES", 30, 0.01), "BelowMinimum");
   });
 
   it("R12: placements and cancels per key per window; RateLimited for both, after R3's and R8's other refusals", async () => {
@@ -940,6 +1106,58 @@ describe("thesis book (prediction-escrow)", () => {
     assert.isNull(await connection.getAccountInfo(vaultPda(B)));
     assert.isNull(await connection.getAccountInfo(B));
     assert.equal(await refunded(sig, before), rents);
+  });
+
+  it("close_orders gives back at most 32 orders a call whatever max asks (255), under 10,000 log bytes; a position owed its credit closes once claimed, and only once", async () => {
+    await updateConfig({ rateMax: 1_000 });
+    const X = await createMarket({ creator: author, author: author.publicKey, seed: 105 });
+    await updateConfig({ rateMax: 30 });
+    const [k1, k2] = crankers;
+    // 34 orders that never cross: the seed (YES at 50¢), 17 YES bids at
+    // 20¢–36¢ and 16 NO bids at 40¢–25¢ (asks at x 60–75).
+    for (let p = 20; p <= 36; p++) await place(X, k1, "BUY_YES", p, 5);
+    for (let p = 40; p >= 25; p--) await place(X, k2, "BUY_NO", p, 4);
+    assert.lengthOf(await readBook(X), 34);
+    await cancelMarketIx(X, author).rpc();
+    // max 255 is clamped to 32, not refused: the first 32 in the crank's
+    // order come back (the owners of all 34 are named; extras are ignored),
+    // each with its OrderEnded, reason 2 (closed).
+    const order = await crankOrder(X);
+    const log = await txLog(await crank(X, 255));
+    assert.deepEqual(log.names, Array(32).fill("orderEnded"));
+    assert.deepEqual(
+      log.events.map((e) => endedRow(e.data)),
+      order.slice(0, 32).map((o) => [o.id, o.owner, 2, o.left, o.lock])
+    );
+    assert.deepEqual((await readBook(X)).map((o) => o.id), order.slice(32).map((o) => o.id).sort((a, b) => a - b));
+    assert.isBelow(log.bytes, LOG_LIMIT);
+    logBytes["close_orders 32 (max 255)"] = log.bytes;
+    cu["close_orders 32 (max 255)"] = log.cu;
+    // The keeper calls again for the rest.
+    const rest = await txLog(await crank(X, 255));
+    assert.deepEqual(rest.names, ["orderEnded", "orderEnded"]);
+    assert.lengthOf(await readBook(X), 0);
+    // Every lock came back as credit: owed, so a position closes only once
+    // claimed, and open_positions falls by exactly one per position.
+    const k1Locks = order.filter((o) => o.owner === k1.publicKey.toBase58()).reduce((n, o) => n + o.lock, 0);
+    assert.equal((await fetchPosition(X, k1.publicKey)).credit.toNumber(), k1Locks);
+    assert.equal((await fetchMarket(X)).openPositions, 3);
+    await expectFail(closePositionIx(X, k1.publicKey).rpc(), "PositionNotEmpty");
+    await payIx("claimThesis", X, k1.publicKey).rpc();
+    await closePositionIx(X, k1.publicKey).rpc();
+    assert.equal((await fetchMarket(X)).openPositions, 2);
+    await expectFail(closePositionIx(X, k1.publicKey).rpc(), "AccountNotInitialized");
+    // Twice in one transaction: the second finds it closed, so the whole
+    // transaction fails and nothing moves.
+    await payIx("claimThesis", X, k2.publicKey).rpc();
+    const twice = new Transaction().add(
+      await closePositionIx(X, k2.publicKey).instruction(),
+      await closePositionIx(X, k2.publicKey).instruction()
+    );
+    await expectFail(provider.sendAndConfirm(twice), "AccountNotInitialized");
+    assert.equal((await fetchMarket(X)).openPositions, 2);
+    await closePositionIx(X, k2.publicKey).rpc();
+    assert.equal((await fetchMarket(X)).openPositions, 1);
   });
 
   (SLOW ? it : it.skip)("the close crank on an open market from closes_at; then R8's TradingClosed for every key (slow: 4 minutes)", async () => {
