@@ -1,9 +1,12 @@
 //! The mutation check: the harness's positive control for its comparisons.
 //! One figure of the file is corrupted at a time (a state field, a fill, a
 //! refusal, a step's time, R12's window, a settlement's payout or leg, a seed
-//! vector), its scenario is replayed on a fresh chain, and the corruption must
-//! be reported at its own step by the field it touched. Each scenario is first
-//! replayed unmutated and must be clean, so a catch is the mutation's.
+//! vector; and the second round's whole-balance full exits, the halt's switch,
+//! R12's window on the clock, three check orders, and the position owed
+//! nothing that closes before its claim), its scenario is replayed on a fresh
+//! chain, and the corruption must be reported at its own step by the field it
+//! touched. Each scenario is first replayed unmutated and must be clean, so a
+//! catch is the mutation's.
 
 use crate::chain::*;
 use crate::replay;
@@ -141,6 +144,26 @@ fn mutations() -> Vec<Mutation> {
         m(W, "harness-only:YES", "claim_after_crank[t4]", "a lock the crank returns, claimed after it", |v| bump(&mut step(v, 6)["ended"][1]["lock"], 1)),
         m(W, "harness-only:VOID", "claims_are_the_payout[t4]", "a refund, split across the crank", |v| bump(payout(v, "VOID", "t4"), 1)),
         m("void_half_after_a_merge", "harness-only:VOID", "claim_before_crank[t2]", "a 50/50 claim before the crank", |v| bump(&mut pos(v, 4, "t2")[2], 10_000)),
+        // The second round (2026-12-12): R3.6's whole balance, the halt's
+        // switch, R12's window on the clock, three more check orders, and the
+        // close of a position R10 owes nothing.
+        m("full_exit_while_a_sell_rests", "4", "result", "the free part under $1 beside a resting SELL_YES read as a full exit", |v| step(v, 4)["result"] = json!("ok")),
+        m("full_exit_while_a_sell_rests", "6", "result", "the whole balance, once the resting sell is cancelled, read as refused", |v| step(v, 6)["result"] = json!("BelowMinimum")),
+        m("full_exit_beside_other_orders", "5", "result", "a YES full exit beside the key's own SELL_NO read as refused", |v| step(v, 5)["result"] = json!("BelowMinimum")),
+        m("full_exit_dust_cycle", "7", "result", "a second sell under $1 on one side read as accepted", |v| step(v, 7)["result"] = json!("ok")),
+        m("full_exit_resting_then_more_shares", "7", "result", "a sell under $1 beside a resting full exit read as accepted", |v| step(v, 7)["result"] = json!("ok")),
+        m("halt_switch_worked_example", "8", "state.any_transfer", "the exit after the halt read as leaving the void a refund", |v| step(v, 8)["state"]["any_transfer"] = json!(false)),
+        m("halt_switch_worked_example", "settlement:VOID", "settlement.VOID.rule", "the halt's switch read as a refund at the void", |v| settlement(v, "VOID")["rule"] = json!("refund")),
+        m("halt_switch_by_a_rested_no_bid", "6", "result", "the sale after the halt read as FeedHalted", |v| step(v, 6)["result"] = json!("FeedHalted")),
+        m("halt_switch_by_a_merge", "7", "fills[0].fill_type", "the MERGE after the halt read as a NORMAL_NO", |v| step(v, 7)["fills"][0]["type"] = json!("NORMAL_NO")),
+        m("rate_window_restarts_at_the_next_action", "7", "result", "the window restarted a second early (t 24)", |v| step(v, 7)["t"] = json!("24")),
+        m("rate_window_starts_at_the_first_action", "3", "result", "the window started at t 0, not at the first action", |v| step(v, 3)["result"] = json!("ok")),
+        m("rate_window_refusals_at_its_end", "6", "state.positions[t1].window_start", "a refusal at w + rate_window moving the window", |v| bump(&mut pos(v, 6, "t1")[8], -1)),
+        m("rate_limited_before_self_trade", "2", "result", "SelfTrade read before RateLimited", |v| step(v, 2)["result"] = json!("SelfTrade")),
+        m("sells_closed_before_the_full_exit", "3", "result", "the full-exit exemption read before SellsClosed", |v| step(v, 3)["result"] = json!("ok")),
+        m("feed_halted_before_below_minimum", "5", "result", "BelowMinimum read before FeedHalted", |v| step(v, 5)["result"] = json!("BelowMinimum")),
+        m(W, "harness-only:YES", "close_position[t2].before_claim", "a NO holder given a YES lot before the close: owed, so refused until claimed", |v| bump(&mut pos(v, 5, "t2")[1], 10_000)),
+        m(W, "harness-only:YES", "close_position[t3].before_claim", "a YES winner's shares taken out before the close: owed nothing, so closed unclaimed", |v| pos(v, 5, "t3")[1] = json!("0")),
         // The seed vectors.
         m("seed[1]", "create", "seed.pulled", "a seed's pulled", |v| bump(&mut v["pulled"], 1)),
         m("seed[1]", "create", "seed.qty", "a seed's lots", |v| bump(&mut v["qty"], 10_000)),
