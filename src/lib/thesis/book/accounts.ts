@@ -12,12 +12,14 @@
 // account and is never taken from the list; an order the taker evicts from
 // itself is booked there. If a fill, or another key's eviction, lands on no
 // position, the instruction fails with MakerAccountMismatch: the book moved
-// after the app read it, and the app plans again.
+// after the app read it, and the app quotes again.
 //
-// So for a plan made on the book the app read, the list is each fill's maker
-// once, in fill order, then the victim's owner unless it is the taker or is
-// already named: `parties` (engine.ts) gives the owners, and
-// `placeOrderRemainingAccounts` their positions, writable, signing nothing.
+// So the list is read from the placement's RESULT, as book_parties reads it:
+// each fill's maker once, in fill order, then the evicted order's owner unless
+// it is the taker or is already named (`partiesOf`, quote.ts). Built from the
+// result, it is right whenever it is built, before or after anything else
+// runs on the book. `quotePlaceOrder` previews and names the accounts in one
+// step, on copies; `remainingAccountsFor` names them for a result in hand.
 //
 // The program address is the app's IDL copy's (src/lib/escrow/
 // prediction_escrow.json); a caller on another deployment passes its own.
@@ -28,9 +30,8 @@
 
 import { PublicKey, type AccountMeta } from "@solana/web3.js";
 import idl from "../../escrow/prediction_escrow.json";
-import type { Book } from "./book";
-import { parties } from "./engine";
-import { assertU64, type Plan } from "./types";
+import { partiesOf, quote, type Quote, type QuoteRequest } from "./quote";
+import { assertU64, type Key, type Placed } from "./types";
 
 /** The prediction-escrow program, at the address the app's IDL copy names. */
 export const THESIS_PROGRAM_ID: PublicKey = new PublicKey(idl.address);
@@ -45,6 +46,31 @@ export const THESIS_FEED_SEED = "thesis_feed";
 export const FEED_ID_BYTES = 32;
 
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+/** An owner that cannot name a position account: empty (a book slot or a
+ *  result with no owner), or not a base58 address of 32 bytes. Thrown in
+ *  place of @solana/web3.js's plain Error. */
+export class ThesisAccountError extends RangeError {
+  readonly code: "EmptyOwner" | "BadOwner";
+  readonly owner: string;
+
+  constructor(code: "EmptyOwner" | "BadOwner", owner: string) {
+    super(code === "EmptyOwner" ? "an empty owner names no position account" : `owner ${JSON.stringify(owner)} is not a base58 address`);
+    this.name = "ThesisAccountError";
+    this.code = code;
+    this.owner = owner;
+  }
+}
+
+/** A book key as the address it is on chain, or a ThesisAccountError. */
+export function ownerAddress(owner: Key): PublicKey {
+  if (typeof owner !== "string" || owner === "") throw new ThesisAccountError("EmptyOwner", String(owner));
+  try {
+    return new PublicKey(owner);
+  } catch {
+    throw new ThesisAccountError("BadOwner", owner);
+  }
+}
 
 /** A u64 seed as thesis.rs writes it (`to_le_bytes`): 8 bytes, little-endian. */
 export function u64Le(n: bigint): Uint8Array {
@@ -80,16 +106,29 @@ export function thesisFeedPda(feedId: Uint8Array, programId: PublicKey = THESIS_
 }
 
 /**
- * place_order's remaining accounts for `plan`, made by `plan` on this same
- * book (read it before `apply`): the position of each fill's maker once, in
- * fill order, then the eviction victim's unless the victim is the taker or is
- * already listed. Each is writable, as book_parties requires, and signs
- * nothing. The book's keys are base58 addresses here.
+ * place_order's remaining accounts for a placement's result: the position of
+ * each fill's maker once, in fill order, then the evicted order's owner's
+ * unless that is the taker or is already listed. Each is writable, as
+ * book_parties requires, and signs nothing. `taker` is the placing key; every
+ * key is a base58 address (ThesisAccountError otherwise).
  */
-export function placeOrderRemainingAccounts(market: PublicKey, book: Book, plan: Plan, programId: PublicKey = THESIS_PROGRAM_ID): AccountMeta[] {
-  return parties(book, plan).map((owner) => ({
-    pubkey: thesisPositionPda(market, new PublicKey(owner), programId)[0],
+export function remainingAccountsFor(market: PublicKey, placed: Placed, taker: Key, programId: PublicKey = THESIS_PROGRAM_ID): AccountMeta[] {
+  ownerAddress(taker);
+  return partiesOf(placed, taker).map((owner) => ({
+    pubkey: thesisPositionPda(market, ownerAddress(owner), programId)[0],
     isSigner: false,
     isWritable: true,
   }));
+}
+
+export interface PlaceOrderQuote extends Quote {
+  /** place_order's remaining accounts for this very placement. */
+  remainingAccounts: AccountMeta[];
+}
+
+/** Preview a placement on copies (`quote`) and name its remaining accounts
+ *  from that same result: `market` is the ThesisMarket account's address. */
+export function quotePlaceOrder(market: PublicKey, req: QuoteRequest, programId: PublicKey = THESIS_PROGRAM_ID): PlaceOrderQuote {
+  const q = quote(req);
+  return { ...q, remainingAccounts: remainingAccountsFor(market, q.placed, req.taker, programId) };
 }

@@ -10,7 +10,9 @@
 // outcome, ended orders, and the state after it — status, sets, each leg, both
 // flags, vault, next_id, the bids and asks in priority order, and every
 // position tuple including R12's stored window. After every step the port's
-// market must pass R11, and a refused step must leave it untouched. Then the
+// market must pass R11, and a refused step must leave it untouched; an
+// accepted placement must equal `quote` run on the state before it, and the
+// keys that quote names must be the ones the placement booked. Then the
 // settlements (payouts, legs, rule, total, and the total against the vault),
 // the file's value/rake/lock/seed tables, its constants, and the coverage
 // counters in its about block, recomputed.
@@ -80,6 +82,11 @@ function isObj(x: unknown): x is Obj {
 
 function field(o: Obj, k: string): unknown {
   return Object.hasOwn(o, k) ? o[k] : undefined;
+}
+
+/** A value in full, bigints marked, for equality. */
+function exact(x: unknown): string {
+  return JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? `${v}n` : v));
 }
 
 function show(x: unknown): string {
@@ -487,20 +494,27 @@ function replayScenario(c: Checker, raw: unknown, index: number, tally: Tally | 
     for (const v of sim.check()) c.miss(loc, "R11", v, "holds");
     counts.invariantSteps += 1;
     if (done?.done === "placed" && op.op === "place") {
-      // The positions the plan names (Solana's remaining accounts) are the
-      // ones the placement booked: each maker once, then a victim not the taker.
+      // The quote made on the state before the step is the placement itself,
+      // and the positions it names (Solana's remaining accounts) are the ones
+      // the placement booked: each maker once, then a victim not the taker.
       const booked: string[] = [];
       for (const f of done.placed.fills) if (!booked.includes(f.maker)) booked.push(f.maker);
       const ev = done.placed.evicted;
       if (ev !== null && ev.owner !== op.key && !booked.includes(ev.owner)) booked.push(ev.owner);
       let named: string;
+      let preview = "";
       try {
-        named = B.parties(before.book, B.plan(before.m, before.book, op.key, before.position(op.key), op.order, before.beforeClose(), before.now)).join(",");
+        // closes_at as the Sim reads it: its own while trading runs, and the
+        // clock itself once the close step has passed (beforeClose false).
+        const q = B.quote({ market: before.m, book: before.book, taker: op.key, position: before.position(op.key), order: op.order, now: before.now, closesAt: before.beforeClose() ? before.closesAt : before.now });
+        named = q.parties.join(",");
+        preview = exact(q.placed);
       } catch (e) {
         named = `threw ${e instanceof B.BookError ? e.code : String(e)}`;
       }
-      c.checks += 1;
+      c.checks += 2;
       if (named !== booked.join(",")) c.miss(loc, "parties", named, `the placement booked ${booked.join(",")}`);
+      if (preview !== exact(done.placed)) c.miss(loc, "quote", show(preview || named), "the placement itself");
     }
 
     if (tally !== null) {
