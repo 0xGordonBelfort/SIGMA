@@ -67,7 +67,7 @@
     "BPS": "10000",
     "SEED_ID": "1",
     "SIDE_CAP_MIN": "1",
-    "SIDE_CAP_MAX": "256",
+    "SIDE_CAP_MAX": "64",
     "FILL_CAP_MIN": "1",
     "FILL_CAP_MAX": "32",
     "rates": {
