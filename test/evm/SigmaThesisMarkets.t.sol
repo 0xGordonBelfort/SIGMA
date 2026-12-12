@@ -1602,6 +1602,154 @@ contract SigmaThesisMarketsTest is Test {
         assertEq(usdc.balanceOf(address(esc)), esc.totalHeld(), "custody");
     }
 
+    // ── Property: R3.6's counts against the book (second round) ─────────────
+
+    /// The book's per-key counts of resting SELL_YES and SELL_NO orders
+    /// always equal a scan of the book. A random market heavy in sells: keys
+    /// buy, rest part of a side, sell the whole free rest (often under $1:
+    /// a full exit, or refused while a sell of that side rests), cancel, are
+    /// filled to zero, are evicted from tiny sides and are returned by the
+    /// crank. After every instruction the counts are compared with the scan
+    /// (inside _checkR11), and every placement meets R3.6's oracle.
+    function testFuzz_sellCountsMatchTheBook(uint256 seed, uint8 sideCap, uint8 fillCap) public {
+        _sellsMarket(seed, sideCap, fillCap);
+    }
+
+    /// What the sells market reaches, over 12 fixed seeds: every way a
+    /// resting sell leaves the book (filled to zero, cancelled, evicted,
+    /// returned by the crank), full exits under $1, one beside a resting sell
+    /// of the other side, and the tightened refusal: a whole free balance
+    /// under $1 while a sell of that side rests.
+    function test_sellCounts_coverage() public {
+        uint256[9] memory sellEnded;
+        uint256[3] memory r36; // dust exits, exits beside the other side, refused stacks
+        for (uint256 seed = 1; seed <= 12; ++seed) {
+            uint256 snap = vm.snapshotState();
+            vm.recordLogs();
+            uint256 id = _sellsMarket(seed, uint8(seed % 4), uint8(seed % 3));
+            r36[0] += _seenDustExits;
+            r36[1] += _seenExitBesideOther;
+            r36[2] += _seenDustStackRefused;
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 i; i < logs.length; ++i) {
+                if (logs[i].emitter != address(esc) || logs[i].topics[0] != SigmaThesisMarkets.OrderEnded.selector) {
+                    continue;
+                }
+                if (book.orderOf(id, uint64(uint256(logs[i].topics[2]))).kind < SELL_YES) continue;
+                (uint8 reason,,) = abi.decode(logs[i].data, (uint8, uint64, uint64));
+                ++sellEnded[reason];
+            }
+            vm.revertToState(snap);
+        }
+        console2.log("sells ended: filled %d, cancelled %d", sellEnded[1], sellEnded[6]);
+        console2.log("sells ended: evicted %d, closed %d", sellEnded[8], sellEnded[7]);
+        console2.log("full exits under $1 %d, beside the other side %d", r36[0], r36[1]);
+        console2.log("whole free balances under $1 refused while that side rests %d", r36[2]);
+        assertGt(sellEnded[1], 0, "a resting sell is filled to zero");
+        assertGt(sellEnded[6], 0, "a resting sell is cancelled");
+        assertGt(sellEnded[8], 0, "a resting sell is evicted");
+        assertGt(sellEnded[7], 0, "the crank returns a resting sell");
+        assertGt(r36[0], 0, "full exits under $1 are accepted");
+        assertGt(r36[1], 0, "a full exit beside a resting sell of the other side");
+        assertGt(r36[2], 0, "a whole free balance under $1 is refused while a sell of that side rests");
+    }
+
+    function _sellsMarket(uint256 seed, uint8 sideCap, uint8 fillCap) private returns (uint256 id) {
+        _rng = uint256(keccak256(abi.encode("R3.6", seed))) | 1;
+        SigmaThesisEscrow.Limits memory l = _limits(uint16(bound(sideCap, 1, 4)), uint8(bound(fillCap, 1, 4)), true);
+        // R12 never binds here, so every step is the order or cancel drawn.
+        l.rateMax = 1_000;
+        (esc, book) = _deployL(l);
+        _rateMax = l.rateMax;
+        _rateWindow = l.rateWindow;
+        _resetSeen();
+        address creator = _r(2) == 0 ? A : C;
+        id = _open(creator, A, 100e6 + _r(900) * 1e6, uint8(20 + _r(60)));
+        address[] memory who = new address[](6);
+        (who[0], who[1], who[2], who[3], who[4], who[5]) = (A, C, T1, T2, T3, T4);
+        for (uint256 i; i < who.length; ++i) {
+            delete _gStart[who[i]];
+            delete _gCount[who[i]];
+        }
+        for (uint256 step; step < 120; ++step) {
+            vm.warp(_now() + _r(3));
+            address u = who[_r(6)];
+            uint256 act = _r(20);
+            (SigmaThesisMarkets.Position memory p,) = esc.positionOf(id, u);
+            if (act < 6) {
+                // A buy of 5–40 shares: something to sell.
+                _tryOrder(id, u, uint8(_r(2)), uint8(1 + _r(99)), uint64(5 + _r(36)) * 1e6, _r(4) == 0);
+            } else if (act < 10) {
+                // Part of a side's free shares, GTC and priced high, so it
+                // rests more often than it fills.
+                uint8 kind = uint8(2 + _r(2));
+                uint256 lots = (kind == SELL_YES ? p.yes : p.no) / 10_000;
+                uint64 qty = lots > 1 ? uint64(1 + _r(lots - 1)) * 10_000 : 10_000;
+                _tryOrder(id, u, kind, uint8(40 + _r(60)), qty, false);
+            } else if (act < 16) {
+                // The whole free balance of a side, mostly under $1: a full
+                // exit, or refused while a sell of that side rests. From 13
+                // on, the side is that of one of u's resting sells, or the
+                // other one.
+                uint8 kind = uint8(2 + _r(2));
+                if (act >= 13) {
+                    uint64 o = _ownSell(id, u, _r(64));
+                    if (o != 0) kind = book.orderOf(id, o).kind ^ uint8(_r(2));
+                }
+                uint64 free = kind == SELL_YES ? p.yes : p.no;
+                _tryOrder(id, u, kind, _dustPrice(free), free == 0 ? 10_000 : free, _r(4) == 0);
+            } else if (act < 18) {
+                if (_r(2) == 0) {
+                    _tryCancel(id, u, uint64(1 + _r(book.bookOf(id).nextId)));
+                } else {
+                    // One of u's own resting sells taken back.
+                    uint64 o = _ownSell(id, u, _r(64));
+                    if (o != 0) _tryCancel(id, u, o);
+                }
+            } else {
+                try esc.withdrawCredit(id, u) {} catch {}
+            }
+            _checkR11(id, who);
+            _checkGhost(id, who);
+        }
+        _warpTo(CLOSE);
+        esc.closeOrders(id, _r(4)); // part of the crank
+        _checkR11(id, who);
+        esc.closeOrders(id, 1_000);
+        _checkSells(id, who);
+        for (uint256 i; i < who.length; ++i) {
+            (uint16 y, uint16 n) = book.restingSellsOf(id, who[i]);
+            assertEq(uint256(y) + n, 0, "the crank returns every sell: no count is left");
+        }
+    }
+
+    /// A price at which `free` shares are worth under $1, three times in four
+    /// (any price the fourth time, or when no price is that low).
+    function _dustPrice(uint64 free) private returns (uint8) {
+        uint256 top = free == 0 ? 99 : (1e8 - 1) / free;
+        if (top == 0 || top > 99 || _r(4) == 0) top = 99;
+        return uint8(1 + _r(top));
+    }
+
+    /// `u`'s k-th resting sell (k modulo how many it has), or 0.
+    function _ownSell(uint256 id, address u, uint256 k) private view returns (uint64) {
+        uint64 next = book.bookOf(id).nextId;
+        uint256 n;
+        for (uint64 o = 1; o < next; ++o) {
+            SigmaThesisBook.Order memory od = book.orderOf(id, o);
+            if (od.rem != 0 && od.owner == u && od.kind >= SELL_YES) ++n;
+        }
+        if (n == 0) return 0;
+        k %= n;
+        for (uint64 o = 1; o < next; ++o) {
+            SigmaThesisBook.Order memory od = book.orderOf(id, o);
+            if (od.rem == 0 || od.owner != u || od.kind < SELL_YES) continue;
+            if (k == 0) return o;
+            --k;
+        }
+        return 0;
+    }
+
     /// R12's window for `u` at the current second: (now, 0) for a key with
     /// no counted action yet or once its window has run out, else its own.
     function _ghost(address u) private view returns (uint64, uint32) {
