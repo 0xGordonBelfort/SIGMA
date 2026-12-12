@@ -74,7 +74,15 @@ pub struct RefundClaimed {
 // shared vectors' order: outcome 0 filled, 1 fill_cap, 2 ioc, 3 rest,
 // 4 book_full; fill type 0 MINT, 1 NORMAL_YES, 2 NORMAL_NO, 3 MERGE; end reason
 // 0 filled, 1 cancelled, 2 closed, 3 evicted; order kind 0 BUY_YES, 1 BUY_NO,
-// 2 SELL_YES, 3 SELL_NO. ──
+// 2 SELL_YES, 3 SELL_NO.
+//
+// The order events fit Solana's 10,000-byte log limit at every fill cap
+// (Solana item 5, 2026-12-12). place_order emits OrderPlaced first, then one
+// Filled per fill, then an OrderEnded for an evicted order. A Filled names
+// only the maker: the taker is the OrderPlaced before it. A maker that a fill
+// empties gets no OrderEnded: its Filled shows maker_left 0, so end reason 0
+// (filled) is never emitted. OrderEnded comes from an eviction, a cancel and
+// the close crank, which gives back at most 32 orders a call. ──
 
 #[event]
 pub struct ThesisMarketCreated {
@@ -94,6 +102,8 @@ pub struct ThesisMarketCreated {
     pub seed_pulled: u64,
 }
 
+/// A placement, its taker's id and key, and what it moved. place_order emits
+/// it first; its `fills` Filled events follow it.
 #[event]
 pub struct OrderPlaced {
     pub market: Pubkey,
@@ -111,23 +121,27 @@ pub struct OrderPlaced {
     pub fills: u8,
 }
 
+/// One fill of the OrderPlaced before it, whose taker it does not repeat: the
+/// maker's id and key, the fill, the maker's remainder after it (0: the maker
+/// left the book, filled), and each side's value and rake.
 #[event]
 pub struct Filled {
     pub market: Pubkey,
     pub maker_id: u64,
     pub maker: Pubkey,
-    pub taker_id: u64,
-    pub taker: Pubkey,
     pub fill_type: u8,
     pub x: u8,
     pub qty: u64,
+    pub maker_left: u64,
     pub maker_value: u64,
     pub maker_rake: u64,
     pub taker_value: u64,
     pub taker_rake: u64,
 }
 
-/// What came back: a buy's lock (credited, or paid on a cancel) or a sell's shares.
+/// What came back: a buy's lock (credited, or paid on a cancel) or a sell's
+/// shares. Emitted for an eviction (reason 3), a cancel (1) and each order the
+/// crank returns (2); never for a maker a fill empties (see Filled).
 #[event]
 pub struct OrderEnded {
     pub market: Pubkey,

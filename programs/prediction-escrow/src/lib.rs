@@ -811,7 +811,7 @@ pub mod prediction_escrow {
         thesis::run_cancel_market(ctx)
     }
 
-    /// Remaining accounts: each returned order's owner position, in crank order.
+    /// At most 32 orders a call (a larger max is clamped). Remaining accounts: their owners' positions, in crank order.
     pub fn close_orders<'info>(ctx: Context<'_, '_, 'info, 'info, CloseOrders<'info>>, max: u8) -> Result<()> {
         thesis::run_close_orders(ctx, max)
     }
