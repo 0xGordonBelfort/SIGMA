@@ -14,7 +14,7 @@
 //   invariants.ts  R11 on a whole market
 //   sim.ts         a whole market with its keys' money, as the shared file records it
 //   quote.ts       for the app: `quote` (a placement previewed on copies, with the
-//                  keys it books) and `partiesOf`
+//                  keys it books), `partiesOf` and `headlinePrice`
 //
 // Not re-exported here, so the engine stays free of dependencies:
 //   accounts.ts    Solana: the thesis PDAs, `quotePlaceOrder` and

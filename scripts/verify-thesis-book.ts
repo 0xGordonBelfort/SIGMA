@@ -21,6 +21,7 @@
 //   §H  place_order's accounts: the program address, the PDAs and their
 //       seeds, and the remaining accounts, read from a placement's result,
 //       against a model of book_parties
+//   §J  the app's helpers: Position.from and the headline price
 //
 // Static checks read comment-stripped source (scripts/lib/strip-comments.mjs),
 // so a comment can never satisfy one. No network, no chain, no keys.
@@ -2070,6 +2071,110 @@ function sectionH(idl: Idl): void {
   });
 }
 
+/* ══ §J ══════════════════════════════════════════════════════════════════ */
+
+function sectionJ(): void {
+  head("J", "the app's helpers: Position.from and the headline price");
+  guard("Position.from", () => {
+    const s = mk({ rateMax: 30 });
+    must(s, "t1", "BUY_YES", 60, 10n * SH);
+    must(s, "t2", "BUY_NO", 40, 10n * SH);
+    must(s, "t1", "SELL_YES", 70, 4n * SH);
+    must(s, "t3", "BUY_YES", 70, 4n * SH);
+    const p = s.position("t1");
+    const fields: B.PositionFields = { yes: p.yes, no: p.no, paidValue: p.paidValue, rakePaid: p.rakePaid, credit: p.credit, windowStart: p.window.start, windowCount: p.window.count };
+    const q = B.Position.from(fields);
+    const planned = (pos: B.Position) => {
+      try {
+        return json(B.plan(s.m, s.book, "t1", pos, ord("SELL_YES", 65, pos.yes), true, s.now));
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    };
+    check(
+      q instanceof B.Position && json(q) === json(p) && planned(q) === planned(p) && p.credit > 0n && p.window.count > 0 && p.paidValue > 0n,
+      `Position.from builds a Position from a decoded account's seven fields: the same figures (credit and R12 window included) and the same plan as the position it was read from`,
+    );
+    const bad: [string, B.PositionFields][] = [
+      ["yes -1", { ...fields, yes: -1n }],
+      ["credit 2^64", { ...fields, credit: B.U64_MAX + 1n }],
+      ["window_start 2^63", { ...fields, windowStart: B.I64_MAX + 1n }],
+      ["window_count 65,536", { ...fields, windowCount: 65_536 }],
+      ["window_count 1.5", { ...fields, windowCount: 1.5 }],
+      ["paid_value as a number", { ...fields, paidValue: 5 as unknown as bigint }],
+    ];
+    const accepted = bad.filter(([, f]) => {
+      try {
+        B.Position.from(f);
+        return true;
+      } catch (e) {
+        return !(e instanceof RangeError);
+      }
+    });
+    check(accepted.length === 0, `and refuses, with a RangeError, any figure its Rust type could not hold (${bad.map(([w]) => w).join(", ")})`, accepted.map(([w]) => w).join(", "));
+  });
+  guard("headline", () => {
+    const h = (s: B.Sim, last: number | null, seed = 50) => {
+      const r = B.headlinePrice(s.book, last, seed);
+      return `${r.cents} ${r.source}`;
+    };
+    // Before any trade.
+    const open = mk();
+    const tight = mk();
+    must(tight, "t2", "BUY_NO", 45, 10n * SH);
+    const ten = mk();
+    must(ten, "t2", "BUY_NO", 40, 10n * SH);
+    const wide = mk();
+    must(wide, "t2", "BUY_NO", 39, 10n * SH);
+    const odd = mk({ seedPrice: 33 });
+    must(odd, "t2", "BUY_NO", 39, 10n * SH);
+    const gone = mk();
+    run(gone, { op: "cancel", key: "author", id: B.SEED_ID });
+    must(gone, "t2", "BUY_NO", 45, 10n * SH);
+    const before = [h(open, null), h(tight, null), h(ten, null), h(wide, null), h(odd, null, 33), h(gone, null)];
+    check(
+      json(before) === json(["50 seed", "52.5 midpoint", "55 midpoint", "50 seed", "33 seed", "50 seed"]),
+      `before any trade: the seed's 50¢ with one side only; the midpoint at a 5¢ spread (52.5¢) and at exactly 10¢ (55¢); the seed's price at 11¢ (50¢), for a seed opened at 33¢ (33¢), and once the seed is cancelled (${before.join("; ")})`,
+    );
+    // After a trade at x 58.
+    const traded = mk();
+    must(traded, "t2", "BUY_NO", 42, 10n * SH);
+    const x = must(traded, "t1", "BUY_YES", 58, 10n * SH).fills[0]?.x ?? 0;
+    const oneSide = h(traded, x);
+    must(traded, "t3", "BUY_NO", 30, 10n * SH);
+    const wideAfter = h(traded, x);
+    must(traded, "t4", "BUY_NO", 45, 10n * SH);
+    const tightAfter = h(traded, x);
+    const empty = mk();
+    must(empty, "t2", "BUY_NO", 42, 10n * SH);
+    const y = must(empty, "t1", "BUY_YES", 58, 10n * SH).fills[0]?.x ?? 0;
+    run(empty, { op: "cancel", key: "author", id: B.SEED_ID });
+    const none = h(empty, y);
+    const after = [oneSide, wideAfter, tightAfter, none];
+    check(
+      x === 58 && json(after) === json(["58 last_trade", "58 last_trade", "52.5 midpoint", "58 last_trade"]),
+      `after a trade at 58¢: the last trade with one side only, at a 20¢ spread and on an empty book; the midpoint once the spread is 5¢ (${after.join("; ")})`,
+    );
+    const refused = (
+      [
+        [0, 50],
+        [100, 50],
+        [50.5, 50],
+        [null, 0],
+        [null, 100],
+      ] as const
+    ).filter(([last, seed]) => {
+      try {
+        B.headlinePrice(open.book, last, seed);
+        return true;
+      } catch (e) {
+        return !(e instanceof RangeError);
+      }
+    });
+    check(refused.length === 0, `a last trade or a seed price that is not a whole 1–99¢ is a RangeError`, json(refused));
+  });
+}
+
 /* ══ main ════════════════════════════════════════════════════════════════ */
 
 function main(): number {
@@ -2088,6 +2193,7 @@ function main(): number {
   } else sectionF(idl);
   sectionG();
   if (idl !== null) sectionH(idl);
+  sectionJ();
 
   let pass = 0;
   let fail = 0;
