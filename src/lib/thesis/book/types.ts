@@ -62,6 +62,32 @@ export const DEFAULTS = Object.freeze({
   rateWindow: RATE_WINDOW_DEFAULT,
 });
 
+/**
+ * The limits every thesis deploy and init uses: Solana's init_thesis_config
+ * (ThesisConfigArgs, these fields in camelCase), any update_thesis_config
+ * that sets them, and OP's SigmaThesisMarkets constructor and setLimits.
+ *
+ * The convention: a script that deploys thesis markets or initialises or
+ * updates their config takes these figures from this object and never types
+ * its own; review enforces that. verify:thesis-book (§F) checks every figure
+ * against the spec's Config and the compiled bounds, and that `sells` is on.
+ * The rake legs are the config's three; a market the author creates gets
+ * Sigma's and the author's two (`ratesForMarket`).
+ */
+export const THESIS_DEPLOY_LIMITS = Object.freeze({
+  sells: true,
+  minTrade: 1_000_000n,
+  rateMax: 30,
+  rateWindow: 60,
+  sideCap: 64,
+  fillCap: 8,
+  minSeed: 100_000_000n,
+  maxSeed: 10_000_000_000n,
+  sigmaBps: 300,
+  authorBps: 100,
+  creatorBps: 100,
+});
+
 export const U64_MAX = (1n << 64n) - 1n;
 export const I64_MAX = (1n << 63n) - 1n;
 export const I64_MIN = -(1n << 63n);
