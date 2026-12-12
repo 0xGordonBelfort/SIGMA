@@ -911,7 +911,7 @@ pub fn plan(m: &Market, book: &Book, owner: Pubkey, free: &Position, o: NewOrder
     if !o.kind.is_buy() && !m.sells {
         return Err(SellsClosed);
     }
-    if !full_exit(free, o) && value(o.qty, o.price)? < m.min_trade {
+    if !full_exit(book, owner, free, o) && value(o.qty, o.price)? < m.min_trade {
         return Err(BelowMinimum);
     }
     if !o.kind.is_buy() && o.qty > free.shares(o.kind.is_yes()) {
@@ -1203,11 +1203,13 @@ pub struct Window {
     pub count: u16,
 }
 
-/// R3.6: a full exit is a SELL_YES of exactly the owner's free YES, or a
-/// SELL_NO of exactly its free NO ("free" leaves out shares resting in its own
-/// sells). It has no minimum, GTC or IOC, and rests like any order.
-pub fn full_exit(free: &Position, o: NewOrder) -> bool {
-    !o.kind.is_buy() && o.qty == free.shares(o.kind.is_yes())
+/// R3.6: a full exit is a sell of the owner's whole balance of one side: a
+/// SELL_YES of exactly its free YES while it has no SELL_YES resting, or a
+/// SELL_NO of exactly its free NO while it has no SELL_NO resting ("free"
+/// leaves out shares resting in its own sells). It has no minimum, GTC or IOC,
+/// and rests like any order. Tightened 2026-12-12 (`rests_a_sell`, below).
+pub fn full_exit(book: &Book, owner: Pubkey, free: &Position, o: NewOrder) -> bool {
+    !o.kind.is_buy() && o.qty == free.shares(o.kind.is_yes()) && !rests_a_sell(book, owner, o.kind)
 }
 
 /// R12 at time `now`: the key's window is (now, 0) if it has no counted action
@@ -1244,6 +1246,20 @@ impl Position {
     pub fn counted(&mut self, window: Window) {
         self.window = window;
     }
+}
+
+/* ── the second build round (2026-12-12): R3.6 tightened. A full exit is the
+   whole balance of that side, so a key holds at most one sell under $1 per
+   side. Before, "exactly the free balance" let one key rest most of a side
+   and sell the rest as a "full exit", again and again ("not to selling an
+   entire position"). `full_exit` above calls this. ── */
+
+/// R3.6: does `owner` have a sell of this kind resting? A SELL_YES exit asks
+/// about resting SELL_YES orders only, and a SELL_NO exit about SELL_NO
+/// orders: a resting sell of the other side does not matter, and neither do
+/// the owner's buys, on either side of the book.
+pub fn rests_a_sell(book: &Book, owner: Pubkey, kind: Kind) -> bool {
+    !kind.is_buy() && book.slots.iter().any(|s| s.kind == kind.code() && s.owner == owner)
 }
 
 /// Test-only helpers shared by the tests here and the vectors file
@@ -1648,6 +1664,25 @@ pub(crate) mod testkit {
         };
         let tif = if g.pct(20) { Tif::Ioc } else { Tif::Gtc };
         NewOrder { kind, price, qty, tif }
+    }
+
+    impl Sim {
+        /// R3.6 on this market as it stands: is key k's order o a full exit
+        /// (the whole free balance of its side, with no sell of that side of
+        /// k's resting)?
+        pub fn full_exit(&self, k: usize, o: NewOrder) -> bool {
+            let mut book = self.book.clone();
+            full_exit(&book.view(), key(k), &self.pos[k], o)
+        }
+
+        /// Does key k have an order of this kind resting? Read from the
+        /// book's price levels, in priority order, not from its slots.
+        pub fn rests(&self, k: usize, kind: Kind) -> bool {
+            let mut copy = self.book.clone();
+            let b = copy.view();
+            let orders = b.orders(kind.side()).expect("the book's lists");
+            orders.into_iter().any(|i| b.slot(i).is_ok_and(|s| s.kind == kind.code() && s.owner == key(k)))
+        }
     }
 }
 
@@ -2069,20 +2104,29 @@ mod tests {
         s.check().unwrap();
     }
 
-    /// R3.6: a SELL_YES or SELL_NO of exactly the free balance has no minimum,
-    /// IOC or GTC, and rests like any order; a part of it under $1 is
-    /// BelowMinimum; shares resting in the owner's own sells are not free.
+    /// R3.6: a SELL_YES or SELL_NO of a key's whole balance of one side has no
+    /// minimum, IOC or GTC, and rests like any order. A part of it under $1 is
+    /// BelowMinimum, and so is the free part while a sell of that side rests
+    /// (tightened 2026-12-12): shares resting in the owner's own sells are not
+    /// free, and a sell of the rest is not the whole balance.
     #[test]
     fn full_exits_have_no_minimum() {
         let (mut s, _) = Sim::create(Cfg::DEFAULT, 5, 0, 0, 105 * USD, 50).unwrap();
-        // Key 3 holds 4 YES (MINT with key 4) and lists 2.5 at 70¢: only the
-        // other 1.5 are free, and selling exactly those is a full exit, $0.60
-        // at 40¢, which fills against the seed at 50¢.
+        // Key 3 holds 4 YES (MINT with key 4) and lists 2.5 at 70¢. Its other
+        // 1.5 are free, but selling them, $0.60 at 40¢, is not a full exit
+        // while the listing rests: BelowMinimum, GTC or IOC. More than its free
+        // YES is NotEnoughShares.
         s.place(3, buy_yes(4, 55)).unwrap();
         s.place(4, buy_no(4, 45)).unwrap();
-        assert_eq!(s.place(3, lots(Kind::SellYes, 70, 250, Tif::Gtc)).unwrap().outcome, Outcome::Rest);
+        let listed = s.place(3, lots(Kind::SellYes, 70, 250, Tif::Gtc)).unwrap();
+        assert_eq!(listed.outcome, Outcome::Rest);
         assert_eq!(s.place(3, sell_yes(4, 40)), Err(BookError::NotEnoughShares));
-        let p = s.place(3, lots(Kind::SellYes, 40, 150, Tif::Gtc)).unwrap();
+        assert_eq!(s.place(3, lots(Kind::SellYes, 40, 150, Tif::Gtc)), Err(BookError::BelowMinimum));
+        assert_eq!(s.place(3, lots(Kind::SellYes, 40, 150, Tif::Ioc)), Err(BookError::BelowMinimum));
+        // Once it cancels the listing, its whole 4 YES, $0.80 at 20¢, is a full
+        // exit, which fills against the seed at 50¢.
+        s.run(Op::Cancel(3, listed.id)).unwrap();
+        let p = s.place(3, lots(Kind::SellYes, 20, 400, Tif::Gtc)).unwrap();
         assert_eq!((p.outcome, p.fills[0].x, s.pos[3].yes), (Outcome::Filled, 50, 0));
         assert_eq!(s.place(3, sell_yes(1, 70)), Err(BookError::BelowMinimum));
         // Keys 1 and 2: 2.5 YES and 2.5 NO (MINT at 60, $1.50 and $1.00).
@@ -2201,6 +2245,10 @@ mod tests {
     fn third_decision_invariants_over_random_markets() {
         let mut g = Mix(0x7D_3C15);
         let (mut limited, mut halted, mut exits_under_min, mut resets, mut steps) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        // R3.6's tighter rule: whole free balances refused while a sell of
+        // that side rests, and full exits accepted while the key has some
+        // other order resting.
+        let (mut exits_refused_resting, mut exits_beside_other_orders) = (0u64, 0u64);
         for market in 0..1_500 {
             let cfg = Cfg {
                 sells: market % 4 != 0,
@@ -2256,10 +2304,32 @@ mod tests {
                         resets += u64::from(model[k].1 > 0 && start == t && model[k].0 != t);
                         model[k] = (start, count + 1);
                         if let (Op::Place(_, o), Done::Placed(_)) = (op, done) {
-                            exits_under_min += u64::from(full_exit(&before.pos[k], o) && value(o.qty, o.price).unwrap() < cfg.min_trade);
+                            exits_under_min += u64::from(before.full_exit(k, o) && value(o.qty, o.price).unwrap() < cfg.min_trade);
                         }
                     }
                     _ => {}
+                }
+                // R3.6, tightened, read from the market before the step: a
+                // sell under min_trade is accepted only as the key's whole free
+                // balance of that side while it rests no sell of that side;
+                // anything else under min_trade is BelowMinimum, unless an
+                // earlier check refuses it first. A sell at min_trade or more
+                // is never BelowMinimum.
+                if let Op::Place(k, o) = op {
+                    let earlier = matches!(
+                        res,
+                        Err(BookError::TradingClosed | BookError::FeedHalted | BookError::PriceOutOfRange | BookError::BadQuantity | BookError::SellsClosed)
+                    );
+                    if !o.kind.is_buy() && !earlier {
+                        let under = value(o.qty, o.price).unwrap() < cfg.min_trade;
+                        let whole = o.qty == before.pos[k].shares(o.kind.is_yes()) && !before.rests(k, o.kind);
+                        let refused = res == Err(BookError::BelowMinimum);
+                        assert_eq!(refused, under && !whole, "market {market}: {o:?} by key {k} gave {res:?}");
+                        exits_refused_resting += u64::from(refused && o.qty == before.pos[k].shares(o.kind.is_yes()));
+                        exits_beside_other_orders += u64::from(
+                            !refused && under && before.book.slots.iter().any(|s| s.kind != 0 && s.owner == key(k)),
+                        );
+                    }
                 }
                 for (k, &(start, count)) in model.iter().enumerate() {
                     assert_eq!(s.pos[k].window, Window { start: if count == 0 { 0 } else { start }, count }, "key {k}'s window");
@@ -2277,5 +2347,159 @@ mod tests {
         }
         // Not vacuous.
         assert!(limited > 1_000 && halted > 100 && exits_under_min > 100 && resets > 1_000, "{steps} steps: {limited} RateLimited, {halted} FeedHalted, {exits_under_min} full exits under $1, {resets} window resets");
+        assert!(
+            exits_refused_resting > 50 && exits_beside_other_orders > 30,
+            "{exits_refused_resting} whole free balances refused while a sell of that side rests, {exits_beside_other_orders} full exits under $1 beside other orders"
+        );
+    }
+
+    /* ── the second build round (2026-12-12): R3.6 tightened ─────────────── */
+
+    /// The dust cycle: rest all but one lot of a balance, then sell that lot.
+    /// It is the whole free balance, but not the whole balance of the side
+    /// while the rest is listed, so it is BelowMinimum, GTC or IOC, at any
+    /// price, for NO as for YES. Cancelled, the whole balance is one full exit.
+    #[test]
+    fn the_dust_cycle_is_below_minimum() {
+        let (mut s, _) = Sim::create(Cfg::DEFAULT, 5, 0, 0, 105 * USD, 50).unwrap();
+        // Key 1: 2 NO from the seed (MINT at 50¢). Key 2: 2 YES from key 3's
+        // NO ask at x 55 (MINT).
+        s.place(1, buy_no(2, 50)).unwrap();
+        s.place(3, buy_no(3, 45)).unwrap();
+        s.place(2, buy_yes(2, 55)).unwrap();
+        assert_eq!((s.pos[1].no, s.pos[2].yes), (2 * SHARE, 2 * SHARE));
+        // Each lists all but one lot at 99¢, a sell over $1 ...
+        let no = s.place(1, lots(Kind::SellNo, 99, 199, Tif::Gtc)).unwrap();
+        let yes = s.place(2, lots(Kind::SellYes, 99, 199, Tif::Gtc)).unwrap();
+        assert_eq!((no.outcome, yes.outcome, s.pos[1].no, s.pos[2].yes), (Outcome::Rest, Outcome::Rest, LOT, LOT));
+        // ... and its last lot is not a full exit while that rests.
+        let before = s.clone();
+        for (price, tif) in [(1, Tif::Ioc), (60, Tif::Gtc), (99, Tif::Gtc)] {
+            assert_eq!(s.place(1, lots(Kind::SellNo, price, 1, tif)), Err(BookError::BelowMinimum));
+            assert_eq!(s.place(2, lots(Kind::SellYes, price, 1, tif)), Err(BookError::BelowMinimum));
+        }
+        assert_eq!(s, before, "refusals change nothing");
+        // Cancelled, the whole 2 NO is one full exit, $0.92 at 46¢, which rests
+        // (a bid at x 54); then no NO is free, and a lot more is BelowMinimum.
+        s.run(Op::Cancel(1, no.id)).unwrap();
+        let exit = s.place(1, lots(Kind::SellNo, 46, 200, Tif::Gtc)).unwrap();
+        assert_eq!((exit.outcome, exit.fills.len(), s.pos[1].no), (Outcome::Rest, 0, 0));
+        assert_eq!(s.place(1, lots(Kind::SellNo, 46, 1, Tif::Gtc)), Err(BookError::BelowMinimum));
+        s.check().unwrap();
+    }
+
+    /// The whole free balance under $1 is BelowMinimum while a sell of that
+    /// side rests, partly filled or not, and a full exit once that sell has
+    /// ended: cancelled (its shares come back, and the whole balance is the
+    /// exit), or filled (the same order is then accepted).
+    #[test]
+    fn a_full_exit_once_the_resting_sell_is_cancelled_or_filled() {
+        let (mut s, _) = Sim::create(Cfg::DEFAULT, 6, 0, 0, 105 * USD, 50).unwrap();
+        // Keys 1 and 2: 4 YES and 4 NO (MINT at 60).
+        s.place(1, buy_yes(4, 60)).unwrap();
+        s.place(2, buy_no(4, 40)).unwrap();
+        // Cancelled. Key 1 lists 2.5 YES at 70¢ ($1.75); its free 1.5 at 30¢
+        // ($0.45) are BelowMinimum. Cancelled, its whole 4 YES at 20¢ ($0.80)
+        // is a full exit, and fills the seed at 50¢.
+        let listed = s.place(1, lots(Kind::SellYes, 70, 250, Tif::Gtc)).unwrap();
+        assert_eq!(s.place(1, lots(Kind::SellYes, 30, 150, Tif::Gtc)), Err(BookError::BelowMinimum));
+        s.run(Op::Cancel(1, listed.id)).unwrap();
+        assert_eq!(s.pos[1].yes, 4 * SHARE);
+        let p = s.place(1, lots(Kind::SellYes, 20, 400, Tif::Gtc)).unwrap();
+        assert_eq!((p.outcome, p.fills[0].maker_id, p.proceeds, s.pos[1].yes), (Outcome::Filled, SEED_ID, 2 * USD, 0));
+        // Filled. Key 2 lists 2.5 NO at 40¢ ($1.00, a bid at x 60); its free
+        // 1.5 at 40¢ ($0.60) are BelowMinimum, still once key 3 has filled 1.7
+        // of the listing; once key 4 fills the rest, the same order is a full
+        // exit, and rests.
+        let listed = s.place(2, lots(Kind::SellNo, 40, 250, Tif::Gtc)).unwrap();
+        let exit = lots(Kind::SellNo, 40, 150, Tif::Gtc);
+        assert_eq!(s.place(2, exit), Err(BookError::BelowMinimum));
+        let p = s.place(3, lots(Kind::BuyNo, 60, 170, Tif::Gtc)).unwrap();
+        assert_eq!((p.fills[0].maker_id, p.fills[0].fill_type, p.fills[0].maker_left), (listed.id, FillType::NormalNo, 80 * LOT));
+        assert_eq!(s.place(2, exit), Err(BookError::BelowMinimum));
+        let p = s.place(4, buy_no(2, 50)).unwrap();
+        assert_eq!((p.fills[0].maker_id, p.fills[0].maker_left), (listed.id, 0));
+        let p = s.place(2, exit).unwrap();
+        assert_eq!((p.outcome, s.pos[2].no), (Outcome::Rest, 0));
+        s.check().unwrap();
+    }
+
+    /// Only a resting sell of the same side stops a full exit. A full exit of
+    /// YES goes through while the key's SELL_NO rests, and one of NO while its
+    /// SELL_YES rests; the key's own buys, on either side of the book, do not
+    /// matter.
+    #[test]
+    fn a_full_exit_ignores_the_other_sides_sells_and_the_owners_buys() {
+        let (mut s, _) = Sim::create(Cfg::DEFAULT, 5, 0, 0, 105 * USD, 50).unwrap();
+        // Key 1 holds 2 NO (MINT with the seed at 50¢) and 2.5 YES (MINT with
+        // key 2's NO ask at x 60).
+        s.place(1, buy_no(2, 50)).unwrap();
+        s.place(2, lots(Kind::BuyNo, 40, 250, Tif::Gtc)).unwrap();
+        s.place(1, lots(Kind::BuyYes, 60, 250, Tif::Gtc)).unwrap();
+        assert_eq!((s.pos[1].yes, s.pos[1].no), (250 * LOT, 2 * SHARE));
+        // It lists 1.5 NO at 80¢ ($1.20, a bid at x 20). Its whole YES, $0.75
+        // at 30¢, is still a full exit, and fills the seed at 50¢; its free 0.5
+        // NO is not, beside its own SELL_NO.
+        s.place(1, lots(Kind::SellNo, 80, 150, Tif::Gtc)).unwrap();
+        let p = s.place(1, lots(Kind::SellYes, 30, 250, Tif::Gtc)).unwrap();
+        assert_eq!((p.outcome, p.fills[0].maker_id, s.pos[1].yes), (Outcome::Filled, SEED_ID, 0));
+        assert_eq!(s.place(1, lots(Kind::SellNo, 60, 50, Tif::Gtc)), Err(BookError::BelowMinimum));
+        // Key 3 the other way round: 2 NO from the seed and 2.5 YES from key
+        // 4's NO ask at x 60; it lists 2 YES at 70¢ ($1.40), and its whole NO,
+        // $0.96 at 48¢ (a bid at x 52), is a full exit that rests.
+        s.place(3, buy_no(2, 50)).unwrap();
+        s.place(4, lots(Kind::BuyNo, 40, 250, Tif::Gtc)).unwrap();
+        s.place(3, lots(Kind::BuyYes, 60, 250, Tif::Gtc)).unwrap();
+        s.place(3, sell_yes(2, 70)).unwrap();
+        let p = s.place(3, lots(Kind::SellNo, 48, 200, Tif::Gtc)).unwrap();
+        assert_eq!((p.outcome, s.pos[3].no), (Outcome::Rest, 0));
+        // Key 1 buys 2.5 YES again (key 2's NO ask at x 60), and rests a NO
+        // bid on the ask side (x 80) and a YES bid on the bid side (x 10). Its
+        // whole YES at 30¢ is a full exit all the same.
+        s.place(2, lots(Kind::BuyNo, 40, 250, Tif::Gtc)).unwrap();
+        s.place(1, lots(Kind::BuyYes, 60, 250, Tif::Gtc)).unwrap();
+        assert_eq!(s.place(1, buy_no(5, 20)).unwrap().outcome, Outcome::Rest);
+        assert_eq!(s.place(1, buy_yes(10, 10)).unwrap().outcome, Outcome::Rest);
+        assert!(s.rests(1, Kind::BuyNo) && s.rests(1, Kind::BuyYes) && s.rests(1, Kind::SellNo) && !s.rests(1, Kind::SellYes));
+        let p = s.place(1, lots(Kind::SellYes, 30, 250, Tif::Gtc)).unwrap();
+        assert_eq!((p.outcome, s.pos[1].yes), (Outcome::Filled, 0));
+        // And key 4's whole 2.5 NO, $0.875 at 35¢ (a bid at x 65), beside its
+        // own YES bid at x 10: a full exit that rests.
+        assert_eq!(s.place(4, buy_yes(10, 10)).unwrap().outcome, Outcome::Rest);
+        let p = s.place(4, lots(Kind::SellNo, 35, 250, Tif::Gtc)).unwrap();
+        assert_eq!((p.outcome, s.pos[4].no), (Outcome::Rest, 0));
+        s.check().unwrap();
+    }
+
+    /// Once a full exit under $1 rests, the owner's free balance of that side
+    /// is 0, and any later sell under $1 of that side is BelowMinimum while it
+    /// rests, however many shares the key buys: a key holds at most one sell
+    /// under $1 per side. A sell of $1 or more needs no exemption, and the
+    /// other side has its own.
+    #[test]
+    fn one_sell_under_the_minimum_per_side() {
+        let (mut s, _) = Sim::create(Cfg::DEFAULT, 4, 0, 0, 105 * USD, 50).unwrap();
+        // Key 1: 1.5 YES at 70¢ ($1.05), from key 2's NO ask at x 70.
+        s.place(2, buy_no(4, 30)).unwrap();
+        s.place(1, lots(Kind::BuyYes, 70, 150, Tif::Gtc)).unwrap();
+        // Its whole YES, $0.90 at 60¢, rests as a full exit: no YES is free.
+        let exit = s.place(1, lots(Kind::SellYes, 60, 150, Tif::Gtc)).unwrap();
+        assert_eq!((exit.outcome, s.pos[1].yes), (Outcome::Rest, 0));
+        // It buys 2 more YES at 55¢ ($1.10), from key 3's NO ask at x 55.
+        s.place(3, buy_no(3, 45)).unwrap();
+        s.place(1, buy_yes(2, 55)).unwrap();
+        assert_eq!(s.pos[1].yes, 2 * SHARE);
+        // A sell of YES under $1 is BelowMinimum while the exit rests: all 2
+        // at 45¢ ($0.90), or 1.
+        assert_eq!(s.place(1, sell_yes(2, 45)), Err(BookError::BelowMinimum));
+        assert_eq!(s.place(1, sell_yes(1, 45)), Err(BookError::BelowMinimum));
+        // A sell of $1 or more needs no exemption: 2 at 56¢ ($1.12) rests.
+        assert_eq!(s.place(1, sell_yes(2, 56)).unwrap().outcome, Outcome::Rest);
+        // NO has its own: 2 NO from the seed, all of it at 48¢ ($0.96, a bid
+        // at x 52), rest as a full exit beside the YES one.
+        s.place(1, buy_no(2, 50)).unwrap();
+        let p = s.place(1, lots(Kind::SellNo, 48, 200, Tif::Gtc)).unwrap();
+        assert_eq!((p.outcome, s.pos[1].no), (Outcome::Rest, 0));
+        s.check().unwrap();
     }
 }
