@@ -1242,8 +1242,9 @@ pub struct CreateThesisMarket<'info> {
     pub usdc_mint: Box<Account<'info, Mint>>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
-    /// CHECK: the feed's allowlist entry, ["thesis_feed", feed_id]. The handler
-    /// reads it, so a missing or disabled entry is FeedNotAllowed.
+    /// CHECK: read in the handler.
+    /// The feed's allowlist entry, ["thesis_feed", feed_id] (set_thesis_feed).
+    /// A missing or disabled entry is FeedNotAllowed.
     #[account(seeds = [THESIS_FEED_SEED, args.feed_id.as_ref()], bump)]
     pub feed: UncheckedAccount<'info>,
 }
@@ -1288,10 +1289,11 @@ pub struct CancelOrder<'info> {
     pub book: AccountLoader<'info, ThesisBook>,
     #[account(mut, seeds = [THESIS_VAULT_SEED, market.key().as_ref()], bump = market.vault_bump)]
     pub vault: Box<Account<'info, TokenAccount>>,
-    /// CHECK: the owner's position, read in the handler only once the book has
-    /// taken the cancel, so R8's refusals come first for every key, one with no
-    /// position included. An order's owner always has one: create and
-    /// place_order make it, and nothing closes it.
+    /// CHECK: read in the handler, once the book has taken the cancel.
+    /// The owner's position, read only after the book has taken the cancel, so
+    /// R8's refusals come first for every key, one with no position included.
+    /// An order's owner always has one: create and place_order make it, and
+    /// nothing closes it.
     #[account(mut, seeds = [THESIS_POSITION_SEED, market.key().as_ref(), owner.key().as_ref()], bump)]
     pub position: UncheckedAccount<'info>,
     pub owner: Signer<'info>,
