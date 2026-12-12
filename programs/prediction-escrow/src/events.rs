@@ -199,3 +199,12 @@ pub struct ThesisConfigUpdated {
     pub sells: bool,
     pub paused: bool,
 }
+
+/// A feed's entry on the thesis allowlist, as set: markets may be created on
+/// it while `enabled`; `session` false = it trades 24/7, true = session hours.
+#[event]
+pub struct ThesisFeedSet {
+    pub feed_id: [u8; 32],
+    pub enabled: bool,
+    pub session: bool,
+}
