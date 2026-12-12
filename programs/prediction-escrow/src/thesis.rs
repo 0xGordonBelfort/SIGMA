@@ -88,6 +88,12 @@ const _: () = assert!(ThesisBook::space(THESIS_SIDE_CAP_MAX) <= MAX_CREATED_ACCO
 pub const VOID_REASON_OVERRIDE: u8 = 2;
 pub const VOID_REASON_CANCELLED: u8 = 3;
 
+/// The most orders one close_orders call gives back, whatever its `max` asks
+/// (Solana item 5): a larger `max` is clamped, not refused, and the keeper
+/// calls again. 32 OrderEnded events keep the call far inside Solana's
+/// 10,000-byte log limit; 128 (two full sides) would not fit.
+pub const CLOSE_ORDERS_MAX: u8 = 32;
+
 /* ── accounts ─────────────────────────────────────────────────────────── */
 
 #[account]
@@ -1007,28 +1013,11 @@ pub fn run_place_order<'info>(
     pull(&ctx.accounts.token_program, &ctx.accounts.owner_token, &ctx.accounts.vault, &ctx.accounts.owner, placed.pulled)?;
     push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.owner_token, &ctx.accounts.market, placed.proceeds)?;
 
-    for f in &placed.fills {
-        emit!(Filled {
-            market: market_key,
-            maker_id: f.maker_id,
-            maker: f.maker,
-            taker_id: placed.id,
-            taker: owner,
-            fill_type: f.fill_type as u8,
-            x: f.x,
-            qty: f.qty,
-            maker_value: f.maker_value,
-            maker_rake: f.maker_rake,
-            taker_value: f.taker_value,
-            taker_rake: f.taker_rake,
-        });
-        if f.maker_left == 0 {
-            emit!(OrderEnded { market: market_key, id: f.maker_id, owner: f.maker, reason: book::EndReason::Filled as u8, left: 0, lock: 0 });
-        }
-    }
-    if let Some(e) = &placed.evicted {
-        emit!(OrderEnded { market: market_key, id: e.id, owner: e.owner, reason: book::EndReason::Evicted as u8, left: e.left, lock: e.lock });
-    }
+    // Within Solana's 10,000-byte log limit at fill_cap 32 with an eviction
+    // (Solana item 5): OrderPlaced first; then one Filled per fill, naming the
+    // maker and its left after the fill, never the taker again (a maker it
+    // empties ended filled and gets no OrderEnded); last, the victim's
+    // OrderEnded.
     emit!(OrderPlaced {
         market: market_key,
         id: placed.id,
@@ -1044,6 +1033,24 @@ pub fn run_place_order<'info>(
         outcome: placed.outcome as u8,
         fills: placed.fills.len() as u8,
     });
+    for f in &placed.fills {
+        emit!(Filled {
+            market: market_key,
+            maker_id: f.maker_id,
+            maker: f.maker,
+            fill_type: f.fill_type as u8,
+            x: f.x,
+            qty: f.qty,
+            maker_left: f.maker_left,
+            maker_value: f.maker_value,
+            maker_rake: f.maker_rake,
+            taker_value: f.taker_value,
+            taker_rake: f.taker_rake,
+        });
+    }
+    if let Some(e) = &placed.evicted {
+        emit!(OrderEnded { market: market_key, id: e.id, owner: e.owner, reason: book::EndReason::Evicted as u8, left: e.left, lock: e.lock });
+    }
     Ok(())
 }
 
@@ -1101,10 +1108,12 @@ pub fn run_cancel_market(ctx: Context<CancelThesisMarket>) -> Result<()> {
 }
 
 /// R9: the permissionless close crank, from closes_at (or once the market is
-/// no longer open). Gives back up to `max` orders: the bids first, best level
-/// first, oldest first; then the asks. Remaining accounts: each order's
-/// owner's position, in that order.
+/// no longer open). Gives back up to `max` orders, and never more than
+/// CLOSE_ORDERS_MAX a call: the bids first, best level first, oldest first;
+/// then the asks. Remaining accounts: each order's owner's position, in that
+/// order.
 pub fn run_close_orders<'info>(ctx: Context<'_, '_, 'info, 'info, CloseOrders<'info>>, max: u8) -> Result<()> {
+    let max = max.min(CLOSE_ORDERS_MAX);
     let now = Clock::get()?.unix_timestamp;
     let before_close = now < ctx.accounts.market.closes_at;
     let m = ctx.accounts.market.engine();
@@ -2189,5 +2198,76 @@ mod tests {
             ..ok
         };
         assert_eq!(code(cancelled, true), 0);
+    }
+
+    /* ── the second build round (2026-12-12): the events within the log
+    limit, and the crank's batch ── */
+
+    /// One event's log line: "Program data: " and the event's bytes (its
+    /// discriminator, then its fields), in base64, as emit! logs them.
+    fn log_line(e: &impl anchor_lang::Event) -> usize {
+        "Program data: ".len() + 4 * e.data().len().div_ceil(3)
+    }
+
+    /// Solana item 5: every instruction's logs fit under Solana's 10,000-byte
+    /// limit at its worst case, place_order at fill_cap 32 with an eviction
+    /// and close_orders at its 32-order batch. Borsh writes these events at a
+    /// fixed size, so a line's length does not depend on the values.
+    #[test]
+    fn the_order_events_fit_the_log_limit() {
+        // A message that would take the transaction's log to 10,000 bytes or
+        // more is dropped, so the whole log must stay under it.
+        const LOG_LIMIT: usize = 10_000;
+        // Every other line such a transaction logs, with room to spare: the
+        // program's invoke, "Instruction: …", consumed and success lines; the
+        // USDC transfer's four CPI lines; a new position's system-program CPIs
+        // (up to three); two compute-budget instructions. Under 1,100 bytes
+        // when counted line by line; see the localnet suite's LOG-BYTES lines.
+        const OTHER_LINES: usize = 1_500;
+        let k = Pubkey::new_unique();
+        let m = u64::MAX;
+        let placed = OrderPlaced {
+            market: k,
+            id: m,
+            owner: k,
+            kind: 3,
+            price: 99,
+            qty: m,
+            ioc: true,
+            pulled: m,
+            proceeds: m,
+            rested: m,
+            lock: m,
+            outcome: 4,
+            fills: book::FILL_CAP_MAX,
+        };
+        let filled = Filled {
+            market: k,
+            maker_id: m,
+            maker: k,
+            fill_type: 3,
+            x: 99,
+            qty: m,
+            maker_left: m,
+            maker_value: m,
+            maker_rake: m,
+            taker_value: m,
+            taker_rake: m,
+        };
+        let ended = OrderEnded { market: k, id: m, owner: k, reason: book::EndReason::Evicted as u8, left: m, lock: m };
+        assert_eq!([log_line(&placed), log_line(&filled), log_line(&ended)], [182, 190, 146]);
+        // place_order: OrderPlaced, a Filled per fill, the victim's OrderEnded.
+        let place = log_line(&placed) + book::FILL_CAP_MAX as usize * log_line(&filled) + log_line(&ended);
+        // close_orders: an OrderEnded per order given back, at most 32.
+        let close = CLOSE_ORDERS_MAX as usize * log_line(&ended);
+        assert_eq!((place, close), (6_408, 4_672));
+        assert!(place + OTHER_LINES < LOG_LIMIT, "place_order at fill_cap 32 with an eviction");
+        assert!(close + OTHER_LINES < LOG_LIMIT, "close_orders at 32");
+        // Why the batch: two full sides in one call would not fit.
+        assert!(2 * book::SIDE_CAP_MAX as usize * log_line(&ended) > LOG_LIMIT);
+        assert!(CLOSE_ORDERS_MAX as u16 <= 2 * book::SIDE_CAP_MAX);
+        // Before the second round a Filled repeated the taker's id and key
+        // (230 bytes a line), and each maker a fill emptied had its own
+        // OrderEnded: 32 such fills alone logged 32 × (230 + 146) = 12,032.
     }
 }
