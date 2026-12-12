@@ -997,9 +997,33 @@ fn generate() -> String {
         "random coverage: creators {}, seed cancels {}→{}, seed evictions {}→{}, author/creator NO orders {}→{}",
         t.creators_not_author, before.0, t.seed_cancels, before.1, t.seed_evictions, before.2, t.party_no_orders
     );
-    // The second build round (2026-12-12): its hand-written cases, after the
-    // first 200 random scenarios, so that none of them moves.
+    // The second build round (2026-12-12): its hand-written cases, then the
+    // random second set, after the first 200 so that none of them moves.
     scenarios.extend(second_round(&mut t));
+    let counted = |t: &Tally| {
+        let r = |e: &str| t.refusals.get(e).copied().unwrap_or(0);
+        [t.halts, t.halt_switches, t.full_exits_under_min, t.exits_refused_resting, t.partials_refused, t.window_restarts, t.clocked_steps, r("RateLimited"), r("FeedHalted"), r("SellsClosed")]
+    };
+    let first = counted(&t);
+    scenarios.extend(random_second_set(&mut t));
+    // The random second set itself halts, switches voids, runs the clock and
+    // R12, and sells under $1: full exits, whole free balances refused beside
+    // a resting sell of their side, and refused parts.
+    let floors: [(&str, u64); 10] = [
+        ("halts", 20),
+        ("halt switches", 2),
+        ("full exits under $1", 10),
+        ("whole free balances refused beside a resting sell", 10),
+        ("parts under $1 refused", 30),
+        ("window restarts", 200),
+        ("steps after t 0", 1_000),
+        ("RateLimited", 30),
+        ("FeedHalted", 50),
+        ("SellsClosed", 20),
+    ];
+    for ((after, before), (what, floor)) in counted(&t).into_iter().zip(first).zip(floors) {
+        assert!(after - before >= floor, "the random second set: {} {what}, under its floor {floor}", after - before);
+    }
     let defaults = Cfg::DEFAULT;
     let count = |xs: &[u64], names: &[&str]| J::O(names.iter().zip(xs).map(|(n, x)| (leak(n), s(x))).collect());
     let doc = J::O(vec![
@@ -1012,7 +1036,7 @@ fn generate() -> String {
                 ("units", s("USDC base units, $1 = 1000000; share units, one share = 1000000, LOT = 10000. Every integer is a decimal string.")),
                 ("keys", s("Keys are names. \"author\" always; \"creator\" when someone else opens the market, otherwise the author is the creator.")),
                 ("errors", s("Refusals by name: TradingClosed, FeedHalted, PriceOutOfRange, BadQuantity, SellsClosed, BelowMinimum, NotEnoughShares, RateLimited (R3's order), SelfTrade, NotResting, NotOrderOwner (and RateLimited: R8's order), MarketNotOpen, NotCreator, MarketTraded, SeedOutOfRange. A refusal changes nothing, uses no order id and is not counted by R12. No key is treated differently: the author and the creator trade both sides, and the seed is an ordinary order.")),
-                ("time", s("Every step carries t, whole seconds since the market's creation; the replays set the chain's clock to creation + t before the step, and t never decreases. Every market closes at closes_at (a scenario term, 86400 in all of them): the replays create theirs so (OP: a deadline 25 hours after creation with the close an hour before it; Solana: window_secs 90000, whose close lead is one hour). Trading steps are before closes_at; the close step of a market still open runs at closes_at itself (its t), and the steps after it keep that t. A market cancelled by cancel_market closes at once, at its own t. R12's windows run on t. The scenarios that do not test R12 run with rate_max 1000, so it never binds, and all of them but those that halt the feed run every trading step at t 0.")),
+                ("time", s("Every step carries t, whole seconds since the market's creation; the replays set the chain's clock to creation + t before the step, and t never decreases. Every market closes at closes_at (a scenario term, 86400 in all of them): the replays create theirs so (OP: a deadline 25 hours after creation with the close an hour before it; Solana: window_secs 90000, whose close lead is one hour). Trading steps are before closes_at; the close step of a market still open runs at closes_at itself (its t), and the steps after it keep that t. A market cancelled by cancel_market closes at once, at its own t. R12's windows run on t. The scenarios that do not test R12 run with rate_max 1000, so it never binds, and all of them but those that halt the feed run every trading step at t 0. The random second set (random2_*) runs the clock with small R12 limits.")),
                 ("close", s("The close step runs the R9 crank to the end: every bid first (best level first, oldest first at a level), then every ask the same way. A buy's lock becomes credit; a sell's shares go back to its owner.")),
                 ("halt", s("The halt step halts the scenario market's settlement feed from that step on (OP: disableFeed; Solana: the feed registry's flag). It is one-way. From it on every buy is FeedHalted; sells, full exits, cancels, resting orders, withdrawals, the close and every settlement go on. On a market still in refund mode, the first sale or MERGE after it sets any_transfer, so the void pays 50¢ a share (the founder, 2026-12-12: \"No, keep exits\").")),
                 (
@@ -1752,5 +1776,100 @@ fn second_round(t: &mut Tally) -> Vec<J> {
     assert_eq!(sc.sim.settle(Ending::Void).unwrap().rule, "half");
     out.push(sc.finish());
 
+    out
+}
+
+/// A price at which q share units are worth under `min_trade` (value(q, p) =
+/// q·p ÷ 100 < min_trade), if one exists; otherwise any price.
+fn price_under(g: &mut Mix, q: u64, min_trade: u64) -> u8 {
+    let most = ((100 * min_trade as u128 - 1) / q as u128).min(99) as u64;
+    if most >= 1 {
+        1 + g.below(most) as u8
+    } else {
+        1 + g.below(99) as u8
+    }
+}
+
+/// One step of the second random set: the first set's mix, and, for a key
+/// holding shares, sells of its whole free balance of a side under $1 where a
+/// price allows (a full exit, or BelowMinimum while a sell of that side of
+/// its rests), of a part of it under $1 (BelowMinimum), and listings of most
+/// of it, which make the next whole-free-balance sell a part of the side.
+fn random_op_second(g: &mut Mix, sim: &Sim) -> Op {
+    let k = g.below(sim.pos.len() as u64) as usize;
+    let p = sim.pos[k];
+    let held: Vec<Kind> = [SellYes, SellNo].into_iter().filter(|kd| p.shares(kd.is_yes()) >= LOT).collect();
+    if held.is_empty() || !g.pct(35) {
+        return random_op(g, sim);
+    }
+    let kind = held[g.below(held.len() as u64) as usize];
+    let free = p.shares(kind.is_yes());
+    let tif = if g.pct(30) { Ioc } else { Gtc };
+    let roll = g.below(100);
+    let o = if roll < 45 {
+        NewOrder { kind, price: price_under(g, free, sim.m.min_trade), qty: free, tif }
+    } else if roll < 70 && free >= 2 * LOT {
+        let qty = (1 + g.below(free / LOT - 1)) * LOT;
+        NewOrder { kind, price: price_under(g, qty, sim.m.min_trade), qty, tif }
+    } else {
+        let qty = ((free / LOT) * (60 + g.below(40)) / 100).max(1) * LOT;
+        NewOrder { kind, price: 50 + g.below(50) as u8, qty, tif: Gtc }
+    };
+    Op::Place(k, o)
+}
+
+/// Random, second set (2026-12-12): markets on the clock, from their own
+/// seed and appended after the first 200, so no earlier scenario moves. The
+/// clock advances by random steps; rate_max and rate_window are small enough
+/// that RateLimited occurs; half of them halt the feed mid-scenario; sells are
+/// on in three of four, and include sells under $1, full exits and refused
+/// parts.
+fn random_second_set(t: &mut Tally) -> Vec<J> {
+    const NAMES: [&str; 6] = ["author", "creator", "t1", "t2", "t3", "t4"];
+    const SOLO: [&str; 6] = ["author", "t1", "t2", "t3", "t4", "t5"];
+    let mut g = Mix(0x2D_C10C_5EED);
+    let mut out = Vec::new();
+    for i in 0..48 {
+        let cfg = Cfg {
+            sells: i % 4 != 3,
+            side_cap: 1 + g.below(6) as u16,
+            fill_cap: 1 + g.below(4) as u8,
+            rate_max: 1 + g.below(4) as u16,
+            rate_window: 2 + g.below(19) as u32,
+            ..ON
+        };
+        let creator = if (i / 2) % 2 == 0 { 0 } else { 1 };
+        let keys = 4 + g.below(3) as usize;
+        let names: &[&'static str] = if creator == 1 { &NAMES[..keys] } else { &SOLO[..keys] };
+        let amount = 100 * D + g.below(900 * D);
+        let price = 35 + g.below(31) as u8;
+        let halt_at = if i % 2 == 0 { Some(10 + g.below(20)) } else { None };
+        let name = leak(&format!("random2_{i:03}"));
+        t.creators_not_author += u64::from(creator != 0);
+        let mut sc = Scenario::new(t, name, "", cfg, names, creator, amount, price);
+        let mut halted_at = None;
+        for step in 0..40u64 {
+            let dt = match g.below(10) {
+                0..=2 => 0,
+                3..=7 => 1 + g.below(3),
+                8 => 3 + g.below(cfg.rate_window as u64),
+                _ => cfg.rate_window as u64 + g.below(3),
+            };
+            let now = sc.sim.now + dt as i64;
+            sc.at(now);
+            if halt_at == Some(step) {
+                sc.op(Op::Halt).unwrap();
+                halted_at = Some(now);
+                continue;
+            }
+            let op = random_op_second(&mut g, &sc.sim);
+            let _ = sc.op(op);
+        }
+        sc.about = leak(&match halted_at {
+            Some(h) => format!("Random, second set: 40 steps on the clock (rate_max {}, rate_window {}), with sells under $1 (whole free balances and parts of one); the feed halts at t {h}; then the close.", cfg.rate_max, cfg.rate_window),
+            None => format!("Random, second set: 40 steps on the clock (rate_max {}, rate_window {}), with sells under $1 (whole free balances and parts of one); then the close.", cfg.rate_max, cfg.rate_window),
+        });
+        out.push(sc.finish());
+    }
     out
 }
