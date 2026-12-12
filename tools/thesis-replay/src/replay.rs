@@ -794,7 +794,8 @@ impl<'e, 'a> Scen<'e, 'a> {
 
 /* ── driving it ─────────────────────────────────────────────────────────── */
 
-/// One scenario: its steps, then each of its settlements.
+/// One scenario: its steps, then each of its settlements, then the
+/// harness-only settlements from the chain as it stood before its close.
 pub fn run_scenario(env: &Env, sc: &Value, rep: &mut Report, verbose: bool) {
     let name = s(&sc["name"]);
     rep.scenarios += 1;
@@ -822,7 +823,12 @@ pub fn run_scenario(env: &Env, sc: &Value, rep: &mut Report, verbose: bool) {
             return;
         }
     }
+    let close_at = steps.iter().position(|st| s(&st["op"]) == "close");
+    let mut pre_close: Option<Chain> = None;
     for (j, st) in steps.iter().enumerate() {
+        if Some(j) == close_at {
+            pre_close = Some(ch.clone());
+        }
         let mut c = Cmp::new(&mut fields, &mut checks);
         scn.run_step(&mut ch, st, rep, &mut c);
         let mm = std::mem::take(&mut c.mm);
@@ -850,15 +856,47 @@ pub fn run_scenario(env: &Env, sc: &Value, rep: &mut Report, verbose: bool) {
         }
         record(rep, &name, &format!("settlement:{}", s(&se["ending"])), "settle", mm);
     }
+    // The harness-only settlements: claim, close_orders(2), claim.
+    let mut ho = 0usize;
+    let mut ho_fail = 0usize;
+    match (close_at, pre_close) {
+        (Some(ci), Some(pc)) => match crate::harness_only::eligible(sc, ci) {
+            Ok(()) => {
+                for se in settlements {
+                    let mut ch2 = pc.clone();
+                    let mut c = Cmp::new(&mut fields, &mut checks);
+                    let kind = scn.claim_before_crank(&mut ch2, se, ci, rep, &mut c);
+                    let mm = std::mem::take(&mut c.mm);
+                    let h = &mut rep.harness_only;
+                    h.run += 1;
+                    ho += 1;
+                    let e = h.by_kind.entry(kind).or_default();
+                    e.0 += 1;
+                    if mm.is_empty() {
+                        h.passed += 1;
+                        e.1 += 1;
+                    } else {
+                        ho_fail += 1;
+                        first_bad.get_or_insert(format!("harness-only {}", s(&se["ending"])));
+                    }
+                    record(rep, &name, &format!("harness-only:{}", s(&se["ending"])), "claim_before_crank", mm);
+                }
+            }
+            Err(why) => rep.harness_only.not_eligible.entry(why.to_string()).or_default().push(name.clone()),
+        },
+        _ => rep.harness_only.not_eligible.entry("no close step".into()).or_default().push(name.clone()),
+    }
     rep.fields = fields;
     rep.checks = checks;
     let line = format!(
-        "{} {name}: {} steps ({} with mismatches), {} settlements ({} with mismatches){}",
-        if step_fail + set_fail == 0 { "PASS" } else { "FAIL" },
+        "{} {name}: {} steps ({} with mismatches), {} settlements ({} with mismatches), {} harness-only ({} with mismatches){}",
+        if step_fail + set_fail + ho_fail == 0 { "PASS" } else { "FAIL" },
         steps.len(),
         step_fail,
         settlements.len(),
         set_fail,
+        ho,
+        ho_fail,
         first_bad.map(|b| format!("; first at {b}")).unwrap_or_default()
     );
     if verbose {

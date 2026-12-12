@@ -243,6 +243,24 @@ pub struct MmFull {
     pub mm: Mm,
 }
 
+/// The harness-only settlements (claim, close_orders(2), claim).
+#[derive(Default)]
+pub struct HarnessOnly {
+    pub run: u64,
+    pub passed: u64,
+    /// By ending and rule: (run, passed).
+    pub by_kind: BTreeMap<String, (u64, u64)>,
+    /// Scenarios with no harness-only settlement, by reason.
+    pub not_eligible: BTreeMap<String, Vec<String>>,
+    pub claims_before_crank: u64,
+    pub claims_after_crank: u64,
+    /// Claims by keys with no ThesisPosition (AccountNotInitialized, read as 0).
+    pub no_position_claims: u64,
+    pub paid_before_crank: u128,
+    pub paid_after_crank: u128,
+    pub crank_calls: u64,
+}
+
 #[derive(Default)]
 pub struct Report {
     pub scenarios: u64,
@@ -267,6 +285,7 @@ pub struct Report {
     /// Refusals seen on chain, by name, against the file's coverage count.
     pub refusals: BTreeMap<String, u64>,
     pub fills: BTreeMap<String, u64>,
+    pub harness_only: HarnessOnly,
     pub lines: Vec<String>,
 }
 

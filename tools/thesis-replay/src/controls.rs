@@ -15,8 +15,8 @@ type Mutate = Box<dyn Fn(&mut Value)>;
 struct Mutation {
     /// A scenario's name, or "seed[j]" for the file's j-th seed vector.
     target: &'static str,
-    /// Where it must be caught: a step index, "settlement:<ENDING>", or
-    /// "create" for a seed vector.
+    /// Where it must be caught: a step index, "settlement:<ENDING>",
+    /// "harness-only:<ENDING>", or "create" for a seed vector.
     at: &'static str,
     /// A substring of the mismatch's field.
     field: &'static str,
@@ -135,6 +135,12 @@ fn mutations() -> Vec<Mutation> {
         m("worked_example_sells", "settlement:VOID", "settlement.VOID.rule", "the void's rule", |v| settlement(v, "VOID")["rule"] = json!("refund")),
         m("void_refund_same_key_wash", "settlement:VOID", "settlement.VOID.leg_author", "a void's leg", |v| bump(&mut settlement(v, "VOID")["leg_author"], 1)),
         m("void_half_after_a_merge", "settlement:VOID", "settlement.VOID.payout[t1]", "a 50/50 payout", |v| bump(payout(v, "VOID", "t1"), 1)),
+        // The harness-only settlements read the file's state before the close,
+        // its close step and its payouts.
+        m(W, "harness-only:NO", "claim_before_crank[t4]", "a credit before the close, claimed before the crank", |v| bump(&mut pos(v, 5, "t4")[5], 1)),
+        m(W, "harness-only:YES", "claim_after_crank[t4]", "a lock the crank returns, claimed after it", |v| bump(&mut step(v, 6)["ended"][1]["lock"], 1)),
+        m(W, "harness-only:VOID", "claims_are_the_payout[t4]", "a refund, split across the crank", |v| bump(payout(v, "VOID", "t4"), 1)),
+        m("void_half_after_a_merge", "harness-only:VOID", "claim_before_crank[t2]", "a 50/50 claim before the crank", |v| bump(&mut pos(v, 4, "t2")[2], 10_000)),
         // The seed vectors.
         m("seed[1]", "create", "seed.pulled", "a seed's pulled", |v| bump(&mut v["pulled"], 1)),
         m("seed[1]", "create", "seed.qty", "a seed's lots", |v| bump(&mut v["qty"], 10_000)),
