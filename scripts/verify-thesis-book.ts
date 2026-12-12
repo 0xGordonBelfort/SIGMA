@@ -9,7 +9,8 @@
 //       and its legs (at 521 bps too, where rounding shows), R12's windows,
 //       no key carved out, the seed, both void rules, buys at 99¢ on both
 //       sides, the worked example and its two continuations
-//   §C  R3.6 cases the shared file cannot tell apart from a shortcut
+//   §C  R3.6 cases the shared file cannot tell apart from a shortcut, on the
+//       YES side and the NO side
 //   §D  the shared file is the one these rules produce, not an older one
 //   §E  no retired refusal name in any source; neither old price cap (50¢
 //       on YES, 95¢ on NO) in the engine sources (the search proves itself
@@ -1041,6 +1042,50 @@ function sectionC(): void {
       `the key's sell is the newest at its level, behind another key's: BelowMinimum (${newest.code}; reading only each level's oldest order would miss it)`,
     );
     check(json(middle.level) === json(["t3", "t1", "t5"]) && middle.code === "BelowMinimum", `the key's sell is neither the oldest nor the newest at its level: BelowMinimum (${middle.code})`);
+  });
+  // The same two on the NO side: SELL_NO orders rest on the bid side, so a
+  // read of one side's levels for SELL_YES and the other's for SELL_NO can
+  // go wrong for one kind alone.
+  guard("C1 NO", () => {
+    // The seed (a bid at x 50) would take a NO buyer at x 20 first, so the
+    // author cancels it; t1's two SELL_NOs then lead the bids.
+    const s = holding("NO", 4n * SH);
+    if (run(s, { op: "cancel", key: "author", id: B.SEED_ID }) !== "ok") throw new Error("setup: the seed did not cancel");
+    const keep = must(s, "t1", "SELL_NO", 90, lots(120));
+    const gone = must(s, "t1", "SELL_NO", 80, lots(150));
+    const fill = must(s, "t4", "BUY_NO", 80, lots(150)).fills[0];
+    const free = s.position("t1").no;
+    const a = put(s, "t1", "SELL_NO", 30, free).code;
+    const c = run(s, { op: "cancel", key: "t1", id: keep.id });
+    const b = put(s, "t1", "SELL_NO", 30, s.position("t1").no);
+    check(
+      fill?.makerId === gone.id && fill.fillType === "NORMAL_NO" && fill.makerLeft === 0n && free === lots(130) && a === "BelowMinimum" && c === "ok" && b.code === "ok" && b.placed?.rested === lots(250),
+      `NO side: one of two resting SELL_NOs emptied by a fill: the whole free 1.30 NO at 30¢ stays BelowMinimum until the other one is cancelled, then rests as a full exit (${a}, ${b.code})`,
+    );
+  });
+  guard("C2 NO", () => {
+    // t1's SELL_NO at 55¢ rests at bid x 45 beside other keys' YES bids at 45¢.
+    const at = (order: ("t1" | "t3" | "t5")[]) => {
+      const s = holding("NO", 3n * SH);
+      for (const k of order) {
+        if (k === "t1") must(s, "t1", "SELL_NO", 55, 2n * SH);
+        else must(s, k, "BUY_YES", 45, 3n * SH);
+      }
+      const level = s.book.orders("bid").filter((i) => s.book.x(i) === 45).map((i) => s.book.slot(i).owner);
+      return { level, code: put(s, "t1", "SELL_NO", 40, s.position("t1").no).code };
+    };
+    const oldest = at(["t1", "t3"]);
+    const newest = at(["t3", "t1"]);
+    const middle = at(["t3", "t1", "t5"]);
+    check(
+      json(oldest.level) === json(["t1", "t3"]) && oldest.code === "BelowMinimum",
+      `NO side: the key's SELL_NO is the oldest at its bid level: the whole free NO under $1 is BelowMinimum (${oldest.code}; reading only each level's newest order would miss it)`,
+    );
+    check(
+      json(newest.level) === json(["t3", "t1"]) && newest.code === "BelowMinimum",
+      `NO side: the key's SELL_NO is the newest at its bid level: BelowMinimum (${newest.code}; reading only each level's oldest order would miss it)`,
+    );
+    check(json(middle.level) === json(["t3", "t1", "t5"]) && middle.code === "BelowMinimum", `NO side: the key's SELL_NO is neither the oldest nor the newest at its level: BelowMinimum (${middle.code})`);
   });
   guard("C3", () => {
     // A whole balance at a price out of range: the price check comes first.
