@@ -130,7 +130,7 @@ pub enum EscrowError {
     RateLimited,
     // ── APPENDED: rent and stray USDC (THESIS-BOOK-SPEC.md, Solana item 9):
     // the position close and the market close. ──
-    #[msg("The position still holds shares or credit: claim it first")]
+    #[msg("The position is still owed a payout: claim it first")]
     PositionNotEmpty,
     #[msg("Positions are still open in this market: close them first")]
     PositionsOpen,

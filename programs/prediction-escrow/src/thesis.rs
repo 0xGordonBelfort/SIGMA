@@ -24,11 +24,12 @@
 //!   on.
 //!
 //! Rent comes back once nothing is owed (audit SF-2, XC-6): the book after the
-//! crank empties it; a position once its market is settled and it holds
-//! nothing and rests no order; and the market and its vault once the book and
-//! every position are closed and every leg is paid. Whatever the vault still
-//! holds then was sent to it directly and is swept to Sigma's treasury, as OP's
-//! sweepExcess does. Each goes to whoever paid it.
+//! crank empties it; a position once its market is settled, R10 owes it
+//! nothing (it is empty, or holds only what its ending pays 0 for, so no claim
+//! or token account is needed) and it rests no order; and the market and its
+//! vault once the book and every position are closed and every leg is paid.
+//! Whatever the vault still holds then was sent to it directly and is swept to
+//! Sigma's treasury, as OP's sweepExcess does. Each goes to whoever paid it.
 //!
 //! A fill credits its maker at once (R5). The app runs the same engine on the
 //! book it read and passes, as remaining accounts, the positions of the makers
@@ -1264,19 +1265,32 @@ pub fn run_close_book(ctx: Context<CloseThesisBook>) -> Result<()> {
     Ok(())
 }
 
-/// By anyone, once the market is settled: closes a position that holds
-/// nothing (no shares, credit or fills on record: a claim empties it) and
-/// whose owner has no order resting, so nothing can come to it again. Its
-/// rent goes back to whoever paid it. A position with only losing shares is
-/// claimed first; the claim pays 0 and empties it.
+/// By anyone, once the market is settled: closes a position that R10 owes
+/// nothing (`position_owes_nothing`) and whose owner has no order resting, so
+/// nothing can come to it again. Its rent goes back to whoever paid it. A
+/// position holding only shares its ending pays nothing for (losing shares,
+/// and no credit) closes as it is: no claim, no transfer and no token account
+/// (Solana item 9, second round). A position owed anything is claimed first.
 pub fn run_close_position(ctx: Context<CloseThesisPosition>) -> Result<()> {
     let p = &ctx.accounts.position;
-    require!(ctx.accounts.market.status != MarketStatus::Open, EscrowError::NotResolved);
-    require!(p.is_empty(), EscrowError::PositionNotEmpty);
+    position_owes_nothing(&ctx.accounts.market, p)?;
     // The crank gives a resting order back to its owner's position.
     require!(!rests_in_book(&ctx.accounts.book, &p.owner)?, EscrowError::BookNotEmpty);
     let mk = &mut ctx.accounts.market;
     mk.open_positions = mk.open_positions.checked_sub(1).ok_or(EscrowError::MathOverflow)?;
+    Ok(())
+}
+
+/// close_thesis_position's first two checks, in order: the market settled
+/// (NotResolved); then the position empty (a claim empties it), or owed 0 by
+/// R10 for this market's ending, by `book::payout`, the figure a claim pays
+/// (PositionNotEmpty otherwise). Owed nothing, with no credit on any ending:
+/// on a resolution, no winning share; on a void after a transfer, no share;
+/// on a refund-mode void, no buy filled.
+fn position_owes_nothing(mk: &ThesisMarket, p: &ThesisPosition) -> Result<()> {
+    require!(mk.status != MarketStatus::Open, EscrowError::NotResolved);
+    let owed = if p.is_empty() { 0 } else { eng(book::payout(&mk.engine(), &p.engine()))? };
+    require!(owed == 0, EscrowError::PositionNotEmpty);
     Ok(())
 }
 
@@ -2048,7 +2062,9 @@ mod tests {
         a.store(&p);
         assert_eq!(a.engine(), p);
         assert_eq!((a.window_start, a.window_count), (1_700_000_123, 29));
-        // Any one of the five money fields keeps it open; the window does not.
+        // Any one of the five money fields makes it non-empty; the window does
+        // not. (Whether it can close is R10's payout: see
+        // a_position_closes_once_r10_owes_it_nothing.)
         for f in 0..5 {
             let mut q = position(a.owner);
             q.window_count = 7;
@@ -2201,7 +2217,7 @@ mod tests {
     }
 
     /* ── the second build round (2026-12-12): the events within the log
-    limit, and the crank's batch ── */
+    limit, the crank's batch, and the close of a position owed nothing ── */
 
     /// One event's log line: "Program data: " and the event's bytes (its
     /// discriminator, then its fields), in base64, as emit! logs them.
@@ -2269,5 +2285,111 @@ mod tests {
         // Before the second round a Filled repeated the taker's id and key
         // (230 bytes a line), and each maker a fill emptied had its own
         // OrderEnded: 32 such fills alone logged 32 × (230 + 146) = 12,032.
+    }
+
+    fn settled(status: MarketStatus, winning_side: WinningSide, any_transfer: bool) -> ThesisMarket {
+        ThesisMarket {
+            id: 7,
+            author: Pubkey::new_unique(),
+            creator: Pubkey::new_unique(),
+            rent_payer: Pubkey::new_unique(),
+            feed_id: [7; 32],
+            comparator: Comparator::Gte,
+            threshold_e18: 1,
+            entry_e18: 1,
+            created_at: 0,
+            closes_at: 1,
+            resolves_at: 2,
+            resolved_at: 3,
+            status,
+            winning_side,
+            void_reason: 0,
+            anchor_index: 0,
+            rake_bps: 500,
+            author_bps: 100,
+            creator_bps: 100,
+            min_trade: 1_000_000,
+            side_cap: 64,
+            fill_cap: 8,
+            sells: true,
+            sets: 9,
+            leg_sigma: 30,
+            leg_author: 10,
+            leg_creator: 10,
+            any_fill: true,
+            any_transfer,
+            next_id: 9,
+            paid_sigma: false,
+            paid_author: false,
+            paid_creator: false,
+            settle_price: 1,
+            settle_expo: -8,
+            settle_publish_time: 2,
+            bump: 255,
+            book_bump: 255,
+            vault_bump: 255,
+            rate_max: 30,
+            rate_window: 60,
+            open_positions: 3,
+        }
+    }
+
+    /// Solana item 9 (second round): close_thesis_position takes a settled
+    /// position that R10 owes nothing, by the claim's own book::payout, with
+    /// no claim first: empty, or holding only what its ending pays 0 for. A
+    /// position owed anything, a unit of credit included, waits for its claim.
+    #[test]
+    fn a_position_closes_once_r10_owes_it_nothing() {
+        let e = |x: EscrowError| 6000 + x as u32;
+        let owner = Pubkey::new_unique();
+        // (yes, no, paid_value, rake_paid, credit)
+        let pos = |yes: u64, no: u64, paid_value: u64, rake_paid: u64, credit: u64| ThesisPosition {
+            yes,
+            no,
+            paid_value,
+            rake_paid,
+            credit,
+            ..position(owner)
+        };
+        let lot = book::LOT;
+        let check = |m: &ThesisMarket, p: &ThesisPosition| err_code(position_owes_nothing(m, p));
+        let yes_won = settled(MarketStatus::Resolved, WinningSide::Yes, true);
+        let no_won = settled(MarketStatus::Resolved, WinningSide::No, true);
+        let refund = settled(MarketStatus::Voided, WinningSide::None, false);
+        let half = settled(MarketStatus::Voided, WinningSide::None, true);
+        let empty = pos(0, 0, 0, 0, 0);
+        // Losing shares only: 2 NO bought at 40¢ with its 5%, or 2 YES.
+        let lost_no = pos(0, 200 * lot, 800_000, 40_000, 0);
+        let lost_yes = pos(200 * lot, 0, 800_000, 40_000, 0);
+        for m in [&yes_won, &no_won, &refund, &half] {
+            assert_eq!(check(m, &empty), 0, "an empty position closes on every ending");
+            // A unit of credit is owed on every ending.
+            assert_eq!(check(m, &pos(0, 0, 0, 0, 1)), e(EscrowError::PositionNotEmpty));
+        }
+        // Resolved: losing shares close as they are; one winning lot, or any
+        // credit beside the losing shares, waits for the claim.
+        assert_eq!(check(&yes_won, &lost_no), 0);
+        assert_eq!(check(&no_won, &lost_yes), 0);
+        assert_eq!(check(&yes_won, &lost_yes), e(EscrowError::PositionNotEmpty));
+        assert_eq!(check(&no_won, &lost_no), e(EscrowError::PositionNotEmpty));
+        assert_eq!(check(&yes_won, &pos(lot, 200 * lot, 800_000, 40_000, 0)), e(EscrowError::PositionNotEmpty));
+        assert_eq!(check(&yes_won, &ThesisPosition { credit: 1, ..lost_no.clone() }), e(EscrowError::PositionNotEmpty));
+        // A void after a transfer pays 50¢ a share: no share and no credit is
+        // owed nothing, whatever it paid (it sold everything); one lot is owed.
+        assert_eq!(check(&half, &pos(0, 0, 800_000, 40_000, 0)), 0);
+        assert_eq!(check(&half, &pos(lot, 0, 0, 0, 0)), e(EscrowError::PositionNotEmpty));
+        assert_eq!(check(&half, &lost_no), e(EscrowError::PositionNotEmpty));
+        // A refund-mode void pays back each fill's value: owed while it bought.
+        assert_eq!(check(&refund, &lost_no), e(EscrowError::PositionNotEmpty));
+        assert_eq!(check(&refund, &pos(0, 0, 1, 0, 0)), e(EscrowError::PositionNotEmpty));
+        // Each figure is exactly the claim's: the claim would pay `owed`.
+        for (m, p) in [(&yes_won, &lost_no), (&half, &pos(0, 0, 800_000, 40_000, 0)), (&refund, &lost_no), (&no_won, &lost_no)] {
+            let owed = book::payout(&m.engine(), &p.engine()).unwrap();
+            assert_eq!(check(m, p) == 0, owed == 0, "{owed}");
+        }
+        // An open market closes nothing, an empty position included.
+        let open = settled(MarketStatus::Open, WinningSide::None, false);
+        assert_eq!(check(&open, &empty), e(EscrowError::NotResolved));
+        assert_eq!(check(&open, &lost_no), e(EscrowError::NotResolved));
     }
 }

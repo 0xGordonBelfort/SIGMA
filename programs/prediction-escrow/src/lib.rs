@@ -852,8 +852,8 @@ pub mod prediction_escrow {
         thesis::run_set_feed(ctx, feed_id, enabled, session)
     }
 
-    /// By anyone, on a settled market: closes a position that holds nothing
-    /// and whose owner rests no order; the rent goes back to its payer.
+    /// By anyone, on a settled market: closes a position R10 owes nothing (empty, or losing shares only:
+    /// no claim, no token account) and whose owner rests no order; the rent goes back to its payer.
     pub fn close_thesis_position(ctx: Context<CloseThesisPosition>) -> Result<()> {
         thesis::run_close_position(ctx)
     }
