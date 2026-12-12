@@ -31,9 +31,11 @@ import {SigmaThesisBook} from "./SigmaThesisBook.sol";
 ///   · The third decision (2026-12-11), enforced by the book: each key's
 ///     placements and cancels are rate-limited per market (R12, Limits
 ///     `rateMax` per `rateWindow`, copied at creation); a sell of a whole
-///     free balance has no minimum (R3.6); and while the market's feed is
-///     disabled (disableFeed, at once) every buy is refused with FeedHalted,
-///     while sells, cancels, resting orders and the crank go on.
+///     free balance has no minimum while none of the owner's sells of that
+///     side rests (R3.6, tightened 2026-12-12; the book counts them); and
+///     while the market's feed is disabled (disableFeed, at once) every buy
+///     is refused with FeedHalted, while sells, cancels, resting orders and
+///     the crank go on.
 ///   · Settlement: one unit per winning share. A void collects the rake (the
 ///     legs are paid as on resolution) and refunds what each key's fills
 ///     cost without it when no share ever changed hands, else 50¢ a share.

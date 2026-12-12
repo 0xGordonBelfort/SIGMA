@@ -10,12 +10,12 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 ///         Solana escrow and pinned by test/vectors/thesis-book.json.
 ///
 /// ── WHAT IT IS ──
-/// Bookkeeping only. It holds resting orders and each key's R12 window,
-/// matches an arriving order against the book, and returns every fill with
-/// each side's value and rake. It holds no money and no positions, and moves
-/// nothing: its escrow (the contract that deployed it, SigmaThesisMarkets)
-/// pulls, credits, rakes and pays from what it returns. Only that escrow can
-/// change it.
+/// Bookkeeping only. It holds resting orders and, per market and key, R12's
+/// window and R3.6's count of resting sells, matches an arriving order
+/// against the book, and returns every fill with each side's value and rake.
+/// It holds no money and no positions, and moves nothing: its escrow (the
+/// contract that deployed it, SigmaThesisMarkets) pulls, credits, rakes and
+/// pays from what it returns. Only that escrow can change it.
 ///
 /// ── WHY A SEPARATE CONTRACT ──
 /// The escrow and the matching engine together pass the 24 KB code limit. The
@@ -49,8 +49,17 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// Three of its rules live here, where the escrow's spare bytes are not
 /// needed: the feed halt (R3.2: a buy is refused while the escrow says the
 /// market's feed is halted), full exits (R3.6: a sell of exactly the owner's
-/// free shares of that side has no minimum) and the rate limit (R12: a fixed
-/// window per market and key, read from block.timestamp).
+/// free shares of that side, while none of its sells of that side rests, has
+/// no minimum) and the rate limit (R12: a fixed window per market and key,
+/// read from block.timestamp).
+///
+/// ── THE SECOND BUILD ROUND (2026-12-12) ──
+/// R3.6 is tightened: a full exit is the whole balance of that side, so a
+/// key holds at most one sell under the minimum per side. Scanning a side
+/// for the owner's sells would cost a loop per order, so the book counts
+/// each key's resting SELL_YES and SELL_NO orders in the slot of its R12
+/// window: up when a sell rests, down when it leaves (filled to zero as a
+/// maker, cancelled, evicted, or returned by the crank).
 contract SigmaThesisBook {
     // ── Kinds, sides, outcomes (shared names with the Solana engine) ────────
 
@@ -141,12 +150,17 @@ contract SigmaThesisBook {
         uint128 askMap;
     }
 
-    /// R12: one key's fixed window in one market. `count` is the actions
-    /// counted in the window that began at `start`; 0 means the key has no
-    /// counted action yet.
+    /// One key in one market, in one slot. R12's fixed window: `count` is
+    /// the actions counted in the window that began at `start`; 0 means the
+    /// key has no counted action yet. R3.6 (second round, 2026-12-12):
+    /// `sellYes` and `sellNo` are the key's resting SELL_YES and SELL_NO
+    /// orders, so a full exit is decided without scanning the book. A side
+    /// holds at most `sideCap` (≤ uint16) orders, so neither can overflow.
     struct Rate {
         uint64 start;
         uint32 count;
+        uint16 sellYes;
+        uint16 sellNo;
     }
 
     /// What an order still held when it left the book: a buy's lock in USDC,
@@ -239,9 +253,10 @@ contract SigmaThesisBook {
     /// What R3 needs from the escrow: the market's `sells` limit, whether its
     /// settlement feed is halted ("The feed halt": the escrow's disableFeed),
     /// its `minTrade`, and the owner's free shares of the side a sell would
-    /// give (a resting sell's shares are not free). No key is treated
-    /// differently: the author's and creator's keys pass the same checks (no
-    /// carve-out, founder 2026-12-11).
+    /// give (a resting sell's shares are not free). Whether a sell of that
+    /// side rests, R3.6's other half, is the book's own count. No key is
+    /// treated differently: the author's and creator's keys pass the same
+    /// checks (no carve-out, founder 2026-12-11).
     struct Terms {
         bool sells;
         bool halted;
@@ -274,9 +289,14 @@ contract SigmaThesisBook {
         if (price < 1 || price > 99) revert PriceOutOfRange();
         if (qty == 0 || qty % LOT != 0 || qty > MAX_QTY) revert BadQuantity();
         if (sell && !terms.sells) revert SellsClosed();
-        // R3.6: a full exit, a sell of exactly the owner's free shares of
-        // that side, has no minimum, GTC or IOC.
-        if (_value(qty, price) < terms.minTrade && !(sell && qty == terms.free)) {
+        // R3.6: a full exit has no minimum, GTC or IOC. It is a sell of
+        // exactly the owner's free shares of that side while none of its
+        // sells of that side rests (tightened 2026-12-12), so a key holds at
+        // most one sell under the minimum per side.
+        if (
+            _value(qty, price) < terms.minTrade
+                && !(sell && qty == terms.free && _restingSells(id, owner, kind) == 0)
+        ) {
             revert BelowMinimum();
         }
         if (sell && terms.free < qty) revert NotEnoughShares();
@@ -364,6 +384,7 @@ contract SigmaThesisBook {
         if (m.rem == 0) {
             a |= uint256(1) << 240;
             _unlink(b, id, opp, mx, mid);
+            if (m.kind >= SELL_YES) _sellsMove(id, m.owner, m.kind, false);
         }
         fills[2 * t.n] = a;
         fills[2 * t.n + 1] =
@@ -383,6 +404,8 @@ contract SigmaThesisBook {
         if (t.kind <= BUY_NO) {
             lock = _restLock(t.rem, price, t.vf, b.rakeBps);
             o.lock = lock;
+        } else {
+            _sellsMove(id, t.owner, t.kind, true);
         }
         _push(b, id, t.side, t.x, t.id);
     }
@@ -457,6 +480,14 @@ contract SigmaThesisBook {
     function rateOf(uint256 id, address owner) external view returns (uint64 start, uint32 count) {
         Rate memory r = _rates[id][owner];
         return (r.start, r.count);
+    }
+
+    /// R3.6: how many of `owner`'s SELL_YES and SELL_NO orders rest in market
+    /// `id`. A sell under the minimum is a full exit only while the count of
+    /// its side is 0.
+    function restingSellsOf(uint256 id, address owner) external view returns (uint16 sellYes, uint16 sellNo) {
+        Rate memory r = _rates[id][owner];
+        return (r.sellYes, r.sellNo);
     }
 
     // ── Internals ───────────────────────────────────────────────────────────
@@ -584,7 +615,9 @@ contract SigmaThesisBook {
         );
     }
 
-    /// Take a resting order off the book and report what it still held.
+    /// Take a resting order off the book and report what it still held. The
+    /// one path for a cancel, an eviction and the crank: a sell that leaves
+    /// here leaves its owner's R3.6 count.
     function _release(Book storage b, uint256 id, uint64 oid) private returns (Released memory rel) {
         Order storage o = _orders[id][oid];
         uint8 side = _sideOf(o.kind);
@@ -592,9 +625,33 @@ contract SigmaThesisBook {
         rel.id = oid;
         rel.owner = o.owner;
         rel.kind = o.kind;
-        if (o.kind <= BUY_NO) rel.usdc = o.lock;
-        else rel.shares = o.rem;
+        if (o.kind <= BUY_NO) {
+            rel.usdc = o.lock;
+        } else {
+            rel.shares = o.rem;
+            _sellsMove(id, o.owner, o.kind, false);
+        }
         o.rem = 0;
         o.lock = 0;
+    }
+
+    // ── R3.6's resting sells (second round, 2026-12-12) ─────────────────────
+
+    /// How many of `owner`'s `kind` sells (SELL_YES or SELL_NO) rest in
+    /// market `id`.
+    function _restingSells(uint256 id, address owner, uint8 kind) private view returns (uint16) {
+        Rate storage r = _rates[id][owner];
+        return kind == SELL_YES ? r.sellYes : r.sellNo;
+    }
+
+    /// One of `owner`'s `kind` sells rested (`up`) or left the book: filled
+    /// to zero as a maker, cancelled, evicted or returned by the crank. Every
+    /// sell that leaves rested once through _rest, so a count is never
+    /// lowered below zero; the arithmetic is checked all the same, so a
+    /// broken count reverts instead of wrapping.
+    function _sellsMove(uint256 id, address owner, uint8 kind, bool up) private {
+        Rate storage r = _rates[id][owner];
+        if (kind == SELL_YES) r.sellYes = up ? r.sellYes + 1 : r.sellYes - 1;
+        else r.sellNo = up ? r.sellNo + 1 : r.sellNo - 1;
     }
 }
