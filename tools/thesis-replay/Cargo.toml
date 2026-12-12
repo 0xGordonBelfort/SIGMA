@@ -1,0 +1,40 @@
+[package]
+name = "thesis-replay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Replays test/vectors/thesis-book.json through the committed prediction_escrow.so in LiteSVM"
+
+# A workspace of its own. The root Cargo.toml's members are programs/* only;
+# this table also stops cargo from looking for a parent workspace, so the root
+# workspace, its Cargo.lock and `cargo test -p ...` never see this package.
+# Its build output is tools/thesis-replay/target (git-ignored), which the
+# program-tests job's rust-cache lists.
+[workspace]
+
+# Exact pins: LiteSVM 0.18.4 and the Agave 4.3.2 runtime crates it is built on.
+# Cargo.lock is committed and the npm script runs with --locked.
+[dependencies]
+litesvm = "=0.18.4"
+serde_json = "1.0.157"
+sha2 = "=0.10.9"
+solana-account = "=4.7.0"
+solana-address = "=2.8.0"
+solana-clock = "=3.2.1"
+solana-instruction = "=3.5.1"
+solana-instruction-error = "=2.5.0"
+solana-keypair = "=3.1.2"
+solana-message = "=4.6.0"
+solana-signer = "=3.0.1"
+solana-transaction = "=4.3.0"
+solana-transaction-error = "=3.4.0"
+
+# A run executes about 100,000 transactions (the replay, then the tamper
+# control): an optimized build takes seconds. The harness's own arithmetic
+# still traps on overflow.
+[profile.release]
+debug = false
+opt-level = 3
+
+[profile.release.package.thesis-replay]
+overflow-checks = true
