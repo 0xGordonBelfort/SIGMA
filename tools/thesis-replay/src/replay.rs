@@ -439,30 +439,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                         rem.push(AccountMeta::new(self.pos[&s(&e["key"])], false));
                     }
                 }
-                let args = [
-                    json!(kind_variant(&s(&st["kind"]))),
-                    json!(u(&st["price"])),
-                    json!(s(&st["qty"])),
-                    json!(if s(&st["tif"]) == "IOC" { "Ioc" } else { "Gtc" }),
-                ];
-                let ix = idl.ix(
-                    "place_order",
-                    &[
-                        ("config", self.config),
-                        ("market", self.market),
-                        ("book", self.book),
-                        ("vault", self.vault),
-                        ("position", self.pos[&key]),
-                        ("owner", self.pubk[&key]),
-                        ("payer", backend.pubkey()),
-                        ("owner_token", self.token[&key]),
-                        ("token_program", tp),
-                        ("system_program", addr(SYSTEM_PROGRAM)),
-                        ("feed", self.env.feed()),
-                    ],
-                    &args,
-                    rem,
-                );
+                let ix = self.ix_place(&key, &s(&st["kind"]), u(&st["price"]), u(&st["qty"]), s(&st["tif"]) == "IOC", rem);
                 vec![self.send(ch, stats, "place_order", vec![self.cu_ix(), ix], backend, &[&self.kp[&key]])]
             }
             "cancel" => {
@@ -655,60 +632,15 @@ impl<'e, 'a> Scen<'e, 'a> {
                 self.check_money(ch, c, sents, &key, pulled, paid);
             }
             "place" => {
+                // The order events within Solana's log limit (Solana item 5,
+                // second round): OrderPlaced first; then one Filled per fill,
+                // naming only the maker, with its left after the fill (no
+                // taker: the OrderPlaced before it); no OrderEnded for a maker
+                // a fill empties (its Filled shows left 0); last, the evicted
+                // order's OrderEnded.
                 let id = s(&st["id"]);
-                let mut want = Vec::new();
-                for (j, f) in arr(&st["fills"]).iter().enumerate() {
-                    *rep.fills.entry(s(&f["type"])).or_default() += 1;
-                    want.push(Ev::Want(
-                        "Filled",
-                        format!("fills[{j}]"),
-                        vec![
-                            ("market", "market".into()),
-                            ("maker_id", s(&f["maker_id"])),
-                            ("maker", s(&f["maker"])),
-                            ("taker_id", id.clone()),
-                            ("taker", key.clone()),
-                            ("fill_type", fill_type_code(&s(&f["type"])).into()),
-                            ("x", s(&f["x"])),
-                            ("qty", s(&f["qty"])),
-                            ("maker_value", s(&f["maker_value"])),
-                            ("maker_rake", s(&f["maker_rake"])),
-                            ("taker_value", s(&f["taker_value"])),
-                            ("taker_rake", s(&f["taker_rake"])),
-                        ],
-                    ));
-                    if u(&f["maker_left"]) == 0 {
-                        want.push(Ev::Want(
-                            "OrderEnded",
-                            format!("fills[{j}].maker_ended"),
-                            vec![
-                                ("market", "market".into()),
-                                ("id", s(&f["maker_id"])),
-                                ("owner", s(&f["maker"])),
-                                ("reason", "0".into()),
-                                ("left", "0".into()),
-                                ("lock", "0".into()),
-                            ],
-                        ));
-                        c.eq(&format!("fills[{j}].maker_left"), "0", if post.as_ref().is_some_and(|b| b.by_id.contains_key(&u(&f["maker_id"]))) { "still resting" } else { "0" });
-                    } else {
-                        let got = post.as_ref().and_then(|b| b.by_id.get(&u(&f["maker_id"]))).map(|sl| sl.left.to_string()).unwrap_or("not resting".into());
-                        c.eq(&format!("fills[{j}].maker_left"), s(&f["maker_left"]), got);
-                    }
-                    match pre_slot(u(&f["maker_id"])) {
-                        Some(sl) => {
-                            c.eq(&format!("fills[{j}].maker_kind"), s(&f["maker_kind"]), kind_name(sl.kind));
-                        }
-                        None => c.fail(&format!("fills[{j}].maker_kind"), s(&f["maker_kind"]), "not resting before the step", ""),
-                    }
-                }
-                for (j, e) in arr(&st["ended"]).iter().enumerate() {
-                    c.eq(&format!("ended[{j}].reason"), "evicted", s(&e["reason"]));
-                    want.push(self.ended_event(format!("ended[{j}]"), e));
-                    ended_kind_price(c, &format!("ended[{j}]"), e);
-                }
                 let ioc = s(&st["tif"]) == "IOC";
-                want.push(Ev::Want(
+                let mut want = vec![Ev::Want(
                     "OrderPlaced",
                     "placed".into(),
                     vec![
@@ -726,7 +658,41 @@ impl<'e, 'a> Scen<'e, 'a> {
                         ("outcome", outcome_code(&s(&st["outcome"])).into()),
                         ("fills", arr(&st["fills"]).len().to_string()),
                     ],
-                ));
+                )];
+                for (j, f) in arr(&st["fills"]).iter().enumerate() {
+                    *rep.fills.entry(s(&f["type"])).or_default() += 1;
+                    want.push(Ev::Want(
+                        "Filled",
+                        format!("fills[{j}]"),
+                        vec![
+                            ("market", "market".into()),
+                            ("maker_id", s(&f["maker_id"])),
+                            ("maker", s(&f["maker"])),
+                            ("fill_type", fill_type_code(&s(&f["type"])).into()),
+                            ("x", s(&f["x"])),
+                            ("qty", s(&f["qty"])),
+                            ("maker_left", s(&f["maker_left"])),
+                            ("maker_value", s(&f["maker_value"])),
+                            ("maker_rake", s(&f["maker_rake"])),
+                            ("taker_value", s(&f["taker_value"])),
+                            ("taker_rake", s(&f["taker_rake"])),
+                        ],
+                    ));
+                    // The book agrees with the event: a maker left 0 has left it.
+                    let got = post.as_ref().and_then(|b| b.by_id.get(&u(&f["maker_id"]))).map(|sl| sl.left.to_string()).unwrap_or("0".into());
+                    c.eq(&format!("fills[{j}].maker_left_in_book"), s(&f["maker_left"]), got);
+                    match pre_slot(u(&f["maker_id"])) {
+                        Some(sl) => {
+                            c.eq(&format!("fills[{j}].maker_kind"), s(&f["maker_kind"]), kind_name(sl.kind));
+                        }
+                        None => c.fail(&format!("fills[{j}].maker_kind"), s(&f["maker_kind"]), "not resting before the step", ""),
+                    }
+                }
+                for (j, e) in arr(&st["ended"]).iter().enumerate() {
+                    c.eq(&format!("ended[{j}].reason"), "evicted", s(&e["reason"]));
+                    want.push(self.ended_event(format!("ended[{j}]"), e));
+                    ended_kind_price(c, &format!("ended[{j}]"), e);
+                }
                 self.cmp_events(c, &evs, &want);
                 if s(&st["outcome"]) == "rest" {
                     match post.as_ref().and_then(|b| b.by_id.get(&u(&st["id"])).cloned()) {

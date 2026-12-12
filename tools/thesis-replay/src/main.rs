@@ -22,13 +22,19 @@
 //! - the harness-only settlements (harness_only.rs): claims before and after
 //!   the crank, run as close_orders(2), on every scenario with orders resting
 //!   at its close, each ending (resolved, the no-transfer void, the 50/50
-//!   void), with a stray transfer before the claims;
+//!   void), with a stray transfer before the claims, and every position R10
+//!   owes nothing closed before any claim (second round, Solana item 9);
 //! - the file's seed vectors through create, and its compiled bounds through
 //!   init (and the feed registry's gate on create).
 //!
 //! A key with no ThesisPosition cannot name one: its withdraw and its claims
 //! are refused with AccountNotInitialized and move nothing, which the replay
 //! reads as the file's ok and 0 (the shared file's Solana convention).
+//!
+//! Every transaction's log is measured against Solana's 10,000-byte limit
+//! (chain::LOG_LIMIT): one whose lines total 10,000 bytes or more would lose
+//! its last events on a validator, and fails the run, named in the output and
+//! the report. The largest log of each instruction is printed.
 //!
 //! Then its two controls, which must catch everything they plant:
 //! - the tamper control replays the whole file again, adding one lamport
@@ -39,7 +45,8 @@
 //!
 //! Exit 0 only when the replay has no mismatch and skips nothing, it ran every
 //! scenario, step, settlement and seed vector in the file, its counts match
-//! the file's coverage block, and both controls caught every plant.
+//! the file's coverage block, no transaction reached the log limit, and both
+//! controls caught every plant.
 //!
 //! Flags: --so PATH, --idl PATH, --vectors PATH (default: this repo's),
 //! --only NAME (scenarios whose name contains NAME; no controls),
@@ -182,7 +189,22 @@ fn replay_problems(rep: &Report, doc: &Value, only: Option<&str>) -> Vec<String>
     if h.run == 0 || h.passed != h.run {
         p.push(format!("harness-only settlements: {} of {} passed", h.passed, h.run));
     }
+    // Solana item 9 (second round) must have been reached both ways: a
+    // position owed nothing closed before any claim, and one refused while
+    // its owner still rested an order.
+    if h.owed_nothing_closed == 0 || h.owed_nothing_resting == 0 {
+        p.push(format!(
+            "harness-only settlements: {} positions owed nothing closed before a claim and {} refused while resting; each must be above 0",
+            h.owed_nothing_closed, h.owed_nothing_resting
+        ));
+    }
     p
+}
+
+/// Solana's log limit (item 5): every transaction that logged LOG_LIMIT bytes
+/// or more, by name; a validator would have dropped its last lines.
+fn log_problems(rep: &Report) -> Vec<String> {
+    rep.stats.over_log.iter().map(|o| format!("at or over Solana's {LOG_LIMIT}-byte log limit: {o}")).collect()
 }
 
 fn print_summary(rep: &Report, probe: &[(String, String, String)], elapsed: f64) {
@@ -203,6 +225,10 @@ fn print_summary(rep: &Report, probe: &[(String, String, String)], elapsed: f64)
         "  claims before the crank {} (paid {}), after it {} (paid {}), close_orders(2) calls {}",
         h.claims_before_crank, h.paid_before_crank, h.claims_after_crank, h.paid_after_crank, h.crank_calls
     );
+    println!(
+        "  positions owed nothing: {} closed before any claim (each then refused a claim: {}), {} refused BookNotEmpty while their order rested",
+        h.owed_nothing_closed, h.owed_nothing_claims_refused, h.owed_nothing_resting
+    );
     for (why, names) in &h.not_eligible {
         println!("  not eligible ({why}): {} [{}]", names.len(), names.join(", "));
     }
@@ -220,12 +246,7 @@ fn print_summary(rep: &Report, probe: &[(String, String, String)], elapsed: f64)
     println!("max tx bytes by op     {:?}", rep.stats.size_max);
     println!("max log bytes by op    {:?}", rep.stats.log_max);
     println!("txs over 1232 B        {} {:?}", rep.stats.over_packet.len(), rep.stats.over_packet);
-    println!("txs over 10 KB of log  {} {:?}", rep.stats.over_log.len(), rep.stats.over_log);
-    if !rep.stats.over_log.is_empty() {
-        // LiteSVM keeps every log line; a validator truncates a transaction's
-        // log at 10,000 bytes, so events past that point would not be seen.
-        println!("NOTE: {} transaction(s) log more than Solana's 10,000-byte limit; on chain their trailing events would be truncated", rep.stats.over_log.len());
-    }
+    println!("txs at or over {LOG_LIMIT} log bytes (a failure) {} {:?}", rep.stats.over_log.len(), rep.stats.over_log);
     if !probe.is_empty() {
         println!();
         println!("compiled bounds through init_thesis_config (a fresh chain each), and the feed gate:");
@@ -251,8 +272,21 @@ fn print_summary(rep: &Report, probe: &[(String, String, String)], elapsed: f64)
     println!("elapsed {elapsed:.1}s");
 }
 
-fn report_json(rep: &Report, probe: &[(String, String, String)], so_sha: &str, vec_sha: &str) -> Value {
+fn report_json(rep: &Report, probe: &[(String, String, String)], so_sha: &str, vec_sha: &str, problems: &[String]) -> Value {
+    let h = &rep.harness_only;
     json!({
+        "problems": problems,
+        "log_limit": {
+            "bytes": LOG_LIMIT,
+            "rule": "a transaction whose log lines total this many bytes or more loses its last lines on a validator; each one fails the run",
+            "at_or_over": rep.stats.over_log,
+            "max_log_bytes_by_op": rep.stats.log_max,
+        },
+        "harness_only_owed_nothing": {
+            "closed_before_any_claim": h.owed_nothing_closed,
+            "claims_refused_once_closed": h.owed_nothing_claims_refused,
+            "refused_while_resting": h.owed_nothing_resting,
+        },
         "program_sha256": so_sha,
         "vectors_sha256": vec_sha,
         "litesvm": "0.18.4",
@@ -336,15 +370,22 @@ fn main() {
         let (rep, probe) = run_all(&env, &doc, o.only.as_deref(), o.verbose);
         print_summary(&rep, &probe, t.elapsed().as_secs_f64());
         let problems = replay_problems(&rep, &doc, o.only.as_deref());
-        for p in &problems {
+        let over_log = log_problems(&rep);
+        for p in problems.iter().chain(&over_log) {
             println!("PROBLEM: {p}");
         }
         verdicts.push((
             format!("replay: {} mismatches, {} skipped, {} other problems", rep.mismatches.len(), rep.steps_skipped, problems.len()),
             rep.mismatches.is_empty() && problems.is_empty(),
         ));
+        let largest = rep.stats.log_max.iter().max_by_key(|(_, b)| **b).map(|(op, b)| format!("{b} bytes, {op}")).unwrap_or("none".into());
+        verdicts.push((
+            format!("log limit: {} of {} transactions at or over {LOG_LIMIT} log bytes; the largest log {largest}", over_log.len(), rep.stats.txs),
+            over_log.is_empty(),
+        ));
         if let Some(path) = &o.report {
-            std::fs::write(path, serde_json::to_string_pretty(&report_json(&rep, &probe, &so_sha, &vec_sha)).unwrap()).expect("write report");
+            let all: Vec<String> = problems.iter().chain(&over_log).cloned().collect();
+            std::fs::write(path, serde_json::to_string_pretty(&report_json(&rep, &probe, &so_sha, &vec_sha, &all)).unwrap()).expect("write report");
             println!("report written to {path}");
         }
     }
