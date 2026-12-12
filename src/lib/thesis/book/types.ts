@@ -239,14 +239,17 @@ export interface NewOrder {
 
 /** R4 and R6 decided before anything changes: the fills (book slot, quantity)
  *  in order, the remainder, the outcome, any eviction victim's slot, and the
- *  owner's R12 window once this placement counts. */
+ *  owner's R12 window once this placement counts. Beyond book.rs's Plan, each
+ *  slot's order id is kept too, so `apply` can refuse a plan made on another
+ *  book, or on this one before it changed. */
 export interface Plan {
   owner: Key;
   order: NewOrder;
-  fills: { slot: number; qty: bigint }[];
+  fills: { slot: number; id: bigint; qty: bigint }[];
   left: bigint;
   outcome: Outcome;
   victim: number | null;
+  victimId: bigint | null;
   window: Window;
 }
 

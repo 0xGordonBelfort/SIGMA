@@ -19,7 +19,8 @@
 //   §G  cargo test byte-compares the shared file with book.rs's output, and
 //       program-tests runs it
 //   §H  place_order's accounts: the program address, the PDAs and their
-//       seeds, and the remaining accounts against a model of book_parties
+//       seeds, and the remaining accounts, read from a placement's result,
+//       against a model of book_parties
 //
 // Static checks read comment-stripped source (scripts/lib/strip-comments.mjs),
 // so a comment can never satisfy one. No network, no chain, no keys.
@@ -213,6 +214,18 @@ function run(sim: B.Sim, op: B.Op): string {
     if (e instanceof B.BookError) return e.code;
     throw e;
   }
+}
+
+/** What the app would pass `quote` for this order on this market: closes_at
+ *  as the Sim reads it (its own while trading runs, the clock once the close
+ *  step has passed). */
+function quoteOf(sim: B.Sim, taker: string, order: B.NewOrder): B.QuoteRequest {
+  return { market: sim.m, book: sim.book, taker, position: sim.position(taker), order, now: sim.now, closesAt: sim.beforeClose() ? sim.closesAt : sim.now };
+}
+
+/** The market and its book, to compare before and after a quote. */
+function stateKey(sim: B.Sim): string {
+  return json({ m: sim.m, count: sim.book.count, head: sim.book.head, tail: sim.book.tail, slots: sim.book.slots });
 }
 
 /** Each key's net for one ending: what it was paid during trading, plus its
@@ -1810,15 +1823,16 @@ function sectionH(idl: Idl): void {
     must(s, keys[1], "BUY_NO", 43, 10n * SH);
     const market = A.thesisMarketPda(3n)[0];
     const o = ord("BUY_YES", 57, 40n * SH);
-    const plan = B.plan(s.m, s.book, keys[3], s.position(keys[3]), o, s.beforeClose(), s.now);
-    const rem = A.placeOrderRemainingAccounts(market, s.book, plan);
+    const q = A.quotePlaceOrder(market, quoteOf(s, keys[3], o));
+    const rem = q.remainingAccounts;
     const placed = s.place(keys[3], o);
     const want = [keys[1], keys[2]].map((x) => A.thesisPositionPda(market, new PublicKey(x))[0].toBase58());
     const verdict = judgeList(rem, positionsOf(market, keys), keys[3], placed);
+    const after = A.remainingAccountsFor(market, placed, keys[3]).map((m) => m.pubkey.toBase58());
     check(
-      json(rem.map((m) => m.pubkey.toBase58())) === json(want) && placed.fills.length === 3 && placed.evicted?.owner === keys[1] && verdict === "",
-      `thesis.rs's case (K fills twice and is evicted, M fills once): K's position then M's, once each, writable, accepted by book_parties and none to spare`,
-      `${json(rem.map((m) => m.pubkey.toBase58()))} want ${json(want)}; ${verdict}`,
+      json(rem.map((m) => m.pubkey.toBase58())) === json(want) && json(after) === json(want) && json(q.placed) === json(placed) && placed.fills.length === 3 && placed.evicted?.owner === keys[1] && verdict === "",
+      `thesis.rs's case (K fills twice and is evicted, M fills once): the quote's list, and the list read from the placement itself, are K's position then M's, once each, writable, accepted by book_parties and none to spare`,
+      `${json(rem.map((m) => m.pubkey.toBase58()))} after ${json(after)} want ${json(want)}; ${verdict}`,
     );
     // More shapes, with names as addresses.
     const cases: { label: string; build: () => { s: B.Sim; taker: string; o: B.NewOrder }; want: string[] }[] = [
@@ -1880,13 +1894,107 @@ function sectionH(idl: Idl): void {
     for (const c of cases) {
       const { s: m, taker, o: order } = c.build();
       const mkt = A.thesisMarketPda(9n)[0];
-      const pl = B.plan(m.m, m.book, taker, m.position(taker), order, m.beforeClose(), m.now);
-      const list = A.placeOrderRemainingAccounts(mkt, m.book, pl);
+      const q2 = A.quotePlaceOrder(mkt, quoteOf(m, taker, order));
+      const list = q2.remainingAccounts;
       const placed2 = m.place(taker, order);
       const expect = c.want.map((x) => A.thesisPositionPda(mkt, new PublicKey(k(x)))[0].toBase58());
       const v = judgeList(list, positionsOf(mkt, m.keys), taker, placed2);
-      check(json(list.map((x) => x.pubkey.toBase58())) === json(expect) && v === "", c.label, `${list.length} accounts, want ${expect.length}; ${v}`);
+      const after2 = A.remainingAccountsFor(mkt, placed2, taker).map((x) => x.pubkey.toBase58());
+      check(json(list.map((x) => x.pubkey.toBase58())) === json(expect) && json(after2) === json(expect) && json(q2.placed) === json(placed2) && v === "", c.label, `${list.length} accounts, want ${expect.length}; after ${after2.length}; ${v}`);
     }
+  });
+  guard("from the result", () => {
+    // The review's demo: the seed rests in slot 0 and t2's NO bid in slot 1;
+    // t1's YES bid fills t2's 10 shares and rests 10, in slot 1. Previewing
+    // first (apply on copies) and then naming the accounts used to read slot
+    // 1's new owner, t1 itself; read from the result, it is t2.
+    const [author, t1, t2] = ["author", "t1", "t2"].map((n) => addressOf(`demo/${n}`));
+    const s = B.Sim.create(
+      { keys: [author, t1, t2], author, creator: author, rates: B.CREATOR_IS_AUTHOR, minTrade: B.DEFAULTS.minTrade, sideCap: 64, fillCap: 8, sells: true, minSeed: B.DEFAULTS.minSeed, maxSeed: 0n, rateMax: 30, rateWindow: 60, closesAt: CLOSES_AT },
+      105n * USD,
+      50,
+    ).sim;
+    must(s, t2, "BUY_NO", 45, 10n * SH);
+    const market = A.thesisMarketPda(7n)[0];
+    const pos = (x: string) => A.thesisPositionPda(market, new PublicKey(x))[0].toBase58();
+    const preview = (qty: bigint) => {
+      const m = B.cloneMarket(s.m);
+      const book = s.book.clone();
+      const placed = B.apply(m, book, B.plan(m, book, t1, s.position(t1), ord("BUY_YES", 56, qty), true, 0n));
+      return { placed, book, list: A.remainingAccountsFor(market, placed, t1).map((x) => x.pubkey.toBase58()) };
+    };
+    const rest = preview(20n * SH);
+    const full = preview(10n * SH);
+    const slot1 = rest.book.slot(1).owner;
+    check(
+      json(rest.list) === json([pos(t2)]) && slot1 === t1 && rest.placed.outcome === "rest" && json(full.list) === json([pos(t2)]) && full.placed.outcome === "filled" && full.book.slot(1).kind === 0,
+      `previewed first, then named: t1's bid that fills t2's 10 shares and rests 10 in t2's old slot names t2's position, not t1's; a full fill, which empties the slot, names t2's too (no throw)`,
+      `${json(rest.list)}, slot 1 now ${slot1 === t1 ? "t1" : slot1}; full fill ${json(full.list)}`,
+    );
+    // quote() runs on copies: the market and the book are as they were.
+    const before = json({ m: s.m, book: s.book });
+    const q = A.quotePlaceOrder(market, quoteOf(s, t1, ord("BUY_YES", 56, 20n * SH)));
+    const unchanged = json({ m: s.m, book: s.book }) === before;
+    const placed = s.place(t1, ord("BUY_YES", 56, 20n * SH));
+    check(
+      unchanged && json(q.placed) === json(placed) && json(q.parties) === json([t2]) && json(q.remainingAccounts.map((x) => x.pubkey.toBase58())) === json([pos(t2)]),
+      `quotePlaceOrder previews on copies (the market and book unchanged), equals the placement made after it, and names t2 alone`,
+    );
+    // The slot-index helpers are gone: nothing names accounts from a plan.
+    const exported = [...Object.keys(B), ...Object.keys(A)];
+    check(!exported.includes("parties") && !exported.includes("placeOrderRemainingAccounts"), `the library exports no account helper that reads a plan's slots (parties, placeOrderRemainingAccounts are gone)`);
+  });
+  guard("typed errors", () => {
+    const t = addressOf("typed/taker");
+    const fill = (maker: string): B.Placed => ({
+      id: 9n,
+      fills: [{ makerId: 2n, maker, makerKind: "BUY_NO", fillType: "MINT", x: 55, qty: SH, makerValue: U("0.45"), makerRake: 0n, makerLegs: B.zeroLegs(), takerValue: U("0.55"), takerRake: 0n, takerLegs: B.zeroLegs(), makerLeft: 0n }],
+      pulled: 0n,
+      proceeds: 0n,
+      sharesIn: 0n,
+      rested: 0n,
+      lock: 0n,
+      outcome: "filled",
+      evicted: null,
+      window: { start: 0n, count: 1 },
+    });
+    const market = A.thesisMarketPda(1n)[0];
+    const codeOf = (f: () => unknown) => {
+      try {
+        f();
+        return "no error";
+      } catch (e) {
+        return e instanceof A.ThesisAccountError && e instanceof RangeError ? e.code : `${e instanceof Error ? e.constructor.name : typeof e}: ${String(e)}`;
+      }
+    };
+    const empty = codeOf(() => A.remainingAccountsFor(market, fill(""), t));
+    const bad = codeOf(() => A.remainingAccountsFor(market, fill("t1"), t));
+    const noTaker = codeOf(() => A.remainingAccountsFor(market, fill(addressOf("typed/maker")), ""));
+    check(
+      empty === "EmptyOwner" && bad === "BadOwner" && noTaker === "EmptyOwner",
+      `an owner that names no account is a ThesisAccountError (a RangeError), never @solana/web3.js's plain Error: an empty maker (${empty}), a maker that is not an address (${bad}), an empty taker (${noTaker})`,
+    );
+  });
+  guard("stale plan", () => {
+    // A plan made on a book that then changes (t2 cancels; t3's bid takes the
+    // freed slot) is refused by apply before anything moves.
+    const s = mk();
+    must(s, "t2", "BUY_NO", 45, 10n * SH);
+    const plan = B.plan(s.m, s.book, "t1", s.position("t1"), ord("BUY_YES", 56, 10n * SH), true, 0n);
+    run(s, { op: "cancel", key: "t2", id: 2n });
+    must(s, "t3", "BUY_NO", 40, 10n * SH);
+    const slotNow = s.book.slot(plan.fills[0]?.slot ?? -1).owner;
+    const before = json({ m: s.m, book: s.book });
+    let threw = "no error";
+    try {
+      B.apply(s.m, s.book, plan);
+    } catch (e) {
+      threw = e instanceof RangeError ? "RangeError" : String(e);
+    }
+    check(
+      slotNow === "t3" && threw === "RangeError" && json({ m: s.m, book: s.book }) === before,
+      `apply refuses a plan whose slot now holds another order (t3's in t2's), a RangeError thrown before anything changes (${threw})`,
+    );
   });
   guard("over the file", () => {
     const d = doc;
@@ -1926,16 +2034,20 @@ function sectionH(idl: Idl): void {
         if (st.op === "place") {
           const owner = name(st.key);
           const o = ord(st.kind as B.Kind, Number(st.price), BigInt(st.qty), st.tif as B.Tif);
-          let pl: B.Plan;
+          const was = stateKey(sim);
+          let q: A.PlaceOrderQuote;
           try {
-            pl = B.plan(sim.m, sim.book, owner, sim.position(owner), o, sim.beforeClose(), sim.now);
-          } catch {
+            q = A.quotePlaceOrder(market, quoteOf(sim, owner, o));
+          } catch (e) {
+            if (!(e instanceof B.BookError)) throw e;
+            if (stateKey(sim) !== was && !bad) bad = `${sc.name} step ${sc.steps.indexOf(st)}: a refused quote changed the market`;
             continue;
           }
-          const list = A.placeOrderRemainingAccounts(market, sim.book, pl);
+          const list = q.remainingAccounts;
+          if (stateKey(sim) !== was && !bad) bad = `${sc.name} step ${sc.steps.indexOf(st)}: the quote changed the market or its book`;
           const placed = sim.place(owner, o);
-          const v = judgeList(list, positions, owner, placed);
-          if (v) bad = `${sc.name} step ${sc.steps.indexOf(st)}: ${v}`;
+          const v = judgeList(list, positions, owner, placed) || (json(q.placed) !== json(placed) ? "the quote is not the placement" : "") || (json(A.remainingAccountsFor(market, placed, owner)) !== json(list) ? "the list read from the placement differs" : "");
+          if (v && !bad) bad = `${sc.name} step ${sc.steps.indexOf(st)}: ${v}`;
           placements += 1;
           named += list.length;
           longest = Math.max(longest, list.length);
@@ -1950,7 +2062,11 @@ function sectionH(idl: Idl): void {
         }
       }
     });
-    check(!bad && placements > 1_000, `every accepted placement in the file (${fmt(placements)}): book_parties lands all its fills and evictions on the helper's list, none spare (${fmt(named)} accounts, at most ${longest} in one)`, bad);
+    check(
+      !bad && placements > 1_000,
+      `every accepted placement in the file (${fmt(placements)}): its quote, made on copies, is the placement; book_parties lands all its fills and evictions on the quote's list, none spare, and the list read from the placement is the same (${fmt(named)} accounts, at most ${longest} in one)`,
+      bad,
+    );
   });
 }
 

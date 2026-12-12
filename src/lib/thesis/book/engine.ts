@@ -8,7 +8,10 @@
 // refuses; `apply` then changes the book and the market. A refusal from `plan`
 // changes nothing. `apply` throws only Overflow or Corrupt, and may leave the
 // market and book half-changed when it does (the chain discards them with the
-// transaction): a caller that must keep its state runs on copies.
+// transaction): a caller that must keep its state runs on copies. On chain the
+// two run back to back; here `apply` first checks that the plan's slots still
+// hold the orders it read (a RangeError otherwise, before anything changes).
+// An app previews with `quote` (quote.ts), which runs both on copies.
 
 import { Book } from "./book";
 import { add, fillRake, lockFor, sub, value } from "./math";
@@ -364,13 +367,14 @@ export function plan(m: Market, book: Book, owner: Key, free: Position, o: NewOr
     const s = book.slot(cur);
     if (s.owner === owner) throw new BookError("SelfTrade");
     const f = left < s.left ? left : s.left;
-    fills.push({ slot: cur, qty: f });
+    fills.push({ slot: cur, id: s.id, qty: f });
     left -= f;
     if (f === s.left) cur = book.after(cur);
   }
 
   // R6: filled, fill_cap, ioc, rest, or a full side.
   let victim: number | null = null;
+  let victimId: bigint | null = null;
   let outcome: Outcome;
   if (stopped !== null) outcome = stopped;
   else if (o.tif === "IOC") outcome = "ioc";
@@ -379,18 +383,33 @@ export function plan(m: Market, book: Book, owner: Key, free: Position, o: NewOr
     const v = book.victim(side);
     if (v !== null && better(side, x, book.x(v))) {
       victim = v;
+      victimId = book.slot(v).id;
       outcome = "rest";
     } else {
       outcome = "book_full";
     }
   }
-  return { owner, order: { ...o }, fills, left, outcome, victim, window: { ...window } };
+  return { owner, order: { ...o }, fills, left, outcome, victim, victimId, window: { ...window } };
 }
 
-/** Carry out a plan made on this same book: R5's fills, the order's id, and
- *  R6's rest and eviction. Returns what each party gets; the market and the
- *  book are updated, positions are the caller's (Position's methods). */
+/** A plan's slot must still hold the order the plan read there, with at least
+ *  the quantity it fills. Anything else is a plan made on another book, or on
+ *  this one before it changed: a caller's bug, refused before anything moves. */
+function stillHolds(book: Book, slot: number, id: bigint | null, qty: bigint): void {
+  const s = Number.isInteger(slot) ? book.slots[slot] : undefined;
+  if (s === undefined || s.kind === 0 || id === null || s.id !== id || s.left < qty) {
+    throw new RangeError(`apply: book slot ${slot} no longer holds order ${String(id)} with ${qty} left; plan on the book you apply to (quote() does both)`);
+  }
+}
+
+/** Carry out a plan made on this same book, unchanged since: R5's fills, the
+ *  order's id, and R6's rest and eviction. Returns what each party gets; the
+ *  market and the book are updated, positions are the caller's (Position's
+ *  methods). A plan whose slots no longer hold the orders it read is a
+ *  RangeError, thrown before anything changes. */
 export function apply(m: Market, book: Book, p: Plan): Placed {
+  for (const f of p.fills) stillHolds(book, f.slot, f.id, f.qty);
+  if (p.victim !== null) stillHolds(book, p.victim, p.victimId, 0n);
   const o = p.order;
   const id = m.nextId;
   m.nextId = add(id, 1n);
@@ -472,26 +491,11 @@ export function apply(m: Market, book: Book, p: Plan): Placed {
   return placed;
 }
 
-/** `plan` then `apply`, for a caller with no accounts to check between them. */
+/** `plan` then `apply`, for a caller with no accounts to check between them.
+ *  The keys a placement books besides the taker's come from its result:
+ *  `partiesOf` (quote.ts), and on Solana `remainingAccountsFor` (accounts.ts). */
 export function place(m: Market, book: Book, owner: Key, free: Position, o: NewOrder, beforeClose: boolean, now: bigint): Placed {
   return apply(m, book, plan(m, book, owner, free, o, beforeClose, now));
-}
-
-/** The keys whose positions a plan books besides the taker's, as thesis.rs's
- *  `book_parties` finds them: each fill's maker once, in fill order, then an
- *  eviction victim that is not the taker. On Solana these positions are
- *  place_order's remaining accounts. Read the plan's own book, before `apply`. */
-export function parties(book: Book, p: Plan): Key[] {
-  const out: Key[] = [];
-  for (const f of p.fills) {
-    const o = book.slot(f.slot).owner;
-    if (!out.includes(o)) out.push(o);
-  }
-  if (p.victim !== null) {
-    const o = book.slot(p.victim).owner;
-    if (o !== p.owner && !out.includes(o)) out.push(o);
-  }
-  return out;
 }
 
 /* ── R8: cancels ── */
