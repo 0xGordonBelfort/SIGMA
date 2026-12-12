@@ -122,4 +122,10 @@ pub enum EscrowError {
     NullAuthor,
     #[msg("This price feed is not on the thesis allowlist")]
     FeedNotAllowed,
+    // ── APPENDED: the founder's third decision (THESIS-BOOK-SPEC.md, R3.2 and
+    // R12), under the spec's names. ──
+    #[msg("The market's price feed is halted: no new buys, exits and cancels go on")]
+    FeedHalted,
+    #[msg("Too many orders and cancels from this key in this market: wait for the window to reset")]
+    RateLimited,
 }
