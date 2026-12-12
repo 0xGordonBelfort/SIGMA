@@ -851,6 +851,19 @@ pub mod prediction_escrow {
     pub fn set_thesis_feed(ctx: Context<SetThesisFeed>, feed_id: [u8; 32], enabled: bool, session: bool) -> Result<()> {
         thesis::run_set_feed(ctx, feed_id, enabled, session)
     }
+
+    /// By anyone, on a settled market: closes a position that holds nothing
+    /// and whose owner rests no order; the rent goes back to its payer.
+    pub fn close_thesis_position(ctx: Context<CloseThesisPosition>) -> Result<()> {
+        thesis::run_close_position(ctx)
+    }
+
+    /// By anyone, once the book and every position are closed and every leg
+    /// is paid: sweeps stray USDC to the treasury, then closes the vault and
+    /// the market, their rent to the market's payer.
+    pub fn close_thesis_market(ctx: Context<CloseThesisMarket>) -> Result<()> {
+        thesis::run_close_market(ctx)
+    }
 }
 
 /// When may an Open market be voided without being resolved?

@@ -6,22 +6,29 @@
 //! - ThesisConfig ["thesis_config"]: the rates, limits, caps and R12's rate
 //!   limit each market copies at creation; the authority and the override key,
 //!   each rotated in two steps; Sigma's treasury.
-//! - ThesisMarket ["thesis_market", id]: the terms, the book's market state and
-//!   the settlement.
+//! - ThesisMarket ["thesis_market", id]: the terms, the book's market state,
+//!   the settlement, and how many of its positions are open.
 //! - ThesisBook ["thesis_book", market]: zero-copy, `book::BookHead` followed by
 //!   2 × side_cap `book::Slot`s. It is created by the program, so it must fit
 //!   one 10,240-byte allocation: 64 a side does (10,064 bytes).
 //! - ThesisVault ["thesis_vault", market]: the market's USDC, owned by the
 //!   market PDA.
 //! - ThesisPosition ["thesis_position", market, owner]: free YES and NO,
-//!   paid_value, rake_paid and credit; and the owner's R12 window in this
-//!   market.
+//!   paid_value, rake_paid and credit; the owner's R12 window in this market;
+//!   and who paid its rent.
 //! - ThesisFeed ["thesis_feed", feed_id]: the allowlist of settlement sources
 //!   (THESIS-RESOLUTION-SPEC.md, program change 8), one per Pyth feed, set by
 //!   the authority. A market can be created only on an enabled feed. Disabling
 //!   a feed halts it (the third decision's feed halt): its live markets refuse
 //!   every buy (FeedHalted), while sells, cancels, the crank and settlement go
 //!   on.
+//!
+//! Rent comes back once nothing is owed (audit SF-2, XC-6): the book after the
+//! crank empties it; a position once its market is settled and it holds
+//! nothing and rests no order; and the market and its vault once the book and
+//! every position are closed and every leg is paid. Whatever the vault still
+//! holds then was sent to it directly and is swept to Sigma's treasury, as OP's
+//! sweepExcess does. Each goes to whoever paid it.
 //!
 //! A fill credits its maker at once (R5). The app runs the same engine on the
 //! book it read and passes, as remaining accounts, the positions of the makers
@@ -165,6 +172,9 @@ pub struct ThesisMarket {
     /// R12, copied from config at creation.
     pub rate_max: u16,
     pub rate_window: u32,
+    /// Position accounts made in this market and not yet closed; the market
+    /// closes only at 0.
+    pub open_positions: u32,
 }
 
 #[account]
@@ -184,6 +194,8 @@ pub struct ThesisPosition {
     /// it has counted. A count of 0: no counted action yet.
     pub window_start: i64,
     pub window_count: u16,
+    /// Paid the account's rent; gets it back when the position closes.
+    pub rent_payer: Pubkey,
 }
 
 /// One settlement source on the allowlist: a Pyth feed thesis markets may be
@@ -403,6 +415,12 @@ impl ThesisPosition {
         self.window_start = p.window.start;
         self.window_count = p.window.count;
     }
+
+    /// Nothing left to pay or settle: no shares, no credit, and no fills on
+    /// record (a claim empties all five).
+    pub fn is_empty(&self) -> bool {
+        self.yes == 0 && self.no == 0 && self.paid_value == 0 && self.rake_paid == 0 && self.credit == 0
+    }
 }
 
 /// Run `f` over the book in `loader`'s account: its fixed part and its slots.
@@ -418,6 +436,30 @@ fn with_book<'info, R>(loader: &AccountLoader<'info, ThesisBook>, f: impl FnOnce
     let slots: &mut [Slot] = bytemuck::try_cast_slice_mut(bytes).map_err(|_| error!(EscrowError::BookCorrupt))?;
     let mut b = eng(book::Book::new(&mut tb.head, slots))?;
     f(&mut b)
+}
+
+/// Does `owner` have an order resting in the market's book account `ai`
+/// (passed at its address)? A closed book (close_thesis_book has run: no data
+/// left) holds none. Read only.
+fn rests_in_book(ai: &AccountInfo, owner: &Pubkey) -> Result<bool> {
+    if ai.data_is_empty() {
+        return Ok(false);
+    }
+    require!(ai.owner == &crate::ID, EscrowError::BookCorrupt);
+    let data = ai.try_borrow_data()?;
+    require!(data.get(..8) == Some(ThesisBook::DISCRIMINATOR), EscrowError::BookCorrupt);
+    let head_len = size_of::<ThesisBook>();
+    let head = data.get(8..8 + head_len).ok_or(error!(EscrowError::BookCorrupt))?;
+    let tb: &ThesisBook = bytemuck::try_from_bytes(head).map_err(|_| error!(EscrowError::BookCorrupt))?;
+    let n = 2 * tb.head.side_cap as usize * size_of::<Slot>();
+    let bytes = data.get(8 + head_len..8 + head_len + n).ok_or(error!(EscrowError::BookCorrupt))?;
+    let slots: &[Slot] = bytemuck::try_cast_slice(bytes).map_err(|_| error!(EscrowError::BookCorrupt))?;
+    Ok(owner_rests(slots, owner))
+}
+
+/// Does any used slot belong to `owner`?
+fn owner_rests(slots: &[Slot], owner: &Pubkey) -> bool {
+    slots.iter().any(|s| s.kind != 0 && s.owner == *owner)
 }
 
 /// A position account: written by this program, for this market and the owner
@@ -872,6 +914,8 @@ pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Resu
     mk.vault_bump = ctx.bumps.vault;
     mk.rate_max = cfg.rate_max;
     mk.rate_window = cfg.rate_window;
+    // The creator's position, made below.
+    mk.open_positions = 1;
 
     // The seed is not a counted action (R12): the creator's window starts
     // with its first placement or cancel.
@@ -879,6 +923,7 @@ pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Resu
     p.market = market_key;
     p.owner = creator;
     p.bump = ctx.bumps.creator_position;
+    p.rent_payer = ctx.accounts.payer.key();
 
     let c = &mut ctx.accounts.config;
     c.market_count = c.market_count.checked_add(1).ok_or(EscrowError::MathOverflow)?;
@@ -922,13 +967,15 @@ pub fn run_place_order<'info>(
     let before_close = now < ctx.accounts.market.closes_at;
     let mut m = ctx.accounts.market.engine();
     m.halted = !ctx.accounts.feed.enabled;
-    {
+    if ctx.accounts.position.owner == Pubkey::default() {
+        // Made by this call: its payer gets the rent back when it closes.
         let p = &mut ctx.accounts.position;
-        if p.owner == Pubkey::default() {
-            p.market = market_key;
-            p.owner = owner;
-            p.bump = ctx.bumps.position;
-        }
+        p.market = market_key;
+        p.owner = owner;
+        p.bump = ctx.bumps.position;
+        p.rent_payer = ctx.accounts.payer.key();
+        let mk = &mut ctx.accounts.market;
+        mk.open_positions = mk.open_positions.checked_add(1).ok_or(EscrowError::MathOverflow)?;
     }
     let mut taker = ctx.accounts.position.engine();
     let position_key = ctx.accounts.position.key();
@@ -1208,6 +1255,64 @@ pub fn run_close_book(ctx: Context<CloseThesisBook>) -> Result<()> {
     Ok(())
 }
 
+/// By anyone, once the market is settled: closes a position that holds
+/// nothing (no shares, credit or fills on record: a claim empties it) and
+/// whose owner has no order resting, so nothing can come to it again. Its
+/// rent goes back to whoever paid it. A position with only losing shares is
+/// claimed first; the claim pays 0 and empties it.
+pub fn run_close_position(ctx: Context<CloseThesisPosition>) -> Result<()> {
+    let p = &ctx.accounts.position;
+    require!(ctx.accounts.market.status != MarketStatus::Open, EscrowError::NotResolved);
+    require!(p.is_empty(), EscrowError::PositionNotEmpty);
+    // The crank gives a resting order back to its owner's position.
+    require!(!rests_in_book(&ctx.accounts.book, &p.owner)?, EscrowError::BookNotEmpty);
+    let mk = &mut ctx.accounts.market;
+    mk.open_positions = mk.open_positions.checked_sub(1).ok_or(EscrowError::MathOverflow)?;
+    Ok(())
+}
+
+/// close_thesis_market's checks, in order: the market settled; its book
+/// closed (no order rests, so no lock is owed); every position closed (none
+/// holds shares or credit); and every leg with something in it paid. Then the
+/// vault owes nobody anything.
+fn check_market_closable(mk: &ThesisMarket, book_closed: bool) -> Result<()> {
+    require!(mk.status != MarketStatus::Open, EscrowError::NotResolved);
+    require!(book_closed, EscrowError::BookOpen);
+    require!(mk.open_positions == 0, EscrowError::PositionsOpen);
+    let owed = |amount: u64, paid: bool| amount > 0 && !paid;
+    require!(
+        !(owed(mk.leg_sigma, mk.paid_sigma) || owed(mk.leg_author, mk.paid_author) || owed(mk.leg_creator, mk.paid_creator)),
+        EscrowError::LegUnpaid
+    );
+    Ok(())
+}
+
+/// By anyone, once a settled market owes nothing (`check_market_closable`).
+/// Whatever its vault still holds was sent there directly and is owed to
+/// nobody: it goes to Sigma's treasury, as OP's sweepExcess sends a stray
+/// transfer. Then the vault and the market close, and their rent goes back to
+/// the market's rent payer.
+pub fn run_close_market(ctx: Context<CloseThesisMarket>) -> Result<()> {
+    check_market_closable(&ctx.accounts.market, ctx.accounts.book.data_is_empty())?;
+    let swept = ctx.accounts.vault.amount;
+    push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.treasury, &ctx.accounts.market, swept)?;
+    let mk = &ctx.accounts.market;
+    let id = mk.id.to_le_bytes();
+    let seeds: &[&[u8]] = &[THESIS_MARKET_SEED, &id, &[mk.bump]];
+    token::close_account(CpiContext::new_with_signer(
+        ctx.accounts.token_program.to_account_info(),
+        token::CloseAccount {
+            account: ctx.accounts.vault.to_account_info(),
+            destination: ctx.accounts.rent_payer.to_account_info(),
+            authority: mk.to_account_info(),
+        },
+        &[seeds],
+    ))?;
+    emit!(ThesisMarketClosed { market: mk.key(), treasury: ctx.accounts.treasury.key(), swept });
+    // The market's own account closes on the way out (close = rent_payer).
+    Ok(())
+}
+
 /* ── account contexts ─────────────────────────────────────────────────── */
 
 #[derive(Accounts)]
@@ -1363,8 +1468,8 @@ pub struct CancelOrder<'info> {
     /// The owner's position, read only after the book has found the caller's
     /// order, so R8's book refusals come first for every key, one with no
     /// position included; then R12's count, from this account. An order's
-    /// owner always has one: create and place_order make it, and nothing
-    /// closes it.
+    /// owner always has one: create and place_order make it, and
+    /// close_thesis_position closes it only once its owner rests no order.
     #[account(mut, seeds = [THESIS_POSITION_SEED, market.key().as_ref(), owner.key().as_ref()], bump)]
     pub position: UncheckedAccount<'info>,
     pub owner: Signer<'info>,
@@ -1461,10 +1566,64 @@ pub struct CloseThesisBook<'info> {
     pub rent_payer: UncheckedAccount<'info>,
 }
 
+#[derive(Accounts)]
+pub struct CloseThesisPosition<'info> {
+    #[account(mut, seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    /// CHECK: read in the handler.
+    /// The market's book, ["thesis_book", market]: the position's owner must
+    /// rest no order in it. Once close_thesis_book has run it holds no data,
+    /// and no order.
+    #[account(seeds = [THESIS_BOOK_SEED, market.key().as_ref()], bump = market.book_bump)]
+    pub book: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        seeds = [THESIS_POSITION_SEED, market.key().as_ref(), position.owner.as_ref()],
+        bump = position.bump,
+        has_one = market,
+        close = rent_payer,
+    )]
+    pub position: Box<Account<'info, ThesisPosition>>,
+    /// CHECK: only receives lamports, at the address checked here.
+    /// Receives the position's rent: its recorded payer, and no other.
+    #[account(mut, address = position.rent_payer @ EscrowError::Unauthorized)]
+    pub rent_payer: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct CloseThesisMarket<'info> {
+    #[account(seeds = [THESIS_CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, ThesisConfig>>,
+    #[account(mut, seeds = [THESIS_MARKET_SEED, &market.id.to_le_bytes()], bump = market.bump, close = rent_payer)]
+    pub market: Box<Account<'info, ThesisMarket>>,
+    /// CHECK: read in the handler.
+    /// The market's book, ["thesis_book", market]: it must be closed already
+    /// (close_thesis_book), so it holds no data.
+    #[account(seeds = [THESIS_BOOK_SEED, market.key().as_ref()], bump = market.book_bump)]
+    pub book: UncheckedAccount<'info>,
+    #[account(mut, seeds = [THESIS_VAULT_SEED, market.key().as_ref()], bump = market.vault_bump)]
+    pub vault: Box<Account<'info, TokenAccount>>,
+    /// Sigma's USDC account, config.treasury: whatever the vault still holds
+    /// goes here.
+    #[account(
+        mut,
+        address = config.treasury @ EscrowError::WrongFeeRecipient,
+        constraint = treasury.mint == vault.mint @ EscrowError::InvalidMint,
+    )]
+    pub treasury: Box<Account<'info, TokenAccount>>,
+    /// CHECK: only receives lamports, at the address checked here.
+    /// Receives the vault's and the market's rent: the market's recorded
+    /// payer, and no other.
+    #[account(mut, address = market.rent_payer @ EscrowError::Unauthorized)]
+    pub rent_payer: UncheckedAccount<'info>,
+    pub token_program: Program<'info, Token>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pyth::{PriceFeedMessage, PriceUpdateV2};
+    use bytemuck::Zeroable;
 
     #[test]
     fn the_book_fits_one_allocation() {
@@ -1621,6 +1780,10 @@ mod tests {
         assert_eq!(EscrowError::FeedNotAllowed as u32, 53);
         assert_eq!(EscrowError::FeedHalted as u32, 54);
         assert_eq!(EscrowError::RateLimited as u32, 55);
+        assert_eq!(EscrowError::PositionNotEmpty as u32, 56);
+        assert_eq!(EscrowError::PositionsOpen as u32, 57);
+        assert_eq!(EscrowError::LegUnpaid as u32, 58);
+        assert_eq!(EscrowError::BookOpen as u32, 59);
     }
 
     #[test]
@@ -1676,6 +1839,7 @@ mod tests {
                 bump: 255,
                 window_start: 0,
                 window_count: 0,
+                rent_payer: Pubkey::default(),
             }
             .try_serialize(&mut data)
             .unwrap();
@@ -1789,6 +1953,7 @@ mod tests {
                 bump: 255,
                 window_start: 0,
                 window_count: 0,
+                rent_payer: Pubkey::new_unique(),
             };
             a.store(&s.pos[k]);
             let mut data = Vec::new();
@@ -1833,6 +1998,14 @@ mod tests {
         assert_eq!(code, 6000 + EscrowError::MakerAccountMismatch as u32);
     }
 
+    fn err_code(r: Result<()>) -> u32 {
+        match r {
+            Ok(()) => 0,
+            Err(anchor_lang::error::Error::AnchorError(e)) => e.error_code_number,
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
     fn position(owner: Pubkey) -> ThesisPosition {
         ThesisPosition {
             market: Pubkey::new_unique(),
@@ -1845,6 +2018,7 @@ mod tests {
             bump: 255,
             window_start: 0,
             window_count: 0,
+            rent_payer: Pubkey::new_unique(),
         }
     }
 
@@ -1853,6 +2027,7 @@ mod tests {
     #[test]
     fn the_position_account_keeps_the_engine_position() {
         let mut a = position(Pubkey::new_unique());
+        assert!(a.is_empty());
         let p = book::Position {
             yes: 1,
             no: 2,
@@ -1864,7 +2039,155 @@ mod tests {
         a.store(&p);
         assert_eq!(a.engine(), p);
         assert_eq!((a.window_start, a.window_count), (1_700_000_123, 29));
+        // Any one of the five money fields keeps it open; the window does not.
+        for f in 0..5 {
+            let mut q = position(a.owner);
+            q.window_count = 7;
+            assert!(q.is_empty());
+            match f {
+                0 => q.yes = 1,
+                1 => q.no = 1,
+                2 => q.paid_value = 1,
+                3 => q.rake_paid = 1,
+                _ => q.credit = 1,
+            }
+            assert!(!q.is_empty(), "field {f}");
+        }
         a.store(&book::Position::default());
-        assert_eq!(a.engine(), book::Position::default());
+        assert!(a.is_empty());
+    }
+
+    /// close_thesis_position reads the book, which may already be closed, for
+    /// an order of the position's owner.
+    #[test]
+    fn a_closed_or_foreign_book_and_an_owner_s_resting_order() {
+        let (a, b) = (Pubkey::new_unique(), Pubkey::new_unique());
+        // An 8-byte-aligned ThesisBook of side_cap 2: the discriminator, the
+        // head, then 4 slots; slot 3 rests a's order.
+        let space = ThesisBook::space(2);
+        let mut words = vec![0u64; space.div_ceil(8)];
+        let data: &mut [u8] = &mut bytemuck::cast_slice_mut::<u64, u8>(&mut words)[..space];
+        data[..8].copy_from_slice(ThesisBook::DISCRIMINATOR);
+        let head_len = size_of::<ThesisBook>();
+        {
+            let tb: &mut ThesisBook = bytemuck::from_bytes_mut(&mut data[8..8 + head_len]);
+            tb.head.side_cap = 2;
+        }
+        {
+            let slots: &mut [Slot] = bytemuck::cast_slice_mut(&mut data[8 + head_len..]);
+            slots[3].owner = a;
+            slots[3].kind = Kind::BuyNo.code();
+            // An emptied slot keeps no owner that counts.
+            slots[1].owner = b;
+        }
+        let key = Pubkey::new_unique();
+        let rests = |program: &Pubkey, data: &mut [u8], who: &Pubkey| -> Result<bool> {
+            let mut lamports = 1u64;
+            rests_in_book(&AccountInfo::new(&key, false, false, &mut lamports, data, program, false, 0), who)
+        };
+        assert!(rests(&crate::ID, data, &a).unwrap());
+        assert!(!rests(&crate::ID, data, &b).unwrap(), "b's slot is empty");
+        // Closed by close_thesis_book: no data, so no order (whoever owns it).
+        assert!(!rests(&anchor_lang::system_program::ID, &mut [], &a).unwrap());
+        let corrupt = 6000 + EscrowError::BookCorrupt as u32;
+        let code = |r: Result<bool>| err_code(r.map(|_| ()));
+        assert_eq!(code(rests(&Pubkey::new_unique(), data, &a)), corrupt, "not this program's");
+        data[0] ^= 1;
+        assert_eq!(code(rests(&crate::ID, data, &a)), corrupt, "not a ThesisBook");
+        data[0] ^= 1;
+        assert_eq!(code(rests(&crate::ID, &mut data[..space - 1], &a)), corrupt, "cut short");
+        assert!(rests(&crate::ID, data, &a).unwrap(), "unchanged by the reads");
+        assert!(owner_rests(&[Slot { owner: a, kind: 1, ..Slot::zeroed() }], &a));
+        assert!(!owner_rests(&[Slot { owner: a, kind: 0, ..Slot::zeroed() }], &a));
+    }
+
+    /// close_thesis_market refuses, in order, until nothing is owed: an open
+    /// market, an open book, an open position, then any leg with something in
+    /// it unpaid. A leg of 0 needs no payment.
+    #[test]
+    fn the_market_closes_only_when_nothing_is_owed() {
+        let ok = ThesisMarket {
+            id: 7,
+            author: Pubkey::new_unique(),
+            creator: Pubkey::new_unique(),
+            rent_payer: Pubkey::new_unique(),
+            feed_id: [7; 32],
+            comparator: Comparator::Gte,
+            threshold_e18: 1,
+            entry_e18: 1,
+            created_at: 0,
+            closes_at: 1,
+            resolves_at: 2,
+            resolved_at: 3,
+            status: MarketStatus::Resolved,
+            winning_side: WinningSide::Yes,
+            void_reason: 0,
+            anchor_index: 0,
+            rake_bps: 500,
+            author_bps: 100,
+            creator_bps: 100,
+            min_trade: 1_000_000,
+            side_cap: 64,
+            fill_cap: 8,
+            sells: true,
+            sets: 9,
+            leg_sigma: 30,
+            leg_author: 10,
+            leg_creator: 10,
+            any_fill: true,
+            any_transfer: false,
+            next_id: 9,
+            paid_sigma: true,
+            paid_author: true,
+            paid_creator: true,
+            settle_price: 1,
+            settle_expo: -8,
+            settle_publish_time: 2,
+            bump: 255,
+            book_bump: 255,
+            vault_bump: 255,
+            rate_max: 30,
+            rate_window: 60,
+            open_positions: 0,
+        };
+        let code = |m: ThesisMarket, book_closed: bool| err_code(check_market_closable(&m, book_closed));
+        let e = |x: EscrowError| 6000 + x as u32;
+        assert_eq!(code(ok.clone(), true), 0);
+        assert_eq!(code(ThesisMarket { status: MarketStatus::Voided, ..ok.clone() }, true), 0, "a void, its legs paid");
+        // Each refusal, and the order: every later one is broken too.
+        let all_bad = ThesisMarket { status: MarketStatus::Open, open_positions: 2, paid_author: false, ..ok.clone() };
+        assert_eq!(code(all_bad.clone(), false), e(EscrowError::NotResolved));
+        let settled = ThesisMarket { status: MarketStatus::Voided, ..all_bad };
+        assert_eq!(code(settled.clone(), false), e(EscrowError::BookOpen));
+        assert_eq!(code(settled.clone(), true), e(EscrowError::PositionsOpen));
+        assert_eq!(code(ThesisMarket { open_positions: 0, ..settled }, true), e(EscrowError::LegUnpaid));
+        for leg in 0..3 {
+            let mut m = ok.clone();
+            match leg {
+                0 => m.paid_sigma = false,
+                1 => m.paid_author = false,
+                _ => m.paid_creator = false,
+            }
+            assert_eq!(code(m.clone(), true), e(EscrowError::LegUnpaid), "leg {leg} unpaid");
+            match leg {
+                0 => m.leg_sigma = 0,
+                1 => m.leg_author = 0,
+                _ => m.leg_creator = 0,
+            }
+            assert_eq!(code(m, true), 0, "leg {leg} of 0, never distributed");
+        }
+        // cancel_market's void: no fill, so no legs, and none was distributed.
+        let cancelled = ThesisMarket {
+            status: MarketStatus::Voided,
+            void_reason: VOID_REASON_CANCELLED,
+            leg_sigma: 0,
+            leg_author: 0,
+            leg_creator: 0,
+            paid_sigma: false,
+            paid_author: false,
+            paid_creator: false,
+            ..ok
+        };
+        assert_eq!(code(cancelled, true), 0);
     }
 }

@@ -128,4 +128,14 @@ pub enum EscrowError {
     FeedHalted,
     #[msg("Too many orders and cancels from this key in this market: wait for the window to reset")]
     RateLimited,
+    // ── APPENDED: rent and stray USDC (THESIS-BOOK-SPEC.md, Solana item 9):
+    // the position close and the market close. ──
+    #[msg("The position still holds shares or credit: claim it first")]
+    PositionNotEmpty,
+    #[msg("Positions are still open in this market: close them first")]
+    PositionsOpen,
+    #[msg("A fee leg is still unpaid: distribute it first")]
+    LegUnpaid,
+    #[msg("The market's book is not closed: close it first")]
+    BookOpen,
 }

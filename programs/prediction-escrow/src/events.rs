@@ -212,3 +212,14 @@ pub struct ThesisFeedSet {
     pub enabled: bool,
     pub session: bool,
 }
+
+/// A settled market closed (close_thesis_market): its book closed, every
+/// position closed and every leg paid, so nothing in the vault was owed. What
+/// it still held, sent to it directly, went to Sigma's treasury (`swept`);
+/// the vault's and the market's rent went back to the market's rent payer.
+#[event]
+pub struct ThesisMarketClosed {
+    pub market: Pubkey,
+    pub treasury: Pubkey,
+    pub swept: u64,
+}
