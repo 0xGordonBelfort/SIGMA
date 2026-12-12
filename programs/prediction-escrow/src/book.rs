@@ -36,10 +36,10 @@ pub const PRICE_MIN: u8 = 1;
 pub const PRICE_MAX: u8 = 99;
 /// Basis-point denominator.
 pub const BPS: u64 = 10_000;
-/// The compiled bounds on the config's caps. The caps themselves are copied
-/// from config onto each market.
+/// The compiled bounds on the config's caps, the same on both chains (64 a side
+/// fits Solana's book in one allocation). Each market copies its caps from config.
 pub const SIDE_CAP_MIN: u16 = 1;
-pub const SIDE_CAP_MAX: u16 = 256;
+pub const SIDE_CAP_MAX: u16 = 64;
 pub const FILL_CAP_MIN: u8 = 1;
 pub const FILL_CAP_MAX: u8 = 32;
 /// The seed is always order #1.
@@ -1777,7 +1777,7 @@ mod tests {
         assert_eq!(ok(Rates { rake_bps: 0, author_bps: 0, creator_bps: 0 }, 64, 8), Err(BookError::BadConfig));
         assert_eq!(ok(Rates { rake_bps: 100, author_bps: 80, creator_bps: 30 }, 64, 8), Err(BookError::BadConfig));
         assert_eq!(ok(Rates::THREE_ONE_ONE, 0, 8), Err(BookError::BadConfig));
-        assert_eq!(ok(Rates::THREE_ONE_ONE, 257, 8), Err(BookError::BadConfig));
+        assert_eq!([65, 257].map(|side_cap| ok(Rates::THREE_ONE_ONE, side_cap, 8)), [Err(BookError::BadConfig); 2]);
         assert_eq!(ok(Rates::THREE_ONE_ONE, 64, 0), Err(BookError::BadConfig));
         assert_eq!(ok(Rates::THREE_ONE_ONE, 64, 33), Err(BookError::BadConfig));
     }

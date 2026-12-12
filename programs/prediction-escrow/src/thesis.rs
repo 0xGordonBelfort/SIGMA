@@ -67,10 +67,10 @@ pub const THESIS_OVERRIDE_AFTER_SECS: i64 = 86_400;
 /// The most data an account created by this program can hold: the runtime
 /// lets an instruction grow an account by 10,240 bytes.
 pub const MAX_CREATED_ACCOUNT_BYTES: usize = 10_240;
-/// The most resting orders per side a book of one allocation can hold. The
-/// spec's compiled bounds are 1–256; Solana's are 1–64, which keeps the book
-/// within one allocation (the spec's default is 64).
-pub const THESIS_SIDE_CAP_MAX: u16 = 64;
+/// The most resting orders per side: the engine's compiled bound, 64, the same
+/// as the spec's and OP's (1–64), and the default. It keeps the book within
+/// one allocation, which the assertion below pins.
+pub const THESIS_SIDE_CAP_MAX: u16 = book::SIDE_CAP_MAX;
 const _: () = assert!(ThesisBook::space(THESIS_SIDE_CAP_MAX) <= MAX_CREATED_ACCOUNT_BYTES);
 
 /// Void reasons, as on the OP escrow: 2 the override, 3 cancelled before any fill.
