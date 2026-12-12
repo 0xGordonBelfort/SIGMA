@@ -126,7 +126,11 @@ impl<'e, 'a> Scen<'e, 'a> {
     /// convention), so `want` must be 0. Returns what was paid.
     pub fn claim(&self, ch: &mut Chain, rep: &mut Report, c: &mut Cmp, field: &str, k: &str, kind: &str, want: u64) -> u64 {
         if !ch.has_pos.contains(k) {
-            rep.no_position_claims += 1;
+            if field.starts_with("harness_only") {
+                rep.harness_only.no_position_claims += 1;
+            } else {
+                rep.no_position_claims += 1;
+            }
             c.eq(&format!("{field}.no_position"), 0, want);
             c.eq(&format!("{field}.account"), "absent", if self.has_account(ch, k) { "exists" } else { "absent" });
             self.refused(ch, &mut rep.stats, c, &format!("{field}.no_position.result"), "claim_thesis(no position)", vec![self.ix_claim(k)], &[], "AccountNotInitialized");

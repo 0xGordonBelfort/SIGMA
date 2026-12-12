@@ -19,6 +19,10 @@
 //! - every settlement the file records (YES, NO, VOID: the legs paid on each),
 //!   then the closes: the book, every position and the market, which sweeps a
 //!   stray transfer to the treasury;
+//! - the harness-only settlements (harness_only.rs): claims before and after
+//!   the crank, run as close_orders(2), on every scenario with orders resting
+//!   at its close, each ending (resolved, the no-transfer void, the 50/50
+//!   void), with a stray transfer before the claims;
 //! - the file's seed vectors through create, and its compiled bounds through
 //!   init (and the feed registry's gate on create).
 //!
@@ -48,6 +52,7 @@
 
 mod chain;
 mod controls;
+mod harness_only;
 mod idl;
 mod replay;
 mod settle;
@@ -118,7 +123,8 @@ fn opts() -> Opts {
 }
 
 /// Everything the file holds, through the program: its scenarios (with their
-/// settlements), its seed vectors and its compiled bounds.
+/// settlements and the harness-only settlements), its seed vectors and its
+/// compiled bounds.
 fn run_all(env: &Env, doc: &Value, only: Option<&str>, verbose: bool) -> (Report, Vec<(String, String, String)>) {
     let mut rep = Report::default();
     for sc in arr(&doc["scenarios"]) {
@@ -167,10 +173,20 @@ fn replay_problems(rep: &Report, doc: &Value, only: Option<&str>) -> Vec<String>
     if as_map(&cov["fills"]) != rep.fills {
         p.push(format!("fills by type: the file's coverage {:?}, seen on chain {:?}", as_map(&cov["fills"]), rep.fills));
     }
+    let h = &rep.harness_only;
+    for kind in ["YES", "NO", "VOID refund", "VOID half"] {
+        if h.by_kind.get(kind).is_none_or(|(run, _)| *run == 0) {
+            p.push(format!("no harness-only settlement of kind {kind}"));
+        }
+    }
+    if h.run == 0 || h.passed != h.run {
+        p.push(format!("harness-only settlements: {} of {} passed", h.passed, h.run));
+    }
     p
 }
 
 fn print_summary(rep: &Report, probe: &[(String, String, String)], elapsed: f64) {
+    let h = &rep.harness_only;
     println!();
     println!("================ SUMMARY ================");
     println!("scenarios run          {}", rep.scenarios);
@@ -179,10 +195,24 @@ fn print_summary(rep: &Report, probe: &[(String, String, String)], elapsed: f64)
     println!("steps skipped          {}", rep.steps_skipped);
     println!("settlements run        {}", rep.settlements_run);
     println!("settlements passed     {}", rep.settlements_passed);
+    println!("harness-only run       {} (passed {})", h.run, h.passed);
+    for (k, (run, passed)) in &h.by_kind {
+        println!("  {k:<28} {run} (passed {passed})");
+    }
+    println!(
+        "  claims before the crank {} (paid {}), after it {} (paid {}), close_orders(2) calls {}",
+        h.claims_before_crank, h.paid_before_crank, h.claims_after_crank, h.paid_after_crank, h.crank_calls
+    );
+    for (why, names) in &h.not_eligible {
+        println!("  not eligible ({why}): {} [{}]", names.len(), names.join(", "));
+    }
     println!("seed vectors run       {} (passed {})", rep.seed_run, rep.seed_passed);
     println!("individual checks      {}", rep.checks);
     println!("mismatches             {}", rep.mismatches.len());
-    println!("keys with no ThesisPosition (AccountNotInitialized, read as ok and 0): {} withdraws, {} claims", rep.no_position_withdraws, rep.no_position_claims);
+    println!(
+        "keys with no ThesisPosition (AccountNotInitialized, read as ok and 0): {} withdraws, {} claims (and {} in the harness-only settlements)",
+        rep.no_position_withdraws, rep.no_position_claims, h.no_position_claims
+    );
     println!("refusals on chain      {:?}", rep.refusals);
     println!("fills on chain         {:?}", rep.fills);
     println!("transactions           {}", rep.stats.txs);
@@ -232,11 +262,16 @@ fn report_json(rep: &Report, probe: &[(String, String, String)], so_sha: &str, v
         "steps_skipped": rep.steps_skipped,
         "settlements_run": rep.settlements_run,
         "settlements_passed": rep.settlements_passed,
+        "harness_only_run": rep.harness_only.run,
+        "harness_only_passed": rep.harness_only.passed,
+        "harness_only_by_kind": rep.harness_only.by_kind.iter().map(|(k, (r, p))| (k.clone(), json!({"run": r, "passed": p}))).collect::<serde_json::Map<_, _>>(),
+        "harness_only_not_eligible": rep.harness_only.not_eligible,
         "seed_vectors_run": rep.seed_run,
         "seed_vectors_passed": rep.seed_passed,
         "checks": rep.checks,
         "no_position_withdraws": rep.no_position_withdraws,
         "no_position_claims": rep.no_position_claims,
+        "harness_only_no_position_claims": rep.harness_only.no_position_claims,
         "refusals": rep.refusals,
         "fills": rep.fills,
         "compared_fields": rep.fields.iter().collect::<Vec<_>>(),
