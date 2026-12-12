@@ -279,6 +279,12 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
         stakeOf[id][msg.sender] += amount > rake ? amount - rake : 0;
     }
 
+    /// The core's per-fill rake hook on its own, under the lock: what the
+    /// book's escrow calls with a fill's value and its cumulative increment.
+    function accrue(uint256 id, uint256 base, uint256 cap) external nonReentrant returns (uint256) {
+        return _accrueRake(id, base, cap);
+    }
+
     /// What a module reads for a market's buys: its feed's halt.
     function feedHalted(uint256 id) external view returns (bool) {
         return _feedHalted(_market(id).feed);

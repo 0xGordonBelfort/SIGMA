@@ -381,8 +381,7 @@ contract SigmaThesisBook {
         o.rem = t.rem;
         o.valueFilled = t.vf;
         if (t.kind <= BUY_NO) {
-            uint64 v = _value(t.rem, price);
-            lock = v + _rk(t.vf + v, b.rakeBps) - _rk(t.vf, b.rakeBps);
+            lock = _restLock(t.rem, price, t.vf, b.rakeBps);
             o.lock = lock;
         }
         _push(b, id, t.side, t.x, t.id);
@@ -480,19 +479,31 @@ contract SigmaThesisBook {
         r.count = count + 1;
     }
 
+    // The arithmetic below is internal, not private, only so a test harness
+    // can replay the shared file's value, rake, lock and seed sections
+    // through this exact code; nothing outside the contract can call it.
+
     /// R1: value(q, p) = q * p / 100, exact because q is a multiple of LOT.
-    function _value(uint64 q, uint8 c) private pure returns (uint64) {
+    function _value(uint64 q, uint8 c) internal pure returns (uint64) {
         return uint64((uint256(q) * c) / 100);
     }
 
     /// R1: Rk(V) = ceil(V * rake / 10,000), at the market's own rake.
-    function _rk(uint64 v, uint16 rakeBps) private pure returns (uint64) {
+    function _rk(uint64 v, uint16 rakeBps) internal pure returns (uint64) {
         return uint64((uint256(v) * rakeBps + BPS - 1) / BPS);
+    }
+
+    /// R7 and R11.4: the lock of a buy's remainder `left` at `price`, its
+    /// fills having bought `vf` so far: value(left, p) + Rk(vf + value) -
+    /// Rk(vf), the seed's included.
+    function _restLock(uint64 left, uint8 price, uint64 vf, uint16 rakeBps) internal pure returns (uint64) {
+        uint64 v = _value(left, price);
+        return v + _rk(vf + v, rakeBps) - _rk(vf, rakeBps);
     }
 
     /// The lock of `lots` whole lots bought at `price` from nothing:
     /// value + Rk(value), in 256 bits (the seed's sizing tests candidates).
-    function _lockOf(uint256 lots, uint8 price, uint16 rakeBps) private pure returns (uint256) {
+    function _lockOf(uint256 lots, uint8 price, uint16 rakeBps) internal pure returns (uint256) {
         uint256 v = (lots * LOT * price) / 100;
         return v + (v * rakeBps + BPS - 1) / BPS;
     }
