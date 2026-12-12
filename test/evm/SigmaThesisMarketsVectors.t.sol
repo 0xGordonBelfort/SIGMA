@@ -15,6 +15,21 @@ import {MockThesisFeed, MockThesisUSDC} from "./SigmaThesisEscrowMocks.sol";
 /// it (book, positions, sets, legs, vault), and every settlement must match
 /// to the unit.
 ///
+/// The founder's third decision (2026-12-11) in the file:
+///   · every step carries `t`, whole seconds since the market's creation: the
+///     replay sets the clock to creation + t before the step (never back, and
+///     the close at OP's trading close at the earliest), so R12's windows,
+///     which the book reads from block.timestamp, run on the file's time;
+///   · each scenario's terms carry `rate_max` and `rate_window`, OP's Limits;
+///   · the op `halt` halts the scenario's feed from that step on: OP's
+///     disableFeed, by the authority;
+///   · a void pays the legs, as a resolution does, and refunds no rake.
+///
+/// Decoding is by key name (vm.parseJsonType with the type strings below,
+/// whose struct names are this file's own), so the order of the file's keys,
+/// and any key this replay does not read, change nothing; a key it reads that
+/// is missing fails the decode.
+///
 /// One scenario at a time: the file is several MB, so each scenario is
 /// decoded on its own and the memory it used is handed back before the next.
 contract SigmaThesisMarketsVectorsTest is Test {
@@ -29,8 +44,26 @@ contract SigmaThesisMarketsVectorsTest is Test {
     address internal constant OVERRIDE = address(0x0FE4);
     address internal constant TREASURY = address(0x7EEA);
 
-    // ── The file's shapes. Fields follow their JSON keys in alphabetical
-    //    order (how vm.parseJson encodes an object); the names are free. ──
+    // ── The file's shapes: each struct's fields in the order of its type
+    //    string, which names the JSON keys. ──
+
+    string internal constant SCENARIO_TYPE =
+        "VxScenario(string about,string author,string author_bps,string creator,string creator_bps,"
+        "string fill_cap,string[] keys,string max_seed,string min_seed,string min_trade,string name,"
+        "string rake_bps,string rate_max,string rate_window,string rates,bool sells,"
+        "VxSettlement[] settlements,string side_cap,VxStep[] steps)"
+        "VxEnded(string id,string key,string kind,string left,string lock,string price,string reason)"
+        "VxFill(string maker,string maker_id,string maker_kind,string maker_left,string maker_rake,"
+        "string maker_value,string qty,string taker_rake,string taker_value,string type,string x)"
+        "VxPayout(string amount,string key)"
+        "VxSettlement(string ending,string leg_author,string leg_creator,string leg_sigma,"
+        "VxPayout[] payouts,string rule,string total)"
+        "VxState(bool any_fill,bool any_transfer,string[][] asks,string[][] bids,string leg_author,"
+        "string leg_creator,string leg_sigma,string next_id,string[][] positions,string sets,"
+        "string status,string vault)"
+        "VxStep(string amount,VxEnded[] ended,VxFill[] fills,string id,string key,string kind,"
+        "string lock,string op,string outcome,string paid,string price,string pulled,string qty,"
+        "string rested,string result,VxState state,string t,string target,string tif)";
 
     struct JFill {
         string maker;
@@ -88,6 +121,8 @@ contract SigmaThesisMarketsVectorsTest is Test {
         string rested;
         string result;
         JState state;
+        /// Seconds since the market's creation.
+        string t;
         string target;
         string tif;
     }
@@ -120,6 +155,9 @@ contract SigmaThesisMarketsVectorsTest is Test {
         string minTrade;
         string name;
         string rakeBps;
+        /// R12, the scenario's terms.
+        string rateMax;
+        string rateWindow;
         string rates;
         bool sells;
         JSettlement[] settlements;
@@ -166,7 +204,7 @@ contract SigmaThesisMarketsVectorsTest is Test {
             }
             string memory path = string.concat(".scenarios[", vm.toString(n), "]");
             if (!vm.keyExistsJson(json, path)) break;
-            JScenario memory sc = abi.decode(vm.parseJson(json, path), (JScenario));
+            JScenario memory sc = abi.decode(vm.parseJsonType(json, path, SCENARIO_TYPE), (JScenario));
             _scenario(sc);
             steps += sc.steps.length;
             vm.revertToState(snap);
@@ -212,10 +250,11 @@ contract SigmaThesisMarketsVectorsTest is Test {
             sideCap: uint16(_u(sc.sideCap)),
             fillCap: uint8(_u(sc.fillCap)),
             sells: sc.sells,
-            // R12 at its widest: this file's scenarios predate it.
-            rateMax: 1_000,
-            rateWindow: 60
+            rateMax: uint16(_u(sc.rateMax)),
+            rateWindow: uint32(_u(sc.rateWindow))
         });
+        // The file's terms are within OP's compiled bounds, or the deploy
+        // below refuses them (InvalidLimits): the $1 floor, R12's bounds.
         esc = new SigmaThesisMarkets(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(uptime), l, fs);
         book = esc.book();
         delete keys;
@@ -236,7 +275,8 @@ contract SigmaThesisMarketsVectorsTest is Test {
         assertEq(_u(sc.creatorBps), same ? 0 : 100, string.concat(sc.name, ": creator rate"));
 
         for (uint256 i; i < sc.steps.length; ++i) {
-            ctx = string.concat(sc.name, "#", vm.toString(i), " ", sc.steps[i].op);
+            ctx = string.concat(sc.name, "#", vm.toString(i), " ", sc.steps[i].op, " t=", sc.steps[i].t);
+            _clock(sc.steps[i]);
             _step(sc, sc.steps[i]);
         }
         for (uint256 i; i < sc.settlements.length; ++i) {
@@ -247,6 +287,17 @@ contract SigmaThesisMarketsVectorsTest is Test {
     }
 
     // ── One step ────────────────────────────────────────────────────────────
+
+    /// The chain's clock for a step: the market's creation (NOW0, the create
+    /// step's t = 0) plus the step's t, so R12's windows run on the file's
+    /// time. Never backwards (steps keep t non-decreasing), and the close at
+    /// OP's trading close at the earliest: the file's trading steps all come
+    /// before its close, and OP's window is the 24 hours to CLOSE.
+    function _clock(JStep memory st) internal {
+        uint256 at = NOW0 + _u(st.t);
+        if (_eq(st.op, "close") && at < CLOSE) at = CLOSE;
+        if (vm.getBlockTimestamp() < at) vm.warp(at);
+    }
 
     function _step(JScenario memory sc, JStep memory st) internal {
         _snapLeft();
@@ -305,8 +356,16 @@ contract SigmaThesisMarketsVectorsTest is Test {
             return address(esc).call(abi.encodeCall(SigmaThesisMarkets.withdrawCredit, (id, who)));
         }
         if (op == keccak256("close")) {
-            if (vm.getBlockTimestamp() < CLOSE) vm.warp(CLOSE);
+            // _clock has moved to CLOSE at the earliest.
             return address(esc).call(abi.encodeCall(SigmaThesisMarkets.closeOrders, (id, 1_000)));
+        }
+        if (op == keccak256("halt")) {
+            // "The feed halt": the authority's disableFeed, at once. One-way
+            // in the file; a halt of a halted feed changes nothing.
+            (bool enabled,,) = esc.feeds(address(feed));
+            if (!enabled) return (true, "");
+            vm.prank(AUTHORITY);
+            return address(esc).call(abi.encodeCall(SigmaThesisEscrow.disableFeed, (address(feed))));
         }
         revert(string.concat(ctx, ": unknown op"));
     }
@@ -465,15 +524,21 @@ contract SigmaThesisMarketsVectorsTest is Test {
 
     // ── Settlement ──────────────────────────────────────────────────────────
 
+    /// A resolution or a void, then every key's claim or refund. The legs
+    /// are paid on every ending, a void's included (R10: the rake is always
+    /// collected), and with the payouts they are the whole vault.
     function _settle(JScenario memory sc, JSettlement memory se) internal {
         ctx = string.concat(sc.name, " settle ", se.ending);
         bool voided = esc.getMarket(id).status == SigmaThesisEscrow.Status.Voided;
-        if (_eq(se.ending, "VOID")) {
+        bool isVoid = _eq(se.ending, "VOID");
+        if (isVoid) {
             if (!voided) {
                 vm.warp(esc.overrideOpensAt(id));
                 vm.prank(OVERRIDE);
                 esc.overrideVoid(id);
             }
+            // R10's two rules: refund until a share changed hands, then half.
+            assertEq(se.rule, esc.poolOf(id).anyTransfer ? "half" : "refund", string.concat(ctx, ": rule"));
         } else {
             uint80 r = feed.push(_eq(se.ending, "YES") ? int256(102e8) : int256(100e8), uint256(T) + 60);
             if (vm.getBlockTimestamp() < uint256(T) + 2 hours) vm.warp(uint256(T) + 2 hours);
@@ -481,14 +546,14 @@ contract SigmaThesisMarketsVectorsTest is Test {
         }
         uint256 total;
         for (uint256 i; i < se.payouts.length; ++i) {
-            address a = _addr(se.payouts[i].key);
+            address payee = _addr(se.payouts[i].key);
             uint256 got;
-            if (_eq(se.ending, "VOID")) {
-                try esc.refundFor(id, a) returns (uint256 x) {
+            if (isVoid) {
+                try esc.refundFor(id, payee) returns (uint256 x) {
                     got = x;
                 } catch {}
             } else {
-                try esc.claimFor(id, a) returns (uint256 x) {
+                try esc.claimFor(id, payee) returns (uint256 x) {
                     got = x;
                 } catch {}
             }
@@ -552,11 +617,13 @@ contract SigmaThesisMarketsVectorsTest is Test {
         if (s == SigmaThesisEscrow.MarketTraded.selector) return "MarketTraded";
         if (s == SigmaThesisEscrow.SeedOutOfRange.selector) return "SeedOutOfRange";
         if (s == SigmaThesisEscrow.NothingToWithdraw.selector) return "NothingToWithdraw";
+        if (s == SigmaThesisBook.FeedHalted.selector) return "FeedHalted";
         if (s == SigmaThesisBook.PriceOutOfRange.selector) return "PriceOutOfRange";
         if (s == SigmaThesisBook.BadQuantity.selector) return "BadQuantity";
         if (s == SigmaThesisBook.SellsClosed.selector) return "SellsClosed";
         if (s == SigmaThesisBook.BelowMinimum.selector) return "BelowMinimum";
         if (s == SigmaThesisBook.NotEnoughShares.selector) return "NotEnoughShares";
+        if (s == SigmaThesisBook.RateLimited.selector) return "RateLimited";
         if (s == SigmaThesisBook.SelfTrade.selector) return "SelfTrade";
         if (s == SigmaThesisBook.NotResting.selector) return "NotResting";
         if (s == SigmaThesisBook.NotOrderOwner.selector) return "NotOrderOwner";
