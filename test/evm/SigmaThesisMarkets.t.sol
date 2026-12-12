@@ -1153,6 +1153,51 @@ contract SigmaThesisMarketsTest is Test {
         assertEq(p4.no, 16e6);
     }
 
+    /// The same four measurements where R3.6's per-key sell counts move
+    /// (second round, 2026-12-12): a sell that rests (its owner's count goes
+    /// up), and buys whose fills empty sell makers (each maker's count comes
+    /// down). The fills are NORMAL_YES: a YES buyer takes resting YES sells.
+    function test_gas_placeOrder_sellMakers() public {
+        uint256 id = _open(A, A, 1_000e6, 50);
+        _sellMakers(id, 0x9200, 0); // T1 buys 3 YES
+        uint256 g = gasleft();
+        _place(T1, id, SELL_YES, 80, 3e6);
+        console2.log("placeOrder, a sell rests, 0 fills  %d", g - gasleft());
+        _sellMakers(id, 0x9300, 1);
+        g = gasleft();
+        _place(T2, id, BUY_YES, 79, 3e6);
+        console2.log("placeOrder, 1 sell maker emptied   %d", g - gasleft());
+        _sellMakers(id, 0x9400, 4);
+        g = gasleft();
+        _place(T3, id, BUY_YES, 79, 12e6);
+        console2.log("placeOrder, 4 sell makers emptied  %d", g - gasleft());
+        _sellMakers(id, 0x9500, 8);
+        g = gasleft();
+        _place(T4, id, BUY_YES, 79, 24e6);
+        console2.log("placeOrder, 8 sell makers emptied  %d", g - gasleft());
+        (SigmaThesisMarkets.Position memory p4,) = _pos(id, T4);
+        assertEq(p4.yes, 24e6);
+        assertEq(book.orderOf(id, book.bookOf(id).nextId - 2).rem, 0, "the last maker was emptied");
+    }
+
+    /// `n` fresh makers each buy 3 YES from T6's NO bid (sized to be used up
+    /// exactly, so nothing of it is left to fill), then rest a sell of them
+    /// at 61c, 62c, ... (the seed's 50c bid crosses none). With n = 0, T1
+    /// buys its 3 YES instead and nothing rests.
+    function _sellMakers(uint256 id, uint160 base, uint256 n) private {
+        _place(T6, id, BUY_NO, 40, uint64(n == 0 ? 1 : n) * 3e6); // a YES ask at 60
+        if (n == 0) {
+            _place(T1, id, BUY_YES, 60, 3e6);
+            return;
+        }
+        for (uint256 i; i < n; ++i) {
+            address mk = address(base + uint160(i));
+            _fund(mk);
+            _place(mk, id, BUY_YES, 60, 3e6);
+            _place(mk, id, SELL_YES, uint8(61 + i), 3e6);
+        }
+    }
+
     // ── Property: R11 after every instruction, then settlement to zero ──────
 
     uint256 private _rng;
