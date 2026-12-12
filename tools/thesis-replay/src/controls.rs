@@ -3,12 +3,15 @@
 //! refusal, a step's time, R12's window, a settlement's payout or leg, a seed
 //! vector; the second round's whole-balance full exits, the halt's switch,
 //! R12's window on the clock, three check orders, and the position owed
-//! nothing that closes before its claim; and the third round's BelowMinimum
+//! nothing that closes before its claim; the third round's BelowMinimum
 //! before NotEnoughShares, two remainders under $1 on one side, full exits
-//! after and by an eviction, and FeedHalted before RateLimited), its scenario
-//! is replayed on a fresh chain, and the corruption must be reported at its
-//! own step by the field it touched. Each scenario is first replayed unmutated
-//! and must be clean, so a catch is the mutation's.
+//! after and by an eviction, and FeedHalted before RateLimited; and the fourth
+//! round's R3.6 read from the book: two remainders with the older cancelled
+//! first, a sell resting after a partial fill, one of two sells evicted, and a
+//! whole-YES exit crossing its own SELL_NO), its scenario is replayed on a
+//! fresh chain, and the corruption must be reported at its own step by the
+//! field it touched. Each scenario is first replayed unmutated and must be
+//! clean, so a catch is the mutation's.
 //!
 //! Every lookup here is total: a corruption whose scenario, step or figure the
 //! file does not have is reported MISSED (it cannot be applied), never a
@@ -87,6 +90,10 @@ fn mutations() -> Vec<Mutation> {
     const V3: &str = "full_exit_after_its_sell_was_evicted";
     const O3: &str = "full_exit_evicting_its_own_order";
     const H3: &str = "feed_halted_before_rate_limited";
+    const A4: &str = "two_remainders_older_cancelled_first";
+    const P4: &str = "full_exit_beside_a_sell_rested_after_a_partial_fill";
+    const E4: &str = "full_exit_after_one_of_two_sells_was_evicted";
+    const S4: &str = "full_exit_crossing_its_own_sell_no";
     vec![
         // The state after a step.
         m(W, "2", "state.positions[t2].no", "a position's NO", |v| bump(pos(v, 2, "t2", 2), 10_000)),
@@ -200,6 +207,23 @@ fn mutations() -> Vec<Mutation> {
         m(O3, "6", "result", "a whole free balance that would evict the key's own SELL_NO read as a full exit", |v| set(at(v, "/steps/6/result"), json!("ok"))),
         m(H3, "4", "result", "RateLimited read before FeedHalted", |v| set(at(v, "/steps/4/result"), json!("RateLimited"))),
         m(H3, "6", "result", "the rate-limited key's sell on the halted feed read as accepted", |v| set(at(v, "/steps/6/result"), json!("ok"))),
+        // The fourth round (2026-12-12, coverage only): R3.6 read from the
+        // book, not from a record kept beside it. Two remainders under $1, the
+        // older cancelled first; a sell that rests after partly filling as a
+        // taker; one of two sells evicted; and a whole-YES exit priced to
+        // cross its own SELL_NO (R4's SelfTrade, the MERGE region).
+        m(A4, "7", "state.asks[0]", "the newer remainder cancelled first (the original order, not the mirror)", |v| set(at(v, "/steps/7/target"), json!("6"))),
+        m(A4, "8", "result", "the whole free balance beside only the newer remainder read as a full exit", |v| set(at(v, "/steps/8/result"), json!("ok"))),
+        m(A4, "10", "result", "the full exit once neither remainder rests read as refused", |v| set(at(v, "/steps/10/result"), json!("BelowMinimum"))),
+        m(P4, "3", "placed.rested_in_book", "the remainder resting after the partial fill one lot smaller", |v| bump(at(v, "/steps/3/rested"), -10_000)),
+        m(P4, "4", "result", "the whole free balance beside a sell rested after a partial fill read as a full exit", |v| set(at(v, "/steps/4/result"), json!("ok"))),
+        m(P4, "6", "result", "the identical sell, once that remainder has filled, read as refused", |v| set(at(v, "/steps/6/result"), json!("BelowMinimum"))),
+        m(E4, "5", "ended[0].id", "the eviction's victim read as the newer listing", |v| set(at(v, "/steps/5/ended/0/id"), json!("5"))),
+        m(E4, "6", "result", "the whole free balance beside the listing the eviction left read as a full exit", |v| set(at(v, "/steps/6/result"), json!("ok"))),
+        m(E4, "8", "result", "the identical sell, once that listing has filled, read as refused", |v| set(at(v, "/steps/8/result"), json!("BelowMinimum"))),
+        m(S4, "5", "result", "a whole-YES exit crossing its own SELL_NO read as accepted", |v| set(at(v, "/steps/5/result"), json!("ok"))),
+        m(S4, "5", "result", "that exit read as BelowMinimum (R3.6 refusing it, not matching)", |v| set(at(v, "/steps/5/result"), json!("BelowMinimum"))),
+        m(S4, "6", "placed.outcome", "the exit priced not to cross read as filled", |v| set(at(v, "/steps/6/outcome"), json!("filled"))),
         // The seed vectors.
         m("seed[1]", "create", "seed.pulled", "a seed's pulled", |v| bump(at(v, "/pulled"), 1)),
         m("seed[1]", "create", "seed.qty", "a seed's lots", |v| bump(at(v, "/qty"), 10_000)),
