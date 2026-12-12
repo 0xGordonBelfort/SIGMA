@@ -651,6 +651,8 @@ pub fn run_accept_override(ctx: Context<AcceptThesisRole>) -> Result<()> {
 pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Result<()> {
     let cfg: ThesisConfig = (**ctx.accounts.config).clone();
     require!(!cfg.paused, EscrowError::Paused);
+    // Nobody can sign for the null key, so its 1% leg could never be spent.
+    require!(a.author != Pubkey::default(), EscrowError::NullAuthor);
     require!(
         (THESIS_MIN_WINDOW_SECS..=THESIS_MAX_WINDOW_SECS).contains(&a.window_secs),
         EscrowError::InvalidDuration
@@ -1385,5 +1387,6 @@ mod tests {
         assert_eq!(EscrowError::TradingClosed as u32, 30);
         assert_eq!(EscrowError::MakerAccountMismatch as u32, 42);
         assert_eq!(EscrowError::BookNotEmpty as u32, 51);
+        assert_eq!(EscrowError::NullAuthor as u32, 52);
     }
 }

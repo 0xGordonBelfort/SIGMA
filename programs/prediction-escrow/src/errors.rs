@@ -117,4 +117,7 @@ pub enum EscrowError {
     LegAlreadyPaid,
     #[msg("The book still holds resting orders")]
     BookNotEmpty,
+    // ── APPENDED: thesis creation guards. ──
+    #[msg("A thesis market's author cannot be the null key")]
+    NullAuthor,
 }
