@@ -1039,7 +1039,7 @@
     {
       "name": "close_orders",
       "docs": [
-        "Remaining accounts: each returned order's owner position, in crank order."
+        "At most 32 orders a call (a larger max is clamped). Remaining accounts: their owners' positions, in crank order."
       ],
       "discriminator": [
         109,
@@ -1356,8 +1356,8 @@
     {
       "name": "close_thesis_position",
       "docs": [
-        "By anyone, on a settled market: closes a position that holds nothing",
-        "and whose owner rests no order; the rent goes back to its payer."
+        "By anyone, on a settled market: closes a position R10 owes nothing (empty, or losing shares only:",
+        "no claim, no token account) and whose owner rests no order; the rent goes back to its payer."
       ],
       "discriminator": [
         126,
@@ -4054,7 +4054,7 @@
     {
       "code": 6056,
       "name": "PositionNotEmpty",
-      "msg": "The position still holds shares or credit: claim it first"
+      "msg": "The position is still owed a payout: claim it first"
     },
     {
       "code": 6057,
@@ -4398,6 +4398,11 @@
     },
     {
       "name": "Filled",
+      "docs": [
+        "One fill of the OrderPlaced before it, whose taker it does not repeat: the",
+        "maker's id and key, the fill, the maker's remainder after it (0: the maker",
+        "left the book, filled), and each side's value and rake."
+      ],
       "type": {
         "kind": "struct",
         "fields": [
@@ -4414,14 +4419,6 @@
             "type": "pubkey"
           },
           {
-            "name": "taker_id",
-            "type": "u64"
-          },
-          {
-            "name": "taker",
-            "type": "pubkey"
-          },
-          {
             "name": "fill_type",
             "type": "u8"
           },
@@ -4431,6 +4428,10 @@
           },
           {
             "name": "qty",
+            "type": "u64"
+          },
+          {
+            "name": "maker_left",
             "type": "u64"
           },
           {
@@ -4718,7 +4719,9 @@
     {
       "name": "OrderEnded",
       "docs": [
-        "What came back: a buy's lock (credited, or paid on a cancel) or a sell's shares."
+        "What came back: a buy's lock (credited, or paid on a cancel) or a sell's",
+        "shares. Emitted for an eviction (reason 3), a cancel (1) and each order the",
+        "crank returns (2); never for a maker a fill empties (see Filled)."
       ],
       "type": {
         "kind": "struct",
@@ -4772,6 +4775,10 @@
     },
     {
       "name": "OrderPlaced",
+      "docs": [
+        "A placement, its taker's id and key, and what it moved. place_order emits",
+        "it first; its `fills` Filled events follow it."
+      ],
       "type": {
         "kind": "struct",
         "fields": [
