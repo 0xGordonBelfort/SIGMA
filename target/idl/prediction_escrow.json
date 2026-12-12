@@ -330,6 +330,13 @@
         },
         {
           "name": "position",
+          "docs": [
+            "The owner's position, read only after the book has found the caller's",
+            "order, so R8's book refusals come first for every key, one with no",
+            "position included; then R12's count, from this account. An order's",
+            "owner always has one: create and place_order make it, and",
+            "close_thesis_position closes it only once its owner rests no order."
+          ],
           "writable": true,
           "pda": {
             "seeds": [
@@ -808,7 +815,8 @@
         {
           "name": "to",
           "docs": [
-            "The owner's USDC account: only the position's owner is ever paid."
+            "The owner's associated USDC account, and no other: anyone may send these",
+            "pays, so where the owner's money lands is not the sender's to choose."
           ],
           "writable": true
         },
@@ -1189,6 +1197,293 @@
       "args": []
     },
     {
+      "name": "close_thesis_market",
+      "docs": [
+        "By anyone, once the book and every position are closed and every leg",
+        "is paid: sweeps stray USDC to the treasury, then closes the vault and",
+        "the market, their rent to the market's payer."
+      ],
+      "discriminator": [
+        199,
+        202,
+        39,
+        59,
+        27,
+        10,
+        134,
+        115
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "book",
+          "docs": [
+            "The market's book, [\"thesis_book\", market]: it must be closed already",
+            "(close_thesis_book), so it holds no data."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  98,
+                  111,
+                  111,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "treasury",
+          "docs": [
+            "Sigma's USDC account, config.treasury: whatever the vault still holds",
+            "goes here."
+          ],
+          "writable": true
+        },
+        {
+          "name": "rent_payer",
+          "docs": [
+            "Receives the vault's and the market's rent: the market's recorded",
+            "payer, and no other."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_thesis_position",
+      "docs": [
+        "By anyone, on a settled market: closes a position that holds nothing",
+        "and whose owner rests no order; the rent goes back to its payer."
+      ],
+      "discriminator": [
+        126,
+        46,
+        68,
+        135,
+        90,
+        29,
+        200,
+        134
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.id",
+                "account": "ThesisMarket"
+              }
+            ]
+          },
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "book",
+          "docs": [
+            "The market's book, [\"thesis_book\", market]: the position's owner must",
+            "rest no order in it. Once close_thesis_book has run it holds no data,",
+            "and no order."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  98,
+                  111,
+                  111,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "position.owner",
+                "account": "ThesisPosition"
+              }
+            ]
+          }
+        },
+        {
+          "name": "rent_payer",
+          "docs": [
+            "Receives the position's rent: its recorded payer, and no other."
+          ],
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "create_market",
       "docs": [
         "Create a market. `duration_secs` in [MIN_DURATION_SECS, MAX_DURATION_SECS]",
@@ -1506,6 +1801,37 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "feed",
+          "docs": [
+            "The feed's allowlist entry, [\"thesis_feed\", feed_id] (set_thesis_feed).",
+            "A missing or disabled entry is FeedNotAllowed."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  102,
+                  101,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "args.feed_id"
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -1619,6 +1945,10 @@
         },
         {
           "name": "to",
+          "docs": [
+            "Sigma's leg: config.treasury. The author's and the creator's: their",
+            "associated USDC account, and no other (checked in the handler)."
+          ],
           "writable": true
         },
         {
@@ -2103,8 +2433,9 @@
     {
       "name": "place_order",
       "docs": [
-        "Remaining accounts: each fill's maker position in fill order, then the",
-        "eviction victim's (MakerAccountMismatch if the book has moved)."
+        "Remaining accounts: the positions of the fills' makers and of any",
+        "eviction victim, found by owner in any order, extras ignored",
+        "(MakerAccountMismatch if one is missing: the book has moved)."
       ],
       "discriminator": [
         51,
@@ -2289,6 +2620,38 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "feed",
+          "docs": [
+            "The market's feed entry, [\"thesis_feed\", market.feed_id]: disabled, the",
+            "feed is halted and every buy is FeedHalted (R3.2); sells go on."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  102,
+                  101,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.feed_id",
+                "account": "ThesisMarket"
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -2617,6 +2980,118 @@
       "args": []
     },
     {
+      "name": "set_thesis_feed",
+      "docs": [
+        "The authority's allowlist of settlement sources: create_thesis_market",
+        "takes only an enabled feed. Disabling a feed halts it at once: its live",
+        "markets refuse every buy (FeedHalted), while sells, cancels, the crank",
+        "and settlement go on. `session`: false = 24/7, true = session hours."
+      ],
+      "discriminator": [
+        222,
+        177,
+        209,
+        46,
+        89,
+        41,
+        62,
+        58
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "feed",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  104,
+                  101,
+                  115,
+                  105,
+                  115,
+                  95,
+                  102,
+                  101,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "feed_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "Pays the entry's rent the first time."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "feed_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "enabled",
+          "type": "bool"
+        },
+        {
+          "name": "session",
+          "type": "bool"
+        }
+      ]
+    },
+    {
       "name": "update_config",
       "docs": [
         "Authority-only param updates (partial). Can NEVER touch markets/funds."
@@ -2927,7 +3402,8 @@
         {
           "name": "to",
           "docs": [
-            "The owner's USDC account: only the position's owner is ever paid."
+            "The owner's associated USDC account, and no other: anyone may send these",
+            "pays, so where the owner's money lands is not the sender's to choose."
           ],
           "writable": true
         },
@@ -3003,6 +3479,19 @@
         239,
         165,
         188
+      ]
+    },
+    {
+      "name": "ThesisFeed",
+      "discriminator": [
+        68,
+        108,
+        100,
+        149,
+        182,
+        225,
+        76,
+        63
       ]
     },
     {
@@ -3200,6 +3689,32 @@
         46,
         123,
         203
+      ]
+    },
+    {
+      "name": "ThesisFeedSet",
+      "discriminator": [
+        13,
+        126,
+        88,
+        206,
+        150,
+        158,
+        71,
+        40
+      ]
+    },
+    {
+      "name": "ThesisMarketClosed",
+      "discriminator": [
+        240,
+        18,
+        9,
+        154,
+        177,
+        134,
+        78,
+        71
       ]
     },
     {
@@ -3515,6 +4030,46 @@
       "code": 6051,
       "name": "BookNotEmpty",
       "msg": "The book still holds resting orders"
+    },
+    {
+      "code": 6052,
+      "name": "NullAuthor",
+      "msg": "A thesis market's author cannot be the null key"
+    },
+    {
+      "code": 6053,
+      "name": "FeedNotAllowed",
+      "msg": "This price feed is not on the thesis allowlist"
+    },
+    {
+      "code": 6054,
+      "name": "FeedHalted",
+      "msg": "The market's price feed is halted: no new buys, exits and cancels go on"
+    },
+    {
+      "code": 6055,
+      "name": "RateLimited",
+      "msg": "Too many orders and cancels from this key in this market: wait for the window to reset"
+    },
+    {
+      "code": 6056,
+      "name": "PositionNotEmpty",
+      "msg": "The position still holds shares or credit: claim it first"
+    },
+    {
+      "code": 6057,
+      "name": "PositionsOpen",
+      "msg": "Positions are still open in this market: close them first"
+    },
+    {
+      "code": 6058,
+      "name": "LegUnpaid",
+      "msg": "A fee leg is still unpaid: distribute it first"
+    },
+    {
+      "code": 6059,
+      "name": "BookOpen",
+      "msg": "The market's book is not closed: close it first"
     }
   ],
   "types": [
@@ -4515,6 +5070,18 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "rate_max",
+            "docs": [
+              "R12: at most `rate_max` placements and cancels per key per market in a",
+              "fixed window of `rate_window` seconds."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "rate_window",
+            "type": "u32"
           }
         ]
       }
@@ -4575,6 +5142,14 @@
           {
             "name": "sells",
             "type": "bool"
+          },
+          {
+            "name": "rate_max",
+            "type": "u16"
+          },
+          {
+            "name": "rate_window",
+            "type": "u32"
           }
         ]
       }
@@ -4649,6 +5224,18 @@
             "type": {
               "option": "bool"
             }
+          },
+          {
+            "name": "rate_max",
+            "type": {
+              "option": "u16"
+            }
+          },
+          {
+            "name": "rate_window",
+            "type": {
+              "option": "u32"
+            }
           }
         ]
       }
@@ -4709,6 +5296,14 @@
           {
             "name": "paused",
             "type": "bool"
+          },
+          {
+            "name": "rate_max",
+            "type": "u16"
+          },
+          {
+            "name": "rate_window",
+            "type": "u32"
           }
         ]
       }
@@ -4736,6 +5331,80 @@
           {
             "name": "amount",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisFeed",
+      "docs": [
+        "One settlement source on the allowlist: a Pyth feed thesis markets may be",
+        "created on. Only the authority writes it (set_thesis_feed)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "feed_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "enabled",
+            "docs": [
+              "The feed is live: new markets may use it, and its markets take buys.",
+              "Disabled, it is halted, at once (the third decision's feed halt): no",
+              "new market on it, and every buy on its live markets is FeedHalted;",
+              "sells, cancels, the resting orders, the crank and settlement go on."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "session",
+            "docs": [
+              "false: the feed trades 24/7; true: session hours. For the app and the",
+              "keeper; the program does not read it."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisFeedSet",
+      "docs": [
+        "A feed's entry on the thesis allowlist, as set: while `enabled`, markets",
+        "may be created on it and its markets take buys; disabled, it is halted (no",
+        "new markets, every buy FeedHalted). `session` false = it trades 24/7, true",
+        "= session hours."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "feed_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "enabled",
+            "type": "bool"
+          },
+          {
+            "name": "session",
+            "type": "bool"
           }
         ]
       }
@@ -4929,6 +5598,51 @@
           {
             "name": "vault_bump",
             "type": "u8"
+          },
+          {
+            "name": "rate_max",
+            "docs": [
+              "R12, copied from config at creation."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "rate_window",
+            "type": "u32"
+          },
+          {
+            "name": "open_positions",
+            "docs": [
+              "Position accounts made in this market and not yet closed; the market",
+              "closes only at 0."
+            ],
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ThesisMarketClosed",
+      "docs": [
+        "A settled market closed (close_thesis_market): its book closed, every",
+        "position closed and every leg paid, so nothing in the vault was owed. What",
+        "it still held, sent to it directly, went to Sigma's treasury (`swept`);",
+        "the vault's and the market's rent went back to the market's rent payer."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "type": "pubkey"
+          },
+          {
+            "name": "swept",
+            "type": "u64"
           }
         ]
       }
@@ -5072,6 +5786,26 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "window_start",
+            "docs": [
+              "R12: the owner's window in this market, fixed, not sliding: when it",
+              "started (the clock, whole seconds) and how many placements and cancels",
+              "it has counted. A count of 0: no counted action yet."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "window_count",
+            "type": "u16"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "Paid the account's rent; gets it back when the position closes."
+            ],
+            "type": "pubkey"
           }
         ]
       }
