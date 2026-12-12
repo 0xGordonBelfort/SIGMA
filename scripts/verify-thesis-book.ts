@@ -1,0 +1,1993 @@
+// verify-thesis-book — the thesis order book's TypeScript port (src/lib/thesis/
+// book, the quote library) against the shared file and the rules, and its
+// Solana account helper against thesis.rs and the IDL.
+//
+//   §A  the committed test/vectors/thesis-book.json replays through the port:
+//       every recorded figure, 0 mismatches
+//   §B  directed cases built with the port and checked against the spec's
+//       figures: R3's check order (with R4's and R8's), R5's cumulative rake
+//       and its legs (at 521 bps too, where rounding shows), R12's windows,
+//       no key carved out, the seed, both void rules, buys at 99¢ on both
+//       sides, the worked example and its two continuations
+//   §C  R3.6 cases the shared file cannot tell apart from a shortcut
+//   §D  the shared file is the one these rules produce, not an older one
+//   §E  no retired refusal name in any source; neither old price cap (50¢
+//       on YES, 95¢ on NO) in the engine sources (the search proves itself
+//       on planted lines); the file's own accepted orders above both caps
+//   §F  any script that deploys or configures thesis markets turns sells on
+//       (PENDING while no such script exists)
+//   §G  cargo test byte-compares the shared file with book.rs's output, and
+//       program-tests runs it
+//   §H  place_order's accounts: the program address, the PDAs and their
+//       seeds, and the remaining accounts against a model of book_parties
+//
+// Static checks read comment-stripped source (scripts/lib/strip-comments.mjs),
+// so a comment can never satisfy one. No network, no chain, no keys.
+//
+//   npm run verify:thesis-book
+
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { PublicKey, type AccountMeta } from "@solana/web3.js";
+import { stripComments } from "./lib/strip-comments.mjs";
+import { DEFAULT_FILE, formatMismatch, replayDocument } from "./thesis-book-replay";
+import * as B from "../src/lib/thesis/book";
+import * as A from "../src/lib/thesis/book/accounts";
+
+const ROOT = join(__dirname, "..");
+
+/* ── the check helpers ── */
+
+let current = "";
+const results = new Map<string, { pass: number; fail: number }>();
+let pending = 0;
+
+function head(id: string, title: string): void {
+  current = id;
+  results.set(id, { pass: 0, fail: 0 });
+  console.log(`\n§${id}  ${title}`);
+}
+
+function check(ok: boolean, label: string, detail?: string): void {
+  const r = results.get(current);
+  if (r === undefined) throw new Error("check() outside a section");
+  if (ok) {
+    r.pass += 1;
+    console.log(`  ✓ ${label}`);
+  } else {
+    r.fail += 1;
+    console.log(`  ✗ ${label}${detail ? `\n      ${detail.split("\n").join("\n      ")}` : ""}`);
+  }
+}
+
+/** Run a block; anything it throws is one failure of the section, never a crash. */
+function guard(label: string, f: () => void): void {
+  try {
+    f();
+  } catch (e) {
+    check(false, `${label}: threw`, e instanceof B.BookError ? `BookError ${e.code}` : e instanceof Error ? e.message : String(e));
+  }
+}
+
+const fmt = (x: number | bigint) => x.toLocaleString("en-US");
+const json = (x: unknown) => JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? `${v}` : v));
+
+/* ── reading the tree ── */
+
+const CODE_FILE = /\.(rs|ts|tsx|js|jsx|mjs|cjs|sol)$/;
+
+function relPath(abs: string): string {
+  return relative(ROOT, abs).split(sep).join("/");
+}
+
+function raw(rel: string): string {
+  const p = join(ROOT, rel);
+  return existsSync(p) ? readFileSync(p, "utf8") : "";
+}
+
+/** A source file with its comments removed ("" when missing). */
+function code(rel: string): string {
+  const s = raw(rel);
+  return s ? stripComments(s, rel) : "";
+}
+
+/** Every regular file under `rel`, symlinks and build or package folders left out. */
+function walk(rel: string): string[] {
+  const out: string[] = [];
+  const go = (abs: string) => {
+    if (!existsSync(abs)) return;
+    for (const name of readdirSync(abs).sort()) {
+      const p = join(abs, name);
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (name === "node_modules" || name === "target" || name === ".git") continue;
+        go(p);
+      } else if (st.isFile()) out.push(p);
+    }
+  };
+  go(join(ROOT, rel));
+  return out;
+}
+
+/** A file as the static checks read it: code without comments, anything else as is. */
+function readForScan(abs: string): string {
+  const s = readFileSync(abs, "utf8");
+  return CODE_FILE.test(abs) ? stripComments(s, abs) : s;
+}
+
+function lineOf(text: string, index: number): number {
+  let n = 1;
+  for (let i = 0; i < index && i < text.length; i++) if (text.charCodeAt(i) === 10) n += 1;
+  return n;
+}
+
+/* ── market builders over the port's Sim ── */
+
+const USD = 1_000_000n;
+const SH = 1_000_000n; // one share, in share units
+const CLOSES_AT = 86_400n;
+const lots = (n: number) => BigInt(n) * B.LOT;
+
+/** A dollar figure as printed ("-2,509.50") in USDC units. */
+function U(s: string): bigint {
+  const neg = s.startsWith("-");
+  const [w, f = ""] = s.replace(/^[-+]/, "").replace(/,/g, "").split(".");
+  const v = BigInt(w) * USD + BigInt((f + "000000").slice(0, 6));
+  return neg ? -v : v;
+}
+
+interface Mk {
+  author?: string;
+  creator?: string;
+  keys?: string[];
+  rates?: B.Rates;
+  sells?: boolean;
+  sideCap?: number;
+  fillCap?: number;
+  rateMax?: number;
+  rateWindow?: number;
+  seed?: bigint;
+  seedPrice?: number;
+}
+
+/** A market opened with the config's defaults unless told otherwise: the
+ *  seed is $105 at 50¢ (200 shares), and R12 never binds (rate_max 1,000). */
+function mk(o: Mk = {}): B.Sim {
+  const d = B.DEFAULTS;
+  const author = o.author ?? "author";
+  const creator = o.creator ?? author;
+  const keys = o.keys ?? [...new Set([author, creator, "t1", "t2", "t3", "t4", "t5", "t6"])];
+  const rates = o.rates ?? B.ratesForMarket(d.sigmaBps, d.authorBps, d.creatorBps, author === creator);
+  return B.Sim.create(
+    {
+      keys,
+      author,
+      creator,
+      rates,
+      minTrade: d.minTrade,
+      sideCap: o.sideCap ?? d.sideCap,
+      fillCap: o.fillCap ?? d.fillCap,
+      sells: o.sells ?? true,
+      minSeed: d.minSeed,
+      maxSeed: d.maxSeed,
+      rateMax: o.rateMax ?? B.RATE_MAX_MAX,
+      rateWindow: o.rateWindow ?? d.rateWindow,
+      closesAt: CLOSES_AT,
+    },
+    o.seed ?? 105n * USD,
+    o.seedPrice ?? 50,
+  ).sim;
+}
+
+const ord = (kind: B.Kind, price: number, qty: bigint, tif: B.Tif = "GTC"): B.NewOrder => ({ kind, price, qty, tif });
+
+interface Tried {
+  code: string;
+  placed?: B.Placed;
+}
+
+/** Place an order; a refusal is its name, never a throw. */
+function put(sim: B.Sim, key: string, kind: B.Kind, price: number, qty: bigint, tif: B.Tif = "GTC"): Tried {
+  try {
+    return { code: "ok", placed: sim.place(key, ord(kind, price, qty, tif)) };
+  } catch (e) {
+    if (e instanceof B.BookError) return { code: e.code };
+    throw e;
+  }
+}
+
+/** Place an order the case needs accepted. */
+function must(sim: B.Sim, key: string, kind: B.Kind, price: number, qty: bigint, tif: B.Tif = "GTC"): B.Placed {
+  const r = put(sim, key, kind, price, qty, tif);
+  if (r.placed === undefined) throw new Error(`setup: ${key} ${kind} ${price}¢ × ${qty} was ${r.code}`);
+  return r.placed;
+}
+
+function run(sim: B.Sim, op: B.Op): string {
+  try {
+    sim.run(op);
+    return "ok";
+  } catch (e) {
+    if (e instanceof B.BookError) return e.code;
+    throw e;
+  }
+}
+
+/** Each key's net for one ending: what it was paid during trading, plus its
+ *  settlement payout and the legs it collects, less what it put in. "sigma"
+ *  is Sigma's leg. */
+function nets(sim: B.Sim, ending: B.Ending): { net: Map<string, bigint>; rule: string } {
+  const st = sim.settle(ending);
+  const net = new Map<string, bigint>();
+  sim.keys.forEach((k, j) => {
+    let legs = 0n;
+    if (k === sim.m.author) legs += st.legs.author;
+    if (k === sim.m.creator) legs += st.legs.creator;
+    net.set(k, (sim.moneyOut.get(k) ?? 0n) + st.payouts[j] + legs - (sim.moneyIn.get(k) ?? 0n));
+  });
+  net.set("sigma", st.legs.sigma);
+  return { net, rule: st.rule };
+}
+
+/** The spec's own formulas, kept apart from the port's: R1's Rk and R5's split. */
+const RkRef = (v: bigint, rakeBps: number) => (v * BigInt(rakeBps) + 9_999n) / 10_000n;
+function splitRef(r: bigint, rates: B.Rates): B.Legs {
+  const author = (r * BigInt(rates.authorBps)) / BigInt(rates.rakeBps);
+  const creator = (r * BigInt(rates.creatorBps)) / BigInt(rates.rakeBps);
+  return { sigma: r - author - creator, author, creator };
+}
+const lockRef = (left: bigint, p: number, vBefore: bigint, rakeBps: number) => {
+  const v = (left * BigInt(p)) / 100n;
+  return v + RkRef(vBefore + v, rakeBps) - RkRef(vBefore, rakeBps);
+};
+
+/** splitmix64, as book.rs's test kit: deterministic draws for the property checks. */
+class Mix {
+  private s: bigint;
+  constructor(seed: bigint) {
+    this.s = seed;
+  }
+  next(): bigint {
+    const M = (1n << 64n) - 1n;
+    this.s = (this.s + 0x9e3779b97f4a7c15n) & M;
+    let z = this.s;
+    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & M;
+    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & M;
+    return z ^ (z >> 31n);
+  }
+  below(n: bigint): bigint {
+    return this.next() % n;
+  }
+}
+
+/* ── the shared file, as §D, §E and §H read it ── */
+
+interface FileFill {
+  maker: string;
+  maker_kind: string;
+  x: string;
+}
+interface FileStep {
+  op: string;
+  t: string;
+  key: string;
+  kind: string;
+  price: string;
+  qty: string;
+  tif: string;
+  amount: string;
+  target: string;
+  result: string;
+  fills: FileFill[];
+}
+interface FileScenario {
+  name: string;
+  author: string;
+  creator: string;
+  keys: string[];
+  rake_bps: string;
+  author_bps: string;
+  creator_bps: string;
+  sells: boolean;
+  side_cap: string;
+  fill_cap: string;
+  min_trade: string;
+  min_seed: string;
+  max_seed: string;
+  rate_max: string;
+  rate_window: string;
+  closes_at: string;
+  steps: FileStep[];
+}
+interface FileDoc {
+  about: { errors: string; schema: Record<string, string>; coverage: { steps: string; refusals: Record<string, string> } & Record<string, unknown> };
+  constants: unknown;
+  lock: Record<string, string>[];
+  seed: Record<string, string>[];
+  scenarios: FileScenario[];
+}
+
+const FILE_REL = "test/vectors/thesis-book.json";
+/** The fourth round's file, the one the port was verified against. A
+ *  deliberate regeneration updates this pin along with the port. */
+const FILE_SHA256 = "3bee29c56ebac30b5292275ee67406633c176a2e41958858354a62b3015b79f2";
+const RETIRED = ["AuthorNoSide", "SeedLocked"];
+
+let fileText = "";
+let doc: FileDoc | null = null;
+
+/* ══ §A ══════════════════════════════════════════════════════════════════ */
+
+function sectionA(): void {
+  head("A", "the committed shared file replays through the port");
+  guard("§A", () => {
+    check(resolve(DEFAULT_FILE) === resolve(join(ROOT, FILE_REL)), `the replay's default file is ${FILE_REL}`);
+    const bytes = readFileSync(join(ROOT, FILE_REL));
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    check(sha === FILE_SHA256, `it is the file the port was verified against: sha256 ${sha.slice(0, 8)}…, ${fmt(bytes.length)} bytes`, sha === FILE_SHA256 ? undefined : `sha256 ${sha}, pinned ${FILE_SHA256}`);
+    fileText = bytes.toString("utf8");
+    const parsed: unknown = JSON.parse(fileText);
+    const r = replayDocument(parsed);
+    doc = parsed as FileDoc;
+    const mm = r.mismatches.slice(0, 12).map(formatMismatch).join("\n");
+    check(r.mismatchCount === 0, `every figure agrees: ${fmt(r.mismatchCount)} mismatches in ${fmt(r.checks)} checks`, r.mismatchCount ? `${mm}${r.mismatchCount > 12 ? `\n… and ${fmt(r.mismatchCount - 12)} more` : ""}` : undefined);
+    const steps = Number(doc.about.coverage.steps);
+    check(
+      r.scenarios === doc.scenarios.length && r.scenarios > 0 && r.steps === steps && r.steps > 0 && r.settlements > 0,
+      `nothing skipped: ${fmt(r.scenarios)} of ${fmt(doc.scenarios.length)} scenarios, ${fmt(r.steps)} of ${fmt(steps)} steps, ${fmt(r.settlements)} settlements`,
+    );
+    check(r.invariantSteps === r.steps, `R11 checked after every one of the ${fmt(r.invariantSteps)} steps (a violation counts as a mismatch above)`);
+    const counters = Object.keys(doc.about.coverage).length;
+    const s = r.sections;
+    check(
+      r.coverageCounters === counters && s.constants === 1 && s.value > 0 && s["rake.fills"] > 0 && s["rake.splits"] > 0 && s.lock > 0 && s.seed > 0,
+      `every section replayed (value ${s.value}, rake.fills ${s["rake.fills"]}, rake.splits ${s["rake.splits"]}, lock ${s.lock}, seed ${s.seed}, constants) and all ${counters} coverage counters recomputed`,
+    );
+  });
+}
+
+/* ══ §B ══════════════════════════════════════════════════════════════════ */
+
+function sectionB(): void {
+  head("B", "directed cases built with the port, against the spec's figures");
+
+  console.log("  R3's checks in order, one case per adjacent pair (the order failing both gets the earlier)");
+  guard("R3.1/R3.2", () => {
+    const closed = mk();
+    run(closed, { op: "halt" });
+    closed.at(CLOSES_AT);
+    const a = put(closed, "t1", "BUY_YES", 50, 10n * SH).code;
+    const open = mk();
+    run(open, { op: "halt" });
+    const b = put(open, "t1", "BUY_YES", 50, 10n * SH).code;
+    check(a === "TradingClosed" && b === "FeedHalted", `R3.1 before R3.2: a buy on a halted feed is TradingClosed at the close, FeedHalted before it (${a}, ${b})`);
+  });
+  guard("R3.2/R3.3", () => {
+    const halted = mk();
+    run(halted, { op: "halt" });
+    const a = [0, 100].map((p) => put(halted, "t1", "BUY_NO", p, 10n * SH).code);
+    const live = mk();
+    const b = [0, 100].map((p) => put(live, "t1", "BUY_NO", p, 10n * SH).code);
+    check(
+      a.every((c) => c === "FeedHalted") && b.every((c) => c === "PriceOutOfRange"),
+      `R3.2 before R3.3: a NO buy at 0¢ or 100¢ is FeedHalted on a halted feed, PriceOutOfRange on a live one (${a}; ${b})`,
+    );
+  });
+  guard("R3.3/R3.4", () => {
+    const s = mk();
+    const a = [0n, 5_000n, B.MAX_QTY + B.LOT].map((q) => put(s, "t1", "BUY_YES", 100, q).code);
+    const b = [0n, 5_000n, B.MAX_QTY + B.LOT].map((q) => put(s, "t1", "BUY_YES", 50, q).code);
+    check(
+      a.every((c) => c === "PriceOutOfRange") && b.every((c) => c === "BadQuantity"),
+      `R3.3 before R3.4: a quantity of 0, half a lot or over MAX_QTY is PriceOutOfRange at 100¢, BadQuantity at 50¢ (${a}; ${b})`,
+    );
+  });
+  guard("R3.4/R3.5", () => {
+    const s = mk({ sells: false });
+    const a = put(s, "t1", "SELL_YES", 50, 5_000n).code;
+    const b = put(s, "t1", "SELL_YES", 50, 10n * SH).code;
+    check(a === "BadQuantity" && b === "SellsClosed", `R3.4 before R3.5: on a sells-off market a sell of half a lot is BadQuantity, of 10 shares SellsClosed (${a}, ${b})`);
+  });
+  guard("R3.5/R3.6", () => {
+    const a = put(mk({ sells: false }), "t1", "SELL_YES", 50, SH).code;
+    const b = put(mk(), "t1", "SELL_YES", 50, SH).code;
+    check(a === "SellsClosed" && b === "BelowMinimum", `R3.5 before R3.6: a 50¢ sell of one share by a key holding none is SellsClosed with sells off, BelowMinimum with sells on (${a}, ${b})`);
+  });
+  guard("R3.6/R3.7", () => {
+    const s = mk();
+    const a = put(s, "t1", "SELL_YES", 50, SH).code;
+    const b = put(s, "t1", "SELL_YES", 50, 10n * SH).code;
+    check(a === "BelowMinimum" && b === "NotEnoughShares", `R3.6 before R3.7: a key holding no YES sells $0.50 of it (BelowMinimum), then $5 of it (NotEnoughShares) (${a}, ${b})`);
+  });
+  guard("R3.7/R3.8", () => {
+    const s = mk({ rateMax: 1 });
+    must(s, "t1", "BUY_YES", 60, 10n * SH);
+    must(s, "t2", "BUY_NO", 40, 10n * SH);
+    const a = put(s, "t1", "SELL_YES", 50, 20n * SH).code;
+    const b = put(s, "t1", "SELL_YES", 50, 5n * SH).code;
+    check(a === "NotEnoughShares" && b === "RateLimited", `R3.7 before R3.8: a key at rate_max 1 sells 20 of its 10 YES (NotEnoughShares), then 5 (RateLimited) (${a}, ${b})`);
+  });
+  guard("R3.8/R4", () => {
+    const s = mk({ rateMax: 1 });
+    must(s, "t1", "BUY_YES", 60, 10n * SH);
+    const a = put(s, "t1", "BUY_NO", 40, 10n * SH).code;
+    s.at(60n);
+    const b = put(s, "t1", "BUY_NO", 40, 10n * SH).code;
+    check(a === "RateLimited" && b === "SelfTrade", `R3.8 before R4's SelfTrade: a key's NO crossing its own bid is RateLimited inside its window, SelfTrade once the window has run out (${a}, ${b})`);
+  });
+
+  console.log("  R4: the cap after the cross check, and before SelfTrade");
+  guard("R4 cap", () => {
+    const s = mk({ fillCap: 1 });
+    must(s, "t1", "BUY_NO", 45, 100n * SH);
+    const p = must(s, "t2", "BUY_YES", 55, 200n * SH);
+    check(
+      p.fills.length === 1 && p.outcome === "rest" && p.rested === 100n * SH && p.pulled === U("115.50"),
+      `with fill_cap 1 and nothing more crossing, a 200-share YES bid fills once, keeps 100 shares resting and takes $115.50 (outcome rest, not fill_cap) (${p.fills.length}, ${p.outcome}, ${p.rested}, ${p.pulled})`,
+    );
+  });
+  guard("R4 cap/SelfTrade", () => {
+    const go = (cap: number) => {
+      const s = mk({ fillCap: cap });
+      must(s, "t1", "BUY_NO", 45, 10n * SH);
+      must(s, "t2", "BUY_NO", 45, 10n * SH);
+      const r = put(s, "t2", "BUY_YES", 55, 20n * SH);
+      return r.placed?.outcome ?? r.code;
+    };
+    const a = go(1);
+    const b = go(2);
+    check(a === "fill_cap" && b === "SelfTrade", `a key's order whose next maker is its own: fill_cap when the cap comes first, SelfTrade when it does not (${a}, ${b})`);
+  });
+
+  console.log("  R8: cancel's checks and cancel_market's, in order");
+  guard("R8.1/R8.2", () => {
+    const s = mk();
+    s.at(CLOSES_AT);
+    const a = run(s, { op: "cancel", key: "t1", id: 999n });
+    const b = run(mk(), { op: "cancel", key: "t1", id: 999n });
+    check(a === "TradingClosed" && b === "NotResting", `R8.1 before R8.2: a cancel of an id that never existed is TradingClosed after the close, NotResting before it (${a}, ${b})`);
+  });
+  guard("R8.2/R8.3", () => {
+    const s = mk();
+    must(s, "t1", "BUY_YES", 55, 10n * SH);
+    must(s, "t2", "BUY_NO", 45, 10n * SH);
+    const a = run(s, { op: "cancel", key: "t3", id: 2n });
+    const b = run(s, { op: "cancel", key: "t3", id: 1n });
+    check(a === "NotResting" && b === "NotOrderOwner", `R8.2 before R8.3: another key cancels a filled order (NotResting), then the resting seed (NotOrderOwner) (${a}, ${b})`);
+  });
+  guard("R8.3/R8.4", () => {
+    const s = mk({ rateMax: 1 });
+    must(s, "t1", "BUY_YES", 40, 10n * SH);
+    must(s, "t2", "BUY_YES", 41, 10n * SH);
+    const a = run(s, { op: "cancel", key: "t2", id: 2n });
+    const b = run(s, { op: "cancel", key: "t2", id: 3n });
+    check(a === "NotOrderOwner" && b === "RateLimited", `R8.3 before R8.4: a key at rate_max 1 cancels another's order (NotOrderOwner), then its own (RateLimited) (${a}, ${b})`);
+  });
+  guard("cancel_market", () => {
+    const v = mk({ creator: "creator" });
+    const ok = run(v, { op: "cancel_market", key: "creator" });
+    const a = run(v, { op: "cancel_market", key: "t1" });
+    const b = run(mk({ creator: "creator" }), { op: "cancel_market", key: "t1" });
+    const traded = mk({ creator: "creator" });
+    must(traded, "t1", "BUY_YES", 55, 10n * SH);
+    must(traded, "t2", "BUY_NO", 45, 10n * SH);
+    const c = run(traded, { op: "cancel_market", key: "t1" });
+    const d = run(traded, { op: "cancel_market", key: "creator" });
+    check(
+      ok === "ok" && a === "MarketNotOpen" && b === "NotCreator" && c === "NotCreator" && d === "MarketTraded",
+      `cancel_market: MarketNotOpen before NotCreator before MarketTraded (voided ${a}; open ${b}; traded ${c}, by the creator ${d})`,
+    );
+  });
+
+  console.log("  R5: the rake is cumulative per order, split per fill by the market's rates");
+  for (const [name, rates] of [
+    ["creator_is_author", B.CREATOR_IS_AUTHOR],
+    ["three_one_one", B.THREE_ONE_ONE],
+  ] as const) {
+    guard(`R5 ${name}`, () => {
+      const a = B.fillRake(0n, 1n, rates);
+      const b = B.fillRake(1n, 1n, rates);
+      check(
+        a.r === 1n && a.legs.sigma === 1n && a.legs.author === 0n && a.legs.creator === 0n && b.r === 0n,
+        `${name}: raw inputs round up: (V 0, v 1) owes 1 unit, Sigma's alone; (V 1, v 1) owes 0 (${a.r} ${json(a.legs)}, ${b.r})`,
+      );
+      const g = new Mix(name === "three_one_one" ? 311n : 32n);
+      let fills = 0;
+      let bad = "";
+      for (let order = 0; order < 400 && !bad; order++) {
+        let v = 0n;
+        let sum = 0n;
+        const n = 1 + Number(g.below(10n));
+        for (let k = 0; k < n; k++) {
+          // Raw values, lot-grid values and large ones.
+          const pick = g.below(3n);
+          const x = pick === 0n ? 1n + g.below(10_000n) : pick === 1n ? 100n * (1n + g.below(100_000n)) : 1n + g.below(10n ** 14n);
+          const got = B.fillRake(v, x, rates);
+          const r = RkRef(v + x, rates.rakeBps) - RkRef(v, rates.rakeBps);
+          const legs = splitRef(r, rates);
+          if (got.r !== r || json(got.legs) !== json(legs) || got.legs.sigma + got.legs.author + got.legs.creator !== got.r) bad = `V ${v}, v ${x}: ${got.r} ${json(got.legs)}, want ${r} ${json(legs)}`;
+          sum += got.r;
+          v += x;
+          fills += 1;
+        }
+        if (!bad && sum !== RkRef(v, rates.rakeBps)) bad = `an order's fills sum to ${sum}, Rk(${v}) is ${RkRef(v, rates.rakeBps)}`;
+      }
+      check(bad === "", `${name}: ${fmt(fills)} fills in 400 orders: each r = Rk(V + v) − Rk(V), its legs floor the author's share and the creator's, Sigma keeping the remainder, and each order's pieces sum to Rk(its total)`, bad);
+    });
+  }
+  guard("R5 engine", () => {
+    // Through the engine at 521 bps, where rounding happens (at 500 bps every
+    // lot-grid value divides exactly, so neither the scenarios nor the file's
+    // lock section can tell a running total from a per-fill one). A taker's
+    // three fills and a maker's three fills each pay Rk of the order's running
+    // value, not Rk of each fill; a buy that rests after filling locks
+    // value + Rk(V + value) − Rk(V) for its remainder, and a maker's lock
+    // shrinks the same way until it runs out exactly. R11 after every step.
+    const running = (vs: bigint[], rake: number) => {
+      let v = 0n;
+      return vs.map((x) => {
+        const r = RkRef(v + x, rake) - RkRef(v, rake);
+        v += x;
+        return r;
+      });
+    };
+    for (const [label, rates, author, creator] of [
+      ["521 bps, 3/1/1-shaped", { rakeBps: 521, authorBps: 104, creatorBps: 104 }, "author", "creator"],
+      ["521 bps, the author creating", { rakeBps: 521, authorBps: 208, creatorBps: 0 }, "author", "author"],
+    ] as const) {
+      const s = mk({ rates, author, creator });
+      const r11: string[] = [];
+      const placed: B.Placed[] = [];
+      const step = (k: string, kind: B.Kind, price: number, qty: bigint): B.Placed => {
+        const p = must(s, k, kind, price, qty);
+        placed.push(p);
+        r11.push(...s.check());
+        return p;
+      };
+      for (const k of ["t1", "t2", "t3"]) step(k, "BUY_NO", 45, lots(303));
+      // The taker fills three makers at x 55, then rests 91 lots.
+      const taker = step("t4", "BUY_YES", 55, lots(1_000));
+      const vt = value(lots(303), 55);
+      const wantTaker = running([vt, vt, vt], rates.rakeBps);
+      const restValue = value(lots(91), 55);
+      const takerLock = lockRef(lots(91), 55, 3n * vt, rates.rakeBps);
+      // The maker rests 909 lots at 56¢ and three takers fill it.
+      step("t5", "BUY_YES", 56, lots(909));
+      const vm = value(lots(303), 56);
+      const wantMaker = running([vm, vm, vm], rates.rakeBps);
+      const makerRakes: bigint[] = [];
+      const makerLocks: string[] = [];
+      ["t1", "t2", "t3"].forEach((k, j) => {
+        const p = step(k, "BUY_NO", 44, lots(303));
+        makerRakes.push(p.fills[0]?.makerRake ?? -1n);
+        const sl = s.book.slots.find((x) => x.owner === "t5" && x.kind !== 0);
+        if (j < 2) {
+          const want = lockRef(lots(909 - 303 * (j + 1)), 56, vm * BigInt(j + 1), rates.rakeBps);
+          if (sl?.lock !== want) makerLocks.push(`after fill ${j + 1} it locks ${sl?.lock}, not ${want}`);
+        } else if (sl !== undefined) makerLocks.push(`it still rests after its last fill, locking ${sl.lock}`);
+      });
+      const perFill = (v: bigint) => [v, v, v].map((x) => RkRef(x, rates.rakeBps));
+      const takerRakes = taker.fills.map((f) => f.takerRake);
+      // Each fill's two rakes are split on their own by the market's rates.
+      const legs = B.zeroLegs();
+      for (const p of placed) for (const f of p.fills) for (const r of [f.makerRake, f.takerRake]) B.addLegs(legs, splitRef(r, rates));
+      const discriminating = json(wantTaker) !== json(perFill(vt)) && json(wantMaker) !== json(perFill(vm)) && takerLock !== restValue + RkRef(restValue, rates.rakeBps);
+      check(
+        json(takerRakes) === json(wantTaker) &&
+          taker.rested === lots(91) &&
+          taker.lock === takerLock &&
+          json(makerRakes) === json(wantMaker) &&
+          makerLocks.length === 0 &&
+          json(s.m.legs) === json(legs) &&
+          discriminating &&
+          r11.length === 0,
+        `${label}: the taker's fills pay ${wantTaker.join(", ")} and it rests 91 lots locking ${takerLock}; the maker's pay ${wantMaker.join(", ")}, its lock tracking Rk(V + value) − Rk(V) down to exactly 0; the legs are each rake's own split (rounding each fill alone, or a lock blind to V, gives other figures)`,
+        `taker ${takerRakes} rested ${taker.rested} lock ${taker.lock}; maker ${makerRakes}; ${makerLocks.join("; ")}; legs ${json(s.m.legs)} want ${json(legs)}; R11 ${r11.join("; ")}`,
+      );
+    }
+  });
+
+  console.log("  R12: windows are fixed and begin with each key's own first action, not on the clock");
+  guard("R12", () => {
+    // Each action is an IOC buy that crosses nothing: accepted and counted.
+    const act = (s: B.Sim, t: bigint) => {
+      s.at(t);
+      return put(s, "t1", "BUY_YES", 10, 20n * SH, "IOC").code;
+    };
+    const a = mk({ rateMax: 3, rateWindow: 10 });
+    const seqA = [2n, 15n, 16n, 17n, 22n, 25n].map((t) => act(a, t));
+    const b = mk({ rateMax: 2, rateWindow: 60 });
+    const seqB = [5n, 6n, 60n, 64n, 65n].map((t) => act(b, t));
+    check(
+      json(seqA) === json(["ok", "ok", "ok", "ok", "RateLimited", "ok"]) && json(seqB) === json(["ok", "ok", "RateLimited", "RateLimited", "ok"]),
+      `rate_max 3 per 10 s, acting at t 2, then 15, 16 and 17: refused at t 22, free again at t 25; rate_max 2 per 60 s, acting at t 5 and 6: refused at t 60 and 64, free at t 65 (${seqA}; ${seqB})`,
+    );
+    const c = mk({ rateMax: 1, creator: "creator" });
+    const seedCounted = c.position("creator").window.count;
+    const refused = put(c, "t1", "BUY_YES", 10, lots(1), "IOC").code;
+    const first = put(c, "t1", "BUY_YES", 10, 20n * SH, "IOC").code;
+    const second = put(c, "t1", "BUY_YES", 10, 20n * SH, "IOC").code;
+    check(
+      seedCounted === 0 && refused === "BelowMinimum" && first === "ok" && second === "RateLimited",
+      `the seed is not counted, and a refused order uses none of the count: at rate_max 1 a refusal, then an accepted order, then RateLimited (${seedCounted}, ${refused}, ${first}, ${second})`,
+    );
+  });
+
+  console.log("  no key carved out of R3");
+  guard("carve-out", () => {
+    // Toast market: the author's key buys NO, sells NO, and cannot cross its own seed.
+    const t = mk();
+    const self = put(t, "author", "BUY_NO", 50, 10n * SH).code;
+    const rest = put(t, "author", "BUY_NO", 45, 10n * SH);
+    const fill = must(t, "t1", "BUY_YES", 55, 10n * SH);
+    const held = t.position("author").no;
+    must(t, "t2", "BUY_NO", 45, 10n * SH);
+    const sell = put(t, "author", "SELL_NO", 45, held);
+    check(
+      self === "SelfTrade" && rest.code === "ok" && fill.fills.length === 1 && held === 10n * SH && sell.code === "ok" && sell.placed?.fills[0]?.fillType === "NORMAL_NO",
+      `the author's key (toast case): NO crossing its own seed is SelfTrade; NO at 45¢ rests and fills; it sells that NO (${self}, ${rest.code}, holds ${held}, ${sell.code} ${sell.placed?.fills[0]?.fillType})`,
+    );
+    // Someone else opens it: the creator's key buys NO, the author's key sells NO.
+    const o = mk({ creator: "creator" });
+    must(o, "t1", "BUY_YES", 55, 10n * SH);
+    const cNo = put(o, "creator", "BUY_NO", 45, 10n * SH);
+    const cSelf = put(o, "creator", "BUY_NO", 50, 10n * SH).code;
+    must(o, "t2", "BUY_YES", 56, 10n * SH);
+    must(o, "author", "BUY_NO", 44, 10n * SH);
+    must(o, "t3", "BUY_NO", 46, 10n * SH);
+    const aSell = put(o, "author", "SELL_NO", 46, o.position("author").no);
+    check(
+      cNo.placed?.fills[0]?.fillType === "MINT" && cSelf === "SelfTrade" && aSell.placed?.fills[0]?.fillType === "NORMAL_NO" && json(o.m.rates) === json(B.THREE_ONE_ONE),
+      `opened by a creator who is not the author (rates 3/1/1): that creator buys NO (${cNo.placed?.fills[0]?.fillType}) and is SelfTrade against its own seed (${cSelf}); the author sells NO (${aSell.placed?.fills[0]?.fillType})`,
+    );
+  });
+  guard("carve-out symmetry", () => {
+    // The author's, the creator's and a plain key's orders, from the same
+    // position and with no order of theirs resting, plan identically.
+    const s = mk({ creator: "creator", keys: ["author", "creator", "t1", "t2", "t3", "t9"] });
+    run(s, { op: "cancel", key: "creator", id: 1n });
+    must(s, "t1", "BUY_YES", 48, 10n * SH);
+    must(s, "t2", "BUY_NO", 45, 10n * SH);
+    must(s, "t3", "BUY_YES", 52, 5n * SH);
+    must(s, "t3", "BUY_NO", 30, 5n * SH);
+    const halted = s.clone();
+    run(halted, { op: "halt" });
+    const positions = [
+      { yes: 10n * SH, no: 10n * SH, count: 0 },
+      { yes: 0n, no: 0n, count: 0 },
+      { yes: lots(7), no: lots(3), count: 0 },
+      { yes: 10n * SH, no: 10n * SH, count: B.RATE_MAX_MAX },
+    ];
+    let probes = 0;
+    let bad = "";
+    for (const market of [s, halted]) {
+      for (const pos of positions) {
+        for (const kind of B.KINDS) {
+          for (const price of [0, 1, 30, 45, 52, 55, 70, 99, 100]) {
+            for (const qty of [lots(3), lots(7), SH, 10n * SH, 10n * SH + lots(1)]) {
+              for (const tif of B.TIFS) {
+                const seen = new Set<string>();
+                for (const owner of ["author", "creator", "t9"]) {
+                  const p = new B.Position();
+                  p.yes = pos.yes;
+                  p.no = pos.no;
+                  p.window = { start: 0n, count: pos.count };
+                  let out: string;
+                  try {
+                    const pl = B.plan(market.m, market.book, owner, p, ord(kind, price, qty, tif), true, 0n);
+                    out = json({ ...pl, owner: "" });
+                  } catch (e) {
+                    if (!(e instanceof B.BookError)) throw e;
+                    out = e.code;
+                  }
+                  seen.add(out);
+                }
+                probes += 1;
+                if (seen.size !== 1 && !bad) bad = `${kind} ${price}¢ × ${qty} ${tif}: ${[...seen].join(" | ")}`;
+              }
+            }
+          }
+        }
+      }
+    }
+    check(bad === "", `the author's, the creator's and a plain key's orders plan alike in ${fmt(probes)} probes (all kinds, prices 0–100¢, live and halted, free and rate-limited)`, bad);
+  });
+
+  console.log("  the seed: fee-inclusive size, raked, cancellable, evictable");
+  guard("seed sizes", () => {
+    const d = B.DEFAULTS;
+    const r = B.CREATOR_IS_AUTHOR;
+    const a = B.seedSize(U("1050"), 50, d.minSeed, d.maxSeed, r);
+    const b = B.seedSize(U("1000"), 50, d.minSeed, d.maxSeed, r);
+    const c = B.seedSize(U("100"), 33, d.minSeed, d.maxSeed, r);
+    check(
+      a.qty === 2_000n * SH && a.pulled === U("1050") && b.qty === U("1904.76") && b.pulled === U("999.999") && c.qty === U("288.60"),
+      `seed sizes as printed: $1,050 @ 50¢ → 2,000 shares, every unit taken; $1,000 @ 50¢ → 1,904.76 shares, $999.999 taken; $100 @ 33¢ → 288.60 shares (${a.qty}/${a.pulled}, ${b.qty}/${b.pulled}, ${c.qty})`,
+    );
+    const g = new Mix(105n);
+    let n = 0;
+    let bad = "";
+    for (let p = 1; p <= 99 && !bad; p++) {
+      const per = 105n * BigInt(p);
+      const amounts = [d.minSeed, d.maxSeed, d.minSeed + 1n, d.maxSeed - 1n];
+      for (let k = 0; k < 40; k++) {
+        const m = d.minSeed + g.below(d.maxSeed - d.minSeed);
+        amounts.push(m, ((m / per) * per) - 1n, (m / per) * per, (m / per) * per + 1n);
+      }
+      for (const amount of amounts) {
+        if (amount < d.minSeed || amount > d.maxSeed) continue;
+        const got = B.seedSize(amount, p, d.minSeed, d.maxSeed, r);
+        const L = amount / per;
+        if (got.qty !== L * B.LOT || got.pulled !== L * per || got.pulled !== value(got.qty, p) + RkRef(value(got.qty, p), 500) || amount - got.pulled >= per) {
+          bad = `${amount} at ${p}¢: ${got.qty}/${got.pulled}, want ${L * B.LOT}/${L * per}`;
+          break;
+        }
+        n += 1;
+      }
+    }
+    const odd: B.Rates = { rakeBps: 521, authorBps: 0, creatorBps: 0 };
+    for (let k = 0; k < 2_000 && !bad; k++) {
+      const p = 1 + Number(g.below(99n));
+      const amount = d.minSeed + g.below(d.maxSeed - d.minSeed);
+      const got = B.seedSize(amount, p, d.minSeed, d.maxSeed, odd);
+      const lock = lockRef(got.qty, p, 0n, 521);
+      if (got.pulled !== lock || lock > amount || lockRef(got.qty + B.LOT, p, 0n, 521) <= amount) bad = `${amount} at ${p}¢ and 521 bps: ${got.qty}/${got.pulled}`;
+      n += 1;
+    }
+    check(bad === "", `${fmt(n)} more sizes: at 500 bps exactly floor(amount ÷ 105p) lots, taking value + rake and leaving less than one lot's lock behind; at 521 bps the most lots whose lock fits`, bad);
+  });
+  guard("seed raked", () => {
+    const s = mk({ seed: U("1050") });
+    must(s, "t1", "BUY_YES", 55, 400n * SH);
+    const p = must(s, "t2", "BUY_NO", 50, 600n * SH);
+    const f = p.fills.find((x) => x.makerId === B.SEED_ID);
+    check(
+      f !== undefined && f.qty === 200n * SH && f.makerValue === U("100") && f.makerRake === U("5") && s.position("author").rakePaid === U("5"),
+      `the seed pays the rake on its fills like any buy: 200 shares at 50¢ cost its owner $100 + $5 (${f?.makerValue}/${f?.makerRake})`,
+    );
+  });
+  guard("seed cancelled", () => {
+    const s = mk({ creator: "creator" });
+    const lock = s.book.slot(s.book.find(B.SEED_ID) ?? -1).lock;
+    const other = run(s, { op: "cancel", key: "author", id: B.SEED_ID });
+    const before = s.moneyOut.get("creator") ?? 0n;
+    const own = run(s, { op: "cancel", key: "creator", id: B.SEED_ID });
+    const paid = (s.moneyOut.get("creator") ?? 0n) - before;
+    check(
+      other === "NotOrderOwner" && own === "ok" && paid === lock && lock === U("105") && s.book.countOf("bid") === 0 && s.position("creator").window.count === 1,
+      `the creator, who owns the seed, cancels it, is paid its whole $105 lock and has the cancel counted by R12; the author may not (${other}, ${own}, paid ${paid})`,
+    );
+  });
+  guard("seed evicted", () => {
+    const s = mk({ sideCap: 2 });
+    must(s, "t1", "BUY_YES", 52, 10n * SH);
+    const credit = s.position("author").credit;
+    const p = must(s, "t2", "BUY_YES", 51, 10n * SH);
+    const alone = p.evicted?.id === B.SEED_ID && s.position("author").credit - credit === U("105");
+    const q = mk({ sideCap: 2 });
+    must(q, "t1", "BUY_YES", 50, 10n * SH);
+    const v = must(q, "t2", "BUY_YES", 51, 10n * SH).evicted;
+    const eq = mk({ sideCap: 1 });
+    const same = put(eq, "t1", "BUY_YES", 50, 10n * SH).placed?.outcome;
+    const worse = put(eq, "t1", "BUY_YES", 49, 10n * SH).placed?.outcome;
+    const better = must(eq, "t1", "BUY_YES", 51, 10n * SH).evicted?.id;
+    check(
+      alone && v?.owner === "t1" && v.id === 2n && same === "book_full" && worse === "book_full" && better === B.SEED_ID,
+      `a better bid evicts the seed from a full side, its lock credited back; beside a newer order at its level the newer goes; an equal or worse bid is book_full (${p.evicted?.id}, ${v?.owner}#${v?.id}, ${same}, ${worse}, ${better})`,
+    );
+  });
+
+  console.log("  both void rules, the rake always collected");
+  guard("void refund", () => {
+    const s = mk();
+    must(s, "t1", "BUY_YES", 60, 10n * SH);
+    must(s, "t2", "BUY_NO", 40, 10n * SH);
+    run(s, { op: "close" });
+    const st = s.settle("VOID");
+    const pay = (k: string) => st.payouts[s.keys.indexOf(k)];
+    check(
+      st.rule === "refund" && pay("t1") === U("6") && pay("t2") === U("4") && pay("author") === U("105") && st.legs.sigma === U("0.30") && st.legs.author === U("0.20") && st.total === s.vault,
+      `MINT fills only: the void refunds what each key paid for its fills ($6, $4; the untouched seed's $105 as credit), no rake back, and pays the legs ($0.30, $0.20) (${st.rule})`,
+    );
+  });
+  guard("void half", () => {
+    const build = () => {
+      const s = mk();
+      must(s, "t1", "BUY_YES", 60, 10n * SH);
+      must(s, "t2", "BUY_NO", 40, 10n * SH);
+      return s;
+    };
+    const normal = build();
+    must(normal, "t1", "SELL_YES", 62, 4n * SH);
+    const n1 = must(normal, "t3", "BUY_YES", 62, 4n * SH).fills[0]?.fillType;
+    const normalNo = build();
+    must(normalNo, "t2", "SELL_NO", 41, 4n * SH);
+    const n2 = must(normalNo, "t3", "BUY_NO", 41, 4n * SH).fills[0]?.fillType;
+    const merge = build();
+    must(merge, "t1", "SELL_YES", 55, 10n * SH);
+    const n3 = must(merge, "t2", "SELL_NO", 45, 10n * SH).fills[0]?.fillType;
+    const rules = [normal, normalNo, merge].map((s) => {
+      run(s, { op: "close" });
+      const st = s.settle("VOID");
+      const halfOf = (k: string) => (s.position(k).yes + s.position(k).no) / 2n + s.position(k).credit;
+      return st.rule === "half" && s.keys.every((k, j) => st.payouts[j] === halfOf(k)) && st.total === s.vault ? "half" : `${st.rule}?`;
+    });
+    check(
+      n1 === "NORMAL_YES" && n2 === "NORMAL_NO" && n3 === "MERGE" && rules.every((r) => r === "half"),
+      `after a NORMAL_YES, a NORMAL_NO or a MERGE fill the void pays 50¢ a share plus credit (${n1} ${rules[0]}, ${n2} ${rules[1]}, ${n3} ${rules[2]})`,
+    );
+  });
+  guard("void wash", () => {
+    const s = mk();
+    must(s, "t1", "BUY_YES", 60, 10n * SH);
+    must(s, "t2", "BUY_NO", 40, 10n * SH);
+    must(s, "t1", "BUY_YES", 55, 10n * SH);
+    const wash = put(s, "t1", "SELL_YES", 55, 10n * SH).code;
+    const any = s.m.anyTransfer;
+    run(s, { op: "close" });
+    const rule = s.settle("VOID").rule;
+    check(wash === "SelfTrade" && !any && rule === "refund", `a key selling into its own bid is refused SelfTrade, so nothing changes hands and the void stays a refund (${wash}, ${rule})`);
+  });
+
+  console.log("  no 50¢ limit and no 95¢ ceiling");
+  guard("99¢", () => {
+    const yesAtOpen = put(mk(), "t1", "BUY_YES", 99, 10n * SH).placed?.outcome;
+    const noSide = mk();
+    run(noSide, { op: "cancel", key: "author", id: B.SEED_ID });
+    const noAt99 = put(noSide, "t2", "BUY_NO", 99, 10n * SH).placed?.outcome;
+    const n = mk();
+    run(n, { op: "cancel", key: "author", id: B.SEED_ID });
+    must(n, "t1", "BUY_YES", 2, 100n * SH);
+    const noFill = must(n, "t2", "BUY_NO", 99, 100n * SH).fills[0];
+    const y = mk();
+    run(y, { op: "cancel", key: "author", id: B.SEED_ID });
+    must(y, "t1", "BUY_NO", 1, 200n * SH);
+    const yesFill = must(y, "t2", "BUY_YES", 99, 10n * SH).fills[0];
+    const sellYes = put(n, "t1", "SELL_YES", 99, n.position("t1").yes).code;
+    const sellNo = put(n, "t2", "SELL_NO", 99, n.position("t2").no).code;
+    check(
+      yesAtOpen === "rest" && noAt99 === "rest" && noFill?.x === 2 && noFill.takerValue === U("98") && yesFill?.x === 99 && yesFill.takerValue === U("9.90") && sellYes === "ok" && sellNo === "ok",
+      `YES and NO bids at 99¢ are accepted (${yesAtOpen}, ${noAt99}); a NO buyer fills at 98¢ and a YES buyer at 99¢; sells of each at 99¢ are accepted (${sellYes}, ${sellNo})`,
+    );
+  });
+
+  console.log("  the worked example, its sells continuation and its halt");
+  const worked = (): { s: B.Sim; p: B.Placed[] } => {
+    const s = mk({ seed: U("1050"), keys: ["author", "t1", "t2", "t3", "t4", "t5", "t6"] });
+    const p = [
+      must(s, "t1", "BUY_YES", 55, 400n * SH),
+      must(s, "t2", "BUY_NO", 50, 600n * SH),
+      must(s, "t3", "BUY_YES", 60, 500n * SH),
+      must(s, "t4", "BUY_NO", 45, 1_000n * SH),
+      must(s, "t5", "BUY_YES", 56, 300n * SH),
+    ];
+    return { s, p };
+  };
+  const netsMatch = (s: B.Sim, ending: B.Ending, want: Record<string, string>, rule: string): string => {
+    const { net, rule: got } = nets(s, ending);
+    let sum = 0n;
+    for (const v of net.values()) sum += v;
+    const off = Object.entries(want)
+      .filter(([k, v]) => net.get(k) !== U(v))
+      .map(([k, v]) => `${k} ${net.get(k)} not ${U(v)}`);
+    if (got !== rule) off.push(`rule ${got} not ${rule}`);
+    if (sum !== 0n) off.push(`the nets with Sigma's legs sum to ${sum}`);
+    return off.join("; ");
+  };
+  guard("worked example", () => {
+    const { s, p } = worked();
+    const pulled = p.map((x) => x.pulled);
+    const f3 = p[1].fills.map((f) => [f.makerId, f.fillType, f.x, f.qty, f.makerValue, f.makerRake, f.takerValue, f.takerRake]);
+    const f5 = p[3].fills.map((f) => [f.makerId, f.fillType, f.x, f.qty, f.takerValue, f.takerRake]);
+    const f6 = p[4].fills.map((f) => [f.makerId, f.fillType, f.x, f.qty, f.takerValue, f.takerRake, f.makerValue, f.makerRake]);
+    check(
+      json(pulled) === json(["231", "294", "315", "446.25", "173.25"].map(U)) &&
+        json(f3) === json([
+          [2n, "MINT", 55, 400n * SH, U("220"), U("11"), U("180"), U("9")],
+          [1n, "MINT", 50, 200n * SH, U("100"), U("5"), U("100"), U("5")],
+        ]) &&
+        json(f5) === json([[4n, "MINT", 60, 500n * SH, U("200"), U("10")]]) &&
+        p[3].rested === 500n * SH &&
+        p[3].lock === U("236.25") &&
+        json(f6) === json([[5n, "MINT", 55, 300n * SH, U("165"), U("8.25"), U("135"), U("6.75")]]),
+      `orders 2–6 pull $231.00, $294.00, $315.00, $446.25 and $173.25, with the printed fills, rakes and T4's $225 + $11.25 lock`,
+      `pulled ${json(pulled)}; #3 ${json(f3)}; #5 ${json(f5)}; #6 ${json(f6)}`,
+    );
+    const done = s.run({ op: "close" });
+    const back = done.done === "closed" ? done.returned.map((r) => [r.id, r.left, r.lock]) : [];
+    check(
+      json(back) === json([
+        [1n, 1_800n * SH, U("945")],
+        [5n, 200n * SH, U("94.50")],
+      ]) &&
+        s.m.sets === 1_400n * SH &&
+        s.m.legs.sigma === U("42") &&
+        s.m.legs.author === U("28") &&
+        s.m.legs.creator === 0n &&
+        s.vault === U("2509.50"),
+      `the close returns the seed's 1,800 shares ($945.00) and T4's 200 ($94.50); 1,400 sets, rake $42.00 + $28.00, vault $2,509.50`,
+      `${json(back)}, sets ${s.m.sets}, legs ${json(s.m.legs)}, vault ${s.vault}`,
+    );
+    const table = {
+      YES: { author: "123", t1: "169", t2: "-294", t3: "185", t4: "-351.75", t5: "126.75", t6: "0" },
+      NO: { author: "-77", t1: "-231", t2: "306", t3: "-315", t4: "448.25", t5: "-173.25", t6: "0" },
+      VOID: { author: "23", t1: "-11", t2: "-14", t3: "-15", t4: "-16.75", t5: "-8.25", t6: "0", sigma: "42" },
+    };
+    const off = (["YES", "NO", "VOID"] as const).map((e) => netsMatch(s, e, table[e], e === "VOID" ? "refund" : "")).filter(Boolean);
+    check(off.length === 0, `every key's net if YES wins, if NO wins and on the void (a refund: no share changed hands) is as printed, and each column sums to zero with Sigma's legs`, off.join("\n"));
+  });
+  guard("sells continuation", () => {
+    const { s } = worked();
+    const list = must(s, "t1", "SELL_YES", 54, 100n * SH);
+    const take = must(s, "t6", "BUY_YES", 54, 100n * SH);
+    const f = take.fills[0];
+    const rake = s.m.legs.sigma + s.m.legs.author;
+    check(
+      list.outcome === "rest" &&
+        list.fills.length === 0 &&
+        take.fills.length === 1 &&
+        f.fillType === "NORMAL_YES" &&
+        f.makerId === list.id &&
+        take.pulled === U("56.70") &&
+        f.makerValue === U("54") &&
+        rake === U("72.70") &&
+        s.m.legs.sigma === U("43.62") &&
+        s.m.legs.author === U("29.08") &&
+        s.vault === U("2566.20"),
+      `T1 lists 100 YES at 54¢ (it rests) and T6 takes them: NORMAL_YES, $54 + $2.70; rake $72.70 ($43.62, $29.08); vault before the close $2,566.20`,
+      `${list.outcome}, ${f?.fillType}, pulled ${take.pulled}, legs ${json(s.m.legs)}, vault ${s.vault}`,
+    );
+    run(s, { op: "close" });
+    const table = {
+      YES: { t6: "43.30", t1: "123", author: "124.08" },
+      NO: { t6: "-56.70", t1: "-177", author: "-75.92" },
+      VOID: { author: "24.08", t1: "-27", t3: "-65", t5: "-23.25", t6: "-6.70", t2: "6", t4: "48.25", sigma: "43.62" },
+    };
+    const off = (["YES", "NO", "VOID"] as const).map((e) => netsMatch(s, e, table[e], e === "VOID" ? "half" : "")).filter(Boolean);
+    check(off.length === 0, `after the sale the nets are as printed for YES and NO, and the void pays 50¢ a share (half), each column summing to zero with Sigma's legs`, off.join("\n"));
+  });
+  guard("halt switch", () => {
+    const { s } = worked();
+    run(s, { op: "halt" });
+    const buy = put(s, "t6", "BUY_YES", 50, 10n * SH).code;
+    const sale = put(s, "t1", "SELL_YES", 50, 2n * SH);
+    run(s, { op: "close" });
+    const off = netsMatch(s, "VOID", { t2: "6", t3: "-65", t4: "48.25", t5: "-23.25" }, "half");
+    check(
+      buy === "FeedHalted" && sale.placed?.fills[0]?.fillType === "NORMAL_YES" && sale.placed.fills[0].makerId === B.SEED_ID && off === "",
+      `after a halt a buy is FeedHalted, and T1's $1 sale into the seed is accepted, so the void switches to 50/50: T2 +$6.00, T3 −$65.00, T4 +$48.25, T5 −$23.25`,
+      `${buy}, ${sale.code} ${sale.placed?.fills[0]?.fillType}; ${off}`,
+    );
+  });
+}
+
+function value(q: bigint, p: number): bigint {
+  return (q * BigInt(p)) / 100n;
+}
+
+/* ══ §C ══════════════════════════════════════════════════════════════════ */
+
+function sectionC(): void {
+  head("C", "R3.6 cases the shared file cannot separate from a shortcut");
+  /** A market where t1 holds `n` shares of YES (or NO), minted against t2 at
+   *  x 60 (each order worth at least $1 at its own limit from 2 shares up). */
+  const holding = (side: "YES" | "NO", n: bigint): B.Sim => {
+    const s = mk();
+    if (side === "YES") {
+      must(s, "t1", "BUY_YES", 60, n);
+      must(s, "t2", "BUY_NO", 50, n);
+    } else {
+      must(s, "t2", "BUY_YES", 60, n);
+      must(s, "t1", "BUY_NO", 50, n);
+    }
+    if (s.position("t1")[side === "YES" ? "yes" : "no"] !== n) throw new Error(`setup: t1 holds the wrong ${side}`);
+    return s;
+  };
+
+  guard("C1", () => {
+    // Two sells resting; a fill empties one. Exactly one still rests, so a
+    // whole-balance sell under $1 is not a full exit (a count lowered twice
+    // by that fill would read zero and let it through).
+    const s = holding("YES", 4n * SH);
+    const keep = must(s, "t1", "SELL_YES", 90, lots(120));
+    const gone = must(s, "t1", "SELL_YES", 80, lots(150));
+    const fill = must(s, "t4", "BUY_YES", 80, lots(150)).fills[0];
+    const free = s.position("t1").yes;
+    const a = put(s, "t1", "SELL_YES", 30, free).code;
+    const c = run(s, { op: "cancel", key: "t1", id: keep.id });
+    const b = put(s, "t1", "SELL_YES", 30, s.position("t1").yes);
+    check(
+      fill?.makerId === gone.id && fill.makerLeft === 0n && free === lots(130) && a === "BelowMinimum" && c === "ok" && b.code === "ok" && b.placed?.fills[0]?.fillType === "NORMAL_YES",
+      `one of two resting sells emptied by a fill: the whole free 1.30 YES at 30¢ stays BelowMinimum until the other one is cancelled, then goes through as a full exit (${a}, ${b.code})`,
+    );
+  });
+  guard("C2", () => {
+    // The key's resting sell is the oldest, the newest, or neither, at its
+    // level; R3.6 must see it wherever it stands.
+    const at = (order: ("t1" | "t3" | "t5")[]) => {
+      const s = holding("YES", 3n * SH);
+      for (const k of order) {
+        if (k === "t1") must(s, "t1", "SELL_YES", 55, 2n * SH);
+        else must(s, k, "BUY_NO", 45, 3n * SH);
+      }
+      const level = s.book.orders("ask").map((i) => s.book.slot(i).owner);
+      return { level, code: put(s, "t1", "SELL_YES", 40, s.position("t1").yes).code };
+    };
+    const oldest = at(["t1", "t3"]);
+    const newest = at(["t3", "t1"]);
+    const middle = at(["t3", "t1", "t5"]);
+    check(
+      json(oldest.level) === json(["t1", "t3"]) && oldest.code === "BelowMinimum",
+      `the key's sell is the oldest at its level, another key's behind it: the whole free YES under $1 is BelowMinimum (${oldest.code}; reading only each level's newest order would miss it)`,
+    );
+    check(
+      json(newest.level) === json(["t3", "t1"]) && newest.code === "BelowMinimum",
+      `the key's sell is the newest at its level, behind another key's: BelowMinimum (${newest.code}; reading only each level's oldest order would miss it)`,
+    );
+    check(json(middle.level) === json(["t3", "t1", "t5"]) && middle.code === "BelowMinimum", `the key's sell is neither the oldest nor the newest at its level: BelowMinimum (${middle.code})`);
+  });
+  guard("C3", () => {
+    // A whole balance at a price out of range: the price check comes first.
+    const no = holding("NO", 2n * SH);
+    const yes = holding("YES", 2n * SH);
+    const a = [100, 0].map((p) => put(no, "t1", "SELL_NO", p, 2n * SH).code);
+    const b = [100, 0, 255].map((p) => put(yes, "t1", "SELL_YES", p, 2n * SH).code);
+    const okNo = put(no, "t1", "SELL_NO", 40, 2n * SH).code;
+    const okYes = put(yes, "t1", "SELL_YES", 45, 2n * SH).code;
+    check(
+      [...a, ...b].every((c) => c === "PriceOutOfRange") && okNo === "ok" && okYes === "ok",
+      `a whole balance of NO or YES offered at 0¢, 100¢ or 255¢ is PriceOutOfRange, though the same sell in range is a full exit (${a}; ${b}; ${okNo}, ${okYes})`,
+    );
+  });
+  guard("C4", () => {
+    const s = holding("NO", 2n * SH);
+    run(s, { op: "close" });
+    const a = put(s, "t1", "SELL_NO", 40, s.position("t1").no).code;
+    const b = put(s, "t1", "SELL_NO", 60, s.position("t1").no).code;
+    check(a === "TradingClosed" && b === "TradingClosed", `a whole balance offered after the close is TradingClosed, under $1 or not (${a}, ${b})`);
+  });
+  guard("C5", () => {
+    const s = mk();
+    must(s, "t1", "BUY_YES", 1, B.MAX_QTY);
+    must(s, "t2", "BUY_NO", 99, B.MAX_QTY);
+    must(s, "t1", "BUY_YES", 1, B.MAX_QTY);
+    must(s, "t2", "BUY_NO", 99, B.MAX_QTY);
+    const free = s.position("t1").yes;
+    const a = put(s, "t1", "SELL_YES", 50, free).code;
+    check(free > B.MAX_QTY && a === "BadQuantity", `a whole balance over MAX_QTY (${fmt(free / SH)} shares) is BadQuantity (${a})`);
+  });
+}
+
+/* ══ §D ══════════════════════════════════════════════════════════════════ */
+
+function sectionD(): void {
+  head("D", "the shared file is the one the current rules produce");
+  const d = doc;
+  if (d === null) {
+    check(false, "the shared file could not be read (see §A)");
+    return;
+  }
+  guard("roster", () => {
+    const fromSteps = new Set<string>();
+    for (const sc of d.scenarios) for (const st of sc.steps) if (st.result !== "ok") fromSteps.add(st.result);
+    const fromSeed = new Set(d.seed.map((e) => e.result).filter((r) => r !== "ok"));
+    const fromCoverage = new Set(Object.keys(d.about.coverage.refusals));
+    const fromAbout = new Set(d.about.errors.match(/\b[A-Z][a-z]+(?:[A-Z][a-z]+)+\b/g) ?? []);
+    const all = new Set([...fromSteps, ...fromSeed, ...fromCoverage, ...fromAbout]);
+    const named = RETIRED.filter((r) => all.has(r) || fileText.includes(r));
+    check(named.length === 0, `no AuthorNoSide or SeedLocked anywhere in the file: not a step's result, a seed's, a coverage counter or the roster in its about block`, named.join(", "));
+    const known = new Set<string>(B.BOOK_ERRORS);
+    const unknown = [...all].filter((r) => !known.has(r));
+    check(unknown.length === 0 && fromAbout.size > 0, `every refusal the file names (${all.size}) is one of the port's BookError variants`, unknown.join(", "));
+    const missing = [...fromSteps, ...fromSeed].filter((r) => !fromAbout.has(r));
+    check(
+      missing.length === 0 && json([...fromSteps].sort()) === json([...fromCoverage].sort()),
+      `the about block's roster names every refusal the steps and seeds record, and the coverage counters count exactly the steps' refusals`,
+      `${missing.join(", ")} ${json([...fromSteps].sort())} ${json([...fromCoverage].sort())}`,
+    );
+  });
+  guard("lock", () => {
+    const inputs = (d.about.schema.lock ?? "").split("->")[0].trim();
+    const shapes = new Set(d.lock.map((e) => Object.keys(e).join(",")));
+    let bad = "";
+    for (const e of d.lock) {
+      const rates = e.rates === "three_one_one" ? B.THREE_ONE_ONE : B.CREATOR_IS_AUTHOR;
+      if (BigInt(e.lock) !== lockRef(BigInt(e.left), Number(e.p), BigInt(e.V), rates.rakeBps)) bad = json(e);
+    }
+    check(
+      inputs === "rates, left, p, V" && json([...shapes]) === json(["rates,left,p,V,lock"]) && !bad && d.lock.length > 0,
+      `no lock entry has a seed input: all ${d.lock.length} take only rates, left, p and V, and give value + Rk(V + value) − Rk(V)`,
+      `${inputs} ${json([...shapes])} ${bad}`,
+    );
+  });
+  guard("seed", () => {
+    let ok = 0;
+    let bad = "";
+    for (const e of d.seed) {
+      const amount = BigInt(e.amount);
+      const qty = BigInt(e.qty);
+      const pulled = BigInt(e.pulled);
+      const p = Number(e.price);
+      const rake = Number(e.rake_bps);
+      if (e.result !== "ok") {
+        if (qty !== 0n || pulled !== 0n || e.kept !== "0") bad = json(e);
+        continue;
+      }
+      const v = value(qty, p);
+      const next = qty + B.LOT;
+      if (pulled !== v + RkRef(v, rake) || BigInt(e.kept) !== amount - pulled || pulled > amount || (next <= B.MAX_QTY && lockRef(next, p, 0n, rake) <= amount)) bad = json(e);
+      ok += 1;
+    }
+    const has = (amount: string, price: string, qty: string, pulled?: string) =>
+      d.seed.some((e) => e.amount === amount && e.price === price && e.rake_bps === "500" && e.result === "ok" && e.qty === qty && (pulled === undefined || e.pulled === pulled));
+    const printed = has("1050000000", "50", "2000000000", "1050000000") && has("1000000000", "50", "1904760000", "999999000") && has("100000000", "33", "288600000");
+    check(
+      !bad && ok > 0 && printed,
+      `the seed section pulls the lock, value + Rk(value), for the most lots that fit (${ok} sized entries, the refusals sizing nothing), and holds the spec's three examples`,
+      bad || `printed examples present: ${printed}`,
+    );
+  });
+  guard("constants", () => {
+    const want = {
+      LOT: `${B.LOT}`,
+      MAX_QTY: `${B.MAX_QTY}`,
+      PRICE_MIN: `${B.PRICE_MIN}`,
+      PRICE_MAX: `${B.PRICE_MAX}`,
+      BPS: `${B.BPS}`,
+      SEED_ID: `${B.SEED_ID}`,
+      SIDE_CAP_MIN: `${B.SIDE_CAP_MIN}`,
+      SIDE_CAP_MAX: `${B.SIDE_CAP_MAX}`,
+      FILL_CAP_MIN: `${B.FILL_CAP_MIN}`,
+      FILL_CAP_MAX: `${B.FILL_CAP_MAX}`,
+      MIN_TRADE_FLOOR: `${B.MIN_TRADE_FLOOR}`,
+      RATE_MAX_MIN: `${B.RATE_MAX_MIN}`,
+      RATE_MAX_MAX: `${B.RATE_MAX_MAX}`,
+      RATE_WINDOW_MIN: `${B.RATE_WINDOW_MIN}`,
+      RATE_WINDOW_MAX: `${B.RATE_WINDOW_MAX}`,
+      rates: Object.fromEntries(
+        ([
+          ["creator_is_author", B.CREATOR_IS_AUTHOR],
+          ["three_one_one", B.THREE_ONE_ONE],
+        ] as const).map(([k, r]) => [k, { rake_bps: `${r.rakeBps}`, sigma_bps: `${B.sigmaBps(r)}`, author_bps: `${r.authorBps}`, creator_bps: `${r.creatorBps}` }]),
+      ),
+      defaults: {
+        min_trade: `${B.DEFAULTS.minTrade}`,
+        side_cap: `${B.DEFAULTS.sideCap}`,
+        fill_cap: `${B.DEFAULTS.fillCap}`,
+        min_seed: `${B.DEFAULTS.minSeed}`,
+        max_seed: `${B.DEFAULTS.maxSeed}`,
+        sells: B.DEFAULTS.sells,
+        rate_max: `${B.DEFAULTS.rateMax}`,
+        rate_window: `${B.DEFAULTS.rateWindow}`,
+      },
+    };
+    const sorted = (x: unknown): unknown =>
+      x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, sorted(v)])) : x;
+    check(json(sorted(d.constants)) === json(sorted(want)), `its constants equal the port's compiled constants, rates and defaults`, `${json(d.constants)}\n${json(want)}`);
+    // And the port's equal book.rs's, read from source.
+    const rs = code("programs/prediction-escrow/src/book.rs");
+    const consts = new Map<string, string>();
+    for (const m of rs.matchAll(/pub const ([A-Z_]+): (?:u8|u16|u32|u64|i64|usize) = ([0-9_]+);/g)) consts.set(m[1], m[2].replace(/_/g, ""));
+    const names = ["LOT", "MAX_QTY", "PRICE_MIN", "PRICE_MAX", "BPS", "SIDE_CAP_MIN", "SIDE_CAP_MAX", "FILL_CAP_MIN", "FILL_CAP_MAX", "SEED_ID", "MIN_TRADE_FLOOR", "RATE_MAX_MIN", "RATE_MAX_MAX", "RATE_WINDOW_MIN", "RATE_WINDOW_MAX", "RATE_MAX_DEFAULT", "RATE_WINDOW_DEFAULT", "CLOSE_LEAD_MIN_SECS", "CLOSE_LEAD_MAX_SECS", "LEVELS"];
+    const port = B as unknown as Record<string, unknown>;
+    const off = names.filter((n) => consts.get(n) === undefined || `${port[n]}` !== consts.get(n));
+    check(off.length === 0, `and the port's ${names.length} compiled constants equal book.rs's`, off.map((n) => `${n}: book.rs ${consts.get(n)}, port ${port[n]}`).join("; "));
+  });
+}
+
+/* ══ §E ══════════════════════════════════════════════════════════════════ */
+
+/**
+ * Blank the inside of string literals in comment-stripped source, keeping
+ * newlines and the quotes: "..." in every language, '...' in TypeScript and
+ * Solidity, `...` in TypeScript with each ${...} kept as code. Rust char
+ * literals are blanked; a Rust lifetime is left alone.
+ */
+export function blankStrings(src: string, lang: "rs" | "ts" | "sol"): string {
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  const quoted = (q: string, multiline: boolean) => {
+    out += q;
+    i += 1;
+    while (i < n && src[i] !== q) {
+      if (src[i] === "\n" && !multiline) return;
+      if (src[i] === "\\" && i + 1 < n) {
+        out += src[i + 1] === "\n" ? " \n" : "  ";
+        i += 2;
+        continue;
+      }
+      out += src[i] === "\n" ? "\n" : " ";
+      i += 1;
+    }
+    if (i < n) {
+      out += q;
+      i += 1;
+    }
+  };
+  const code = (inTemplateExpr: boolean): void => {
+    let depth = 0;
+    while (i < n) {
+      const c = src[i];
+      if (inTemplateExpr && c === "}" && depth === 0) return;
+      if (c === "{") depth += 1;
+      else if (c === "}") depth -= 1;
+      if (lang === "rs" && c === "'") {
+        const m = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'/.exec(src.slice(i, i + 12));
+        if (m) {
+          out += `'${" ".repeat(m[0].length - 2)}'`;
+          i += m[0].length;
+        } else {
+          out += c;
+          i += 1;
+        }
+        continue;
+      }
+      if (c === '"') {
+        quoted('"', lang === "rs");
+        continue;
+      }
+      if (c === "'" && lang !== "rs") {
+        quoted("'", false);
+        continue;
+      }
+      if (c === "`" && lang === "ts") {
+        out += c;
+        i += 1;
+        while (i < n && src[i] !== "`") {
+          if (src[i] === "\\" && i + 1 < n) {
+            out += "  ";
+            i += 2;
+          } else if (src[i] === "$" && src[i + 1] === "{") {
+            out += "${";
+            i += 2;
+            code(true);
+            if (i < n) {
+              out += "}";
+              i += 1;
+            }
+          } else {
+            out += src[i] === "\n" ? "\n" : " ";
+            i += 1;
+          }
+        }
+        if (i < n) {
+          out += "`";
+          i += 1;
+        }
+        continue;
+      }
+      out += c;
+      i += 1;
+    }
+  };
+  code(false);
+  return out;
+}
+
+// What counts as a surviving 50¢ limit or 95¢ ceiling (§E). The engine
+// sources are read comment-stripped and with string contents blanked, and a
+// line is flagged when it:
+//   (a) compares a price-like operand with 50 or 95 by <, <=, > or >=, either
+//       way round. The literal is decimal (with or without `_`) or hex, with
+//       an optional Rust integer suffix or JS `n`, and not part of a longer
+//       number. Price-like: an identifier path, optionally called, whose last
+//       segment is p, x, mx, px, cents, limit or axis, or ends in "price"
+//       (any case);
+//   (b) uses 50 or 95 as a range bound (`..50`, `..=95`, `50..`);
+//   (c) defines a named constant (Rust const or static, TS const, Solidity
+//       constant) whose value is 50 or 95 (cents), 5,000 or 9,500 (bps) or
+//       500,000 or 950,000 (USDC units a share);
+//   (d) names an identifier whose words (split at `_` and case changes) pair
+//       cap, ceil or ceiling with yes, no, price, cent or cents; or contain
+//       fifty, or yes with room (the AMM era's PRICE_CAP_RATIO,
+//       PriceCapExceeded and yes_room among them).
+const SUFFIX = String.raw`(?:_?(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize)|n)?`;
+const INT = String.raw`(?:0[xX][0-9a-fA-F_]+|[0-9][0-9_]*)${SUFFIX}(?![\w.])`;
+const OPERAND = String.raw`[A-Za-z_$][\w$]*(?:\s*(?:\.|::)\s*[A-Za-z_$][\w$]*)*(?:\([^()]*\))?`;
+const REL = String.raw`(?:<=|>=|<(?![<=])|>(?![>=]))`;
+const CMP_RIGHT = new RegExp(String.raw`(${OPERAND})\s*(${REL})\s*(${INT})`, "g");
+const CMP_LEFT = new RegExp(String.raw`(?<![\w.$])(${INT})\s*(${REL})\s*(${OPERAND})`, "g");
+const RANGE = new RegExp(String.raw`\.\.=?\s*(${INT})|(?<![\w.$])(${INT})\s*\.\.`, "g");
+const CONSTS = [
+  new RegExp(String.raw`\b(?:const|static)\s+([A-Za-z_]\w*)\s*:[^=;]+=\s*(${INT})\s*;`, "g"),
+  new RegExp(String.raw`\bconst\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*(${INT})\s*(?:;|$)`, "gm"),
+  new RegExp(String.raw`\bconstant\s+([A-Za-z_]\w*)\s*=\s*(${INT})\s*;`, "g"),
+];
+const CAP_CENTS = new Set([50n, 95n]);
+const CAP_CONSTS = new Set([50n, 95n, 5_000n, 9_500n, 500_000n, 950_000n]);
+
+function intValue(lit: string): bigint {
+  const t = lit.replace(/_?(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize)$/, "").replace(/n$/, "").replace(/_/g, "");
+  return BigInt(t);
+}
+
+function priceLike(operand: string): boolean {
+  const last = operand.replace(/\([^()]*\)$/, "").split(/\s*(?:\.|::)\s*/).pop() ?? "";
+  return /^(?:p|x|mx|px|cents|limit|axis)$/i.test(last) || /price$/i.test(last);
+}
+
+function words(id: string): string[] {
+  return id
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .split(/_+/)
+    .filter(Boolean)
+    .map((w) => w.toLowerCase());
+}
+
+/** Every flagged line of one source (comment-stripped, strings blanked). */
+export function priceCapHits(text: string, lang: "rs" | "ts" | "sol"): string[] {
+  const src = blankStrings(text, lang);
+  const hits: string[] = [];
+  const at = (idx: number, rule: string) => {
+    const line = lineOf(src, idx);
+    const body = text.split("\n")[line - 1]?.trim() ?? "";
+    hits.push(`line ${line} (${rule}): ${body.length > 140 ? `${body.slice(0, 137)}...` : body}`);
+  };
+  for (const m of src.matchAll(CMP_RIGHT)) if (CAP_CENTS.has(intValue(m[3])) && priceLike(m[1])) at(m.index ?? 0, "a");
+  for (const m of src.matchAll(CMP_LEFT)) if (CAP_CENTS.has(intValue(m[1])) && priceLike(m[3])) at(m.index ?? 0, "a");
+  for (const m of src.matchAll(RANGE)) if (CAP_CENTS.has(intValue(m[1] ?? m[2]))) at(m.index ?? 0, "b");
+  for (const re of CONSTS) for (const m of src.matchAll(re)) if (CAP_CONSTS.has(intValue(m[2]))) at(m.index ?? 0, "c");
+  for (const m of src.matchAll(/[A-Za-z_$][\w$]*/g)) {
+    const w = words(m[0]);
+    const cap = w.some((x) => x === "cap" || x === "ceil" || x === "ceiling");
+    const side = w.some((x) => ["yes", "no", "price", "prices", "cent", "cents"].includes(x));
+    if ((cap && side) || w.includes("fifty") || (w.includes("yes") && w.includes("room"))) at(m.index ?? 0, "d");
+  }
+  return [...new Set(hits)];
+}
+
+/** The thesis engine sources: the Solana engine and its handlers, the port,
+ *  and the OP book and escrow when they are on the branch. */
+function engineSources(): { rel: string; lang: "rs" | "ts" | "sol" }[] {
+  const out: { rel: string; lang: "rs" | "ts" | "sol" }[] = [
+    { rel: "programs/prediction-escrow/src/book.rs", lang: "rs" },
+    { rel: "programs/prediction-escrow/src/thesis.rs", lang: "rs" },
+  ];
+  for (const p of walk("src/lib/thesis/book")) if (/\.ts$/.test(p)) out.push({ rel: relPath(p), lang: "ts" });
+  for (const p of walk("contracts/evm")) if (/\/SigmaThesis[^/]*\.sol$/.test(relPath(p))) out.push({ rel: relPath(p), lang: "sol" });
+  return out;
+}
+
+const PLANTED: { lang: "rs" | "ts" | "sol"; src: string; hit: boolean }[] = [
+  { lang: "rs", src: "if o.kind == Kind::BuyYes && o.price > 50 { return Err(PriceOutOfRange); }", hit: true },
+  { lang: "rs", src: "if !(PRICE_MIN..=95).contains(&o.price) { return Err(PriceOutOfRange); }", hit: true },
+  { lang: "rs", src: "pub const NO_PRICE_CEILING: u8 = 95;", hit: true },
+  { lang: "rs", src: "pub const YES_LIMIT: u8 = 50;", hit: true },
+  { lang: "rs", src: "if 95u8 < price { return Err(PriceOutOfRange); }", hit: true },
+  { lang: "rs", src: "pub const PRICE_CAP_RATIO: u128 = 19;", hit: true },
+  { lang: "ts", src: 'if (o.kind === "BUY_NO" && o.price > 95) throw new BookError("PriceOutOfRange");', hit: true },
+  { lang: "ts", src: "if (axis(o.kind, o.price) >= 50) return;", hit: true },
+  { lang: "ts", src: "export const HALF_A_DOLLAR = 500_000n;", hit: true },
+  { lang: "ts", src: "const yesRoom = rk(v, 500);", hit: true },
+  { lang: "sol", src: "if (price > 95) revert PriceOutOfRange();", hit: true },
+  { lang: "sol", src: "uint8 internal constant YES_CAP = 50;", hit: true },
+  { lang: "rs", src: 'assert!(exits_refused_resting > 50 && exits_beside_other_orders > 30, "{x} > 50");', hit: false },
+  { lang: "rs", src: "// if o.price > 50 { return Err(PriceOutOfRange); }", hit: false },
+  { lang: "ts", src: 'throw new Error("o.price > 50 is no longer refused");', hit: false },
+  { lang: "ts", src: "const msg = `price > ${95}`;", hit: false },
+  { lang: "rs", src: "pub const PRICE_MAX: u8 = 99;\npub const SIDE_CAP_MAX: u16 = 64;", hit: false },
+  { lang: "ts", src: "if (fills.length === m.fillCap) { if (o.price > 500) return; }", hit: false },
+];
+
+function sectionE(): void {
+  head("E", "static: no retired refusal names; neither old price cap");
+  guard("retired names", () => {
+    const re = new RegExp(RETIRED.join("|"), "g");
+    const found = (text: string) => [...text.matchAll(re)].map((m) => lineOf(text, m.index ?? 0));
+    // The search proves itself first: a name in code or a string is found; one in a comment is not.
+    const control = found(stripComments("const a = AuthorNoSide;\n// SeedLocked\nconst b = 'SeedLocked';\n", "x.ts"));
+    check(json(control) === json([1, 3]), `the search finds a planted name in code and in a string, and not in a comment (lines ${control})`);
+    const roots = ["programs/prediction-escrow", "contracts/evm", "test", "src"];
+    let files = 0;
+    const hits: string[] = [];
+    for (const r of roots) {
+      for (const p of walk(r)) {
+        files += 1;
+        for (const line of found(readForScan(p))) hits.push(`${relPath(p)}:${line}`);
+      }
+    }
+    check(hits.length === 0 && files > 1_000, `no file under ${roots.join(", ")} names AuthorNoSide or SeedLocked outside a comment (${fmt(files)} files)`, hits.join("\n"));
+  });
+  guard("price caps", () => {
+    const wrong = PLANTED.filter((c) => (priceCapHits(stripComments(c.src, c.lang === "rs" ? "x.rs" : c.lang === "sol" ? "x.sol" : "x.ts"), c.lang).length > 0) !== c.hit);
+    check(
+      wrong.length === 0,
+      `the search finds each of ${PLANTED.filter((c) => c.hit).length} planted limits (Rust, TypeScript, Solidity) and none of ${PLANTED.filter((c) => !c.hit).length} lookalikes (a count over 50, a comment, strings, the real bounds, a 500)`,
+      wrong.map((c) => `${c.hit ? "missed" : "flagged"}: ${c.src}`).join("\n"),
+    );
+    const sources = engineSources();
+    const hits: string[] = [];
+    for (const s of sources) {
+      const text = code(s.rel);
+      if (!text) hits.push(`${s.rel}: missing`);
+      for (const h of priceCapHits(text, s.lang)) hits.push(`${s.rel} ${h}`);
+    }
+    const ports = sources.filter((s) => s.lang === "ts").length;
+    const op = sources.filter((s) => s.lang === "sol").length;
+    check(
+      hits.length === 0 && ports >= 8,
+      `none in the thesis engine sources: book.rs, thesis.rs, the port's ${ports} files${op ? ` and ${op} OP contracts` : " (no SigmaThesis*.sol on this branch)"}`,
+      hits.join("\n"),
+    );
+    const rs = code("programs/prediction-escrow/src/book.rs");
+    const ts = code("src/lib/thesis/book/types.ts");
+    check(
+      /pub const PRICE_MIN: u8 = 1;/.test(rs) && /pub const PRICE_MAX: u8 = 99;/.test(rs) && /export const PRICE_MIN = 1;/.test(ts) && /export const PRICE_MAX = 99;/.test(ts) && B.PRICE_MIN === 1 && B.PRICE_MAX === 99,
+      `the price bounds are 1¢ and 99¢ in book.rs and in the port`,
+    );
+  });
+  guard("the file's orders", () => {
+    const d = doc;
+    if (d === null) throw new Error("the shared file could not be read (see §A)");
+    let yes = 0;
+    let no = 0;
+    let noFill = 0;
+    let yesFill = 0;
+    for (const sc of d.scenarios) {
+      for (const st of sc.steps) {
+        if (st.op !== "place" || st.result !== "ok") continue;
+        if (st.kind === "BUY_YES" && Number(st.price) > 95) yes += 1;
+        if (st.kind === "BUY_NO" && Number(st.price) > 95) no += 1;
+        for (const f of st.fills) {
+          const x = Number(f.x);
+          if ((st.kind === "BUY_NO" || f.maker_kind === "BUY_NO") && 100 - x > 95) noFill += 1;
+          if ((st.kind === "BUY_YES" || f.maker_kind === "BUY_YES") && x > 50) yesFill += 1;
+        }
+      }
+    }
+    check(
+      yes > 0 && no > 0 && noFill > 0 && yesFill > 0,
+      `book.rs's own file accepts YES and NO buys above 95¢ (${yes}, ${no}) and fills NO buyers above 95¢ (${noFill}) and YES buyers above 50¢ (${fmt(yesFill)})`,
+    );
+  });
+}
+
+/* ══ §F ══════════════════════════════════════════════════════════════════ */
+
+type DeployKind = "init" | "deploy" | "update";
+
+/** What a script does to thesis markets' limits, if anything: initialises the
+ *  Solana thesis config (by instruction name or its pasted discriminator),
+ *  deploys the OP escrow SigmaThesisMarkets, or updates the Solana config. */
+export function deployKind(text: string, discs: { init: number[]; update: number[] }): DeployKind | null {
+  const disc = (d: number[]) => new RegExp(`\\[\\s*${d.join(String.raw`\s*,\s*`)}\\s*\\]`).test(text);
+  if (/\b(?:init_thesis_config|initThesisConfig)\b|init-thesis-config/.test(text) || disc(discs.init)) return "init";
+  if (/\bSigmaThesisMarkets\b/.test(text) && /deploy|ContractFactory|forge\s+create|new\s+SigmaThesisMarkets\s*\(/i.test(text)) return "deploy";
+  if (/\b(?:update_thesis_config|updateThesisConfig)\b|update-thesis-config/.test(text) || disc(discs.update)) return "update";
+  return null;
+}
+
+/** An init or a deploy must name sells and turn it on; an update may leave it
+ *  alone. Neither may ever turn it off. */
+export function sellsOk(text: string, kind: DeployKind): boolean {
+  const on = /\bsells\b\s*[:=]\s*(?:Some\(\s*)?true\b/.test(text);
+  const off = /\bsells\b\s*[:=]\s*(?:Some\(\s*)?false\b/.test(text);
+  return !off && (kind === "update" || on);
+}
+
+function sectionF(idl: Idl): void {
+  head("F", "scripts that deploy or configure thesis markets turn sells on");
+  guard("§F", () => {
+    const disc = (n: string) => idl.instructions.find((ix) => ix.name === n)?.discriminator ?? [];
+    const discs = { init: disc("init_thesis_config"), update: disc("update_thesis_config") };
+    check(discs.init.length === 8 && discs.update.length === 8, `the IDL gives init_thesis_config's and update_thesis_config's discriminators`);
+    // The scan proves itself on planted scripts first.
+    const plants: { text: string; kind: DeployKind; ok: boolean }[] = [
+      { text: "await program.methods.initThesisConfig({ sellsOff: 1, sells: true }).rpc();", kind: "init", ok: true },
+      { text: `const ix = { data: Uint8Array.from([${discs.init.join(", ")}]), sells: false };`, kind: "init", ok: false },
+      { text: "await program.methods.initThesisConfig({ minTrade, sideCap }).rpc();", kind: "init", ok: false },
+      { text: "const c = await deployContract('SigmaThesisMarkets', [limits]);", kind: "deploy", ok: false },
+      { text: "await program.methods.updateThesisConfig({ sigmaBps: 300 }).rpc();", kind: "update", ok: true },
+      { text: "await program.methods.updateThesisConfig({ sells: false }).rpc();", kind: "update", ok: false },
+    ];
+    const wrong = plants.filter((x) => deployKind(x.text, discs) !== x.kind || sellsOk(x.text, x.kind) !== x.ok);
+    check(
+      wrong.length === 0 && deployKind("await program.methods.initializeConfig({ sells: false }).rpc();", discs) === null,
+      `the scan sorts ${plants.length} planted scripts (init by name and by discriminator, an OP deploy, updates) and judges their sells flag; the parimutuel config's init is not a thesis one`,
+      wrong.map((x) => x.text).join("\n"),
+    );
+    const found: { rel: string; kind: DeployKind; text: string }[] = [];
+    let files = 0;
+    for (const p of walk("scripts")) {
+      const rel = relPath(p);
+      if (rel === "scripts/verify-thesis-book.ts") continue;
+      const s = readFileSync(p, "utf8");
+      const text = CODE_FILE.test(p) ? stripComments(s, p) : /\.sh$/.test(p) ? s.replace(/^\s*#.*$/gm, "") : s;
+      files += 1;
+      const kind = deployKind(text, discs);
+      if (kind !== null) found.push({ rel, kind, text });
+    }
+    for (const f of found) {
+      check(
+        sellsOk(f.text, f.kind),
+        f.kind === "update" ? `${f.rel} (an update of the thesis config) never turns sells off` : `${f.rel} (${f.kind === "init" ? "the thesis config's init" : "a SigmaThesisMarkets deploy"}) names sells and turns it on`,
+        "write the flag out in the limits (sells: true), and never sells: false",
+      );
+    }
+    if (found.length === 0) {
+      pending += 1;
+      console.log(`  ◌ PENDING: no script under scripts/ (${fmt(files)} files) initialises or updates the thesis config or deploys SigmaThesisMarkets yet; when one lands, this section requires it to set sells on. Not a failure.`);
+    }
+  });
+}
+
+/* ══ §G ══════════════════════════════════════════════════════════════════ */
+
+/** The text of the brace-delimited block that starts at or after `from`. */
+function block(text: string, from: number): string {
+  const blanked = blankStrings(text, "rs");
+  const open = blanked.indexOf("{", from);
+  if (open < 0) return "";
+  let depth = 0;
+  for (let i = open; i < blanked.length; i++) {
+    if (blanked[i] === "{") depth += 1;
+    else if (blanked[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(open, i + 1);
+    }
+  }
+  return "";
+}
+
+function sectionG(): void {
+  head("G", "the file's byte-compare lives in cargo test, run by program-tests");
+  guard("§G", () => {
+    const rel = "programs/prediction-escrow/src/book_vectors.rs";
+    const rs = code(rel);
+    const path = /const PATH: &str = concat!\(env!\("CARGO_MANIFEST_DIR"\), "([^"]+)"\);/.exec(rs);
+    const crate = join(ROOT, "programs/prediction-escrow");
+    const target = path ? resolve(crate + path[1]) : "";
+    check(
+      path !== null && existsSync(join(crate, "Cargo.toml")) && target === resolve(join(ROOT, FILE_REL)) && target === resolve(DEFAULT_FILE),
+      `book_vectors.rs's PATH is the crate's ../../${FILE_REL}: the committed file §A replays`,
+      path ? `${path[1]} resolves to ${relPath(target)}` : "no PATH constant",
+    );
+    const at = rs.search(/#\[test\]\s*fn the_vectors_file_is_book_rs_output\s*\(\s*\)/);
+    const attrs = at >= 0 ? rs.slice(Math.max(0, rs.lastIndexOf("}", at)), at) : "";
+    const body = at >= 0 ? block(rs, at) : "";
+    check(at >= 0 && !/#\[ignore/.test(attrs), `#[test] fn the_vectors_file_is_book_rs_output exists and is not ignored`);
+    check(
+      /let generated = generate\(\);/.test(body) &&
+        /let on_disk = std::fs::read_to_string\(PATH\)/.test(body) &&
+        /assert!\(\s*on_disk == generated\s*,/.test(body) &&
+        /if std::env::var\("THESIS_BOOK_VECTORS"\)\.as_deref\(\) == Ok\("write"\)/.test(body),
+      `it regenerates the file from book.rs, reads the committed PATH and asserts the two are byte-identical (writing only under THESIS_BOOK_VECTORS=write)`,
+    );
+    const lib = code("programs/prediction-escrow/src/lib.rs");
+    check(/#\[cfg\(test\)\]\s*mod book_vectors;/.test(lib), `lib.rs compiles book_vectors into the crate's tests`);
+    const wf = raw(".github/workflows/launchpad-gates.yml");
+    const job = /\n {2}program-tests:\n([\s\S]*?)(?=\n {2}[A-Za-z][\w-]*:\n|$)/.exec(wf)?.[1] ?? "";
+    const runs = job.split("\n").filter((l) => /^\s*run:.*\bcargo test\b/.test(l));
+    const ours = runs.filter((l) => /\s-p prediction-escrow(\s|$)/.test(l));
+    check(
+      ours.length > 0 && ours.every((l) => !/--skip|--exact|book_vectors|--no-run|--doc\b/.test(l)) && !/^\s*if:\s*false/m.test(job) && !/continue-on-error:\s*true/.test(job),
+      `the program-tests job runs cargo test -p prediction-escrow with no filter, and nothing lets it fail quietly`,
+      runs.join("\n") || "no cargo test step in program-tests",
+    );
+  });
+}
+
+/* ══ §H ══════════════════════════════════════════════════════════════════ */
+
+interface IdlSeed {
+  kind: "const" | "account" | "arg";
+  value?: number[];
+  path?: string;
+  account?: string;
+}
+interface IdlAccount {
+  name: string;
+  writable?: boolean;
+  signer?: boolean;
+  pda?: { seeds: IdlSeed[] };
+}
+interface IdlField {
+  name: string;
+  type: unknown;
+}
+interface Idl {
+  address: string;
+  instructions: { name: string; discriminator: number[]; accounts: IdlAccount[]; args: IdlField[] }[];
+  types: { name: string; type: { kind: string; fields?: IdlField[] } }[];
+}
+
+const SEEDS = {
+  market: A.THESIS_MARKET_SEED,
+  book: A.THESIS_BOOK_SEED,
+  position: A.THESIS_POSITION_SEED,
+  feed: A.THESIS_FEED_SEED,
+} as const;
+
+/** Encode a seed value as Anchor does for its declared IDL type, by the gate's
+ *  own hand (a u64 is 8 bytes, least significant first), never the helper's. */
+function encodeSeed(type: unknown, v: bigint | Uint8Array | PublicKey): Uint8Array {
+  if (type === "u64" && typeof v === "bigint" && v >= 0n && v <= B.U64_MAX) {
+    const out = new Uint8Array(8);
+    for (let i = 0, x = v; i < 8; i++, x >>= 8n) out[i] = Number(x & 0xffn);
+    return out;
+  }
+  if (type === "pubkey" && v instanceof PublicKey) return v.toBytes();
+  if (json(type) === json({ array: ["u8", 32] }) && v instanceof Uint8Array && v.length === 32) return v;
+  throw new Error(`cannot encode ${json(type)} from ${v instanceof PublicKey ? "a key" : typeof v}`);
+}
+
+/** Derive an account's PDA from the IDL's own seed recipe and sample values. */
+function idlPda(idl: Idl, ix: string, account: string, ctx: { accounts: Record<string, PublicKey>; fields: Record<string, bigint | Uint8Array | PublicKey>; args: Record<string, Uint8Array> }): PublicKey {
+  const ins = idl.instructions.find((i) => i.name === ix);
+  const seeds = ins?.accounts.find((a) => a.name === account)?.pda?.seeds;
+  if (ins === undefined || seeds === undefined) throw new Error(`the IDL declares no seeds for ${ix}.${account}`);
+  const field = (typeName: string, name: string) => idl.types.find((t) => t.name === typeName)?.type.fields?.find((f) => f.name === name)?.type;
+  const parts = seeds.map((s) => {
+    if (s.kind === "const") return Uint8Array.from(s.value ?? []);
+    const path = s.path ?? "";
+    if (s.kind === "account") {
+      if (!path.includes(".")) {
+        const k = ctx.accounts[path];
+        if (k === undefined) throw new Error(`no sample for account ${path}`);
+        return k.toBytes();
+      }
+      const [, f] = path.split(".");
+      const v = ctx.fields[path];
+      if (v === undefined || s.account === undefined) throw new Error(`no sample for ${path}`);
+      return encodeSeed(field(s.account, f), v);
+    }
+    const v = ctx.args[path];
+    if (v === undefined) throw new Error(`no sample for arg ${path}`);
+    const [head0, rest] = path.split(".");
+    const type = rest === undefined ? ins.args.find((a) => a.name === head0)?.type : (() => {
+      const def = ins.args.find((a) => a.name === head0)?.type as { defined?: { name: string } } | undefined;
+      return def?.defined ? field(def.defined.name, rest) : undefined;
+    })();
+    return encodeSeed(type, v);
+  });
+  return PublicKey.findProgramAddressSync(parts, new PublicKey(idl.address))[0];
+}
+
+/** thesis.rs's book_parties, as a model: does this list of remaining
+ *  accounts land every fill and every other key's eviction? `positions` maps
+ *  each position address of the market to the owner it records. */
+function bookPartiesLands(rem: AccountMeta[], positions: Map<string, string>, takerPosition: string, taker: string, placed: B.Placed): boolean {
+  let landed = 0;
+  const seen: string[] = [];
+  for (const meta of rem) {
+    const addr = meta.pubkey.toBase58();
+    const repeat = seen.includes(addr);
+    seen.push(addr);
+    if (addr === takerPosition || !meta.isWritable || repeat) continue;
+    const who = positions.get(addr);
+    if (who === undefined) continue;
+    landed += placed.fills.filter((f) => f.maker === who).length;
+    if (placed.evicted !== null && placed.evicted.owner === who && who !== taker) landed += 1;
+  }
+  const others = placed.fills.length + (placed.evicted !== null && placed.evicted.owner !== taker ? 1 : 0);
+  return landed === others;
+}
+
+/** A key name as a base58 address, the same every run. */
+const addressOf = (name: string) => new PublicKey(createHash("sha256").update(`verify-thesis-book/${name}`).digest()).toBase58();
+
+/** Each key's position address in one market, mapped to the key. */
+function positionsOf(market: PublicKey, keys: readonly string[]): Map<string, string> {
+  return new Map(keys.map((k) => [A.thesisPositionPda(market, new PublicKey(k))[0].toBase58(), k]));
+}
+
+/** One placement's list, judged: book_parties lands everything on it, no
+ *  account could be dropped, and it names neither the taker's own position
+ *  nor any position twice, every account writable and signing nothing. "" when
+ *  all of that holds. */
+function judgeList(rem: AccountMeta[], positions: Map<string, string>, taker: string, placed: B.Placed): string {
+  const takerPosition = [...positions].find(([, k]) => k === taker)?.[0] ?? "";
+  const addrs = rem.map((m) => m.pubkey.toBase58());
+  if (!bookPartiesLands(rem, positions, takerPosition, taker, placed)) return "book_parties would refuse it (MakerAccountMismatch)";
+  const spare = rem.findIndex((_, i) => bookPartiesLands(rem.filter((__, j) => j !== i), positions, takerPosition, taker, placed));
+  if (spare >= 0) return `account ${spare} is not needed`;
+  if (addrs.includes(takerPosition)) return "it names the taker's own position";
+  if (new Set(addrs).size !== addrs.length) return "it names a position twice";
+  if (rem.some((m) => !m.isWritable || m.isSigner)) return "an account is read-only or a signer";
+  return "";
+}
+
+function sectionH(idl: Idl): void {
+  head("H", "place_order's accounts: the program, the PDAs, the remaining accounts");
+  const rs = code("programs/prediction-escrow/src/thesis.rs");
+  const consts = new Map<string, string>();
+  for (const m of rs.matchAll(/pub const (THESIS_[A-Z]+_SEED): &\[u8\] = b"([^"]*)";/g)) consts.set(m[1], m[2]);
+  guard("program", () => {
+    const declared = /declare_id!\("([1-9A-HJ-NP-Za-km-z]+)"\)/.exec(code("programs/prediction-escrow/src/lib.rs"))?.[1];
+    check(
+      A.THESIS_PROGRAM_ID.toBase58() === idl.address && declared === idl.address,
+      `the helper's program is the IDL copy's address, which is lib.rs's declare_id! (${idl.address})`,
+      `helper ${A.THESIS_PROGRAM_ID.toBase58()}, IDL ${idl.address}, lib.rs ${declared}`,
+    );
+  });
+  guard("seeds", () => {
+    const pairs: [string, string][] = [
+      ["THESIS_MARKET_SEED", SEEDS.market],
+      ["THESIS_BOOK_SEED", SEEDS.book],
+      ["THESIS_POSITION_SEED", SEEDS.position],
+      ["THESIS_FEED_SEED", SEEDS.feed],
+    ];
+    check(pairs.every(([k, v]) => consts.get(k) === v), `the helper's four seed prefixes are thesis.rs's constants`, pairs.map(([k, v]) => `${k}: thesis.rs ${consts.get(k)}, helper ${v}`).join("; "));
+    const uses = [...rs.matchAll(/seeds\s*=\s*\[(THESIS_(?:MARKET|BOOK|POSITION|FEED)_SEED)\s*,([^\]]*)\]/g)].map((m) => [m[1], m[2].replace(/\s+/g, " ").trim()] as const);
+    const allowed: Record<string, RegExp> = {
+      THESIS_MARKET_SEED: /^&(?:market\.id|config\.market_count)\.to_le_bytes\(\)$/,
+      THESIS_BOOK_SEED: /^market\.key\(\)\.as_ref\(\)$/,
+      THESIS_POSITION_SEED: /^market\.key\(\)\.as_ref\(\), (?:owner\.key\(\)|creator\.key\(\)|position\.owner)\.as_ref\(\)$/,
+      THESIS_FEED_SEED: /^(?:feed_id|args\.feed_id|market\.feed_id)\.as_ref\(\)$/,
+    };
+    const odd = uses.filter(([k, rest]) => !allowed[k].test(rest));
+    const kinds = new Set(uses.map(([k]) => k));
+    check(
+      odd.length === 0 && kinds.size === 4 && uses.length >= 20,
+      `every one of thesis.rs's ${uses.length} account seeds on those prefixes is the market id as a u64 little-endian, the market's key, the market and an owner's key, or a 32-byte feed id`,
+      odd.map(([k, r]) => `${k}, ${r}`).join("\n"),
+    );
+    const signer = /let id = market\.id\.to_le_bytes\(\);\s*let seeds: &\[&\[u8\]\] = &\[THESIS_MARKET_SEED, &id, &\[market\.bump\]\];/.test(rs);
+    check(signer, `the market signs with the same little-endian id seed`);
+  });
+  guard("IDL seeds", () => {
+    // Every thesis prefix the IDL declares is one of thesis.rs's constants; the
+    // derivations below then prove the helper's four give the IDL's addresses.
+    const rsSeeds = new Set(consts.values());
+    let declared = 0;
+    let bad = "";
+    for (const ix of idl.instructions) {
+      for (const a of ix.accounts) {
+        const first = a.pda?.seeds[0];
+        if (first?.kind !== "const" || first.value === undefined) continue;
+        const name = new TextDecoder().decode(Uint8Array.from(first.value));
+        if (!name.startsWith("thesis_")) continue;
+        declared += 1;
+        if (!rsSeeds.has(name)) bad += `${ix.name}.${a.name}: ${name}\n`;
+      }
+    }
+    check(!bad && declared >= 40 && rsSeeds.size >= 6, `the IDL declares ${declared} thesis PDA seed lists, each on one of thesis.rs's ${rsSeeds.size} seed constants`, bad);
+    const g = new Mix(7n);
+    const ids = [0n, 1n, 255n, 256n, (1n << 32n) + 5n, B.U64_MAX, g.next(), g.next()];
+    let compared = 0;
+    let off = "";
+    for (const id of ids) {
+      const market = A.thesisMarketPda(id)[0];
+      const owner = new PublicKey(createHash("sha256").update(`owner/${id}`).digest());
+      const feed = Uint8Array.from(createHash("sha256").update(`feed/${id}`).digest());
+      const ctx = {
+        accounts: { market, owner, creator: owner },
+        fields: { "market.id": id, "config.market_count": id, "market.feed_id": feed, "position.owner": owner },
+        args: { "args.feed_id": feed, feed_id: feed },
+      };
+      const want: [string, string, PublicKey][] = [
+        ["place_order", "market", market],
+        ["create_thesis_market", "market", market],
+        ["place_order", "book", A.thesisBookPda(market)[0]],
+        ["create_thesis_market", "book", A.thesisBookPda(market)[0]],
+        ["place_order", "position", A.thesisPositionPda(market, owner)[0]],
+        ["cancel_order", "position", A.thesisPositionPda(market, owner)[0]],
+        ["create_thesis_market", "creator_position", A.thesisPositionPda(market, owner)[0]],
+        ["claim_thesis", "position", A.thesisPositionPda(market, owner)[0]],
+        ["place_order", "feed", A.thesisFeedPda(feed)[0]],
+        ["create_thesis_market", "feed", A.thesisFeedPda(feed)[0]],
+        ["set_thesis_feed", "feed", A.thesisFeedPda(feed)[0]],
+      ];
+      for (const [ix, acct, pk] of want) {
+        compared += 1;
+        const got = idlPda(idl, ix, acct, ctx);
+        if (!got.equals(pk)) off += `${ix}.${acct} for id ${id}: IDL ${got.toBase58()}, helper ${pk.toBase58()}\n`;
+      }
+    }
+    check(!off, `the helper's PDAs equal the IDL's own recipes in ${compared} derivations (market ids 0 to 2^64 − 1, place_order, create, cancel, claim and set_thesis_feed)`, off);
+    let threw = "";
+    try {
+      A.thesisFeedPda(new Uint8Array(31));
+      threw = "a 31-byte feed id was accepted";
+    } catch (e) {
+      if (!(e instanceof RangeError)) threw = String(e);
+    }
+    try {
+      A.thesisMarketPda(-1n);
+      threw = "a negative market id was accepted";
+    } catch (e) {
+      if (!(e instanceof RangeError)) threw = String(e);
+    }
+    check(!threw, `a feed id that is not 32 bytes, or a market id that is not a u64, is a RangeError`, threw);
+  });
+  guard("remaining accounts", () => {
+    // thesis.rs's own case: K fills twice and is evicted, M fills once.
+    const k = (n: string) => addressOf(n);
+    const keys = ["author", "K", "M", "taker"].map(k);
+    const s = B.Sim.create(
+      { keys, author: keys[0], creator: keys[0], rates: B.CREATOR_IS_AUTHOR, minTrade: B.DEFAULTS.minTrade, sideCap: 3, fillCap: 8, sells: true, minSeed: B.DEFAULTS.minSeed, maxSeed: B.DEFAULTS.maxSeed, rateMax: 30, rateWindow: 60, closesAt: CLOSES_AT },
+      105n * USD,
+      50,
+    ).sim;
+    must(s, keys[1], "BUY_YES", 46, 10n * SH);
+    must(s, keys[2], "BUY_YES", 48, 10n * SH);
+    must(s, keys[1], "BUY_NO", 45, 10n * SH);
+    must(s, keys[2], "BUY_NO", 44, 10n * SH);
+    must(s, keys[1], "BUY_NO", 43, 10n * SH);
+    const market = A.thesisMarketPda(3n)[0];
+    const o = ord("BUY_YES", 57, 40n * SH);
+    const plan = B.plan(s.m, s.book, keys[3], s.position(keys[3]), o, s.beforeClose(), s.now);
+    const rem = A.placeOrderRemainingAccounts(market, s.book, plan);
+    const placed = s.place(keys[3], o);
+    const want = [keys[1], keys[2]].map((x) => A.thesisPositionPda(market, new PublicKey(x))[0].toBase58());
+    const verdict = judgeList(rem, positionsOf(market, keys), keys[3], placed);
+    check(
+      json(rem.map((m) => m.pubkey.toBase58())) === json(want) && placed.fills.length === 3 && placed.evicted?.owner === keys[1] && verdict === "",
+      `thesis.rs's case (K fills twice and is evicted, M fills once): K's position then M's, once each, writable, accepted by book_parties and none to spare`,
+      `${json(rem.map((m) => m.pubkey.toBase58()))} want ${json(want)}; ${verdict}`,
+    );
+    // More shapes, with names as addresses.
+    const cases: { label: string; build: () => { s: B.Sim; taker: string; o: B.NewOrder }; want: string[] }[] = [
+      {
+        label: "a plain rest names nothing",
+        build: () => ({ s: mk({ keys: ["author", "t1", "t2"].map(k) , author: k("author") }), taker: k("t1"), o: ord("BUY_YES", 40, 10n * SH) }),
+        want: [],
+      },
+      {
+        label: "one maker filled three times is named once",
+        build: () => {
+          const m = mk({ keys: ["author", "t1", "t2"].map(k), author: k("author") });
+          for (const p of [45, 44, 43]) must(m, k("t2"), "BUY_NO", p, 10n * SH);
+          return { s: m, taker: k("t1"), o: ord("BUY_YES", 57, 30n * SH) };
+        },
+        want: ["t2"],
+      },
+      {
+        label: "a taker evicting its own order names no account for it",
+        build: () => {
+          const m = mk({ keys: ["author", "t1", "t2"].map(k), author: k("author"), sideCap: 2 });
+          must(m, k("t1"), "BUY_YES", 48, 10n * SH);
+          must(m, k("t2"), "BUY_NO", 45, 5n * SH);
+          return { s: m, taker: k("t1"), o: ord("BUY_YES", 56, 10n * SH) };
+        },
+        want: ["t2"],
+      },
+      {
+        label: "another key's eviction with no fill names the victim",
+        build: () => {
+          const m = mk({ keys: ["author", "t1", "t2"].map(k), author: k("author"), sideCap: 2 });
+          must(m, k("t2"), "BUY_YES", 48, 10n * SH);
+          return { s: m, taker: k("t1"), o: ord("BUY_YES", 49, 10n * SH) };
+        },
+        want: ["t2"],
+      },
+      {
+        label: "makers in fill order, then the victim, the seed's owner included",
+        build: () => {
+          const m = mk({ keys: ["author", "t1", "t2", "t3", "t4"].map(k), author: k("author"), sideCap: 2 });
+          must(m, k("t4"), "BUY_YES", 52, 10n * SH);
+          must(m, k("t3"), "BUY_NO", 44, 10n * SH);
+          must(m, k("t2"), "BUY_NO", 45, 10n * SH);
+          return { s: m, taker: k("t1"), o: ord("BUY_YES", 57, 30n * SH) };
+        },
+        want: ["t2", "t3", "author"],
+      },
+      {
+        label: "an IOC stopped at the cap names only the makers it filled",
+        build: () => {
+          const m = mk({ keys: ["author", "t1", "t2", "t3"].map(k), author: k("author"), fillCap: 1 });
+          must(m, k("t2"), "BUY_NO", 45, 10n * SH);
+          must(m, k("t3"), "BUY_NO", 45, 10n * SH);
+          return { s: m, taker: k("t1"), o: ord("BUY_YES", 55, 20n * SH, "IOC") };
+        },
+        want: ["t2"],
+      },
+    ];
+    for (const c of cases) {
+      const { s: m, taker, o: order } = c.build();
+      const mkt = A.thesisMarketPda(9n)[0];
+      const pl = B.plan(m.m, m.book, taker, m.position(taker), order, m.beforeClose(), m.now);
+      const list = A.placeOrderRemainingAccounts(mkt, m.book, pl);
+      const placed2 = m.place(taker, order);
+      const expect = c.want.map((x) => A.thesisPositionPda(mkt, new PublicKey(k(x)))[0].toBase58());
+      const v = judgeList(list, positionsOf(mkt, m.keys), taker, placed2);
+      check(json(list.map((x) => x.pubkey.toBase58())) === json(expect) && v === "", c.label, `${list.length} accounts, want ${expect.length}; ${v}`);
+    }
+  });
+  guard("over the file", () => {
+    const d = doc;
+    if (d === null) throw new Error("the shared file could not be read (see §A)");
+    let placements = 0;
+    let named = 0;
+    let longest = 0;
+    let bad = "";
+    d.scenarios.forEach((sc, si) => {
+      if (bad) return;
+      const name = (x: string) => addressOf(`${sc.name}/${x}`);
+      const keys = sc.keys.map(name);
+      const st0 = sc.steps[0];
+      const sim = B.Sim.create(
+        {
+          keys,
+          author: name(sc.author),
+          creator: name(sc.creator),
+          rates: { rakeBps: Number(sc.rake_bps), authorBps: Number(sc.author_bps), creatorBps: Number(sc.creator_bps) },
+          minTrade: BigInt(sc.min_trade),
+          sideCap: Number(sc.side_cap),
+          fillCap: Number(sc.fill_cap),
+          sells: sc.sells,
+          minSeed: BigInt(sc.min_seed),
+          maxSeed: BigInt(sc.max_seed),
+          rateMax: Number(sc.rate_max),
+          rateWindow: Number(sc.rate_window),
+          closesAt: BigInt(sc.closes_at),
+        },
+        BigInt(st0.amount),
+        Number(st0.price),
+      ).sim;
+      const market = A.thesisMarketPda(BigInt(si))[0];
+      const positions = positionsOf(market, keys);
+      for (const st of sc.steps.slice(1)) {
+        if (st.op !== "close") sim.at(BigInt(st.t));
+        if (st.op === "place") {
+          const owner = name(st.key);
+          const o = ord(st.kind as B.Kind, Number(st.price), BigInt(st.qty), st.tif as B.Tif);
+          let pl: B.Plan;
+          try {
+            pl = B.plan(sim.m, sim.book, owner, sim.position(owner), o, sim.beforeClose(), sim.now);
+          } catch {
+            continue;
+          }
+          const list = A.placeOrderRemainingAccounts(market, sim.book, pl);
+          const placed = sim.place(owner, o);
+          const v = judgeList(list, positions, owner, placed);
+          if (v) bad = `${sc.name} step ${sc.steps.indexOf(st)}: ${v}`;
+          placements += 1;
+          named += list.length;
+          longest = Math.max(longest, list.length);
+        } else {
+          const op: B.Op =
+            st.op === "cancel"
+              ? { op: "cancel", key: name(st.key), id: BigInt(st.target) }
+              : st.op === "cancel_market" || st.op === "withdraw"
+                ? { op: st.op, key: name(st.key) }
+                : { op: st.op as "close" | "halt" };
+          run(sim, op);
+        }
+      }
+    });
+    check(!bad && placements > 1_000, `every accepted placement in the file (${fmt(placements)}): book_parties lands all its fills and evictions on the helper's list, none spare (${fmt(named)} accounts, at most ${longest} in one)`, bad);
+  });
+}
+
+/* ══ main ════════════════════════════════════════════════════════════════ */
+
+function main(): number {
+  console.log("verify-thesis-book: the thesis order book's TypeScript port, its shared file and its Solana accounts");
+  const idl = JSON.parse(raw("src/lib/escrow/prediction_escrow.json") || "null") as Idl | null;
+  sectionA();
+  sectionB();
+  sectionC();
+  sectionD();
+  sectionE();
+  if (idl === null) {
+    head("F", "scripts that deploy or configure thesis markets turn sells on");
+    check(false, "src/lib/escrow/prediction_escrow.json could not be read");
+    head("H", "place_order's accounts");
+    check(false, "src/lib/escrow/prediction_escrow.json could not be read");
+  } else sectionF(idl);
+  sectionG();
+  if (idl !== null) sectionH(idl);
+
+  let pass = 0;
+  let fail = 0;
+  const failed: string[] = [];
+  for (const [id, r] of results) {
+    pass += r.pass;
+    fail += r.fail;
+    if (r.fail) failed.push(`§${id} ${r.fail}`);
+  }
+  const tail = pending ? `, ${pending} pending` : "";
+  if (fail) {
+    console.log(`\nverify-thesis-book: ${fail} failed (${failed.join(", ")}), ${pass} passed${tail}`);
+    return 1;
+  }
+  console.log(`\nverify-thesis-book: all ${pass} checks passed${tail}`);
+  return 0;
+}
+
+if (require.main === module) process.exit(main());
