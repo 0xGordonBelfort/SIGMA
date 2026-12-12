@@ -28,6 +28,12 @@ import {SigmaThesisBook} from "./SigmaThesisBook.sol";
 ///   · Every buy, the seed included, pays 5% of its value on top,
 ///     cumulatively per order, split 3/1/1 (or 3/2 when the author creates)
 ///     by the core's `_accrueRake` and held until settlement. Sells pay none.
+///   · The third decision (2026-12-11), enforced by the book: each key's
+///     placements and cancels are rate-limited per market (R12, Limits
+///     `rateMax` per `rateWindow`, copied at creation); a sell of a whole
+///     free balance has no minimum (R3.6); and while the market's feed is
+///     disabled (disableFeed, at once) every buy is refused with FeedHalted,
+///     while sells, cancels, resting orders and the crank go on.
 ///   · Settlement: one unit per winning share. A void collects the rake (the
 ///     legs are paid as on resolution) and refunds what each key's fills
 ///     cost without it when no share ever changed hands, else 50¢ a share.
@@ -56,10 +62,10 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
     uint8 internal constant ENDED_EVICTED = 8;
 
     // ── Errors ──────────────────────────────────────────────────────────────
-    // R3's order checks 2–6 and R8's order errors are SigmaThesisBook's
-    // (BadKind, PriceOutOfRange, BadQuantity, SellsClosed, BelowMinimum,
-    // NotEnoughShares, SelfTrade, NotResting, NotOrderOwner); they bubble up
-    // unchanged.
+    // R3's order checks 2–8 and R8's order errors are SigmaThesisBook's
+    // (BadKind, FeedHalted, PriceOutOfRange, BadQuantity, SellsClosed,
+    // BelowMinimum, NotEnoughShares, RateLimited, SelfTrade, NotResting,
+    // NotOrderOwner); they bubble up unchanged.
 
     error TradingOpen(uint256 id);
 
@@ -155,6 +161,7 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
 
     /// @notice Post an order (R3–R7). Buys pull exactly what their fills cost
     ///         plus the lock for what rests; sells pay their proceeds now.
+    ///         While the market's feed is halted, buys are refused.
     /// @param kind  0 BUY_YES, 1 BUY_NO, 2 SELL_YES, 3 SELL_NO.
     /// @param price Whole cents of the order's own outcome, 1–99.
     /// @param qty   Share units ($1 a share pays 1e6), a multiple of LOT.
@@ -175,7 +182,12 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
             price,
             qty,
             ioc,
-            SigmaThesisBook.Terms({sells: pl.sells, minTrade: m.minTrade, free: kind == SELL_NO ? p.no : p.yes})
+            SigmaThesisBook.Terms({
+                sells: pl.sells,
+                halted: _feedHalted(m.feed),
+                minTrade: m.minTrade,
+                free: kind == SELL_NO ? p.no : p.yes
+            })
         );
         orderId = uint64(summary);
         uint64 rested = uint64(summary >> 72);
@@ -247,7 +259,8 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
 
     /// @notice Take a resting order back while trading is open (R8). A buy's
     ///         lock is paid back now; a sell's shares return to the owner.
-    ///         Not blocked by the pause: it only returns money.
+    ///         Not blocked by the pause or a halted feed: it only returns
+    ///         money. It counts toward the owner's R12 limit.
     function cancelOrder(uint256 id, uint64 orderId) external nonReentrant {
         Market memory m = _market(id);
         if (m.status != Status.Open || block.timestamp >= m.closeAt) revert TradingClosed(id);
@@ -299,7 +312,8 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
     // ── The seam ────────────────────────────────────────────────────────────
 
     /// The seed: the book sizes it (whole lots at `seedPrice`, checked 1–99¢,
-    /// the fee included) and only its lock is pulled.
+    /// the fee included) and only its lock is pulled. The book copies the
+    /// market's caps and its R12 limit from the limits of the moment.
     function _poolOpen(uint256 id, address creator, uint256 seed, uint8 seedPrice, Limits memory l)
         internal
         override
@@ -308,7 +322,8 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
         uint16 rakeBps = m.sigmaBps + m.authorBps + m.creatorBps;
         _pools[id].sells = l.sells;
         _pools[id].rakeBps = rakeBps;
-        (uint64 qty, uint64 lock) = book.open(id, creator, seedPrice, seed, l.sideCap, l.fillCap, rakeBps);
+        (uint64 qty, uint64 lock) =
+            book.open(id, creator, seedPrice, seed, l.sideCap, l.fillCap, rakeBps, l.rateMax, l.rateWindow);
         _pullStake(id, creator, lock);
         emit OrderPlaced(id, 1, creator, BUY_YES, seedPrice, qty, false, OUTCOME_REST, qty);
     }

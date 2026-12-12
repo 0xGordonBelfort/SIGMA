@@ -507,7 +507,9 @@ contract SigmaThesisEscrowForkTest is Test {
             minTrade: 1e6,
             sideCap: 64,
             fillCap: 8,
-            sells: true
+            sells: true,
+            rateMax: 30,
+            rateWindow: 60
         });
     }
 }

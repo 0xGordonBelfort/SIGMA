@@ -75,7 +75,9 @@ contract SigmaThesisEscrowTest is Test {
             minTrade: 1e6,
             sideCap: 64,
             fillCap: 8,
-            sells: true
+            sells: true,
+            rateMax: 30,
+            rateWindow: 60
         });
     }
 
@@ -247,6 +249,40 @@ contract SigmaThesisEscrowTest is Test {
         edge.sideCap = 64;
         edge.fillCap = 32;
         new ThesisEscrowHarness(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), edge, none);
+    }
+
+    /// The third decision's compiled bounds (THESIS-BOOK-SPEC.md "Config"): a
+    /// $1 floor under minTrade, rateMax 1–1,000 and rateWindow 1–3,600 s,
+    /// each refused one past its bound and accepted at it.
+    function test_limits_thirdDecisionBounds() public {
+        SigmaThesisEscrow.FeedInit[] memory none = new SigmaThesisEscrow.FeedInit[](0);
+        SigmaThesisEscrow.Limits[6] memory bad;
+        for (uint256 i; i < bad.length; ++i) {
+            bad[i] = _limits();
+        }
+        bad[0].minTrade = 1e6 - 1;
+        bad[1].minTrade = 0;
+        bad[2].rateMax = 0;
+        bad[3].rateMax = 1_001;
+        bad[4].rateWindow = 0;
+        bad[5].rateWindow = 3_601;
+        for (uint256 i; i < bad.length; ++i) {
+            vm.expectRevert(SigmaThesisEscrow.InvalidLimits.selector);
+            new ThesisEscrowHarness(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), bad[i], none);
+        }
+        SigmaThesisEscrow.Limits memory low = _limits();
+        low.minTrade = 1e6;
+        low.rateMax = 1;
+        low.rateWindow = 1;
+        new ThesisEscrowHarness(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), low, none);
+        SigmaThesisEscrow.Limits memory high = _limits();
+        high.rateMax = 1_000;
+        high.rateWindow = 3_600;
+        ThesisEscrowHarness e =
+            new ThesisEscrowHarness(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(0), high, none);
+        SigmaThesisEscrow.Limits memory got = e.getLimits();
+        assertEq(got.rateMax, 1_000);
+        assertEq(got.rateWindow, 3_600);
     }
 
     function test_cancelMarket_rules() public {
@@ -1794,7 +1830,7 @@ contract SigmaThesisEscrowTest is Test {
     }
 
     function test_limits_boundsAreCompiled() public {
-        SigmaThesisEscrow.Limits[11] memory bad;
+        SigmaThesisEscrow.Limits[14] memory bad;
         for (uint256 i; i < bad.length; ++i) {
             bad[i] = _limits();
         }
@@ -1810,6 +1846,11 @@ contract SigmaThesisEscrowTest is Test {
         bad[8].sessionDays = SigmaTradingHours.MONDAY_TO_FRIDAY | 0x20; // + Saturday
         bad[9].sessionDays = 0x40; // Sunday alone
         bad[10].sessionDays = 0x80; // no such weekday
+        // The third decision: the $1 floor and R12's bounds hold through the
+        // timelock too.
+        bad[11].minTrade = 999_999;
+        bad[12].rateMax = 1_001;
+        bad[13].rateWindow = 3_601;
         for (uint256 i; i < bad.length; ++i) {
             bytes memory data = abi.encodeCall(esc.setLimits, (bad[i]));
             vm.prank(AUTHORITY);
@@ -1865,8 +1906,17 @@ contract SigmaThesisEscrowTest is Test {
         esc.overrideVoid(id);
     }
 
-    function test_feeds_allowlistAppliesToNewMarketsOnly() public {
+    /// "The feed halt" (THESIS-BOOK-SPEC.md, third decision): disableFeed
+    /// stops new markets on the feed and halts its live markets at once, so a
+    /// module refuses their buys; they still settle. Only re-enabling waits
+    /// on the timelock, and it lifts the halt.
+    function test_feeds_disableStopsNewMarketsAndHaltsLiveOnes() public {
         uint256 live = _create();
+        uint64 nextMonday = uint64(MONDAY + 7 days + 16 hours);
+        uint256 later = _createFull(AUTHOR, true, ABOVE, nextMonday - 1 hours, nextMonday, SEED);
+        vm.prank(BOB);
+        esc.trade(live, 1e6, 0);
+        assertFalse(esc.feedHalted(live));
         vm.expectRevert(SigmaThesisEscrow.NotAuthority.selector);
         esc.disableFeed(address(feed));
         vm.prank(AUTHORITY);
@@ -1878,9 +1928,13 @@ contract SigmaThesisEscrowTest is Test {
             T,
             SEED
         );
-        // The live market on it is untouched: it still trades and settles.
+        // The live markets on it are halted at once: no new buys...
+        assertTrue(esc.feedHalted(live));
+        assertTrue(esc.feedHalted(later));
+        vm.expectRevert(bytes("harness: feed halted"));
         vm.prank(BOB);
         esc.trade(live, 1e6, 0);
+        // ...and they still settle.
         _settle(live, feed.push(102e8, T + 60));
         assertEq(uint8(_status(live)), uint8(SigmaThesisEscrow.Status.Resolved));
         // Re-enabling goes through the timelock, and is checked again.
@@ -1895,9 +1949,13 @@ contract SigmaThesisEscrowTest is Test {
         );
         vm.prank(AUTHORITY);
         esc.executeAdmin(wrong);
+        assertTrue(esc.feedHalted(later), "still halted until the re-enable executes");
         _schedule(abi.encodeCall(esc.setFeed, (address(feed), 8, 86_400)));
         (bool enabled,,) = esc.feeds(address(feed));
         assertTrue(enabled);
+        assertFalse(esc.feedHalted(later), "re-enabled: its live markets take buys again");
+        vm.prank(BOB);
+        esc.trade(later, 1e6, 0);
     }
 
     function test_treasury_changeAffectsLaterResolutionsOnly() public {

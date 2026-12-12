@@ -10,7 +10,10 @@ import {MockThesisFeed, MockThesisUSDC, ThesisRoundHarness} from "./SigmaThesisE
 
 /// The order-book thesis escrow (THESIS-BOOK-SPEC.md) against the foundation's
 /// mocks. Every figure in the worked-example tests is the spec's, computed by
-/// the spec's independent integer model, to the unit.
+/// the spec's independent integer model, to the unit. The founder's third
+/// decision (2026-12-11) is covered by its own sections: the void that always
+/// collects the rake (R10), full exits (R3.6), the feed halt (R3.2) and the
+/// rate limit (R12, R11.7).
 ///
 /// Clock as in SigmaThesisEscrow.t.sol: Monday 2026-12-14 15:00 UTC, deadline
 /// T Tuesday 16:00 UTC, trading closes an hour before. Use `_now()` after a
@@ -68,6 +71,8 @@ contract SigmaThesisMarketsTest is Test {
 
     // ── Helpers ─────────────────────────────────────────────────────────────
 
+    /// The deploy defaults: $1 minimum, 64 a side, 8 fills, sells on, and
+    /// R12's 30 actions per key per 60 seconds.
     function _limits(uint16 sideCap, uint8 fillCap, bool sells)
         internal
         pure
@@ -87,7 +92,9 @@ contract SigmaThesisMarketsTest is Test {
             minTrade: 1e6,
             sideCap: sideCap,
             fillCap: fillCap,
-            sells: sells
+            sells: sells,
+            rateMax: 30,
+            rateWindow: 60
         });
     }
 
@@ -95,11 +102,21 @@ contract SigmaThesisMarketsTest is Test {
         internal
         returns (SigmaThesisMarkets e, SigmaThesisBook b)
     {
+        return _deployL(_limits(sideCap, fillCap, sells));
+    }
+
+    /// A fresh escrow with R12's limit set to `rateMax` per `rateWindow`.
+    function _deployRate(uint16 rateMax, uint32 rateWindow) internal returns (SigmaThesisMarkets, SigmaThesisBook) {
+        SigmaThesisEscrow.Limits memory l = _limits(64, 8, true);
+        l.rateMax = rateMax;
+        l.rateWindow = rateWindow;
+        return _deployL(l);
+    }
+
+    function _deployL(SigmaThesisEscrow.Limits memory l) internal returns (SigmaThesisMarkets e, SigmaThesisBook b) {
         SigmaThesisEscrow.FeedInit[] memory fs = new SigmaThesisEscrow.FeedInit[](1);
         fs[0] = SigmaThesisEscrow.FeedInit({feed: address(feed), decimals: 8, heartbeat: 86_400});
-        e = new SigmaThesisMarkets(
-            AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(uptime), _limits(sideCap, fillCap, sells), fs
-        );
+        e = new SigmaThesisMarkets(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(uptime), l, fs);
         b = e.book();
         address[8] memory who = [A, C, T1, T2, T3, T4, T5, T6];
         for (uint256 i; i < who.length; ++i) {
@@ -177,6 +194,28 @@ contract SigmaThesisMarketsTest is Test {
     function _close(uint256 id) internal {
         _warpTo(CLOSE);
         esc.closeOrders(id, 1_000);
+    }
+
+    /// "The feed halt": the authority's disableFeed, at once.
+    function _halt() internal {
+        vm.prank(AUTHORITY);
+        esc.disableFeed(address(feed));
+    }
+
+    function _cancel(address who, uint256 id, uint64 orderId) internal {
+        vm.prank(who);
+        esc.cancelOrder(id, orderId);
+    }
+
+    /// R12: `who`'s stored window in market `id`.
+    function _rate(uint256 id, address who) internal view returns (uint64 start, uint32 count) {
+        return book.rateOf(id, who);
+    }
+
+    function _expectPlaceRevert(bytes4 err, address who, uint256 id, uint8 kind, uint8 price, uint64 qty) internal {
+        vm.expectRevert(err);
+        vm.prank(who);
+        esc.placeOrder(id, kind, price, qty, false);
     }
 
     /// The spec's worked example, up to the close (toast case: A authors and
@@ -393,10 +432,13 @@ contract SigmaThesisMarketsTest is Test {
     }
 
     // ── R3: the checks, in order ────────────────────────────────────────────
+    // 1 TradingClosed, 2 FeedHalted (buys only), 3 PriceOutOfRange,
+    // 4 BadQuantity, 5 SellsClosed, 6 BelowMinimum (full exits exempt),
+    // 7 NotEnoughShares, 8 RateLimited; then matching (SelfTrade).
 
     function test_r3_errorsInOrder() public {
         uint256 id = _open(A, A, 100e6, 50);
-        // 2 before 3: a bad price and a bad quantity report the price.
+        // 3 before 4: a bad price and a bad quantity report the price.
         vm.expectRevert(SigmaThesisBook.PriceOutOfRange.selector);
         _place(T1, id, BUY_YES, 0, 0);
         vm.expectRevert(SigmaThesisBook.PriceOutOfRange.selector);
@@ -410,21 +452,114 @@ contract SigmaThesisMarketsTest is Test {
         // No carve-out: the author's tiny NO fails like anyone's, on size.
         vm.expectRevert(SigmaThesisBook.BelowMinimum.selector);
         _place(A, id, BUY_NO, 50, 10_000);
-        // 5: $0.99 of value.
+        // 6: $0.99 of value.
         vm.expectRevert(SigmaThesisBook.BelowMinimum.selector);
         _place(T1, id, BUY_YES, 99, 1e6);
-        // 6: a sell of shares not held.
+        // 7: a sell of shares not held.
         vm.expectRevert(SigmaThesisBook.NotEnoughShares.selector);
         _place(T1, id, SELL_YES, 50, 10e6);
         vm.expectRevert(SigmaThesisBook.BadKind.selector);
         _place(T1, id, 4, 50, 10e6);
-        // 1: after the close every order is refused, whatever else is wrong.
+        // None of those refusals was counted (R12): T1 has no window yet.
+        (uint64 w, uint32 c) = _rate(id, T1);
+        assertEq(c, 0, "a refused instruction is never counted");
+        assertEq(w, 0);
+        // 2 before 3: on a halted feed a buy reports the halt, whatever else
+        // is wrong with it; a sell skips check 2.
+        _halt();
+        vm.expectRevert(SigmaThesisBook.FeedHalted.selector);
+        _place(T1, id, BUY_YES, 0, 0);
+        vm.expectRevert(SigmaThesisBook.FeedHalted.selector);
+        _place(T1, id, BUY_NO, 100, 10e6 + 1);
+        vm.expectRevert(SigmaThesisBook.PriceOutOfRange.selector);
+        _place(T1, id, SELL_YES, 0, 0);
+        vm.expectRevert(SigmaThesisBook.PriceOutOfRange.selector);
+        _place(T1, id, SELL_NO, 100, 10e6);
+        // 1 before 2: after the close every order is refused, whatever else
+        // is wrong, the halt included.
         _warpTo(CLOSE);
         vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.TradingClosed.selector, id));
         _place(T1, id, BUY_YES, 0, 0);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.TradingClosed.selector, id));
+        _place(T1, id, SELL_NO, 50, 10e6);
     }
 
-    /// R3 checks 4, 5 and 6 on a sell: SellsClosed before BelowMinimum, and
+    /// On OP, check 1 is the core's gate: the pause comes before the halt.
+    function test_r3_pauseBeforeTheHalt() public {
+        uint256 id = _open(A, A, 100e6, 50);
+        _halt();
+        vm.prank(AUTHORITY);
+        esc.setPaused(true);
+        vm.expectRevert(SigmaThesisEscrow.Paused.selector);
+        _place(T1, id, BUY_YES, 0, 0);
+        vm.prank(AUTHORITY);
+        esc.setPaused(false);
+        vm.expectRevert(SigmaThesisBook.FeedHalted.selector);
+        _place(T1, id, BUY_YES, 0, 0);
+    }
+
+    /// R3.8 comes after every other placement check and before matching: a
+    /// key out of actions gets the earlier errors first, RateLimited for an
+    /// order that would otherwise be accepted, and RateLimited, not
+    /// SelfTrade, for an order that would cross its own.
+    function test_r3_rateLimitedIsTheLastPlacementCheck() public {
+        (esc, book) = _deployRate(2, 60);
+        uint256 id = _open(A, A, 105e6, 50);
+        _place(T1, id, BUY_NO, 50, 10e6); // takes 10 from the seed: T1 holds 10 NO
+        _place(T1, id, BUY_NO, 40, 10e6); // rests: a YES ask at 60
+        (, uint32 c) = _rate(id, T1);
+        assertEq(c, 2);
+        // 7 before 8: more NO than T1 holds.
+        _expectPlaceRevert(SigmaThesisBook.NotEnoughShares.selector, T1, id, SELL_NO, 50, 20e6);
+        // 6 before 8: too small, and not a full exit.
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_NO, 50, 1e6);
+        // 3 and 4 before 8.
+        _expectPlaceRevert(SigmaThesisBook.PriceOutOfRange.selector, T1, id, BUY_YES, 0, 10e6);
+        _expectPlaceRevert(SigmaThesisBook.BadQuantity.selector, T1, id, BUY_YES, 50, 0);
+        // 8: an order that passes every other check.
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, id, BUY_YES, 45, 10e6);
+        // 8 before matching: this one would cross T1's own ask at 60.
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, id, BUY_YES, 60, 10e6);
+        // A full exit is limited like any order.
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, id, SELL_NO, 1, 10e6);
+        // 2 before 8 on a halted feed.
+        _halt();
+        _expectPlaceRevert(SigmaThesisBook.FeedHalted.selector, T1, id, BUY_YES, 45, 10e6);
+        (, c) = _rate(id, T1);
+        assertEq(c, 2, "no refusal was counted");
+    }
+
+    /// R8's errors in order: TradingClosed, NotResting, NotOrderOwner,
+    /// RateLimited (an accepted cancel counts like a placement).
+    function test_r8_cancelErrorsInOrder() public {
+        (esc, book) = _deployRate(2, 60);
+        uint256 id = _open(A, A, 105e6, 50);
+        uint64 o1 = _place(T1, id, BUY_YES, 40, 10e6);
+        uint64 o2 = _place(T1, id, BUY_YES, 41, 10e6);
+        uint64 other = _place(T2, id, BUY_YES, 42, 10e6);
+        // T1 is out of actions: the earlier errors still come first.
+        vm.expectRevert(SigmaThesisBook.NotResting.selector);
+        _cancel(T1, id, 99);
+        vm.expectRevert(SigmaThesisBook.NotOrderOwner.selector);
+        _cancel(T1, id, other);
+        vm.expectRevert(SigmaThesisBook.RateLimited.selector);
+        _cancel(T1, id, o1);
+        assertEq(book.orderOf(id, o1).rem, 10e6, "the refused cancel changed nothing");
+        // A cancel on a halted feed is accepted, and counted.
+        _halt();
+        _cancel(T2, id, other);
+        (, uint32 c2) = _rate(id, T2);
+        assertEq(c2, 2, "T2's placement and its cancel");
+        // 1 before everything: after the close, even a key with no orders
+        // cancelling another key's order gets TradingClosed.
+        _warpTo(CLOSE);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.TradingClosed.selector, id));
+        _cancel(T5, id, o2);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.TradingClosed.selector, id));
+        _cancel(T1, id, 99);
+    }
+
+    /// R3 checks 5, 6 and 7 on a sell: SellsClosed before BelowMinimum, and
     /// BelowMinimum before NotEnoughShares.
     function test_r3_sellChecksInOrder() public {
         uint256 id = _open(A, A, 105e6, 50);
@@ -472,6 +607,315 @@ contract SigmaThesisMarketsTest is Test {
         _place(T1, id, BUY_YES, 60, 10e6);
         assertEq(_bal(T1), before);
         assertEq(book.bookOf(id).nextId, 3, "a failed order uses no id");
+    }
+
+    // ── R3.6: full exits (third decision: "Exempt full exits") ──────────────
+
+    /// A holder can always sell a whole free YES or NO balance, whatever it
+    /// is worth: a SELL_NO and a SELL_YES under $1, each IOC (filling) and
+    /// GTC (resting). A partial sell of the same balance is BelowMinimum.
+    function test_fullExit_belowTheMinimum_iocAndGtc() public {
+        uint256 id = _open(A, A, 105e6, 50); // the seed: 200 YES bid at 50
+        _place(T1, id, BUY_NO, 50, 2e6); // $1.00 of NO from the seed
+        _place(T2, id, BUY_NO, 50, 2e6);
+        _place(T3, id, BUY_NO, 45, 10e6); // rests: a YES ask at 55
+        _place(T4, id, BUY_YES, 55, 4e6); // takes 4 from T3
+        _place(T5, id, BUY_YES, 55, 2e6); // takes 2 more
+        // A partial sell of T1's 2 NO: $0.40, and not a full exit.
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_NO, 40, 1e6);
+        // T1's whole 2 NO at 40c ($0.80), IOC: it fills against T3's resting
+        // NO bid at T3's 45c (NORMAL_NO).
+        uint256 b1 = _bal(T1);
+        uint64 o = _ioc(T1, id, SELL_NO, 40, 2e6);
+        assertEq(_bal(T1) - b1, 900_000);
+        assertEq(book.orderOf(id, o).rem, 0, "nothing of it rests");
+        // T2's whole 2 NO at 48c ($0.96), GTC: nothing crosses, so it rests.
+        o = _place(T2, id, SELL_NO, 48, 2e6);
+        assertEq(book.orderOf(id, o).rem, 2e6, "a full exit rests like any order");
+        (SigmaThesisMarkets.Position memory p2,) = _pos(id, T2);
+        assertEq(p2.no, 0, "its shares are in the book, not free");
+        // T4's whole 4 YES at 20c ($0.80), IOC: it fills T2's resting sell
+        // (MERGE at 52) and then the seed (NORMAL_YES at 50).
+        uint256 b4 = _bal(T4);
+        _ioc(T4, id, SELL_YES, 20, 4e6);
+        assertEq(_bal(T4) - b4, 1_040_000 + 1e6);
+        (, uint256 cred2) = _pos(id, T2);
+        assertEq(cred2, 960_000, "T2's resting exit filled at its own 48c");
+        // T5's whole 2 YES at 45c ($0.90), GTC, once nothing bids: it rests.
+        _cancel(A, id, 1);
+        o = _place(T5, id, SELL_YES, 45, 2e6);
+        assertEq(book.orderOf(id, o).rem, 2e6);
+        address[] memory who = new address[](6);
+        (who[0], who[1], who[2], who[3], who[4], who[5]) = (A, T1, T2, T3, T4, T5);
+        _checkR11(id, who);
+    }
+
+    /// "Free" excludes shares already resting in the owner's sells: only the
+    /// free part is a full exit, the whole balance is NotEnoughShares. And a
+    /// single lot (0.01 share) is accepted as a full exit at 99c and at 1c.
+    function test_fullExit_onlyTheFreePart_andOneLot() public {
+        uint256 id = _open(A, A, 105e6, 50); // the seed: a YES bid at 50
+        // One lot of YES at 99c ($0.0099).
+        _place(T4, id, BUY_NO, 45, 10e6); // rests: a YES ask at 55
+        _place(T3, id, BUY_YES, 55, 2_010_000); // 2.01 YES from T4 ($1.1055)
+        _place(T3, id, SELL_YES, 60, 2e6); // rests: 0.01 YES stays free
+        uint64 lotYes = _place(T3, id, SELL_YES, 99, 10_000);
+        assertEq(book.orderOf(id, lotYes).rem, 10_000, "one lot rests at 99c");
+        // The free part of a NO balance.
+        _place(T1, id, BUY_NO, 50, 4e6); // 4 NO from the seed
+        _place(T1, id, SELL_NO, 60, 2_500_000); // 2.5 of them rest: 1.5 free
+        _expectPlaceRevert(SigmaThesisBook.NotEnoughShares.selector, T1, id, SELL_NO, 40, 4e6);
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_NO, 40, 1e6);
+        uint256 b1 = _bal(T1);
+        _place(T1, id, SELL_NO, 40, 1_500_000); // $0.60, the whole free part
+        assertEq(_bal(T1) - b1, 675_000, "1.5 NO filled at T4's 45c");
+        (SigmaThesisMarkets.Position memory p1,) = _pos(id, T1);
+        assertEq(p1.no, 0);
+        // One lot of NO at 1c ($0.0001): it fills T4's NO bid at 45c.
+        _place(T2, id, BUY_NO, 50, 2_010_000); // 2.01 NO from the seed
+        _place(T2, id, SELL_NO, 56, 2e6); // rests: 0.01 NO stays free
+        uint256 b2 = _bal(T2);
+        _place(T2, id, SELL_NO, 1, 10_000);
+        assertEq(_bal(T2) - b2, 4_500, "one lot at T4's 45c");
+        address[] memory who = new address[](5);
+        (who[0], who[1], who[2], who[3], who[4]) = (A, T1, T2, T3, T4);
+        _checkR11(id, who);
+    }
+
+    // ── The feed halt (third decision: "Per-feed trading halt") ──────────────
+
+    /// From disableFeed on, every buy on the feed's live market is refused at
+    /// once, whatever it would have done, the author's included. Sells, full
+    /// exits included, still fill against resting bids, cancels work, and the
+    /// crank and every settlement are unchanged.
+    function test_feedHalt_buysStopExitsGoOn() public {
+        uint256 id = _open(A, A, 105e6, 50); // the seed: a YES bid at 50
+        _place(T1, id, BUY_NO, 50, 10e6); // 10 NO from the seed
+        _place(T2, id, BUY_YES, 40, 10e6); // rests at 40
+        _place(T3, id, BUY_NO, 45, 10e6); // rests: a YES ask at 55
+        uint64 t4Bid = _place(T4, id, BUY_YES, 30, 10e6); // rests at 30
+        _halt();
+        // Buys of both kinds, GTC or IOC, even ones that would fill.
+        _expectPlaceRevert(SigmaThesisBook.FeedHalted.selector, T5, id, BUY_YES, 60, 10e6);
+        _expectPlaceRevert(SigmaThesisBook.FeedHalted.selector, T5, id, BUY_NO, 50, 10e6);
+        vm.expectRevert(SigmaThesisBook.FeedHalted.selector);
+        _ioc(T5, id, BUY_YES, 60, 10e6);
+        _expectPlaceRevert(SigmaThesisBook.FeedHalted.selector, A, id, BUY_NO, 40, 10e6);
+        // A sell fills against a resting bid: T1 sells 4 NO to T3 at 45c.
+        uint256 b1 = _bal(T1);
+        _place(T1, id, SELL_NO, 45, 4e6);
+        assertEq(_bal(T1) - b1, 1_800_000);
+        // A full exit under $1: T1's last 6 NO at 10c ($0.60) fills T3 at 45c.
+        _place(T1, id, SELL_NO, 10, 6e6);
+        assertEq(_bal(T1) - b1, 1_800_000 + 2_700_000);
+        // Cancels work: the seed's owner takes it back, then sells its 10 YES
+        // to T2's resting bid; T4 takes its bid back.
+        _cancel(A, id, 1);
+        uint256 bA = _bal(A);
+        _place(A, id, SELL_YES, 40, 10e6);
+        assertEq(_bal(A) - bA, 4e6);
+        uint256 b4 = _bal(T4);
+        _cancel(T4, id, t4Bid);
+        assertEq(_bal(T4) - b4, 3_150_000);
+        (SigmaThesisMarkets.Position memory p2,) = _pos(id, T2);
+        (SigmaThesisMarkets.Position memory p3,) = _pos(id, T3);
+        assertEq(p2.yes, 10e6, "the resting YES bid filled during the halt");
+        assertEq(p3.no, 10e6, "the resting NO bid filled during the halt");
+        // After the close, check 1 comes first; the crank runs as ever.
+        _warpTo(CLOSE);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.TradingClosed.selector, id));
+        _place(T5, id, BUY_YES, 50, 10e6);
+        esc.closeOrders(id, 1_000);
+        // Every settlement is unchanged.
+        uint256 snap = vm.snapshotState();
+        _settleYes(id);
+        assertEq(esc.claimFor(id, T2), 10e6);
+        assertEq(_held(id), 0);
+        vm.revertToState(snap);
+        _settleNo(id);
+        assertEq(esc.claimFor(id, T3), 10e6);
+        assertEq(_held(id), 0);
+        vm.revertToState(snap);
+        _void(id);
+        assertTrue(esc.poolOf(id).anyTransfer, "sales happened: 50/50");
+        assertEq(esc.refundFor(id, T2), 5e6);
+        assertEq(esc.refundFor(id, T3), 5e6);
+        assertEq(_held(id), 0);
+    }
+
+    /// The halt takes effect at once and lasts until setFeed, through the
+    /// timelock, enables the feed again; meanwhile no new market opens on it.
+    function test_feedHalt_liftedOnlyBySetFeed() public {
+        uint64 t2 = uint64(MONDAY + 7 days + 16 hours);
+        vm.prank(A);
+        uint256 id = esc.createMarket(address(feed), true, ABOVE, t2 - 1 hours, t2, 0, A, 105e6, 50);
+        _halt();
+        _expectPlaceRevert(SigmaThesisBook.FeedHalted.selector, T1, id, BUY_NO, 50, 10e6);
+        vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.FeedNotEnabled.selector, address(feed)));
+        vm.prank(A);
+        esc.createMarket(address(feed), true, ABOVE, t2 - 1 hours, t2, 0, A, 105e6, 50);
+        bytes memory data = abi.encodeCall(esc.setFeed, (address(feed), 8, 86_400));
+        vm.prank(AUTHORITY);
+        esc.scheduleAdmin(data);
+        _warpTo(_now() + 48 hours - 1);
+        _expectPlaceRevert(SigmaThesisBook.FeedHalted.selector, T1, id, BUY_NO, 50, 10e6);
+        _warpTo(_now() + 1);
+        vm.prank(AUTHORITY);
+        esc.executeAdmin(data);
+        _place(T1, id, BUY_NO, 50, 10e6);
+        (SigmaThesisMarkets.Position memory p1,) = _pos(id, T1);
+        assertEq(p1.no, 10e6, "buys resume once the feed is enabled again");
+    }
+
+    // ── R12: the rate limit (third decision) ────────────────────────────────
+
+    /// A fixed window per key and market: rate_max counted actions, then
+    /// RateLimited for a placement and for a cancel, until exactly w +
+    /// rate_window (not a second before). Every accepted outcome counts, an
+    /// IOC that fills nothing included, and a cancel counts.
+    function test_r12_fixedWindow() public {
+        (esc, book) = _deployRate(3, 60);
+        uint256 id = _open(A, A, 105e6, 50);
+        assertEq(book.bookOf(id).rateMax, 3, "copied onto the market at creation");
+        assertEq(book.bookOf(id).rateWindow, 60);
+        uint256 w = _now();
+        uint64 o1 = _place(T1, id, BUY_YES, 40, 10e6);
+        _place(T1, id, BUY_YES, 41, 10e6);
+        _ioc(T1, id, BUY_YES, 45, 10e6); // crosses nothing: accepted, counted
+        (uint64 start, uint32 c) = _rate(id, T1);
+        assertEq(start, w);
+        assertEq(c, 3);
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, id, BUY_YES, 42, 10e6);
+        vm.expectRevert(SigmaThesisBook.RateLimited.selector);
+        _cancel(T1, id, o1);
+        vm.warp(w + 59);
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, id, BUY_YES, 42, 10e6);
+        vm.expectRevert(SigmaThesisBook.RateLimited.selector);
+        _cancel(T1, id, o1);
+        // Exactly w + rate_window: a new window starts at this action.
+        vm.warp(w + 60);
+        _cancel(T1, id, o1);
+        (start, c) = _rate(id, T1);
+        assertEq(start, w + 60);
+        assertEq(c, 1);
+        // Another key's window is its own.
+        _place(T2, id, BUY_YES, 39, 10e6);
+        (start, c) = _rate(id, T2);
+        assertEq(start, w + 60);
+        assertEq(c, 1);
+        // Fixed, not sliding: two more by w + 119, then a fresh window at
+        // w + 120, so up to 2 x rate_max across the window's end.
+        _place(T1, id, BUY_YES, 42, 10e6);
+        vm.warp(w + 119);
+        _place(T1, id, BUY_YES, 43, 10e6);
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, id, BUY_YES, 44, 10e6);
+        vm.warp(w + 120);
+        _place(T1, id, BUY_YES, 44, 10e6);
+        _place(T1, id, BUY_YES, 45, 10e6);
+        _place(T1, id, BUY_YES, 46, 10e6);
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, id, BUY_YES, 47, 10e6);
+        (start, c) = _rate(id, T1);
+        assertEq(start, w + 120);
+        assertEq(c, 3);
+    }
+
+    /// Never counted: a refused instruction (SelfTrade included), the seed,
+    /// the crank, a withdrawal, cancelMarket, a refund. Every key is limited
+    /// alike, the author's and the creator's included.
+    function test_r12_whatIsNeverCounted() public {
+        (esc, book) = _deployRate(2, 60);
+        uint256 id = _open(A, A, 105e6, 50);
+        (, uint32 c) = _rate(id, A);
+        assertEq(c, 0, "the seed is not an action");
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, BUY_YES, 1, 10e6);
+        _expectPlaceRevert(SigmaThesisBook.NotEnoughShares.selector, T1, id, SELL_YES, 50, 10e6);
+        vm.expectRevert(SigmaThesisBook.NotResting.selector);
+        _cancel(T1, id, 99);
+        vm.expectRevert(SigmaThesisBook.NotOrderOwner.selector);
+        _cancel(T1, id, 1);
+        _place(T1, id, BUY_NO, 40, 10e6); // rests: a YES ask at 60
+        _expectPlaceRevert(SigmaThesisBook.SelfTrade.selector, T1, id, BUY_YES, 60, 10e6);
+        (, c) = _rate(id, T1);
+        assertEq(c, 1, "only the accepted placement");
+        // The author, who created, is limited like anyone.
+        _place(A, id, BUY_NO, 45, 10e6);
+        _cancel(A, id, 1);
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, A, id, BUY_NO, 44, 10e6);
+        // The crank and withdrawals are not actions.
+        _warpTo(CLOSE);
+        esc.closeOrders(id, 1_000);
+        esc.withdrawCredit(id, T1);
+        esc.withdrawCredit(id, A);
+        (, c) = _rate(id, T1);
+        assertEq(c, 1);
+        (, c) = _rate(id, A);
+        assertEq(c, 2);
+        // Nor are cancelMarket and its refunds.
+        uint64 t2 = uint64(MONDAY + 7 days + 16 hours);
+        vm.prank(C);
+        uint256 other = esc.createMarket(address(feed), true, ABOVE, t2 - 1 hours, t2, 0, A, 105e6, 50);
+        vm.prank(C);
+        esc.cancelMarket(other);
+        esc.closeOrders(other, 10);
+        esc.refundFor(other, C);
+        (, c) = _rate(other, C);
+        assertEq(c, 0);
+    }
+
+    /// An eviction counts for the evicting order's owner, never for its
+    /// victim (it is not the victim's action), the seed's owner included.
+    function test_r12_evictionCountsForItsOwnerOnly() public {
+        SigmaThesisEscrow.Limits memory l = _limits(2, 8, true);
+        l.rateMax = 5;
+        (esc, book) = _deployL(l);
+        uint256 id = _open(A, A, 105e6, 20); // the seed bids 20
+        _place(T1, id, BUY_YES, 30, 10e6); // the bid side is full
+        _place(T2, id, BUY_YES, 25, 10e6); // evicts the seed
+        assertEq(book.orderOf(id, 1).rem, 0, "the seed was evicted");
+        (, uint32 c) = _rate(id, T2);
+        assertEq(c, 1, "the evicting order counts for its owner");
+        (uint64 s, uint32 cA) = _rate(id, A);
+        assertEq(cA, 0, "the eviction is not its victim's action");
+        assertEq(s, 0);
+        _place(T2, id, BUY_YES, 26, 10e6); // evicts T2's own order at 25
+        (, c) = _rate(id, T2);
+        assertEq(c, 2, "evicting its own order is one action");
+        (, c) = _rate(id, T1);
+        assertEq(c, 1);
+    }
+
+    /// The limit is per market, and each market keeps the one it was created
+    /// with: a new limit applies to new markets only.
+    function test_r12_perMarket_andCopiedAtCreation() public {
+        (esc, book) = _deployRate(1, 60);
+        uint64 t2 = uint64(MONDAY + 7 days + 16 hours);
+        vm.prank(A);
+        uint256 a = esc.createMarket(address(feed), true, ABOVE, t2 - 1 hours, t2, 0, A, 105e6, 50);
+        vm.prank(A);
+        uint256 b = esc.createMarket(address(feed), true, ABOVE, t2 - 1 hours, t2, 0, A, 105e6, 50);
+        _place(T1, a, BUY_YES, 40, 10e6);
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, a, BUY_YES, 41, 10e6);
+        _place(T1, b, BUY_YES, 40, 10e6); // another market, its own window
+        SigmaThesisEscrow.Limits memory l = _limits(64, 8, true);
+        l.rateMax = 5;
+        l.rateWindow = 3_600;
+        bytes memory data = abi.encodeCall(esc.setLimits, (l));
+        vm.prank(AUTHORITY);
+        esc.scheduleAdmin(data);
+        _warpTo(_now() + 48 hours);
+        vm.prank(AUTHORITY);
+        esc.executeAdmin(data);
+        vm.prank(A);
+        uint256 c = esc.createMarket(address(feed), true, ABOVE, t2 - 1 hours, t2, 0, A, 105e6, 50);
+        assertEq(book.bookOf(a).rateMax, 1, "the live market keeps its limit");
+        assertEq(book.bookOf(c).rateMax, 5);
+        assertEq(book.bookOf(c).rateWindow, 3_600);
+        _place(T1, a, BUY_YES, 41, 10e6);
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, a, BUY_YES, 42, 10e6);
+        for (uint8 i; i < 5; ++i) {
+            _place(T1, c, BUY_YES, 30 + i, 10e6);
+        }
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, c, BUY_YES, 36, 10e6);
     }
 
     // ── R4–R6: priority, improvement, caps ──────────────────────────────────
@@ -713,6 +1157,19 @@ contract SigmaThesisMarketsTest is Test {
 
     uint256 private _rng;
 
+    // R12's ghost: every key's window as the spec computes it, kept beside
+    // the book's own and compared after every instruction (R11.7).
+    mapping(address => uint64) private _gStart;
+    mapping(address => uint32) private _gCount;
+    uint16 private _rateMax;
+    uint32 private _rateWindow;
+    bool private _halted;
+    // What the third decision's rules did in the last random market.
+    uint256 private _seenRateLimited;
+    uint256 private _seenFeedHalted;
+    uint256 private _seenDustExits;
+    uint256 private _seenHaltedSells;
+
     function _r(uint256 n) private returns (uint256) {
         _rng ^= _rng << 13;
         _rng ^= _rng >> 7;
@@ -721,8 +1178,12 @@ contract SigmaThesisMarketsTest is Test {
     }
 
     /// Random markets: tiny books, small caps, sells on or off, a creator
-    /// other than the author half the time. Every accepted instruction is
-    /// followed by R11's checks; every refusal must be one of the rule errors.
+    /// other than the author half the time, a small R12 limit while the clock
+    /// moves, and now and then the feed halted for good. Every accepted
+    /// instruction is followed by R11's checks, R11.7 and the ghost's window
+    /// included; every refusal must be one of the rule errors, RateLimited
+    /// exactly when the ghost says the key's count is used up, and every buy
+    /// on a halted feed must be FeedHalted.
     function testFuzz_r11Invariants(uint256 seed, uint8 sideCap, uint8 fillCap, bool sells, uint8 how)
         public
     {
@@ -731,18 +1192,25 @@ contract SigmaThesisMarketsTest is Test {
 
     /// What the property test reaches, over 12 fixed seeds: every outcome
     /// and every way an order ends must occur, sales must happen, and the
-    /// seed must pay its rake, be cancelled by its owner and be evicted.
+    /// seed must pay its rake, be cancelled by its owner and be evicted. The
+    /// third decision's paths must occur too: RateLimited, FeedHalted, sells
+    /// on a halted feed, and full exits under the minimum.
     function test_r11_coverage() public {
         uint256[9] memory outcomes;
         uint256[9] memory ended;
         uint256 fills;
         uint256 transfers;
         uint256[3] memory seedSeen; // the seed: raked fills, cancels, evictions
+        uint256[4] memory third; // RateLimited, FeedHalted, halted sells, dust exits
         for (uint256 seed = 1; seed <= 12; ++seed) {
             uint256 snap = vm.snapshotState();
             vm.recordLogs();
             uint256 id = _randomMarket(seed, uint8(1 + seed % 3), uint8(1 + seed % 2), seed % 3 != 0, uint8(seed));
             if (esc.poolOf(id).anyTransfer) ++transfers;
+            third[0] += _seenRateLimited;
+            third[1] += _seenFeedHalted;
+            third[2] += _seenHaltedSells;
+            third[3] += _seenDustExits;
             address e = address(esc);
             Vm.Log[] memory logs = vm.getRecordedLogs();
             vm.revertToState(snap);
@@ -776,6 +1244,12 @@ contract SigmaThesisMarketsTest is Test {
         assertGt(seedSeen[0], 0, "the seed pays its rake");
         assertGt(seedSeen[1], 0, "the seed's owner cancels it");
         assertGt(seedSeen[2], 0, "the seed is evicted");
+        console2.log("RateLimited %d, FeedHalted %d", third[0], third[1]);
+        console2.log("sells on a halted feed %d, full exits under $1 %d", third[2], third[3]);
+        assertGt(third[0], 0, "R12 refuses");
+        assertGt(third[1], 0, "the halt refuses buys");
+        assertGt(third[2], 0, "sells go on during the halt");
+        assertGt(third[3], 0, "full exits under the minimum are accepted");
     }
 
     function _randomMarket(uint256 seed, uint8 sideCap, uint8 fillCap, bool sells, uint8 how)
@@ -783,61 +1257,64 @@ contract SigmaThesisMarketsTest is Test {
         returns (uint256 id)
     {
         _rng = uint256(keccak256(abi.encode(seed))) | 1;
-        (esc, book) = _deploy(uint16(bound(sideCap, 1, 5)), uint8(bound(fillCap, 1, 4)), sells);
+        SigmaThesisEscrow.Limits memory l = _limits(uint16(bound(sideCap, 1, 5)), uint8(bound(fillCap, 1, 4)), sells);
+        // R12 small enough to bind now and then: 2–5 actions per 1–40 s,
+        // while the clock moves 0–3 s a step (60 steps stay far inside the
+        // trading window).
+        l.rateMax = uint16(2 + _r(4));
+        l.rateWindow = uint32(1 + _r(40));
+        (esc, book) = _deployL(l);
+        _rateMax = l.rateMax;
+        _rateWindow = l.rateWindow;
+        _halted = false;
+        _seenRateLimited = 0;
+        _seenFeedHalted = 0;
+        _seenDustExits = 0;
+        _seenHaltedSells = 0;
         address creator = _r(2) == 0 ? A : C;
         id = _open(creator, A, 100e6 + _r(900) * 1e6, uint8(1 + _r(99)));
-        address[6] memory who = [A, C, T1, T2, T3, T4];
+        address[] memory who = new address[](6);
+        (who[0], who[1], who[2], who[3], who[4], who[5]) = (A, C, T1, T2, T3, T4);
+        for (uint256 i; i < who.length; ++i) {
+            delete _gStart[who[i]];
+            delete _gCount[who[i]];
+        }
         for (uint256 step; step < 60; ++step) {
+            vm.warp(_now() + _r(4));
             address u = who[_r(6)];
             uint256 act = _r(40);
             if (act == 0) {
-                // The creator ends an untraded market at a random moment.
+                // The creator ends an untraded market at a random moment
+                // (never an action under R12).
                 vm.prank(creator);
                 try esc.cancelMarket(id) {} catch {}
             } else if (act == 1) {
                 // The seed is an ordinary order: its owner may cancel it.
-                vm.prank(creator);
-                try esc.cancelOrder(id, 1) {} catch {}
-            } else if (act <= 3) {
-                // Credit can be taken out while the market is open.
+                _tryCancel(id, creator, 1);
+            } else if (act == 2) {
+                // The feed's retirement is announced: halted from here on
+                // (only in a market's second half, so its book has grown).
+                if (!_halted && step >= 30 && _r(2) == 0) {
+                    _halt();
+                    _halted = true;
+                }
+            } else if (act <= 4) {
+                // Credit can be taken out while the market is open (never an
+                // action under R12).
                 try esc.withdrawCredit(id, u) {} catch {}
-            } else if (act <= 8) {
-                uint64 o = uint64(1 + _r(book.bookOf(id).nextId));
-                vm.prank(u);
-                try esc.cancelOrder(id, o) {}
-                catch (bytes memory err) {
-                    bytes4 sel = bytes4(err);
-                    assertTrue(
-                        sel == SigmaThesisBook.NotResting.selector || sel == SigmaThesisBook.NotOrderOwner.selector
-                            || sel == SigmaThesisEscrow.TradingClosed.selector,
-                        "only R8 refusals on a cancel"
-                    );
-                }
+            } else if (act <= 9) {
+                _tryCancel(id, u, uint64(1 + _r(book.bookOf(id).nextId)));
             } else {
-                uint8 kind = uint8(_r(sells ? 4 : 2));
-                uint64 qty = uint64((1 + _r(400)) * 10_000 * (1 + _r(30)));
-                (SigmaThesisMarkets.Position memory p,) = esc.positionOf(id, u);
-                if (kind == SELL_YES && p.yes != 0 && _r(2) == 0) qty = p.yes;
-                if (kind == SELL_NO && p.no != 0 && _r(2) == 0) qty = p.no;
-                vm.prank(u);
-                try esc.placeOrder(id, kind, uint8(1 + _r(99)), qty, _r(5) == 0) {}
-                catch (bytes memory err) {
-                    bytes4 sel = bytes4(err);
-                    assertTrue(
-                        sel == SigmaThesisBook.NotEnoughShares.selector
-                            || sel == SigmaThesisBook.SelfTrade.selector
-                            || sel == SigmaThesisBook.BelowMinimum.selector
-                            || sel == SigmaThesisEscrow.MarketNotOpen.selector,
-                        "only rule refusals"
-                    );
-                }
+                _tryPlace(id, u, sells);
             }
             _checkR11(id, who);
+            _checkGhost(id, who);
         }
         _warpTo(CLOSE);
         // A partial crank first: settlement does not wait for the rest (R9).
         esc.closeOrders(id, _r(3));
         _checkR11(id, who);
+        _checkGhost(id, who);
         bool cancelled = esc.getMarket(id).status == SigmaThesisEscrow.Status.Voided;
         uint256 h = cancelled ? 2 : how % 3;
         if (!cancelled) {
@@ -853,11 +1330,94 @@ contract SigmaThesisMarketsTest is Test {
         for (uint256 i; i < who.length; ++i) {
             try esc.withdrawCredit(id, who[i]) {} catch {}
         }
+        _checkGhost(id, who);
         assertEq(_held(id), 0, "settlement pays out the vault to the unit");
         assertEq(usdc.balanceOf(address(esc)), esc.totalHeld(), "custody");
     }
 
-    function _payAll(uint256 id, address[6] memory who, bool refund) private {
+    /// R12's window for `u` at the current second: (now, 0) for a key with
+    /// no counted action yet or once its window has run out, else its own.
+    function _ghost(address u) private view returns (uint64, uint32) {
+        uint256 t = _now();
+        if (_gCount[u] == 0 || t >= uint256(_gStart[u]) + _rateWindow) return (uint64(t), 0);
+        return (_gStart[u], _gCount[u]);
+    }
+
+    function _tryPlace(uint256 id, address u, bool sells) private {
+        uint8 kind = uint8(_r(sells ? 4 : 2));
+        uint8 price = uint8(1 + _r(99));
+        uint64 qty = uint64((1 + _r(400)) * 10_000 * (1 + _r(30)));
+        (SigmaThesisMarkets.Position memory p,) = esc.positionOf(id, u);
+        if (kind == SELL_YES && p.yes != 0 && _r(2) == 0) qty = p.yes;
+        if (kind == SELL_NO && p.no != 0 && _r(2) == 0) qty = p.no;
+        bool fullExit = kind >= SELL_YES && qty == (kind == SELL_NO ? p.no : p.yes);
+        bool open = esc.getMarket(id).status == SigmaThesisEscrow.Status.Open;
+        (uint64 gs, uint32 gc) = _ghost(u);
+        bool ioc = _r(5) == 0;
+        vm.prank(u);
+        try esc.placeOrder(id, kind, price, qty, ioc) {
+            assertFalse(_halted && kind <= BUY_NO, "no buy is accepted on a halted feed");
+            assertLt(gc, _rateMax, "R12: an accepted placement had a count left");
+            _gStart[u] = gs;
+            _gCount[u] = gc + 1;
+            if (fullExit && uint256(qty) * price / 100 < 1e6) ++_seenDustExits;
+            if (_halted) ++_seenHaltedSells;
+        } catch (bytes memory err) {
+            bytes4 sel = bytes4(err);
+            if (open && _halted && kind <= BUY_NO) {
+                assertEq(sel, SigmaThesisBook.FeedHalted.selector, "every buy on a halted feed is FeedHalted");
+            }
+            if (sel == SigmaThesisBook.RateLimited.selector) {
+                assertGe(gc, _rateMax, "R12: refused only once the count is used up");
+                ++_seenRateLimited;
+            } else if (sel == SigmaThesisBook.FeedHalted.selector) {
+                assertTrue(_halted && kind <= BUY_NO, "FeedHalted only for a buy on a halted feed");
+                ++_seenFeedHalted;
+            } else if (sel == SigmaThesisBook.SelfTrade.selector) {
+                assertLt(gc, _rateMax, "SelfTrade is matching's, after R12 passed");
+            } else if (sel == SigmaThesisBook.BelowMinimum.selector) {
+                assertFalse(fullExit, "R3.6: a full exit has no minimum");
+            } else {
+                assertTrue(
+                    sel == SigmaThesisBook.NotEnoughShares.selector || sel == SigmaThesisEscrow.MarketNotOpen.selector,
+                    "only rule refusals"
+                );
+            }
+        }
+    }
+
+    function _tryCancel(uint256 id, address u, uint64 o) private {
+        (uint64 gs, uint32 gc) = _ghost(u);
+        vm.prank(u);
+        try esc.cancelOrder(id, o) {
+            assertLt(gc, _rateMax, "R12: an accepted cancel had a count left");
+            _gStart[u] = gs;
+            _gCount[u] = gc + 1;
+        } catch (bytes memory err) {
+            bytes4 sel = bytes4(err);
+            if (sel == SigmaThesisBook.RateLimited.selector) {
+                assertGe(gc, _rateMax, "R12: a cancel refused only once the count is used up");
+                ++_seenRateLimited;
+            } else {
+                assertTrue(
+                    sel == SigmaThesisBook.NotResting.selector || sel == SigmaThesisBook.NotOrderOwner.selector
+                        || sel == SigmaThesisEscrow.TradingClosed.selector,
+                    "only R8 refusals on a cancel"
+                );
+            }
+        }
+    }
+
+    /// The book's stored window for every key is the ghost's.
+    function _checkGhost(uint256 id, address[] memory who) private view {
+        for (uint256 i; i < who.length; ++i) {
+            (uint64 s, uint32 c) = book.rateOf(id, who[i]);
+            assertEq(s, _gStart[who[i]], "R12: the window's start");
+            assertEq(c, _gCount[who[i]], "R12: the window's count");
+        }
+    }
+
+    function _payAll(uint256 id, address[] memory who, bool refund) private {
         for (uint256 i; i < who.length; ++i) {
             if (refund) {
                 try esc.refundFor(id, who[i]) {} catch {}
@@ -867,13 +1427,13 @@ contract SigmaThesisMarketsTest is Test {
         }
     }
 
-    function _checkR11(uint256 id, address[6] memory who) private view {
+    /// R11 over the keys in `who` (every key that ever traded in `id`).
+    function _checkR11(uint256 id, address[] memory who) private view {
         SigmaThesisMarkets.Pool memory pl = esc.poolOf(id);
         uint256 yes;
         uint256 no;
         uint256 credits;
         for (uint256 i; i < who.length; ++i) {
-            if (i == 1 && who[0] == who[1]) continue;
             (SigmaThesisMarkets.Position memory p, uint256 c) = esc.positionOf(id, who[i]);
             yes += p.yes;
             no += p.no;
@@ -905,6 +1465,10 @@ contract SigmaThesisMarketsTest is Test {
         SigmaThesisBook.Book memory b = book.bookOf(id);
         assertLe(b.bids, b.sideCap, "R11.5");
         assertLe(b.asks, b.sideCap, "R11.5");
+        for (uint256 i; i < who.length; ++i) {
+            (, uint32 c) = book.rateOf(id, who[i]);
+            assertLe(c, b.rateMax, "R11.7: no key's count in its window exceeds rate_max");
+        }
     }
 
     function _rkT(uint256 v) private pure returns (uint256) {

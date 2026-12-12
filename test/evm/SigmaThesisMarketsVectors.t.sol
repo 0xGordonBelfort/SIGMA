@@ -211,7 +211,10 @@ contract SigmaThesisMarketsVectorsTest is Test {
             minTrade: uint128(_u(sc.minTrade)),
             sideCap: uint16(_u(sc.sideCap)),
             fillCap: uint8(_u(sc.fillCap)),
-            sells: sc.sells
+            sells: sc.sells,
+            // R12 at its widest: this file's scenarios predate it.
+            rateMax: 1_000,
+            rateWindow: 60
         });
         esc = new SigmaThesisMarkets(AUTHORITY, OVERRIDE, TREASURY, address(usdc), address(uptime), l, fs);
         book = esc.book();

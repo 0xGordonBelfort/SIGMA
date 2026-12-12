@@ -46,9 +46,11 @@ import {SigmaTradingHours} from "./SigmaTradingHours.sol";
 ///     payee can block a resolve or a void). A void collects it too: "no
 ///     matter which void path fires, Sigma's five percent rake is always
 ///     collected first" (founder, 2026-12-11, THESIS-BOOK-SPEC.md R10);
-///   · admin: pause (new markets and new trades only), the feed allowlist and
-///     the limits (new markets only), the 48-hour house timelock, the
-///     two-step authority and override-key transfers;
+///   · admin: pause (new markets and new trades only), the feed allowlist
+///     (disableFeed also halts the feed's live markets' buys at once,
+///     THESIS-BOOK-SPEC.md "The feed halt") and the limits (new markets
+///     only), the 48-hour house timelock, the two-step authority and
+///     override-key transfers;
 ///   · all of its state: every variable is private, so the pool module, which
 ///     inherits this contract, reads a market only as a memory copy and can
 ///     write no term, status, custody figure, fee credit or key.
@@ -158,6 +160,12 @@ abstract contract SigmaThesisEscrow {
     /// accept the same configs (THESIS-BOOK-SPEC.md, "Config").
     uint16 internal constant MAX_SIDE_CAP = 64;
     uint8 internal constant MAX_FILL_CAP = 32;
+    /// The $1 floor under minTrade, on both chains, so no market runs with a
+    /// dust minimum ("enforce a sane minimum order size", 2026-12-11).
+    uint128 internal constant MIN_TRADE_FLOOR = 1_000_000;
+    /// R12's bounds: rateMax 1–1,000 counted actions, rateWindow 1–3,600 s.
+    uint16 internal constant MAX_RATE_MAX = 1_000;
+    uint32 internal constant MAX_RATE_WINDOW = 3_600;
     /// The settlement rule's constants, re-exported from the library (one source).
     uint256 public constant EVIDENCE_WINDOW = SigmaChainlinkRound.EVIDENCE_WINDOW;
     uint256 public constant SEQUENCER_GRACE = SigmaChainlinkRound.SEQUENCER_GRACE;
@@ -208,7 +216,8 @@ abstract contract SigmaThesisEscrow {
         /// buys.
         uint128 minSeed;
         uint128 maxSeed;
-        /// The smallest trade, snapshotted per market for the pool to enforce.
+        /// The smallest trade, snapshotted per market for the pool to enforce:
+        /// at least MIN_TRADE_FLOOR ($1). A full exit is exempt (R3.6).
         uint128 minTrade;
         /// The order book's limits (THESIS-BOOK-SPEC.md "Config"), copied onto
         /// each market by the module at creation: resting orders per book side,
@@ -217,6 +226,11 @@ abstract contract SigmaThesisEscrow {
         uint16 sideCap;
         uint8 fillCap;
         bool sells;
+        /// R12, also copied at creation: each key may make at most `rateMax`
+        /// placements and cancels per market in a fixed window of
+        /// `rateWindow` seconds (30 per 60 s by default).
+        uint16 rateMax;
+        uint32 rateWindow;
     }
 
     /// An allowlisted feed proxy. Read by createMarket only.
@@ -756,8 +770,12 @@ abstract contract SigmaThesisEscrow {
         emit PausedSet(paused_);
     }
 
-    /// @notice Stop new markets on `feed` (a Chainlink deprecation notice, say).
-    ///         Live markets on it are untouched. Re-enabling is setFeed.
+    /// @notice Halt `feed` at once (a Chainlink retirement notice, say;
+    ///         THESIS-BOOK-SPEC.md "The feed halt"): no new markets on it, and
+    ///         no new buys on its live markets (the module refuses them with
+    ///         FeedHalted). Sells, cancels, resting orders, the crank,
+    ///         resolution, claims and refunds go on, so holders can exit on the
+    ///         book before the close. Re-enabling is setFeed, timelocked.
     function disableFeed(address feed) external onlyAuthority {
         if (!_feeds[feed].enabled) revert FeedNotEnabled(feed);
         _feeds[feed].enabled = false;
@@ -882,6 +900,9 @@ abstract contract SigmaThesisEscrow {
     //     `_tradableMarket(id)` for its terms (`minTrade`, which the pool
     //     enforces), pulls only through `_pullStake`, and charges any
     //     per-trade rake only through `_accrueRake`.
+    //   · A buy on a market whose feed is halted (`_feedHalted(feed)`, set at
+    //     once by disableFeed) is refused; sells, cancels and the rest go on
+    //     (THESIS-BOOK-SPEC.md "The feed halt").
     //   · It moves no USDC out itself (no transfer, safeTransfer or
     //     SigmaQuoteTransfer.push): claims, refunds and fee withdrawals are
     //     this contract's, and they are never paused. Money it owes outside
@@ -941,6 +962,13 @@ abstract contract SigmaThesisEscrow {
     ///      exist). Read-only by construction.
     function _market(uint256 id) internal view returns (Market memory) {
         return _markets[id];
+    }
+
+    /// @dev True while `feed` is disabled: its live markets take no new buys
+    ///      ("The feed halt"). It takes effect at once with disableFeed and
+    ///      ends only when setFeed, through the timelock, enables it again.
+    function _feedHalted(address feed) internal view returns (bool) {
+        return !_feeds[feed].enabled;
     }
 
     /// @dev Pull exactly `amount` USDC from `from` into market `id`, inside
@@ -1156,9 +1184,11 @@ abstract contract SigmaThesisEscrow {
         }
         if (l.minDistanceBps > MAX_DISTANCE_BPS) revert InvalidLimits();
         if (l.minSeed == 0 || (l.maxSeed != 0 && l.maxSeed < l.minSeed)) revert InvalidLimits();
-        if (l.minTrade == 0) revert InvalidLimits();
+        if (l.minTrade < MIN_TRADE_FLOOR) revert InvalidLimits();
         if (l.sideCap == 0 || l.sideCap > MAX_SIDE_CAP) revert InvalidLimits();
         if (l.fillCap == 0 || l.fillCap > MAX_FILL_CAP) revert InvalidLimits();
+        if (l.rateMax == 0 || l.rateMax > MAX_RATE_MAX) revert InvalidLimits();
+        if (l.rateWindow == 0 || l.rateWindow > MAX_RATE_WINDOW) revert InvalidLimits();
     }
 
     function _payFromMarket(uint256 id, Market storage m, address to, uint256 amount) private {
