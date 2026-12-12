@@ -45,6 +45,12 @@ pub const FEED: [u8; 32] = [7; 32];
 /// As tests/thesis-book.test.ts sets for place_order.
 pub const CU_LIMIT: u32 = 1_400_000;
 pub const PACKET: usize = 1232;
+/// Solana's log limit per transaction. A validator drops a log message once
+/// it would take the transaction's log to this many bytes or more (the
+/// runtime's LogCollector: `bytes_written >= limit`), so a transaction whose
+/// lines total LOG_LIMIT or more loses its last events (THESIS-BOOK-SPEC.md,
+/// "Solana prediction-escrow" item 5). LiteSVM runs here with no limit, so
+/// every line is kept and measured, and any such transaction fails the run.
 pub const LOG_LIMIT: usize = 10_000;
 pub const LOT: u64 = 10_000;
 /// The file's close step: the crank in batches of this many orders.
@@ -259,6 +265,13 @@ pub struct HarnessOnly {
     pub paid_before_crank: u128,
     pub paid_after_crank: u128,
     pub crank_calls: u64,
+    /// Second round (Solana item 9): positions R10 owes nothing at settlement
+    /// (losing shares, or none, and no credit) closed before any claim; those
+    /// refused BookNotEmpty because their owner still rests an order; and the
+    /// claims then refused because the position had closed.
+    pub owed_nothing_closed: u64,
+    pub owed_nothing_resting: u64,
+    pub owed_nothing_claims_refused: u64,
 }
 
 #[derive(Default)]
@@ -567,7 +580,7 @@ impl<'e, 'a> Scen<'e, 'a> {
         if size > PACKET {
             stats.over_packet.push(format!("{}: {op}: {size} bytes", self.name));
         }
-        if lb > LOG_LIMIT {
+        if lb >= LOG_LIMIT {
             stats.over_log.push(format!("{}: {op}: {lb} log bytes", self.name));
         }
         Sent { res, keys }
@@ -1046,6 +1059,30 @@ impl<'e, 'a> Scen<'e, 'a> {
     }
 
     /* ── instructions the settlement checks share ── */
+
+    /// place_order by `k`: kind by name (BUY_YES …), price in cents, qty in
+    /// share units, IOC or GTC; `rem` the makers' and any victim's positions.
+    pub fn ix_place(&self, k: &str, kind: &str, price: u64, qty: u64, ioc: bool, rem: Vec<AccountMeta>) -> Instruction {
+        let args = [json!(kind_variant(kind)), json!(price), json!(qty.to_string()), json!(if ioc { "Ioc" } else { "Gtc" })];
+        self.env.idl.ix(
+            "place_order",
+            &[
+                ("config", self.config),
+                ("market", self.market),
+                ("book", self.book),
+                ("vault", self.vault),
+                ("position", self.pos[k]),
+                ("owner", self.pubk[k]),
+                ("payer", self.env.backend.pubkey()),
+                ("owner_token", self.token[k]),
+                ("token_program", self.env.token_program),
+                ("system_program", addr(SYSTEM_PROGRAM)),
+                ("feed", self.env.feed()),
+            ],
+            &args,
+            rem,
+        )
+    }
 
     pub fn ix_claim(&self, k: &str) -> Instruction {
         self.env.idl.ix(

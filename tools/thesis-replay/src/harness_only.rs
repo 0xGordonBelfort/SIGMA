@@ -8,9 +8,14 @@
 //!    a position's and the market's closes (NotResolved) are all refused;
 //! 2. settle (resolve, or the override's void; a cancelled market already is);
 //! 3. a stray transfer into the vault, owed to nobody;
-//! 4. a position that holds something cannot close (PositionNotEmpty);
+//! 4. every position that holds something (second round, Solana item 9): one
+//!    R10 still owes anything cannot close (PositionNotEmpty); one owed
+//!    nothing (losing shares, or shares sold away, and no credit) closes now,
+//!    with no claim and no transfer, unless its owner still rests an order
+//!    (BookNotEmpty: the crank will give it back);
 //! 5. the first claim, by every key: R10 on what the file's state before the
-//!    close says it holds free (a key with no position: AccountNotInitialized);
+//!    close says it holds free (a key with no position: AccountNotInitialized;
+//!    a position closed at 4: AccountNotInitialized too, and it was owed 0);
 //! 6. with orders still resting, the book, their owners' positions and the
 //!    market cannot close (BookNotEmpty, BookNotEmpty, BookOpen); every other
 //!    position closes now;
@@ -27,7 +32,7 @@
 
 use crate::chain::*;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The crank as close_orders(2).
 const CRANK_PAIR: usize = 2;
@@ -132,10 +137,26 @@ impl<'e, 'a> Scen<'e, 'a> {
         }
         c.eq(&format!("{tag}.vault_at_settlement"), total as u128 + STRAY as u128, self.token_amount(ch, &self.vault).unwrap_or(0) as u128);
 
-        // 4. A position that holds something cannot close yet.
+        // 4. A position R10 owes anything cannot close yet; one owed nothing
+        // closes now, with no claim, unless its owner still rests an order.
+        let mut closed_unclaimed: BTreeSet<String> = BTreeSet::new();
         for k in &self.keys {
-            if ch.has_pos.contains(k) && rows[k].iter().any(|x| *x > 0) {
-                self.refused(ch, &mut rep.stats, c, &format!("{tag}.close_position[{k}].before_claim"), "close_thesis_position(refused)", vec![self.ix_close_position(k)], &[], "PositionNotEmpty");
+            if !ch.has_pos.contains(k) || rows[k].iter().all(|x| *x == 0) {
+                continue;
+            }
+            let [yes, no, paid_value, _rake, credit] = rows[k];
+            let field = format!("{tag}.close_position[{k}].before_claim");
+            if r10(&ending, &rule, yes, no, paid_value, credit) > 0 {
+                self.refused(ch, &mut rep.stats, c, &field, "close_thesis_position(refused)", vec![self.ix_close_position(k)], &[], "PositionNotEmpty");
+            } else if back.contains_key(k) {
+                self.refused(ch, &mut rep.stats, c, &field, "close_thesis_position(refused)", vec![self.ix_close_position(k)], &[], "BookNotEmpty");
+                rep.harness_only.owed_nothing_resting += 1;
+            } else {
+                let vault = self.token_amount(ch, &self.vault);
+                self.close_position(ch, &mut rep.stats, c, &format!("{field}.owed_nothing"), k);
+                c.eq(&format!("{field}.owed_nothing.vault"), vault.unwrap_or(u64::MAX), self.token_amount(ch, &self.vault).unwrap_or(u64::MAX));
+                rep.harness_only.owed_nothing_closed += 1;
+                closed_unclaimed.insert(k.clone());
             }
         }
 
@@ -145,6 +166,14 @@ impl<'e, 'a> Scen<'e, 'a> {
         for k in &self.keys {
             let [yes, no, paid_value, _rake, credit] = rows[k];
             let want = r10(&ending, &rule, yes, no, paid_value, credit);
+            if closed_unclaimed.contains(k) {
+                // Closed at 4, owed nothing: no claim can reach it now.
+                let field = format!("{tag}.claim_before_crank[{k}].closed");
+                self.refused(ch, &mut rep.stats, c, &field, "claim_thesis(closed)", vec![self.ix_claim(k)], &[], "AccountNotInitialized");
+                rep.harness_only.owed_nothing_claims_refused += 1;
+                claimed.insert(k.clone(), 0);
+                continue;
+            }
             let had = ch.has_pos.contains(k);
             let got = self.claim(ch, rep, c, &format!("{tag}.claim_before_crank[{k}]"), k, pay_kind, want);
             if had {

@@ -153,16 +153,22 @@ impl<'e, 'a> Scen<'e, 'a> {
         moved
     }
 
-    /// close_thesis_position, accepted: the position's rent back to its payer.
+    /// close_thesis_position, accepted: the position's rent back to its payer,
+    /// no USDC moved (it pays nobody: a position owed anything is claimed
+    /// first), and the market's open_positions down by exactly one.
     pub fn close_position(&self, ch: &mut Chain, stats: &mut Stats, c: &mut Cmp, field: &str, k: &str) {
         let bk = self.env.backend.pubkey();
         let pa = self.pos[k];
         let rent = Self::lamports_of(ch, &pa);
         let b0 = Self::lamports_of(ch, &bk);
+        let open = |ch: &Chain| self.market_v(ch).map(|m| u(&m["open_positions"]) as i128).unwrap_or(-1);
+        let open0 = open(ch);
         if let Some(sn) = self.accepted(ch, stats, c, field, "close_thesis_position", vec![self.ix_close_position(k)], &[]) {
             let fee = sn.res.as_ref().map(|m| m.fee).unwrap_or(0);
             c.eq(&format!("{field}.rent_back"), rent as i128 - fee as i128, Self::lamports_of(ch, &bk) as i128 - b0 as i128);
             c.eq(&format!("{field}.gone"), "gone", Self::gone(ch, &pa));
+            c.eq(&format!("{field}.transfers"), 0, self.transfers(&sn).len());
+            c.eq(&format!("{field}.open_positions"), open0 - 1, open(ch));
             ch.has_pos.remove(k);
         }
     }
