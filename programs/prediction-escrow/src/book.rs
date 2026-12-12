@@ -1130,16 +1130,18 @@ pub fn void(m: &mut Market) -> Result<(), BookError> {
 
 /// R10: what a settled market pays a key now. The caller empties the position
 /// once paid; anything the crank gives back later is paid by a second call.
-/// - Resolved: a unit per winning share, plus credit. The legs go to their payees.
-/// - Voided, no share ever changed hands: credit, plus exactly what its fills cost.
-/// - Voided after a transfer: credit, 50¢ a share, and the rake back.
+/// The legs go to their payees on every ending, a void's included: the rake is
+/// always collected (third decision), so no payout returns any of it.
+/// - Resolved: a unit per winning share, plus credit.
+/// - Voided, no share ever changed hands: credit, plus its fills' value (paid_value).
+/// - Voided after a transfer: credit, plus 50¢ a share.
 pub fn payout(m: &Market, p: &Position) -> Result<u64, BookError> {
     let base = match m.status {
         Status::Open => return Err(NotSettled),
         Status::ResolvedYes => p.yes,
         Status::ResolvedNo => p.no,
-        Status::Voided if !m.any_transfer => p.paid_value.checked_add(p.rake_paid).ok_or(Overflow)?,
-        Status::Voided => (p.yes.checked_add(p.no).ok_or(Overflow)? / 2).checked_add(p.rake_paid).ok_or(Overflow)?,
+        Status::Voided if !m.any_transfer => p.paid_value,
+        Status::Voided => p.yes.checked_add(p.no).ok_or(Overflow)? / 2,
     };
     base.checked_add(p.credit).ok_or(Overflow)
 }
@@ -1253,7 +1255,7 @@ pub(crate) mod testkit {
         /// For a void: "refund" (no share changed hands) or "half".
         pub rule: &'static str,
         pub payouts: Vec<u64>,
-        /// The legs paid to their payees (a resolution), or zero (a void).
+        /// The legs paid to their payees, on every ending (R10).
         pub legs: Legs,
         pub total: u64,
     }
@@ -1351,7 +1353,7 @@ pub(crate) mod testkit {
                 Ending::Void => void(&mut m)?,
             }
             let payouts = self.pos.iter().map(|p| payout(&m, p)).collect::<Result<Vec<u64>, BookError>>()?;
-            let legs = if ending == Ending::Void { Legs::default() } else { m.legs };
+            let legs = m.legs;
             let total = payouts.iter().sum::<u64>() + legs.total().ok_or(Overflow)?;
             let rule = match ending {
                 Ending::Void if m.any_transfer => "half",
@@ -1577,15 +1579,18 @@ mod tests {
         let nets = |e| {
             let st = s.settle(e).unwrap();
             assert_eq!(st.total, s.vault);
-            let mut out: Vec<i64> = (0..6).map(|k| st.payouts[k] as i64 - s.money_in[k] as i64).collect();
+            let mut out: Vec<i64> = (0..6).map(|k| (st.payouts[k] + s.money_out[k]) as i64 - s.money_in[k] as i64).collect();
             out[0] += st.legs.author as i64;
             out
         };
         let usd = |v: &[i64]| v.iter().map(|x| *x as f64 / USD as f64).collect::<Vec<f64>>();
         assert_eq!(usd(&nets(Ending::Yes)), vec![123.0, 169.0, -294.0, 185.0, -351.75, 126.75]);
         assert_eq!(usd(&nets(Ending::No)), vec![-77.0, -231.0, 306.0, -315.0, 448.25, -173.25]);
-        assert_eq!(usd(&nets(Ending::Void)), vec![0.0; 6]);
-        assert_eq!(s.settle(Ending::Void).unwrap().rule, "refund");
+        // The void refunds what each key's fills cost and keeps the rake: the
+        // author's $28 of legs less its $5, and Sigma collects its $42.
+        assert_eq!(usd(&nets(Ending::Void)), vec![23.0, -11.0, -14.0, -15.0, -16.75, -8.25]);
+        let void = s.settle(Ending::Void).unwrap();
+        assert_eq!((void.rule, void.legs), ("refund", Legs { sigma: 42 * USD, author: 28 * USD, creator: 0 }));
     }
 
     #[test]
@@ -1603,15 +1608,17 @@ mod tests {
         let nets = |e| {
             let st = s.settle(e).unwrap();
             assert_eq!(st.total, s.vault);
-            let mut out: Vec<i64> = (0..7).map(|k| st.payouts[k] as i64 - s.money_in[k] as i64).collect();
+            let mut out: Vec<i64> = (0..7).map(|k| (st.payouts[k] + s.money_out[k]) as i64 - s.money_in[k] as i64).collect();
             out[0] += st.legs.author as i64;
             out.iter().map(|x| *x as f64 / USD as f64).collect::<Vec<f64>>()
         };
         let (yes, no, void) = (nets(Ending::Yes), nets(Ending::No), nets(Ending::Void));
         assert_eq!((yes[6], yes[1], yes[0]), (43.30, 123.0, 124.08));
         assert_eq!((no[6], no[1], no[0]), (-56.70, -177.0, -75.92));
-        assert_eq!(void, vec![0.0, -16.0, 20.0, -50.0, 65.0, -15.0, -4.0]);
-        assert_eq!(s.settle(Ending::Void).unwrap().rule, "half");
+        // 50¢ a share, and the rake stays collected.
+        assert_eq!(void, vec![24.08, -27.0, 6.0, -65.0, 48.25, -23.25, -6.70]);
+        let void = s.settle(Ending::Void).unwrap();
+        assert_eq!((void.rule, void.legs), ("half", Legs { sigma: cents(4_362), author: cents(2_908), creator: 0 }));
     }
 
     #[test]

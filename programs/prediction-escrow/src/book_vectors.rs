@@ -573,7 +573,7 @@ impl<'t> Scenario<'t> {
                 assert!(self.sim.m.status == Status::Voided);
                 continue;
             };
-            assert_eq!(st.total, self.sim.vault, "{}: R11.7", self.name);
+            assert_eq!(st.total, self.sim.vault, "{}: R11.6", self.name);
             if ending == Ending::Void {
                 self.tally.voids[(st.rule == "half") as usize] += 1;
             }
@@ -617,11 +617,30 @@ use Tif::{Gtc, Ioc};
 
 const WORKED: [&str; 7] = ["author", "t1", "t2", "t3", "t4", "t5", "t6"];
 
+/// Each key's net over the market for one ending, as the spec's tables count
+/// it: what the ending pays the key, plus everything paid to it before, less
+/// everything pulled from it; the author's and the creator's legs are theirs.
+/// Sigma's leg comes last, so the whole list sums to zero.
+fn nets(sim: &Sim, ending: Ending) -> Vec<i64> {
+    let st = sim.settle(ending).unwrap();
+    let mut out: Vec<i64> = (0..sim.pos.len()).map(|k| (st.payouts[k] + sim.money_out[k]) as i64 - sim.money_in[k] as i64).collect();
+    out[ix(&sim.m.author)] += st.legs.author as i64;
+    out[ix(&sim.m.creator)] += st.legs.creator as i64;
+    out.push(st.legs.sigma as i64);
+    assert_eq!(out.iter().sum::<i64>(), 0, "the nets of {:?} sum to zero", ending);
+    out
+}
+
+/// Cents to USDC units.
+fn cents<const N: usize>(c: [i64; N]) -> [i64; N] {
+    c.map(|c| c * 10_000)
+}
+
 fn worked_example(t: &mut Tally, sells: bool) -> J {
     let (name, about) = if sells {
-        ("worked_example_sells", "The spec's worked example, continued with sells: after T5, T1 lists 100 YES at 54¢ and T6 takes them (NORMAL_YES). A share changed hands, so a void pays 50¢ a share plus the rake back.")
+        ("worked_example_sells", "The spec's worked example, continued with sells: after T5, T1 lists 100 YES at 54¢ and T6 takes them (NORMAL_YES). A share changed hands, so a void pays 50¢ a share; the rake stays collected and the legs are paid, as on a resolution.")
     } else {
-        ("worked_example", "The spec's worked example: the author creates and seeds $1,050 at 50¢, 2,000 shares ($1,000 of value and its $50 fee); T1–T5 as in the table. The seed pays its rake on its fill. No share changes hands, so a void refunds what each key paid.")
+        ("worked_example", "The spec's worked example: the author creates and seeds $1,050 at 50¢, 2,000 shares ($1,000 of value and its $50 fee); T1–T5 as in the table. The seed pays its rake on its fill. No share changes hands, so a void refunds what each key's fills cost, without the rake: the rake stays collected and the legs are paid, as on a resolution.")
     };
     let mut sc = Scenario::new(t, name, about, Cfg::DEFAULT, &WORKED, 0, 1_050 * D, 50);
     sc.ok(1, order(BuyYes, 55, 400, Gtc));
@@ -636,6 +655,18 @@ fn worked_example(t: &mut Tally, sells: bool) -> J {
         assert_eq!(sc.sim.vault, 2_566_200_000, "the sells continuation's vault before the close");
     } else {
         assert_eq!(sc.sim.vault, 2_509_500_000, "the worked example's vault before the close");
+    }
+    sc.op(Op::Close).unwrap();
+    // The spec's printed nets: the author, T1–T5 (and T6), then Sigma.
+    let (yes, no, void) = (nets(&sc.sim, Ending::Yes), nets(&sc.sim, Ending::No), nets(&sc.sim, Ending::Void));
+    if sells {
+        assert_eq!([yes[6], yes[1], yes[0]], cents([4_330, 12_300, 12_408]), "the sells continuation if YES");
+        assert_eq!([no[6], no[1], no[0]], cents([-5_670, -17_700, -7_592]), "the sells continuation if NO");
+        assert_eq!(void[..], cents([2_408, -2_700, 600, -6_500, 4_825, -2_325, -670, 4_362]), "the sells continuation's void");
+    } else {
+        assert_eq!(yes[..], cents([12_300, 16_900, -29_400, 18_500, -35_175, 12_675, 0, 4_200]), "the worked example if YES");
+        assert_eq!(no[..], cents([-7_700, -23_100, 30_600, -31_500, 44_825, -17_325, 0, 4_200]), "the worked example if NO");
+        assert_eq!(void[..], cents([2_300, -1_100, -1_400, -1_500, -1_675, -825, 0, 4_200]), "the worked example's void");
     }
     sc.finish()
 }
@@ -927,7 +958,7 @@ fn generate() -> String {
                         ("step", s("op (create | place | cancel | cancel_market | withdraw | close), key (\"\" for the close), kind, price, qty, tif, amount (create), target (cancel's id); result (ok or the refusal); id (the order's id, 0 if none); fills; pulled (USDC from the key); paid (USDC to the key: a sell taker's proceeds, a cancelled buy's lock, a withdrawal); rested (quantity); lock (the rested buy's); outcome (filled | fill_cap | ioc | rest | book_full, or \"\"); ended (orders that left the book other than by a fill: reason evicted | cancelled | closed, with what they still held); state (after the step)")),
                         ("fill", s("maker_id, maker (key), maker_kind, type (MINT | NORMAL_YES | NORMAL_NO | MERGE), x (the maker's axis price), qty, maker_value, maker_rake, taker_value, taker_rake, maker_left (0: the maker left the book, filled)")),
                         ("state", s("status (open | voided), sets, leg_sigma, leg_author, leg_creator, any_fill, any_transfer, vault, next_id; bids and asks in priority order (best level first, oldest first at a level), each the tuple [x, id, key, kind, price, left, lock]; positions, one tuple per key in `keys` order: [key, yes, no, paid_value, rake_paid, credit, in, out], where yes and no are free shares (a resting sell's are in the book), in is USDC pulled from the key ever and out is USDC paid to it ever (proceeds, cancels, withdrawals)")),
-                        ("settlement", s("after the close: ending (YES | NO | VOID), rule (VOID: refund if no share ever changed hands, else half), payouts per key (credit included), the legs paid (a resolution; 0 on a void, where they come back as rake), total == the vault. A market voided by cancel_market has the VOID ending only.")),
+                        ("settlement", s("after the close: ending (YES | NO | VOID), rule (VOID: refund if no share ever changed hands, else half), payouts per key (credit included; on a void, paid_value under refund or (yes + no) / 2 under half, never any rake), the legs paid to their payees (on every ending: the rake is always collected), total == the vault. A market voided by cancel_market has the VOID ending only (no fill, so its legs are 0).")),
                     ]),
                 ),
                 (
@@ -1091,7 +1122,7 @@ fn edges(t: &mut Tally) -> Vec<J> {
     sc.op(Op::Close).unwrap();
     out.push(sc.finish());
 
-    let mut sc = Scenario::new(t, "ext_max_qty", "MAX_QTY, 10^15 units (a billion shares), at 1¢ and 99¢. T1's YES bid at 1¢ for MAX_QTY rests; T2's NO buy at 99¢ for MAX_QTY fills the seed at x 50 and then T1 at x 1 (MINT). T1 lists all its YES at 99¢ and T3's MAX_QTY bid at 99¢ takes them (NORMAL_YES) and rests the rest. A share changed hands, so the void pays half, at the largest size.", on, &K6, 0, 105 * D, 50);
+    let mut sc = Scenario::new(t, "ext_max_qty", "MAX_QTY, 10^15 units (a billion shares), at 1¢ and 99¢. T1's YES bid at 1¢ for MAX_QTY rests; T2's NO buy at 99¢ for MAX_QTY fills the seed at x 50 and then T1 at x 1 (MINT). T1 lists all its YES at 99¢ and T3's MAX_QTY bid at 99¢ takes them (NORMAL_YES) and rests the rest. A share changed hands, so the void pays half, at the largest size, and no rake back: T2's MAX_QTY NO is paid 5 x 10^14.", on, &K6, 0, 105 * D, 50);
     sc.ok(1, raw(BuyYes, 1, MAX_QTY, Gtc));
     let p = sc.ok(2, raw(BuyNo, 99, MAX_QTY, Gtc));
     assert_eq!(p.fills.iter().map(|f| (f.fill_type, f.x)).collect::<Vec<_>>(), vec![(FillType::Mint, 50), (FillType::Mint, 1)]);
@@ -1100,8 +1131,9 @@ fn edges(t: &mut Tally) -> Vec<J> {
     let p = sc.ok(3, raw(BuyYes, 99, MAX_QTY, Gtc));
     assert_eq!((p.fills[0].fill_type, p.fills[0].qty, p.outcome), (FillType::NormalYes, MAX_QTY - 200 * SH, Outcome::Rest));
     sc.op(Op::Close).unwrap();
+    // R10: half of T2's 10^15 NO, its credit 0, and none of its rake.
     let void = sc.sim.settle(Ending::Void).unwrap();
-    assert_eq!((void.rule, void.payouts[2]), ("half", 549_499_995_100_000));
+    assert_eq!((void.rule, void.payouts[2]), ("half", MAX_QTY / 2));
     out.push(sc.finish());
 
     let mut sc = Scenario::new(t, "ext_max_qty_all_types", "MAX_QTY at 1¢ and 99¢ through all four fill types. With no seed cap (max_seed 0), the seed is MAX_QTY at 99¢; T1's NO at 1¢ fills it (MINT at x 99). The author offers that YES at 1¢ and T2's 99¢ bid takes it (NORMAL_YES at x 1); T1 lists its NO at 99¢ and T2 offers the YES at 1¢ into it (MERGE at x 1). Then MINT, NORMAL_NO and NORMAL_YES at x 99, with credits withdrawn between, all at MAX_QTY.", Cfg { max_seed: 0, ..on }, &K6, 0, 1_039_500_000_000_000, 99);
