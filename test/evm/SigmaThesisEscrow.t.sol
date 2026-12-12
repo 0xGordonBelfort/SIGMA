@@ -1256,7 +1256,11 @@ contract SigmaThesisEscrowTest is Test {
         esc.overrideVoid(id);
     }
 
-    function test_override_refundsGrossStakesAndDropsTheRake() public {
+    /// The third decision (THESIS-BOOK-SPEC.md R10): "no matter which void
+    /// path fires, Sigma's five percent rake is always collected first". The
+    /// override credits the held legs exactly as a resolution does, and the
+    /// refunds return the stakes net of the rake, never the rake.
+    function test_override_collectsTheRakeAndRefundsStakesNetOfIt() public {
         esc.setPullSeed(true);
         uint256 id = _create();
         vm.prank(BOB);
@@ -1268,26 +1272,51 @@ contract SigmaThesisEscrowTest is Test {
         vm.expectEmit(address(esc));
         emit SigmaThesisEscrow.MarketVoided(id, 2, T + 25 hours);
         vm.expectEmit(address(esc));
-        emit SigmaThesisEscrow.RakeDropped(id, 1.5e6, 0.5e6, 0.5e6);
+        emit SigmaThesisEscrow.RakeReleased(id, TREASURY, 1.5e6, 0.5e6, 0.5e6);
         vm.prank(OVERRIDE);
         esc.overrideVoid(id);
+        assertEq(esc.feesOwed(TREASURY), 1.5e6, "Sigma's 3% collected on the void");
+        assertEq(esc.feesOwed(AUTHOR), 0.5e6);
+        assertEq(esc.feesOwed(CREATOR), 0.5e6);
+        SigmaThesisEscrow.Market memory v = esc.getMarket(id);
+        assertEq(v.held, 147.5e6, "the legs left the market");
+        assertEq(uint256(v.heldSigma) + v.heldAuthor + v.heldCreator, 0);
         uint256 bobBefore = usdc.balanceOf(BOB);
         uint256 creatorBefore = usdc.balanceOf(CREATOR);
         vm.prank(CAROL); // anyone may return a refund; only the owner is paid
         esc.refundFor(id, BOB);
         esc.refundFor(id, CREATOR);
-        assertEq(usdc.balanceOf(BOB) - bobBefore, 50e6, "gross, rake included");
+        assertEq(usdc.balanceOf(BOB) - bobBefore, 47.5e6, "the stake net of its rake");
         assertEq(usdc.balanceOf(CREATOR) - creatorBefore, SEED);
-        assertEq(
-            esc.feesOwed(TREASURY) + esc.feesOwed(AUTHOR) + esc.feesOwed(CREATOR),
-            0,
-            "no rake on a void"
-        );
-        assertEq(esc.totalHeld(), 0);
+        assertEq(esc.getMarket(id).held, 0, "refunds plus legs pay out the market to the unit");
+        assertEq(esc.totalHeld(), 2.5e6, "the legs stay owed until their payees withdraw");
         vm.expectRevert(SigmaThesisEscrow.NothingToClaim.selector);
         esc.refundFor(id, BOB);
         vm.expectRevert(abi.encodeWithSelector(SigmaThesisEscrow.MarketNotResolved.selector, id));
         esc.claimFor(id, BOB);
+        vm.prank(TREASURY);
+        esc.withdrawFees(TREASURY);
+        assertEq(usdc.balanceOf(TREASURY), 1.5e6);
+        _assertSolvent();
+    }
+
+    /// The creator's cancel is a void too: whatever legs a module held are
+    /// collected, never stranded in the market (on the order book there are
+    /// none, since cancelMarket needs a market with no fill).
+    function test_cancelMarket_collectsAnyHeldLegs() public {
+        esc.setPullSeed(true);
+        uint256 id = _create();
+        vm.prank(BOB);
+        esc.trade(id, 20e6, 20e6);
+        vm.expectEmit(address(esc));
+        emit SigmaThesisEscrow.RakeReleased(id, TREASURY, 0.6e6, 0.2e6, 0.2e6);
+        vm.prank(CREATOR);
+        esc.cancelMarket(id);
+        assertEq(esc.getMarket(id).held, 119e6);
+        esc.refundFor(id, BOB);
+        esc.refundFor(id, CREATOR);
+        assertEq(esc.getMarket(id).held, 0);
+        assertEq(esc.feesOwed(TREASURY) + esc.feesOwed(AUTHOR) + esc.feesOwed(CREATOR), 1e6);
         _assertSolvent();
     }
 

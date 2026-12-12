@@ -43,7 +43,9 @@ import {SigmaTradingHours} from "./SigmaTradingHours.sol";
 ///     another market's claims;
 ///   · the rake: rates snapshotted per market, legs held per market until
 ///     settlement, then credited for pull withdrawal (never pushed, so no
-///     payee can block a resolve);
+///     payee can block a resolve or a void). A void collects it too: "no
+///     matter which void path fires, Sigma's five percent rake is always
+///     collected first" (founder, 2026-12-11, THESIS-BOOK-SPEC.md R10);
 ///   · admin: pause (new markets and new trades only), the feed allowlist and
 ///     the limits (new markets only), the 48-hour house timelock, the
 ///     two-step authority and override-key transfers;
@@ -341,15 +343,14 @@ abstract contract SigmaThesisEscrow {
     event RakeAccrued(
         uint256 indexed id, uint256 base, uint256 sigmaRake, uint256 authorRake, uint256 creatorRake
     );
+    /// The held legs credited to their payees: at resolution, and at a void
+    /// (the rake is always collected, THESIS-BOOK-SPEC.md R10).
     event RakeReleased(
         uint256 indexed id,
         address treasury,
         uint256 sigmaRake,
         uint256 authorRake,
         uint256 creatorRake
-    );
-    event RakeDropped(
-        uint256 indexed id, uint256 sigmaRake, uint256 authorRake, uint256 creatorRake
     );
     event PayoutClaimed(uint256 indexed id, address indexed owner, address caller, uint256 amount);
     event RefundClaimed(uint256 indexed id, address indexed owner, address caller, uint256 amount);
@@ -572,8 +573,10 @@ abstract contract SigmaThesisEscrow {
 
     /// @notice Void an Open market and open its refunds. The override key
     ///         only, from `overrideOpensAt(id)` (exactly then included). It
-    ///         names no outcome and no price, moves no funds, and cannot touch
-    ///         a Resolved market. Never paused.
+    ///         names no outcome and no price, moves no stake, and cannot touch
+    ///         a Resolved market. Never paused. The held legs are credited to
+    ///         their payees exactly as on resolution: the rake is always
+    ///         collected, and the refunds never include it (R10).
     function overrideVoid(uint256 id) external nonReentrant {
         if (msg.sender != _overrideKey) revert NotOverrideKey();
         Market storage m = _openMarket(id);
@@ -583,7 +586,7 @@ abstract contract SigmaThesisEscrow {
         m.voidReason = VOID_BY_OVERRIDE;
         m.settledAt = uint64(block.timestamp);
         emit MarketVoided(id, VOID_BY_OVERRIDE, block.timestamp);
-        _dropRake(id, m);
+        _releaseRake(id, m);
     }
 
     /// @notice When the override opens for market `id`: its evidence end, plus
@@ -599,7 +602,9 @@ abstract contract SigmaThesisEscrow {
     /// @notice The creator ends an Open market that has had no fill
     ///         (THESIS-BOOK-SPEC.md R8): it becomes Voided (reason 3), no
     ///         oracle is read, and the module's close and refund paths return
-    ///         every resting order, the seed included. Never paused.
+    ///         every resting order, the seed included. Never paused. Like
+    ///         every void it collects the held legs (R10); with no fill there
+    ///         are none on the order book.
     function cancelMarket(uint256 id) external nonReentrant {
         Market storage m = _openMarket(id);
         if (msg.sender != m.creator) revert NotCreator();
@@ -608,7 +613,7 @@ abstract contract SigmaThesisEscrow {
         m.voidReason = VOID_BY_CANCEL;
         m.settledAt = uint64(block.timestamp);
         emit MarketVoided(id, VOID_BY_CANCEL, block.timestamp);
-        _dropRake(id, m);
+        _releaseRake(id, m);
     }
 
     // ── Claims, refunds, fees (pull, never paused) ──────────────────────────
@@ -887,9 +892,9 @@ abstract contract SigmaThesisEscrow {
     //     mark it paid.
     //   · `_poolSettlementRake` never reverts: resolve calls it, and a revert
     //     there would hold a provable market until the override.
-    //   · On Voided, the held rake legs are dropped back into the market:
-    //     refunds return stakes gross, rake included. On Resolved, they are
-    //     credited to the payees and leave `held`.
+    //   · On Resolved and on Voided alike, the held legs are credited to the
+    //     payees and leave `held` (the rake is always collected, R10), so a
+    //     void's refunds never include the rake.
     // The seed is stored at creation (Market.seed) and not moved here: the
     // module's `_poolOpen` sizes the opening YES bid from it and pulls that
     // order's lock (never more than the amount asked), with `_pullStake`.
@@ -1164,9 +1169,10 @@ abstract contract SigmaThesisEscrow {
         SigmaQuoteTransfer.push(address(usdc), to, amount);
     }
 
-    /// Credit the held legs: Sigma's to the treasury of the moment, the author
-    /// and creator legs to the market's own author and creator. They leave the
-    /// market's `held` and stay in `totalHeld` until withdrawn.
+    /// Credit the held legs, at resolution and at every void alike (R10: the
+    /// rake is always collected): Sigma's to the treasury of the moment, the
+    /// author and creator legs to the market's own author and creator. They
+    /// leave the market's `held` and stay in `totalHeld` until withdrawn.
     function _releaseRake(uint256 id, Market storage m) private {
         uint256 s = m.heldSigma;
         uint256 a = m.heldAuthor;
@@ -1181,19 +1187,6 @@ abstract contract SigmaThesisEscrow {
         if (a != 0) _feesOwed[m.author] += a;
         if (c != 0) _feesOwed[m.creator] += c;
         emit RakeReleased(id, t, s, a, c);
-    }
-
-    /// A voided market charges no rake: the legs fall back into its `held`,
-    /// and the refunds return them.
-    function _dropRake(uint256 id, Market storage m) private {
-        uint256 s = m.heldSigma;
-        uint256 a = m.heldAuthor;
-        uint256 c = m.heldCreator;
-        if (s + a + c == 0) return;
-        m.heldSigma = 0;
-        m.heldAuthor = 0;
-        m.heldCreator = 0;
-        emit RakeDropped(id, s, a, c);
     }
 
     function _emitCreated(uint256 id, Market storage m, uint80 refRoundId, uint256 refPrice)
