@@ -891,7 +891,7 @@ fn random_scenarios(t: &mut Tally) -> Vec<J> {
 
 fn generate() -> String {
     let mut t = Tally::default();
-    let mut scenarios = named(&mut t);
+    let mut scenarios: Vec<J> = named(&mut t).into_iter().chain(edges(&mut t)).collect();
     let before = (t.seed_cancels, t.seed_evictions, t.party_no_orders);
     scenarios.extend(random_scenarios(&mut t));
     // The random scenarios themselves include creators other than the author,
@@ -1009,4 +1009,176 @@ fn the_vectors_file_is_book_rs_output() {
         "test/vectors/thesis-book.json does not match book.rs. Regenerate it with \
          THESIS_BOOK_VECTORS=write cargo test -p prediction-escrow --lib book_vectors, then review the diff."
     );
+}
+
+/* ── edge cases: the bounds and the default caps, driven to their limits ── */
+
+/// Named cases at the edges the hand-written and random scenarios do not
+/// reach: MAX_QTY and one-lot orders at 1¢ and 99¢ through every fill type,
+/// seeds at 1¢ and 99¢ at exactly min_seed and max_seed, a half void at the
+/// largest size, the default fill_cap and side_cap and the compiled
+/// fill_cap driven to their limits, and a cancel after the close by a key with
+/// no orders.
+fn edges(t: &mut Tally) -> Vec<J> {
+    const K6: [&str; 6] = ["author", "t1", "t2", "t3", "t4", "t5"];
+    const K6C: [&str; 6] = ["author", "creator", "t1", "t2", "t3", "t4"];
+    const K4C: [&str; 4] = ["author", "creator", "t1", "t2"];
+    const K4: [&str; 4] = ["author", "t1", "t2", "t3"];
+    let on = Cfg::DEFAULT;
+    let raw = |kind, price, qty, tif| NewOrder { kind, price, qty, tif };
+    let mut out = Vec::new();
+
+    let mut sc = Scenario::new(t, "ext_fill_cap_8", "fill_cap 8, the default, at its limit. T1's nine NO asks sit one per level from x 51 to x 59; T2's YES bid at 60¢ fills eight and stops at the cap with x 59 still crossing (fill_cap). T3's eight asks at x 52: T2's bid at 52¢ fills all eight, finds nothing else crossing and rests the rest (rest, not fill_cap). T5's IOC takes T1's last ask and seven of T4's nine at x 60 and stops at the cap.", on, &K6, 0, 105 * D, 50);
+    for p in (41..=49).rev() {
+        sc.ok(1, order(BuyNo, p, 10, Gtc));
+    }
+    let p = sc.ok(2, order(BuyYes, 60, 100, Gtc));
+    assert_eq!((p.fills.len(), p.outcome), (8, Outcome::FillCap));
+    for _ in 0..8 {
+        sc.ok(3, order(BuyNo, 48, 10, Gtc));
+    }
+    let p = sc.ok(2, order(BuyYes, 52, 100, Gtc));
+    assert_eq!((p.fills.len(), p.outcome, p.rested), (8, Outcome::Rest, 20 * SH));
+    for _ in 0..9 {
+        sc.ok(4, order(BuyNo, 40, 5, Gtc));
+    }
+    let p = sc.ok(5, order(BuyYes, 61, 100, Ioc));
+    assert_eq!((p.fills.len(), p.outcome), (8, Outcome::FillCap));
+    sc.op(Op::Close).unwrap();
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "ext_fill_cap_32", "fill_cap 32, the compiled maximum, at its limit. T1 posts 33 NO asks, one per level from x 51 to x 83; T2's YES bid at 90¢ fills 32 and stops at the cap with x 83 still crossing (fill_cap). T3's IOC takes the last (ioc); its GTC bid at 90¢ then finds nothing offered and rests.", Cfg { fill_cap: 32, ..on }, &K6, 0, 105 * D, 50);
+    for p in (17..=49).rev() {
+        sc.ok(1, order(BuyNo, p, 10, Gtc));
+    }
+    let p = sc.ok(2, order(BuyYes, 90, 400, Gtc));
+    assert_eq!((p.fills.len(), p.outcome), (32, Outcome::FillCap));
+    assert_eq!(sc.ok(3, order(BuyYes, 90, 20, Ioc)).outcome, Outcome::Ioc);
+    assert_eq!(sc.ok(3, order(BuyYes, 90, 20, Gtc)).outcome, Outcome::Rest);
+    sc.op(Op::Close).unwrap();
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "ext_side_cap_64_full", "side_cap 64, the default and the bound, full on both sides. The bids: the seed, one at each x from 1 to 49 and 14 more at x 10; the asks: one at each x from 51 to 99 and 15 more at x 60. On a full side a tie with the worst level is book_full, and a better price evicts the newest order there: T1's bid at x 1, then T5's own newer bid at x 2, then T4's NO ask at x 99. A YES bid then fills against the best ask.", on, &K6, 0, 105 * D, 50);
+    let who = [1usize, 2, 3, 4];
+    let mut n = 0usize;
+    for p in 1..=49u8 {
+        sc.ok(who[n % 4], order(BuyYes, p, 100, Gtc));
+        n += 1;
+    }
+    for _ in 0..14 {
+        sc.ok(who[n % 4], order(BuyYes, 10, 100, Gtc));
+        n += 1;
+    }
+    assert_eq!(sc.sim.book.head.count, [64, 0]);
+    assert_eq!(sc.ok(5, order(BuyYes, 1, 100, Gtc)).outcome, Outcome::BookFull);
+    assert_eq!(sc.ok(5, order(BuyYes, 2, 100, Gtc)).evicted.map(|e| (e.id, e.owner)), Some((2, key(1))));
+    let tie = sc.ok(5, order(BuyYes, 2, 100, Gtc));
+    assert_eq!(tie.outcome, Outcome::BookFull);
+    assert_eq!(sc.ok(5, order(BuyYes, 3, 100, Gtc)).evicted.map(|e| (e.id, e.owner)), Some((66, key(5))));
+    for p in 1..=49u8 {
+        sc.ok(who[n % 4], order(BuyNo, p, 100, Gtc));
+        n += 1;
+    }
+    for _ in 0..15 {
+        sc.ok(who[n % 4], order(BuyNo, 40, 100, Gtc));
+        n += 1;
+    }
+    assert_eq!(sc.sim.book.head.count, [64, 64]);
+    assert_eq!(sc.ok(5, order(BuyNo, 1, 100, Gtc)).outcome, Outcome::BookFull);
+    assert_eq!(sc.ok(5, order(BuyNo, 2, 100, Gtc)).evicted.map(|e| (e.id, e.owner)), Some((69, key(4))));
+    let p = sc.ok(5, order(BuyYes, 55, 30, Gtc));
+    assert_eq!((p.fills.len(), p.fills[0].x, p.outcome), (1, 51, Outcome::Filled));
+    sc.op(Op::Close).unwrap();
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "ext_max_qty", "MAX_QTY, 10^15 units (a billion shares), at 1¢ and 99¢. T1's YES bid at 1¢ for MAX_QTY rests; T2's NO buy at 99¢ for MAX_QTY fills the seed at x 50 and then T1 at x 1 (MINT). T1 lists all its YES at 99¢ and T3's MAX_QTY bid at 99¢ takes them (NORMAL_YES) and rests the rest. A share changed hands, so the void pays half, at the largest size.", on, &K6, 0, 105 * D, 50);
+    sc.ok(1, raw(BuyYes, 1, MAX_QTY, Gtc));
+    let p = sc.ok(2, raw(BuyNo, 99, MAX_QTY, Gtc));
+    assert_eq!(p.fills.iter().map(|f| (f.fill_type, f.x)).collect::<Vec<_>>(), vec![(FillType::Mint, 50), (FillType::Mint, 1)]);
+    assert_eq!(p.outcome, Outcome::Filled);
+    sc.ok(1, raw(SellYes, 99, MAX_QTY - 200 * SH, Gtc));
+    let p = sc.ok(3, raw(BuyYes, 99, MAX_QTY, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].qty, p.outcome), (FillType::NormalYes, MAX_QTY - 200 * SH, Outcome::Rest));
+    sc.op(Op::Close).unwrap();
+    let void = sc.sim.settle(Ending::Void).unwrap();
+    assert_eq!((void.rule, void.payouts[2]), ("half", 549_499_995_100_000));
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "ext_max_qty_all_types", "MAX_QTY at 1¢ and 99¢ through all four fill types. With no seed cap (max_seed 0), the seed is MAX_QTY at 99¢; T1's NO at 1¢ fills it (MINT at x 99). The author offers that YES at 1¢ and T2's 99¢ bid takes it (NORMAL_YES at x 1); T1 lists its NO at 99¢ and T2 offers the YES at 1¢ into it (MERGE at x 1). Then MINT, NORMAL_NO and NORMAL_YES at x 99, with credits withdrawn between, all at MAX_QTY.", Cfg { max_seed: 0, ..on }, &K6, 0, 1_039_500_000_000_000, 99);
+    assert_eq!(sc.sim.book.slots[0].left, MAX_QTY, "the seed is MAX_QTY");
+    sc.ok(1, raw(BuyNo, 1, MAX_QTY, Gtc));
+    sc.ok(0, raw(SellYes, 1, MAX_QTY, Gtc));
+    sc.ok(2, raw(BuyYes, 99, MAX_QTY, Gtc));
+    sc.ok(1, raw(SellNo, 99, MAX_QTY, Gtc));
+    sc.ok(2, raw(SellYes, 1, MAX_QTY, Gtc));
+    sc.ok(3, raw(BuyYes, 99, MAX_QTY, Gtc));
+    sc.ok(4, raw(BuyNo, 50, MAX_QTY, Gtc));
+    sc.ok(4, raw(SellNo, 1, MAX_QTY, Gtc));
+    sc.ok(5, raw(BuyNo, 99, MAX_QTY, Gtc));
+    sc.op(Op::Withdraw(0)).unwrap();
+    sc.op(Op::Withdraw(1)).unwrap();
+    sc.ok(3, raw(SellYes, 99, MAX_QTY, Gtc));
+    sc.ok(0, raw(BuyYes, 99, MAX_QTY, Gtc));
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "ext_one_lot_edges", "min_trade 100 units, the value of one lot at 1¢, and legs 3/1/1 on rakes of a few units: one-lot orders of every kind at 1¢ and at 99¢, through all four fill types. The author, holding no YES, cannot sell; the creator sells the seed's YES at 99¢ into a NO listed at 1¢ (MERGE at x 99).", Cfg { min_trade: 100, ..on }, &K6C, 1, 100 * D, 50);
+    sc.ok(2, raw(BuyYes, 1, LOT, Gtc));
+    sc.ok(3, raw(BuyNo, 1, LOT, Gtc));
+    assert_eq!(sc.ok(4, raw(BuyNo, 99, LOT, Gtc)).fills[0].fill_type, FillType::Mint);
+    assert_eq!(sc.ok(4, raw(SellNo, 1, LOT, Gtc)).fills[0].fill_type, FillType::NormalNo);
+    sc.ok(2, raw(BuyYes, 99, LOT, Gtc));
+    sc.ok(3, raw(SellNo, 99, LOT, Gtc));
+    sc.ok(5, raw(BuyNo, 1, LOT, Gtc));
+    assert_eq!(sc.ok(2, raw(SellYes, 1, LOT, Gtc)).fills[0].fill_type, FillType::NormalYes);
+    sc.ok(5, raw(SellNo, 1, LOT, Gtc));
+    assert_eq!(sc.ok(4, raw(BuyYes, 1, LOT, Ioc)).outcome, Outcome::Ioc);
+    sc.refused(Op::Place(0, raw(SellYes, 99, LOT, Gtc)), BookError::NotEnoughShares);
+    let p = sc.ok(1, raw(SellYes, 99, LOT, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].x, p.proceeds), (FillType::Merge, 99, 9_900));
+    sc.op(Op::Close).unwrap();
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "ext_seed_at_1c", "The seed at 1¢ and exactly min_seed, $100: 952,380 lots (9,523.80 shares). T1's NO at 99¢ fills 100 of them at x 1 (MINT); T2, holding no NO, cannot list any; T1 lists half its NO at 2¢ (x 98), which rests.", on, &K6, 0, 100 * D, 1);
+    assert_eq!(sc.sim.book.slots[0].left, 952_380 * LOT);
+    assert_eq!(sc.ok(1, order(BuyNo, 99, 100, Gtc)).fills[0].x, 1);
+    sc.refused(Op::Place(2, order(SellNo, 98, 50, Gtc)), BookError::NotEnoughShares);
+    sc.ok(1, order(SellNo, 2, 50, Gtc));
+    sc.op(Op::Close).unwrap();
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "ext_seed_at_99c", "The seed at 99¢ and exactly max_seed, $10,000, opened by a creator who is not the author: 962,000 lots (9,620 shares). NO buys at 1¢ fill it at x 99 (MINT), the second an IOC filled whole.", on, &K4C, 1, 10_000 * D, 99);
+    assert_eq!(sc.sim.book.slots[0].left, 962_000 * LOT);
+    sc.ok(2, order(BuyNo, 1, 200, Gtc));
+    assert_eq!(sc.ok(3, order(BuyNo, 1, 200, Ioc)).outcome, Outcome::Filled);
+    sc.op(Op::Close).unwrap();
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "ext_self_trade_at_cap_8", "fill_cap 8 and SelfTrade. T2's own NO ask is ninth in line behind eight of T1's at x 55: T2's YES bid fills the eight and stops at the cap (fill_cap, not SelfTrade). With T2's ask first and T3's seven behind it, T3's bid reaches its own after T2's and fails SelfTrade, and T2's own bid fails at once; neither fills anything. Once T4 takes T2's ask, T5's own is eighth in line: T5's bid reaches it after seven fills and fails whole, changing nothing. T4's IOC then fills all eight and finds nothing else crossing (ioc).", on, &K6, 0, 105 * D, 50);
+    for _ in 0..8 {
+        sc.ok(1, order(BuyNo, 45, 10, Gtc));
+    }
+    sc.ok(2, order(BuyNo, 45, 10, Gtc));
+    let p = sc.ok(2, order(BuyYes, 56, 200, Gtc));
+    assert_eq!((p.fills.len(), p.outcome), (8, Outcome::FillCap));
+    for _ in 0..7 {
+        sc.ok(3, order(BuyNo, 45, 10, Gtc));
+    }
+    sc.refused(Op::Place(3, order(BuyYes, 55, 200, Gtc)), BookError::SelfTrade);
+    sc.refused(Op::Place(2, order(BuyYes, 56, 200, Gtc)), BookError::SelfTrade);
+    sc.ok(4, order(BuyYes, 55, 10, Gtc));
+    sc.ok(5, order(BuyNo, 45, 10, Gtc));
+    sc.refused(Op::Place(5, order(BuyYes, 56, 200, Gtc)), BookError::SelfTrade);
+    let p = sc.ok(4, order(BuyYes, 56, 200, Ioc));
+    assert_eq!((p.fills.len(), p.outcome), (8, Outcome::Ioc));
+    sc.op(Op::Close).unwrap();
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "ext_no_orders_cancel_after_close", "After the close, a key that never placed an order cancels another key's order and the seed: TradingClosed, which comes before NotResting and NotOrderOwner for every key, one with no orders included.", on, &K4, 0, 105 * D, 50);
+    let p = sc.ok(1, order(BuyYes, 45, 10, Gtc));
+    sc.op(Op::Close).unwrap();
+    sc.refused(Op::Cancel(2, p.id), BookError::TradingClosed);
+    sc.refused(Op::Cancel(2, SEED_ID), BookError::TradingClosed);
+    out.push(sc.finish());
+
+    out
 }
