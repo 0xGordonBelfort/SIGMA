@@ -28,8 +28,9 @@ import {SigmaThesisBook} from "./SigmaThesisBook.sol";
 ///   · Every buy, the seed included, pays 5% of its value on top,
 ///     cumulatively per order, split 3/1/1 (or 3/2 when the author creates)
 ///     by the core's `_accrueRake` and held until settlement. Sells pay none.
-///   · Settlement: one unit per winning share; a void refunds what each key
-///     paid when no share ever changed hands, else 50¢ a share plus its rake.
+///   · Settlement: one unit per winning share. A void collects the rake (the
+///     legs are paid as on resolution) and refunds what each key's fills
+///     cost without it when no share ever changed hands, else 50¢ a share.
 ///
 /// ── WHAT IT NEVER DOES ──
 /// Sigma never trades, nobody is ever made short (every fill is between two
@@ -65,8 +66,8 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
     // ── State ───────────────────────────────────────────────────────────────
 
     /// One key's holdings in one market: free shares (a resting sell's shares
-    /// are in the book), and what its fills cost: `paidValue` + `rakePaid` is
-    /// exactly what a void with no sale refunds.
+    /// are in the book), and what its fills cost: `paidValue` is exactly what
+    /// a void with no sale refunds; `rakePaid` is collected whatever happens.
     struct Position {
         uint64 yes;
         uint64 no;
@@ -335,17 +336,15 @@ contract SigmaThesisMarkets is SigmaThesisEscrow {
         _credits[id][owner] = 0;
     }
 
-    /// R10's void. No share ever changed hands: exactly what the key paid for
-    /// its fills, rake included. Otherwise: 50¢ a share, plus its rake back.
-    /// Both plus credit; both pay out the vault to the unit.
+    /// R10's void. The rake is always collected: the core paid the legs at
+    /// the void, as on resolution, so no refund includes it. No share ever
+    /// changed hands (`anyTransfer`, set only by NORMAL_YES, NORMAL_NO and
+    /// MERGE fills): exactly what the key's fills cost without the rake,
+    /// `paidValue`. Otherwise: 50¢ a share. Both plus credit; with the legs,
+    /// both pay out the vault to the unit.
     function _poolRefund(uint256 id, address owner) internal override returns (uint256 amount) {
         Position storage p = _positions[id][owner];
-        if (_pools[id].anyTransfer) {
-            amount = (uint256(p.yes) + p.no) / 2 + p.rakePaid;
-        } else {
-            amount = uint256(p.paidValue) + p.rakePaid;
-        }
-        amount += _credits[id][owner];
+        amount = (_pools[id].anyTransfer ? (uint256(p.yes) + p.no) / 2 : p.paidValue) + _credits[id][owner];
         delete _positions[id][owner];
         _credits[id][owner] = 0;
     }

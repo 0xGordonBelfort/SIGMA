@@ -283,20 +283,41 @@ contract SigmaThesisMarketsTest is Test {
         assertEq(_bal(T4), 1_000_000e6 + 448_250_000);
     }
 
-    function test_workedExample_voidRefundsWhatEachPaid() public {
+    /// The spec's void column (third decision: "Sigma's five percent rake is
+    /// always collected first"). No share changed hands, so each key gets
+    /// back what its fills cost without the rake, plus its credit, and the
+    /// legs are paid as on resolution: the author +$23.00 (its $28 of legs,
+    /// less its $5 of rake), T1 -$11.00, T2 -$14.00, T3 -$15.00, T4 -$16.75,
+    /// T5 -$8.25, and Sigma's $42.00 makes the column sum to zero.
+    function test_workedExample_voidRefundsWhatEachPaidWithoutTheRake() public {
         uint256 id = _workedExample();
         _close(id);
         _void(id);
-        address[6] memory who = [A, T1, T2, T3, T4, T5];
-        for (uint256 i; i < who.length; ++i) {
-            esc.refundFor(id, who[i]);
-            assertEq(_bal(who[i]), 1_000_000e6, "everyone gets back exactly what they paid");
-        }
-        assertEq(_held(id), 0);
+        assertFalse(esc.poolOf(id).anyTransfer, "MINT fills only: refund mode");
+        assertEq(esc.feesOwed(TREASURY), 42e6, "Sigma's legs, collected on the void");
+        assertEq(esc.feesOwed(A), 28e6, "the author's legs, collected on the void");
+        assertEq(esc.refundFor(id, A), 1_045e6, "100 of filled seed value + 945 of credit");
+        assertEq(esc.refundFor(id, T1), 220e6);
+        assertEq(esc.refundFor(id, T2), 280e6);
+        assertEq(esc.refundFor(id, T3), 300e6);
+        assertEq(esc.refundFor(id, T4), 429_500_000, "335 of fills + 94.50 of credit");
+        assertEq(esc.refundFor(id, T5), 165e6);
+        assertEq(_held(id), 0, "refunds plus legs pay out the vault to the unit");
+        vm.prank(A);
+        esc.withdrawFees(A);
+        assertEq(_bal(A), 1_000_000e6 + 23e6);
+        assertEq(_bal(T1), 1_000_000e6 - 11e6);
+        assertEq(_bal(T2), 1_000_000e6 - 14e6);
+        assertEq(_bal(T3), 1_000_000e6 - 15e6);
+        assertEq(_bal(T4), 1_000_000e6 - 16_750_000);
+        assertEq(_bal(T5), 1_000_000e6 - 8_250_000);
+        assertEq(esc.feesOwed(TREASURY), 42e6);
     }
 
-    function test_sells_voidPaysFiftyFifty() public {
-        uint256 id = _workedExample();
+    /// The worked example's sells continuation: T1 lists 100 YES at 54c and
+    /// T6 takes them (NORMAL_YES). Returns the market before the close.
+    function _sellsContinuation() internal returns (uint256 id) {
+        id = _workedExample();
         // T1 lists 100 YES at 54c; it rests (the best bid is the seed's 50).
         assertEq(_place(T1, id, SELL_YES, 54, 100e6), 7);
         // T6 buys them: NORMAL_YES at 54, T6 pays 54 + 2.70, T1 is owed 54.
@@ -307,18 +328,68 @@ contract SigmaThesisMarketsTest is Test {
         (, uint256 cred) = _pos(id, T1);
         assertEq(cred, 54e6);
         (uint256 s, uint256 a,) = _legs(id);
-        assertEq(s + a, 72_700_000);
+        assertEq(s, 43_620_000);
+        assertEq(a, 29_080_000);
+        assertEq(_held(id), 2_566_200_000, "the spec's vault before the close");
+    }
+
+    /// A void after a sale pays 50c a share, and the rake stays collected:
+    /// the author +$24.08, T1 -$27.00 (counting its $54 from the sale), T3
+    /// -$65.00, T5 -$23.25, T6 -$6.70, T2 +$6.00, T4 +$48.25, and Sigma
+    /// collects $43.62. The nets sum to zero.
+    function test_sells_voidPaysFiftyFiftyAndKeepsTheRake() public {
+        uint256 id = _sellsContinuation();
         _close(id);
         _void(id);
-        // 50c a share plus the rake back, plus credit: the spec's figures.
-        assertEq(esc.refundFor(id, A), 1_050e6);
-        assertEq(esc.refundFor(id, T1), 215e6);
-        assertEq(esc.refundFor(id, T2), 314e6);
-        assertEq(esc.refundFor(id, T3), 265e6);
-        assertEq(esc.refundFor(id, T4), 511_250_000);
-        assertEq(esc.refundFor(id, T5), 158_250_000);
-        assertEq(esc.refundFor(id, T6), 52_700_000);
+        assertEq(esc.feesOwed(TREASURY), 43_620_000);
+        assertEq(esc.feesOwed(A), 29_080_000);
+        // 50c a share, plus credit, never the rake.
+        assertEq(esc.refundFor(id, A), 1_045e6, "200 YES at 50c + 945 of credit");
+        assertEq(esc.refundFor(id, T1), 204e6, "300 YES at 50c + its 54 of sale credit");
+        assertEq(esc.refundFor(id, T2), 300e6);
+        assertEq(esc.refundFor(id, T3), 250e6);
+        assertEq(esc.refundFor(id, T4), 494_500_000, "800 NO at 50c + 94.50 of credit");
+        assertEq(esc.refundFor(id, T5), 150e6);
+        assertEq(esc.refundFor(id, T6), 50e6);
         assertEq(_held(id), 0);
+        vm.prank(A);
+        esc.withdrawFees(A);
+        assertEq(_bal(A), 1_000_000e6 + 24_080_000);
+        assertEq(_bal(T1), 1_000_000e6 - 27e6);
+        assertEq(_bal(T2), 1_000_000e6 + 6e6);
+        assertEq(_bal(T3), 1_000_000e6 - 65e6);
+        assertEq(_bal(T4), 1_000_000e6 + 48_250_000);
+        assertEq(_bal(T5), 1_000_000e6 - 23_250_000);
+        assertEq(_bal(T6), 1_000_000e6 - 6_700_000);
+    }
+
+    /// The sells continuation's resolutions, the spec's figures: if YES wins,
+    /// T6 +$43.30, T1 +$123.00, the author +$124.08; if NO wins, T6 -$56.70,
+    /// T1 -$177.00, the author -$75.92.
+    function test_sells_settleYesAndNo() public {
+        uint256 id = _sellsContinuation();
+        _close(id);
+        uint256 snap = vm.snapshotState();
+        _settleYes(id);
+        esc.claimFor(id, T6);
+        esc.claimFor(id, T1);
+        esc.claimFor(id, A);
+        vm.prank(A);
+        esc.withdrawFees(A);
+        assertEq(_bal(T6), 1_000_000e6 + 43_300_000);
+        assertEq(_bal(T1), 1_000_000e6 + 123e6);
+        assertEq(_bal(A), 1_000_000e6 + 124_080_000);
+        vm.revertToState(snap);
+        _settleNo(id);
+        vm.expectRevert(SigmaThesisEscrow.NothingToClaim.selector);
+        esc.claimFor(id, T6);
+        esc.claimFor(id, T1);
+        esc.claimFor(id, A);
+        vm.prank(A);
+        esc.withdrawFees(A);
+        assertEq(_bal(T6), 1_000_000e6 - 56_700_000);
+        assertEq(_bal(T1), 1_000_000e6 - 177e6);
+        assertEq(_bal(A), 1_000_000e6 - 75_920_000);
     }
 
     // ── R3: the checks, in order ────────────────────────────────────────────

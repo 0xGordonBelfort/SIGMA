@@ -394,6 +394,21 @@ contract SigmaThesisEscrowInvariantTest is Test {
                     "no legs held after settlement"
                 );
             }
+            // The stand-in's stakes are net of the rake it charged, which is
+            // collected on every ending, a void's included (R10): while Open,
+            // stakes + legs = held; once Voided, the stakes still owed are
+            // exactly what the market holds.
+            if (m.status != SigmaThesisEscrow.Status.Resolved) {
+                uint256 stakes;
+                for (uint256 k; k < 4; ++k) {
+                    stakes += esc.stakeOf(ids[i], handler.actor(k));
+                }
+                assertEq(
+                    stakes + m.heldSigma + m.heldAuthor + m.heldCreator,
+                    m.held,
+                    "stakes net of the rake, plus the legs, are the market's money"
+                );
+            }
         }
         assertEq(sum, held, "totalHeld == sum of held + fee credits");
 

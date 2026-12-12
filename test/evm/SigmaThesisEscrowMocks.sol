@@ -258,8 +258,10 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
         pullSeed = v;
     }
 
-    /// A trade as the AMM will make one: under the lock, gated, pulled
-    /// exactly, raked per trade.
+    /// A trade as a module makes one: under the lock, gated, pulled exactly,
+    /// raked per trade. The rake is collected whatever happens, a void
+    /// included (R10), so the stake a void refunds is what was pulled net
+    /// of it.
     function trade(uint256 id, uint256 amount, uint256 rakeBase)
         external
         nonReentrant
@@ -268,8 +270,10 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
         Market memory m = _tradableMarket(id);
         require(amount >= m.minTrade, "harness: below minTrade");
         _pullStake(id, msg.sender, amount);
-        stakeOf[id][msg.sender] += amount;
         rake = _accrueRake(id, rakeBase, type(uint256).max);
+        // A stand-in may rake more than this trade pulled (another key's
+        // money covers it); its stake then refunds nothing.
+        stakeOf[id][msg.sender] += amount > rake ? amount - rake : 0;
     }
 
     /// A pool path that forgets `_tradableMarket`: the core's own gate in
