@@ -28,6 +28,57 @@ Three investigators looked at it from three angles: the server code path, the cl
 4. **The hub's 11 statements (cause 2): code, for a follow-up.** Collapse the nested launch → createdBy reads, defer the creator badges, or turn on Prisma `relationJoins`.
 5. **Security side finding: `/launchpad` data is readable while signed out.** An anonymous RSC request gets the page's full props, and the 307 to `/login` carries the same data in its body. A one-line middleware fix exists. Whether to make it, and to audit the other `(app)` pages, is the founder's call.
 
+## Status after the hub-route PR (branch `claude/creators-hub-route`)
+
+This branch addresses causes 1 and 2 in code. It sets no caching policy and makes no DB, schema or settings change.
+
+**Cause 1 is fixed: a click on Creators no longer waits on the page.**
+- **The hub has its own route,** `GET /api/communities/hub`.
+  - Signed-in only, like the page, so it opens no second door to the side finding's data.
+  - Nothing is cached.
+- **A client store, `useCreatorsHub`, keeps the last answer per demo switch.** It is:
+  - warmed once on idle after `/launchpad` loads, together with the hub's JS chunk;
+  - painted the moment the tab is clicked;
+  - refreshed by that click's own read.
+- **Switching onto Creators makes no page request.** It uses `replaceState(null, …)`, which keeps `useSearchParams` in sync. Leaving Creators keeps `router.replace`, so DEX and Thesis props refresh as before.
+- **A `?tab=creator` page request still carries the hub:** a load, a reload or an arrival from another route. Those paint with the first payload.
+- **A token view opened over the hub (`?v2=` or `?token=`) no longer reads it.**
+
+**Cause 2 is cut: the hub runs 10 statements warm instead of 11 (11 cold instead of 12).**
+- Creator-is-live is now a filtered relation count inside the creator's own statement, with the same filter as before. It replaces a separate scan of every LIVE stream.
+- The output is identical on the current data. The counts come from Prisma query events.
+- A click now costs one route read instead of a page request. The route read is the session's user row plus the hub: 11 statements.
+
+**Measured locally.**
+- **Setup:**
+  - dev servers, with the base build (PR 104 tip 1c356fb5) and this branch each measured alone;
+  - the shared database is about 220 ms per round trip away, so absolute numbers are many times production's;
+  - headless Chromium at 1600×1000, signed in through the dev preview session.
+- **Results:**
+
+| Click | Before (PR 104) | After |
+|---|---|---|
+| First click onto Creators after 30 s on DEX | 7.35 s median (6.57–7.54), one page request | **123 ms** median (116–170), no page request |
+| Return click (Creators → DEX → Creators) | 107 ms (from the in-state copy), plus a page request behind it | 90 ms (63–105), plus a hub read behind it; no page request |
+| Early click, 1.2 s after hydration (before any warm-up) | 7.5 s (page request) | 6.6 s (hub route) |
+
+In production terms, the first click goes from about 485 ms signed out (an estimated 0.8 s signed in) to one frame. Each click's refresh runs behind the painted copy.
+
+**Found while measuring:**
+- **Prisma's `pgbouncer=true` mode costs four round trips per statement:** `BEGIN`, `DEALLOCATE ALL`, the statement, then `COMMIT`. That fits production's ~12 ms per statement (cause 4).
+- **`useDexRows` has a pre-existing hydration mismatch.** It seeds its first render from a module snapshot.
+  - When the market-tokens poll lands before DexScreener hydrates, the DEX "24h Volume" stat renders `$0` on the server and the live total on the client.
+  - React then regenerates the tree, and a click in that window is lost on any tab.
+  - It is seen on PR 104's tip too, and not fixed here.
+
+**Costs, and calls left to the founder:**
+- **The idle warm-up costs one hub read per `/launchpad` load that doesn't start on Creators.**
+- **Still the founder's calls:**
+  - caching the directory on the server, and `staleTimes`;
+  - `relationJoins`;
+  - the pool size (cause 4);
+  - folding the Matrix-subscription count into the badge read. That saves one statement on every badge read app-wide, but its aggregate scans every live Matrix subscription.
+
 ## Full report: why the Creators tab (`/launchpad?tab=creator`) loads slowly
 
 **Scope.** Production (https://sigmadex.io) runs commit 5dfecf0, the PR 103 merge. PR 104 (`claude/creators-tab-show-all`) changes only client layout files, so the data path below is the one production runs.
