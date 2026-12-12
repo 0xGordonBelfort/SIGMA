@@ -28,6 +28,18 @@ import {MockThesisFeed, MockThesisUSDC} from "./SigmaThesisEscrowMocks.sol";
 ///     disableFeed, by the authority;
 ///   · a void pays the legs, as a resolution does, and refunds no rake.
 ///
+/// The second build round (2026-12-12) in the file:
+///   · R3.6's tighter full exit: a sell under the minimum is a full exit only
+///     while none of the key's sells of that side rests. OP's book decides
+///     that from its own count per (market, key), never from a scan, so after
+///     every step the replay checks the count (restingSellsOf) against the
+///     key's resting sells in the file's book. A count that drifts from the
+///     book would otherwise show only when the key next sells under the
+///     minimum, which the file may never do;
+///   · the halt's switch (the founder: "No, keep exits"): exits after a halt
+///     fill and set any_transfer, and the void pays 50/50. The step state's
+///     any_transfer and each void's rule already pin it.
+///
 /// Decoding is by key name (vm.parseJsonType with the type strings below,
 /// whose struct names are this file's own), so the order of the file's keys,
 /// and any key this replay does not read, change nothing; a key it reads that
@@ -516,6 +528,26 @@ contract SigmaThesisMarketsVectorsTest is Test {
             (uint64 ws, uint32 wc) = book.rateOf(id, _addr(keys[i]));
             assertEq(ws == 0 ? 0 : uint256(ws) - NOW0, _u(row[8]), string.concat(ctx, ": window start of ", keys[i]));
             assertEq(wc, _u(row[9]), string.concat(ctx, ": window count of ", keys[i]));
+            // R3.6's other half (second round, 2026-12-12): the book's count
+            // of the key's resting SELL_YES and SELL_NO orders, which decides
+            // whether a sell under the minimum is a full exit, is the key's
+            // sells in the file's book: SELL_YES rest among the asks, SELL_NO
+            // among the bids.
+            (uint16 sy, uint16 sn) = book.restingSellsOf(id, _addr(keys[i]));
+            assertEq(sy, _resting(s.asks, keys[i], "SELL_YES"), string.concat(ctx, ": resting SELL_YES of ", keys[i]));
+            assertEq(sn, _resting(s.bids, keys[i], "SELL_NO"), string.concat(ctx, ": resting SELL_NO of ", keys[i]));
+        }
+    }
+
+    /// How many of `key`'s orders of `kind` rest on one side of the file's
+    /// book (rows [x, id, key, kind, price, left, lock]).
+    function _resting(string[][] memory side, string memory key, string memory kind)
+        internal
+        pure
+        returns (uint256 n)
+    {
+        for (uint256 j; j < side.length; ++j) {
+            if (_eq(side[j][2], key) && _eq(side[j][3], kind)) ++n;
         }
     }
 
