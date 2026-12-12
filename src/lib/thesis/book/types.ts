@@ -265,9 +265,14 @@ export interface NewOrder {
 
 /** R4 and R6 decided before anything changes: the fills (book slot, quantity)
  *  in order, the remainder, the outcome, any eviction victim's slot, and the
- *  owner's R12 window once this placement counts. Beyond book.rs's Plan, each
- *  slot's order id is kept too, so `apply` can refuse a plan made on another
- *  book, or on this one before it changed. */
+ *  owner's R12 window once this placement counts. Beyond book.rs's Plan, the
+ *  order id at each fill's slot and at the victim's is kept too, so `apply`
+ *  refuses a plan whose slots changed: a fill's slot that no longer holds
+ *  that order with at least the planned quantity, or a victim's slot that no
+ *  longer holds the victim. It compares nothing else: a plan made before any
+ *  other change (a new order that would now fill first or change the
+ *  outcome, the owner's position, the market's state) is applied as it
+ *  stands. Plan on the book you apply to; `quote` does both on copies. */
 export interface Plan {
   owner: Key;
   order: NewOrder;
