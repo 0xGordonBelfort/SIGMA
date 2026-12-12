@@ -399,7 +399,7 @@ contract SigmaThesisSharedSectionsTest is Test {
         if (s == SigmaThesisEscrow.SeedOutOfRange.selector) return "SeedOutOfRange";
         if (s == SigmaThesisBook.PriceOutOfRange.selector) return "PriceOutOfRange";
         if (s == SigmaThesisBook.BadQuantity.selector) return "BadQuantity";
-        return string.concat("unmapped 0x", vm.toString(abi.encodePacked(s)));
+        return string.concat("unmapped ", vm.toString(abi.encodePacked(s)));
     }
 
     // ── constants: against the compiled bounds, by behaviour ────────────────

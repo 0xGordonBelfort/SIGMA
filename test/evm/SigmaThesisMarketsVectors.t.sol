@@ -17,10 +17,13 @@ import {MockThesisFeed, MockThesisUSDC} from "./SigmaThesisEscrowMocks.sol";
 ///
 /// The founder's third decision (2026-12-11) in the file:
 ///   · every step carries `t`, whole seconds since the market's creation: the
-///     replay sets the clock to creation + t before the step (never back, and
-///     the close at OP's trading close at the earliest), so R12's windows,
-///     which the book reads from block.timestamp, run on the file's time;
-///   · each scenario's terms carry `rate_max` and `rate_window`, OP's Limits;
+///     replay sets the clock to exactly creation + t before the step (t never
+///     decreases, and each scenario's closes_at must be OP's trading close),
+///     so R12's windows, which the book reads from block.timestamp, and the
+///     close run on the file's time;
+///   · each scenario's terms carry `rate_max` and `rate_window`, OP's Limits,
+///     and every position row carries the key's stored R12 window, checked
+///     against the book's rateOf after every step;
 ///   · the op `halt` halts the scenario's feed from that step on: OP's
 ///     disableFeed, by the authority;
 ///   · a void pays the legs, as a resolution does, and refunds no rake.
@@ -48,9 +51,9 @@ contract SigmaThesisMarketsVectorsTest is Test {
     //    string, which names the JSON keys. ──
 
     string internal constant SCENARIO_TYPE =
-        "VxScenario(string about,string author,string author_bps,string creator,string creator_bps,"
-        "string fill_cap,string[] keys,string max_seed,string min_seed,string min_trade,string name,"
-        "string rake_bps,string rate_max,string rate_window,string rates,bool sells,"
+        "VxScenario(string about,string author,string author_bps,string closes_at,string creator,"
+        "string creator_bps,string fill_cap,string[] keys,string max_seed,string min_seed,string min_trade,"
+        "string name,string rake_bps,string rate_max,string rate_window,string rates,bool sells,"
         "VxSettlement[] settlements,string side_cap,VxStep[] steps)"
         "VxEnded(string id,string key,string kind,string left,string lock,string price,string reason)"
         "VxFill(string maker,string maker_id,string maker_kind,string maker_left,string maker_rake,"
@@ -146,6 +149,8 @@ contract SigmaThesisMarketsVectorsTest is Test {
         string about;
         string author;
         string authorBps;
+        /// The trading close, in seconds after creation.
+        string closesAt;
         string creator;
         string creatorBps;
         string fillCap;
@@ -273,6 +278,10 @@ contract SigmaThesisMarketsVectorsTest is Test {
         assertEq(_u(sc.rakeBps), 500, string.concat(sc.name, ": rake"));
         assertEq(_u(sc.authorBps), same ? 200 : 100, string.concat(sc.name, ": author rate"));
         assertEq(_u(sc.creatorBps), same ? 0 : 100, string.concat(sc.name, ": creator rate"));
+        assertEq(sc.rates, same ? "creator_is_author" : "three_one_one", string.concat(sc.name, ": rate case"));
+        // The file's trading close is OP's: the market below is created at
+        // NOW0 (t = 0) and closes at CLOSE, so t runs on the same clock.
+        assertEq(_u(sc.closesAt), CLOSE - NOW0, string.concat(sc.name, ": closes_at"));
 
         for (uint256 i; i < sc.steps.length; ++i) {
             ctx = string.concat(sc.name, "#", vm.toString(i), " ", sc.steps[i].op, " t=", sc.steps[i].t);
@@ -289,14 +298,16 @@ contract SigmaThesisMarketsVectorsTest is Test {
     // ── One step ────────────────────────────────────────────────────────────
 
     /// The chain's clock for a step: the market's creation (NOW0, the create
-    /// step's t = 0) plus the step's t, so R12's windows run on the file's
-    /// time. Never backwards (steps keep t non-decreasing), and the close at
-    /// OP's trading close at the earliest: the file's trading steps all come
-    /// before its close, and OP's window is the 24 hours to CLOSE.
+    /// step's t = 0) plus the step's t, exactly ("The replays set the chain's
+    /// clock to creation + t before the step"), so R12's windows and the
+    /// trading close run on the file's time. The file keeps t non-decreasing;
+    /// its trading steps come before closes_at, the close of a market still
+    /// open runs at closes_at itself, and a market cancelled by cancel_market
+    /// closes at once, at its own t.
     function _clock(JStep memory st) internal {
         uint256 at = NOW0 + _u(st.t);
-        if (_eq(st.op, "close") && at < CLOSE) at = CLOSE;
-        if (vm.getBlockTimestamp() < at) vm.warp(at);
+        assertGe(at, vm.getBlockTimestamp(), string.concat(ctx, ": t went backwards"));
+        vm.warp(at);
     }
 
     function _step(JScenario memory sc, JStep memory st) internal {
@@ -356,7 +367,8 @@ contract SigmaThesisMarketsVectorsTest is Test {
             return address(esc).call(abi.encodeCall(SigmaThesisMarkets.withdrawCredit, (id, who)));
         }
         if (op == keccak256("close")) {
-            // _clock has moved to CLOSE at the earliest.
+            // The R9 crank: at closes_at (CLOSE) on a market still open, at
+            // once on a cancelled one. Earlier, OP refuses it (TradingOpen).
             return address(esc).call(abi.encodeCall(SigmaThesisMarkets.closeOrders, (id, 1_000)));
         }
         if (op == keccak256("halt")) {
@@ -393,7 +405,7 @@ contract SigmaThesisMarketsVectorsTest is Test {
             assertEq(rested, _u(st.rested), string.concat(ctx, ": rested"));
             uint64 lock = outcome == 2 && _kind(st.kind) <= 1 ? book.orderOf(id, oid).lock : 0;
             assertEq(lock, _u(st.lock), string.concat(ctx, ": lock"));
-            _checkFills(st.fills, logs);
+            _checkFills(st.fills, logs, _kind(st.kind));
         }
         _checkEnded(st.ended, logs);
     }
@@ -406,7 +418,7 @@ contract SigmaThesisMarketsVectorsTest is Test {
         }
     }
 
-    function _checkFills(JFill[] memory want, Vm.Log[] memory logs) internal view {
+    function _checkFills(JFill[] memory want, Vm.Log[] memory logs, uint8 takerKind) internal view {
         uint256 k;
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter != address(esc) || logs[i].topics[0] != SigmaThesisMarkets.Filled.selector) continue;
@@ -419,6 +431,7 @@ contract SigmaThesisMarketsVectorsTest is Test {
             assertEq(makerId, _u(f.makerId), string.concat(ctx, ": fill maker id"));
             assertEq(mo.owner, _addr(f.maker), string.concat(ctx, ": fill maker key"));
             assertEq(_kindName(mo.kind), f.makerKind, string.concat(ctx, ": fill maker kind"));
+            assertEq(_fillType(takerKind, mo.kind), f.fillType, string.concat(ctx, ": fill type"));
             assertEq(x, _u(f.x), string.concat(ctx, ": fill x"));
             assertEq(qty, _u(f.qty), string.concat(ctx, ": fill qty"));
             assertEq(mv, _u(f.makerValue), string.concat(ctx, ": fill maker value"));
@@ -485,6 +498,9 @@ contract SigmaThesisMarketsVectorsTest is Test {
         assertEq(s.positions.length, keys.length, string.concat(ctx, ": position rows"));
         for (uint256 i; i < keys.length; ++i) {
             string[] memory row = s.positions[i];
+            // [key, yes, no, paid_value, rake_paid, credit, in, out,
+            //  window_start, window_count]
+            assertEq(row.length, 10, string.concat(ctx, ": position row shape"));
             assertEq(row[0], keys[i], string.concat(ctx, ": position key order"));
             (SigmaThesisMarkets.Position memory p, uint256 credit) = esc.positionOf(id, _addr(keys[i]));
             assertEq(p.yes, _u(row[1]), string.concat(ctx, ": YES of ", keys[i]));
@@ -494,6 +510,12 @@ contract SigmaThesisMarketsVectorsTest is Test {
             assertEq(credit, _u(row[5]), string.concat(ctx, ": credit of ", keys[i]));
             assertEq(inOf[keccak256(bytes(keys[i]))], _u(row[6]), string.concat(ctx, ": in of ", keys[i]));
             assertEq(outOf[keccak256(bytes(keys[i]))], _u(row[7]), string.concat(ctx, ": out of ", keys[i]));
+            // R12's stored window, as the book keeps it: where it began (a
+            // block time; the file's is in t's seconds) and its count. (0, 0)
+            // until the key's first counted action.
+            (uint64 ws, uint32 wc) = book.rateOf(id, _addr(keys[i]));
+            assertEq(ws == 0 ? 0 : uint256(ws) - NOW0, _u(row[8]), string.concat(ctx, ": window start of ", keys[i]));
+            assertEq(wc, _u(row[9]), string.concat(ctx, ": window count of ", keys[i]));
         }
     }
 
@@ -547,15 +569,22 @@ contract SigmaThesisMarketsVectorsTest is Test {
         uint256 total;
         for (uint256 i; i < se.payouts.length; ++i) {
             address payee = _addr(se.payouts[i].key);
+            // The file records nothing owed as 0; OP refuses it with
+            // NothingToClaim, and with nothing else.
+            (bool ok, bytes memory ret) = address(esc).call(
+                isVoid
+                    ? abi.encodeCall(SigmaThesisEscrow.refundFor, (id, payee))
+                    : abi.encodeCall(SigmaThesisEscrow.claimFor, (id, payee))
+            );
             uint256 got;
-            if (isVoid) {
-                try esc.refundFor(id, payee) returns (uint256 x) {
-                    got = x;
-                } catch {}
+            if (ok) {
+                got = abi.decode(ret, (uint256));
             } else {
-                try esc.claimFor(id, payee) returns (uint256 x) {
-                    got = x;
-                } catch {}
+                assertEq(
+                    bytes4(ret),
+                    SigmaThesisEscrow.NothingToClaim.selector,
+                    string.concat(ctx, ": refusal of ", se.payouts[i].key)
+                );
             }
             assertEq(got, _u(se.payouts[i].amount), string.concat(ctx, ": payout of ", se.payouts[i].key));
             total += got;
@@ -587,6 +616,17 @@ contract SigmaThesisMarketsVectorsTest is Test {
         if (k == 1) return "BUY_NO";
         if (k == 2) return "SELL_YES";
         return "SELL_NO";
+    }
+
+    /// R5's fill type for a taker and a maker of these kinds (one a bid, the
+    /// other an ask): two buys mint a set, two sells merge one, and a buy and
+    /// a sell of one outcome move shares between keys.
+    function _fillType(uint8 taker, uint8 maker) internal pure returns (string memory) {
+        bool takerBuys = taker <= 1;
+        bool makerBuys = maker <= 1;
+        if (takerBuys && makerBuys) return "MINT";
+        if (!takerBuys && !makerBuys) return "MERGE";
+        return taker == 0 || taker == 2 ? "NORMAL_YES" : "NORMAL_NO";
     }
 
     function _outcomeName(uint8 o) internal pure returns (string memory) {
@@ -627,6 +667,6 @@ contract SigmaThesisMarketsVectorsTest is Test {
         if (s == SigmaThesisBook.SelfTrade.selector) return "SelfTrade";
         if (s == SigmaThesisBook.NotResting.selector) return "NotResting";
         if (s == SigmaThesisBook.NotOrderOwner.selector) return "NotOrderOwner";
-        return string.concat("unmapped revert 0x", vm.toString(abi.encodePacked(s)));
+        return string.concat("unmapped revert ", vm.toString(abi.encodePacked(s)));
     }
 }
