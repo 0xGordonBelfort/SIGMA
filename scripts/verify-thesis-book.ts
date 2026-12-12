@@ -24,6 +24,10 @@
 //   §H  place_order's accounts: the program address, the PDAs and their
 //       seeds, and the remaining accounts, read from a placement's result,
 //       against a model of book_parties
+//   §I  the port against book.rs where the file is silent: the BookError
+//       roster, book.rs's config_bounds and trading_cutoff tables, the
+//       crank's and settlement's refusals on an open market, book.rs's
+//       integer edges, and R11's checker flagging planted broken markets
 //   §J  the app's helpers: Position.from and the headline price
 //
 // Static checks read comment-stripped source (scripts/lib/strip-comments.mjs),
@@ -2655,6 +2659,367 @@ function sectionH(idl: Idl): void {
   });
 }
 
+/* ══ §I ══════════════════════════════════════════════════════════════════ */
+
+/** Split at `sep` where no bracket is open; empty pieces dropped. */
+function splitTop(s: string, sep: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let last = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "(" || c === "[" || c === "{") depth += 1;
+    else if (c === ")" || c === "]" || c === "}") depth -= 1;
+    else if (c === sep && depth === 0) {
+      out.push(s.slice(last, i).trim());
+      last = i + 1;
+    }
+  }
+  out.push(s.slice(last).trim());
+  return out.filter((x) => x !== "");
+}
+
+type RustValue = bigint | boolean | B.Rates | "key" | RustValue[];
+
+/** One expression of book.rs's test tables: a literal, one of book.rs's
+ *  constants, a `Rates` value, a key, a tuple, or a sum or difference of
+ *  those. Anything else throws, so a row the gate cannot read fails it. */
+function rustValue(expr: string, env: Map<string, RustValue>, consts: Map<string, string>, rates: Map<string, B.Rates>): RustValue {
+  const e = expr.trim();
+  const tuple = /^\((.*)\)$/.exec(e);
+  if (tuple) {
+    const parts = splitTop(tuple[1], ",");
+    return parts.length === 1 ? rustValue(parts[0], env, consts, rates) : parts.map((p) => rustValue(p, env, consts, rates));
+  }
+  if (/^[0-9][0-9_]*$/.test(e)) return BigInt(e.replace(/_/g, ""));
+  const max = /^(u8|u16|u32|u64)::MAX$/.exec(e);
+  if (max) return (1n << BigInt(max[1].slice(1))) - 1n;
+  if (e === "true" || e === "false") return e === "true";
+  const bound = env.get(e);
+  if (bound !== undefined) return bound;
+  const c = consts.get(e);
+  if (c !== undefined) return BigInt(c);
+  const named = /^Rates::([A-Z_]+)$/.exec(e);
+  if (named && rates.has(named[1])) return rates.get(named[1]) as B.Rates;
+  const lit = /^Rates\s*\{(.*)\}$/.exec(e);
+  if (lit) return ratesLiteral(lit[1]);
+  const sum = /^(.+?)\s*([-+])\s*([A-Za-z0-9_]+)$/.exec(e);
+  if (sum) {
+    const a = rustValue(sum[1], env, consts, rates);
+    const b = rustValue(sum[3], env, consts, rates);
+    if (typeof a === "bigint" && typeof b === "bigint") return sum[2] === "-" ? a - b : a + b;
+  }
+  throw new Error(`cannot read ${e}`);
+}
+
+/** `rake_bps: 100, author_bps: 80, creator_bps: 30` as Rates. */
+function ratesLiteral(fields: string): B.Rates {
+  const f = new Map(splitTop(fields, ",").map((x) => x.split(":").map((y) => y.trim()) as [string, string]));
+  const n = (k: string) => {
+    const v = f.get(k);
+    if (v === undefined || !/^[0-9][0-9_]*$/.test(v)) throw new Error(`Rates without ${k}`);
+    return Number(v.replace(/_/g, ""));
+  };
+  if (f.size !== 3) throw new Error(`Rates with ${f.size} fields`);
+  return { rakeBps: n("rake_bps"), authorBps: n("author_bps"), creatorBps: n("creator_bps") };
+}
+
+/** A Result as book.rs's tests write it: Ok(()) as "ok", Err(BookError::X) as X. */
+function rustResult(e: string): string {
+  const t = e.trim();
+  if (/^Ok\(\s*\(\s*\)\s*\)$/.test(t)) return "ok";
+  const err = /^Err\(\s*BookError::(\w+)\s*\)$/.exec(t);
+  if (err) return err[1];
+  throw new Error(`cannot read the result ${t}`);
+}
+
+/** The `assert_eq!(left, right)` statements of one of book.rs's tests, and
+ *  the count of its statements that are not `let` bindings (each must be an
+ *  assertion the gate reads). */
+function testAssertions(rs: string, name: string): { lets: string[]; asserts: { left: string; right: string }[]; others: string[] } {
+  const at = rs.search(new RegExp(String.raw`\bfn\s+${name}\s*\(\s*\)`));
+  if (at < 0) throw new Error(`book.rs has no fn ${name}`);
+  const body = block(rs, at).replace(/\s+/g, " ");
+  const statements = splitTop(body.slice(1, -1), ";");
+  const lets: string[] = [];
+  const asserts: { left: string; right: string }[] = [];
+  const others: string[] = [];
+  for (const st of statements) {
+    if (st.startsWith("let ")) lets.push(st);
+    else {
+      const m = /^assert_eq!\s*\((.*)\)$/.exec(st);
+      const args = m ? splitTop(m[1], ",") : [];
+      if (args.length === 2) asserts.push({ left: args[0], right: args[1] });
+      else others.push(st);
+    }
+  }
+  return { lets, asserts, others };
+}
+
+/** How newMarket answers terms: "ok", the BookError's name, or the throw. */
+function newMarketAnswer(t: B.MarketTerms): string {
+  try {
+    B.newMarket(t);
+    return "ok";
+  } catch (e) {
+    return e instanceof B.BookError ? e.code : `threw ${e instanceof Error ? e.constructor.name : typeof e}`;
+  }
+}
+
+function sectionI(): void {
+  head("I", "the port against book.rs where the shared file is silent");
+  const rs = code("programs/prediction-escrow/src/book.rs");
+  const consts = new Map<string, string>();
+  for (const m of rs.matchAll(/pub const ([A-Z_]+): (?:u8|u16|u32|u64|i64|usize) = ([0-9_]+);/g)) consts.set(m[1], m[2].replace(/_/g, ""));
+  const rates = new Map<string, B.Rates>();
+  for (const m of rs.matchAll(/pub const ([A-Z_]+): Rates = Rates \{([^}]*)\};/g)) rates.set(m[1], ratesLiteral(m[2]));
+  guard("roster", () => {
+    // Five of these never occur in the file, so only book.rs itself pins them.
+    const en = /\bpub enum BookError\s*\{([^}]*)\}/.exec(rs);
+    const variants = en ? splitTop(en[1], ",") : [];
+    const named = variants.every((v) => /^[A-Z]\w*$/.test(v));
+    check(
+      en !== null && named && variants.length >= 20 && json(variants) === json(B.BOOK_ERRORS),
+      `BOOK_ERRORS is book.rs's enum BookError, read from its source: all ${variants.length} variants, in order (TradingOpen, NotSettled, Overflow, Corrupt and BadConfig, which the file never names, among them)`,
+      `book.rs ${json(variants)}\nport    ${json(B.BOOK_ERRORS)}`,
+    );
+  });
+  guard("config_bounds", () => {
+    // book.rs's own table, run through newMarket: each closure's Market::new
+    // arguments, the rows' values substituted.
+    const t = testAssertions(rs, "config_bounds");
+    const closures = new Map<string, { params: string[]; args: string[] }>();
+    const env = new Map<string, RustValue>();
+    for (const l of t.lets) {
+      const c = /^let (\w+) = \|([^|]*)\| \{ Market::new\((.*)\)\.map\(\|_\| \(\)\) \}$/.exec(l);
+      const k = /^let (\w+) = key\(\d+\)$/.exec(l);
+      if (c) closures.set(c[1], { params: splitTop(c[2], ","), args: splitTop(c[3], ",") });
+      else if (k) env.set(k[1], "key");
+      else t.others.push(l);
+    }
+    const terms = (args: RustValue[]): B.MarketTerms => {
+      const [author, creator, r, minTrade, sideCap, fillCap, sells, rateMax, rateWindow] = args;
+      if (author !== "key" || creator !== "key" || typeof r !== "object" || Array.isArray(r) || typeof sells !== "boolean" || ![minTrade, sideCap, fillCap, rateMax, rateWindow].every((x) => typeof x === "bigint")) throw new Error(`Market::new(${json(args)})`);
+      return { author: "k", creator: "k", rates: r, minTrade: minTrade as bigint, sideCap: Number(sideCap), fillCap: Number(fillCap), sells, rateMax: Number(rateMax), rateWindow: Number(rateWindow) };
+    };
+    const call = (name: string, actual: string[], outer: Map<string, RustValue>): string => {
+      const c = closures.get(name);
+      if (c === undefined || c.params.length !== actual.length) throw new Error(`no closure ${name}/${actual.length}`);
+      const scope = new Map(env);
+      c.params.forEach((p, j) => scope.set(p, rustValue(actual[j], outer, consts, rates)));
+      return newMarketAnswer(terms(c.args.map((a) => rustValue(a, scope, consts, rates))));
+    };
+    const rows: string[] = [];
+    let wrong = "";
+    for (const a of t.asserts) {
+      const direct = /^(\w+)\((.*)\)$/.exec(a.left);
+      const mapped = /^\[(.*)\]\.map\(\|(\w+)\| (\w+)\((.*)\)\)$/.exec(a.left);
+      if (direct && closures.has(direct[1])) {
+        const got = call(direct[1], splitTop(direct[2], ","), env);
+        const want = rustResult(a.right);
+        rows.push(`${a.left} ${got}`);
+        if (got !== want && !wrong) wrong = `${a.left}: port ${got}, book.rs ${want}`;
+      } else if (mapped) {
+        const values = splitTop(mapped[1], ",");
+        const arr = /^\[(.*);\s*(\d+)\]$/.exec(a.right);
+        const wants = arr ? Array.from({ length: Number(arr[2]) }, () => rustResult(arr[1])) : splitTop(a.right.replace(/^\[|\]$/g, ""), ",").map(rustResult);
+        if (wants.length !== values.length) throw new Error(`${a.left}: ${values.length} values, ${wants.length} results`);
+        values.forEach((v, j) => {
+          const got = call(mapped[3], splitTop(mapped[4], ","), new Map([...env, [mapped[2], rustValue(v, env, consts, rates)]]));
+          rows.push(`${mapped[3]}(${mapped[2]} = ${v}) ${got}`);
+          if (got !== wants[j] && !wrong) wrong = `${mapped[3]} with ${mapped[2]} = ${v}: port ${got}, book.rs ${wants[j]}`;
+        });
+      } else {
+        // A plain value equality: the defaults row.
+        const l = rustValue(a.left, env, consts, rates);
+        const r = rustValue(a.right, env, consts, rates);
+        rows.push(`${a.left} == ${a.right}`);
+        if (json(l) !== json(r) && !wrong) wrong = `${a.left} is ${json(l)}, not ${json(r)}`;
+      }
+    }
+    check(
+      t.others.length === 0 && rows.length >= 16 && closures.size >= 2 && !wrong,
+      `book.rs's config_bounds table, read from its source, through newMarket: all ${rows.length} rows answer as in book.rs (side_cap 0, 65 and 257, fill_cap 0 and 33, a 0 bps rake, author + creator over the total, min_trade under $1, rate_max 0 and 1,001, rate_window 0 and 3,601 are BadConfig; the edges are accepted)`,
+      wrong || t.others.map((x) => `a statement the gate cannot read: ${x}`).join("\n"),
+    );
+  });
+  guard("trading_cutoff", () => {
+    const t = testAssertions(rs, "trading_cutoff");
+    let wrong = "";
+    const rows: string[] = [];
+    for (const a of t.asserts) {
+      const m = /^closes_at\((.*)\)$/.exec(a.left);
+      const args = m ? splitTop(m[1], ",") : [];
+      if (args.length !== 2) {
+        wrong ||= `a row the gate cannot read: ${a.left}`;
+        continue;
+      }
+      const [created, resolves] = args.map((x) => rustValue(x, new Map(), consts, rates));
+      const some = /^Some\((.*)\)$/.exec(a.right.trim());
+      const want = some ? rustValue(some[1], new Map(), consts, rates) : a.right.trim() === "None" ? null : undefined;
+      if (typeof created !== "bigint" || typeof resolves !== "bigint" || want === undefined) {
+        wrong ||= `a row the gate cannot read: ${a.left}, ${a.right}`;
+        continue;
+      }
+      const got = B.closesAt(created, resolves);
+      rows.push(`closes_at(${created}, ${resolves}) = ${got}`);
+      if (got !== want) wrong ||= `closes_at(${created}, ${resolves}): port ${got}, book.rs ${String(want)}`;
+    }
+    check(
+      t.others.length === 0 && t.lets.length === 0 && rows.length >= 4 && !wrong,
+      `book.rs's trading_cutoff table, read from its source, through closesAt: all ${rows.length} rows (a 300 s window closes at 240, the 60 s floor; 3,600 s at 3,240; a week at 601,200, the 1 h ceiling; an empty window is none)`,
+      wrong || t.others.join("\n"),
+    );
+  });
+  guard("crank", () => {
+    const s = mk();
+    let open = "no error";
+    try {
+      B.closeNext(s.m, s.book, true);
+    } catch (e) {
+      open = e instanceof B.BookError ? e.code : String(e);
+    }
+    const atClose = B.closeNext(B.cloneMarket(s.m), s.book.clone(), false)?.id;
+    const v = mk({ creator: "creator" });
+    B.cancelMarket(v.m, "creator");
+    const cancelled = B.closeNext(v.m, v.book, true)?.id;
+    check(
+      open === "TradingOpen" && atClose === B.SEED_ID && cancelled === B.SEED_ID,
+      `the close crank answers TradingOpen while the market trades (${open}); it gives orders back once closes_at comes, and straight away after cancel_market (order ${atClose}, order ${cancelled})`,
+    );
+  });
+  guard("payout", () => {
+    const s = mk();
+    must(s, "t1", "BUY_YES", 60, 10n * SH);
+    must(s, "t2", "BUY_NO", 40, 10n * SH);
+    let open = "no error";
+    try {
+      B.payout(s.m, s.position("t1"));
+    } catch (e) {
+      open = e instanceof B.BookError ? e.code : String(e);
+    }
+    const m = B.cloneMarket(s.m);
+    B.resolve(m, true);
+    const paid = B.payout(m, s.position("t1"));
+    check(open === "NotSettled" && paid === 10n * SH, `a payout on an open market is NotSettled (${open}); once YES wins it pays the 10 YES shares (${paid})`);
+  });
+  guard("type edges", () => {
+    // Where book.rs's integer types decide, on inputs no live market reaches:
+    // value's u64::try_from (Overflow), rk's `as u64` after div_ceil, R12's
+    // saturating_add at i64::MAX, and the half void's integer division.
+    const two64 = 1n << 64n;
+    let overflow = "no error";
+    try {
+      B.value(B.U64_MAX, 255);
+    } catch (e) {
+      overflow = e instanceof B.BookError ? e.code : String(e);
+    }
+    const exact = B.value(B.U64_MAX, 100) === B.U64_MAX;
+    const rkWide = B.rk(B.U64_MAX, 65_535) === ((B.U64_MAX * 65_535n + 9_999n) / 10_000n) % two64;
+    const m = B.newMarket({ author: "a", creator: "a", rates: B.THREE_ONE_ONE, minTrade: B.DEFAULTS.minTrade, sideCap: 64, fillCap: 8, sells: true, rateMax: 1, rateWindow: 60 });
+    const late = B.Position.from({ yes: 0n, no: 0n, paidValue: 0n, rakePaid: 0n, credit: 0n, windowStart: B.I64_MAX - 10n, windowCount: 1 });
+    const fresh = B.rateNext(m, late, B.I64_MAX);
+    let held = "no error";
+    try {
+      B.rateNext(m, late, B.I64_MAX - 1n);
+    } catch (e) {
+      held = e instanceof B.BookError ? e.code : String(e);
+    }
+    const v = B.cloneMarket(m);
+    B.voidMarket(v);
+    v.anyTransfer = true;
+    const odd = [1n, 3n].map((yes) => B.payout(v, B.Position.from({ yes, no: 0n, paidValue: 0n, rakePaid: 0n, credit: 0n, windowStart: 0n, windowCount: 0 })));
+    check(
+      overflow === "Overflow" && exact && rkWide && fresh.start === B.I64_MAX && fresh.count === 1 && held === "RateLimited" && json(odd) === json([0n, 1n]),
+      `book.rs's integer edges: value past u64 is Overflow (${overflow}) and exactly u64::MAX is not; Rk past u64 wraps as Rust's \`as u64\`; a window running past i64::MAX saturates, so a key is free again at i64::MAX itself and not a second before (${held}); a half void of 1 and 3 units pays ${json(odd)}`,
+    );
+  });
+  guard("R11 checker", () => {
+    // A market with bids, asks, both kinds of sell, a credit and a full bid
+    // side (side_cap 3); then one broken state at a time, each of which
+    // R11's checker, and Sim.check over it, must flag by its own rule alone.
+    const base = mk({ sideCap: 3 });
+    must(base, "t1", "BUY_YES", 55, 10n * SH);
+    must(base, "t2", "BUY_NO", 45, 4n * SH);
+    must(base, "t1", "SELL_YES", 70, 2n * SH);
+    must(base, "t2", "SELL_NO", 40, 3n * SH);
+    must(base, "t3", "BUY_NO", 25, 5n * SH);
+    must(base, "t5", "BUY_NO", 25, 5n * SH);
+    must(base, "t4", "BUY_YES", 70, 2n * SH);
+    const slotOf = (c: B.Sim, owner: string, kind: B.Kind) => c.book.slots.findIndex((x) => x.owner === owner && x.kind === B.kindCode(kind));
+    const pay = (c: B.Sim, owner: string, amount: bigint) => {
+      c.vault += amount;
+      c.moneyIn.set(owner, (c.moneyIn.get(owner) ?? 0n) + amount);
+    };
+    const restRaw = (c: B.Sim, owner: string, kind: B.Kind, price: number, left: bigint) => {
+      const lock = B.isBuy(kind) ? B.lockFor(left, price, 0n, c.m.rates) : 0n;
+      c.book.rest({ owner, id: c.m.nextId, left, valueFilled: 0n, lock, next: 0, prev: 0, kind: B.kindCode(kind), price });
+      c.m.nextId += 1n;
+      pay(c, owner, lock);
+    };
+    const plants: { what: string; rule: RegExp; money?: boolean; plant: (c: B.Sim) => void }[] = [
+      { what: "YES held one lot over sets", rule: /^R11\.1:/, plant: (c) => (c.position("t1").yes += B.LOT) },
+      { what: "the vault one unit over", rule: /^R11\.2:/, plant: (c) => pay(c, "t1", 1n) },
+      { what: "a crossed book (an ask at x 55 under the best bid at x 60)", rule: /^R11\.3:/, plant: (c) => restRaw(c, "t6", "BUY_NO", 45, 2n * SH) },
+      {
+        what: "a resting buy's lock one unit wrong",
+        rule: /^R11\.4:/,
+        plant: (c) => {
+          c.book.slot(slotOf(c, "t1", "BUY_YES")).lock += 1n;
+          pay(c, "t1", 1n);
+        },
+      },
+      { what: "a side over side_cap (a fourth bid)", rule: /^R11\.5:/, plant: (c) => restRaw(c, "t6", "BUY_YES", 40, 2n * SH) },
+      { what: "a side's count off its list", rule: /^R11\.5:/, plant: (c) => (c.book.count[0] += 1) },
+      { what: "a count over rate_max", rule: /^R11\.7:/, plant: (c) => (c.position("t3").window = { start: 0n, count: c.m.rateMax + 1 }) },
+      {
+        what: "a remainder that is not a whole lot (its lock and the vault kept true)",
+        rule: /^order 1 rests with /,
+        plant: (c) => {
+          const s = c.book.slot(c.book.find(B.SEED_ID) ?? -1);
+          s.left -= 1n;
+          const lock = B.lockFor(s.left, s.price, s.valueFilled, c.m.rates);
+          pay(c, "author", lock - s.lock);
+          s.lock = lock;
+        },
+      },
+      {
+        what: "two orders at one level out of time priority",
+        rule: /priority is broken/,
+        plant: (c) => {
+          const [i, j] = [slotOf(c, "t3", "BUY_NO"), slotOf(c, "t5", "BUY_NO")];
+          [c.book.slots[i].id, c.book.slots[j].id] = [c.book.slots[j].id, c.book.slots[i].id];
+        },
+      },
+      {
+        what: "a used slot on no list",
+        rule: /slots are used but/,
+        plant: (c) => {
+          const i = c.book.slots.findIndex((x) => x.kind === 0);
+          c.book.slots[i] = { ...c.book.slots[i], owner: "t6", id: 999n, left: B.LOT, kind: B.kindCode("SELL_YES"), price: 80 };
+        },
+      },
+      { what: "USDC pulled one unit over what the vault holds (Sim.check's own rule)", rule: /^USDC pulled less USDC paid/, money: true, plant: (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) + 1n) },
+    ];
+    const view = (c: B.Sim) => B.checkInvariants({ m: c.m, book: c.book, positions: c.keys.map((k) => c.position(k)), vault: c.vault });
+    const clean = view(base).length === 0 && base.check().length === 0;
+    const wrong: string[] = [];
+    for (const p of plants) {
+      const c = base.clone();
+      p.plant(c);
+      const inv = view(c);
+      const all = c.check();
+      const ok = p.money ? inv.length === 0 && all.length === 1 && p.rule.test(all[0]) : inv.length === 1 && p.rule.test(inv[0]) && json(all) === json(inv);
+      if (!ok) wrong.push(`${p.what}: checkInvariants ${json(inv)}; Sim.check ${json(all)}`);
+    }
+    check(
+      clean && wrong.length === 0,
+      `R11's checker and Sim.check pass a sound market and flag each of ${plants.length} planted broken ones by its own rule alone: YES off sets, the vault off by 1, a crossed book, a wrong lock, a side over side_cap, a count off its list, a count over rate_max, a part lot, priority, an unlisted slot, and money in less out off the vault`,
+      `${clean ? "" : `the sound market: ${json(view(base))} ${json(base.check())}\n`}${wrong.join("\n")}`,
+    );
+  });
+}
+
 /* ══ §J ══════════════════════════════════════════════════════════════════ */
 
 function sectionJ(): void {
@@ -2777,6 +3142,7 @@ function main(): number {
   } else sectionF(idl);
   sectionG();
   if (idl !== null) sectionH(idl);
+  sectionI();
   sectionJ();
 
   let pass = 0;
