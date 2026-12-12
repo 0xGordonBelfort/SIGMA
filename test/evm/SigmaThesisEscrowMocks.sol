@@ -170,10 +170,11 @@ contract MockThesisUSDC is ERC20 {
 }
 
 /// The escrow with a stand-in pool. NOT a pool design: no pot, no prices. It
-/// records what the seam hands it and lets a test drive the seam the way the
-/// AMM module will: trades through `_tradableMarket` + `_pullStake` +
-/// `_accrueRake`, a settlement rake base and cap, and owed amounts that the
-/// escrow's own claim and refund paths pay out.
+/// records what the seam hands it and lets a test drive the seam the way a
+/// module does (the order book, SigmaThesisMarkets, is the real one): trades
+/// through `_tradableMarket` + `_feedHalted` + `_pullStake` + `_accrueRake`,
+/// a settlement rake base and cap, and owed amounts that the escrow's own
+/// claim and refund paths pay out.
 contract ThesisEscrowHarness is SigmaThesisEscrow {
     mapping(uint256 => uint256) public openedSeed;
     mapping(uint256 => address) public openedBy;
@@ -258,10 +259,11 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
         pullSeed = v;
     }
 
-    /// A trade as a module makes one: under the lock, gated, pulled exactly,
-    /// raked per trade. The rake is collected whatever happens, a void
-    /// included (R10), so the stake a void refunds is what was pulled net
-    /// of it.
+    /// A buy as a module makes one: under the lock, gated, refused while the
+    /// market's feed is halted (the seam's rule, THESIS-BOOK-SPEC.md "The
+    /// feed halt"), pulled exactly, raked per trade. The rake is collected
+    /// whatever happens, a void included (R10), so the stake a void refunds
+    /// is what was pulled net of it.
     function trade(uint256 id, uint256 amount, uint256 rakeBase)
         external
         nonReentrant
@@ -269,11 +271,17 @@ contract ThesisEscrowHarness is SigmaThesisEscrow {
     {
         Market memory m = _tradableMarket(id);
         require(amount >= m.minTrade, "harness: below minTrade");
+        require(!_feedHalted(m.feed), "harness: feed halted");
         _pullStake(id, msg.sender, amount);
         rake = _accrueRake(id, rakeBase, type(uint256).max);
         // A stand-in may rake more than this trade pulled (another key's
         // money covers it); its stake then refunds nothing.
         stakeOf[id][msg.sender] += amount > rake ? amount - rake : 0;
+    }
+
+    /// What a module reads for a market's buys: its feed's halt.
+    function feedHalted(uint256 id) external view returns (bool) {
+        return _feedHalted(_market(id).feed);
     }
 
     /// A pool path that forgets `_tradableMarket`: the core's own gate in

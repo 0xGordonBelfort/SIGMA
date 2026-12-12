@@ -10,11 +10,12 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 ///         Solana escrow and pinned by test/vectors/thesis-book.json.
 ///
 /// ── WHAT IT IS ──
-/// Bookkeeping only. It holds resting orders, matches an arriving order
-/// against them, and returns every fill with each side's value and rake. It
-/// holds no money and no positions, and moves nothing: its escrow (the
-/// contract that deployed it, SigmaThesisMarkets) pulls, credits, rakes and
-/// pays from what it returns. Only that escrow can change it.
+/// Bookkeeping only. It holds resting orders and each key's R12 window,
+/// matches an arriving order against the book, and returns every fill with
+/// each side's value and rake. It holds no money and no positions, and moves
+/// nothing: its escrow (the contract that deployed it, SigmaThesisMarkets)
+/// pulls, credits, rakes and pays from what it returns. Only that escrow can
+/// change it.
 ///
 /// ── WHY A SEPARATE CONTRACT ──
 /// The escrow and the matching engine together pass the 24 KB code limit. The
@@ -43,6 +44,13 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 ///   SELL_YES at p and BUY_NO at p are asks at p and 100 - p.
 /// A bid crosses an ask when bid x >= ask x. A fill trades at the maker's x;
 /// the taker keeps any improvement.
+///
+/// ── THE THIRD DECISION (founder, 2026-12-11) ──
+/// Three of its rules live here, where the escrow's spare bytes are not
+/// needed: the feed halt (R3.2: a buy is refused while the escrow says the
+/// market's feed is halted), full exits (R3.6: a sell of exactly the owner's
+/// free shares of that side has no minimum) and the rate limit (R12: a fixed
+/// window per market and key, read from block.timestamp).
 contract SigmaThesisBook {
     // ── Kinds, sides, outcomes (shared names with the Solana engine) ────────
 
@@ -75,14 +83,17 @@ contract SigmaThesisBook {
 
     error NotEscrow();
     error BookExists(uint256 id);
-    // R3's order checks, run here for the escrow (the escrow runs check 1,
-    // the trading gate, before it calls).
+    // R3's order checks 2–8, run here for the escrow (the escrow runs check
+    // 1, the trading gate, before it calls). BadKind is OP's own: a kind
+    // outside the four, refused before R3.
     error BadKind();
+    error FeedHalted();
     error PriceOutOfRange();
     error BadQuantity();
     error SellsClosed();
     error BelowMinimum();
     error NotEnoughShares();
+    error RateLimited();
     error SelfTrade();
     error NotResting();
     error NotOrderOwner();
@@ -122,8 +133,20 @@ contract SigmaThesisBook {
         uint16 bids;
         uint16 asks;
         uint64 nextId;
+        /// R12, copied from the escrow's Limits at creation: at most
+        /// `rateMax` counted actions per key in a `rateWindow`-second window.
+        uint16 rateMax;
+        uint32 rateWindow;
         uint128 bidMap;
         uint128 askMap;
+    }
+
+    /// R12: one key's fixed window in one market. `count` is the actions
+    /// counted in the window that began at `start`; 0 means the key has no
+    /// counted action yet.
+    struct Rate {
+        uint64 start;
+        uint32 count;
     }
 
     /// What an order still held when it left the book: a buy's lock in USDC,
@@ -142,6 +165,8 @@ contract SigmaThesisBook {
     mapping(uint256 => mapping(uint64 => Order)) private _orders;
     /// key: side * 128 + x
     mapping(uint256 => mapping(uint256 => Level)) private _levels;
+    /// R12: per market, per key.
+    mapping(uint256 => mapping(address => Rate)) private _rates;
 
     modifier onlyEscrow() {
         if (msg.sender != escrow) revert NotEscrow();
@@ -160,7 +185,9 @@ contract SigmaThesisBook {
     /// the book", 2026-12-11). The amount includes the fee: the seed is the
     /// largest number of whole lots whose lock, value + Rk(value), fits
     /// `seed`. Returns its size and its lock, the USDC the escrow pulls (the
-    /// rest, under one lot's lock, is never taken).
+    /// rest, under one lot's lock, is never taken). The seed is not a
+    /// counted action (R12): its owner's window starts at its first order
+    /// or cancel. `rateMax` and `rateWindow` are the market's R12 limit.
     function open(
         uint256 id,
         address owner,
@@ -168,7 +195,9 @@ contract SigmaThesisBook {
         uint256 seed,
         uint16 sideCap,
         uint8 fillCap,
-        uint16 rakeBps
+        uint16 rakeBps,
+        uint16 rateMax,
+        uint32 rateWindow
     ) external onlyEscrow returns (uint64 qty, uint64 lock) {
         if (price < 1 || price > 99) revert PriceOutOfRange();
         uint256 lots = (seed * BPS) / ((BPS + rakeBps) * 100 * price);
@@ -182,6 +211,8 @@ contract SigmaThesisBook {
         b.sideCap = sideCap;
         b.fillCap = fillCap;
         b.rakeBps = rakeBps;
+        b.rateMax = rateMax;
+        b.rateWindow = rateWindow;
         b.nextId = 2;
         Order storage o = _orders[id][1];
         o.owner = owner;
@@ -205,17 +236,20 @@ contract SigmaThesisBook {
         uint256 n;
     }
 
-    /// What R3 needs from the escrow: the market's `sells` limit and
-    /// `minTrade`, and the owner's free shares of the side a sell would give.
-    /// No key is treated differently: the author's and creator's keys pass
-    /// the same checks (no carve-out, founder 2026-12-11).
+    /// What R3 needs from the escrow: the market's `sells` limit, whether its
+    /// settlement feed is halted ("The feed halt": the escrow's disableFeed),
+    /// its `minTrade`, and the owner's free shares of the side a sell would
+    /// give (a resting sell's shares are not free). No key is treated
+    /// differently: the author's and creator's keys pass the same checks (no
+    /// carve-out, founder 2026-12-11).
     struct Terms {
         bool sells;
+        bool halted;
         uint128 minTrade;
         uint64 free;
     }
 
-    /// Run R3's checks 2–6 in order, then match an arriving order (R4–R6).
+    /// Run R3's checks 2–8 in order, then match an arriving order (R4–R6).
     /// Reverts SelfTrade if the match reaches one of `owner`'s own orders.
     /// Returns the summary word, the evicted order's two words (zero: none)
     /// and two words per fill (see "THE PACKED INTERFACE").
@@ -233,12 +267,21 @@ contract SigmaThesisBook {
         returns (uint256 summary, uint256 evictedA, uint256 evictedB, uint256[] memory fills)
     {
         if (kind > SELL_NO) revert BadKind();
+        bool sell = kind >= SELL_YES;
+        // R3.2: a halted feed's market takes no new buys; sells, full exits
+        // included, go on.
+        if (!sell && terms.halted) revert FeedHalted();
         if (price < 1 || price > 99) revert PriceOutOfRange();
         if (qty == 0 || qty % LOT != 0 || qty > MAX_QTY) revert BadQuantity();
-        if (kind >= SELL_YES && !terms.sells) revert SellsClosed();
-        if (_value(qty, price) < terms.minTrade) revert BelowMinimum();
-        if (kind >= SELL_YES && terms.free < qty) revert NotEnoughShares();
+        if (sell && !terms.sells) revert SellsClosed();
+        // R3.6: a full exit, a sell of exactly the owner's free shares of
+        // that side, has no minimum, GTC or IOC.
+        if (_value(qty, price) < terms.minTrade && !(sell && qty == terms.free)) {
+            revert BelowMinimum();
+        }
+        if (sell && terms.free < qty) revert NotEnoughShares();
         Book storage b = _books[id];
+        _count(b, id, owner);
         Taker memory t = Taker({
             owner: owner,
             id: b.nextId++,
@@ -347,7 +390,8 @@ contract SigmaThesisBook {
 
     /// R8: the owner takes a resting order back, the seed included. The
     /// escrow has checked that trading is open. Errors in R8's order:
-    /// NotResting (an id that never existed included), NotOrderOwner.
+    /// NotResting (an id that never existed included), NotOrderOwner,
+    /// RateLimited (R12: an accepted cancel counts like a placement).
     function cancel(uint256 id, address owner, uint64 orderId)
         external
         onlyEscrow
@@ -356,7 +400,9 @@ contract SigmaThesisBook {
         Order storage o = _orders[id][orderId];
         if (o.rem == 0) revert NotResting();
         if (o.owner != owner) revert NotOrderOwner();
-        return _pack(_release(_books[id], id, orderId));
+        Book storage b = _books[id];
+        _count(b, id, owner);
+        return _pack(_release(b, id, orderId));
     }
 
     /// R9 (and the cancelled market's close): take up to `max` resting orders
@@ -406,7 +452,33 @@ contract SigmaThesisBook {
         for (uint64 o = _levels[id][_key(side, x)].head; o != 0; o = _orders[id][o].next) ids[n++] = o;
     }
 
+    /// R12: `owner`'s window in market `id` as stored: where it began and
+    /// the actions counted in it (count 0: no counted action yet). A window
+    /// that has run out restarts at the key's next counted action.
+    function rateOf(uint256 id, address owner) external view returns (uint64 start, uint32 count) {
+        Rate memory r = _rates[id][owner];
+        return (r.start, r.count);
+    }
+
     // ── Internals ───────────────────────────────────────────────────────────
+
+    /// R12: count an accepted placement or cancel by `owner`, or refuse it.
+    /// The window is fixed: (now, 0) for a key with no counted action yet,
+    /// or once now >= start + rateWindow; otherwise the stored one. Its count
+    /// must be under rateMax; the action then stores (start, count + 1). A
+    /// refused instruction reverts, and its count with it.
+    function _count(Book storage b, uint256 id, address owner) private {
+        Rate storage r = _rates[id][owner];
+        uint64 start = r.start;
+        uint32 count = r.count;
+        if (count == 0 || block.timestamp >= uint256(start) + b.rateWindow) {
+            start = uint64(block.timestamp);
+            count = 0;
+        }
+        if (count >= b.rateMax) revert RateLimited();
+        r.start = start;
+        r.count = count + 1;
+    }
 
     /// R1: value(q, p) = q * p / 100, exact because q is a multiple of LOT.
     function _value(uint64 q, uint8 c) private pure returns (uint64) {
