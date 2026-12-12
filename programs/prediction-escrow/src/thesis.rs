@@ -20,11 +20,16 @@
 //!   the authority. A market can be created only on an enabled feed.
 //!
 //! A fill credits its maker at once (R5). The app runs the same engine on the
-//! book it read and passes the makers' positions as remaining accounts in fill
-//! order, then the eviction victim's. If the book has moved, the call fails
-//! with MakerAccountMismatch and the app retries; SelfTrade is decided first,
-//! because it belongs to the book. The close crank takes its owners' positions
-//! the same way, in the order it gives orders back.
+//! book it read and passes, as remaining accounts, the positions of the makers
+//! it expects to fill and of any eviction victim. The program finds each one by
+//! the owner it records, in any order, and ignores extras, so naming the next
+//! makers too keeps a change at the head of the book from failing the call.
+//! One account serves all of its owner's fills. If a position the fills need
+//! is missing, the book has moved: the call fails with MakerAccountMismatch
+//! and the app retries. SelfTrade is decided first, because it belongs to the
+//! book. The close crank, which runs once trading has stopped and the book can
+//! no longer move, takes its owners' positions in the order it gives orders
+//! back.
 //!
 //! Resolution follows THESIS-RESOLUTION-SPEC.md's accepted defaults: the Pyth
 //! crossing print for the market's current anchor, an unusable print moving the
@@ -382,9 +387,9 @@ fn with_book<'info, R>(loader: &AccountLoader<'info, ThesisBook>, f: impl FnOnce
     f(&mut b)
 }
 
-/// A position named in the remaining accounts: written by this program, for
-/// this market and the owner the book says. Anything else means the book has
-/// moved since the app read it.
+/// A position account: written by this program, for this market and the owner
+/// the book says. Anything else is MakerAccountMismatch: for a remaining
+/// account, the book has moved since the app read it.
 fn load_position(ai: &AccountInfo, market: &Pubkey, owner: &Pubkey) -> Result<ThesisPosition> {
     require!(ai.owner == &crate::ID && ai.is_writable, EscrowError::MakerAccountMismatch);
     let data = ai.try_borrow_data()?;
@@ -406,6 +411,71 @@ fn update_position(ai: &AccountInfo, market: &Pubkey, owner: &Pubkey, f: impl Fn
     eng(f(&mut e))?;
     p.store(&e);
     save_position(ai, &p)
+}
+
+/// Find each party's position among the remaining accounts by the owner it
+/// records, in any order: `parties` gets each one's index. Extras are ignored,
+/// and an account is any one owner's at most: an owner takes the first account
+/// that is its position in this market, writable. `taker` (the taker's own
+/// position, held in memory) is never taken, and an account this instruction
+/// already holds (the book, passed again) is no position. One missing means
+/// the book has moved since the app read it: MakerAccountMismatch.
+fn find_positions(rem: &[AccountInfo], market: &Pubkey, taker: &Pubkey, parties: &mut [(Pubkey, Option<usize>)]) -> Result<()> {
+    for (j, ai) in rem.iter().enumerate() {
+        if ai.key == taker || ai.owner != &crate::ID || !ai.is_writable {
+            continue;
+        }
+        let Ok(data) = ai.try_borrow_data() else { continue };
+        let Ok(p) = ThesisPosition::try_deserialize(&mut &data[..]) else { continue };
+        if p.market != *market {
+            continue;
+        }
+        if let Some(party) = parties.iter_mut().find(|(who, at)| *who == p.owner && at.is_none()) {
+            party.1 = Some(j);
+        }
+    }
+    require!(parties.iter().all(|(_, at)| at.is_some()), EscrowError::MakerAccountMismatch);
+    Ok(())
+}
+
+/// Whose positions a plan changes, other than the taker's own (held in
+/// memory): each fill's maker and the eviction victim, once per owner.
+fn parties_of(plan: &book::Plan, b: &book::Book, taker: &Pubkey) -> Result<Vec<(Pubkey, Option<usize>)>> {
+    let mut parties: Vec<(Pubkey, Option<usize>)> = Vec::with_capacity(plan.fills.len() + 1);
+    for i in plan.fills.iter().map(|&(i, _)| i).chain(plan.victim) {
+        let who = eng(b.slot(i))?.owner;
+        if who != *taker && !parties.iter().any(|&(p, _)| p == who) {
+            parties.push((who, None));
+        }
+    }
+    Ok(parties)
+}
+
+/// Book a placement on the other parties' positions (found by
+/// `find_positions`), each read and written once: its fills in fill order,
+/// then its evicted order. Every fill, and an eviction of any key but the
+/// taker, must land on one: none is ever skipped.
+fn book_parties(rem: &[AccountInfo], market: &Pubkey, taker: &Pubkey, parties: &[(Pubkey, Option<usize>)], placed: &book::Placed) -> Result<()> {
+    let mut landed = 0usize;
+    for &(who, at) in parties {
+        let ai = at.and_then(|j| rem.get(j)).ok_or(EscrowError::MakerAccountMismatch)?;
+        update_position(ai, market, &who, |p| {
+            for f in placed.fills.iter().filter(|f| f.maker == who) {
+                p.make(f)?;
+                landed += 1;
+            }
+            match &placed.evicted {
+                Some(e) if e.owner == who => {
+                    landed += 1;
+                    p.credit_back(e)
+                }
+                _ => Ok(()),
+            }
+        })?;
+    }
+    let others = placed.fills.len() + usize::from(placed.evicted.as_ref().is_some_and(|e| e.owner != *taker));
+    require!(landed == others, EscrowError::BookCorrupt);
+    Ok(())
 }
 
 /* ── money ────────────────────────────────────────────────────────────── */
@@ -785,8 +855,9 @@ pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Resu
     Ok(())
 }
 
-/// R3–R7. Remaining accounts: each fill's maker position in fill order, then
-/// the eviction victim's.
+/// R3–R7. Remaining accounts: the positions of the fills' makers and of any
+/// eviction victim, found by owner (`find_positions`): in any order, extras
+/// ignored, one account per owner however many of its orders fill.
 pub fn run_place_order<'info>(
     ctx: Context<'_, '_, 'info, 'info, PlaceOrder<'info>>,
     kind: OrderKind,
@@ -818,33 +889,21 @@ pub fn run_place_order<'info>(
     };
     let rem = ctx.remaining_accounts;
 
-    let placed = with_book(&ctx.accounts.book, |b| {
+    let (placed, parties) = with_book(&ctx.accounts.book, |b| {
+        // R3, then R4 and R6: SelfTrade is decided here, before any account.
         let plan = eng(book::plan(&m, b, owner, &taker, order, before_close))?;
-        // The accounts the plan needs, checked before anything changes.
-        let need = plan.fills.len() + usize::from(plan.victim.is_some());
-        require!(rem.len() >= need, EscrowError::MakerAccountMismatch);
-        for (k, &(i, _)) in plan.fills.iter().enumerate() {
-            load_position(&rem[k], &market_key, &eng(b.slot(i))?.owner)?;
-        }
-        if let Some(v) = plan.victim {
-            load_position(&rem[plan.fills.len()], &market_key, &eng(b.slot(v))?.owner)?;
-        }
-        eng(book::apply(&mut m, b, &plan))
+        // The positions the plan changes, found before anything changes.
+        let mut parties = parties_of(&plan, b, &owner)?;
+        find_positions(rem, &market_key, &position_key, &mut parties)?;
+        Ok((eng(book::apply(&mut m, b, &plan))?, parties))
     })?;
 
     eng(taker.take(order.kind, &placed))?;
-    for (k, f) in placed.fills.iter().enumerate() {
-        update_position(&rem[k], &market_key, &f.maker, |p| p.make(f))?;
+    if let Some(e) = placed.evicted.as_ref().filter(|e| e.owner == owner) {
+        // A key evicting its own older order: the taker's position is in memory.
+        eng(taker.credit_back(e))?;
     }
-    if let Some(e) = &placed.evicted {
-        let ai = &rem[placed.fills.len()];
-        if ai.key() == position_key {
-            // A key evicting its own older order: the taker's position is in memory.
-            eng(taker.credit_back(e))?;
-        } else {
-            update_position(ai, &market_key, &e.owner, |p| p.credit_back(e))?;
-        }
-    }
+    book_parties(rem, &market_key, &owner, &parties, &placed)?;
     ctx.accounts.position.store(&taker);
     ctx.accounts.market.store(&m);
 
@@ -1508,5 +1567,121 @@ mod tests {
         assert!(!is_payee_ata(&get_associated_token_address(&other, &mint), &other, &payee, &mint));
         // Its address, once its owner has handed the account to another key.
         assert!(!is_payee_ata(&ata, &other, &payee, &mint));
+    }
+
+    #[test]
+    fn positions_are_found_by_owner_in_any_order() {
+        let market = Pubkey::new_unique();
+        let (a, b, c, taker) = (Pubkey::new_unique(), Pubkey::new_unique(), Pubkey::new_unique(), Pubkey::new_unique());
+        let pos = |market: Pubkey, owner: Pubkey| {
+            let mut data = Vec::new();
+            ThesisPosition { market, owner, yes: 0, no: 0, paid_value: 0, rake_paid: 0, credit: 0, bump: 255 }
+                .try_serialize(&mut data)
+                .unwrap();
+            data
+        };
+        let dup = Pubkey::new_unique();
+        // (key, program, writable, lamports, data)
+        let mut store = vec![
+            (Pubkey::new_unique(), anchor_lang::system_program::ID, true, 1u64, Vec::new()), // 0: no account
+            (Pubkey::new_unique(), crate::ID, true, 1, pos(Pubkey::new_unique(), a)),        // 1: a's, another market
+            (Pubkey::new_unique(), crate::ID, true, 1, pos(market, b)),                      // 2: b's
+            (Pubkey::new_unique(), crate::ID, false, 1, pos(market, a)),                     // 3: a's, read-only
+            (Pubkey::new_unique(), crate::ID, true, 1, pos(market, taker)),                  // 4: the taker's own
+            (dup, crate::ID, true, 1, pos(market, a)),                                       // 5: a's
+            (dup, crate::ID, true, 1, pos(market, a)),                                       // 6: a's again
+            (Pubkey::new_unique(), Pubkey::new_unique(), true, 1, pos(market, c)),           // 7: c's, another program's
+        ];
+        let rem: Vec<AccountInfo> = store
+            .iter_mut()
+            .map(|(key, program, writable, lamports, data)| AccountInfo::new(key, false, *writable, lamports, data, program, false, 0))
+            .collect();
+        let taker_position = *rem[4].key;
+        let find = |rem: &[AccountInfo], owners: &[Pubkey]| {
+            let mut parties: Vec<(Pubkey, Option<usize>)> = owners.iter().map(|o| (*o, None)).collect();
+            find_positions(rem, &market, &taker_position, &mut parties).map(|()| parties.iter().map(|p| p.1.unwrap()).collect::<Vec<_>>())
+        };
+        let mismatch = |r: Result<Vec<usize>>| match r.unwrap_err() {
+            anchor_lang::error::Error::AnchorError(e) => assert_eq!(e.error_code_number, 6000 + EscrowError::MakerAccountMismatch as u32),
+            e => panic!("{e:?}"),
+        };
+        // In any order, extras ignored; a's first writable position in this market.
+        assert_eq!(find(&rem, &[b, a]).unwrap(), vec![2, 5]);
+        assert_eq!(find(&rem, &[a, b]).unwrap(), vec![5, 2]);
+        // Missing: never named, or only as another program's account.
+        mismatch(find(&rem, &[a, c]));
+        // Only read-only, or another market's: not found.
+        mismatch(find(&rem[..4], &[a]));
+        // The taker's own position is never taken for another party.
+        mismatch(find(&rem, &[taker]));
+        // An account the instruction already holds is skipped, not an error.
+        let held = rem[5].try_borrow_mut_data().unwrap();
+        assert_eq!(find(&rem, &[a]).unwrap(), vec![6]);
+        drop(held);
+    }
+
+    /// place_order's own bookkeeping (parties_of, find_positions and
+    /// book_parties over position accounts) leaves every position exactly as
+    /// the engine's reference does: here a maker filled twice that is also the
+    /// eviction victim, named once, in a shuffled list with extras.
+    #[test]
+    fn place_books_each_party_once_as_the_engine_does() {
+        use crate::book::testkit::{key, Cfg, Sim, SHARE, USD};
+        let order = |kind, price, shares: u64| NewOrder { kind, price, qty: shares * SHARE, tif: Tif::Gtc };
+        // Keys: 0 the author, who creates; 1 K; 2 M; 3 the taker. side_cap 3.
+        let (mut s, _) = Sim::create(Cfg { side_cap: 3, ..Cfg::DEFAULT }, 4, 0, 0, 105 * USD, 50).unwrap();
+        s.place(1, order(Kind::BuyYes, 46, 10)).unwrap(); // K's bid at x 46, the worst
+        s.place(2, order(Kind::BuyYes, 48, 10)).unwrap(); // the bids are full: 50, 48, 46
+        s.place(1, order(Kind::BuyNo, 45, 10)).unwrap(); // K's ask at x 55
+        s.place(2, order(Kind::BuyNo, 44, 10)).unwrap(); // M's at 56
+        s.place(1, order(Kind::BuyNo, 43, 10)).unwrap(); // K's at 57
+        let taker_order = order(Kind::BuyYes, 57, 40);
+        let mut want = s.clone();
+        let reference = want.place(3, taker_order).unwrap();
+        assert_eq!((reference.fills.len(), reference.evicted.map(|e| e.owner)), (3, Some(key(1))));
+
+        let market = Pubkey::new_unique();
+        let account = |k: usize| {
+            let p = s.pos[k];
+            let mut data = Vec::new();
+            ThesisPosition { market, owner: key(k), yes: p.yes, no: p.no, paid_value: p.paid_value, rake_paid: p.rake_paid, credit: p.credit, bump: 255 }
+                .try_serialize(&mut data)
+                .unwrap();
+            data
+        };
+        let keys: Vec<Pubkey> = (0..4).map(|_| Pubkey::new_unique()).collect();
+        let (mut lamports, mut data) = (vec![1u64; 4], vec![account(3), account(2), account(0), account(1)]);
+        let infos: Vec<AccountInfo> = keys
+            .iter()
+            .zip(lamports.iter_mut())
+            .zip(data.iter_mut())
+            .map(|((k, l), d)| AccountInfo::new(k, false, true, l, d, &crate::ID, false, 0))
+            .collect();
+        // The taker's own position, M's, the author's (an extra), then K's twice.
+        let rem = vec![infos[0].clone(), infos[1].clone(), infos[2].clone(), infos[3].clone(), infos[3].clone()];
+
+        let (mut m, mut book) = (s.m, s.book.clone());
+        let mut view = book.view();
+        let plan = book::plan(&m, &view, key(3), &s.pos[3], taker_order, true).unwrap();
+        let mut parties = parties_of(&plan, &view, &key(3)).unwrap();
+        find_positions(&rem, &market, &keys[0], &mut parties).unwrap();
+        assert_eq!(parties, vec![(key(1), Some(3)), (key(2), Some(1))]);
+        let placed = book::apply(&mut m, &mut view, &plan).unwrap();
+        assert_eq!(placed, reference);
+        let mut taker = s.pos[3];
+        taker.take(taker_order.kind, &placed).unwrap();
+        book_parties(&rem, &market, &key(3), &parties, &placed).unwrap();
+
+        let read = |ai: &AccountInfo| ThesisPosition::try_deserialize(&mut &ai.try_borrow_data().unwrap()[..]).unwrap().engine();
+        assert_eq!(read(&rem[3]), want.pos[1], "K: two fills and its evicted bid");
+        assert_eq!(read(&rem[1]), want.pos[2], "M: one fill");
+        assert_eq!(read(&rem[2]), s.pos[0], "an extra is untouched");
+        assert_eq!(taker, want.pos[3]);
+        // A fill that would land on no position is refused, never skipped.
+        let code = match book_parties(&rem, &market, &key(3), &parties[..1], &placed).unwrap_err() {
+            anchor_lang::error::Error::AnchorError(e) => e.error_code_number,
+            e => panic!("{e:?}"),
+        };
+        assert_eq!(code, 6000 + EscrowError::BookCorrupt as u32);
     }
 }
