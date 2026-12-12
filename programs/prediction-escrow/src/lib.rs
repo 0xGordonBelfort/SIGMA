@@ -790,8 +790,9 @@ pub mod prediction_escrow {
         thesis::run_create(ctx, args)
     }
 
-    /// Remaining accounts: each fill's maker position in fill order, then the
-    /// eviction victim's (MakerAccountMismatch if the book has moved).
+    /// Remaining accounts: the positions of the fills' makers and of any
+    /// eviction victim, found by owner in any order, extras ignored
+    /// (MakerAccountMismatch if one is missing: the book has moved).
     pub fn place_order<'info>(
         ctx: Context<'_, '_, 'info, 'info, PlaceOrder<'info>>,
         kind: OrderKind,
