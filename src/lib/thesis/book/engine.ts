@@ -10,8 +10,9 @@
 // market and book half-changed when it does (the chain discards them with the
 // transaction): a caller that must keep its state runs on copies. On chain the
 // two run back to back; here `apply` first checks that the plan's slots still
-// hold the orders it read (a RangeError otherwise, before anything changes).
-// An app previews with `quote` (quote.ts), which runs both on copies.
+// hold the orders it read, with at least the planned quantity (a RangeError
+// otherwise, before anything changes), and nothing more (see Plan). An app
+// previews with `quote` (quote.ts), which runs both on copies.
 
 import { Book } from "./book";
 import { add, fillRake, lockFor, sub, value } from "./math";
@@ -427,8 +428,9 @@ export function plan(m: Market, book: Book, owner: Key, free: Position, o: NewOr
 }
 
 /** A plan's slot must still hold the order the plan read there, with at least
- *  the quantity it fills. Anything else is a plan made on another book, or on
- *  this one before it changed: a caller's bug, refused before anything moves. */
+ *  the quantity it fills (0 for a victim). A slot that does not is a plan made
+ *  on another book, or on this one before it changed: a caller's bug, refused
+ *  before anything moves. Changes elsewhere in the book are not seen here. */
 function stillHolds(book: Book, slot: number, id: bigint | null, qty: bigint): void {
   const s = Number.isInteger(slot) ? book.slots[slot] : undefined;
   if (s === undefined || s.kind === 0 || id === null || s.id !== id || s.left < qty) {
@@ -439,8 +441,9 @@ function stillHolds(book: Book, slot: number, id: bigint | null, qty: bigint): v
 /** Carry out a plan made on this same book, unchanged since: R5's fills, the
  *  order's id, and R6's rest and eviction. Returns what each party gets; the
  *  market and the book are updated, positions are the caller's (Position's
- *  methods). A plan whose slots no longer hold the orders it read is a
- *  RangeError, thrown before anything changes. */
+ *  methods). A plan whose fill or victim slots no longer hold the orders it
+ *  read is a RangeError, thrown before anything changes; any other change
+ *  since the plan goes unseen (see Plan), so the caller plans on this book. */
 export function apply(m: Market, book: Book, p: Plan): Placed {
   for (const f of p.fills) stillHolds(book, f.slot, f.id, f.qty);
   if (p.victim !== null) stillHolds(book, p.victim, p.victimId, 0n);
