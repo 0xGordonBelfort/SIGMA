@@ -178,6 +178,19 @@ export function trading(m: Market, beforeClose: boolean): boolean {
 
 /* ── a key's position ── */
 
+/** A ThesisPosition account's engine fields, as an Anchor decoder names them
+ *  (thesis.rs's `ThesisPosition::engine` reads the same seven), with the u64
+ *  and i64 figures as bigints and the window's u16 count as a number. */
+export interface PositionFields {
+  yes: bigint;
+  no: bigint;
+  paidValue: bigint;
+  rakePaid: bigint;
+  credit: bigint;
+  windowStart: bigint;
+  windowCount: number;
+}
+
 /** A key's stake in one market. `yes` and `no` count only the shares it could
  *  sell now; shares it has listed in resting sells sit in the book instead. */
 export class Position {
@@ -191,6 +204,27 @@ export class Position {
   credit = 0n;
   /** R12: this key's window in this market. */
   window: Window = { start: 0n, count: 0 };
+
+  /** A position from a decoded account's fields; a figure its Rust type could
+   *  not hold is a RangeError. Before its first accepted order a key has no
+   *  account: use `new Position()`. */
+  static from(f: PositionFields): Position {
+    assertU64(f.yes, "yes");
+    assertU64(f.no, "no");
+    assertU64(f.paidValue, "paid_value");
+    assertU64(f.rakePaid, "rake_paid");
+    assertU64(f.credit, "credit");
+    assertI64(f.windowStart, "window_start");
+    assertUint(f.windowCount, 0xffff, "window_count");
+    const p = new Position();
+    p.yes = f.yes;
+    p.no = f.no;
+    p.paidValue = f.paidValue;
+    p.rakePaid = f.rakePaid;
+    p.credit = f.credit;
+    p.window = { start: f.windowStart, count: f.windowCount };
+    return p;
+  }
 
   clone(): Position {
     const p = new Position();

@@ -1,10 +1,10 @@
 // The quote library's entry points for the app: a placement previewed on
-// copies, and the keys it books besides the taker's. Not
+// copies, the keys it books besides the taker's, and the headline price. Not
 // ported from book.rs (the chain needs none of them); built on the engine.
 
 import type { Book } from "./book";
 import { apply, cloneMarket, plan, type Market, type Position } from "./engine";
-import type { Key, NewOrder, Placed } from "./types";
+import { assertUint, PRICE_MAX, PRICE_MIN, type Key, type NewOrder, type Placed } from "./types";
 
 /** What the app knows when it previews an order: the accounts it read. */
 export interface QuoteRequest {
@@ -58,3 +58,40 @@ export function partiesOf(placed: Placed, taker: Key): Key[] {
   return out;
 }
 
+/* ── the headline price, as the app shows it (off chain) ── */
+
+/** The widest spread, in cents, at which the book's midpoint is the headline. */
+export const HEADLINE_SPREAD_MAX = 10;
+
+export interface Headline {
+  /** The YES price in cents; a midpoint can end in a half cent. */
+  cents: number;
+  source: "midpoint" | "last_trade" | "seed";
+}
+
+function assertPrice(p: number, what: string): void {
+  assertUint(p, 0xff, what);
+  if (p < PRICE_MIN || p > PRICE_MAX) throw new RangeError(`${what}: ${p} is not a price from ${PRICE_MIN} to ${PRICE_MAX} cents`);
+}
+
+/**
+ * The headline YES price: the midpoint of the best bid and the best ask when
+ * both sides hold an order and the spread is at most 10¢; otherwise the last
+ * trade; and before the first trade, the price the market opened at, even
+ * once the seed has left the book. `lastTrade` is the most recent fill's axis
+ * price x (its YES price), or null before the market's first fill;
+ * `seedPrice` is the price the market was created with.
+ */
+export function headlinePrice(book: Book, lastTrade: number | null, seedPrice: number): Headline {
+  if (lastTrade !== null) assertPrice(lastTrade, "last trade");
+  assertPrice(seedPrice, "seed price");
+  const bid = book.best("bid");
+  const ask = book.best("ask");
+  if (bid !== null && ask !== null) {
+    const b = book.x(bid);
+    const a = book.x(ask);
+    if (a - b <= HEADLINE_SPREAD_MAX) return { cents: (a + b) / 2, source: "midpoint" };
+  }
+  if (lastTrade !== null) return { cents: lastTrade, source: "last_trade" };
+  return { cents: seedPrice, source: "seed" };
+}
