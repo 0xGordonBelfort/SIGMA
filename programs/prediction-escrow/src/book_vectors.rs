@@ -340,6 +340,22 @@ struct Tally {
     window_restarts: u64,
     /// Steps other than the create and the close at t > 0.
     clocked_steps: u64,
+    // The third build round (2026-12-12, coverage only). Each is defined in
+    // the file's about.schema.
+    /// A sell under min_trade of more than the key's free balance of that
+    /// side (the free balance plus the shares resting in its sells of that
+    /// side included): BelowMinimum (R3.6), before NotEnoughShares (R3.7).
+    over_free_refused: u64,
+    /// Steps after which a key rests two or more sells of one kind, each
+    /// worth under min_trade (Risk 13: remainders).
+    two_small_sells_states: u64,
+    /// Full exits of a side by a key one of whose sells of that side was
+    /// evicted earlier in the scenario.
+    exits_after_eviction: u64,
+    /// Full exits that rested by evicting an order of the same key (R6).
+    exits_evicting_own: u64,
+    /// Buys refused FeedHalted by a key R12 would also have refused.
+    halted_while_limited: u64,
 }
 
 struct Scenario<'t> {
@@ -349,6 +365,8 @@ struct Scenario<'t> {
     names: Vec<&'static str>,
     steps: Vec<J>,
     tally: &'t mut Tally,
+    /// (key, kind code) of every sell evicted so far in this scenario.
+    evicted_sells: Vec<(usize, u8)>,
 }
 
 const SH: u64 = 1_000_000;
@@ -375,7 +393,7 @@ impl<'t> Scenario<'t> {
         price: u8,
     ) -> Scenario<'t> {
         let (sim, seeded) = Sim::create(cfg, names.len(), 0, creator, amount, price).unwrap();
-        let mut sc = Scenario { name, about, sim, names: names.to_vec(), steps: Vec::new(), tally };
+        let mut sc = Scenario { name, about, sim, names: names.to_vec(), steps: Vec::new(), tally, evicted_sells: Vec::new() };
         let create = vec![
             ("op", s("create")),
             ("t", s(0)),
@@ -409,7 +427,20 @@ impl<'t> Scenario<'t> {
         fields.push(("state", self.state()));
         self.steps.push(line(fields));
         self.tally.steps += 1;
+        self.tally.two_small_sells_states += u64::from(self.two_small_sells_on_one_side());
         self.sim.check().unwrap_or_else(|e| panic!("{}: step {}: {e}", self.name, self.steps.len()));
+    }
+
+    /// Risk 13: does a key rest two or more sells of one kind, each worth
+    /// under min_trade at its own price and left?
+    fn two_small_sells_on_one_side(&self) -> bool {
+        let mut n = std::collections::BTreeMap::<(usize, u8), u32>::new();
+        for sl in self.sim.book.slots.iter().filter(|sl| sl.kind == SellYes.code() || sl.kind == SellNo.code()) {
+            if value(sl.left, sl.price).unwrap() < self.sim.m.min_trade {
+                *n.entry((ix(&sl.owner), sl.kind)).or_default() += 1;
+            }
+        }
+        n.values().any(|c| *c >= 2)
     }
 
     fn key(&self, k: &anchor_lang::prelude::Pubkey) -> &'static str {
@@ -520,7 +551,16 @@ impl<'t> Scenario<'t> {
                         self.tally.exits_refused_resting += 1;
                     } else if !o.kind.is_buy() && o.qty < free {
                         self.tally.partials_refused += 1;
+                    } else if !o.kind.is_buy() {
+                        // More than the free balance, the shares resting in
+                        // the key's sells of that side included: R3.6's
+                        // BelowMinimum comes before R3.7's NotEnoughShares.
+                        self.tally.over_free_refused += 1;
                     }
+                }
+                if let (Some(k), BookError::FeedHalted) = (k, e) {
+                    // R3.2 before R3.8: would R12 have refused this key too?
+                    self.tally.halted_while_limited += u64::from(rate_next(&before.m, &before.pos[k], before.now).is_err());
                 }
                 err_name(*e)
             }
@@ -567,11 +607,16 @@ impl<'t> Scenario<'t> {
                             if before.full_exit(k, o) {
                                 self.tally.full_exits += 1;
                                 self.tally.full_exits_under_min += u64::from(value(o.qty, o.price).unwrap() < self.sim.m.min_trade);
+                                self.tally.exits_evicting_own += u64::from(p.evicted.as_ref().is_some_and(|e| e.owner == key(k)));
+                                self.tally.exits_after_eviction += u64::from(self.evicted_sells.contains(&(k, o.kind.code())));
                             }
                         }
                         if let Some(e) = &p.evicted {
                             self.tally.evictions += 1;
                             self.tally.seed_evictions += u64::from(e.id == SEED_ID);
+                            if !e.kind.is_buy() {
+                                self.evicted_sells.push((ix(&e.owner), e.kind.code()));
+                            }
                             ended.push(self.ended_j(e, EndReason::Evicted));
                         }
                     }
@@ -1024,6 +1069,24 @@ fn generate() -> String {
     for ((after, before), (what, floor)) in counted(&t).into_iter().zip(first).zip(floors) {
         assert!(after - before >= floor, "the random second set: {} {what}, under its floor {floor}", after - before);
     }
+    // The third build round (2026-12-12, coverage only): its hand-written
+    // cases, after the random second set, so that none of the 304 before them
+    // moves. Each new counter has a floor for what these cases add, and the
+    // BelowMinimum sells of more than the free balance one for the whole file.
+    let third_counted = |t: &Tally| [t.over_free_refused, t.two_small_sells_states, t.exits_after_eviction, t.exits_evicting_own, t.halted_while_limited];
+    let before_third = third_counted(&t);
+    scenarios.extend(third_round(&mut t));
+    let third_floors: [(&str, u64); 5] = [
+        ("BelowMinimum sells of more than the free balance", 3),
+        ("states with two sells under $1 on one side", 2),
+        ("full exits after the key's sell was evicted", 1),
+        ("full exits evicting the key's own order", 1),
+        ("FeedHalted buys by rate-limited keys", 2),
+    ];
+    for ((after, before), (what, floor)) in third_counted(&t).into_iter().zip(before_third).zip(third_floors) {
+        assert!(after - before >= floor, "the third round: {} {what}, under its floor {floor}", after - before);
+    }
+    assert!(t.over_free_refused >= 20, "BelowMinimum sells of more than the free balance: {} in the file, under its floor 20", t.over_free_refused);
     let defaults = Cfg::DEFAULT;
     let count = |xs: &[u64], names: &[&str]| J::O(names.iter().zip(xs).map(|(n, x)| (leak(n), s(x))).collect());
     let doc = J::O(vec![
@@ -1032,7 +1095,7 @@ fn generate() -> String {
             J::O(vec![
                 ("generated_by", s("programs/prediction-escrow/src/book_vectors.rs, from book.rs (the Solana escrow's engine)")),
                 ("regenerate", s("THESIS_BOOK_VECTORS=write cargo test -p prediction-escrow --lib book_vectors")),
-                ("spec", s("THESIS-BOOK-SPEC.md (2026-12-11, revised for the founder's second decision: sells on, the seed an ordinary order, no key carved out; his third: rate limits, full exits, the feed halt, the void's rake; and the second build round of 2026-12-12, after his fourth, \"No, keep exits\": a full exit is the whole balance of its side, and the file pins the halt's switch): rules R1-R12, \"The feed halt\" and \"The shared file\"")),
+                ("spec", s("THESIS-BOOK-SPEC.md (2026-12-11, revised for the founder's second decision: sells on, the seed an ordinary order, no key carved out; his third: rate limits, full exits, the feed halt, the void's rake; the second build round of 2026-12-12, after his fourth, \"No, keep exits\": a full exit is the whole balance of its side, and the file pins the halt's switch; and the third round, the same day: coverage only, no rule changes): rules R1-R12, \"The feed halt\" and \"The shared file\"")),
                 ("units", s("USDC base units, $1 = 1000000; share units, one share = 1000000, LOT = 10000. Every integer is a decimal string.")),
                 ("keys", s("Keys are names. \"author\" always; \"creator\" when someone else opens the market, otherwise the author is the creator.")),
                 ("errors", s("Refusals by name: TradingClosed, FeedHalted, PriceOutOfRange, BadQuantity, SellsClosed, BelowMinimum, NotEnoughShares, RateLimited (R3's order), SelfTrade, NotResting, NotOrderOwner (and RateLimited: R8's order), MarketNotOpen, NotCreator, MarketTraded, SeedOutOfRange. A refusal changes nothing, uses no order id and is not counted by R12. No key is treated differently: the author and the creator trade both sides, and the seed is an ordinary order.")),
@@ -1052,6 +1115,30 @@ fn generate() -> String {
                         ("fill", s("maker_id, maker (key), maker_kind, type (MINT | NORMAL_YES | NORMAL_NO | MERGE), x (the maker's axis price), qty, maker_value, maker_rake, taker_value, taker_rake, maker_left (0: the maker left the book, filled)")),
                         ("state", s("status (open | voided), sets, leg_sigma, leg_author, leg_creator, any_fill, any_transfer, vault, next_id; bids and asks in priority order (best level first, oldest first at a level), each the tuple [x, id, key, kind, price, left, lock]; positions, one tuple per key in `keys` order: [key, yes, no, paid_value, rake_paid, credit, in, out, window_start, window_count], where yes and no are free shares (a resting sell's are in the book), in is USDC pulled from the key ever and out is USDC paid to it ever (proceeds, cancels, withdrawals), and window_start (in t's seconds) and window_count are R12's stored window: 0 and 0 until the key's first counted action (an accepted placement or cancel), and only such an action changes them")),
                         ("settlement", s("after the close: ending (YES | NO | VOID), rule (VOID: refund if no share ever changed hands, else half), payouts per key (credit included; on a void, paid_value under refund or (yes + no) / 2 under half, never any rake), the legs paid to their payees (on every ending: the rake is always collected), total == the vault. A market voided by cancel_market has the VOID ending only (no fill, so its legs are 0).")),
+                        ("coverage", s("counts over every scenario, for information; the Solana replay checks steps, refusals and fills against what it runs. Each counter is defined as coverage.<name> here. Accepted means result ok. A key's free balance of a side is its YES or NO in the state before the step: shares resting in its own sells are not free.")),
+                        ("coverage.steps", s("every step of every scenario, the create and the close steps included: the steps arrays' total length")),
+                        ("coverage.fills", s("the fills of accepted placements, by type")),
+                        ("coverage.outcomes", s("accepted placements, by outcome (the seed is posted by create and is not counted)")),
+                        ("coverage.evictions", s("accepted placements that evicted an order (R6)")),
+                        ("coverage.refusals", s("refused steps, by refusal name, every op included")),
+                        ("coverage.voids", s("VOID settlements, by rule")),
+                        ("coverage.seed_cancels", s("accepted cancels of the seed (order 1)")),
+                        ("coverage.seed_evictions", s("evictions whose victim is the seed")),
+                        ("coverage.author_or_creator_no_orders", s("accepted placements of BUY_NO or SELL_NO by the author's or the creator's key")),
+                        ("coverage.random_creators_not_author", s("random scenarios (random_* and random2_*) opened by a creator other than the author")),
+                        ("coverage.full_exits", s("accepted placements that are full exits (R3.6) on the book before them: a SELL_YES or SELL_NO of exactly the key's free balance of that side while no sell of that side of the key's rests, whatever its value")),
+                        ("coverage.full_exits_under_min_trade", s("the full_exits worth under min_trade: value(qty, price) < min_trade")),
+                        ("coverage.halts", s("halt steps")),
+                        ("coverage.full_exits_refused_while_a_sell_rests", s("sells refused BelowMinimum for exactly the key's free balance of that side: a sell of that side of the key's rests, so they are not full exits")),
+                        ("coverage.partial_sells_under_min_trade_refused", s("sells refused BelowMinimum for less than the key's free balance of that side")),
+                        ("coverage.halt_switches", s("accepted steps on a market whose feed was halted before them, after which any_transfer is true where it was false before: the void switches to 50/50")),
+                        ("coverage.window_restarts", s("accepted placements and cancels by a key whose stored R12 window had counted an action, after which the window's start differs: a new window opened at the action's own t")),
+                        ("coverage.steps_after_t0", s("steps at t > 0, the close steps left out: placements, cancels, cancel_markets, withdrawals and halts, those after the close included (they keep its t); the create is at t 0")),
+                        ("coverage.sells_over_the_free_balance_under_min_trade_refused", s("sells refused BelowMinimum for more than the key's free balance of that side, such as its free balance plus the shares resting in its sells of that side: R3.6 refuses them before R3.7's NotEnoughShares. With full_exits_refused_while_a_sell_rests and partial_sells_under_min_trade_refused, every sell refused BelowMinimum is counted exactly once")),
+                        ("coverage.states_with_two_sells_under_min_trade_on_one_side", s("steps whose state has a key resting two or more sells of one kind (SELL_YES, or SELL_NO), each worth under min_trade at its own price and left: remainders of sells placed at min_trade or more (Risk 13)")),
+                        ("coverage.full_exits_after_the_keys_sell_was_evicted", s("full_exits of a side by a key one of whose sells of that side was evicted earlier in the same scenario")),
+                        ("coverage.full_exits_evicting_the_keys_own_order", s("full_exits that rested by evicting an order of the same key (R6)")),
+                        ("coverage.feed_halted_buys_by_rate_limited_keys", s("buys refused FeedHalted by a key that R12 would also have refused at that t (its stored window not yet over, with its count at rate_max): R3.2 comes before R3.8")),
                     ]),
                 ),
                 (
@@ -1075,6 +1162,11 @@ fn generate() -> String {
                         ("halt_switches", s(t.halt_switches)),
                         ("window_restarts", s(t.window_restarts)),
                         ("steps_after_t0", s(t.clocked_steps)),
+                        ("sells_over_the_free_balance_under_min_trade_refused", s(t.over_free_refused)),
+                        ("states_with_two_sells_under_min_trade_on_one_side", s(t.two_small_sells_states)),
+                        ("full_exits_after_the_keys_sell_was_evicted", s(t.exits_after_eviction)),
+                        ("full_exits_evicting_the_keys_own_order", s(t.exits_evicting_own)),
+                        ("feed_halted_buys_by_rate_limited_keys", s(t.halted_while_limited)),
                     ]),
                 ),
             ]),
@@ -1125,6 +1217,14 @@ fn generate() -> String {
     }
     assert!(t.fills.iter().all(|f| *f > 0) && t.outcomes.iter().all(|o| *o > 0) && t.evictions > 0 && t.voids.iter().all(|v| *v > 0));
     assert!(t.full_exits_under_min > 0 && t.halts > 0, "full exits under $1 {}, halts {}", t.full_exits_under_min, t.halts);
+    // Every coverage counter is defined in about.schema (the third round).
+    let about = field(&doc, "about").expect("about");
+    let (Some(J::O(counters)), Some(schema)) = (field(about, "coverage"), field(about, "schema")) else {
+        panic!("about.coverage and about.schema");
+    };
+    for (name, _) in counters {
+        assert!(field(schema, &format!("coverage.{name}")).is_some(), "about.schema does not define coverage.{name}");
+    }
     let mut out = String::new();
     pretty(&doc, 0, &mut out);
     out.push('\n');
@@ -1133,6 +1233,15 @@ fn generate() -> String {
 
 fn leak(x: &str) -> &'static str {
     Box::leak(x.to_string().into_boxed_str())
+}
+
+/// An object's field by name, looking through `L`.
+fn field<'j>(j: &'j J, name: &str) -> Option<&'j J> {
+    match j {
+        J::O(fields) => fields.iter().find(|(k, _)| *k == name).map(|(_, v)| v),
+        J::L(inner) => field(inner, name),
+        _ => None,
+    }
 }
 
 #[test]
@@ -1871,5 +1980,112 @@ fn random_second_set(t: &mut Tally) -> Vec<J> {
         });
         out.push(sc.finish());
     }
+    out
+}
+
+/* ── the third build round (2026-12-12): coverage only, no rule changes ── */
+
+/// The cases the spec's "third round" list asks for: rules both chains and
+/// both models already follow, which the file pinned only in its random
+/// scenarios or not at all (the second round's reviews). A sell under
+/// min_trade of the free balance plus the shares resting in the key's sells
+/// of that side is BelowMinimum, not NotEnoughShares; one key holds two
+/// remainders under min_trade on one side (Risk 13), and its whole free
+/// balance is BelowMinimum while either rests; a full exit after the key's
+/// own sell of that side was evicted; a full exit that rests on a full side
+/// by evicting the key's own older order; and FeedHalted before RateLimited.
+/// Appended after the random second set, so no earlier scenario moves.
+fn third_round(t: &mut Tally) -> Vec<J> {
+    const K4: [&str; 4] = ["author", "t1", "t2", "t3"];
+    const K5: [&str; 5] = ["author", "t1", "t2", "t3", "t4"];
+    let lots = |kind, price, n: u64, tif| NewOrder { kind, price, qty: n * LOT, tif };
+    let mut out = Vec::new();
+
+    let mut sc = Scenario::new(t, "below_minimum_before_not_enough_shares", "R3's order for a sell under $1 of the free balance plus the shares resting in the key's own sells of that side: BelowMinimum (R3.6), not NotEnoughShares (R3.7). T1 and T2 MINT 4 at YES 60¢. T1 lists 2.5 YES at 70¢ and T2 2.5 NO at 70¢ ($1.75 each), so each has 1.5 free. A sell of all 4 at 20¢ ($0.80) is not a full exit, since a sell of that side rests, and is under $1: BelowMinimum, on each side. At 30¢ ($1.20) R3.6 does not apply, and the same 4 YES are NotEnoughShares. Once a key cancels its listing the identical order is its whole balance, a full exit: T1's fills the seed at 50¢ and T2's rests.", ON, &K4, 0, 105 * D, 50);
+    sc.ok(1, order(BuyYes, 60, 4, Gtc));
+    let p = sc.ok(2, order(BuyNo, 40, 4, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].x), (FillType::Mint, 60));
+    let yes = sc.ok(1, lots(SellYes, 70, 250, Gtc));
+    let no = sc.ok(2, lots(SellNo, 70, 250, Gtc));
+    assert_eq!((yes.outcome, no.outcome, sc.sim.pos[1].yes, sc.sim.pos[2].no), (Outcome::Rest, Outcome::Rest, 150 * LOT, 150 * LOT));
+    sc.refused(Op::Place(1, order(SellYes, 20, 4, Gtc)), BookError::BelowMinimum);
+    sc.refused(Op::Place(2, order(SellNo, 20, 4, Gtc)), BookError::BelowMinimum);
+    sc.refused(Op::Place(1, order(SellYes, 30, 4, Gtc)), BookError::NotEnoughShares);
+    sc.op(Op::Cancel(1, yes.id)).unwrap();
+    let p = sc.ok(1, order(SellYes, 20, 4, Gtc));
+    assert_eq!((p.outcome, p.fills[0].maker_id, p.fills[0].fill_type, p.proceeds), (Outcome::Filled, SEED_ID, FillType::NormalYes, 2 * D));
+    sc.op(Op::Cancel(2, no.id)).unwrap();
+    let p = sc.ok(2, order(SellNo, 20, 4, Gtc));
+    assert_eq!((p.outcome, sc.sim.pos[2].no), (Outcome::Rest, 0));
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "two_remainders_under_min_trade_on_one_side", "Risk 13: one key holds two sells of one side worth under $1, as remainders of sells it placed at $1 or more and a second key partly filled (a key places at most one sell under $1 per side, R3.6, but may hold several). T1 holds 5 YES (a MINT with T3). It lists 2 YES at 55¢ ($1.10), and T2 buys 1.5 of them with a YES bid of $1.05 at 70¢; it lists 2 more at 52¢ ($1.04), and T2 buys 1.9 at 54¢ ($1.026), which does not reach 55¢. T1 now rests 0.1 YES at 52¢ ($0.052) and 0.5 at 55¢ ($0.275), with 1 YES free. Its whole free YES at 40¢ ($0.40) is BelowMinimum while both rest, and its whole free 1.1 after it cancels one, while the other rests. Once it cancels both, its whole 1.6 YES at 40¢ ($0.64) is a full exit, which fills the seed at 50¢.", ON, &K4, 0, 105 * D, 50);
+    sc.ok(1, order(BuyYes, 60, 5, Gtc));
+    sc.ok(3, order(BuyNo, 40, 5, Gtc));
+    let b = sc.ok(1, order(SellYes, 55, 2, Gtc));
+    let p = sc.ok(2, lots(BuyYes, 70, 150, Gtc));
+    assert_eq!((p.fills[0].maker_id, p.fills[0].fill_type, p.fills[0].maker_left), (b.id, FillType::NormalYes, 50 * LOT));
+    let a = sc.ok(1, order(SellYes, 52, 2, Gtc));
+    let p = sc.ok(2, lots(BuyYes, 54, 190, Gtc));
+    assert_eq!((p.fills.len(), p.fills[0].maker_id, p.fills[0].maker_left, p.outcome), (1, a.id, 10 * LOT, Outcome::Filled));
+    assert!(sc.two_small_sells_on_one_side() && sc.sim.pos[1].yes == SH, "two remainders under $1, and 1 YES free");
+    sc.refused(Op::Place(1, order(SellYes, 40, 1, Gtc)), BookError::BelowMinimum);
+    sc.op(Op::Cancel(1, a.id)).unwrap();
+    sc.refused(Op::Place(1, lots(SellYes, 40, 110, Gtc)), BookError::BelowMinimum);
+    sc.op(Op::Cancel(1, b.id)).unwrap();
+    let p = sc.ok(1, lots(SellYes, 40, 160, Gtc));
+    assert_eq!((p.outcome, p.fills[0].maker_id, p.proceeds), (Outcome::Filled, SEED_ID, 800_000));
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "full_exit_after_its_sell_was_evicted", "A full exit after the key's own sell of that side was evicted (R3.6, R6): the eviction gives the shares back, so the key's whole balance is free again and no sell of that side of its rests. side_cap 2. T1 and T2 MINT 2.5 at YES 60¢, and T1 lists all its YES at 90¢ ($2.25). While the listing rests, its 2.5 YES at 30¢ ($0.75) are BelowMinimum (none is free). T3's NO bid at 30¢ (x 70) fills the asks, and T4's at 20¢ (x 80) evicts T1's listing, the newest order at the worst level. The identical sell is then a full exit, which fills the seed at 50¢.", Cfg { side_cap: 2, ..ON }, &K5, 0, 105 * D, 50);
+    sc.ok(1, lots(BuyYes, 60, 250, Gtc));
+    sc.ok(2, lots(BuyNo, 40, 250, Gtc));
+    let listed = sc.ok(1, lots(SellYes, 90, 250, Gtc));
+    assert_eq!((listed.outcome, sc.sim.pos[1].yes), (Outcome::Rest, 0));
+    sc.refused(Op::Place(1, lots(SellYes, 30, 250, Gtc)), BookError::BelowMinimum);
+    sc.ok(3, order(BuyNo, 30, 4, Gtc));
+    assert_eq!(sc.sim.book.head.count, [1, 2]);
+    let p = sc.ok(4, order(BuyNo, 20, 5, Gtc));
+    assert_eq!((p.outcome, p.evicted.map(|e| (e.id, e.owner, e.left))), (Outcome::Rest, Some((listed.id, key(1), 250 * LOT))));
+    assert_eq!(sc.sim.pos[1].yes, 250 * LOT);
+    let p = sc.ok(1, lots(SellYes, 30, 250, Gtc));
+    assert_eq!((p.outcome, p.fills[0].maker_id, p.fills[0].fill_type, p.proceeds), (Outcome::Filled, SEED_ID, FillType::NormalYes, 1_250_000));
+    out.push(sc.finish());
+
+    let mut sc = Scenario::new(t, "full_exit_evicting_its_own_order", "A full exit that rests on a full side by evicting the key's own older order there (R6: a key may evict its own order; R3.6 asks only about sells of the exit's own side). side_cap 2. T2 rests a NO bid at 30¢ (x 70) and T1 takes 1.5 of it with YES at 70¢ (MINT). T1 rests a NO bid at 10¢ ($1.00, x 90), so the asks are full. T1's whole 1.5 YES at 60¢ ($0.90) is a full exit: nothing crosses it, and it rests by evicting T1's own NO bid, the newest order at the worst level, whose $1.05 lock comes back to T1 as credit. Then T2 lists 1.2 of its 1.5 NO at 84¢ ($1.008, x 16), which fills the bids; its whole free 0.3 NO at 60¢ (x 40) would evict that same listing, but with a SELL_NO of its own resting it is not a full exit: BelowMinimum (R3.6 reads the book before R6 evicts).", Cfg { side_cap: 2, ..ON }, &K4, 0, 105 * D, 50);
+    sc.ok(2, order(BuyNo, 30, 4, Gtc));
+    let p = sc.ok(1, lots(BuyYes, 70, 150, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].x, p.outcome), (FillType::Mint, 70, Outcome::Filled));
+    let own = sc.ok(1, order(BuyNo, 10, 10, Gtc));
+    assert_eq!((own.outcome, sc.sim.book.head.count), (Outcome::Rest, [1, 2]));
+    let p = sc.ok(1, lots(SellYes, 60, 150, Gtc));
+    assert_eq!((p.outcome, p.fills.len(), p.evicted.map(|e| (e.id, e.owner, e.kind))), (Outcome::Rest, 0, Some((own.id, key(1), BuyNo))));
+    assert_eq!((sc.sim.pos[1].yes, sc.sim.pos[1].credit), (0, own.lock));
+    let listed = sc.ok(2, lots(SellNo, 84, 120, Gtc));
+    assert_eq!((listed.outcome, sc.sim.book.head.count), (Outcome::Rest, [2, 2]));
+    sc.refused(Op::Place(2, lots(SellNo, 60, 30, Gtc)), BookError::BelowMinimum);
+    out.push(sc.finish());
+
+    let r1 = Cfg { rate_max: 1, rate_window: 60, ..Cfg::DEFAULT };
+    let mut sc = Scenario::new(t, "feed_halted_before_rate_limited", "R3's order: FeedHalted (R3.2) comes before RateLimited (R3.8). rate_max 1, rate_window 60. T1's one action, a YES bid at t 1, opens its window until t 61; T2 takes it with NO at t 2 (MINT). At t 3 the feed halts. At t 4 T1 is rate-limited, yet its YES and NO buys are FeedHalted, the earlier check, while its whole 2 YES at 30¢ ($0.60), a full exit, passes the halt and R3.6 and is RateLimited. At t 61 its window has ended: a buy is still FeedHalted, and the same sell fills the seed at 50¢, which switches the void to 50/50.", r1, &K4, 0, 105 * D, 50);
+    sc.at(1);
+    sc.ok(1, order(BuyYes, 60, 2, Gtc));
+    sc.at(2);
+    let p = sc.ok(2, order(BuyNo, 50, 2, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].x, p.outcome), (FillType::Mint, 60, Outcome::Filled));
+    sc.at(3);
+    sc.op(Op::Halt).unwrap();
+    sc.at(4);
+    assert_eq!(window(&sc, 1), (1, 1));
+    sc.refused(Op::Place(1, order(BuyYes, 55, 2, Gtc)), BookError::FeedHalted);
+    sc.refused(Op::Place(1, order(BuyNo, 45, 3, Gtc)), BookError::FeedHalted);
+    sc.refused(Op::Place(1, order(SellYes, 30, 2, Gtc)), BookError::RateLimited);
+    sc.at(61);
+    sc.refused(Op::Place(1, order(BuyYes, 55, 2, Gtc)), BookError::FeedHalted);
+    let p = sc.ok(1, order(SellYes, 30, 2, Gtc));
+    assert_eq!((p.fills[0].maker_id, p.fills[0].x, p.outcome, sc.sim.m.any_transfer), (SEED_ID, 50, Outcome::Filled, true));
+    assert_eq!(window(&sc, 1), (61, 1));
+    out.push(sc.finish());
+
     out
 }

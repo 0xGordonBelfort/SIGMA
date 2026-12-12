@@ -1,12 +1,14 @@
 //! The mutation check: the harness's positive control for its comparisons.
 //! One figure of the file is corrupted at a time (a state field, a fill, a
 //! refusal, a step's time, R12's window, a settlement's payout or leg, a seed
-//! vector; and the second round's whole-balance full exits, the halt's switch,
+//! vector; the second round's whole-balance full exits, the halt's switch,
 //! R12's window on the clock, three check orders, and the position owed
-//! nothing that closes before its claim), its scenario is replayed on a fresh
-//! chain, and the corruption must be reported at its own step by the field it
-//! touched. Each scenario is first replayed unmutated and must be clean, so a
-//! catch is the mutation's.
+//! nothing that closes before its claim; and the third round's BelowMinimum
+//! before NotEnoughShares, two remainders under $1 on one side, full exits
+//! after and by an eviction, and FeedHalted before RateLimited), its scenario
+//! is replayed on a fresh chain, and the corruption must be reported at its
+//! own step by the field it touched. Each scenario is first replayed unmutated
+//! and must be clean, so a catch is the mutation's.
 //!
 //! Every lookup here is total: a corruption whose scenario, step or figure the
 //! file does not have is reported MISSED (it cannot be applied), never a
@@ -80,6 +82,11 @@ fn mutations() -> Vec<Mutation> {
     const F: &str = "four_fill_types";
     const R: &str = "rate_limit_window";
     const E: &str = "rate_limit_eviction_seed_withdraw";
+    const B3: &str = "below_minimum_before_not_enough_shares";
+    const T3: &str = "two_remainders_under_min_trade_on_one_side";
+    const V3: &str = "full_exit_after_its_sell_was_evicted";
+    const O3: &str = "full_exit_evicting_its_own_order";
+    const H3: &str = "feed_halted_before_rate_limited";
     vec![
         // The state after a step.
         m(W, "2", "state.positions[t2].no", "a position's NO", |v| bump(pos(v, 2, "t2", 2), 10_000)),
@@ -174,6 +181,25 @@ fn mutations() -> Vec<Mutation> {
         m("feed_halted_before_below_minimum", "5", "result", "BelowMinimum read before FeedHalted", |v| set(at(v, "/steps/5/result"), json!("BelowMinimum"))),
         m(W, "harness-only:YES", "close_position[t2].before_claim", "a NO holder given a YES lot before the close: owed, so refused until claimed", |v| bump(pos(v, 5, "t2", 1), 10_000)),
         m(W, "harness-only:YES", "close_position[t3].before_claim", "a YES winner's shares taken out before the close: owed nothing, so closed unclaimed", |v| set(pos(v, 5, "t3", 1), json!("0"))),
+        // The third round (2026-12-12, coverage only): R3.6 before R3.7 for
+        // the free balance plus the resting shares, two remainders under $1
+        // on one side, a full exit after the key's sell was evicted, a full
+        // exit evicting the key's own order, and FeedHalted before RateLimited.
+        m(B3, "5", "result", "free plus resting under $1 read as NotEnoughShares (R3.7 before R3.6)", |v| set(at(v, "/steps/5/result"), json!("NotEnoughShares"))),
+        m(B3, "7", "result", "the same sell at $1.20 read as BelowMinimum", |v| set(at(v, "/steps/7/result"), json!("BelowMinimum"))),
+        m(B3, "9", "result", "the identical sell, once the listing is cancelled, read as refused", |v| set(at(v, "/steps/9/result"), json!("BelowMinimum"))),
+        m(T3, "6", "state.asks[0].left", "a remainder under $1 one lot larger", |v| bump(at(v, "/steps/6/state/asks/0/5"), 10_000)),
+        m(T3, "7", "result", "the whole free balance beside two remainders read as a full exit", |v| set(at(v, "/steps/7/result"), json!("ok"))),
+        m(T3, "9", "result", "the whole free balance beside one remainder read as a full exit", |v| set(at(v, "/steps/9/result"), json!("ok"))),
+        m(V3, "6", "ended[0].left", "the evicted listing's shares", |v| bump(at(v, "/steps/6/ended/0/left"), 10_000)),
+        m(V3, "6", "state.positions[t1].yes", "the evicted listing's shares not given back", |v| bump(pos(v, 6, "t1", 1), -10_000)),
+        m(V3, "7", "result", "the full exit after the eviction read as refused (the evicted listing still counted)", |v| set(at(v, "/steps/7/result"), json!("BelowMinimum"))),
+        m(O3, "4", "result", "the full exit evicting the key's own order read as refused", |v| set(at(v, "/steps/4/result"), json!("BelowMinimum"))),
+        m(O3, "4", "ended[0].lock", "the key's own evicted bid's lock", |v| bump(at(v, "/steps/4/ended/0/lock"), 1)),
+        m(O3, "4", "state.positions[t1].credit", "that lock not credited to the key itself", |v| bump(pos(v, 4, "t1", 5), -1)),
+        m(O3, "6", "result", "a whole free balance that would evict the key's own SELL_NO read as a full exit", |v| set(at(v, "/steps/6/result"), json!("ok"))),
+        m(H3, "4", "result", "RateLimited read before FeedHalted", |v| set(at(v, "/steps/4/result"), json!("RateLimited"))),
+        m(H3, "6", "result", "the rate-limited key's sell on the halted feed read as accepted", |v| set(at(v, "/steps/6/result"), json!("ok"))),
         // The seed vectors.
         m("seed[1]", "create", "seed.pulled", "a seed's pulled", |v| bump(at(v, "/pulled"), 1)),
         m("seed[1]", "create", "seed.qty", "a seed's lots", |v| bump(at(v, "/qty"), 10_000)),
