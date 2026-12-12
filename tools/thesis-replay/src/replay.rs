@@ -232,7 +232,7 @@ impl<'e, 'a> Scen<'e, 'a> {
         }
     }
 
-    fn create_ix(&self, key: &str, amount: &str, price: u64) -> solana_instruction::Instruction {
+    pub fn create_ix(&self, key: &str, amount: &str, price: u64) -> solana_instruction::Instruction {
         let args = json!({
             "author": self.pubk[&self.author].to_string(),
             "feed_id": FEED.to_vec(),
@@ -871,9 +871,9 @@ pub fn run_scenario(env: &Env, sc: &Value, rep: &mut Report, verbose: bool) {
     rep.lines.push(line);
 }
 
-/// The base terms the seed vectors and the bounds probe run with: the file's
-/// defaults, the toast case's rates.
-fn base_terms(constants: &Value, name: &str) -> Value {
+/// The base terms the seed vectors, the bounds probe and the harness-only cases
+/// run with: the file's defaults, the toast case's rates.
+pub fn base_terms(constants: &Value, name: &str) -> Value {
     let d = &constants["defaults"];
     let r = &constants["rates"]["creator_is_author"];
     json!({

@@ -24,6 +24,11 @@
 //!   at its close, each ending (resolved, the no-transfer void, the 50/50
 //!   void), with a stray transfer before the claims, and every position R10
 //!   owes nothing closed before any claim (second round, Solana item 9);
+//! - the harness-only cases (harness_cases.rs), markets the harness builds
+//!   itself: positions owed nothing closing with no claim and no USDC account,
+//!   positions owed anything refused until claimed, then the market closing;
+//!   close_orders asked for 255 giving back 32; and the two worst logs,
+//!   place_order at fill_cap 32 with an eviction and close_orders at 32;
 //! - the file's seed vectors through create, and its compiled bounds through
 //!   init (and the feed registry's gate on create).
 //!
@@ -44,14 +49,14 @@
 //!   time and replays that scenario: each must be caught at its step.
 //!
 //! Exit 0 only when the replay has no mismatch and skips nothing, it ran every
-//! scenario, step, settlement and seed vector in the file, its counts match
-//! the file's coverage block, no transaction reached the log limit, and both
-//! controls caught every plant.
+//! scenario, step, settlement, harness-only case and seed vector, its counts
+//! match the file's coverage block, no transaction reached the log limit, and
+//! both controls caught every plant.
 //!
 //! Flags: --so PATH, --idl PATH, --vectors PATH (default: this repo's),
-//! --only NAME (scenarios whose name contains NAME; no controls),
-//! --replay-only, --tamper-only, --mutations-only, --report PATH (JSON),
-//! --quiet (no per-scenario lines).
+//! --only NAME (scenarios and harness-only cases whose name contains NAME; no
+//! controls), --replay-only, --tamper-only, --mutations-only, --report PATH
+//! (JSON), --quiet (no per-scenario lines).
 
 // Every check takes the chain, the report and the comparison record it writes
 // to explicitly, so some take more than clippy's seven arguments.
@@ -59,6 +64,7 @@
 
 mod chain;
 mod controls;
+mod harness_cases;
 mod harness_only;
 mod idl;
 mod replay;
@@ -130,8 +136,8 @@ fn opts() -> Opts {
 }
 
 /// Everything the file holds, through the program: its scenarios (with their
-/// settlements and the harness-only settlements), its seed vectors and its
-/// compiled bounds.
+/// settlements and the harness-only settlements), the harness-only cases, its
+/// seed vectors and its compiled bounds.
 fn run_all(env: &Env, doc: &Value, only: Option<&str>, verbose: bool) -> (Report, Vec<(String, String, String)>) {
     let mut rep = Report::default();
     for sc in arr(&doc["scenarios"]) {
@@ -141,6 +147,7 @@ fn run_all(env: &Env, doc: &Value, only: Option<&str>, verbose: bool) -> (Report
         }
         replay::run_scenario(env, sc, &mut rep, verbose);
     }
+    harness_cases::run(env, &doc["constants"], &mut rep, verbose, only);
     let mut probe = vec![];
     if only.is_none() {
         replay::run_seed_vectors(env, &doc["constants"], &doc["seed"], &mut rep, verbose);
@@ -198,6 +205,18 @@ fn replay_problems(rep: &Report, doc: &Value, only: Option<&str>) -> Vec<String>
             h.owed_nothing_closed, h.owed_nothing_resting
         ));
     }
+    let cs = &rep.cases;
+    if cs.run != harness_cases::NAMES.len() as u64 || cs.passed != cs.run {
+        p.push(format!("harness-only cases: {} of {} passed, {} expected", cs.passed, cs.run, harness_cases::NAMES.len()));
+    }
+    for ending in ["YES", "NO", "VOID half", "VOID refund"] {
+        if cs.closed_owed_nothing.get(ending).is_none_or(|n| *n == 0) {
+            p.push(format!("harness-only cases: no position owed nothing closed with no claim on {ending}"));
+        }
+    }
+    if cs.worst.len() != 2 {
+        p.push(format!("harness-only cases: {} worst-case logs measured, 2 expected", cs.worst.len()));
+    }
     p
 }
 
@@ -231,6 +250,16 @@ fn print_summary(rep: &Report, probe: &[(String, String, String)], elapsed: f64)
     );
     for (why, names) in &h.not_eligible {
         println!("  not eligible ({why}): {} [{}]", names.len(), names.join(", "));
+    }
+    let cs = &rep.cases;
+    println!("harness-only cases     {} (passed {})", cs.run, cs.passed);
+    for l in &cs.lines {
+        println!("  {l}");
+    }
+    println!("  positions closed with no claim and no USDC account, by ending: {:?}", cs.closed_owed_nothing);
+    println!("worst cases against Solana's {LOG_LIMIT}-byte log limit:");
+    for (what, all, events, cu, size) in &cs.worst {
+        println!("  {what:<46} {all} log bytes ({events} of events), {cu} CU, {size}-byte transaction");
     }
     println!("seed vectors run       {} (passed {})", rep.seed_run, rep.seed_passed);
     println!("individual checks      {}", rep.checks);
@@ -274,6 +303,7 @@ fn print_summary(rep: &Report, probe: &[(String, String, String)], elapsed: f64)
 
 fn report_json(rep: &Report, probe: &[(String, String, String)], so_sha: &str, vec_sha: &str, problems: &[String]) -> Value {
     let h = &rep.harness_only;
+    let cs = &rep.cases;
     json!({
         "problems": problems,
         "log_limit": {
@@ -286,6 +316,13 @@ fn report_json(rep: &Report, probe: &[(String, String, String)], so_sha: &str, v
             "closed_before_any_claim": h.owed_nothing_closed,
             "claims_refused_once_closed": h.owed_nothing_claims_refused,
             "refused_while_resting": h.owed_nothing_resting,
+        },
+        "harness_cases": {
+            "run": cs.run,
+            "passed": cs.passed,
+            "lines": cs.lines,
+            "closed_with_no_claim_by_ending": cs.closed_owed_nothing,
+            "worst_logs": cs.worst.iter().map(|(w, all, ev, cu, size)| json!({"case": w, "log_bytes": all, "event_bytes": ev, "cu": cu, "tx_bytes": size})).collect::<Vec<_>>(),
         },
         "program_sha256": so_sha,
         "vectors_sha256": vec_sha,

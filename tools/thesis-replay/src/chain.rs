@@ -274,6 +274,19 @@ pub struct HarnessOnly {
     pub owed_nothing_claims_refused: u64,
 }
 
+/// The harness-only cases (harness_cases.rs): markets the harness builds itself.
+#[derive(Default)]
+pub struct Cases {
+    pub run: u64,
+    pub passed: u64,
+    pub lines: Vec<String>,
+    /// Each worst case's transaction: (what, log bytes, of which event lines,
+    /// compute units, transaction bytes).
+    pub worst: Vec<(String, usize, usize, u64, usize)>,
+    /// Positions closed with no claim and no token account, by ending.
+    pub closed_owed_nothing: BTreeMap<String, u64>,
+}
+
 #[derive(Default)]
 pub struct Report {
     pub scenarios: u64,
@@ -299,6 +312,7 @@ pub struct Report {
     pub refusals: BTreeMap<String, u64>,
     pub fills: BTreeMap<String, u64>,
     pub harness_only: HarnessOnly,
+    pub cases: Cases,
     pub lines: Vec<String>,
 }
 
@@ -488,6 +502,23 @@ pub struct Chain {
 pub struct Sent {
     pub res: Result<TransactionMetadata, FailedTransactionMetadata>,
     pub keys: Vec<Address>,
+    /// The serialized transaction's bytes.
+    pub size: usize,
+}
+
+impl Sent {
+    /// The transaction's log, as Solana counts it against LOG_LIMIT: the bytes
+    /// of all its lines, of its event lines ("Program data: …") among them,
+    /// and its compute units.
+    pub fn log_bytes(&self) -> (usize, usize, u64) {
+        let meta = match &self.res {
+            Ok(m) => m,
+            Err(f) => &f.meta,
+        };
+        let all = meta.logs.iter().map(|l| l.len()).sum();
+        let events = meta.logs.iter().filter(|l| l.starts_with("Program data: ")).map(|l| l.len()).sum();
+        (all, events, meta.compute_units_consumed)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -583,7 +614,7 @@ impl<'e, 'a> Scen<'e, 'a> {
         if lb >= LOG_LIMIT {
             stats.over_log.push(format!("{}: {op}: {lb} log bytes", self.name));
         }
-        Sent { res, keys }
+        Sent { res, keys, size }
     }
 
     /// The program's error by name: its own from the IDL's roster, Anchor's
@@ -1082,6 +1113,26 @@ impl<'e, 'a> Scen<'e, 'a> {
             &args,
             rem,
         )
+    }
+
+    /// The owner closes its own USDC account, as any holder may: SPL Token
+    /// Burn of its whole balance, then CloseAccount, its lamports to its wallet.
+    pub fn ix_close_token_account(&self, k: &str, balance: u64) -> Vec<Instruction> {
+        let mut burn = vec![8u8]; // SPL Token Burn
+        burn.extend_from_slice(&balance.to_le_bytes());
+        let tp = self.env.token_program;
+        vec![
+            Instruction {
+                program_id: tp,
+                accounts: vec![AccountMeta::new(self.token[k], false), AccountMeta::new(self.env.mint, false), AccountMeta::new_readonly(self.pubk[k], true)],
+                data: burn,
+            },
+            Instruction {
+                program_id: tp,
+                accounts: vec![AccountMeta::new(self.token[k], false), AccountMeta::new(self.pubk[k], false), AccountMeta::new_readonly(self.pubk[k], true)],
+                data: vec![9u8], // SPL Token CloseAccount
+            },
+        ]
     }
 
     pub fn ix_claim(&self, k: &str) -> Instruction {
