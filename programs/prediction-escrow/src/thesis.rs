@@ -32,6 +32,7 @@
 //! after the deadline. Gas and rent are the payer's, never compiled in.
 
 use anchor_lang::prelude::*;
+use anchor_spl::associated_token::get_associated_token_address;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer as SplTransfer};
 use std::cmp::Ordering;
 use std::mem::size_of;
@@ -448,6 +449,13 @@ fn push<'info>(
         ),
         amount,
     )
+}
+
+/// Is `to` (owned by `to_owner`) the payee's associated token account for
+/// `mint`, still the payee's? Anyone may send the pays, and anyone can create
+/// another token account for any key, so a payee is paid only here.
+pub fn is_payee_ata(to: &Pubkey, to_owner: &Pubkey, payee: &Pubkey, mint: &Pubkey) -> bool {
+    to_owner == payee && *to == get_associated_token_address(payee, mint)
 }
 
 /* ── resolution (THESIS-RESOLUTION-SPEC.md, accepted defaults) ────────── */
@@ -1021,7 +1029,8 @@ pub fn run_admin_void(ctx: Context<AdminVoidThesis>) -> Result<()> {
     Ok(())
 }
 
-/// Any time, by anyone: pays a position's credit to its owner's account.
+/// Any time, by anyone: pays a position's credit to its owner's associated
+/// USDC account.
 pub fn run_withdraw_credit(ctx: Context<PayPosition>) -> Result<()> {
     let amount = std::mem::take(&mut ctx.accounts.position.credit);
     push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.to, &ctx.accounts.market, amount)?;
@@ -1029,9 +1038,9 @@ pub fn run_withdraw_credit(ctx: Context<PayPosition>) -> Result<()> {
     Ok(())
 }
 
-/// After settlement, by anyone: R10's payout to the owner's account, credit
-/// included, and the position empties. Whatever the crank gives back later is
-/// paid by a second call.
+/// After settlement, by anyone: R10's payout to the owner's associated USDC
+/// account, credit included, and the position empties. Whatever the crank
+/// gives back later is paid by a second call.
 pub fn run_claim(ctx: Context<PayPosition>) -> Result<()> {
     let mk = &ctx.accounts.market;
     require!(mk.status != MarketStatus::Open, EscrowError::NotResolved);
@@ -1043,16 +1052,19 @@ pub fn run_claim(ctx: Context<PayPosition>) -> Result<()> {
     Ok(())
 }
 
-/// After a resolution, by anyone: pays one held leg to its payee, once. Each
-/// leg goes on its own, so a payee that cannot receive holds up no other leg.
+/// After a resolution, by anyone: pays one held leg to its payee, once: Sigma's
+/// to the treasury, the author's and the creator's to their associated USDC
+/// accounts. Each leg goes on its own, so a payee that cannot receive holds up
+/// no other leg.
 pub fn run_distribute_fee(ctx: Context<DistributeThesisFee>, leg: FeeLeg) -> Result<()> {
     let mk = &mut ctx.accounts.market;
     require!(mk.status == MarketStatus::Resolved, EscrowError::NotResolved);
     let to = &ctx.accounts.to;
+    let mint = ctx.accounts.vault.mint;
     let (amount, payee_ok, paid) = match leg {
         FeeLeg::Sigma => (mk.leg_sigma, to.key() == ctx.accounts.config.treasury, &mut mk.paid_sigma),
-        FeeLeg::Author => (mk.leg_author, to.owner == mk.author, &mut mk.paid_author),
-        FeeLeg::Creator => (mk.leg_creator, to.owner == mk.creator, &mut mk.paid_creator),
+        FeeLeg::Author => (mk.leg_author, is_payee_ata(&to.key(), &to.owner, &mk.author, &mint), &mut mk.paid_author),
+        FeeLeg::Creator => (mk.leg_creator, is_payee_ata(&to.key(), &to.owner, &mk.creator, &mint), &mut mk.paid_creator),
     };
     require!(payee_ok, EscrowError::WrongFeeRecipient);
     require!(!*paid, EscrowError::LegAlreadyPaid);
@@ -1280,11 +1292,12 @@ pub struct PayPosition<'info> {
         has_one = market,
     )]
     pub position: Box<Account<'info, ThesisPosition>>,
-    /// The owner's USDC account: only the position's owner is ever paid.
+    /// The owner's associated USDC account, and no other: anyone may send these
+    /// pays, so where the owner's money lands is not the sender's to choose.
     #[account(
         mut,
-        constraint = to.owner == position.owner @ EscrowError::WrongTokenAccounts,
         constraint = to.mint == vault.mint @ EscrowError::InvalidMint,
+        constraint = is_payee_ata(&to.key(), &to.owner, &position.owner, &vault.mint) @ EscrowError::WrongTokenAccounts,
     )]
     pub to: Box<Account<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
@@ -1298,6 +1311,8 @@ pub struct DistributeThesisFee<'info> {
     pub market: Box<Account<'info, ThesisMarket>>,
     #[account(mut, seeds = [THESIS_VAULT_SEED, market.key().as_ref()], bump = market.vault_bump)]
     pub vault: Box<Account<'info, TokenAccount>>,
+    /// Sigma's leg: config.treasury. The author's and the creator's: their
+    /// associated USDC account, and no other (checked in the handler).
     #[account(mut, constraint = to.mint == vault.mint @ EscrowError::InvalidMint)]
     pub to: Box<Account<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
@@ -1479,5 +1494,19 @@ mod tests {
         assert!(!allowed(&anchor_lang::system_program::ID, Vec::new()), "never set: no account");
         assert!(!allowed(&Pubkey::new_unique(), entry(&on)), "not this program's");
         assert!(!allowed(&crate::ID, vec![0; 8 + ThesisFeed::INIT_SPACE]), "not a ThesisFeed");
+    }
+
+    #[test]
+    fn payees_are_paid_only_to_their_associated_account() {
+        let (payee, mint, other) = (Pubkey::new_unique(), Pubkey::new_unique(), Pubkey::new_unique());
+        let ata = get_associated_token_address(&payee, &mint);
+        assert!(is_payee_ata(&ata, &payee, &payee, &mint));
+        // Another account the payee owns, which anyone can create for it.
+        assert!(!is_payee_ata(&Pubkey::new_unique(), &payee, &payee, &mint));
+        // Its associated account for another mint; another key's for this one.
+        assert!(!is_payee_ata(&get_associated_token_address(&payee, &other), &payee, &payee, &mint));
+        assert!(!is_payee_ata(&get_associated_token_address(&other, &mint), &other, &payee, &mint));
+        // Its address, once its owner has handed the account to another key.
+        assert!(!is_payee_ata(&ata, &other, &payee, &mint));
     }
 }
