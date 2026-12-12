@@ -335,6 +335,10 @@ struct Scenario<'t> {
 const SH: u64 = 1_000_000;
 const D: u64 = 1_000_000;
 
+/// The config of every scenario that does not test R12: the defaults, with
+/// rate_max 1,000 so it never binds.
+const ON: Cfg = Cfg { rate_max: RATE_MAX_MAX, ..Cfg::DEFAULT };
+
 fn order(kind: Kind, price: u8, shares: u64, tif: Tif) -> NewOrder {
     NewOrder { kind, price, qty: shares * SH, tif }
 }
@@ -457,6 +461,7 @@ impl<'t> Scenario<'t> {
             Op::CancelMarket(k) => ("cancel_market", Some(k), None, 0),
             Op::Withdraw(k) => ("withdraw", Some(k), None, 0),
             Op::Close => ("close", None, None, 0),
+            Op::Halt => ("halt", None, None, 0),
         };
         let before = self.sim.clone();
         let res = self.sim.run(op);
@@ -521,7 +526,7 @@ impl<'t> Scenario<'t> {
                         ended.push(self.ended_j(r, EndReason::Cancelled));
                     }
                     Done::Withdrew(amount) => paid = *amount,
-                    Done::MarketCancelled => {}
+                    Done::MarketCancelled | Done::Halted => {}
                     Done::Closed(back) => {
                         for r in back {
                             ended.push(self.ended_j(r, EndReason::Closed));
@@ -642,7 +647,7 @@ fn worked_example(t: &mut Tally, sells: bool) -> J {
     } else {
         ("worked_example", "The spec's worked example: the author creates and seeds $1,050 at 50¢, 2,000 shares ($1,000 of value and its $50 fee); T1–T5 as in the table. The seed pays its rake on its fill. No share changes hands, so a void refunds what each key's fills cost, without the rake: the rake stays collected and the legs are paid, as on a resolution.")
     };
-    let mut sc = Scenario::new(t, name, about, Cfg::DEFAULT, &WORKED, 0, 1_050 * D, 50);
+    let mut sc = Scenario::new(t, name, about, ON, &WORKED, 0, 1_050 * D, 50);
     sc.ok(1, order(BuyYes, 55, 400, Gtc));
     sc.ok(2, order(BuyNo, 50, 600, Gtc));
     sc.ok(3, order(BuyYes, 60, 500, Gtc));
@@ -675,7 +680,7 @@ fn named(t: &mut Tally) -> Vec<J> {
     let mut out = vec![worked_example(t, false), worked_example(t, true)];
     let keys4 = ["author", "t1", "t2", "t3"];
     let keys5 = ["author", "creator", "t1", "t2", "t3"];
-    let on = Cfg::DEFAULT;
+    let on = ON;
 
     let sc = Scenario::new(t, "open_seed_only", "Nothing trades. A $250 seed at 50¢ is 476.19 shares: their lock is $249.99975 and the 250 units over are never taken. The close gives the lock back as credit, and every ending pays it out.", on, &keys4, 0, 250 * D, 50);
     out.push(sc.finish());
@@ -773,7 +778,7 @@ fn named(t: &mut Tally) -> Vec<J> {
     sc.ok(3, order(BuyYes, 60, 5, Gtc));
     out.push(sc.finish());
 
-    let mut sc = Scenario::new(t, "refusals_sells_off", "A market created with sells off. Every R3 refusal it can give, in the rules' order; the author and the creator pass the same checks as anyone (both buy NO). Then TradingClosed after the close.", Cfg { sells: false, ..Cfg::DEFAULT }, &keys5, 1, 105 * D, 50);
+    let mut sc = Scenario::new(t, "refusals_sells_off", "A market created with sells off. Every R3 refusal it can give, in the rules' order; the author and the creator pass the same checks as anyone (both buy NO). Then TradingClosed after the close.", Cfg { sells: false, ..ON }, &keys5, 1, 105 * D, 50);
     sc.refused(Op::Place(2, NewOrder { kind: SellNo, price: 0, qty: 0, tif: Gtc }), BookError::PriceOutOfRange);
     sc.refused(Op::Place(2, order(BuyYes, 100, 10, Gtc)), BookError::PriceOutOfRange);
     sc.refused(Op::Place(2, NewOrder { kind: SellNo, price: 50, qty: 0, tif: Gtc }), BookError::BadQuantity);
@@ -901,7 +906,7 @@ fn random_scenarios(t: &mut Tally) -> Vec<J> {
             sells: i % 2 == 0,
             side_cap: 1 + g.below(4) as u16,
             fill_cap: 1 + g.below(3) as u8,
-            ..Cfg::DEFAULT
+            ..ON
         };
         let creator = if (i / 2) % 2 == 0 { 0 } else { 1 };
         let keys = 4 + g.below(2) as usize;
@@ -1055,7 +1060,7 @@ fn edges(t: &mut Tally) -> Vec<J> {
     const K6C: [&str; 6] = ["author", "creator", "t1", "t2", "t3", "t4"];
     const K4C: [&str; 4] = ["author", "creator", "t1", "t2"];
     const K4: [&str; 4] = ["author", "t1", "t2", "t3"];
-    let on = Cfg::DEFAULT;
+    let on = ON;
     let raw = |kind, price, qty, tif| NewOrder { kind, price, qty, tif };
     let mut out = Vec::new();
 
@@ -1153,20 +1158,33 @@ fn edges(t: &mut Tally) -> Vec<J> {
     sc.ok(0, raw(BuyYes, 99, MAX_QTY, Gtc));
     out.push(sc.finish());
 
-    let mut sc = Scenario::new(t, "ext_one_lot_edges", "min_trade 100 units, the value of one lot at 1¢, and legs 3/1/1 on rakes of a few units: one-lot orders of every kind at 1¢ and at 99¢, through all four fill types. The author, holding no YES, cannot sell; the creator sells the seed's YES at 99¢ into a NO listed at 1¢ (MERGE at x 99).", Cfg { min_trade: 100, ..on }, &K6C, 1, 100 * D, 50);
-    sc.ok(2, raw(BuyYes, 1, LOT, Gtc));
-    sc.ok(3, raw(BuyNo, 1, LOT, Gtc));
-    assert_eq!(sc.ok(4, raw(BuyNo, 99, LOT, Gtc)).fills[0].fill_type, FillType::Mint);
-    assert_eq!(sc.ok(4, raw(SellNo, 1, LOT, Gtc)).fills[0].fill_type, FillType::NormalNo);
-    sc.ok(2, raw(BuyYes, 99, LOT, Gtc));
-    sc.ok(3, raw(SellNo, 99, LOT, Gtc));
-    sc.ok(5, raw(BuyNo, 1, LOT, Gtc));
-    assert_eq!(sc.ok(2, raw(SellYes, 1, LOT, Gtc)).fills[0].fill_type, FillType::NormalYes);
-    sc.ok(5, raw(SellNo, 1, LOT, Gtc));
-    assert_eq!(sc.ok(4, raw(BuyYes, 1, LOT, Ioc)).outcome, Outcome::Ioc);
-    sc.refused(Op::Place(0, raw(SellYes, 99, LOT, Gtc)), BookError::NotEnoughShares);
-    let p = sc.ok(1, raw(SellYes, 99, LOT, Gtc));
-    assert_eq!((p.fills[0].fill_type, p.fills[0].x, p.proceeds), (FillType::Merge, 99, 9_900));
+    // min_trade is at least $1 now (the compiled floor), so a one-lot order is
+    // accepted only as a full exit (R3.6), and a one-lot buy fills only as a
+    // remainder.
+    let mut sc = Scenario::new(t, "ext_one_lot_full_exits", "One lot (0.01 share) at 1¢ and 99¢ through all four fill types, with min_trade $1 and legs 3/1/1 on rakes of a few units. T1's YES bid at 99¢ fills but for one lot, which T3's IOC NO buy at 1¢ takes (MINT at x 99). T1 sells all but one lot into the seed, then lists its last lot at 99¢ (a full exit: it rests), and T3's one lot of NO at 1¢ takes it (MERGE at x 99). T2 sells all but one lot of NO into T4's NO bid at 2¢, then its last lot at 99¢ (IOC, nothing crosses) and at 1¢ (NORMAL_NO against T4's last lot). The creator lists all but one lot of the seed's YES at 99¢, the author takes it, the creator cancels the seed and sells its last lot at 1¢ into the author's last lot (NORMAL_YES at x 99). A one-lot sell that is not a whole balance is BelowMinimum, before NotEnoughShares.", on, &K6C, 1, 100 * D, 50);
+    sc.ok(2, raw(BuyYes, 99, 10_001 * LOT, Gtc));
+    assert_eq!(sc.ok(3, order(BuyNo, 1, 100, Gtc)).outcome, Outcome::Filled);
+    let p = sc.ok(4, order(BuyNo, 1, 100, Ioc));
+    assert_eq!((p.fills.len(), p.fills[0].fill_type, p.fills[0].qty, p.outcome), (1, FillType::Mint, LOT, Outcome::Ioc));
+    assert_eq!((p.fills[0].maker_rake, p.fills[0].taker_rake, p.pulled), (495, 5, 105));
+    assert_eq!(sc.ok(2, order(SellYes, 50, 100, Gtc)).fills[0].fill_type, FillType::NormalYes);
+    assert_eq!(sc.ok(2, raw(SellYes, 99, LOT, Gtc)).outcome, Outcome::Rest);
+    let p = sc.ok(4, raw(SellNo, 1, LOT, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].x, p.fills[0].maker_value, p.proceeds), (FillType::Merge, 99, 9_900, 100));
+    sc.ok(5, order(BuyNo, 2, 100, Gtc));
+    let p = sc.ok(3, raw(SellNo, 2, 9_999 * LOT, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].maker_left), (FillType::NormalNo, LOT));
+    assert_eq!(sc.ok(3, raw(SellNo, 99, LOT, Ioc)).outcome, Outcome::Ioc);
+    let p = sc.ok(3, raw(SellNo, 1, LOT, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].x, p.proceeds, p.fills[0].maker_rake), (FillType::NormalNo, 98, 200, 10));
+    sc.ok(1, raw(SellYes, 99, 9_999 * LOT, Gtc));
+    assert_eq!(sc.ok(0, order(BuyYes, 99, 100, Gtc)).rested, LOT);
+    sc.op(Op::Cancel(1, SEED_ID)).unwrap();
+    let p = sc.ok(1, raw(SellYes, 1, LOT, Gtc));
+    assert_eq!((p.fills[0].fill_type, p.fills[0].x, p.proceeds, p.fills[0].maker_rake), (FillType::NormalYes, 99, 9_900, 495));
+    sc.refused(Op::Place(0, raw(SellYes, 99, LOT, Gtc)), BookError::BelowMinimum);
+    sc.refused(Op::Place(0, raw(SellNo, 50, LOT, Gtc)), BookError::BelowMinimum);
+    sc.refused(Op::Place(0, order(SellNo, 99, 2, Gtc)), BookError::NotEnoughShares);
     sc.op(Op::Close).unwrap();
     out.push(sc.finish());
 

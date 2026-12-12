@@ -1,5 +1,5 @@
 //! The thesis market's order book (docs/platform-audit-2026-12-08/THESIS-BOOK-SPEC.md,
-//! rules R1–R11). It replaces the constant-product pool: on 2026-12-11 the
+//! rules R1–R12). It replaces the constant-product pool: on 2026-12-11 the
 //! founder chose a central limit order book for binary YES/NO markets, as on
 //! Polymarket, for both escrows. His second decision the same day made the
 //! seed an ordinary order (raked, cancellable, evictable, its amount including
@@ -54,13 +54,16 @@ pub const CLOSE_LEAD_MAX_SECS: i64 = 3_600;
 /// because the two chains number their errors differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BookError {
-    // R3, in the order checked. TradingClosed is also R8's first check.
+    // R3, in the order checked. TradingClosed is also R8's first check, and
+    // RateLimited (R12) its last.
     TradingClosed,
+    FeedHalted,
     PriceOutOfRange,
     BadQuantity,
     SellsClosed,
     BelowMinimum,
     NotEnoughShares,
+    RateLimited,
     // R4.
     SelfTrade,
     // R8, cancel(id), after TradingClosed.
@@ -621,9 +624,18 @@ pub struct Market {
     pub any_fill: bool,
     pub any_transfer: bool,
     pub next_id: u64,
+    /// The feed halt: the market's settlement feed is halted, so every buy is
+    /// refused (R3.2). The program reads it from the feed's own switch for each
+    /// order; it is not the market's to keep.
+    pub halted: bool,
+    /// R12, copied from config at creation: at most `rate_max` counted actions
+    /// per key in a fixed window of `rate_window` seconds.
+    pub rate_max: u16,
+    pub rate_window: u32,
 }
 
 impl Market {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         author: Pubkey,
         creator: Pubkey,
@@ -632,10 +644,15 @@ impl Market {
         side_cap: u16,
         fill_cap: u8,
         sells: bool,
+        rate_max: u16,
+        rate_window: u32,
     ) -> Result<Market, BookError> {
         if !(SIDE_CAP_MIN..=SIDE_CAP_MAX).contains(&side_cap)
             || !(FILL_CAP_MIN..=FILL_CAP_MAX).contains(&fill_cap)
             || !rates.valid()
+            || min_trade < MIN_TRADE_FLOOR
+            || !(RATE_MAX_MIN..=RATE_MAX_MAX).contains(&rate_max)
+            || !(RATE_WINDOW_MIN..=RATE_WINDOW_MAX).contains(&rate_window)
         {
             return Err(BadConfig);
         }
@@ -653,6 +670,9 @@ impl Market {
             any_fill: false,
             any_transfer: false,
             next_id: SEED_ID,
+            halted: false,
+            rate_max,
+            rate_window,
         })
     }
 
@@ -674,6 +694,8 @@ pub struct Position {
     /// Owed and not yet paid: a maker's proceeds, and what the close or an
     /// eviction gave back.
     pub credit: u64,
+    /// R12: this key's rate window in this market.
+    pub window: Window,
 }
 
 impl Position {
@@ -700,7 +722,8 @@ impl Position {
     }
 
     /// The taker's own placement: a buy's shares and what it paid for them, or
-    /// the shares a sell gave (its fills, and its remainder if it rests).
+    /// the shares a sell gave (its fills, and its remainder if it rests); and
+    /// R12's count of it.
     pub fn take(&mut self, kind: Kind, placed: &Placed) -> Result<(), BookError> {
         if kind.is_buy() {
             for f in &placed.fills {
@@ -712,6 +735,7 @@ impl Position {
             let s = self.shares_mut(kind.is_yes());
             *s = s.checked_sub(placed.shares_in).ok_or(NotEnoughShares)?;
         }
+        self.window = placed.window;
         Ok(())
     }
 
@@ -761,7 +785,8 @@ pub struct NewOrder {
 }
 
 /// R4 and R6 decided, before anything changes: the fills (slot, quantity) in
-/// order, the remainder, the outcome and any eviction victim's slot.
+/// order, the remainder, the outcome and any eviction victim's slot; and the
+/// owner's R12 window once this placement counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub owner: Pubkey,
@@ -770,6 +795,7 @@ pub struct Plan {
     pub left: u64,
     pub outcome: Outcome,
     pub victim: Option<u16>,
+    pub window: Window,
 }
 
 /// One fill (R5), at the maker's axis price x.
@@ -792,7 +818,8 @@ pub struct Fill {
 }
 
 /// A placement's result. A buy taker pays `pulled`; a sell taker gives
-/// `shares_in` and is paid `proceeds`.
+/// `shares_in` and is paid `proceeds`. `window` is the taker's R12 window,
+/// this placement counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placed {
     pub id: u64,
@@ -804,6 +831,7 @@ pub struct Placed {
     pub lock: u64,
     pub outcome: Outcome,
     pub evicted: Option<Returned>,
+    pub window: Window,
 }
 
 /// The seed's size: the most whole lots at `price` whose lock fits `amount`.
@@ -865,10 +893,14 @@ pub fn open(m: &mut Market, book: &mut Book, seed: Seeded, price: u8) -> Result<
 }
 
 /// R3, then R4 and R6, reading only. `free` is the owner's position (its free
-/// shares). Nothing changes, whatever the result.
-pub fn plan(m: &Market, book: &Book, owner: Pubkey, free: &Position, o: NewOrder, before_close: bool) -> Result<Plan, BookError> {
+/// shares and its R12 window), and `now` the clock in whole seconds. Nothing
+/// changes, whatever the result.
+pub fn plan(m: &Market, book: &Book, owner: Pubkey, free: &Position, o: NewOrder, before_close: bool, now: i64) -> Result<Plan, BookError> {
     if !m.trading(before_close) {
         return Err(TradingClosed);
+    }
+    if o.kind.is_buy() && m.halted {
+        return Err(FeedHalted);
     }
     if !(PRICE_MIN..=PRICE_MAX).contains(&o.price) {
         return Err(PriceOutOfRange);
@@ -879,12 +911,13 @@ pub fn plan(m: &Market, book: &Book, owner: Pubkey, free: &Position, o: NewOrder
     if !o.kind.is_buy() && !m.sells {
         return Err(SellsClosed);
     }
-    if value(o.qty, o.price)? < m.min_trade {
+    if !full_exit(free, o) && value(o.qty, o.price)? < m.min_trade {
         return Err(BelowMinimum);
     }
     if !o.kind.is_buy() && o.qty > free.shares(o.kind.is_yes()) {
         return Err(NotEnoughShares);
     }
+    let window = rate_next(m, free, now)?;
 
     let side = o.kind.side();
     let x = o.kind.axis(o.price);
@@ -935,7 +968,7 @@ pub fn plan(m: &Market, book: &Book, owner: Pubkey, free: &Position, o: NewOrder
             _ => Outcome::BookFull,
         },
     };
-    Ok(Plan { owner, order: o, fills, left, outcome, victim })
+    Ok(Plan { owner, order: o, fills, left, outcome, victim, window })
 }
 
 /// Carry out a plan made on this same book: R5's fills, the order's id, and R6's
@@ -954,6 +987,7 @@ pub fn apply(m: &mut Market, book: &mut Book, plan: &Plan) -> Result<Placed, Boo
         lock: 0,
         outcome: plan.outcome,
         evicted: None,
+        window: plan.window,
     };
     // V of the taker's own order.
     let mut v_taker = 0u64;
@@ -1061,22 +1095,18 @@ pub fn apply(m: &mut Market, book: &mut Book, plan: &Plan) -> Result<Placed, Boo
 }
 
 /// `plan` then `apply`, for a caller with no accounts to check between them.
-pub fn place(m: &mut Market, book: &mut Book, owner: Pubkey, free: &Position, o: NewOrder, before_close: bool) -> Result<Placed, BookError> {
-    let p = plan(m, book, owner, free, o, before_close)?;
+pub fn place(m: &mut Market, book: &mut Book, owner: Pubkey, free: &Position, o: NewOrder, before_close: bool, now: i64) -> Result<Placed, BookError> {
+    let p = plan(m, book, owner, free, o, before_close, now)?;
     apply(m, book, &p)
 }
 
-/// R8: cancel(id) by its owner while trading is open, the seed's included.
-/// Fills already made stand.
-pub fn cancel(m: &Market, book: &mut Book, owner: Pubkey, id: u64, before_close: bool) -> Result<Returned, BookError> {
-    if !m.trading(before_close) {
-        return Err(TradingClosed);
-    }
-    let i = book.find(id).ok_or(NotResting)?;
-    if book.slot(i)?.owner != owner {
-        return Err(NotOrderOwner);
-    }
-    book.unlink(i)
+/// R8: cancel(id) by its owner while trading is open, the seed's included,
+/// halted feed or not. Fills already made stand. `p` is the owner's position:
+/// R12 counts the cancel, and the window returned is the one to store.
+pub fn cancel(m: &Market, book: &mut Book, owner: Pubkey, id: u64, before_close: bool, p: &Position, now: i64) -> Result<(Returned, Window), BookError> {
+    let i = cancel_target(m, book, owner, id, before_close)?;
+    let window = rate_next(m, p, now)?;
+    Ok((book.unlink(i)?, window))
 }
 
 /// R8: cancel_market, by the creator, while the market is open (the close
@@ -1146,6 +1176,76 @@ pub fn payout(m: &Market, p: &Position) -> Result<u64, BookError> {
     base.checked_add(p.credit).ok_or(Overflow)
 }
 
+/* ── the founder's third decision (2026-12-11): rate limits, full exits, the
+   feed halt and the void's rake. R10's void is `payout` above; the rest is
+   here, and `plan`, `cancel` and `Market::new` call it. ── */
+
+/// "Enforce a sane minimum order size": no market runs with a `min_trade`
+/// under $1, the same compiled floor on both chains. Full exits are exempt
+/// (R3.6).
+pub const MIN_TRADE_FLOOR: u64 = 1_000_000;
+/// R12's compiled bounds on the config's `rate_max` (counted actions per key
+/// per window) and `rate_window` (seconds), the same on both chains.
+pub const RATE_MAX_MIN: u16 = 1;
+pub const RATE_MAX_MAX: u16 = 1_000;
+pub const RATE_WINDOW_MIN: u32 = 1;
+pub const RATE_WINDOW_MAX: u32 = 3_600;
+/// The spec's defaults: 30 placements and cancels per key per market per 60 s.
+pub const RATE_MAX_DEFAULT: u16 = 30;
+pub const RATE_WINDOW_DEFAULT: u32 = 60;
+
+/// R12: a key's window in one market, fixed, not sliding: when it started (the
+/// clock, in whole seconds) and how many actions it has counted. A count of 0
+/// means the key has no counted action yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Window {
+    pub start: i64,
+    pub count: u16,
+}
+
+/// R3.6: a full exit is a SELL_YES of exactly the owner's free YES, or a
+/// SELL_NO of exactly its free NO ("free" leaves out shares resting in its own
+/// sells). It has no minimum, GTC or IOC, and rests like any order.
+pub fn full_exit(free: &Position, o: NewOrder) -> bool {
+    !o.kind.is_buy() && o.qty == free.shares(o.kind.is_yes())
+}
+
+/// R12 at time `now`: the key's window is (now, 0) if it has no counted action
+/// yet or now ≥ start + rate_window, else what it holds. RateLimited when that
+/// count has reached rate_max (R3.8, R8.4); otherwise the window an accepted
+/// action stores, its count one more. Counted: accepted placements, whatever
+/// their outcome, and accepted cancels; nothing else (not the seed, the crank,
+/// cancel_market, withdrawals, claims, refunds, or an eviction of the key's
+/// order, which is not its action).
+pub fn rate_next(m: &Market, p: &Position, now: i64) -> Result<Window, BookError> {
+    let w = p.window;
+    let (start, count) = if w.count == 0 || now >= w.start.saturating_add(m.rate_window as i64) { (now, 0) } else { (w.start, w.count) };
+    if count >= m.rate_max {
+        return Err(RateLimited);
+    }
+    Ok(Window { start, count: count + 1 })
+}
+
+/// R8's first three checks, in order: trading open, the order resting, the
+/// caller its owner. The slot to unlink once R12 has counted the cancel.
+pub fn cancel_target(m: &Market, book: &Book, owner: Pubkey, id: u64, before_close: bool) -> Result<u16, BookError> {
+    if !m.trading(before_close) {
+        return Err(TradingClosed);
+    }
+    let i = book.find(id).ok_or(NotResting)?;
+    if book.slot(i)?.owner != owner {
+        return Err(NotOrderOwner);
+    }
+    Ok(i)
+}
+
+impl Position {
+    /// R12: an accepted cancel's count (`cancel` returns the window).
+    pub fn counted(&mut self, window: Window) {
+        self.window = window;
+    }
+}
+
 /// Test-only helpers shared by the tests here and the vectors file
 /// (`book_vectors`): a deterministic generator, and a market with its keys'
 /// positions, the money in and out, and the vault.
@@ -1198,6 +1298,8 @@ pub(crate) mod testkit {
         pub sells: bool,
         pub min_seed: u64,
         pub max_seed: u64,
+        pub rate_max: u16,
+        pub rate_window: u32,
     }
 
     impl Cfg {
@@ -1211,8 +1313,15 @@ pub(crate) mod testkit {
             sells: true,
             min_seed: 100 * USD,
             max_seed: 10_000 * USD,
+            rate_max: RATE_MAX_DEFAULT,
+            rate_window: RATE_WINDOW_DEFAULT,
         };
     }
+
+    /// Every market here closes this many seconds after its creation: the
+    /// replays create theirs so (OP: 24 hours before a 25-hour deadline;
+    /// Solana: a 90,000-second window, whose close lead is one hour).
+    pub const CLOSES_AT: i64 = 86_400;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Op {
@@ -1221,6 +1330,8 @@ pub(crate) mod testkit {
         CancelMarket(usize),
         Withdraw(usize),
         Close,
+        /// The feed halt, one-way: from here on the market's feed is halted.
+        Halt,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1230,6 +1341,7 @@ pub(crate) mod testkit {
         MarketCancelled,
         Withdrew(u64),
         Closed(Vec<Returned>),
+        Halted,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1261,7 +1373,8 @@ pub(crate) mod testkit {
     }
 
     /// A market as both chains see it: the engine's state, each key's
-    /// position and money in and out, and the vault.
+    /// position and money in and out, and the vault. `now` is the clock, in
+    /// whole seconds since the market's creation.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Sim {
         pub cfg: Cfg,
@@ -1272,12 +1385,23 @@ pub(crate) mod testkit {
         pub money_out: Vec<u64>,
         pub vault: u64,
         pub before_close: bool,
+        pub now: i64,
     }
 
     impl Sim {
         pub fn create(cfg: Cfg, keys: usize, author: usize, creator: usize, amount: u64, price: u8) -> Result<(Sim, Seeded), BookError> {
             let rates = Rates::for_market(cfg.sigma_bps, cfg.author_bps, cfg.creator_bps, author == creator)?;
-            let mut m = Market::new(key(author), key(creator), rates, cfg.min_trade, cfg.side_cap, cfg.fill_cap, cfg.sells)?;
+            let mut m = Market::new(
+                key(author),
+                key(creator),
+                rates,
+                cfg.min_trade,
+                cfg.side_cap,
+                cfg.fill_cap,
+                cfg.sells,
+                cfg.rate_max,
+                cfg.rate_window,
+            )?;
             let seeded = seed_size(amount, price, cfg.min_seed, cfg.max_seed, rates)?;
             let mut book = OwnedBook::new(cfg.side_cap);
             open(&mut m, &mut book.view(), seeded, price)?;
@@ -1292,16 +1416,26 @@ pub(crate) mod testkit {
                 money_out: vec![0; keys],
                 vault: seeded.pulled,
                 before_close: true,
+                now: 0,
             };
             Ok((sim, seeded))
+        }
+
+        /// Move the clock to `t` seconds after creation. It never goes back,
+        /// and trading steps come before the close.
+        pub fn at(&mut self, t: i64) {
+            assert!(t >= self.now, "the clock goes back: {t} < {}", self.now);
+            assert!(!self.before_close || t < CLOSES_AT, "a step at {t} is not before the close");
+            self.now = t;
         }
 
         pub fn run(&mut self, op: Op) -> Result<Done, BookError> {
             match op {
                 Op::Place(k, o) => self.place(k, o).map(Done::Placed),
                 Op::Cancel(k, id) => {
-                    let r = cancel(&self.m, &mut self.book.view(), key(k), id, self.before_close)?;
+                    let (r, window) = cancel(&self.m, &mut self.book.view(), key(k), id, self.before_close, &self.pos[k], self.now)?;
                     let paid = self.pos[k].cancelled(&r)?;
+                    self.pos[k].counted(window);
                     self.pay(k, paid);
                     Ok(Done::Cancelled(r, paid))
                 }
@@ -1312,6 +1446,11 @@ pub(crate) mod testkit {
                     Ok(Done::Withdrew(paid))
                 }
                 Op::Close => {
+                    // An open market's crank runs from closes_at; a cancelled
+                    // one's at once.
+                    if self.m.status == Status::Open {
+                        self.now = self.now.max(CLOSES_AT);
+                    }
                     self.before_close = false;
                     let mut out = Vec::new();
                     while let Some(r) = close_next(&self.m, &mut self.book.view(), self.before_close)? {
@@ -1320,11 +1459,15 @@ pub(crate) mod testkit {
                     }
                     Ok(Done::Closed(out))
                 }
+                Op::Halt => {
+                    self.m.halted = true;
+                    Ok(Done::Halted)
+                }
             }
         }
 
         pub fn place(&mut self, k: usize, o: NewOrder) -> Result<Placed, BookError> {
-            let placed = place(&mut self.m, &mut self.book.view(), key(k), &self.pos[k], o, self.before_close)?;
+            let placed = place(&mut self.m, &mut self.book.view(), key(k), &self.pos[k], o, self.before_close, self.now)?;
             self.pos[k].take(o.kind, &placed)?;
             for f in &placed.fills {
                 self.pos[ix(&f.maker)].make(f)?;
@@ -1423,6 +1566,9 @@ pub(crate) mod testkit {
                 if b.x(bb).unwrap() >= b.x(ba).unwrap() {
                     return Err("R11.3: the book crosses".into());
                 }
+            }
+            if let Some(k) = self.pos.iter().position(|p| p.window.count > m.rate_max) {
+                return Err(format!("R11.7: key {k} counts {} in its window", self.pos[k].window.count));
             }
             Ok(())
         }
@@ -1779,7 +1925,9 @@ mod tests {
     #[test]
     fn config_bounds() {
         let k = key(0);
-        let ok = |rates, side_cap, fill_cap| Market::new(k, k, rates, USD, side_cap, fill_cap, true).map(|_| ());
+        let ok = |rates, side_cap, fill_cap| {
+            Market::new(k, k, rates, USD, side_cap, fill_cap, true, RATE_MAX_DEFAULT, RATE_WINDOW_DEFAULT).map(|_| ())
+        };
         assert_eq!(ok(Rates::THREE_ONE_ONE, 64, 8), Ok(()));
         assert_eq!(ok(Rates { rake_bps: 0, author_bps: 0, creator_bps: 0 }, 64, 8), Err(BookError::BadConfig));
         assert_eq!(ok(Rates { rake_bps: 100, author_bps: 80, creator_bps: 30 }, 64, 8), Err(BookError::BadConfig));
@@ -1787,6 +1935,20 @@ mod tests {
         assert_eq!([65, 257].map(|side_cap| ok(Rates::THREE_ONE_ONE, side_cap, 8)), [Err(BookError::BadConfig); 2]);
         assert_eq!(ok(Rates::THREE_ONE_ONE, 64, 0), Err(BookError::BadConfig));
         assert_eq!(ok(Rates::THREE_ONE_ONE, 64, 33), Err(BookError::BadConfig));
+        // The third decision's bounds: min_trade at least $1, rate_max 1-1,000,
+        // rate_window 1-3,600 s, each edge in and one past it out.
+        let limits = |min_trade, rate_max, rate_window| {
+            Market::new(k, k, Rates::THREE_ONE_ONE, min_trade, 64, 8, true, rate_max, rate_window).map(|_| ())
+        };
+        assert_eq!(limits(MIN_TRADE_FLOOR, 1, 1), Ok(()));
+        assert_eq!(limits(u64::MAX, 1_000, 3_600), Ok(()));
+        assert_eq!(limits(MIN_TRADE_FLOOR - 1, 30, 60), Err(BookError::BadConfig));
+        assert_eq!(limits(0, 30, 60), Err(BookError::BadConfig));
+        assert_eq!(limits(USD, 0, 60), Err(BookError::BadConfig));
+        assert_eq!(limits(USD, 1_001, 60), Err(BookError::BadConfig));
+        assert_eq!(limits(USD, 30, 0), Err(BookError::BadConfig));
+        assert_eq!(limits(USD, 30, 3_601), Err(BookError::BadConfig));
+        assert_eq!((MIN_TRADE_FLOOR, RATE_MAX_DEFAULT, RATE_WINDOW_DEFAULT), (USD, 30, 60));
     }
 
     #[test]
@@ -1805,10 +1967,13 @@ mod tests {
         let (mut fills, mut types, mut outcomes, mut evictions, mut refusals) = (0, [0; 4], [0; 5], 0, std::collections::BTreeSet::new());
         for market in 0..3_000 {
             let tiny = market % 3 == 0;
+            // R12 never binds here (every step at t 0, far under 1,000 a
+            // key): the random test with the clock is below.
             let cfg = Cfg {
                 sells: market % 2 == 0,
                 side_cap: if tiny { 1 + g.below(3) as u16 } else { 2 + g.below(10) as u16 },
                 fill_cap: if tiny { 1 + g.below(2) as u8 } else { 1 + g.below(8) as u8 },
+                rate_max: RATE_MAX_MAX,
                 ..Cfg::DEFAULT
             };
             let keys = 3 + g.below(4) as usize;
@@ -1851,5 +2016,266 @@ mod tests {
         for e in ["TradingClosed", "PriceOutOfRange", "BadQuantity", "SellsClosed", "BelowMinimum", "NotEnoughShares", "SelfTrade", "NotResting", "NotOrderOwner", "NotCreator", "MarketTraded"] {
             assert!(refusals.contains(e), "never refused with {e}: {refusals:?}");
         }
+    }
+
+    /* ── the founder's third decision ─────────────────────────────────── */
+
+    fn lots(kind: Kind, price: u8, lots: u64, tif: Tif) -> NewOrder {
+        NewOrder { kind, price, qty: lots * LOT, tif }
+    }
+
+    /// R3 with the third decision: FeedHalted after TradingClosed and before
+    /// PriceOutOfRange, for buys only; BelowMinimum before NotEnoughShares,
+    /// full exits exempt; RateLimited last, after NotEnoughShares; and R8's
+    /// RateLimited after NotOrderOwner. A refusal changes nothing and counts
+    /// nothing.
+    #[test]
+    fn third_decision_refusals_come_in_the_rules_order() {
+        let cfg = Cfg { rate_max: 2, rate_window: 10, ..Cfg::DEFAULT };
+        let (mut s, _) = Sim::create(cfg, 4, 0, 0, 105 * USD, 50).unwrap();
+        // Key 1 buys 3 YES from key 2's NO (MINT at 55): one action each.
+        s.place(1, buy_yes(3, 55)).unwrap();
+        s.place(2, buy_no(3, 45)).unwrap();
+        assert_eq!((s.pos[1].yes, s.pos[2].no), (3 * SHARE, 3 * SHARE));
+        let before = s.clone();
+        // A sell under $1 that is not the whole free balance is BelowMinimum,
+        // even when the key holds none; at $1 or more, NotEnoughShares.
+        assert_eq!(s.place(3, sell_yes(1, 50)), Err(BookError::BelowMinimum));
+        assert_eq!(s.place(1, sell_yes(1, 50)), Err(BookError::BelowMinimum));
+        assert_eq!(s.place(3, sell_yes(2, 50)), Err(BookError::NotEnoughShares));
+        assert_eq!(s, before, "refusals change nothing and count nothing");
+        // Key 1's second action reaches its limit, 2 in the window from t 0.
+        let own = s.place(1, buy_yes(3, 40)).unwrap().id;
+        assert_eq!(s.pos[1].window, Window { start: 0, count: 2 });
+        // At its limit, NotEnoughShares and BelowMinimum still come first ...
+        assert_eq!(s.place(1, sell_yes(4, 50)), Err(BookError::NotEnoughShares));
+        assert_eq!(s.place(1, sell_yes(1, 50)), Err(BookError::BelowMinimum));
+        // ... then RateLimited, a full exit's too; for a cancel, after R8's three.
+        assert_eq!(s.place(1, sell_yes(3, 30)), Err(BookError::RateLimited));
+        assert_eq!(s.place(1, buy_no(10, 40)), Err(BookError::RateLimited));
+        assert_eq!(s.run(Op::Cancel(1, SEED_ID)), Err(BookError::NotOrderOwner));
+        assert_eq!(s.run(Op::Cancel(1, 99)), Err(BookError::NotResting));
+        assert_eq!(s.run(Op::Cancel(1, own)), Err(BookError::RateLimited));
+        // The halt refuses a buy before its price is read; a sell passes it.
+        s.run(Op::Halt).unwrap();
+        let bad = NewOrder { price: 0, ..buy_yes(10, 50) };
+        assert_eq!(s.place(3, bad), Err(BookError::FeedHalted));
+        assert_eq!(s.place(3, NewOrder { kind: Kind::BuyNo, ..bad }), Err(BookError::FeedHalted));
+        assert_eq!(s.place(3, NewOrder { price: 0, ..sell_yes(1, 50) }), Err(BookError::PriceOutOfRange));
+        // After the close, TradingClosed comes first, for buys and cancels.
+        s.run(Op::Close).unwrap();
+        assert_eq!(s.place(3, bad), Err(BookError::TradingClosed));
+        assert_eq!(s.run(Op::Cancel(1, own)), Err(BookError::TradingClosed));
+        s.check().unwrap();
+    }
+
+    /// R3.6: a SELL_YES or SELL_NO of exactly the free balance has no minimum,
+    /// IOC or GTC, and rests like any order; a part of it under $1 is
+    /// BelowMinimum; shares resting in the owner's own sells are not free.
+    #[test]
+    fn full_exits_have_no_minimum() {
+        let (mut s, _) = Sim::create(Cfg::DEFAULT, 5, 0, 0, 105 * USD, 50).unwrap();
+        // Key 3 holds 4 YES (MINT with key 4) and lists 2.5 at 70¢: only the
+        // other 1.5 are free, and selling exactly those is a full exit, $0.60
+        // at 40¢, which fills against the seed at 50¢.
+        s.place(3, buy_yes(4, 55)).unwrap();
+        s.place(4, buy_no(4, 45)).unwrap();
+        assert_eq!(s.place(3, lots(Kind::SellYes, 70, 250, Tif::Gtc)).unwrap().outcome, Outcome::Rest);
+        assert_eq!(s.place(3, sell_yes(4, 40)), Err(BookError::NotEnoughShares));
+        let p = s.place(3, lots(Kind::SellYes, 40, 150, Tif::Gtc)).unwrap();
+        assert_eq!((p.outcome, p.fills[0].x, s.pos[3].yes), (Outcome::Filled, 50, 0));
+        assert_eq!(s.place(3, sell_yes(1, 70)), Err(BookError::BelowMinimum));
+        // Keys 1 and 2: 2.5 YES and 2.5 NO (MINT at 60, $1.50 and $1.00).
+        s.place(1, lots(Kind::BuyYes, 60, 250, Tif::Gtc)).unwrap();
+        s.place(2, lots(Kind::BuyNo, 40, 250, Tif::Gtc)).unwrap();
+        assert_eq!((s.pos[1].yes, s.pos[2].no), (250 * LOT, 250 * LOT));
+        // Key 1: a part under $1 is refused; the whole, $0.75 at 30¢, is an
+        // IOC full exit that fills against the seed at 50¢.
+        assert_eq!(s.place(1, lots(Kind::SellYes, 30, 150, Tif::Ioc)), Err(BookError::BelowMinimum));
+        let p = s.place(1, lots(Kind::SellYes, 30, 250, Tif::Ioc)).unwrap();
+        assert_eq!((p.outcome, p.fills[0].fill_type, p.proceeds, s.pos[1].yes), (Outcome::Filled, FillType::NormalYes, cents(125), 0));
+        // Key 2: the whole, $0.875 at 35¢, rests GTC; then its NO is not free.
+        assert_eq!(s.place(2, lots(Kind::SellNo, 35, 100, Tif::Gtc)), Err(BookError::BelowMinimum));
+        let p = s.place(2, lots(Kind::SellNo, 35, 250, Tif::Gtc)).unwrap();
+        assert_eq!((p.outcome, p.rested, s.pos[2].no), (Outcome::Rest, 250 * LOT, 0));
+        assert_eq!(s.place(2, lots(Kind::SellNo, 35, 250, Tif::Gtc)), Err(BookError::BelowMinimum));
+        // Buys keep the minimum.
+        assert_eq!(s.place(4, lots(Kind::BuyYes, 50, 199, Tif::Gtc)), Err(BookError::BelowMinimum));
+        s.check().unwrap();
+        s.run(Op::Close).unwrap();
+        for e in [Ending::Yes, Ending::No, Ending::Void] {
+            assert_eq!(s.settle(e).unwrap().total, s.vault);
+        }
+    }
+
+    /// R12: a fixed window per key and market. rate_max counted actions, then
+    /// RateLimited for a placement and a cancel until exactly start +
+    /// rate_window, not a second before. Refusals, the seed, withdrawals, the
+    /// crank and cancel_market never count; an eviction counts for the evicting
+    /// order's owner and not for its victim.
+    #[test]
+    fn the_rate_window_is_fixed() {
+        let cfg = Cfg { rate_max: 3, rate_window: 10, side_cap: 2, ..Cfg::DEFAULT };
+        let (mut s, _) = Sim::create(cfg, 4, 0, 0, 105 * USD, 50).unwrap();
+        let w = |s: &Sim, k: usize| (s.pos[k].window.start, s.pos[k].window.count);
+        assert_eq!(w(&s, 0), (0, 0), "the seed is not counted");
+        s.at(2);
+        let a = s.place(1, buy_yes(10, 40)).unwrap();
+        s.at(3);
+        assert_eq!(s.place(1, sell_yes(10, 50)), Err(BookError::NotEnoughShares));
+        assert_eq!(w(&s, 1), (2, 1), "a refusal is not counted");
+        s.at(5);
+        s.run(Op::Cancel(1, a.id)).unwrap();
+        s.run(Op::Withdraw(1)).unwrap();
+        let b = s.place(1, buy_yes(10, 41)).unwrap();
+        assert_eq!(w(&s, 1), (2, 3), "a cancel counts; a withdrawal does not");
+        assert_eq!(s.place(1, buy_yes(10, 42)), Err(BookError::RateLimited));
+        assert_eq!(s.run(Op::Cancel(1, b.id)), Err(BookError::RateLimited));
+        s.at(11);
+        assert_eq!(s.place(1, buy_yes(10, 42)), Err(BookError::RateLimited), "one second before the reset");
+        s.at(12);
+        s.run(Op::Cancel(1, b.id)).unwrap();
+        assert_eq!(w(&s, 1), (12, 1), "a new window from exactly start + rate_window");
+        // The seed's owner has its full count at 12.
+        for p in [44, 45, 46] {
+            s.place(0, buy_no(10, p)).unwrap();
+        }
+        assert_eq!(s.place(0, buy_no(10, 47)), Err(BookError::RateLimited));
+        // side_cap 2: key 3's better bid evicts key 2's. It counts for key 3,
+        // and key 2 still has two actions (book_full counts like any outcome).
+        s.place(2, buy_yes(10, 45)).unwrap();
+        let p = s.place(3, buy_yes(10, 48)).unwrap();
+        assert_eq!(p.evicted.map(|e| e.owner), Some(key(2)));
+        assert_eq!((w(&s, 2), w(&s, 3)), ((12, 1), (12, 1)));
+        assert_eq!(s.place(2, buy_yes(10, 30)).unwrap().outcome, Outcome::BookFull);
+        assert_eq!(s.place(2, buy_yes(10, 30)).unwrap().outcome, Outcome::BookFull);
+        assert_eq!(s.place(2, buy_yes(10, 30)), Err(BookError::RateLimited));
+        // The crank counts for no one.
+        let windows = |s: &Sim| s.pos.iter().map(|p| p.window).collect::<Vec<_>>();
+        let before = windows(&s);
+        s.run(Op::Close).unwrap();
+        assert_eq!(windows(&s), before);
+        s.check().unwrap();
+        // Nor does cancel_market.
+        let (mut c, _) = Sim::create(cfg, 2, 0, 0, 105 * USD, 50).unwrap();
+        c.at(1);
+        c.run(Op::CancelMarket(0)).unwrap();
+        assert_eq!(w(&c, 0), (0, 0));
+    }
+
+    /// The feed halt: every buy is FeedHalted from the halt on; sells (a full
+    /// exit included) fill against the bids that rest, cancels and withdrawals
+    /// go on, the crank returns what rests, and every settlement pays out the
+    /// vault.
+    #[test]
+    fn the_feed_halt_stops_buys_only() {
+        let (mut s, _) = Sim::create(Cfg::DEFAULT, 5, 0, 0, 105 * USD, 50).unwrap();
+        s.place(1, buy_yes(20, 55)).unwrap();
+        let resting_no = s.place(2, buy_no(30, 45)).unwrap();
+        assert_eq!(resting_no.rested, 10 * SHARE);
+        s.place(3, buy_yes(10, 52)).unwrap();
+        assert_eq!(s.run(Op::Halt), Ok(Done::Halted));
+        assert_eq!(s.place(4, buy_yes(10, 60)), Err(BookError::FeedHalted));
+        assert_eq!(s.place(4, buy_no(10, 60)), Err(BookError::FeedHalted));
+        let p = s.place(1, sell_yes(10, 50)).unwrap();
+        assert_eq!((p.fills[0].fill_type, p.fills[0].x, p.proceeds), (FillType::NormalYes, 52, 52 * USD / 10));
+        let Done::Cancelled(_, paid) = s.run(Op::Cancel(2, resting_no.id)).unwrap() else { panic!() };
+        assert_eq!(paid, resting_no.lock);
+        let p = s.place(1, sell_yes(10, 45)).unwrap();
+        assert_eq!((p.fills[0].x, s.pos[1].yes), (50, 0), "a full exit fills the seed");
+        s.run(Op::Withdraw(3)).unwrap();
+        s.check().unwrap();
+        let Done::Closed(back) = s.run(Op::Close).unwrap() else { panic!() };
+        assert_eq!(back.iter().map(|r| r.id).collect::<Vec<_>>(), vec![SEED_ID]);
+        for e in [Ending::Yes, Ending::No, Ending::Void] {
+            let st = s.settle(e).unwrap();
+            assert_eq!((st.total, st.legs), (s.vault, s.m.legs));
+        }
+    }
+
+    /// R11 (1–7) after every step of random markets run on the clock, with
+    /// small rate limits, the feed halt and full exits; R12 against an
+    /// independent count of each key's window; and every settlement paying
+    /// out the vault, legs included.
+    #[test]
+    fn third_decision_invariants_over_random_markets() {
+        let mut g = Mix(0x7D_3C15);
+        let (mut limited, mut halted, mut exits_under_min, mut resets, mut steps) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        for market in 0..1_500 {
+            let cfg = Cfg {
+                sells: market % 4 != 0,
+                side_cap: 1 + g.below(6) as u16,
+                fill_cap: 1 + g.below(4) as u8,
+                rate_max: 1 + g.below(6) as u16,
+                rate_window: 1 + g.below(20) as u32,
+                ..Cfg::DEFAULT
+            };
+            let keys = 3 + g.below(4) as usize;
+            let creator = if g.pct(50) { 0 } else { 1 };
+            let (mut s, _) = Sim::create(cfg, keys, 0, creator, 100 * USD + g.below(900 * USD), 35 + g.below(31) as u8).unwrap();
+            // The spec's R12, kept apart from the engine: (start, count) per key.
+            let mut model = vec![(0i64, 0u16); keys];
+            for _ in 0..30 + g.below(50) {
+                let t = s.now + g.below(4) as i64;
+                s.at(t);
+                let k = g.below(keys as u64) as usize;
+                let free = s.pos[k];
+                let op = if !s.m.halted && g.pct(1) {
+                    Op::Halt
+                } else if s.m.sells && g.pct(12) && (free.yes > 0 || free.no > 0) {
+                    let yes = free.yes > 0 && (free.no == 0 || g.pct(50));
+                    let kind = if yes { Kind::SellYes } else { Kind::SellNo };
+                    let price = if g.pct(50) { 1 + g.below(20) as u8 } else { 1 + g.below(99) as u8 };
+                    Op::Place(k, NewOrder { kind, price, qty: free.shares(yes), tif: if g.pct(30) { Tif::Ioc } else { Tif::Gtc } })
+                } else {
+                    random_op(&mut g, &s)
+                };
+                let who = match op {
+                    Op::Place(k, _) | Op::Cancel(k, _) => Some(k),
+                    _ => None,
+                };
+                let window = who.map(|k| {
+                    let (start, count) = model[k];
+                    if count == 0 || t >= start + cfg.rate_window as i64 { (t, 0) } else { (start, count) }
+                });
+                let before = s.clone();
+                let res = s.run(op);
+                steps += 1;
+                match (&res, who, window) {
+                    (Err(e), _, _) => {
+                        assert_eq!(s, before, "{e:?} changed the market");
+                        if let (Some(_), Some((_, count))) = (who, window) {
+                            assert!(*e != BookError::RateLimited || count >= cfg.rate_max, "RateLimited at {count}");
+                            assert!(*e != BookError::SelfTrade || count < cfg.rate_max, "R3.8 comes before matching");
+                        }
+                        limited += u64::from(*e == BookError::RateLimited);
+                        halted += u64::from(*e == BookError::FeedHalted);
+                    }
+                    (Ok(done), Some(k), Some((start, count))) => {
+                        assert!(count < cfg.rate_max, "accepted at {count} of {}", cfg.rate_max);
+                        resets += u64::from(model[k].1 > 0 && start == t && model[k].0 != t);
+                        model[k] = (start, count + 1);
+                        if let (Op::Place(_, o), Done::Placed(_)) = (op, done) {
+                            exits_under_min += u64::from(full_exit(&before.pos[k], o) && value(o.qty, o.price).unwrap() < cfg.min_trade);
+                        }
+                    }
+                    _ => {}
+                }
+                for (k, &(start, count)) in model.iter().enumerate() {
+                    assert_eq!(s.pos[k].window, Window { start: if count == 0 { 0 } else { start }, count }, "key {k}'s window");
+                }
+                s.check().unwrap_or_else(|e| panic!("market {market}: {e}"));
+            }
+            s.run(Op::Close).unwrap();
+            s.check().unwrap();
+            for e in [Ending::Yes, Ending::No, Ending::Void] {
+                match s.settle(e) {
+                    Ok(st) => assert_eq!((st.total, st.legs), (s.vault, s.m.legs), "R11.6, the legs paid on every ending"),
+                    Err(err) => assert!(s.m.status == Status::Voided && e != Ending::Void, "{err:?}"),
+                }
+            }
+        }
+        // Not vacuous.
+        assert!(limited > 1_000 && halted > 100 && exits_under_min > 100 && resets > 1_000, "{steps} steps: {limited} RateLimited, {halted} FeedHalted, {exits_under_min} full exits under $1, {resets} window resets");
     }
 }

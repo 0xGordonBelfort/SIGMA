@@ -283,6 +283,8 @@ impl From<BookError> for EscrowError {
     fn from(e: BookError) -> EscrowError {
         match e {
             BookError::TradingClosed => EscrowError::TradingClosed,
+            BookError::FeedHalted => EscrowError::FeedHalted,
+            BookError::RateLimited => EscrowError::RateLimited,
             BookError::PriceOutOfRange => EscrowError::PriceOutOfRange,
             BookError::BadQuantity => EscrowError::BadQuantity,
             BookError::SellsClosed => EscrowError::SellsClosed,
@@ -329,6 +331,11 @@ impl ThesisMarket {
             any_fill: self.any_fill,
             any_transfer: self.any_transfer,
             next_id: self.next_id,
+            // The market keeps no R12 limits yet, and no instruction reads the
+            // feed's switch here yet: the spec's defaults, and not halted.
+            halted: false,
+            rate_max: book::RATE_MAX_DEFAULT,
+            rate_window: book::RATE_WINDOW_DEFAULT,
         }
     }
 
@@ -360,6 +367,8 @@ impl ThesisPosition {
             paid_value: self.paid_value,
             rake_paid: self.rake_paid,
             credit: self.credit,
+            // The account keeps no R12 window yet: every action starts one.
+            window: book::Window::default(),
         }
     }
 
@@ -765,7 +774,19 @@ pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Resu
     let closes_at = book::closes_at(now, resolves_at).ok_or(EscrowError::InvalidWindow)?;
     let creator = ctx.accounts.creator.key();
     let rates = eng(book::Rates::for_market(cfg.sigma_bps, cfg.author_bps, cfg.creator_bps, a.author == creator))?;
-    let mut m = eng(book::Market::new(a.author, creator, rates, cfg.min_trade, cfg.side_cap, cfg.fill_cap, cfg.sells))?;
+    // The config keeps no R12 limits yet: the spec's defaults stand in. The
+    // engine refuses a min_trade under its $1 floor (BadThesisConfig).
+    let mut m = eng(book::Market::new(
+        a.author,
+        creator,
+        rates,
+        cfg.min_trade,
+        cfg.side_cap,
+        cfg.fill_cap,
+        cfg.sells,
+        book::RATE_MAX_DEFAULT,
+        book::RATE_WINDOW_DEFAULT,
+    ))?;
     let seeded = eng(book::seed_size(a.seed_amount, a.seed_price, cfg.min_seed, cfg.max_seed, rates))?;
 
     let market_key = ctx.accounts.market.key();
@@ -872,7 +893,7 @@ pub fn run_place_order<'info>(
 
     let placed = with_book(&ctx.accounts.book, |b| {
         // R3, then R4 and R6: SelfTrade is decided here, before any account.
-        let plan = eng(book::plan(&m, b, owner, &taker, order, before_close))?;
+        let plan = eng(book::plan(&m, b, owner, &taker, order, before_close, now))?;
         eng(book::apply(&mut m, b, &plan))
     })?;
 
@@ -938,7 +959,13 @@ pub fn run_cancel_order(ctx: Context<CancelOrder>, id: u64) -> Result<()> {
     let before_close = now < ctx.accounts.market.closes_at;
     let m = ctx.accounts.market.engine();
     let owner = ctx.accounts.owner.key();
-    let r = with_book(&ctx.accounts.book, |b| eng(book::cancel(&m, b, owner, id, before_close)))?;
+    // R8's first three checks, then the book gives the order up. (R12's count,
+    // R8's fourth, needs the position's window, which the account does not
+    // keep yet.)
+    let r = with_book(&ctx.accounts.book, |b| {
+        let i = eng(book::cancel_target(&m, b, owner, id, before_close))?;
+        eng(b.unlink(i))
+    })?;
     // Only the order's owner gets here, and its position exists.
     let ai = ctx.accounts.position.to_account_info();
     let mut pos = load_position(&ai, &ctx.accounts.market.key(), &owner)?;
@@ -1513,6 +1540,8 @@ mod tests {
         assert_eq!(EscrowError::BookNotEmpty as u32, 51);
         assert_eq!(EscrowError::NullAuthor as u32, 52);
         assert_eq!(EscrowError::FeedNotAllowed as u32, 53);
+        assert_eq!(EscrowError::FeedHalted as u32, 54);
+        assert_eq!(EscrowError::RateLimited as u32, 55);
     }
 
     #[test]
@@ -1605,6 +1634,7 @@ mod tests {
             lock: 0,
             outcome: book::Outcome::Filled,
             evicted: evicted.map(|owner| book::Returned { id: 3, owner, kind: Kind::BuyYes, price: 40, left: 1_000_000, lock: 420_000 }),
+            window: book::Window::default(),
         };
         let book_them = |rem: &[AccountInfo], p: book::Placed| book_parties(rem, &market, &taker_position, &taker, &p);
         let yes = |ai: &AccountInfo| ThesisPosition::try_deserialize(&mut &ai.try_borrow_data().unwrap()[..]).unwrap().yes;
@@ -1678,7 +1708,7 @@ mod tests {
 
         let (mut m, mut book) = (s.m, s.book.clone());
         let mut view = book.view();
-        let plan = book::plan(&m, &view, key(3), &s.pos[3], taker_order, true).unwrap();
+        let plan = book::plan(&m, &view, key(3), &s.pos[3], taker_order, true, 0).unwrap();
         let placed = book::apply(&mut m, &mut view, &plan).unwrap();
         assert_eq!(placed, reference);
         let mut taker = s.pos[3];
@@ -1686,10 +1716,14 @@ mod tests {
         book_parties(&rem, &market, &keys[0], &key(3), &placed).unwrap();
 
         let read = |ai: &AccountInfo| ThesisPosition::try_deserialize(&mut &ai.try_borrow_data().unwrap()[..]).unwrap().engine();
-        assert_eq!(read(&rem[3]), want.pos[1], "K: two fills and its evicted bid");
-        assert_eq!(read(&rem[1]), want.pos[2], "M: one fill");
-        assert_eq!(read(&rem[2]), s.pos[0], "an extra is untouched");
-        assert_eq!(read(&rem[0]), s.pos[3], "the taker's own account is the caller's to write");
+        // The account keeps no R12 window yet, so the engine's is left out
+        // here; a fill never changes a maker's window anyway.
+        let held = |p: book::Position| book::Position { window: book::Window::default(), ..p };
+        assert_eq!(read(&rem[3]), held(want.pos[1]), "K: two fills and its evicted bid");
+        assert_eq!(read(&rem[1]), held(want.pos[2]), "M: one fill");
+        assert_eq!(read(&rem[2]), held(s.pos[0]), "an extra is untouched");
+        assert_eq!(read(&rem[0]), held(s.pos[3]), "the taker's own account is the caller's to write");
+        assert_eq!((want.pos[1].window, want.pos[2].window), (s.pos[1].window, s.pos[2].window), "fills and evictions count for no maker");
         assert_eq!(taker, want.pos[3]);
         // A fill that would land on no position is refused, never skipped:
         // here K's account is missing.
