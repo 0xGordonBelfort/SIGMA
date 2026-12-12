@@ -1238,21 +1238,58 @@ function sectionD(): void {
 
 /* ══ §E ══════════════════════════════════════════════════════════════════ */
 
+/** After these characters, or after one of REGEX_KEYWORDS, a `/` in
+ *  TypeScript begins a regex literal rather than a division (strip-comments'
+ *  rule, with `>` added for an arrow function's body). */
+const REGEX_BEFORE = new Set(["(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "~", "^", ">"]);
+const REGEX_KEYWORDS = new Set(["return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield", "await"]);
+
+/** The end (exclusive) of a regex literal whose opening `/` is at `start`, its
+ *  flags included, or -1 when no regex closes on that line (a division). */
+function regexEnd(src: string, start: number): number {
+  let inClass = false;
+  for (let i = start + 1; i < src.length; i++) {
+    const c = src[i];
+    if (c === "\\") {
+      i += 1;
+      continue;
+    }
+    if (c === "\n") return -1;
+    if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) {
+      let j = i + 1;
+      while (j < src.length && /[A-Za-z]/.test(src[j])) j += 1;
+      return j;
+    }
+  }
+  return -1;
+}
+
 /**
  * Blank the inside of string literals in comment-stripped source, keeping
  * newlines and the quotes: "..." in every language, '...' in TypeScript and
  * Solidity, `...` in TypeScript with each ${...} kept as code. Rust char
- * literals are blanked; a Rust lifetime is left alone.
+ * literals are blanked; a Rust lifetime is left alone. With `regex`, the
+ * body of each TypeScript regex literal is blanked too (§F reads scripts
+ * that way; §E's scan keeps regex text). The result has the source's
+ * length, so an index into one is an index into the other. When `strings`
+ * is given, each string literal's contents are pushed to it.
  */
-export function blankStrings(src: string, lang: "rs" | "ts" | "sol"): string {
+export function blankStrings(src: string, lang: "rs" | "ts" | "sol", opts: { regex?: boolean; strings?: string[] } = {}): string {
+  const strings = opts.strings;
   let out = "";
   let i = 0;
   const n = src.length;
   const quoted = (q: string, multiline: boolean) => {
+    const from = i + 1;
     out += q;
     i += 1;
     while (i < n && src[i] !== q) {
-      if (src[i] === "\n" && !multiline) return;
+      if (src[i] === "\n" && !multiline) {
+        strings?.push(src.slice(from, i));
+        return;
+      }
       if (src[i] === "\\" && i + 1 < n) {
         out += src[i + 1] === "\n" ? " \n" : "  ";
         i += 2;
@@ -1261,10 +1298,19 @@ export function blankStrings(src: string, lang: "rs" | "ts" | "sol"): string {
       out += src[i] === "\n" ? "\n" : " ";
       i += 1;
     }
+    strings?.push(src.slice(from, i));
     if (i < n) {
       out += q;
       i += 1;
     }
+  };
+  const lastMeaningful = (): { char: string; word: string } => {
+    let k = out.length - 1;
+    while (k >= 0 && /\s/.test(out[k])) k -= 1;
+    if (k < 0) return { char: "{", word: "" };
+    let w = k;
+    while (w >= 0 && /[\w$]/.test(out[w])) w -= 1;
+    return { char: out[k], word: out.slice(w + 1, k + 1) };
   };
   const code = (inTemplateExpr: boolean): void => {
     let depth = 0;
@@ -1292,7 +1338,18 @@ export function blankStrings(src: string, lang: "rs" | "ts" | "sol"): string {
         quoted("'", false);
         continue;
       }
+      if (c === "/" && lang === "ts" && opts.regex === true) {
+        const before = lastMeaningful();
+        const end = REGEX_BEFORE.has(before.char) || REGEX_KEYWORDS.has(before.word) ? regexEnd(src, i) : -1;
+        if (end > 0) {
+          const close = src.lastIndexOf("/", end - 1);
+          out += `/${" ".repeat(close - i - 1)}${src.slice(close, end)}`;
+          i = end;
+          continue;
+        }
+      }
       if (c === "`" && lang === "ts") {
+        const from = i + 1;
         out += c;
         i += 1;
         while (i < n && src[i] !== "`") {
@@ -1312,6 +1369,7 @@ export function blankStrings(src: string, lang: "rs" | "ts" | "sol"): string {
             i += 1;
           }
         }
+        strings?.push(src.slice(from, i));
         if (i < n) {
           out += "`";
           i += 1;
@@ -1338,7 +1396,13 @@ export function blankStrings(src: string, lang: "rs" | "ts" | "sol"): string {
 //   (b) uses 50 or 95 as a range bound (`..50`, `..=95`, `50..`);
 //   (c) defines a named constant (Rust const or static, TS const, Solidity
 //       constant) whose value is 50 or 95 (cents), 5,000 or 9,500 (bps) or
-//       500,000 or 950,000 (USDC units a share);
+//       500,000 or 950,000 (USDC units a share), when its name carries a
+//       price or cap word (PRICE_WORDS, CAP_WORDS), or when the constant is
+//       used against a price in any engine source: compared with a
+//       price-like operand as in (a), a Rust range bound as in (b), or
+//       clamped with one (min, max, clamp). A constant of such a value that
+//       is neither, like the OP escrow's MAX_DISTANCE_BPS = 5_000 (how close
+//       a threshold may sit to the oracle's price), is no price cap;
 //   (d) names an identifier whose words (split at `_` and case changes) pair
 //       cap, ceil or ceiling with yes, no, price, cent or cents; or contain
 //       fifty, or yes with room (the AMM era's PRICE_CAP_RATIO,
@@ -1357,6 +1421,10 @@ const CONSTS = [
 ];
 const CAP_CENTS = new Set([50n, 95n]);
 const CAP_CONSTS = new Set([50n, 95n, 5_000n, 9_500n, 500_000n, 950_000n]);
+/** Rule (c): words in a constant's name that make it a price figure or a cap. */
+const PRICE_WORDS = new Set(["price", "prices", "pricing", "cent", "cents", "dollar", "dollars", "half", "fifty", "ninety", "odds", "prob", "probability", "chance", "yes", "no"]);
+const CAP_WORDS = new Set(["cap", "caps", "capped", "ceil", "ceiling", "limit", "limits", "floor", "threshold", "bound", "bounds"]);
+const OPERAND_ONLY = new RegExp(String.raw`^${OPERAND}$`);
 
 function intValue(lit: string): bigint {
   const t = lit.replace(/_?(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize)$/, "").replace(/n$/, "").replace(/_/g, "");
@@ -1377,26 +1445,82 @@ function words(id: string): string[] {
     .map((w) => w.toLowerCase());
 }
 
-/** Every flagged line of one source (comment-stripped, strings blanked). */
-export function priceCapHits(text: string, lang: "rs" | "ts" | "sol"): string[] {
-  const src = blankStrings(text, lang);
-  const hits: string[] = [];
-  const at = (idx: number, rule: string) => {
-    const line = lineOf(src, idx);
-    const body = text.split("\n")[line - 1]?.trim() ?? "";
-    hits.push(`line ${line} (${rule}): ${body.length > 140 ? `${body.slice(0, 137)}...` : body}`);
+export interface CapSource {
+  rel: string;
+  text: string;
+  lang: "rs" | "ts" | "sol";
+}
+
+/** Where a constant named `name` is used against a price in these sources
+ *  (blanked), as "file:line", or "" when nowhere: compared with a price-like
+ *  operand, a Rust range bound, or clamped with a price-like operand. */
+function priceUse(sources: (CapSource & { src: string })[], name: string): string {
+  const id = name.replace(/\$/g, "\\$");
+  const ref = String.raw`(?:[A-Za-z_$][\w$]*\s*(?:\.|::)\s*)*${id}(?![\w$])`;
+  const isRef = (s: string) => new RegExp(String.raw`^${ref}$`).test(s.trim().replace(/^[&*]+\s*/, ""));
+  const isPrice = (s: string) => {
+    const t = s.trim().replace(/^[&*]+\s*/, "");
+    return OPERAND_ONLY.test(t) && priceLike(t);
   };
-  for (const m of src.matchAll(CMP_RIGHT)) if (CAP_CENTS.has(intValue(m[3])) && priceLike(m[1])) at(m.index ?? 0, "a");
-  for (const m of src.matchAll(CMP_LEFT)) if (CAP_CENTS.has(intValue(m[1])) && priceLike(m[3])) at(m.index ?? 0, "a");
-  for (const m of src.matchAll(RANGE)) if (CAP_CENTS.has(intValue(m[1] ?? m[2]))) at(m.index ?? 0, "b");
-  for (const re of CONSTS) for (const m of src.matchAll(re)) if (CAP_CONSTS.has(intValue(m[2]))) at(m.index ?? 0, "c");
-  for (const m of src.matchAll(/[A-Za-z_$][\w$]*/g)) {
-    const w = words(m[0]);
-    const cap = w.some((x) => x === "cap" || x === "ceil" || x === "ceiling");
-    const side = w.some((x) => ["yes", "no", "price", "prices", "cent", "cents"].includes(x));
-    if ((cap && side) || w.includes("fifty") || (w.includes("yes") && w.includes("room"))) at(m.index ?? 0, "d");
+  const args = (s: string) => s.split(",");
+  for (const s of sources) {
+    const where = (idx: number) => `${s.rel || "the source"}:${lineOf(s.src, idx)}`;
+    for (const m of s.src.matchAll(new RegExp(String.raw`(${OPERAND})\s*${REL}\s*${ref}`, "g"))) if (priceLike(m[1])) return where(m.index ?? 0);
+    for (const m of s.src.matchAll(new RegExp(String.raw`(?<![\w.$])${ref}\s*${REL}\s*(${OPERAND})`, "g"))) if (priceLike(m[1])) return where(m.index ?? 0);
+    if (s.lang === "rs") {
+      const range = new RegExp(String.raw`(?<!\.)\.\.=?\s*${ref}|(?<![\w.$])${ref}\s*\.\.(?!\.)`, "g");
+      for (const m of s.src.matchAll(range)) return where(m.index ?? 0);
+    }
+    for (const m of s.src.matchAll(new RegExp(String.raw`(${OPERAND})\s*\.\s*(?:min|max|clamp)\s*\(([^()]*)\)`, "g"))) {
+      if ((isPrice(m[1]) && args(m[2]).some(isRef)) || (isRef(m[1]) && args(m[2]).some(isPrice))) return where(m.index ?? 0);
+    }
+    for (const m of s.src.matchAll(/(?<![\w$])(?:min|max|clamp)\s*\(([^()]*)\)/g)) {
+      const a = args(m[1]);
+      if (a.some(isRef) && a.some(isPrice)) return where(m.index ?? 0);
+    }
+  }
+  return "";
+}
+
+/** Every flagged line of these sources (comment-stripped; strings blanked
+ *  here), as "file line N (rule): text". Rule (c) reads every source for
+ *  a constant's uses, so a constant defined in one file and compared in
+ *  another is still found. */
+export function priceCapScan(sources: CapSource[]): string[] {
+  const blanked = sources.map((s) => ({ ...s, src: blankStrings(s.text, s.lang) }));
+  const hits: string[] = [];
+  for (const s of blanked) {
+    const at = (idx: number, rule: string, note = "") => {
+      const line = lineOf(s.src, idx);
+      const body = s.text.split("\n")[line - 1]?.trim() ?? "";
+      hits.push(`${s.rel ? `${s.rel} ` : ""}line ${line} (${rule}): ${body.length > 140 ? `${body.slice(0, 137)}...` : body}${note}`);
+    };
+    const src = s.src;
+    for (const m of src.matchAll(CMP_RIGHT)) if (CAP_CENTS.has(intValue(m[3])) && priceLike(m[1])) at(m.index ?? 0, "a");
+    for (const m of src.matchAll(CMP_LEFT)) if (CAP_CENTS.has(intValue(m[1])) && priceLike(m[3])) at(m.index ?? 0, "a");
+    for (const m of src.matchAll(RANGE)) if (CAP_CENTS.has(intValue(m[1] ?? m[2]))) at(m.index ?? 0, "b");
+    for (const re of CONSTS) {
+      for (const m of src.matchAll(re)) {
+        if (!CAP_CONSTS.has(intValue(m[2]))) continue;
+        const named = words(m[1]).some((w) => PRICE_WORDS.has(w) || CAP_WORDS.has(w));
+        const use = named ? "" : priceUse(blanked, m[1]);
+        if (named) at(m.index ?? 0, "c");
+        else if (use) at(m.index ?? 0, "c", ` (used against a price at ${use})`);
+      }
+    }
+    for (const m of src.matchAll(/[A-Za-z_$][\w$]*/g)) {
+      const w = words(m[0]);
+      const cap = w.some((x) => x === "cap" || x === "ceil" || x === "ceiling");
+      const side = w.some((x) => ["yes", "no", "price", "prices", "cent", "cents"].includes(x));
+      if ((cap && side) || w.includes("fifty") || (w.includes("yes") && w.includes("room"))) at(m.index ?? 0, "d");
+    }
   }
   return [...new Set(hits)];
+}
+
+/** One source's flagged lines. */
+export function priceCapHits(text: string, lang: "rs" | "ts" | "sol"): string[] {
+  return priceCapScan([{ rel: "", text, lang }]);
 }
 
 /** The thesis engine sources: the Solana engine and its handlers, the port,
@@ -1411,25 +1535,58 @@ function engineSources(): { rel: string; lang: "rs" | "ts" | "sol" }[] {
   return out;
 }
 
-const PLANTED: { lang: "rs" | "ts" | "sol"; src: string; hit: boolean }[] = [
-  { lang: "rs", src: "if o.kind == Kind::BuyYes && o.price > 50 { return Err(PriceOutOfRange); }", hit: true },
-  { lang: "rs", src: "if !(PRICE_MIN..=95).contains(&o.price) { return Err(PriceOutOfRange); }", hit: true },
-  { lang: "rs", src: "pub const NO_PRICE_CEILING: u8 = 95;", hit: true },
-  { lang: "rs", src: "pub const YES_LIMIT: u8 = 50;", hit: true },
-  { lang: "rs", src: "if 95u8 < price { return Err(PriceOutOfRange); }", hit: true },
-  { lang: "rs", src: "pub const PRICE_CAP_RATIO: u128 = 19;", hit: true },
-  { lang: "ts", src: 'if (o.kind === "BUY_NO" && o.price > 95) throw new BookError("PriceOutOfRange");', hit: true },
-  { lang: "ts", src: "if (axis(o.kind, o.price) >= 50) return;", hit: true },
-  { lang: "ts", src: "export const HALF_A_DOLLAR = 500_000n;", hit: true },
-  { lang: "ts", src: "const yesRoom = rk(v, 500);", hit: true },
-  { lang: "sol", src: "if (price > 95) revert PriceOutOfRange();", hit: true },
-  { lang: "sol", src: "uint8 internal constant YES_CAP = 50;", hit: true },
-  { lang: "rs", src: 'assert!(exits_refused_resting > 50 && exits_beside_other_orders > 30, "{x} > 50");', hit: false },
-  { lang: "rs", src: "// if o.price > 50 { return Err(PriceOutOfRange); }", hit: false },
-  { lang: "ts", src: 'throw new Error("o.price > 50 is no longer refused");', hit: false },
-  { lang: "ts", src: "const msg = `price > ${95}`;", hit: false },
-  { lang: "rs", src: "pub const PRICE_MAX: u8 = 99;\npub const SIDE_CAP_MAX: u16 = 64;", hit: false },
-  { lang: "ts", src: "if (fills.length === m.fillCap) { if (o.price > 500) return; }", hit: false },
+/** Planted lines for §E's search: each source of a plant is read together,
+ *  as the engine sources are. */
+const PLANTED: { what?: string; srcs: { lang: "rs" | "ts" | "sol"; src: string }[]; hit: boolean }[] = [
+  ...(
+    [
+      ["rs", "if o.kind == Kind::BuyYes && o.price > 50 { return Err(PriceOutOfRange); }"],
+      ["rs", "if !(PRICE_MIN..=95).contains(&o.price) { return Err(PriceOutOfRange); }"],
+      ["rs", "pub const NO_PRICE_CEILING: u8 = 95;"],
+      ["rs", "pub const YES_LIMIT: u8 = 50;"],
+      ["rs", "if 95u8 < price { return Err(PriceOutOfRange); }"],
+      ["rs", "pub const PRICE_CAP_RATIO: u128 = 19;"],
+      ["ts", 'if (o.kind === "BUY_NO" && o.price > 95) throw new BookError("PriceOutOfRange");'],
+      ["ts", "if (axis(o.kind, o.price) >= 50) return;"],
+      ["ts", "export const HALF_A_DOLLAR = 500_000n;"],
+      ["ts", "const yesRoom = rk(v, 500);"],
+      ["sol", "if (price > 95) revert PriceOutOfRange();"],
+      ["sol", "uint8 internal constant YES_CAP = 50;"],
+      // Rule (c) by name: an odds word; by use: a comparison, a range bound,
+      // a clamp, each with a name that says nothing.
+      ["sol", "uint16 internal constant MAX_ODDS_BPS = 9_500;"],
+      ["rs", "pub const UPPER_THRESHOLD: u8 = 95;"],
+      ["rs", "pub const Q: u8 = 95;\nfn f(o: &NewOrder) -> bool { o.price > Q }"],
+      ["sol", "uint8 internal constant T = 50;\nfunction f(uint8 p) pure { if (T <= p) revert PriceOutOfRange(); }"],
+      ["rs", "const TOP: u8 = 95;\nif !(PRICE_MIN..=TOP).contains(&price) { return Err(PriceOutOfRange); }"],
+      ["ts", "const LIM = 95;\nconst p = Math.min(o.price, LIM);"],
+      ["rs", "const TOP: u8 = 50;\nlet p = o.price.min(TOP);"],
+    ] as const
+  ).map(([lang, src]) => ({ srcs: [{ lang, src }], hit: true })),
+  {
+    what: "a constant defined in one source and compared with a price in another",
+    srcs: [
+      { lang: "ts", src: "export const STOP = 95;" },
+      { lang: "ts", src: 'import { STOP } from "./types";\nif (o.price > STOP) throw new BookError("PriceOutOfRange");' },
+    ],
+    hit: true,
+  },
+  ...(
+    [
+      ["rs", 'assert!(exits_refused_resting > 50 && exits_beside_other_orders > 30, "{x} > 50");'],
+      ["rs", "// if o.price > 50 { return Err(PriceOutOfRange); }"],
+      ["ts", 'throw new Error("o.price > 50 is no longer refused");'],
+      ["ts", "const msg = `price > ${95}`;"],
+      ["rs", "pub const PRICE_MAX: u8 = 99;\npub const SIDE_CAP_MAX: u16 = 64;"],
+      ["ts", "if (fills.length === m.fillCap) { if (o.price > 500) return; }"],
+      // The OP escrow's own bound, as it stands at SigmaThesisEscrow.sol:140
+      // and :1185: a 5,000 bps cap on how close a threshold may sit to the
+      // oracle's price, which is not a YES or NO price.
+      ["sol", "uint16 public constant MAX_DISTANCE_BPS = 5_000;\nfunction _checkLimits(Limits memory l) internal pure {\n    if (l.minDistanceBps > MAX_DISTANCE_BPS) revert InvalidLimits();\n}"],
+      ["ts", "const WINDOW_MS = 5_000;\nif (elapsed > WINDOW_MS) return;"],
+      ["rs", "pub const MAX_BIDS: u16 = 50;\nif book.count_of(Side::Bid) > MAX_BIDS { return Err(BookFull); }"],
+    ] as const
+  ).map(([lang, src]) => ({ srcs: [{ lang, src }], hit: false })),
 ];
 
 function sectionE(): void {
@@ -1452,19 +1609,22 @@ function sectionE(): void {
     check(hits.length === 0 && files > 1_000, `no file under ${roots.join(", ")} names AuthorNoSide or SeedLocked outside a comment (${fmt(files)} files)`, hits.join("\n"));
   });
   guard("price caps", () => {
-    const wrong = PLANTED.filter((c) => (priceCapHits(stripComments(c.src, c.lang === "rs" ? "x.rs" : c.lang === "sol" ? "x.sol" : "x.ts"), c.lang).length > 0) !== c.hit);
+    const ext = { rs: "x.rs", sol: "x.sol", ts: "x.ts" } as const;
+    const wrong = PLANTED.filter((c) => (priceCapScan(c.srcs.map((s, j) => ({ rel: `plant${j}`, text: stripComments(s.src, ext[s.lang]), lang: s.lang }))).length > 0) !== c.hit);
     check(
       wrong.length === 0,
-      `the search finds each of ${PLANTED.filter((c) => c.hit).length} planted limits (Rust, TypeScript, Solidity) and none of ${PLANTED.filter((c) => !c.hit).length} lookalikes (a count over 50, a comment, strings, the real bounds, a 500)`,
-      wrong.map((c) => `${c.hit ? "missed" : "flagged"}: ${c.src}`).join("\n"),
+      `the search finds each of ${PLANTED.filter((c) => c.hit).length} planted limits (Rust, TypeScript, Solidity; constants by name and by use, across files) and none of ${PLANTED.filter((c) => !c.hit).length} lookalikes (a count over 50, a comment, strings, the real bounds, a 500, the OP escrow's MAX_DISTANCE_BPS, a 5,000 ms window, a count of 50 bids)`,
+      wrong.map((c) => `${c.hit ? "missed" : "flagged"}: ${c.what ?? c.srcs.map((s) => s.src).join(" | ")}`).join("\n"),
     );
     const sources = engineSources();
     const hits: string[] = [];
+    const texts: CapSource[] = [];
     for (const s of sources) {
       const text = code(s.rel);
       if (!text) hits.push(`${s.rel}: missing`);
-      for (const h of priceCapHits(text, s.lang)) hits.push(`${s.rel} ${h}`);
+      texts.push({ rel: s.rel, text, lang: s.lang });
     }
+    hits.push(...priceCapScan(texts));
     const ports = sources.filter((s) => s.lang === "ts").length;
     const op = sources.filter((s) => s.lang === "sol").length;
     check(
