@@ -3,9 +3,9 @@
 //! beside the parimutuel markets, which are untouched. Every account here is
 //! new, so no existing account is ever read with a new layout.
 //!
-//! - ThesisConfig ["thesis_config"]: the rates, limits and caps each market
-//!   copies at creation; the authority and the override key, each rotated in
-//!   two steps; Sigma's treasury.
+//! - ThesisConfig ["thesis_config"]: the rates, limits, caps and R12's rate
+//!   limit each market copies at creation; the authority and the override key,
+//!   each rotated in two steps; Sigma's treasury.
 //! - ThesisMarket ["thesis_market", id]: the terms, the book's market state and
 //!   the settlement.
 //! - ThesisBook ["thesis_book", market]: zero-copy, `book::BookHead` followed by
@@ -14,10 +14,14 @@
 //! - ThesisVault ["thesis_vault", market]: the market's USDC, owned by the
 //!   market PDA.
 //! - ThesisPosition ["thesis_position", market, owner]: free YES and NO,
-//!   paid_value, rake_paid and credit.
+//!   paid_value, rake_paid and credit; and the owner's R12 window in this
+//!   market.
 //! - ThesisFeed ["thesis_feed", feed_id]: the allowlist of settlement sources
 //!   (THESIS-RESOLUTION-SPEC.md, program change 8), one per Pyth feed, set by
-//!   the authority. A market can be created only on an enabled feed.
+//!   the authority. A market can be created only on an enabled feed. Disabling
+//!   a feed halts it (the third decision's feed halt): its live markets refuse
+//!   every buy (FeedHalted), while sells, cancels, the crank and settlement go
+//!   on.
 //!
 //! A fill credits its maker at once (R5). The app runs the same engine on the
 //! book it read and passes, as remaining accounts, the positions of the makers
@@ -103,6 +107,10 @@ pub struct ThesisConfig {
     pub paused: bool,
     pub market_count: u64,
     pub bump: u8,
+    /// R12: at most `rate_max` placements and cancels per key per market in a
+    /// fixed window of `rate_window` seconds.
+    pub rate_max: u16,
+    pub rate_window: u32,
 }
 
 #[account]
@@ -154,6 +162,9 @@ pub struct ThesisMarket {
     pub bump: u8,
     pub book_bump: u8,
     pub vault_bump: u8,
+    /// R12, copied from config at creation.
+    pub rate_max: u16,
+    pub rate_window: u32,
 }
 
 #[account]
@@ -168,6 +179,11 @@ pub struct ThesisPosition {
     pub rake_paid: u64,
     pub credit: u64,
     pub bump: u8,
+    /// R12: the owner's window in this market, fixed, not sliding: when it
+    /// started (the clock, whole seconds) and how many placements and cancels
+    /// it has counted. A count of 0: no counted action yet.
+    pub window_start: i64,
+    pub window_count: u16,
 }
 
 /// One settlement source on the allowlist: a Pyth feed thesis markets may be
@@ -176,7 +192,10 @@ pub struct ThesisPosition {
 #[derive(InitSpace)]
 pub struct ThesisFeed {
     pub feed_id: [u8; 32],
-    /// New markets may use the feed. Markets already open are not affected.
+    /// The feed is live: new markets may use it, and its markets take buys.
+    /// Disabled, it is halted, at once (the third decision's feed halt): no
+    /// new market on it, and every buy on its live markets is FeedHalted;
+    /// sells, cancels, the resting orders, the crank and settlement go on.
     pub enabled: bool,
     /// false: the feed trades 24/7; true: session hours. For the app and the
     /// keeper; the program does not read it.
@@ -246,6 +265,8 @@ pub struct ThesisConfigArgs {
     pub side_cap: u16,
     pub fill_cap: u8,
     pub sells: bool,
+    pub rate_max: u16,
+    pub rate_window: u32,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Default)]
@@ -261,6 +282,8 @@ pub struct ThesisConfigUpdate {
     pub fill_cap: Option<u8>,
     pub sells: Option<bool>,
     pub paused: Option<bool>,
+    pub rate_max: Option<u16>,
+    pub rate_window: Option<u32>,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
@@ -331,11 +354,11 @@ impl ThesisMarket {
             any_fill: self.any_fill,
             any_transfer: self.any_transfer,
             next_id: self.next_id,
-            // The market keeps no R12 limits yet, and no instruction reads the
-            // feed's switch here yet: the spec's defaults, and not halted.
+            // The halt is the feed's switch, not the market's: place_order
+            // reads it from the feed's entry for each order.
             halted: false,
-            rate_max: book::RATE_MAX_DEFAULT,
-            rate_window: book::RATE_WINDOW_DEFAULT,
+            rate_max: self.rate_max,
+            rate_window: self.rate_window,
         }
     }
 
@@ -367,8 +390,7 @@ impl ThesisPosition {
             paid_value: self.paid_value,
             rake_paid: self.rake_paid,
             credit: self.credit,
-            // The account keeps no R12 window yet: every action starts one.
-            window: book::Window::default(),
+            window: book::Window { start: self.window_start, count: self.window_count },
         }
     }
 
@@ -378,6 +400,8 @@ impl ThesisPosition {
         self.paid_value = p.paid_value;
         self.rake_paid = p.rake_paid;
         self.credit = p.credit;
+        self.window_start = p.window.start;
+        self.window_count = p.window.count;
     }
 }
 
@@ -600,8 +624,10 @@ pub fn yes_holds(price: i64, expo: i32, comparator: Comparator, threshold_e18: u
 /* ── handlers ─────────────────────────────────────────────────────────── */
 
 /// The config's bounds: the rake within the fee cap and above 0 (the leg
-/// split divides by it), the caps within their compiled bounds, and a seed
-/// range of at least 1 unit (max_seed 0 means no cap).
+/// split divides by it), the caps within their compiled bounds, a seed range
+/// of at least 1 unit (max_seed 0 means no cap), min_trade at least the $1
+/// compiled floor, and R12's rate_max (1–1,000) and rate_window (1–3,600 s)
+/// within theirs. The engine's Market::new checks the same at each create.
 fn check_config(c: &ThesisConfig) -> Result<()> {
     let rake = c.sigma_bps as u32 + c.author_bps as u32 + c.creator_bps as u32;
     require!(rake <= MAX_TOTAL_FEE_BPS as u32, EscrowError::FeeTooHigh);
@@ -610,7 +636,10 @@ fn check_config(c: &ThesisConfig) -> Result<()> {
             && (book::SIDE_CAP_MIN..=THESIS_SIDE_CAP_MAX).contains(&c.side_cap)
             && (book::FILL_CAP_MIN..=book::FILL_CAP_MAX).contains(&c.fill_cap)
             && c.min_seed >= 1
-            && (c.max_seed == 0 || c.min_seed <= c.max_seed),
+            && (c.max_seed == 0 || c.min_seed <= c.max_seed)
+            && c.min_trade >= book::MIN_TRADE_FLOOR
+            && (book::RATE_MAX_MIN..=book::RATE_MAX_MAX).contains(&c.rate_max)
+            && (book::RATE_WINDOW_MIN..=book::RATE_WINDOW_MAX).contains(&c.rate_window),
         EscrowError::BadThesisConfig
     );
     Ok(())
@@ -631,6 +660,8 @@ fn config_event(c: &ThesisConfig) {
         fill_cap: c.fill_cap,
         sells: c.sells,
         paused: c.paused,
+        rate_max: c.rate_max,
+        rate_window: c.rate_window,
     });
 }
 
@@ -654,6 +685,8 @@ pub fn run_init_config(ctx: Context<InitThesisConfig>, a: ThesisConfigArgs) -> R
     c.paused = false;
     c.market_count = 0;
     c.bump = ctx.bumps.config;
+    c.rate_max = a.rate_max;
+    c.rate_window = a.rate_window;
     check_config(c)?;
     config_event(c);
     Ok(())
@@ -695,6 +728,12 @@ pub fn run_update_config(ctx: Context<UpdateThesisConfig>, u: ThesisConfigUpdate
     if let Some(v) = u.paused {
         c.paused = v;
     }
+    if let Some(v) = u.rate_max {
+        c.rate_max = v;
+    }
+    if let Some(v) = u.rate_window {
+        c.rate_window = v;
+    }
     check_config(c)?;
     config_event(c);
     Ok(())
@@ -731,7 +770,9 @@ pub fn run_accept_override(ctx: Context<AcceptThesisRole>) -> Result<()> {
 }
 
 /// The authority puts a Pyth feed on the allowlist, changes its entry, or
-/// stops new markets on it. The payer pays the entry's rent the first time.
+/// halts it: disabled, the feed takes no new market and its live markets
+/// refuse every buy (FeedHalted), at once; sells, cancels, the crank and
+/// settlement go on. The payer pays the entry's rent the first time.
 pub fn run_set_feed(ctx: Context<SetThesisFeed>, feed_id: [u8; 32], enabled: bool, session: bool) -> Result<()> {
     require!(feed_id != [0u8; 32], EscrowError::InvalidPriceConfig);
     let f = &mut ctx.accounts.feed;
@@ -774,8 +815,8 @@ pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Resu
     let closes_at = book::closes_at(now, resolves_at).ok_or(EscrowError::InvalidWindow)?;
     let creator = ctx.accounts.creator.key();
     let rates = eng(book::Rates::for_market(cfg.sigma_bps, cfg.author_bps, cfg.creator_bps, a.author == creator))?;
-    // The config keeps no R12 limits yet: the spec's defaults stand in. The
-    // engine refuses a min_trade under its $1 floor (BadThesisConfig).
+    // The market copies the config's limits, R12's included. The engine
+    // checks their compiled bounds again (BadThesisConfig).
     let mut m = eng(book::Market::new(
         a.author,
         creator,
@@ -784,8 +825,8 @@ pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Resu
         cfg.side_cap,
         cfg.fill_cap,
         cfg.sells,
-        book::RATE_MAX_DEFAULT,
-        book::RATE_WINDOW_DEFAULT,
+        cfg.rate_max,
+        cfg.rate_window,
     ))?;
     let seeded = eng(book::seed_size(a.seed_amount, a.seed_price, cfg.min_seed, cfg.max_seed, rates))?;
 
@@ -829,7 +870,11 @@ pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Resu
     mk.bump = ctx.bumps.market;
     mk.book_bump = ctx.bumps.book;
     mk.vault_bump = ctx.bumps.vault;
+    mk.rate_max = cfg.rate_max;
+    mk.rate_window = cfg.rate_window;
 
+    // The seed is not a counted action (R12): the creator's window starts
+    // with its first placement or cancel.
     let p = &mut ctx.accounts.creator_position;
     p.market = market_key;
     p.owner = creator;
@@ -857,9 +902,12 @@ pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Resu
     Ok(())
 }
 
-/// R3–R7. Remaining accounts: the positions of the fills' makers and of any
-/// eviction victim, found by owner (`book_parties`): in any order, extras
-/// ignored, one account per owner however many of its orders fill.
+/// R3–R7 and R12. The feed's entry says whether the market's feed is halted
+/// (R3.2: every buy FeedHalted). R12 counts the placement on the owner's
+/// position, at the clock's unix_timestamp. Remaining accounts: the positions
+/// of the fills' makers and of any eviction victim, found by owner
+/// (`book_parties`): in any order, extras ignored, one account per owner
+/// however many of its orders fill.
 pub fn run_place_order<'info>(
     ctx: Context<'_, '_, 'info, 'info, PlaceOrder<'info>>,
     kind: OrderKind,
@@ -873,6 +921,7 @@ pub fn run_place_order<'info>(
     let owner = ctx.accounts.owner.key();
     let before_close = now < ctx.accounts.market.closes_at;
     let mut m = ctx.accounts.market.engine();
+    m.halted = !ctx.accounts.feed.enabled;
     {
         let p = &mut ctx.accounts.position;
         if p.owner == Pubkey::default() {
@@ -951,28 +1000,33 @@ pub fn run_place_order<'info>(
     Ok(())
 }
 
-/// R8: the owner cancels a resting order. A buy's lock is paid back now; a
-/// sell's shares come back to the position. R8's refusals come first, for
-/// every key: the position is read only once the book has taken the cancel.
+/// R8: the owner cancels a resting order, halted feed or not. A buy's lock is
+/// paid back now; a sell's shares come back to the position. R8's refusals
+/// come in order, for every key: TradingClosed, NotResting and NotOrderOwner
+/// from the book, then RateLimited from the owner's R12 window. The position
+/// is read only once the book has found the caller's order, so a key with no
+/// position gets the book's refusals. An accepted cancel counts (R12), as
+/// `book::cancel` does.
 pub fn run_cancel_order(ctx: Context<CancelOrder>, id: u64) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let before_close = now < ctx.accounts.market.closes_at;
     let m = ctx.accounts.market.engine();
     let owner = ctx.accounts.owner.key();
-    // R8's first three checks, then the book gives the order up. (R12's count,
-    // R8's fourth, needs the position's window, which the account does not
-    // keep yet.)
-    let r = with_book(&ctx.accounts.book, |b| {
-        let i = eng(book::cancel_target(&m, b, owner, id, before_close))?;
-        eng(b.unlink(i))
-    })?;
-    // Only the order's owner gets here, and its position exists.
+    let market_key = ctx.accounts.market.key();
     let ai = ctx.accounts.position.to_account_info();
-    let mut pos = load_position(&ai, &ctx.accounts.market.key(), &owner)?;
-    let mut p = pos.engine();
-    let pay = eng(p.cancelled(&r))?;
-    pos.store(&p);
-    save_position(&ai, &pos)?;
+    let (r, pay) = with_book(&ctx.accounts.book, |b| {
+        let i = eng(book::cancel_target(&m, b, owner, id, before_close))?;
+        // Only the order's owner gets here, and its position exists.
+        let mut pos = load_position(&ai, &market_key, &owner)?;
+        let mut p = pos.engine();
+        let window = eng(book::rate_next(&m, &p, now))?;
+        let r = eng(b.unlink(i))?;
+        let pay = eng(p.cancelled(&r))?;
+        p.counted(window);
+        pos.store(&p);
+        save_position(&ai, &pos)?;
+        Ok((r, pay))
+    })?;
     push(&ctx.accounts.token_program, &ctx.accounts.vault, &ctx.accounts.owner_token, &ctx.accounts.market, pay)?;
     emit!(OrderEnded {
         market: ctx.accounts.market.key(),
@@ -1081,7 +1135,8 @@ pub fn run_advance_anchor(ctx: Context<ResolveThesis>) -> Result<()> {
 }
 
 /// The override key only, from 24 hours after the deadline, on an open market.
-/// It names no side and moves no funds: refunds follow R10.
+/// It names no side and moves no funds: refunds follow R10, and the legs are
+/// paid as on a resolution.
 pub fn run_admin_void(ctx: Context<AdminVoidThesis>) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let mk = &mut ctx.accounts.market;
@@ -1105,8 +1160,11 @@ pub fn run_withdraw_credit(ctx: Context<PayPosition>) -> Result<()> {
 }
 
 /// After settlement, by anyone: R10's payout to the owner's associated USDC
-/// account, credit included, and the position empties. Whatever the crank
-/// gives back later is paid by a second call.
+/// account, credit included, and the position empties. Resolved: a unit per
+/// winning share. Voided: its fills' value (paid_value) while no share has
+/// changed hands, else 50¢ a share; never the rake, which is always collected
+/// (third decision). Whatever the crank gives back later is paid by a second
+/// call.
 pub fn run_claim(ctx: Context<PayPosition>) -> Result<()> {
     let mk = &ctx.accounts.market;
     require!(mk.status != MarketStatus::Open, EscrowError::NotResolved);
@@ -1118,13 +1176,14 @@ pub fn run_claim(ctx: Context<PayPosition>) -> Result<()> {
     Ok(())
 }
 
-/// After a resolution, by anyone: pays one held leg to its payee, once: Sigma's
+/// After settlement, by anyone: pays one held leg to its payee, once: Sigma's
 /// to the treasury, the author's and the creator's to their associated USDC
-/// accounts. Each leg goes on its own, so a payee that cannot receive holds up
-/// no other leg.
+/// accounts. A void pays them as a resolution does: the rake is always
+/// collected (R10, third decision). Each leg goes on its own, so a payee that
+/// cannot receive holds up no other leg.
 pub fn run_distribute_fee(ctx: Context<DistributeThesisFee>, leg: FeeLeg) -> Result<()> {
     let mk = &mut ctx.accounts.market;
-    require!(mk.status == MarketStatus::Resolved, EscrowError::NotResolved);
+    require!(mk.status != MarketStatus::Open, EscrowError::NotResolved);
     let to = &ctx.accounts.to;
     let mint = ctx.accounts.vault.mint;
     let (amount, payee_ok, paid) = match leg {
@@ -1286,6 +1345,10 @@ pub struct PlaceOrder<'info> {
     pub owner_token: Box<Account<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+    /// The market's feed entry, ["thesis_feed", market.feed_id]: disabled, the
+    /// feed is halted and every buy is FeedHalted (R3.2); sells go on.
+    #[account(seeds = [THESIS_FEED_SEED, market.feed_id.as_ref()], bump = feed.bump)]
+    pub feed: Box<Account<'info, ThesisFeed>>,
 }
 
 #[derive(Accounts)]
@@ -1296,11 +1359,12 @@ pub struct CancelOrder<'info> {
     pub book: AccountLoader<'info, ThesisBook>,
     #[account(mut, seeds = [THESIS_VAULT_SEED, market.key().as_ref()], bump = market.vault_bump)]
     pub vault: Box<Account<'info, TokenAccount>>,
-    /// CHECK: read in the handler, once the book has taken the cancel.
-    /// The owner's position, read only after the book has taken the cancel, so
-    /// R8's refusals come first for every key, one with no position included.
-    /// An order's owner always has one: create and place_order make it, and
-    /// nothing closes it.
+    /// CHECK: read in the handler, once the book has found the caller's order.
+    /// The owner's position, read only after the book has found the caller's
+    /// order, so R8's book refusals come first for every key, one with no
+    /// position included; then R12's count, from this account. An order's
+    /// owner always has one: create and place_order make it, and nothing
+    /// closes it.
     #[account(mut, seeds = [THESIS_POSITION_SEED, market.key().as_ref(), owner.key().as_ref()], bump)]
     pub position: UncheckedAccount<'info>,
     pub owner: Signer<'info>,
@@ -1515,6 +1579,8 @@ mod tests {
             paused: false,
             market_count: 0,
             bump: 0,
+            rate_max: 30,
+            rate_window: 60,
         };
         let code = |c: ThesisConfig| match check_config(&c) {
             Ok(()) => 0,
@@ -1529,7 +1595,20 @@ mod tests {
         assert_eq!(code(ThesisConfig { fill_cap: 0, ..base.clone() }), bad);
         assert_eq!(code(ThesisConfig { min_seed: 0, max_seed: 0, ..base.clone() }), bad);
         assert_eq!(code(ThesisConfig { min_seed: 1, max_seed: 0, ..base.clone() }), 0);
-        assert_eq!(code(ThesisConfig { min_seed: 200, max_seed: 100, ..base }), bad);
+        assert_eq!(code(ThesisConfig { min_seed: 200, max_seed: 100, ..base.clone() }), bad);
+        // The third decision: min_trade's $1 compiled floor, and R12's bounds,
+        // each edge in and one past it out.
+        assert_eq!(code(ThesisConfig { min_trade: book::MIN_TRADE_FLOOR - 1, ..base.clone() }), bad);
+        assert_eq!(code(ThesisConfig { min_trade: 0, ..base.clone() }), bad);
+        for (rate_max, ok) in [(0, false), (1, true), (1_000, true), (1_001, false)] {
+            assert_eq!(code(ThesisConfig { rate_max, ..base.clone() }), if ok { 0 } else { bad }, "rate_max {rate_max}");
+        }
+        for (rate_window, ok) in [(0, false), (1, true), (3_600, true), (3_601, false)] {
+            assert_eq!(code(ThesisConfig { rate_window, ..base.clone() }), if ok { 0 } else { bad }, "rate_window {rate_window}");
+        }
+        // The bounds are the engine's, which Market::new checks again at create.
+        assert_eq!((book::MIN_TRADE_FLOOR, book::RATE_MAX_MIN, book::RATE_MAX_MAX), (1_000_000, 1, 1_000));
+        assert_eq!((book::RATE_WINDOW_MIN, book::RATE_WINDOW_MAX), (1, 3_600));
     }
 
     #[test]
@@ -1586,9 +1665,20 @@ mod tests {
         let (a, b, c, taker) = (Pubkey::new_unique(), Pubkey::new_unique(), Pubkey::new_unique(), Pubkey::new_unique());
         let pos = |market: Pubkey, owner: Pubkey| {
             let mut data = Vec::new();
-            ThesisPosition { market, owner, yes: 0, no: 0, paid_value: 0, rake_paid: 0, credit: 0, bump: 255 }
-                .try_serialize(&mut data)
-                .unwrap();
+            ThesisPosition {
+                market,
+                owner,
+                yes: 0,
+                no: 0,
+                paid_value: 0,
+                rake_paid: 0,
+                credit: 0,
+                bump: 255,
+                window_start: 0,
+                window_count: 0,
+            }
+            .try_serialize(&mut data)
+            .unwrap();
             data
         };
         let dup = Pubkey::new_unique();
@@ -1688,11 +1778,21 @@ mod tests {
 
         let market = Pubkey::new_unique();
         let account = |k: usize| {
-            let p = s.pos[k];
+            let mut a = ThesisPosition {
+                market,
+                owner: key(k),
+                yes: 0,
+                no: 0,
+                paid_value: 0,
+                rake_paid: 0,
+                credit: 0,
+                bump: 255,
+                window_start: 0,
+                window_count: 0,
+            };
+            a.store(&s.pos[k]);
             let mut data = Vec::new();
-            ThesisPosition { market, owner: key(k), yes: p.yes, no: p.no, paid_value: p.paid_value, rake_paid: p.rake_paid, credit: p.credit, bump: 255 }
-                .try_serialize(&mut data)
-                .unwrap();
+            a.try_serialize(&mut data).unwrap();
             data
         };
         let keys: Vec<Pubkey> = (0..4).map(|_| Pubkey::new_unique()).collect();
@@ -1716,14 +1816,13 @@ mod tests {
         book_parties(&rem, &market, &keys[0], &key(3), &placed).unwrap();
 
         let read = |ai: &AccountInfo| ThesisPosition::try_deserialize(&mut &ai.try_borrow_data().unwrap()[..]).unwrap().engine();
-        // The account keeps no R12 window yet, so the engine's is left out
-        // here; a fill never changes a maker's window anyway.
-        let held = |p: book::Position| book::Position { window: book::Window::default(), ..p };
-        assert_eq!(read(&rem[3]), held(want.pos[1]), "K: two fills and its evicted bid");
-        assert_eq!(read(&rem[1]), held(want.pos[2]), "M: one fill");
-        assert_eq!(read(&rem[2]), held(s.pos[0]), "an extra is untouched");
-        assert_eq!(read(&rem[0]), held(s.pos[3]), "the taker's own account is the caller's to write");
+        // Whole positions, R12's windows included: the account keeps them.
+        assert_eq!(read(&rem[3]), want.pos[1], "K: two fills and its evicted bid");
+        assert_eq!(read(&rem[1]), want.pos[2], "M: one fill");
+        assert_eq!(read(&rem[2]), s.pos[0], "an extra is untouched");
+        assert_eq!(read(&rem[0]), s.pos[3], "the taker's own account is the caller's to write");
         assert_eq!((want.pos[1].window, want.pos[2].window), (s.pos[1].window, s.pos[2].window), "fills and evictions count for no maker");
+        assert_eq!((s.pos[1].window.count, s.pos[2].window.count), (3, 2), "the makers' windows are real ones");
         assert_eq!(taker, want.pos[3]);
         // A fill that would land on no position is refused, never skipped:
         // here K's account is missing.
@@ -1732,5 +1831,40 @@ mod tests {
             e => panic!("{e:?}"),
         };
         assert_eq!(code, 6000 + EscrowError::MakerAccountMismatch as u32);
+    }
+
+    fn position(owner: Pubkey) -> ThesisPosition {
+        ThesisPosition {
+            market: Pubkey::new_unique(),
+            owner,
+            yes: 0,
+            no: 0,
+            paid_value: 0,
+            rake_paid: 0,
+            credit: 0,
+            bump: 255,
+            window_start: 0,
+            window_count: 0,
+        }
+    }
+
+    /// The account holds the engine's whole position, R12's window included,
+    /// and a claim (a default position stored) empties it.
+    #[test]
+    fn the_position_account_keeps_the_engine_position() {
+        let mut a = position(Pubkey::new_unique());
+        let p = book::Position {
+            yes: 1,
+            no: 2,
+            paid_value: 3,
+            rake_paid: 4,
+            credit: 5,
+            window: book::Window { start: 1_700_000_123, count: 29 },
+        };
+        a.store(&p);
+        assert_eq!(a.engine(), p);
+        assert_eq!((a.window_start, a.window_count), (1_700_000_123, 29));
+        a.store(&book::Position::default());
+        assert_eq!(a.engine(), book::Position::default());
     }
 }

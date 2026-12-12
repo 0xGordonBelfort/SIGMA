@@ -845,7 +845,9 @@ pub mod prediction_escrow {
     }
 
     /// The authority's allowlist of settlement sources: create_thesis_market
-    /// takes only an enabled feed. `session`: false = 24/7, true = session hours.
+    /// takes only an enabled feed. Disabling a feed halts it at once: its live
+    /// markets refuse every buy (FeedHalted), while sells, cancels, the crank
+    /// and settlement go on. `session`: false = 24/7, true = session hours.
     pub fn set_thesis_feed(ctx: Context<SetThesisFeed>, feed_id: [u8; 32], enabled: bool, session: bool) -> Result<()> {
         thesis::run_set_feed(ctx, feed_id, enabled, session)
     }
