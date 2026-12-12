@@ -40,7 +40,7 @@ const CRANK_PAIR: usize = 2;
 /// R10's payout for what a position holds at the moment of the claim: a unit
 /// per winning share, its fills' value (refund) or 50¢ a share (half) on a
 /// void, and its credit on every ending. Never the rake.
-fn r10(ending: &str, rule: &str, yes: u64, no: u64, paid_value: u64, credit: u64) -> u64 {
+pub fn r10(ending: &str, rule: &str, yes: u64, no: u64, paid_value: u64, credit: u64) -> u64 {
     let base = match (ending, rule) {
         ("YES", _) => yes,
         ("NO", _) => no,
