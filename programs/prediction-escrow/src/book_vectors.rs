@@ -527,7 +527,7 @@ impl<'t> Scenario<'t> {
                             }
                         }
                         if let (Some(o), Some(k)) = (o, k) {
-                            if full_exit(&before.pos[k], o) {
+                            if before.full_exit(k, o) {
                                 self.tally.full_exits += 1;
                                 self.tally.full_exits_under_min += u64::from(value(o.qty, o.price).unwrap() < self.sim.m.min_trade);
                             }
@@ -983,7 +983,7 @@ fn generate() -> String {
                         ("rake.splits", s("rates, values (an order's fills in turn) -> rakes; total_rake == rk_total == Rk(total_value); the legs summed")),
                         ("lock", s("rates, left, p, V -> lock = value(left, p) + Rk(V + value(left, p)) - Rk(V), the seed's included")),
                         ("seed", s("rake_bps, amount, price, min_seed, max_seed (0 = no cap) -> result, qty (the most whole lots whose lock value + Rk(value) fits the amount; at 500 bps floor(amount / 105p) lots), pulled = that lock, kept = amount - pulled (never taken)")),
-                        ("scenario", s("name, about, rates, rake_bps, author_bps, creator_bps, author, creator, keys, sells, side_cap, fill_cap, min_trade (at least the $1 floor; R3.6's full exits are exempt), min_seed, max_seed, rate_max and rate_window (R12), closes_at (seconds after creation), steps, settlements")),
+                        ("scenario", s("name, about, rates, rake_bps, author_bps, creator_bps, author, creator, keys, sells, side_cap, fill_cap, min_trade (at least the $1 floor; R3.6's full exits are exempt: a sell of exactly the key's free balance of a side while no sell of that side of the key's rests), min_seed, max_seed, rate_max and rate_window (R12), closes_at (seconds after creation), steps, settlements")),
                         ("step", s("op (create | place | cancel | cancel_market | withdraw | close | halt), t (seconds since creation), key (\"\" for the close and the halt), kind, price, qty, tif, amount (create), target (cancel's id); result (ok or the refusal); id (the order's id, 0 if none); fills; pulled (USDC from the key); paid (USDC to the key: a sell taker's proceeds, a cancelled buy's lock, a withdrawal); rested (quantity); lock (the rested buy's); outcome (filled | fill_cap | ioc | rest | book_full, or \"\"); ended (orders that left the book other than by a fill: reason evicted | cancelled | closed, with what they still held); state (after the step)")),
                         ("fill", s("maker_id, maker (key), maker_kind, type (MINT | NORMAL_YES | NORMAL_NO | MERGE), x (the maker's axis price), qty, maker_value, maker_rake, taker_value, taker_rake, maker_left (0: the maker left the book, filled)")),
                         ("state", s("status (open | voided), sets, leg_sigma, leg_author, leg_creator, any_fill, any_transfer, vault, next_id; bids and asks in priority order (best level first, oldest first at a level), each the tuple [x, id, key, kind, price, left, lock]; positions, one tuple per key in `keys` order: [key, yes, no, paid_value, rake_paid, credit, in, out, window_start, window_count], where yes and no are free shares (a resting sell's are in the book), in is USDC pulled from the key ever and out is USDC paid to it ever (proceeds, cancels, withdrawals), and window_start (in t's seconds) and window_count are R12's stored window: 0 and 0 until the key's first counted action (an accepted placement or cancel), and only such an action changes them")),
@@ -1281,7 +1281,7 @@ fn third(t: &mut Tally) -> Vec<J> {
     let raw = |kind, price, qty, tif| NewOrder { kind, price, qty, tif };
     let mut out = Vec::new();
 
-    let mut sc = Scenario::new(t, "full_exits_under_the_minimum", "R3.6: a SELL_YES or SELL_NO of a key's whole free balance has no minimum. The seed bids 40¢. T1 and T2 hold 2 YES and 2 NO, T3 and T4 1.5 YES and 1.5 NO, each worth under $1 at the prices below. A part of a balance under $1 is BelowMinimum. T4's whole NO at 60¢ ($0.90) and T3's whole YES at 60¢ ($0.90) rest GTC; T1's whole YES at 30¢ ($0.60) fills IOC against the seed; T2's whole NO at 40¢ ($0.80) fills IOC against T3's YES (MERGE), and the rest is never taken. T5 holds 4 YES and lists 2.5: only the other 1.5 are free, so selling 4 is NotEnoughShares, 1 is BelowMinimum, and 1.5 ($0.45 at 30¢) is a full exit that fills against the seed.", ON, &K6, 0, 105 * D, 40);
+    let mut sc = Scenario::new(t, "full_exits_under_the_minimum", "R3.6: a SELL_YES or SELL_NO of a key's whole balance of one side has no minimum. The seed bids 40¢. T1 and T2 hold 2 YES and 2 NO, T3 and T4 1.5 YES and 1.5 NO, each worth under $1 at the prices below. A part of a balance under $1 is BelowMinimum. T4's whole NO at 60¢ ($0.90) and T3's whole YES at 60¢ ($0.90) rest GTC; T1's whole YES at 30¢ ($0.60) fills IOC against the seed; T2's whole NO at 40¢ ($0.80) fills IOC against T3's YES (MERGE), and the rest is never taken. T5 holds 4 YES and lists 2.5, so 1.5 are free: selling 4 is NotEnoughShares and 1 is BelowMinimum, and so is selling the free 1.5 ($0.45 at 30¢), because a full exit is the whole balance of the side with no other sell of it resting (R3.6 as tightened 2026-12-12).", ON, &K6, 0, 105 * D, 40);
     sc.ok(1, order(BuyYes, 60, 2, Gtc));
     sc.ok(2, order(BuyNo, 50, 2, Gtc));
     sc.ok(3, raw(BuyYes, 70, 150 * LOT, Gtc));
@@ -1299,8 +1299,7 @@ fn third(t: &mut Tally) -> Vec<J> {
     assert_eq!(sc.ok(5, raw(SellYes, 70, 250 * LOT, Gtc)).outcome, Outcome::Rest);
     sc.refused(Op::Place(5, order(SellYes, 30, 4, Gtc)), BookError::NotEnoughShares);
     sc.refused(Op::Place(5, order(SellYes, 30, 1, Gtc)), BookError::BelowMinimum);
-    let p = sc.ok(5, raw(SellYes, 30, 150 * LOT, Gtc));
-    assert_eq!((p.outcome, p.fills[0].maker_id), (Outcome::Filled, SEED_ID));
+    sc.refused(Op::Place(5, raw(SellYes, 30, 150 * LOT, Gtc)), BookError::BelowMinimum);
     out.push(sc.finish());
 
     let mut sc = Scenario::new(t, "feed_halt", "The feed halt. Before it, T1 and T2 MINT 20 at YES 55¢ and T2's other 10 NO rest at x 55; T3 bids YES 52¢ for 10; T5 buys 2 YES from T2's resting NO (MINT). At t 30 the feed halts: from then every buy is FeedHalted, before its price is read (a buy at 0¢ or 100¢ is FeedHalted, a sell at 0¢ PriceOutOfRange). Holders exit on the book, and the resting bids fill: T1 sells 10 YES into T3's bid (NORMAL_YES at 52), T5's whole 2 YES ($0.80 at 40¢, a full exit) and T1's other 10 fill the seed. T2 cancels its resting NO buy and T3 withdraws. After the close a buy is TradingClosed, not FeedHalted. The crank returns the seed, and every settlement pays as usual, the legs included.", ON, &K6, 0, 105 * D, 50);
